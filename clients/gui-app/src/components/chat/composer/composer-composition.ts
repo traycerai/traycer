@@ -1,4 +1,15 @@
-import { createContext, use, useLayoutEffect, useMemo, useState } from "react";
+import {
+  chatDraftKey,
+  type ChatDraftAddress,
+} from "@/lib/drafts/chat-draft-address";
+import {
+  createContext,
+  use,
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useState,
+} from "react";
 import type { Editor } from "@tiptap/core";
 import { flushEditorDOM } from "@/editor-core/flush-editor-dom";
 import {
@@ -16,6 +27,38 @@ import {
 export const ComposerCompositionContext = createContext<
   ((composing: boolean) => void) | null
 >(null);
+
+// The editor reports the end only after it has committed the word to its
+// draft. Mirror updates must read that final snapshot before replacing it.
+const pendingWords = new Map<string, Set<() => void>>();
+
+export function useChatDraftComposition(address: ChatDraftAddress) {
+  const report = use(ComposerCompositionContext);
+  const key = chatDraftKey(address);
+  const [waiting] = useState(() => new Set<() => void>());
+  return useCallback(
+    (composing: boolean) => {
+      if (composing) pendingWords.set(key, waiting);
+      else if (pendingWords.get(key) === waiting) {
+        pendingWords.delete(key);
+        for (const ready of waiting) ready();
+        waiting.clear();
+      }
+      report?.(composing);
+    },
+    [key, waiting, report],
+  );
+}
+
+export function waitForDraftWord(
+  address: ChatDraftAddress,
+  ready: () => void,
+): boolean {
+  const pending = pendingWords.get(chatDraftKey(address));
+  if (!pending) return false;
+  pending.add(ready);
+  return true;
+}
 
 /** Whether a word is being composed in a chat's message box, and its report. */
 export interface ChatTileComposition {
@@ -104,7 +147,7 @@ export function readChatTileWord(instanceId: string): void {
 export function useComposerCompositionReport(editor: Editor | null): void {
   const report = use(ComposerCompositionContext);
   useLayoutEffect(() => {
-    if (editor === null || report === null) return;
+    if (editor === null || editor.isDestroyed || report === null) return;
     const dom = editor.view.dom;
     let composing = false;
     let ending: number | null = null;

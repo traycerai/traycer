@@ -98,7 +98,7 @@ describe("an old chat whose host recorded an old conversation", () => {
 });
 
 describe("an unchosen old chat whose history folds while it is open", () => {
-  it("opens whole with no switch, then folds under the Earlier conversation row and stays in the conversation", async () => {
+  it("opens whole with a disabled eye, then enables it when the old history folds", async () => {
     const animations = installAnimationDouble();
     try {
       hostState.turnRunning = true;
@@ -106,7 +106,13 @@ describe("an unchosen old chat whose history folds while it is open", () => {
       await settleLegendList();
       expect(screen.queryByTestId("old-history-fold")).toBeNull();
       expect(screen.queryByText("Host chat content")).not.toBeNull();
-      expect(screen.queryByTestId("courier-detailed-view-toggle")).toBeNull();
+      const eye = screen.getByTestId("courier-detailed-view-toggle");
+      expect(eye.getAttribute("aria-disabled")).toBe("true");
+      expect(eye.getAttribute("aria-label")).toBe(
+        "Send a message to switch to Focused view",
+      );
+      fireEvent.click(eye);
+      expect(storedViewChoice(CHAT_ARTIFACT.id)).toBeNull();
 
       publishBot(
         { version: 1, state: "folded", messageId: "message-her", at: CUT_AT },
@@ -122,11 +128,9 @@ describe("an unchosen old chat whose history folds while it is open", () => {
       const fold = await screen.findByTestId("old-history-fold");
       expect(fold.textContent).toContain("Earlier conversation");
       expect(screen.queryByText("Host chat content")).toBeNull();
-      expect(
-        screen
-          .getByTestId("courier-detailed-view-toggle")
-          .getAttribute("aria-label"),
-      ).toBe("Detailed view");
+      const enabled = screen.getByTestId("courier-detailed-view-toggle");
+      expect(enabled.getAttribute("aria-disabled")).not.toBe("true");
+      expect(enabled.getAttribute("aria-label")).toBe("Detailed view");
       expect(storedViewChoice(CHAT_ARTIFACT.id)).toBeNull();
     } finally {
       animations.restore();

@@ -1,4 +1,11 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import type { OverlayActivation } from "@/components/ui/overlay-focus-return";
+import {
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { ArrowUpRight, Check, Clock } from "lucide-react";
 import {
@@ -59,7 +66,7 @@ interface ConnectorDialogProps {
   /** Why the page opened it, or null for a person who did. */
   readonly notice: string | null;
   /** The control that opened it, where focus returns. */
-  readonly returnFocusTo: HTMLElement | null;
+  readonly returnFocusTo: HTMLElement | OverlayActivation | null;
   /** "pending": the read on screen predates this connector, so Save waits for a fresh render. */
   readonly fence: GuardedConnectorFence | "pending" | null;
   readonly onClose: () => void;
@@ -76,6 +83,8 @@ export function AddConnectorDialog(
     readonly onSaved: (
       switchedOn: McpServerEnableOutcome,
       name: string,
+      serverId: string,
+      address: string,
     ) => void;
   },
 ): ReactNode {
@@ -150,6 +159,8 @@ export function EditConnectorDialog(
     readonly onSaved: (
       switchedOn: McpServerEnableOutcome,
       name: string,
+      serverId: string,
+      address: string,
     ) => void;
   },
 ): ReactNode {
@@ -330,6 +341,7 @@ function FormScreen(props: {
         ?.querySelector<HTMLElement>(`[data-control="${cursor.at}"]`)
         ?.focus();
   }, [cursor]);
+  const id = useId();
   const anyway = anywayLabel(form);
   const waits = work.busy !== null || work.held;
   return (
@@ -345,7 +357,7 @@ function FormScreen(props: {
     >
       <FormTitle notice={notice}>{formTitle(form)}</FormTitle>
       <FormBody>
-        <ConnectorFormFields work={work} />
+        <ConnectorFormFields work={work} id={id} />
       </FormBody>
       <FormButtons>
         {form.formError === null ? null : (
@@ -363,6 +375,7 @@ function FormScreen(props: {
             size="field-link"
             className="mr-auto"
             aria-disabled={waits ? true : undefined}
+            disabled={work.blocked}
             onClick={() => work.submit(true)}
           >
             {anyway}
@@ -374,6 +387,8 @@ function FormScreen(props: {
         <Button
           type="submit"
           data-control="submit"
+          disabled={work.blocked}
+          aria-describedby={work.blocked ? `${id}signInLimit` : undefined}
           // Pending, it keeps the cursor; the press itself is ignored.
           aria-disabled={waits ? true : undefined}
           className={cn(waits && "opacity-50")}
@@ -413,7 +428,9 @@ function WaitingForBrowser(props: {
         )}
         {entering ? (
           <ReturnCodeEntry
+            locked={false}
             view={attempt}
+            look="row"
             name={form.name}
             onBack={() => setTyping(null)}
           />
@@ -434,13 +451,18 @@ function WaitingForBrowser(props: {
           ) : (
             <AttemptActions
               view={attempt}
+              look="row"
               onEnterCode={() => setTyping(attempt.phase)}
+              onCopyRequest={null}
             />
           )}
           {attempt !== null && phase === "waiting" ? (
             <TroubleMenu
+              locked={false}
               view={attempt}
+              look="row"
               onEnterCode={() => setTyping(attempt.phase)}
+              onCopyRequest={null}
             />
           ) : null}
         </FormButtons>

@@ -20,11 +20,29 @@ export interface ProposalConfirmation {
   readonly environmentId: string;
 }
 
+/** The bot that a thread belongs to. */
+export interface ThreadBot {
+  readonly key: ConnectorBotKey;
+  /** Its computer, which can differ from the thread's; null while unknown. */
+  readonly hostId: string | null;
+}
+
 export interface TriggerProposalSession {
+  /** The chat itself, as a bot's key. */
   readonly bot: ConnectorBotKey;
+  /** Set in a thread, whose webhooks are its bot's. */
+  readonly threadBot?: ThreadBot | null;
   readonly hostId: string;
+  /** The task tab that draws the chat. */
+  readonly tabId?: string | undefined;
   readonly waitingTriggers?: WaitingTriggers | undefined;
   readonly canEdit: boolean;
+  /**
+   * Whether the chat is drawn from the last copy its computer published, which
+   * that computer takes no answer through. `ProposalEditContext` stays false
+   * there, and only what a server answers can be done.
+   */
+  readonly publishedCopy: boolean;
   readonly connecting: boolean;
   readonly connect: (request: ConnectRequest) => void;
   readonly confirmation: (
@@ -42,4 +60,26 @@ export function useCanEditProposals(): boolean {
   const editable = useContext(ProposalEditContext);
   const viewer = useContext(ChatViewerContext);
   return editable && !viewer;
+}
+
+/** False unless the chat's own page says that messages can be written in it. */
+export const ProposalWriteContext = createContext(false);
+
+/**
+ * Whether the person may write in the chat. In a team bot's chat every member
+ * of its environment may, whose other cards may still be somebody else's.
+ */
+export function useCanWriteBesideProposals(): boolean {
+  const writable = useContext(ProposalWriteContext);
+  const viewer = useContext(ChatViewerContext);
+  return writable && !viewer;
+}
+
+/** Whether "Not now" on a Connect card is this person's to press. */
+export const ProposalDismissConnectContext = createContext(false);
+
+export function useCanDismissConnect(): boolean {
+  const dismisses = useContext(ProposalDismissConnectContext);
+  const viewer = useContext(ChatViewerContext);
+  return dismisses && !viewer;
 }

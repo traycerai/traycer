@@ -326,10 +326,6 @@ vi.mock("@/components/epic-canvas/dnd/epic-canvas-dnd-context-value", () => ({
   }),
 }));
 
-vi.mock("@/components/epic-canvas/snapshots/snapshot-loading-context", () => ({
-  SnapshotGate: (props: { readonly children: ReactNode }) => props.children,
-}));
-
 vi.mock("@/components/epic-canvas/add-node-dropdown", () => ({
   AddNodeDropdown: (props: { readonly children: ReactNode }) => props.children,
 }));
@@ -1099,6 +1095,7 @@ vi.mock("@/lib/epic-selectors", async () => {
     },
     useEpicPermissionRole: () => testState.permissionRole,
     useRegisteredEpicPermissionRole: () => testState.permissionRole,
+    useEpicShown: () => testState.snapshotLoaded,
     useEpicSnapshotMeta: () => ({ epicLight: { title: "Test epic" } }),
     useEpicTreeIndex: () => testState.tree,
     useEpicTreeNode: (nodeId: string) =>
@@ -1114,6 +1111,7 @@ function fakeEpicStoreState() {
   return {
     commentThreads: { byArtifactId: {} },
     snapshotLoaded: testState.snapshotLoaded,
+    aheadTakenBack: null,
     installedArm: testState.installedArm,
     artifactRecordMode: testState.artifactRecordMode,
     artifactRecordDisplayMode: testState.artifactRecordDisplayMode,
@@ -1284,6 +1282,7 @@ vi.mock("@/stores/settings/settings-store", async (importOriginal) => {
   };
 });
 
+import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import {
   EpicLeftPanelHost,
   EpicLeftPanelLoadingHost,
@@ -1308,7 +1307,16 @@ const queryClient = new QueryClient({
 function render(ui: ReactElement) {
   return renderWithoutQueryClient(ui, {
     wrapper: ({ children }) => (
-      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+      <QueryClientProvider client={queryClient}>
+        <SnapshotLoadingProvider
+          value={{
+            snapshotLoaded: testState.snapshotLoaded,
+            snapshotFetchError: null,
+          }}
+        >
+          {children}
+        </SnapshotLoadingProvider>
+      </QueryClientProvider>
     ),
   });
 }

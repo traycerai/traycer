@@ -133,8 +133,8 @@ const draftWriteCommonFields = {
   draftId: lazySchema(() => z.string().min(1)),
   target: draftTargetSchema,
   /**
-   * Base revision the client last saw. `0` on first create. The host
-   * accepts unconditionally (whole-document LWW) and bumps.
+   * Base revision the client last saw. `0` on first create. Only the separate
+   * `expectedRevision` on a checked upsert constrains the write.
    */
   revision: lazySchema(() => z.number().int().nonnegative()),
   lastTouchedAt: lazySchema(() => z.number().int().nonnegative()),
@@ -371,6 +371,51 @@ export const draftListTombstoneSchema = lazySchema(() =>
   }),
 );
 export type DraftListTombstone = z.infer<typeof draftListTombstoneSchema>;
+
+/**
+ * Select 2.1 without fallback for checked writes. A same-major fallback
+ * parses against the 2.0 schema, which strips both checks.
+ *
+ * Personal stores only. Send both fields from the same listing, or neither
+ * for an unconditional write. Zero requires an unused id. Even a tombstone
+ * prevents creation. A positive revision addresses a live document.
+ */
+export const draftsUpsertRequestSchemaV21 = lazySchema(() =>
+  draftsUpsertRequestSchema
+    .extend({
+      storeId: z.uuid().optional(),
+      expectedRevision: z.int().nonnegative().optional(),
+    })
+    .refine(
+      ({ storeId, expectedRevision }) =>
+        (storeId === undefined) === (expectedRevision === undefined),
+    ),
+);
+export type DraftsUpsertRequestV21 = z.infer<
+  typeof draftsUpsertRequestSchemaV21
+>;
+
+/**
+ * Only a checked request can be refused. A missing base may have no retained
+ * tombstone. A different store cannot attest to either the row or its deletion.
+ */
+export const draftsUpsertResponseSchemaV21 = lazySchema(() =>
+  z.union([
+    z.strictObject({ draft: draftDocumentSchema }),
+    z.strictObject({
+      outcome: z.literal("conflict"),
+      draft: draftDocumentSchema,
+    }),
+    z.strictObject({
+      outcome: z.literal("deleted"),
+      tombstone: draftListTombstoneSchema.nullable(),
+    }),
+    z.strictObject({ outcome: z.literal("unavailable") }),
+  ]),
+);
+export type DraftsUpsertResponseV21 = z.infer<
+  typeof draftsUpsertResponseSchemaV21
+>;
 
 export const draftsListResponseSchema = lazySchema(() =>
   z.object({

@@ -9,8 +9,9 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { findTextMatches } from "@traycer/protocol/common/find-text";
+import { triedEventContent } from "@traycer/protocol/host/courier/tried-event";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import {
   buildChatFindRows,
@@ -24,13 +25,19 @@ import {
   chatFindGoalUnitId,
   type ChatFindUnit,
 } from "@/components/chat/chat-find";
+import type { ChatCollapsibleKey } from "@/components/chat/chat-collapsible-key";
 import { queryMountedChatFindUnit } from "@/components/chat/chat-find-highlighter";
 import { ChatMessage } from "@/components/chat/chat-message";
 import { AssistantMessageBody } from "@/components/chat/chat-message-assistant-body";
 import { UserMessageBody } from "@/components/chat/chat-message-user-body";
+import { pastEventFindUnitId } from "@/components/chat/segments/past-events";
+import { joinIncidentsAcrossRows } from "@/components/courier/courier-incidents";
+import { courierClockLabel } from "@/components/courier/courier-time-label";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { ChatTitleKindContext } from "@/lib/bots-in-tasks/chat-title-kind-context";
 import { drawnTextMatches } from "@/lib/find-engine/drawn-text-lines";
+import { useSetChatFindForcedOpen } from "@/stores/chats/chat-find-force-store-context";
 import type {
   ChatMessage as ChatMessageModel,
   MessageSegment,
@@ -41,6 +48,13 @@ import { ForceOpenHandle, type ForceOpen } from "./chat-find-drawn-units";
 import { makeMessage } from "./chat-message-fixtures";
 import { sendTool } from "./chat-messages-old-history-helpers";
 import { PLAIN_FIND_RENDERING } from "./chat-find-rendering-fixture";
+import {
+  INCIDENT,
+  incidentMessage,
+  offerSegment,
+  recentIncidents,
+  waitedIncidents,
+} from "./incident-fixtures";
 
 vi.mock("@/lib/composer/landing-image-store", () => ({
   onLandingImagesDeleted: vi.fn(),
@@ -145,6 +159,46 @@ function userMessage(fields: Partial<ChatMessageModel>): ChatMessageModel {
 
 function drawUser(message: ChatMessageModel): void {
   draw(<UserMessageBody actions={null} message={message} />);
+}
+
+const INCIDENT_AT = new Date(2026, 11, 25, 14, 22).getTime();
+
+const REFUSED_LINE =
+  "CHECKOUT-43 · Error · Payment was refused https://acme.sentry.io/issues/43";
+const TIMED_OUT_LINE =
+  "CHECKOUT-44 · Error · Request timed out https://acme.sentry.io/issues/44";
+const BATCH_TEXT = `${REFUSED_LINE}\n${TIMED_OUT_LINE}`;
+
+function batchMessage(): ChatMessageModel {
+  return userMessage({
+    content: BATCH_TEXT,
+    structuredContent: {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: BATCH_TEXT }],
+        },
+      ],
+    },
+    externalMessage: {
+      sender: { displayName: null, provider: "sentry" },
+      replyable: false,
+      late: false,
+      event: {
+        title: "4 issues",
+        url: null,
+        reference: null,
+        facts: [],
+        triggers: [],
+        batch: {
+          count: 4,
+          firstAt: new Date(2026, 11, 25, 9, 10).getTime(),
+          lastAt: new Date(2026, 11, 25, 11, 40).getTime(),
+        },
+      },
+    },
+  });
 }
 
 const PAGE_NOTE: BrowserAnnotationRecord = {
@@ -630,6 +684,236 @@ describe("the words around a message, counted and drawn", () => {
       chatFindMessageSenderUnitId(message.id),
       "Ada Lovelace",
     );
+  });
+
+  it("agree on the merge request a comment in GitLab is on", () => {
+    const message = userMessage({
+      externalMessage: {
+        sender: { displayName: "Sam Rivera", provider: "gitlab" },
+        replyable: true,
+        late: false,
+        place: {
+          id: "42",
+          name: "acme/web",
+          kind: "project",
+          shared: false,
+          thread: "!42",
+          threadTitle: "!42 Retry safely",
+          message: "!42#note_1007",
+          asked: true,
+          botsInARow: null,
+          url: null,
+        },
+      },
+    });
+    drawUser(message);
+
+    expectUnit(
+      message,
+      chatFindMessageSenderUnitId(message.id),
+      "Sam Rivera · acme/web !42",
+    );
+  });
+
+  it.each([
+    {
+      name: "with facts",
+      facts: ["Issue created", "checkout-web"],
+      words: "TypeError in checkout\nIssue created · checkout-web",
+    },
+    { name: "with no facts", facts: [], words: "TypeError in checkout" },
+  ])("agree on an event's card $name", ({ facts, words }) => {
+    const message = userMessage({
+      externalMessage: {
+        sender: { displayName: "Ada Lovelace", provider: "sentry" },
+        replyable: false,
+        late: false,
+        event: {
+          title: "TypeError in checkout",
+          url: null,
+          reference: null,
+          facts,
+          triggers: [
+            { bindingId: "trigger-1", line: "All checkouts · Issue created" },
+          ],
+          batch: null,
+        },
+      },
+    });
+    draw(
+      <ChatTitleKindContext value="bot">
+        <UserMessageBody actions={null} message={message} />
+      </ChatTitleKindContext>,
+    );
+
+    const unitId = chatFindMessageContentUnitId(message.id);
+    expect([...countedUnits(message).keys()]).toEqual([unitId]);
+    screen.getByText("Trigger · All checkouts · Issue created");
+    expect(
+      drawnTextMatches(document.body, "All checkouts", false),
+    ).toHaveLength(0);
+    expectUnit(message, unitId, words);
+    expect(
+      drawnTextMatches(document.body, "why is it red?", false),
+    ).toHaveLength(0);
+  });
+
+  it("agree on an incident's card, whose facts hold its time", () => {
+    const message = incidentMessage(1, INCIDENT_AT, INCIDENT);
+    drawUser(message);
+
+    expectUnit(
+      message,
+      chatFindMessageContentUnitId(message.id),
+      `${INCIDENT.title}\nIncident triggered · ${courierClockLabel(INCIDENT_AT)} · High · checkout-api`,
+    );
+  });
+
+  it("agree on the card of an incident resolved since", () => {
+    const at = INCIDENT_AT + 60_000;
+    const message = incidentMessage(1, INCIDENT_AT, {
+      ...INCIDENT,
+      state: { resolved: true, at },
+    });
+    drawUser(message);
+
+    expectUnit(
+      message,
+      chatFindMessageContentUnitId(message.id),
+      `${INCIDENT.title}\nIncident triggered · ${courierClockLabel(INCIDENT_AT)} · Resolved at ${courierClockLabel(at)} · High · checkout-api`,
+    );
+  });
+
+  it("agree on the card of many incidents", () => {
+    const [message] = joinIncidentsAcrossRows(
+      ["One", "Two", "Three", "Four", "Five"].map((title, index) =>
+        incidentMessage(index, INCIDENT_AT, { ...INCIDENT, title }),
+      ),
+      () => true,
+    );
+    drawUser(message);
+
+    const facts = `${courierClockLabel(INCIDENT_AT)} · High · checkout-api`;
+    expectUnit(
+      message,
+      chatFindMessageContentUnitId(message.id),
+      `One\n${facts}\nTwo\n${facts}\nThree\n${facts}\n2 more incidents, ${courierClockLabel(INCIDENT_AT)}`,
+    );
+  });
+
+  it("agree on a past incident the person has the bot try, by its title alone", () => {
+    const [incident] = recentIncidents(INCIDENT_AT).events;
+    const message = userMessage({
+      structuredContent: triedEventContent(
+        { ...incident, provider: "pagerduty" },
+        "why is it red?",
+      ),
+    });
+    drawUser(message);
+
+    const unitId = chatFindMessageContentUnitId(message.id);
+    expect([...countedUnits(message).keys()]).toEqual([unitId]);
+    expectUnit(message, unitId, incident.title);
+    expect(drawnInPage("Trying a past incident")).toBe(0);
+    expect(drawnInPage("why is it red?")).toBe(0);
+  });
+
+  it("agree on the incidents that waited for a computer, by their titles alone", () => {
+    const waited = waitedIncidents(INCIDENT_AT);
+    const message = assistant(offerSegment("waited-1", waited));
+    drawAssistant(message);
+
+    expect(countedUnits(message).size).toBe(waited.events.length);
+    for (const { id, title } of waited.events) {
+      expectUnit(message, pastEventFindUnitId("waited-1", id), title);
+    }
+    expect(drawnInPage("Still open")).toBe(0);
+  });
+
+  it("agree on the past incidents a bot offers, by their titles alone", () => {
+    const past = recentIncidents(INCIDENT_AT);
+    const message = assistant(offerSegment("offer-1", past));
+    drawAssistant(message);
+
+    expect(countedUnits(message).size).toBe(past.events.length);
+    for (const { id, title } of past.events) {
+      expectUnit(message, pastEventFindUnitId("offer-1", id), title);
+    }
+    expect(drawnInPage("payments")).toBe(1);
+    expect(drawnInPage("Try this")).toBe(0);
+  });
+
+  it("agree on a message about several events, closed and opened", () => {
+    const message = batchMessage();
+    drawUser(message);
+
+    const sender = chatFindMessageSenderUnitId(message.id);
+    const content = chatFindMessageContentUnitId(message.id);
+    const line = countedUnits(message).get(sender) ?? "";
+    expect(line).toMatch(/^4 issues · /);
+    expectUnit(message, sender, line);
+    expect(queryMountedChatFindUnit(document.body, content)).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /^4 issues/ }));
+
+    expectUnit(message, sender, line);
+    expectUnit(message, content, BATCH_TEXT);
+    // Words that run into the address, words inside it, and words that only
+    // meet across the line break.
+    for (const [query, matches] of [
+      ["refused https://acme", 1],
+      ["sentry.io/issues/4", 2],
+      ["issues/43CHECKOUT-44", 0],
+    ] as const) {
+      expect({
+        query,
+        counted: findTextMatches(BATCH_TEXT, query, false).length,
+        drawn: drawnTextMatches(drawnUnit(content), query, false).length,
+      }).toEqual({ query, counted: matches, drawn: matches });
+    }
+  });
+
+  it("opens a message about several events for a word only its text has", () => {
+    const message = batchMessage();
+    let forceOpen = (_keys: ReadonlyArray<ChatCollapsibleKey>): void => {
+      throw new Error("The find store is not mounted");
+    };
+    function FindHandle(): null {
+      const setForcedOpen = useSetChatFindForcedOpen();
+      useEffect(() => {
+        forceOpen = (keys) => {
+          for (const key of keys) setForcedOpen(key, true);
+        };
+      }, [setForcedOpen]);
+      return null;
+    }
+    draw(
+      <>
+        <FindHandle />
+        <UserMessageBody actions={null} message={message} />
+      </>,
+    );
+    const [row] = buildChatFindRows(
+      [message],
+      TILE_INSTANCE_ID,
+      new Set(),
+      PLAIN_FIND_RENDERING,
+    );
+    const matched = row.units.filter(
+      (unit) => findTextMatches(unit.text, "refused", false).length > 0,
+    );
+    expect(matched.map((unit) => unit.unitId)).toEqual([
+      chatFindMessageContentUnitId(message.id),
+    ]);
+
+    act(() => forceOpen(matched[0].owningChain));
+
+    expectUnit(message, matched[0].unitId, BATCH_TEXT);
+    expect(
+      screen
+        .getByRole("button", { name: /^4 issues/ })
+        .getAttribute("aria-expanded"),
+    ).toBe("true");
   });
 
   it("agree on the comment of a page note and the words of a canvas note", () => {

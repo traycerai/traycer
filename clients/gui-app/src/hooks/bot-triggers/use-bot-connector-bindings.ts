@@ -15,7 +15,8 @@ import { isBotKey } from "@/hooks/bot-triggers/bot-trigger-model";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { botConnectorQueryKeys } from "@/lib/query-keys";
 
-const UNKEYED_BOT: ConnectorBotKey = {
+/** Keys the read a bot without an owner never sends. */
+export const UNKEYED_BOT: ConnectorBotKey = {
   taskId: "unkeyed",
   botOwnerKey: "unkeyed",
   botChatId: "unkeyed",
@@ -55,4 +56,31 @@ export function useBotConnectorBindings(
       bot !== null && isBotKey(bot),
     ),
   );
+}
+
+/**
+ * Reads the bot's list once for a trigger or version it lacks. Only a
+ * successful read confirms that a missing trigger is gone.
+ */
+export function useBindingsReadFor(
+  bot: ConnectorBotKey,
+  { isFetching, refetch }: UseQueryResult<BotBindingsList>,
+  originRef: string | null,
+): boolean {
+  const viewer = useBotConnectorViewer();
+  const read = useQuery(
+    queryOptions({
+      queryKey: botConnectorQueryKeys.bindingsReadFor(viewer, bot, originRef),
+      meta: signInReadMeta(viewer.userId, null),
+      // Settles after a failed read too, or it would ask again without end.
+      queryFn: async () => {
+        const result = await refetch({ cancelRefetch: false });
+        return result.isSuccess;
+      },
+      // A read under way can have begun before the bot set the trigger.
+      enabled: originRef !== null && !isFetching,
+      staleTime: Number.POSITIVE_INFINITY,
+    }),
+  );
+  return read.data === true;
 }

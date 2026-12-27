@@ -4,7 +4,7 @@ import type {
   QueryKey,
   UseQueryResult,
 } from "@tanstack/react-query";
-import { useQueryClient } from "@tanstack/react-query";
+import { useIsFetching, useQueryClient } from "@tanstack/react-query";
 import {
   putConfigurationMcpServer,
   listConfigurationMcpServers,
@@ -117,6 +117,24 @@ export function useConfigurationMcpServersQuery(
     enabled: source.kind === "pool",
     poll,
   });
+}
+
+/**
+ * Whether the environment's server list is being read. It redraws its caller
+ * alone: reading `fetchStatus` from the query would redraw whoever draws the
+ * rows at the start of every reread.
+ */
+export function useConfigurationMcpServersReading(): boolean {
+  const source = useConfigurationSource();
+  const viewerId = useCloudChatViewerId();
+  return (
+    useIsFetching({
+      queryKey: configurationMcpServersKey(
+        source.kind === "pool" ? source.environmentId : "",
+        viewerId,
+      ),
+    }) > 0
+  );
 }
 
 /**
@@ -420,6 +438,30 @@ function noteServerSwitched(
     );
 }
 
+export const MCP_ITEM_SAVE_FAILED = "Couldn't save these settings.";
+
+export function useMcpServerItemPut(options: {
+  readonly errorMessage: string | null;
+  readonly takeOrigin: (() => EnvironmentCloud | null) | undefined;
+}) {
+  const queries = useQueryClient();
+  return useEnvironmentCloudMutation({
+    method: "environment.configuration.items.put",
+    mutationKey: environmentMutationKeys.configurationItemsPut(),
+    ...options,
+    invalidateMethods: [],
+    onSuccess: ({ outcome, movedTo }, request) => {
+      noteItemSaved(queries, request, movedTo);
+      void refreshReadsAfterItemWrite(
+        queries,
+        request.environmentId,
+        outcome === "saved",
+        MCP_SERVER_READS,
+      );
+    },
+  });
+}
+
 /**
  * A server's removal (`delete`), its Enabled switch (`setEnabled`), and its
  * item (`putItem`: the per-provider and per-tool switches).
@@ -430,13 +472,6 @@ export function useConfigurationMcpServerMutations() {
   // list, including readers mounted under another host scope.
   const reread = (environmentId: string): void =>
     invalidateConfigurationReads(queries, environmentId, MCP_SERVER_READS);
-  const rereadAfterItemWrite = (environmentId: string, stored: boolean): void =>
-    void refreshReadsAfterItemWrite(
-      queries,
-      environmentId,
-      stored,
-      MCP_SERVER_READS,
-    );
   const remove = useEnvironmentCloudMutation({
     method: "environment.configuration.mcpServers.delete",
     mutationKey: environmentMutationKeys.configurationMcpServersDelete(),
@@ -444,15 +479,9 @@ export function useConfigurationMcpServerMutations() {
     invalidateMethods: [],
     onSuccess: (_result, request) => reread(request.environmentId),
   });
-  const putItem = useEnvironmentCloudMutation({
-    method: "environment.configuration.items.put",
-    mutationKey: environmentMutationKeys.configurationItemsPut(),
-    errorMessage: "Couldn't save these settings.",
-    invalidateMethods: [],
-    onSuccess: ({ outcome, movedTo }, request) => {
-      noteItemSaved(queries, request, movedTo);
-      rereadAfterItemWrite(request.environmentId, outcome === "saved");
-    },
+  const putItem = useMcpServerItemPut({
+    errorMessage: MCP_ITEM_SAVE_FAILED,
+    takeOrigin: undefined,
   });
   const setEnabled = useEnvironmentCloudMutation({
     method: "environment.configuration.mcpServers.setEnabled",

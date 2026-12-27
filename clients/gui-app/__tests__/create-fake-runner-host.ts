@@ -317,6 +317,7 @@ export function createFakeRunnerHost(
     respondLinkLogin: () => Promise.resolve({ kind: "network-error" as const }),
     linkCodeScanner: null,
     linkLoginDeepLinks: null,
+    webhookLinks: null,
     deviceDescriber: null,
     updateHostVersionPolicy: () =>
       Promise.resolve({ kind: "network-error" as const }),
@@ -336,15 +337,17 @@ export function createFakeRunnerHost(
     listSandboxes: () =>
       Promise.resolve({ kind: "network-error" as const, detail: "fake" }),
     listEnvironments: () => Promise.resolve({ kind: "unauthorized" as const }),
-    getTeamChatAutoArchive: () =>
-      Promise.resolve({ kind: "unauthorized" as const }),
-    setTeamChatAutoArchive: () =>
-      Promise.resolve({ kind: "unauthorized" as const }),
     saveAutoPolicy: () => Promise.resolve({ kind: "unauthorized" as const }),
     attachTaskEnvironment: () =>
       Promise.resolve({ kind: "unauthorized" as const }),
-    botConnectorSettings: () =>
-      Promise.resolve({ kind: "unauthorized" as const }),
+    // A server that puts no bots into Discord servers has no such list, and
+    // the Connectors page asks each server for it.
+    botConnectorSettings: (_token, request) =>
+      Promise.resolve(
+        request.op === "discord.servers"
+          ? { kind: "ok", answer: { op: request.op, discord: null } }
+          : { kind: "unauthorized" },
+      ),
     taskMove: () => Promise.resolve({ kind: "unavailable" as const }),
     skillsRequest: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCost: () => Promise.resolve({ kind: "unauthorized" as const }),
@@ -393,6 +396,8 @@ export function createFakeRunnerHost(
     connectorReturnScheme: null,
     connectorReturnStore: null,
     onConnectorReturn: () => ({ dispose: () => undefined }),
+    onConnectorLink: () => ({ dispose: () => undefined }),
+    onConnectorAppLink: () => ({ dispose: () => undefined }),
     deviceFlow: { start: () => Promise.resolve(null) },
     secureStorage: {
       get: () => Promise.resolve(null),

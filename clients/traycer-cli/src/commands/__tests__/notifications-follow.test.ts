@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cliCredentialsPath } from "@traycer/protocol/config/paths";
@@ -10,6 +10,7 @@ import {
   notificationRow,
   TITLES,
 } from "../../internal/__tests__/notification-row-test-support";
+import { disposeAndRemoveCredentialsDirectory } from "../../internal/__tests__/credentials-reserve-test-support";
 import { CLI_ERROR_CODES as CODES, cliError } from "../../runner/errors";
 import { createOutput } from "../../runner/output";
 import type { CommandContext } from "../../runner/runner";
@@ -257,8 +258,9 @@ afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
-  await rm(fake.home, { recursive: true, force: true });
+  const dir = fake.home;
   fake.home = "";
+  await disposeAndRemoveCredentialsDirectory(dir, []);
 });
 
 describe("notifications follow", () => {
@@ -285,6 +287,39 @@ describe("notifications follow", () => {
     await fake.next("record");
     expect(printedIds()).toBe("cde");
     await expect(run.stop()).resolves.toMatchObject({ exitCode: 0 });
+  });
+
+  it("prints a bot.service row and keeps following", async () => {
+    vi.stubEnv("TRAYCER_SHELL_ID", "shell-1");
+    const run = follow(OPTS);
+    const feed = await nextFeed();
+    send(feed, "");
+    snapshot(feed, [
+      notificationRow(
+        "s",
+        {
+          kind: "bot.service",
+          severity: "needs_action",
+          outcome: null,
+          resolvedAt: null,
+          payload: {
+            kind: "bot_service",
+            epicId: "task-1",
+            chatId: "s",
+            chatTitle: "Triage bot",
+            taskTitle: "Checkout flow",
+            service: "slack",
+            cause: "credits",
+            account: null,
+          },
+        },
+        TITLES,
+      ),
+    ]);
+
+    const printed = fake.next("write").then(() => "printed");
+    await expect(Promise.race([run.done, printed])).resolves.toBe("printed");
+    expect(printedIds()).toBe("s");
   });
 
   it("ends on a line stdout could not take, without recording it or the ones behind it", async () => {

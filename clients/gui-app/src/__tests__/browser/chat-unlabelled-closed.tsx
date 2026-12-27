@@ -1,4 +1,52 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useMobileHeaderStore } from "@/stores/layout/mobile-header-store";
+import { createPersistentMemoryHistory } from "@/lib/persistent-history";
+import {
+  EpicSurfaceRoute,
+  OnActiveEpicSurface,
+} from "@/components/epic-tabs/epic-surface-route";
+import { EpicSurfaceActiveContext } from "@/components/epic-tabs/epic-surface-route-context";
+import { FirstLanding } from "@/components/epic-canvas/first-landing";
+import { CommandPaletteRouterContext } from "@/components/command-palette/command-palette-context";
+import { epicPathname } from "@/lib/routes";
+import { routerAdapterFor } from "@/lib/keybindings/router-adapter";
+import { setPhoneLayoutOnly } from "@/lib/mobile-app";
+import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
+import {
+  legacyProfile,
+  providerState,
+} from "@/components/providers/__tests__/profile-pin-fixtures";
+import { EpicSidebarColumn } from "@/components/epic-canvas/sidebar/epic-sidebar-column";
+import { BrowserSessionsProvider } from "@/components/epic-canvas/renderers/browser-sessions-provider";
+import { useEpicRouteSynchronization } from "@/components/epic-canvas/hooks/use-epic-route-synchronization";
+import { EpicShell } from "@/components/epic-canvas/epic-shell";
+import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
+import { RootDndProvider } from "@/components/epic-canvas/dnd/root-dnd-provider";
+import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useTabsStore } from "@/stores/tabs/store";
+import { EpicSessionHostClientContext } from "@/lib/registries/epic-session-registry";
+import {
+  createFixtureSessionHostClient,
+  fixtureTreeSlice,
+} from "./chat-tree-fixture-session";
+import { CHAT_SET_ASIDE_CODE } from "@traycer/protocol/host/agent/gui/subscribe";
+import type { RestoreResultEntry } from "@traycer/protocol/persistence/epic/checkpoint-manifests";
+import { chatViewPersistenceIdentity } from "@/stores/chats/chat-tab-persistence-key";
+import { saveChatTabState } from "@/stores/chats/chat-tab-state-cache";
+import { protectOwnedStartupText } from "@/lib/composer/protect-owned-startup-text";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import {
+  readComposerDraftSnapshot,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
+import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
+import {
+  keepStartupKeys,
+  protectStartupKeys,
+  bindStartupKeysToChat,
+  bindStartupKeysToAccount,
+} from "@/lib/composer/startup-keys";
+import { useLayoutEffect, useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -22,7 +70,11 @@ import type {
   ChatPublicationFact,
   ChatRoleFact,
 } from "@traycer/protocol/host/agent/gui/chat-subscribe-access-publication";
-import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  recordNegotiatedHostManifest,
+  recordNegotiatedHostMethods,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { agentGuiListHarnessesV100 } from "@traycer/protocol/host/agent/gui/contracts";
 import { ChatTile } from "@/components/epic-canvas/renderers/chat-tile";
 import { Toaster } from "@/components/ui/sonner";
 import { noteChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
@@ -41,11 +93,13 @@ import {
   getOpenEpicRegistry,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
-import { hostQueryKeys } from "@/lib/query-keys";
+import { registerHostPickerDirectory } from "@/hooks/host/use-host-picker-list";
+import { hostQueryKeys, uiQueryKeys } from "@/lib/query-keys";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
+import { parseChatModelLook } from "@/stores/epics/canvas/tile-schema/chat-model-look";
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import "@/lib/theme-applier";
@@ -85,19 +139,113 @@ interface UnlabelledClosedDriver {
   /** The same computer offers the migration's methods. */
   readonly runsCurrent: () => void;
   readonly sent: () => ReadonlyArray<string>;
+  /** The host's answer to an undo of this chat's edits. */
+  readonly restoreCompleted: (
+    results: ReadonlyArray<RestoreResultEntry>,
+  ) => void;
 }
 
 declare global {
   interface Window {
+    __answerRecords?: (empty: boolean) => void;
+    __taskReady?: () => void;
+    __mountTask?: () => void;
+    __activateHistoryTask?: (active: boolean) => void;
+    __counts?: () => number[];
+    __giveHandle?: () => void;
+    __rejectSave?: () => () => (string | number | null)[];
+    __allowSave?: () => void;
+    __readSaved?: () => string;
+    __botListReady?: () => void;
+    __cancelOpen?: () => void;
+    __restoreChat?: {
+      stop: () => void;
+      arrive: () => void;
+      directory: () => void;
+      folders: () => void;
+      models: () => void;
+      present: () => void;
+      bindings: () => void;
+      refuse: () => void;
+      fatal: () => void;
+      claim: () => void;
+      saved: () => string;
+      actions: () => string;
+    };
     __unlabelledClosed?: UnlabelledClosedDriver;
   }
 }
 
-const EPIC_ID = "epic-unlabelled-closed";
-const CHAT_ID = "chat-unlabelled-closed";
+const options = new URLSearchParams(location.search);
 const OWNER_ID = "owner-unlabelled-closed";
+const EPIC_ID = options.has("fixed")
+  ? assistantTaskIdFor(OWNER_ID)
+  : "epic-unlabelled-closed";
+const CHAT_ID = "chat-unlabelled-closed";
+
 const HOST_ID = "host-unlabelled-closed";
 
+const holdReads = new URLSearchParams(location.search).has("holdReads");
+const directory = Promise.withResolvers<void>();
+const bindings = Promise.withResolvers<void>();
+const folders = Promise.withResolvers<void>();
+const models = Promise.withResolvers<void>();
+
+const restoring = options.has("restore");
+const copy = options.has("copy");
+let claim = () => {};
+if (options.has("typed")) {
+  keepStartupKeys(window);
+  bindStartupKeysToAccount(OWNER_ID);
+  const tile = {
+    epicId: EPIC_ID,
+    chatId: CHAT_ID,
+    viewTabId: "tab-unlabelled-closed",
+    tileInstanceId: "inst-unlabelled-closed",
+  };
+  bindStartupKeysToChat({
+    ...tile,
+    hostId: HOST_ID,
+    localDraftOwnerUserId: OWNER_ID,
+  });
+  window.__rejectSave = () => {
+    const saved: string[] = [];
+    let retries = 0;
+    protectStartupKeys(tile, {
+      hostId: HOST_ID,
+      userId: OWNER_ID,
+      canSave: () => true,
+      save: (text) => {
+        saved.push(text);
+        return () => {
+          retries++;
+          return true;
+        };
+      },
+    });
+    return () => [
+      useEpicCanvasStore.getState().canvasByTabId[tile.viewTabId]
+        ?.activePaneId ?? null,
+      retries,
+      ...saved,
+    ];
+  };
+  let claimed = !options.has("holdClaim");
+  function install() {
+    protectOwnedStartupText(
+      { tile, hostId: HOST_ID, userId: OWNER_ID },
+      () => claimed,
+    );
+  }
+  if (!options.has("foreign")) install();
+  claim = () => {
+    claimed = true;
+    install();
+  };
+}
+
+const PROFILE_ID = options.has("personal") ? "personal-account" : null;
+const actions: unknown[] = [];
 const sentFrames: string[] = [];
 /** When the transcript's message was written. */
 const SENT_AT = Date.UTC(2026, 11, 4, 9, 30);
@@ -134,6 +282,30 @@ function emitAccessState(next: {
 }
 
 function sendSnapshot(callbacks: ChatStreamCallbacks): void {
+  if (options.has("caret")) {
+    useComposerDraftStore.getState().setSnapshot(
+      { epicId: EPIC_ID, chatId: CHAT_ID },
+      {
+        type: "doc",
+        content: [
+          { type: "paragraph", content: [{ type: "text", text: "abcd" }] },
+        ],
+      },
+      { from: 3, to: 3 },
+    );
+  }
+  if (options.has("foreign")) {
+    const tile = { epicId: EPIC_ID, chatId: CHAT_ID };
+    useComposerDraftStore.setState({
+      drafts: {
+        [chatDraftKey(tile)]: {
+          ...readComposerDraftSnapshot(tile),
+          origin: "replica",
+          ownerHostId: "another-host",
+        },
+      },
+    });
+  }
   callbacks.onConnectionStatus("open", null, null, null);
   callbacks.onSnapshot({
     kind: "snapshot",
@@ -145,51 +317,66 @@ function sendSnapshot(callbacks: ChatStreamCallbacks): void {
       chat: {
         id: CHAT_ID,
         parentId: null,
-        userId: OWNER_ID,
+        userId: copy ? "another-owner" : OWNER_ID,
         hostId: HOST_ID,
         title: "An older chat",
         createdAt: 1,
         updatedAt: 1,
         isTitleEditedByUser: false,
-        settings: {
-          ultracode: false,
-          harnessId: "claude",
-          model: "claude-sonnet-4-5",
-          permissionMode: "supervised",
-          reasoningEffort: null,
-          serviceTier: null,
-          agentMode: "regular",
-          profileId: null,
-        },
+        settings: options.has("missing")
+          ? null
+          : {
+              ultracode: options.has("ultracode"),
+              harnessId: "claude",
+              model: "claude-sonnet-4-5",
+              permissionMode: options.has("auto") ? "auto" : "supervised",
+              reasoningEffort: options.has("personal") ? "high" : null,
+              serviceTier: options.has("personal") ? "fast" : null,
+              agentMode: "regular",
+              profileId: PROFILE_ID,
+            },
         activeSessionChain: null,
         claudePendingWakes: [],
-        messages: [
-          {
-            role: "user",
-            messageId: "message-1",
-            sender: { type: "user", userId: OWNER_ID },
-            message: {
-              kind: "user",
-              content: {
-                type: "doc",
-                content: [
-                  {
-                    type: "paragraph",
-                    content: [{ type: "text", text: "An earlier message" }],
+        messages: options.has("empty")
+          ? []
+          : Array.from(
+              { length: options.has("long") ? 35 : 1 },
+              (_, index) => ({
+                role: "user" as const,
+                messageId: "message-" + String(index + 1),
+                sender: { type: "user" as const, userId: OWNER_ID },
+                message: {
+                  kind: "user" as const,
+                  content: {
+                    type: "doc",
+                    content: [
+                      {
+                        type: "paragraph",
+                        content: [
+                          {
+                            type: "text",
+                            text:
+                              options.has("long") && index !== 34
+                                ? "Earlier request " + String(index + 1)
+                                : "An earlier message",
+                          },
+                        ],
+                      },
+                    ],
                   },
-                ],
-              },
-              browserAnnotations: [],
-            },
-            timestamp: SENT_AT,
-            sessionAnchor: null,
-          },
-        ],
+                  browserAnnotations: [],
+                },
+                timestamp: SENT_AT + index,
+                sessionAnchor: null,
+              }),
+            ),
         events: [],
         archivedAt: null,
         pinnedUserProviderHandle: null,
       },
-      access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
+      access: copy
+        ? { role: "viewer", ownerUserId: "another-owner", canAct: false }
+        : { role: "owner", ownerUserId: OWNER_ID, canAct: true },
       chatRole: currentChatRole,
       accessVerdict: currentAccessVerdict,
       publication: currentPublication,
@@ -200,25 +387,35 @@ function sendSnapshot(callbacks: ChatStreamCallbacks): void {
       activeTurn: null,
       pendingApprovals: [],
       pendingInterviews: [],
-      worktreeBinding: {
-        entries: [
-          {
-            workspacePath: "/fixture/project",
-            mode: "local",
-            worktreePath: null,
-            repoIdentifier: null,
-            branch: "main",
-            isPrimary: true,
-            isImported: false,
-            setupState: "not_required",
-            setupTerminalSessionId: null,
-            setupExitCode: null,
-            setupFailedAt: null,
-            createdAt: 1,
-            ownedSubmodules: [],
+      worktreeBinding: options.has("inherit")
+        ? null
+        : {
+            entries: [
+              {
+                workspacePath: "/fixture/project",
+                mode: "local",
+                worktreePath: null,
+                repoIdentifier: null,
+                branch: "main",
+                isPrimary: true,
+                isImported: false,
+                setupState: "not_required",
+                setupTerminalSessionId: null,
+                setupExitCode: null,
+                setupFailedAt: null,
+                createdAt: 1,
+                ownedSubmodules: [],
+              },
+            ],
           },
-        ],
-      },
+      ...(options.has("folderless")
+        ? {
+            worktreeBinding: {
+              entries: [],
+              workspaceMode: "folderless" as const,
+            },
+          }
+        : {}),
       missingWorktreePaths: [],
       pendingFileEditApprovals: [],
       accumulatedFileChanges: [],
@@ -239,12 +436,52 @@ useAuthStore.setState({
   contextMetadata: { userId: OWNER_ID, username: "Owner" },
 });
 
+let sessions = 0;
 __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
+  sessions++;
   stream = callbacks;
-  setTimeout(() => sendSnapshot(callbacks), 0);
+  if (restoring) {
+    window.__restoreChat = {
+      actions: () => JSON.stringify(actions),
+      claim,
+      fatal: () =>
+        callbacks.onConnectionStatus(
+          "closed",
+          {
+            kind: "fatalError",
+            signInVerdict: null,
+            details: {
+              code: CHAT_SET_ASIDE_CODE,
+              reason: "Set aside",
+              incompatibleMethods: null,
+              upgradeGuidance: null,
+            },
+          },
+          null,
+          null,
+        ),
+      stop: () => callbacks.onConnectionStatus("closed", null, null, null),
+      arrive: () => sendSnapshot(callbacks),
+      directory: () => directory.resolve(),
+      folders: () => folders.resolve(),
+      models: () => models.resolve(),
+      present: () => present(),
+      bindings: () => bindings.resolve(),
+      refuse: () =>
+        setResult({
+          setAsideChatIds: [{ ownerUserId: OWNER_ID, chatId: CHAT_ID }],
+        }),
+      saved: () =>
+        JSON.stringify(
+          readComposerDraftSnapshot({ epicId: EPIC_ID, chatId: CHAT_ID })
+            .content,
+        ),
+    };
+  } else setTimeout(() => sendSnapshot(callbacks), 0);
   return {
     sendAction: (frame) => {
       sentFrames.push(frame.kind);
+      actions.push(frame);
     },
     sameTurnSteeringProtocolSupported: () => true,
     queuedWorktreeIntentProtocolSupported: () => true,
@@ -264,7 +501,7 @@ const SESSION = openStoreForTest({
   writeCommand: null,
 });
 handleHostIds.set(SESSION, HOST_ID);
-getOpenEpicRegistry().acquire(EPIC_ID, () => SESSION);
+if (!options.has("arm")) getOpenEpicRegistry().acquire(EPIC_ID, () => SESSION);
 
 const NO_REASON: ChatMigrationResult = {
   runId: 1,
@@ -298,7 +535,7 @@ function listChat(chatKind: "bot" | "thread" | null, revision: number): void {
     [
       {
         chatId: CHAT_ID,
-        ownerUserId: OWNER_ID,
+        ownerUserId: copy ? "another-owner" : OWNER_ID,
         originHostId: HOST_ID,
         title: "An older chat",
         isTitleEditedByUser: false,
@@ -324,10 +561,33 @@ function listChat(chatKind: "bot" | "thread" | null, revision: number): void {
     null,
   );
 }
-listChat(null, 1);
+const landing = options.has("landing");
+if (!landing) listChat(restoring ? "bot" : null, 1);
+if (restoring) {
+  emitAccessState({
+    chatRole: { kind: "bot" },
+    accessVerdict: copy
+      ? { kind: "refused", code: "read-only-pool" }
+      : { kind: "allowed" },
+    publication: { kind: "published" },
+  });
+  setResult({});
+}
 
 const CURRENT_METHODS = BRANCH_COMPUTER_METHODS;
-recordNegotiatedHostMethods(HOST_ID, CURRENT_METHODS);
+if (options.has("auto"))
+  recordNegotiatedHostManifest(
+    HOST_ID,
+    Object.fromEntries(
+      CURRENT_METHODS.map((method) => [
+        method,
+        method === "agent.gui.listHarnesses"
+          ? agentGuiListHarnessesV100.schemaVersion
+          : { major: 1, minor: 0 },
+      ]),
+    ),
+  );
+else recordNegotiatedHostMethods(HOST_ID, CURRENT_METHODS);
 useDesktopDialogStore.setState({ reportIssueAvailable: true });
 
 const HARNESS = guiHarnessOptionSchema.parse({
@@ -342,36 +602,109 @@ const HARNESS = guiHarnessOptionSchema.parse({
 const MODEL = guiAgentModelOptionSchema.parse({
   harnessId: "claude",
   slug: "claude-sonnet-4-5",
-  label: "Sonnet",
+  label: options.has("longLabel")
+    ? "Sonnet with an unusually long provider name and a long version number"
+    : "Sonnet",
   description: null,
   contextWindow: null,
   maxOutputTokens: null,
   defaultReasoningEffort: null,
-  supportedReasoningEfforts: [],
+  supportedReasoningEfforts: options.has("personal")
+    ? [{ id: "high", label: "High", description: null }]
+    : [],
   defaultServiceTier: null,
-  supportedServiceTiers: [],
-  metadata: {},
+  supportedServiceTiers: options.has("personal")
+    ? [{ id: "fast", label: "Fast", description: null }]
+    : [],
+  metadata: options.has("ultracode") ? { ultracodeOffered: true } : {},
+});
+
+/** What the tab kept of the pick, or its name alone as an earlier app did. */
+const MODEL_LABEL = parseChatModelLook({
+  key: JSON.stringify([
+    OWNER_ID,
+    OWNER_ID,
+    EPIC_ID,
+    "tab-unlabelled-closed",
+    "inst-unlabelled-closed",
+    CHAT_ID,
+    HOST_ID,
+    HOST_ID,
+    "claude",
+    PROFILE_ID,
+    MODEL.slug,
+  ]),
+  label: MODEL.label,
+  ...(options.has("personal") && !options.has("nameOnly")
+    ? {
+        model: {
+          ...MODEL,
+          ...(options.has("stale")
+            ? {
+                supportedReasoningEfforts: [
+                  { id: "high", label: "Highest", description: null },
+                ],
+              }
+            : {}),
+          // A row from before the chat's effort and speed were offered.
+          ...(options.has("olderRow")
+            ? {
+                defaultReasoningEffort: "low",
+                supportedReasoningEfforts: [
+                  { id: "low", label: "Low", description: null },
+                ],
+                supportedServiceTiers: [],
+              }
+            : {}),
+        },
+        account: {
+          profileId: "personal-account",
+          accentColor: null,
+          label: options.has("stale") ? "Old name" : "Work",
+        },
+      }
+    : {}),
 });
 
 const queryClient = createPageQueryClient();
 
-// The mock host never reports ready, so the composer's catalog reads stay
-// disabled; seed the rows they would fetch, for a model to send with.
-queryClient.setQueryData(
-  hostQueryKeys.method(HOST_ID, "agent.gui.listHarnesses", {}),
-  { harnesses: [HARNESS] },
-);
-queryClient.setQueryData(
-  hostQueryKeys.method(HOST_ID, "providers.list", { native: null }),
-  { providers: [], native: null },
-);
-queryClient.setQueryData(
-  hostQueryKeys.method(HOST_ID, "agent.gui.listModels", {
-    harnessId: "claude",
-    workingDirectory: null,
-  }),
-  { harnessId: "claude", models: [MODEL] },
-);
+const providers = {
+  providers: options.has("personal")
+    ? [
+        providerState({
+          providerId: "claude-code",
+          authStatus: "authenticated",
+          profiles: [
+            legacyProfile({
+              profileId: "personal-account",
+              label: "Work",
+              kind: "managed",
+              enabled: true,
+              authStatus: "authenticated",
+            }),
+          ],
+        }),
+      ]
+    : [],
+  native: null,
+};
+if (!holdReads) {
+  queryClient.setQueryData(
+    hostQueryKeys.method(HOST_ID, "agent.gui.listHarnesses", {}),
+    { harnesses: [HARNESS] },
+  );
+  queryClient.setQueryData(
+    hostQueryKeys.method(HOST_ID, "providers.list", { native: null }),
+    providers,
+  );
+}
+const modelKey = hostQueryKeys.method(HOST_ID, "agent.gui.listModels", {
+  ...(PROFILE_ID === null ? {} : { profileId: PROFILE_ID }),
+  harnessId: "claude",
+  workingDirectory: null,
+});
+const catalog = { harnessId: "claude" as const, models: [MODEL] };
+if (!holdReads) queryClient.setQueryData(modelKey, catalog);
 
 const runnerHost = new MockRunnerHost({
   signInUrl: "http://127.0.0.1:9/sign-in",
@@ -395,7 +728,67 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
   new MockHostMessenger<HostRpcRegistry>({
     registry,
     requestId: () => `chat-unlabelled-closed-${String(++requestCounter)}`,
-    handlers: {},
+    handlers: {
+      "agent.gui.listHarnesses": async () => {
+        if (holdReads) await models.promise;
+        return { harnesses: [HARNESS] };
+      },
+      "providers.list": async () => {
+        if (holdReads) await models.promise;
+        return providers;
+      },
+      "epic.updateChatRunSettings": () => {
+        actions.push("updateChatRunSettings");
+        return { updated: true };
+      },
+      "agent.gui.listModels": async ({ harnessId }) => {
+        if (holdReads) await models.promise;
+        return { ...catalog, harnessId };
+      },
+      "worktree.listBindingsForEpic": async () => {
+        if (options.has("inherit")) await bindings.promise;
+        return {
+          folderlessCwd: null,
+          rows: [
+            {
+              hostId: HOST_ID,
+              runningDir: "/fixture/project",
+              workspacePath: "/fixture/project",
+              worktreePath: null,
+              mode: "local",
+              isGitRepo: true,
+              repoIdentifier: null,
+              branch: null,
+              isPrimary: true,
+              isImported: false,
+              setupState: "not_required",
+              disabledReason: null,
+              sources: [],
+              isGitResolvePending: false,
+            },
+          ],
+        };
+      },
+      "worktree.listByWorkspacePaths": async () => {
+        if (holdReads) await folders.promise;
+        return {
+          workspaces: [
+            {
+              workspacePath: "/fixture/project",
+              isGitRepo: false,
+              repoIdentifier: null,
+              mainBranch: null,
+              worktrees: [],
+              scripts: null,
+              repoBranchPrefix: { status: "absent" as const },
+              resolvedAt: null,
+              presence: "present" as const,
+            },
+          ],
+          scriptsAtRefs: [],
+        };
+      },
+    },
   });
 
 /** Holds the page back until the host client can send a request. */
@@ -406,6 +799,16 @@ export function RequestContext(props: {
   const [ready, setReady] = useState(false);
   useEffect(() => {
     if (ready || binding === null) return;
+    if (holdReads) {
+      const id = registerHostPickerDirectory(binding.directory);
+      void queryClient.fetchQuery({
+        queryKey: uiQueryKeys.hostPicker(id),
+        queryFn: async () => {
+          await directory.promise;
+          return binding.directory.list();
+        },
+      });
+    }
     const unsubscribe = binding.hostClient.onChange(() => setReady(true));
     binding.hostClient.setRequestContext(
       createRendererContextFixture({ bearerToken: "fixture" }),
@@ -415,6 +818,394 @@ export function RequestContext(props: {
   return ready ? props.children : null;
 }
 
+let present = () => {};
+function RestoredPane(props: { readonly children: ReactNode }) {
+  const [visible, setVisible] = useState(!options.has("background"));
+  useLayoutEffect(() => {
+    present = () => setVisible(true);
+  }, []);
+  return (
+    <PaneVisibilityContext value={visible}>
+      <div className={visible ? "contents" : "hidden"}>{props.children}</div>
+    </PaneVisibilityContext>
+  );
+}
+
+if (options.has("saved")) {
+  saveChatTabState({
+    identity: chatViewPersistenceIdentity(
+      {
+        tileInstanceId: "inst-unlabelled-closed",
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        hostId: HOST_ID,
+      },
+      true,
+    ),
+    mode: "free-scrolling",
+    anchorMessageId: "message-10",
+    anchorRowKey: "message-10",
+    anchorIndex: 9,
+    offset: 0,
+  });
+}
+const tabId = "tab-unlabelled-closed";
+const node = {
+  id: CHAT_ID,
+  instanceId: "inst-unlabelled-closed",
+  type: "chat" as const,
+  name: "An older chat",
+  hostId: HOST_ID,
+
+  ...(options.has("known") && MODEL_LABEL !== null
+    ? { modelLabel: MODEL_LABEL }
+    : {}),
+};
+const tabs = [
+  ...Array.from({ length: options.has("overflow") ? 14 : 0 }, (_, n) => ({
+    ...node,
+    ...(options.has("fixed") && n === 0
+      ? { chatMark: { kind: "bot" as const, appearance: null } }
+      : {}),
+    id: "other-" + String(n),
+    instanceId: "i-" + String(n),
+    name: options.has("pair")
+      ? "The other open conversation with a very long name that exceeds the width of this tile"
+      : "Earlier conversation " + String(n),
+  })),
+  { ...node, chatMark: { kind: "bot" as const, appearance: null } },
+];
+if (options.has("shell")) {
+  window.__allowSave = () => claim();
+  window.__readSaved = () =>
+    JSON.stringify(
+      readComposerDraftSnapshot({ epicId: EPIC_ID, chatId: CHAT_ID }).content,
+    );
+
+  useEpicCanvasStore.setState({
+    tabsById: { [tabId]: { tabId, epicId: EPIC_ID, name: "Task" } },
+    openTabOrder: [tabId],
+    activeTabId: tabId,
+    canvasByTabId: {
+      [tabId]: {
+        root: {
+          kind: "pane",
+          id: "pane",
+          activationHistory: [node.instanceId],
+          previewTabId: null,
+          tabInstanceIds: tabs.map((t) => t.instanceId),
+          activeTabId: node.instanceId,
+        },
+        activePaneId: "pane",
+        tilesByInstanceId: Object.fromEntries(
+          tabs.map((t) => [t.instanceId, t]),
+        ),
+        sizesByGroupId: {},
+      },
+    },
+  });
+  const task = { kind: "epic" as const, id: tabId };
+  useTabsStore.getState().ensurePresent(task);
+  useTabsStore.getState().focusRef(task);
+  window.__counts = () => [sessions, requestCounter];
+  if (options.has("widePhone")) {
+    setPhoneLayoutOnly(true);
+    if (options.has("pair"))
+      useEpicCanvasStore.setState({
+        mobileSecondaryTileByTabId: {
+          [tabId]: { instanceId: "i-0", transient: false },
+        },
+      });
+  }
+  const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+  const fixed = options.has("fixed");
+  if (canvas?.root?.kind === "pane" && (fixed || options.has("split"))) {
+    const root = canvas.root;
+    const single = options.has("single");
+    const first = {
+      ...root,
+      id: "other",
+      ...(fixed ? { fixed: true as const } : {}),
+      activeTabId: "i-0",
+      activationHistory: ["i-0"],
+      tabInstanceIds: ["i-0"],
+    };
+    useEpicCanvasStore.setState({
+      canvasByTabId: {
+        [tabId]: {
+          ...canvas,
+          root: single
+            ? { ...root, fixed: true, tabInstanceIds: [node.instanceId] }
+            : {
+                kind: "group",
+                id: "g",
+                direction: "horizontal",
+                children: [
+                  first,
+                  { ...root, tabInstanceIds: root.tabInstanceIds.slice(1) },
+                ],
+              },
+          sizesByGroupId: single ? {} : { g: [0.33, 0.67] },
+        },
+      },
+    });
+    if (fixed)
+      useTabsStore.setState({
+        items: [
+          {
+            kind: "split",
+            id: "side",
+            left: { kind: "tab", ref: task },
+            right: { kind: "tab", ref: { kind: "epic", id: "another-task" } },
+            focusedSide: "left",
+            routeBackingSide: "left",
+            leftRatio: 0.5,
+          },
+        ],
+        activeItemId: "side",
+      });
+  }
+  if (landing) {
+    if (options.has("rail")) {
+      const rail = document.createElement("div");
+      rail.dataset.tabId = tabId;
+      rail.dataset.testid = "landing-rail";
+      document.body.append(rail);
+      useMobileHeaderStore.getState().setRailSlot(rail);
+    }
+    useEpicCanvasStore.setState({ canvasByTabId: {} });
+    if (options.has("seed") || options.has("closed"))
+      useEpicCanvasStore.getState().ensureEmptyPaneInTab(tabId);
+    if (options.has("closed"))
+      useEpicCanvasStore.getState().retireSeededOpenerPane(tabId);
+    SESSION.store.setState({
+      chatRecordListAuthoritative: false,
+      chatRecordListReaders: 1,
+    });
+    window.__answerRecords = (empty) => {
+      if (options.has("reload")) {
+        SESSION.store.setState({
+          snapshotLoaded: false,
+          reloading: true,
+          permissionRole: "editor",
+        });
+        return;
+      }
+      if (options.has("projected")) {
+        listChat("bot", 1);
+        SESSION.store.setState({
+          chatRecordListFailed: true,
+          lastFocusedArtifactId: CHAT_ID,
+          chatRecordListReaders: 0,
+          chatRecordListAuthoritative: false,
+        });
+        return;
+      }
+      if (options.has("failed")) {
+        SESSION.store.setState({
+          chatRecordListFailed: true,
+          chatRecordListReaders: 0,
+        });
+        return;
+      }
+      // Applying records rebuilds the fixture replica's tree. Its worker
+      // has no artifact host, so keep the supplied whole-tree snapshot.
+      const { tree, artifacts } = SESSION.store.getState();
+      if (!empty) listChat("bot", 1);
+      if (options.has("filledTree"))
+        SESSION.store.setState({ tree, artifacts });
+      SESSION.store.setState({ chatRecordListAuthoritative: true });
+    };
+  }
+  SESSION.store.setState({ snapshotLoaded: false });
+  window.__taskReady = () => SESSION.store.setState({ snapshotLoaded: true });
+  if (options.has("panel")) {
+    // The selected chat's record lets the editor open before the complete
+    // task listing. The snapshot already answers for whole-tree artifacts.
+    recordNegotiatedHostMethods(HOST_ID, [
+      ...CURRENT_METHODS,
+      "epic.listChatRecords",
+      "epic.listCloudChats",
+    ]);
+    SESSION.store.setState({
+      chatRecordListAuthoritative: false,
+      artifactRecordMode: {
+        pair: "state1",
+        authorityEpoch: "epoch",
+        replicaGeneration: 1,
+        cycle: 1,
+      },
+    });
+    if (options.has("filledTree")) {
+      const plan = {
+        id: "plan",
+        kind: "spec",
+        title: "Rollout plan",
+        layout: "file",
+        folderName: "plan",
+        parentId: null,
+        artifactRoomId: "plan-room",
+        createdAt: 1,
+        updatedAt: 1,
+        status: null,
+        createdManually: false,
+      } as const;
+      SESSION.store.setState({
+        artifacts: { allIds: [plan.id], byId: { plan } },
+        tree: fixtureTreeSlice([{ ...plan, type: plan.kind }]),
+      });
+    }
+    window.__botListReady = () =>
+      SESSION.store.setState({ chatRecordListAuthoritative: true });
+  }
+}
+function LandingRoute() {
+  const focusPaneId = useEpicCanvasStore((state) =>
+    options.has("closed")
+      ? (state.canvasByTabId[tabId]?.activePaneId ?? undefined)
+      : undefined,
+  );
+  useEpicRouteSynchronization({
+    epicId: EPIC_ID,
+    tabId,
+    focusedAt: undefined,
+    focusArtifactId: undefined,
+    focusAgentPublicId: undefined,
+    focusThreadId: undefined,
+    focusPaneId,
+    focusTileInstanceId: undefined,
+  });
+  return null;
+}
+
+const warmRoute = Promise.withResolvers<void>();
+
+function LandingShell({
+  active,
+  ready,
+}: {
+  readonly active: boolean;
+  readonly ready: boolean;
+}) {
+  const task = (
+    <FirstLanding epicId={EPIC_ID} tabId={tabId}>
+      <EpicShell epicId={EPIC_ID} tabId={tabId} />
+      {ready ? (
+        <OnActiveEpicSurface>
+          <LandingRoute />
+        </OnActiveEpicSurface>
+      ) : null}
+    </FirstLanding>
+  );
+  if (options.has("warm"))
+    return (
+      <EpicSurfaceRoute epicId={EPIC_ID} tabId={tabId}>
+        {task}
+      </EpicSurfaceRoute>
+    );
+  return (
+    <EpicSurfaceActiveContext value={active}>{task}</EpicSurfaceActiveContext>
+  );
+}
+
+function FirstTask() {
+  const [client] = useState(() =>
+    createFixtureSessionHostClient({
+      queryClient,
+      requestId: () => "first-chat",
+      bearerToken: "fixture",
+      handlers: options.has("panel")
+        ? { "epic.listCloudChats": () => ({ chats: [] }) }
+        : {},
+    }),
+  );
+  const [open, setOpen] = useState(
+    !options.has("firstOpen") && !options.has("arm"),
+  );
+  const [ready, giveHandle] = useState(!options.has("arm"));
+  const [active, activate] = useState(!options.has("history"));
+  useLayoutEffect(() => {
+    window.__mountTask = () => setOpen(true);
+    window.__activateHistoryTask = options.has("warm")
+      ? (ownRoute) => {
+          if (ownRoute) warmRoute.resolve();
+          else void router.navigate({ to: "/" });
+        }
+      : activate;
+    window.__giveHandle = () => {
+      getOpenEpicRegistry().acquire(EPIC_ID, () => SESSION);
+      giveHandle(true);
+    };
+  }, []);
+  const [cancelled, cancel] = useState(false);
+  useEffect(() => {
+    if (!options.has("panel")) return;
+    window.__cancelOpen = () => cancel(true);
+    return () => {
+      window.__cancelOpen = undefined;
+    };
+  }, []);
+  if (!open)
+    return (
+      <button
+        className="mt-32"
+        type="button"
+        onClick={() => {
+          setOpen(true);
+          if (options.has("warm"))
+            void router.navigate({
+              href: epicPathname({ epicId: EPIC_ID, tabId }),
+            });
+        }}
+      >
+        Open task
+      </button>
+    );
+  return (
+    <EpicSessionContext value={ready ? SESSION : null}>
+      <EpicSessionHostClientContext value={client}>
+        <EpicViewTabContext value={tabId}>
+          <RootDndProvider>
+            <div className="task-ground-scope canvas-token-scope flex h-safe-dvh w-full">
+              {options.has("panel") ? (
+                <BrowserSessionsProvider epicId={EPIC_ID}>
+                  <EpicSidebarColumn
+                    epicId={EPIC_ID}
+                    tabId={tabId}
+                    side="left"
+                  />
+                </BrowserSessionsProvider>
+              ) : null}
+              {landing ? (
+                <LandingShell active={active} ready={ready} />
+              ) : (
+                !cancelled && <EpicShell epicId={EPIC_ID} tabId={tabId} />
+              )}
+              <StableTileSurfaceHost
+                renderRecordBody={({ identity }) =>
+                  !landing && identity.instanceId !== node.instanceId ? (
+                    <div>Other pane</div>
+                  ) : (
+                    <ChatTile
+                      node={
+                        landing
+                          ? { ...node, instanceId: identity.instanceId }
+                          : node
+                      }
+                      viewTabId={tabId}
+                      tileId="pane"
+                      isActive
+                    />
+                  )
+                }
+              />
+            </div>
+          </RootDndProvider>
+        </EpicViewTabContext>
+      </EpicSessionHostClientContext>
+    </EpicSessionContext>
+  );
+}
 const container = document.querySelector("#root");
 if (container === null) throw new Error("probe root missing");
 const rootRoute = createRootRoute({
@@ -435,20 +1226,24 @@ const rootRoute = createRootRoute({
                 <TooltipProvider>
                   <EpicSessionContext value={SESSION}>
                     <TabHostProvider hostId={HOST_ID}>
-                      <div className="flex h-safe-dvh w-full flex-col bg-canvas text-foreground">
-                        <ChatTile
-                          node={{
-                            id: CHAT_ID,
-                            instanceId: "inst-unlabelled-closed",
-                            type: "chat",
-                            name: "An older chat",
-                            hostId: HOST_ID,
-                          }}
-                          viewTabId="tab-unlabelled-closed"
-                          tileId="pane-unlabelled-closed"
-                          isActive
-                        />
-                      </div>
+                      {options.has("shell") ? (
+                        <CommandPaletteRouterContext
+                          value={routerAdapterFor(router)}
+                        >
+                          <FirstTask />
+                        </CommandPaletteRouterContext>
+                      ) : (
+                        <RestoredPane>
+                          <div className="relative flex h-safe-dvh w-full flex-col bg-canvas text-foreground">
+                            <ChatTile
+                              node={node}
+                              viewTabId="tab-unlabelled-closed"
+                              tileId="pane-unlabelled-closed"
+                              isActive
+                            />
+                          </div>
+                        </RestoredPane>
+                      )}
                       <Toaster />
                     </TabHostProvider>
                   </EpicSessionContext>
@@ -466,9 +1261,16 @@ const indexRoute = createRoute({
   path: "/",
   component: () => null,
 });
+const taskRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/epics/$epicId/$tabId",
+  loader: () => warmRoute.promise,
+});
 const router = createRouter({
-  routeTree: rootRoute.addChildren([indexRoute]),
-  history: createMemoryHistory({ initialEntries: ["/"] }),
+  routeTree: rootRoute.addChildren([indexRoute, taskRoute]),
+  history: landing
+    ? createPersistentMemoryHistory("/", null)
+    : createMemoryHistory({ initialEntries: ["/"] }),
 });
 createRoot(container).render(<RouterProvider router={router} />);
 
@@ -535,4 +1337,15 @@ window.__unlabelledClosed = {
     });
   },
   sent: () => [...sentFrames],
+  restoreCompleted: (results) => {
+    stream?.onRestoreCompleted({
+      kind: "restoreCompleted",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      checkpointId: "checkpoint-1",
+      finishedAt: SENT_AT,
+      results: [...results],
+    });
+  },
 };

@@ -69,7 +69,7 @@ const AREA_DESCRIPTIONS: Readonly<Record<SurfaceGroupId, string>> = {
 
 const AREA_DETAILS: Readonly<Record<SurfaceGroupId, string>> = {
   // A narrow list wraps this, and not between "tabs" and "sit".
-  topBar: "Where tabs\u00a0sit, Home tab",
+  topBar: "Where tabs\u00a0sit",
   sidebar: "Side, panels, their order",
   chat: "Width, minimap, message details",
   agent: "When a bot’s message stands out",

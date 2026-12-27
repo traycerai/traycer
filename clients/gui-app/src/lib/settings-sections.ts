@@ -154,7 +154,7 @@ export interface SettingsSection {
 // keeps those pages working, not a restriction on reaching them.)
 
 /** The `appearance` page's name, wherever the app says it. */
-export const CUSTOMIZATION_LABEL = "Customization";
+export const APPEARANCE_LABEL = "Appearance";
 
 /**
  * Order is meaningful twice over: it drives the leader-digit shortcuts
@@ -202,7 +202,7 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
   },
   {
     id: "appearance",
-    label: CUSTOMIZATION_LABEL,
+    label: APPEARANCE_LABEL,
     icon: Palette,
     group: "app",
   },
@@ -248,7 +248,7 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
     group: "app",
   },
   // Not offered in navigation (`RETIRED_SETTINGS_SECTION_IDS`): where the
-  // app's own chrome sits is the Layout tab of Customization, and its
+  // app's own chrome sits is the Layout tab of Appearance, and its
   // route opens that tab.
   {
     id: "layout",
@@ -572,7 +572,7 @@ export const DEV_ONLY_SETTINGS_SECTION_IDS: ReadonlySet<SettingsSectionId> =
  * Notifications went with notification
  * hooks, the last thing it held; which kinds interrupt is set on Alerts.
  * A host's Diagnostics is a tab of each host on Hosts, and Layout is a tab of
- * Customization.
+ * Appearance.
  */
 const RETIRED_SETTINGS_SECTION_IDS: ReadonlySet<SettingsSectionId> = new Set([
   "machine-setup",

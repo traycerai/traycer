@@ -250,14 +250,24 @@ vi.mock("@/hooks/environment/use-environment-list-query", async () => {
   const { useEffect } = await import("react");
   return {
     useEnvironmentListQuery: (
-      enabled: boolean | "personal" | "history" | "at-once",
+      enabled:
+        | boolean
+        | "personal"
+        | "history"
+        | "at-once"
+        | "personal-at-once"
+        | "on-mount"
+        | "personal-on-mount"
+        | "while-open",
     ) => {
+      // A different mount or recovery policy can leave the same reader on.
+      const on = enabled !== false;
       useEffect(() => {
-        if (enabled === false) return undefined;
+        if (!on) return undefined;
         return () => {
           teamList.switchedOff += 1;
         };
-      }, [enabled]);
+      }, [on]);
       return {
         data: support.environmentListTestState.data,
         error: null,

@@ -23,13 +23,13 @@ afterEach(() => {
 describe("<AppErrorScreen />", () => {
   it("renders the recovery card with both actions and the error detail", () => {
     const onRefresh = vi.fn();
-    const onReturnHome = vi.fn();
+    const onReturnToStart = vi.fn();
     render(
       <AppErrorScreen
         error={new Error("Cannot subscribe with a closed WsStreamClient.")}
         capture={null}
         onRefresh={onRefresh}
-        onReturnHome={onReturnHome}
+        onReturnToStart={onReturnToStart}
       />,
     );
 
@@ -41,10 +41,12 @@ describe("<AppErrorScreen />", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /refresh window/i }));
     expect(onRefresh).toHaveBeenCalledTimes(1);
-    expect(onReturnHome).not.toHaveBeenCalled();
+    expect(onReturnToStart).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole("button", { name: /return to home/i }));
-    expect(onReturnHome).toHaveBeenCalledTimes(1);
+    fireEvent.click(
+      screen.getByRole("button", { name: /return to start page/i }),
+    );
+    expect(onReturnToStart).toHaveBeenCalledTimes(1);
     expect(onRefresh).toHaveBeenCalledTimes(1);
   });
 
@@ -60,7 +62,7 @@ describe("<AppErrorScreen />", () => {
             error={new Error("render failed")}
             capture={null}
             onRefresh={onRefresh}
-            onReturnHome={() => undefined}
+            onReturnToStart={() => undefined}
           />
         </WindowReloadProvider>
       </RunnerHostProvider>,
@@ -96,7 +98,7 @@ describe("<AppErrorScreen />", () => {
             error={new Error("render failed")}
             capture={null}
             onRefresh={onRefresh}
-            onReturnHome={() => undefined}
+            onReturnToStart={() => undefined}
           />
         </WindowReloadProvider>
       </RunnerHostProvider>,
@@ -116,7 +118,7 @@ describe("<AppErrorScreen />", () => {
         error={null}
         capture={null}
         onRefresh={() => undefined}
-        onReturnHome={() => undefined}
+        onReturnToStart={() => undefined}
       />,
     );
 
@@ -125,7 +127,7 @@ describe("<AppErrorScreen />", () => {
       screen.getByRole("button", { name: /refresh window/i }),
     ).toBeTruthy();
     expect(
-      screen.getByRole("button", { name: /return to home/i }),
+      screen.getByRole("button", { name: /return to start page/i }),
     ).toBeTruthy();
   });
 
@@ -135,7 +137,7 @@ describe("<AppErrorScreen />", () => {
         error={new Error("x".repeat(500))}
         capture={null}
         onRefresh={() => undefined}
-        onReturnHome={() => undefined}
+        onReturnToStart={() => undefined}
       />,
     );
 
@@ -160,7 +162,7 @@ describe("<AppErrorScreen />", () => {
         error={error}
         capture={capture}
         onRefresh={() => undefined}
-        onReturnHome={() => undefined}
+        onReturnToStart={() => undefined}
       />,
     );
 

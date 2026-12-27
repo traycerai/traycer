@@ -11,6 +11,7 @@ import {
 } from "./desktop-state-test-bridge";
 
 const MIRROR_KEY = "traycer-gui-app:composer-mirror-line-seen";
+const BOT_CONFIRMS_KEY = "traycer-gui-app:bot-rules-list-hidden";
 const FOLDERS_KEY = "traycer-gui-app:workspace-folders";
 const NUDGE_KEY = "traycer-gui-app:share-on-x-nudge";
 const ANNOUNCEMENTS_KEY = "traycer-gui-app:feature-announcements";
@@ -176,6 +177,31 @@ describe("named preference operations across windows", () => {
     expect(marks).toHaveLength(500);
     expect(marks).toContain("viewer\u0000a");
     expect(marks).toContain("viewer\u0000b");
+  });
+
+  it("a window takes back a skipped bot question another window chose, and keeps the other one", async () => {
+    const main = await createMain();
+    // What a build before the two choices left behind.
+    await seed(main, BOT_CONFIRMS_KEY, {
+      version: 1,
+      state: { seen: { "viewer\u0000archive-and-delete": 1 } },
+    });
+    await openWindow(main, "window-1");
+    const first = await import("@/stores/task-bots/bot-rules-list-store");
+    await openWindow(main, "window-2");
+    const second = await import("@/stores/task-bots/bot-rules-list-store");
+
+    first.setBotConfirmSkipped("viewer", "archive", true);
+    first.setBotConfirmSkipped("viewer", "delete", true);
+    await settle();
+    expect(second.botConfirmSkipped("viewer", "archive")).toBe(true);
+    second.setBotConfirmSkipped("viewer", "archive", false);
+    await settle();
+
+    expect(first.botConfirmSkipped("viewer", "archive")).toBe(false);
+    expect(first.botConfirmSkipped("viewer", "delete")).toBe(true);
+    const state = await reopenedState(main, BOT_CONFIRMS_KEY);
+    expect(state.skipped).toEqual({ "viewer:delete": true });
   });
 
   it("two windows each adding a folder to the same bucket keep both folders and their metadata", async () => {

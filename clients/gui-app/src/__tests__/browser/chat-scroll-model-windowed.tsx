@@ -1,5 +1,7 @@
+import { issueRow } from "@/components/courier/__tests__/courier-outside-folds-support";
 import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useFocusedLocate } from "@/hooks/chats/use-chat-locate-row";
 import type {
@@ -560,6 +562,9 @@ const UNSEEN_SENDS = params.has("unseenSends")
 
 /** `?botWork=N`: N paragraphs of the bot's own work before each of its sends. */
 const BOT_WORK = Number(params.get("botWork") ?? 0);
+/** `?nestedSends=1`: each send is made by a subagent of the bot's, inside its
+ * card. */
+const NESTED_SENDS = params.get("nestedSends") === "1";
 /** `?botTurnSends=N`: N such sends in each of the bot's turns, for one. */
 const BOT_TURN_SENDS = Number(params.get("botTurnSends") ?? 1);
 
@@ -567,9 +572,32 @@ const BOT_TURN_SENDS = Number(params.get("botTurnSends") ?? 1);
 // page can join a lone skill to the run on the previous page.
 const MIXED_SENDS = params.has("mixedSends");
 
+// In the recount cases the loaded tail consists of sends made after opening.
+// Put those sends beyond the opening clock too. A lagging list alone does
+// not imply a send arrived after the reader.
+const laterSends = Date.now() + DAY_MS;
 function botSendAt(index: number): number {
+  if (
+    params.has("unreadThrough") &&
+    index > Number(params.get("unreadThrough"))
+  )
+    return laterSends + index * 10;
   const days = MIXED_SENDS ? Math.floor(index / 16) : 0;
-  return 1_000_000 + index * 10 + days * DAY_MS;
+  // `?sameSendTime=1`: every unread send is stamped with one time.
+  const place = params.has("sameSendTime")
+    ? Math.min(index, BOT_SENDS - (UNSEEN_SENDS ?? 1))
+    : index;
+  return 1_000_000 + place * 10 + days * DAY_MS;
+}
+
+// `?staggerUnreadTurn=1`: the first unread turn opens with a send the person
+// has read.
+function botSubSendAt(index: number, send: number): number {
+  const readBefore =
+    params.has("staggerUnreadTurn") &&
+    send === 0 &&
+    index === BOT_SENDS - (UNSEEN_SENDS ?? 1);
+  return botSendAt(index) - (readBefore ? 6 : 0);
 }
 
 const BOT_SEND_READING =
@@ -580,8 +608,43 @@ const BOT_SEND_READING =
         // Later sends can fill the entire loaded tail without belonging
         // to the unread interval captured on opening.
         updatedAt:
-          botSendAt(Number(params.get("unreadThrough") ?? BOT_SENDS - 1)) + 5,
+          botSendAt(
+            Number(
+              params.get("listThrough") ??
+                params.get("unreadThrough") ??
+                BOT_SENDS - 1,
+            ),
+          ) + 5,
       };
+
+function sendBlocks(
+  sendId: string,
+  timestamp: number,
+  text: string,
+): AssistantRecord["blocks"] {
+  const blocks = toolBlocks(sendId, timestamp, text);
+  if (!NESTED_SENDS) return blocks;
+  const cardId = `${sendId}:subagent`;
+  return [
+    {
+      type: "subagent",
+      agentType: null,
+      blockId: cardId,
+      name: "worker",
+      task: "Send the update.",
+      progressUpdates: [],
+      result: null,
+      status: "completed",
+      timestamp,
+      startedAt: timestamp,
+      spawnToolCallId: null,
+      stopped: false,
+      workflowMeta: null,
+      parentBlockId: null,
+    },
+    ...blocks.map((block) => ({ ...block, parentBlockId: cardId })),
+  ];
+}
 
 function botSendBlocks(
   sendId: string,
@@ -619,26 +682,42 @@ function botSendBlocks(
       ...replyFor(part, timestamp).blocks[0],
       blockId: `${sendId}-work-${String(part)}`,
     })),
-    ...toolBlocks(sendId, timestamp, text),
+    ...sendBlocks(sendId, timestamp, text),
   ];
 }
 
 function botSendRecords(): Message[] {
-  return Array.from({ length: BOT_SENDS }, (_unused, index) => {
+  const sends = Array.from({ length: BOT_SENDS }, (_unused, index) => {
     const messageId = `bot-send-${String(index)}`;
     const timestamp = botSendAt(index);
     return {
       ...assistantRecord(messageId, `turn-${messageId}`, timestamp),
       blocks: Array.from({ length: BOT_TURN_SENDS }, (_send, send) =>
         send === 0
-          ? botSendBlocks(messageId, String(index), timestamp)
+          ? botSendBlocks(messageId, String(index), botSubSendAt(index, send))
           : botSendBlocks(
               `${messageId}-${String(send)}`,
               `${String(index)}.${String(send)}`,
-              timestamp,
+              botSubSendAt(index, send),
             ),
       ).flat(),
     };
+  });
+  if (!params.has("foldFirstUnread") || UNSEEN_SENDS === null) return sends;
+  const first = BOT_SENDS - UNSEEN_SENDS;
+  return sends.flatMap((send, index): Message[] => {
+    if (index !== first && index !== first - 1) return [send];
+    const id = `issue-${String(index)}`;
+    return [
+      issueRow(id, botSendAt(index) - 1, "CHECKOUT-1"),
+      {
+        ...send,
+        blocks: send.blocks.map((block) => ({
+          ...block,
+          answersEvent: { messageId: id },
+        })),
+      },
+    ];
   });
 }
 
@@ -885,8 +964,16 @@ class WindowedHostDouble {
   private pauseFinalChunk = params.has("parkedBeforeIndex");
   private pendingFinalChunk: (() => void) | null = null;
 
-  startPassiveFollowRestream(): void {
+  holdFinalChunk(): void {
     this.pauseFinalChunk = true;
+  }
+
+  hasPendingFinalChunk(): boolean {
+    return this.pendingFinalChunk !== null;
+  }
+
+  startPassiveFollowRestream(): void {
+    this.holdFinalChunk();
     this.restream();
   }
 
@@ -2073,46 +2160,80 @@ if (exactUnread)
   });
 
 const unreadAnswers: Array<(offset: number) => void> = [];
-if (exactUnread) {
-  Object.assign(window, {
-    __unreadProbe: {
-      reconnect: () => host.dropAndResume(200),
-      queued: () => unreadAnswers.length,
-      answer: (offset: number) => {
-        const resolve = unreadAnswers.shift();
-        if (!resolve) throw new Error("No unread request");
-        resolve(offset);
-      },
-      held: () => handle.store.getState().heldReadOrdinals,
-      unavailable: () =>
-        handle.store.getState().transcriptWindow.unavailableRowIds,
-    },
-  });
-}
+
+const unreadProbe = {
+  holdFinalChunk: () => host.holdFinalChunk(),
+  pendingFinalChunk: () => host.hasPendingFinalChunk(),
+  finishIndex: () => host.finishPassiveFollowRestream(),
+  reconnect: () => host.dropAndResume(200),
+  queued: () => unreadAnswers.length,
+  answer: (offset: number) => {
+    const resolve = unreadAnswers.shift();
+    if (!resolve) throw new Error("No unread request");
+    resolve(offset);
+  },
+  held: () => handle.store.getState().heldReadOrdinals,
+  unavailable: () => handle.store.getState().transcriptWindow.unavailableRowIds,
+};
+if (exactUnread) Object.assign(window, { __unreadProbe: unreadProbe });
 
 async function firstUnread(
   request: ChatUnreadRepliesRequest,
 ): Promise<ChatUnreadRepliesResponse> {
   host.log.push("unreadReplies");
-  if (params.has("unknownUnread"))
-    return { count: null, firstRowId: null, firstBlockId: null };
   const offset = params.has("holdUnread")
     ? await new Promise<number>((resolve) => unreadAnswers.push(resolve))
     : 0;
-  const times = Array.from({ length: BOT_SENDS }, (_, i) => botSendAt(i));
+  if (params.has("unknownUnread"))
+    return { count: null, firstRowId: null, firstBlockId: null };
+  const sends = Array.from(
+    { length: BOT_SENDS * BOT_TURN_SENDS },
+    (_unused, ordinal) => {
+      const turn = Math.floor(ordinal / BOT_TURN_SENDS);
+      const send = ordinal % BOT_TURN_SENDS;
+      const messageId = `bot-send-${String(turn)}${send === 0 ? "" : `-${String(send)}`}`;
+      return {
+        turn,
+        at: botSubSendAt(turn, send),
+        blockId: `${messageId}:tool`,
+      };
+    },
+  );
+  const times = sends.map((send) => send.at);
   const start = times.findIndex((at) => at > request.after);
   const end = times.findLastIndex((at) => at <= request.upTo);
   const first = start + offset;
   if (start === -1 || first > end)
     return { count: 0, firstRowId: null, firstBlockId: null };
+  const firstSend = sends[first];
   return {
-    count: (end - first + 1) * BOT_TURN_SENDS,
-    firstRowId: `assistant:turn-bot-send-${String(first)}`,
-    firstBlockId: `bot-send-${String(first)}:tool`,
+    count: end - first + 1,
+    firstRowId: `assistant:turn-bot-send-${String(firstSend.turn)}`,
+    firstBlockId: firstSend.blockId,
   };
 }
 
 function UnreadFixture({ children }: { readonly children: ReactNode }) {
+  const { store } = useOpenEpicHandle();
+  useLayoutEffect(() => {
+    Object.assign(unreadProbe, {
+      finishList() {
+        store.setState(({ chats }) => ({
+          chatRecordListAuthoritative: true,
+          chats: {
+            ...chats,
+            byId: {
+              ...chats.byId,
+              [TASK_ID]: {
+                ...chats.byId[TASK_ID],
+                updatedAt: botSendAt(BOT_SENDS - 1) + 5,
+              },
+            },
+          },
+        }));
+      },
+    });
+  }, [store]);
   const binding = useHostBinding();
   useLayoutEffect(() => {
     binding?.hostClient.setRequestContext(
@@ -2250,11 +2371,10 @@ interface ReviewJumpPlacement {
  * can resize earlier rows, invalidating the first frame even when the end
  * stays put. A stationary miss must still reach the app's validator.
  */
-function resumeAfterJumpScroll(
-  node: HTMLElement,
-  messageId: string,
-  resume: () => void,
-): void {
+function applyJumpPlacement(placement: ReviewJumpPlacement): void {
+  const { node, messageId, pending, resumeSettlement: resume } = placement;
+  if (pending === null || resume === null)
+    throw new Error("Jump must hold both the write and its settlement");
   const sample = (): void => {
     if (host.rangeInFlight) {
       requestAnimationFrame(sample);
@@ -2279,6 +2399,14 @@ function resumeAfterJumpScroll(
       resume();
     });
   };
+  const before = node.scrollTop;
+  placement.native(pending);
+  // A smaller range can clamp the held write to the current end. There
+  // is no scroll event in that case, but the same quiet window still applies.
+  if (node.scrollTop === before) {
+    requestAnimationFrame(sample);
+    return;
+  }
   node.addEventListener("scroll", () => requestAnimationFrame(sample), {
     once: true,
   });
@@ -2548,16 +2676,13 @@ function WindowedFixtureBody(): ReactElement {
         if (placement === null) throw new Error("No placement to release");
         Reflect.deleteProperty(placement.node, "scrollTo");
         reviewPlacement.current = null;
-        const resume = placement.resumeSettlement;
         if (!apply) {
+          const resume = placement.resumeSettlement;
           if (resume !== null)
             requestAnimationFrame(() => requestAnimationFrame(resume));
           return;
         }
-        if (placement.pending === null || resume === null)
-          throw new Error("Jump must hold both the write and its settlement");
-        resumeAfterJumpScroll(placement.node, placement.messageId, resume);
-        placement.native(placement.pending);
+        applyJumpPlacement(placement);
       },
       follow: (): void => {
         setReviewRequest({ kind: "end", animated: false, requestId: 702 });

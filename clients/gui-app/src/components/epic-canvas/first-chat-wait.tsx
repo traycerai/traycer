@@ -1,0 +1,195 @@
+import type { ComponentPropsWithRef } from "react";
+import type { MobileTileSlot } from "@/lib/canvas/tile-open/intent";
+
+import { useMemo, use, useLayoutEffect, useState, type ReactNode } from "react";
+import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import { WorkingShimmerText } from "@/components/ui/working-shimmer-text";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { isTakenBack } from "@/stores/epics/open-epic/task-reload";
+import {
+  type StripPosition,
+  ScopeContext,
+  useFirstSelection,
+  FirstChatInstance,
+  useFirstChatAnswered,
+  useFirstChatCover,
+  useFirstChatHidden,
+  usePanelWait,
+  useChatSurface,
+  useCalmWait,
+  useInlineAnswer,
+} from "./first-chat-pending";
+
+// Only the first canvas of this shell can cover its panes. The shell can
+// survive a failed load, a reconnection and switches to other tasks. A task
+// whose computer took back what it showed ahead of its answer waits as at first.
+export function FirstChatScope(props: {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly enabled: boolean;
+  readonly children: ReactNode;
+}) {
+  const { epicId, tabId, enabled } = props;
+  const visible = usePaneVisible();
+  const [selections, setSelections] = useState(
+    () => new Map<string, string | null>(),
+  );
+  const [strips] = useState(() => new Map<string, StripPosition>());
+  const [initial, setInitial] = useState(true);
+  const scope = useMemo(
+    () => ({
+      epicId,
+      tabId,
+      initial,
+      selections,
+      strips,
+      mounted: () => setInitial(false),
+    }),
+    [epicId, tabId, initial, selections, strips],
+  );
+  const [cancelled, cancel] = useState(!enabled);
+  const [seen, setSeen] = useState(visible);
+  const takenBack = useMaybeEpicStore(isTakenBack, false);
+  const [wasTakenBack, setWasTakenBack] = useState(takenBack);
+  if (takenBack !== wasTakenBack) setWasTakenBack(takenBack);
+  if (takenBack && !wasTakenBack) {
+    setInitial(true);
+    setSelections(new Map());
+    cancel(!enabled);
+    setSeen(visible);
+  }
+  if (visible && !seen) setSeen(true);
+  if (!cancelled && (!enabled || (seen && !visible))) cancel(true);
+  return (
+    <ScopeContext value={cancelled ? null : scope}>
+      {props.children}
+    </ScopeContext>
+  );
+}
+
+export function FirstCanvasMounted() {
+  const scope = use(ScopeContext);
+  useLayoutEffect(() => {
+    if (scope?.initial) scope.mounted();
+  }, [scope]);
+  return null;
+}
+
+// Even an error boundary or a copy notice ends the wait. The only bodies
+// which keep it up explicitly report an ordinary, non-actionable load.
+export function FirstChatSurface(props: {
+  readonly instanceId: string;
+  readonly children: ReactNode;
+}) {
+  useChatSurface(props.instanceId);
+  return (
+    <FirstChatInstance value={props.instanceId}>
+      {props.children}
+    </FirstChatInstance>
+  );
+}
+
+export function ChatRecovery({ active = true }: { readonly active?: boolean }) {
+  useInlineAnswer(active ? use(FirstChatInstance) : null);
+  return null;
+}
+
+export function CalmChatWait({ active = true }: { readonly active?: boolean }) {
+  useCalmWait(active ? use(FirstChatInstance) : null);
+  return null;
+}
+
+// Subscribe on the element that becomes inert, leaving the tab list and
+// the rest of the pane alone when the first picture appears.
+export function FirstChatControls({
+  instanceId,
+  inert,
+  ...props
+}: ComponentPropsWithRef<"div"> & { readonly instanceId: string | undefined }) {
+  const waiting = useFirstChatHidden(instanceId ?? "");
+  return <div {...props} inert={waiting || inert} />;
+}
+
+export function FirstChatPane(props: {
+  readonly tile: EpicCanvasTileRef | null;
+  readonly paneId: string;
+  readonly slot?: MobileTileSlot;
+  readonly engaged: boolean;
+}) {
+  const scope = use(ScopeContext);
+  const original = useFirstSelection(props.tile, props.paneId, props.slot);
+  const [done, setDone] = useState(false);
+  const id =
+    !done && original !== null ? (props.tile?.instanceId ?? null) : null;
+  const answered = useFirstChatAnswered(id);
+  if (!done && answered) setDone(true);
+  const waiting = id !== null && !answered;
+  usePanelWait(
+    scope?.epicId ?? "",
+    scope?.tabId ?? "",
+    waiting && props.engaged,
+  );
+  useFirstChatCover(waiting ? id : null);
+  if (!waiting) return null;
+  return (
+    <div
+      className="absolute inset-0 z-10 bg-canvas"
+      data-testid="first-chat-cover"
+    >
+      <ChatWaitLine />
+    </div>
+  );
+}
+
+// The parent owns the live region. The dots are decorative and keep the
+// shared clock's phase along with the words when a new pane takes over.
+export function WaitHeadline({
+  children,
+  spinnerId,
+  shimmer = true,
+}: {
+  readonly children: string;
+  readonly spinnerId?: string;
+  readonly shimmer?: boolean;
+}) {
+  return (
+    <div className="flex w-full flex-col items-center gap-3 text-center">
+      <AgentSpinningDots
+        className="shrink-0"
+        testId={spinnerId}
+        variant={undefined}
+        tone="muted"
+      />
+      <p className="max-w-md text-ui-sm text-muted-foreground">
+        {shimmer ? (
+          <WorkingShimmerText className={undefined}>
+            {children}
+          </WorkingShimmerText>
+        ) : (
+          children
+        )}
+      </p>
+    </div>
+  );
+}
+
+export function ChatWaitLine() {
+  return (
+    <div
+      role="status"
+      className="grid h-full w-full place-items-center bg-canvas"
+    >
+      <WaitHeadline>Loading conversation…</WaitHeadline>
+    </div>
+  );
+}
+
+export function TaskWait() {
+  return (
+    <div role="status">
+      <WaitHeadline>Loading task…</WaitHeadline>
+    </div>
+  );
+}

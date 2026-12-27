@@ -1,3 +1,4 @@
+import { saveStartupKeysBeforeMove } from "@/lib/composer/startup-keys";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import {
@@ -148,6 +149,7 @@ export function useEpicOpenInNewWindowFlow(): EpicNewWindowFlow {
         // any structural mutation can conceal or unmount their DOM. The flush
         // drains the service's debounced localStorage writes synchronously;
         // the destination still tolerates cross-process storage-event delay.
+        if (!saveStartupKeysBeforeMove(request.tabId)) return;
         flushLiveReadingPositions(request.epicId);
         // Step 2: synchronous separate. `separateBeforeMove` refuses
         // identically (`{separated: false, splitId: null}`) whether the ref

@@ -105,10 +105,13 @@ type ReaderInputReach = "none" | "pixel" | "any";
 
 function readerInputReach(
   mayMove: boolean,
-  underAPixel: boolean,
+  wheel: WheelEvent | null,
 ): ReaderInputReach {
   if (!mayMove) return "none";
-  return underAPixel ? "pixel" : "any";
+  return wheel?.deltaMode === WheelEvent.DOM_DELTA_PIXEL &&
+    Math.abs(wheel.deltaY) < 1
+    ? "pixel"
+    : "any";
 }
 
 type ReaderAnchorTravel =
@@ -681,6 +684,7 @@ interface ReaderEndTracking {
   /** The content end at input. Growth below the tracked block must not
    *  move the destination of a gesture already in flight. */
   readonly targetContentEnd: number;
+  readonly wheelEnds?: readonly number[];
   readonly tailBlock: TailBlock | null;
   readonly lastRow: ListRowTop | null;
   /** How tall the list held `lastRow` when there was no tail block to
@@ -1292,6 +1296,107 @@ function nestedScrollerTakesWheel(
   return false;
 }
 
+interface EndBeforeGrowth {
+  readonly geometry: ChatTimelineScrollGeometry;
+  readonly frame: CSSNumberish | null;
+  readonly replacedAt: number;
+}
+
+// Chrome can clamp a passive wheel to the last painted range and deliver
+// it several frames later. Keep a bounded history only while stationary.
+// Multiple measurements in one frame include intermediate, unpainted sizes.
+const RECENT_WHEEL_ENDS = 8;
+
+interface WheelEndHistory {
+  readonly ends: EndBeforeGrowth[];
+  last: ReaderEndTracking | null;
+}
+
+function noteEndBeforeGrowth(
+  history: WheelEndHistory,
+  from: ChatTimelineScrollGeometry | null,
+  to: ChatTimelineScrollGeometry,
+  list: LegendListRef | null,
+): void {
+  const { ends, last } = history;
+  if (last?.targetContentEnd !== to.scrollHeight) {
+    history.last = readerEndTrackingFor(to, list, undefined);
+  }
+  if (from && sameScrollGeometry(from, to)) return;
+  // An image resolving above the final paragraph can move it without
+  // moving scrollTop. Only retain ranges whose content stayed in place.
+  if (
+    !from ||
+    from.clientHeight !== to.clientHeight ||
+    from.scrollTop !== to.scrollTop ||
+    from.scrollHeight >= to.scrollHeight ||
+    last?.targetContentEnd !== from.scrollHeight ||
+    readerEndShift(list, last) !== 0
+  ) {
+    ends.length = 0;
+    return;
+  }
+  recordWheelEnd(ends, from);
+}
+
+function recordWheelEnd(
+  ends: EndBeforeGrowth[],
+  geometry: ChatTimelineScrollGeometry,
+): void {
+  const frame = "timeline" in document ? document.timeline.currentTime : null;
+  if (frame !== null && ends.at(-1)?.frame === frame) return;
+  if (ends.length === RECENT_WHEEL_ENDS) ends.shift();
+  ends.push({ geometry, frame, replacedAt: performance.now() });
+}
+
+function queuedWheelEnds(input: {
+  readonly live: ChatTimelineScrollGeometry | null;
+  readonly wheel: WheelEvent | null;
+  readonly history: WheelEndHistory;
+  readonly origin: number | null;
+  readonly list: LegendListRef | null;
+}): number[] | undefined {
+  const { live, wheel, origin, list, history } = input;
+  const { ends, last } = history;
+  if (
+    ends.length === 0 ||
+    !live ||
+    origin === null ||
+    wheel?.deltaMode !== WheelEvent.DOM_DELTA_PIXEL ||
+    wheel.deltaY <= 0 ||
+    // Layout can change again before the listener runs.
+    !last ||
+    readerEndShift(list, last) !== 0
+  )
+    return undefined;
+  return ends
+    .filter(
+      ({ geometry, replacedAt }) =>
+        wheel.timeStamp < replacedAt &&
+        geometry.scrollTop === origin &&
+        geometry.clientHeight === live.clientHeight &&
+        geometry.scrollHeight < live.scrollHeight &&
+        !isChatTimelineAtStrictBottom(geometry) &&
+        origin + wheel.deltaY >= maxScrollTop(geometry),
+    )
+    .map(({ geometry }) => geometry.scrollHeight);
+}
+
+// Only an exact landing can identify the range the browser used. Crossing
+// an older end isn't enough. The movement still has to be the reader's.
+function readerEndOffset(
+  end: ReaderEndTracking,
+  geometry: ChatTimelineScrollGeometry,
+  shift: number,
+): number {
+  const landed = end.wheelEnds?.find(
+    (height) =>
+      Math.abs(geometry.scrollTop - endScrollTopOf(height, geometry, shift)) <=
+      CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX,
+  );
+  return endScrollTopOf(landed ?? end.targetContentEnd, geometry, shift);
+}
+
 /** The end a toward-end gesture may reattach at by reaching it. None under a
  *  touch contact: the end recorded there goes stale as streaming grows the
  *  tail, and the finger crossing that old offset while still above the live
@@ -1305,6 +1410,7 @@ function readerEndCandidateFor(input: {
   readonly list: LegendListRef | null;
   readonly tailOutside: boolean;
   readonly accountedOrigin?: number | null;
+  readonly wheelEnds?: readonly number[];
 }): ReaderEndCandidate | null {
   const { geometry } = input;
   if (
@@ -1319,7 +1425,9 @@ function readerEndCandidateFor(input: {
     readerGestureGeneration: input.readerGestureGeneration,
     viewportAtGesture: geometry.clientHeight,
     scrollTopAtGesture: input.accountedOrigin ?? geometry.scrollTop,
-    end: input.tailOutside ? null : readerEndTrackingFor(geometry, input.list),
+    end: input.tailOutside
+      ? null
+      : readerEndTrackingFor(geometry, input.list, input.wheelEnds),
     reached: false,
   };
 }
@@ -1351,7 +1459,7 @@ function readerEndArrivalProven(input: {
     Math.min(Math.abs(shift), Math.max(0, Math.sign(shift) * accountedShift));
   const requiredTravel = Math.max(
     0,
-    endScrollTopOf(candidate.end.targetContentEnd, geometry, shift) -
+    readerEndOffset(candidate.end, geometry, shift) -
       candidate.scrollTopAtGesture -
       sharedShift,
   );
@@ -1403,7 +1511,7 @@ function readerEndCandidateMet(
   const shift = readerEndShift(list, candidate.end);
   if (shift === null) return "unreadable";
   return geometry.scrollTop >=
-    endScrollTopOf(candidate.end.targetContentEnd, geometry, shift) -
+    readerEndOffset(candidate.end, geometry, shift) -
       CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX
     ? "met"
     : "short";
@@ -1498,6 +1606,9 @@ function lastBoxedChild(parent: Element): Element | null {
     child !== null;
     child = child.previousElementSibling
   ) {
+    // The running indicator follows new text. Track the reply itself, so
+    // a new line below its last paragraph doesn't move a wheel's target.
+    if (child.hasAttribute("data-run-state")) continue;
     if (child.getBoundingClientRect().height > 0) return child;
     const inner = lastBoxedChild(child);
     if (inner !== null) return inner;
@@ -1633,11 +1744,13 @@ function lastListRowTop(list: LegendListRef | null): ListRowTop | null {
 function readerEndTrackingFor(
   geometry: ChatTimelineScrollGeometry,
   list: LegendListRef | null,
+  wheelEnds: readonly number[] | undefined,
 ): ReaderEndTracking {
   const tailBlock = tailBlockOf(list);
   const lastRow = lastListRowTop(list);
   return {
     targetContentEnd: geometry.scrollHeight,
+    wheelEnds,
     tailBlock,
     lastRow,
     unreadRowSize: tailBlock === null ? lastRowSizeOf(list, lastRow) : null,
@@ -2296,6 +2409,7 @@ export function useChatTimelineFollowLatch(
   const lastObservedGeometryRef = useRef<ChatTimelineScrollGeometry | null>(
     null,
   );
+  const wheelHistoryRef = useRef<WheelEndHistory>({ ends: [], last: null });
   // A write announced under a finger read back short of what it asked for:
   // iOS holds it back and lands it after the lift, unannounced.
   const touchWriteMayLandRef = useRef(false);
@@ -3030,7 +3144,10 @@ export function useChatTimelineFollowLatch(
   );
 
   const noteReaderInput = useCallback(
-    (intent: ChatTimelineReaderGestureIntent, underAPixel: boolean): void => {
+    (
+      intent: ChatTimelineReaderGestureIntent,
+      wheel: WheelEvent | null,
+    ): void => {
       const accountedBeforeInput = expectedScrollTopRef.current;
       const node = listRef.current?.getScrollableNode();
       const liveGeometry = node ? readScrollGeometry(node) : null;
@@ -3046,7 +3163,7 @@ export function useChatTimelineFollowLatch(
       // Releasing a supplied anchor also cancels any command it owns.
       const listCommandAlreadyCancelled = prepareReaderAnchorForIntent(
         intent,
-        readerInputReach(blocksAutomaticCorrection, underAPixel),
+        readerInputReach(blocksAutomaticCorrection, wheel),
       );
       readerGestureGenerationRef.current += 1;
       noteReaderInputTime(lastReaderInputAtRef, intent);
@@ -3095,15 +3212,24 @@ export function useChatTimelineFollowLatch(
       }
       // A slice edge can stay mounted when the list extends. Track the
       // gesture's travel, but only the live chat bottom can finish it.
+      const origin = gestureAccountedOrigin(readerAnchorTravelRef.current);
       readerEndCandidateRef.current = readerEndCandidateFor({
         direction: intent.direction,
         geometry,
+        wheelEnds: queuedWheelEnds({
+          live: geometry,
+          wheel,
+          history: wheelHistoryRef.current,
+          origin,
+          list: listRef.current,
+        }),
         arm: armedReaderDepartureRef.current,
         readerGestureGeneration,
         list: listRef.current,
         tailOutside: isTailOutsideList?.() === true,
-        accountedOrigin: gestureAccountedOrigin(readerAnchorTravelRef.current),
+        accountedOrigin: origin,
       });
+      wheelHistoryRef.current.ends.length = 0;
       if (
         intent.publishesReaderPosition &&
         blocksAutomaticCorrection &&
@@ -3133,7 +3259,7 @@ export function useChatTimelineFollowLatch(
 
   const noteReaderGesture = useCallback(
     (intent: ChatTimelineReaderGestureIntent): void => {
-      noteReaderInput(intent, false);
+      noteReaderInput(intent, null);
     },
     [noteReaderInput],
   );
@@ -3313,6 +3439,19 @@ export function useChatTimelineFollowLatch(
     (geometry: ChatTimelineScrollGeometry): void => {
       const reference = lastObservedGeometryRef.current;
       lastObservedGeometryRef.current = geometry;
+      // A slice can lose the tail without changing its measured height.
+      // Its edge cannot be a wheel destination when the slice extends.
+      if (permissionRef.current || isTailOutsideList?.() === true) {
+        wheelHistoryRef.current.ends.length = 0;
+        wheelHistoryRef.current.last = null;
+      } else {
+        noteEndBeforeGrowth(
+          wheelHistoryRef.current,
+          reference,
+          geometry,
+          listRef.current,
+        );
+      }
       if (reference === null) return;
       if (
         readerEndCandidateRef.current?.reached === false &&
@@ -3364,7 +3503,7 @@ export function useChatTimelineFollowLatch(
         expectedScrollTopRef.current = expected + delta;
       }
     },
-    [isReattachSuppressed],
+    [isReattachSuppressed, isTailOutsideList, listRef],
   );
 
   const startEndCorrection = useCallback(
@@ -3938,6 +4077,7 @@ export function useChatTimelineFollowLatch(
       // `clientHeight` has not even seen - would be swallowed by that assertion
       // and charged to the reader at the next read. The content height each kind
       // of write leaves behind is in `geometryAfterAnnouncedMove`.
+      wheelHistoryRef.current.ends.length = 0;
       const lastObserved = lastObservedGeometryRef.current;
       if (lastObserved !== null) {
         lastObservedGeometryRef.current = geometryAfterAnnouncedMove(
@@ -4201,7 +4341,7 @@ export function useChatTimelineFollowLatch(
             end:
               isTailOutsideList?.() === true
                 ? null
-                : readerEndTrackingFor(geometry, listRef.current),
+                : readerEndTrackingFor(geometry, listRef.current, undefined),
           }
         : null;
   }, [
@@ -4948,7 +5088,7 @@ export function useChatTimelineFollowLatch(
     // corrected now rather than at the next token.
     const noteWheelGesture = (
       direction: ChatTimelineReaderScrollDirection,
-      underAPixel: boolean,
+      wheel: WheelEvent | null,
     ): void => {
       noteReaderInput(
         {
@@ -4956,7 +5096,7 @@ export function useChatTimelineFollowLatch(
           freezeInFlightScroll: true,
           publishesReaderPosition: true,
         },
-        underAPixel,
+        wheel,
       );
       const arm = armedReaderDepartureRef.current;
       if (arm?.source === "gesture" && direction === "away-from-end") {
@@ -5011,11 +5151,7 @@ export function useChatTimelineFollowLatch(
       // of the transcript's, and no arm waiting for a scroll that will not
       // come.
       if (nestedScrollerTakesWheel(event.target, node, direction)) return;
-      noteWheelGesture(
-        direction,
-        event.deltaMode === WheelEvent.DOM_DELTA_PIXEL &&
-          Math.abs(event.deltaY) < 1,
-      );
+      noteWheelGesture(direction, event);
       if (
         direction === "toward-end" &&
         !permissionRef.current &&
@@ -5109,7 +5245,7 @@ export function useChatTimelineFollowLatch(
         "direction" in detail;
       const direction: unknown = wheel ? detail.direction : detail;
       if (direction !== "toward-end" && direction !== "away-from-end") return;
-      noteWheelGesture(direction, false);
+      noteWheelGesture(direction, null);
       if (
         wheel &&
         direction === "toward-end" &&

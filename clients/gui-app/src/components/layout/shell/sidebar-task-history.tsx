@@ -21,6 +21,11 @@ import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { EpicsFilterSections } from "@/components/epics/epics-filter-popover";
 import { EpicsSortMenu } from "@/components/epics/epics-sort-menu";
 import { HistorySearchInput } from "@/components/epics/history-search-input";
+import {
+  SwitcherRowMenuPress,
+  type SwitcherRowMenuHandle,
+} from "@/components/epic-canvas/mobile/switcher-row-menu-press";
+import { SidebarTaskRowMenu } from "@/components/layout/shell/sidebar-task-row-menu";
 import { SideTabMeter } from "@/components/layout/tabs/side-strip/agent-meter";
 import { TaskCountPings } from "@/components/layout/tabs/side-strip/count-ping";
 import { UNREAD_NAME_CLASS } from "@/components/layout/tabs/side-strip/side-strip-tokens";
@@ -700,7 +705,10 @@ function TaskHistoryBody(props: TaskHistoryBodyProps): ReactNode {
   return body;
 }
 
-/** One task's row, and under it the live agents of a task open in a tab. */
+/**
+ * One task's row, which opens the task or, held, its menu, and under it the
+ * live agents of a task open in a tab.
+ */
 function TaskHistoryRow(props: {
   readonly item: HistoryItem;
   readonly tab: TaskTab | undefined;
@@ -711,80 +719,88 @@ function TaskHistoryRow(props: {
   readonly onOpen: (item: HistoryItem) => void;
 }): ReactNode {
   const { item, tab, isOpenTask } = props;
+  const menuRef = useRef<SwitcherRowMenuHandle>(null);
   const group = useOpenTaskAgents(tab ?? null, isOpenTask);
   // Marks show on the bot rows alone: the task's row leaves out what they say.
   const says = stripGroupSays(group);
   return (
     <div className="flex flex-col">
-      <Button
-        ref={isOpenTask ? props.openTaskRowRef : undefined}
-        id={tab === undefined ? undefined : stripTaskRowId(tab.id)}
-        type="button"
-        variant="ghost"
-        className="h-10 w-full justify-start gap-3"
-        data-testid="mobile-nav-task-row"
-        data-open-task={isOpenTask ? "" : undefined}
-        aria-pressed={isOpenTask ? true : undefined}
-        onClick={() => {
-          props.onOpen(item);
-        }}
-      >
-        {/* No default glyph on ordinary rows: every row in this list is a
-            task. The leading slot holds the pin on pinned rows and the
-            coloured factory tile on factories. A task's state is said as the
-            desktop task row says it: an unread result by its name in bold,
-            working agents by the meter, and what waits or failed by the
-            pings. */}
-        <span className="inline-flex shrink-0 items-center gap-1.5 empty:hidden">
-          {item.isPinned ? (
-            <Pin
-              aria-label="Pinned"
-              data-testid="mobile-nav-task-pin"
-              className="size-3.5 shrink-0 fill-current text-primary"
-            />
-          ) : null}
-          {item.taskType === "epic" && item.kind === "factory" ? (
-            <FactoryBadge
-              color={item.badgeColor ?? null}
-              className={undefined}
-            />
-          ) : null}
-        </span>
-        <TaskRowName item={item} />
-        {item.taskType === "epic" ? (
-          <>
-            {says.working ? null : <TaskRowMeter epicId={item.epicId} />}
-            <DrawerTaskPings epicId={item.epicId} says={says} />
-          </>
-        ) : null}
-        {/* The time, then the provenance words: each shows whole or not
-                at all. Short of room they wrap onto a clipped second line,
-                the time first (it is last in the DOM of a reversed row), then
-                the words, which say more. */}
-        <span className="flex h-[1lh] min-w-0 shrink-1000 flex-row-reverse flex-wrap items-center gap-x-3 overflow-hidden text-ui-xs">
-          {/* Holds the first line, so the words too wrap away whole when
-                  they do not fit beside it. Its negative margin cancels the gap
-                  after it, so it takes no room. */}
-          <span aria-hidden className="-ms-3 h-[1lh] w-0" />
-          {/* A tap on this row opens the task, so the status dot's
-                  sentence has no hover to live in. The two-word label is the
-                  visible half; the dot keeps the full sentence as its
-                  accessible name. */}
-          <DrawerRowProvenanceLabel item={item} />
-          {/* The shared `updatedLabel` ("about 1 month ago") spends
-                  ~100px on a secondary detail and is why titles truncated
-                  mid-word. The bucketed formatter the notification rows use
-                  says the same thing in a third of the width. Formatted here
-                  rather than by changing `updatedLabel`, which the landing
-                  list and the tray also read. */}
-          <span className="shrink-0 whitespace-nowrap text-muted-foreground">
-            {formatRelativeTimestamp(
-              historyRowTimeMs(item, props.sort),
-              props.now,
-            )}
+      <SwitcherRowMenuPress menuRef={menuRef}>
+        <Button
+          ref={isOpenTask ? props.openTaskRowRef : undefined}
+          id={tab === undefined ? undefined : stripTaskRowId(tab.id)}
+          type="button"
+          variant="ghost"
+          className="h-10 w-full justify-start gap-3"
+          data-testid="mobile-nav-task-row"
+          data-open-task={isOpenTask ? "" : undefined}
+          aria-pressed={isOpenTask ? true : undefined}
+          onClick={() => {
+            props.onOpen(item);
+          }}
+        >
+          {/* No default glyph on ordinary rows: every row in this list is a
+              task. The leading slot holds the pin on pinned rows and the
+              coloured factory tile on factories. A task's state is said as the
+              desktop task row says it: an unread result by its name in bold,
+              working agents by the meter, and what waits or failed by the
+              pings. */}
+          <span className="inline-flex shrink-0 items-center gap-1.5 empty:hidden">
+            {item.isPinned ? (
+              <Pin
+                aria-label="Pinned"
+                data-testid="mobile-nav-task-pin"
+                className="size-3.5 shrink-0 fill-current text-primary"
+              />
+            ) : null}
+            {item.taskType === "epic" && item.kind === "factory" ? (
+              <FactoryBadge
+                color={item.badgeColor ?? null}
+                className={undefined}
+              />
+            ) : null}
           </span>
-        </span>
-      </Button>
+          <TaskRowName item={item} />
+          {item.taskType === "epic" ? (
+            <>
+              {says.working ? null : <TaskRowMeter epicId={item.epicId} />}
+              <DrawerTaskPings epicId={item.epicId} says={says} />
+            </>
+          ) : null}
+          {/* The time, then the provenance words: each shows whole or not
+                  at all. Short of room they wrap onto a clipped second line,
+                  the time first (it is last in the DOM of a reversed row), then
+                  the words, which say more. */}
+          <span className="flex h-[1lh] min-w-0 shrink-1000 flex-row-reverse flex-wrap items-center gap-x-3 overflow-hidden text-ui-xs">
+            {/* Holds the first line, so the words too wrap away whole when
+                    they do not fit beside it. Its negative margin cancels the gap
+                    after it, so it takes no room. */}
+            <span aria-hidden className="-ms-3 h-[1lh] w-0" />
+            {/* A tap on this row opens the task, so the status dot's
+                    sentence has no hover to live in. The two-word label is the
+                    visible half; the dot keeps the full sentence as its
+                    accessible name. */}
+            <DrawerRowProvenanceLabel item={item} />
+            {/* The shared `updatedLabel` ("about 1 month ago") spends
+                    ~100px on a secondary detail and is why titles truncated
+                    mid-word. The bucketed formatter the notification rows use
+                    says the same thing in a third of the width. Formatted here
+                    rather than by changing `updatedLabel`, which the landing
+                    list and the tray also read. */}
+            <span className="shrink-0 whitespace-nowrap text-muted-foreground">
+              {formatRelativeTimestamp(
+                historyRowTimeMs(item, props.sort),
+                props.now,
+              )}
+            </span>
+          </span>
+        </Button>
+        <SidebarTaskRowMenu
+          item={item}
+          isOpen={tab !== undefined}
+          pressHandle={menuRef}
+        />
+      </SwitcherRowMenuPress>
       <StripAgentGroup group={group} caption={null} />
     </div>
   );
@@ -868,7 +884,7 @@ function FilterButton(props: {
   );
 }
 
-/** The task the window shows, `null` on Home or any other surface. */
+/** The task the window shows, `null` outside a task. */
 function useOpenTaskId(): string | null {
   const tabId = useTabsStore((state) => {
     const focused = selectHostFocusedRef(state);

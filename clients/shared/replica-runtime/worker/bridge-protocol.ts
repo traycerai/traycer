@@ -1,7 +1,9 @@
 import {
   artifactSeedCoverageSchema,
+  artifactSessionRecordSchemaV18,
   type ArtifactPlacing,
   type ArtifactSeedCoverage,
+  type ArtifactSessionRecordV18,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 /**
  * The main-thread <-> runtime-worker message contract.
@@ -1463,16 +1465,19 @@ export interface RuntimeWorkerCallMap {
   /**
    * What the server holds of the documents held edits were made in, as said of
    * the document `docGuid` it serves now. Only what it states: an empty answer
-   * proves nothing.
+   * proves nothing. `heldSince` is a saved version from before all held edits.
    */
   readonly "body/session-records": {
     readonly request: {
       readonly artifactId: string;
       readonly docGuid: string;
       readonly sessions: readonly string[];
+      readonly heldSince?: number;
     };
     readonly response: {
-      readonly records: readonly ArtifactSeedCoverage[];
+      readonly records: readonly ArtifactArrivalRecord[];
+      /** Only the live opening on which the server said nothing arrived. */
+      readonly opening?: BodyRecordsOpening;
       /** Set when at least one asked document came back `unread` with `askAgain: true`. */
       readonly askAgain?: true;
       /** Set when the answer contained an entry this app could not read. */
@@ -1542,6 +1547,17 @@ export interface RuntimeWorkerCallMap {
  */
 export type ArtifactBodySeedMode = "full" | "delta-against-offer";
 
+/** The life of an answer on the worker lane that received it. */
+export interface BodyRecordsOpening {
+  readonly stamp: string;
+  readonly docGuid: string;
+  readonly expires: number;
+}
+/** What a server says of held edits of one document: what it has, or nothing. */
+export type ArtifactArrivalRecord =
+  | ArtifactSeedCoverage
+  | Extract<ArtifactSessionRecordV18, { readonly result: "nothing" }>;
+
 /** Same cut of the retired document, before and after its uncovered local edits. */
 export interface ArtifactBodyReplaySource {
   /** The individual authored frame, when this source represents a single edit. */
@@ -1555,6 +1571,11 @@ export interface ArtifactBodyReplaySource {
    * longer knows whether it had placed it in a later document already.
    */
   readonly restored?: true | undefined;
+  /**
+   * A saved version of the artifact whose text the window showed before the
+   * edit was typed, so one that cannot hold it. Absent when it knew none.
+   */
+  readonly knownSeq?: number | undefined;
 }
 
 export interface ArtifactBodyTakeoverSeed {
@@ -2577,12 +2598,31 @@ export const CALL_RESPONSE_PARSERS: {
   },
   "body/session-records": (value) => {
     if (!isRecord(value) || !Array.isArray(value.records)) return null;
-    const records = value.records.flatMap((entry: unknown) => {
-      const record = artifactSeedCoverageSchema.safeParse(entry);
-      return record.success ? [record.data] : [];
-    });
+    const records = value.records.flatMap(
+      (entry: unknown): ArtifactArrivalRecord[] => {
+        const record = artifactSeedCoverageSchema.safeParse(entry);
+        if (record.success) return [record.data];
+        const stated = artifactSessionRecordSchemaV18.safeParse(entry);
+        return stated.success && stated.data.result === "nothing"
+          ? [stated.data]
+          : [];
+      },
+    );
     return {
       records,
+      ...(isRecord(value.opening) &&
+      typeof value.opening.stamp === "string" &&
+      typeof value.opening.docGuid === "string" &&
+      typeof value.opening.expires === "number" &&
+      Number.isFinite(value.opening.expires)
+        ? {
+            opening: {
+              stamp: value.opening.stamp,
+              docGuid: value.opening.docGuid,
+              expires: value.opening.expires,
+            },
+          }
+        : {}),
       ...(value.askAgain === true ? { askAgain: true as const } : {}),
       ...(value.unreadableEntry === true
         ? { unreadableEntry: true as const }

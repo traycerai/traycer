@@ -15,7 +15,10 @@ import type {
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { stubImmediateImage } from "@/__tests__/immediate-avatar-image";
 import { CommentThreadCard } from "@/components/comments/comment-thread-card";
-import { usePersonIdentity } from "@/hooks/identity/use-person-identity";
+import {
+  PersonMembersContext,
+  usePersonIdentity,
+} from "@/hooks/identity/use-person-identity";
 import { useEpicCollaboratorsQuery } from "@/hooks/epics/use-epic-collaborators-query";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -263,6 +266,26 @@ describe("<CommentThreadCard /> author without access to the task", () => {
     await waitFor(() => {
       expect(outsideBadge()).not.toBeNull();
     });
+  });
+
+  it("marks a person the member directory names whom the list does not have", async () => {
+    harness.publishCollaborators(collaboratorsResponse([]));
+
+    render(
+      <PersonMembersContext
+        value={(userId) =>
+          userId === AUTHOR_USER_ID
+            ? { displayName: "Grace Hopper", avatarUrl: AUTHOR_PICTURE }
+            : null
+        }
+      >
+        {card(threadBy(AUTHOR_USER_ID))}
+      </PersonMembersContext>,
+    );
+    await screen.findByRole("button", { name: /^Reply/ });
+
+    expect(screen.getByText("Grace Hopper")).toBeTruthy();
+    expect(outsideBadge()).not.toBeNull();
   });
 
   it.each([

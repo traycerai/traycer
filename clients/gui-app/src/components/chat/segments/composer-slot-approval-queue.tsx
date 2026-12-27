@@ -1,3 +1,9 @@
+import {
+  connectorApproval,
+  denial,
+  hasJudgeReason,
+} from "./connector-approval";
+import { ConnectorApprovalBody } from "./connector-approval-body";
 import { useRef } from "react";
 import { Check, ChevronRight, ShieldAlert, ShieldCheck, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -6,6 +12,9 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
+import { RequestAsker } from "@/components/chat/segments/request-asker";
+import { RequestCommand } from "@/components/chat/segments/request-shell";
+import { useRunningTurnMessage } from "@/components/chat/segments/use-request-session";
 import { ToolInputPanel } from "@/components/chat/segments/tool-input-panel";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import {
@@ -15,7 +24,9 @@ import {
 import { deriveToolInputSummary } from "@/lib/segment-summary";
 import {
   approvalCardText,
+  askedPost,
   type ApprovalCardText,
+  type AskedPost,
 } from "@traycer/protocol/host/agent/gui/approval-text";
 import {
   approvalIdsLeftOutOfApproveAll,
@@ -265,6 +276,32 @@ interface ApprovalRowProps {
   readonly onOpenSettings: (opts: TabHostSettingsOpts) => void;
 }
 
+function approvalContext(
+  props: ApprovalRowProps,
+  derivedSummary: string | null,
+) {
+  const { approval } = props;
+  const facts =
+    approval.displayFacts !== undefined && approval.displayFacts.length > 0 ? (
+      <ApprovalDisplayFacts facts={approval.displayFacts} />
+    ) : null;
+  const judge =
+    approval.reason !== null ? (
+      <JudgeReason
+        reason={approval.reason}
+        ruleDraftAction={autoModeRuleDraftAction({
+          inputSummary: derivedSummary,
+          toolName: approval.toolName,
+        })}
+        ruleDraftWorkspace={props.ruleDraftWorkspace}
+        canDraftRule={props.canDraftRule}
+        canOpenJudge={props.canOpenJudge}
+        onOpenSettings={props.onOpenSettings}
+      />
+    ) : null;
+  return { facts, judge };
+}
+
 function ApprovalRow(props: ApprovalRowProps) {
   const { approval, canAct, onDecision } = props;
   const rowRef = useRef<HTMLDivElement | null>(null);
@@ -280,16 +317,34 @@ function ApprovalRow(props: ApprovalRowProps) {
     approval.toolName,
     approval.input,
   );
-  const text = approvalCardText(
-    approval.toolName,
-    derivedSummary,
-    approval.description,
-    deriveToolInputDetail(approval.toolName, approval.input),
-  );
+  const input = deriveToolInputDetail(approval.toolName, approval.input);
+  const post = askedPost(approval.toolName, approval.description);
+  const connector = connectorApproval(approval);
   const reviewing = approval.reviewing;
+  const askedIn = useRunningTurnMessage(approval.approvalId);
   // The stage line this row shows itself: none while the card's header is
   // already showing it, and none once the judge has handed the row over.
   const rowStage = props.stageInHeader ? null : reviewing;
+  const { facts, judge } = approvalContext(props, derivedSummary);
+  const regularCall =
+    post === null ? (
+      <ApprovalCallDetails
+        toolName={approval.toolName}
+        text={approvalCardText(
+          approval.toolName,
+          derivedSummary,
+          approval.description,
+          input,
+        )}
+      />
+    ) : (
+      <>
+        <p className="m-0 min-w-0 break-words text-foreground/85">
+          {post.question}
+        </p>
+        <PostApprovalDetails post={post} input={input} />
+      </>
+    );
   return (
     <div
       ref={rowRef}
@@ -311,11 +366,20 @@ function ApprovalRow(props: ApprovalRowProps) {
       {reviewing === null ? (
         <ApprovalWaitLine requestedAt={approval.requestedAt} />
       ) : null}
-      <ApprovalCallDetails toolName={approval.toolName} text={text} />
-      {approval.displayFacts !== undefined &&
-      approval.displayFacts.length > 0 ? (
-        <ApprovalDisplayFacts facts={approval.displayFacts} />
-      ) : null}
+      {connector !== null ? (
+        <ConnectorApprovalBody
+          key={approval.approvalId}
+          card={approval}
+          call={connector}
+        >
+          {facts}
+          {judge}
+        </ConnectorApprovalBody>
+      ) : (
+        regularCall
+      )}
+      {connector === null ? facts : null}
+      <RequestAsker messageId={askedIn} />
       {props.leftOutOfApproveAll ? (
         <p
           className="m-0 text-ui-xs text-muted-foreground"
@@ -324,19 +388,7 @@ function ApprovalRow(props: ApprovalRowProps) {
           {INDIVIDUAL_APPROVAL_MARKER}
         </p>
       ) : null}
-      {approval.reason !== null ? (
-        <JudgeReason
-          reason={approval.reason}
-          ruleDraftAction={autoModeRuleDraftAction({
-            inputSummary: derivedSummary,
-            toolName: approval.toolName,
-          })}
-          ruleDraftWorkspace={props.ruleDraftWorkspace}
-          canDraftRule={props.canDraftRule}
-          canOpenJudge={props.canOpenJudge}
-          onOpenSettings={props.onOpenSettings}
-        />
-      ) : null}
+      {connector === null ? judge : null}
       {rowStage !== null ? (
         // No buttons and no override while a judge is deciding (plan decision
         // 19). The state rides the subscribe frame only, and the host retires
@@ -361,7 +413,7 @@ function ApprovalRow(props: ApprovalRowProps) {
             }}
           >
             <X className="size-3.5" aria-hidden />
-            Deny
+            {connector === null ? "Deny" : denial(connector.action)}
           </Button>
           <Button
             type="button"
@@ -373,7 +425,7 @@ function ApprovalRow(props: ApprovalRowProps) {
             }}
           >
             <Check className="size-3.5" aria-hidden />
-            Approve
+            {connector?.action ?? "Approve"}
           </Button>
         </div>
       ) : null}
@@ -424,6 +476,20 @@ export function ApprovalCallDetails(props: {
         </p>
       )}
       {inputDetail === null ? null : <ApprovalInput detail={inputDetail} />}
+    </>
+  );
+}
+
+/** What a post would send, whole, under its question. */
+export function PostApprovalDetails(props: {
+  readonly post: AskedPost;
+  readonly input: ToolInputDetail | null;
+}) {
+  const { post, input } = props;
+  return (
+    <>
+      {post.sends === null ? null : <RequestCommand command={post.sends} />}
+      {input === null ? null : <ApprovalInput detail={input} />}
     </>
   );
 }
@@ -638,6 +704,7 @@ export function JudgeReason(props: {
   const unavailable = isJudgeUnavailableReason(reason.text);
   const ruleName = autoModeRuleDisplayName(reason.rule);
   const tierLine = autoJudgeTierLine(reason.tier);
+  if (!ruleName && !tierLine && !hasJudgeReason(reason.text)) return null;
   return (
     <div className="flex min-w-0 flex-col gap-1">
       <span className="inline-flex w-fit max-w-full items-center rounded-full border border-border/60 bg-foreground/5 px-2 py-0.5 text-ui-xs text-foreground/85">
@@ -651,11 +718,12 @@ export function JudgeReason(props: {
           canOpenJudge={props.canOpenJudge}
           onOpenSettings={onOpenSettings}
         />
-      ) : (
+      ) : null}
+      {!unavailable && hasJudgeReason(reason.text) ? (
         <p className="m-0 whitespace-pre-wrap text-ui-xs text-muted-foreground">
           {reason.text}
         </p>
-      )}
+      ) : null}
       {tierLine !== null ? (
         <p
           className="m-0 text-ui-xs text-muted-foreground"

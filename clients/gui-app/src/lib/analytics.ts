@@ -291,7 +291,6 @@ export type AnalyticsNotificationSurface =
   | "center"
   | "toast"
   | "native"
-  | "home"
   | "strip";
 
 export type AnalyticsNotificationAcknowledgmentSource =
@@ -409,7 +408,6 @@ export type AnalyticsSetting =
   | "artifactIconColors"
   | "catalogProbeTimeout"
   | "catalogProbeTimeoutSameForAll"
-  | "chatAutoArchive"
   | "claudeSessionName"
   | "codeFontFamily"
   | "codeFontSize"
@@ -438,6 +436,8 @@ export type AnalyticsSetting =
   | "startPageWallpaperCurated"
   | "startPageWallpaperTint"
   | "steerOnModEnterEnabled"
+  | "askBeforeArchivingBot"
+  | "askBeforeDeletingBot"
   | "askBeforeEndingTurn"
   | "storageArchivedChats"
   | "storageChats"
@@ -1435,7 +1435,6 @@ const ANALYTICS_HARNESSES = new Set<string>([
  */
 const ANALYTICS_LAYOUT_REGIONS = new Set<string>(
   Object.keys({
-    homeTab: true,
     tracyTab: true,
     usageLimits: true,
     resourceMonitor: true,
@@ -1567,7 +1566,6 @@ const ANALYTICS_SETTINGS = new Set<string>(
     artifactIconColors: true,
     catalogProbeTimeout: true,
     catalogProbeTimeoutSameForAll: true,
-    chatAutoArchive: true,
     claudeSessionName: true,
     codeFontFamily: true,
     codeFontSize: true,
@@ -1593,6 +1591,8 @@ const ANALYTICS_SETTINGS = new Set<string>(
     startPageWallpaperCurated: true,
     startPageWallpaperTint: true,
     steerOnModEnterEnabled: true,
+    askBeforeArchivingBot: true,
+    askBeforeDeletingBot: true,
     askBeforeEndingTurn: true,
     storageArchivedChats: true,
     storageChats: true,
@@ -2374,12 +2374,7 @@ const EVENT_EXACT_PROPERTY_VALUES = new Map<string, ReadonlySet<string>>([
   ...eventValueEntries(
     [AnalyticsEvent.NotificationActivationCompleted],
     "surface",
-    // `home` is the fourth, and it is not optional: Home's prompt rows activate
-    // through the same `activationResultHandler` and pass it. Left out here the
-    // whole event failed validation and never reached `posthog.capture`, so
-    // every activation from Home was silently unrecorded while the TYPE
-    // (`AnalyticsNotificationSurface`) said it was a legal value.
-    new Set(["center", "toast", "native", "home", "strip"]),
+    new Set(["center", "toast", "native", "strip"]),
   ),
   ...eventValueEntries(
     [AnalyticsEvent.SessionImportStarted],

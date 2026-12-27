@@ -129,7 +129,9 @@ interface CountingArtifactFactory {
   readonly clients: readonly ConstructedArtifactClient[];
 }
 
-function createCountingArtifactFactory(): CountingArtifactFactory {
+function createCountingArtifactFactory(
+  answerNothing: boolean,
+): CountingArtifactFactory {
   const clients: ConstructedArtifactClient[] = [];
   const factory: ArtifactStreamClientFactory = ({
     artifactId,
@@ -158,7 +160,22 @@ function createCountingArtifactFactory(): CountingArtifactFactory {
       },
       needSessionRecords: (_docGuid, _requestId, sessions) => {
         recordQuestions.push(sessions);
-        return false;
+        if (!answerNothing) return false;
+        queueMicrotask(() =>
+          callbacks.onSessionRecords({
+            kind: "sessionRecords",
+            hasBinaryPayload: false,
+            artifactId,
+            authorityEpoch,
+            docGuid: _docGuid,
+            requestId: _requestId,
+            records: sessions.map((docGuid) => ({
+              docGuid,
+              result: "nothing" as const,
+            })),
+          }),
+        );
+        return true;
       },
       close: () => {
         closes += 1;
@@ -199,8 +216,11 @@ interface LanesRig {
  * states up front whether it is exercising the cold-open (`null`) shape or
  * the already-known-epoch shape.
  */
-function createLanesRig(initialAuthorityEpoch: string | null): LanesRig {
-  const artifacts = createCountingArtifactFactory();
+function createLanesRig(
+  initialAuthorityEpoch: string | null,
+  position: number | null,
+): LanesRig {
+  const artifacts = createCountingArtifactFactory(position !== null);
   const roomEvents: EpicRoomEvent[] = [];
   const replacementReasons: ReplicaReplacementReason[] = [];
   /**
@@ -216,7 +236,7 @@ function createLanesRig(initialAuthorityEpoch: string | null): LanesRig {
     environment: createRendererRuntimeEnvironment(),
     streamClientFactory: artifacts.factory,
     readAuthorityEpoch: () => authorityEpoch,
-    readBodyPosition: () => null,
+    readBodyPosition: () => position,
     readDocSeed: () => null,
     isDisposed: () => false,
     onRoomEvent: (event) => {
@@ -247,7 +267,7 @@ function createLanesRig(initialAuthorityEpoch: string | null): LanesRig {
 
 describe("createEpicArtifactBodyLanes - demand-tracked artifact body lanes", () => {
   it("restarts only the discarded lane and preserves its shared demand", () => {
-    const rig = createLanesRig("epoch-live");
+    const rig = createLanesRig("epoch-live", null);
     rig.lanes.ensureAttached("art-1");
     rig.lanes.ensureAttached("art-1");
     rig.lanes.ensureAttached("art-2");
@@ -273,7 +293,7 @@ describe("createEpicArtifactBodyLanes - demand-tracked artifact body lanes", () 
   });
 
   it("(a) demand held before an epoch exists: ensureAttached opens nothing and does not throw; syncToAuthorityEpoch opens it once the epoch lands", () => {
-    const rig = createLanesRig(null);
+    const rig = createLanesRig(null, null);
 
     expect(() => rig.lanes.ensureAttached("art-1")).not.toThrow();
     expect(rig.artifacts.clients).toHaveLength(0);
@@ -288,7 +308,7 @@ describe("createEpicArtifactBodyLanes - demand-tracked artifact body lanes", () 
   });
 
   it("(b) idempotent under one epoch: three ensureAttached calls construct exactly one client", () => {
-    const rig = createLanesRig("epoch-1");
+    const rig = createLanesRig("epoch-1", null);
 
     rig.lanes.ensureAttached("art-1");
     rig.lanes.ensureAttached("art-1");
@@ -299,7 +319,7 @@ describe("createEpicArtifactBodyLanes - demand-tracked artifact body lanes", () 
   });
 
   it("(c) an epoch change rebuilds rather than reuses the adapter: the old client is closed and the new one is built for the new epoch", () => {
-    const rig = createLanesRig("epoch-1");
+    const rig = createLanesRig("epoch-1", null);
     rig.lanes.ensureAttached("art-1");
 
     const first = requireAt(rig.artifacts.clients, 0);
@@ -319,7 +339,7 @@ describe("createEpicArtifactBodyLanes - demand-tracked artifact body lanes", () 
 
   describe("(d) release forgets demand; detachAll does not - the asymmetry that makes a transport blip recoverable without un-closing a deliberately closed tile", () => {
     it("release closes the lane, and a later syncToAuthorityEpoch does not reopen it", () => {
-      const rig = createLanesRig("epoch-1");
+      const rig = createLanesRig("epoch-1", null);
       rig.lanes.ensureAttached("art-1");
       rig.lanes.ensureAttached("art-2");
       expect(rig.artifacts.clients).toHaveLength(2);
@@ -341,7 +361,7 @@ describe("createEpicArtifactBodyLanes - demand-tracked artifact body lanes", () 
     });
 
     it("detachAll closes every lane but keeps demand, so a later syncToAuthorityEpoch reopens all of them", () => {
-      const rig = createLanesRig("epoch-1");
+      const rig = createLanesRig("epoch-1", null);
       rig.lanes.ensureAttached("art-1");
       rig.lanes.ensureAttached("art-2");
       expect(rig.artifacts.clients).toHaveLength(2);
@@ -363,7 +383,7 @@ describe("createEpicArtifactBodyLanes - demand-tracked artifact body lanes", () 
   });
 
   it("(e) sendUpdate before the body is seeded is queued, not dropped, and never reaches the client", () => {
-    const rig = createLanesRig("epoch-1");
+    const rig = createLanesRig("epoch-1", null);
     rig.lanes.ensureAttached("art-1");
     const client = requireAt(rig.artifacts.clients, 0);
 
@@ -382,7 +402,7 @@ describe("createEpicArtifactBodyLanes - demand-tracked artifact body lanes", () 
   });
 
   it("(f) sendUpdate after the seed stamps the exact guid the doc-snapshot frame carried", () => {
-    const rig = createLanesRig("epoch-1");
+    const rig = createLanesRig("epoch-1", null);
     rig.lanes.ensureAttached("art-1");
     const client = requireAt(rig.artifacts.clients, 0);
 
@@ -407,7 +427,7 @@ describe("createEpicArtifactBodyLanes - demand-tracked artifact body lanes", () 
   });
 
   it("asks about the latest documents a question can name, and only of the document it is served", async () => {
-    const rig = createLanesRig("epoch-1");
+    const rig = createLanesRig("epoch-1", null);
     rig.lanes.ensureAttached("art-1");
     const client = requireAt(rig.artifacts.clients, 0);
     client.callbacks.onDoc(
@@ -423,14 +443,80 @@ describe("createEpicArtifactBodyLanes - demand-tracked artifact body lanes", () 
       (_, index) => `earlier-${index}`,
     );
 
-    await rig.lanes.readSessionRecords("art-1", "replaced", earlier);
-    await rig.lanes.readSessionRecords("art-1", "served", earlier);
+    await rig.lanes.readSessionRecords("art-1", "replaced", earlier, undefined);
+    await rig.lanes.readSessionRecords("art-1", "served", earlier, undefined);
 
     expect(client.recordQuestions).toEqual([earlier.slice(2)]);
   });
 
+  it.each(["update", "reseed", "rebind", "unchanged"])(
+    "checks the opening again at dispatch after %s",
+    async (change) => {
+      const rig = createLanesRig("epoch-1", 70);
+      rig.lanes.ensureAttached("art-1");
+      const client = requireAt(rig.artifacts.clients, 0);
+      const seed = {
+        ...buildDocFrame({
+          authorityEpoch: "epoch-1",
+          artifactId: "art-1",
+          docGuid: "served",
+        }),
+        servedMinor: 8,
+      };
+      client.callbacks.onDoc(seed, new Uint8Array([0, 0]));
+      const { opening } = await rig.lanes.readSessionRecords(
+        "art-1",
+        "served",
+        ["typed"],
+        70,
+      );
+      if (!opening) throw new Error("missing answer");
+      const sessions = [{ docGuid: "typed", snapshotBase64: "AAA=" }];
+      const placed = {
+        placedId: "offered",
+        onPublishedSeq: 70,
+        sessions,
+        required: { ...opening, sessions, publishedSeq: 70 },
+      };
+      if (change === "rebind") {
+        rig.lanes.closeTransport();
+        rig.lanes.openTransport();
+        const rebound = requireAt(rig.artifacts.clients, 1);
+        rebound.callbacks.onConnectionStatus("open", null, null, null);
+        rebound.callbacks.onDoc(seed, new Uint8Array([0, 0]));
+      }
+      if (change === "reseed")
+        client.callbacks.onDoc(seed, new Uint8Array([0, 0]));
+      if (change === "update")
+        client.callbacks.onDocUpdate(
+          {
+            kind: "docUpdate",
+            artifactId: "art-1",
+            authorityEpoch: "epoch-1",
+            docGuid: "served",
+            hasBinaryPayload: true,
+          },
+          new Uint8Array([0, 0]),
+        );
+      // A later question cannot make a queued statement current again.
+      await rig.lanes.readSessionRecords("art-1", "served", ["typed"], 70);
+      const outcome = rig.lanes.sendUpdate(
+        "art-1",
+        new Uint8Array([0, 0]),
+        placed,
+      );
+      await Promise.resolve();
+      const sent = rig.artifacts.clients.flatMap((c) => c.applyUpdateCalls);
+      expect(sent).toHaveLength(change === "unchanged" ? 1 : 0);
+      expect(outcome.kind).toBe(change === "unchanged" ? "sent" : "queued");
+      expect(
+        rig.roomEvents.filter((event) => event.kind === "room-placed-refused"),
+      ).toHaveLength(change === "unchanged" ? 0 : 1);
+    },
+  );
+
   it("(g) sendAwareness with no lane is dropped, not queued - the opposite of sendUpdate, because presence is fire-and-forget", () => {
-    const rig = createLanesRig("epoch-1");
+    const rig = createLanesRig("epoch-1", null);
     // Deliberately no ensureAttached - there is no lane for "art-none".
 
     const outcome = rig.lanes.sendAwareness("art-none", new Uint8Array([7]));
@@ -440,7 +526,7 @@ describe("createEpicArtifactBodyLanes - demand-tracked artifact body lanes", () 
   });
 
   it("(h) a stale-authority-epoch unavailable frame requests a replacement and emits no room event; a bodyUnavailable frame does the opposite", () => {
-    const rig = createLanesRig("epoch-1");
+    const rig = createLanesRig("epoch-1", null);
     rig.lanes.ensureAttached("art-1");
     const client = requireAt(rig.artifacts.clients, 0);
     const baselineRoomEvents = rig.roomEvents.length;
@@ -508,7 +594,7 @@ describe("createEpicArtifactBodyLanes - demand-tracked artifact body lanes", () 
   });
 
   it("(i) two demands, one release keeps the stream open; the second release closes it", () => {
-    const rig = createLanesRig("epoch-1");
+    const rig = createLanesRig("epoch-1", null);
     rig.lanes.ensureAttached("art-1");
     rig.lanes.ensureAttached("art-1");
     expect(rig.artifacts.clients).toHaveLength(1);
@@ -531,7 +617,7 @@ describe("createEpicArtifactBodyLanes - demand-tracked artifact body lanes", () 
   });
 
   it("(j) a body with zero demand is not reopened by a later epoch change", () => {
-    const rig = createLanesRig("epoch-1");
+    const rig = createLanesRig("epoch-1", null);
     rig.lanes.ensureAttached("art-1");
     expect(rig.artifacts.clients).toHaveLength(1);
 
@@ -551,7 +637,7 @@ describe("createEpicArtifactBodyLanes - demand-tracked artifact body lanes", () 
   });
 
   it("(k) a release with nothing held is a no-op: no throw, no client constructed, no close", () => {
-    const rig = createLanesRig("epoch-1");
+    const rig = createLanesRig("epoch-1", null);
 
     // Never attached at all - the shape of a lease taken before an arm
     // replacement, released after every lane is already gone.
@@ -573,7 +659,7 @@ describe("createEpicArtifactBodyLanes - demand-tracked artifact body lanes", () 
 
   describe("a terminal frame that ends a lane while its body is still demanded", () => {
     it("(l) terminal bodyMoved keeps queued body bytes through the replacement seed", () => {
-      const rig = createLanesRig("epoch-1");
+      const rig = createLanesRig("epoch-1", null);
       rig.lanes.ensureAttached("art-1");
       const first = requireAt(rig.artifacts.clients, 0);
       const roomEventStart = rig.roomEvents.length;
@@ -641,7 +727,7 @@ describe("createEpicArtifactBodyLanes - demand-tracked artifact body lanes", () 
     });
 
     it("(m) bodyMoved with no epoch to reattach under opens nothing and does not refuse the body: the next reconcile at the same epoch opens it", () => {
-      const rig = createLanesRig("epoch-1");
+      const rig = createLanesRig("epoch-1", null);
       rig.lanes.ensureAttached("art-1");
       // A reconcile at the epoch records it as the one already synced, so the
       // reconcile below cannot clear a refusal by seeing the epoch change.
@@ -670,7 +756,7 @@ describe("createEpicArtifactBodyLanes - demand-tracked artifact body lanes", () 
     });
 
     it("(n) bodyMoved delivered as the last demand is released leaves nothing to reattach", () => {
-      const rig = createLanesRig("epoch-1");
+      const rig = createLanesRig("epoch-1", null);
       rig.lanes.ensureAttached("art-1");
       const first = requireAt(rig.artifacts.clients, 0);
       // The tile closes in response to the availability change it is told of.
@@ -693,7 +779,7 @@ describe("createEpicArtifactBodyLanes - demand-tracked artifact body lanes", () 
     });
 
     it("(o) a terminal bodyUnavailable is a refusal: the lane closes and no reconcile at the same epoch reopens it", () => {
-      const rig = createLanesRig("epoch-1");
+      const rig = createLanesRig("epoch-1", null);
       rig.lanes.ensureAttached("art-1");
       rig.lanes.syncToAuthorityEpoch();
       const first = requireAt(rig.artifacts.clients, 0);

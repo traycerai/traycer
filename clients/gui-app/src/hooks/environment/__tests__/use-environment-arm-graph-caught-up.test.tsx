@@ -54,12 +54,12 @@ describe("useEnvironmentArmGraphEvents history gate", () => {
         environmentIdByTeamId: new Map([[FIRST_TEAM, FIRST_ENVIRONMENT]]),
         supported: new Set(["environment.communicationGraph.subscribe"]),
       },
-      false,
+      "ready",
     );
   });
 
   afterEach(() => {
-    publishEnvironmentArmScope(null, false);
+    publishEnvironmentArmScope(null, "ready");
     resetHostConnectionRegistryForTest();
   });
 
@@ -253,7 +253,7 @@ describe("useEnvironmentArmGraphEvents history gate", () => {
   });
 
   it("is settled with no arm to read", () => {
-    publishEnvironmentArmScope(null, false);
+    publishEnvironmentArmScope(null, "ready");
 
     const view = renderHook(() => useEnvironmentArmGraphEvents(EPIC_ID));
 

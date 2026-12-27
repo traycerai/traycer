@@ -22,7 +22,6 @@ import {
   existingEpicTabIntent,
   existingEpicTabIntentWithNestedFocus,
   historyTabIntent,
-  homeTabIntent,
   newMarkedDraftTabIntent,
   openEpicTabIntent,
   settingsTabIntent,
@@ -49,8 +48,6 @@ import {
 } from "@/stores/home/landing-draft-store";
 import { tabRouteOptions } from "@/stores/tabs/registry";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
-import { HOME_TAB_REF, isHomePath } from "@/stores/tabs/kinds/home";
-import { isHomeTabEnabled } from "@/stores/layout/layout-store";
 import {
   tabCommandCoordinator,
   type CoordinatedTabActivation,
@@ -101,7 +98,6 @@ export {
   existingEpicTabIntent,
   existingEpicTabIntentWithNestedFocus,
   historyTabIntent,
-  homeTabIntent,
   newDraftTabIntent,
   openEpicFromListIntent,
   openExactEpicTabIntent,
@@ -332,24 +328,7 @@ function intentRef(intent: TabNavigationIntent): TabRef {
       return { kind: "settings", id: "settings" };
     case "sample-workspace":
       return { kind: "sample-workspace", id: "sample-workspace" };
-    case "home":
-      return HOME_TAB_REF;
   }
-}
-
-/**
- * Home's ref when Home is the active surface, `null` otherwise.
- *
- * Home holds `activeItemId === null`, which the item lookups below read as "no
- * active item" and answer with `null` - the same answer they give an empty
- * strip. Every seam that resolves the CURRENT surface (route backing, focus,
- * re-activation) therefore has to consult this first, or a repair issued while
- * Home is up would aim at `/` instead of at `/home`.
- */
-function homeRefOfLayout(layout: PersistedTabStripLayout): TabRef | null {
-  return layout.activeItemId === null && isHomeTabEnabled()
-    ? HOME_TAB_REF
-    : null;
 }
 
 function refsEqual(left: TabRef | null, right: TabRef): boolean {
@@ -368,8 +347,6 @@ function currentLayout(): PersistedTabStripLayout {
 }
 
 function backingRefOfLayout(layout: PersistedTabStripLayout): TabRef | null {
-  const home = homeRefOfLayout(layout);
-  if (home !== null) return home;
   const active = layout.items.find((item) => item.id === layout.activeItemId);
   if (active === undefined) return null;
   if (active.kind === "tab") return active.ref;
@@ -385,8 +362,6 @@ function backingRefOfLayout(layout: PersistedTabStripLayout): TabRef | null {
  * not a no-op.
  */
 function focusedRefOfLayout(layout: PersistedTabStripLayout): TabRef | null {
-  const home = homeRefOfLayout(layout);
-  if (home !== null) return home;
   const active = layout.items.find((item) => item.id === layout.activeItemId);
   if (active === undefined) return null;
   if (active.kind === "tab") return active.ref;
@@ -398,7 +373,6 @@ function activeItemContainsRef(
   layout: PersistedTabStripLayout,
   ref: TabRef,
 ): boolean {
-  if (ref.kind === "home") return homeRefOfLayout(layout) !== null;
   const active = layout.items.find((item) => item.id === layout.activeItemId);
   if (active === undefined) return false;
   if (active.kind === "tab") return refsEqual(active.ref, ref);
@@ -481,13 +455,6 @@ function routedTabTarget(pathname: string): RoutedTabTarget | null {
   if (isHistoryPath(pathname)) {
     return { ref: { kind: "history", id: "history" }, epicId: null };
   }
-  // Gated on the flag, so with Home off `/home` is an unroutable path that
-  // corrects back to whatever the strip is showing - the same treatment any
-  // other unknown route gets. The route guard redirects it first; this is the
-  // backstop for a location that reaches the resolver another way.
-  if (isHomePath(pathname) && isHomeTabEnabled()) {
-    return { ref: HOME_TAB_REF, epicId: null };
-  }
   return null;
 }
 
@@ -524,7 +491,6 @@ function intentForRef(
   }
   if (ref.kind === "history") return historyTabIntent();
   if (ref.kind === "sample-workspace") return { kind: "sample-workspace" };
-  if (ref.kind === "home") return homeTabIntent();
   return settingsTabIntent(settingsSectionFromPath(pathname));
 }
 
@@ -579,10 +545,8 @@ function refIsMaterialized(ref: TabRef): boolean {
   if (ref.kind === "draft") {
     return isOpenLandingDraftId(ref.id);
   }
-  // Home has no source record to materialize: the flag is the whole condition.
   if (ref.kind === "sample-workspace")
     return findStripItemForRef(currentLayout(), ref) !== null;
-  if (ref.kind === "home") return isHomeTabEnabled();
   return useTabsStore.getState().systemTabs[ref.kind] !== null;
 }
 
@@ -1361,7 +1325,6 @@ export class TabNavigationController {
     ) {
       return systemActivationTarget(intent);
     }
-    if (intent.kind === "home") return { kind: "home" };
     return { kind: "ref", ref: intentRef(intent) };
   }
 
@@ -2026,29 +1989,7 @@ export class TabNavigationController {
           this.activateExternalTarget({ kind: "ref", ref });
         else this.issueLandingCorrection(location, navigate);
         return;
-      case "home":
-        this.resolveExternalHome(location, navigate);
     }
-  }
-
-  /**
-   * `/home` arrived from outside this controller (a deep link, a restored
-   * location, a back step). Activating is a no-op when Home already holds the
-   * selection, and `activateExternalTarget` swallows the coordinator's
-   * re-entrancy refusal the same way every other arm here does.
-   */
-  private resolveExternalHome(
-    location: TabNavigationLocation,
-    navigate: NavigateFn,
-  ): void {
-    const activation = this.activateExternalTarget({ kind: "home" });
-    if (activation === null) {
-      this.issueLandingCorrection(location, navigate);
-      return;
-    }
-    this.rememberRoute(HOME_TAB_REF, homeTabIntent(), location.search, {
-      state: location.state,
-    });
   }
 
   /**
@@ -2355,57 +2296,16 @@ export class TabNavigationController {
    * The landing, reached because the user STEPPED here rather than because the
    * app arrived here.
    *
-   * Home on this shell is the landing DRAFT surface, so "show me Home" is an
-   * activation like any other, not the absence of one - a populated strip
-   * always has exactly one active item (`repairLayout` restores that invariant
-   * after every commit), and a step that activated nothing left the previous
-   * tab on screen while the route moved underneath it.
-   *
    * IDEMPOTENT, which is what makes it safe to run on every step. The existing
    * landing draft is named explicitly, so repeated steps back to `/` re-activate
-   * the one Home instead of stacking a new draft per press; only a session that
+   * that draft instead of stacking a new draft per press; only a session that
    * has never had one mints, through the same activation `/draft/new` runs.
    */
   private resolveSteppedLanding(
     location: TabNavigationLocation,
     navigate: NavigateFn,
   ): void {
-    // With the Home tab on, `/` IS Home, so a step back onto the landing selects
-    // Home rather than minting a draft - otherwise every back press to `/` would
-    // leave a new Start Page behind.
-    //
-    // The URL then has to follow, which the draft arm never needed: `/` and the
-    // landing draft surface are the same place, while `/` and `/home` are not.
-    // Leaving the two disagreeing would render Home under a `/` URL, and
-    // `isProjectionCoherent` - which requires `/home` whenever Home holds the
-    // selection - would refuse to schedule ANY desktop layout write until the
-    // next navigation that lands on something else. That is not an exotic
-    // state: the phone shell boots its WebView at `/` and keeps it as the first
-    // history entry, so the system back gesture from Home lands here every
-    // time. A `replace` correction, the same shape `resolveDraftEntry` issues,
-    // swaps that entry for `/home` and leaves the next back doing exactly what
-    // it did before (exiting).
-    if (isHomeTabEnabled()) {
-      if (this.activateExternalTarget({ kind: "home" }) === null) return;
-      const intent = homeTabIntent();
-      this.rememberRoute(HOME_TAB_REF, intent, location.search, {
-        state: location.state,
-      });
-      this.issueCorrection(navigate, {
-        navigation: {
-          destination: destinationForRef(HOME_TAB_REF),
-          intent,
-          ref: HOME_TAB_REF,
-          options: { ...tabRouteOptions(intent), replace: true },
-        },
-        kind: "external-replace",
-        attempt: 0,
-        correctionKey: locationIdentity(location),
-        historyOriginStamp: undefined,
-      });
-      return;
-    }
-    this.activateExternalTarget({
+    const activation = this.activateExternalTarget({
       kind: "draft",
       draftId: resumableLandingDraftId(),
       // Same as `/draft/new`: a minted draft reads its settings from the
@@ -2413,6 +2313,8 @@ export class TabNavigationController {
       settings: null,
       create: true,
     });
+    // Desktop can only persist a populated strip at its backing tab's URL.
+    if (activation !== null) this.issueLandingCorrection(location, navigate);
   }
 
   private resolveDraftEntry(
@@ -2493,7 +2395,7 @@ export class TabNavigationController {
    *
    * `backingNavigation()` already degrades to `/` when the layout has no
    * backing ref or no intent for it, so a genuinely empty state still lands
-   * on Home.
+   * on the start page.
    */
   private issueLandingCorrection(
     location: TabNavigationLocation,

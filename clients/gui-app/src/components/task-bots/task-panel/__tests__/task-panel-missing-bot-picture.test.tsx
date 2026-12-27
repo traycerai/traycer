@@ -5,6 +5,7 @@ import { botPictureSourceOf } from "@traycer-clients/shared/host-client/bot-pict
 import {
   DISABLED_SLACK,
   ENABLED_SLACK,
+  ENABLED_TELEGRAM,
   NOT_CONNECTED_SLACK,
   STAMP,
   createServer,
@@ -43,6 +44,11 @@ vi.mock("@tanstack/react-virtual", async (importOriginal) =>
     await import("@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout")
   ).mockReactVirtual(importOriginal),
 );
+
+// The bot's settings ask it, and no computer is behind this panel.
+vi.mock("@/hooks/environment/use-may-change-connectors", () => ({
+  useMayChangeConnectors: () => false,
+}));
 
 const KEY = { taskId: EPIC_ID, botOwnerKey: OWNER, botChatId: "b1" } as const;
 const LOOK = savedChatAppearance("b1", null);
@@ -104,7 +110,7 @@ function saveNewLook(): void {
   });
 }
 
-describe("the picture of a bot already on Slack that has none stored", () => {
+describe("the picture of a bot that has none stored", () => {
   it("is sent when its row first shows, drawn from its saved look, and not again when the row is drawn again", async () => {
     const server = createServer({ channels: [ENABLED_SLACK] });
     const mounted = mountPanel(server);
@@ -193,13 +199,38 @@ describe("the picture of a bot already on Slack that has none stored", () => {
     expect(server.state.picture).toEqual(stored);
   });
 
+  // A bot only on Discord has no channel, like one still to be connected.
   it.each([
-    ["is off", DISABLED_SLACK],
-    ["is not connected", NOT_CONNECTED_SLACK],
-  ])("is not sent while Slack %s", async (_name, channel) => {
-    const server = createServer({ channels: [channel] });
+    ["is in no chat service, or only on Discord", []],
+    ["has Slack off", [DISABLED_SLACK]],
+    ["has Slack not connected", [NOT_CONNECTED_SLACK]],
+  ])("is sent while the bot %s", async (_name, channels) => {
+    const server = createServer({ channels });
     mountPanel(server);
 
+    await waitFor(() => {
+      expect(server.state.picture.source).not.toBeNull();
+    });
+    expect(server.state.picture.source).toBe(await botPictureSourceOf(LOOK));
+  });
+
+  it.each([
+    ["only in Telegram", NOT_CONNECTED_SLACK],
+    ["in Telegram too", ENABLED_SLACK],
+  ])("is not sent for a bot that is %s", async (_name, slack) => {
+    const server = createServer({ channels: [slack, ENABLED_TELEGRAM] });
+    mountPanel(server);
+
+    await settle();
+    expect(opsSent(server)).toEqual(["picture.get", "channels.list"]);
+  });
+
+  it("keeps the existing icon while Telegram alone is unread", async () => {
+    const server = createServer({
+      channels: [ENABLED_SLACK],
+      channelsFailed: ["telegram"],
+    });
+    mountPanel(server);
     await settle();
     expect(opsSent(server)).toEqual(["picture.get", "channels.list"]);
   });

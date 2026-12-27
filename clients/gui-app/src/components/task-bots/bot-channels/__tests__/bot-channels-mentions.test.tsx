@@ -1,3 +1,4 @@
+import { setupConnectorUser } from "@/__tests__/connector-user";
 import type { QueryClient } from "@tanstack/react-query";
 import {
   act,
@@ -9,18 +10,15 @@ import {
 import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BotChannel } from "@traycer/protocol/environment/connector-bot-settings";
-import type {
-  ConnectorMentionChoice,
-  ConnectorMentionProject,
-} from "@traycer/protocol/environment/connector-mentions";
+import type { ConnectorMentionChoice } from "@traycer/protocol/environment/connector-mentions";
 import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import {
   BOT,
   createServer,
+  chatMention,
+  pendingFields,
   EDITABLE,
   ENABLED_SLACK,
-  GITLAB_DESCRIPTOR,
-  GITLAB_INSTALL,
   mount,
   NOT_CONNECTED_SLACK,
   opsOf,
@@ -33,24 +31,24 @@ import { setupBotChannelsHooks } from "./bot-channels-support";
 
 setupBotChannelsHooks();
 
-const LINEAR_INSTALL = "linear-install-1";
+const JIRA_INSTALL = "jira-install-1";
 const WORKSPACE_KEY = "a".repeat(64);
 const MENTION_DESCRIPTOR: ConnectorTriggerDescriptor = {
-  provider: "linear",
+  provider: "jira",
   bindingSchema: {
     triggers: [],
-    scopeKinds: ["team"],
-    mentionScope: { key: "all", label: "All teams", narrowKind: "team" },
+    scopeKinds: ["project"],
+    mentionScope: { key: "all", label: "All projects", narrowKind: "project" },
   },
-  installs: [{ installKey: LINEAR_INSTALL, accountDisplayName: "Traycer" }],
+  installs: [{ installKey: JIRA_INSTALL, accountDisplayName: "Traycer" }],
 };
-const LINEAR_CHOICE: ConnectorMentionChoice = {
-  provider: "linear",
+const JIRA_CHOICE: ConnectorMentionChoice = {
+  provider: "jira",
   state: "everywhere",
   scopes: [],
   names: [
     {
-      installKey: LINEAR_INSTALL,
+      installKey: JIRA_INSTALL,
       scopeKey: null,
       mentionName: "Triage Bot 2",
       workspaceKey: WORKSPACE_KEY,
@@ -59,16 +57,16 @@ const LINEAR_CHOICE: ConnectorMentionChoice = {
     },
   ],
 };
-const GITHUB_INSTALL_Z = {
+const PAIR_INSTALL_Z = {
   installKey: "account-z",
   accountDisplayName: "Zulu",
 };
-const GITHUB_INSTALL_A = {
+const PAIR_INSTALL_A = {
   installKey: "account-a",
   accountDisplayName: "Alpha",
 };
-const GITHUB_INSTALLS = [GITHUB_INSTALL_Z, GITHUB_INSTALL_A];
-const GITHUB_NAME_ZULU = {
+const PAIR_INSTALLS = [PAIR_INSTALL_Z, PAIR_INSTALL_A];
+const PAIR_NAME_ZULU = {
   installKey: "account-z",
   scopeKey: null,
   mentionName: "Triage Bot",
@@ -76,7 +74,7 @@ const GITHUB_NAME_ZULU = {
   workspaceLabel: "Zulu",
   followsDisplayName: true,
 };
-const GITHUB_NAME_ALPHA = {
+const PAIR_NAME_ALPHA = {
   installKey: "account-a",
   scopeKey: null,
   mentionName: "Triage Bot",
@@ -84,43 +82,27 @@ const GITHUB_NAME_ALPHA = {
   workspaceLabel: "Alpha",
   followsDisplayName: true,
 };
-const GITHUB_DESCRIPTOR: ConnectorTriggerDescriptor = {
-  provider: "github",
+const PAIR_DESCRIPTOR: ConnectorTriggerDescriptor = {
+  provider: "jira",
   bindingSchema: {
     triggers: [],
-    scopeKinds: ["repo"],
-    mentionScope: { key: "all", label: "All repositories", narrowKind: "repo" },
+    scopeKinds: ["project"],
+    mentionScope: { key: "all", label: "All projects", narrowKind: "project" },
   },
-  installs: GITHUB_INSTALLS,
+  installs: PAIR_INSTALLS,
 };
-const GITHUB_ALPHA_DESCRIPTOR: ConnectorTriggerDescriptor = {
-  ...GITHUB_DESCRIPTOR,
-  installs: [GITHUB_INSTALL_A],
+const PAIR_ALPHA_DESCRIPTOR: ConnectorTriggerDescriptor = {
+  ...PAIR_DESCRIPTOR,
+  installs: [PAIR_INSTALL_A],
 };
-const GITHUB_CHOICE: ConnectorMentionChoice = {
-  provider: "github",
+const PAIR_CHOICE: ConnectorMentionChoice = {
+  provider: "jira",
   state: "everywhere",
   scopes: [],
-  names: [GITHUB_NAME_ZULU, GITHUB_NAME_ALPHA],
+  names: [PAIR_NAME_ZULU, PAIR_NAME_ALPHA],
 };
-const GITLAB_WORKSPACE = "d".repeat(64);
-const GITLAB_NAME = {
-  installKey: GITLAB_INSTALL,
-  scopeKey: "project:42",
-  mentionName: "Triage Bot",
-  workspaceKey: GITLAB_WORKSPACE,
-  workspaceLabel: "Acme Workspace",
-  followsDisplayName: true,
-};
-const GITLAB_CHOICE: ConnectorMentionChoice = {
-  provider: "gitlab",
-  state: "everywhere",
-  scopes: [],
-  names: [GITLAB_NAME],
-};
-
 function serverFor(choice: ConnectorMentionChoice | undefined) {
-  const selected = choice ?? LINEAR_CHOICE;
+  const selected = choice ?? JIRA_CHOICE;
   return createServer({
     channels: [NOT_CONNECTED_SLACK],
     descriptors: [MENTION_DESCRIPTOR],
@@ -136,18 +118,18 @@ function serverFor(choice: ConnectorMentionChoice | undefined) {
 }
 
 const ALPHA_NAME = {
-  ...GITHUB_NAME_ALPHA,
+  ...PAIR_NAME_ALPHA,
   mentionName: "Alpha Reviewer",
   followsDisplayName: false,
 };
 const ALPHA_CHOICE: ConnectorMentionChoice = {
-  ...GITHUB_CHOICE,
+  ...PAIR_CHOICE,
   names: [ALPHA_NAME],
 };
 // The same install, whose only workspace is another one: a name edit held
 // for ALPHA_NAME has no target here.
 const OTHER_WORKSPACE_CHOICE: ConnectorMentionChoice = {
-  ...GITHUB_CHOICE,
+  ...PAIR_CHOICE,
   names: [
     { ...ALPHA_NAME, workspaceKey: "9".repeat(64), workspaceLabel: "Other" },
   ],
@@ -156,7 +138,7 @@ const OTHER_WORKSPACE_CHOICE: ConnectorMentionChoice = {
 function alphaServer(channels: BotChannel[]) {
   return createServer({
     channels,
-    descriptors: [GITHUB_ALPHA_DESCRIPTOR],
+    descriptors: [PAIR_ALPHA_DESCRIPTOR],
     mentions: [ALPHA_CHOICE],
     mentionNameByInstall: {
       "account-a": {
@@ -201,28 +183,193 @@ async function typeAlphaName(
   await user.type(input, text);
 }
 
-function githubServer() {
+function pairServer() {
   return createServer({
     channels: [NOT_CONNECTED_SLACK],
-    descriptors: [GITHUB_DESCRIPTOR],
-    mentions: [GITHUB_CHOICE],
+    descriptors: [PAIR_DESCRIPTOR],
+    mentions: [PAIR_CHOICE],
     optionsByInstall: {
-      "account-a": [{ key: "repo:alpha/service", label: "Alpha repo" }],
-      "account-z": [{ key: "repo:zulu/other", label: "Zulu repo" }],
+      "account-a": [{ key: "project:alpha-service", label: "Alpha project" }],
+      "account-z": [{ key: "project:zulu-other", label: "Zulu project" }],
     },
   });
 }
 
 async function openService(provider: string): Promise<HTMLElement> {
   const service = await screen.findByRole("button", { name: provider });
-  await userEvent.setup().click(service);
+  await setupConnectorUser().click(service);
   return screen.getByRole("dialog", { name: provider });
 }
+
+describe("one unread service in Channels", () => {
+  it("keeps a late name read from reopening Jira after Retry", async () => {
+    const gate = Promise.withResolvers<void>();
+    const server = alphaServer([]);
+    server.state.nameReadGate = gate.promise;
+    const user = setupConnectorUser();
+    const { queryClient } = mount(server, EDITABLE);
+    await sectionLoaded();
+    await user.click(
+      within(await openService("Jira")).getByRole("button", {
+        name: "Edit mention name",
+      }),
+    );
+    await waitFor(() =>
+      expect(opsOf(server, "mention-name.get")).toHaveLength(1),
+    );
+    server.state.mentions = [];
+    server.state.mentionsFailed = ["jira"];
+    await act(() =>
+      queryClient.invalidateQueries({
+        predicate: (query) => query.queryKey.includes("mentions"),
+      }),
+    );
+    await screen.findByText("Couldn't load Jira.");
+    server.state.mentions = [ALPHA_CHOICE];
+    server.state.mentionsFailed = [];
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await screen.findByRole("switch", { name: "Jira" });
+    await act(async () => {
+      gate.resolve();
+      await gate.promise;
+    });
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    expect(screen.queryByRole("dialog", { name: "Jira" })).toBeNull();
+    expect(pendingFields()).toBe("");
+  });
+
+  it.each(["accepted", "refused"])(
+    "ignores a late %s check after retrying Jira",
+    async (result) => {
+      const gate = Promise.withResolvers<void>();
+      const server = alphaServer([]);
+      server.state.chatMentions = [chatMention("teams")];
+      server.state.nameCheckGate = gate.promise;
+      if (result === "refused")
+        server.state.mentionNameCheckFailureByInstall["account-a"] = {
+          kind: "mention_taken",
+        };
+      const user = setupConnectorUser();
+      const { queryClient } = mount(server, EDITABLE);
+      await sectionLoaded();
+      await typeAlphaName(user, await openService("Jira"), "Another reviewer");
+      await user.keyboard("{Enter}");
+      await waitFor(() =>
+        expect(opsOf(server, "mention-name.check")).toHaveLength(1),
+      );
+      server.state.mentions = [];
+      server.state.mentionsFailed = ["jira"];
+      await act(() => queryClient.invalidateQueries());
+      await screen.findByText("Couldn't load Jira.");
+      server.state.mentions = [ALPHA_CHOICE];
+      server.state.mentionsFailed = [];
+      await user.click(screen.getByRole("button", { name: "Retry" }));
+      await screen.findByRole("switch", { name: "Jira" });
+      await user.click(screen.getByRole("switch", { name: "Teams" }));
+      await act(async () => {
+        gate.resolve();
+        await gate.promise;
+      });
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+      expect(screen.queryByRole("dialog", { name: "Jira" })).toBeNull();
+      await user.click(screen.getByRole("button", { name: "Save" }));
+      await waitFor(() =>
+        expect(opsOf(server, "mentions.update")).toHaveLength(1),
+      );
+      expect(opsOf(server, "mention-name.update")).toEqual([]);
+      await screen.findByText("Mention name:false,Channels:true");
+      expect(pendingFields()).toBe("");
+    },
+  );
+
+  it.each(["switch", "open name", "accepted name"])(
+    "retires a Jira %s once and saves Teams",
+    async (edit) => {
+      const server = alphaServer([]);
+      server.state.chatMentions = [chatMention("teams")];
+      const user = setupConnectorUser();
+      const { queryClient } = mount(server, EDITABLE);
+      await sectionLoaded();
+      if (edit === "switch") {
+        await user.click(await screen.findByRole("switch", { name: "Jira" }));
+      } else {
+        await typeAlphaName(
+          user,
+          await openService("Jira"),
+          "Another reviewer",
+        );
+        if (edit === "accepted name") {
+          await user.keyboard("{Enter}");
+          await waitFor(() =>
+            expect(
+              screen.queryByRole("textbox", { name: "Mention name" }),
+            ).toBeNull(),
+          );
+        }
+      }
+      server.state.mentions = [];
+      server.state.mentionsFailed = ["jira"];
+      await act(() => queryClient.invalidateQueries());
+      await screen.findByText("Couldn't load Jira.");
+      expect(screen.queryByRole("switch", { name: "Jira" })).toBeNull();
+      expect(screen.queryByRole("dialog", { name: "Jira" })).toBeNull();
+      await user.click(screen.getByRole("switch", { name: "Teams" }));
+      await user.click(screen.getByRole("button", { name: "Save" }));
+      const field = edit === "switch" ? "Channels" : "Mention name";
+      await screen.findByText(field + ":false,Channels:true");
+      expect(
+        opsOf(server, "mentions.update").map(({ write }) => write.provider),
+      ).toEqual(["teams"]);
+      expect(opsOf(server, "mention-name.update")).toHaveLength(0);
+      expect(pendingFields()).toBe("");
+
+      server.state.mentions = [ALPHA_CHOICE];
+      server.state.mentionsFailed = [];
+      const descriptors = opsOf(server, "descriptors.list").length;
+      const mentions = opsOf(server, "mentions.list").length;
+      const channels = opsOf(server, "channels.list").length;
+      await user.click(screen.getByRole("button", { name: "Retry" }));
+      await screen.findByRole("switch", { name: "Jira" });
+      expect(opsOf(server, "mentions.list")).toHaveLength(mentions + 1);
+      expect(opsOf(server, "descriptors.list")).toHaveLength(descriptors);
+      expect(opsOf(server, "channels.list")).toHaveLength(channels);
+      expect(pendingFields()).toBe("");
+    },
+  );
+
+  it("keeps Teams beside two unread providers on the first read and retries both sources of one", async () => {
+    const server = createServer({
+      channels: [],
+      descriptorsFailed: ["linear", "jira"],
+      mentionsFailed: ["jira"],
+      chatMentions: [chatMention("teams")],
+    });
+    mount(server, EDITABLE);
+    await screen.findByRole("switch", { name: "Teams" });
+    await screen.findByText("Couldn't load Linear.");
+    await screen.findByText("Couldn't load Jira.");
+    expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(2);
+    expect(screen.queryByRole("button", { name: "Add to Linear" })).toBeNull();
+    const descriptors = opsOf(server, "descriptors.list").length;
+    const mentions = opsOf(server, "mentions.list").length;
+    server.state.descriptorsFailed = ["linear"];
+    server.state.mentionsFailed = [];
+    server.state.descriptors = [MENTION_DESCRIPTOR];
+    server.state.mentions = [JIRA_CHOICE];
+    await userEvent
+      .setup()
+      .click(screen.getAllByRole("button", { name: "Retry" })[1]);
+    await screen.findByRole("switch", { name: "Jira" });
+    expect(opsOf(server, "mentions.list")).toHaveLength(mentions + 1);
+    expect(opsOf(server, "descriptors.list")).toHaveLength(descriptors + 1);
+    expect(screen.getByText("Couldn't load Linear.")).toBeTruthy();
+  });
+});
 
 describe("bot mention settings", () => {
   it("loads a workspace name only after Edit, validates it, then saves its new value", async () => {
     const server = serverFor(undefined);
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     mount(server, EDITABLE);
     await sectionLoaded();
 
@@ -230,13 +377,13 @@ describe("bot mention settings", () => {
     expect(screen.getByText("@traycerai Triage Bot 2")).toBeTruthy();
     expect(opsOf(server, "mention-name.get")).toHaveLength(0);
 
-    const submenu = await openService("Linear");
+    const submenu = await openService("Jira");
     expect(
       within(submenu).getByRole("button", {
         name: "Copy @traycerai Triage Bot 2",
       }),
     ).toBeTruthy();
-    expect(within(submenu).getByText("All teams")).toBeTruthy();
+    expect(within(submenu).getByText("All projects")).toBeTruthy();
     await user.click(
       within(submenu).getByRole("button", { name: "Edit mention name" }),
     );
@@ -264,8 +411,8 @@ describe("bot mention settings", () => {
       op: "mention-name.update",
       write: {
         ...BOT,
-        provider: "linear",
-        installKey: LINEAR_INSTALL,
+        provider: "jira",
+        installKey: JIRA_INSTALL,
         mentionName: "Triage Bot 3",
       },
     });
@@ -274,11 +421,11 @@ describe("bot mention settings", () => {
 
   it("switches a mention off through its own update and never writes a channel connection", async () => {
     const server = serverFor(undefined);
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     mount(server, EDITABLE);
     await sectionLoaded();
 
-    await user.click(await screen.findByRole("switch", { name: "Linear" }));
+    await user.click(await screen.findByRole("switch", { name: "Jira" }));
     await user.click(screen.getByRole("button", { name: "Save" }));
 
     await waitFor(() =>
@@ -288,86 +435,29 @@ describe("bot mention settings", () => {
       op: "mentions.update",
       write: {
         ...BOT,
-        provider: "linear",
-        installKey: LINEAR_INSTALL,
+        provider: "jira",
+        installKey: JIRA_INSTALL,
         scopeKeys: [],
       },
     });
     expect(opsOf(server, "channels.update")).toHaveLength(0);
   });
 
-  it("uses the smallest GitHub install as the write witness with descriptors in reverse order", async () => {
-    const server = githubServer();
-    const user = userEvent.setup();
-    mount(server, EDITABLE);
-    await sectionLoaded();
-    await user.click(await screen.findByRole("switch", { name: "GitHub" }));
-    await user.click(screen.getByRole("button", { name: "Save" }));
-
-    await waitFor(() =>
-      expect(opsOf(server, "mentions.update")).toHaveLength(1),
-    );
-    expect(opsOf(server, "mentions.update")[0]).toMatchObject({
-      op: "mentions.update",
-      write: {
-        ...BOT,
-        provider: "github",
-        installKey: "account-a",
-        scopeKeys: [],
-      },
-    });
-    expect(opsOf(server, "channels.update")).toHaveLength(0);
-  });
-
-  it("saves narrowed GitHub scopes for multiple installs in otherInstalls", async () => {
-    const server = githubServer();
-    const user = userEvent.setup();
-    mount(server, EDITABLE);
-    await sectionLoaded();
-    const submenu = await openService("GitHub");
-
-    await user.click(within(submenu).getByRole("button", { name: "Alpha" }));
-    await user.click(
-      await within(submenu).findByRole("button", { name: "Alpha repo" }),
-    );
-    await user.click(within(submenu).getByRole("button", { name: "Zulu" }));
-    await user.click(
-      await within(submenu).findByRole("button", { name: "Zulu repo" }),
-    );
-    await user.click(screen.getByRole("button", { name: "Save" }));
-
-    await waitFor(() =>
-      expect(opsOf(server, "mentions.update")).toHaveLength(1),
-    );
-    expect(opsOf(server, "mentions.update")[0]).toMatchObject({
-      op: "mentions.update",
-      write: {
-        ...BOT,
-        provider: "github",
-        installKey: "account-a",
-        scopeKeys: ["repo:alpha/service"],
-        otherInstalls: [
-          { installKey: "account-z", scopeKeys: ["repo:zulu/other"] },
-        ],
-      },
-    });
-  });
-
-  it("isolates workspace name-read failures between GitHub accounts", async () => {
-    const server = githubServer();
+  it("isolates workspace name-read failures between two accounts", async () => {
+    const server = pairServer();
     const names = [
       {
-        ...GITHUB_NAME_ZULU,
+        ...PAIR_NAME_ZULU,
         mentionName: "Zulu Reviewer",
         followsDisplayName: false,
       },
       {
-        ...GITHUB_NAME_ALPHA,
+        ...PAIR_NAME_ALPHA,
         mentionName: "Alpha Reviewer",
         followsDisplayName: false,
       },
     ];
-    server.state.mentions = [{ ...GITHUB_CHOICE, names }];
+    server.state.mentions = [{ ...PAIR_CHOICE, names }];
     server.state.mentionNameFailureByInstall["account-z"] = {
       kind: "unavailable",
     };
@@ -378,11 +468,11 @@ describe("bot mention settings", () => {
       workspaceKey: "2".repeat(64),
       followsDisplayName: false,
     };
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     mount(server, EDITABLE);
     await sectionLoaded();
     await waitFor(() => expect(opsOf(server, "mentions.list")).toHaveLength(1));
-    const submenu = await openService("GitHub");
+    const submenu = await openService("Jira");
     const editButtons = within(submenu).getAllByRole("button", {
       name: "Edit mention name",
     });
@@ -415,28 +505,28 @@ describe("bot mention settings", () => {
 
   it("keeps an account A name conflict through a failed list read and retry with B, then rejects a replacement A", async () => {
     const alphaOnly = {
-      ...GITHUB_CHOICE,
-      names: [{ ...GITHUB_NAME_ALPHA, mentionName: "Alpha Reviewer" }],
+      ...PAIR_CHOICE,
+      names: [{ ...PAIR_NAME_ALPHA, mentionName: "Alpha Reviewer" }],
     };
     const server = createServer({
       channels: [NOT_CONNECTED_SLACK],
-      descriptors: [GITHUB_ALPHA_DESCRIPTOR],
+      descriptors: [PAIR_ALPHA_DESCRIPTOR],
       mentions: [alphaOnly],
       mentionNameByInstall: {
         "account-a": {
           mentionName: "Alpha Reviewer",
           version: "00000000-0000-4000-8000-000000000011",
           workspaceLabel: "Alpha",
-          workspaceKey: GITHUB_NAME_ALPHA.workspaceKey,
+          workspaceKey: PAIR_NAME_ALPHA.workspaceKey,
           followsDisplayName: false,
         },
       },
     });
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     const mounted = mount(server, EDITABLE);
     await sectionLoaded();
     await waitFor(() => expect(opsOf(server, "mentions.list")).toHaveLength(1));
-    const submenu = await openService("GitHub");
+    const submenu = await openService("Jira");
     await user.click(
       within(submenu).getByRole("button", { name: "Edit mention name" }),
     );
@@ -450,7 +540,7 @@ describe("bot mention settings", () => {
     await user.clear(input);
     await user.type(input, "New Alpha Reviewer");
     await user.keyboard("{Enter}");
-    await within(submenu).findByText("Taken in GitHub · Alpha");
+    await within(submenu).findByText("Taken in Jira · Alpha");
 
     server.state.mentionsFailure = { kind: "unavailable" };
     await mounted.queryClient.invalidateQueries();
@@ -459,11 +549,11 @@ describe("bot mention settings", () => {
     expect(failedListReads).toBeGreaterThan(1);
 
     server.state.mentionsFailure = null;
-    server.state.descriptors = [{ ...GITHUB_DESCRIPTOR }];
+    server.state.descriptors = [{ ...PAIR_DESCRIPTOR }];
     server.state.mentions = [
       {
-        ...GITHUB_CHOICE,
-        names: [GITHUB_NAME_ALPHA, GITHUB_NAME_ZULU],
+        ...PAIR_CHOICE,
+        names: [PAIR_NAME_ALPHA, PAIR_NAME_ZULU],
       },
     ];
     await user.click(screen.getByRole("button", { name: "Retry" }));
@@ -477,27 +567,27 @@ describe("bot mention settings", () => {
     );
     const recovered = screen.getByRole("textbox", { name: "Mention name" });
     expect(recovered.getAttribute("value")).toBe("New Alpha Reviewer");
-    await screen.findByText("Taken in GitHub · Alpha");
+    await screen.findByText("Taken in Jira · Alpha");
 
     const replacementName = {
-      ...GITHUB_NAME_ALPHA,
+      ...PAIR_NAME_ALPHA,
       installKey: "account-a-replacement",
       workspaceKey: "3".repeat(64),
       workspaceLabel: "Replacement Alpha",
     };
     server.state.descriptors = [
       {
-        ...GITHUB_DESCRIPTOR,
+        ...PAIR_DESCRIPTOR,
         installs: [
-          { ...GITHUB_INSTALL_A, installKey: "account-a-replacement" },
-          GITHUB_INSTALL_Z,
+          { ...PAIR_INSTALL_A, installKey: "account-a-replacement" },
+          PAIR_INSTALL_Z,
         ],
       },
     ];
     server.state.mentions = [
       {
-        ...GITHUB_CHOICE,
-        names: [replacementName, GITHUB_NAME_ZULU],
+        ...PAIR_CHOICE,
+        names: [replacementName, PAIR_NAME_ZULU],
       },
     ];
     const readsBeforeReplacement = opsOf(server, "mentions.list").length;
@@ -513,7 +603,7 @@ describe("bot mention settings", () => {
       ).toBeNull(),
     );
     await user.keyboard("{Escape}");
-    const replacement = await openService("GitHub");
+    const replacement = await openService("Jira");
     expect(
       within(replacement).getByText("Mention changes unavailable"),
     ).toBeTruthy();
@@ -525,10 +615,10 @@ describe("bot mention settings", () => {
 
   it("uses the versioned workspace name and followsDisplayName returned by the name read", async () => {
     const stale = {
-      ...LINEAR_CHOICE,
+      ...JIRA_CHOICE,
       names: [
         {
-          installKey: LINEAR_INSTALL,
+          installKey: JIRA_INSTALL,
           scopeKey: null,
           mentionName: "Reviewer 2",
           workspaceKey: WORKSPACE_KEY,
@@ -545,12 +635,12 @@ describe("bot mention settings", () => {
       workspaceKey: WORKSPACE_KEY,
       followsDisplayName: true,
     };
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     mount(server, { ...EDITABLE, botName: "Reviewer 3" });
     await sectionLoaded();
     await waitFor(() => expect(opsOf(server, "mentions.list")).toHaveLength(1));
     expect(screen.getByText("@traycerai Reviewer 2")).toBeTruthy();
-    const submenu = await openService("Linear");
+    const submenu = await openService("Jira");
     await user.click(
       within(submenu).getByRole("button", { name: "Edit mention name" }),
     );
@@ -564,17 +654,17 @@ describe("bot mention settings", () => {
     expect(opsOf(server, "mention-name.update")).toHaveLength(0);
     expect(screen.queryByText("@traycerai Reviewer 2")).toBeNull();
     await user.keyboard("{Escape}");
-    const reopened = await openService("Linear");
+    const reopened = await openService("Jira");
     expect(within(reopened).getByText("@traycerai Reviewer 3")).toBeTruthy();
   });
 
-  it("keeps a taken workspace name open on Escape and Save", async () => {
+  it("keeps a taken name open with the reason, and drops it when left again", async () => {
     const server = serverFor(undefined);
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     mount(server, EDITABLE);
     await sectionLoaded();
     await waitFor(() => expect(opsOf(server, "mentions.list")).toHaveLength(1));
-    const submenu = await openService("Linear");
+    const submenu = await openService("Jira");
     await user.click(
       within(submenu).getByRole("button", { name: "Edit mention name" }),
     );
@@ -587,33 +677,34 @@ describe("bot mention settings", () => {
     server.state.mentionNameFailure = { kind: "mention_taken" };
     await user.clear(input);
     await user.type(input, "Occupied");
-    await user.keyboard("{Enter}");
-    await screen.findByText("Taken in Linear · Traycer");
     await user.keyboard("{Escape}");
-    await screen.findByText("Taken in Linear · Traycer");
-    await user.click(screen.getByRole("button", { name: "Save" }));
-    await screen.findByText("Taken in Linear · Traycer");
-    expect(screen.getByRole("dialog", { name: "Linear" })).toBeTruthy();
-    expect(opsOf(server, "mention-name.check").length).toBeGreaterThanOrEqual(
-      2,
+    await screen.findByText("Taken in Jira · Traycer");
+    expect(screen.getByRole("dialog", { name: "Jira" })).toBeTruthy();
+
+    await user.keyboard("{Escape}");
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "Jira" })).toBeNull(),
     );
+    const reopened = await openService("Jira");
+    expect(within(reopened).getByText("@traycerai Triage Bot 2")).toBeTruthy();
+    expect(opsOf(server, "mention-name.check")).toHaveLength(1);
     expect(opsOf(server, "mention-name.update")).toHaveLength(0);
   });
 
   it("closes an untouched name editor without checking or pinning the automatic name", async () => {
     const server = serverFor(undefined);
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     mount(server, EDITABLE);
     await sectionLoaded();
     await waitFor(() => expect(opsOf(server, "mentions.list")).toHaveLength(1));
-    const submenu = await openService("Linear");
+    const submenu = await openService("Jira");
     await user.click(
       within(submenu).getByRole("button", { name: "Edit mention name" }),
     );
     await within(submenu).findByRole("textbox", { name: "Mention name" });
     await user.keyboard("{Escape}");
     await waitFor(() =>
-      expect(screen.queryByRole("dialog", { name: "Linear" })).toBeNull(),
+      expect(screen.queryByRole("dialog", { name: "Jira" })).toBeNull(),
     );
     await user.click(screen.getByRole("button", { name: "Save" }));
 
@@ -624,11 +715,11 @@ describe("bot mention settings", () => {
 
   it("does not check or write when a normalized draft equals the loaded name", async () => {
     const server = serverFor(undefined);
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     mount(server, EDITABLE);
     await sectionLoaded();
     await waitFor(() => expect(opsOf(server, "mentions.list")).toHaveLength(1));
-    const submenu = await openService("Linear");
+    const submenu = await openService("Jira");
     await user.click(
       within(submenu).getByRole("button", { name: "Edit mention name" }),
     );
@@ -649,11 +740,11 @@ describe("bot mention settings", () => {
 
   it("retains an accepted edit on reopen and clears it when reverted to the loaded value", async () => {
     const server = serverFor(undefined);
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     mount(server, EDITABLE);
     await sectionLoaded();
     await waitFor(() => expect(opsOf(server, "mentions.list")).toHaveLength(1));
-    const submenu = await openService("Linear");
+    const submenu = await openService("Jira");
     await user.click(
       within(submenu).getByRole("button", { name: "Edit mention name" }),
     );
@@ -685,15 +776,15 @@ describe("bot mention settings", () => {
     const server = createServer({
       channels: [NOT_CONNECTED_SLACK],
       descriptors: [MENTION_DESCRIPTOR],
-      mentions: [LINEAR_CHOICE],
-      options: [{ key: "team:core", label: "Core" }],
-      moreOptions: [{ key: "team:operations", label: "Operations team" }],
+      mentions: [JIRA_CHOICE],
+      options: [{ key: "project:core", label: "Core" }],
+      moreOptions: [{ key: "project:operations", label: "Operations team" }],
     });
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     mount(server, EDITABLE);
     await sectionLoaded();
     await waitFor(() => expect(opsOf(server, "mentions.list")).toHaveLength(1));
-    const submenu = await openService("Linear");
+    const submenu = await openService("Jira");
     await user.click(
       await within(submenu).findByRole("button", { name: "Show more" }),
     );
@@ -716,15 +807,15 @@ describe("bot mention settings", () => {
     const server = createServer({
       channels: [NOT_CONNECTED_SLACK],
       descriptors: [MENTION_DESCRIPTOR],
-      mentions: [LINEAR_CHOICE],
-      options: [{ key: "team:core", label: "Core" }],
-      moreOptions: [{ key: "team:operations", label: "Operations team" }],
+      mentions: [JIRA_CHOICE],
+      options: [{ key: "project:core", label: "Core" }],
+      moreOptions: [{ key: "project:operations", label: "Operations team" }],
     });
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     mount(server, EDITABLE);
     await sectionLoaded();
     await waitFor(() => expect(opsOf(server, "mentions.list")).toHaveLength(1));
-    const submenu = await openService("Linear");
+    const submenu = await openService("Jira");
     await user.click(
       await within(submenu).findByRole("button", { name: "Show more" }),
     );
@@ -733,17 +824,17 @@ describe("bot mention settings", () => {
       within(submenu).getByRole("button", { name: "Operations team" }),
     );
     await user.click(
-      within(submenu).getByRole("button", { name: "All teams" }),
+      within(submenu).getByRole("button", { name: "All projects" }),
     );
     await waitFor(() =>
       expect(
         within(submenu)
-          .getByRole("button", { name: "All teams" })
+          .getByRole("button", { name: "All projects" })
           .getAttribute("aria-pressed"),
       ).toBe("true"),
     );
     await user.keyboard("{Escape}");
-    const reopened = await openService("Linear");
+    const reopened = await openService("Jira");
     const showMore = within(reopened).queryByRole("button", {
       name: "Show more",
     });
@@ -767,9 +858,9 @@ describe("bot mention settings", () => {
 
     expect(opsOf(server, "mentions.update")[0]).toMatchObject({
       write: {
-        provider: "linear",
-        installKey: LINEAR_INSTALL,
-        scopeKeys: ["team:operations"],
+        provider: "jira",
+        installKey: JIRA_INSTALL,
+        scopeKeys: ["project:operations"],
       },
     });
   });
@@ -777,48 +868,50 @@ describe("bot mention settings", () => {
   it("keeps account A's second-page label when account B changes", async () => {
     const server = createServer({
       channels: [NOT_CONNECTED_SLACK],
-      descriptors: [GITHUB_DESCRIPTOR],
-      mentions: [GITHUB_CHOICE],
+      descriptors: [PAIR_DESCRIPTOR],
+      mentions: [PAIR_CHOICE],
       optionsByProvider: {
-        github: {
-          root: [{ key: "repo:alpha/first", label: "Alpha first repository" }],
+        jira: {
+          root: [{ key: "project:alpha-first", label: "Alpha first project" }],
           "page-2": [
-            { key: "repo:alpha/second", label: "Alpha second repository" },
+            { key: "project:alpha-second", label: "Alpha second project" },
           ],
         },
       },
       moreOptions: [
-        { key: "repo:alpha/second", label: "Alpha second repository" },
+        { key: "project:alpha-second", label: "Alpha second project" },
       ],
     });
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     const mounted = mount(server, EDITABLE);
     await sectionLoaded();
     await waitFor(() => expect(opsOf(server, "mentions.list")).toHaveLength(1));
-    const submenu = await openService("GitHub");
+    const submenu = await openService("Jira");
     await user.click(within(submenu).getByRole("button", { name: "Alpha" }));
     await user.click(
       await within(submenu).findByRole("button", { name: "Show more" }),
     );
     await user.click(
       await within(submenu).findByRole("button", {
-        name: "Alpha second repository",
+        name: "Alpha second project",
       }),
     );
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
       expect(opsOf(server, "mentions.update")).toHaveLength(1),
     );
+    // The write reads the mentions again itself.
+    await waitFor(() => expect(opsOf(server, "mentions.list")).toHaveLength(2));
 
     server.state.mentions = [
       {
-        provider: "github",
+        provider: "jira",
         state: "narrowed",
-        scopes: [{ installKey: "account-a", scopeKey: "repo:alpha/second" }],
+        scopes: [{ installKey: "account-a", scopeKey: "project:alpha-second" }],
         names: [
-          GITHUB_NAME_ALPHA,
+          PAIR_NAME_ALPHA,
           {
-            ...GITHUB_NAME_ZULU,
+            ...PAIR_NAME_ZULU,
             mentionName: "Changed Zulu Name",
             workspaceLabel: "Zulu Updated",
           },
@@ -826,177 +919,10 @@ describe("bot mention settings", () => {
       },
     ];
     await mounted.queryClient.invalidateQueries();
-    await waitFor(() => expect(opsOf(server, "mentions.list")).toHaveLength(2));
+    await waitFor(() => expect(opsOf(server, "mentions.list")).toHaveLength(3));
 
-    expect(screen.getByText("Alpha second repository")).toBeTruthy();
-    expect(screen.queryByText("repo:alpha/second")).toBeNull();
-  });
-
-  it("requires discard before reading a replacement project in the same GitLab workspace", async () => {
-    const server = createServer({
-      channels: [NOT_CONNECTED_SLACK],
-      descriptors: [GITLAB_DESCRIPTOR],
-      mentions: [
-        {
-          ...GITLAB_CHOICE,
-          names: [{ ...GITLAB_NAME, followsDisplayName: false }],
-        },
-      ],
-      mentionName: {
-        mentionName: "Triage Bot",
-        version: "00000000-0000-4000-8000-000000000001",
-        workspaceLabel: "Acme Workspace",
-        workspaceKey: GITLAB_WORKSPACE,
-        followsDisplayName: false,
-      },
-    });
-    const user = userEvent.setup();
-    const mounted = mount(server, { ...EDITABLE, botName: "Other profile" });
-    await sectionLoaded();
-    await waitFor(() => expect(opsOf(server, "mentions.list")).toHaveLength(1));
-    const submenu = await openService("GitLab");
-    await user.click(
-      within(submenu).getByRole("button", { name: "Edit mention name" }),
-    );
-    const input = within(submenu).getByRole("textbox", {
-      name: "Mention name",
-    });
-    await waitFor(() => expect(input.getAttribute("value")).toBe("Triage Bot"));
-    server.state.mentions = [
-      {
-        ...GITLAB_CHOICE,
-        names: [{ ...GITLAB_NAME, scopeKey: "project:43" }],
-      },
-    ];
-    await mounted.queryClient.invalidateQueries();
-    await waitFor(() => expect(opsOf(server, "mentions.list")).toHaveLength(2));
-
-    expect(
-      within(submenu).getByText("Mention changes unavailable"),
-    ).toBeTruthy();
-    await user.click(
-      within(submenu).getByRole("button", { name: "Discard changes" }),
-    );
-    await user.keyboard("{Escape}");
-    await waitFor(() =>
-      expect(screen.queryByRole("dialog", { name: "GitLab" })).toBeNull(),
-    );
-    const reopened = await openService("GitLab");
-    await user.click(
-      within(reopened).getByRole("button", { name: "Edit mention name" }),
-    );
-    await waitFor(() =>
-      expect(opsOf(server, "mention-name.get")).toHaveLength(2),
-    );
-    const get = opsOf(server, "mention-name.get").at(-1);
-    expect(get?.op === "mention-name.get" ? get.query.scopeKey : null).toBe(
-      "project:43",
-    );
-  });
-
-  it("offers discard for a GitLab workspace that disappeared while its name is edited", async () => {
-    const server = createServer({
-      channels: [NOT_CONNECTED_SLACK],
-      descriptors: [GITLAB_DESCRIPTOR],
-      mentions: [
-        {
-          ...GITLAB_CHOICE,
-          names: [{ ...GITLAB_NAME, followsDisplayName: false }],
-        },
-      ],
-      mentionName: {
-        mentionName: "Triage Bot",
-        version: "00000000-0000-4000-8000-000000000001",
-        workspaceLabel: "Acme Workspace",
-        workspaceKey: GITLAB_WORKSPACE,
-        followsDisplayName: false,
-      },
-    });
-    const user = userEvent.setup();
-    const mounted = mount(server, { ...EDITABLE, botName: "Other profile" });
-    await sectionLoaded();
-    await waitFor(() => expect(opsOf(server, "mentions.list")).toHaveLength(1));
-    const submenu = await openService("GitLab");
-    await user.click(
-      within(submenu).getByRole("button", { name: "Edit mention name" }),
-    );
-    server.state.mentions = [
-      {
-        ...GITLAB_CHOICE,
-        names: [
-          {
-            ...GITLAB_NAME,
-            workspaceKey: "e".repeat(64),
-            workspaceLabel: "Other Workspace",
-          },
-        ],
-      },
-    ];
-    await mounted.queryClient.invalidateQueries();
-    await waitFor(() => expect(opsOf(server, "mentions.list")).toHaveLength(2));
-
-    expect(
-      within(submenu).getByText("Mention changes unavailable"),
-    ).toBeTruthy();
-    await user.click(
-      within(submenu).getByRole("button", { name: "Discard changes" }),
-    );
-    await user.keyboard("{Escape}");
-    await waitFor(() =>
-      expect(screen.queryByRole("dialog", { name: "GitLab" })).toBeNull(),
-    );
-    expect(opsOf(server, "mention-name.check")).toHaveLength(0);
-  });
-});
-
-const PROJECT_ONE = { key: "project:42", label: "acme/one" };
-const PROJECT_TWO = { key: "project:43", label: "acme/two" };
-const PROJECT_THREE = { key: "project:44", label: "acme/three" };
-
-function gitlabServer(gitlabProjects: ConnectorMentionProject[] | null) {
-  return createServer({
-    channels: [NOT_CONNECTED_SLACK],
-    descriptors: [GITLAB_DESCRIPTOR],
-    mentions: [GITLAB_CHOICE],
-    gitlabProjects,
-    options: [PROJECT_ONE],
-  });
-}
-
-async function openGitlab(server: Server): Promise<HTMLElement> {
-  mount(server, EDITABLE);
-  await sectionLoaded();
-  const menu = await openService("GitLab");
-  await within(menu).findByRole("button", { name: "acme/one" });
-  return menu;
-}
-
-describe("GitLab projects Traycer can't reply in", () => {
-  it("marks each connected project Traycer can't reply in", async () => {
-    const server = gitlabServer([
-      { installKey: GITLAB_INSTALL, scopeKey: "project:42", replies: "ready" },
-      {
-        installKey: GITLAB_INSTALL,
-        scopeKey: "project:43",
-        replies: "unavailable",
-      },
-      { installKey: GITLAB_INSTALL, scopeKey: "project:44", replies: "plan" },
-    ]);
-    server.state.options = [PROJECT_ONE, PROJECT_TWO, PROJECT_THREE];
-    server.state.optionsByScopeKind = { "mention-project": [PROJECT_ONE] };
-    const menu = await openGitlab(server);
-
-    for (const name of ["acme/two", "acme/three"]) {
-      const project = await within(menu).findByRole("button", {
-        name: new RegExp(`^${name}`),
-      });
-      expect(
-        within(project).getByText("Hears events, can't reply"),
-      ).toBeTruthy();
-    }
-    expect(within(menu).getAllByText("Hears events, can't reply")).toHaveLength(
-      2,
-    );
+    expect(screen.getByText("Alpha second project")).toBeTruthy();
+    expect(screen.queryByText("project:alpha-second")).toBeNull();
   });
 });
 
@@ -1011,21 +937,21 @@ describe("one editor menu at a time", () => {
     async ({ phone }) => {
       setPhoneLayoutOnly(phone);
       const server = alphaServer([ENABLED_SLACK]);
-      const user = userEvent.setup();
+      const user = setupConnectorUser();
       const mounted = mount(server, EDITABLE);
       await sectionLoaded();
       await waitFor(() =>
         expect(opsOf(server, "mentions.list")).toHaveLength(1),
       );
-      const github = await openService("GitHub");
-      await typeAlphaName(user, github, "Fresh Reviewer");
+      const pair = await openService("Jira");
+      await typeAlphaName(user, pair, "Fresh Reviewer");
 
       await refreshMentions(
         server,
         mounted.queryClient,
         OTHER_WORKSPACE_CHOICE,
       );
-      await within(github).findByText("Mention changes unavailable");
+      await within(pair).findByText("Mention changes unavailable");
       // A check of the held name would be refused; Slack must not ask for it.
       server.state.mentionNameFailure = { kind: "mention_taken" };
 
@@ -1048,9 +974,9 @@ describe("one editor menu at a time", () => {
       // A phone sheet is modal, so it is closed before the Slack row is
       // reachable; a desktop submenu is left by pressing the row itself.
       if (phone) {
-        await user.click(within(github).getByRole("button", { name: "Done" }));
+        await user.click(within(pair).getByRole("button", { name: "Done" }));
         await waitFor(() =>
-          expect(screen.queryByRole("dialog", { name: "GitHub" })).toBeNull(),
+          expect(screen.queryByRole("dialog", { name: "Jira" })).toBeNull(),
         );
       }
       const slack = await openSlack();
@@ -1062,13 +988,13 @@ describe("one editor menu at a time", () => {
       expect(opsOf(server, "mention-name.check")).toHaveLength(0);
 
       await refreshMentions(server, mounted.queryClient, ALPHA_CHOICE);
-      const restored = await screen.findByRole("dialog", { name: "GitHub" });
+      const restored = await screen.findByRole("dialog", { name: "Jira" });
       expect(
         within(restored)
           .getByRole("textbox", { name: "Mention name" })
           .getAttribute("value"),
       ).toBe("Fresh Reviewer");
-      // A modal GitHub sheet hides a Slack sheet still open behind it.
+      // A modal Jira sheet hides a Slack sheet still open behind it.
       await waitFor(() =>
         expect(screen.getAllByRole("dialog", { hidden: true })).toEqual([
           restored,
@@ -1082,49 +1008,47 @@ describe("one editor menu at a time", () => {
 describe("leaving a mention submenu for a chat row", () => {
   it("checks the held name once and opens Slack on a single click", async () => {
     const server = alphaServer([ENABLED_SLACK]);
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     mount(server, EDITABLE);
     await sectionLoaded();
     await waitFor(() => expect(opsOf(server, "mentions.list")).toHaveLength(1));
-    const github = await openService("GitHub");
-    await typeAlphaName(user, github, "Fresh Reviewer");
+    const pair = await openService("Jira");
+    await typeAlphaName(user, pair, "Fresh Reviewer");
 
     const region = screen.getByRole("region", { name: "Channels" });
     await user.click(within(region).getByRole("button", { name: "Slack" }));
 
     await screen.findByRole("dialog", { name: "Slack" });
-    expect(screen.queryByRole("dialog", { name: "GitHub" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "Jira" })).toBeNull();
     expect(opsOf(server, "mention-name.check")).toHaveLength(1);
   });
 
   it("keeps the menu open on a refused check, then returns focus to its row when the menu closes itself", async () => {
     const server = alphaServer([ENABLED_SLACK]);
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     mount(server, EDITABLE);
     await sectionLoaded();
     await waitFor(() => expect(opsOf(server, "mentions.list")).toHaveLength(1));
-    const github = await openService("GitHub");
-    await typeAlphaName(user, github, "Taken Reviewer");
+    const pair = await openService("Jira");
+    await typeAlphaName(user, pair, "Taken Reviewer");
     server.state.mentionNameFailure = { kind: "mention_taken" };
 
     const region = screen.getByRole("region", { name: "Channels" });
     await user.click(within(region).getByRole("button", { name: "Slack" }));
 
-    await within(github).findByText("Taken in GitHub · Alpha");
+    await within(pair).findByText("Taken in Jira · Alpha");
     expect(screen.queryByRole("dialog", { name: "Slack" })).toBeNull();
 
     server.state.mentionNameFailure = null;
-    const input = within(github).getByRole("textbox", { name: "Mention name" });
+    const input = within(pair).getByRole("textbox", { name: "Mention name" });
     await user.clear(input);
     await user.type(input, "Free Reviewer");
-    await user.click(
-      within(github).getByRole("button", { name: "Close GitHub" }),
-    );
+    await user.click(within(pair).getByRole("button", { name: "Close Jira" }));
 
     await waitFor(() => {
-      expect(screen.queryByRole("dialog", { name: "GitHub" })).toBeNull();
+      expect(screen.queryByRole("dialog", { name: "Jira" })).toBeNull();
       expect(document.activeElement).toBe(
-        within(region).getByRole("button", { name: "GitHub" }),
+        within(region).getByRole("button", { name: "Jira" }),
       );
     });
   });
@@ -1133,29 +1057,29 @@ describe("leaving a mention submenu for a chat row", () => {
 describe("switching a service off while its name is edited", () => {
   it("drops a refused name and saves only the removal", async () => {
     const server = alphaServer([ENABLED_SLACK]);
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     mount(server, EDITABLE);
     await sectionLoaded();
-    const github = await openService("GitHub");
-    await typeAlphaName(user, github, "Taken Reviewer");
+    const pair = await openService("Jira");
+    await typeAlphaName(user, pair, "Taken Reviewer");
     server.state.mentionNameFailure = { kind: "mention_taken" };
     await user.keyboard("{Escape}");
-    await within(github).findByText("Taken in GitHub · Alpha");
+    await within(pair).findByText("Taken in Jira · Alpha");
 
     const region = screen.getByRole("region", { name: "Channels" });
-    const toggle = within(region).getByRole("switch", { name: "GitHub" });
+    const toggle = within(region).getByRole("switch", { name: "Jira" });
     await user.click(toggle);
     await waitFor(() =>
       expect(toggle.getAttribute("aria-checked")).toBe("false"),
     );
-    expect(screen.queryByRole("dialog", { name: "GitHub" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "Jira" })).toBeNull();
 
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
       expect(opsOf(server, "mentions.update")).toHaveLength(1),
     );
     expect(opsOf(server, "mentions.update")[0]).toMatchObject({
-      write: { ...BOT, provider: "github", scopeKeys: [] },
+      write: { ...BOT, provider: "jira", scopeKeys: [] },
     });
     expect(opsOf(server, "mention-name.update")).toHaveLength(0);
   });
@@ -1165,7 +1089,7 @@ describe("a failed channels read leaves the mention part drawn", () => {
   it("draws mention rows and their panel beside Retry when the first channels read fails", async () => {
     const server = alphaServer([NOT_CONNECTED_SLACK]);
     server.state.channelsFailure = { kind: "unavailable" };
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     mount(server, EDITABLE);
     await screen.findByText("channels failed");
     await screen.findByText("Couldn't load Channels.");
@@ -1173,40 +1097,38 @@ describe("a failed channels read leaves the mention part drawn", () => {
     const region = screen.getByRole("region", { name: "Channels" });
     expect(within(region).getByText("@traycerai Alpha Reviewer")).toBeTruthy();
     expect(within(region).getByRole("button", { name: "Retry" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Connect Slack" })).toBeNull();
-    const github = await openService("GitHub");
-    expect(within(github).getByText("All repositories")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Add to Slack" })).toBeNull();
+    const pair = await openService("Jira");
+    expect(within(pair).getByText("All projects")).toBeTruthy();
 
     await user.keyboard("{Escape}");
     server.state.channelsFailure = null;
     await user.click(within(region).getByRole("button", { name: "Retry" }));
     await sectionLoaded();
     expect(screen.queryByText("Couldn't load Channels.")).toBeNull();
-    expect(screen.getByRole("button", { name: "Connect Slack" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Add to Slack" })).toBeTruthy();
   });
 
   it("keeps the mention part and Discard changes when a refetch fails over cached channels", async () => {
     const server = alphaServer([ENABLED_SLACK]);
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     const mounted = mount(server, EDITABLE);
     await sectionLoaded();
     await waitFor(() => expect(opsOf(server, "mentions.list")).toHaveLength(1));
-    const github = await openService("GitHub");
-    await typeAlphaName(user, github, "Fresh Reviewer");
+    const pair = await openService("Jira");
+    await typeAlphaName(user, pair, "Fresh Reviewer");
 
     server.state.channelsFailure = { kind: "unavailable" };
     await refreshMentions(server, mounted.queryClient, OTHER_WORKSPACE_CHOICE);
     await screen.findByText("Couldn't load Channels.");
-    await within(github).findByText("Mention changes unavailable");
-    await user.click(
-      within(github).getByRole("button", { name: "Close GitHub" }),
-    );
+    await within(pair).findByText("Mention changes unavailable");
+    await user.click(within(pair).getByRole("button", { name: "Close Jira" }));
     await waitFor(() =>
-      expect(screen.queryByRole("dialog", { name: "GitHub" })).toBeNull(),
+      expect(screen.queryByRole("dialog", { name: "Jira" })).toBeNull(),
     );
 
     const region = screen.getByRole("region", { name: "Channels" });
-    expect(within(region).getByRole("button", { name: "GitHub" })).toBeTruthy();
+    expect(within(region).getByRole("button", { name: "Jira" })).toBeTruthy();
     expect(within(region).getByText("@traycerai Alpha Reviewer")).toBeTruthy();
     expect(within(region).getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(
@@ -1218,15 +1140,15 @@ describe("a failed channels read leaves the mention part drawn", () => {
 
 describe("mention names after a rename", () => {
   const CUSTOM_NAME = {
-    ...GITHUB_NAME_ZULU,
+    ...PAIR_NAME_ZULU,
     mentionName: "Reviewer",
     followsDisplayName: false,
   };
   const names = (alpha: string): ConnectorMentionChoice => ({
-    ...GITHUB_CHOICE,
-    names: [CUSTOM_NAME, { ...GITHUB_NAME_ALPHA, mentionName: alpha }],
+    ...PAIR_CHOICE,
+    names: [CUSTOM_NAME, { ...PAIR_NAME_ALPHA, mentionName: alpha }],
   });
-  const GAP: ConnectorMentionChoice = { ...GITHUB_CHOICE, names: [] };
+  const GAP: ConnectorMentionChoice = { ...PAIR_CHOICE, names: [] };
   const renamedOptions = { ...EDITABLE, botName: "Release Bot" };
 
   beforeEach(() => {
@@ -1246,19 +1168,19 @@ describe("mention names after a rename", () => {
         .note(BOT.taskId, BOT.botChatId, renamedOptions.botName);
     });
 
-  /** The section with GitHub's panel open, before any rename. */
-  async function openGithub(choice: ConnectorMentionChoice) {
-    const server = githubServer();
+  /** The section with the panel open, before any rename. */
+  async function openPair(choice: ConnectorMentionChoice) {
+    const server = pairServer();
     server.state.mentions = [choice];
     const view = mount(server, renamedOptions);
     await advance(100);
-    fireEvent.click(screen.getByRole("button", { name: "GitHub" }));
-    const panel = within(screen.getByRole("dialog", { name: "GitHub" }));
+    fireEvent.click(screen.getByRole("button", { name: "Jira" }));
+    const panel = within(screen.getByRole("dialog", { name: "Jira" }));
     return { server, view, panel };
   }
 
   it("reads each second until the new name is back, then stops", async () => {
-    const { server, panel } = await openGithub(GAP);
+    const { server, panel } = await openPair(GAP);
     expect(panel.getByText("Mention name unavailable")).toBeTruthy();
     const before = reads(server);
     rename();
@@ -1276,7 +1198,7 @@ describe("mention names after a rename", () => {
   });
 
   it("hides only the retired name, and after 15 seconds shows what the server has", async () => {
-    const { server, panel } = await openGithub(names("Triage Bot"));
+    const { server, panel } = await openPair(names("Triage Bot"));
     expect(panel.getByText("@traycerai Triage Bot")).toBeTruthy();
     rename();
     expect(panel.queryByText("@traycerai Triage Bot")).toBeNull();
@@ -1292,7 +1214,7 @@ describe("mention names after a rename", () => {
   });
 
   it("does not read again without a rename, or once the settings are closed", async () => {
-    const { server, view } = await openGithub(GAP);
+    const { server, view } = await openPair(GAP);
     const opened = reads(server);
     await advance(20_000);
     expect(reads(server)).toBe(opened);

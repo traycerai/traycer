@@ -37,13 +37,13 @@ import {
   act,
   cleanup,
   fireEvent,
-  render as renderBare,
+  render,
   screen,
   waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { ReactElement, ReactNode } from "react";
+import type { ReactNode } from "react";
 import type { Mock } from "vitest";
 import type {
   DeleteArtifactResponse,
@@ -203,10 +203,6 @@ vi.mock("@/components/epic-canvas/dnd/epic-canvas-dnd-context-value", () => ({
     interactionLocked: false,
     clearDropPreview: () => undefined,
   }),
-}));
-
-vi.mock("@/components/epic-canvas/snapshots/snapshot-loading-context", () => ({
-  SnapshotGate: (props: { readonly children: ReactNode }) => props.children,
 }));
 
 vi.mock("@/components/epic-canvas/add-node-dropdown", () => ({
@@ -622,6 +618,7 @@ vi.mock("@/lib/epic-selectors", () => ({
     ),
   useEpicNodeOwnerKind: () => "chat",
   useEpicPermissionRole: () => testState.permissionRole,
+  useEpicShown: () => true,
   useEpicSnapshotMeta: () => ({ epicLight: { title: "Test epic" } }),
   useEpicTreeIndex: () => testState.tree,
   useEpicTreeNode: (nodeId: string) => testState.tree.nodeById[nodeId] ?? null,
@@ -640,6 +637,7 @@ function fakeEpicStoreState() {
     // are covered in `epic-sidebar-selection-mode.test.tsx`.
     chatRecordListAuthoritative: true,
     snapshotLoaded: true,
+    aheadTakenBack: null,
     // The tree index, because the row-level tree reads subscribe HERE now
     // rather than through `useEpicTreeIndex`. A row that used to take the
     // whole slice re-rendered on every record change; it now selects its own
@@ -745,19 +743,23 @@ vi.mock("@/stores/settings/settings-store", async (importOriginal) => {
   };
 });
 
+import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { EpicLeftPanelHost } from "@/components/epic-canvas/sidebar/epic-sidebar";
 
 const TAB_ID = "tab-1";
 const EPIC_ID = "epic-1";
 
 /** The panel host reads comment threads over a query, so it needs a client. */
-function render(ui: ReactElement) {
-  const queryClient = new QueryClient();
-  return renderBare(ui, {
-    wrapper: ({ children }) => (
-      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
-    ),
-  });
+function renderPanel() {
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <SnapshotLoadingProvider
+        value={{ snapshotLoaded: true, snapshotFetchError: null }}
+      >
+        <EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />
+      </SnapshotLoadingProvider>
+    </QueryClientProvider>,
+  );
 }
 
 describe("sidebar navigation boundary (back/forward regression fixes)", () => {
@@ -791,7 +793,7 @@ describe("sidebar navigation boundary (back/forward regression fixes)", () => {
   });
 
   it("routes root-create-then-open through navigateNested + prepareOpenTileInTabFocusTargetFromSource", async () => {
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    renderPanel();
 
     fireEvent.click(screen.getByTestId("epic-sidebar-add-artifact-root-spec"));
     // The create settles on its promise, a microtask after the click.
@@ -837,7 +839,7 @@ describe("sidebar navigation boundary (back/forward regression fixes)", () => {
       instanceId: "instance-1",
     });
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    renderPanel();
 
     fireEvent.click(screen.getByTestId("epic-sidebar-more-spec-root"));
     fireEvent.click(screen.getByTestId("epic-sidebar-delete-spec-root"));
@@ -873,7 +875,7 @@ describe("sidebar navigation boundary (back/forward regression fixes)", () => {
       "tab-a",
     );
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    renderPanel();
 
     fireEvent.click(screen.getByRole("button", { name: "Select artifacts" }));
     fireEvent.click(screen.getByRole("button", { name: "Select all" }));
@@ -925,7 +927,7 @@ describe("sidebar navigation boundary (back/forward regression fixes)", () => {
       "tab-d",
     );
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    renderPanel();
 
     fireEvent.click(screen.getByRole("button", { name: "Select artifacts" }));
     fireEvent.click(screen.getByRole("button", { name: "Select all" }));

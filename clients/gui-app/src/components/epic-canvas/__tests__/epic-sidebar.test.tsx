@@ -2692,6 +2692,56 @@ describe("Comments for an artifact with an open thread, never opened here", () =
     return lanes;
   }
 
+  function renderRailAndPanel(): void {
+    render(
+      <QueryClientProvider client={testQueryClient}>
+        <EpicSessionContext.Provider value={handle}>
+          <SnapshotLoadingProvider
+            value={{ snapshotLoaded: true, snapshotFetchError: null }}
+          >
+            <SidebarProvider>
+              <EpicLeftPanelRail
+                epicId={EPIC_ID}
+                tabId={TAB_ID}
+                orientation="vertical"
+              />
+              <EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />
+            </SidebarProvider>
+          </SnapshotLoadingProvider>
+        </EpicSessionContext.Provider>
+      </QueryClientProvider>,
+    );
+  }
+
+  /** Artifacts on top of the stack, which is what its one icon opens. */
+  function stackCommentsUnderArtifacts(): void {
+    act(() => {
+      applyRail(
+        stackRailPanels(
+          unstackRail(
+            currentLayoutArrangement(),
+            railStackId(["railBots", "railArtifacts"]),
+          ),
+          "comments",
+          "artifacts",
+          "panel",
+        ).rail,
+      );
+    });
+  }
+
+  function resolveLastThread(lanes: LaneSessionDriver): void {
+    act(() => {
+      lanes.deliverStateDelta({
+        ...NO_LANE_STATE_CHANGES,
+        commentThreadUpserts: [commentThread(true, 2)],
+      });
+    });
+  }
+
+  const commentsBody = (): HTMLElement | null =>
+    screen.queryByTestId("epic-test-comments-body");
+
   const spec = { kind: "spec", title: "Design doc" } as const;
   const pdf = {
     kind: "file",
@@ -2747,32 +2797,10 @@ describe("Comments for an artifact with an open thread, never opened here", () =
       const lanes = openTask(artifact, [commentThread(false, 1)]);
       // The default panel, Bots, draws only inside a task's whole column.
       useLeftPanelStore.getState().setActivePanelId(TAB_ID, "git-diff");
-      render(
-        <QueryClientProvider client={testQueryClient}>
-          <EpicSessionContext.Provider value={handle}>
-            <SnapshotLoadingProvider
-              value={{ snapshotLoaded: true, snapshotFetchError: null }}
-            >
-              <SidebarProvider>
-                <EpicLeftPanelRail
-                  epicId={EPIC_ID}
-                  tabId={TAB_ID}
-                  orientation="vertical"
-                />
-                <EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />
-              </SidebarProvider>
-            </SnapshotLoadingProvider>
-          </EpicSessionContext.Provider>
-        </QueryClientProvider>,
-      );
+      renderRailAndPanel();
       fireEvent.click(screen.getByTestId("epic-rail-comments"));
 
-      act(() => {
-        lanes.deliverStateDelta({
-          ...NO_LANE_STATE_CHANGES,
-          commentThreadUpserts: [commentThread(true, 2)],
-        });
-      });
+      resolveLastThread(lanes);
 
       expect(
         screen.getByTestId("epic-sidebar").getAttribute("data-left-panel-id"),
@@ -2780,6 +2808,38 @@ describe("Comments for an artifact with an open thread, never opened here", () =
       expect(screen.getByTestId("epic-rail-comments")).not.toBeNull();
     },
   );
+
+  it("keeps the stacked Comments section its stack's icon opened after the last thread is resolved", () => {
+    const lanes = openTask(spec, [commentThread(false, 1)]);
+    stackCommentsUnderArtifacts();
+    useLeftPanelStore.getState().setActivePanelId(TAB_ID, "git-diff");
+    renderRailAndPanel();
+    fireEvent.click(screen.getByTestId("epic-rail-artifacts"));
+    expect(commentsBody()).not.toBeNull();
+
+    resolveLastThread(lanes);
+
+    expect(commentsBody()).not.toBeNull();
+  });
+
+  it("keeps the stacked Comments section a thread arriving drew after that thread is resolved", () => {
+    const lanes = openTask(spec, []);
+    stackCommentsUnderArtifacts();
+    useLeftPanelStore.getState().setActivePanelId(TAB_ID, "artifacts");
+    renderRailAndPanel();
+    expect(commentsBody()).toBeNull();
+    act(() => {
+      lanes.deliverStateDelta({
+        ...NO_LANE_STATE_CHANGES,
+        commentThreadUpserts: [commentThread(false, 1)],
+      });
+    });
+    expect(commentsBody()).not.toBeNull();
+
+    resolveLastThread(lanes);
+
+    expect(commentsBody()).not.toBeNull();
+  });
 });
 
 describe("Comments icon where the task's computer only answers reads", () => {

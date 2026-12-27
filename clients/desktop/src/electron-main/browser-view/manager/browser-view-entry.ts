@@ -92,6 +92,8 @@ export interface BrowserViewEntry {
    */
   rendererResetPending: boolean;
   internalNavigation: boolean;
+  /** Changes even when child navigation leaves the top document and bounds intact. */
+  pictureChildRevision?: symbol;
   /**
    * Set when this guest is being closed only to be re-born in another window
    * at the same tab identity ("Show here"). Its close must then leave the

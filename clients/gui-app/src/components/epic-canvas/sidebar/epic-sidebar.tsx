@@ -1,8 +1,14 @@
+import { useFirstChatPending } from "@/components/epic-canvas/first-chat-pending";
+import {
+  useSnapshotLoading,
+  useSnapshotShown,
+} from "@/components/epic-canvas/snapshots/snapshot-loading-context-value";
 import {
   useArtifactIndexDisplaySession,
   useArtifactIndexSession,
 } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import {
+  FirstArtifactPageContext,
   useArtifactIndexSelection,
   useSidebarArtifactIndexTree,
 } from "./artifact-index-selection-context";
@@ -21,6 +27,7 @@ import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import {
   BotsRailAdd,
   BotsRailBody,
+  WaitingBotsRail,
   BotsRailCount,
 } from "@/components/task-bots/task-panel/task-rail-bodies";
 /**
@@ -123,6 +130,7 @@ import {
 import { beginBotsDelete, settleBotDelete } from "@/lib/task-bots/bot-leaving";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
+import { OpeningList } from "@/components/task-bots/task-panel/task-panel-parts";
 import { ArtifactsPanelSkeleton } from "@/components/epic-canvas/skeletons/artifacts-panel-skeleton";
 import { CommentsPanelSkeleton } from "@/components/epic-canvas/skeletons/comments-panel-skeleton";
 import { FileTreePanelSkeleton } from "@/components/epic-canvas/skeletons/file-tree-panel-skeleton";
@@ -584,9 +592,18 @@ const botsRailSlots = (
   slots: Pick<LeftPanelSlots, "Body" | "Count" | "Add" | "Actions">,
 ): LeftPanelModeSlots => ({
   live: { ...slots, Subtitle: null },
-  opening: {},
-  loading: emptyLoadingSlots(GenericLoadingPanelBody),
+  opening: { Add: WaitingBotAdd },
+  loading: {
+    ...emptyLoadingSlots(WaitingBotsRail),
+    Add: WaitingBotAdd,
+    Actions: BotsPanelActions,
+  },
 });
+
+// New bot would queue the action until a session existed. Filtering is local.
+function WaitingBotAdd(props: LeftPanelHeaderSlotProps) {
+  return <BotsRailAdd {...props} disabled />;
+}
 
 /** The Bots header's filter: whose threads, and archived bots. */
 function BotsPanelActions(props: LeftPanelHeaderSlotProps) {
@@ -645,7 +662,10 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<RailPanelId, LeftPanelModeSlots>> = {
       ...emptyLoadingSlots(EmptyArtifacts),
       Actions: OpeningArtifactActions,
     },
-    loading: emptyLoadingSlots(ArtifactsLoadingPanelBody),
+    loading: {
+      ...emptyLoadingSlots(ArtifactsLoadingPanelBody),
+      Actions: OpeningArtifactActions,
+    },
   },
   "git-diff": {
     live: {
@@ -963,22 +983,35 @@ export function EpicLeftPanelLoneSection(props: {
   readonly epicId: string;
   readonly tabId: string;
   readonly panelId: RailPanelId;
+  readonly loading?: boolean;
 }): ReactNode {
   const definitions = usePanelDefinitions(props.epicId);
   return (
     <LeftPanelSection
       epicId={props.epicId}
       tabId={props.tabId}
-      panel={getLeftPanelDefinition(definitions, props.panelId)}
+      panel={getLeftPanelDefinition(
+        props.loading ? EPIC_LEFT_PANEL_LOADING_DEFINITIONS_BY_ID : definitions,
+        props.panelId,
+      )}
       collapsible={false}
       collapsed={false}
     />
   );
 }
 
-function PanelBodyDropRegion(props: { readonly children: ReactNode }) {
+function PanelBodyDropRegion(props: {
+  readonly children: ReactNode;
+  readonly covered?: boolean;
+}) {
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+    <div
+      inert={props.covered}
+      className={cn(
+        "flex min-h-0 flex-1 flex-col overflow-hidden",
+        props.covered && "invisible",
+      )}
+    >
       <div className="flex min-h-0 flex-1 flex-col overflow-auto">
         {props.children}
       </div>
@@ -1269,14 +1302,65 @@ function LeftPanelSection(props: {
   );
 }
 
-function LeftPanelSectionContent(props: {
+interface SectionProps {
   readonly epicId: string;
   readonly tabId: string;
   readonly panel: LeftPanelDefinition;
   readonly collapsible: boolean;
   readonly collapsed: boolean;
-}) {
-  const Body = props.panel.Body;
+}
+
+function LeftPanelSectionContent(props: SectionProps) {
+  if (props.panel.Body === ArtifactsPanelBody)
+    return <ArtifactSection {...props} />;
+  return <PanelSection {...props} />;
+}
+
+function ArtifactSection(props: SectionProps) {
+  const chatPending = useFirstChatPending(props.epicId, props.tabId);
+  const index = useSidebarArtifactIndexTree();
+  const projected = useMaybeEpicStore(
+    projectionDisplaysArtifactRecords,
+    projectionDisplaysArtifactRecords(null),
+  );
+  const shown = useSnapshotShown();
+  const { snapshotFetchError } = useSnapshotLoading();
+  const opening = useNewTaskHandoff(props.epicId);
+  const [presented, setPresented] = useState<
+    NonNullable<typeof index>["session"] | null
+  >(null);
+  if (index !== null) {
+    const empty = index.tree.rootTotal === 0;
+    const pending =
+      index.pendingCreates.size > 0 || index.outstandingCreateCount > 0;
+    // A folded section has no viewport to report its first page. Keep the
+    // header usable so Search can open it and start the page request.
+    const waiting =
+      !props.collapsed && !empty && !pending && presented !== index.session;
+    return (
+      <FirstArtifactPageContext value={waiting ? setPresented : null}>
+        <PanelSection {...props} waiting={chatPending || waiting} measure />
+      </FirstArtifactPageContext>
+    );
+  }
+  const waiting =
+    snapshotFetchError === null && (!projected || (!shown && opening === null));
+  return <PanelSection {...props} waiting={chatPending || waiting} />;
+}
+
+function PanelSection(
+  props: SectionProps & {
+    readonly waiting?: boolean;
+    readonly measure?: boolean;
+  },
+) {
+  const panel = props.waiting
+    ? getLeftPanelDefinition(
+        EPIC_LEFT_PANEL_LOADING_DEFINITIONS_BY_ID,
+        props.panel.id,
+      )
+    : props.panel;
+  const Body = props.measure ? props.panel.Body : panel.Body;
   const collapsed = props.collapsed;
   return (
     <section
@@ -1290,17 +1374,43 @@ function LeftPanelSectionContent(props: {
       <LeftPanelSectionHeader
         epicId={props.epicId}
         tabId={props.tabId}
-        panel={props.panel}
+        panel={panel}
         collapsible={props.collapsible}
         collapsed={collapsed}
       />
-      {collapsed ? null : (
-        <PanelBodyDropRegion>
-          <Body epicId={props.epicId} tabId={props.tabId} />
-        </PanelBodyDropRegion>
-      )}
+      {!collapsed && <SectionBody {...props} Body={Body} />}
       <PanelSectionDropLine tabId={props.tabId} panelId={props.panel.id} />
     </section>
+  );
+}
+
+// Keep the index reader laid out while covered, so it requests the
+// visible page even when the root total arrives before the rows.
+function SectionBody(
+  props: SectionProps & {
+    readonly Body: LeftPanelDefinition["Body"];
+    readonly waiting?: boolean;
+    readonly measure?: boolean;
+  },
+) {
+  const Body = props.Body;
+  const body = (
+    <PanelBodyDropRegion
+      covered={props.measure === true && props.waiting === true}
+    >
+      <Body epicId={props.epicId} tabId={props.tabId} />
+    </PanelBodyDropRegion>
+  );
+  if (!props.measure) return body;
+  return (
+    <div className="relative flex min-h-0 flex-1 flex-col">
+      {body}
+      {props.waiting ? (
+        <div className="absolute inset-0 flex flex-col">
+          <PanelBodyDropRegion>{ARTIFACTS_PANEL_SKELETON}</PanelBodyDropRegion>
+        </div>
+      ) : null}
+    </div>
   );
 }
 
@@ -1390,7 +1500,9 @@ function ArtifactsPanelBody(props: LeftPanelBodyProps) {
     projectionDisplaysArtifactRecords,
     projectionDisplaysArtifactRecords(null),
   );
-  if (index === null && !projected) return ARTIFACTS_PANEL_SKELETON;
+  const { snapshotFetchError } = useSnapshotLoading();
+  if (index === null && !projected && snapshotFetchError === null)
+    return ARTIFACTS_PANEL_SKELETON;
   const tree = (
     <SidebarReparentPanelDropZone
       epicId={props.epicId}
@@ -1426,7 +1538,7 @@ function CommentsPanelBody(props: LeftPanelBodyProps) {
 }
 
 function ArtifactsLoadingPanelBody(): ReactNode {
-  return ARTIFACTS_PANEL_SKELETON;
+  return <OpeningList list="artifacts">{ARTIFACTS_PANEL_SKELETON}</OpeningList>;
 }
 
 function CommentsLoadingPanelBody(): ReactNode {
@@ -1475,15 +1587,25 @@ function CommentsPanelBodyLive(props: {
   readonly epicId: string;
   readonly tabId: string;
 }) {
-  const activeArtifactRef = useActiveEpicArtifactRef(props.tabId);
+  const { epicId, tabId } = props;
+  const activeRef = useActiveEpicArtifactRef(tabId);
   // A pinned Comments panel stays visible when the active tile is a chat.
-  if (activeArtifactRef === null || activeArtifactRef.type === "chat")
-    return <EmptyTaskComments />;
+  const artifact = activeRef?.type === "chat" ? null : activeRef;
+  const drawsThreads = artifact !== null;
+  const revealCommentsPanel = useEpicLeftPanelStore(
+    (s) => s.revealCommentsPanel,
+  );
+  // An open thread alone puts the panel on the rail. Once drawn it stays, so
+  // resolving that thread does not take it away.
+  useEffect(() => {
+    if (drawsThreads) revealCommentsPanel(tabId);
+  }, [drawsThreads, revealCommentsPanel, tabId]);
+  if (artifact === null) return <EmptyTaskComments />;
   return (
     <CommentSidebarPanel
-      epicId={props.epicId}
-      activeArtifactId={activeArtifactRef.id}
-      activeArtifactType={activeArtifactRef.type}
+      epicId={epicId}
+      activeArtifactId={artifact.id}
+      activeArtifactType={artifact.type}
     />
   );
 }
@@ -2525,23 +2647,25 @@ function ArtifactHeaderMoreMenu(props: {
 
 function OpeningArtifactActions(props: LeftPanelHeaderSlotProps) {
   return (
-    <div inert className="flex items-center gap-0.5">
-      <Button
-        type="button"
-        disabled
-        variant="muted"
-        size="icon-sm"
-        retainEnabledAppearance
-        aria-label="Add artifact"
-      >
-        <Plus className="size-4" />
-      </Button>
-      <DropdownMenu>
-        <PanelHeaderMoreMenuTrigger
-          label="More artifact actions"
-          testId="epic-sidebar-more-artifacts"
-        />
-      </DropdownMenu>
+    <div className="flex items-center gap-0.5">
+      <div inert className="flex items-center gap-0.5 opacity-50">
+        <Button
+          type="button"
+          disabled
+          variant="muted"
+          size="icon-sm"
+          retainEnabledAppearance
+          aria-label="Add artifact"
+        >
+          <Plus className="size-4" />
+        </Button>
+        <DropdownMenu>
+          <PanelHeaderMoreMenuTrigger
+            label="More artifact actions"
+            testId="epic-sidebar-more-artifacts"
+          />
+        </DropdownMenu>
+      </div>
       <ArtifactSortMenu epicId={props.epicId} tabId={props.tabId} />
     </div>
   );

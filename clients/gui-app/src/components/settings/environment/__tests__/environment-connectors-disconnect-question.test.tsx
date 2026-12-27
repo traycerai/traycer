@@ -1,4 +1,4 @@
-import { declaredServer } from "./mcp-skills-test-support";
+import { withRouter } from "@/__tests__/connector-router";
 import { authnWritesSince } from "./environment-mcp-servers-test-support";
 import {
   act,
@@ -28,7 +28,6 @@ import {
   SLACK_OWNERSHIP_GENERATION,
   CUSTOM_NAME,
   answerWith,
-  catalogueEntryById,
   connectedOAuthAuthnServer,
   mountEnvPage,
   press,
@@ -41,14 +40,13 @@ import {
 } from "./environment-connectors-plain-row-support";
 import { connectorNamed, choose } from "./connector-list-test-support";
 import {
-  pastedTokenServer,
   connectedToolsService,
   EVENTS_INSTALL_KEY,
   connectedEvents,
-  mountPastedPagerDuty,
   mountBrowserSignIn,
   mountDiscord,
   moreOf,
+  disconnectEntry,
   offersDisconnect,
 } from "./environment-connectors-plain-row-fixtures";
 
@@ -108,7 +106,7 @@ const ASKED_PRESSES = [
 ];
 
 async function renderReady(harness: TeamPageHarness, row: string) {
-  render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+  render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
   await offersDisconnect(row);
   await settled(harness);
 }
@@ -121,7 +119,7 @@ async function renderAs(harness: TeamPageHarness, row: string) {
     </ConfigurationSourceContext.Provider>
   );
   const view = render(page(poolSource("editor")), {
-    wrapper: harness.Wrapper,
+    wrapper: withRouter(harness),
   });
   await offersDisconnect(row);
   await settled(harness);
@@ -130,8 +128,6 @@ async function renderAs(harness: TeamPageHarness, row: string) {
   };
 }
 
-const PASTED_SECRET_ID = "77777777-7777-4777-8777-777777777777";
-
 describe("Disconnect asks before it sends", () => {
   it.each(ASKED_PRESSES)(
     "asks about $disconnect in the environment's words and sends nothing before the answer",
@@ -139,7 +135,7 @@ describe("Disconnect asks before it sends", () => {
       const harness = mount();
       await renderReady(harness, row);
 
-      await press(row, "Disconnect");
+      await press(row, disconnectEntry(row));
 
       const question = within(
         screen.getByRole("dialog", { name: `Disconnect ${named}?` }),
@@ -174,7 +170,10 @@ describe("Disconnect asks before it sends", () => {
       if (source.kind !== "pool") throw new Error("poolSource reads the pool");
       page.becomes({ ...source, configuration: "personal" });
 
-      await press(row, "Disconnect");
+      await press(
+        row,
+        row === "Slack" ? "Disconnect for Personal" : "Disconnect",
+      );
 
       expect(
         within(
@@ -193,7 +192,7 @@ describe("Disconnect asks before it sends", () => {
 
       for (const answer of ["Cancel", "Escape"]) {
         more.blur();
-        choose(connectorNamed(row), "Disconnect");
+        choose(connectorNamed(row), disconnectEntry(row));
         const question = screen.getByRole("dialog");
         if (answer === "Escape") fireEvent.keyDown(question, { key: "Escape" });
         else
@@ -265,80 +264,6 @@ describe("Disconnect asks before it sends", () => {
     expect(authnWritesSince(harness, 0)).toEqual([]);
   });
 
-  it("asks once about a service with a pasted token, saying both what stops and what becomes of the secret", async () => {
-    const { harness } = mountPastedPagerDuty({
-      serverName: "pagerduty",
-      toolsNamed: true,
-      answered: Promise.resolve(),
-    });
-    const declaration = declaredServer({
-      serverId: SELECTED_TOOLS_SERVER_ID,
-      name: "pagerduty",
-      url: catalogueEntryById("pagerduty").url,
-      item: { key: "pagerduty", revision: 1, toolToggles: {}, offFor: [] },
-      credential: {
-        kind: "secret",
-        secretId: PASTED_SECRET_ID,
-        secretName: "Pager token",
-        owned: false,
-      },
-    });
-    const pasted = pastedTokenServer(declaration);
-    answerWith(harness, `GET ${MCP_SERVERS_PATH}`, {
-      status: 200,
-      text: JSON.stringify({
-        servers: [
-          {
-            ...pasted,
-            credentials: {
-              ...pasted.credentials,
-              pat: { present: true, secretId: PASTED_SECRET_ID },
-            },
-          },
-        ],
-      }),
-    });
-    harness.cloudResponses.set(
-      "GET /api/v3/environments/env-a/secrets",
-      () => ({
-        status: 200,
-        text: JSON.stringify({
-          secrets: [
-            {
-              id: PASTED_SECRET_ID,
-              name: "Pager token",
-              kind: "secret",
-              hosts: [],
-            },
-          ],
-        }),
-      }),
-    );
-    await renderReady(harness, "PagerDuty");
-
-    await press("PagerDuty", "Disconnect");
-
-    expect(screen.getAllByRole("dialog")).toHaveLength(1);
-    const question = within(screen.getByRole("dialog"));
-    expect(
-      question.getByText("Bots in Acme stop working with PagerDuty."),
-    ).toBeTruthy();
-    expect(
-      await question.findByText("Its secret, Pager token, stays on Secrets."),
-    ).toBeTruthy();
-    const confirm = question.getByRole("button", { name: "Disconnect" });
-    await waitFor(() => expect(confirm).toHaveProperty("disabled", false));
-    // An Enter still held from the row's button must not confirm.
-    expect(document.activeElement).toBe(
-      question.getByRole("button", { name: "Cancel" }),
-    );
-    fireEvent.click(confirm);
-    expect(screen.queryByRole("dialog")).toBeNull();
-    await settled(harness);
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(authnWritesSince(harness, 0)).toHaveLength(1);
-  });
-
   it("closes the question without sending when the right to edit is lost, and leaves it closed when it returns", async () => {
     const harness = mountDiscord(Promise.resolve());
     const page = await renderAs(harness, "Discord");
@@ -391,7 +316,7 @@ describe("Disconnect asks before it sends", () => {
           ? connectedEvents("discord").actionSnapshot
           : connectedToolsService("notion", SELECTED_TOOLS_SERVER_ID)
               .actionSnapshot;
-      await press(row, "Disconnect");
+      await press(row, disconnectEntry(row));
 
       const changed =
         row === "Discord"

@@ -568,6 +568,132 @@ export const hostFileTransferReadChunkV10 = defineRpcContract({
   responseSchema: hostFileTransferReadChunkResponseSchema,
 });
 
+export const HOST_FILE_TRANSFER_MAX_BATCH_READS = 64;
+export const HOST_FILE_TRANSFER_MAX_BATCH_BYTES = 256 * 1024;
+
+// Digests return one short checksum per range instead of the file bytes.
+// Bound the source work per call even when the file spans many lists.
+export const HOST_FILE_TRANSFER_MAX_DIGEST_BYTES = 4 * 1024 * 1024;
+
+function fileTransferRangeRequest(maxBytes: number) {
+  return z.object({
+    epicId: z.string().min(1),
+    sourcePath: z.string().min(1),
+    reads: z
+      .array(
+        z.object({
+          relativePath: z.string(),
+          offset: z.number().int().nonnegative(),
+          length: z
+            .number()
+            .int()
+            .positive()
+            .max(HOST_FILE_TRANSFER_MAX_BATCH_BYTES),
+        }),
+      )
+      .min(1)
+      .max(HOST_FILE_TRANSFER_MAX_BATCH_READS)
+      .refine(
+        (reads) =>
+          reads.reduce((total, read) => total + read.length, 0) <= maxBytes,
+        { message: "Requested ranges exceed the batch byte limit" },
+      ),
+  });
+}
+
+export const hostFileTransferReadRequestSchema = lazySchema(() =>
+  fileTransferRangeRequest(HOST_FILE_TRANSFER_MAX_BATCH_BYTES),
+);
+export type HostFileTransferReadRequest = z.infer<
+  typeof hostFileTransferReadRequestSchema
+>;
+
+export const hostFileTransferReadResponseSchema = lazySchema(() =>
+  z.object({
+    // An early answer covers a nonempty prefix of the requested ranges.
+    results: z
+      .array(
+        z.discriminatedUnion("ok", [
+          z.object({
+            ok: z.literal(true),
+            sizeBytes: z.number().int().nonnegative(),
+            pin: z.string().min(1),
+            bytesBase64: z
+              .base64()
+              .max(Math.ceil(HOST_FILE_TRANSFER_MAX_BATCH_BYTES / 3) * 4),
+          }),
+          z.object({
+            ok: z.literal(false),
+            operation: z.enum(["open", "read"]),
+            message: z
+              .string()
+              .max(HOST_FILE_TRANSFER_UNREADABLE_MESSAGE_MAX_LENGTH),
+          }),
+        ]),
+      )
+      .min(1)
+      .max(HOST_FILE_TRANSFER_MAX_BATCH_READS),
+  }),
+);
+export type HostFileTransferReadResponse = z.infer<
+  typeof hostFileTransferReadResponseSchema
+>;
+
+export const hostFileTransferReadV10 = defineRpcContract({
+  method: "host.fileTransfer.read",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: hostFileTransferReadRequestSchema,
+  responseSchema: hostFileTransferReadResponseSchema,
+});
+
+/**
+ * Digest up to 64 ranges of at most 256 KiB each, up to 4 MiB per call.
+ * Compare ordered range digests from independent passes before and after
+ * transfer with the same ranges of the received bytes under one file pin.
+ *
+ * A peer advertising host.fileTransfer.digest must also serve
+ * host.fileTransfer.read. Each data range must carry the same pin as
+ * both digest passes. A legacy open reply cannot establish that binding.
+ * Once digest is negotiated, never fall back to an unverified transfer.
+ */
+export const hostFileTransferDigestRequestSchema = lazySchema(() =>
+  fileTransferRangeRequest(HOST_FILE_TRANSFER_MAX_DIGEST_BYTES),
+);
+export type HostFileTransferDigestRequest = z.infer<
+  typeof hostFileTransferDigestRequestSchema
+>;
+
+export const hostFileTransferDigestResponseSchema = lazySchema(() =>
+  z.object({
+    // One result per requested range in request order. A final range can
+    // be short. An offset at EOF hashes zero bytes, beyond EOF it fails.
+    results: z
+      .array(
+        z.discriminatedUnion("ok", [
+          z.object({
+            ok: z.literal(true),
+            sizeBytes: z.number().int().nonnegative(),
+            pin: z.string().min(1),
+            sha256: z.string().regex(/^[0-9a-f]{64}$/),
+          }),
+          z.object({ ok: z.literal(false) }),
+        ]),
+      )
+      .min(1)
+      .max(HOST_FILE_TRANSFER_MAX_BATCH_READS),
+  }),
+);
+export type HostFileTransferDigestResponse = z.infer<
+  typeof hostFileTransferDigestResponseSchema
+>;
+
+export const hostFileTransferDigestV10 = defineRpcContract({
+  method: "host.fileTransfer.digest",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: hostFileTransferDigestRequestSchema,
+  responseSchema: hostFileTransferDigestResponseSchema,
+});
+
 export const hostFileTransferCloseRequestSchema = lazySchema(() =>
   z.object({
     handleId: z.string().min(1),

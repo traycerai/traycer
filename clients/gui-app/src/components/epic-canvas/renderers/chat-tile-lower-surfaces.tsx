@@ -1,5 +1,4 @@
 import { dropStartupKeysFor } from "@/lib/composer/startup-keys";
-import type { RestoredChatDraft } from "@/lib/composer/restored-chat-draft";
 import { PoolComposerActions } from "@/components/composer/pool-composer-actions";
 import { usePoolComputerUnavailable } from "@/hooks/host/use-pool-computer-unavailable";
 import { releaseHeldNewBotHost } from "@/lib/composer/new-bot-pick";
@@ -71,7 +70,7 @@ import {
   type ChatComposerSideChatInput,
   type ChatComposerSubmitInput,
 } from "@/components/chat/composer/chat-composer";
-import { ChatComposerInSlot } from "@/components/chat/composer/restored-chat-composer";
+import { ChatComposerInSlot } from "@/components/chat/composer/opening-chat-composer";
 import { ChatComposerBannerPortalProvider } from "@/components/chat/composer/chat-composer-banner-portal";
 import {
   ComposerCompositionContext,
@@ -192,6 +191,10 @@ import {
 } from "@/lib/chat/chat-lower-scroll-budget";
 import type { WorkspaceComposerAvailability } from "@/lib/composer/workspace-composer-availability";
 import type { ComposerFilesSupply } from "@/components/chat/composer/use-chat-composer-submit";
+import {
+  CHECKING_ACCESS_COPY,
+  type ChatAccessWait,
+} from "@/stores/chats/chat-access-wait";
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import { usePortForwardsForChat } from "@/stores/port-forwards/port-forwards-for-chat";
 import { useChatAgentSandboxes } from "@/hooks/sandboxes/use-chat-agent-sandboxes";
@@ -301,7 +304,12 @@ export interface ChatLowerRuntimeState {
    * conversation mounted and locks only the composer until live.
    */
   readonly movingInPlace?: boolean;
-  readonly restoredDraft?: RestoredChatDraft | null;
+  /**
+   * The chat is drawn as loaded while its host still asks whether the reader
+   * may open it (`useOpeningText`). The box shows and takes text; nothing in it
+   * sends, or starts the agent, before the first snapshot.
+   */
+  readonly awaitsAccess?: ChatAccessWait | undefined;
 }
 
 export interface ChatLowerAccessState {
@@ -379,7 +387,7 @@ function chatSendDisabledHint(
   chatKind: ChatTitleKind,
 ): string | null {
   if (sendOpen(access)) return null;
-  if (access.accessPending) return "Checking access…";
+  if (access.accessPending) return CHECKING_ACCESS_COPY;
   if (access.readOnlyNotice !== null) return access.readOnlyNotice;
   if (access.isViewer)
     return `You have view-only access to this ${chatNoun(chatKind)}`;
@@ -1662,7 +1670,6 @@ function liveMoveComposerPolicy(input: {
   readonly hideComposer: boolean;
   readonly heldForComposition: boolean;
   readonly poolActionsReplaceComposer: boolean;
-  readonly slotOpen: boolean;
 } {
   const hideComposer =
     !input.liveMoving &&
@@ -1681,14 +1688,10 @@ function liveMoveComposerPolicy(input: {
     );
   const { heldForComposition, poolActionsReplaceComposer } =
     poolCompositionPolicy(showPoolActions, input.composing);
-  const slotOpen =
-    input.liveMoving ||
-    composerSlotOpen(hideComposer, input.stateLine, poolActionsReplaceComposer);
   return {
     hideComposer,
     heldForComposition,
     poolActionsReplaceComposer,
-    slotOpen,
   };
 }
 
@@ -1729,33 +1732,16 @@ function ComposerSurface(props: {
     tabHostId,
   );
   const liveMoving = liveMoveBanner?.kind === "moving";
-  const {
-    hideComposer,
-    heldForComposition,
-    poolActionsReplaceComposer,
-    slotOpen,
-  } = liveMoveComposerPolicy({
-    model,
-    ownerUnavailable,
-    footerBlocksComposer,
-    stateLine,
-    liveMoving,
-    composing,
-  });
-  useStartupKeysDropUnlessComposer(model, slotOpen);
-  if (model.runtime.restoredDraft) {
-    return (
-      <ComposerCompositionContext value={composition.report}>
-        <LiveChatComposer
-          model={model}
-          topSpacing={layout.topSpacing}
-          hasPendingApprovals={false}
-          heldForComposition={heldForComposition}
-          liveMoveBanner={liveMoveBanner}
-        />
-      </ComposerCompositionContext>
-    );
-  }
+  const { hideComposer, heldForComposition, poolActionsReplaceComposer } =
+    liveMoveComposerPolicy({
+      model,
+      ownerUnavailable,
+      footerBlocksComposer,
+      stateLine,
+      liveMoving,
+      composing,
+    });
+  useStartupKeysOnRefusal(model);
   if (hideComposer) return null;
   const standIn = resolveComposerStandIn({
     liveMoving,
@@ -1988,29 +1974,25 @@ function composerEscapeHatch(
   );
 }
 
-function composerSlotOpen(
-  hidden: boolean,
-  stateLine: ChatStateLine | null,
-  showPoolActions: boolean,
-): boolean {
-  return !hidden && stateLine === null && !showPoolActions;
+function startupInputAllowed(access: ChatLowerAccessState): boolean {
+  if (access.accessPending || !access.messageInput || access.isViewer)
+    return false;
+  return access.parksEvictedSend === true || (!access.isCopy && access.canAct);
 }
 
-/** Drop startup keys when the loaded tile does not show its composer. */
-function useStartupKeysDropUnlessComposer(
-  model: ComposerSurfaceModel,
-  slotOpen: boolean,
-): void {
+/** A temporary copy, reconnect, interview or pending access check can still
+ * give way to the ordinary editor. Only a terminal decision settles typing. */
+function useStartupKeysOnRefusal(model: ComposerSurfaceModel): void {
   const tile = useContext(ComposerStartupTileContext);
-  const showsComposer =
-    slotOpen &&
-    !model.access.isViewer &&
-    model.interview.pending === null &&
-    model.subagentView === null;
-  const loaded = model.runtime.snapshotLoaded;
+  const { access } = model;
+  const refused =
+    model.runtime.snapshotLoaded &&
+    !access.isCopy &&
+    !access.accessPending &&
+    (access.isViewer || !access.messageInput);
   useEffect(() => {
-    if (tile !== null && loaded && !showsComposer) dropStartupKeysFor(tile);
-  }, [tile, loaded, showsComposer]);
+    if (tile !== null && refused) dropStartupKeysFor(tile);
+  }, [tile, refused]);
 }
 
 /**
@@ -2411,6 +2393,8 @@ function composerSendGate(
   readonly hint: string | null;
 } {
   if (heldForComposition) return { disabled: true, hint: null };
+  if (model.runtime.awaitsAccess !== undefined)
+    return { disabled: true, hint: CHECKING_ACCESS_COPY };
   const editing = model.queue.editingItem !== null;
   const overSandbox = model.access.restingSandbox !== undefined;
   const evictedMessage = model.access.parksEvictedSend === true && !editing;
@@ -2616,7 +2600,7 @@ function ChatLiveMoveComposerNotice(props: {
 }
 
 function resolveComposerSendState(input: {
-  readonly restoredDraft: RestoredChatDraft | null;
+  readonly awaitsAccess: boolean;
   readonly sendGate: {
     readonly disabled: boolean;
     readonly hint: string | null;
@@ -2631,11 +2615,11 @@ function resolveComposerSendState(input: {
   readonly sendDisabledNotice: "toast" | "tooltip";
 } {
   const isLiveMoving = input.liveMoveBanner?.kind === "moving";
-  const locked = input.restoredDraft !== null || isLiveMoving;
+  const locked = isLiveMoving;
   let sendDisabledHint: string | null = null;
   if (input.liveMoveBanner?.kind === "moving") {
     sendDisabledHint = movingStatusCopy(input.liveMoveBanner.targetLabel);
-  } else if (input.restoredDraft === null) {
+  } else {
     sendDisabledHint = input.sendGate.hint;
   }
   return {
@@ -2644,7 +2628,9 @@ function resolveComposerSendState(input: {
     sendDisabled: locked || input.sendGate.disabled,
     sendDisabledHint,
     sendDisabledNotice:
-      (input.sandboxSendRefusal ?? null) === null ? "toast" : "tooltip",
+      input.awaitsAccess || (input.sandboxSendRefusal ?? null) !== null
+        ? "tooltip"
+        : "toast",
   };
 }
 
@@ -2662,11 +2648,9 @@ function LiveChatComposer(props: {
   const focusLayout = useContext(ComposerFocusLayoutContext);
   const chatKind = useTileChatTitleKind();
   const sendGate = composerSendGate(model, chatKind, props.heldForComposition);
-  const restoredDraft = model.runtime.snapshotLoaded
-    ? null
-    : (model.runtime.restoredDraft ?? null);
+  const accessWait = model.runtime.awaitsAccess;
   const sendState = resolveComposerSendState({
-    restoredDraft,
+    awaitsAccess: accessWait !== undefined,
     sendGate,
     liveMoveBanner,
     sandboxSendRefusal: model.access.sandboxSendRefusal,
@@ -2711,7 +2695,7 @@ function LiveChatComposer(props: {
             className="flex items-center justify-between gap-2 px-3 py-1.5 text-xs text-muted-foreground"
             data-testid="chat-access-pending"
           >
-            <span>Checking access…</span>
+            <span>{CHECKING_ACCESS_COPY}</span>
             {onRetryAccess === undefined ? null : (
               <Button
                 type="button"
@@ -2766,13 +2750,14 @@ function LiveChatComposer(props: {
     <ChatComposerInSlot
       key={model.queue.editingItem?.queueItemId}
       taskId={model.composer.nodeId}
+      startupInputAllowed={startupInputAllowed(model.access)}
       isActive={model.composer.isActive}
       sendDisabled={sendState.sendDisabled}
       sendDisabledHint={sendState.sendDisabledHint}
       sendDisabledNotice={sendState.sendDisabledNotice}
       sandboxSendRefusal={model.access.sandboxSendRefusal}
       onStartSandbox={model.access.onStartSandbox}
-      restoredDraft={restoredDraft ?? undefined}
+      awaitsAccess={accessWait}
       mentionRoots={model.composer.mentionRoots}
       runWorkingDirectory={model.composer.runWorkingDirectory}
       fallbackToGlobalMentionRoots={model.composer.fallbackToGlobalMentionRoots}

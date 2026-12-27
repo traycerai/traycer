@@ -122,9 +122,9 @@ jobs:
           test "$NODE_ORIGIN" = "$EXPECTED_ORIGIN"
           test "$BUN_ORIGIN" = "$EXPECTED_ORIGIN"
           test "$(node -p 'process.platform + "-" + process.arch')" = "$EXPECTED_PLATFORM"
-          test "$(node --version)" = v24.20.0
+          test "$(node --version)" = v24.24.0
           test "$(bun --version)" = 1.4.4
-          test "$(bunx --no-install node --version)" = v24.20.0
+          test "$(bunx --no-install node --version)" = v24.24.0
           buf --version
       - name: Restore GitHub access after the origin proof
         if: always() && matrix.origin == 'mirror'
@@ -1027,6 +1027,8 @@ jobs:
             /^clients\/shared\// ||
             /^clients\/gui-app\/src\/components\/home\/host-workspace-selector\/worktree-intent-merge\.ts$/ ||
             /^clients\/gui-app\/src\/lib\/(bounded-record|context-usage-rows|json-values-equal|order-merge|provider-ordering|rate-limit-providers|theme-presets)\.ts$/ ||
+            /^clients\/gui-app\/src\/components\/chat\/composer\/draft-with-box-below\.ts$/ ||
+            /^clients\/gui-app\/src\/lib\/(composer\/composer-blocks|drafts\/join-composer-edits|editor\/join-typed-text)\.ts$/ ||
             /^clients\/gui-app\/src\/lib\/(editor\/prosemirror-json|notifications\/notification-(category|severity)|providers\/provider-ambient-auth|workspace\/workspace-file-list-tree|worktree\/(removed-worktree-refs|resolve-primary-path))\.ts$/ ||
             /^clients\/gui-app\/src\/lib\/layout\/(arrangement-persist|layout-arrangement|layout-presets|layout-values(-persist)?|rail)\.ts$/ ||
             /^clients\/gui-app\/src\/lib\/persist\/(apply-(account-|device-)?preference-operation|device-preference-lists|layout-record-versions|persist-options|preference-migrations)\.ts$/ ||
@@ -1036,23 +1038,23 @@ jobs:
             /^protocol\/src\/(auth|config|framework)\// ||
             /^protocol\/src\/common\/_internal\/schemas\.ts$/ ||
             /^protocol\/src\/common\/(opencode-line|registry|schemas|workspace-association)\.ts$/ ||
-            /^protocol\/src\/environment\/(connector-bindings|connector-catalogue|connector-provider-labels|connector-trigger-descriptors)\.ts$/ ||
+            /^protocol\/src\/environment\/(connector-bindings|connector-bot-settings|connector-catalogue|connector-installs|connector-provider-labels|connector-trigger-descriptors|connector-webhooks)\.ts$/ ||
             /^protocol\/src\/persistence\/chat-sync\/(json|version)\.ts$/ ||
             /^protocol\/src\/persistence\/chat-transcript\/(event-metadata|interview-answerability|locate-row|provider-auth-failure|row-context|row-skeleton|setup-interruption)\.ts$/ ||
             /^protocol\/src\/persistence\/chat-transcript\/skeleton-resume\.ts$/ ||
             /^protocol\/src\/persistence\/epic\/(artifacts|chat-events|chat|checkpoint-manifests|connector-proposal|content-blocks|foundation|images)\.ts$/ ||
-            /^protocol\/src\/persistence\/epic\/(markdown-revision|markdown-revision-json|markdown-revision-limits|messages|open-harness-records|role-claims|schemas|senders|tui-agents)\.ts$/ ||
+            /^protocol\/src\/persistence\/epic\/(markdown-revision|markdown-revision-json|markdown-revision-limits|messages|open-harness-records|outside-conversation|role-claims|schemas|senders|tui-agents)\.ts$/ ||
             /^protocol\/src\/host\/agent\/gui\/(agent-runtime|chat-subscribe-access-publication|chat-subscribe-connector-minors|chat-subscribe-held-records|codex-goal|message-delivery|open-harness-pre-mcp-app|open-harness-wire|subscribe-windowed|subscribe|unary-schemas)\.ts$/ ||
             /^protocol\/src\/host\/agent\/shared\.ts$/ ||
             /^protocol\/src\/host\/auto-mode\/contracts\.ts$/ ||
             /^protocol\/src\/host\/bot\/(colors|schemas)\.ts$/ ||
             /^protocol\/src\/host\/courier\/person-reaction\.ts$/ ||
-            /^protocol\/src\/host\/epic\/chat-appearance\.ts$/ ||
+            /^protocol\/src\/host\/epic\/(chat-(appearance|description|records)|cloud-chat|record-list-revision)\.ts$/ ||
             /^protocol\/src\/host\/managed-command\/unary-schemas\.ts$/ ||
             /^protocol\/src\/host\/notifications\/notification-category\.ts$/ ||
             /^protocol\/src\/host\/rate-limit\/(contracts|index|schemas|semantics)\.ts$/ ||
             /^protocol\/src\/host\/(agent-session-state|frozen-line-projection|host-status|last-known-connectivity|loopback-tunnel|page-egress|port-forward|provider-(credential-home-schemas|ids|native-schemas|profile-inheritance|schemas)|released-executable-write-grant|sandbox-(control|handoff|secrets|setup)|slack-app|tunnel-stream|worktree-schemas)\.ts$/ ||
-            /^protocol\/src\/host-transport\/(chunking|mux|stream-session|remote\/(logical-stream|noise-channel|rpc-types|tunnel-client|tunnel-stream))\.ts$/ ||
+            /^protocol\/src\/host-transport\/(chunking|mux|stream-session|remote\/(config|logical-stream|noise-channel|rpc-types|tunnel-client|tunnel-stream))\.ts$/ ||
             /^protocol\/src\/crypto\/(noise\/(bytes|cipher-state|constants|errors|handshake-state|index|primitives|replay-window|session|symmetric-state)|pq\/index)\.ts$/ ||
             /^protocol\/src\/host\/(browser\/|lifecycle|resource-scope|version-order)/ ||
             /^protocol\/utils\/text\// ||
