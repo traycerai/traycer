@@ -38,7 +38,9 @@ afterEach(() => {
 });
 
 function fixture() {
-  const now = Number(process.hrtime.bigint() / 1000n);
+  // Make both uptime thresholds independent of machine uptime and test load.
+  const now = 100_000_000;
+  vi.spyOn(process.hrtime, "bigint").mockReturnValue(BigInt(now) * 1000n);
   const state = {
     Id: unit,
     ActiveState: "active",
@@ -233,6 +235,28 @@ describe("Linux caller-driven handoff", () => {
       expect(f.calls).toEqual([join]);
     },
   );
+
+  it("accepts exactly thirty seconds of uptime with three seconds left", async () => {
+    const f = fixture();
+    f.state.ExecMainStartTimestampMonotonic = f.now - 30_000_000;
+    const stopped = await f.stop();
+    vi.spyOn(process.hrtime, "bigint").mockReturnValue(
+      BigInt(f.now + 2_000_000) * 1000n,
+    );
+    await f.relaunch(stopped);
+    expect(f.calls).toEqual([direct]);
+  });
+
+  it("does not replace a queued job that could be a stop", async () => {
+    const f = fixture();
+    const stopped = await f.stop();
+    f.state.Job = "42";
+    await expect(f.relaunch(stopped)).rejects.toMatchObject({
+      code: "E_SERVICE_CONTROL_FAILED",
+    });
+    expect(f.calls).toEqual([]);
+    expect(f.lease.cancel).toHaveBeenCalledOnce();
+  });
 
   it("never accelerates a short restart loop", async () => {
     const f = fixture();

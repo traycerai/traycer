@@ -985,15 +985,15 @@ describe("requestCooperativeShutdown", () => {
 
     const intentPath = hostStopIntentPath("production");
     mkdirSync(intentPath, { recursive: true });
-    const manager = vi.fn(async (command: string, args: readonly string[]) => {
-      expect([command, ...args]).toEqual([
-        "systemctl",
-        "--user",
-        "show",
-        "--property=Version",
-        "--value",
-      ]);
-      return { stdout: "255", stderr: "", exitCode: 0 };
+    const unit = serviceLabelFor("production").id + ".service";
+    const manager = vi.fn(async (_command: string, args: readonly string[]) => {
+      const stdout = args.includes("--property=Version")
+        ? "255"
+        : args.includes("--property=LoadState")
+          ? "loaded"
+          : "ActiveState=active\nSubState=running\nInvocationID=" +
+            "a".repeat(32);
+      return { stdout, stderr: "", exitCode: 0 };
     });
     try {
       await expect(
@@ -1012,7 +1012,15 @@ describe("requestCooperativeShutdown", () => {
       expect(
         MOCKS.callHostRpcAtEndpoint.mock.calls.map((call) => call[0]),
       ).toEqual(["lifecycle.claimShutdown", "lifecycle.releaseShutdown"]);
-      expect(manager).toHaveBeenCalledTimes(2);
+      // The claim failed before commit. Only the read-only preflight ran.
+      const show = ["systemctl", "--user", "show"];
+      expect(
+        manager.mock.calls.map(([command, args]) => [command, ...args]),
+      ).toEqual([
+        [...show, "--property=Version", "--value"],
+        [...show, "--property=LoadState", "--value", unit],
+        [...show, "--property=ActiveState,SubState,InvocationID", unit],
+      ]);
     } finally {
       rmSync(intentPath, { recursive: true, force: true });
     }

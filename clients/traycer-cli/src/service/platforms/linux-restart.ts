@@ -54,7 +54,7 @@ function restartDeadline(
     return "different run";
   if (
     fields.get("ExecMainCode") !== "1" ||
-    fields.get("ExecMainStatus") !== "77"
+    fields.get("ExecMainStatus") !== "77" // supervisor RESTART_OWED_EXIT_CODE, distinct from child exit 87
   )
     return "not a planned exit";
   if (

@@ -927,7 +927,8 @@ export async function stopHostForRestartWithAttempt(
 /**
  * Final-actuator facade for the relaunch half of a controlled restart.
  *
- * A relaunch whose proof no supervisor acknowledged is relaunched once more,
+ * A conditional Linux restart may have been cancelled by a stop, so it is
+ * never retried. Other relaunches with no acknowledgement are tried once more,
  * exactly as a start is (`startRetryingUnacknowledged`): a plain
  * `systemctl start` or `kickstart` issued while a parking supervisor is still
  * exiting starts nothing. A live supervisor or an answering host found

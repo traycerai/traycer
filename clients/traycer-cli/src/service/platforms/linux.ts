@@ -591,7 +591,7 @@ async function stopForRestartService(
   await refuseWhenUnitNotLoaded(label, "restart", run);
   if (!force && options.shutdownMode === "require-cooperative") {
     const before = supportsWaitingRestart
-      ? await readUnitRunState(label, run, SYSTEMCTL_CALL_TIMEOUT_MS)
+      ? await readUnitRunState(label, run, 1_000)
       : null;
     const stopped = await requireCooperativeShutdown(
       label.environment,
