@@ -1,3 +1,4 @@
+import { Session } from "node:inspector/promises";
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { TraycerMarkdown } from "@/markdown/traycer-markdown";
@@ -76,4 +77,39 @@ describe("<TraycerMarkdown /> streaming tail markers", () => {
 
     expect(container.querySelectorAll(STREAMING_TAIL_SELECTOR)).toHaveLength(0);
   });
+});
+
+// Rechecking the whole prefix at each bracket costs 16× the work for 4×
+// the lines. Count executions of the busiest repair loop, independent of CPU.
+it("keeps repair of a growing code fence near linear", async () => {
+  const session = new Session();
+  session.connect();
+  async function work(lines: number): Promise<number> {
+    const code = "items[i] = rows[i].tags[0];\n".repeat(lines);
+    const view = renderMarkdown("```\n" + code, true);
+    const { result } = await session.post("Profiler.takePreciseCoverage");
+    expect(view.container.querySelector("pre")?.textContent.trimEnd()).toBe(
+      code.trimEnd(),
+    );
+    view.unmount();
+    const counts = result
+      .filter((script) => script.url.includes("/remend/"))
+      .flatMap((script) => script.functions)
+      .flatMap((fn) => fn.ranges.map((range) => range.count));
+    const busiest = Math.max(0, ...counts);
+    expect(busiest).toBeGreaterThan(lines);
+    return busiest;
+  }
+
+  try {
+    await session.post("Profiler.enable");
+    await session.post("Profiler.startPreciseCoverage", {
+      callCount: true,
+      detailed: true,
+    });
+    const small = await work(25);
+    expect(await work(100)).toBeLessThan(6 * small);
+  } finally {
+    session.disconnect();
+  }
 });
