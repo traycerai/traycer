@@ -294,12 +294,12 @@ describe("a switcher artifact row on the index lane", () => {
     expect(isDisabled(deleteItem)).toBe(false);
   });
 
-  it("offers both phone export choices on the first menu open during a hold", async () => {
+  it("offers single export and waits for descendant evidence on the first menu open during a hold", async () => {
     await renderOnLane();
     act(() => rig?.lane.setIndexConfirmed(false));
     openMenu();
-    for (const id of EXPORT_IDS) {
-      expect(isDisabled(await screen.findByTestId(id))).toBe(false);
+    for (const [index, id] of EXPORT_IDS.entries()) {
+      expect(isDisabled(await screen.findByTestId(id))).toBe(index >= 2);
     }
   });
 
@@ -511,7 +511,7 @@ describe("a switcher artifact row's menu whose content outlives it while it anim
       expect(isDisabled(screen.getByTestId(EXPORT_IDS[2]))).toBe(false),
     );
     expect(pinFrames()).toBe(1);
-    expect(summaryRequests()).toBe(0);
+    expect(summaryRequests()).toBe(1);
 
     closeMenu();
     await waitFor(() =>
@@ -530,7 +530,7 @@ describe("a switcher artifact row's menu whose content outlives it while it anim
     });
     await waitFor(() => expect(rig?.queryClient.isFetching()).toBe(0));
 
-    expect(summaryRequests()).toBe(0);
+    expect(summaryRequests()).toBe(1);
     expect(screen.getByTestId(EXPORT_IDS[2])).toBeTruthy();
     expect(isDisabled(screen.getByTestId(EXPORT_IDS[2]))).toBe(false);
   });
@@ -581,7 +581,7 @@ describe("a switcher artifact row without an index session", () => {
     expect(summaryQueries(queryClient)).toBe(0);
   });
 
-  it("offers nested export for a whole-list leaf", async () => {
+  it("omits both nested exports for a whole-list leaf", async () => {
     handle?.dispose();
     handle = openSeededArtifactStore(EPIC_ID, [seededSpec(ROW, 2, null)], null);
     render(
@@ -590,6 +590,8 @@ describe("a switcher artifact row without an index session", () => {
       </QueryClientProvider>,
     );
     openMenu();
-    expect(isDisabled(await screen.findByTestId(EXPORT_IDS[2]))).toBe(false);
+    expect(isDisabled(await screen.findByTestId(EXPORT_IDS[0]))).toBe(false);
+    for (const id of EXPORT_IDS.slice(2))
+      expect(screen.queryByTestId(id)).toBeNull();
   });
 });

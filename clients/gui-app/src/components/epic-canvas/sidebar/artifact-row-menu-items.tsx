@@ -1,4 +1,6 @@
-import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { hasNestedMarkdownArtifacts } from "@/lib/artifacts/artifact-export-selection";
+import { useIndexArtifactNestedExportOffer } from "./use-index-artifact-nested-export-offer";
 import { useConfirmedArtifactRow } from "@/hooks/epic/use-confirmed-artifact-row";
 import type { LaneArtifactIdentity } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { projectionDisplaysArtifactRecords } from "@/lib/registries/artifact-index-seam";
@@ -46,13 +48,17 @@ interface RowMenuItemsProps {
   readonly surface: "context" | "dropdown";
 }
 
-/** The row offers a single document or an archive rooted at that document. */
 function RowMenuEntries(
   props: RowMenuItemsProps & {
     readonly exportAvailable: boolean;
+    readonly nested: boolean | null;
   },
 ) {
-  const entries = useArtifactRowMenuEntries(props.input, props.exportAvailable);
+  const entries = useArtifactRowMenuEntries(
+    props.input,
+    props.exportAvailable,
+    props.nested,
+  );
   return props.surface === "context" ? (
     <SidebarContextMenuItems entries={entries} />
   ) : (
@@ -63,6 +69,7 @@ function RowMenuEntries(
 function useArtifactRowMenuEntries(
   input: ArtifactRowMenuInput,
   exportAvailable: boolean,
+  nested: boolean | null,
 ): ReadonlyArray<SidebarRowMenuEntry> {
   const {
     nodeId,
@@ -143,25 +150,27 @@ function useArtifactRowMenuEntries(
           },
           onSelect: () => exportOne("pdf"),
         },
-        ...(["markdown", "pdf"] as const).map(
-          (format): SidebarRowMenuEntry => ({
-            kind: "item",
-            id: `export-nested-${format}`,
-            label:
-              format === "markdown"
-                ? "Export with nested artifacts as Markdown ZIP"
-                : "Export with nested artifacts as PDF ZIP",
-            icon: exportIcon,
-            disabled: exportDisabled,
-            disabledTooltip: null,
-            variant: "default",
-            testIds: {
-              dropdown: `epic-sidebar-export-nested-${format}-${nodeId}`,
-              context: `epic-sidebar-context-export-nested-${format}-${nodeId}`,
-            },
-            onSelect: () => exportNested(format),
-          }),
-        ),
+        ...(nested === false
+          ? []
+          : (["markdown", "pdf"] as const).map(
+              (format): SidebarRowMenuEntry => ({
+                kind: "item",
+                id: `export-nested-${format}`,
+                label:
+                  format === "markdown"
+                    ? "Export with nested artifacts as Markdown ZIP"
+                    : "Export with nested artifacts as PDF ZIP",
+                icon: exportIcon,
+                disabled: exportDisabled || nested === null,
+                disabledTooltip: null,
+                variant: "default",
+                testIds: {
+                  dropdown: `epic-sidebar-export-nested-${format}-${nodeId}`,
+                  context: `epic-sidebar-context-export-nested-${format}-${nodeId}`,
+                },
+                onSelect: () => exportNested(format),
+              }),
+            )),
       ]
     : [];
   const outward = [...shareEntries, ...exportEntries];
@@ -203,6 +212,14 @@ function useArtifactRowMenuEntries(
   ];
 }
 
+function TreeArtifactRowMenuItems(props: RowMenuItemsProps) {
+  const { markdown, nodeId } = props.input;
+  const nested = useEpicStore(
+    (state) => markdown && hasNestedMarkdownArtifacts(state, nodeId),
+  );
+  return <RowMenuEntries {...props} exportAvailable nested={nested} />;
+}
+
 /**
  * The row actions on an indexed task. A pin supplies evidence for Rename.
  */
@@ -215,10 +232,16 @@ function LaneArtifactRowMenuItems(
   const { session, renameIdentity, ...items } = props;
   const active = useArtifactIndexSession() === session;
   const availability = useIndexArtifactExportAvailable(session);
-  const { nodeId } = items.input;
+  const { nodeId, markdown } = items.input;
   const open = useContext(RowMenuOpenContext);
   useConfirmedArtifactRow(session, open ? nodeId : null);
   const refused = useArtifactRenameRefused(session, nodeId, renameIdentity);
+  const nested = useIndexArtifactNestedExportOffer(
+    session,
+    nodeId,
+    markdown,
+    open,
+  );
   return (
     <RowMenuEntries
       {...items}
@@ -228,6 +251,7 @@ function LaneArtifactRowMenuItems(
         renameBusy: refused || items.input.renameBusy,
       }}
       exportAvailable={availability}
+      nested={nested}
     />
   );
 }
@@ -247,7 +271,7 @@ export function ArtifactRowMenuItems(props: RowMenuItemsProps) {
   );
   if (session === null && !projected) return null;
   return session === null ? (
-    <RowMenuEntries {...props} exportAvailable />
+    <TreeArtifactRowMenuItems {...props} />
   ) : (
     <LaneArtifactRowMenuItems
       {...props}

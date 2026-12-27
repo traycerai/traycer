@@ -542,14 +542,9 @@ describe("artifact export", () => {
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).not.toBe(0);
 
-    const nestedPdfItem = screen.getByTestId(
-      `switcher-export-nested-pdf-${ARTIFACT_NODE_ID}`,
-    );
-    expect(nestedPdfItem.getAttribute("aria-disabled")).not.toBe("true");
     expect(
-      nestedPdfItem.compareDocumentPosition(renameItem) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).not.toBe(0);
+      screen.queryByTestId(`switcher-export-nested-pdf-${ARTIFACT_NODE_ID}`),
+    ).toBeNull();
 
     fireEvent.click(pdfItem);
 

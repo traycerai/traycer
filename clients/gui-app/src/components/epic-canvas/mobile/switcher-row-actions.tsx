@@ -63,6 +63,8 @@ import {
   type ArtifactRowExportAction,
 } from "@/components/epic-canvas/artifact-row-export";
 import { useIndexArtifactExportAvailable } from "@/hooks/epic/use-index-artifact-export";
+import { hasNestedMarkdownArtifacts } from "@/lib/artifacts/artifact-export-selection";
+import { useIndexArtifactNestedExportOffer } from "@/components/epic-canvas/sidebar/use-index-artifact-nested-export-offer";
 import { LaneArtifactDeleteDialog } from "@/components/epic-canvas/sidebar/lane-artifact-delete-dialog";
 import { SidebarDialogMount } from "@/components/epic-canvas/sidebar/lazy-sidebar-confirm-dialog";
 import { useRemovedWhileOpen } from "@/components/epic-canvas/sidebar/use-removed-while-open";
@@ -138,6 +140,7 @@ interface RowMenuInput {
   /** Rename is disabled: one is in flight, or the artifact is gone. */
   readonly renameBusy: boolean;
   readonly exportable: boolean;
+  readonly exportNested: boolean | null;
   readonly exportPending: boolean;
   readonly closePending: boolean;
   readonly onExport: (
@@ -168,7 +171,10 @@ function rowMenuEntries(
     id: includeNested ? `export-nested-${format}` : `export-${format}`,
     label: includeNested ? EXPORT_NESTED_LABELS[format] : EXPORT_LABELS[format],
     icon: <FileDown className="size-3.5" />,
-    disabled: input.exportPending || !exportAvailable,
+    disabled:
+      input.exportPending ||
+      !exportAvailable ||
+      (includeNested && input.exportNested === null),
     disabledTooltip: null,
     variant: "default",
     testIds: includeNested
@@ -189,8 +195,9 @@ function rowMenuEntries(
       : [
           exportEntry("markdown", false),
           exportEntry("pdf", false),
-          exportEntry("markdown", true),
-          exportEntry("pdf", true),
+          ...(input.exportNested === false
+            ? []
+            : [exportEntry("markdown", true), exportEntry("pdf", true)]),
         ]),
   ];
   return [
@@ -247,7 +254,7 @@ interface SwitcherRowMenuItemsProps {
   readonly isArtifact: boolean;
   /** Whether the menu is open: its content stays mounted while it closes. */
   readonly open: boolean;
-  readonly input: Omit<RowMenuInput, "exportable">;
+  readonly input: Omit<RowMenuInput, "exportable" | "exportNested">;
   readonly renameIdentity: LaneArtifactIdentity | null;
   readonly artifactType: string | null;
 }
@@ -261,10 +268,13 @@ function ProjectedRowMenuItems(props: SwitcherRowEntriesProps) {
   const { input, isArtifact } = props;
   const kind = useArtifactById(isArtifact ? input.nodeId : null)?.kind;
   const exportable = isArtifact && isMarkdownArtifactKind(kind);
+  const exportNested = useEpicStore(
+    (state) => exportable && hasNestedMarkdownArtifacts(state, input.nodeId),
+  );
   return (
     <SidebarDropdownMenuItems
       entries={rowMenuEntries(
-        { ...input, exportable },
+        { ...input, exportable, exportNested },
         true,
         props.shareEntries,
       )}
@@ -296,6 +306,12 @@ function LaneArtifactMenuItems(
   const exportable =
     useRemovedWhileOpen(pinnedMarkdown(pin), open) ??
     isMarkdownArtifactKind(props.artifactType);
+  const exportNested = useIndexArtifactNestedExportOffer(
+    props.session,
+    input.nodeId,
+    exportable,
+    open,
+  );
   return (
     <SidebarDropdownMenuItems
       entries={rowMenuEntries(
@@ -304,6 +320,7 @@ function LaneArtifactMenuItems(
           canMutate: active && input.canMutate,
           renameBusy: refused || input.renameBusy,
           exportable,
+          exportNested,
         },
         availability,
         props.shareEntries,

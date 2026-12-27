@@ -1078,15 +1078,16 @@ describe("the nested export entries of an artifact row on the index lane", () =>
       nested: CONTEXT_NESTED_MARKDOWN,
     },
   ])(
-    "offers nested export on a leaf without asking for its subtree in $menu",
+    "omits nested export after the computer confirms a leaf in $menu",
     async ({ open, nested }) => {
+      rig?.questions.answer("summarizeSubtrees", answerOf(NONE, TARGET));
       renderOnLane();
       await screen.findByRole("button", {
         name: `Artifact actions for Spec ${TARGET}`,
       });
       open();
-      expect(isDisabled(await screen.findByTestId(nested))).toBe(false);
-      expect(summaryRequests()).toBe(0);
+      await waitFor(() => expect(summaryRequests()).toBe(1));
+      await waitFor(() => expect(screen.queryByTestId(nested)).toBeNull());
     },
   );
 

@@ -98,7 +98,14 @@ function startOfBody(doc: Y.Doc, artifactId: string): Y.XmlText {
 
 type ListMode = "whole" | "paged";
 
-async function exportRig(mode: ListMode, nested: boolean) {
+async function exportRig(
+  mode: ListMode,
+  selection: {
+    readonly includeNested: boolean;
+    readonly hostHasNested: boolean;
+  },
+) {
+  const { includeNested, hostHasNested } = selection;
   const pair = createFakeBridgePair("sync");
   const worker = createBodyObligationWorker(pair);
   const { handle } = openBodyObligationStore(pair, TASK);
@@ -110,7 +117,7 @@ async function exportRig(mode: ListMode, nested: boolean) {
   });
   lane.upsert([
     entryOf(ROOT, { kind: "spec", title: "Plan" }),
-    ...(nested
+    ...(includeNested
       ? [entryOf(CHILD, { kind: "spec", title: "Detail", parentId: ROOT })]
       : []),
   ]);
@@ -122,7 +129,7 @@ async function exportRig(mode: ListMode, nested: boolean) {
     tree: projectTreeSlice(currentList(false), EMPTY_CHATS_SLICE),
   });
   const refresh = vi.fn(() => {
-    const artifacts = currentList(nested);
+    const artifacts = currentList(hostHasNested);
     handle.store.setState({
       artifacts,
       tree: projectTreeSlice(artifacts, EMPTY_CHATS_SLICE),
@@ -133,7 +140,7 @@ async function exportRig(mode: ListMode, nested: boolean) {
   const queries = new QueryClient();
   const { hostClient } = createFakeEpicIndexQuestions(queries);
   const stream = stampIndexExportStream(handle, mockLocalHostEntry.hostId);
-  const requestedIds = nested ? [ROOT, CHILD] : [ROOT];
+  const requestedIds = hostHasNested ? [ROOT, CHILD] : [ROOT];
   stream.servePlan([
     ...requestedIds.map((id) =>
       entryFrame({
@@ -174,11 +181,11 @@ async function exportRig(mode: ListMode, nested: boolean) {
       result.current.full.mutate({
         artifacts: [{ id: ROOT, title: "Old title" }],
         format: "markdown",
-        archive: nested,
-        archiveTitle: nested ? "Old folder" : null,
-        includeNested: nested,
+        archive: includeNested,
+        archiveTitle: includeNested ? "Old folder" : null,
+        includeNested,
       });
-    } else result.current.paged.startRow(ROOT, "markdown", nested);
+    } else result.current.paged.startRow(ROOT, "markdown", includeNested);
   };
   const connection = (open: boolean) => {
     if (mode === "whole")
@@ -220,7 +227,10 @@ it.each([
 ] as const)(
   "includes text typed just before a %s export (nested: %s)",
   async (mode, nested) => {
-    const rig = await exportRig(mode, nested);
+    const rig = await exportRig(mode, {
+      includeNested: nested,
+      hostHasNested: nested,
+    });
     const artifactId = nested ? CHILD : ROOT;
     const attachment = "edit-attachment";
     const docGuid = "edit-document";
@@ -291,9 +301,38 @@ it.each([
 );
 
 it.each(["whole", "paged"] as const)(
+  "saves only the root when a %s archive's new plan has no descendants",
+  async (mode) => {
+    const warning = vi.spyOn(toast, "warning");
+    try {
+      const rig = await exportRig(mode, {
+        includeNested: true,
+        hostHasNested: false,
+      });
+      rig.stream.serveBodies((body) => body.emitDoc("Latest plan"));
+      act(rig.start);
+
+      await waitFor(() => expect(saves).toHaveLength(1));
+      const files = unzipSync(new Uint8Array(await saves[0].arrayBuffer()));
+      expect(Object.keys(files)).toEqual(["Plan.md"]);
+      expect(new TextDecoder().decode(files["Plan.md"])).toContain(
+        "Latest plan",
+      );
+      expect(warning).not.toHaveBeenCalled();
+      expect(notify).not.toHaveBeenCalled();
+    } finally {
+      warning.mockRestore();
+    }
+  },
+);
+
+it.each(["whole", "paged"] as const)(
   "restarts a %s export after a drop and reads the latest host body",
   async (mode) => {
-    const rig = await exportRig(mode, true);
+    const rig = await exportRig(mode, {
+      includeNested: true,
+      hostHasNested: true,
+    });
     rig.stream.serveBodies(() => undefined);
     act(() => rig.start());
     await waitFor(() => expect(rig.stream.bodies).toHaveLength(2));
@@ -317,7 +356,10 @@ it.each(["whole", "paged"] as const)(
 it.each(["whole", "paged"] as const)(
   "reports the existing failure after the %s export connection does not return",
   async (mode) => {
-    const rig = await exportRig(mode, true);
+    const rig = await exportRig(mode, {
+      includeNested: true,
+      hostHasNested: true,
+    });
     rig.stream.serveBodies((body) => {
       if (body.artifactId === ROOT) body.emitDoc("Before disconnect");
     });
@@ -348,7 +390,10 @@ it.each(["whole", "paged"] as const)(
 it.each(["whole", "paged"] as const)(
   "keeps the readable part of a %s archive at the deadline",
   async (mode) => {
-    const rig = await exportRig(mode, true);
+    const rig = await exportRig(mode, {
+      includeNested: true,
+      hostHasNested: true,
+    });
     const warn = vi.spyOn(toast, "warning");
     dispose.push(() => warn.mockRestore());
     rig.stream.serveBodies((body) => {
@@ -382,7 +427,10 @@ it.each(["whole", "paged"] as const)(
 it.each(["whole", "paged"] as const)(
   "fails a %s archive with no readable texts by the deadline",
   async (mode) => {
-    const rig = await exportRig(mode, true);
+    const rig = await exportRig(mode, {
+      includeNested: true,
+      hostHasNested: true,
+    });
     rig.stream.serveBodies((body) => {
       body.emitUnavailable("bodyUnavailable", false);
     });
@@ -403,7 +451,10 @@ it.each(["whole", "paged"] as const)(
 it.each(["whole", "paged"] as const)(
   "waits for the syncing %s body before it saves",
   async (mode) => {
-    const rig = await exportRig(mode, true);
+    const rig = await exportRig(mode, {
+      includeNested: true,
+      hostHasNested: true,
+    });
     rig.stream.serveBodies(() => undefined);
     act(() => rig.start());
     await waitFor(() => expect(rig.stream.bodies).toHaveLength(2));
@@ -433,7 +484,10 @@ it.each(["whole", "paged"] as const)(
 it.each(["whole", "paged"] as const)(
   "waits for the outcome of a pending move before planning the %s export",
   async (mode) => {
-    const rig = await exportRig(mode, true);
+    const rig = await exportRig(mode, {
+      includeNested: true,
+      hostHasNested: true,
+    });
     rig.handle.store.setState({
       writeCommands: [
         {
@@ -467,7 +521,10 @@ it.each(["whole", "paged"] as const)(
 it.each(["whole", "paged"] as const)(
   "waits through a nonterminal unavailable %s body",
   async (mode) => {
-    const rig = await exportRig(mode, false);
+    const rig = await exportRig(mode, {
+      includeNested: false,
+      hostHasNested: false,
+    });
     rig.stream.serveBodies(() => undefined);
     act(() => rig.start());
     await waitFor(() => expect(rig.stream.bodies).toHaveLength(1));
@@ -486,7 +543,10 @@ it.each([
 ] as const)(
   "names the $mode export from the same host read",
   async ({ mode, nested, expected }) => {
-    const rig = await exportRig(mode, nested);
+    const rig = await exportRig(mode, {
+      includeNested: nested,
+      hostHasNested: nested,
+    });
     rig.stream.serveBodies((body) => body.emitDoc(body.artifactId));
     act(() => rig.start());
     await savedText(nested);

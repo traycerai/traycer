@@ -729,6 +729,20 @@ describe("the Artifacts header's Export on the index lane", () => {
     expect(stream.opened).toEqual([]);
   });
 
+  it("keeps the selection export closed for one Markdown artifact and one file", async () => {
+    rig.lane.upsert([entryOf("f-1", { kind: "file", title: "File one" })]);
+    await openSelection();
+    await select("a-1", "f-1");
+
+    fireEvent.keyDown(exportButton(), { key: "Enter" });
+
+    expect(isDisabled(exportButton())).toBe(true);
+    expect(
+      screen.queryByTestId("epic-sidebar-export-selected-markdown"),
+    ).toBeNull();
+    expect(stream.opened).toEqual([]);
+  });
+
   it("offers no export when the negotiated body minor could serve the old room", async () => {
     await openSelection();
     await select("a-1", "a-2");

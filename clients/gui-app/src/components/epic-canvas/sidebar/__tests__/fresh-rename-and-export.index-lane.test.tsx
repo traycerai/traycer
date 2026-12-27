@@ -627,6 +627,9 @@ describe("an artifact row's nested export across a change of its row", () => {
   const NESTED = "epic-sidebar-export-nested-markdown-a-1";
 
   async function openNestedEntry(): Promise<HTMLElement> {
+    rig.lane.upsert([
+      entryOf("c-1", { kind: "spec", title: "Child", parentId: "a-1" }),
+    ]);
     renderSection();
     fireEvent.pointerDown(
       await screen.findByRole("button", {
