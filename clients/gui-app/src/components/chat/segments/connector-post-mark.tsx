@@ -1,6 +1,20 @@
 import type { ReactNode } from "react";
-import { ArrowUpRight, CircleAlert, Paperclip, X } from "lucide-react";
+import {
+  ArrowUpRight,
+  ChevronDown,
+  ChevronRight,
+  CircleAlert,
+  Paperclip,
+  X,
+} from "lucide-react";
 import type { ConnectorPostStamp } from "@traycer/protocol/persistence/epic/outside-conversation";
+import { firstLineOf } from "./tool-row-display";
+import { useCourierDisclosure } from "@/components/courier/use-courier-disclosure";
+import {
+  useCardFind,
+  useOpenedByFind,
+} from "@/stores/chats/chat-find-force-store-context";
+import { cn } from "@/lib/utils";
 import { ConversationWords } from "@/components/chat/conversation-words";
 import { outsideBotName, useOutsideBot } from "@/components/chat/outside-bot";
 import {
@@ -21,6 +35,61 @@ import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { useOpenLink } from "@/lib/links/open-link";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
+
+function deliveryLabel(post: ConnectorPostStamp): string {
+  switch (post.status) {
+    case "posted":
+      return "Sent to";
+    case "checking":
+      return "Checking";
+    case "failed":
+      return post.dismissed ? "Dismissed" : "Not sent to";
+  }
+}
+
+export function ConnectorPostDisclosure(props: {
+  readonly post: ConnectorPostStamp;
+  readonly findUnitId: string;
+  readonly children: ReactNode;
+}): ReactNode {
+  const { post, findUnitId, children } = props;
+  const [open, setOpen] = useOpenedByFind(
+    useCardFind(findUnitId),
+    useCourierDisclosure(findUnitId),
+  );
+  const Chevron = open ? ChevronDown : ChevronRight;
+  const preview =
+    firstLineOf(post.text)?.slice(0, 160) ?? post.files.join(", ");
+  return (
+    <div className="flex min-w-0 flex-col items-start gap-1">
+      <Button
+        type="button"
+        variant="muted"
+        size="activity-row"
+        aria-expanded={open}
+        data-find-skip=""
+        onClick={() => setOpen(!open)}
+      >
+        <ExternalProviderMark provider={post.provider} />
+        <span
+          className={cn(
+            "min-w-0 shrink-0 max-w-[65%] truncate",
+            post.status === "failed" && !post.dismissed && "text-destructive",
+          )}
+        >
+          <NumberedPlace number={postPlaceNumber(post)}>
+            {deliveryLabel(post)} {postPlaceName(post)}
+          </NumberedPlace>
+        </span>
+        {open || !preview ? null : (
+          <span className="min-w-0 truncate">{preview}</span>
+        )}
+        <Chevron aria-hidden className="size-3.5" />
+      </Button>
+      {open ? children : null}
+    </div>
+  );
+}
 
 /** The names of the files a post carried, under its text. */
 export function ConnectorPostFiles(props: {

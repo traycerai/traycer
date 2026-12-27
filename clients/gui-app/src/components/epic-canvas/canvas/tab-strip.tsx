@@ -1959,6 +1959,7 @@ function renderFixedTabIcon(
       );
     case "deleted-artifacts":
       return <Trash2 className="size-3.5 shrink-0 text-muted-foreground" />;
+    case "outside-activity":
     case "agent-conversation":
       return (
         <ArrowLeftRight className="size-3.5 shrink-0 text-muted-foreground" />
