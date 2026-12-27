@@ -41,6 +41,7 @@ import {
   type TaskRailBots,
 } from "./task-rail-context";
 import {
+  TaskSearchCloudChatsContext,
   TeammateTaskBotsContext,
   TeammateThreadsOfOwnBotsContext,
   useRailTeammates,
@@ -164,15 +165,17 @@ function TaskRailBotsScope(props: {
     <TaskRailBotsContext value={railBots}>
       <BotsAheadContext value={ahead ? drawn : null}>
         <BotListStatusContext value={status}>
-          <TeammateTaskBotsContext value={teammates.bots}>
-            <TeammateThreadsOfOwnBotsContext value={teammates.threads}>
-              <TaskBotsSearchingContext value={searching}>
-                <NoGitWorktreesActionContext value={addFolder}>
-                  {props.children}
-                </NoGitWorktreesActionContext>
-              </TaskBotsSearchingContext>
-            </TeammateThreadsOfOwnBotsContext>
-          </TeammateTaskBotsContext>
+          <TaskSearchCloudChatsContext value={teammates.rows}>
+            <TeammateTaskBotsContext value={teammates.bots}>
+              <TeammateThreadsOfOwnBotsContext value={teammates.threads}>
+                <TaskBotsSearchingContext value={searching}>
+                  <NoGitWorktreesActionContext value={addFolder}>
+                    {props.children}
+                  </NoGitWorktreesActionContext>
+                </TaskBotsSearchingContext>
+              </TeammateThreadsOfOwnBotsContext>
+            </TeammateTaskBotsContext>
+          </TaskSearchCloudChatsContext>
         </BotListStatusContext>
       </BotsAheadContext>
     </TaskRailBotsContext>

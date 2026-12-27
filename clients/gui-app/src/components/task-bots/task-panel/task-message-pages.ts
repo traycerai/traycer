@@ -127,12 +127,13 @@ async function advance(input: PageRead, step: Step): Promise<MessagePage> {
   if (detail) {
     const match = page.messageMatches.find((row) => groupMatches(detail, row));
     const follow = match === undefined ? page.messageNextCursor : null;
-    if (match === undefined && follow === null)
-      throw new Error("Missing title match");
+    // The index may have changed since the title count. An exhausted
+    // detail is a gap, not a failed read. Continue with the next title
+    // and let Retry refresh counts from page one.
     return {
       base,
       matches: match ? [match] : [],
-      partial,
+      partial: partial || (match === undefined && follow === null),
       next: nextPage({
         ...step,
         detailCursor: follow,

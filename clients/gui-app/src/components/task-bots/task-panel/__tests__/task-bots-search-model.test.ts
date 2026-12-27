@@ -203,6 +203,7 @@ function setup(
   ) =>
     taskSearchResults(
       taskSearchIndex({
+        cloudChats: [],
         epicId: EPIC_ID,
         viewer: "user-1",
         sessionHostId: HOST,
@@ -361,6 +362,7 @@ describe("taskSearchResults", () => {
       failures: new Map(),
     });
     const index = taskSearchIndex({
+      cloudChats: [],
       epicId: EPIC_ID,
       viewer: "user-1",
       sessionHostId: HOST,
@@ -689,6 +691,7 @@ describe("taskSearchResults", () => {
     });
     classified.count = 0;
     const index = taskSearchIndex({
+      cloudChats: [],
       epicId: EPIC_ID,
       viewer: "user-1",
       sessionHostId: HOST,

@@ -149,6 +149,11 @@ export const TeammateTaskBotsContext = createContext<
 export const TeammateThreadsOfOwnBotsContext =
   createContext<ThreadsOfOwnBots>(NO_THREADS);
 
+/** Search sees the authorized records even when the list hides an archive. */
+export const TaskSearchCloudChatsContext = createContext<
+  ReadonlyArray<CloudChatSummaryV14>
+>([]);
+
 // A missing answer is different from an empty list. Read the rows and
 // their status together, including the independently arriving team arm.
 export function useRailTeammates(
@@ -192,5 +197,5 @@ export function useRailTeammates(
     () => teammateThreadsOfOwnBots(rows, recorded),
     [rows, recorded],
   );
-  return { bots, threads, status };
+  return { bots, threads, status, rows };
 }

@@ -35,6 +35,8 @@ import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-reg
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { TILE_CONTENT_BUDGET_MS } from "@/lib/host/bounded-load-budgets";
+import { TaskSearchCloudChatsContext } from "../use-teammate-task-bots";
+import type { CloudChatSummaryV14 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { teammateTaskBots } from "../teammate-task-chats";
 import {
   useChatTranscriptJumpStore,
@@ -44,6 +46,28 @@ import {
 const remoteId = "remote-bot";
 const local = messageMatch(BOT_ID, "user", "beacon nearby");
 const far = messageMatch(remoteId, "user", "beacon far away");
+
+const teamBot: CloudChatSummaryV14 = {
+  identity: {
+    taskId: EPIC_ID,
+    chatId: BOT_ID,
+    ownerUserId: "env_shared",
+  },
+  ownerHostId: OTHER_HOST_ID,
+  createdAt: 100,
+  visibility: "task",
+  title: "Team bot",
+  isTitleEditedByUser: false,
+  parentChatId: null,
+  isArchived: false,
+  runSettingsSummary: null,
+  metadataUpdatedAt: 200,
+  headSha256: null,
+  publishedAt: null,
+  throughRecordSeq: null,
+  isOwnedByViewer: false,
+  chatKind: "bot",
+};
 
 function addRemoteBots() {
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
@@ -213,32 +237,7 @@ it("keeps a good answer after a 15 second handshake timeout", async () => {
 
 it("opens the team result on its own computer when the personal bot has the same id", async () => {
   changeRemoteOwner({ kind: "team", id: "team", name: "Design" });
-  panel.teammates = teammateTaskBots(
-    [
-      {
-        identity: {
-          taskId: EPIC_ID,
-          chatId: BOT_ID,
-          ownerUserId: "env_shared",
-        },
-        ownerHostId: OTHER_HOST_ID,
-        createdAt: 100,
-        visibility: "task",
-        title: "Team bot",
-        isTitleEditedByUser: false,
-        parentChatId: null,
-        isArchived: false,
-        runSettingsSummary: null,
-        metadataUpdatedAt: 200,
-        headSha256: null,
-        publishedAt: null,
-        throughRecordSeq: null,
-        isOwnedByViewer: false,
-        chatKind: "bot",
-      },
-    ],
-    new Set(),
-  );
+  panel.teammates = teammateTaskBots([teamBot], new Set());
   secondSearch.mockReturnValue(
     answer([
       {
@@ -434,4 +433,122 @@ it("starts a partial index over without discarding earlier hits or retrying the 
     secondSearch.mock.calls.map(([params]) => params.messageCursor),
   ).toEqual([null, null, null]);
   expect(requests).toHaveLength(1);
+});
+
+it.each(["bot", "thread"] as const)(
+  "finds a computer recorded only by an archived team %s and jumps to the matched message",
+  async (chatKind) => {
+    changeRemoteOwner({ kind: "team", id: "team", name: "Design" });
+    const archived = {
+      ...teamBot,
+      identity: { ...teamBot.identity, chatId: remoteId },
+      isArchived: true,
+      chatKind,
+      ...(chatKind === "thread" ? { threadOf: "archived-parent" } : {}),
+    };
+    panel.teammates = teammateTaskBots([archived], new Set());
+    expect(panel.teammates).toHaveLength(0);
+    secondSearch.mockReturnValue(
+      answer([{ ...far, ownerUserId: "env_shared" }]),
+    );
+    render(
+      <TaskSearchCloudChatsContext value={[archived]}>
+        <SearchPanel />
+      </TaskSearchCloudChatsContext>,
+    );
+    await enterQuery(userEvent.setup(), "beacon");
+    const hit = await screen.findByText(far.best.snippet.text);
+    expect(
+      screen
+        .getByRole("region", { name: "Other bots and threads in this task" })
+        .contains(hit),
+    ).toBe(true);
+    expect(secondSearch).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText("…and no messages match.")).toBeNull();
+    fireEvent.click(hit);
+    expect(
+      useChatTranscriptJumpStore.getState().requestsByChatId[
+        chatTranscriptJumpKey(OTHER_HOST_ID, remoteId)
+      ]?.target,
+    ).toEqual({ kind: "message", messageId: far.best.messageId });
+  },
+);
+
+it("keeps reading past a stale title count and retries from fresh titles on 1.0", async () => {
+  recordNegotiatedHostManifest(HOST_ID, {
+    "chat.search": { major: 1, minor: 0 },
+  });
+  const later = messageMatch(THREAD_ID, "user", "beacon later");
+  const steps: string[] = [];
+  panel.searchHandler = ({ scope }) => {
+    if (scope.kind === "chat") {
+      steps.push(scope.chatId);
+      return scope.chatId === THREAD_ID ? answer([later]) : answer([]);
+    }
+    steps.push("titles");
+    return {
+      ...answer([]),
+      chatMatches: (steps.length === 1 ? [local, later] : [later]).map((m) => ({
+        ...m,
+        titleHighlights: [],
+        messageMatchCount: 1,
+      })),
+    };
+  };
+  await search();
+  await screen.findByText(later.best.snippet.text);
+  expect(steps).toEqual(["titles", BOT_ID, THREAD_ID]);
+  await screen.findByText("Some hosts could not be searched.");
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await waitFor(() =>
+    expect(steps).toEqual(["titles", BOT_ID, THREAD_ID, "titles", THREAD_ID]),
+  );
+  expect(screen.getAllByText(later.best.snippet.text)).toHaveLength(1);
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("keeps coverage incomplete for an unlisted archive with no stated kind", async () => {
+  changeRemoteOwner({ kind: "team", id: "team", name: "Design" });
+  const archived = {
+    ...teamBot,
+    identity: { ...teamBot.identity, chatId: remoteId },
+    chatKind: undefined,
+    isArchived: true,
+  };
+  render(
+    <TaskSearchCloudChatsContext value={[archived]}>
+      <SearchPanel />
+    </TaskSearchCloudChatsContext>,
+  );
+  await enterQuery(userEvent.setup(), "beacon");
+  await screen.findByText("Some hosts could not be searched.");
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  expect(secondSearch).not.toHaveBeenCalled();
+  expect(screen.queryByText("…and no messages match.")).toBeNull();
+});
+
+it("retries a failed legacy detail without starting the title list over", async () => {
+  recordNegotiatedHostManifest(HOST_ID, {
+    "chat.search": { major: 1, minor: 1 },
+  });
+  const steps: string[] = [];
+  panel.searchHandler = ({ scope }) => {
+    if (scope.kind === "chat") {
+      steps.push(scope.chatId);
+      if (steps.length === 2) throw new Error("offline");
+      return answer([local]);
+    }
+    steps.push("titles");
+    return {
+      ...answer([]),
+      chatMatches: [{ ...local, titleHighlights: [], messageMatchCount: 1 }],
+    };
+  };
+  await search();
+  await screen.findByText("Some hosts could not be searched.");
+  expect(steps).toEqual(["titles", BOT_ID]);
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await screen.findByText(local.best.snippet.text);
+  expect(steps).toEqual(["titles", BOT_ID, BOT_ID]);
+  expect(screen.queryByRole("alert")).toBeNull();
 });

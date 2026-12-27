@@ -16,6 +16,7 @@ import {
 } from "./task-bots-search-model";
 import { useOpenTaskChatRows, useOpenTaskHoldings } from "./use-task-bots";
 import {
+  TaskSearchCloudChatsContext,
   TeammateTaskBotsContext,
   TeammateThreadsOfOwnBotsContext,
 } from "./use-teammate-task-bots";
@@ -58,6 +59,7 @@ export function useTaskBotsSearch(input: {
   const viewer = useAuthStore(signedInUserId) ?? "";
   const chats = useOpenTaskChatRows();
   const { uncheckedChatIds } = useOpenTaskHoldings();
+  const cloudChats = use(TaskSearchCloudChatsContext);
   const teammates = use(TeammateTaskBotsContext);
   const threadsOfOwnBots = use(TeammateThreadsOfOwnBotsContext);
   const discovery = use(BotListStatusContext);
@@ -68,6 +70,7 @@ export function useTaskBotsSearch(input: {
         uncheckedChatIds,
         bots,
         teammates,
+        cloudChats,
         threadsOfOwnBots,
         showArchived,
         viewer,
@@ -79,6 +82,7 @@ export function useTaskBotsSearch(input: {
       uncheckedChatIds,
       bots,
       teammates,
+      cloudChats,
       threadsOfOwnBots,
       showArchived,
       viewer,
