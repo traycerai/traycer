@@ -1,11 +1,16 @@
 import { screen, within } from "@testing-library/react";
+import { writableRepository } from "./skill-repository-world";
 import { type UserEvent } from "@testing-library/user-event";
 import type {
   SkillsRequestResult,
   SkillsRoute,
 } from "@traycer-clients/shared/host-client/skills-request";
 import {
+  ACME_PLACE,
+  PICKER_NAME,
   SkillStoreShell,
+  botRow,
+  environmentRow,
   listedSkill,
   modeTooltipTriggerOf,
   mountSkillsPage,
@@ -227,4 +232,24 @@ export function followedSkill(
       settled: `${skillId}-v1`,
     },
   });
+}
+
+/** The repository the team of {@link teamShell} follows. */
+export const HANDLE = "acme/skills";
+
+/** The button that says who gets the skills that `acme/skills` adds later. */
+export function reach(): HTMLElement {
+  return within(sourceRow(HANDLE)).getByRole("button", {
+    name: new RegExp(`^${PICKER_NAME}`),
+  });
+}
+
+/** A team following `acme/skills`, with every setting a control can show, and a bot to pick. */
+export function teamShell(): SkillStoreShell {
+  const shell = shellWith([writableRepository()]);
+  shell.places = [
+    environmentRow(ACME_PLACE),
+    botRow("task-release", "chat-release", "Release bot", ACME_PLACE),
+  ];
+  return shell;
 }
