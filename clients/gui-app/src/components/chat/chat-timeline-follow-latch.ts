@@ -1345,16 +1345,17 @@ function isTypedFieldLeft(typed: TypedField, node: HTMLElement): boolean {
   return active !== null && active !== document.body && !node.contains(active);
 }
 
-/** Whether a nested scroller between the wheel's target and the transcript
- *  takes it: the browser scrolls that element, and the transcript does not
- *  move. */
-function nestedScrollerTakesWheel(
+/** Whether a nested scroller between the target of a wheel or a finger and the
+ *  transcript takes it: the browser scrolls that element, and the transcript
+ *  does not move. */
+function nestedScrollerTakes(
   target: EventTarget | null,
   scrollNode: HTMLElement,
   direction: ChatTimelineReaderScrollDirection,
 ): boolean {
   for (
-    let element = target instanceof Element ? target : null;
+    let element =
+      target instanceof Element && scrollNode.contains(target) ? target : null;
     element !== null && element !== scrollNode;
     element = element.parentElement
   ) {
@@ -5312,7 +5313,7 @@ export function useChatTimelineFollowLatch(
       // The wheel scrolls a nested element, not the transcript: no gesture
       // of the transcript's, and no arm waiting for a scroll that will not
       // come.
-      if (nestedScrollerTakesWheel(event.target, node, direction)) return;
+      if (nestedScrollerTakes(event.target, node, direction)) return;
       noteWheelGesture(direction, event);
       if (
         direction === "toward-end" &&
@@ -5418,7 +5419,13 @@ export function useChatTimelineFollowLatch(
         grantFollow("reader-wheel-at-end");
       }
     };
+    // Whether the finger scrolls a nested element (a long answer in its field),
+    // decided at its first move: the browser keeps to that element until the
+    // lift, also past its edge. Should the transcript move after all, its
+    // scroll report says so.
+    let nestedTakesTouch: boolean | null = null;
     const handleTouchStart = (event: TouchEvent): void => {
+      nestedTakesTouch = null;
       lastTouchClientYRef.current = event.touches.item(0)?.clientY ?? null;
       fingerDownRef.current = true;
       armContact();
@@ -5459,6 +5466,10 @@ export function useChatTimelineFollowLatch(
       if (clientY === undefined || previousClientY === null) return;
       lastTouchClientYRef.current = clientY;
       if (clientY === previousClientY) return;
+      const direction =
+        clientY < previousClientY ? "toward-end" : "away-from-end";
+      nestedTakesTouch ??= nestedScrollerTakes(event.target, node, direction);
+      if (nestedTakesTouch) return;
       const liveNode = listRef.current?.getScrollableNode();
       const liveGeometry = liveNode ? readScrollGeometry(liveNode) : null;
       // This frame's scroll has not applied yet: the view is where the finger
@@ -5470,7 +5481,7 @@ export function useChatTimelineFollowLatch(
           ? restingScrollTop(liveGeometry)
           : null;
       noteReaderGesture({
-        direction: clientY < previousClientY ? "toward-end" : "away-from-end",
+        direction,
         freezeInFlightScroll: true,
         publishesReaderPosition: true,
       });
