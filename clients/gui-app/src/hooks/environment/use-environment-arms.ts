@@ -163,6 +163,11 @@ function laneKey(
   ]);
 }
 
+/** The environment of a team of the viewer's, `null` while none is known. */
+export function environmentIdOfTeam(teamId: string): string | null {
+  return publishedArmState.scope?.environmentIdByTeamId.get(teamId) ?? null;
+}
+
 /**
  * Reopens the held arms of `teamId`'s environment in `taskId` once the task is
  * attached to that team. An arm opened before the attachment ends with

@@ -12,6 +12,7 @@ import {
 import { noteCopyOpenedAgain } from "@/lib/canvas/tile-open/copy-opened-again";
 import type { RequestedTile } from "@/lib/canvas/tile-open/intent";
 import {
+  chatOwnerOnComputer,
   listedChatOwner,
   type ChatAddress,
 } from "@/lib/canvas/tile-open/listed-chat-owner";
@@ -257,10 +258,12 @@ function chatOnCanvas(
   const { node } = opening;
   if (node.type !== "chat") return null;
   const session = getOpenEpicRegistry().peek(taskId);
-  const ownerUserId =
+  const ownerUserId = chatOwnerOnComputer(
     node.ownerUserId ??
-    opening.chatOwnerUserId ??
-    listedChatOwner(taskId, node);
+      opening.chatOwnerUserId ??
+      listedChatOwner(taskId, node),
+    node.hostId,
+  );
   const chat = { taskId, hostId: node.hostId, chatId: node.id };
   const owned = ownerUserId === null ? null : { ...chat, ownerUserId };
   // Read once, and only where the place depends on it.

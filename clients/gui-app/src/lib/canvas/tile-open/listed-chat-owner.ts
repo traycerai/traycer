@@ -1,3 +1,5 @@
+import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
+import { environmentIdOfTeam } from "@/hooks/environment/use-environment-arms";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 
@@ -41,4 +43,22 @@ export function listedChatOwner(
   return session === null
     ? null
     : recordedChatOwner(session.store.getState(), chat);
+}
+
+/**
+ * Whose chat a row on the computer `hostId` names. A team's computer keeps its
+ * chats in the team's name, but the member who makes one has a row under their
+ * own until the team's is in: a person named there stands for the team. `null`
+ * while the team's environment is not known.
+ */
+export function chatOwnerOnComputer(
+  ownerUserId: string | null,
+  hostId: string,
+): string | null {
+  if (ownerUserId === null || ownerUserId.startsWith("env_"))
+    return ownerUserId;
+  const computerOwner = readHostDirectoryEntry(hostId)?.owner;
+  return computerOwner?.kind === "team"
+    ? environmentIdOfTeam(computerOwner.id)
+    : ownerUserId;
 }
