@@ -55,7 +55,7 @@ describe("the first layout of a fresh list", () => {
     vi.restoreAllMocks();
   });
 
-  it("holds one inert layer through two more replacements under the first frame deadline", () => {
+  it("keeps one inert layer across replacements until the delayed list appears", () => {
     const ui = setup(false);
     ui.swap(1, "same", false);
     const first = ui.layer();
@@ -66,9 +66,9 @@ describe("the first layout of a fresh list", () => {
     vi.advanceTimersToNextFrame();
     ui.swap(3, "same", false);
     expect(ui.layer()).toBe(first);
-    vi.advanceTimersToNextFrame();
-    vi.advanceTimersToNextFrame();
+    vi.advanceTimersByTime(600);
     expect(first?.isConnected).toBe(true);
+    ui.arriving().hidden = false;
     vi.advanceTimersToNextFrame();
     expect(ui.layer()).toBeNull();
   });
@@ -85,14 +85,14 @@ describe("the first layout of a fresh list", () => {
     expect(ui.layer()).toBeNull();
   });
 
-  it("expires even with frames paused", () => {
+  it("expires at the original deadline across replacements with frames paused", () => {
     vi.spyOn(window, "requestAnimationFrame").mockReturnValue(1);
     const ui = setup(false);
     ui.swap(1, "same", false);
-    vi.advanceTimersByTime(100);
+    vi.advanceTimersByTime(700);
     ui.swap(2, "same", false);
     expect(ui.layer()).not.toBeNull();
-    vi.advanceTimersByTime(21);
+    vi.advanceTimersByTime(301);
     expect(ui.layer()).toBeNull();
   });
 

@@ -83,11 +83,12 @@ function holdRows(
     layer.append(element);
   }
 
-  let frames = 0;
   let frame = 0;
   const observer = new MutationObserver(check);
-  // Paused animation frames must not retain a detached transcript indefinitely.
-  const deadline = setTimeout(clear, 120);
+  // A missed initial scroll can leave measured rows transparent until the
+  // list's 500 ms fallback. Allow that retry, but bound a stalled handoff
+  // even when animation frames are paused.
+  const deadline = setTimeout(clear, 1_000);
   function clear() {
     clearTimeout(deadline);
     observer.disconnect();
@@ -99,7 +100,7 @@ function holdRows(
     if (ready(container)) clear();
   }
   function tick() {
-    if (++frames >= 4 || ready(container)) clear();
+    if (ready(container)) clear();
     else frame = requestAnimationFrame(tick);
   }
   function attach(next: HTMLElement) {
