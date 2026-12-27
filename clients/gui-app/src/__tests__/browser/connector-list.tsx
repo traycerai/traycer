@@ -367,6 +367,15 @@ const SCENES: Readonly<Record<string, () => void>> = {
       ...Array.from({ length: 30 }, (_, index) => `acme-${String(index + 1)}`),
     ]);
   },
+  githubEnded: () => {
+    world.accounts = [githubAccount(1, "acme", {})];
+    world.signIn = signedIn("ended");
+  },
+  githubLinkedEmpty: () => {
+    world.accounts = [githubAccount(1, "acme", {})];
+    world.signIn = signedIn("linked");
+    listAccounts([]);
+  },
   githubTripBeside: () => {
     world.connect("linear", "Acme", 0);
     world.accounts = [githubAccount(1, "acme", {})];

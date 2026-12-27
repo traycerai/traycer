@@ -50,6 +50,7 @@ import {
   connectorBots,
   listedBots,
   type ConnectorBots,
+  type ConnectorUse,
 } from "../connector-list-model";
 import {
   EVENTS_INSTALL_KEY,
@@ -211,7 +212,7 @@ function usedBy(
   bots: readonly ConnectorUsageBot[],
   connectedBy: string | null,
   more: number,
-): ConnectorBots {
+): ConnectorUse {
   return {
     environmentId: "env-a",
     installKey: EVENTS_INSTALL_KEY,
@@ -919,6 +920,43 @@ describe("adding a connector no bot uses to one", () => {
     });
   const picker = () =>
     screen.queryByRole("menu", { name: "Add Sentry to a bot" });
+
+  it.each([
+    {
+      bots: [] as const,
+      installKey: "github:one-install",
+      expected: "github:one-install",
+    },
+    { bots: [BOT] as const, installKey: null, expected: null },
+  ])(
+    "offers Add a bot for GitHub with $bots.length existing bots and opens its trigger on the selected bot",
+    async ({ bots, installKey, expected }) => {
+      const githubUsage = {
+        ...usedBy(bots, null, 0),
+        installKey,
+      };
+      await draw(
+        NO_READS,
+        <Row usedBy={githubUsage} catalogueId="github" canEdit />,
+      );
+
+      const add = screen.getByRole("button", { name: "Add a bot" });
+      await userEvent.click(add);
+      const menu = await screen.findByRole("menu", {
+        name: "Add GitHub to a bot",
+      });
+      await userEvent.click(
+        await within(menu).findByRole("menuitem", { name: /Release bot/u }),
+      );
+
+      expect(useBotSettingsDialogStore.getState().target).toMatchObject({
+        taskId: OTHER_BOT.taskId,
+        botChatId: OTHER_BOT.botChatId,
+        initialTab: "triggers",
+        triggersOn: { kind: "new", provider: "github", installKey: expected },
+      });
+    },
+  );
 
   it.each([
     { when: "while the button is there", before: false },
