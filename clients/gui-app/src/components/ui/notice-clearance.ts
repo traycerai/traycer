@@ -47,9 +47,14 @@ export function keepNoticesAbove(
     });
   }
   changed();
+  // A menu is put in its place after it is drawn, and grows into it.
+  const placed = requestAnimationFrame(changed);
+  element.addEventListener("animationend", changed);
   return () => {
     kept.delete(element);
     size.disconnect();
+    cancelAnimationFrame(placed);
+    element.removeEventListener("animationend", changed);
     if (kept.size === 0) {
       window.removeEventListener("resize", changed);
       window.removeEventListener("scroll", changed, { capture: true });
