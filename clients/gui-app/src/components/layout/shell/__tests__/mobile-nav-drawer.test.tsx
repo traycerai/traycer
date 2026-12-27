@@ -2883,10 +2883,10 @@ describe("MobileNavDrawer", () => {
       const separators = menu.querySelectorAll('[role="separator"]');
       const lastDivider = separators.item(separators.length - 1);
       const sweep = screen.getByTestId("epics-list-row-sweep-menu");
-      expect(lastDivider?.nextElementSibling).toBe(sweep);
-      expect(
-        lastDivider?.previousElementSibling?.getAttribute("role"),
-      ).not.toBe("separator");
+      expect(lastDivider.nextElementSibling).toBe(sweep);
+      expect(lastDivider.previousElementSibling?.getAttribute("role")).not.toBe(
+        "separator",
+      );
     });
 
     it("renames from the row menu and returns focus after Save and Cancel", async () => {
