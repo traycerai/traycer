@@ -7893,6 +7893,33 @@ describe("Windows controller — task registration mode and rollback", () => {
     expect(hiddenProbe).toHaveBeenCalledTimes(4);
   });
 
+  it.each([
+    ["InteractiveToken", "logon"],
+    ["S4U", "unattended"],
+  ] as const)(
+    "returns the %s task's mode when a hidden task becomes readable on retry",
+    async (logonType, expected) => {
+      const xml = unattendedOwnedTaskXml(label).replace(
+        "<LogonType>S4U</LogonType>",
+        `<LogonType>${logonType}</LogonType>`,
+      );
+      const queryTaskXml = vi
+        .fn<WindowsDefinitionDeps["queryTaskXml"]>()
+        .mockResolvedValueOnce({ kind: "absent" })
+        .mockResolvedValueOnce({ kind: "xml", xml });
+      const hiddenProbe = vi.fn(async () => true);
+      setWindowsTaskHiddenProbeForTests(hiddenProbe);
+      setWindowsDefinitionDepsForTests({
+        ...ownedDefinitionDeps(label),
+        queryTaskXml,
+      });
+
+      await expect(retryWindowsRegistrationMode(label)).resolves.toBe(expected);
+      expect(queryTaskXml).toHaveBeenCalledTimes(2);
+      expect(hiddenProbe).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it("treats a readable task owned by another user as absent for the swap", async () => {
     setWindowsTaskUserSidReaderForTests(() => "S-1-5-21-1000-2000-3000-1002");
     setWindowsDefinitionDepsForTests(ownedDefinitionDeps(label));
