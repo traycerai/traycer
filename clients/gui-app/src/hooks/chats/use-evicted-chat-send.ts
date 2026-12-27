@@ -1,3 +1,4 @@
+import { isOptimisticQueuedItem } from "@/stores/chats/optimistic-queue";
 import { computerReturnPossible } from "@/stores/chats/chat-owner-return";
 import {
   hostHandoffPending,
@@ -101,6 +102,8 @@ export interface EvictedChatSend {
   readonly served: boolean;
   /** Messages awaiting dispatch or consent, oldest first, drawn until settled. */
   readonly parked: readonly ParkedEvictedSend[];
+  /** Press order for display, including sends already handed to the session. */
+  readonly reconnectOrder: readonly string[];
   /** Whether the host holds the chat again, so the parked messages may go. */
   readonly ready: boolean;
   /**
@@ -176,6 +179,58 @@ export function parkedSend(
       hostAcknowledged: false,
     },
   };
+}
+
+// A live send can be caught by the cut before this hook parks anything.
+// Use only known submissions for this chat. A sibling's lock alone gives
+// us no message ID and the last transcript row may be unrelated.
+interface ReconnectAddress {
+  readonly userId: string;
+  readonly epicId: string;
+  readonly chatId: string;
+}
+
+function savedPredecessors(address: ReconnectAddress) {
+  return Object.values(useUnsentMessageStore.getState().messages)
+    .filter(
+      (message) =>
+        message.userId === address.userId &&
+        message.epicId === address.epicId &&
+        message.chatId === address.chatId &&
+        !message.spoken,
+    )
+    .map(({ messageId, sentAt }) => ({ messageId, sentAt }));
+}
+
+function reconnectPredecessors(
+  state: ChatSessionState,
+  address: ReconnectAddress,
+) {
+  const earlier = savedPredecessors(address);
+  for (const action of Object.values(state.pendingActions)) {
+    if (
+      action.action === "send" &&
+      action.messageId !== null &&
+      action.wireContent !== null &&
+      action.restore !== null &&
+      !action.spoken &&
+      !action.messageConfirmedByHost
+    )
+      earlier.push({
+        messageId: action.messageId,
+        sentAt: action.submittedAt ?? 0,
+      });
+  }
+  for (const recovery of Object.values(state.hashOnlyRecoveries)) {
+    if (recovery.submittedAt !== undefined)
+      earlier.push({
+        messageId: recovery.messageId,
+        sentAt: recovery.submittedAt,
+      });
+  }
+  return earlier
+    .sort((a, b) => a.sentAt - b.sentAt)
+    .map((row) => row.messageId);
 }
 
 /**
@@ -324,6 +379,7 @@ export function useEvictedChatSend(input: {
   );
   const takenRef = useRef(new Set<ParkedEvictedSend>());
   const releaseHoldRef = useRef<(() => void) | null>(null);
+  const [reconnectOrder, setReconnectOrder] = useState<readonly string[]>([]);
   const [parked, setParked] = useState<readonly ParkedEvictedSend[]>([]);
   const [ready, setReady] = useState(false);
   // Set by a refusal, cleared once the host holds the chat again: a chat the
@@ -503,6 +559,57 @@ export function useEvictedChatSend(input: {
     [maySubmit, owner, returnWaiting],
   );
 
+  // Another window can publish the saved send only after we park ours.
+  // Remember its ID while it holds our turn, before the snapshot removes it.
+  useEffect(() => {
+    if (!hasParked || userId === null) return;
+    const includeSaved = () => {
+      const first = parkedRef.current.at(0);
+      if (!first?.session || !first.onOriginSignIn()) return;
+      const saved = savedPredecessors({ userId, epicId, chatId });
+      if (saved.length === 0) return;
+      setReconnectOrder((order) => {
+        const added = saved.filter((item) => !order.includes(item.messageId));
+        if (added.length === 0) return order;
+        return [
+          ...added
+            .sort((a, b) => a.sentAt - b.sentAt)
+            .map((item) => item.messageId),
+          ...order,
+        ];
+      });
+    };
+    includeSaved();
+    return useUnsentMessageStore.subscribe(includeSaved);
+  }, [hasParked, userId, epicId, chatId]);
+
+  const rememberPress = useCallback(
+    (send: ParkedEvictedSend, userId: string) => {
+      if (!send.session) return;
+      const id = send.row.messageId;
+      if (parkedRef.current.length > 0 || lastDispatch.current !== null) {
+        setReconnectOrder((order) => [...order, id]);
+        return;
+      }
+      // Settlement releases the next send, but an ack alone leaves its
+      // local row in place. Keep that row's predecessors until the
+      // transcript or the host queue has replaced it.
+      const state = send.session.getState();
+      const earlier = reconnectPredecessors(state, { userId, epicId, chatId });
+      const local = new Set(earlier);
+      for (const row of state.pendingUserMessages) local.add(row.messageId);
+      for (const item of state.queue.items) {
+        if (item.kind === "prompt" && isOptimisticQueuedItem(item))
+          local.add(item.messageId);
+      }
+      setReconnectOrder((order) => {
+        const keep = order.some((key) => local.has(key));
+        return [...new Set([...(keep ? order : []), ...earlier, id])];
+      });
+    },
+    [epicId, chatId],
+  );
+
   const enqueue = useCallback(
     (
       message: ChatComposerSubmitInput,
@@ -546,6 +653,7 @@ export function useEvictedChatSend(input: {
             };
       holdComposerContentImageRoots(imageRootsHolder(send), message.content);
       const waiting = parkedRef.current;
+      rememberPress(send, sender.userId);
       replaceParked([...waiting, send]);
       if (waiting.length > 0) return true;
       if (session !== null && !askFirst) {
@@ -607,6 +715,7 @@ export function useEvictedChatSend(input: {
       hydrate,
       refuse,
       reserveTurn,
+      rememberPress,
       releaseIfIdle,
       awaitOwner,
       maySubmit,
@@ -826,6 +935,7 @@ export function useEvictedChatSend(input: {
       maySubmit,
       served,
       parked,
+      reconnectOrder,
       ready,
       park,
       defer,
@@ -846,6 +956,7 @@ export function useEvictedChatSend(input: {
       maySubmit,
       served,
       parked,
+      reconnectOrder,
       ready,
       park,
       defer,

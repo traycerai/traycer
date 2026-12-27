@@ -36,6 +36,94 @@ function worldWithBots(sites: readonly [string, string]): JiraAppWorld {
 }
 
 describe("Atlassian with bots in Jira", () => {
+  it.each(["before", "after"])(
+    "keeps the Jira count when the open list recovers %s shared usage settles",
+    async (order) => {
+      const usage =
+        order === "before" ? Promise.withResolvers<void>() : undefined;
+      const world = new JiraAppWorld();
+      world.move("Reviewer", "connected");
+      const page = await mountAtlassian({
+        row: {
+          jiraBots: { count: 1, siteUrls: [SITE] },
+          tools: "none",
+          shared: "none",
+        },
+        world,
+        role: "editor",
+        botsFail: true,
+        usageAfter: usage?.promise,
+      });
+      const jiraAppReads = () =>
+        page.client.requests.filter(({ op }) => op === "jira-apps.list").length;
+
+      await waitFor(() => expect(jiraAppReads()).toBe(3));
+      const row = connectorNamed(ROW);
+      const count = within(row).getByRole("button", { name: "1 bot" });
+      expect(count).toBeTruthy();
+
+      await setupConnectorUser().click(count);
+
+      await waitFor(() => expect(jiraAppReads()).toBe(6));
+      expect(within(row).getByText("Couldn't load your bots.")).toBeTruthy();
+      expect(within(row).getByRole("button", { name: "Retry" })).toBeTruthy();
+      expect(within(row).getByRole("button", { name: "1 bot" })).toBe(count);
+      expect(count.getAttribute("aria-expanded")).toBe("true");
+
+      page.client.botsFail = false;
+      await setupConnectorUser().click(
+        within(row).getByRole("button", { name: "Retry" }),
+      );
+
+      expect(
+        await within(row).findByRole("button", { name: "Edit Reviewer" }),
+      ).toBeTruthy();
+      expect(within(row).getByRole("button", { name: "1 bot" })).toBe(count);
+      expect(count.getAttribute("aria-expanded")).toBe("true");
+      if (usage !== undefined) {
+        expect(page.client.requests.some(({ op }) => op === "usage.list")).toBe(
+          true,
+        );
+        usage.resolve();
+        await settled(page.harness);
+        expect(within(row).getByRole("button", { name: "1 bot" })).toBe(count);
+        expect(
+          within(row).getByRole("button", { name: "Edit Reviewer" }),
+        ).toBeTruthy();
+      }
+    },
+  );
+
+  it("doesn't show a partial count when Jira apps fail beside shared-connection bots", async () => {
+    const page = await mountAtlassian({
+      row: {
+        jiraBots: { count: 1, siteUrls: [SITE] },
+        tools: "none",
+        shared: "working",
+      },
+      world: new JiraAppWorld(),
+      role: "editor",
+      botsFail: true,
+      sharedBots: [
+        {
+          taskId: "task-1",
+          botOwnerKey: "owner-shared",
+          botChatId: "chat-shared",
+          title: "Shared Jira bot",
+        },
+      ],
+    });
+
+    await waitFor(() =>
+      expect(
+        page.client.requests.filter(({ op }) => op === "jira-apps.list"),
+      ).toHaveLength(3),
+    );
+    const row = connectorNamed(ROW);
+    expect(within(row).queryByRole("button", { name: "1 bot" })).toBeNull();
+    expect(within(row).getByText("Bot count unavailable")).toBeTruthy();
+  });
+
   it("says the site and the number, with what Jira's menu holds", async () => {
     await mountAtlassian({
       row: {
@@ -168,7 +256,7 @@ describe("Atlassian with bots in Jira", () => {
     await screen.findByRole("button", { name: "3 bots" });
   });
 
-  it("says the number is unknown while the shared connection's can't be read", async () => {
+  it("says the bot count is unavailable while the shared connection can't be read", async () => {
     await mountAtlassian({
       row: {
         jiraBots: { count: 2, siteUrls: [SITE] },
@@ -180,7 +268,9 @@ describe("Atlassian with bots in Jira", () => {
     });
 
     await waitFor(() =>
-      expect(within(connectorNamed(ROW)).getByText("Unknown")).not.toBeNull(),
+      expect(
+        within(connectorNamed(ROW)).getByText("Bot count unavailable"),
+      ).not.toBeNull(),
     );
     expect(screen.queryByRole("button", { name: /\d bots?$/ })).toBeNull();
   });

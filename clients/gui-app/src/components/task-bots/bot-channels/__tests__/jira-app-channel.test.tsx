@@ -1,3 +1,4 @@
+import { removeFromConnectors } from "@/components/task-bots/bot-channels/__tests__/remove-from-connectors";
 import { defaultScheduler, notifyManager } from "@tanstack/react-query";
 import {
   act,
@@ -69,6 +70,33 @@ const DISCONNECT = {
   op: "jira-app.disconnect",
   write: { ...BOT, installKey: JIRA_APP_KEY },
 } as const;
+
+it("opens the Jira question from Connectors", async () => {
+  await removeFromConnectors("jira", null);
+  const server = serverFor(worldAt("connected"));
+  const gate = Promise.withResolvers<void>();
+  server.state.bindings = [
+    jiraTrigger("running", "project:1", ["issue.created"], {}),
+  ];
+  server.state.optionsByProvider = {
+    jira: { root: [{ key: "project:1", label: "Support" }] },
+  };
+  server.state.optionsGate = gate.promise;
+  mount(server, EDITABLE);
+  await waitFor(() =>
+    expect(opsOf(server, "options.list").length).toBeGreaterThan(0),
+  );
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await act(() => {
+    gate.resolve();
+    return gate.promise;
+  });
+  const dialog = await screen.findByRole("dialog", {
+    name: /^Remove .* from Jira/u,
+  });
+  expect(dialog.textContent).toContain("new issues in Support stop");
+  expect(opsOf(server, "jira-app.disconnect")).toEqual([]);
+});
 
 type Answer = NonNullable<Parameters<typeof createServer>[0]["jiraApp"]>;
 
@@ -820,6 +848,15 @@ describe("a bot in Jira", () => {
       name: `Remove ${NAME} from Jira?`,
     });
     await user.click(within(asked).getByRole("button", { name: "Remove" }));
+    const retry = within(asked).getByRole("button", { name: "Remove" });
+    await within(asked).findByText("Couldn't remove it. Try again.");
+    expect(document.activeElement).toBe(retry);
+    await user.click(retry);
+    await waitFor(() =>
+      expect(opsOf(server, "jira-app.disconnect")).toHaveLength(2),
+    );
+    await within(asked).findByText("Couldn't remove it. Try again.");
+    await user.click(within(asked).getByRole("button", { name: "Cancel" }));
     await screen.findByText("Couldn't disconnect. Try again.");
     return { world, server, view, user };
   }

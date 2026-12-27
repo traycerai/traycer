@@ -1,3 +1,6 @@
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
+import type { TeammateTaskBot } from "./teammate-task-chats";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useDraftTaskBots } from "./use-draft-task-bots";
@@ -130,20 +133,21 @@ function TaskRailBotsScope(props: {
   const ownCount = drawn.length + drafts.length;
   const rowCount = ownCount + teammates.bots.length;
   const alone = useOwnBotsAreAll();
-  const status = useBotListStatus({
+  const listStatus = useBotListStatus({
     ahead,
-    alone,
     rowCount,
     teammates: teammates.status,
   });
-  const lastTeamCount = useLastTeammateCount(
-    ahead || alone ? null : status,
-    teammates.bots.length,
+  // The early proof can settle the heading here, but only a separately
+  // answered list can supply a count to the next session.
+  const status = alone && listStatus === "pending" ? "complete" : listStatus;
+  const refreshing = useRefreshingBotCount(
+    ahead ? null : listStatus,
+    bots,
+    teammates.bots,
+    ownCount,
   );
-  const lastCount =
-    lastTeamCount === null
-      ? null
-      : ownCount + Math.max(lastTeamCount, teammates.bots.length);
+  const lastCount = alone ? null : refreshing;
   const frontBotId = useFrontBotChatId(tabId);
   const addFolder = useAddFolderAction({
     epicId,
@@ -185,11 +189,10 @@ function TaskRailBotsScope(props: {
 /** Whether the rows a task's lists draw are all its bots. */
 function useBotListStatus(input: {
   readonly ahead: boolean;
-  readonly alone: boolean;
   readonly rowCount: number;
   readonly teammates: BotListStatus;
 }): BotListStatus {
-  const { ahead, alone, rowCount, teammates } = input;
+  const { ahead, rowCount, teammates } = input;
   const handle = useMaybeOpenEpicHandle();
   const answered = useEpicChatRecordListAuthoritative();
   const failed = useEpicChatRecordListFailed();
@@ -211,52 +214,94 @@ function useBotListStatus(input: {
     return "failed";
   // Drawn ahead, the task's list looks answered here.
   if (ahead) return "pending";
-  if (alone) return "complete";
   if (!shown || (!answered && !legacy)) return "pending";
   return teammates;
 }
 
+function sameBotKeys(
+  previous: ReadonlySet<string>,
+  current: ReadonlySet<string>,
+): boolean {
+  if (previous === current) return true;
+  if (previous.size !== current.size) return false;
+  for (const key of current) if (!previous.has(key)) return false;
+  return true;
+}
+
+interface CountedBots {
+  readonly handle: OpenEpicStoreHandle;
+  readonly viewer: string;
+  readonly teamCount: number;
+  readonly keys: ReadonlySet<string>;
+  readonly carried: boolean;
+}
+
 /**
- * Team discovery can start over when the pool binds again. Keep only the
- * confirmed teammate count for this viewer and task. An early answer (null here)
- * belongs to its own proof and must disappear when that proof is withdrawn.
+ * Within a session own bots and drafts are live, even during team discovery.
+ * On a host restart the registry carries the rows into a replacement session.
+ * There the old answer can count only the same list, never a partial copy.
+ * An early answer belongs to its own proof and cannot be carried.
  */
-function useLastTeammateCount(
+function keepBotListAnswer(
+  last: CountedBots | null,
+  current: CountedBots,
+  complete: boolean,
+): CountedBots | null {
+  if (
+    !last ||
+    last.viewer !== current.viewer ||
+    last.handle.epicId !== current.handle.epicId ||
+    last.handle.userId !== current.handle.userId
+  )
+    return complete ? current : null;
+  const sameSession = last.handle === current.handle && !last.carried;
+  if (!complete && sameSession) return last;
+  const sameRows =
+    last.teamCount === current.teamCount &&
+    sameBotKeys(last.keys, current.keys);
+  if (complete) return sameSession && sameRows ? last : current;
+  if (!sameRows || current.keys.size === 0) return null;
+  return last.handle === current.handle ? last : { ...current, carried: true };
+}
+
+function useRefreshingBotCount(
   status: BotListStatus | null,
-  teamCount: number,
-): number | null {
+  bots: readonly TaskBotSummary[],
+  team: readonly TeammateTaskBot[],
+  ownCount: number,
+): TaskRailBots["lastCount"] {
   const handle = useMaybeOpenEpicHandle();
   const viewer = useAuthStore((state) => state.contextMetadata?.userId);
   const lost = useMaybeEpicStore(
     (state) => state.accessLost || state.epicDeleted !== null,
     true,
   );
-  const [last, setLast] = useState<{
-    readonly handle: typeof handle;
-    readonly viewer: typeof viewer;
-    readonly count: number;
-  } | null>(null);
-  const same = last?.handle === handle && last.viewer === viewer;
-  if (
-    lost ||
-    handle === null ||
-    viewer === undefined ||
-    status === "failed" ||
-    status === null
-  ) {
-    if (last !== null) setLast(null);
-    return null;
-  }
-  if (status === "complete") {
-    if (!same || last.count !== teamCount)
-      setLast({ handle, viewer, count: teamCount });
-    return null;
-  }
-  if (!same) {
-    if (last !== null) setLast(null);
-    return null;
-  }
-  return last.count;
+  const keys = useMemo(() => {
+    const rows = new Set<string>();
+    for (const { chat } of bots) {
+      rows.add(chatRecordKey(chat.userId ?? "", chat.hostId ?? "", chat.id));
+    }
+    for (const bot of team) rows.add(bot.key);
+    return rows;
+  }, [bots, team]);
+  const [last, setLast] = useState<CountedBots | null>(null);
+  const complete = status === "complete";
+  const answer =
+    handle &&
+    viewer &&
+    !lost &&
+    (complete || status === "pending") &&
+    keys.size === bots.length + team.length
+      ? keepBotListAnswer(
+          last,
+          { handle, viewer, keys, teamCount: team.length, carried: false },
+          complete,
+        )
+      : null;
+  if (answer !== last) setLast(answer);
+  if (!answer || complete) return null;
+  if (answer.carried) return "carried";
+  return ownCount + Math.max(answer.teamCount, team.length);
 }
 
 /**

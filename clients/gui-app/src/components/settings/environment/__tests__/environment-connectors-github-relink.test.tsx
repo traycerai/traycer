@@ -35,6 +35,7 @@ import {
   choose,
   isTile,
   offeredBy,
+  standingOf,
   waitForOffer,
 } from "./connector-list-test-support";
 import {
@@ -112,8 +113,8 @@ async function failedRow(
   line: string,
   actions: readonly string[],
 ): Promise<HTMLElement> {
-  expect(await screen.findByText(line)).toBeTruthy();
   const row = await githubRowItem();
+  await waitFor(() => expect(standingOf(row)).toBe(line));
   await waitForOffer(() => expect(offeredBy(row)).toEqual(actions));
   return row;
 }

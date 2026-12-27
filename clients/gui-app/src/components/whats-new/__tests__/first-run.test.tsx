@@ -41,6 +41,10 @@ const setup = vi.hoisted(() => ({
   taskOpens: () => Promise.resolve(false),
 }));
 const scenes = vi.hoisted((): TourScene[] => []);
+vi.mock("@/components/whats-new/building/room-picture", () => {
+  const picture = document.createElement("canvas");
+  return { drawRoomPictures: () => Array.from({ length: 6 }, () => picture) };
+});
 vi.mock("@/components/whats-new/whats-new-stage", () => ({
   WhatsNewStage: (props: { readonly scene: TourScene }) => {
     scenes.push(props.scene);
