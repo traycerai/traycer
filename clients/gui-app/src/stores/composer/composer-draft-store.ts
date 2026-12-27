@@ -203,7 +203,9 @@ function savedEditBase(content: JsonContent): JsonContent {
 export interface DraftState {
   readonly [ADMITTED_EDIT]?: { readonly from: string; readonly to: string };
   readonly [EDIT_BASE]?: JsonContent | undefined;
-  readonly [TYPED_ON]?: JsonContent | undefined;
+  readonly [TYPED_ON]?:
+    | { readonly content: JsonContent; readonly draftId: string | null }
+    | undefined;
   readonly [EDIT_START]?: JsonContent | undefined;
   readonly [PROJECTED_START]?: JsonContent | undefined;
   readonly [COMPOSER_HOST_REFRESH_EPOCH]?: number | undefined;
@@ -1617,8 +1619,13 @@ export function recordComposerAuthoredEdit(address: ChatDraftAddress): void {
   recordComposerTransaction(address, () => undefined);
 }
 
-function admittedEdit(from: string | null, to: string | null) {
-  return from && to && from !== to ? { [ADMITTED_EDIT]: { from, to } } : {};
+function admittedEdit(draft: DraftState, to: string | null) {
+  // Only a provisional id minted by this edit can follow main's successor.
+  // Another window may still be editing a retired id with identical text.
+  const from = draft.draftId;
+  return draft[TYPED_ON]?.draftId === null && from && to && from !== to
+    ? { [ADMITTED_EDIT]: { from, to } }
+    : {};
 }
 
 // React can have received a projection before the editor draws it. Use
@@ -1631,7 +1638,7 @@ export function recordComposerTransaction(
   const key = chatDraftKey(address);
   const draft = readComposerDraftSnapshot(address);
   const { returnedDraftDeliveries: _debts, ...row } = persistedDraftRow(draft);
-  const before = readBefore() ?? draft[TYPED_ON];
+  const before = readBefore() ?? draft[TYPED_ON]?.content;
   const authored = authoredDesktopDraft(
     { kind: "chat-composer", key },
     draft.draftId,
@@ -1650,7 +1657,7 @@ export function recordComposerTransaction(
   const next = {
     ...draft,
     ...(joined && {
-      ...(sameDocument && admittedEdit(draft.draftId, joined.draftId)),
+      ...(sameDocument && admittedEdit(draft, joined.draftId)),
       ...editFrom(undefined),
       ...joined,
       generation: draft.generation,
@@ -2586,7 +2593,10 @@ function forkedDraft(
   return {
     ...current,
     draftId,
-    [TYPED_ON]: draftHome.kind === "desktop" ? current.content : undefined,
+    [TYPED_ON]:
+      draftHome.kind === "desktop"
+        ? { content: current.content, draftId: current.draftId }
+        : undefined,
     draftEditId: undefined,
     hostRevision: 0,
     ownerHostId: null,
@@ -2666,7 +2676,9 @@ function touchLocalComposerDraft(
             ...current,
             ...started,
             [TYPED_ON]:
-              draftHome.kind === "desktop" ? current.content : undefined,
+              draftHome.kind === "desktop"
+                ? { content: current.content, draftId: current.draftId }
+                : undefined,
             content: patch.content,
             selection: patch.selection,
             draftId,
