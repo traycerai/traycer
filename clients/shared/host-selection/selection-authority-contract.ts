@@ -234,6 +234,8 @@ export type SelectionDialEvidence = {
   attemptId: string;
   outcome: "success" | "timeout" | "indeterminate" | "confirmed-refusal";
   hostInstanceId?: string;
+  /** A relay upgrade failed before open. Counts only on first contact. */
+  beforeRelayOpen?: true;
   /**
    * Set only on a `confirmed-refusal` the relay gave by saying it holds no
    * leg for the host at all (`host_detached` before the session was ready):
@@ -494,6 +496,12 @@ export function parseSelectionEvidenceReport(
         hostId,
         attemptId,
         outcome: inertOutcome,
+        ...(inertOutcome === "confirmed-refusal" &&
+        transportKind === "remote-relay" &&
+        record["beforeRelayOpen"] === true &&
+        parseAbsentParkId(record["absentParkId"]) === null
+          ? { beforeRelayOpen: true as const }
+          : {}),
         ...(inertOutcome === "success" && isHostInstanceId(hostInstanceId)
           ? { hostInstanceId }
           : {}),

@@ -110,10 +110,11 @@ import {
 import {
   onlySharedTeams,
   ownTeamsConnection,
+  teamsAwaited,
   type TeamsRowConnection,
 } from "./teams-connection-model";
 import { TeamsConnectionRow } from "./teams-connection-row";
-import type { TeamsListing } from "./use-teams-listing";
+import type { TeamsListing, TeamsListingRead } from "./use-teams-listing";
 import { TelegramListRow, TelegramTile } from "./telegram-list-row";
 import {
   useTelegramListing,
@@ -184,7 +185,7 @@ export function EnvironmentConnectorList(props: {
   /** False when the services couldn't be read, so none can be offered. */
   readonly offersServices: boolean;
   /** Teams is left out of the listings until its connection is read. */
-  readonly teamsUnread: boolean;
+  readonly teams: TeamsListingRead | null;
   /** How many connectors the page's own forms have saved. */
   readonly saved: number;
   readonly search: string;
@@ -195,7 +196,12 @@ export function EnvironmentConnectorList(props: {
 }): ReactNode {
   const { page, search } = props;
   const { environmentId } = page;
-  const discord = useDiscordListing(page, props.services);
+  const servers = useDiscordListing(page, props.services);
+  const discord: DiscordShown = props.listings.some(
+    ({ key }) => key === DISCORD,
+  )
+    ? servers
+    : { kind: "ordinary" };
   const returns = useSyncExternalStore(subscribeReturns, () =>
     environmentId === null ? NO_RETURNS : environmentReturns(environmentId),
   );
@@ -231,11 +237,7 @@ export function EnvironmentConnectorList(props: {
     {
       read: listRead(
         props.offersServices,
-        ownListsRead(
-          webhook.settled && telegram.settled,
-          discord,
-          props.teamsUnread,
-        ),
+        ownListsRead(webhook.settled && telegram.settled, discord, props.teams),
         entries,
       ),
       offersServices: props.offersServices,
@@ -243,9 +245,9 @@ export function EnvironmentConnectorList(props: {
     props.saved,
     github.returns,
   );
-  const found = searched
-    ? entries.filter((entry) => matchesSearch(search, entry.words))
-    : entries;
+  const { found, empty } = searched
+    ? searchConnectors(search, entries, props, discord)
+    : { found: entries, empty: false };
   const rows = sortedRows(found, touched);
   const tiles = visibleTiles(found, props.offersServices, searched, category);
   const offered = searched ? tiles.length : toAdd;
@@ -282,15 +284,10 @@ export function EnvironmentConnectorList(props: {
           )
         }
       />
-      {searched && rows.length === 0 && tiles.length === 0 ? (
+      {empty ? (
         <NoConnectorMatches
           search={search.trim()}
-          suggestion={connectorSuggestion(
-            search,
-            entries.filter(
-              (entry) => props.offersServices || entry.row !== null,
-            ),
-          )}
+          suggestion={connectorSuggestion(search, entries)}
           onSuggest={props.onSuggest}
           onAddCustom={props.onAddCustom}
         />
@@ -528,12 +525,12 @@ function useTouchedConnectors(entries: readonly Entry[]): readonly string[] {
 function ownListsRead(
   botsRead: boolean,
   discord: DiscordShown,
-  teamsUnread: boolean,
+  teams: TeamsListingRead | null,
 ): boolean {
   return (
     botsRead &&
     (discord.kind !== "servers" || discord.listing.answered) &&
-    !teamsUnread
+    (teams === null || !teamsAwaited(teams))
   );
 }
 
@@ -561,6 +558,34 @@ function listRead(
   entries: readonly Entry[],
 ): boolean {
   return offersServices && (ownRead || entries.some(({ row }) => row !== null));
+}
+
+/** Server names come from Discord, organization names from Teams. */
+function searchConnectors(
+  search: string,
+  entries: readonly Entry[],
+  {
+    offersServices,
+    teams,
+  }: {
+    readonly offersServices: boolean;
+    readonly teams: TeamsListingRead | null;
+  },
+  discord: DiscordShown,
+) {
+  const found = entries.filter((entry) => matchesSearch(search, entry.words));
+  if (found.length || !offersServices || teams?.connection === "unread")
+    return { found, empty: false };
+  // A server's name won't match the failed row. Keep its Retry available.
+  if (discord.kind === "unread")
+    return {
+      found: entries.filter((entry) => entry.connector === DISCORD),
+      empty: false,
+    };
+  return {
+    found,
+    empty: discord.kind === "ordinary" || discord.listing.answered,
+  };
 }
 
 function visibleTiles(
