@@ -1,4 +1,10 @@
-import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type TestInfo,
+} from "@playwright/test";
 
 import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
 
@@ -189,11 +195,12 @@ for (const form of FORMS) {
 
     for (const { view, long, press, ready } of PICTURES) {
       const name = `${view}${long ? "-long" : ""}-${String(form.width)}`;
-      const search = `?view=${view}${long ? "&long=1" : ""}`;
       test(`${view}${long ? " with long names" : ""} stays in its column`, async ({
         page,
       }, testInfo) => {
-        await page.goto(`${fixture("bot-chat-outside")}${search}`);
+        await page.goto(
+          `${fixture("bot-chat-outside")}?view=${view}${long ? "&long=1" : ""}`,
+        );
         if (press !== null) {
           const button = page.getByRole("button", { name: press });
           await expect(button).toBeEnabled();
@@ -233,35 +240,8 @@ for (const form of FORMS) {
           expect(await runsPast(page)).toEqual([]);
         }
 
-        if (view === "github") {
-          await cards.getByRole("button", { name: /dan-kim/ }).click();
-          await expect(
-            page.getByText("Why does checkout crash?"),
-          ).toBeVisible();
-          expect(await runsPast(page)).toEqual([]);
-          const numbers = await conversationNumbers(page);
-          expect(numbers).toHaveLength(GITHUB_NUMBERS);
-          expect(numbers.filter(({ inSight }) => !inSight)).toEqual([]);
-          // A match that runs from the repository's name into the number.
-          const query = `${long ? "kit" : "web"} #42`;
-          expect(await foundInHeadLines(page, query)).toEqual([
-            query,
-            query,
-            query,
-          ]);
-          if (!long) {
-            await expect(page.getByText(/write access/i)).toHaveCount(0);
-            const writer = page.getByRole("button", {
-              name: "dan-kim",
-              exact: true,
-            });
-            if (form.touch) await writer.tap();
-            else await writer.click();
-            await expect(
-              page.getByRole("dialog", { name: "dan-kim" }),
-            ).toHaveText("No write access to acme/web.");
-          }
-        }
+        if (view === "github")
+          await expectGithubThread(page, cards, long, form.touch);
         await expectGitlabNumbers(page, view, long);
 
         if (view === "fold") {
@@ -380,6 +360,35 @@ for (const form of FORMS) {
       }
     });
   });
+}
+
+async function expectGithubThread(
+  page: Page,
+  cards: Locator,
+  long: boolean,
+  touch: boolean,
+): Promise<void> {
+  await cards.getByRole("button", { name: /dan-kim/ }).click();
+  await expect(page.getByText("Why does checkout crash?")).toBeVisible();
+  expect(await runsPast(page)).toEqual([]);
+  const numbers = await conversationNumbers(page);
+  expect(numbers).toHaveLength(GITHUB_NUMBERS);
+  expect(numbers.filter(({ inSight }) => !inSight)).toEqual([]);
+  // A match that runs from the repository's name into the number.
+  const query = `${long ? "kit" : "web"} #42`;
+  expect(await foundInHeadLines(page, query)).toEqual([query, query, query]);
+  if (!long) {
+    await expect(page.getByText(/write access/i)).toHaveCount(0);
+    const writer = page.getByRole("button", {
+      name: "dan-kim",
+      exact: true,
+    });
+    if (touch) await writer.tap();
+    else await writer.click();
+    await expect(page.getByRole("dialog", { name: "dan-kim" })).toHaveText(
+      "No write access to acme/web.",
+    );
+  }
 }
 
 async function expectGitlabNumbers(
