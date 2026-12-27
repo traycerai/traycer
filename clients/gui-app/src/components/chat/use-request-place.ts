@@ -30,6 +30,9 @@ import { existingRequestActionId } from "@/stores/chats/chat-session-store";
 /** How long the answered card stays before the chat goes on to the next. */
 const ANSWER_SHOWN_MS = 1_200;
 
+/** How long after a scroll its rows are measured and the card stands still. */
+const SCROLL_RESTS_MS = 200;
+
 /** How long focus waits for a card far up the transcript to be drawn. */
 const CARD_DRAWN_WAIT_MS = 2_000;
 
@@ -253,6 +256,7 @@ export function useRequestPlaceUpkeep(
     // The chat also scrolls by itself, as an answer streams in: only a scroll
     // after the person's own input in the conversation is theirs.
     let acted = false;
+    let rest: number | undefined;
     const conversationTarget = (event: Event): Element | null =>
       event.target instanceof Element &&
       event.target.closest(LOWER_SURFACES) === null
@@ -263,7 +267,12 @@ export function useRequestPlaceUpkeep(
       if (conversationTarget(event) !== null) acted = true;
     };
     const onScroll = (): void => {
-      if (acted) scrolled(pane);
+      if (!acted) return;
+      scrolled(pane);
+      // Rows that come in are measured after the scroll, which moves the card
+      // once more without another one.
+      window.clearTimeout(rest);
+      rest = window.setTimeout(() => scrolled(pane), SCROLL_RESTS_MS);
     };
     const onClick = (event: MouseEvent): void => {
       const on = conversationTarget(event);
@@ -275,6 +284,7 @@ export function useRequestPlaceUpkeep(
     pane.addEventListener("scroll", onScroll, listening);
     pane.addEventListener("click", onClick);
     return () => {
+      window.clearTimeout(rest);
       for (const type of inputs) {
         pane.removeEventListener(type, onInput, listening);
       }
