@@ -1389,9 +1389,8 @@ describe("HostOverviewOperationCard — record-derived parks", () => {
     hostBindingMock.current = bindingWith(fixture.client);
     scopeOverrides.current = scopeFrom("host-a", fixture);
     const queryClient = renderPanel();
-    // The failure line lands on the answer card's own answer, on Updates;
-    // the force control that triggers it is the notices strip's operation
-    // card, which is on screen on every tab regardless.
+    // The failure and the force control that triggers it are both in the
+    // notices strip, which is on screen on every tab.
     await selectHostOverviewTab("updates");
 
     const forceButton = await screen.findByTestId(
@@ -1410,7 +1409,7 @@ describe("HostOverviewOperationCard — record-derived parks", () => {
       expect(installCalls).toEqual([]);
       expect(screen.queryByTestId("host-busy-force-defer-dialog")).toBeNull();
       expect(
-        screen.getByTestId("host-overview-update-attempt-failed").textContent,
+        screen.getByTestId("host-overview-update-failure").textContent,
       ).toContain("v1.3.0-rc.3 needs Traycer CLI 1.3.0 or newer on host-a.");
     });
   });
@@ -1451,7 +1450,6 @@ describe("HostOverviewOperationCard — record-derived parks", () => {
     hostBindingMock.current = bindingWith(fixture.client);
     scopeOverrides.current = scopeFrom("host-a", fixture);
     const queryClient = renderPanel();
-    // The failure line lands on the answer card's own answer, on Updates.
     await selectHostOverviewTab("updates");
 
     fireEvent.click(
@@ -1467,7 +1465,7 @@ describe("HostOverviewOperationCard — record-derived parks", () => {
       // this no-mutation pin and closed-dialog assertion redden that ablation.
       expect(installCalls).toEqual([]);
       expect(
-        screen.getByTestId("host-overview-update-attempt-failed").textContent,
+        screen.getByTestId("host-overview-update-failure").textContent,
       ).toContain(
         "Traycer couldn't verify that v1.3.0-rc.3 can be installed on host-a.",
       );
