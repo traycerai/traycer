@@ -65,7 +65,7 @@ import { OFFER_BY_RIGHT, offerOfBoth, type Offer } from "./answer-offer";
 import { OfferedButton } from "./offered-button";
 import { REQUEST_PROPOSAL_TARGET } from "./request-look";
 import type { RenderProposalRequest } from "./request-shell";
-import { proposalFindUnitId } from "./proposal-card-text";
+import { editedTriggerText, proposalFindUnitId } from "./proposal-card-text";
 import {
   TriggerFrame,
   TriggerProposalCard,
@@ -298,6 +298,7 @@ function useProposalRead(
       view.action === "allow"
         ? list.data?.bindings.find(({ id }) => id === proposal.replaces)
         : undefined,
+    edited: editedTriggerText(proposal, view, descriptors.data),
     label: proposedEventLabel(proposal, descriptors.data),
     disconnected: view.action === "connect" && service?.installs.length === 0,
   };
@@ -738,8 +739,15 @@ function EditableCard(props: EditableProps) {
     inFlight,
     isAdded,
   } = useProposalWrites(props, client, confirmed);
-  const { view, loading, replaces, label, disconnected, retryDescriptors } =
-    useProposalRead(props, stillConfirmed(confirmed, allow.error), duplicate);
+  const {
+    view,
+    loading,
+    replaces,
+    edited,
+    label,
+    disconnected,
+    retryDescriptors,
+  } = useProposalRead(props, stillConfirmed(confirmed, allow.error), duplicate);
   const [selection, select] = useState("");
   const right = useBotConnectorRight(bot);
   const chosen = selectedAccount(view, selection);
@@ -826,6 +834,7 @@ function EditableCard(props: EditableProps) {
       eventLabel={label}
       disconnected={disconnected}
       status={status}
+      edited={edited}
       verdict={proposalVerdict(view)}
       retry={
         retry ? (

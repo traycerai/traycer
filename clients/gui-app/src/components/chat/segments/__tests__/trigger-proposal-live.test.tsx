@@ -247,6 +247,19 @@ const EVENT: ConnectorTriggerDescriptor["bindingSchema"]["triggers"][number] = {
   parameters: [{ key: "levels", type: "string-list", required: false }],
 };
 
+const SENTRY_EDITED_EVENT: ConnectorTriggerDescriptor["bindingSchema"]["triggers"][number] =
+  {
+    ...EVENT,
+    kind: "issue.regressed",
+    label: "Issue regressed",
+  };
+const SENTRY_RESOLVED_EVENT: ConnectorTriggerDescriptor["bindingSchema"]["triggers"][number] =
+  {
+    ...EVENT,
+    kind: "issue.resolved",
+    label: "Issue resolved",
+  };
+
 const GITHUB_EVENT: ConnectorTriggerDescriptor["bindingSchema"]["triggers"][number] =
   {
     kind: "issue_opened",
@@ -282,7 +295,10 @@ function descriptors(
     {
       provider,
       bindingSchema: {
-        sentry: { scopeKinds: ["project"], triggers: [EVENT] },
+        sentry: {
+          scopeKinds: ["project"],
+          triggers: [EVENT, SENTRY_EDITED_EVENT, SENTRY_RESOLVED_EVENT],
+        },
         github: { scopeKinds: ["repo"], triggers: [GITHUB_EVENT] },
         gitlab: { scopeKinds: ["project", "all"], triggers: [GITLAB_EVENT] },
       }[provider],
@@ -846,6 +862,83 @@ describe("TriggerProposalLive", () => {
     expect(target?.initialTab).toBe("triggers");
     expect(target?.opener).toBe(manage);
     view.unmount();
+  });
+
+  it("keeps an edited Sentry trigger in its chat card with its saved row and Manage", async () => {
+    state.installKeys = ["sentry-install-1"];
+    const edited = {
+      ...bindingFor("sentry-install-1", false, "chat", BLOCK_ID),
+      scopeKey: "project:456",
+      scopeName: "Billing",
+      triggers: [
+        { kind: "issue.regressed", parameters: { levels: ["error"] } },
+      ],
+    };
+    state.binding = edited;
+    state.decision = {
+      state: "removed",
+      edited: { bindingId: edited.id, createdAt: edited.createdAt },
+    };
+    const view = mount(PROPOSAL, { canEdit: true });
+
+    await screen.findByRole("button", { name: "Manage" });
+
+    expect(screen.queryByText("Removed")).toBeNull();
+    expect(screen.getByText(/Billing/)).toBeTruthy();
+    expect(screen.getByText(/Issue regressed/)).toBeTruthy();
+    expect(screen.getByText(/Error/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Manage" })).toBeTruthy();
+    expect(state.allowWrites).toHaveLength(0);
+
+    state.binding = {
+      ...edited,
+      scopeKey: "project:999",
+      scopeName: null,
+      triggers: [
+        { kind: "issue.created", parameters: { levels: ["fatal"] } },
+        { kind: "issue.regressed", parameters: { levels: ["error"] } },
+      ],
+      updatedAt: "2026-12-19T10:00:00.000Z",
+    };
+    const viewer = state.viewer;
+    if (viewer === null) throw new Error("Expected the connector viewer");
+    await view.queryClient.invalidateQueries({
+      queryKey: botConnectorQueryKeys.bindings(viewer, BOT),
+    });
+
+    await screen.findByText("1 project");
+    expect(screen.queryByText(/Billing/)).toBeNull();
+    expect(screen.getByText(/1 project/)).toBeTruthy();
+    expect(screen.getByText(/Issue created/)).toBeTruthy();
+    expect(screen.getByText(/Issue regressed/)).toBeTruthy();
+    expect(screen.getByText(/Fatal/)).toBeTruthy();
+    expect(screen.getByText(/Error/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Manage" })).toBeTruthy();
+    view.unmount();
+  });
+
+  it("shows a Sentry trigger paused after its edit with Manage", async () => {
+    state.installKeys = ["sentry-install-1"];
+    const edited = {
+      ...bindingFor("sentry-install-1", true, "chat", BLOCK_ID),
+      scopeName: "Billing",
+      triggers: [
+        { kind: "issue.regressed", parameters: { levels: ["error"] } },
+      ],
+    };
+    state.binding = edited;
+    state.decision = {
+      state: "removed",
+      edited: { bindingId: edited.id, createdAt: edited.createdAt },
+    };
+    mount(PROPOSAL, { canEdit: true });
+
+    await screen.findByRole("button", { name: "Manage" });
+
+    expect(screen.getByText("Paused")).toBeTruthy();
+    expect(screen.getByText(/Billing/)).toBeTruthy();
+    expect(screen.getByText(/Issue regressed/)).toBeTruthy();
+    expect(screen.getByText(/Error/)).toBeTruthy();
   });
 
   it("leaves a failed Sentry verification unconfirmed even after Retry", async () => {
