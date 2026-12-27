@@ -5094,8 +5094,8 @@ interface BuiltChatSessionStore {
   readonly seatAcceptedMessage: ChatStreamCallbacks["onMessageAccepted"];
   /** Ends the stream and keeps the transcript, until a retry opens another. */
   readonly closeStream: () => void;
-  /** Whether it asks for no rows, whatever its transcript lacks. */
-  readonly setReadsResting: (resting: boolean) => void;
+  /** Pause all reads or distinguish a background view from an opening one. */
+  readonly setReadsResting: (resting: boolean, behind: boolean) => void;
 }
 
 /** Ends the answers a person drafted to questions that are open no more. */
@@ -5647,7 +5647,8 @@ function buildChatSessionStore(
   const surfaceVisibility = new Map<string, boolean>();
   // The windows of the chat's two views, once this store is built.
   let transcripts: OwnedChatTranscriptViews | null = null;
-  let setReadsResting: (resting: boolean) => void = () => undefined;
+  let setReadsResting: (resting: boolean, behind: boolean) => void = () =>
+    undefined;
   let seatAcceptedMessage: ChatStreamCallbacks["onMessageAccepted"] = () =>
     undefined;
 
@@ -9354,6 +9355,7 @@ function buildChatSessionStore(
       readonly deadline: number;
       readonly speculative: boolean;
       readonly fillingSilentTail?: boolean;
+      readonly backgroundWriter?: string | null;
     }
     let inFlightHydrationRequest: HydrationRequest | null = null;
     // A required row can temporarily take over the wait for the final row.
@@ -10776,6 +10778,7 @@ function buildChatSessionStore(
         hydrationWaitWasSuperseded(active)
       )
         return false;
+      if (waitingForBackgroundTail(active, transcript, range)) return true;
       const mark = hydrationRequestMarks.get(active.requestId);
       if (
         !mark?.completeIndex ||
@@ -10794,6 +10797,59 @@ function buildChatSessionStore(
           true,
         )
       );
+    };
+
+    // A second window starts with an unclassified tail. Its endpoint
+    // can move back as work becomes hidden, then forward again on a
+    // steer. Keep the original wait, never infer coverage from it.
+    const waitingForBackgroundTail = (
+      active: HydrationRequest,
+      transcript: TranscriptWindow,
+      range: OrdinalRange,
+    ) => {
+      const writer = active.backgroundWriter;
+      if (
+        transcript.skeletonComplete ||
+        !readingBehind ||
+        !writer ||
+        writer !== writingTurnId() ||
+        active !== pendingTail ||
+        transcript.focused === null ||
+        visibleTranscriptRange !== null ||
+        active.range.fromOrdinal >= range.toOrdinal ||
+        active.range.toOrdinal <= range.fromOrdinal ||
+        hydrationRequestMarks.get(active.requestId)?.connectionEpoch !==
+          connectionEpoch ||
+        requiredHydrationOrdinalsOf(get()).all.length !== 0
+      )
+        return false;
+      return sameBackgroundTurn(
+        transcript,
+        active.range.toOrdinal,
+        range,
+        writer,
+      );
+    };
+
+    const sameBackgroundTurn = (
+      transcript: TranscriptWindow,
+      end: number,
+      range: OrdinalRange,
+      writer: string,
+    ): boolean => {
+      for (let at = range.toOrdinal; at < end; at++)
+        if (!takesNoPlace(transcript, at)) return false;
+      for (let at = end; at < range.toOrdinal; at++) {
+        const entry = transcript.skeleton[at];
+        if (
+          entry &&
+          assistantRowTurnKey(entry.rowId) !== writer &&
+          (entry.role !== "user" ||
+            entry.createdAt !== get().activeTurn?.startedAt)
+        )
+          return false;
+      }
+      return true;
     };
 
     const keepHydrationWait = (
@@ -11617,8 +11673,10 @@ function buildChatSessionStore(
     };
 
     let readsResting = false;
-    setReadsResting = (resting) => {
-      if (readsResting === resting) return;
+    let readingBehind = false;
+    setReadsResting = (resting, behind) => {
+      if (readsResting === resting && readingBehind === behind) return;
+      readingBehind = behind;
       readsResting = resting;
       if (!resting && windowedLine && !disposed) requestPlannedHydration();
     };
@@ -11796,6 +11854,14 @@ function buildChatSessionStore(
     const hydrationClient = (): ChatStreamClientHandle | null =>
       readingCache || readsResting || disposed ? null : streamClient;
 
+    const backgroundWriter = (
+      options: { required: boolean; passive: boolean },
+      isTail: boolean,
+    ) =>
+      readingBehind && isTail && !options.passive && !options.required
+        ? writingTurnId()
+        : null;
+
     const sendPlannedHydration = (tryCache: boolean): void => {
       const client = hydrationClient();
       if (client === null) return;
@@ -11838,6 +11904,7 @@ function buildChatSessionStore(
         range: next,
         deadline: now + HYDRATION_REQUEST_TIMEOUT_MS,
         speculative: ordinary === null && passive === null,
+        backgroundWriter: backgroundWriter(options, isTail),
         fillingSilentTail: readsSilentTail(transcriptWindow, options, isTail),
       };
       if (passive !== null)
@@ -21411,7 +21478,7 @@ function buildChatSessionStore(
   return {
     handle,
     seatAcceptedMessage,
-    setReadsResting: (resting) => setReadsResting(resting),
+    setReadsResting: (resting, behind) => setReadsResting(resting, behind),
     closeStream: () => {
       closeStreamClient();
       store.setState({ connectionStatus: "closed" });

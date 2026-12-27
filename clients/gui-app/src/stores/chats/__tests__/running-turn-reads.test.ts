@@ -1,7 +1,10 @@
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { isOrdinalSeated } from "../transcript-window";
 import {
   answer,
+  oneRow,
+  focusedFrame,
+  viewsOf,
   createHarness,
   streamAt,
   type Harness,
@@ -17,6 +20,7 @@ import {
   indexChanged,
   runningTurnTranscript,
   runningTurnOfSize,
+  runningActiveTurn,
   type HostTranscript,
   userMessage,
 } from "./held-records-host-fixture";
@@ -324,4 +328,127 @@ it("charges the three actual sibling repairs when successive replies expose a di
     callbacks.onRange(hostAnswer(host, read, 1));
   }
   expect(stream.ranges.map((r) => r.fromOrdinal)).toEqual([43, 47, 47, 43, 47]);
+});
+
+function backgroundFollow() {
+  const harness = createHarness("detailed", true);
+  harnesses.push(harness);
+  answer(streamAt(harness.session, 0), oneRow("start", 1));
+  const views = viewsOf(harness);
+  views.openBehind("focused");
+  const stream = streamAt(harness.beside, 0);
+  const frame = focusedFrame(hostSnapshot(host, 1));
+  answer(stream, {
+    ...frame,
+    snapshot: { ...frame.snapshot, indexRevision: 0 },
+  });
+  const read = askAt(stream, -1);
+  expect(read.toOrdinal).toBe(53);
+  stream.callbacks.onSkeletonChunk(
+    hostSkeleton(host, 1, { fromOrdinal: 0, toOrdinal: 51 }),
+  );
+  function classify(indexRevision: number) {
+    stream.callbacks.onIndexChanged(
+      indexChanged({
+        epoch: 1,
+        indexRevision,
+        rowCount: 54,
+        changes: [
+          {
+            type: "updated",
+            entries: [
+              {
+                ordinal: 53,
+                entry: { ...host.entries[53], focusedClass: "none" },
+              },
+            ],
+          },
+        ],
+      }),
+    );
+  }
+  classify(1);
+  return { stream, views, read, classify };
+}
+
+it("keeps an overlapping background tail while the partial index hides the last slice", () => {
+  const { stream, read } = backgroundFollow();
+  expect(stream.ranges).toHaveLength(1);
+  stream.callbacks.onRange(hostAnswer(host, read, 1));
+  expect(stream.ranges.length).toBeGreaterThan(1);
+});
+
+it("requests the uncovered opening immediately on selecting the background view", () => {
+  const { stream, views } = backgroundFollow();
+  expect(stream.ranges).toHaveLength(1);
+  views.open("focused");
+  expect(askAt(stream, -1).toOrdinal).toBe(52);
+});
+
+it("keeps the original deadline across repeated classifications and replans after a lost background read", () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  try {
+    const { stream, classify, read } = backgroundFollow();
+    vi.advanceTimersByTime(12_000);
+    classify(2);
+    vi.advanceTimersByTime(17_999);
+    classify(3);
+    expect(stream.ranges).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(stream.ranges).toHaveLength(2);
+    expect(askAt(stream, -1).requestId).not.toBe(read.requestId);
+    expect(askAt(stream, -1).toOrdinal).toBe(52);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("lets a new writer on the same connection get its own read", () => {
+  const { stream, classify } = backgroundFollow();
+  stream.callbacks.onTurnStateChanged({
+    kind: "turnStateChanged",
+    epicId: EPIC_ID,
+    chatId: CHAT_ID,
+    hasBinaryPayload: false,
+    runStatus: "running",
+    activeTurn: { ...runningActiveTurn(), turnId: "other" },
+  });
+  classify(2);
+  expect(stream.ranges).toHaveLength(2);
+});
+
+it("keeps an overlapping background read when a new slice crosses an index gap", () => {
+  const { stream, read } = backgroundFollow();
+  const entry = {
+    ...host.entries[53],
+    rowId: "assistant:t-new:part:7",
+    focusedClass: "drawn" as const,
+  };
+  stream.callbacks.onIndexChanged(
+    indexChanged({
+      epoch: 1,
+      indexRevision: 2,
+      rowCount: 55,
+      changes: [{ type: "appended", entries: [entry] }],
+    }),
+  );
+  expect(stream.ranges).toHaveLength(1);
+  stream.callbacks.onRange(hostAnswer(host, read, 1));
+  expect(askAt(stream, -1).toOrdinal).toBe(54);
+});
+
+it("replans the opening on a complete index before a held partial read returns", () => {
+  const { stream } = backgroundFollow();
+  expect(stream.ranges).toHaveLength(1);
+  const chunk = hostSkeleton(host, 1, { fromOrdinal: 51, toOrdinal: 54 });
+  stream.callbacks.onSkeletonChunk({
+    ...chunk,
+    chunk: {
+      ...chunk.chunk,
+      entries: chunk.chunk.entries.map((entry, i) =>
+        i === 2 ? { ...entry, focusedClass: "none" } : entry,
+      ),
+    },
+  });
+  expect(askAt(stream, -1).toOrdinal).toBe(52);
 });

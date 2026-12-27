@@ -89,8 +89,8 @@ export interface TranscriptWindowStore {
   readonly acceptMessage: ChatStreamCallbacks["onMessageAccepted"];
   /** Ends its stream and keeps its rows. */
   readonly closeStream: () => void;
-  /** Whether it asks for no rows, whatever its transcript lacks. */
-  readonly setReadsResting: (resting: boolean) => void;
+  /** Pause all reads or distinguish a background view from an opening one. */
+  readonly setReadsResting: (resting: boolean, behind: boolean) => void;
   /** Whether any surface shows the chat, for how often its stream is folded. */
   readonly setVisible: (visible: boolean) => void;
   readonly dispose: () => void;
@@ -444,6 +444,9 @@ export function createChatTranscriptViews(input: {
     return index === "detailed" || focusedCanOpen() ? index : null;
   };
 
+  // A selected view can still have no viewport while it opens.
+  const inBackground = (index: TranscriptIndex) =>
+    askedByPerson !== index && holds[index].size === 0;
   const openMissingWindow = (): void => {
     const state = session.getState();
     if (
@@ -459,6 +462,7 @@ export function createChatTranscriptViews(input: {
     triedOn = state.connectionEpoch;
     try {
       const window = input.openWindow(index);
+      window.setReadsResting(false, inBackground(index));
       window.setVisible(visible);
       opened = {
         index,
@@ -514,7 +518,7 @@ export function createChatTranscriptViews(input: {
 
   const setResting = (next: boolean): void => {
     windowRests = next;
-    opened?.window.setReadsResting(next);
+    if (opened) opened.window.setReadsResting(next, inBackground(opened.index));
   };
 
   function onWindowChange(state: ChatSessionState): void {
