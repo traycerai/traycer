@@ -83,6 +83,7 @@ import {
 import { ComposerStartupTileContext } from "@/components/chat/composer/composer-startup-text-context";
 import { ComposerFocusLayoutContext } from "@/components/home/composer/composer-focus-layout-context";
 import { useKeyboardFocusLayoutWithin } from "@/hooks/ui/use-keyboard-focus-layout";
+import { AnsweredAbove } from "@/components/chat/segments/answered-above";
 import { SubagentContinueAsChatButton } from "@/components/chat/segments/subagent-continue-as-chat-button";
 import type { SubagentDockView } from "@/components/chat/segments/subagent-open-as-chat";
 import { Badge } from "@/components/ui/badge";
@@ -212,8 +213,8 @@ import {
 } from "@/stores/managed-commands/managed-commands-for-chat";
 import { cn } from "@/lib/utils";
 import {
-  CHAT_STREAM_RECONNECTING_COPY,
   ChatComposerDeliveryStatus,
+  ChatReconnectClock,
 } from "@/components/chat/composer/chat-composer-delivery-status";
 import { ChatComposerOpencodeLineHeld } from "@/components/chat/composer/chat-composer-opencode-line-held";
 import {
@@ -229,6 +230,7 @@ import type {
   UnanswerableInterviewView,
 } from "./chat-tile-types";
 import {
+  approvalAwaitingJudge,
   composerHasBlockingApprovals,
   humanActionableApprovals,
   visibleComposerApprovals,
@@ -395,7 +397,7 @@ function chatSendDisabledHint(
   if (access.readOnlyNotice !== null) return access.readOnlyNotice;
   if (access.isViewer)
     return `You have view-only access to this ${chatNoun(chatKind)}`;
-  return CHAT_STREAM_RECONNECTING_COPY;
+  return "Wait for the chat to reconnect, then try again.";
 }
 
 export interface ChatLowerTurnState {
@@ -508,6 +510,7 @@ export interface ChatLowerComposerState {
   readonly runWorkingDirectory: string | null;
   readonly fallbackToGlobalMentionRoots: boolean;
   readonly currentEpicId: string;
+  readonly tabBlockedRef?: ChatComposerProps["tabBlockedRef"];
   readonly onSubmitMessage: (
     input: ChatComposerSubmitInput,
   ) => boolean | Promise<boolean>;
@@ -1301,7 +1304,8 @@ function RuntimeGatedApprovalSurface(props: {
   readonly layout: ComposerSurfaceLayout;
 }): ReactNode {
   const { model, layout } = props;
-  // A bot's chat answers approvals in the same queue as any chat.
+  // A bot's chat answers approvals in the same queue as any chat; a worker's
+  // are answered in the chat above it.
   if (
     !model.runtime.snapshotLoaded ||
     model.access.isViewer ||
@@ -1309,22 +1313,39 @@ function RuntimeGatedApprovalSurface(props: {
   ) {
     return null;
   }
+  const judging = model.approvals.pendingApprovals.filter(
+    approvalAwaitingJudge,
+  );
+  const queues = (
+    fileEdits: ReadonlyArray<ChatFileEditApprovalState>,
+    approvals: ReadonlyArray<ChatApprovalState>,
+  ): ReactNode => (
+    <PendingApprovalQueues
+      pendingFileEditApprovals={fileEdits}
+      pendingApprovals={approvals}
+      canAct={model.access.canAct}
+      onFileEditDecision={model.approvals.onFileEditDecision}
+      onApprovalDecision={model.approvals.onApprovalDecision}
+      highlightedApprovalId={model.approvals.highlightedApprovalId}
+      highlightedGeneration={model.approvals.highlightedGeneration}
+      ruleDraftWorkspace={model.approvals.ruleDraftWorkspace}
+      onOpenSettings={model.approvals.onOpenSettings}
+    />
+  );
   return (
     <ComposerSlotShell
       topSpacing={layout.topSpacing}
       bottomSpacing={layout.slotBottomSpacing}
     >
-      <PendingApprovalQueues
-        pendingFileEditApprovals={model.approvals.pendingFileEditApprovals}
-        pendingApprovals={model.approvals.pendingApprovals}
-        canAct={model.access.canAct}
-        onFileEditDecision={model.approvals.onFileEditDecision}
-        onApprovalDecision={model.approvals.onApprovalDecision}
-        highlightedApprovalId={model.approvals.highlightedApprovalId}
-        highlightedGeneration={model.approvals.highlightedGeneration}
-        ruleDraftWorkspace={model.approvals.ruleDraftWorkspace}
-        onOpenSettings={model.approvals.onOpenSettings}
-      />
+      <AnsweredAbove
+        waiting={model.hasPendingApprovals}
+        kept={judging.length === 0 ? null : queues([], judging)}
+      >
+        {queues(
+          model.approvals.pendingFileEditApprovals,
+          model.approvals.pendingApprovals,
+        )}
+      </AnsweredAbove>
     </ComposerSlotShell>
   );
 }
@@ -2030,9 +2051,20 @@ function AgentChatNotice(props: {
       readOnlyChatNotice(migrationReason, chatKind)
     );
   const olderHostId = olderNoticeHostId(migrationReason);
+  const focusLayout = useContext(ComposerFocusLayoutContext);
+  // Keep the last message in place when an update unlocks the composer.
+  // Its empty box takes 24.5 spacing units, the gap 3 and the workspace
+  // row 7 plus two borders. Never mount an editor to measure it here.
+  const reserveComposer =
+    migrationReason === "updating" && props.workspace !== null && !focusLayout;
   return (
     <ComposerSlotShell topSpacing={props.topSpacing} bottomSpacing="normal">
-      <div className="flex flex-col gap-3">
+      <div
+        className={cn(
+          "flex flex-col gap-3",
+          reserveComposer && "min-h-[calc(--spacing(34.5)+2px)] justify-end",
+        )}
+      >
         <ReadOnlyComposerNotice
           notice={notice}
           actions={
@@ -2738,9 +2770,7 @@ function LiveChatComposer(props: {
           chatId={chatId}
           ownerUserId={model.access.ownerUserId ?? undefined}
         />
-        <ChatComposerDeliveryStatus
-          hideReconnecting={sandboxSays || isLiveMoving}
-        />
+        <ChatComposerDeliveryStatus />
         <ChatComposerOpencodeLineHeld />
       </>
     ),
@@ -2748,7 +2778,6 @@ function LiveChatComposer(props: {
       accessPending,
       chatId,
       focusLayout,
-      isLiveMoving,
       keptAutoLate,
       liveMoveBanner,
       model.access.ownerUserId,
@@ -2756,7 +2785,6 @@ function LiveChatComposer(props: {
       model.composer.currentEpicId,
       model.composer.onContinueOnTeamHosts,
       onRetryAccess,
-      sandboxSays,
       tabHostId,
     ],
   );
@@ -2770,6 +2798,7 @@ function LiveChatComposer(props: {
       sendDisabledHint={sendState.sendDisabledHint}
       sendDisabledNotice={sendState.sendDisabledNotice}
       sandboxSendRefusal={model.access.sandboxSendRefusal}
+      tabBlockedRef={model.composer.tabBlockedRef}
       onStartSandbox={model.access.onStartSandbox}
       awaitsAccess={accessWait}
       mentionRoots={model.composer.mentionRoots}
@@ -2825,7 +2854,12 @@ function LiveChatComposer(props: {
   );
   return (
     <QueueEditReplyQuoteContext value={queueEditReplyQuote}>
-      {composer}
+      <ChatReconnectClock
+        key={chatId}
+        hideReconnecting={sandboxSays || isLiveMoving}
+      >
+        {composer}
+      </ChatReconnectClock>
     </QueueEditReplyQuoteContext>
   );
 }

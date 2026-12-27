@@ -2,16 +2,19 @@ import { act, fireEvent, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   HOST_ID,
+  KEY,
   OWNER_ID,
   dialogState,
   openDialogAtTab,
 } from "@/components/task-bots/__tests__/bot-settings-dialog-channels-support";
 import {
+  binding,
   createServer,
   opsOf,
   telegramConnected,
   telegramRead,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
+import { TRAYCER_EVENTS } from "@/components/task-bots/bot-triggers/__tests__/traycer-trigger-test-support";
 import { ALERTS } from "@/components/task-bots/bot-triggers/webhook/__tests__/webhook-server";
 import {
   open,
@@ -21,7 +24,11 @@ import {
   settled,
   setupWebhookRowHooks,
 } from "@/components/task-bots/bot-triggers/webhook/__tests__/webhook-rows-support";
-import { useBotSettingsDialogStore } from "@/components/task-bots/bot-settings-dialog-store";
+import {
+  closeBotSettings,
+  openBotTriggers,
+  useBotSettingsDialogStore,
+} from "@/components/task-bots/bot-settings-dialog-store";
 import { useOnePlanMoveStore } from "@/stores/settings/one-plan-move-store";
 
 const LOCAL = { resolved: true, local: true, reachable: true };
@@ -213,6 +220,55 @@ describe("local service choices in a task", () => {
       });
     },
   );
+});
+
+function traycerServer() {
+  return createServer({
+    channels: [],
+    bindings: [
+      {
+        ...binding("tr1", "all", [{ kind: "notification", parameters: {} }]),
+        ...KEY,
+        provider: "traycer",
+        installKey: "traycer",
+      },
+    ],
+    descriptors: [
+      {
+        provider: "traycer",
+        bindingSchema: TRAYCER_EVENTS,
+        installs: [{ installKey: "traycer", accountDisplayName: null }],
+      },
+    ],
+  });
+}
+
+it("pauses and removes a stored Traycer trigger without a move", async () => {
+  const server = traycerServer();
+  const user = open(server);
+
+  await user.click(await screen.findByRole("switch", { name: /^Traycer/ }));
+  await settled();
+  expect(opsOf(server, "bindings.state").map(({ write }) => write)).toEqual([
+    expect.objectContaining({ bindingId: "tr1", paused: true }),
+  ]);
+  expect(screen.queryByRole("button", { name: "Traycer" })).toBeNull();
+  await user.click(screen.getByRole("button", { name: /^Remove Traycer/ }));
+  await settled();
+  expect(opsOf(server, "bindings.remove")).toHaveLength(1);
+  expect(useOnePlanMoveStore.getState().request).toBeNull();
+});
+
+it("shows the list, not a form, when opened on a Traycer trigger", async () => {
+  openDialogAtTab(traycerServer(), OWNER_ID, false, "profile");
+  act(() => closeBotSettings());
+  act(() =>
+    openBotTriggers(KEY, document.body, { kind: "trigger", bindingId: "tr1" }),
+  );
+
+  await screen.findByRole("switch", { name: /^Traycer/ });
+  await settled();
+  expect(screen.queryByRole("group", { name: /trigger$/ })).toBeNull();
 });
 
 it("does not create a webhook when an add opening moves from confirmed Local to Personal", async () => {

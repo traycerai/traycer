@@ -1,3 +1,4 @@
+import { getEventListeners } from "node:events";
 import {
   afterEach,
   beforeEach,
@@ -25,7 +26,14 @@ import {
 import { SERVES_EVERY_INSTALLED_MAJOR } from "../../../framework/capability-manifest";
 import { buildStreamManifest } from "../../../framework/stream-compat";
 import { loopbackTunnelOpenForSessionV10 } from "../../../host/loopback-tunnel";
-import { hostRpcRegistry } from "../../../host/registry";
+import {
+  guardHostDispatch,
+  withHostWithdrawal,
+  onHostHandoff,
+  awaitHostHandoff,
+  hostHandoffPending,
+} from "../../dispatch-lifetime";
+import { hostRpcRegistry, hostStreamRpcRegistry } from "../../../host/registry";
 import { streamMethodIsTunnel } from "../../../host/tunnel-stream";
 import {
   defineStreamRpcContract,
@@ -34,6 +42,8 @@ import {
 } from "../../../framework/versioned-stream-rpc";
 import {
   ChunkReassembler,
+  BULK_CHUNK_SIZE_BYTES,
+  encodeMuxMessageBody,
   OutboundChunkSource,
   type OutboundMessage,
   type ReassembledMessage,
@@ -155,6 +165,7 @@ const rpcRegistry: VersionedRpcRegistry = defineFloorAwareVersionedRpcRegistry(
 
 const streamRegistry: VersionedStreamRpcRegistry =
   defineVersionedStreamRpcRegistry({
+    "chat.subscribe": hostStreamRpcRegistry["chat.subscribe"],
     "cursor.subscribe": {
       1: {
         latestMinor: 0,
@@ -363,6 +374,14 @@ class FakeRelay {
   readonly dialTimes: number[] = [];
   readonly resumeTimes: number[] = [];
   readonly clientFrames: ClientFrameRecord[] = [];
+  readonly applicationFrames: {
+    streamId: number;
+    seq: number;
+    qos: number;
+    type: number;
+    chunked: boolean;
+    json: Record<string, unknown> | null;
+  }[] = [];
   readonly resumes: ResumePayload[] = [];
   readonly openPayloads: SessionOpenPayload[] = [];
   readonly requestStreamIds: number[] = [];
@@ -501,6 +520,30 @@ class FakeRelay {
       streamId,
       qos: QosClass.INTERACTIVE,
       json: { kind: "tick", n, hasBinaryPayload: false },
+      binary: null,
+    });
+  }
+
+  async endStream(
+    streamId: number,
+    verdict: "close" | "retry" | "fatal",
+  ): Promise<void> {
+    await this.sendMux(this.host(), {
+      type: verdict === "close" ? MuxFrameType.CLOSE : MuxFrameType.FATAL,
+      streamId,
+      qos: QosClass.INTERACTIVE,
+      json:
+        verdict === "close"
+          ? null
+          : {
+              details: {
+                code: "INTERNAL_ERROR",
+                reason: this.fatalReason,
+                incompatibleMethods: null,
+                upgradeGuidance: null,
+                retryable: verdict === "retry",
+              },
+            },
       binary: null,
     });
   }
@@ -661,6 +704,20 @@ class FakeRelay {
       return;
     }
     const message = session.reassembler.accept(frame);
+    if (
+      message &&
+      (frame.type === MuxFrameType.STREAM_FRAME ||
+        frame.type === MuxFrameType.CREDIT)
+    ) {
+      this.applicationFrames.push({
+        streamId: frame.streamId,
+        seq: frame.seq,
+        qos: frame.qos,
+        type: frame.type,
+        chunked: frame.chunked,
+        json: message.json,
+      });
+    }
     if (message !== null) {
       await this.handleMessage(session, message);
     }
@@ -957,6 +1014,7 @@ async function advanceUntil(
 }
 
 interface FixtureConfig {
+  readonly probe?: boolean;
   readonly dialDemand?: RemoteDialInterest;
   readonly issueKeys: boolean;
   readonly advertiseCredentialUpdate?: boolean;
@@ -1004,7 +1062,7 @@ async function readyFixture(config: FixtureConfig): Promise<Fixture> {
       compatibilityEpoch: CURRENT_CLIENT_COMPATIBILITY_EPOCH,
       appVersion: "0.0.0-test",
     },
-    livenessProbe: null,
+    livenessProbe: config.probe ? { method: STATUS_METHOD, params: {} } : null,
   });
   opened.push(session);
   const ticks: number[] = [];
@@ -3024,6 +3082,398 @@ describe("RemoteSession relink on an own-leg loss", () => {
       await untilResumed(fixture, 2);
       expect(relay.resumes[1]?.received).toBe(relay.host().ledger.sent);
     });
+  });
+
+  describe("withdrawal before the peer counts a send", () => {
+    const send = { kind: "send", hasBinaryPayload: false, messageId: "first" };
+    const allow = {
+      kind: "requestDecide",
+      decision: "allow",
+      hasBinaryPayload: false,
+    };
+
+    async function chat(fixture: Fixture, chatId: string) {
+      const { session, relay } = fixture;
+      const count = relay.subscribedStreams.length;
+      const stream = session.subscribe("chat.subscribe", {
+        epicId: "epic",
+        chatId,
+        resume: null,
+        expected: null,
+      });
+      const frames: string[] = [];
+      stream.onServerFrame((frame) => frames.push(frame.kind));
+      await until(() => relay.subscribedStreams.length === count + 1);
+      const id = relay.subscribedStreams[count];
+      await relay.tickStream(id, 0);
+      await until(() => frames.includes("tick"));
+      return { stream, id };
+    }
+
+    function receivedApplicationBytes(relay: FakeRelay) {
+      const receive = vi.spyOn(relay.host().ledger, "receive");
+      return () =>
+        receive.mock.calls.flatMap(([bytes]) => {
+          const { type } = decodeMuxFrame(bytes);
+          return type === MuxFrameType.CREDIT ||
+            type === MuxFrameType.STREAM_FRAME
+            ? [bytes]
+            : [];
+        });
+    }
+
+    it("keeps a second chat and Allow in order when the first send is withdrawn at 31s on a lost leg", async () => {
+      const fixture = await readyFixture(LIVE);
+      const { relay, session } = fixture;
+      const a = await chat(fixture, "a");
+      const b = await chat(fixture, "b");
+      const received = receivedApplicationBytes(relay);
+      const leg = relay.currentLeg();
+      const written = leg.binarySends;
+      relay.host().hostAway = true;
+      const original = new AbortController();
+      a.stream.sendClientFrame(withHostWithdrawal(send, original.signal), null);
+      const other = { ...send, messageId: "second" };
+      b.stream.sendClientFrame(
+        withHostWithdrawal(other, new AbortController().signal),
+        null,
+      );
+      a.stream.sendClientFrame(allow, null);
+      await step(10_000);
+      expect(leg.binarySends - written).toBe(3);
+      relay.plan = Array.from({ length: 20 }, () => "refuse" as const);
+      relay.dropLeg(4000, "cut");
+      await step(21_000);
+      original.abort();
+      expect(relay.applicationFrames).toEqual([]);
+      relay.host().hostAway = false;
+      relay.plan = [];
+      session.redialIfWaiting("user-retry");
+      await untilResumed(fixture, 1);
+      expect(decodeMuxFrame(received()[0])).toMatchObject({
+        json: null,
+        binary: encodeMuxMessageBody({ credits: 0 }, null),
+        chunkFirst: false,
+        chunkLast: false,
+        compressed: false,
+      });
+      expect(relay.applicationFrames).toEqual([
+        {
+          streamId: a.id,
+          seq: 1,
+          qos: QosClass.INTERACTIVE,
+          type: MuxFrameType.CREDIT,
+          chunked: false,
+          json: { credits: 0 },
+        },
+        {
+          streamId: b.id,
+          seq: 1,
+          qos: QosClass.INTERACTIVE,
+          type: MuxFrameType.STREAM_FRAME,
+          chunked: false,
+          json: other,
+        },
+        {
+          streamId: a.id,
+          seq: 2,
+          qos: QosClass.INTERACTIVE,
+          type: MuxFrameType.STREAM_FRAME,
+          chunked: false,
+          json: allow,
+        },
+      ]);
+      relay.dropLeg(1006, "cut again");
+      await untilResumed(fixture, 2);
+      expect(relay.applicationFrames).toHaveLength(3);
+    });
+
+    it("leaves a non-opted sender's fully written body unchanged through resume even if its preflight expires", async () => {
+      const fixture = await readyFixture(LIVE);
+      const { relay, stream } = fixture;
+      const received = receivedApplicationBytes(relay);
+      let current = true;
+      const frame = { ...send, messageId: "unguarded" };
+      relay.host().hostAway = true;
+      stream.sendClientFrame(
+        guardHostDispatch(frame, () => current),
+        null,
+      );
+      await settleNoise();
+      relay.dropLeg(1006, "net");
+      current = false;
+      relay.host().hostAway = false;
+      await untilResumed(fixture, 1);
+      expect(received()).toEqual([
+        encodeMuxFrame({
+          streamId: relay.subscribedStreams[0],
+          seq: 1,
+          qos: QosClass.INTERACTIVE,
+          type: MuxFrameType.STREAM_FRAME,
+          chunked: false,
+          chunkFirst: false,
+          chunkLast: false,
+          compressed: false,
+          json: null,
+          binary: encodeMuxMessageBody(frame, null),
+        }),
+      ]);
+    });
+
+    it("leaves a counted single send alone and catches withdrawal during the next send's resume seal", async () => {
+      const fixture = await readyFixture(LIVE);
+      const { relay, stream } = fixture;
+      const delivered = new AbortController();
+      const missing = new AbortController();
+      stream.sendClientFrame(
+        withHostWithdrawal({ ...send }, delivered.signal),
+        null,
+      );
+      await advanceUntil(() => relay.applicationFrames.length === 1, 5000);
+      const leg = relay.currentLeg();
+      const written = leg.binarySends;
+      relay.host().hostAway = true;
+      stream.sendClientFrame(
+        withHostWithdrawal({ ...send, messageId: "missing" }, missing.signal),
+        null,
+      );
+      await advanceUntil(() => leg.binarySends > written, 5000);
+      relay.dropLeg(1006, "cut");
+      delivered.abort();
+      relay.host().hostAway = false;
+      const encrypt = NoiseChannel.prototype.encrypt;
+      vi.spyOn(NoiseChannel.prototype, "encrypt").mockImplementation(
+        async function (this: NoiseChannel, bytes) {
+          const sealed = await encrypt.call(this, bytes);
+          if (bytes[1] === MuxFrameType.STREAM_FRAME) missing.abort();
+          return sealed;
+        },
+      );
+      await untilResumed(fixture, 1);
+      expect(
+        relay.applicationFrames.map(({ seq, type, json }) => ({
+          seq,
+          type,
+          json,
+        })),
+      ).toEqual([
+        { seq: 1, type: MuxFrameType.STREAM_FRAME, json: send },
+        { seq: 2, type: MuxFrameType.CREDIT, json: { credits: 0 } },
+      ]);
+    });
+
+    it.each([true, false])(
+      "resolves the whole chunk sequence from whether its first slot was counted (%s)",
+      async (counted) => {
+        const fixture = await readyFixture(LIVE);
+        const { relay, stream } = fixture;
+        const controller = new AbortController();
+        const frame = { ...send, content: "abcd".repeat(270_000) };
+        const leg = relay.currentLeg();
+        const before = leg.binarySends;
+        relay.host().hostAway = !counted;
+        const write = relay.onClientSend.bind(relay);
+        vi.spyOn(relay, "onClientSend").mockImplementation((socket, data) => {
+          write(socket, data);
+          if (socket === leg && socket.binarySends === before + 1)
+            relay.host().hostAway = true;
+        });
+        stream.sendClientFrame(
+          withHostWithdrawal(frame, controller.signal),
+          null,
+        );
+        const chunks = Math.ceil(
+          encodeMuxMessageBody(frame, null).length / BULK_CHUNK_SIZE_BYTES,
+        );
+        await advanceUntil(() => leg.binarySends - before === chunks, 5000);
+        await relay.host().queue;
+        expect(chunks).toBeGreaterThan(1);
+        expect(relay.host().reassembler.pendingStreamCount).toBe(
+          counted ? 1 : 0,
+        );
+        controller.abort();
+        relay.dropLeg(1006, "net");
+        relay.host().hostAway = false;
+        await untilResumed(fixture, 1);
+        await advanceUntil(
+          () => relay.applicationFrames.length === (counted ? 1 : chunks),
+          5000,
+        );
+        expect(relay.host().reassembler.pendingStreamCount).toBe(0);
+        if (counted) {
+          expect(relay.applicationFrames.map((f) => f.json)).toEqual([frame]);
+        } else {
+          expect(relay.applicationFrames).toEqual(
+            Array.from({ length: chunks }, (_, i) => ({
+              streamId: relay.subscribedStreams[0],
+              seq: i + 1,
+              qos: QosClass.BULK,
+              type: MuxFrameType.CREDIT,
+              chunked: false,
+              json: { credits: 0 },
+            })),
+          );
+        }
+        stream.sendClientFrame(allow, null);
+        await advanceUntil(
+          () => relay.applicationFrames.at(-1)?.json?.kind === allow.kind,
+          5000,
+        );
+        await relay.host().queue;
+        expect(relay.applicationFrames.at(-1)).toMatchObject({
+          seq: chunks + 1,
+          json: allow,
+        });
+      },
+    );
+
+    it("retains first-write evidence across a replacement that fails before open", async () => {
+      const fixture = await readyFixture(LIVE);
+      const { relay } = fixture;
+      const { stream } = await chat(fixture, "a");
+      const handedOff = vi.fn();
+      const signal = onHostHandoff(new AbortController().signal, handedOff);
+      awaitHostHandoff(signal);
+      stream.sendClientFrame(withHostWithdrawal({ ...send }, signal), null);
+      await advanceUntil(() => relay.applicationFrames.length === 1, 5000);
+      expect(hostHandoffPending(signal)).toBe(false);
+      relay.plan = ["refuse", "ack"];
+      relay.dropLeg(1006, "net");
+      await advanceUntil(() => relay.legs.length === 3, 5000);
+      expect(relay.legs[1].closed).toBe(true);
+      await untilResumed(fixture, 1);
+      expect(hostHandoffPending(signal)).toBe(false);
+      expect(handedOff).toHaveBeenCalledTimes(1);
+      expect(relay.applicationFrames.map((frame) => frame.json)).toEqual([
+        send,
+      ]);
+    });
+
+    it("distinguishes a queued send discarded on fatal from the first write to the relay", async () => {
+      const fixture = await readyFixture(LIVE);
+      const { relay } = fixture;
+      const a = await chat(fixture, "a");
+      const b = await chat(fixture, "b");
+      const gate = deferred<void>();
+      const original = NoiseChannel.prototype.encrypt;
+      vi.spyOn(NoiseChannel.prototype, "encrypt").mockImplementationOnce(
+        async function (this: NoiseChannel, bytes) {
+          await gate.promise;
+          return original.call(this, bytes);
+        },
+      );
+      const written: number[] = [];
+      for (const { stream, id } of [a, b]) {
+        const signal = onHostHandoff(new AbortController().signal, () => {
+          written.push(id);
+        });
+        stream.sendClientFrame(withHostWithdrawal({ ...send }, signal), null);
+      }
+      await until(
+        () => vi.mocked(NoiseChannel.prototype.encrypt).mock.calls.length > 0,
+      );
+      try {
+        await relay.endStream(b.id, "fatal");
+        await settleNoise();
+        expect(written).toEqual([]);
+      } finally {
+        gate.resolve();
+      }
+      await advanceUntil(() => relay.applicationFrames.length > 0, 5000);
+      await relay.host().queue;
+      expect(written).toEqual([a.id]);
+      expect(relay.applicationFrames.map((frame) => frame.streamId)).toEqual([
+        a.id,
+      ]);
+    });
+
+    it.each(["close", "retry", "fatal"] as const)(
+      "retires an unanswered send on host %s without releasing a sibling's waiter",
+      async (verdict) => {
+        const fixture = await readyFixture({ ...LIVE, probe: true });
+        const { relay, session } = fixture;
+        const a = await chat(fixture, "a");
+        const b = await chat(fixture, "b");
+        const original = new AbortController();
+        const sibling = new AbortController();
+        a.stream.sendClientFrame(
+          withHostWithdrawal({ ...send }, original.signal),
+          null,
+        );
+        b.stream.sendClientFrame(
+          withHostWithdrawal({ ...send, messageId: "other" }, sibling.signal),
+          null,
+        );
+        await advanceUntil(() => relay.applicationFrames.length === 2, 5000);
+        const waiters = () => ({
+          streams: [...session["withdrawableReplies"].keys()],
+          timers: [...session["outboundFrameDeadlines"].keys()],
+          listeners: [original, sibling].map(
+            (c) => getEventListeners(c.signal, "abort").length,
+          ),
+        });
+        expect(waiters()).toEqual({
+          streams: [a.id, b.id],
+          timers: [a.id, b.id],
+          listeners: [1, 1],
+        });
+        await relay.endStream(a.id, verdict);
+        await settleNoise();
+        expect(waiters()).toEqual({
+          streams: [b.id],
+          timers: [b.id],
+          listeners: [0, 1],
+        });
+        await advanceUntil(() => relay.requestStreamIds.length > 0, 21_000);
+        expect(relay.requestStreamIds).toHaveLength(1);
+      },
+    );
+
+    it.each([true, false])(
+      "retires the silence probe for the only withdrawn request, preserving an independent waiter (%s)",
+      async (other) => {
+        const fixture = await readyFixture({ ...LIVE, probe: true });
+        const { relay } = fixture;
+        const a = await chat(fixture, "a");
+        const controller = new AbortController();
+        const original = NoiseChannel.prototype.encrypt;
+        const gate = deferred<void>();
+        const sealing = deferred<void>();
+        vi.spyOn(NoiseChannel.prototype, "encrypt").mockImplementationOnce(
+          async function (this: NoiseChannel, bytes) {
+            sealing.resolve();
+            await gate.promise;
+            return original.call(this, bytes);
+          },
+        );
+        a.stream.sendClientFrame(
+          withHostWithdrawal({ ...send }, controller.signal),
+          null,
+        );
+        await until(
+          () => vi.mocked(NoiseChannel.prototype.encrypt).mock.calls.length > 0,
+        );
+        await sealing.promise;
+        if (other)
+          a.stream.sendClientFrame({ ...allow, actionId: "other" }, null);
+        controller.abort();
+        gate.resolve();
+        await settleNoise();
+        await relay.host().queue;
+        expect(relay.applicationFrames[0]).toMatchObject({
+          streamId: a.id,
+          seq: 1,
+          type: MuxFrameType.CREDIT,
+          json: { credits: 0 },
+        });
+        await step(21_000);
+        expect(relay.requestStreamIds).toHaveLength(other ? 1 : 0);
+        a.stream.close();
+        await settleNoise();
+        await relay.host().queue;
+        expect(relay.clientFrames.at(-1)?.type).toBe(MuxFrameType.CLOSE);
+      },
+    );
   });
 
   describe("a frame still sealing when the leg goes", () => {
