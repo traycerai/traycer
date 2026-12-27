@@ -13,7 +13,10 @@ import type {
   ArtifactProjection,
   ArtifactsSlice,
 } from "@/stores/epics/open-epic/types";
-import type { ArtifactManifest } from "@/lib/sandbox/artifact-serving";
+import type {
+  ArtifactManifest,
+  ArtifactReadSpan,
+} from "@/lib/sandbox/artifact-serving";
 import { useArtifactIndexDisplaySession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import {
   artifactManifestsEqual,
@@ -123,21 +126,13 @@ function shownCardVersion(
           outsideReferences: true,
         }
       : {
-          // A capture can hold files the task got only later, under an
-          // instant of its own. So its files decide whether it is the
-          // current version.
-          pinned: artifactManifestsEqual(
-            stamp.manifest,
-            location.artifact.head ?? null,
-          )
-            ? null
-            : {
-                manifest: {
-                  files: stamp.manifest.files,
-                  capturedAt: stamp.manifest.capturedAt,
-                },
-                entryPath: location.entryPath,
-              },
+          pinned: {
+            manifest: {
+              files: stamp.manifest.files,
+              capturedAt: stamp.manifest.capturedAt,
+            },
+            entryPath: location.entryPath,
+          },
           manifest: state.manifest,
           entryPath: null,
           outsideReferences: false,
@@ -160,6 +155,19 @@ function shownCardVersion(
     entryPath: pick.version.entryPath,
     outsideReferences: true,
   };
+}
+
+/**
+ * A version that is Latest shows the page as it is served now, with the
+ * markers its comments' pins are drawn by.
+ */
+function asServedNow(
+  asked: ShownCardVersion | null,
+  served: ArtifactManifest | null,
+): ShownCardVersion | null {
+  return asked === null || asked.pinned === null || served === null
+    ? asked
+    : { ...asked, manifest: served };
 }
 
 function ShownArtifact(props: {
@@ -196,24 +204,31 @@ function ShownArtifact(props: {
       artifactManifestsEqual(missingManifest, stampedManifest),
     confirmedDeleted,
   );
-  const shown = shownCardVersion(state, stamp, resolved, pick);
+  const asked = shownCardVersion(state, stamp, resolved, pick);
+  const readSpan = useCaptureReadSpan(
+    scope,
+    stampedManifest,
+    setMissingManifest,
+  );
   const { version, selected } = useCardVersion({
     epicId: scope.epicId,
     artifactId: stamp.artifactId,
     html: record?.kind === "html",
     live: projectedHtmlArtifactSelection(record),
-    pinned: shown?.pinned ?? null,
+    pinned: asked?.pinned ?? null,
+    readSpan,
     onSelect: pickVersion,
   });
+  const shown =
+    selected === null ? asServedNow(asked, version.manifest) : asked;
   const source = useCardSource({
     artifactId: stamp.artifactId,
     scope,
     artifacts,
-    stampedManifest,
+    readSpan,
     shown,
     outsideReferences: shown?.outsideReferences === true && selected === null,
     location: resolved,
-    onCaptureMissing: setMissingManifest,
   });
   let view: ArtifactRowView;
   if (state.kind === "deleted") view = { kind: "deleted" };
@@ -244,22 +259,19 @@ function ShownArtifact(props: {
 
 /**
  * The frame's source for the version on show, read through the card's host;
- * `null` while there is nothing to show. A read that finds one of the
- * capture's own files gone tells `onCaptureMissing`.
+ * `null` while there is nothing to show.
  */
 function useCardSource(props: {
   readonly artifactId: string;
   readonly scope: ChatAttachmentScopeValue;
   readonly artifacts: ArtifactsSlice;
-  readonly stampedManifest: ArtifactManifest | null;
+  readonly readSpan: ArtifactReadSpan;
   readonly shown: ShownCardVersion | null;
   readonly outsideReferences: boolean;
   readonly location: ArtifactLocation | null;
-  readonly onCaptureMissing: (manifest: ArtifactManifest | null) => void;
 }): ArtifactFrameSource | null {
-  const { artifactId, scope, stampedManifest, onCaptureMissing } = props;
+  const { artifactId, scope, readSpan } = props;
   const manifest = useStableManifest(props.shown?.manifest ?? null);
-  const readSpan = useCaptureReadSpan(scope, stampedManifest, onCaptureMissing);
   const resolveOutsideReference = useStableOutsideReferenceResolver(
     props.artifacts,
     scope.epicId,

@@ -97,7 +97,10 @@ import {
   OpeningBotContext,
   type TileChatOwner,
 } from "@/components/courier/use-courier-chat";
-import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
+import type {
+  ChatOldHistory,
+  ChatHistoryFact,
+} from "@traycer/protocol/host/epic/chat-records";
 import { STARTING_CONTROLS_CLASS } from "@/components/chat/composer/composer-frame";
 import { useFirstChatPaint } from "./use-first-chat-paint";
 import { useNotePainted } from "./use-note-painted";
@@ -3874,7 +3877,7 @@ function useReadViewOpening(
   const { currentEpicId } = props;
   const { id: chatId, instanceId } = props.node;
   const hostId = useTabHostId();
-  const oldHistory = useDrawnOldHistory(chatId, courierSkin);
+  const { oldHistory } = useDrawnOldHistory(chatId, courierSkin);
   return useCallback(() => {
     const view = chatViewPersistenceIdentity(
       { tileInstanceId: instanceId, epicId: currentEpicId, chatId, hostId },
@@ -4231,7 +4234,10 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
   const quoteView = botChatView(courierSkin);
   // The line above the message box says what the bot is doing in both views.
   const { courierChat } = view;
-  const oldHistory = useDrawnOldHistory(view.node.id, courierSkin);
+  const { oldHistory, historyState } = useDrawnOldHistory(
+    view.node.id,
+    courierSkin,
+  );
   const hasMessages = courierHasMessages(view.messages, view.transcriptWindow);
   // The tile's own owner: the live tile's tab names it, a published copy's
   // tile does, and its cloud row when it has one.
@@ -5210,6 +5216,8 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
                                       >
                                         <ChatSessionMessagesSurface
                                           readerSession={readerSession}
+                                          canSwitchView={courierChat}
+                                          historyState={historyState}
                                           oldHistory={oldHistory}
                                           teamChat={teamChat}
                                           workerSkillChanges={
@@ -10239,6 +10247,8 @@ function useChatTileSessionViewModel(
 }
 
 export interface ChatSessionMessagesSurfaceProps {
+  readonly canSwitchView?: boolean;
+  readonly historyState?: ChatHistoryFact["state"];
   readonly readerSession?: ChatTranscriptReader | null;
   readonly snapshotLoaded: boolean;
   /**
@@ -10379,7 +10389,8 @@ export function ChatSessionMessagesSurface(
     if (visible && reader) return displayChatStore(instanceId, reader.getState);
   }, [instanceId, reader, visible]);
   const courierSkin = useCourierSkin();
-  const pick = useLandedViewPick(props.node.id, courierSkin);
+  const canSwitchView = props.canSwitchView ?? true;
+  const pick = useLandedViewPick(props.node.id, courierSkin, canSwitchView);
   const fadeTarget = useViewSwitchFade({
     chatId: props.node.id,
     pick,
@@ -10437,6 +10448,8 @@ export function ChatSessionMessagesSurface(
           // A local switch starts a fresh list at its handed-over position.
           // Late facts update the list that already owns the viewport.
           key={pick}
+          canSwitchView={canSwitchView}
+          historyState={props.historyState}
           firstMessageHeader={sandboxHeader}
           taskTitle={props.taskTitle}
           taskId={props.node.id}

@@ -757,6 +757,9 @@ async function prepareUnattendedHostSwap(
 ): Promise<(() => Promise<void>) | null> {
   const mode = await retryWindowsRegistrationMode(label);
   if (mode === "absent" || mode === "logon") return null;
+  if (mode === "hidden") {
+    throw serviceTaskNotOwnedError(label, "create", "unconfirmed");
+  }
   if (mode === "unavailable") {
     throw serviceDefinitionRefreshFailed({
       subject: `Scheduled Task '${windowsTaskName(label)}'`,
@@ -795,6 +798,7 @@ type WindowsRegistrationMode =
   | "absent"
   | "logon"
   | "unattended"
+  | "hidden"
   | "unavailable";
 
 async function readWindowsRegistrationMode(
@@ -807,6 +811,11 @@ async function readWindowsRegistrationMode(
   );
   if (task.kind === "absent") {
     return (await windowsTaskFileAbsent(taskName)) ? "absent" : "unavailable";
+  }
+  // A hidden task could start at boot. We cannot establish either its
+  // principal or its mode. Only an ordinary failed read gets a retry.
+  if (task.kind === "not-owned" && task.probe === "hidden-from-caller") {
+    return "hidden";
   }
   if (task.xml === null) return "unavailable";
   if (task.kind === "not-owned" && task.reason === "other-owner") {

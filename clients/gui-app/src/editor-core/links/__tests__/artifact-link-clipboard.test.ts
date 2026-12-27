@@ -1,53 +1,6 @@
-import { fireEvent } from "@testing-library/react";
-import { buildComposerExtensions } from "@/components/chat/composer/editor/editor-config";
-import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
-import { Editor } from "@tiptap/core";
-import { expect, it, onTestFinished } from "vitest";
-import { Awareness } from "y-protocols/awareness";
-import * as Y from "yjs";
-import { buildArtifactExtensions } from "../../extensions/build-artifact-extensions";
-
-function page() {
-  const doc = new Y.Doc();
-  const awareness = new Awareness(doc);
-  const editor = new Editor({
-    extensions: buildArtifactExtensions({
-      doc,
-      fragment: doc.getXmlFragment("default"),
-      awareness,
-      user: { name: "Reader", color: "#123456" },
-      onCommentShortcut: null,
-      placeholderText: "Write",
-      titlePlaceholderText: "Title",
-    }),
-  });
-  onTestFinished(() => {
-    editor.destroy();
-    awareness.destroy();
-    doc.destroy();
-  });
-  return editor;
-}
-
-function clipboard() {
-  const data = new Map<string, string>();
-  const clipboardData = {
-    files: [],
-    items: [],
-    get types() {
-      return [...data.keys()];
-    },
-    clearData: () => data.clear(),
-    getData: (type: string) => data.get(type) ?? "",
-    setData: (type: string, value: string) => data.set(type, value),
-  };
-  return {
-    data: clipboardData,
-    send(editor: Editor, type: "copy" | "paste" | "cut") {
-      expect(fireEvent[type](editor.view.dom, { clipboardData })).toBe(false);
-    },
-  };
-}
+import type { Editor } from "@tiptap/core";
+import { expect, it } from "vitest";
+import { clipboard, composer, page } from "./artifact-clipboard-support";
 
 const paragraph =
   '<p><a href="https://a.example/">A</a> · <a href="../b">B</a> · <a href="#c">C</a></p>';
@@ -66,8 +19,8 @@ function links(editor: Editor) {
 }
 
 it("copies a paragraph to another page without touching the live links", () => {
-  const source = page();
-  const target = page();
+  const source = page(null);
+  const target = page(null);
   const clip = clipboard();
   source.commands.setContent(paragraph);
   source.commands.selectAll();
@@ -88,7 +41,7 @@ it("copies a paragraph to another page without touching the live links", () => {
 });
 
 it("pastes a second copy in the same page", () => {
-  const editor = page();
+  const editor = page(null);
   const clip = clipboard();
   editor.commands.setContent(paragraph);
   editor.commands.selectAll();
@@ -99,7 +52,7 @@ it("pastes a second copy in the same page", () => {
 });
 
 it("cuts and pastes a linked selection", () => {
-  const editor = page();
+  const editor = page(null);
   const clip = clipboard();
   editor.commands.setContent(paragraph);
   const original = editor.getJSON();
@@ -111,18 +64,8 @@ it("cuts and pastes a linked selection", () => {
 });
 
 it("copies ordinary HTML links into chat without bringing in comment anchors", () => {
-  const editor = page();
-  const chat = new Editor({
-    extensions: buildComposerExtensions({
-      pickerStore: createComposerPickerStore(),
-      getPlaceholder: () => "",
-      onSubmit: { current: () => undefined },
-      slashProviderId: null,
-      getHasPastedImageBytes: () => null,
-      getIngestPastedComposerImages: () => null,
-    }),
-  });
-  onTestFinished(() => chat.destroy());
+  const editor = page(null);
+  const chat = composer();
   const clip = clipboard();
   editor.commands.setContent(
     '<p><span data-thread-id="thread"><a href="https://a.example/">A</a> · <a href="../b">B</a></span></p>',
@@ -140,7 +83,7 @@ it("copies ordinary HTML links into chat without bringing in comment anchors", (
 });
 
 it("keeps plain-text paste literal", () => {
-  const editor = page();
+  const editor = page(null);
   const clip = clipboard();
   clip.data.setData("text/plain", "[B](../b)");
   clip.send(editor, "paste");
@@ -149,7 +92,7 @@ it("keeps plain-text paste literal", () => {
 });
 
 it("writes portable hrefs without exporting refused destinations", () => {
-  const editor = page();
+  const editor = page(null);
   const clip = clipboard();
   editor.commands.setContent({
     type: "doc",
@@ -184,7 +127,7 @@ it("writes portable hrefs without exporting refused destinations", () => {
 });
 
 it("still checks links in foreign HTML", () => {
-  const editor = page();
+  const editor = page(null);
   const clip = clipboard();
   clip.data.setData(
     "text/html",

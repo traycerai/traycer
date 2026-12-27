@@ -724,6 +724,68 @@ test("late facts: the end moves once with a taller composer and stays there when
   ).toBeLessThanOrEqual(1);
 });
 
+// A saved destination starts on a fresh scroller. Make its first positive
+// write miss, as it can when content is still too short for the offset.
+// Keep layout, visibility, the list's completion timers and rAF real.
+for (const duration of [0, 150]) {
+  test(`late facts: missed scroll at a saved destination (${duration === 0 ? "first write" : "150 ms"})`, async ({
+    page,
+  }) => {
+    await openOldChat(
+      page,
+      "none",
+      null,
+      "&uneven=30&replies&leftAt=message-uneven-user-12&savedFocused",
+    );
+    const pane = page.getByTestId("chat-messages-scroll");
+    await expect(
+      pane.getByText("Question 29:", { exact: false }),
+    ).toBeInViewport();
+    await nextFrames(page, 12);
+    const frames = await watchText(page);
+    const probe = await pane.evaluateHandle((previous, holdMs) => {
+      const original: unknown = Reflect.get(Element.prototype, "scrollTo");
+      if (typeof original !== "function") throw new Error("Missing scrollTo");
+      let start: number | undefined;
+      let misses = 0;
+      Element.prototype.scrollTo = function (
+        this: Element,
+        ...args: unknown[]
+      ) {
+        const first = args.at(0);
+        if (
+          this !== previous &&
+          this.matches('[data-testid="chat-messages-scroll"]') &&
+          typeof first === "object" &&
+          first !== null &&
+          Number(Reflect.get(first, "top")) > 0
+        ) {
+          const now = performance.now();
+          if (start === undefined || now - start < holdMs) {
+            start ??= now;
+            misses++;
+            return;
+          }
+        }
+        Reflect.apply(original, this, args);
+      };
+      return () => {
+        Reflect.set(Element.prototype, "scrollTo", original);
+        return misses;
+      };
+    }, duration);
+    await page.evaluate(() => window.__eyeProbe?.settleHistory("new", false));
+    await expect(eye(page)).toHaveAccessibleName("Detailed view");
+    await expect(
+      pane.getByText("Question 12:", { exact: false }),
+    ).toBeInViewport();
+    await expect(page.locator("[data-chat-handoff]")).toHaveCount(0);
+    await nextFrames(page, 5);
+    expect(await probe.evaluate((stop) => stop())).toBeGreaterThan(0);
+    await frames();
+  });
+}
+
 for (const focused of [true, false]) {
   test(`late facts: saved destination in ${focused ? "Focused" : "Detailed"} without a gesture`, async ({
     page,

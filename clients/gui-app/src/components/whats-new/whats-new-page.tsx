@@ -48,6 +48,7 @@ import {
   type Words,
 } from "@/components/whats-new/whats-new-words";
 import { startNewTask } from "@/components/task-bots/new-conversation-actions";
+import { openingOnThisDevice } from "@/hooks/whats-new/use-whats-new-claim";
 import { isFramelessDesktop } from "@/components/layout/header/title-bar-drag";
 import { pickNeighborForClose } from "@/components/layout/tabs/use-neighbor-tab-picker";
 import { keepNoticesAbove } from "@/components/ui/notice-clearance";
@@ -347,7 +348,7 @@ export function WhatsNewPage(props: TourInput): ReactNode {
   const saved = useWhatsNewProgressStore((state) => state.progress);
   const progress = whatsNewProgressFor(saved, userId);
   /** As it is when the tour opens: a late answer never changes one in view. */
-  const [opening] = useState(progress.opening ?? "new");
+  const [opening] = useState(() => progress.opening ?? openingOnThisDevice());
   const { bot } = progress;
   const [calm] = useState(
     () => window.matchMedia("(prefers-reduced-motion: reduce)").matches,
