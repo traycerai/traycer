@@ -3634,6 +3634,33 @@ export function useChatTimelineFollowLatch(
     [],
   );
 
+  const holdTypedFieldOnGrowth = useCallback(
+    (list: LegendListRef, node: HTMLElement, end: number): boolean => {
+      const typed = typedFieldRef.current;
+      const field = focusedField(typed);
+      if (
+        typed !== null &&
+        field !== null &&
+        endLeavesTypedField(typed, field, node, end)
+      ) {
+        // The list may hold an end command, or still be opening at the end:
+        // both are retired before they can write. Finishing the opening
+        // releases a scroll report, which is not the reader's.
+        const retired = ownerGenerationRef.current;
+        moveOwnerGeneration();
+        publishingDepartureRef.current = true;
+        list.retireReaderAnchor(retired);
+        publishingDepartureRef.current = false;
+        keepTypedFieldInPlace(typed, field, node);
+        setExplicitFollowIntent(false);
+        typedFieldRef.current = { ...typed, held: true };
+        return true;
+      }
+      return false;
+    },
+    [keepTypedFieldInPlace, moveOwnerGeneration, setExplicitFollowIntent],
+  );
+
   const startEndCorrection = useCallback(
     (list: LegendListRef, node: HTMLElement): void => {
       // Every automatic correction starts here, after its caller has judged
@@ -3707,27 +3734,7 @@ export function useChatTimelineFollowLatch(
         }
         const end = chatTimelineEndScrollTop(list, node);
         // A new message can arrive between the first write and its recheck.
-        // Either can be the first to see growth below a focused answer.
-        const typed = typedFieldRef.current;
-        const field = focusedField(typed);
-        if (
-          typed !== null &&
-          field !== null &&
-          endLeavesTypedField(typed, field, node, end)
-        ) {
-          // The list may hold an end command, or still be opening at the end:
-          // both are retired before they can write. Finishing the opening
-          // releases a scroll report, which is not the reader's.
-          const retired = ownerGenerationRef.current;
-          moveOwnerGeneration();
-          publishingDepartureRef.current = true;
-          list.retireReaderAnchor(retired);
-          publishingDepartureRef.current = false;
-          keepTypedFieldInPlace(typed, field, node);
-          setExplicitFollowIntent(false);
-          typedFieldRef.current = { ...typed, held: true };
-          return;
-        }
+        if (holdTypedFieldOnGrowth(list, node, end)) return;
         correction.attempts += 1;
         // Every caller runs before the frame paints (a resize or mutation
         // callback, a layout effect, the row-measure callback, a frame), but
@@ -3768,13 +3775,11 @@ export function useChatTimelineFollowLatch(
     [
       cancelActiveCorrection,
       createActiveCorrection,
+      holdTypedFieldOnGrowth,
       isLayoutHeld,
-      keepTypedFieldInPlace,
-      moveOwnerGeneration,
       noteViewRead,
       noteViewportResizeClamp,
       publishUnannouncedDeparture,
-      setExplicitFollowIntent,
       supersedePendingEndCorrection,
     ],
   );
@@ -4893,9 +4898,31 @@ export function useChatTimelineFollowLatch(
   // then the reader's anchor holds the view, once it can be taken: the rows
   // that came in may still be being measured.
   const maintainTypedFieldHold = useCallback(
-    (node: HTMLElement): void => {
+    (
+      list: LegendListRef,
+      node: HTMLElement,
+      geometry: ChatTimelineScrollGeometry,
+    ): void => {
       const typed = typedFieldRef.current;
-      if (typed?.held !== true || isLayoutHeld()) return;
+      if (typed === null || isLayoutHeld()) return;
+      if (!typed.held) {
+        // A resting finger blocks our end correction, but the list can still
+        // repeat its opening scroll. Retire that scroll on the first reply too.
+        const arm = armedReaderDepartureRef.current;
+        if (
+          permissionRef.current &&
+          fingerDownRef.current &&
+          arm?.source === "touch" &&
+          touchStep(arm, geometry, list) === "still"
+        ) {
+          holdTypedFieldOnGrowth(
+            list,
+            node,
+            chatTimelineEndScrollTop(list, node),
+          );
+        }
+        return;
+      }
       if (isTypedFieldLeft(typed, node)) {
         if (isReattachSuppressed?.() !== true) grantFollow("typed-field-left");
         return;
@@ -4908,6 +4935,7 @@ export function useChatTimelineFollowLatch(
     [
       grantFollow,
       hasCurrentReaderAnchor,
+      holdTypedFieldOnGrowth,
       isLayoutHeld,
       isReattachSuppressed,
       keepTypedFieldInPlace,
@@ -4952,7 +4980,7 @@ export function useChatTimelineFollowLatch(
     if (followReachedReaderEnd(list, node)) return;
     if (followReaderMomentumArrival(node, momentumArrived)) return;
     if (isCorrectionSuppressed?.() === true) return;
-    maintainTypedFieldHold(node);
+    maintainTypedFieldHold(list, node, geometry);
     if (!permissionRef.current) return;
     // Reader/free-navigation intent published before its native scroll
     // report, or a finger still on the transcript: starting a correction here
