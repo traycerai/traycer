@@ -1,3 +1,5 @@
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useDraftTaskBots } from "./use-draft-task-bots";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import {
@@ -125,11 +127,14 @@ function TaskRailBotsScope(props: {
   );
   const drafts = useDraftTaskBots(epicId, tabId, drawn);
   const rowCount = drawn.length + teammates.bots.length + drafts.length;
+  const alone = useOwnBotsAreAll();
   const status = useBotListStatus({
     ahead,
+    alone,
     rowCount,
     teammates: teammates.status,
   });
+  const lastCount = useLastBotCount(ahead || alone ? null : status, rowCount);
   const frontBotId = useFrontBotChatId(tabId);
   const addFolder = useAddFolderAction({
     epicId,
@@ -138,8 +143,8 @@ function TaskRailBotsScope(props: {
     frontBotId,
   });
   const railBots = useMemo<TaskRailBots>(
-    () => ({ bots, frontBotId, sessionHostId, rowCount }),
-    [bots, frontBotId, sessionHostId, rowCount],
+    () => ({ bots, frontBotId, sessionHostId, rowCount, lastCount }),
+    [bots, frontBotId, sessionHostId, rowCount, lastCount],
   );
   const [botsSearching, setBotsSearching] = useState(false);
   const searching = useMemo<TaskBotsSearching>(
@@ -169,16 +174,16 @@ function TaskRailBotsScope(props: {
 /** Whether the rows a task's lists draw are all its bots. */
 function useBotListStatus(input: {
   readonly ahead: boolean;
+  readonly alone: boolean;
   readonly rowCount: number;
   readonly teammates: BotListStatus;
 }): BotListStatus {
-  const { ahead, rowCount, teammates } = input;
+  const { ahead, alone, rowCount, teammates } = input;
   const handle = useMaybeOpenEpicHandle();
   const answered = useEpicChatRecordListAuthoritative();
   const failed = useEpicChatRecordListFailed();
   const shown = useEpicShown();
   const snapshotError = useEpicSnapshotFetchError();
-  const alone = useOwnBotsAreAll();
   const legacy =
     useHostMethodSupport(handle?.hostId ?? null, "epic.listChatRecords") ===
     false;
@@ -198,6 +203,49 @@ function useBotListStatus(input: {
   if (alone) return "complete";
   if (!shown || (!answered && !legacy)) return "pending";
   return teammates;
+}
+
+/**
+ * Team discovery can start over when the pool binds again. Keep only the
+ * confirmed number for this viewer and task. An early answer (null here)
+ * belongs to its own proof and must disappear when that proof is withdrawn.
+ */
+function useLastBotCount(
+  status: BotListStatus | null,
+  rowCount: number,
+): number | null {
+  const handle = useMaybeOpenEpicHandle();
+  const viewer = useAuthStore((state) => state.contextMetadata?.userId);
+  const lost = useMaybeEpicStore(
+    (state) => state.accessLost || state.epicDeleted !== null,
+    true,
+  );
+  const [last, setLast] = useState<{
+    readonly handle: typeof handle;
+    readonly viewer: typeof viewer;
+    readonly count: number;
+  } | null>(null);
+  const same = last?.handle === handle && last.viewer === viewer;
+  if (
+    lost ||
+    handle === null ||
+    viewer === undefined ||
+    status === "failed" ||
+    status === null
+  ) {
+    if (last !== null) setLast(null);
+    return null;
+  }
+  if (status === "complete") {
+    if (!same || last.count !== rowCount)
+      setLast({ handle, viewer, count: rowCount });
+    return null;
+  }
+  if (!same || (last.count === 0 && rowCount > 0)) {
+    if (last !== null) setLast(null);
+    return null;
+  }
+  return last.count;
 }
 
 /**
