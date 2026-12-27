@@ -62,10 +62,10 @@ export function recordByteLength(record: OpenMessage | OpenChatEvent): number {
 }
 
 /**
- * Both answers a record is ever asked for, from ONE encoding pass.
+ * The size on the wire and the fingerprint used to prove a cached row.
  *
  * `byteLength` is exactly {@link recordByteLength}, and `digest` is a
- * fixed-width fingerprint of the same string. They travel together because the
+ * fixed-width fingerprint of the common body. They travel together because the
  * encoding is the expensive part and the two callers - the skeleton's body
  * fingerprint and the range reader's byte budget - would otherwise stringify
  * the same record twice to produce two views of one string.
@@ -80,7 +80,7 @@ export interface RecordFingerprint {
 }
 
 /**
- * One record's fingerprint, computed from one {@link encodeRecord}.
+ * One record's fingerprint, normally computed from one {@link encodeRecord}.
  *
  * Fixed width by construction (see `finishContentFingerprint`), which is what
  * lets a row's digest COMBINE these rather than re-absorb the bytes they were
@@ -92,7 +92,14 @@ export function fingerprintRecord(
 ): RecordFingerprint {
   const encoded = encodeRecord(record);
   const state = startContentFingerprint();
-  pushContentFingerprint(state, encoded);
+  // A 1.75 client re-proves cached rows after the host strips the reading
+  // hint. Charge the complete block but hash the body both peers can see.
+  if ("type" in record && record.type === "tool_call" && record.reading !== undefined) {
+    const { reading: _reading, ...body } = record;
+    pushContentFingerprint(state, JSON.stringify(body));
+  } else {
+    pushContentFingerprint(state, encoded);
+  }
   return {
     digest: finishContentFingerprint(state),
     byteLength: utf8ByteLength(encoded),
