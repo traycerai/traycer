@@ -293,6 +293,42 @@ describe("chat choices client/host ordering", () => {
     );
   });
 
+  it("takes back a waiting choice after the end, but not one already made", async () => {
+    const host = new ChatChoicesHostDouble();
+    await host.request(save("chat-a", requestId, 0));
+    const read = await host.request({ kind: "read", epicId: "epic-1" });
+    const waiting = read.kind === "choices" ? read.choices[0] : undefined;
+    if (waiting === undefined) throw new Error("expected waiting choice");
+    host.endMigration();
+    const takenBack = await host.request(
+      takeBack(
+        "chat-a",
+        "123e4567-e89b-42d3-a456-426614174006",
+        waiting.number,
+      ),
+    );
+    expect(
+      takenBack.kind === "choices" ? takenBack.results[0]?.status : null,
+    ).toBe("taken-back");
+
+    const secondHost = new ChatChoicesHostDouble();
+    await secondHost.request(save("chat-a", requestId, 0));
+    secondHost.finishChoice("chat-a", "changed");
+    const changed = await secondHost.request({
+      kind: "read",
+      epicId: "epic-1",
+    });
+    const made = changed.kind === "choices" ? changed.choices[0] : undefined;
+    if (made === undefined) throw new Error("expected made choice");
+    secondHost.endMigration();
+    const tooLate = await secondHost.request(
+      takeBack("chat-a", "123e4567-e89b-42d3-a456-426614174007", made.number),
+    );
+    expect(tooLate.kind === "choices" ? tooLate.results[0]?.status : null).toBe(
+      "too-late",
+    );
+  });
+
   it("does not show or keep a repeated press from a former task life", async () => {
     const host = new ChatChoicesHostDouble();
     const reader = new ChoiceReader();

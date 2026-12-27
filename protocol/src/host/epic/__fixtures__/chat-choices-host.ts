@@ -129,7 +129,9 @@ export class ChatChoicesHostDouble {
     request: Exclude<Request, { kind: "read" }>,
     chat: (typeof request.chats)[number],
   ): ChatChoiceResult {
-    if (!task.open) return { chatId: chat.chatId, status: "too-late" };
+    if (!task.open && request.kind === "save") {
+      return { chatId: chat.chatId, status: "too-late" };
+    }
     const current = task.choices.get(chat.chatId);
     if ((current?.number ?? 0) !== chat.seen) {
       return { chatId: chat.chatId, status: "refused", reason: "changed-since-asked", connections: [] };
