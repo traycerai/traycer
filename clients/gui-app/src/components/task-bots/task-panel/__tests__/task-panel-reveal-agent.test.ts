@@ -147,18 +147,6 @@ function warm(): void {
       parentId: "bot-1",
       createdAt: 4,
     }),
-    chatProjection("worker-with-thread", {
-      chatKind: "agent",
-      parentId: "bot-1",
-      createdAt: 19,
-    }),
-    chatProjection("thread-under-worker", {
-      chatKind: "thread",
-      threadOf: "worker-with-thread",
-      userId: ME,
-      firstMessageAt: null,
-      createdAt: 20,
-    }),
     chatProjection("agent-of-gone", {
       chatKind: "agent",
       parentId: "bot-gone",
@@ -180,7 +168,6 @@ function warm(): void {
       [chatRecordKey(ME, "host-a", "thread-anchored")]: ME,
       [chatRecordKey(ME, "host-a", "thread-never-written")]: ME,
       [chatRecordKey(ME, "host-a", "thread-written")]: ME,
-      [chatRecordKey(ME, "host-a", "thread-under-worker")]: ME,
       [chatRecordKey(ME, "host-a", "thread-of-moving")]: ME,
       [chatRecordKey(ME, "host-a", "thread-self")]: ME,
       [chatRecordKey(ME, "host-a", "thread-loop-a")]: ME,
@@ -279,26 +266,6 @@ describe("taskPanelChatList", () => {
 
     expect(taskPanelChatList(state, "bot-moving")).toBeNull();
     expect(taskPanelChatList(state, "thread-of-moving")).toBeNull();
-  });
-
-  it("lists and reveals a thread under its worker even before its first message", () => {
-    const handle = handleOf();
-    const state = handle.store.getState();
-    const row = rowOf("thread-under-worker");
-
-    expect(taskPanelChatList(state, "thread-under-worker")).toBe(
-      "threads-of-workers",
-    );
-    expect(revealableTaskChat(state, row, handle.hostId, () => false)).toBe(
-      true,
-    );
-
-    revealChatInTaskPanel(handle, TAB, row);
-
-    expect(activePanel()).toBe("bots");
-    expect(
-      useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB]?.nodeId,
-    ).toBe("thread-under-worker");
   });
 
   it("is none for an archived agent, and for a chat the task does not hold", () => {

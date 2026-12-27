@@ -23,12 +23,12 @@ import {
 export type RoleChangeWord = "role" | "list" | "history";
 export const WHOLE_TEXT_WORK = "Working on role-change-work.";
 
-export function wholeTextWorkMessage(blockId: string, at: number) {
-  return assistantRecord(`message-${blockId}`, at, [textBlock(blockId, at)]);
-}
-
 export function emitWholeTextWork(): void {
-  emitMessages([wholeTextWorkMessage("role-change-work", 101)]);
+  emitMessages([
+    assistantRecord("message-role-change-work", 101, [
+      textBlock("role-change-work", 101),
+    ]),
+  ]);
 }
 
 export function emitRoleChangeMessages(
@@ -39,7 +39,7 @@ export function emitRoleChangeMessages(
     readonly history: {
       readonly value: ChatHistoryFact;
       readonly revision: number;
-    } | null;
+    };
   },
 ): void {
   const callbacks = chatHarness.callbacks();
@@ -55,7 +55,7 @@ export function emitRoleChangeMessages(
               chat: { ...frame.snapshot.chat, messages: [...messages] },
               chatRole: facts.chatRole,
               accessVerdict: facts.accessVerdict,
-              ...(facts.history === null ? {} : { history: facts.history }),
+              history: facts.history,
             },
           });
         },
@@ -95,33 +95,17 @@ export function saysHistory(history: ChatHistoryFact, revision: number): void {
   });
 }
 
-export function applyWord(
-  word: RoleChangeWord,
-  to: "bot" | "worker",
-  revision: number,
-): void {
+export function applyWord(word: RoleChangeWord, revision: number): void {
   if (word === "role") {
-    hostSays(
-      { kind: to === "worker" ? "agent" : "bot" },
-      to === "worker"
-        ? { kind: "refused", code: "agent" }
-        : { kind: "allowed" },
-    );
+    hostSays({ kind: "bot" }, { kind: "allowed" });
   } else if (word === "list") {
     publishChat(
-      to === "worker"
-        ? {
-            chatKind: "agent",
-            parentChatId: "bot-a",
-            parentKind: "chat",
-            oldHistory: { version: 1, state: "new" },
-          }
-        : {
-            chatKind: "bot",
-            parentChatId: null,
-            parentKind: "none",
-            oldHistory: { version: 1, state: "unfolded" },
-          },
+      {
+        chatKind: "bot",
+        parentChatId: null,
+        parentKind: "none",
+        oldHistory: { version: 1, state: "unfolded" },
+      },
       revision,
     );
   } else {
@@ -129,21 +113,19 @@ export function applyWord(
   }
 }
 
-export async function openAs(kind: "bot" | "worker"): Promise<void> {
+export async function openAsWorker(): Promise<void> {
   await openTile({ version: 1, state: "unfolded" }, PLAIN);
   emitWholeTextWork();
   await settleLegendList();
-  if (kind === "worker") {
-    publishChat(
-      {
-        chatKind: "agent",
-        parentChatId: "bot-a",
-        parentKind: "chat",
-        oldHistory: { version: 1, state: "new" },
-      },
-      3,
-    );
-    saysHistory({ version: 1, state: "new" }, 3);
-    hostSays({ kind: "agent" }, { kind: "refused", code: "agent" });
-  }
+  publishChat(
+    {
+      chatKind: "agent",
+      parentChatId: "bot-a",
+      parentKind: "chat",
+      oldHistory: { version: 1, state: "new" },
+    },
+    3,
+  );
+  saysHistory({ version: 1, state: "new" }, 3);
+  hostSays({ kind: "agent" }, { kind: "refused", code: "agent" });
 }

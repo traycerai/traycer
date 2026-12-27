@@ -6,7 +6,6 @@ import type {
 import type { EpicAgentActivity } from "@/lib/agent-activity";
 import {
   threadListedUnderBot,
-  threadStandsUnderWorker,
   threadWritten,
 } from "@/components/task-bots/chat-authority";
 import {
@@ -280,44 +279,7 @@ export function needsYouByChat(
  * its bot; a chat a person started under another chat is a bot of its own, not
  * one of its agents.
  */
-export function summarizeTaskBots(
-  input: TaskBotsInput,
-): ReadonlyArray<TaskBotSummary> {
-  return summarize(
-    input,
-    botsForPane(
-      input.chats.map((chat) => classifiableChat(chat)),
-      input.census,
-    ).map(({ id }) => id),
-  );
-}
-
-/**
- * The workers that still have threads from when they were bots, read as
- * {@link summarizeTaskBots} reads a bot, each with those threads.
- */
-export function summarizeWorkersWithThreads(
-  input: TaskBotsInput,
-): ReadonlyArray<TaskBotSummary> {
-  const { chats, census } = input;
-  const byId = new Map(chats.map((chat) => [chat.id, chat]));
-  const workerIds = chats.flatMap((thread) => {
-    const parent =
-      thread.threadOf === null ? undefined : byId.get(thread.threadOf);
-    return parent !== undefined &&
-      settledTaskChatRole(classifiableChat(thread), census) === "thread" &&
-      threadStandsUnderWorker(thread, parent, census)
-      ? [parent.id]
-      : [];
-  });
-  return workerIds.length === 0
-    ? NO_WORKERS
-    : summarize(input, [...new Set(workerIds)]);
-}
-
-const NO_WORKERS: ReadonlyArray<TaskBotSummary> = [];
-
-interface TaskBotsInput {
+export function summarizeTaskBots(input: {
   readonly chats: ReadonlyArray<TaskChatRow>;
   readonly census: TaskChatCensus;
   readonly activity: EpicAgentActivity;
@@ -327,13 +289,7 @@ interface TaskBotsInput {
    * of each chat's host and id (`useChatFailures`).
    */
   readonly failures: ReadonlyMap<string, boolean>;
-}
-
-/** Each of `headIds`, a bot or a worker with threads, as its rows read it. */
-function summarize(
-  input: TaskBotsInput,
-  headIds: ReadonlyArray<string>,
-): ReadonlyArray<TaskBotSummary> {
+}): ReadonlyArray<TaskBotSummary> {
   const { census } = input;
   const byId = new Map(input.chats.map((chat) => [chat.id, chat]));
   const roles = new Map(
@@ -349,6 +305,10 @@ function summarize(
   );
   const subtreeOf = (rootId: string): ReadonlyArray<string> =>
     agentSubtree(rootId, children);
+  const bots = botsForPane(
+    input.chats.map((chat) => classifiableChat(chat)),
+    census,
+  );
   const archivedThreads = archivedThreadsByBot(input.chats, census);
   // Read under each chat's own host; a chat with no host shows none. No key is
   // built while nothing failed: every agent start or stop comes through here.
@@ -377,8 +337,8 @@ function summarize(
     else list.push(thread);
   }
   const summaries: TaskBotSummary[] = [];
-  for (const headId of headIds) {
-    const chat = byId.get(headId);
+  for (const bot of bots) {
+    const chat = byId.get(bot.id);
     if (chat === undefined) continue;
     const threads = (threadsByBot.get(chat.id) ?? [])
       .sort((left, right) => right.updatedAt - left.updatedAt)
@@ -904,7 +864,7 @@ export function threadPathCandidates(input: {
   });
 }
 
-/** Threads whose bot is not among `bots` stay out. */
+/** Threads whose bot is not among the task's bots stay out. */
 export function threadsOf(
   bots: ReadonlyArray<TaskBotSummary>,
 ): ReadonlyArray<TaskThreadSummary> {

@@ -1,6 +1,5 @@
 import { FirstLanding } from "./first-landing";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
-import { AskWhatBotsCanChange } from "@/components/chat-role-change/ask-what-bots-can-change";
 import { EpicConversionLossDialog } from "@/components/epic-canvas/dialogs/epic-conversion-loss-dialog";
 import { EpicMigrationModal } from "@/components/epic-canvas/dialogs/epic-migration-modal";
 import { TaskMoveLayer } from "@/components/task-move/task-move-moving";
@@ -135,7 +134,6 @@ function EpicRouteActiveEffects(
           focusedAt={focusedAt}
         />
       )}
-      <AskWhatBotsCanChange epicId={props.epicId} />
       <EpicMigrationModal tabId={props.tabId} />
       <EpicConversionLossDialog epicId={props.epicId} />
     </>

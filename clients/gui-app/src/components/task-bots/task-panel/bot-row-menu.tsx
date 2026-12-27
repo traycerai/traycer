@@ -16,7 +16,6 @@ import { startFreshThread } from "@/lib/bots-in-tasks";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { useEpicPermissionRole } from "@/lib/epic-selectors";
 import { useChatsDrawnAhead } from "@/providers/open-chat-rows-context";
-import { ChangeToEntry } from "./change-to-entry";
 import type { TaskChatRow } from "./task-bots-model";
 
 /** What a bot row's menu needs to act for the row it was opened from. */
@@ -32,20 +31,18 @@ export interface BotRowMenuTarget {
   readonly holdAnchor: (() => () => void) | null;
   /** Opens the bot's skills in Settings. Held above the menu, which closes on the press, before the server has said where they are. */
   readonly openSkills: () => void;
-  /** Opens the list of "Change to…" at the row, which outlives the menu. */
-  readonly openChangeList: () => void;
   /** The bot's Make private or Share with task, where its owner has one. */
   readonly privacy: BotPrivacyControl | null;
 }
 
 /**
  * A bot row's menu entries, from its "…" and its context menu (a long press on
- * touch): Edit bot, Skills, New thread, Change to…, Archive, Make private or
- * Share with task, and Delete. Edit bot opens the bot's settings, where its name,
+ * touch): Edit bot, Skills, New thread, Archive, Make private or Share with
+ * task, and Delete. Edit bot opens the bot's settings, where its name,
  * description, mascot and connectors are; Skills opens the ones it uses in
  * Settings. Archive and Delete open confirmations for the bot's owner
  * with an editor role. The assistant task always keeps its bot, so its
- * menu offers neither Change to…, Archive nor Delete. The
+ * menu offers neither Archive nor Delete. The
  * privacy entry is the row's own control. Nothing here reads the
  * rest of the task, so a list of many bots pays nothing for its menus.
  */
@@ -77,23 +74,6 @@ export function BotRowMenuContent(props: {
       releaseAnchor: target.holdAnchor?.() ?? null,
     });
   };
-  const change: ReadonlyArray<SidebarRowMenuEntry> =
-    ahead || assistantTask
-      ? []
-      : [
-          {
-            kind: "submenu",
-            id: "change-to",
-            render: (surface) => (
-              <ChangeToEntry
-                epicId={epicId}
-                botId={bot.id}
-                openList={target.openChangeList}
-                surface={surface}
-              />
-            ),
-          },
-        ];
   const archive: ReadonlyArray<SidebarRowMenuEntry> =
     archiveSupported && !assistantTask
       ? [
@@ -138,7 +118,6 @@ export function BotRowMenuContent(props: {
       ];
   return props.render([
     ...leading,
-    ...change,
     ...archive,
     ...botPrivacyMenuEntries(bot.id, target.privacy, target.opener),
     ...deletion,

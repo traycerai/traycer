@@ -137,9 +137,9 @@ export function useDrawnOldHistory(
 /**
  * Whether this chat draws as a conversation: a bot's chat or thread this
  * device does not show in Detailed view, once its history is settled (`pending`
- * and `unavailable` select neither view). A chat that becomes one, or a
- * worker, is drawn anew once: the list, the role and the history come one by
- * one and in any order.
+ * and `unavailable` select neither view). A worker that becomes one is drawn
+ * anew once: the list, the role and the history come one by one and in any
+ * order.
  */
 export function useCourierChatSkin(chatId: string): boolean {
   const courierChat = useIsCourierChat(chatId);

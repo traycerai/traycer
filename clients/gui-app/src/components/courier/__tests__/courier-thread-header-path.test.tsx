@@ -373,37 +373,6 @@ describe("legacy header markup", () => {
 });
 
 describe("the projected header path", () => {
-  it("shows no bot path or bot button when a thread stands under a worker", () => {
-    warmEpic("task-1", [
-      chatProjection("worker-1", {
-        title: "Worker one",
-        chatKind: "agent",
-        hostId: "host-a",
-        userId: "user-1",
-        createdAt: 1,
-      }),
-      chatProjection("thread-1", {
-        title: "Thread notes",
-        threadOf: "worker-1",
-        parentId: "worker-1",
-        chatKind: "thread",
-        hostId: "host-a",
-        userId: "user-1",
-        createdAt: 2,
-      }),
-    ]);
-    const session = __getOpenEpicRegistryForTests().peek("task-1");
-    if (session === null) throw new Error("missing open task fixture");
-
-    render(headerTree(session, "user-1", () => "user-1"));
-
-    expect(screen.getByText("Thread notes")).toBeTruthy();
-    expect(
-      screen.queryByRole("button", { name: "Open Worker one" }),
-    ).toBeNull();
-    expect(screen.queryByText("Worker one")).toBeNull();
-  });
-
   it("keeps today's row until the first authoritative answer, then follows the session owner", () => {
     warmEpic("task-1", nestedRows("ancestor-a"));
     const session = __getOpenEpicRegistryForTests().peek("task-1");

@@ -31,7 +31,6 @@ import {
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useTaskBotOrder } from "@/hooks/organization/organization-bot-orders";
 import { ownBotsInOrder } from "@/lib/bots-in-tasks/bot-order";
-import { chatTitleKindIn } from "@/lib/bots-in-tasks/task-chat-census";
 import { requestComposerMention } from "@/lib/composer/composer-mention-request";
 import { subscribeHostOlderThanDataRefusal } from "@/lib/chats/host-older-than-data-refusals";
 import { displayTitle } from "@/lib/display-title";
@@ -300,10 +299,6 @@ function useMessageBotTargets(
           chats,
           chatMigration,
         };
-        // Its computer made a worker of it before the list did: whose it is
-        // now comes with the list.
-        const listed = chatTitleKindIn(state, chatId);
-        if (listed === "bot" || listed === "thread") return null;
         return messageBotTargets(state, chatId, (bot) =>
           personCanWriteIn(state, bot, sessionHostId),
         );

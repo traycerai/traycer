@@ -19,7 +19,7 @@ import {
   applyWord,
   emitRoleChangeMessages,
   hostSays,
-  openAs,
+  openAsWorker,
 } from "./chat-tile-role-change-harness";
 
 beforeEach(() => {
@@ -59,19 +59,24 @@ async function answer(
 }
 
 describe("role changes during a running turn", () => {
-  it("lets the full interview submit after only the list says worker", async () => {
-    await openAs("bot");
+  it("enables a worker's waiting question when the role says bot", async () => {
+    await openAsWorker();
     emitPendingQuestion("Which one?");
-    await screen.findByRole("region", {
-      name: "Question from the agent",
-    });
-
-    expect(screen.getByTestId("composer-editor")).not.toBeNull();
-    applyWord("list", "worker", 4);
-    expect(screen.queryByTestId("composer-editor")).toBeNull();
+    hostSays({ kind: "agent" }, { kind: "refused", code: "agent" });
     const interview = await screen.findByRole("region", { name: "Interview" });
+    expect(
+      within(interview)
+        .getByRole("button", { name: /^Submit/ })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+
+    hostSays({ kind: "bot" }, { kind: "allowed" });
+    expect(
+      within(interview)
+        .getByRole("button", { name: /^Submit/ })
+        .hasAttribute("disabled"),
+    ).toBe(false);
     const optionA = within(interview).getByRole("button", { name: /Option A/ });
-    expect(optionA.hasAttribute("disabled")).toBe(false);
     fireEvent.click(optionA);
     fireEvent.click(within(interview).getByRole("button", { name: /^Submit/ }));
     await waitFor(() => expect(chatHarness.sent).toHaveLength(1));
@@ -82,40 +87,19 @@ describe("role changes during a running turn", () => {
     });
   });
 
-  it("closes the full interview when the role says worker", async () => {
-    await openAs("bot");
-    emitPendingQuestion("Which one?");
-    await screen.findByRole("region", { name: "Question from the agent" });
-    hostSays({ kind: "agent" }, { kind: "refused", code: "agent" });
-    const interview = await screen.findByRole("region", {
-      name: "Interview",
-    });
-    expect(
-      within(interview)
-        .getByRole("button", { name: /^Submit/ })
-        .hasAttribute("disabled"),
-    ).toBe(true);
-    expect(
-      within(interview)
-        .getByRole("button", { name: /^Skip/ })
-        .hasAttribute("disabled"),
-    ).toBe(true);
-    expect(chatHarness.sent).toHaveLength(0);
-  });
-
   it("keeps Stop on the same turn and grows its answer through the role, list, and history words", async () => {
-    await openAs("worker");
+    await openAsWorker();
     await answer("the migration", 1, "worker");
     expect(screen.queryByTestId("composer-editor")).toBeNull();
-    applyWord("role", "bot", 4);
+    applyWord("role", 4);
     expect(screen.getByTestId("composer-editor")).not.toBeNull();
     expect(screen.getByRole("button", { name: "Stop" })).not.toBeNull();
     expect(screen.getByText("Working on the migration.")).not.toBeNull();
     await answer("the migration now", 2, "bot");
-    applyWord("list", "bot", 5);
+    applyWord("list", 5);
     expect(screen.getByRole("button", { name: "Stop" })).not.toBeNull();
     await answer("the migration now today", 3, "bot");
-    applyWord("history", "bot", 6);
+    applyWord("history", 6);
     expect(screen.getByRole("button", { name: "Stop" })).not.toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Stop" }));
@@ -128,7 +112,7 @@ describe("role changes during a running turn", () => {
   });
 
   it("keeps Stop on the same turn after the worker moves under another bot", async () => {
-    await openAs("worker");
+    await openAsWorker();
     publishChats(
       [
         {

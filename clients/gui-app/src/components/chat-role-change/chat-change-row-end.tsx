@@ -5,12 +5,12 @@ import { useOfferedPlaces } from "@/components/chat-role-change/use-offered-plac
 import { chatRow } from "@/components/task-bots/chat-rows";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
+import { useDeadlineReached } from "@/hooks/use-deadline-reached";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import {
   changeChatRole,
   refuseWhileOff,
 } from "@/lib/chat-role-change/change-chat-role";
-import { useTakesLong } from "@/lib/chat-role-change/change-on-its-way";
 import {
   canTryAgain,
   refusalWords,
@@ -29,6 +29,9 @@ import { hostLabelAtSentenceStart } from "@/lib/host/host-name";
 import { cn } from "@/lib/utils";
 import type { ChatRolePlace } from "@traycer/protocol/host/epic/chat-role-change";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
+
+/** A change that was sent takes long after this. */
+const LONG_AFTER_MS = 10_000;
 
 /**
  * Takes no room from the name until the row is pointed at, or lit. Where there
@@ -102,7 +105,9 @@ function OnItsWay(props: {
   readonly hostId: string;
 }): ReactNode {
   const { sentAt } = props;
-  const takesLong = useTakesLong(sentAt);
+  const takesLong = useDeadlineReached(
+    sentAt === null ? null : sentAt + LONG_AFTER_MS,
+  );
   const isOff = useComputerIsOff(props.hostId);
   const computer = hostLabelAtSentenceStart(useComputerName(props.hostId));
   if (takesLong)

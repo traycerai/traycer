@@ -1,4 +1,4 @@
-import { useState, type ComponentProps, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Bot } from "lucide-react";
 import type { ChatRolePlace } from "@traycer/protocol/host/epic/chat-role-change";
 import { owningBotId } from "@/components/chat/composer/picker/task-bot-mention-entries";
@@ -49,8 +49,9 @@ export function ChangeTo(
     readonly children: ReactNode;
   },
 ): ReactNode {
-  const { epicId, chat, offered, onPressInstead } = props;
+  const { onPressInstead } = props;
   const [open, setOpen] = useState(false);
+  const name = displayTitle(props.chat.title, props.chat.chatKind ?? "chat");
   return (
     <Popover
       open={open}
@@ -60,65 +61,39 @@ export function ChangeTo(
       }}
     >
       <PopoverTrigger asChild>{props.children}</PopoverTrigger>
-      <ChangeToContent
-        epicId={epicId}
-        chat={chat}
-        offered={offered}
-        onChoose={(place) => {
-          setOpen(false);
-          props.onChoose(place);
-        }}
+      <PopoverContent
         align="end"
-      />
+        layout="bare"
+        aria-label={`Change ${name} to`}
+        className="w-[min(90vw,20rem)]"
+        onOpenAutoFocus={focusList}
+      >
+        <p className="flex min-w-0 px-3 pt-2.5 font-semibold whitespace-pre">
+          <span className="shrink-0">Change </span>
+          <TruncatedTextWithTooltip text={name} className="truncate" />
+          <span className="shrink-0"> to</span>
+        </p>
+        <ChangeToList
+          {...props}
+          onChoose={(place) => {
+            setOpen(false);
+            props.onChoose(place);
+          }}
+        />
+      </PopoverContent>
     </Popover>
-  );
-}
-
-/** The list, for a popover that stands open at a button or elsewhere. */
-export function ChangeToContent({
-  epicId,
-  chat,
-  offered,
-  onChoose,
-  ...place
-}: ChangeToProps &
-  Pick<
-    ComponentProps<typeof PopoverContent>,
-    "align" | "side" | "onCloseAutoFocus"
-  >): ReactNode {
-  const name = displayTitle(chat.title, chat.chatKind ?? "chat");
-  return (
-    <PopoverContent
-      {...place}
-      layout="bare"
-      aria-label={`Change ${name} to`}
-      className="w-[min(90vw,20rem)]"
-      onOpenAutoFocus={focusList}
-    >
-      <p className="flex min-w-0 px-3 pt-2.5 font-semibold whitespace-pre">
-        <span className="shrink-0">Change </span>
-        <TruncatedTextWithTooltip text={name} className="truncate" />
-        <span className="shrink-0"> to</span>
-      </p>
-      <ChangeToList
-        epicId={epicId}
-        chat={chat}
-        offered={offered}
-        onChoose={onChoose}
-      />
-    </PopoverContent>
   );
 }
 
 /** Without a search nothing in the list takes the focus by itself. */
 function focusList(event: Event): void {
   if (!(event.currentTarget instanceof HTMLElement)) return;
-  if (event.currentTarget.querySelector("input") !== null) {
+  const list = event.currentTarget.querySelector("[cmdk-root]");
+  if (!(list instanceof HTMLElement)) return;
+  if (list.querySelector("input") !== null) {
     declineListSearchAutoFocus(event);
     return;
   }
-  const list = event.currentTarget.querySelector("[cmdk-list]");
-  if (!(list instanceof HTMLElement)) return;
   event.preventDefault();
   list.focus();
 }

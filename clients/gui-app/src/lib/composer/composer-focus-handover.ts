@@ -17,11 +17,6 @@ export function handOverComposerFocus(boxId: string, chatId: string): void {
     handedOverChatId = chatId;
 }
 
-/** For a box that comes in place of something else that held the focus. */
-export function handComposerFocusTo(chatId: string): void {
-  handedOverChatId = chatId;
-}
-
 /**
  * Whether focus was handed to the chat's new box, which asks once it can take
  * it. True once per hand-over.

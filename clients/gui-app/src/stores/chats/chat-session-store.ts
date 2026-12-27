@@ -895,10 +895,9 @@ function historyIsDueWith(
   next: ChatRoleFact,
   before: Pick<ChatSessionState, "chatRole" | "history" | "historyIsDue">,
 ): boolean {
-  const state = before.history?.value.state;
   return (
     (next.kind === "bot" || next.kind === "thread") &&
-    (state === "new" || state === "folded") &&
+    before.history?.value.state === "new" &&
     (before.historyIsDue || before.chatRole.kind === "agent")
   );
 }

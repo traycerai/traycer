@@ -8,7 +8,6 @@ import {
   sameChatIdentity,
   taskChatIdentity,
   threadListedUnderBot,
-  threadStandsUnderWorker,
   threadWritten,
   type ChatIdentity,
 } from "@/components/task-bots/chat-authority";
@@ -67,12 +66,10 @@ export function taskChatRole(
 
 /**
  * What a chat is to the task panel: a bot, listed in Bots; a thread, listed
- * under its bot in Bots, or after the bots when its bot is a worker now; an
- * agent, which no panel lists. Any other chat (an artifact's chat, an
- * archived chat) is none of these.
+ * under its bot in Bots; an agent, which no panel lists. Any other chat (an artifact's
+ * chat, an archived chat) is none of these.
  */
-export type TaskPanelChatList =
-  "bots" | "threads" | "threads-of-workers" | "agents" | null;
+export type TaskPanelChatList = "bots" | "threads" | "agents" | null;
 
 export function taskPanelChatList(
   state: TaskChatCensusState,
@@ -92,17 +89,13 @@ export function taskPanelChatList(
       // whose thread parent points back at itself, or round a loop, ends here.
       const botId = threadParentId(chat);
       const bot = botId === null ? null : chatRow(state.chats.byId, botId);
-      if (bot === null) return null;
-      const thread = {
-        threadOf: botId,
-        hostId: chat.hostId,
-        userId: chat.userId,
-      };
-      if (threadStandsUnderWorker(thread, bot, census))
-        return "threads-of-workers";
-      return bot.archivedAt === null &&
+      return bot !== null &&
+        bot.archivedAt === null &&
         isSettledBot(classifiableChat(bot), census) &&
-        threadListedUnderBot(thread, bot)
+        threadListedUnderBot(
+          { threadOf: botId, hostId: chat.hostId, userId: chat.userId },
+          bot,
+        )
         ? "threads"
         : null;
     }
@@ -212,8 +205,8 @@ export interface PanelRowRef extends ChatIdentity {
 
 /**
  * Whether a chat has a task panel row a reveal can land on: a bot, which Bots
- * lists; a thread someone has written in, or whose bot is a worker now,
- * which Bots lists (every thread under All threads), unless
+ * lists; a thread someone has written in,
+ * which Bots lists under its bot (every thread under All threads), unless
  * it is set aside (`threadSetAside`): its row offers Report alone and carries
  * no node a reveal finds. No panel lists a worker. The row must be the one
  * the tile shows (`row`): another person's chat under the same id, a fork of
@@ -236,10 +229,9 @@ export function revealableTaskChat(
     return false;
   const list = taskPanelChatList(state, row.id);
   if (list === "bots") return true;
+  if (list !== "threads") return false;
   return (
-    (list === "threads-of-workers" ||
-      (list === "threads" && threadWritten(chat))) &&
-    !threadSetAside({ id: chat.id, hostId: chat.hostId })
+    threadWritten(chat) && !threadSetAside({ id: chat.id, hostId: chat.hostId })
   );
 }
 

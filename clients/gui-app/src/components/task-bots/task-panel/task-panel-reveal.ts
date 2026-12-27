@@ -31,10 +31,10 @@ export function revealedPanelRowOf(tab: EpicCanvasTileRef): PanelRowRef | null {
 
 /**
  * Shows Bots and asks it to reveal a chat's row: a bot's own, or a thread's
- * under its bot or after the bots, switching the list to All threads when the person did not
+ * under its bot, switching the list to All threads when the person did not
  * start this one. Only a chat with such a row is revealed
- * ({@link revealableTaskChat}): Bots has none for a worker or for a bot's
- * thread nobody has written in.
+ * ({@link revealableTaskChat}): Bots has none for a worker or for a thread
+ * nobody has written in.
  */
 export function revealChatInTaskPanel(
   handle: OpenEpicStoreHandle,
@@ -57,7 +57,9 @@ export function revealChatInTaskPanel(
   ) {
     return;
   }
-  if (taskPanelChatList(state, chatId) !== "bots") {
+  const chatList = taskPanelChatList(state, chatId);
+  if (chatList !== "bots" && chatList !== "threads") return;
+  if (chatList === "threads") {
     const chat = state.chats.byId[chatId];
     const starterUserId = recordedStarter(
       state.chatRecordStarters,

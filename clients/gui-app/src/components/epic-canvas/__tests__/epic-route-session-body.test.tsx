@@ -79,11 +79,6 @@ vi.mock("@/components/epic-canvas/dialogs/epic-migration-modal", () => ({
 vi.mock("@/components/task-move/task-move-moving", () => ({
   TaskMoveLayer: () => <div data-testid="task-move-layer-host" />,
 }));
-vi.mock("@/components/chat-role-change/ask-what-bots-can-change", () => ({
-  AskWhatBotsCanChange: (props: { readonly epicId: string }) => (
-    <div data-testid="ask-what-bots-can-change" data-epic-id={props.epicId} />
-  ),
-}));
 
 // The tab-level owners of a staged sandbox's send: placement only.
 vi.mock("@/components/epic-canvas/sidebar/new-conversation-modal", () => ({
@@ -154,7 +149,6 @@ describe("<EpicRouteSessionBody />", () => {
     // lose their swept chats again if it stopped while another tab is in front.
     expect(useEpicSyncChatRecordsMock).toHaveBeenCalledWith("epic-a");
     expect(screen.queryByTestId("epic-migration-modal")).toBeNull();
-    expect(screen.queryByTestId("ask-what-bots-can-change")).toBeNull();
     // A staged sandbox's send started in this tab finishes in the background.
     expect(screen.getByTestId("new-conversation-modal-host")).toBeDefined();
     expect(screen.getByTestId("new-terminal-staged-handoff")).toBeDefined();
@@ -164,9 +158,6 @@ describe("<EpicRouteSessionBody />", () => {
     renderBody(true);
 
     expect(screen.getByTestId("task-move-layer-host")).toBeDefined();
-    expect(screen.getByTestId("ask-what-bots-can-change").dataset.epicId).toBe(
-      "epic-a",
-    );
     expect(useEpicRouteSynchronizationMock).toHaveBeenCalledWith({
       ...BODY_PROPS,
       focusedAt: ADDRESS.focusedAt,

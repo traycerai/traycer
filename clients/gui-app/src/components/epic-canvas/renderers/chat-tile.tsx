@@ -94,7 +94,6 @@ import {
 import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
 import { STARTING_CONTROLS_CLASS } from "@/components/chat/composer/composer-frame";
 import { useFirstChatPaint } from "./use-first-chat-paint";
-import { useListSaysWorker } from "./use-list-says-worker";
 import { useNotePainted } from "./use-note-painted";
 import {
   ChatFirstPaintContext,
@@ -953,11 +952,6 @@ const EMPTY_BACKGROUND_STOP_TASK_IDS: ReadonlySet<string> = new Set();
 const EMPTY_SETUP_CARD_WINDOWS: ReadonlyArray<SetupCardWindowIdentity> = [];
 const NO_OPENING_FOLLOW_UPS: ReadonlyArray<OpeningUserRow> = [];
 const NO_ACCOUNTS: FollowedAccounts = { providers: [], removedProfiles: [] };
-
-const WORKER_BOX_VERDICT: ChatAccessVerdict = {
-  kind: "refused",
-  code: "agent",
-};
 
 /**
  * The sentence a person's write to the chat is refused with, or `null` while
@@ -6188,22 +6182,16 @@ function useChatTileSessionViewModel(
     taskId: currentEpicId,
     enabled: projectedRecord === null,
   });
-  const statedRole = useStore(handle.store, (s) => effectiveChatRole(s).kind);
-  const sessionSaysThread = statedRole === "thread";
+  const sessionSaysThread = useStore(
+    handle.store,
+    (s) => effectiveChatRole(s).kind === "thread",
+  );
   // A chat whose STATED kind is agent takes no person's message, from anyone
   // and switches in place when the record is labelled. A chat of
   // the same id on another host is not this chat.
   const laneHostId = useEpicSessionHostId();
   const openEpic = useMaybeOpenEpicHandle();
   const accessVerdict = useStore(drawnSession, effectiveChatAccessVerdict);
-  // The box goes with the first word that makes a worker of the chat, also
-  // before its computer refuses a message.
-  const listSaysWorker = useListSaysWorker(
-    projectedRecord?.chatKind ?? null,
-    statedRole,
-  );
-  const boxGoesFirst = listSaysWorker && accessVerdict.kind === "allowed";
-  const boxVerdict = boxGoesFirst ? WORKER_BOX_VERDICT : accessVerdict;
   const connectionAccessVerdict = useStore(
     handle.store,
     connectionChatAccessVerdict,
@@ -6212,11 +6200,11 @@ function useChatTileSessionViewModel(
   const taskMoving = useTaskMoveFreeze(currentEpicId) !== null;
   const closedInput = useMemo(
     () =>
-      closedInputForTask(taskMoving, boxVerdict, {
+      closedInputForTask(taskMoving, accessVerdict, {
         hostId: chatHostId,
         onLaneHost: chatHostId === laneHostId,
       }),
-    [boxVerdict, chatHostId, laneHostId, taskMoving],
+    [accessVerdict, chatHostId, laneHostId, taskMoving],
   );
   const readOnlyReason = closedInput.reason;
   const inputClosed = closedInput.closed;
@@ -6255,9 +6243,9 @@ function useChatTileSessionViewModel(
   const restoreReadOnlyNotice = useMemo(
     () =>
       inputClosed
-        ? personWriteRefusalNotice(boxVerdict, readOnlyReason, chatKind)
+        ? personWriteRefusalNotice(accessVerdict, readOnlyReason, chatKind)
         : null,
-    [boxVerdict, chatKind, inputClosed, readOnlyReason],
+    [accessVerdict, chatKind, inputClosed, readOnlyReason],
   );
   // What the message box draws by: kept while the task is behind the screen.
   const composerFocused = chatTileCatalogActivity(
@@ -8991,7 +8979,6 @@ function useChatTileSessionViewModel(
       canAct,
       readOnlyNotice: props.readOnlyNotice,
       messageInput: !inputClosed,
-      questionStaysOpen: boxGoesFirst && !taskMoving,
       accessPending,
       onRetryAccess: retryAccessFromUser,
       restingSandbox: props.restingSandbox,
@@ -9009,8 +8996,6 @@ function useChatTileSessionViewModel(
       sourceOwnerUserId,
       props.readOnlyNotice,
       inputClosed,
-      boxGoesFirst,
-      taskMoving,
       accessPending,
       retryAccessFromUser,
       props.restingSandbox,
