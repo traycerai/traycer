@@ -44,6 +44,7 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
 import type { LaneRig } from "@/stores/epics/open-epic/test-support/lane-arm-rig";
 import {
+  type HeldRetry,
   lessonSnapshot,
   makeRig,
   makeRigOfTask,
@@ -103,6 +104,7 @@ export interface OpenedTask {
   readonly queryClient: QueryClient;
   readonly transport: {
     readonly open: () => void;
+    readonly reopen: () => void;
     readonly send: (frame: StreamFrameEnvelope) => void;
   };
   readonly closeCalls: () => readonly {
@@ -111,6 +113,7 @@ export interface OpenedTask {
     readonly authority: HostRequestAuthority;
   }[];
   readonly listCalls: () => number;
+  readonly retries: () => readonly HeldRetry[];
   readonly sendClicks: () => number;
   readonly setListAnswer: (answer: () => Promise<ListResponse>) => void;
   readonly setCloseAnswer: (answer: () => Promise<CloseResponse>) => void;
@@ -210,7 +213,7 @@ export async function openTask(
     if (options.epicId === undefined) return makeRig(6);
     return makeRigOfTask(6, options.epicId);
   })();
-  const { rig, transport } = opened;
+  const { rig, transport, retries } = opened;
   const epicId = rig.handle.epicId;
   const queryClient = new QueryClient({
     defaultOptions: {
@@ -335,6 +338,18 @@ export async function openTask(
             "data-hosted-view-tab-kind": "epic",
           },
           "Open chat input",
+        ),
+        createElement(
+          "button",
+          {
+            type: "button",
+            "data-testid": "other-task-chat-control",
+            "data-hosted-tile-instance-id": "tile-2",
+            "data-hosted-canvas-pane-id": "pane-2",
+            "data-hosted-view-tab-id": "other-tab",
+            "data-hosted-view-tab-kind": "epic",
+          },
+          "Other task's chat input",
         ),
         createElement(
           "button",
@@ -522,6 +537,7 @@ export async function openTask(
     queryClient,
     transport: {
       open: () => transport.open(),
+      reopen: () => transport.reopen(),
       send: (frame) => {
         transport.send(frame);
       },
@@ -532,6 +548,7 @@ export async function openTask(
       ),
     sendClicks: () => sendClicks,
     listCalls: () => calls.list,
+    retries: () => retries,
     setListAnswer: (answer: () => Promise<ListResponse>) => {
       listAnswer = answer;
     },

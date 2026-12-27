@@ -23,13 +23,17 @@ import {
   HOST_ID,
   listOf,
   openTask,
+  runShortTimersForReal,
   type ListResponse,
+  type OpenedTask,
 } from "@/components/migration-lesson/test-support/lesson-task-rig";
 
 const FIRST_EPOCH = "lesson-epoch-1";
 const NEXT_EPOCH = "lesson-epoch-2";
 const MIGRATED_AT = 42;
 const NEXT_MIGRATED_AT = 43;
+const UNDER_A_MINUTE = "This usually takes under a minute.";
+const TAKES_LONG = /^This is taking longer than usual\./;
 
 const navigateMock = vi.hoisted(() => vi.fn());
 
@@ -61,6 +65,141 @@ function running(phase: "prepare" | "upload" | "finalize") {
       chunksTotal: 3,
     },
   } as const;
+}
+
+function ownChat(chatId: string, revision: number): ChatRecordSummaryV116 {
+  return {
+    chatId,
+    ownerUserId: "lesson-viewer",
+    originHostId: HOST_ID,
+    title: "Pending chat",
+    isTitleEditedByUser: false,
+    parentChatId: null,
+    parentKind: "none",
+    createdAt: 1,
+    updatedAt: 1 + revision,
+    archived: false,
+    archivedAt: null,
+    runSettingsSummary: null,
+    revision,
+    visibility: "private",
+    origin: "own",
+    docResident: false,
+    evicted: false,
+    publicId: null,
+    pendingMove: false,
+    ownerEpoch: 0,
+  };
+}
+
+/**
+ * Makes news of a chat reach the store while each read of the list is out, so
+ * no answer is taken whole, until `stop`.
+ */
+function overtakeEveryListRead(task: OpenedTask): {
+  readonly stop: () => void;
+} {
+  let revision = 0;
+  task.setListAnswer(async () => {
+    revision += 1;
+    task.rig.handle.store.getState().applyChatRecordDeltas([
+      {
+        kind: "upsert",
+        epicId: task.epicId,
+        record: { ...ownChat("busy-chat", revision), ownerEpoch: 0 },
+      },
+    ]);
+    await task.rig.handle.flush();
+    return listOf([]);
+  });
+  return { stop: () => task.setListAnswer(() => Promise.resolve(listOf([]))) };
+}
+
+/** Passes the time, and whatever it sets going. */
+async function pass(ms: number): Promise<void> {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+}
+
+function listAnswers(task: OpenedTask): number {
+  return task.rig.handle.store
+    .getState()
+    .chatRecordListAnswerSequence.getState();
+}
+
+/** A task whose lesson is due, with every read of its list overtaken. */
+async function dueWithOvertakenList(migratedAt: number) {
+  const task = await openTask({
+    ...defaultTask(),
+    firstFrameIsMigration: true,
+  });
+  await task.saySnapshot(
+    { state: "expected" },
+    FIRST_EPOCH,
+    running("finalize"),
+  );
+  const window = task.windowNode();
+  expect(window?.getAttribute("data-layout")).toBe("banded");
+  vi.useFakeTimers();
+  runShortTimersForReal();
+  const overtaking = overtakeEveryListRead(task);
+  const answersBefore = listAnswers(task);
+  const due = {
+    state: "due",
+    migratedAt,
+    hideForOtherTasks: "off",
+  } as const;
+  // The list read before the migration is old by the time it ends.
+  await pass(15_000);
+  await task.say(due, NEXT_EPOCH);
+  await task.deliverStateSnapshot(NEXT_EPOCH, "cold", 1);
+  await pass(0);
+  const answered = (): number => listAnswers(task) - answersBefore;
+  await vi.waitFor(() => expect(answered()).toBeGreaterThan(0));
+  expect(task.rig.handle.store.getState().chatRecordListCycle).toBeNull();
+  return { task, window, overtaking, answered, due };
+}
+
+/**
+ * Follows the migration window from the first one drawn: whether it ever left
+ * the page, and whether another was ever drawn or it was ever small.
+ */
+function watchTheWindow() {
+  const selector = '[data-testid="epic-migration-modal"]';
+  let first: Element | null = null;
+  const seen = { removed: false, others: false };
+  const read = (records: readonly MutationRecord[]): void => {
+    for (const node of document.querySelectorAll(selector)) {
+      first ??= node;
+      if (node !== first || node.getAttribute("data-layout") !== "banded") {
+        seen.others = true;
+      }
+    }
+    for (const record of records) {
+      for (const node of record.removedNodes) {
+        if (first !== null && node.contains(first)) seen.removed = true;
+      }
+    }
+  };
+  const observer = new MutationObserver(read);
+  observer.observe(document.body, {
+    attributes: true,
+    attributeFilter: ["data-layout"],
+    childList: true,
+    subtree: true,
+  });
+  return {
+    first: (): Element => {
+      if (first === null) throw new Error("no migration window was drawn");
+      return first;
+    },
+    stop: () => {
+      read(observer.takeRecords());
+      observer.disconnect();
+      return seen;
+    },
+  };
 }
 
 function syncWithLoss(
@@ -779,28 +918,7 @@ describe("the migration wait window", () => {
   );
 
   it("does not show the chat migration window while the task is pending", async () => {
-    const chat: ChatRecordSummaryV116 = {
-      chatId: "pending-chat-without-role",
-      ownerUserId: "lesson-viewer",
-      originHostId: HOST_ID,
-      title: "Pending chat",
-      isTitleEditedByUser: false,
-      parentChatId: null,
-      parentKind: "none",
-      createdAt: 1,
-      updatedAt: 2,
-      archived: false,
-      archivedAt: null,
-      runSettingsSummary: null,
-      revision: 1,
-      visibility: "private",
-      origin: "own",
-      docResident: false,
-      evicted: false,
-      publicId: null,
-      pendingMove: false,
-      ownerEpoch: 0,
-    };
+    const chat = ownChat("pending-chat-without-role", 1);
     const task = await openTask({
       ...defaultTask(),
       firstFrameIsMigration: true,
@@ -907,6 +1025,212 @@ describe("the migration wait window", () => {
     expect(
       screen.queryByRole("heading", { name: "Migrating your task" }),
     ).toBeNull();
+  });
+
+  it("keeps the longer estimate as the small window grows", async () => {
+    const task = await openTask({
+      ...defaultTask(),
+      firstFrameIsMigration: true,
+    });
+    vi.useFakeTimers();
+    runShortTimersForReal();
+    await task.saySnapshot(undefined, FIRST_EPOCH, running("upload"));
+    const window = task.windowNode();
+    expect(window?.getAttribute("data-layout")).toBeNull();
+    await pass(61_000);
+    expect(screen.getByText(TAKES_LONG)).not.toBeNull();
+
+    await task.saySnapshot(
+      { state: "expected" },
+      NEXT_EPOCH,
+      running("upload"),
+    );
+    expect(task.windowNode()).toBe(window);
+    expect(window?.getAttribute("data-layout")).toBe("banded");
+    expect(screen.getByText(TAKES_LONG)).not.toBeNull();
+    expect(screen.queryByText(UNDER_A_MINUTE)).toBeNull();
+  });
+
+  it("starts the estimate again after a lost connection", async () => {
+    const task = await openTask({
+      ...defaultTask(),
+      firstFrameIsMigration: true,
+    });
+    vi.useFakeTimers();
+    runShortTimersForReal();
+    await task.saySnapshot(undefined, FIRST_EPOCH, running("upload"));
+    await pass(61_000);
+    expect(screen.getByText(TAKES_LONG)).not.toBeNull();
+
+    await task.drop();
+    expect(screen.getByText("Waiting for a connection")).not.toBeNull();
+    await task.reconnectFrame({
+      ...lessonSnapshot(undefined, FIRST_EPOCH, null),
+      migration: running("upload"),
+    });
+    expect(screen.getByText(UNDER_A_MINUTE)).not.toBeNull();
+    expect(screen.queryByText(TAKES_LONG)).toBeNull();
+  });
+
+  it.each([
+    { arrives: "before pending", migratedAt: 54 },
+    { arrives: "between pending and due", migratedAt: 55 },
+    { arrives: "after due", migratedAt: 56 },
+  ] as const)(
+    "keeps one big window through the hand-over when the list arrives $arrives",
+    async ({ arrives, migratedAt }) => {
+      // The early answer is to a read that left before the migration began.
+      const early = deferred<ListResponse>();
+      const late = deferred<ListResponse>();
+      const task = await openTask({
+        ...defaultTask(),
+        firstFrameIsMigration: true,
+        listAnswer: () =>
+          arrives === "before pending"
+            ? early.promise
+            : Promise.reject(new Error("The task is still migrating")),
+      });
+      vi.useFakeTimers();
+      runShortTimersForReal();
+      const watched = watchTheWindow();
+      const expectTheWindow = (): void => {
+        const drawn = screen.getAllByTestId("epic-migration-modal");
+        expect(drawn).toHaveLength(1);
+        expect(drawn[0]).toBe(watched.first());
+        expect(watched.first().getAttribute("data-layout")).toBe("banded");
+      };
+      const frame = async (send: () => Promise<void>): Promise<void> => {
+        await send();
+        await pass(0);
+        expectTheWindow();
+      };
+
+      await frame(() =>
+        task.saySnapshot(
+          { state: "expected" },
+          FIRST_EPOCH,
+          running("prepare"),
+        ),
+      );
+      await frame(() =>
+        task.sendFrame(
+          parsed({
+            kind: "migrationProgress",
+            authorityEpoch: FIRST_EPOCH,
+            phase: "upload",
+            chunksDone: 1,
+            chunksTotal: 3,
+          }),
+        ),
+      );
+      if (arrives === "before pending") {
+        const answersBefore = listAnswers(task);
+        await frame(async () => {
+          early.resolve(listOf([]));
+          await early.promise;
+        });
+        await vi.waitFor(() =>
+          expect(listAnswers(task)).toBeGreaterThan(answersBefore),
+        );
+        expectTheWindow();
+      }
+      await frame(() =>
+        task.sendFrame(
+          parsed({
+            kind: "migrationProgress",
+            authorityEpoch: FIRST_EPOCH,
+            phase: "finalize",
+            chunksDone: 3,
+            chunksTotal: 3,
+          }),
+        ),
+      );
+      await frame(() => pass(15_000));
+
+      task.setListAnswer(() =>
+        arrives === "after due" ? late.promise : Promise.resolve(listOf([])),
+      );
+      const callsBefore = task.listCalls();
+      const answersBefore = listAnswers(task);
+      await frame(() =>
+        task.saySnapshot({ state: "pending" }, NEXT_EPOCH, null),
+      );
+      await vi.waitFor(() =>
+        expect(task.listCalls()).toBeGreaterThan(callsBefore),
+      );
+      if (arrives !== "after due") {
+        await vi.waitFor(() =>
+          expect(listAnswers(task)).toBeGreaterThan(answersBefore),
+        );
+      }
+      expectTheWindow();
+      await frame(() => task.deliverStateSnapshot(NEXT_EPOCH, "cold", 1));
+      expect(screen.queryByRole("heading", { name: "Now" })).toBeNull();
+      await frame(() =>
+        task.sendFrame(
+          lessonSync(
+            { state: "due", migratedAt, hideForOtherTasks: "off" },
+            NEXT_EPOCH,
+          ),
+        ),
+      );
+      if (arrives === "after due") {
+        expect(screen.getByRole("progressbar")).not.toBeNull();
+        await frame(async () => {
+          late.resolve(listOf([]));
+          await late.promise;
+        });
+      }
+      await vi.waitFor(() =>
+        expect(screen.getByRole("heading", { name: "Now" })).not.toBeNull(),
+      );
+      expectTheWindow();
+      expect(watched.stop()).toEqual({ removed: false, others: false });
+
+      act(() => screen.getByRole("button", { name: "Continue" }).click());
+      await vi.waitFor(() => expect(task.windowNode()).toBeNull());
+      expect(task.closeCalls()).toHaveLength(1);
+    },
+  );
+
+  it("ends the wait 30 seconds after a lesson is due with no whole list, and opens it on the first one", async () => {
+    const { task, window, overtaking, answered } =
+      await dueWithOvertakenList(52);
+
+    const answeredAtDue = answered();
+    await pass(29_000);
+    await vi.waitFor(() => expect(answered()).toBeGreaterThan(answeredAtDue));
+    expect(task.rig.handle.store.getState().chatRecordListCycle).toBeNull();
+    expect(task.windowNode()).toBe(window);
+    expect(screen.getByRole("progressbar")).not.toBeNull();
+
+    await pass(2_000);
+    expect(task.windowNode()).toBeNull();
+
+    overtaking.stop();
+    await pass(20_000);
+    await vi.waitFor(() =>
+      expect(screen.getByRole("heading", { name: "Now" })).not.toBeNull(),
+    );
+    expect(task.windowNode()?.getAttribute("data-layout")).toBe("banded");
+  });
+
+  it("starts the 30 seconds again after a lost connection", async () => {
+    const { task, window, due } = await dueWithOvertakenList(53);
+
+    await pass(20_000);
+    await task.drop();
+    await pass(40_000);
+    expect(task.windowNode()).toBe(window);
+
+    await task.reconnect(due, NEXT_EPOCH);
+    await pass(29_000);
+    expect(task.rig.handle.store.getState().chatRecordListCycle).toBeNull();
+    expect(task.windowNode()).toBe(window);
+    expect(screen.getByRole("progressbar")).not.toBeNull();
+
+    await pass(2_000);
+    expect(task.windowNode()).toBeNull();
   });
 
   it("does not reopen the wait when Escape closes the lesson", async () => {

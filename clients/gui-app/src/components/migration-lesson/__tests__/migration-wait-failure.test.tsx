@@ -5,6 +5,7 @@ import {
   fireEvent,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -69,7 +70,8 @@ afterEach(() => {
   useWhatsNewStore.getState().close();
 });
 
-async function failWith(reason: string) {
+/** The wait of a running migration. */
+async function waiting() {
   const task = await openTask({
     ...defaultTask(),
     firstFrameIsMigration: true,
@@ -81,6 +83,11 @@ async function failWith(reason: string) {
   const window = task.windowNode();
   expect(window).not.toBeNull();
   expect(window?.getAttribute("data-layout")).toBe("banded");
+  return { task, window };
+}
+
+async function failWith(reason: string) {
+  const { task, window } = await waiting();
   await task.sendFrame(
     parsed({
       kind: "migrationFailed",
@@ -281,6 +288,45 @@ describe("migration failure window", () => {
     expect(screen.getByRole("heading", { name: "Now" })).not.toBeNull();
   });
 
+  it("tells a screen reader of the failure and of a changed reason", async () => {
+    const { task, window } = await waiting();
+    if (window === null) throw new Error("wait window was not open");
+    const spoken = within(window).getByRole("status");
+    expect(spoken.textContent).toBe("");
+    const fail = (reason: string, authorityEpoch: string) =>
+      task.sendFrame(
+        parsed({
+          kind: "migrationFailed",
+          authorityEpoch,
+          epicId: task.epicId,
+          reason,
+        }),
+      );
+
+    await fail("SOURCE", EPOCH);
+    expect(within(window).getByRole("status")).toBe(spoken);
+    expect(spoken.textContent).toBe(`Migration didn't finish. ${SOURCE_COPY}`);
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(within(window).getByRole("status")).toBe(spoken);
+    expect(spoken.textContent).toBe("");
+
+    await task.sendFrame(
+      parsed({
+        kind: "migrationStarted",
+        authorityEpoch: EPOCH,
+        epicId: task.epicId,
+      }),
+    );
+    await fail("SOURCE", EPOCH);
+    await fail("CONTENT_ON_OTHER_COMPUTER", NEXT_EPOCH);
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(within(window).getByRole("status")).toBe(spoken);
+    expect(spoken.textContent).toBe(
+      "Migration didn't finish. This task can't be opened here. Open it on the computer where it was created.",
+    );
+  });
+
   it("returns to Prepare and then the lesson on failed-session Retry", async () => {
     const { task, window } = await failWith("SOURCE");
     const establishing = {
@@ -303,14 +349,47 @@ describe("migration failure window", () => {
       },
     });
 
+    const expectPrepare = (): void => {
+      expect(task.windowNode()).toBe(window);
+      expect(screen.getByText("Prepare")).not.toBeNull();
+      expect(screen.queryByText(/\d+%/)).toBeNull();
+      expect(
+        screen.queryByRole("heading", { name: "Migration didn't finish" }),
+      ).toBeNull();
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    };
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(retry).toHaveBeenCalledTimes(1);
+    expectPrepare();
+
+    task.renderAgain({
+      sessionPresentation: {
+        kind: "failed",
+        targetHostId: null,
+        originalHostId: null,
+        retry,
+        openOnOriginalHost: vi.fn(),
+      },
+    });
     expect(task.windowNode()).toBe(window);
-    expect(screen.getByText("Prepare")).not.toBeNull();
-    expect(screen.queryByText(/\d+%/)).toBeNull();
     expect(
-      screen.queryByRole("heading", { name: "Migration didn't finish" }),
-    ).toBeNull();
+      screen.getByRole("heading", { name: "Migration didn't finish" }),
+    ).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expectPrepare();
+
+    // The deadline passed, and the replacement is still connecting.
+    task.renderAgain({
+      sessionPresentation: {
+        kind: "failed",
+        targetHostId: null,
+        originalHostId: null,
+        retry,
+        openOnOriginalHost: vi.fn(),
+        successorPending: true,
+      },
+    });
+    expectPrepare();
 
     const replacement = await openRigWithoutRecords(6);
     await act(async () => {
@@ -356,10 +435,22 @@ describe("migration failure window", () => {
     expect(screen.getByRole("heading", { name: "Now" })).not.toBeNull();
   });
 
-  it("returns to Prepare and then the lesson in the same window on same-stream Retry", async () => {
+  it("sends one Retry for two presses, and goes from Prepare to the lesson in the same window", async () => {
     const { task, window } = await failWith("SOURCE");
-    act(() => {
-      screen.getByRole("button", { name: "Retry" }).click();
+    const retry = screen.getByRole("button", { name: "Retry" });
+    await act(async () => {
+      retry.click();
+      retry.click();
+      await task.rig.handle.flush();
+    });
+    expect(task.retries()).toHaveLength(1);
+    expect(task.windowNode()).toBe(window);
+    expect(screen.getByText("Prepare")).not.toBeNull();
+    expect(screen.queryByText(/\d+%/)).toBeNull();
+
+    await act(async () => {
+      task.retries()[0].accept();
+      await task.rig.handle.flush();
     });
     await task.sendFrame(
       parsed({
@@ -369,8 +460,7 @@ describe("migration failure window", () => {
       }),
     );
     expect(task.windowNode()).toBe(window);
-    await waitFor(() => expect(screen.getByText("Prepare")).not.toBeNull());
-    expect(screen.queryByText(/\d+%/)).toBeNull();
+    expect(screen.getByText("Prepare")).not.toBeNull();
 
     await task.sendFrame(
       parsed({
@@ -394,5 +484,24 @@ describe("migration failure window", () => {
     await task.refreshList();
     expect(task.windowNode()).toBe(window);
     expect(screen.getByRole("heading", { name: "Now" })).not.toBeNull();
+  });
+
+  it("returns to the failure with Retry in the same window when the Retry is refused", async () => {
+    const { task, window } = await failWith("SOURCE");
+    await act(async () => {
+      screen.getByRole("button", { name: "Retry" }).click();
+      await task.rig.handle.flush();
+    });
+    expect(screen.getByText("Prepare")).not.toBeNull();
+
+    await act(async () => {
+      task.retries()[0].refuse();
+      await task.rig.handle.flush();
+    });
+    expect(task.windowNode()).toBe(window);
+    expect(
+      screen.getByRole("heading", { name: "Migration didn't finish" }),
+    ).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Retry" })).not.toBeNull();
   });
 });

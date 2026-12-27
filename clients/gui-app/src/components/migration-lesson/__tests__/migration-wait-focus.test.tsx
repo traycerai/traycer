@@ -61,6 +61,23 @@ async function waitTask() {
   return { task, window };
 }
 
+const LOSS_TITLE = "Some items weren't fully recovered";
+
+async function sayDueWithLoss(task: OpenedTask, migratedAt: number) {
+  await task.sendFrame({
+    ...lessonSnapshot(
+      { state: "due", migratedAt, hideForOtherTasks: "off" },
+      NEXT_EPOCH,
+      null,
+    ),
+    conversionLoss: {
+      items: [{ name: "Earlier document", kind: "document", why: "older" }],
+      more: 0,
+    },
+  });
+  await task.deliverStateSnapshot(NEXT_EPOCH, "cold", 1);
+}
+
 async function failTask(task: OpenedTask) {
   await task.sendFrame(
     parsed({
@@ -212,6 +229,87 @@ describe("migration wait focus", () => {
       }),
     ).not.toBeNull();
   });
+
+  it("shows lost items at once when the wait ends on a list that cannot be read", async () => {
+    const { task, window } = await waitTask();
+    task.setListAnswer(() => Promise.reject(new Error("The list is broken")));
+
+    await sayDueWithLoss(task, 76);
+    expect(task.windowNode()).toBe(window);
+    await task.refreshList();
+
+    expect(task.windowNode()).toBeNull();
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { name: LOSS_TITLE })).not.toBeNull(),
+    );
+  });
+
+  it("holds lost items for 30 seconds when the list fails and there was no wait", async () => {
+    act(() => useWhatsNewStore.setState({ phase: "launch" }));
+    const task = await openTask({
+      ...defaultTask(),
+      firstFrameIsMigration: true,
+      listAnswer: () => Promise.reject(new Error("The list is broken")),
+    });
+    await task.saySnapshot({ state: "expected" }, EPOCH, {
+      state: "running",
+      progress: { phase: "upload", chunksDone: 1, chunksTotal: 3 },
+    });
+    expect(task.windowNode()?.getAttribute("data-layout")).toBeNull();
+
+    vi.useFakeTimers();
+    runShortTimersForReal();
+    await sayDueWithLoss(task, 77);
+    await vi.waitFor(() =>
+      expect(task.rig.handle.store.getState().chatRecordListFailed).toBe(true),
+    );
+    expect(task.windowNode()).toBeNull();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(29_000);
+    });
+    expect(screen.queryByRole("heading", { name: LOSS_TITLE })).toBeNull();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(screen.getByRole("heading", { name: LOSS_TITLE })).not.toBeNull();
+  });
+
+  it.each([
+    {
+      chat: "the covered task's",
+      control: "hosted-chat-control",
+      moves: true,
+    },
+    {
+      chat: "another task's",
+      control: "other-task-chat-control",
+      moves: false,
+    },
+  ])(
+    "as the small window grows, takes the focus from a chat only if it is $chat: $moves",
+    async ({ control, moves }) => {
+      const task = await openTask({
+        ...defaultTask(),
+        firstFrameIsMigration: true,
+      });
+      const running = {
+        state: "running",
+        progress: { phase: "upload", chunksDone: 1, chunksTotal: 3 },
+      } as const;
+      await task.saySnapshot(undefined, EPOCH, running);
+      const window = task.windowNode();
+      expect(window?.getAttribute("data-layout")).toBeNull();
+      const chatInput = screen.getByTestId(control);
+      act(() => chatInput.focus());
+      expect(document.activeElement).toBe(chatInput);
+
+      await task.saySnapshot({ state: "expected" }, NEXT_EPOCH, running);
+      expect(task.windowNode()).toBe(window);
+      expect(window?.getAttribute("data-layout")).toBe("banded");
+      expect(document.activeElement).toBe(moves ? window : chatInput);
+    },
+  );
 
   it("shows lost items after Escape closes the lesson", async () => {
     const { task, window } = await waitTask();

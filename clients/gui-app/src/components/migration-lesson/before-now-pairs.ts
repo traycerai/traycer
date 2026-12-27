@@ -144,9 +144,12 @@ function chatsNow(pairs: readonly BeforeNowPair[]): readonly BeforeNowChat[] {
 
 /** "5 bots, 2 threads, 1 not updated yet", without a part that has none. */
 export function nowCounts(pairs: readonly BeforeNowPair[]): string {
-  const kinds = chatsNow(pairs).flatMap((chat) =>
-    chat.isArchived ? [] : [chat.kind],
-  );
+  return countsByKind(chatsNow(pairs));
+}
+
+/** The same words for some chats of the Now side. */
+export function countsByKind(chats: readonly BeforeNowChat[]): string {
+  const kinds = chats.flatMap((chat) => (chat.isArchived ? [] : [chat.kind]));
   return (["bot", "thread", "worker", "not-known"] as const)
     .map((kind) => ({ kind, n: kinds.filter((each) => each === kind).length }))
     .flatMap(({ kind, n }) => {

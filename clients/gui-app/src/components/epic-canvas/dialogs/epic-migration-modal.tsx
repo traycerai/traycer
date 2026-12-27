@@ -90,6 +90,12 @@ export function EpicMigrationModal(props: EpicMigrationModalProps): ReactNode {
   const { tabId } = props;
   const migration = useEpicMigrationState();
   const big = useMigrationLessonWindow(tabId, migration);
+  const wait = big?.shows === "wait" ? big : null;
+  const line = useWaitLine(
+    big === null ? migration.status === "running" : wait !== null,
+    wait?.connectionIsLost ?? migration.waitingForConnection === true,
+    migration.waitingFor,
+  );
   if (big === null) {
     return (
       <TaskWindowFrame
@@ -100,7 +106,7 @@ export function EpicMigrationModal(props: EpicMigrationModalProps): ReactNode {
         aria-describedby={undefined}
         className="w-[min(90vw,28rem)] gap-4 bg-background p-6 text-foreground"
       >
-        <SmallMigration tabId={tabId} migration={migration} />
+        <SmallMigration tabId={tabId} migration={migration} line={line} />
       </TaskWindowFrame>
     );
   }
@@ -120,7 +126,8 @@ export function EpicMigrationModal(props: EpicMigrationModalProps): ReactNode {
         <BigMigration
           tabId={tabId}
           migration={migration}
-          wait={big.shows === "wait" ? big : null}
+          line={line}
+          wait={wait}
         />
       )}
     </TaskWindowFrame>
@@ -130,6 +137,8 @@ export function EpicMigrationModal(props: EpicMigrationModalProps): ReactNode {
 interface MigrationProps {
   readonly tabId: string;
   readonly migration: EpicMigrationSlice;
+  /** What stands under a wait. */
+  readonly line: string;
 }
 
 /**
@@ -148,7 +157,9 @@ function SmallMigration(props: MigrationProps): ReactNode {
   const close = useCloseTask(props.tabId);
   const retry = useRetryMigration();
   if (migration.status === "running") {
-    return <RunningBody migration={migration} onClose={close} />;
+    return (
+      <RunningBody migration={migration} line={props.line} onClose={close} />
+    );
   }
   if (migration.status === "not-allowed") {
     return <NotAllowedBody onClose={close} />;
@@ -187,7 +198,8 @@ function BigMigration(
             <ChangeWhenDone epicId={epicId} hostId={hostId} />
           )
         }
-        line={waitLine(wait.connectionIsLost, migration.waitingFor)}
+        spoken={null}
+        line={props.line}
       >
         {closeButton}
         <MigrationProgress name={TITLE_RUNNING} progress={wait.progress} />
@@ -200,6 +212,7 @@ function BigMigration(
       title={TITLE_ERROR}
       description={failure.reason}
       nowSlot={null}
+      spoken={`${TITLE_ERROR}. ${failure.reason}`}
       line={failure.reassurance}
     >
       {closeButton}
@@ -265,25 +278,32 @@ function useRetryMigration(): () => void {
 
 interface RunningBodyProps {
   readonly migration: EpicMigrationSlice;
+  readonly line: string;
   readonly onClose: () => void;
 }
 
-// Mount only during work, so time spent waiting never ages the estimate.
-function RunningEstimate(): ReactNode {
-  const [takesLong, setTakesLong] = useState(false);
-  useEffect(() => {
-    const timer = window.setTimeout(() => setTakesLong(true), RUNNING_LONG_MS);
-    return () => window.clearTimeout(timer);
-  }, []);
-  return takesLong ? BODY_RUNNING_LONG : BODY_RUNNING;
-}
-
-function waitLine(
+/**
+ * What stands under a wait, in the small and the big window alike. Only work
+ * ages the estimate: time spent waiting for something starts it again.
+ */
+function useWaitLine(
+  waits: boolean,
   connectionIsLost: boolean,
   waitingFor: EpicMigrationSlice["waitingFor"],
-): ReactNode {
+): string {
+  const [takesLong, setTakesLong] = useState(false);
+  const works = waits && !connectionIsLost && waitingFor !== "removal";
+  useEffect(() => {
+    if (!works) return;
+    const timer = window.setTimeout(() => setTakesLong(true), RUNNING_LONG_MS);
+    return () => {
+      window.clearTimeout(timer);
+      setTakesLong(false);
+    };
+  }, [works]);
   if (connectionIsLost) return WAITING_FOR_CONNECTION;
-  return waitingFor === "removal" ? WAITING_FOR_REMOVAL : <RunningEstimate />;
+  if (waitingFor === "removal") return WAITING_FOR_REMOVAL;
+  return takesLong ? BODY_RUNNING_LONG : BODY_RUNNING;
 }
 
 function RunningBody(props: RunningBodyProps): ReactNode {
@@ -297,12 +317,7 @@ function RunningBody(props: RunningBodyProps): ReactNode {
       >
         {TITLE_RUNNING}
       </DialogPrimitive.Title>
-      <p className="text-sm text-muted-foreground">
-        {waitLine(
-          migration.waitingForConnection === true,
-          migration.waitingFor,
-        )}
-      </p>
+      <p className="text-sm text-muted-foreground">{props.line}</p>
       {/* muted-fill-ok: weak tint delimited by its own border-border/60 */}
       <ol className="flex flex-col gap-2 rounded-md border border-border/60 bg-muted/40 p-3">
         {MIGRATION_STEPS.map((step) => (

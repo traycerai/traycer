@@ -84,14 +84,18 @@ export function useLessonWasClosed(
   );
 }
 
-/** Since when another window of each session waits for its lesson. */
+/**
+ * Since when another window of each session waits for its lesson, 0 once the
+ * wait of the big window has ended there: that one has waited enough.
+ */
 const waitingSince = new WeakMap<OpenEpicStoreHandle, number>();
 
 /**
  * Whether another window about the migration waits for the lesson: it or its
  * wait is open, or the host has a word on it and the person did not close it
  * yet. A lesson that does not open holds the other back for
- * `WAIT_FOR_LESSON_MS` at most, from the moment that one `wantsToShow`.
+ * `WAIT_FOR_LESSON_MS` at most, from the moment that one `wantsToShow`, and no
+ * longer at all once the wait has ended without it.
  */
 export function useLessonComesFirst(wantsToShow: boolean): boolean {
   const place = useLessonPlace();
@@ -213,9 +217,12 @@ export function keepWait(place: string, wait: MigrationWait): void {
   useWaits.setState((waits) => new Map(waits).set(place, wait), true);
 }
 
-export function endWait(place: string): void {
+export function endWait(place: string, handle: OpenEpicStoreHandle): void {
+  const wait = useWaits.getState().get(place);
+  if (wait === undefined) return;
+  const session = handle.store.getState().ingestFenceIdentity;
+  if (wait.session === session) waitingSince.set(handle, 0);
   useWaits.setState((waits) => {
-    if (!waits.has(place)) return waits;
     const rest = new Map(waits);
     rest.delete(place);
     return rest;
