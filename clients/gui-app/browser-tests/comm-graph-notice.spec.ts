@@ -1,5 +1,10 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { isCut, meet, readGraphTile } from "./support/comm-graph-tile.ts";
+import {
+  isCut,
+  meet,
+  readGraphTile,
+  windowErrors,
+} from "./support/comm-graph-tile.ts";
 import { boxOf, fixture, type Box } from "./support/fixtures.ts";
 import {
   barFaults,
@@ -2117,6 +2122,7 @@ test.describe("the focus on a zoom button as its room goes and comes", () => {
       const zoomOut = page.getByRole("button", { name: /^zoom out$/i });
       const more = page.getByTestId("comm-graph-more");
       await tabTo(page, zoomOut);
+      const errors = await windowErrors(page);
 
       await setTileSize(page, 600, 90);
 
@@ -2127,6 +2133,7 @@ test.describe("the focus on a zoom button as its room goes and comes", () => {
 
       await expect(more).toHaveCount(0);
       await expect(zoomIn).toBeFocused();
+      expect(await errors()).toEqual([]);
     });
   }
 
@@ -2148,6 +2155,7 @@ test.describe("the focus on a zoom button as its room goes and comes", () => {
       }
       await expect(atLimit).toBeDisabled();
       await working.focus();
+      const errors = await windowErrors(page);
 
       await setTileSize(page, 600, 90);
       await expect(page.getByTestId("comm-graph-more")).toBeFocused();
@@ -2155,6 +2163,7 @@ test.describe("the focus on a zoom button as its room goes and comes", () => {
 
       await expect(atLimit).toBeDisabled();
       await expect(working).toBeFocused();
+      expect(await errors()).toEqual([]);
     });
   }
 });

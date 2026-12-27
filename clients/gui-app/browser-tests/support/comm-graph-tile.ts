@@ -1,4 +1,4 @@
-import type { Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 
 /** The edges of a box, in the page's pixels. */
 export interface Edges {
@@ -142,14 +142,55 @@ export function meet(a: Edges, b: Edges): boolean {
   );
 }
 
+/**
+ * The errors the window logs from here on. Chrome logs one where a size changes
+ * too late for its frame.
+ */
+export async function windowErrors(
+  page: Page,
+): Promise<() => Promise<string[]>> {
+  const errors = await page.evaluateHandle(() => {
+    const said: string[] = [];
+    window.addEventListener("error", ({ message }) => said.push(message));
+    return said;
+  });
+  return () => errors.jsonValue();
+}
+
+interface TileChange {
+  readonly size: { readonly width: number; readonly height: number } | null;
+  /** The text size of the interface, in pixels. */
+  readonly text: number | null;
+}
+
 /** Resizes the tile as a person does, and waits until its layout stands still. */
 export async function resize(
   page: Page,
   size: { readonly width: number; readonly height: number },
 ): Promise<void> {
-  await page.getByTestId("tile").evaluate(async (tile, next) => {
-    tile.style.width = `${String(next.width)}px`;
-    tile.style.height = `${String(next.height)}px`;
+  await change(page, { size, text: null });
+}
+
+/** Changes the text size as the settings do, and waits as `resize` does. */
+export async function setTextSize(page: Page, text: number): Promise<void> {
+  await change(page, { size: null, text });
+}
+
+/** Fails where a size changes too late for its frame, as Chrome says it. */
+async function change(page: Page, next: TileChange): Promise<void> {
+  const errors = await page.getByTestId("tile").evaluate(async (tile, to) => {
+    const said: string[] = [];
+    const listen = ({ message }: ErrorEvent): void => {
+      said.push(message);
+    };
+    window.addEventListener("error", listen);
+    if (to.size !== null) {
+      tile.style.width = `${String(to.size.width)}px`;
+      tile.style.height = `${String(to.size.height)}px`;
+    }
+    if (to.text !== null) {
+      document.documentElement.style.fontSize = `${String(to.text)}px`;
+    }
     // The canvas's nodes are its picture, which a camera may still be moving.
     const layout = (): string =>
       JSON.stringify(
@@ -172,9 +213,13 @@ export async function resize(
       await new Promise((done) => requestAnimationFrame(done));
       const current = layout();
       still = current === previous && !isMoving() ? still + 1 : 0;
-      if (still === 3) return;
+      if (still === 3) {
+        window.removeEventListener("error", listen);
+        return said;
+      }
       previous = current;
     }
     throw new Error("the tile's layout never stood still");
-  }, size);
+  }, next);
+  expect(errors).toEqual([]);
 }

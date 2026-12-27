@@ -4,6 +4,7 @@ import {
   meet,
   readGraphTile,
   resize,
+  setTextSize,
   type Edges,
   type GraphTile,
   type TileControl,
@@ -912,16 +913,7 @@ test.describe("with the longest times", () => {
         }) => {
           const size = { width: 240, height: 195 };
           await load(page, { mode, text, family }, "pair", "replay");
-          // Chrome logs an error where a size changes too late for its frame.
-          const errors = await page.evaluateHandle(() => {
-            const said: string[] = [];
-            window.addEventListener("error", ({ message }) => {
-              said.push(message);
-            });
-            return said;
-          });
           await resize(page, size);
-          expect(await errors.jsonValue()).toEqual([]);
           // The longest times take a row of their own with the larger texts.
           expect(await isTimeBelowPlay(page)).toBe(
             text === 20 || (text === 16 && family === "mono"),
@@ -939,6 +931,22 @@ test.describe("with the longest times", () => {
           ]).toEqual([]);
         });
       }
+    }
+  }
+
+  for (const mode of ["office", "graph"] as const) {
+    for (const family of ["default", "mono"] as const) {
+      test(`the smallest ${mode} is laid out within the frame of each change of the text size, in the ${family} font`, async ({
+        page,
+      }) => {
+        await load(page, { mode, text: 15, family }, "pair", "replay");
+        await resize(page, { width: 240, height: 195 });
+
+        // From each size to each other.
+        for (const text of [16, 20, 15, 20, 16, 15]) {
+          await setTextSize(page, text);
+        }
+      });
     }
   }
 });
