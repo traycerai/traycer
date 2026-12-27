@@ -5,6 +5,9 @@
  */
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
+import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
+import type { ChatServing } from "@traycer/protocol/host/chat-serving/index";
+import { createElement, type ReactNode } from "react";
 import { CONFIRMED_DEATH_REFUSAL_STREAK } from "@traycer-clients/shared/host-selection/selection-authority-engine";
 import { fleetHost } from "@traycer-clients/shared/host-selection/__tests__/selection-authority-harness";
 import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
@@ -46,6 +49,11 @@ import {
   modifiersFromMouseEvent,
   chatTileIntent,
 } from "@/lib/canvas/tile-open/intent";
+import {
+  ChatServingWitnessContext,
+  useChatServing,
+} from "@/lib/chats/chat-serving-witness";
+import { PoolChatServingWitness } from "@/lib/chats/pool-chat-serving-witness";
 import { closeCopiesBesideTheirChat } from "@/lib/canvas/tile-open/replace-published-copy-tabs";
 import {
   cloudChatListQueryKey,
@@ -108,6 +116,10 @@ vi.mock(
 );
 vi.mock("@/hooks/epic/use-epic-session-host-id", () => ({
   useEpicSessionHostId: () => "session-host",
+}));
+// Which the serving witness asks about its chat's computer.
+vi.mock("@/hooks/host/use-host-directory-entry", () => ({
+  useHostDirectoryEntry: (hostId: string) => readHostDirectoryEntry(hostId),
 }));
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
@@ -780,6 +792,105 @@ describe("two live tabs of a refused chat, one of them with a transcript", () =>
   });
 });
 
+describe("two second views of a refused chat's copy, one with nothing to show", () => {
+  const OTHER_SERVING_HOST_ID = "another-serving-host";
+
+  function viewsOf(tabId: string): {
+    readonly instanceIds: readonly string[];
+    readonly active: string | null | undefined;
+  } {
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    const panes = collectPanes(canvas?.root ?? null);
+    return {
+      instanceIds: panes.flatMap((pane) => pane.tabInstanceIds),
+      active: panes.find((pane) => pane.id === canvas?.activePaneId)
+        ?.activeTabId,
+    };
+  }
+
+  /**
+   * The copy's tab `instanceId` as one that reads from `hostId`, in its place.
+   * A tab keeps its computer for life, so that is another tab: its id is
+   * answered.
+   */
+  function servedFrom(
+    tabId: string,
+    instanceId: string,
+    hostId: string,
+  ): string {
+    if (hostId === SESSION_HOST_ID) return instanceId;
+    const served = `${instanceId}-served-elsewhere`;
+    useEpicCanvasStore.setState((state) => {
+      const canvas = state.canvasByTabId[tabId];
+      const tile = canvas?.tilesByInstanceId[instanceId];
+      const [pane] = collectPanes(canvas?.root ?? null);
+      if (canvas === undefined || tile === undefined) return state;
+      const tiles = { ...canvas.tilesByInstanceId };
+      delete tiles[instanceId];
+      return {
+        canvasByTabId: {
+          ...state.canvasByTabId,
+          [tabId]: {
+            ...canvas,
+            root: {
+              ...pane,
+              tabInstanceIds: pane.tabInstanceIds.map((id) =>
+                id === instanceId ? served : id,
+              ),
+            },
+            tilesByInstanceId: {
+              ...tiles,
+              [served]: { ...tile, instanceId: served, hostId },
+            },
+          },
+        },
+      };
+    });
+    return served;
+  }
+
+  it.each(
+    (["unreadable", "unknown"] as const).flatMap((other) =>
+      [false, true].flatMap((readableFirst) =>
+        [SESSION_HOST_ID, OTHER_SERVING_HOST_ID].map((otherHostId) => ({
+          other,
+          readableFirst,
+          otherHostId,
+        })),
+      ),
+    ),
+  )(
+    "comes to the readable one beside an unreadable live tab: other $other, readable first: $readableFirst, other served by $otherHostId",
+    ({ other, readableFirst, otherHostId }) => {
+      const tabId = openTask("record");
+      listCloudChats("published");
+      hold(tabId, LIVE_TAB, "unreadable");
+      hold(tabId, OTHER_TAB, "unknown");
+      refuse();
+      middleClick(tabId);
+      middleClick(tabId);
+      const copies = viewsOf(tabId).instanceIds.filter(
+        (id) => id !== LIVE_TAB.instanceId && id !== OTHER_TAB.instanceId,
+      );
+      expect(copies).toHaveLength(2);
+      // One pane holds the live tab, the other chat's and the two copies.
+      expect(viewsOf(tabId).instanceIds).toHaveLength(4);
+      const [readable, made] = readableFirst ? copies : [copies[1], copies[0]];
+      const empty = servedFrom(tabId, made, otherHostId);
+      renderHook(() => useNoteChatTabReading(readable, "readable"));
+      if (other === "unreadable")
+        renderHook(() => useNoteChatTabReading(empty, other));
+      expect(viewsOf(tabId).active).not.toBe(readable);
+
+      press("record", "published");
+
+      const after = viewsOf(tabId);
+      expect(after.active).toBe(readable);
+      expect(after.instanceIds).not.toContain(LIVE_TAB.instanceId);
+    },
+  );
+});
+
 describe("another person's tab at the refused chat's address", () => {
   it.each(OPENERS)(
     "gets the %s row the copy, though none is published",
@@ -873,6 +984,92 @@ describe("a refused chat published under another id than its own", () => {
     ).toEqual(
       row.reading === "readable" && row.tab === LIVE_TAB ? [] : [PUBLISHED_ID],
     );
+  });
+
+  it("counts its owner under the chat's own id once the copy opened under the other takes the press", () => {
+    const tabId = openTask("record");
+    signInViewer(OWNER_ID);
+    onTestFinished(() => {
+      useAuthStore.setState(useAuthStore.getInitialState(), true);
+    });
+    cachePublicationTargets({
+      hostId: CHAT_HOST_ID,
+      epicId: TASK_ID,
+      chatIds: [CHAT_ID],
+      viewerUserId: OWNER_ID,
+      redirected: [{ chatId: CHAT_ID, publicationChatId: PUBLISHED_ID }],
+    });
+    const listed = cloudRow(headOf("published"));
+    queryClient.setQueryData(
+      cloudChatListQueryKey({
+        hostId: SESSION_HOST_ID,
+        viewerUserId: cloudChatViewerIdSnapshot(),
+        taskId: TASK_ID,
+      }),
+      {
+        chats: [
+          { ...listed, identity: { ...listed.identity, chatId: PUBLISHED_ID } },
+        ],
+      } satisfies ListCloudChatsResponseV16,
+    );
+    // Opened under the other id itself: it names no first id.
+    hold(tabId, COPY_OF_IT, "readable");
+    hold(tabId, OTHER_TAB, "unknown");
+    const otherHostId = "another-computer";
+    hold(
+      tabId,
+      {
+        ...THEIRS_TAB,
+        instanceId: "inst-elsewhere-theirs",
+        hostId: otherHostId,
+      },
+      "unknown",
+    );
+    refuse();
+
+    press("record", "published");
+
+    const copies = Object.values(
+      useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId ??
+        {},
+    ).filter((tile) => tile?.type === "published-chat");
+    expect(copies).toHaveLength(1);
+    expect.soft(copies[0]).toMatchObject({
+      instanceId: COPY_OF_IT.instanceId,
+      chatId: PUBLISHED_ID,
+      firstChatId: CHAT_ID,
+    });
+
+    // Its owner's row under the chat's own id is gone: the tabs alone tell.
+    holdChatRecordRefs(TASK_ID, CHAT_ID, CHAT_HOST_ID, []);
+    build.pool = true;
+    const client = new FakeStreamClient(true);
+    const witness = new PoolChatServingWitness();
+    witness.setStreamClient(client, null);
+    onTestFinished(() => witness.dispose());
+    const chat = { hostId: otherHostId, epicId: TASK_ID, chatId: CHAT_ID };
+    const view = renderHook(() => useChatServing(chat), {
+      wrapper: (props: { readonly children: ReactNode }) =>
+        createElement(
+          ChatServingWitnessContext.Provider,
+          { value: witness },
+          props.children,
+        ),
+    });
+    const serving: ChatServing = {
+      ownerHostId: otherHostId,
+      state: "live",
+      catchingUp: null,
+    };
+    act(() =>
+      client.sessions[0].emit(
+        { kind: "serving", hasBinaryPayload: false, serving },
+        null,
+      ),
+    );
+
+    expect(witness.servingFor(chat)).toEqual(serving);
+    expect(view.result.current).toBeNull();
   });
 
   /** The viewer's own chat, whose computer has yet to say which id it is under. */

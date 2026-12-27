@@ -8,7 +8,6 @@ import {
 import type { HostReachabilityStatus } from "@/hooks/agent/use-host-reachability";
 import { useEpicChatRecordHead } from "@/hooks/chats/use-epic-chat-record-head";
 import { putChatInItsCopysTab } from "@/lib/canvas/tile-open/chat-open-gate";
-import { useCopyOpenedAgain } from "@/lib/canvas/tile-open/copy-opened-again";
 import { tagTabsOpenedBeforeTheirCopy } from "@/lib/canvas/tile-open/tag-tabs-opened-before-copy";
 import { makeChatOpenTileRef } from "@/lib/chats/chat-open-tile-ref";
 import {
@@ -48,6 +47,7 @@ export function usePublishedChatLiveConversion(input: {
   readonly ownerStatus: HostReachabilityStatus;
   readonly ownerRefusesStore: boolean;
   readonly ownerIsThisHost: boolean;
+  readonly openedAgain: number;
   /** A teammate's chat, and the cloud answered with its published head. */
   readonly isTeammateCloudCopy: boolean;
 }): void {
@@ -101,7 +101,7 @@ export function usePublishedChatLiveConversion(input: {
   const converts = opensLive || opensOnCloudCopy;
   const refPoolState =
     published || opensOnCloudCopy ? ownerPoolState : "legacy";
-  const openedAgain = useCopyOpenedAgain(node.instanceId);
+  const { openedAgain } = input;
   const tried = useRef<number | null>(null);
   useEffect(() => {
     if (!converts || tried.current === openedAgain) return;

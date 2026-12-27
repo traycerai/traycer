@@ -71,7 +71,10 @@ import { findOpenTileInTab } from "@/stores/epics/canvas/canvas-selectors";
 import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { setWorkspaceFileRevealTarget } from "@/stores/epics/canvas/workspace-file-reveal-store";
-import { findPaneById } from "@/stores/epics/canvas/tile-tree";
+import {
+  findPaneById,
+  findPaneHoldingTile,
+} from "@/stores/epics/canvas/tile-tree";
 import {
   isOpenableEpicNodeKind,
   makeOpenableNodeRef,
@@ -603,6 +606,7 @@ function placeResolvedCanvasTile(
   resolved: {
     readonly epicId: string;
     readonly requested: RequestedChatTile;
+    readonly selectedInstanceId: string | null;
     readonly target: EpicCanvasDropTargetData;
     readonly preview: NonNullable<EpicCanvasDropPreview>;
     /** The open-tile move's {@link TileOpenIntent.adoptHtmlVersion}. */
@@ -610,7 +614,14 @@ function placeResolvedCanvasTile(
   },
   navigateNested: NavigateNestedFocus,
 ): boolean {
-  const { epicId, requested, target, preview, adoptHtmlVersion } = resolved;
+  const {
+    epicId,
+    requested,
+    selectedInstanceId,
+    target,
+    preview,
+    adoptHtmlVersion,
+  } = resolved;
   const { node: tile } = requested;
   // A Bots list's own drop is its own (`TaskBotOrderDropTargetData.drop`).
   if (
@@ -636,7 +647,16 @@ function placeResolvedCanvasTile(
     viewTabId: string,
     placement: Exclude<ExplicitTilePlacement, { kind: "beside" }>,
   ): boolean => {
-    const existing = findOpenTileInTab(viewTabId, tile);
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[viewTabId];
+    const selectedPane =
+      selectedInstanceId === null
+        ? undefined
+        : findPaneHoldingTile(canvas?.root ?? null, selectedInstanceId);
+    if (selectedInstanceId !== null && selectedPane === undefined) return false;
+    const existing =
+      selectedPane !== undefined && selectedInstanceId !== null
+        ? { paneId: selectedPane.id, instanceId: selectedInstanceId }
+        : findOpenTileInTab(viewTabId, tile);
     if (existing !== null) {
       const canvasStore = useEpicCanvasStore.getState();
       adoptIntentHtmlVersion(
@@ -645,7 +665,7 @@ function placeResolvedCanvasTile(
         existing.instanceId,
       );
       notePersonTileOpening(existing.instanceId);
-      navigateNested(
+      const landed = navigateNested(
         epicId,
         viewTabId,
         () => {
@@ -674,7 +694,10 @@ function placeResolvedCanvasTile(
         },
         "user",
       );
-      return true;
+      return (
+        selectedInstanceId === null ||
+        landed?.tileInstanceId === existing.instanceId
+      );
     }
     openTileWithNavigation(
       {
@@ -775,17 +798,20 @@ function openDroppedTile(
 ): boolean {
   const { source, target, preview } = drop;
   // Before a tab that is already open is looked for, to be moved.
-  const tile = placeChatTile(
+  const selected = placeChatTile(
     { ...requested, tabId: source.viewTabId, fresh: false },
     (publication) => {
       openDroppedTile(drop, { ...requested, publication }, navigateNested);
     },
+    true,
   );
-  if (tile === null) return true;
+  if (selected === null) return true;
+  const { tile, selectedInstanceId, onOpened } = selected;
   const placed = placeResolvedCanvasTile(
     {
       epicId: source.epicId,
       requested: { ...requested, node: tile },
+      selectedInstanceId,
       target,
       preview,
       adoptHtmlVersion:
@@ -796,7 +822,8 @@ function openDroppedTile(
   );
   if (placed) {
     requestConnectForDroppedSimulator(source);
-    goToDroppedPlace(source, tile, source.viewTabId);
+    onOpened?.(tile.instanceId);
+    goToDroppedPlace(source, tile, selectedInstanceId, source.viewTabId);
   }
   return placed;
 }
@@ -845,7 +872,7 @@ export function commitHeaderStripDrop(
   notePersonTileOpening(tile.instanceId);
   copyEpicSidebarTabState(source.viewTabId, tabId);
   requestConnectForDroppedSimulator(source);
-  goToDroppedPlace(source, tile, tabId);
+  goToDroppedPlace(source, tile, tile.instanceId, tabId);
   return { epicId: source.epicId, tabId };
 }
 
@@ -859,10 +886,12 @@ export function commitHeaderStripDrop(
 function goToDroppedPlace(
   source: EpicCanvasDragSourceData,
   tile: EpicCanvasTileRef,
+  selectedInstanceId: string | null,
   viewTabId: string,
 ): void {
-  const open = findOpenTileInTab(viewTabId, tile);
-  if (open === null) return;
+  const instanceId =
+    selectedInstanceId ?? findOpenTileInTab(viewTabId, tile)?.instanceId;
+  if (instanceId === undefined) return;
   if (source.kind === WORKSPACE_FILE_DND_TYPE && source.reveal) {
     const { line, col } = source.reveal;
     setWorkspaceFileRevealTarget(viewTabId, tile.id, line, col);
@@ -874,7 +903,7 @@ function goToDroppedPlace(
   ) {
     useChatTranscriptJumpStore
       .getState()
-      .requestTileJump(tile.hostId, tile.id, open.instanceId, source.jump);
+      .requestTileJump(tile.hostId, tile.id, instanceId, source.jump);
   }
 }
 

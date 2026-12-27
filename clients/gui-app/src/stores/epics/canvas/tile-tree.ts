@@ -264,6 +264,16 @@ export function collectPanes(
   return root.children.flatMap((child) => collectPanes(child));
 }
 
+/** The pane whose tab list holds this exact tile instance. */
+export function findPaneHoldingTile(
+  root: TileLayoutNode | null,
+  instanceId: string,
+): TilePane | undefined {
+  return collectPanes(root).find(({ tabInstanceIds }) =>
+    tabInstanceIds.includes(instanceId),
+  );
+}
+
 /** The first pane stamped with `role`, in tree order. */
 export function findPaneByRole(
   root: TileLayoutNode | null,

@@ -6,6 +6,7 @@ import {
 } from "@/lib/canvas/tile-open/open-tile";
 import {
   placeChatTile,
+  type ChatTileToOpen,
   taskChatPlaceNow,
 } from "@/lib/canvas/tile-open/chat-open-gate";
 import {
@@ -32,7 +33,11 @@ import {
   type ChatTranscriptJumpTarget,
 } from "@/stores/chats/chat-transcript-jump-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { collectPanes, findPaneByRole } from "@/stores/epics/canvas/tile-tree";
+import {
+  collectPanes,
+  findPaneByRole,
+  findPaneHoldingTile,
+} from "@/stores/epics/canvas/tile-tree";
 import { readEpicTabInTopLevelSplit } from "@/stores/tabs/tab-split-mode";
 import {
   isPublishedChatTileRef,
@@ -245,7 +250,7 @@ function tileToPlace(
   tabId: string,
   tile: RequestedTile,
   reopen: (tile: RequestedChatTile) => void,
-): EpicCanvasTileRef | null {
+): ChatTileToOpen | null {
   dropWaitingChatOpen(tabId);
   const requested = {
     ...tile,
@@ -255,6 +260,7 @@ function tileToPlace(
   return placeChatTile(
     { ...requested, tabId, fresh: false },
     (publication: ChatPublication) => reopen({ ...requested, publication }),
+    true,
   );
 }
 
@@ -308,9 +314,9 @@ function openInSidePaneOf(header: TaskHeaderTab, tile: RequestedTile): void {
     const placed = tileToPlace(taskId, tabId, tile, (answered) =>
       openInSidePaneOf(header, answered),
     );
-    return placed === null
-      ? null
-      : store.prepareOpenSidePaneTileFocusTarget(tabId, placed);
+    return placeInTaskPane(tabId, placed, (node) =>
+      store.prepareOpenSidePaneTileFocusTarget(tabId, node),
+    );
   };
   const navigate = readNestedFocusNavigation();
   if (navigate === null) {
@@ -366,9 +372,9 @@ function openInBotsPaneOnLeftOf(
     const placed = tileToPlace(taskId, tabId, tile, (answered) =>
       openInBotsPaneOnLeftOf(header, answered),
     );
-    return placed === null
-      ? null
-      : store.prepareOpenBotsPaneTileFocusTarget(tabId, placed);
+    return placeInTaskPane(tabId, placed, (node) =>
+      store.prepareOpenBotsPaneTileFocusTarget(tabId, node),
+    );
   };
   const navigate = readNestedFocusNavigation();
   if (navigate === null) {
@@ -376,6 +382,35 @@ function openInBotsPaneOnLeftOf(
     return;
   }
   navigate(taskId, tabId, prepare, "user");
+}
+
+/** A selected tab already has a pane. Keep its instance through focus. */
+function placeInTaskPane(
+  tabId: string,
+  selected: ChatTileToOpen | null,
+  place: (tile: EpicCanvasTileRef) => NestedFocusTarget | null,
+): NestedFocusTarget | null {
+  if (selected === null) return null;
+  const { selectedInstanceId } = selected;
+  let target: NestedFocusTarget | null;
+  if (selectedInstanceId === null) {
+    target = place(selected.tile);
+  } else {
+    const store = useEpicCanvasStore.getState();
+    const pane = findPaneHoldingTile(
+      store.canvasByTabId[tabId]?.root ?? null,
+      selectedInstanceId,
+    );
+    if (pane === undefined) return null;
+    target = store.prepareSetActiveTileTabFocusTarget(
+      tabId,
+      pane.id,
+      selectedInstanceId,
+    );
+  }
+  if (target?.tileInstanceId !== undefined)
+    selected.onOpened?.(target.tileInstanceId);
+  return target;
 }
 
 /**

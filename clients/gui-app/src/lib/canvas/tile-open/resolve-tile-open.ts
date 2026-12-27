@@ -15,6 +15,7 @@ import {
   collectPanes,
   findFixedPane,
   findPaneById,
+  findPaneHoldingTile,
   removePaneFromTree,
 } from "@/stores/epics/canvas/tile-tree";
 import type { TilePane } from "@/stores/epics/canvas/tile-tree";
@@ -401,22 +402,26 @@ function resolveDedupeHit(args: {
   readonly mode: TileOpenMode;
   readonly mobileSlots: MobileTileOpenSlots | null;
   readonly tabId: string;
+  readonly selectedInstanceId: string | null;
 }): TileOpenPlan | null {
-  const { intent, canvas, mode, mobileSlots, tabId } = args;
-  const existing = openTileHit(intent, canvas);
-  if (existing === null) return null;
+  const { intent, canvas, mode, mobileSlots, tabId, selectedInstanceId } = args;
+  const existing =
+    selectedInstanceId === null ? openTileHit(intent, canvas) : null;
+  const instanceId = selectedInstanceId ?? existing?.instanceId;
+  if (instanceId === undefined) return null;
+  const pane = existing?.pane ?? findPaneHoldingTile(canvas.root, instanceId);
+  if (pane === undefined) return { kind: "noop" };
   // A background open of an already-open tile changes nothing at all: it
   // must not pull focus to the existing instance.
   if (mode === "background") return { kind: "noop" };
-  const slotted = resolveMobileSlotHit(mobileSlots, existing.instanceId, tabId);
+  const slotted = resolveMobileSlotHit(mobileSlots, instanceId, tabId);
   if (slotted !== null) return slotted;
   return {
     kind: "focus-existing",
     tabId,
-    paneId: existing.pane.id,
-    instanceId: existing.instanceId,
-    promote:
-      mode !== "preview" && existing.pane.previewTabId === existing.instanceId,
+    paneId: pane.id,
+    instanceId,
+    promote: mode !== "preview" && pane.previewTabId === instanceId,
   };
 }
 
@@ -426,6 +431,7 @@ export function resolveTileOpen(input: {
   readonly canvas: EpicCanvasState;
   readonly resolveTargetTabForEpic: (epicId: string) => string;
   readonly singleTileViewport: boolean;
+  readonly selectedInstanceId?: string | null;
   /** `null` unless the phone shell has room for two tiles. */
   readonly mobileSlots: MobileTileOpenSlots | null;
 }): TileOpenPlan {
@@ -458,6 +464,7 @@ export function resolveTileOpen(input: {
     mode,
     mobileSlots,
     tabId,
+    selectedInstanceId: input.selectedInstanceId ?? null,
   });
   if (hit !== null) return hit;
 

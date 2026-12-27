@@ -189,6 +189,7 @@ import {
 import {
   collectPanes,
   findPaneById,
+  findPaneHoldingTile,
   paneRemovalDissolveHandoffTargets,
   replacePane,
   resolveActivePaneTab,
@@ -202,6 +203,7 @@ import {
   isOpenableEpicNodeKind,
   makeOpenableNodeRef,
   type ChatTabTileRef,
+  type EpicArtifactRef,
   type EdgeDropPosition,
   type EpicCanvasTileRef,
   type MobileSecondaryTile,
@@ -1038,6 +1040,12 @@ export interface EpicCanvasStore {
    * as `copy` names it: it may have been opened before that was known.
    */
   nameCopysFirstChat: (tabId: string, copy: PublishedChatTileRef) => void;
+  /** Retires the refusal-only live tab in favor of the copy that was opened. */
+  replaceLiveTabWithOpenCopy: (
+    tabId: string,
+    live: EpicArtifactRef,
+    copyInstanceId: string,
+  ) => void;
   /**
    * Swap an open artifact tile (for example a file taken over by a page) in
    * place for its live successor without stealing focus from another active
@@ -1783,6 +1791,23 @@ function updateTabCanvas(
   };
 }
 
+/** A replacement already on the canvas stays under its selected instance. */
+function closeLiveTabForCopy(
+  canvas: EpicCanvasState,
+  paneId: string,
+  instanceId: string,
+  copyInstanceId: string,
+): EpicCanvasState {
+  const pane = findPaneById(canvas.root, paneId);
+  const copyPane = findPaneHoldingTile(canvas.root, copyInstanceId);
+  if (pane === null || pane.fixed === true || copyPane === undefined)
+    return canvas;
+  const closed = closeTileTab(canvas, paneId, instanceId);
+  return canvas.activePaneId === paneId && pane.activeTabId === instanceId
+    ? setActiveTileTabCanvas(closed, copyPane.id, copyInstanceId)
+    : closed;
+}
+
 /**
  * The phone's second slots once `removedInstanceId` has given way to
  * `liveRef` on `canvas`: a slot that named it names the tile that took over,
@@ -1796,6 +1821,7 @@ function secondaryTilesAfterReplace(
     readonly tabId: string;
     readonly removedInstanceId: string;
     readonly liveRef: EpicCanvasTileRef;
+    readonly openCopyInstanceId?: string;
   },
 ): EpicCanvasStore["mobileSecondaryTileByTabId"] {
   const slots = state.mobileSecondaryTileByTabId;
@@ -1806,9 +1832,10 @@ function secondaryTilesAfterReplace(
     canvas.tilesByInstanceId[replaced.removedInstanceId] !== undefined
   )
     return slots;
-  const survivor = findPaneTabForRef(canvas, replaced.liveRef);
-  if (survivor === null) return slots;
-  const { instanceId } = survivor;
+  const instanceId =
+    replaced.openCopyInstanceId ??
+    findPaneTabForRef(canvas, replaced.liveRef)?.instanceId;
+  if (instanceId === undefined) return slots;
   const wasOpen =
     state.canvasByTabId[replaced.tabId]?.tilesByInstanceId[instanceId] !==
     undefined;
@@ -2219,8 +2246,9 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         readonly paneId: string;
         readonly instanceId: string;
         readonly node: EpicCanvasTileRef;
+        readonly openCopyInstanceId?: string;
       }): void => {
-        const { tabId, paneId, instanceId, node } = swap;
+        const { tabId, paneId, instanceId, node, openCopyInstanceId } = swap;
         // The dedup path of `replaceTab` CLOSES the tab rather than swapping
         // it; if it was its pane's only one, that pane goes and can dissolve
         // its parent group, remounting a sibling's painted chat. Predict it
@@ -2232,7 +2260,8 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           pane !== null &&
           pane.tabInstanceIds.length === 1 &&
           pane.tabInstanceIds[0] === instanceId &&
-          findPaneTabForRefExcept(before, node, instanceId) !== null
+          (openCopyInstanceId !== undefined ||
+            findPaneTabForRefExcept(before, node, instanceId) !== null)
         ) {
           flushChatTabViewportHandoff(
             paneRemovalDissolveHandoffTargets(before.root, paneId),
@@ -2240,7 +2269,14 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         }
         set((state) => {
           const updated = updateTabCanvas(state, tabId, (canvas) =>
-            replaceTab(canvas, paneId, instanceId, node),
+            openCopyInstanceId === undefined
+              ? replaceTab(canvas, paneId, instanceId, node)
+              : closeLiveTabForCopy(
+                  canvas,
+                  paneId,
+                  instanceId,
+                  openCopyInstanceId,
+                ),
           );
           if (updated === state) return state;
           // The one tile this removes must not come back: keep the
@@ -2250,7 +2286,14 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
             mobileSecondaryTileByTabId: secondaryTilesAfterReplace(
               state,
               updated.canvasByTabId?.[tabId],
-              { tabId, removedInstanceId: instanceId, liveRef: node },
+              {
+                tabId,
+                removedInstanceId: instanceId,
+                liveRef: node,
+                ...(openCopyInstanceId === undefined
+                  ? {}
+                  : { openCopyInstanceId }),
+              },
             ),
             closedTilePayloadsByTabId: state.closedTilePayloadsByTabId,
           };
@@ -4025,6 +4068,26 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
             get().canvasByTabId[tabId]?.tilesByInstanceId[instanceId];
           if (held !== copy || !isIssuedCopyReplacement(replacement)) return;
           swapTile({ tabId, paneId, instanceId, node });
+        },
+
+        replaceLiveTabWithOpenCopy: (tabId, live, copyInstanceId) => {
+          const canvas = get().canvasByTabId[tabId];
+          const copy = canvas?.tilesByInstanceId[copyInstanceId];
+          if (
+            canvas?.tilesByInstanceId[live.instanceId] !== live ||
+            copy === undefined ||
+            !isPublishedChatTileRef(copy)
+          )
+            return;
+          const pane = findPaneHoldingTile(canvas.root, live.instanceId);
+          if (pane === undefined || pane.fixed === true) return;
+          swapTile({
+            tabId,
+            paneId: pane.id,
+            instanceId: live.instanceId,
+            node: copy,
+            openCopyInstanceId: copyInstanceId,
+          });
         },
 
         nameCopysFirstChat: (tabId, copy) => {

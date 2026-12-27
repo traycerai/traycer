@@ -23,7 +23,8 @@ export function readChatTabReading(instanceId: string): ChatTabReading {
 
 /**
  * Notes what the tab `instanceId` has to read. `null` leaves what was found
- * before: nothing new is known, or another view of the same tab says it.
+ * before because another view of the same tab owns the note. A read whose
+ * result is pending or failed reports `unknown`.
  */
 export function useNoteChatTabReading(
   instanceId: string,

@@ -31,6 +31,7 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
@@ -117,6 +118,7 @@ import {
   type PublishedCopyRefresh,
 } from "@/components/epic-canvas/renderers/published-chat-lock-reason";
 import { useHostRefusesEpicStore } from "@/hooks/chats/use-host-refuses-epic-store";
+import { useCopyOpenedAgain } from "@/lib/canvas/tile-open/copy-opened-again";
 import { usePublishedChatLiveConversion } from "@/hooks/chats/use-published-chat-live-conversion";
 import {
   useChatOwnerCopyFacts,
@@ -862,28 +864,38 @@ function usePublishedCopyLoad(
   };
 }
 
-/**
- * Notes a copy's tab that found no copy to show. The chat view says it of a
- * copy it draws, and a read that is pending or failed finds nothing out.
- */
-function useNoteMissingCopy(
-  instanceId: string,
-  copy: {
-    readonly readEnded: boolean;
-    readonly reader: PublishedChatSessionHandle | null;
-    readonly refused: boolean;
-    readonly replicaFailure: HostRpcError | null;
-  },
-): void {
-  const missing =
-    copy.readEnded &&
-    copy.reader === null &&
-    copy.refused &&
-    copy.replicaFailure === null;
-  useNoteChatTabReading(
-    use(SubstitutedChatOccurrenceContext) ?? instanceId,
-    missing ? "unreadable" : null,
-  );
+/** A missing copy can be asked for again, while a drawn reader owns its note. */
+function useCopyReading(copy: {
+  readonly instanceId: string;
+  readonly reader: PublishedChatSessionHandle | null;
+  readonly readEnded: boolean;
+  readonly state: CloudChatTranscriptState["kind"];
+  readonly replicaFailure: HostRpcError | null;
+  readonly deliberateOpens: number;
+  readonly refresh: () => void;
+}): void {
+  const {
+    instanceId,
+    reader,
+    readEnded,
+    state,
+    replicaFailure,
+    deliberateOpens,
+    refresh,
+  } = copy;
+  const occurrence = use(SubstitutedChatOccurrenceContext) ?? instanceId;
+  const missing = readEnded && state === "refused" && replicaFailure === null;
+  const reading = missing ? "unreadable" : "unknown";
+  useNoteChatTabReading(occurrence, reader === null ? reading : null);
+  const canRetry =
+    reader === null &&
+    (missing || state === "failed" || replicaFailure !== null);
+  const seenOpen = useRef(deliberateOpens);
+  useEffect(() => {
+    if (seenOpen.current === deliberateOpens) return;
+    seenOpen.current = deliberateOpens;
+    if (canRetry) refresh();
+  }, [canRetry, deliberateOpens, refresh]);
 }
 
 type CopyReaderProps = PublishedChatTileProps & {
@@ -911,6 +923,7 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
   });
   const { retryId: activeRetryId, refreshRead: refreshPublishedRead } =
     useCopyRefresh(props.retryId);
+  const openedAgain = useCopyOpenedAgain(node.instanceId);
   const qualified = use(QualifiedPublishedCopyContext);
   const reportCloneListing = use(PublishedCloneListingContext);
   // The TAB's client, not the app's. The ref records which host was chosen to
@@ -973,6 +986,7 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
     ownerStatus: owner.reachability.status,
     ownerRefusesStore: owner.lockFacts.ownerRefusesStore,
     ownerIsThisHost: owner.lockFacts.ownerIsThisHost,
+    openedAgain: openedAgain.opened,
     isTeammateCloudCopy:
       owner.isTeammates &&
       matchingCloudChat !== null &&
@@ -986,7 +1000,7 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
     replicaHandle,
   } = useQualifiedReplicaCopy(node, props.epicId, {
     cloudUnpublished,
-    retryId: props.retryId,
+    retryId: activeRetryId,
   });
   useLayoutEffect(() => {
     if (reportCloneListing === null) return;
@@ -1030,11 +1044,14 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
     cloudUnpublished,
     replicaQuery,
   );
-  useNoteMissingCopy(node.instanceId, {
-    readEnded: boundedLoad.kind === "ready",
+  useCopyReading({
+    instanceId: node.instanceId,
     reader,
-    refused: state.kind === "refused",
+    readEnded: boundedLoad.kind === "ready",
+    state: state.kind,
     replicaFailure,
+    deliberateOpens: openedAgain.deliberate,
+    refresh: refreshPublishedRead,
   });
 
   if (cloudMismatch || replicaMismatch) {

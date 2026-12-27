@@ -250,7 +250,12 @@ function placeRefused(
           .map((tab) => tab.tile)
           .filter((tile) => reads(tile) === "unreadable");
   if (copy !== null)
-    return { kind: "open-copy", tile: copy, takes: [], takesLive };
+    return {
+      kind: "open-copy",
+      tile: copyOf(chat, copy),
+      takes: [],
+      takesLive,
+    };
   const tile = newCopyOf(chat, ownerUserId, { live, readingHostId });
   return {
     kind: "new-copy",

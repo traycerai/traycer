@@ -47,7 +47,6 @@ import {
   isBrowserSessionTileRef,
   isChatTabTileRef,
   type EpicCanvasState,
-  type EpicCanvasTileRef,
 } from "@/stores/epics/canvas/types";
 import type {
   ExplicitTilePlacement,
@@ -59,6 +58,7 @@ import type { MobileTileOpenTarget } from "./mobile-tile-open-target-context";
 import {
   otherOwnersTabAt,
   placeChatTile,
+  type ChatTileToOpen,
 } from "@/lib/canvas/tile-open/chat-open-gate";
 import { dropWaitingChatOpen } from "@/lib/canvas/tile-open/chat-open-wait";
 import type { ChatPublication } from "@/lib/chats/chat-publication";
@@ -159,7 +159,7 @@ export function openTileWithNavigation(
   options: OpenTileOptions,
 ): NestedFocusTarget | null {
   return intent.addressAuthority === undefined
-    ? openTileThrough(intent, navigateNested, options, executeTileOpen)
+    ? openTileThrough(intent, navigateNested, options, null)
     : openTileReportingPlacement(intent, navigateNested, options).target;
 }
 
@@ -179,10 +179,13 @@ export function openTileReportingPlacement(
   if (intent.addressAuthority?.isCurrent() === false) {
     return { target: null, placement: TILE_AUTHORITY_REFUSED };
   }
-  const target = openTileThrough(intent, navigateNested, options, (args) =>
-    executeTileOpenReportingPlacement(args, (reported) => {
+  const target = openTileThrough(
+    intent,
+    navigateNested,
+    options,
+    (reported) => {
       placement = reported;
-    }),
+    },
   );
   return {
     target,
@@ -226,13 +229,15 @@ export function openTileExistingInstanceId(
  * the open waits, to be run again by `reopen` ({@link placeChatTile}).
  */
 function tileToPlace(
-  epicId: string | null,
-  tabId: string,
+  header: { readonly epicId: string | null; readonly tabId: string },
   intent: TileOpenIntent,
   reopen: (publication: ChatPublication) => void,
-): EpicCanvasTileRef | null {
+  deliberate: boolean,
+): ChatTileToOpen | null {
+  const { epicId, tabId } = header;
   const { node, addressOwnerUserId } = intent;
-  if (epicId === null || !isChatTabTileRef(node)) return node;
+  const unchanged = { tile: node, selectedInstanceId: null, onOpened: null };
+  if (epicId === null || !isChatTabTileRef(node)) return unchanged;
   const fresh = !intent.dedupe || intent.modifiers?.middle === true;
   if (!fresh && intent.asksCopy !== true) {
     dedupeStaleMovedChatBeforeOpen({ queryClient, epicId, tabId, node });
@@ -243,8 +248,8 @@ function tileToPlace(
     addressOwnerUserId !== undefined &&
     otherOwnersTabAt(tabId, node, addressOwnerUserId)
   )
-    return node;
-  return placeChatTile({ ...intent, tabId, fresh }, reopen);
+    return unchanged;
+  return placeChatTile({ ...intent, tabId, fresh }, reopen, deliberate);
 }
 
 /** `null` for a pane that closed while the open waited for an answer. */
@@ -266,7 +271,7 @@ function openTileThrough(
   asked: TileOpenIntent,
   navigateNested: NavigateNestedFocus,
   options: OpenTileOptions,
-  execute: (args: ExecuteTileOpenArgs) => NestedFocusTarget | null,
+  report: ((placement: TilePlacement) => void) | null,
 ): NestedFocusTarget | null {
   if (opensPendingMove(asked)) return null;
   // Resolve the header tab FIRST: for an `{ epicId }` target this can create
@@ -285,16 +290,21 @@ function openTileThrough(
     chatOwnerUserId: asked.chatOwnerUserId ?? null,
     placement: placementStillThere(tabId, asked),
   };
-  const node = tileToPlace(epicId, tabId, requested, (publication) => {
-    openTileThrough(
-      { ...requested, publication, target: { tabId } },
-      navigateNested,
-      options,
-      execute,
-    );
-  });
-  if (node === null) return null;
-  const intent = { ...requested, node };
+  const selected = tileToPlace(
+    { epicId, tabId },
+    requested,
+    (publication) => {
+      openTileThrough(
+        { ...requested, publication, target: { tabId } },
+        navigateNested,
+        options,
+        report,
+      );
+    },
+    options.provenance === "user",
+  );
+  if (selected === null) return null;
+  const intent = { ...requested, node: selected.tile };
   // Recorded here rather than inside the executor because THIS is the seam a
   // request comes through - the executor also runs for placements that reuse
   // a tile, and the fact being recorded is that something asked for this tile
@@ -315,10 +325,11 @@ function openTileThrough(
     // into a single pane, so opens never create intra-task splits there either.
     singleTileViewport: isSingleTileCanvas(tabId),
     mobileSlots: mobileSlotsForOpen(canvas, tabId, options.mobileTarget),
+    selectedInstanceId: selected.selectedInstanceId,
   });
   if (intent.addressAuthority === undefined) markExistingOpenRequested(plan);
   releaseFloatClaimedByCanvas(intent, epicId);
-  const target = execute({
+  const args: ExecuteTileOpenArgs = {
     plan,
     node: intent.node,
     source: intent.source,
@@ -329,13 +340,28 @@ function openTileThrough(
     provenance: options.provenance,
     adoptHtmlVersion: intent.adoptHtmlVersion === true,
     addressAuthority: intent.addressAuthority,
-  });
+  };
+  const target = executeOpenWithSelection(args, selected.onOpened, report);
   // And again on the id it landed under: into a pane, the canvas mints one of
   // its own, because a row's ref outlives one open.
   if (target?.tileInstanceId !== undefined) {
     markTileOpenRequested(target.tileInstanceId);
   }
   return target;
+}
+
+/** A copy can take over other tabs only after the executor opens it. */
+function executeOpenWithSelection(
+  args: ExecuteTileOpenArgs,
+  onOpened: ChatTileToOpen["onOpened"],
+  report: ((placement: TilePlacement) => void) | null,
+): NestedFocusTarget | null {
+  if (report === null && onOpened === null) return executeTileOpen(args);
+  return executeTileOpenReportingPlacement(args, (placement) => {
+    if (placement.kind === "created" || placement.kind === "focused-existing")
+      onOpened?.(placement.instanceId);
+    report?.(placement);
+  });
 }
 
 /** Ordinary focus wakes its existing instance. Address opens wait for validation. */

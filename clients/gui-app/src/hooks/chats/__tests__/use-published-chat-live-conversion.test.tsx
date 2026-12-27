@@ -79,6 +79,7 @@ function tabsAfterRender(
       ownerStatus: "unreachable",
       ownerRefusesStore: input.ownerRefusesStore,
       ownerIsThisHost: false,
+      openedAgain: 0,
       isTeammateCloudCopy: input.isTeammateCloudCopy,
     }),
   );
@@ -302,6 +303,7 @@ describe("usePublishedChatLiveConversion while the owner's computer is away", ()
               ownerStatus,
               ownerRefusesStore: false,
               ownerIsThisHost: false,
+              openedAgain: 0,
               isTeammateCloudCopy,
             }),
           {

@@ -68,6 +68,7 @@ import {
   cloudChatListQueryKey,
   cloudChatViewerIdSnapshot,
 } from "@/lib/chats/cloud-chat-list-cache";
+import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import {
   recordHostOlderThanDataRefusal,
   resetHostOlderThanDataRefusalsForTests,
@@ -1794,6 +1795,36 @@ describe("TabGroupView with the live and published chat renderers", () => {
       },
     );
 
+    it("reads again at a press once a copy that found none is published, and not for a copy that can be read", async () => {
+      mockUseChatReplicaRead.mockReturnValue(replicaAbsent());
+      const headSha256 = fixtureState.cloudResolverFixture?.summary.headSha256;
+      if (headSha256 === undefined)
+        throw new Error("expected the published chat");
+      const copy = await openRefusedCopy("u-1", "holds none");
+      expect(
+        await screen.findByText("Not published yet", { exact: false }),
+      ).not.toBeNull();
+      expect(cloudResolverRequests).toHaveLength(1);
+      // Published since, with no record head to say so to the open tab.
+      fixtureState.cloudResolverDeferred = null;
+      listChat(headSha256);
+      await advanceLegendListTime(0);
+      expect(cloudResolverRequests).toHaveLength(1);
+
+      await pressRow();
+
+      expect(tabs()).toMatchObject([
+        { type: "published-chat", instanceId: copy.instanceId },
+      ]);
+      expect(await screen.findByText("here is the change")).not.toBeNull();
+      expect(cloudResolverRequests).toHaveLength(2);
+
+      await pressRow();
+
+      expect(tabs()).toMatchObject([{ instanceId: copy.instanceId }]);
+      expect(cloudResolverRequests).toHaveLength(2);
+    });
+
     it.each([
       {
         read: "got no answer",
@@ -1801,19 +1832,41 @@ describe("TabGroupView with the live and published chat renderers", () => {
         wait: true,
       },
       { read: "is still out", replica: replicaNotFetched(), wait: false },
-    ])("opens the live tab beside a copy whose read $read", async (row) => {
-      mockUseChatReplicaRead.mockReturnValue(row.replica);
-      const copy = await openRefusedCopy("u-1", "holds none");
-      if (row.wait) await advanceLegendListTime(TILE_CONTENT_BUDGET_MS);
-      expect(screen.queryByText("Not published yet")).toBeNull();
+    ])(
+      "opens the live tab beside a copy that found none and whose next read $read",
+      async (row) => {
+        mockUseChatReplicaRead.mockReturnValue(replicaAbsent());
+        const copy = await openRefusedCopy("u-1", "holds none");
+        expect(
+          await screen.findByText("Not published yet", { exact: false }),
+        ).not.toBeNull();
+        expect(cloudResolverRequests).toHaveLength(1);
+        mockUseChatReplicaRead.mockReturnValue(row.replica);
+        // A new record head starts the next read.
+        act(() =>
+          canvas.session.store.setState({
+            chatRecordHeads: {
+              [chatRecordKey("u-1", OWNER_NODE.hostId, OWNER_NODE.id)]: {
+                headSha256: "b".repeat(64),
+                throughRecordSeq: 2,
+                publishedAt: 3,
+              },
+            },
+          }),
+        );
+        await advanceLegendListTime(0);
+        if (row.wait) await advanceLegendListTime(TILE_CONTENT_BUDGET_MS);
+        expect(cloudResolverRequests).toHaveLength(2);
+        expect(screen.queryByText("Not published yet")).toBeNull();
 
-      await pressRow();
+        await pressRow();
 
-      expect(tabs()).toMatchObject([
-        copy,
-        { type: "chat", id: OWNER_NODE.id, hostId: OWNER_NODE.hostId },
-      ]);
-    });
+        expect(tabs()).toMatchObject([
+          copy,
+          { type: "chat", id: OWNER_NODE.id, hostId: OWNER_NODE.hostId },
+        ]);
+      },
+    );
 
     it("keeps a readable copy beside its loaded live tab when another chat tab makes the canvas look again", async () => {
       const loaded = poolWindowSnapshot(

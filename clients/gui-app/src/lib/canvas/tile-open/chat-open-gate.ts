@@ -33,7 +33,10 @@ import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { readChatTabReading } from "@/stores/chats/chat-tab-reading";
 import { findPaneTabForRef } from "@/stores/epics/canvas/actions";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { collectPanes, type TilePane } from "@/stores/epics/canvas/tile-tree";
+import {
+  findPaneHoldingTile,
+  type TilePane,
+} from "@/stores/epics/canvas/tile-tree";
 import {
   isPublishedChatTileRef,
   type EpicArtifactRef,
@@ -54,38 +57,66 @@ type ChatOpening = RequestedTile & {
 /** A placement that is an answer: nobody is asked for it. */
 type KnownChatPlacement = Exclude<ChatPlacement, { kind: "ask-first" }>;
 
+export interface ChatTileToOpen {
+  readonly tile: EpicCanvasTileRef;
+  /** An existing tab picked by the chat placement. Only this instance can take the open. */
+  readonly selectedInstanceId: string | null;
+  /** Runs after the selected copy was actually opened. */
+  readonly onOpened: ((instanceId: string) => void) | null;
+}
+
 /**
- * Puts the open in order and gives the tile it opens: {@link placeChat}'s
- * answer, once the copies that give it their tab have done so. Every open of a
- * chat goes through here before the canvas looks for a tab that is already
- * open. Anything that is no chat opens as it is.
- *
- * `null` while the chat's computer is asked which id its copy is under:
- * nothing opens until then, and `reopen` runs the open again with the answer,
- * unless the person opens something else in the header tab first.
+ * Puts the open in order, keeping the instance that {@link placeChat} picked.
+ * A copy can take the place of live tabs only once that copy was opened.
+ * `null` while the chat's computer is asked which id its copy is under.
  */
 export function placeChatTile(
   opening: ChatOpening,
   reopen: (publication: ChatPublication) => void,
-): EpicCanvasTileRef | null {
+  deliberate: boolean,
+): ChatTileToOpen | null {
   const { tabId, node } = opening;
   const asked = chatInTab(opening);
-  if (isPublishedChatTileRef(node)) noteCopyOpenedAgain(node.instanceId);
-  if (tabId === null || asked === null) return node;
+  if (tabId === null || asked === null) {
+    return {
+      tile: node,
+      selectedInstanceId: null,
+      onOpened: isPublishedChatTileRef(node)
+        ? (instanceId) => noteCopyOpenedAgain(instanceId, deliberate)
+        : null,
+    };
+  }
   const { chat, question } = asked;
   const placement = placeChat(chat, question);
   if (placement.kind === "ask-first") {
     waitForPublication(tabId, chat, reopen);
     return null;
   }
-  if (placement.kind === "open-copy") {
-    noteCopyOpenedAgain(placement.tile.instanceId);
-    useEpicCanvasStore.getState().nameCopysFirstChat(tabId, placement.tile);
-  }
   for (const replacement of placement.takes) giveCopysTab(tabId, replacement);
-  if (placement.kind === "open-copy" || placement.kind === "new-copy")
+  if (placement.kind === "open-copy") {
+    const { tile, takesLive } = placement;
+    return {
+      tile,
+      selectedInstanceId: tile.instanceId,
+      onOpened: (instanceId) => {
+        if (instanceId !== tile.instanceId) return;
+        const store = useEpicCanvasStore.getState();
+        store.nameCopysFirstChat(tabId, tile);
+        for (const live of takesLive) {
+          store.replaceLiveTabWithOpenCopy(tabId, live, tile.instanceId);
+        }
+        noteCopyOpenedAgain(tile.instanceId, deliberate);
+      },
+    };
+  }
+  if (placement.kind === "new-copy")
     giveLiveTabsTo(tabId, placement.tile, placement.takesLive);
-  return placement.tile;
+  return {
+    tile: placement.tile,
+    selectedInstanceId:
+      placement.kind === "open" ? placement.tile.instanceId : null,
+    onOpened: null,
+  };
 }
 
 /**
@@ -147,8 +178,13 @@ export function chatOpensOnTab(
   const canvas =
     opening.tabId === null ? undefined : canvasByTabId[opening.tabId];
   if (canvas === undefined) return false;
-  const tile = chatPlaceNow(opening)?.tile ?? opening.node;
-  return findPaneTabForRef(canvas, tile)?.instanceId === instanceId;
+  const placement = chatPlaceNow(opening);
+  if (placement?.kind === "open" || placement?.kind === "open-copy")
+    return placement.tile.instanceId === instanceId;
+  return (
+    findPaneTabForRef(canvas, placement?.tile ?? opening.node)?.instanceId ===
+    instanceId
+  );
 }
 
 /**
@@ -212,9 +248,7 @@ function giveLiveTabsTo(
 
 function paneOf(tabId: string, instanceId: string): TilePane | undefined {
   const { canvasByTabId } = useEpicCanvasStore.getState();
-  return collectPanes(canvasByTabId[tabId]?.root ?? null).find(
-    ({ tabInstanceIds }) => tabInstanceIds.includes(instanceId),
-  );
+  return findPaneHoldingTile(canvasByTabId[tabId]?.root ?? null, instanceId);
 }
 
 /**
