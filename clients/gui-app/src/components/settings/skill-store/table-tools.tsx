@@ -1,4 +1,4 @@
-import type { ReactNode, Ref } from "react";
+import type { CSSProperties, ReactNode, Ref } from "react";
 import { Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -12,8 +12,8 @@ export function TableToolbar(props: {
   readonly children: ReactNode;
 }): ReactNode {
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-2">
-      {props.children}
+    <div className="@container/toolbar min-w-0">
+      <div className="flex flex-wrap items-center gap-2">{props.children}</div>
     </div>
   );
 }
@@ -22,13 +22,23 @@ export function TableSearch(props: {
   readonly field: Ref<HTMLInputElement>;
   /** "Search skills". */
   readonly label: string;
+  /** The most that all after it on its line can take, gaps included, in rem. */
+  readonly beside: number;
   readonly value: string;
   readonly onChange: (value: string) => void;
 }): ReactNode {
-  const { field, label, value, onChange } = props;
+  const { field, label, beside, value, onChange } = props;
   return (
-    // It gives way first, so that the line over a table stays one line.
-    <InputGroup className="h-7 w-full sm:w-auto sm:max-w-60 sm:min-w-36 sm:flex-1 sm:basis-36">
+    // By the page's width alone: what is beside it changes as one types, and
+    // would push it and all after it to and fro.
+    <InputGroup
+      className="h-7 w-full sm:w-(--search-width) sm:shrink-0"
+      style={
+        {
+          "--search-width": `clamp(7rem, 100cqw - ${String(beside)}rem, 15rem)`,
+        } as CSSProperties
+      }
+    >
       <InputGroupAddon align="inline-start">
         <Search className="size-3.5" aria-hidden />
       </InputGroupAddon>

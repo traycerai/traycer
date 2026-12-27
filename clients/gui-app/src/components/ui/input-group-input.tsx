@@ -17,7 +17,8 @@ function InputGroupInput({
       data-slot="input-group-control"
       variant="bare"
       size={size ?? "sm"}
-      className={cn("flex-1", className)}
+      // A placeholder that does not fit ends in dots, not within a letter.
+      className={cn("flex-1 placeholder-shown:text-ellipsis", className)}
       {...props}
     />
   );
