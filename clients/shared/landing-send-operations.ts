@@ -102,6 +102,30 @@ function draftSubmissionContent(node: JsonContent): JsonContent {
     : { ...node, content: node.content.map(draftSubmissionContent) };
 }
 
+const sendJournalSchema = z.strictObject({
+  seq: z.number().int().nonnegative(),
+  token: z.string().min(1).max(4096),
+});
+
+const liveChatSendSchema = z.strictObject({
+  /** Serialized wire submission and the separate editable recovery copy. */
+  payload: z.string().min(1),
+  deadlineAt: z.number().int().positive(),
+  journal: sendJournalSchema.nullable(),
+  source: draftTakeSourceSchema.optional(),
+});
+
+export interface LiveChatSend {
+  readonly messageId: string;
+  readonly clientActionId: string;
+  readonly submissionFingerprint: string;
+  readonly payload: string;
+  readonly journal: z.infer<typeof sendJournalSchema> | null;
+  readonly deadlineAt: number;
+  readonly retryConsumed: boolean;
+  readonly version: number;
+}
+
 export const chatDraftSendSchema = z.strictObject({
   ...chatScopeFields,
   /** The edit action ID when queueEdit is set, otherwise the new message ID. */
@@ -115,6 +139,9 @@ export const chatDraftSendSchema = z.strictObject({
   queueEdit: z.literal(true).optional(),
   queueEditProof: queueEditDraftEvidenceSchema.optional(),
   sandboxReservation: idSchema.optional(),
+  live: liveChatSendSchema.optional(),
+  /** A parked take already owns the draft. Check ordering at release. */
+  waitingRelease: z.literal(true).optional(),
   drafts: z.array(desktopDraftDeliverySchema),
 });
 export type ChatDraftSend = z.infer<typeof chatDraftSendSchema>;
@@ -155,6 +182,8 @@ export const chatDraftRestoreClaimSchema = z.strictObject({
     "handoff-follow-ups",
   ]),
   id: idSchema,
+  /** An Edit consumes the observed live send with the restored draft. */
+  liveVersion: z.number().int().nonnegative().optional(),
 });
 export type ChatDraftRestoreClaim = z.infer<typeof chatDraftRestoreClaimSchema>;
 
@@ -265,6 +294,20 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("track-chat-draft-send"),
     send: chatDraftSendSchema,
+  }),
+  z.strictObject({
+    kind: z.literal("read-live-chat-sends"),
+    scope: z.strictObject(chatScopeFields),
+  }),
+  z.strictObject({
+    kind: z.literal("claim-chat-send"),
+    scope: z.strictObject(chatScopeFields),
+    messageId: idSchema,
+    clientActionId: idSchema,
+    submissionFingerprint: queueEditDraftProofSchema.shape.fingerprint,
+    journal: sendJournalSchema.nullable(),
+    version: z.number().int().nonnegative(),
+    action: z.enum(["automatic", "manual", "remove", "failed"]),
   }),
   z.strictObject({
     kind: z.literal("confirm-chat-draft-sends"),
@@ -498,7 +541,15 @@ export type LandingSendsResponse =
       readonly returnedTo: ChatDraftReturnDestination | null;
       readonly holdsReturn: boolean;
     }
-  | { readonly kind: "chat-draft-send-tracked" }
+  | { readonly kind: "chat-draft-send-tracked"; readonly version?: number }
+  /** A committed press is never another grant to dispatch. */
+  | { readonly kind: "chat-send-taken" }
+  | { readonly kind: "chat-send-blocked" }
+  | { readonly kind: "chat-send-claimed"; readonly version: number }
+  | {
+      readonly kind: "live-chat-sends";
+      readonly sends: readonly LiveChatSend[];
+    }
   | {
       readonly kind: "displaced-chat-drafts";
       readonly drafts: readonly {
