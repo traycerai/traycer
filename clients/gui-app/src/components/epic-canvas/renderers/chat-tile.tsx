@@ -7555,8 +7555,18 @@ function useChatTileSessionViewModel(
       // entry - losing the dedupe with the composer's own read and resolving
       // against a catalog the composer never saw.
       workingDirectories: resolvedNextSendMentionRoots,
+      agentSkills: {
+        epicId: currentEpicId,
+        chat: { kind: "existing" as const, chatId: node.id },
+      },
     }),
-    [commandsHarnessId, commandsProfileId, resolvedNextSendMentionRoots],
+    [
+      commandsHarnessId,
+      commandsProfileId,
+      currentEpicId,
+      node.id,
+      resolvedNextSendMentionRoots,
+    ],
   );
   const {
     data: slashCommands,

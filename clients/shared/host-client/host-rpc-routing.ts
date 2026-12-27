@@ -599,6 +599,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "agent.getProviderProfileRateLimits": "target-host",
   "agent.getTranscript": "target-host",
   "agent.gui.getPlan": "target-host",
+  "agent.gui.listAgentSkills": "target-host",
   "agent.gui.listCommands": "target-host",
   "agent.gui.listHarnesses": "target-host",
   "agent.gui.listModels": "target-host",

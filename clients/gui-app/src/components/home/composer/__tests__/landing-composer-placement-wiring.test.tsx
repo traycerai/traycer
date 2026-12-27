@@ -132,6 +132,7 @@ const testState = vi.hoisted(() => ({
     readonly harnessId: string;
     readonly profileId: string | null;
     readonly isActive: boolean;
+    readonly agentSkills: object | null;
   }>,
   /** The real zustand store behind the mocked `useComposerToolbarStore`. */
   toolbarStore: null as {
@@ -517,8 +518,10 @@ vi.mock("@/components/chat/composer/picker/use-composer-picker-items", () => ({
     readonly harnessId: string;
     readonly profileId: string | null;
     readonly isActive: boolean;
+    readonly agentSkills: object | null;
   }) => {
     testState.pickerCalls.push({
+      agentSkills: params.agentSkills,
       harnessId: params.harnessId,
       profileId: params.profileId,
       isActive: params.isActive,
@@ -783,6 +786,21 @@ describe("landing composer forwards the selected toolbar profile to the picker h
       harnessId: "claude",
       profileId: "profile-b",
     });
+  });
+});
+
+describe("landing composer names no chat to the picker hooks", () => {
+  it("asks for no agent's skills, a start page being in no task", () => {
+    render(
+      <LandingComposer
+        draftId={null}
+        pendingCreateId="pending-1"
+        initialSettings={null}
+        workspaceControls={() => null}
+      />,
+    );
+
+    expect(testState.pickerCalls.at(-1)?.agentSkills).toBeNull();
   });
 });
 
