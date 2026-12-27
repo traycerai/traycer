@@ -1492,18 +1492,6 @@ function openingHoldsMessage(
   );
 }
 
-function steerOpeningFollowUp(
-  state: ChatSessionState,
-  steerByDefault: boolean,
-): boolean {
-  return (
-    steerByDefault &&
-    (state.connectionStatus !== "open" ||
-      !state.snapshotLoaded ||
-      state.steerProtocolSupported)
-  );
-}
-
 /** Whose chat the session says it is, once its snapshot is loaded. */
 function sessionSnapshotOwner(state: ChatSessionState): string | null {
   return state.snapshotLoaded ? (state.access?.ownerUserId ?? null) : null;
@@ -8378,9 +8366,7 @@ function useChatTileSessionViewModel(
   const waitingForEarlier =
     earlierPending ||
     earlierSaved ||
-    (reconnectingQueue &&
-      (Object.keys(state.hashOnlyRecoveries).length > 0 ||
-        (opening?.rows.followUps.length ?? 0) > 0));
+    (reconnectingQueue && (opening?.rows.followUps.length ?? 0) > 0);
   const captureConnection =
     canHoldHere && (waitingForEarlier || waitingForChatConnection(state));
   const showOrder =
@@ -8440,6 +8426,7 @@ function useChatTileSessionViewModel(
       )
         return false;
       if (evictedSend === null) return submitLiveMessage(input, null, null);
+      if (!evictedSend.maySubmit(input, userId)) return false;
       if (
         reconnectingQueue ||
         evictedSend.awaitingAck ||
@@ -8478,26 +8465,23 @@ function useChatTileSessionViewModel(
     ],
   );
 
-  const waitingBatch = reconnectingQueue || evictedSend?.awaitingAck === true;
   const submitMessage = useCallback(
     (input: ChatComposerSubmitInput): boolean | Promise<boolean> => {
       if (profile === null) return false;
       const liveState = handle.store.getState();
-      if (
-        activeEditingQueueItemId === null &&
-        evictedSend?.maySubmit(input, profile.userId) === false
-      )
-        return false;
       // Resuming a paused opening must not let new follow-ups skip a
       // message already waiting in the reconnect queue.
       if (
-        !waitingBatch &&
+        !reconnectingQueue &&
         openingHoldsMessage(opening, liveState, activeEditingQueueItemId)
       ) {
         return enqueueFollowUp(
           openingChat,
           input,
-          steerOpeningFollowUp(liveState, steerByDefault),
+          steerByDefault &&
+            (liveState.connectionStatus !== "open" ||
+              !liveState.snapshotLoaded ||
+              liveState.steerProtocolSupported),
           captureOpeningPress(),
         );
       }
@@ -8581,10 +8565,7 @@ function useChatTileSessionViewModel(
           },
         }).accepted;
       }
-      if (props.restingSandbox !== undefined) {
-        if (waitingBatch) return false;
-        return submitHeldMessage(input);
-      }
+      if (props.restingSandbox !== undefined) return submitHeldMessage(input);
       return submitOrdinaryMessage(input, liveState, profile.userId);
     },
     [
@@ -8603,8 +8584,7 @@ function useChatTileSessionViewModel(
       profile,
       handle.store,
       canParkMessage,
-      evictedSend,
-      waitingBatch,
+      reconnectingQueue,
       opening,
       captureOpeningPress,
       openingChat,

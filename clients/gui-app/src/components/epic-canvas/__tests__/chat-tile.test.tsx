@@ -12609,44 +12609,6 @@ describe("<ChatTile />", () => {
       expect(CHAT_SENDS()).toHaveLength(0);
     });
 
-    it("keeps the sleeping sandbox draft while another tile owns a reconnect send", async () => {
-      useComposerDraftStore.getState().setSnapshot(
-        CHAT_ADDRESS,
-        {
-          type: "doc",
-          content: [
-            {
-              type: "paragraph",
-              content: [{ type: "text", text: "still editing" }],
-            },
-          ],
-        },
-        null,
-      );
-      const tile = await liveTile([hostUserMessage()], true);
-      await tile.fallAsleep();
-      const sibling = createReconnectOwner();
-      onTestFinished(() => sibling.release());
-      expect(
-        sibling.claim({
-          userId: "owner-1",
-          epicId: EPIC_ID,
-          chatId: CHAT_ARTIFACT.id,
-        }),
-      ).toBe(true);
-      await sibling.ready();
-      vi.mocked(startSandboxWake).mockClear();
-      const send = await screen.findByRole("button", { name: "Send" });
-      await waitFor(() => expect(send).toHaveProperty("disabled", false));
-      fireEvent.click(send);
-      await screen.findByText(
-        "Your messages in another tab are still waiting to send.",
-      );
-      expect(chatDraftPlainText()).toBe("still editing");
-      expect(CHAT_SENDS()).toHaveLength(0);
-      expect(startSandboxWake).not.toHaveBeenCalled();
-    });
-
     it("starts the sandbox for a Send with a folder change staged, and sends the text once from the next press", async () => {
       const text: JsonContent = {
         type: "doc",

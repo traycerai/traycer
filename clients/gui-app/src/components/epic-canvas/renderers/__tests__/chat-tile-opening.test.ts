@@ -1,8 +1,6 @@
-import { createReconnectOwner } from "@/hooks/chats/reconnect-send-owner";
-import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { renderHook } from "@testing-library/react";
-import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { canvasAnnotationRecordSchema } from "@traycer/protocol/persistence/epic/schemas";
 import type { ChatComposerSubmitInput } from "@/components/chat/composer/chat-composer";
@@ -31,7 +29,6 @@ import {
   type WorktreeStagingKey,
 } from "@/stores/worktree/worktree-intent-staging-store";
 import {
-  enqueueFollowUp,
   queueOpeningFollowUp,
   useChatTileOpening,
   useOpeningWorktreeIntent,
@@ -228,7 +225,7 @@ describe("queueOpeningFollowUp", () => {
     expect(new Set(ids).size).toBe(4);
   });
 
-  function startDraft() {
+  it("keeps two new-bot previews distinct and their follow-ups through reload and tab close", async () => {
     useAuthStore
       .getState()
       .setSignedIn(
@@ -237,6 +234,7 @@ describe("queueOpeningFollowUp", () => {
         [],
       );
     const draftId = "draft-sent-1";
+    const sentScope = { ...SCOPE, sentDraftId: draftId };
     openSentDraft({
       ...CHAT,
       userId: "user-1",
@@ -250,55 +248,6 @@ describe("queueOpeningFollowUp", () => {
       clientActionId: "action-first",
       createdAt: 1,
     });
-    return draftId;
-  }
-
-  it("refuses the pre-live box while the same chat has a reconnect owner", async () => {
-    registerOpening(true, null);
-    const owner = createReconnectOwner();
-    onTestFinished(() => owner.release());
-    expect(owner.claim({ ...CHAT, userId: "user-1" })).toBe(true);
-    await owner.ready();
-    expect(
-      await queueOpeningFollowUp(
-        CHAT,
-        submit(doc("Keep me"), undefined),
-        false,
-      ),
-    ).toBe(false);
-    expect(followUps()).toEqual([]);
-  });
-
-  it("rechecks the sent draft's chat when the delayed storage turn begins", async () => {
-    const locks = installFakeWebLocks();
-    const owner = createReconnectOwner();
-    onTestFinished(() => {
-      owner.release();
-      locks.releaseAll();
-      locks.restore();
-    });
-    const draftId = startDraft();
-    const grant = locks.holdGrants();
-    const input = submit(doc("Keep me"), undefined);
-    const chat = { ...CHAT, userId: "user-1", sentDraftId: draftId };
-    const press = enqueueFollowUp(chat, input, false, () => true);
-    expect(owner.claim(chat)).toBe(true);
-    grant();
-    expect(await press).toBe(false);
-    owner.release();
-    expect(await enqueueFollowUp(chat, input, false, () => true)).toBe(true);
-    expect(
-      selectSentDraftQueue(
-        useInitialChatHandoffStore.getState(),
-        SCOPE,
-        CHAT.chatId,
-      )?.followUps?.map((item) => item.text),
-    ).toEqual(["Keep me"]);
-  });
-
-  it("keeps two new-bot previews distinct and their follow-ups through reload and tab close", async () => {
-    const draftId = startDraft();
-    const sentScope = { ...SCOPE, sentDraftId: draftId };
     const rowKey = initialChatHandoffKey(sentScope);
     const changedSettings = { ...SETTINGS, model: "gpt-5.2-codex" };
     expect(

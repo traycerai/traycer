@@ -2,7 +2,6 @@ import { scopedPersistKey } from "@/lib/persist/keys";
 
 export interface ReconnectTurn {
   readonly active: () => boolean;
-  readonly mayDispatch: () => boolean;
   readonly finish: (outcome: "accepted" | "refused" | "removed") => void;
 }
 
@@ -42,26 +41,6 @@ function orderName(key: OrderKey): string {
   );
 }
 
-// A window can already hold the ordinary send turn when another window
-// drains an earlier opening. Keep those dispatches on their own lock.
-function openingName(key: OrderKey): string {
-  return scopedPersistKey(
-    "opening-send",
-    JSON.stringify([key.userId, key.epicId, key.chatId]),
-  );
-}
-
-export function holdOpeningFollowUp(
-  key: OrderKey,
-  settled: () => Promise<"accepted" | "refused">,
-): void {
-  const browser: { readonly locks?: LockManager } = navigator;
-  if (!browser.locks) return;
-  void browser.locks.request(openingName(key), settled).catch(() => {
-    // The dispatching window also follows the pending action locally.
-  });
-}
-
 /** A live send need not wait for a lock. Its unanswered interval must, however,
  * precede a waiting turn requested in another window, even before a saved
  * copy exists there. A waiting sender re-reads those copies at grant. */
@@ -87,7 +66,6 @@ export function reserveReconnectTurn(
   const released = Promise.withResolvers<void>();
   const request = new AbortController();
   let active = false;
-  let opening: "unchecked" | "waiting" | "clear" = "unchecked";
   let finished = false;
   const onHide = (): void => finish("refused");
 
@@ -95,7 +73,7 @@ export function reserveReconnectTurn(
     if (finished) return;
     finished = true;
     window.removeEventListener("pagehide", onHide);
-    if (!active || opening === "waiting") request.abort();
+    if (!active) request.abort();
     const refused = active && outcome === "refused";
     active = false;
     try {
@@ -156,23 +134,5 @@ export function reserveReconnectTurn(
     }
   }
 
-  // Ask only after the handoff has emptied. At press time an earlier
-  // follow-up can still be preparing its files with no dispatch to wait on.
-  function mayDispatch(): boolean {
-    if (!active || opening === "waiting") return false;
-    if (!locks || opening === "clear") return true;
-    opening = "waiting";
-    void locks
-      .request(openingName(key), { signal: request.signal }, () => {
-        if (finished) return;
-        opening = "clear";
-        ready(true);
-      })
-      .catch(() => {
-        if (!finished) ready(false);
-      });
-    return false;
-  }
-
-  return { active: () => active && opening !== "waiting", mayDispatch, finish };
+  return { active: () => active, finish };
 }

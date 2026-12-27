@@ -32,7 +32,6 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { holdOpeningFollowUp } from "./reconnect-send-order";
 import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent-staging-store";
 import { useStore } from "zustand";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
@@ -40,7 +39,6 @@ import { useShallow } from "zustand/react/shallow";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatQueueDeliveryPolicy } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
-  chatSendSettled,
   connectionChatAccessVerdict,
   type ChatSessionState,
   type ChatSessionStoreHandle,
@@ -304,7 +302,7 @@ export function useInitialChatHandoffDriver(
       preparedActionId,
       sender,
       state,
-      store: handle.store,
+      readState: handle.store.getState,
       step,
     };
     if (step.kind === "consume" && needsStorageTurn(handoff))
@@ -649,7 +647,7 @@ interface ApplyInitialChatHandoffStepInput {
   /** What the resend goes out on; see {@link applyInitialChatHandoffStep}. */
   readonly sender: QueuedWriteSender | null;
   readonly state: ChatSessionState;
-  readonly store: ChatSessionStoreHandle["store"];
+  readonly readState: () => ChatSessionState;
   readonly step: HandoffStep;
 }
 
@@ -720,7 +718,7 @@ function settleFollowUps(
   items: readonly TaskFollowUp[],
 ): boolean {
   const { scope } = input;
-  const state = input.store.getState();
+  const state = input.readState();
   const owner = handoff.userId;
   if (
     owner === null ||
@@ -829,7 +827,7 @@ function deliverFollowUps(
   const { sender } = input;
   for (const [index, item] of items.entries()) {
     const unsent = items.slice(index);
-    const live = input.store.getState();
+    const live = input.readState();
     if (
       !sendsAsQueueOwner(sender, owner) ||
       live.connectionStatus !== "open" ||
@@ -851,7 +849,6 @@ function deliverFollowUps(
     }
     const sent = live.sendSeededUserMessage({
       ...(item.desktopDraft === true ? { draftDeliveries: [] } : {}),
-      followUpTimestamp: handoff.createdAt + index + 1,
       messageId: item.messageId,
       clientActionId: item.clientActionId,
       content: prepared.content,
@@ -862,10 +859,6 @@ function deliverFollowUps(
       deliveryPolicy,
     });
     if (sent !== null) {
-      holdOpeningFollowUp(
-        { userId: owner, epicId: handoff.epicId, chatId: input.nodeId },
-        () => chatSendSettled(input.store, item.messageId, "custody"),
-      );
       useInitialChatHandoffStore
         .getState()
         .markFollowUpsSettled(handoff, [item.clientActionId]);
@@ -926,7 +919,7 @@ function applyInitialChatHandoffStep(
       // settles.
       const { seededSend } = input;
       if (seededSend === null) return;
-      const live = input.store.getState();
+      const live = input.readState();
       if (
         live.connectionStatus !== "open" ||
         connectionChatAccessVerdict(live).kind !== "allowed"
@@ -1019,7 +1012,7 @@ function openingTakesFollowUps(
   input: ApplyInitialChatHandoffStepInput,
   handoff: InitialChatHandoff,
 ): boolean {
-  const live = input.store.getState();
+  const live = input.readState();
   if (
     input.scope.hostId !== handoff.hostId ||
     input.profileUserId !== handoff.userId ||
