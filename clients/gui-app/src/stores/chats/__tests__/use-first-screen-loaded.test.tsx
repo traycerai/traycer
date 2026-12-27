@@ -287,35 +287,8 @@ describe("useFirstScreenLoaded", () => {
     },
   );
 
-  it("waits for visible replies on a first Focused page drawn from a full window", () => {
-    const harness = singleWindow(false);
-    harnesses.push(harness);
-    const stream = streamAt(harness.session, 0);
-    answer(stream, silentTail(false));
-    const { result } = drawView(harness.handle.store, {
-      index: "focused",
-      opening: AT_THE_NEWEST,
-      replaces: false,
-      firstPresentation: true,
-    });
-    expect(result.current).toBe(false);
-    expect(stream.ranges).toHaveLength(1);
-    act(() =>
-      answerLastAsk(
-        stream,
-        chatOf(180, () => false),
-      ),
-    );
-    expect(result.current).toBe(true);
-  });
-
-  it("does not read past a full window's silent tail for a hidden first page", () => {
-    const harness = singleWindow(false);
-    harnesses.push(harness);
-    const stream = streamAt(harness.session, 0);
-    answer(stream, silentTail(false));
-    let shown = false;
-    const { rerender } = renderHook(
+  function firstFocusedPage(harness: Harness, visible: () => boolean) {
+    return renderHook(
       () =>
         useFirstScreenLoaded(harness.handle.store, {
           index: "focused",
@@ -326,33 +299,53 @@ describe("useFirstScreenLoaded", () => {
         }),
       {
         wrapper: ({ children }) => (
-          <TabBodySelectedContext value={shown}>
+          <TabBodySelectedContext value={visible()}>
             {children}
           </TabBodySelectedContext>
         ),
       },
     );
-    expect(stream.ranges).toHaveLength(0);
-    shown = true;
-    rerender();
-    expect(stream.ranges).toHaveLength(1);
-  });
+  }
 
-  it("immediately shows a complete first Focused page from a full window without asking for more", () => {
-    const { harness, stream } = opened(
-      "detailed",
-      chatOf(60, () => false),
-      40,
-    );
-    const { result } = drawView(harness.handle.store, {
-      index: "focused",
-      opening: AT_THE_NEWEST,
-      replaces: false,
-      firstPresentation: true,
-    });
-    expect(result.current).toBe(true);
-    expect(stream.ranges).toHaveLength(0);
-  });
+  it.each([false, true])(
+    "reads past silent work only when the first Focused page is visible (starts visible %s)",
+    (visible) => {
+      const harness = singleWindow(false);
+      harnesses.push(harness);
+      const stream = streamAt(harness.session, 0);
+      answer(stream, silentTail(false));
+      let shown = visible;
+      const { result, rerender } = firstFocusedPage(harness, () => shown);
+      if (!shown) {
+        expect(stream.ranges).toHaveLength(0);
+        shown = true;
+        rerender();
+      }
+      expect(result.current).toBe(false);
+      expect(stream.ranges).toHaveLength(1);
+      act(() =>
+        answerLastAsk(
+          stream,
+          chatOf(180, () => false),
+        ),
+      );
+      expect(result.current).toBe(true);
+    },
+  );
+
+  it.each([true, false])(
+    "accepts a complete first Focused page from a full window without asking for more (visible %s)",
+    (shown) => {
+      const { harness, stream } = opened(
+        "detailed",
+        chatOf(60, () => false),
+        40,
+      );
+      const { result } = firstFocusedPage(harness, () => shown);
+      expect(result.current).toBe(true);
+      expect(stream.ranges).toHaveLength(0);
+    },
+  );
 
   it("withholds a Detailed mount with only its newest reply until the screen is drawn", () => {
     const chat = chatOf(60, () => false);

@@ -134,11 +134,16 @@ export function useFirstScreenLoaded(
       if (holdsDrawnScreen(state.transcriptWindow, opening))
         return NOTHING_TO_LOAD;
       if (standing === "unknown") return notHereYet(false);
-      // A hidden tile can borrow a full index too. Leave the opening read
-      // for the frame that reveals it.
-      if (firstFocused && !visible && !state.transcriptWindow.focused)
-        return notHereYet(false);
       const screen = firstScreenOf(state, view, held);
+      // A hidden tile can still land a jump on a complete page. Defer only
+      // the read for replies missing from its borrowed full window.
+      if (
+        firstFocused &&
+        !visible &&
+        !state.transcriptWindow.focused &&
+        !screen.loaded
+      )
+        return notHereYet(false);
       if (standing === "behind" && state.connectionStatus === "open")
         return notHereYet(screen.loaded);
       // A lost connection may end the wait for an initial page. It cannot
