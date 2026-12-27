@@ -1,3 +1,4 @@
+import { getEventListeners } from "node:events";
 import {
   afterEach,
   beforeEach,
@@ -507,6 +508,30 @@ class FakeRelay {
       streamId,
       qos: QosClass.INTERACTIVE,
       json: { kind: "tick", n, hasBinaryPayload: false },
+      binary: null,
+    });
+  }
+
+  async endStream(
+    streamId: number,
+    verdict: "close" | "retry" | "fatal",
+  ): Promise<void> {
+    await this.sendMux(this.host(), {
+      type: verdict === "close" ? MuxFrameType.CLOSE : MuxFrameType.FATAL,
+      streamId,
+      qos: QosClass.INTERACTIVE,
+      json:
+        verdict === "close"
+          ? null
+          : {
+              details: {
+                code: "INTERNAL_ERROR",
+                reason: this.fatalReason,
+                incompatibleMethods: null,
+                upgradeGuidance: null,
+                retryable: verdict === "retry",
+              },
+            },
       binary: null,
     });
   }
@@ -3037,6 +3062,48 @@ describe("RemoteSession relink on an own-leg loss", () => {
           seq: chunks + 1,
           json: allow,
         });
+      },
+    );
+
+    it.each(["close", "retry", "fatal"] as const)(
+      "retires an unanswered send on host %s without releasing a sibling's waiter",
+      async (verdict) => {
+        const fixture = await readyFixture({ ...LIVE, probe: true });
+        const { relay, session } = fixture;
+        const a = await chat(fixture, "a");
+        const b = await chat(fixture, "b");
+        const original = new AbortController();
+        const sibling = new AbortController();
+        a.stream.sendClientFrame(
+          withHostWithdrawal({ ...send }, original.signal),
+          null,
+        );
+        b.stream.sendClientFrame(
+          withHostWithdrawal({ ...send, messageId: "other" }, sibling.signal),
+          null,
+        );
+        await advanceUntil(() => relay.applicationFrames.length === 2, 5000);
+        const waiters = () => ({
+          streams: [...session["withdrawableReplies"].keys()],
+          timers: [...session["outboundFrameDeadlines"].keys()],
+          listeners: [original, sibling].map(
+            (c) => getEventListeners(c.signal, "abort").length,
+          ),
+        });
+        expect(waiters()).toEqual({
+          streams: [a.id, b.id],
+          timers: [a.id, b.id],
+          listeners: [1, 1],
+        });
+        await relay.endStream(a.id, verdict);
+        await settleNoise();
+        expect(waiters()).toEqual({
+          streams: [b.id],
+          timers: [b.id],
+          listeners: [0, 1],
+        });
+        await step(21000);
+        expect(relay.requestStreamIds).toHaveLength(1);
       },
     );
 

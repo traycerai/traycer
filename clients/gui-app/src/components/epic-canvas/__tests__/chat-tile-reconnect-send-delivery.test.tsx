@@ -1,24 +1,17 @@
 import "./chat-tile-evicted-send-stubs";
-import { hostWithdrawal } from "@traycer/protocol/host-transport/dispatch-lifetime";
-import {
-  afterEach,
-  beforeAll,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-} from "vitest";
+
+import { describe, expect, it, vi } from "vitest";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import type { ChatSubscribeClientFrame } from "@traycer/protocol/host/agent/gui/subscribe";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
-import { useUnsentMessageStore } from "@/stores/chats/unsent-message-store";
+import {
+  asSnapshotMessage,
+  installDeliveryFixture,
+} from "./chat-tile-reconnect-delivery-support";
 import {
   ADMITTED_SAVED_CREATOR_ACCESS,
   CHAT_ADDRESS,
-  SECOND_TEXT,
-  textOnlyDraftOf,
   FIRST_TEXT,
   HOST_VIEWER_ACCESS,
   TEAM_CREATOR_CHAT_SOURCE,
@@ -27,32 +20,14 @@ import {
   openStream,
   pendingRows,
   putInComposer,
-  resetEvictedSendFixture,
   sendFramesOf,
-  settleEvictedSendHostTier,
   snapshotMessages,
   streams,
-  teardownEvictedSendFixture,
   textInContent,
 } from "./chat-tile-evicted-send-support";
 import { TEAM_ENVIRONMENT_OWNER_ID } from "./chat-tile-evicted-send-mock-state";
 
 type SendFrame = Extract<ChatSubscribeClientFrame, { readonly kind: "send" }>;
-
-function asSnapshotMessage(frame: SendFrame) {
-  return {
-    role: "user" as const,
-    messageId: frame.messageId,
-    sender: frame.sender,
-    message: {
-      kind: "user" as const,
-      content: frame.content,
-      browserAnnotations: frame.browserAnnotations,
-    },
-    timestamp: 4,
-    sessionAnchor: null,
-  };
-}
 
 async function dispatchFirstSend(): Promise<SendFrame> {
   putInComposer(FIRST_TEXT);
@@ -78,20 +53,7 @@ async function reopenWithoutMessage(): Promise<void> {
   });
 }
 
-beforeAll(settleEvictedSendHostTier);
-
-beforeEach(resetEvictedSendFixture);
-
-beforeEach(() => {
-  useUnsentMessageStore.setState(useUnsentMessageStore.getInitialState());
-});
-
-afterEach(() => {
-  vi.useRealTimers();
-  teardownEvictedSendFixture();
-  useUnsentMessageStore.setState(useUnsentMessageStore.getInitialState());
-});
-
+installDeliveryFixture();
 describe("an unanswered send through reconnect", () => {
   it("treats the prompt reappearing in the fresh snapshot as delivered without another send", async () => {
     await mountOnItsHost(
@@ -184,87 +146,6 @@ describe("an unanswered send through reconnect", () => {
     expect(retry.messageId).toBe(first.messageId);
     expect(retry.clientActionId).toBe(first.clientActionId);
   });
-
-  it.each(["original", "edited", "removed"] as const)(
-    "reconciles the %s prompt above newer text on late confirmation",
-    async (variant) => {
-      await mountOnItsHost(
-        ADMITTED_SAVED_CREATOR_ACCESS,
-        TEAM_CREATOR_CHAT_SOURCE,
-      );
-      const stream = streams[0];
-      putInComposer(FIRST_TEXT);
-      vi.useFakeTimers();
-      fireEvent.keyDown(screen.getByTestId("composer-editor"), {
-        key: "Enter",
-      });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(0);
-      });
-      const [frame] = sendFramesOf(stream);
-      expect(hostWithdrawal(frame)?.aborted).toBe(false);
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(10_000);
-      });
-      act(() => {
-        stream.callbacks.onConnectionStatus("reconnecting", null, null, null);
-        useComposerDraftStore
-          .getState()
-          .replaceDraft(CHAT_ADDRESS, textOnlyDraftOf(SECOND_TEXT), null);
-      });
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(21_000);
-      });
-      fireEvent.click(
-        screen.getByRole("button", {
-          name: variant === "removed" ? "Remove" : "Edit",
-        }),
-      );
-      expect(hostWithdrawal(frame)?.aborted).toBe(true);
-      const draft = () =>
-        useComposerDraftStore
-          .getState()
-          .drafts[chatDraftKey(CHAT_ADDRESS)]?.content.content?.map(
-            textInContent,
-          )
-          .join("\n")
-          .trimEnd();
-      expect(draft()).toBe(
-        variant === "removed" ? SECOND_TEXT : FIRST_TEXT + "\n\n" + SECOND_TEXT,
-      );
-      expect(screen.queryByRole("button", { name: "Send again" })).toBeNull();
-      if (variant === "edited") {
-        const row =
-          useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)];
-        if (!row) throw new Error("expected the recovered draft");
-        act(() =>
-          useComposerDraftStore.getState().setSnapshot(
-            CHAT_ADDRESS,
-            {
-              type: "doc",
-              content: [
-                ...(textOnlyDraftOf("new version").content ?? []),
-                ...(row.content.content?.slice(1) ?? []),
-              ],
-            },
-            null,
-          ),
-        );
-      }
-      snapshotMessages.push(asSnapshotMessage(frame));
-      openStream(
-        stream,
-        ADMITTED_SAVED_CREATOR_ACCESS,
-        undefined,
-        TEAM_ENVIRONMENT_OWNER_ID,
-      );
-      expect(draft()).toBe(
-        variant === "edited" ? "new version\n\n" + SECOND_TEXT : SECOND_TEXT,
-      );
-      expect(sendFramesOf(stream)).toHaveLength(1);
-      expect(pendingRows()).toHaveLength(0);
-    },
-  );
 
   it("lets the person remove an uncertain send without retrying it", async () => {
     await mountOnItsHost(

@@ -1,5 +1,13 @@
 import "./chat-tile-evicted-send-stubs";
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+} from "vitest";
 import {
   act,
   cleanup,
@@ -7,6 +15,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
 import { toast } from "sonner";
 import { isValidElement } from "react";
 import {
@@ -124,11 +133,20 @@ describe("reconnect send recovery at chat and sign-in close", () => {
   });
 
   it("signs out, unmounts, and restores only into its owner after another user signed in", async () => {
+    const locks = installFakeWebLocks();
+    onTestFinished(() => {
+      locks.releaseAll();
+      locks.restore();
+    });
+    const owners = () =>
+      locks.heldNames().filter((n) => n.includes("reconnect-send-owner"));
     await parkWhileReconnecting();
+    await waitFor(() => expect(owners()).toHaveLength(1));
     originSignInTestState.generation += 1;
     act(() => useAuthStore.getState().setSignedOut());
     emitOriginSignInChange();
     cleanup();
+    await waitFor(() => expect(owners()).toEqual([]));
 
     originSignInTestState.generation += 1;
     originSignInTestState.userId = "viewer-2";

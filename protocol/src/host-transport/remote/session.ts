@@ -9613,6 +9613,7 @@ export class RemoteSession<
    * a still-active stream.
    */
   private markStreamTerminal(streamId: number): void {
+    this.clearOutboundFrameDeadline(streamId);
     if (this.terminalStreamIds.has(streamId)) {
       return;
     }

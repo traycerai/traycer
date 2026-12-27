@@ -219,9 +219,10 @@ function storedOffer(messageId: string): string | null {
 
 /** Keep the text until the draft receipt is committed. A crash between the
  * two stores must leave an offer that can only finish the same transfer. */
-export function beginUnsentEdit(message: UnsentMessage): boolean {
+export function beginUnsentEdit(message: UnsentMessage): UnsentMessage | null {
   const state = useUnsentMessageStore.getState();
-  if (message.editing || state.unsavedIds.has(message.messageId)) return true;
+  if (message.editing || state.unsavedIds.has(message.messageId))
+    return message;
   const editing = { ...message, editing: true as const };
   if (
     saved({
@@ -230,9 +231,9 @@ export function beginUnsentEdit(message: UnsentMessage): boolean {
     }) &&
     unsentOfferCurrent(editing)
   )
-    return true;
+    return editing;
   void useUnsentMessageStore.persist.rehydrate();
-  return false;
+  return null;
 }
 
 /** Confirm a user withdrawal against storage, including fenced desktop writes.

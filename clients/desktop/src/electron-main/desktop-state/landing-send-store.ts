@@ -12,6 +12,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { hexHashesIn } from "../draft-images/draft-image-store";
 import {
+  UNSENT_EDIT_PREFIX,
   chatDraftRestoreClaimSchema,
   chatDraftSendSchema,
   chatRecoveryDraftId,
@@ -1583,6 +1584,55 @@ export class LandingSendStore {
     }
   }
 
+  // A renderer can disappear after restore-draft, before it confirms the take.
+  // Retire the source with the receipt or leave both untouched on refusal.
+  private retireEditedTake(
+    state: LandingSendsState,
+    claim: ChatDraftRestoreClaim | undefined,
+  ): LandingSendsState | null {
+    if (
+      claim?.kind !== "refused-send" ||
+      !claim.id.startsWith(UNSENT_EDIT_PREFIX)
+    )
+      return state;
+    const messageId = claim.id.slice(UNSENT_EDIT_PREFIX.length);
+    const receipts = new Map<string, TakenDraftReceipt>();
+    let revision = Math.max(
+      state.deliveryRevision,
+      this.inMemoryDeliveryRevision,
+    );
+    for (const send of state.chatSends) {
+      if (
+        send.queueEdit ||
+        send.messageId !== messageId ||
+        !sameChatDraftScope(send, claim)
+      )
+        continue;
+      for (const { take, draftId, target } of send.drafts) {
+        if (
+          !take ||
+          state.retirements.entries.has(draftId) ||
+          receipts.has(draftId)
+        )
+          continue;
+        if (
+          take.kept !== null &&
+          this.options.ledger.keptChatDraftIsSafe?.(
+            stampedDraftTake(send.accountId, take),
+          ) === false
+        )
+          return null;
+        receipts.set(
+          draftId,
+          takenDraftReceipt(draftId, target, 0, ++revision),
+        );
+      }
+    }
+    return receipts.size === 0
+      ? state
+      : withTakenDraftReceipts(state, receipts, revision);
+  }
+
   /**
    * A prompt put back into a draft slot from outside its editor: admitted by
    * the ledger only over the slot the restore observed. A claimed restore is
@@ -1631,6 +1681,8 @@ export class LandingSendStore {
         editId: prepared.editId,
         row: prepared.row,
       });
+    const next = this.retireEditedTake(state, claim);
+    if (next === null) return refused;
     const { slot } = prepared;
     const editId = authoredDraftEditId(edit);
     const clearGeneration = this.options.ledger.clearFence()?.generation;
@@ -1640,7 +1692,7 @@ export class LandingSendStore {
         clearGeneration === undefined ||
         !this.commit(
           {
-            ...state,
+            ...next,
             restoreReceipts: boundRestoreReceipts([
               ...state.restoreReceipts,
               {
@@ -1660,6 +1712,7 @@ export class LandingSendStore {
       return refused;
     this.options.ledger.installDraftRestore?.(edit, slot);
     this.admittedComposerIds.add(slot.draftId);
+    if (next !== state) this.scheduleRetirementRetry();
     return unchanged({
       kind: "draft-restored",
       draftId: slot.draftId,
@@ -3102,19 +3155,10 @@ export class LandingSendStore {
         this.readyState().deliveryRevision,
       ) + 1;
     this.inMemoryDeliveryRevision = revision;
-    this.takenDraftReceipts.set(draftId, {
-      fence: {
-        scopeHash: takenDraftScopeHash(draftId, target),
-        observedRevision,
-        ...(target.retract === true ? { retract: true } : {}),
-      },
-      delivery: {
-        ...takenDelivery(draftId, target),
-        deleteTarget: target,
-        revision,
-      },
-      confirmedAt: null,
-    });
+    this.takenDraftReceipts.set(
+      draftId,
+      takenDraftReceipt(draftId, target, observedRevision, revision),
+    );
     this.flushTakenDraftReceipts();
     this.emitRetirementChange();
     this.scheduleRetirementRetry();
@@ -3189,37 +3233,13 @@ export class LandingSendStore {
 
   private flushTakenDraftReceipts(): void {
     if (!this.retirementReady() || this.takenDraftReceipts.size === 0) return;
-    const state = this.readyState();
-    let retirements = state.retirements;
-    const deliveries = state.deliveries.filter(
-      ({ draftId }) => !this.takenDraftReceipts.has(draftId),
-    );
-    for (const [draftId, { fence, delivery, confirmedAt }] of this
-      .takenDraftReceipts) {
-      retirements = updateTakenDraftHostFence(retirements, draftId, fence);
-      if (confirmedAt === null) deliveries.push(delivery);
-      else
-        retirements = confirmLandingDraftHostDelete(
-          retirements,
-          draftId,
-          confirmedAt,
-        );
-    }
-    const chatSends = state.chatSends.filter(({ drafts }) =>
-      drafts.some(({ draftId }) => !retirements.entries.has(draftId)),
-    );
     if (
       this.commit(
-        {
-          ...state,
-          chatSends,
-          retirements,
-          deliveries,
-          deliveryRevision: Math.max(
-            state.deliveryRevision,
-            this.inMemoryDeliveryRevision,
-          ),
-        },
+        withTakenDraftReceipts(
+          this.readyState(),
+          this.takenDraftReceipts,
+          this.inMemoryDeliveryRevision,
+        ),
         "retire-draft",
       )
     )
@@ -4485,6 +4505,58 @@ function parseList(parsed: unknown, now: number): ParsedList {
       deliveryRevision,
       retirements,
     },
+  };
+}
+
+function takenDraftReceipt(
+  draftId: string,
+  target: LandingDraftDeleteTarget,
+  observedRevision: number,
+  revision: number,
+): TakenDraftReceipt {
+  return {
+    fence: {
+      scopeHash: takenDraftScopeHash(draftId, target),
+      observedRevision,
+      ...(target.retract === true ? { retract: true } : {}),
+    },
+    delivery: {
+      ...takenDelivery(draftId, target),
+      deleteTarget: target,
+      revision,
+    },
+    confirmedAt: null,
+  };
+}
+
+function withTakenDraftReceipts(
+  state: LandingSendsState,
+  receipts: ReadonlyMap<string, TakenDraftReceipt>,
+  revision: number,
+): LandingSendsState {
+  let retirements = state.retirements;
+  const deliveries = state.deliveries.filter(
+    ({ draftId }) => !receipts.has(draftId),
+  );
+  for (const [draftId, { fence, delivery, confirmedAt }] of receipts) {
+    retirements = updateTakenDraftHostFence(retirements, draftId, fence);
+    if (confirmedAt === null) deliveries.push(delivery);
+    else
+      retirements = confirmLandingDraftHostDelete(
+        retirements,
+        draftId,
+        confirmedAt,
+      );
+  }
+  const chatSends = state.chatSends.filter(({ drafts }) =>
+    drafts.some(({ draftId }) => !retirements.entries.has(draftId)),
+  );
+  return {
+    ...state,
+    chatSends,
+    retirements,
+    deliveries,
+    deliveryRevision: Math.max(state.deliveryRevision, revision),
   };
 }
 

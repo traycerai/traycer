@@ -72,6 +72,7 @@ export function createMessageRecovery(
       held.set(messageId, grant);
       try {
         result.resolve(await invoke(grant));
+        // Keep custody until the last operation started under this grant settles.
         for (;;) {
           const revision = grant.revision;
           // A failed operation reports to its own caller. It cannot release

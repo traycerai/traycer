@@ -16,21 +16,24 @@ import { UndeliveredSendsTestMain } from "./undelivered-sends-test-main";
 
 export const harness = createMirroredDraftDeliveryHarness();
 
-export function snapshot(renderer: Renderer) {
+export function snapshot(renderer: Pick<Renderer, "session" | "chat">) {
   renderer.chat.emitLegacySnapshot(renderer.session.callbacks(), identity, {
     pendingFallback: undefined,
     pendingReturn: undefined,
   });
 }
 
-export function lose(renderer: Renderer) {
+export function lose(renderer: Pick<Renderer, "session" | "chat">) {
   renderer.session
     .callbacks()
     .onConnectionStatus("reconnecting", null, null, null);
   snapshot(renderer);
 }
 
-export async function controls(renderer: Renderer, id: string) {
+export async function controls(
+  renderer: Pick<Renderer, "session" | "composer">,
+  id: string,
+) {
   const { useUnsentMessages, useUnsentSends } =
     await import("@/hooks/chats/use-unsent-messages");
   const { readUnsentMessage } =
@@ -44,7 +47,7 @@ export async function controls(renderer: Renderer, id: string) {
     const messages = useUnsentMessages({
       state,
       ...address,
-      userId: identity.userId,
+      userId: handle.userId,
     });
     const offers = [...messages];
     for (const actionId of unconfirmedSendActionIdsOf(state)) {
@@ -53,7 +56,7 @@ export async function controls(renderer: Renderer, id: string) {
         offers.push({
           ...offer,
           ...address,
-          userId: identity.userId,
+          userId: handle.userId,
           hostId: identity.hostId,
         });
     }
@@ -77,6 +80,7 @@ export async function controls(renderer: Renderer, id: string) {
       consent = answer;
     },
     retrying: () => result.current?.retrying,
+    visible: () => result.current !== undefined,
     canRetry: () => typeof result.current?.retry === "function",
     read: () => readUnsentMessage(id),
     draft: () => renderer.composer.readComposerDraftSnapshot(address).content,

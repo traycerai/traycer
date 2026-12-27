@@ -1,4 +1,5 @@
 import type { ChatDraftRestoreClaim } from "@traycer-clients/shared/landing-send-operations";
+import { desktopLandingSends } from "@/lib/persist/landing-sends-port";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { UnsentSend } from "@/components/chat/waiting-send-context";
@@ -26,6 +27,8 @@ import {
 } from "@/stores/chats/unsent-message-store";
 import {
   readComposerDraftSnapshot,
+  restoreBrowserComposerDraft,
+  type ComposerDraftRestore,
   restoreComposerDraft,
   trackRecoveredPrompt,
   useComposerDraftStore,
@@ -194,10 +197,41 @@ export function useUnsentSends(
         toast("Finish editing the queued message first.");
         return null;
       }
-      return (claim: ChatDraftRestoreClaim | null): boolean => {
+      return (claim: ChatDraftRestoreClaim | null, current: () => boolean) => {
         const wasEmpty = !contentIsSubmittable(
           readComposerDraftSnapshot(address).content,
         );
+        const finish = (restored: ComposerDraftRestore) => {
+          if (restored !== "restored") return restored !== "refused";
+          // A draft already there keeps the model it was being written for.
+          if (wasEmpty)
+            handle.store
+              .getState()
+              .setCurrentComposerSettings(message.settings);
+          const folders = unsentFolders(message, hostId);
+          if (folders !== null) {
+            const key: WorktreeStagingKey = {
+              surface: "owner",
+              hostId,
+              epicId,
+              ownerKind: "chat",
+              ownerId: chatId,
+            };
+            const { survivors } = partitionSweptIntent(key, folders);
+            if (survivors !== null)
+              useWorktreeIntentStagingStore
+                .getState()
+                .adoptReturnedWorktreeIntent(key, survivors, messageId);
+          }
+          return true;
+        };
+        if (claim && !desktopLandingSends())
+          return restoreBrowserComposerDraft(
+            address,
+            (content) => mergedIntoDraft(message.restoreContent, content),
+            claim,
+            { current, unsent: message },
+          ).then(finish);
         const restored = restoreComposerDraft(
           address,
           () => {
@@ -213,37 +247,14 @@ export function useUnsentSends(
               message.browserAnnotations,
             );
             if (message.unconfirmedActionId !== undefined)
-              trackRecoveredPrompt(
-                address,
-                before,
-                contentIsSubmittable(before.content)
-                  ? (before.content.content?.length ?? 0)
-                  : 0,
-                { messageId, actionId: message.unconfirmedActionId },
-              );
+              trackRecoveredPrompt(address, before, {
+                messageId,
+                actionId: message.unconfirmedActionId,
+              });
           },
           claim,
         );
-        if (restored !== "restored") return restored !== "refused";
-        // A draft already there keeps the model it was being written for.
-        if (wasEmpty)
-          handle.store.getState().setCurrentComposerSettings(message.settings);
-        const folders = unsentFolders(message, hostId);
-        if (folders !== null) {
-          const key: WorktreeStagingKey = {
-            surface: "owner",
-            hostId,
-            epicId,
-            ownerKind: "chat",
-            ownerId: chatId,
-          };
-          const { survivors } = partitionSweptIntent(key, folders);
-          if (survivors !== null)
-            useWorktreeIntentStagingStore
-              .getState()
-              .adoptReturnedWorktreeIntent(key, survivors, messageId);
-        }
-        return true;
+        return finish(restored);
       };
     },
     [chatId, draftTarget, epicId, handle.store, hostId, isQueueEditOpen],

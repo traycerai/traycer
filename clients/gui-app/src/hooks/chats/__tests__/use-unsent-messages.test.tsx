@@ -460,7 +460,7 @@ describe("Retry", () => {
 });
 
 describe("Edit", () => {
-  it("puts the typed text ahead of a newer draft, with the message's folders", () => {
+  it("puts the typed text ahead of a newer draft, with the message's folders", async () => {
     useWorktreeIntentStagingStore.getState().setIntent(STAGING_KEY, INTENT);
     const messageId = loseToReconnects();
     expect(readStagedWorktreeIntent(STAGING_KEY)).toBeNull();
@@ -469,12 +469,12 @@ describe("Edit", () => {
       .replaceDraft(ADDRESS, textDoc("newer draft"), null);
     const hook = mountUnsent(true);
     act(() => offerFor(hook, messageId).edit());
+    await waitFor(() => expect(hook.result.current.ids).toEqual([]));
 
     expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(
       textDoc("fix the login bug", "newer draft"),
     );
     expect(readStagedWorktreeIntent(STAGING_KEY)).toEqual(INTENT);
-    expect(hook.result.current.ids).toEqual([]);
   });
 
   it("keeps the message, and says why, while a queued message is being edited", () => {
@@ -491,7 +491,7 @@ describe("Edit", () => {
   it.each([
     { draft: null, model: "gpt-5-codex" },
     { draft: textDoc("newer draft"), model: "newer-model" },
-  ])("leaves the composer on $model", ({ draft, model }) => {
+  ])("leaves the composer on $model", async ({ draft, model }) => {
     const messageId = loseToReconnects();
     if (draft !== null)
       useComposerDraftStore.getState().replaceDraft(ADDRESS, draft, null);
@@ -500,6 +500,7 @@ describe("Edit", () => {
       .setCurrentComposerSettings({ ...SETTINGS, model: "newer-model" });
     const hook = mountUnsent(true);
     act(() => offerFor(hook, messageId).edit());
+    await waitFor(() => expect(hook.result.current.ids).toEqual([]));
     expect(harness.handle.store.getState().currentComposerSettings?.model).toBe(
       model,
     );
@@ -819,15 +820,15 @@ describe("a spoken send", () => {
     expect(sends()).toEqual([]);
   });
 
-  it("opens the words said in the message box on Edit", () => {
+  it("opens the words said in the message box on Edit", async () => {
     const messageId = sendSpoken();
     answer("rejected", "The folder is gone.");
     const hook = mountUnsent(true);
 
     act(() => offerFor(hook, messageId).edit());
+    await waitFor(() => expect(hook.result.current.ids).toEqual([]));
 
     expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(WIRE);
-    expect(hook.result.current.ids).toEqual([]);
   });
 });
 

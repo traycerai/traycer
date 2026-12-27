@@ -36,11 +36,12 @@ import {
   removeConfirmedDraftPrompts,
   useComposerDraftProjection,
 } from "@/stores/composer/composer-draft-store";
-import type {
-  ChatDraftRestoreClaim,
-  ChatDraftTakeProjection,
-  QueueEditDraftEvidence,
-  QueueEditDraftProof,
+import {
+  UNSENT_EDIT_PREFIX,
+  type ChatDraftRestoreClaim,
+  type ChatDraftTakeProjection,
+  type QueueEditDraftEvidence,
+  type QueueEditDraftProof,
 } from "@traycer-clients/shared/landing-send-operations";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
@@ -2995,7 +2996,12 @@ export interface ChatSessionState {
           readonly kind: "edit";
           readonly prepareRestore: (
             message: UnsentMessage,
-          ) => ((claim: ChatDraftRestoreClaim | null) => boolean) | null;
+          ) =>
+            | ((
+                claim: ChatDraftRestoreClaim | null,
+                current: () => boolean,
+              ) => boolean | Promise<boolean>)
+            | null;
         }
       | { readonly kind: "remove" },
   ) => Promise<boolean>;
@@ -8151,14 +8157,15 @@ function buildChatSessionStore(
       offer: UnsentMessage,
       saved: UnsentMessage | null,
     ): ChatDraftRestoreClaim | null {
-      if (!desktopLandingSends() || offer.userId === null) return null;
+      if ((!desktopLandingSends() && saved === null) || offer.userId === null)
+        return null;
       return {
         kind: "refused-send",
         accountId: offer.userId,
         hostId: saved?.hostId ?? offer.hostId,
         epicId: offer.epicId,
         chatId: offer.chatId,
-        id: "unsent:" + offer.messageId,
+        id: UNSENT_EDIT_PREFIX + offer.messageId,
       };
     }
 
@@ -8176,7 +8183,7 @@ function buildChatSessionStore(
           (entry) => entry.action === "send" && entry.messageId === messageId,
         );
       const pending = pendingForId();
-      const saved = readUnsentMessage(messageId);
+      let saved = readUnsentMessage(messageId);
       const local = pending && recoverableSend(pending, null);
       const offer = local
         ? {
@@ -8222,23 +8229,30 @@ function buildChatSessionStore(
           );
         }
 
-        let claim: ChatDraftRestoreClaim | null = null;
-        if (action.kind === "edit") {
-          const restore = action.prepareRestore(offer);
-          if (!restore || !current()) return false;
-          claim = recoveryClaim(offer, saved);
-          if (claim && saved && !beginUnsentEdit(saved))
-            throw new Error("The draft transfer could not be saved");
-          if (!restore(claim)) return false;
+        const finish = (claim: ChatDraftRestoreClaim | null) => {
+          if (!current()) return false;
+          if (pending) {
+            pending.withdrawal?.abort();
+            store.setState((state) => withoutLocalSendCopies(state, messageId));
+            observeDesktopChatDraftSends(chatDraftScope, [messageId]);
+          }
+          withdrawUnsentMessage(messageId);
+          if (claim && desktopLandingSends())
+            acknowledgeDesktopDraftRestore(claim);
+          return true;
+        };
+        if (action.kind === "remove") return finish(null);
+        const restore = action.prepareRestore(offer);
+        if (!restore || !current()) return false;
+        const claim = recoveryClaim(offer, saved);
+        if (claim && saved) {
+          saved = beginUnsentEdit(saved);
+          if (!saved) throw new Error("The draft transfer could not be saved");
         }
-        if (pending) {
-          pending.withdrawal?.abort();
-          store.setState((state) => withoutLocalSendCopies(state, messageId));
-          observeDesktopChatDraftSends(chatDraftScope, [messageId]);
-        }
-        withdrawUnsentMessage(messageId);
-        if (claim) acknowledgeDesktopDraftRestore(claim);
-        return true;
+        const result = restore(claim, current);
+        return typeof result === "boolean"
+          ? result && finish(claim)
+          : result.then((ok) => ok && finish(claim));
       });
     };
 
