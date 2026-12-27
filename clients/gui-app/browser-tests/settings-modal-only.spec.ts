@@ -159,6 +159,43 @@ test.describe("desktop window", () => {
     }
   });
 
+  test("Finish moving leaves room for the computer name in a narrow list", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 800, height: 840 });
+    await open(
+      page,
+      "kind=settings&section=environments&finishMoving=1&theme=dark",
+    );
+
+    const row = page.getByTestId("environments-row-local-fixture-host-studio");
+    const group = row.locator("..");
+    const name = row.getByText("Studio", { exact: true });
+    const finish = group.getByRole("button", { name: "Finish moving" });
+    await expect(name).toBeVisible();
+    await expect(finish).toHaveText("Finish moving");
+
+    for (const width of [800, 990, 1180, 1280]) {
+      await page.setViewportSize({ width, height: 840 });
+      await settleAnimations(frame(page));
+      const groupBox = await boxOf(group);
+      const nameBox = await boxOf(name);
+      const finishBox = await boxOf(finish);
+      for (const part of [name, finish]) {
+        expect(
+          await part.evaluate((node) => node.scrollWidth - node.clientWidth),
+        ).toBeLessThanOrEqual(1);
+      }
+      for (const box of [nameBox, finishBox]) {
+        expect(box.x).toBeGreaterThanOrEqual(groupBox.x - 0.5);
+        expect(box.x + box.width).toBeLessThanOrEqual(
+          groupBox.x + groupBox.width + 0.5,
+        );
+      }
+      expect(finishBox.y).toBeGreaterThanOrEqual(nameBox.y + nameBox.height);
+    }
+  });
+
   test("the loading ring stays centered in the pane beside the Settings rail", async ({
     page,
   }) => {
