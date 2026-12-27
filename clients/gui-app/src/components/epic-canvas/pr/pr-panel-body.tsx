@@ -54,6 +54,7 @@ import {
   prListRowKey,
   prMatchesSearch,
   prSearchTerms,
+  repoGroupKey,
   type PrRepoBlock,
   type PrRepoGroup,
 } from "@/lib/pr/pr-list-projection";
@@ -73,6 +74,7 @@ import { tileIntent } from "@/lib/canvas/tile-open/intent";
 import {
   clearSidebarNodeRevealRequest,
   useSidebarNodeRevealRequest,
+  useVisibleSidebarNodeRevealRequest,
 } from "@/stores/epics/sidebar-node-reveal-store";
 import { revealSidebarNode } from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
 
@@ -218,10 +220,10 @@ export function PrPanelBodyContent(props: {
   const [collapsedRepos, setCollapsedRepos] = useState<ReadonlySet<string>>(
     new Set<string>(),
   );
-  const toggleRepo = useCallback((repoLabel: string): void => {
+  const toggleRepo = useCallback((groupKey: string): void => {
     setCollapsedRepos((current) => {
       const next = new Set(current);
-      if (!next.delete(repoLabel)) next.add(repoLabel);
+      if (!next.delete(groupKey)) next.add(groupKey);
       return next;
     });
   }, []);
@@ -273,20 +275,21 @@ export function PrPanelBodyContent(props: {
   );
   const regionRef = useRef<HTMLDivElement>(null);
   const revealRequest = useSidebarNodeRevealRequest(props.tabId);
+  const visibleRevealRequest = useVisibleSidebarNodeRevealRequest(props.tabId);
   const revealedRepo =
-    revealRequest === null
+    visibleRevealRequest === null
       ? undefined
       : groups.find((group) =>
           group.items.some(
-            (item) => buildEntry(item).tileId === revealRequest.nodeId,
+            (item) => buildEntry(item).tileId === visibleRevealRequest.nodeId,
           ),
         );
-  const revealedRepoLabel =
+  const revealedRepoKey =
     revealedRepo === undefined
       ? null
-      : formatRepoGroupLabel(revealedRepo.repoIdentifier);
+      : repoGroupKey(revealedRepo.repoIdentifier);
   useLayoutEffect(() => {
-    if (revealRequest === null || revealedRepoLabel === null) return;
+    if (revealRequest === null || revealedRepoKey === null) return;
     if (
       regionRef.current === null ||
       !revealSidebarNode(
@@ -298,7 +301,7 @@ export function PrPanelBodyContent(props: {
       return;
     }
     clearSidebarNodeRevealRequest(props.tabId, revealRequest.nonce);
-  }, [props.tabId, revealRequest, revealedRepoLabel]);
+  }, [props.tabId, revealRequest, revealedRepoKey]);
 
   if (props.isPending && !props.hasCachedData) {
     return (
@@ -387,26 +390,26 @@ export function PrPanelBodyContent(props: {
       {/* One clock for every row's owners card, across repos. */}
       <HoverCardGroup openDelayMs={HOVER_CARD_OPEN_DELAY_MS}>
         <PrSearchTermsContext value={searchTerms}>
-          {groups.map((group) => (
-            <PrRepoGroupSection
-              key={formatRepoGroupLabel(group.repoIdentifier)}
-              epicId={props.epicId}
-              tabId={props.tabId}
-              hostId={props.hostId}
-              group={group}
-              // A search opens every group, so no match sits behind a fold,
-              // and holds them open: the saved folds return when it clears.
-              forcedOpen={searching}
-              collapsed={
-                collapsedRepos.has(
-                  formatRepoGroupLabel(group.repoIdentifier),
-                ) &&
-                revealedRepoLabel !== formatRepoGroupLabel(group.repoIdentifier)
-              }
-              onToggle={toggleRepo}
-              buildEntry={buildEntry}
-            />
-          ))}
+          {groups.map((group) => {
+            const groupKey = repoGroupKey(group.repoIdentifier);
+            return (
+              <PrRepoGroupSection
+                key={groupKey}
+                epicId={props.epicId}
+                tabId={props.tabId}
+                hostId={props.hostId}
+                group={group}
+                // A search opens every group, so no match sits behind a fold,
+                // and holds them open: the saved folds return when it clears.
+                forcedOpen={searching}
+                collapsed={
+                  collapsedRepos.has(groupKey) && revealedRepoKey !== groupKey
+                }
+                onToggle={toggleRepo}
+                buildEntry={buildEntry}
+              />
+            );
+          })}
         </PrSearchTermsContext>
       </HoverCardGroup>
     </div>
@@ -426,14 +429,15 @@ function PrRepoGroupSection(props: {
   readonly collapsed: boolean;
   /** Open whatever `collapsed` says, with the toggle disabled. */
   readonly forcedOpen: boolean;
-  readonly onToggle: (repoLabel: string) => void;
+  readonly onToggle: (groupKey: string) => void;
   readonly buildEntry: (item: PrLightItem) => PrRowEntry;
 }): ReactNode {
+  const groupKey = repoGroupKey(props.group.repoIdentifier);
   const label = formatRepoGroupLabel(props.group.repoIdentifier);
   const { onToggle } = props;
   const handleToggle = useCallback((): void => {
-    onToggle(label);
-  }, [onToggle, label]);
+    onToggle(groupKey);
+  }, [onToggle, groupKey]);
   const collapsed = props.collapsed && !props.forcedOpen;
   return (
     <div className="flex min-w-0 flex-col gap-0.5" data-testid="pr-repo-group">

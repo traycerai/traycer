@@ -1,5 +1,13 @@
 import { nestedFocusBoundaryMock } from "@/__tests__/nested-focus-boundary-mock";
-import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import {
+  describe,
+  it,
+  expect,
+  beforeEach,
+  afterEach,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   act,
   cleanup,
@@ -36,6 +44,7 @@ import { usePrPanelStore } from "@/stores/epics/pr-panel-store";
 import type { TilePane } from "@/stores/epics/canvas/tile-tree";
 import {
   requestSidebarNodeReveal,
+  SIDEBAR_NODE_REVEAL_VISIBILITY_MS,
   useSidebarNodeRevealStore,
 } from "@/stores/epics/sidebar-node-reveal-store";
 import {
@@ -234,6 +243,7 @@ describe("PrPanelBody card list", () => {
 
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
     poolSession?.close();
     poolSession = null;
     retireAllRemoteSessions();
@@ -395,6 +405,112 @@ describe("PrPanelBody card list", () => {
     expect(header.getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByTestId("mock-pr-card-acme/widgets#1")).toBeNull();
     expect(header.textContent).toContain("1");
+  });
+
+  it("keeps a repo group folded when a row brings a capitalized spelling", async () => {
+    const epicId = "epic-c2";
+    renderPanel({ epicId, tabId: "tab-c2" });
+    const lowercase = buildPrItem({
+      base: { owner: "acme", repo: "app", prNumber: 1 },
+      githubHost: "github.com",
+      repoIdentifier: { owner: "acme", repo: "app" },
+    });
+    const session = await emitSnapshot(epicId, [lowercase]);
+    fireEvent.click(await screen.findByTestId("pr-repo-group-header"));
+
+    act(() => {
+      session.emitFrame({
+        kind: "snapshot",
+        hasBinaryPayload: false,
+        sourceStatus: "ok",
+        notice: null,
+        items: [
+          lowercase,
+          buildPrItem({
+            base: { owner: "Acme", repo: "App", prNumber: 2 },
+            githubHost: "github.com",
+            repoIdentifier: { owner: "Acme", repo: "App" },
+          }),
+        ],
+      });
+    });
+
+    const header = screen.getByTestId("pr-repo-group-header");
+    expect(header.textContent).toContain("Acme/App");
+    expect(header.getAttribute("aria-expanded")).toBe("false");
+
+    fireEvent.click(header);
+
+    expect(header.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByTestId("mock-pr-card-acme/app#1")).toBeTruthy();
+    expect(screen.getByTestId("mock-pr-card-Acme/App#2")).toBeTruthy();
+  });
+
+  it("opens a folded repo group for a revealed row until the reveal stops showing", async () => {
+    const epicId = "epic-c3";
+    const tabId = "tab-c3";
+    renderPanel({ epicId, tabId });
+    const lowercase = buildPrItem({
+      base: { owner: "acme", repo: "app", prNumber: 1 },
+      githubHost: "github.com",
+      repoIdentifier: { owner: "acme", repo: "app" },
+    });
+    const session = await emitSnapshot(epicId, [lowercase]);
+    fireEvent.click(await screen.findByTestId("pr-repo-group-header"));
+    act(() => {
+      session.emitFrame({
+        kind: "snapshot",
+        hasBinaryPayload: false,
+        sourceStatus: "ok",
+        notice: null,
+        items: [
+          lowercase,
+          buildPrItem({
+            base: { owner: "acme", repo: "App", prNumber: 2 },
+            githubHost: "github.com",
+            repoIdentifier: { owner: "acme", repo: "App" },
+          }),
+        ],
+      });
+    });
+    const header = screen.getByTestId("pr-repo-group-header");
+    expect(header.textContent).toContain("acme/App");
+    expect(header.getAttribute("aria-expanded")).toBe("false");
+    const scrollIntoView = vi
+      .spyOn(Element.prototype, "scrollIntoView")
+      .mockImplementation(() => undefined);
+    onTestFinished(() => scrollIntoView.mockRestore());
+    vi.useFakeTimers();
+
+    act(() => {
+      requestSidebarNodeReveal(
+        tabId,
+        prDetailTileId({
+          hostId: "host-a",
+          githubHost: "github.com",
+          owner: "acme",
+          repo: "App",
+          prNumber: 2,
+        }),
+      );
+    });
+    // Served already: only the visibility window is left to hold the group open.
+    expect(
+      useSidebarNodeRevealStore.getState().requestsByViewTabId[tabId],
+    ).toBeUndefined();
+
+    act(() => {
+      vi.advanceTimersByTime(SIDEBAR_NODE_REVEAL_VISIBILITY_MS - 1);
+    });
+    expect(header.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByTestId("mock-pr-card-acme/App#2")).toBeTruthy();
+
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(header.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByTestId("mock-pr-card-acme/app#1")).toBeNull();
+    expect(screen.queryByTestId("mock-pr-card-acme/App#2")).toBeNull();
   });
 
   it("clicking a fully-identified card opens a pr-detail tile via the real canvas store", async () => {
