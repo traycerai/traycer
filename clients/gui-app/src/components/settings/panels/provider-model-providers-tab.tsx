@@ -709,7 +709,7 @@ export function ProviderModelProvidersTab(props: {
 
       <ModelProvidersBody
         // An ORDINARY control in the header area, scrolling with the tab - the
-        // Skills tab's shape, where `ProviderListSearch` is a plain sibling
+        // Plugins tab's shape, where `ProviderListSearch` is a plain sibling
         // above its list.
         //
         // Sticky was tried and retired. It needs a fill, because the rows scroll

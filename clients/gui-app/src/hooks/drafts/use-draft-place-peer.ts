@@ -2,7 +2,11 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useHostOwner } from "@/hooks/sandboxes/use-on-team-sandbox";
-import { draftPlaceKindFor } from "@/lib/drafts/draft-place-kind";
+import { useCallback, useSyncExternalStore } from "react";
+import {
+  draftPlaceKindFor,
+  subscribeDraftPlace,
+} from "@/lib/drafts/draft-place-kind";
 import { usePoolDraftClient } from "./use-pool-draft-client";
 
 /**
@@ -18,7 +22,17 @@ export function useDraftPlacePeer(
 } {
   const owner = useHostOwner(hostId);
   const pool = usePoolDraftClient();
-  return hostId !== null && draftPlaceKindFor(hostId, owner) === "cloud"
+  const subscribe = useCallback(
+    (notify: () => void) =>
+      hostId === null || owner !== null
+        ? () => undefined
+        : subscribeDraftPlace(hostId, notify),
+    [hostId, owner],
+  );
+  const place = useSyncExternalStore(subscribe, () =>
+    hostId === null ? null : draftPlaceKindFor(hostId, owner),
+  );
+  return place === "cloud"
     ? { peerHostId: POOL_HOST_ID, client: pool.client }
     : { peerHostId: hostId, client: computerClient };
 }

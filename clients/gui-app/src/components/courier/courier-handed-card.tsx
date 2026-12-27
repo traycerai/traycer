@@ -1,12 +1,16 @@
 import { use, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
-import { TriggerProposalContext } from "@/components/chat/segments/trigger-proposal-context";
+import {
+  TriggerProposalContext,
+  useTriggerBot,
+} from "@/components/chat/segments/trigger-proposal-context";
 import { COURIER_BOT_BUBBLE } from "@/components/courier/courier-cards";
 import type { HandedOver } from "@/components/courier/courier-connector-lines";
 import { taskChatRole } from "@/components/task-bots/chat-rows";
 import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { openTaskChat } from "@/components/task-bots/task-panel/task-panel-open";
 import { WorkerMark } from "@/components/task-bots/worker-mark";
+import { useBindingsReadAfterLine } from "@/hooks/bot-triggers/use-bot-connector-bindings";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import { cn } from "@/lib/utils";
@@ -27,6 +31,7 @@ export function CourierHandedCard(props: {
   const { chatId, name, gets } = props.handed;
   const taskId = use(TriggerProposalContext)?.bot.taskId ?? null;
   const mobileTarget = use(MobileTileOpenTargetContext);
+  useBindingsReadAfterLine(useTriggerBot(), props.findUnitId);
   // A chat with no settled role is one `openTaskChat` doesn't open.
   const opens = useMaybeEpicStore(
     (state) => taskChatRole(state, chatId) !== null,

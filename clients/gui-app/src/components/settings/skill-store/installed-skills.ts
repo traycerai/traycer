@@ -1,11 +1,8 @@
 import type { ProviderSkill } from "@traycer/protocol/host/provider-native-schemas";
-import {
-  isProfileEnabled,
-  type ProviderCliState,
-  type ProviderId,
+import type {
+  ProviderCliState,
+  ProviderId,
 } from "@traycer/protocol/host/provider-schemas";
-import { accountSelectorForProfile } from "@/components/settings/panels/antigravity-account-selection";
-import { parentDir } from "@/components/settings/panels/provider-skill-composer-model";
 import type { GlobalSkillsAsk } from "@/hooks/providers/use-global-skills-queries";
 import {
   ORDERED_PROVIDERS,
@@ -29,9 +26,10 @@ interface FoundSkills {
 
 /**
  * The providers of a computer to ask for their skills: those that are on and
- * can list them, in the app's order. Antigravity keeps its skills by account,
- * so it is asked once for each that is on, and not at all by an older computer
- * that cannot answer for one (`listsAccounts`).
+ * can list them, in the app's order. Antigravity has to be asked for an account.
+ * That is the computer's own sign-in, whose folder is the one it would read
+ * without Traycer, and an older computer that cannot answer for one
+ * (`listsAccounts`) is not asked.
  */
 export function skillsAsks(
   providers: readonly ProviderCliState[],
@@ -48,11 +46,7 @@ export function skillsAsks(
     )
       return [];
     if (providerId !== "antigravity") return [{ providerId, account: null }];
-    if (!listsAccounts) return [];
-    return provider.profiles.filter(isProfileEnabled).map((profile) => ({
-      providerId,
-      account: accountSelectorForProfile(profile),
-    }));
+    return listsAccounts ? [{ providerId, account: { kind: "terminal" } }] : [];
   });
 }
 
@@ -83,8 +77,8 @@ export function installedSkills(
 }
 
 /**
- * Which of the providers that answered read none of the `skills`. One with an
- * account that could not be read may have some there, so it is not among them.
+ * Which of the providers that answered read none of the `skills`. One that
+ * can't be read any more may have some by now, so it is not among them.
  */
 export function providersWithout(
   found: readonly FoundSkills[],
@@ -92,10 +86,11 @@ export function providersWithout(
   failed: readonly ProviderId[],
 ): readonly ProviderId[] {
   const finds = new Set(skills.flatMap(({ foundBy }) => foundBy));
-  const answered = new Set(found.map(({ providerId }) => providerId));
-  return [...answered].filter(
-    (providerId) => !finds.has(providerId) && !failed.includes(providerId),
-  );
+  return found
+    .map(({ providerId }) => providerId)
+    .filter(
+      (providerId) => !finds.has(providerId) && !failed.includes(providerId),
+    );
 }
 
 const HOME =
@@ -148,6 +143,15 @@ function placeInApp(provider: string): number {
   return ORDERED_PROVIDERS.findIndex(
     ({ providerId }) => providerId === provider,
   );
+}
+
+/** The parent of a skill's folder, by the separator its path has. Null where the path names none. */
+function parentDir(path: string): string | null {
+  const separator = path.includes("\\") && !path.includes("/") ? "\\" : "/";
+  const trimmed = path.endsWith(separator) ? path.slice(0, -1) : path;
+  const index = trimmed.lastIndexOf(separator);
+  if (index <= 0) return null;
+  return trimmed.slice(0, index);
 }
 
 /** The folder that holds the skill's own, which several skills share. */

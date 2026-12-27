@@ -17,6 +17,7 @@ import {
   openedFakePorts,
   resetFakePorts,
 } from "@/lib/soundtrack/__tests__/fake-ports";
+import { sourceBridge } from "@/lib/soundtrack/__tests__/source-bridge";
 import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useSoundtrackStore } from "@/stores/soundtrack/soundtrack-store";
@@ -59,19 +60,7 @@ function soundtrackRow(): CommandItem | undefined {
 }
 
 function offer(): void {
-  vi.stubEnv("MODE", "development");
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(() =>
-      Promise.resolve(
-        Response.json({
-          trackNames: [],
-          views: { home: [], task: [], bot: [], settings: [] },
-          stems: { tracks: [] },
-        }),
-      ),
-    ),
-  );
+  vi.stubGlobal("runnerHost", sourceBridge(null));
 }
 
 beforeEach(() => {
@@ -83,7 +72,6 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   useSoundtrackStore.getState().disable();
-  vi.unstubAllEnvs();
   vi.unstubAllGlobals();
 });
 

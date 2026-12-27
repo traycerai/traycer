@@ -13,17 +13,11 @@ interface Chats {
   readonly chats: { readonly byId: Readonly<Record<string, object>> };
 }
 
-const { rename, setAppearance } = vi.hoisted(() => ({
-  rename: vi.fn<(input: object) => void>(),
-  setAppearance: vi.fn<(input: object) => void>(),
-}));
+const setAppearance = vi.hoisted(() => vi.fn<(input: object) => void>());
 const useTask = create<Chats>(() => ({ chats: { byId: {} } }));
 
 vi.mock("@/hooks/use-epic-store", () => ({
   useEpicStore: (selector: (state: Chats) => boolean) => useTask(selector),
-}));
-vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
-  useEpicRenameChat: () => ({ mutate: rename }),
 }));
 vi.mock("@/hooks/epic/use-epic-set-chat-appearance-mutation", () => ({
   useEpicSetChatAppearance: () => ({ mutate: setAppearance }),
@@ -50,7 +44,6 @@ const signIn = (userId: string): void => {
 beforeEach(() => {
   signIn("user-1");
   window.localStorage.clear();
-  rename.mockClear();
   setAppearance.mockClear();
   useTask.setState({ chats: { byId: {} } });
   useWhatsNewProgressStore.setState(useWhatsNewProgressStore.getInitialState());
@@ -71,9 +64,8 @@ it("dresses the new task's chat once, when the task holds it", () => {
       <WhatsNewBotWatcher epicId="epic-1" />
     </>,
   );
-  expect(rename).not.toHaveBeenCalled();
+  expect(setAppearance).not.toHaveBeenCalled();
   showChat();
-  expect(rename.mock.calls).toEqual([[{ ...TASK, title: bot.name }]]);
   expect(setAppearance.mock.calls).toEqual([
     [{ ...TASK, appearance: bot.look }],
   ]);
@@ -84,7 +76,6 @@ it("leaves every other task's chats alone", () => {
   giveWhatsNewBotToTask("user-1", { ...TASK, epicId: "epic-2" });
   render(<WhatsNewBotWatcher epicId="epic-1" />);
   showChat();
-  expect(rename).not.toHaveBeenCalled();
   expect(setAppearance).not.toHaveBeenCalled();
 });
 
@@ -94,8 +85,8 @@ it("leaves the task alone while another account has it open", () => {
   signIn("user-2");
   render(<WhatsNewBotWatcher epicId="epic-1" />);
   showChat();
-  expect(rename).not.toHaveBeenCalled();
+  expect(setAppearance).not.toHaveBeenCalled();
 
   signIn("user-1");
-  expect(rename).toHaveBeenCalledTimes(1);
+  expect(setAppearance).toHaveBeenCalledTimes(1);
 });

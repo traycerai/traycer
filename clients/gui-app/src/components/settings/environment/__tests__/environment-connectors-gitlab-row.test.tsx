@@ -1,3 +1,4 @@
+import { placesPage } from "@/components/task-bots/bot-channels/__tests__/bot-places-fixtures";
 import { json, requestsTo } from "./environment-connectors-github-test-support";
 import { MCP_SERVERS_PATH } from "./environment-connectors-support";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
@@ -32,7 +33,10 @@ import {
   type GitlabShape,
 } from "./environment-connectors-gitlab-projects-support";
 import { gitlabBot } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
-import { gitlabTrigger } from "@/components/task-bots/bot-channels/gitlab/__tests__/gitlab-test-support";
+import {
+  closeBotSettings,
+  useBotSettingsDialogStore,
+} from "@/components/task-bots/bot-settings-dialog-store";
 import type { TeamPageHarness } from "./team-configuration-test-support";
 
 const ENDED: GitlabShape = { tools: true, events: true, ended: true };
@@ -249,23 +253,19 @@ describe("the bots GitLab's row opens", () => {
     expect(within(bot).getByText("@reviewer-acme")).toBeTruthy();
   });
 
-  it("removes a bot once the question is answered", async () => {
+  it("groups Pause with Copy and sends removal to Channels", async () => {
     const client = oneBot({});
-    client.triggers = [
-      {
-        ...gitlabTrigger("t-1", "project:42", "pipeline.failed", false),
-        origin: "manual",
-      },
-    ];
+    client.listening.places = placesPage({ paused: null });
     const bot = await openBots(CONNECTED, client);
 
     fireEvent.keyDown(
       within(bot).getByRole("button", { name: "More for Bot 0" }),
       { key: "Enter" },
     );
+    await screen.findByRole("menuitem", { name: "Remove from GitLab" });
     expect(
       screen.getAllByRole("menuitem").map((item) => item.textContent),
-    ).toEqual(["Copy @reviewer-acme", "Remove from GitLab"]);
+    ).toEqual(["Pause in GitLab", "Copy @reviewer-acme", "Remove from GitLab"]);
     const asked = (): readonly string[] => client.sent.map(({ op }) => op);
     expect(asked()).toContain("gitlab.get");
     expect(asked()).not.toContain("bindings.list");
@@ -273,26 +273,14 @@ describe("the bots GitLab's row opens", () => {
     fireEvent.click(
       screen.getByRole("menuitem", { name: "Remove from GitLab" }),
     );
-    const question = await screen.findByRole("dialog", {
-      name: "Remove Bot 0 from GitLab?",
+    expect(useBotSettingsDialogStore.getState().target).toMatchObject({
+      botChatId: "chat-0",
+      initialTab: "channels",
+      removeFrom: { provider: "gitlab", installKey: null },
     });
-    await waitFor(() =>
-      expect(question.textContent).toContain(
-        "Its trigger stops. @reviewer-acme stays in acme on GitLab",
-      ),
-    );
     expect(asked()).not.toContain("gitlab.remove");
-
-    fireEvent.click(within(question).getByRole("button", { name: "Remove" }));
-
-    await waitFor(() =>
-      expect(within(row()).queryByRole("button", { name: "1 bot" })).toBeNull(),
-    );
-    expect(client.sent).toContainEqual({
-      op: "gitlab.remove",
-      bot: { taskId: "task-0", botOwnerKey: "owner", botChatId: "chat-0" },
-    });
-    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(asked()).not.toContain("channels.list");
+    closeBotSettings();
   });
 
   it("offers no Edit and no Remove for a bot the person may not change", async () => {

@@ -662,13 +662,13 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       expect(
         segmentTabs.map((tab) => tab.querySelector("span")?.textContent.trim()),
       ).toEqual([
+        "Local sign-in",
         "CLI & Args",
         "Env",
         "Permissions",
         "Model Providers",
         "Connectors",
         "Plugins",
-        "Skills",
       ]);
     });
     await userEvent.click(screen.getByTestId("host-provider-menu-trigger"));

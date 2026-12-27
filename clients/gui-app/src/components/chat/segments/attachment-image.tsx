@@ -88,7 +88,21 @@ export function AttachmentImageFailure(props: {
   );
 }
 
+function useThumbnail(source: string, mediaType: string | null) {
+  const [status, setStatus] = useState<"loading" | "ready" | "error">(
+    "loading",
+  );
+  const sanitize = mediaType === "image/svg+xml" && !source.startsWith("data:");
+  const svg = useSanitizedSvg(source, sanitize);
+  return {
+    src: sanitize ? svg.src : source,
+    status: sanitize ? svg.status : status,
+    setStatus,
+  };
+}
+
 export function AttachmentImage(props: {
+  readonly renderLink?: (thumbnail: ReactNode) => ReactNode;
   readonly alt: string;
   readonly src: string;
   readonly mediaType: string | null;
@@ -97,19 +111,14 @@ export function AttachmentImage(props: {
   readonly width: number | null;
   readonly height: number | null;
 }): ReactNode {
-  const [status, setStatus] = useState<"loading" | "ready" | "error">(
-    "loading",
-  );
-  const shouldSanitizeSvg =
-    props.mediaType === "image/svg+xml" && !props.src.startsWith("data:");
-  const sanitizedSvg = useSanitizedSvg(props.src, shouldSanitizeSvg);
-  const effectiveStatus = shouldSanitizeSvg ? sanitizedSvg.status : status;
+  const { src, status, setStatus } = useThumbnail(props.src, props.mediaType);
   const frame = recordedImageFrame(props);
   const intrinsicSize = imageIntrinsicSize(frame);
   const unreserved = unreservedImageMarker(frame);
+  const linkedLoading = status === "loading" && props.renderLink !== undefined;
 
-  if (effectiveStatus === "error") {
-    return (
+  if (status === "error") {
+    const failure = (
       <span className="inline-flex max-w-full items-center gap-2">
         <AttachmentImageFailure
           alt={props.alt}
@@ -120,6 +129,12 @@ export function AttachmentImage(props: {
           }
         />
       </span>
+    );
+    return props.renderLink === undefined ? failure : props.renderLink(failure);
+  }
+  if (props.renderLink !== undefined && src === null) {
+    return props.renderLink(
+      <AttachmentImageLoading label="Loading image…" {...props} />,
     );
   }
   return (
@@ -137,17 +152,21 @@ export function AttachmentImage(props: {
         } as CSSProperties
       }
     >
-      {effectiveStatus === "loading" ? (
+      {status === "loading" ? (
         <span
           data-chat-image-unreserved={unreserved}
-          className="absolute inset-0 z-10 flex items-center justify-center bg-foreground/10 text-ui-sm text-muted-foreground"
+          className={cn(
+            "absolute inset-0 z-10 flex items-center justify-center bg-foreground/10 text-ui-sm text-muted-foreground",
+            { "pointer-events-none": linkedLoading },
+          )}
           role="status"
         >
           Loading image…
         </span>
       ) : null}
-      {shouldSanitizeSvg && sanitizedSvg.src === null ? null : (
+      {src === null ? null : (
         <ImageLightbox
+          renderTrigger={props.renderLink}
           src={props.src}
           alt={props.alt}
           mediaType={props.mediaType}
@@ -156,14 +175,17 @@ export function AttachmentImage(props: {
         >
           <img
             data-chat-image-unreserved={unreserved}
-            src={shouldSanitizeSvg ? (sanitizedSvg.src ?? "") : props.src}
+            src={src}
             alt={props.alt}
             width={intrinsicSize.width}
             height={intrinsicSize.height}
             className={cn(
               "block h-auto object-contain",
               props.fullWidth ? "w-full" : "w-auto max-w-full",
-              effectiveStatus === "loading" && "opacity-0",
+              {
+                "opacity-0": status === "loading",
+                "aspect-video": linkedLoading,
+              },
             )}
             style={
               props.fullWidth

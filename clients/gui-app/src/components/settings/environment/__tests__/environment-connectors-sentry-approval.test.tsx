@@ -919,7 +919,7 @@ async function rowWithUsageRead(
   await sentryRow(line);
   await waitFor(() =>
     expect(send).toHaveBeenCalledWith(
-      expect.objectContaining({ op: "usage.list" }),
+      expect.objectContaining({ op: "usage.list", part: "others" }),
       expect.anything(),
     ),
   );
@@ -956,7 +956,7 @@ describe("Adding Sentry to a bot from its row", () => {
 
       expect(addToBot(row)).toBeNull();
       expect(within(row).queryByText("0 bots")).toBeNull();
-      expect(within(row).queryByText("Unknown")).toBeNull();
+      expect(within(row).queryByText("Bot count unavailable")).toBeNull();
     },
   );
 

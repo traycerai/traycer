@@ -144,6 +144,7 @@ export interface SandboxPageNavigation {
   readonly onNavigate: (path: string) => void;
   readonly onPageMissing: () => void;
   readonly onPageUnreachable: () => void;
+  readonly onPageWaiting?: (path: string) => void;
 }
 
 /** A page path relative to `treePath`, `../` included, as a tree path. */
@@ -898,6 +899,12 @@ function SandboxFrameInstance(props: {
     showingPageRef.current = null;
     outward()?.pageNavigation?.onPageUnreachable();
   });
+  const onPageWaiting = useEffectEvent((path: string) => {
+    showingPageRef.current = path;
+    const pages = outward()?.pageNavigation;
+    if (pages?.onPageWaiting) pages.onPageWaiting(path);
+    else onPageUnreachable();
+  });
   const onBridge = useEffectEvent((bridge: SandboxBridgeHost | null) =>
     outward()?.onBridge?.(bridge),
   );
@@ -1133,6 +1140,7 @@ function SandboxFrameInstance(props: {
                       onNavigate: onPageNavigate,
                       onPageMissing,
                       onPageUnreachable,
+                      onPageWaiting,
                     },
             }
           : {

@@ -4,8 +4,8 @@ import { useProvidersSkillsList } from "@/hooks/providers/use-providers-skills-l
 
 /**
  * Captures the options the hook hands the host-query layer. `poll` is the only
- * thing under test here and it is invisible from the skills tab, which mocks
- * this hook wholesale.
+ * thing under test here and it is invisible from the tour, whose tests mock this
+ * hook wholesale.
  */
 const queryMocks = vi.hoisted(() => ({
   options: [] as Array<{ poll?: boolean; staleTime?: number }>,

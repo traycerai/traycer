@@ -144,6 +144,9 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "gui-app/src/components/chat/queued-message-surface.tsx": 2,
   "gui-app/src/components/chat/segments/pending-interview/use-interview-card.ts": 5,
   "gui-app/src/components/chat/segments/revert-on-edit-dialog.tsx": 1,
+  // Question rows match the digit printed on the badge, including a digit
+  // typed on the numeric keypad. They follow the character the layout emits.
+  "gui-app/src/components/chat/segments/use-question-digits.ts": 3,
   // Escape steps the open-as-chat view back one breadcrumb level; a named
   // non-printable key, not a registered shortcut.
   "gui-app/src/components/chat/subagent-chat-view.tsx": 1,
@@ -241,7 +244,6 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // Enter and Space activate a focused row. A departing row blocks both keys.
   "gui-app/src/components/notifications/notification-row.tsx": 4,
   "gui-app/src/components/onboarding/onboarding-coachmark.tsx": 4,
-  "gui-app/src/components/onboarding/onboarding-page.tsx": 4,
   // A task menu's Labels panel walks itself: Up and Down through its rows,
   // Tab kept inside it, Left and Right through the colours, Enter, Escape
   // one level back, and a character typed on a row sent to its search
@@ -291,6 +293,9 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "gui-app/src/components/whats-new/whats-new-page.tsx": 3,
   "gui-app/src/components/worktree/worktree-pr-state-icons.tsx": 2,
   "gui-app/src/editor-core/links/artifact-link-popover.tsx": 3,
+  // Plain up and down arrows go from the text to a diagram or wireframe block
+  // beside it. Named navigation keys, not registered chords.
+  "gui-app/src/editor-core/nodes/shared/fence-promotion-plugin.ts": 3,
   // Escape is left to the list that holds focus instead of the overlay around
   // it. A named key, not registered shortcut identity.
   "gui-app/src/hooks/ui/use-own-escape-key.ts": 1,

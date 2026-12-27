@@ -150,7 +150,6 @@ function installListRead(queryClient: QueryClient): () => boolean {
 function runPromote(args: {
   readonly handlers: MockHandlerMap<HostRpcRegistry>;
   readonly cloud: EnvironmentCloudSource | null;
-  readonly entryKind?: "mcp" | "skills";
 }) {
   cloudHarness.source = args.cloud;
   negotiateMethods({
@@ -163,7 +162,6 @@ function runPromote(args: {
   });
   const input = {
     providerId: "claude-code" as const,
-    entryKind: args.entryKind ?? "mcp",
     scope: "global" as const,
     workspaceRoot: null,
     name: "scratch",
@@ -614,33 +612,6 @@ describe("useProvidersPromoteToPersonal", () => {
     ]);
   });
 
-  it("does not record an MCP intent for a skill on 1.5", async () => {
-    const requests: EnvironmentTransportRequest[] = [];
-    const nativeRequests: unknown[] = [];
-    const cloud = stateCloud("consumed", requests, 200);
-    const result = await runPromote({
-      cloud: () => cloud,
-      entryKind: "skills",
-      handlers: {
-        "environment.host.read": () => binding(7),
-        "providers.nativeMutate": (request) => {
-          nativeRequests.push(request);
-          return PROMOTED;
-        },
-      },
-    });
-
-    await act(async () => {
-      await result.rendered.result.current.mutateAsync(result.input);
-    });
-
-    expect(result.host.paramsOf("environment.host.read")).toEqual([]);
-    expect(requests).toEqual([]);
-    expect(nativeRequests).toMatchObject([
-      { mutation: { intentOperationId: null } },
-    ]);
-  });
-
   it.each([
     "needs_connection",
     "upload_refused",
@@ -653,8 +624,7 @@ describe("useProvidersPromoteToPersonal", () => {
     "keeps the coded refusal for %s distinct from the failure line",
     async (code) => {
       const result = await runPromote({
-        cloud: null,
-        entryKind: "skills",
+        cloud: () => stateCloud("consumed", [], 200),
         handlers: {
           "environment.host.read": () => binding(7),
           "providers.nativeMutate": () => ({
@@ -685,8 +655,7 @@ describe("useProvidersPromoteToPersonal", () => {
 
   it("keeps an uncoded refusal's host text", async () => {
     const result = await runPromote({
-      cloud: null,
-      entryKind: "skills",
+      cloud: () => stateCloud("consumed", [], 200),
       handlers: {
         "environment.host.read": () => binding(7),
         "providers.nativeMutate": () => ({
@@ -715,9 +684,9 @@ describe("useProvidersPromoteToPersonal", () => {
     const uploadStarted = deferred<void>();
     const reply = deferred<void>();
     const result = await runPromote({
-      cloud: null,
-      entryKind: "skills",
+      cloud: () => stateCloud("consumed", [], 200),
       handlers: {
+        "environment.host.read": () => binding(7),
         "providers.nativeMutate": () => {
           uploadStarted.resolve();
           return reply.promise.then(() => {
@@ -769,8 +738,7 @@ describe("useProvidersPromoteToPersonal", () => {
 
   it("toasts the environment-named failure line when the host request fails", async () => {
     const result = await runPromote({
-      cloud: null,
-      entryKind: "skills",
+      cloud: () => stateCloud("consumed", [], 200),
       handlers: {
         "environment.host.read": () => binding(7),
         "providers.nativeMutate": () => {

@@ -2,17 +2,23 @@ import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance
 import skyPhoto from "@/assets/brand/gradient-bg.jpg";
 import type { MascotExpression } from "@/lib/task-bots/mascot-mark";
 import {
+  BOXES,
+  CREW_AT,
+  CREW_ON_THE_BENCH,
   drawBehind,
+  drawBoxes,
   drawInFront,
-  isNapping,
   LAPTOP_SHUTS,
   RESIDENTS,
+  SANDBOX_SLEEPS,
   SANDBOXES,
   type Caller,
+  type Resident,
 } from "./living";
 import {
   clamp,
   createMascots,
+  easeOut,
   fill,
   MASCOT_CELLS,
   mascotLook,
@@ -29,7 +35,13 @@ import {
   socketAt,
   WALL_HEIGHT,
 } from "./rooms";
-import { floorOf, TOUR_SERVICES, type TourScene } from "./scene";
+import {
+  FLOOR,
+  isSetupStep,
+  roomOf,
+  TOUR_SERVICES,
+  type TourScene,
+} from "./scene";
 import {
   drawScaffold,
   drawShell,
@@ -61,16 +73,24 @@ const darkness = (alpha: number): string => `rgba(4,12,16,${alpha})`;
 /** The middle of the lift, left of the rooms. */
 const LIFT_X = -26;
 /** Where the person's bot stops on each floor, and what it stands on. */
-const STOPS = [150, 62, 88, 62, 62, SANDBOXES[0]];
+const STOPS = [150, 48, 62, 88, 62, SANDBOXES[0]];
 const STEPS_UP = [10, 0, 0, 0, 0, 8];
 /** On the roof it waits by the laptop, until that is shut. */
 const STOP_BY_THE_LAPTOP = 100;
-/** When the library hands out the skill's edit: once it is accepted. */
-const EDIT_ACCEPTED = 3;
+/** In the setup it stands beside the boxes it brings in. */
+const STOP_BY_THE_BOXES = 118;
 /** Where the person's own bots wait, once the one that rode along is there. */
-const FRIENDS_AT = [70, 104];
+const FRIENDS_AT = [104, 70];
+/**
+ * When the first of them steps out of the lift, in seconds after the last
+ * screen came. Its row in the page lights up as it gets to its place.
+ */
+const FRIENDS_STEP_OUT = 0.8;
+
 /** How far into its work a room is shown when nothing moves, in seconds. */
 const CALM_TIME = 2;
+/** How long a bot of the setup's crew takes to drop in, in seconds. */
+const DROP_SECONDS = 0.55;
 /** How much the sign lights up around it over the bot being made. */
 const SIGN_OVER_THE_BILLBOARD = 0.3;
 /** How much of its glow the sign keeps once somebody dresses the bot under it. */
@@ -78,9 +98,9 @@ const GLOW_DIMMED = 0.35;
 const CEILING_LAMPS: ReadonlyArray<readonly [x: number, color: string] | null> =
   [
     [60, "#e8b865"],
+    [90, "#d9685c"],
     [60, "#db8455"],
     [90, "#e8b23f"],
-    [75, "#5cc48f"],
     [46, "#c9b0ff"],
     null,
   ];
@@ -91,17 +111,17 @@ const LAMPS: ReadonlyArray<readonly Lamp[]> = [
     [150, 50, 90, "255,214,150"],
   ],
   [
+    [90, 14, 90, "255,205,140"],
+    [48, 62, 60, "255,226,163"],
+    [237, 32, 60, "180,210,255"],
+  ],
+  [
     [60, 14, 90, "255,190,130"],
     [184, 40, 100, "120,220,235"],
   ],
   [
     [90, 14, 90, "255,200,120"],
     [144, 60, 70, "255,150,100"],
-  ],
-  [
-    [75, 14, 80, "190,255,210"],
-    [27, 72, 60, "255,225,150"],
-    [184, 40, 110, "255,205,140"],
   ],
   [
     [46, 14, 90, "205,185,255"],
@@ -133,6 +153,9 @@ interface CameraTarget extends Camera {
   readonly pageX: number;
   readonly pageY: number;
 }
+
+const crewKey = (look: ChatAppearance): string =>
+  `${look.mark?.shape ?? ""} ${look.color ?? ""}`;
 
 function loadImage(source: string, loaded: () => void): HTMLImageElement {
   const image = new Image();
@@ -187,8 +210,12 @@ export function createBuilding(options: {
   let lightsOn = scene.step === "end";
   let lightsOnAt = -99;
   let lampOnAt = -99;
+  let onRoofAt = -99;
   /** The floors whose own lamp the person has had on. */
   const visited = new Set<number>();
+  /** When each bot of the crew, and each box, dropped in. */
+  const crewCameAt = new Map<string, number>();
+  const boxesCameAt: number[] = [];
   const light = Array.from({ length: FLOOR_COUNT }, () => NIGHT_LIGHT);
   let signLight = 0;
   let signGlow = 1;
@@ -242,19 +269,60 @@ export function createBuilding(options: {
 
   /** The room in view stands still until its light sets it going. */
   function roomTime(floor: number): number {
-    if (floorOf(scene.step) !== floor) return clock;
+    if (roomOf(scene.step) !== floor) return clock;
     if (!scene.lamp) return 0;
     if (calm) return CALM_TIME;
-    const since = clock - lampOnAt;
-    return floor === 3 ? Math.max(0, since - EDIT_ACCEPTED) : since;
+    return clock - lampOnAt;
+  }
+
+  /** Pixel's sandbox, once its work is done and until it gets a message. */
+  function sandboxSleeps(): boolean {
+    if (scene.step !== FLOOR.sandboxes || !scene.lamp || scene.woken)
+      return false;
+    return calm || roomTime(FLOOR.sandboxes) > SANDBOX_SLEEPS;
+  }
+
+  /** Who stands on a floor: on the first one, the person's own agents. */
+  function residentsOf(floor: number, inSetup: boolean): readonly Resident[] {
+    if (inSetup) return [];
+    if (floor > 0 || scene.crew.length === 0) return RESIDENTS[floor];
+    return scene.crew
+      .slice(0, CREW_ON_THE_BENCH)
+      .map((look, i) => [...CREW_AT[i], look] as const);
+  }
+
+  /** The bots the person's own agents brought in, each dropping to its place. */
+  function drawCrew(): void {
+    // The boxes need the room of the ones on the floor.
+    const room = scene.step === "work" ? CREW_ON_THE_BENCH : CREW_AT.length;
+    scene.crew.slice(0, room).forEach((look, i) => {
+      const [x, up] = CREW_AT[i];
+      const since = clock - (crewCameAt.get(crewKey(look)) ?? -99);
+      const fall = calm ? 0 : 1 - easeOut(since / DROP_SECONDS);
+      if (fall === 1) return;
+      drawBot(
+        { x, feet: ROOM_HEIGHT - up - Math.round(fall * 70), cell: 2 },
+        look,
+        "working",
+        { phase: i * 1.3, hops: fall > 0.05 },
+      );
+    });
+    if (scene.step !== "work") return;
+    drawBoxes(
+      world,
+      boxesCameAt.map((at) =>
+        calm ? 1 : easeOut((clock - at) / DROP_SECONDS),
+      ),
+    );
   }
 
   function drawFloor(floor: number): void {
     world.save();
     world.translate(0, floorTop(floor));
     // The environment floor papers its own wall behind its furniture.
-    if (floor !== 4) world.drawImage(rooms[floor].canvas, 0, 0);
-    const inView = floorOf(scene.step) === floor;
+    if (floor !== FLOOR.environments)
+      world.drawImage(rooms[floor].canvas, 0, 0);
+    const inView = roomOf(scene.step) === floor;
     const awake = inView ? scene.lamp : lightsOn || visited.has(floor);
     // The light on the switchboard's floor finds Slack on the line.
     let caller: Caller = "each";
@@ -263,17 +331,20 @@ export function createBuilding(options: {
       world,
       floor,
       {
-        furniture: rooms[4].canvas,
+        furniture: rooms[FLOOR.environments].canvas,
         caller,
         opening: scene.opening,
         lit: awake,
+        asleep: sandboxSleeps(),
       },
       roomTime(floor),
     );
     const lamp = CEILING_LAMPS[floor];
     const raised = floor === bot.floor && rise > 0.05;
     if (lamp !== null && !raised) lampAt(world, lamp[0], lamp[1]);
-    RESIDENTS[floor].forEach(([x, up, look], i) => {
+    const inSetup = floor === 0 && isSetupStep(scene.step);
+    if (inSetup) drawCrew();
+    residentsOf(floor, inSetup).forEach(([x, up, look], i) => {
       drawBot(
         { x, feet: ROOM_HEIGHT - up, cell: 2 },
         look,
@@ -318,7 +389,7 @@ export function createBuilding(options: {
     const y = bot.y;
     const rope = Math.max(0, y - 44 - SKY_HEIGHT - 50);
     // A floor's words are over the shaft.
-    if (floorOf(scene.step) === null) {
+    if (roomOf(scene.step) === null) {
       fill(world, [LIFT_X - 1, SKY_HEIGHT + 50, 1, rope], "#55666d");
       fill(world, [LIFT_X + 1, SKY_HEIGHT + 50, 1, rope], "#55666d");
     }
@@ -355,13 +426,20 @@ export function createBuilding(options: {
     });
   }
 
+  /** The person's own bots step out of the lift, the farther one first. */
+  function friendAt(i: number): number {
+    if (calm) return FRIENDS_AT[i];
+    const since = clock - onRoofAt - FRIENDS_STEP_OUT - i * 0.9;
+    return clamp(LIFT_X + since * 80, LIFT_X, FRIENDS_AT[i]);
+  }
+
   function drawWorld(): void {
     world.clearRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
     world.drawImage(shell.canvas, 0, 0);
     world.save();
     world.translate(LEFT, 0);
     const bySign = scene.step === "end";
-    if (floorOf(scene.step) === null) {
+    if (roomOf(scene.step) === null) {
       drawScaffold(world);
       if (bySign && !pageHangsBoard()) drawBillboard();
       for (const [x, y] of SIGNS[scene.opening]) {
@@ -371,12 +449,11 @@ export function createBuilding(options: {
     for (let floor = 0; floor < FLOOR_COUNT; floor++) drawFloor(floor);
     drawLift();
     const onStep = clamp((bot.x - 104) / 36, 0, 1) * STEPS_UP[bot.floor];
-    const napping = scene.step === 5 && isNapping(roomTime(5));
     const drawOwnBot = (feet: number): void =>
       drawBot(
         { x: bot.x, feet, cell: 3 },
         scene.look,
-        napping ? "away" : "working",
+        sandboxSleeps() ? "away" : "working",
         {
           phase: 0,
           hops: bot.walking && Math.abs(bot.x - LIFT_X) > 1,
@@ -395,8 +472,10 @@ export function createBuilding(options: {
       // On its way to its sandbox it passes behind the person's own.
       drawOwnBot(bot.y - STEPS_UP[FLOOR_COUNT - 1]);
       scene.friends.forEach((look, i) => {
-        const place = { x: FRIENDS_AT[i], feet: bot.y, cell: 3 };
-        drawBot(place, look, "working", { phase: 1 + i, hops: false });
+        const x = friendAt(i);
+        const place = { x, feet: bot.y, cell: 3 };
+        const hops = x < FRIENDS_AT[i];
+        if (x > LIFT_X) drawBot(place, look, "working", { phase: 1 + i, hops });
       });
     }
     drawBot(
@@ -506,8 +585,8 @@ export function createBuilding(options: {
 
   /** The services' own marks, drawn in the page's resolution to stay sharp. */
   function paintServiceMarks(here: number | null): void {
-    // Behind the wall of the room below.
-    if (here === 0) return;
+    // Behind the raised wall of a room below.
+    if (here !== null && here < FLOOR.connectors) return;
     TOUR_SERVICES.forEach((_service, i) => {
       const mark = marks[i];
       if (!drawable(mark)) return;
@@ -521,7 +600,7 @@ export function createBuilding(options: {
       out.drawImage(
         mark,
         toX(x + 15) - wide / 2,
-        toY(floorTop(1) + y + 9) - tall / 2,
+        toY(floorTop(FLOOR.connectors) + y + 9) - tall / 2,
         wide,
         tall,
       );
@@ -626,7 +705,7 @@ export function createBuilding(options: {
   }
 
   function paint(): void {
-    const here = floorOf(scene.step) === null ? null : bot.floor;
+    const here = roomOf(scene.step) === null ? null : bot.floor;
     out.setTransform(density, 0, 0, density, 0, 0);
     out.globalCompositeOperation = "source-over";
     paintSky();
@@ -644,19 +723,21 @@ export function createBuilding(options: {
   /** The last screen is on the roof, under the sign. */
   function goalFloor(): number {
     if (scene.step === "intro") return 0;
-    return floorOf(scene.step) ?? FLOOR_COUNT - 1;
+    return roomOf(scene.step) ?? FLOOR_COUNT - 1;
   }
 
   function goalStop(): number {
+    if (scene.step === "work") return STOP_BY_THE_BOXES;
     const byTheLaptop =
-      scene.step === 5 && (!scene.lamp || roomTime(5) < LAPTOP_SHUTS);
+      scene.step === FLOOR.sandboxes &&
+      (!scene.lamp || roomTime(FLOOR.sandboxes) < LAPTOP_SHUTS);
     return byTheLaptop ? STOP_BY_THE_LAPTOP : STOPS[goalFloor()];
   }
 
   /** The ceiling goes up once the bot is there, and comes down as it leaves. */
   function raiseCeiling(dt: number): void {
     const there =
-      floorOf(scene.step) !== null && bot.y === floorLevel(goalFloor());
+      roomOf(scene.step) !== null && bot.y === floorLevel(goalFloor());
     const goal = there ? 1 : 0;
     if (still()) rise = goal;
     else rise += (goal - rise) * Math.min(1, dt * (there ? 5 : 14));
@@ -706,7 +787,7 @@ export function createBuilding(options: {
   }
 
   function litLevel(floor: number, dt: number): number {
-    const inView = floorOf(scene.step) === floor;
+    const inView = roomOf(scene.step) === floor;
     const since = inView ? clock - lampOnAt : clock - lightsOnAt - floor * 0.2;
     const lit = inView
       ? scene.lamp
@@ -722,7 +803,7 @@ export function createBuilding(options: {
 
   /** The sign is kept for the start and the end, off behind the floors. */
   function signLevel(): number {
-    if (!lightsOn || floorOf(scene.step) !== null) return 0;
+    if (!lightsOn || roomOf(scene.step) !== null) return 0;
     const since = clock - lightsOnAt - 1.1;
     if (still() || since >= 0.7) return 1;
     if (since < 0) return 0;
@@ -730,7 +811,7 @@ export function createBuilding(options: {
   }
 
   function cameraTarget(): CameraTarget {
-    if (floorOf(scene.step) !== null) {
+    if (roomOf(scene.step) !== null) {
       const scale = floorBox.height / GROUND_HEIGHT;
       return {
         // A phone shows a room from wall to wall.
@@ -810,6 +891,24 @@ export function createBuilding(options: {
     stale = true;
   }
 
+  /** An agent switched off and on again drops in again. */
+  function letCrewIn(past: TourScene, next: TourScene): void {
+    const wereIn = new Set(past.crew.map(crewKey));
+    for (const key of next.crew.map(crewKey)) {
+      if (!wereIn.has(key)) crewCameAt.set(key, clock);
+    }
+  }
+
+  /** The boxes are carried in as the person gets there. */
+  function carryBoxesIn(past: TourScene, next: TourScene): void {
+    if (next.step === "work" && past.step !== "work") boxesCameAt.length = 0;
+    const count = Math.min(next.boxes, BOXES);
+    for (let i = boxesCameAt.length; i < count; i++) {
+      boxesCameAt.push(clock + (i % 5) * 0.09);
+    }
+    boxesCameAt.length = count;
+  }
+
   let last = performance.now();
   let request = 0;
   function frame(now: number): void {
@@ -848,15 +947,19 @@ export function createBuilding(options: {
       const past = scene;
       scene = next;
       stale = true;
-      if (next.lamp && !past.lamp) lampOnAt = clock;
-      const lit = next.lamp ? floorOf(next.step) : null;
+      const again = next.round !== past.round;
+      if (next.lamp && (again || !past.lamp)) lampOnAt = clock;
+      const lit = next.lamp ? roomOf(next.step) : null;
       if (lit !== null) visited.add(lit);
       if (next.look !== past.look) dressing = true;
+      letCrewIn(past, next);
+      carryBoxesIn(past, next);
       if (past.step === next.step) return;
       if ((next.step === "lighting" || next.step === "end") && !lightsOn) {
         lightsOn = true;
         lightsOnAt = clock;
       }
+      if (next.step === "end") onRoofAt = clock;
       // Only the first time there.
       if (next.step === "end" && !calm && burstAt < 0) burstAt = clock + 0.7;
     },

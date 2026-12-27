@@ -1,8 +1,10 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useRef,
   useState,
+  type FocusEvent,
   type KeyboardEvent,
   type ReactNode,
 } from "react";
@@ -13,12 +15,17 @@ import {
   type ComposerPromptEditorHandle,
 } from "@/components/chat/composer/composer-prompt-editor";
 import { ComposerContentRenderer } from "@/components/chat/composer/content-renderer";
+import { ComposerMenu } from "@/components/chat/composer/menu/composer-menu";
 import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
 import { useMentionItems } from "@/components/chat/composer/picker/use-mention-items";
+import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { usePaneFocused } from "@/components/epic-tabs/pane-visibility-context";
+import { ComposerFocusSurfaceContext } from "@/components/home/composer/composer-focus-surface-context";
 import { useWorkspaceMentionRoots } from "@/hooks/composer/use-workspace-mention-roots";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { FILE_ATTACHMENT_NODE_TYPE } from "@/lib/composer/file-attachments";
+import { mentionProviderRegistry } from "@/lib/composer/mentions";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 import { cn } from "@/lib/utils";
 
@@ -103,14 +110,20 @@ function LiveAnswerEditor(props: {
   readonly onEnter: (() => void) | null;
 }): ReactNode {
   const { onChange, onEnter } = props;
+  const surfaceId = useId();
   const [pickerStore] = useState(() => createComposerPickerStore());
   const [initialContent] = useState(
     () => props.content ?? docFromText(props.text),
   );
   const editorRef = useRef<ComposerPromptEditorHandle | null>(null);
-  // Active only while it holds focus: an active composer focuses itself, and
-  // only the field the person is typing in should load mention suggestions.
-  const [focused, setFocused] = useState(false);
+  // Editor focus governs `isActive` so only the field holding the caret
+  // registers as the active composer. Surface focus stays true while focus
+  // moves into the portalled mention menu or its filter popover, so Shift+Tab
+  // and filter edits keep the menu open until focus leaves the whole surface.
+  const [editorFocused, setEditorFocused] = useState(false);
+  const [surfaceFocused, setSurfaceFocused] = useState(false);
+  const paneFocused = usePaneFocused();
+  const tabSelected = useTabBodySelected();
   const scope = useChatAttachmentScope();
   const hostClient = useTabHostClient();
   const tabHostId = useTabHostId();
@@ -126,11 +139,12 @@ function LiveAnswerEditor(props: {
     currentEpicId: scope?.epicId ?? null,
     currentChatId: scope?.chatId ?? null,
   });
+  const keepPickerOpen = surfaceFocused && paneFocused && tabSelected;
   useEffect(() => {
-    if (focused) return;
+    if (keepPickerOpen) return;
     editorRef.current?.dismissActiveSuggestion();
     pickerStore.getState().close();
-  }, [focused, pickerStore]);
+  }, [keepPickerOpen, pickerStore]);
 
   const onDocumentChange = useCallback(
     (content: JsonContent) => {
@@ -151,44 +165,92 @@ function LiveAnswerEditor(props: {
     // acts on one pressed here.
     if (event.key === "Escape") event.stopPropagation();
   }, []);
-  const onFocus = useCallback(() => setFocused(true), []);
-  const onBlur = useCallback(() => setFocused(false), []);
+  const onEditorFocus = useCallback(() => setEditorFocused(true), []);
+  const onEditorBlur = useCallback(() => setEditorFocused(false), []);
+  const onSurfaceFocus = useCallback(() => setSurfaceFocused(true), []);
+  const onSurfaceBlur = useCallback(
+    (event: FocusEvent<HTMLElement>) => {
+      // Inspect `relatedTarget` synchronously instead of deferring to a
+      // microtask: during native Tab traversal in Chromium, microtasks drain
+      // between `focusout` and `focusin`.
+      if (
+        isWithinOwnedSurface(
+          event.currentTarget,
+          surfaceId,
+          event.relatedTarget,
+        )
+      ) {
+        return;
+      }
+      setSurfaceFocused(false);
+    },
+    [surfaceId],
+  );
   const onEditorReady = useCallback(() => {
     editorRef.current?.focusAtEnd("reveal-caret");
   }, []);
   return (
-    // The editor takes the message box's font setting from these two
-    // variables; unset, it keeps the card's own type, as the static view does.
-    <div className="contents [--prompt-font-size:initial] [--traycer-font-prompt:initial]">
-      <ComposerPromptEditor
-        ref={editorRef}
-        pickerStore={pickerStore}
-        initialContent={initialContent}
-        initialSelection={null}
-        slashProviderId={null}
-        hasPastedImageBytes={null}
-        ingestPastedComposerImages={null}
-        isActive={focused}
-        disabled={false}
-        placeholder={props.placeholder}
-        accessibleName={props.accessibleName}
-        editorClassName={TEXT_CLASS}
-        stabilizeImageAttachmentCaret={false}
-        onDocumentChange={onDocumentChange}
-        onSelectionChange={NOOP}
-        onSubmit={onSubmit}
-        // Files and images are not taken; the editor already refuses to insert
-        // a file-like paste or drop as text.
-        onPaste={NOOP}
-        onDragOver={NOOP}
-        onDrop={NOOP}
-        onKeyDown={onKeyDown}
-        onFocus={onFocus}
-        onBlur={onBlur}
-        onEditorReady={onEditorReady}
-      />
-    </div>
+    <ComposerFocusSurfaceContext value={surfaceId}>
+      {/* The editor takes the message box's font setting from these two
+          variables; unset, it keeps the card's own type, as the static view does. */}
+      <div
+        className="contents [--prompt-font-size:initial] [--traycer-font-prompt:initial]"
+        data-composer-shell={surfaceId}
+        onFocusCapture={onSurfaceFocus}
+        onBlurCapture={onSurfaceBlur}
+      >
+        <ComposerMenu
+          pickerStore={pickerStore}
+          replyRow={null}
+          menuCopy={mentionProviderRegistry.menuCopy}
+          listboxId={null}
+        />
+        <ComposerPromptEditor
+          ref={editorRef}
+          pickerStore={pickerStore}
+          initialContent={initialContent}
+          initialSelection={null}
+          slashProviderId={null}
+          hasPastedImageBytes={null}
+          ingestPastedComposerImages={null}
+          isActive={editorFocused}
+          disabled={false}
+          placeholder={props.placeholder}
+          accessibleName={props.accessibleName}
+          editorClassName={TEXT_CLASS}
+          stabilizeImageAttachmentCaret={false}
+          onDocumentChange={onDocumentChange}
+          onSelectionChange={NOOP}
+          onSubmit={onSubmit}
+          // Files and images are not taken; the editor already refuses to insert
+          // a file-like paste or drop as text.
+          onPaste={NOOP}
+          onDragOver={NOOP}
+          onDrop={NOOP}
+          onKeyDown={onKeyDown}
+          onFocus={onEditorFocus}
+          onBlur={onEditorBlur}
+          onEditorReady={onEditorReady}
+        />
+      </div>
+    </ComposerFocusSurfaceContext>
   );
+}
+
+/**
+ * Whether `target` belongs to this answer editor or its portalled mention menu
+ * / filter popover.
+ */
+function isWithinOwnedSurface(
+  container: HTMLElement,
+  surfaceId: string,
+  target: EventTarget | null,
+): boolean {
+  if (!(target instanceof Node)) return false;
+  if (container.contains(target)) return true;
+  const element = target instanceof Element ? target : target.parentElement;
+  const owner = element?.closest<HTMLElement>("[data-composer-menu-owner]");
+  return owner?.getAttribute("data-composer-menu-owner") === surfaceId;
 }
 
 /** Plain text as a composer doc, one paragraph per line. */

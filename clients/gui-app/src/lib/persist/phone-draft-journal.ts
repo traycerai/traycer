@@ -1861,17 +1861,19 @@ export class PhoneDraftJournal {
       current,
       retry,
       onRecovery,
+      onCommitted,
     }: {
       current: () => boolean;
       retry: () => void;
       onRecovery?: () => void;
+      onCommitted?: (() => void) | undefined;
     },
   ):
     | { status: "restored" | "unacknowledged"; draftId: string | null }
     | "refused" {
     const { owner, name, refresh } = this.options;
-    if (name !== COMPOSER_DRAFTS_KEY || !this.current() || !current())
-      return "refused";
+    const admitted = () => this.current() && current();
+    if (name !== COMPOSER_DRAFTS_KEY || !admitted()) return "refused";
     const key = stampDraftKey(owner, address);
     const marker = receiptKey(owner, scope);
     const ids = new Set<string>();
@@ -1880,11 +1882,12 @@ export class PhoneDraftJournal {
       this.commits.commitGranted();
       this.drain();
       refresh();
-      if (!this.current() || !current() || this.unsaved) return "refused";
+      if (!admitted() || this.unsaved) return "refused";
       const receipt = entry(this.raw(DRAFTS, marker), DRAFTS, marker);
       const before = this.raw(DRAFTS, key);
       const id = checkedId(before, key);
       if (receipt?.restored === true) {
+        onCommitted?.();
         return {
           status: "unacknowledged",
           draftId: receipt.restoredId === id ? id : null,
@@ -1903,12 +1906,10 @@ export class PhoneDraftJournal {
       );
       recoveryCallback = onRecovery;
       if (
-        !this.appendRestore(
-          change,
-          receiptChange(marker, fresh),
-          current,
-          built.undo,
-        )
+        !this.appendRestore(change, receiptChange(marker, fresh), current, {
+          undo: built.undo,
+          onCommitted,
+        })
       )
         return "refused";
       this.drain();
@@ -1945,7 +1946,13 @@ export class PhoneDraftJournal {
     change: Change,
     receipt: Change,
     current: () => boolean,
-    undo: (() => void) | undefined,
+    {
+      undo,
+      onCommitted,
+    }: {
+      undo: (() => void) | undefined;
+      onCommitted: (() => void) | undefined;
+    },
   ): boolean {
     let staged = false;
     try {
@@ -1954,8 +1961,19 @@ export class PhoneDraftJournal {
       staged = true;
       return true;
     } finally {
-      if (!staged && this.options.local.getItem(this.activeKey) === null)
-        undo?.();
+      // Publication can fail after the receipt is durable. Only an
+      // uncommitted restore may put the prompt back in the send queue.
+      if (staged) onCommitted?.();
+      else {
+        const active = this.options.local.getItem(this.activeKey);
+        if (active === null) undo?.();
+        else if (
+          this.parseBatch(active)?.changes.some(
+            (item) => item.key === receipt.key && item.value === receipt.value,
+          )
+        )
+          onCommitted?.();
+      }
     }
   }
 

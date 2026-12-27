@@ -207,7 +207,7 @@ export function EnvironmentConnectorList(props: {
   );
   const searched = search.trim() !== "";
   const telegram = useTelegramListing(environmentId);
-  const webhook = useWebhookBots(page.usage);
+  const webhook = useWebhookBots(page.usage, page.usageRefused);
   const usage = useLastUsage(page.usage);
   const webhookPicker = useWebhookPicker(
     webhook.settled,
@@ -491,7 +491,10 @@ function EntryRow(props: {
  * `settled` once the first read has answered or failed: until then a bot that
  * has one may still turn its tile into a row.
  */
-function useWebhookBots(usage: ConnectorUsageRead): {
+function useWebhookBots(
+  usage: ConnectorUsageRead,
+  refused: boolean,
+): {
   readonly bots: readonly ConnectorUsageBot[];
   readonly settled: boolean;
 } {
@@ -500,6 +503,7 @@ function useWebhookBots(usage: ConnectorUsageRead): {
   // Nothing is asked before the person's sign-in is ready.
   const { ready } = useBotConnectorViewer();
   const read = usage === "loading" ? null : webhookUsageBots(usage);
+  if (refused && known.length > 0) setKnown([]);
   if (read !== null && read !== known) setKnown(read);
   if (ready && usage !== "loading" && !settled) setSettled(true);
   return { bots: read ?? known, settled };

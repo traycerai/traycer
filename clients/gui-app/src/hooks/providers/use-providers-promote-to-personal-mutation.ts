@@ -57,7 +57,6 @@ const PROMOTE_INTENT_REQUIRED_HOST_VERSION: RequiredHostMethodVersion = {
 
 export interface PromoteToEnvironmentVariables {
   readonly providerId: ProviderId;
-  readonly entryKind: "mcp" | "skills";
   readonly scope: ProviderNativeScope;
   readonly workspaceRoot: string | null;
   readonly name: string;
@@ -100,16 +99,16 @@ interface RecordedIntent {
 }
 
 /**
- * "Add to <environment>" on an MCP server or skill this host has and the
- * environment it serves does not (`providers.nativeMutate`'s
+ * "Add to <environment>" on an MCP server this host has and the environment it
+ * serves does not (`providers.nativeMutate`'s
  * `promoteToPersonal`): the entry is uploaded so every computer of that
  * environment gets it. Never sent without the click.
  *
- * For an MCP server, on a host that takes it, the click first records an `mcp_promote` intent on
+ * On a host that takes it, the click first records an `mcp_promote` intent on
  * the person's sign-in for this computer at its sharing generation and the server's name; the
  * computer uploads on its own token against it, and the intent is read back. The click is one
  * operation on the sign-in current when it was pressed: both authn calls go on it, and the upload
- * is not asked for once that sign-in is gone. A skill is promoted with no intent.
+ * is not asked for once that sign-in is gone.
  *
  * A refusal is an answer, not a transport error: it comes back as
  * `refused` with its words, and only a failed send toasts. Every leg goes only
@@ -165,7 +164,7 @@ export function useProvidersPromoteToPersonal(
           }
           const promote: NativePromoteToPersonalMutationV15 = {
             kind: "promoteToPersonal",
-            entryKind: variables.entryKind,
+            entryKind: "mcp",
             scope: variables.scope,
             workspaceRoot: variables.workspaceRoot,
             name: variables.name,
@@ -281,8 +280,7 @@ export function useProvidersPromoteToPersonal(
     const request = { ...variables };
     const hostId = client.getActiveHostId();
     try {
-      const intentRequired =
-        variables.entryKind === "mcp" && takesIntent(client);
+      const intentRequired = takesIntent(client);
       const operation = intentRequired && cloud !== null ? cloud() : null;
       capturedRequests.set(request, {
         kind: "ready",

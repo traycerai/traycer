@@ -73,7 +73,6 @@ function prepare(state: LinearState): LinearPage {
   const mounted = prepareLinearPage("team", {
     state,
     bots: [linearBot("reviewer", "Reviewer")],
-    unnamed: { kind: "none", canChange: true },
   });
   const { queryClient } = mounted.harness;
   const defaults = queryClient.getDefaultOptions();

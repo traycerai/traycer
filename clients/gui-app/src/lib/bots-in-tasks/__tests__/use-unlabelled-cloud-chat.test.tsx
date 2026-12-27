@@ -6,7 +6,7 @@ import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
-import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import type { CloudChatSummaryV17 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import {
   chatProjection,
   coolAllEpics,
@@ -41,8 +41,8 @@ const OWNER = "teammate-user";
 const LABELLED = "labelled-chat";
 const UNLABELLED = "unlabelled-chat";
 
-function row(chatId: string, extra: Partial<CloudChatSummaryV13>) {
-  const summary: CloudChatSummaryV13 = {
+function row(chatId: string, extra: Partial<CloudChatSummaryV17>) {
+  const summary: CloudChatSummaryV17 = {
     identity: { taskId: EPIC_ID, chatId, ownerUserId: OWNER },
     ownerHostId: "their-host",
     createdAt: 1,
@@ -57,6 +57,7 @@ function row(chatId: string, extra: Partial<CloudChatSummaryV13>) {
     publishedAt: null,
     throughRecordSeq: null,
     isOwnedByViewer: false,
+    publicId: null,
     ...extra,
   };
   return summary;

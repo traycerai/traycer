@@ -1,25 +1,17 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-import { fixture } from "./support/fixtures.ts";
+import {
+  boxOf,
+  fixture,
+  waitForFiniteAnimations,
+  type Box,
+} from "./support/fixtures.ts";
 
 // Browser regression: on a phone a skill's row of files in History takes the
 // whole width where it needs it, and "Restore this version" goes under it.
 // Beside one file, and on a wide window, the button stays beside the files.
 //
 // Drives `src/__tests__/browser/skill-history-phone.html`.
-
-interface Box {
-  readonly x: number;
-  readonly y: number;
-  readonly width: number;
-  readonly height: number;
-}
-
-async function boxOf(locator: Locator): Promise<Box> {
-  const box = await locator.boundingBox();
-  if (box === null) throw new Error("not on screen");
-  return box;
-}
 
 /** The first version of `skill` in History, which offers to restore it. */
 async function openFirstVersion(page: Page, skill: string): Promise<Locator> {
@@ -31,6 +23,7 @@ async function openFirstVersion(page: Page, skill: string): Promise<Locator> {
   await expect(
     dialog.getByRole("button", { name: "Restore this version" }),
   ).toBeVisible();
+  await waitForFiniteAnimations(page);
   return dialog;
 }
 

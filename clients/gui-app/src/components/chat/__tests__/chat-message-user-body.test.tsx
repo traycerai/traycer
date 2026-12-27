@@ -67,7 +67,10 @@ import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { createStore } from "zustand/vanilla";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
-import { courierClockLabel } from "@/components/courier/courier-time-label";
+import {
+  courierBubbleTimeLabel,
+  courierClockLabel,
+} from "@/components/courier/courier-time-label";
 import type { TabNavigationIntent } from "@/lib/tab-navigation/intents";
 import {
   chatProjection,
@@ -765,6 +768,23 @@ describe("<UserMessageBody /> agent messages", () => {
       const collapse = screen.getByRole("button", { name: "Show less" });
       expect(collapse.getAttribute("aria-expanded")).toBe("true");
     });
+  });
+
+  it("updates Show more when the same message changes text before a resize notification", () => {
+    const prompt = (content: string) => (
+      <UserMessageBody
+        actions={null}
+        message={{ ...plainUserMessage(content), structuredContent: null }}
+      />
+    );
+    const { rerender } = render(prompt("Short"));
+    withOverflowingContent(() => {
+      rerender(prompt("A much longer replacement."));
+      screen.getByRole("button", { name: "Show more" });
+    });
+
+    rerender(prompt("Short again"));
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
   });
 
   it("opens a folded prompt for a find match, until Show less closes it", () => {
@@ -4229,7 +4249,9 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
       );
 
       const stamp = screen.getByTestId("courier-bubble-stamp");
-      const time = within(stamp).getByText(courierClockLabel(SENT_AT));
+      const time = within(stamp).getByText(
+        courierBubbleTimeLabel(SENT_AT, Date.now()),
+      );
       expect(time.tagName).toBe("TIME");
       expect(time.getAttribute("datetime")).toBe(
         new Date(SENT_AT).toISOString(),
@@ -4258,7 +4280,7 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
       expect(document.querySelectorAll("time")).toHaveLength(1);
       expect(
         within(screen.getByTestId("courier-bubble-stamp")).getByText(
-          courierClockLabel(SENT_AT),
+          courierBubbleTimeLabel(SENT_AT, Date.now()),
         ).tagName,
       ).toBe("TIME");
 

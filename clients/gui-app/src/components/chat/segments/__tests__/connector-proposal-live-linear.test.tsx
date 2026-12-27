@@ -258,7 +258,7 @@ describe("ConnectorProposalLive while a Linear admin has to approve", () => {
 
   it("ends the link from Cancel, and says so when it couldn't", async () => {
     const card = mountLinearCard("editor", LINEAR_ASKED_MINE);
-    await cardShows(WAITING, ["Copy link", "Cancel"]);
+    await cardShows(WAITING, ["Copy link again", "Cancel"]);
     card.refuse = 500;
 
     press("Cancel");
@@ -266,7 +266,7 @@ describe("ConnectorProposalLive while a Linear admin has to approve", () => {
     expect((await screen.findByRole("alert")).textContent).toBe(
       "Couldn't cancel",
     );
-    await cardShows(WAITING, ["Copy link", "Cancel"]);
+    await cardShows(WAITING, ["Copy link again", "Cancel"]);
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Cancel" })).toHaveProperty(
         "disabled",
@@ -358,7 +358,7 @@ describe("ConnectorProposalLive while a Linear admin has to approve", () => {
     card.state = LINEAR_ASKED_THEIRS;
     leaveAndReturn();
 
-    await cardShows(WAITING, ["Cancel"]);
+    await cardShows(WAITING, []);
     expect(screen.getAllByRole("button", { hidden: true })).toEqual(drawn);
   });
 
@@ -381,7 +381,7 @@ describe("ConnectorProposalLive while a Linear admin has to approve", () => {
       reader: "teammate",
       state: LINEAR_ASKED_THEIRS,
       line: WAITING,
-      buttons: ["Cancel"],
+      buttons: [],
     },
     {
       who: "the owner of a Personal, whose agents work already",

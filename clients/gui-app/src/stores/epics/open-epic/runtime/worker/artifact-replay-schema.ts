@@ -137,8 +137,8 @@ function hostKept(
  * copy, the pool from a revision's `document`. The host reads that document
  * with its own schema, which declares exactly what the contract lists. So
  * the host drops an attribute only this app's editor declares (a table
- * cell's `align`, an ordered list's `type`, a link's `rel`, `class` and
- * `title`) the first time it folds an edit into its copy, and no seed after
+ * cell's `align`, an ordered list's `type`, a link's `rel` and `class`)
+ * the first time it folds an edit into its copy, and no seed after
  * a stop carries it. Counted, such an attribute makes every later seed
  * differ from a body holding it, and the body is held for a proof that never
  * comes. Not counted, a release loses nothing a successor would keep.
