@@ -452,10 +452,12 @@ function useEpicDeleteArtifactCommand(
         },
         "epic.deleteArtifact",
       );
-      pruneRecoveryTiles(
-        (tile, epicId) =>
-          epicId === variables.epicId && tile.id === variables.artifactId,
-      );
+      if (failurePresentation === "individual") {
+        pruneRecoveryTiles(
+          (tile, epicId) =>
+            epicId === variables.epicId && tile.id === variables.artifactId,
+        );
+      }
       Analytics.getInstance().track(AnalyticsEvent.ArtifactDeleted, null);
       const hostId = client?.getActiveHostId() ?? null;
       if (hostId !== null) {

@@ -1,3 +1,4 @@
+import { useRefreshArtifactMembership } from "@/hooks/epic/use-refresh-artifact-membership";
 import { useFirstChatPending } from "@/components/epic-canvas/first-chat-pending";
 import {
   useSnapshotLoading,
@@ -22,7 +23,6 @@ import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id"
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { applyAccountWrite } from "@/lib/persist/preference-storage";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
-import { pruneRecoveryTiles } from "@/lib/tab-recovery/history";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import {
   BotsRailAdd,
@@ -196,13 +196,17 @@ import {
   type EpicTreeRecord,
 } from "@/lib/epic-selectors";
 import {
+  ARTIFACT_DELETE_WAITING_FOR_LIST,
   describeTreeDeleteDisclosure,
   selectionDescendantCounts,
 } from "@/lib/epic-tree-cascade";
 import { useHasOpenCommentThread } from "@/hooks/comments/use-frame-comment-threads";
 import { useArtifactCommentTarget } from "@/hooks/epic/use-artifact-comment-target";
 import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
-import { projectionDisplaysArtifactRecords } from "@/lib/registries/artifact-index-seam";
+import {
+  projectionDisplaysArtifactRecords,
+  projectionHasCurrentArtifactMembership,
+} from "@/lib/registries/artifact-index-seam";
 import { artifactSubtreeIds } from "@/stores/epics/open-epic/artifact-record";
 import { captureDeleteConfirmation } from "@/stores/epics/open-epic/runtime/epic-write-adoption-baseline";
 import { isEditableRole, mutationDisabledHint } from "@/lib/epic-permissions";
@@ -1925,7 +1929,18 @@ function SidebarBulkDeleteController(props: {
     });
     return describeBlockedChatWrites(blockedTitles);
   }, [chatsById, pendingDeleteIds, recordById, tree]);
-  const blockedDeleteReason = botBlockedReason ?? routeBlockedReason;
+  const currentList = useEpicStore(projectionHasCurrentArtifactMembership);
+  const includesArtifact = pendingBulkDeleteIds?.some(
+    (id) =>
+      sidebarDeleteTargetForRecord(recordById.get(id))?.kind === "artifact",
+  );
+  useRefreshArtifactMembership(includesArtifact === true);
+  const blockedDeleteReason =
+    botBlockedReason ??
+    routeBlockedReason ??
+    (includesArtifact && !currentList
+      ? ARTIFACT_DELETE_WAITING_FOR_LIST
+      : null);
 
   const confirmedArtifacts = useEpicStore((state) =>
     pendingDeleteIds !== null ? state.artifacts : null,
@@ -1939,7 +1954,12 @@ function SidebarBulkDeleteController(props: {
     }
     // The dialog's confirm is already disabled while this is non-null; the
     // check is here too because a keyboard submit is not the button.
-    if (blockedDeleteReason !== null || readUnavailable()) return;
+    if (
+      blockedDeleteReason !== null ||
+      readUnavailable() ||
+      (includesArtifact && !projectionHasCurrentArtifactMembership(now))
+    )
+      return;
     const deleteIds = sidebarBulkDeleteIds({
       ids: pendingDeleteIds,
       tree,
@@ -1991,10 +2011,8 @@ function SidebarBulkDeleteController(props: {
         ? artifactSubtreeIds(deleteArtifactsSnapshot, target.id)
         : [target.id],
     );
-    markedIdsByTarget.forEach((ids) => {
-      ids.forEach((id) => {
-        markArtifactSelfDeleted(id);
-      });
+    targets.forEach((target) => {
+      if (target.kind !== "artifact") markArtifactSelfDeleted(target.id);
     });
     setDeletePending(true);
     const agentHostId = (target: (typeof targets)[number]): string | null =>
@@ -2089,18 +2107,16 @@ function SidebarBulkDeleteController(props: {
         const successfulIds = targets.flatMap((target, index) =>
           results[index].status === "fulfilled" ? [target.id] : [],
         );
+        // A row can be restored while a different member of the batch waits.
+        const liveArtifacts = epicHandle.store.getState().artifacts.byId;
         const successfulArtifactSubtreeIds = new Set(
           targets.flatMap((target, index) =>
             target.kind === "artifact" && results[index].status === "fulfilled"
-              ? markedIdsByTarget[index]
+              ? markedIdsByTarget[index].filter(
+                  (id) => !Object.hasOwn(liveArtifacts, id),
+                )
               : [],
           ),
-        );
-        pruneRecoveryTiles(
-          (tile, epicId) =>
-            epicId === props.epicId &&
-            tile.type !== "chat" &&
-            successfulArtifactSubtreeIds.has(tile.id),
         );
         const hasUnresolvedSelection = results.some(
           (result) => result.status === "rejected",
@@ -2112,10 +2128,10 @@ function SidebarBulkDeleteController(props: {
         // close every successfully-deleted open tab raw, then compute and
         // commit the post-batch focus target exactly once.
         // Agent mutation hooks already closed the owning host's tiles.
-        const openTargets = targets.flatMap((target, index) => {
+        const openTargets = targets.flatMap((target) => {
           if (
             target.kind !== "artifact" ||
-            results[index].status !== "fulfilled"
+            !successfulArtifactSubtreeIds.has(target.id)
           )
             return [];
           const found = findOpenArtifactInTab(props.tabId, target.id);
@@ -2137,12 +2153,12 @@ function SidebarBulkDeleteController(props: {
             "user",
           );
         }
-        targets.forEach((_target, index) => {
-          if (results[index].status === "rejected") {
-            markedIdsByTarget[index].forEach((id) => {
-              unmarkArtifactSelfDeleted(id);
-            });
-          }
+        targets.forEach((target, index) => {
+          if (
+            target.kind !== "artifact" &&
+            results[index].status === "rejected"
+          )
+            unmarkArtifactSelfDeleted(target.id);
         });
         clearSelectedIds(successfulIds);
         if (!hasUnresolvedSelection) {
@@ -2167,6 +2183,7 @@ function SidebarBulkDeleteController(props: {
     deleteChat,
     deletePending,
     epicHandle,
+    includesArtifact,
     markArtifactSelfDeleted,
     navigateNested,
     pendingDeleteIds,

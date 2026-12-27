@@ -142,7 +142,6 @@ export function resolveEligibleHistoryTarget(
       const closed = closedTileAt(href);
       return (
         closed === null ||
-        state.selfDeletedArtifactIds.has(closed.preserved.node.id) ||
         !artifactAnswerWithheld(closed.preserved, closed.epicId)
       );
     },
@@ -463,38 +462,10 @@ function cloudKnownPredicate(cloudList: {
  * gone. This is the "closed sub-tab of an open Task" case from the behavior
  * spec.
  *
- * Before restoring, two checks can prove the payload permanently unusable
- * and drop it (`discardClosedTilePayload`), treating it as a cache miss -
- * navigation still proceeds, just without the reopen, and the existing
- * stale-route restore takes over exactly as it did before this feature
- * existed:
- *
- * 1. `state.selfDeletedArtifactIds` (global, content-id-keyed) - a
- *    successful LOCAL delete tombstones its id here regardless of whether
- *    the tile's epic session is currently live, so it's checked first and
- *    unconditionally.
- * 2. `isTileRefRecordLive` - the SAME predicate `useEpicRouteSynchronization`'s
- *    cleanup effect uses to close a tile whose backing record was deleted
- *    while it was OPEN. A record can just as well be deleted while the tile
- *    is CLOSED (no open tile for that effect to catch), so this is validated
- *    again here, at restore time, regardless of how or when the payload was
- *    captured. Presence is checked via the live open-Epic session's
- *    projected tree (`getOpenEpicRegistry().peek(epicId)` - `peek`, not
- *    `get`: this is a passive check, not a genuine session open, so it must
- *    not bump the session's MRU recency). Neither "no session live" NOR "a
- *    session exists but its snapshot hasn't loaded yet" (freshly
- *    (re)acquired handle, `tree` still empty) can prove the record is gone,
- *    or a payload captured while its record was still pending projection can
- *    prove the record is gone (the cache keeps that pending marker until the
- *    create flow explicitly clears it). Matching this codebase's conservative
- *    destroy-only-what-a-store-proves-dead liveness rule (`liveness.ts`) -
- *    both are treated as live rather than blocking the restore. A REMOTE
- *    deletion with no live session and no local tombstone is unknowable here
- *    - accepted: the stale restore that can follow is loop-safe (route sync
- *    closes it and canonicalizes once its session loads).
- *
- * An artifact of an open task whose index is withdrawn is a third case, not a
- * drop: see {@link artifactAnswerWithheld}.
+ * Artifact previews use the same deletion evidence as the route sweep.
+ * Without a live task session the preview can reopen, and the sweep closes
+ * it if a subsequent read confirms deletion. An unanswered artifact on an
+ * open task may instead be skipped by {@link artifactAnswerWithheld}.
  */
 function resolveRestoredTileNode(
   epicId: string,
@@ -600,7 +571,10 @@ function prepareClosedTilePreview(href: string): boolean {
   const { epicId, tabId, paneId, preserved } = closed;
   const state = useEpicCanvasStore.getState();
   const { instanceId } = preserved.node;
-  if (state.selfDeletedArtifactIds.has(preserved.node.id)) {
+  if (
+    preserved.node.type === "chat" &&
+    state.selfDeletedArtifactIds.has(preserved.node.id)
+  ) {
     state.discardClosedTilePayload(tabId, instanceId);
     return true;
   }

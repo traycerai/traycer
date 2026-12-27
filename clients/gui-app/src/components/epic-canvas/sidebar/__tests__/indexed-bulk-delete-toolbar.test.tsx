@@ -1,3 +1,5 @@
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
+import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 /**
  * The Artifacts header's Delete on a task read through the index lane: it
  * opens the confirmation over the selection the reducer held when it was
@@ -17,7 +19,10 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import {
+  entryOf,
+  markerOf,
+} from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import {
   recordNegotiatedHostMethods,
@@ -109,24 +114,24 @@ function pageFor(
 }
 
 /** The real header section, with the person in selection mode. */
-async function openSelection(): Promise<void> {
-  renderArtifactSection();
+async function openSelection(tabId: string): Promise<void> {
+  renderArtifactSection(tabId);
   await screen.findByTestId("epic-sidebar-more-artifacts");
   act(() => {
     usePanelHeaderMenuStore
       .getState()
-      .setMenuOpen(TAB_ID, "artifacts", "more", true);
+      .setMenuOpen(tabId, "artifacts", "more", true);
   });
   fireEvent.click(await screen.findByText("Select artifacts"));
 }
 
-function renderArtifactSection(): void {
+function renderArtifactSection(tabId: string): void {
   render(
     <SnapshotLoadingProvider value={SNAPSHOT_LOADED}>
       <section data-testid="artifact-view-a">
         <EpicLeftPanelLoneSection
           epicId={EPIC_ID}
-          tabId={TAB_ID}
+          tabId={tabId}
           panelId="artifacts"
         />
       </section>
@@ -351,7 +356,7 @@ describe("the Artifacts header's Delete on the index lane", () => {
 
   it("disables selection of hidden rows while artifact search has text", async () => {
     const user = userEvent.setup();
-    renderArtifactSection();
+    renderArtifactSection(TAB_ID);
     await screen.findByText("Spec one");
     openMoreMenuIn(screen.getByTestId("artifact-view-a"));
     fireEvent.click(
@@ -413,7 +418,7 @@ describe("the Artifacts header's Delete on the index lane", () => {
   it("keeps bulk Delete fenced in the toolbar and in its open dialog", async () => {
     const { lane, questions } = rig;
     questions.answer("summarizeSubtrees", pageFor);
-    await openSelection();
+    await openSelection(TAB_ID);
     fireEvent.click(await screen.findByTestId("epic-sidebar-select-a-1"));
     fireEvent.click(await screen.findByTestId("epic-sidebar-select-a-3"));
     const button = screen.getByTestId("epic-sidebar-delete-selected-artifacts");
@@ -438,13 +443,68 @@ describe("the Artifacts header's Delete on the index lane", () => {
     await waitFor(() => expect(isDisabled(confirm)).toBe(false));
   });
 
+  it("keeps a paged artifact that has been restored before batch settlement", async () => {
+    const canvas = useEpicCanvasStore.getState();
+    const tabId = canvas.openEpicTab(EPIC_ID, "Task");
+    const tile = {
+      id: "a-1",
+      instanceId: "restored-a-1",
+      type: "spec" as const,
+      name: "Spec one",
+      hostId: mockLocalHostEntry.hostId,
+    };
+    canvas.openTileInTab(tabId, tile);
+    useLeftPanelStore.getState().setActivePanelId(tabId, "artifacts");
+    rig.questions.answer("summarizeSubtrees", pageFor);
+    const first = rig.questions.holdNext("deleteSubtree");
+    const last = rig.questions.holdNext("deleteSubtree");
+    await openSelection(tabId);
+    fireEvent.click(await screen.findByTestId("epic-sidebar-select-a-1"));
+    fireEvent.click(await screen.findByTestId("epic-sidebar-select-a-3"));
+    const dialog = await pressDelete();
+    const confirm = within(dialog).getByTestId("confirm-action");
+    await waitFor(() => expect(isDisabled(confirm)).toBe(false));
+
+    const session =
+      getEpicSessionController().readArtifactIndexSession(EPIC_ID);
+    if (session === null) throw new Error("Expected an active index session");
+    const releasePin = session.acquirePin(tile.id, "row");
+    try {
+      fireEvent.click(confirm);
+      expect((await first.requested).artifactId).toBe(tile.id);
+      expect((await last.requested).artifactId).toBe("a-3");
+      const deleted = { outcome: "deleted", descendantsByKind: NONE } as const;
+      act(() => {
+        rig.lane.remove([markerOf(tile.id)]);
+        first.release(deleted);
+      });
+      act(() => {
+        rig.lane.upsert([entryOf(tile.id, { kind: "spec", title: tile.name })]);
+      });
+      await waitFor(() => {
+        expect(session.pinAnswerConfirmed(tile.id)).toBe(true);
+        expect(readArtifactPin(session, tile.id, "row").state).toBe("live");
+      });
+
+      act(() => last.release(deleted));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(
+        useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId[
+          tile.instanceId
+        ],
+      ).toEqual(tile);
+    } finally {
+      releasePin();
+    }
+  });
+
   it("confirms the selection the reducer held when Delete was pressed, and sends one checked delete per root", async () => {
     rig.questions.answer("summarizeSubtrees", pageFor);
     rig.questions.answer("deleteSubtree", {
       outcome: "deleted",
       descendantsByKind: NONE,
     });
-    await openSelection();
+    await openSelection(TAB_ID);
     fireEvent.click(await screen.findByTestId("epic-sidebar-select-a-1"));
     fireEvent.click(await screen.findByTestId("epic-sidebar-select-a-3"));
     const dialog = await pressDelete();
@@ -492,7 +552,7 @@ describe("the Artifacts header's Delete on the index lane", () => {
       outcome: "deleted",
       descendantsByKind: NONE,
     });
-    await openSelection();
+    await openSelection(TAB_ID);
     fireEvent.click(await screen.findByTestId("epic-sidebar-select-a-1"));
     fireEvent.click(await screen.findByTestId("epic-sidebar-select-a-3"));
     const dialog = await pressDelete();
@@ -526,7 +586,7 @@ describe("the Artifacts header's Delete on the index lane", () => {
       outcome: "deleted",
       descendantsByKind: NONE,
     });
-    await openSelection();
+    await openSelection(TAB_ID);
     fireEvent.click(await screen.findByText("Select all"));
     fireEvent.click(await screen.findByTestId("epic-sidebar-select-a-2"));
 
@@ -561,7 +621,7 @@ describe("the Artifacts header's Delete on the index lane", () => {
       outcome: "deleted",
       descendantsByKind: NONE,
     });
-    await openSelection();
+    await openSelection(TAB_ID);
     const parentRow = await screen.findByTestId("epic-sidebar-item-a-1");
     const chevron = parentRow.querySelector<HTMLElement>("span.cursor-pointer");
     if (chevron === null) throw new Error("parent has no expansion control");

@@ -488,6 +488,8 @@ export interface EpicCanvasStore {
     Record<string, ReadonlyArray<EpicNodeRecord> | undefined>
   >;
   readonly selfDeletedArtifactIds: ReadonlySet<string>;
+  /** The artifact tabs awaiting this window's own close, for the card only. */
+  readonly ownArtifactDeletionTabs: ReadonlyMap<string, symbol>;
   /**
    * The tile the phone shell shows beside its current one, per tab. The first
    * slot is the canvas's own activation (`selectMobileTile`); this is the second,
@@ -2343,6 +2345,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         mostRecentTabIdByEpicId: {},
         artifactTreeByEpicId: EMPTY_TREES,
         selfDeletedArtifactIds: new Set<string>(),
+        ownArtifactDeletionTabs: new Map<string, symbol>(),
         mobileSecondaryTileByTabId: {},
         pendingCreateArtifactIds: new Set<string>(),
         pendingCreateTerminalIdentities: new Set<string>(),
@@ -5581,6 +5584,14 @@ useEpicCanvasStore.subscribe((state) => {
   );
   previousTileInstanceIds = current;
   if (removed.length > 0) {
+    const ownArtifactDeletionTabs = state.ownArtifactDeletionTabs;
+    if (removed.some((id) => ownArtifactDeletionTabs.has(id))) {
+      useEpicCanvasStore.setState({
+        ownArtifactDeletionTabs: new Map(
+          [...ownArtifactDeletionTabs].filter(([id]) => current.has(id)),
+        ),
+      });
+    }
     // The ONE close-commit choke point: promote
     // each removed chat tile's live tab-side state to durable BEFORE any
     // of the eviction calls below run - this is the only place that can

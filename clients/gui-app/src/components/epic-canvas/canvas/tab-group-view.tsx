@@ -3496,8 +3496,12 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
   );
   // Per-tab membership selectors: each tab only re-renders when its own
   // entry flips, not when any other tab is marked/unmarked.
-  const isSelfDeleted = useEpicCanvasStore((s) =>
-    s.selfDeletedArtifactIds.has(activeTab.id),
+  const isSelfDeleted = useEpicCanvasStore(
+    (s) =>
+      activeTab.type === "chat" && s.selfDeletedArtifactIds.has(activeTab.id),
+  );
+  const hideOwnDeletionCard = useEpicCanvasStore((s) =>
+    s.ownArtifactDeletionTabs.has(activeTab.instanceId),
   );
   const isPendingCreate = useEpicCanvasStore((s) =>
     activeTab.type === "terminal"
@@ -3550,7 +3554,6 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
   // Where the task is read through the index lane, an artifact tab's own pin
   // decides whether its artifact is gone; the projection decides for a chat.
   const artifactTabAnswer = useArtifactTabAnswer(activeTab, {
-    isSelfDeleted,
     isPendingCreate,
     bodyHeld: heldRecordIds.has(activeTab.id),
     projectedArtifact: liveArtifact,
@@ -3665,12 +3668,13 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
   ]);
   if (artifactTabAnswer === "pending")
     return <PendingArtifactTabBody hostId={activeHostIdForRecordGate} />;
-  if (removal !== null) {
+  const removalCard = visibleArtifactRemoval(removal, hideOwnDeletionCard);
+  if (removalCard !== null) {
     return (
       <>
         <MobileDrawerVisibleTilePaintReporter ready />
         <DeletedArtifactBody
-          removal={removal}
+          removal={removalCard}
           onClose={() => {
             if (!mayCloseTiles(tabId, [activeTab.instanceId])) return;
             navigateNested(
@@ -3809,6 +3813,13 @@ interface DeletedArtifactBodyProps {
    */
   readonly removal: "deleted" | "missing";
   readonly onClose: () => void;
+}
+
+function visibleArtifactRemoval(
+  removal: DeletedArtifactBodyProps["removal"] | null,
+  hideOwnDeletionCard: boolean,
+): DeletedArtifactBodyProps["removal"] | null {
+  return removal === "deleted" && hideOwnDeletionCard ? null : removal;
 }
 
 function DeletedArtifactBody(props: DeletedArtifactBodyProps): ReactNode {

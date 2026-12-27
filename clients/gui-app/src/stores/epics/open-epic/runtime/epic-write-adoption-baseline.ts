@@ -23,8 +23,11 @@ const statusSchema = getRecordSchema(
   "ticket-status",
   "latest",
 );
+const deleteIdentitySchema = artifactIdentitySchema.extend({
+  createdAt: z.number().nonnegative(),
+});
 const cascadeMemberSchema = z.object({
-  artifact: artifactIdentitySchema,
+  artifact: deleteIdentitySchema,
   parentId: parentIdSchema,
 });
 
@@ -56,7 +59,7 @@ const baselineSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("delete-artifact"),
     taskId: taskIdSchema,
-    artifact: artifactIdentitySchema,
+    artifact: deleteIdentitySchema,
     parentId: parentIdSchema,
     descendants: z.array(cascadeMemberSchema),
   }),
@@ -218,10 +221,14 @@ type AdoptionArtifact = Pick<
   "id" | "kind" | "createdAt" | "title" | "parentId" | "status"
 >;
 
-function artifactIdentity(row: AdoptionArtifact): ArtifactIdentity | null {
+function artifactIdentity(
+  row: AdoptionArtifact,
+  allowZero: boolean,
+): ArtifactIdentity | null {
   if (
     !Number.isFinite(row.createdAt) ||
-    row.createdAt <= 0 ||
+    row.createdAt < 0 ||
+    (!allowZero && row.createdAt === 0) ||
     row.id.length === 0
   ) {
     return null;
@@ -264,7 +271,7 @@ function reparentBaseline(
     if (!destinationIsEligible(raw.artifacts, row.id, parentId)) return null;
     const destinationRow = readArtifact(raw.artifacts, parentId);
     if (destinationRow === undefined) return null;
-    destination = artifactIdentity(destinationRow);
+    destination = artifactIdentity(destinationRow, false);
     if (destination === null) return null;
   }
   return {
@@ -296,7 +303,7 @@ function captureCascade(
   for (const parentId of queue) {
     for (const child of children.get(parentId) ?? []) {
       if (visited.has(child.id)) return null;
-      const artifact = artifactIdentity(child);
+      const artifact = artifactIdentity(child, true);
       if (artifact === null) return null;
       visited.add(child.id);
       queue.push(child.id);
@@ -358,7 +365,7 @@ export function captureAdoptionBaseline(
   }
   const row = readArtifact(raw.artifacts, intent.artifactId);
   if (row === undefined) return null;
-  const artifact = artifactIdentity(row);
+  const artifact = artifactIdentity(row, intent.kind === "delete-artifact");
   return artifact === null
     ? null
     : artifactBaseline(raw, intent, row, artifact);

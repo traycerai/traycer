@@ -1274,41 +1274,26 @@ describe("goBack / goForward — preview-reopen closed sub-tabs", () => {
     expect(requirePreviewTabId(tabId)).toBe(SPEC_A.instanceId);
   });
 
-  it("drops the cache entry and does not restore a locally self-deleted record, even when the epic session is evicted", () => {
+  it("restores a new preview after an individual delete and a background restore", () => {
     const store = useEpicCanvasStore.getState();
     const tabId = store.openEpicTab("e1", "Task");
-    store.openTileInTab(tabId, SPEC_A);
+    // The individual delete answers while no task session can observe its
+    // tombstone. A new session then sees the restored row.
+    store.markArtifactSelfDeleted(SPEC_A.id);
+    seedLiveEpicSession("e1", [SPEC_A.id], {
+      snapshotLoaded: true,
+      chatRecordListAuthoritative: true,
+    });
+    const restored = { ...SPEC_A, instanceId: "restored-spec-a" };
+    store.openTileInTab(tabId, restored);
     const paneId = requirePaneId(tabId);
-    store.closeCanvasTab(tabId, paneId, SPEC_A.instanceId);
-    // Simulate a successful local delete's optimistic tombstone (see
-    // `markArtifactSelfDeleted` in epic-sidebar.tsx). No live session is
-    // seeded - registry.peek("e1") returns null, simulating the epic's
-    // session having been evicted past the MRU cap.
-    useEpicCanvasStore.setState((state) => ({
-      selfDeletedArtifactIds: new Set([
-        ...state.selfDeletedArtifactIds,
-        SPEC_A.id,
-      ]),
-    }));
-
-    const landing = nestedHref("e1", tabId, paneId, SPEC_A.instanceId);
+    store.closeCanvasTab(tabId, paneId, restored.instanceId);
+    const landing = nestedHref("e1", tabId, paneId, restored.instanceId);
     const history = seedPersistentHistory([landing, `/epics/e1/${tabId}`], 1);
-    const goSpy = vi.spyOn(history, "go").mockImplementation(() => {});
 
     goBack({ history });
 
-    expect(goSpy).toHaveBeenCalledWith(-1);
-    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
-    const pane =
-      canvas !== undefined && canvas.activePaneId !== null
-        ? findPaneById(canvas.root, canvas.activePaneId)
-        : null;
-    expect(pane?.previewTabId).toBeNull();
-    expect(
-      useEpicCanvasStore.getState().closedTilePayloadsByTabId[tabId]?.[
-        SPEC_A.instanceId
-      ],
-    ).toBeUndefined();
+    expect(requirePreviewTabId(tabId)).toBe(restored.instanceId);
   });
 
   it("restores when no live session exists to check against (can't prove the record is gone)", () => {

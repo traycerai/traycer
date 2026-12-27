@@ -62,6 +62,7 @@ import {
   matchesDeleteConfirmation,
   type ConfirmedStructuralWrite,
   type DependentAdoptionProof,
+  type DeleteAdoptionWitness,
   type EpicWriteAdoptionBaseline,
   type EpicWriteAdoptionRawState,
   type StructuralWriteIntent,
@@ -123,6 +124,10 @@ export interface EpicRecordsReplica {
   validateEarlierWriteOverlays(
     command: CommandRecord<EpicWriteCommandIntent>,
     baseline: EpicWriteAdoptionBaseline,
+  ): boolean;
+  validateDeleteConfirmation(
+    intent: EpicWriteCommandIntent,
+    baseline: DeleteAdoptionWitness,
   ): boolean;
   stampDependentWriteAdoption(input: DependentWriteAdoptionInput): boolean;
 
@@ -671,6 +676,38 @@ export function createEpicRecordsReplica(
     return current !== null && matchesAdoptionBaseline(baseline, current);
   }
 
+  function validateDeleteConfirmation(
+    intent: EpicWriteCommandIntent,
+    baseline: DeleteAdoptionWitness,
+  ): boolean {
+    const raw = readAdoptionRawState();
+    if (raw === null) return false;
+    const fromRecords = captureAdoptionBaseline(raw, intent);
+    if (fromRecords?.kind !== "delete-artifact") return false;
+    const disclosed = new Set(
+      baseline.descendants.map(({ artifact }) => artifact.id),
+    );
+    // An acknowledged move can explain an extra child in the confirmed view.
+    // Only Records can prove that a child has left the cascade.
+    if (
+      fromRecords.descendants.some(
+        ({ artifact }) => !disclosed.has(artifact.id),
+      )
+    )
+      return false;
+    const current = captureAdoptionBaseline(
+      {
+        ...raw,
+        artifacts: applyPendingOverlayToArtifacts(
+          raw.artifacts,
+          overlay.acknowledgedReparents(),
+        ),
+      },
+      intent,
+    );
+    return current !== null && matchesAdoptionBaseline(baseline, current);
+  }
+
   function validateEarlierWriteOverlays(
     command: CommandRecord<EpicWriteCommandIntent>,
     baseline: EpicWriteAdoptionBaseline,
@@ -846,7 +883,12 @@ export function createEpicRecordsReplica(
             parentId: intent.parentId,
             baseline: proof.witness.parentId,
           }
-        : { ...stamp, kind: "delete", baseline: true },
+        : {
+            ...stamp,
+            kind: "delete",
+            baseline: true,
+            hideAfterAcknowledgement: intent.confirmedWitness !== undefined,
+          },
     );
     return true;
   }
@@ -1035,7 +1077,11 @@ export function createEpicRecordsReplica(
     return true;
   }
 
-  function stampArtifactDelete(requestId: string, artifactId: string): boolean {
+  function stampArtifactDelete(
+    requestId: string,
+    artifactId: string,
+    hideAfterAcknowledgement: boolean,
+  ): boolean {
     if (isDisposed()) return false;
     if (!isWritablePermissionRole(session.writeGateRole())) return false;
     if (!Object.hasOwn(sink.read().artifacts.byId, artifactId)) return false;
@@ -1044,6 +1090,7 @@ export function createEpicRecordsReplica(
       requestId,
       nodeId: artifactId,
       baseline: true,
+      hideAfterAcknowledgement,
       landed: false,
     });
     return true;
@@ -1064,7 +1111,11 @@ export function createEpicRecordsReplica(
           ) !== null
         );
       case "delete-artifact":
-        return stampArtifactDelete(commandId, intent.artifactId);
+        return stampArtifactDelete(
+          commandId,
+          intent.artifactId,
+          intent.confirmedWitness !== undefined,
+        );
       case "reparent-artifact":
         return (
           beginReparentMutationWithId(
@@ -1092,6 +1143,7 @@ export function createEpicRecordsReplica(
     captureWriteAdoptionBaseline,
     captureDependentWriteAdoption,
     validateWriteAdoption,
+    validateDeleteConfirmation,
     validateEarlierWriteOverlays,
     stampDependentWriteAdoption,
 

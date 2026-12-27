@@ -45,11 +45,11 @@ export const TILES_UNTOUCHED: ArtifactTileState = {
   globalDeleteMark: false,
 };
 
-/** What a checked delete confirmed from the acting tab leaves behind. */
+/** Delete closes the acting tab and leaves its preview for Back to check. */
 export const TILES_AFTER_CHECKED_DELETE: ArtifactTileState = {
   openInActingTab: false,
   openInOtherTab: true,
-  actingPayloadRetained: false,
+  actingPayloadRetained: true,
   globalDeleteMark: false,
 };
 

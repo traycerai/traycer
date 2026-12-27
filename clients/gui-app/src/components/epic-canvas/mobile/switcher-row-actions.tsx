@@ -1,3 +1,5 @@
+import { beginArtifactDeletionCards } from "@/lib/artifacts/own-artifact-deletion-cards";
+import { useRefreshArtifactMembership } from "@/hooks/epic/use-refresh-artifact-membership";
 import { useConfirmedArtifactRow } from "@/hooks/epic/use-confirmed-artifact-row";
 import {
   artifactRenameRefused,
@@ -5,7 +7,10 @@ import {
   useOpenedArtifact,
 } from "@/hooks/epic/use-opened-artifact";
 import { useRenameEditor } from "@/hooks/epic/use-rename-editor";
-import { projectionDisplaysArtifactRecords } from "@/lib/registries/artifact-index-seam";
+import {
+  projectionDisplaysArtifactRecords,
+  projectionHasCurrentArtifactMembership,
+} from "@/lib/registries/artifact-index-seam";
 import {
   readWriteFieldBusy,
   useWriteFieldBusy,
@@ -45,6 +50,7 @@ import {
 import { useEpicPermissionRole, useEpicNodeHostId } from "@/lib/epic-selectors";
 import { isEditableRole } from "@/lib/epic-permissions";
 import {
+  ARTIFACT_DELETE_WAITING_FOR_LIST,
   describeTreeDeleteDisclosure,
   selectionDescendantCounts,
   selectNestedAgentsKnown,
@@ -499,6 +505,12 @@ function SwitcherRowActionsBody(
           })),
       chatKind:
         confirmOpen && kind === "chat" ? chatTitleKindIn(state, nodeId) : null,
+      blockedReason:
+        confirmOpen &&
+        isArtifact &&
+        !projectionHasCurrentArtifactMembership(state)
+          ? ARTIFACT_DELETE_WAITING_FOR_LIST
+          : null,
       confirmedArtifacts:
         confirmOpen && isArtifact && laneDeleteSession === null
           ? state.artifacts
@@ -506,6 +518,7 @@ function SwitcherRowActionsBody(
     })),
   );
   const { confirmedArtifacts } = deleteDisclosure;
+  useRefreshArtifactMembership(confirmedArtifacts !== null);
   // The row's terminal lives on the host the switcher LISTS (the Epic
   // session's), so kill goes to that same client - never the ambient one.
   const killTerminal = useTerminalKillFor(
@@ -520,9 +533,6 @@ function SwitcherRowActionsBody(
   );
   const markArtifactSelfDeleted = useEpicCanvasStore(
     (s) => s.markArtifactSelfDeleted,
-  );
-  const unmarkArtifactSelfDeleted = useEpicCanvasStore(
-    (s) => s.unmarkArtifactSelfDeleted,
   );
 
   // Deleting/closing an item that is open must also close its canvas tile, or
@@ -588,7 +598,7 @@ function SwitcherRowActionsBody(
     if (
       laneDeleteSession !== null ||
       (kind === "artifact" &&
-        !projectionDisplaysArtifactRecords(epicHandle.store.getState()))
+        !projectionHasCurrentArtifactMembership(epicHandle.store.getState()))
     )
       return;
     if (kind === "chat")
@@ -598,9 +608,11 @@ function SwitcherRowActionsBody(
         confirmedArtifacts ?? epicHandle.store.getState().artifacts,
         nodeId,
       );
-      selfDeletedIds.forEach((id) => {
-        markArtifactSelfDeleted(id);
-      });
+      const cards = beginArtifactDeletionCards(
+        tabId,
+        selfDeletedIds,
+        epicHandle,
+      );
       deleteArtifact.mutate(
         {
           epicId,
@@ -612,12 +624,12 @@ function SwitcherRowActionsBody(
           }),
         },
         {
-          onSuccess: closeOpenTile,
-          onError: () => {
-            selfDeletedIds.forEach((id) => {
-              unmarkArtifactSelfDeleted(id);
-            });
+          onSuccess: () => {
+            cards.acknowledge();
+            selfDeletedIds.forEach(markArtifactSelfDeleted);
+            closeOpenTile();
           },
+          onError: cards.release,
         },
       );
     }
@@ -634,7 +646,7 @@ function SwitcherRowActionsBody(
     markArtifactSelfDeleted,
     nodeId,
     mutationHostId,
-    unmarkArtifactSelfDeleted,
+    tabId,
   ]);
 
   // Terminal "Close" terminates the PTY immediately (no confirm - desktop
@@ -735,7 +747,7 @@ function SwitcherRowActionsBody(
       ) : null}
       {laneDeleteSession === null && !isTerminal ? (
         <ConfirmDestructiveDialog
-          blockedReason={null}
+          blockedReason={deleteDisclosure.blockedReason}
           open={confirmOpen}
           returnFocusTo={returnFocusTo}
           onOpenChange={setConfirmOpen}

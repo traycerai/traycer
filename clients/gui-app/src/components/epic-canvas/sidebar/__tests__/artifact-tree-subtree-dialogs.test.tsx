@@ -1,3 +1,5 @@
+import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
+import { ActiveTabBody } from "@/components/epic-canvas/canvas/tab-group-view";
 /**
  * An artifact row's Delete dialog and "Export with nested" entries, read
  * through the real artifact panel over a task read through the index lane:
@@ -15,7 +17,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { useLayoutEffect, type ReactNode } from "react";
+import { Suspense, useLayoutEffect, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -173,6 +175,10 @@ vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useDerivedEffectiveHostId: () => mockLocalHostEntry.hostId,
 }));
 
+vi.mock("@/components/epic-canvas/renderers/epic-node-tile", () => ({
+  EpicNodeTile: () => <div data-testid="paged-active-artifact" />,
+}));
+
 const EPIC_ID = "epic-subtree-dialogs";
 const tiles = twoTabArtifactTiles(
   EPIC_ID,
@@ -280,7 +286,7 @@ function ExportTransport(props: { readonly children: ReactNode }): ReactNode {
   return task === null ? null : props.children;
 }
 
-function PagedPanel(): ReactNode {
+function PagedPanel({ children }: { readonly children: ReactNode }): ReactNode {
   const index = useArtifactIndexDisplaySession();
   if (index === null) return null;
   return (
@@ -288,6 +294,7 @@ function PagedPanel(): ReactNode {
       <ArtifactIndexSelectionProvider session={index} tabId={TAB_ID}>
         <IndexSessionProbe />
         <ArtifactIndexTreePanelBody epicId={EPIC_ID} tabId={TAB_ID} />
+        {children}
       </ArtifactIndexSelectionProvider>
     </ExportTransport>
   );
@@ -295,7 +302,7 @@ function PagedPanel(): ReactNode {
 
 function renderOnLane(): void {
   if (rig === null) throw new Error("no rig");
-  render(<PagedPanel />, { wrapper: rig.Wrapper });
+  render(<PagedPanel>{null}</PagedPanel>, { wrapper: rig.Wrapper });
 }
 
 function renderWithoutSession(): void {
@@ -448,6 +455,65 @@ describe("the Delete dialog of an artifact row on the index lane", () => {
     expect(rig?.questions.requests("summarizeSubtrees")).toEqual([
       requestFor(FILE_ROW),
     ]);
+  });
+
+  it("keeps the deletion card out of the open tile when the pin arrives before the Delete reply", async () => {
+    if (rig === null) throw new Error("expected a paged task");
+    const { lane, questions } = rig;
+    tiles.open([TARGET]);
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[TAB_ID];
+    const tile = Object.values(canvas?.tilesByInstanceId ?? {}).find(
+      (entry) => entry?.id === TARGET,
+    );
+    if (!tile || !canvas?.activePaneId)
+      throw new Error("expected an open artifact tile");
+    const held = questions.holdNext("deleteSubtree");
+    questions.answer("summarizeSubtrees", answerOf(NONE, TARGET));
+    render(
+      <PagedPanel>
+        <Suspense fallback={null}>
+          <ActiveTabBody
+            activeTab={tile}
+            epicId={EPIC_ID}
+            groupId={canvas.activePaneId}
+            tabId={TAB_ID}
+            selected
+            globallyActive
+          />
+        </Suspense>
+      </PagedPanel>,
+      { wrapper: rig.Wrapper },
+    );
+
+    await screen.findByTestId("paged-active-artifact");
+    await openDeleteDialog();
+    const confirm = within(dialog()).getByTestId("confirm-action");
+    await waitFor(() => expect(isDisabled(confirm)).toBe(false));
+    fireEvent.click(confirm);
+    await held.requested;
+
+    const { artifactIndexDisplaySession } =
+      getEpicSessionController().readTabSnapshot(EPIC_ID, TAB_ID);
+    if (artifactIndexDisplaySession === null)
+      throw new Error("expected the open index");
+    act(() => lane.remove([markerOf(TARGET)]));
+    await waitFor(() => {
+      expect(artifactIndexDisplaySession.pinAnswerConfirmed(TARGET)).toBe(true);
+      expect(
+        readArtifactPin(artifactIndexDisplaySession, TARGET, "row").state,
+      ).toBe("deleted");
+    });
+    expect(screen.getByTestId("paged-active-artifact")).toBeTruthy();
+    expect(screen.queryByTestId("deleted-node-body")).toBeNull();
+
+    act(() => held.release(DELETE_OK));
+    await waitFor(() =>
+      expect(
+        useEpicCanvasStore
+          .getState()
+          .ownArtifactDeletionTabs.has(tile.instanceId),
+      ).toBe(false),
+    );
   });
 
   it("keeps Delete visible and fenced while the paged task's index is held", async () => {
@@ -702,7 +768,7 @@ describe("the Delete dialog of an artifact row on the index lane", () => {
     );
   });
 
-  it("retires a closed preview of the deleted artifact in another tab of the same task when no matching tile is open in the acting tab, and keeps the same id's closed preview in another task", async () => {
+  it("keeps saved previews of the deleted artifact in both the same task and another task", async () => {
     const { sameTaskTabId, otherTaskTabId } = tiles.seedClosedPreviews(TARGET);
     expect(tiles.stateOf(TARGET).openInActingTab).toBe(false);
     expect(tiles.keepsClosedPreview(sameTaskTabId, TARGET)).toBe(true);
@@ -721,7 +787,7 @@ describe("the Delete dialog of an artifact row on the index lane", () => {
 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(deleteRequests()).toHaveLength(1);
-    expect(tiles.keepsClosedPreview(sameTaskTabId, TARGET)).toBe(false);
+    expect(tiles.keepsClosedPreview(sameTaskTabId, TARGET)).toBe(true);
     expect(tiles.keepsClosedPreview(otherTaskTabId, TARGET)).toBe(true);
     expect(tiles.stateOf(TARGET).globalDeleteMark).toBe(false);
   });
@@ -1027,6 +1093,30 @@ describe("confirming the delete of an artifact row", () => {
     act(() => {
       view.result.current.confirmDelete();
     });
+
+    expect(mutations.deletes).toEqual([]);
+  });
+
+  it("keeps an open delete dialog from confirming while its whole list is held", () => {
+    const view = rowDelete(
+      withStore((props) => (
+        <QueryClientProvider client={new QueryClient()}>
+          {props.children}
+        </QueryClientProvider>
+      )),
+    );
+    act(() => view.result.current.performDelete());
+    expect(view.result.current.confirmDeleteOpen).toBe(true);
+
+    if (handle === null) throw new Error("no store");
+    const { store } = handle;
+    act(() => {
+      store.setState((state) => ({
+        artifactRecordDisplayMode: state.artifactRecordMode,
+        artifactRecordMode: null,
+      }));
+    });
+    act(() => view.result.current.confirmDelete());
 
     expect(mutations.deletes).toEqual([]);
   });

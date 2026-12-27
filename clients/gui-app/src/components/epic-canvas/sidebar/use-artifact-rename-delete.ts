@@ -1,5 +1,6 @@
+import { beginArtifactDeletionCards } from "@/lib/artifacts/own-artifact-deletion-cards";
 import type { LaneWriteBaseline } from "@/stores/epics/open-epic/runtime/epic-write-command";
-import { projectionDisplaysArtifactRecords } from "@/lib/registries/artifact-index-seam";
+import { projectionHasCurrentArtifactMembership } from "@/lib/registries/artifact-index-seam";
 import {
   useCallback,
   useRef,
@@ -74,9 +75,6 @@ export function useArtifactRenameDelete(args: {
   );
   const markArtifactSelfDeleted = useEpicCanvasStore(
     (s) => s.markArtifactSelfDeleted,
-  );
-  const unmarkArtifactSelfDeleted = useEpicCanvasStore(
-    (s) => s.unmarkArtifactSelfDeleted,
   );
   const deleteArtifact = useEpicDeleteArtifact(nodeId);
   const renameArtifact = useEpicRenameArtifact(nodeId, true);
@@ -229,17 +227,17 @@ export function useArtifactRenameDelete(args: {
     // The confirm button is disabled then; a keyboard submit is not the button.
     if (
       deleteBlocked ||
-      !projectionDisplaysArtifactRecords(epicHandle.store.getState())
+      !projectionHasCurrentArtifactMembership(epicHandle.store.getState())
     )
       return;
     const selfDeletedIds = artifactSubtreeIds(
       confirmedArtifacts ?? epicHandle.store.getState().artifacts,
       nodeId,
     );
-    selfDeletedIds.forEach((id) => {
-      markArtifactSelfDeleted(id);
-    });
+    const cards = beginArtifactDeletionCards(tabId, selfDeletedIds, epicHandle);
     const handleDeleteSuccess = () => {
+      cards.acknowledge();
+      selfDeletedIds.forEach(markArtifactSelfDeleted);
       changeConfirmDeleteOpen(false);
       const found = findOpenArtifactInTab(tabId, nodeId);
       if (found !== null) {
@@ -256,11 +254,6 @@ export function useArtifactRenameDelete(args: {
         );
       }
     };
-    const handleDeleteError = () => {
-      selfDeletedIds.forEach((id) => {
-        unmarkArtifactSelfDeleted(id);
-      });
-    };
     deleteArtifact.mutate(
       {
         epicId,
@@ -271,7 +264,7 @@ export function useArtifactRenameDelete(args: {
           artifacts: confirmedArtifacts,
         }),
       },
-      { onSuccess: handleDeleteSuccess, onError: handleDeleteError },
+      { onSuccess: handleDeleteSuccess, onError: cards.release },
     );
   };
 

@@ -160,7 +160,10 @@ import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
 import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
-import { projectionHasArtifactRecords } from "@/lib/registries/artifact-index-seam";
+import {
+  projectionHasArtifactRecords,
+  wholeListArtifactAnswer,
+} from "@/lib/registries/artifact-index-seam";
 import {
   collectPanes,
   seededOpenerPaneId,
@@ -242,6 +245,7 @@ import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
 import type { TaskChatCensus } from "@/lib/bots-in-tasks";
 import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useStore } from "zustand";
+import { useShallow } from "zustand/react/shallow";
 
 const PRIMARY_CHAT_COMPOSER_SELECTOR =
   "[data-chat-composer] [data-composer-editor]";
@@ -562,14 +566,17 @@ export function useEpicRouteSynchronization(
   );
   const canvas = useEpicCanvas(tabId);
   const indexSession = useArtifactIndexSession();
-  const projectionHasArtifacts = useStore(
+  const artifactEvidence = useStore(
     handle.store,
-    projectionHasArtifactRecords,
+    useShallow((state) => ({
+      artifacts: state.artifacts,
+      deletedArtifacts: state.deletedArtifacts,
+      artifactRecordMode: state.artifactRecordMode,
+      artifactRecordDisplayMode: state.artifactRecordDisplayMode,
+      artifactMembershipNeedsSnapshot: state.artifactMembershipNeedsSnapshot,
+    })),
   );
-  const deletedArtifacts = useStore(
-    handle.store,
-    (state) => state.deletedArtifacts,
-  );
+  const { deletedArtifacts } = artifactEvidence;
   const stateStreamVersion = useNegotiatedStreamMethodVersion(
     sessionHostId,
     "epic.state.subscribe",
@@ -1430,8 +1437,8 @@ export function useEpicRouteSynchronization(
     handle.store.getState().setLastFocusedArtifactId(activeArtifactId);
   }, [snapshotLoaded, activeArtifactId, handle]);
 
-  // Only artifacts can be swept by omission. Chat tabs retire separately on
-  // positive evidence, including on background surfaces (HeldChatDeletions).
+  // The task's artifact evidence decides independently of cloud chats.
+  // HeldChatDeletions handles chat tabs on every window that has them open.
   const cloudChatsAuthorizeSweep = cloudChatListAuthorizesRecordSweep(
     cloudChats,
     cloudChatsCloudAuthorized,
@@ -1440,10 +1447,9 @@ export function useEpicRouteSynchronization(
     cloudChatsAuthorizeSweep || !cloudChatsCloudAuthorized;
   useEffect(() => {
     const projectionDecides = snapshotLoaded && recordSweepRuns;
-    if (!projectionDecides && indexSession === null) return;
     const liveIds = new Set(records.map((record) => record.id));
     const hasLiveRecord = (id: string) => liveIds.has(id);
-    if (projectionDecides && projectionHasArtifacts) {
+    if (snapshotLoaded && projectionHasArtifactRecords(artifactEvidence)) {
       forgetNotifiedRemovedArtifacts(epicId, liveIds);
       const { selfDeletedArtifactIds, unmarkArtifactSelfDeleted } =
         useEpicCanvasStore.getState();
@@ -1454,23 +1460,31 @@ export function useEpicRouteSynchronization(
         deletedArtifacts.byId,
       ).forEach(unmarkArtifactSelfDeleted);
     }
-    // Where the task is read through the index lane, the projection holds no
-    // artifact rows: an artifact tab closes only on its pin's `deleted`
-    // answer. One not answered yet, or unknown to the computer, stays and its
-    // tile says so, as does one being created. A closed tile is pinned by
-    // nobody, so the recovery prune below keeps it.
-    const keepsArtifactTab = (tile: EpicCanvasTileRef) =>
-      pendingCreateArtifactIds.has(tile.id) ||
-      artifactTabPins.get(tile.id)?.state !== "deleted" ||
-      (indexSession !== null && !indexSession.pinAnswerConfirmed(tile.id));
     const keepsTile = (tile: EpicCanvasTileRef) => {
       if (isEpicArtifactKind(tile.type)) {
-        if (indexSession !== null) return keepsArtifactTab(tile);
-        if (!projectionHasArtifacts) return true;
+        if (pendingCreateArtifactIds.has(tile.id)) return true;
+        if (indexSession !== null) {
+          return (
+            artifactTabPins.get(tile.id)?.state !== "deleted" ||
+            !indexSession.pinAnswerConfirmed(tile.id)
+          );
+        }
+        // An outgoing editor can still hold work across a session change.
+        if (
+          isMarkdownArtifactKind(tile.type) &&
+          heldRecordIds.has(tile.id) &&
+          !Object.hasOwn(deletedArtifacts.byId, tile.id)
+        )
+          return true;
+        return (
+          wholeListArtifactAnswer(
+            { ...artifactEvidence, snapshotLoaded },
+            tile.id,
+          ) !== "deleted"
+        );
       }
       return (
         !projectionDecides ||
-        (isMarkdownArtifactKind(tile.type) && heldRecordIds.has(tile.id)) ||
         isTileRefRecordLive(
           tile,
           pendingCreateArtifactIds,
@@ -1528,7 +1542,7 @@ export function useEpicRouteSynchronization(
     tabId,
     closeCanvasTab,
     indexSession,
-    projectionHasArtifacts,
+    artifactEvidence,
     artifactTabPins,
     deletedArtifacts,
     handle,
