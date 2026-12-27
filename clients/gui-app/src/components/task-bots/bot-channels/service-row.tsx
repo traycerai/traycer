@@ -1,5 +1,7 @@
 import {
+  createContext,
   Fragment,
+  use,
   useId,
   useMemo,
   useRef,
@@ -14,6 +16,7 @@ import {
   CircleAlert,
   Clock,
   MoreHorizontal,
+  Pause,
   type LucideIcon,
 } from "lucide-react";
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
@@ -31,6 +34,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import type { ServicePause } from "@/hooks/bot-connectors/use-bot-places";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import { useIsTextTruncated } from "@/hooks/ui/use-is-text-truncated";
 import { mergeRefs } from "@/lib/merge-refs";
@@ -75,6 +79,8 @@ const STATUS_COLORS: Readonly<Record<ServiceRowStatus["tone"], string>> = {
   failed: "text-destructive",
 };
 
+const PauseAction = createContext<ServiceRowAction | null>(null);
+
 /**
  * One service in a bot's Channels: its mark, its name over one status line,
  * then the controls in `children`. The name's button covers the row and the
@@ -86,13 +92,33 @@ export function ServiceRow(props: {
   readonly status: ServiceRowStatus;
   /** Null while there is nothing to open. */
   readonly menu: ChannelRowMenu | null;
+  /** Some rows show the status even when their settings cannot be opened. */
+  readonly pause?: ServicePause | null;
   readonly children: ReactNode;
   /** Under the line: a form, or buttons that a phone has no room for beside it. */
   readonly below?: ReactNode;
 }): ReactNode {
-  const { menu, provider, status } = props;
+  const { menu, provider } = props;
+  const pause = props.pause ?? menu?.pause;
+  const showPaused =
+    pause?.paused &&
+    (props.status.tone === "plain" || props.status.tone === "done");
+  const status: ServiceRowStatus = showPaused
+    ? { text: "Paused", tone: "plain" }
+    : props.status;
   const statusId = useId();
   const name = connectorProviderLabel(provider);
+  const action: ServiceRowAction | null =
+    pause && !pause.paused && pause.toggle
+      ? {
+          icon: Pause,
+          label: `Pause in ${name}`,
+          external: false,
+          destructive: false,
+          disabled: pause.pending,
+          onSelect: pause.toggle,
+        }
+      : null;
   const line = useStatusLine(status);
   const [said, setSaid] = useState(false);
   // A label asked for on a whole line, or one that fits again, would come up
@@ -150,9 +176,39 @@ export function ServiceRow(props: {
       />
       {/* Only the controls are above the row's button, not the gaps between. */}
       <div className="col-start-3 row-span-2 row-start-1 flex items-center gap-2 empty:hidden sm:gap-3 [&_:is(a,button)]:relative">
-        {props.children}
+        {showPaused && pause.toggle ? (
+          <ServiceRowButton
+            quiet={false}
+            disabled={pause.pending}
+            onClick={pause.toggle}
+          >
+            Resume
+            {pause.pending ? (
+              <AgentSpinningDots
+                className={undefined}
+                testId={undefined}
+                variant={undefined}
+              />
+            ) : null}
+          </ServiceRowButton>
+        ) : null}
+        {pause?.pending && !pause.paused ? (
+          <AgentSpinningDots
+            className={undefined}
+            testId={undefined}
+            variant={undefined}
+          />
+        ) : null}
+        <PauseAction value={action}>{props.children}</PauseAction>
       </div>
       <div className="relative col-span-2 col-start-2 mt-1.5 min-w-0 empty:hidden">
+        {pause?.failed ? (
+          <p role="alert" className="text-ui-xs text-destructive">
+            {pause.paused
+              ? "Couldn't resume it. Try again."
+              : "Couldn't pause it. Try again."}
+          </p>
+        ) : null}
         {props.below}
       </div>
     </div>
@@ -322,10 +378,12 @@ function ServiceSheetTitle(props: {
 
 /** A row's "⋯": a menu in a window, a bottom sheet on a phone. */
 export function ServiceRowActions(props: ServiceRowActionsProps): ReactNode {
+  const pause = use(PauseAction);
+  const actions = pause === null ? props.actions : [pause, ...props.actions];
   return useBotEditorSheet() ? (
-    <ActionsSheet {...props} />
+    <ActionsSheet {...props} actions={actions} />
   ) : (
-    <ActionsMenu {...props} />
+    <ActionsMenu {...props} actions={actions} />
   );
 }
 

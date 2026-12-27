@@ -23,6 +23,7 @@ import { Button } from "@/components/ui/button";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { useOpenLink } from "@/lib/links/open-link";
+import { useServiceListening } from "../listening/use-bot-listening";
 import { BOT_CHANNELS_COPY } from "../bot-channels-copy";
 import {
   ServiceRow,
@@ -380,11 +381,19 @@ function BotRow(
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
   const [open, setOpen] = useState(false);
   const triggers = useGitlabTriggers(channel.bot, connection);
+  const { pause } = useServiceListening(
+    channel.bot,
+    "gitlab",
+    null,
+    true,
+    !channel.editable || channel.writes.holder !== null,
+  );
   return (
     <>
       <ServiceRow
         provider="gitlab"
         menu={{
+          pause,
           expanded: open,
           disabled: false,
           setAnchor,

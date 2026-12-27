@@ -10,8 +10,27 @@ import {
 import { botConnectorRefusal } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import {
   useBotSetPlacesQuery,
+  useBotServicePause,
   type PlacesProvider,
 } from "@/hooks/bot-connectors/use-bot-places";
+
+/** Also used by services whose listening panel has a layout of its own. */
+export function useServiceListening(
+  bot: ConnectorBotKey,
+  provider: PlacesProvider,
+  installKey: string | null,
+  connected: boolean,
+  locked: boolean,
+) {
+  const places = useBotSetPlacesQuery(bot, provider, installKey, connected);
+  const pause = useBotServicePause(
+    bot,
+    provider,
+    connected ? places.data : null,
+    locked,
+  );
+  return { places, pause };
+}
 
 /**
  * "Listening in <service>" for that service's row in Channels: `menu` makes
@@ -54,11 +73,12 @@ export function useBotListening(args: {
   useEffect(() => {
     if (requested) settleBotListening();
   }, [requested]);
-  const places = useBotSetPlacesQuery(
+  const { places, pause } = useServiceListening(
     bot,
     provider,
     installKey,
     connected === true,
+    args.locked,
   );
   // Jira's panel holds who can message and where, list or no list. Somebody
   // who may not edit the bot is refused all of it, so there is none to open.
@@ -81,6 +101,7 @@ export function useBotListening(args: {
     .map((row) => fullRowName(row, provider));
   return {
     menu: {
+      pause,
       expanded: open,
       disabled: args.disabled,
       setAnchor,

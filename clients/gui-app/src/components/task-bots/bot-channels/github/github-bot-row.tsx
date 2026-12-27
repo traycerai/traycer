@@ -6,6 +6,7 @@ import { CONNECTOR_LIST_COPY } from "@traycer/protocol/environment/connector-lis
 import type { GithubAccountAction } from "@traycer/protocol/environment/github-account-view";
 import { CopyMessageButton } from "@/components/settings/environment/connector-attempt";
 import { Button } from "@/components/ui/button";
+import type { ServicePause } from "@/hooks/bot-connectors/use-bot-places";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import type { ChannelRowMenu } from "../channel-row";
 import {
@@ -37,6 +38,7 @@ export interface GithubBotRowActs {
 /** GitHub's row with its one button: beside the line, on a phone under it. */
 export function GithubStatusRow(props: {
   readonly status: ServiceRowStatus;
+  readonly pause?: ServicePause | null;
   readonly menu: ChannelRowMenu | null;
   readonly button: ReactNode;
   /** What went wrong with the last press. */
@@ -51,6 +53,7 @@ export function GithubStatusRow(props: {
     <ServiceRow
       provider="github"
       status={props.status}
+      pause={props.pause}
       menu={props.menu}
       below={
         <>
@@ -77,6 +80,7 @@ export function GithubStatusRow(props: {
 /** GitHub's row for a bot that is there, while nothing is being connected. */
 export function GithubBotRow(props: {
   readonly view: GithubDrawnRow;
+  readonly pause: ServicePause | null;
   readonly addresses: readonly string[];
   readonly menu: ChannelRowMenu | null;
   readonly acts: GithubBotRowActs;
@@ -99,6 +103,7 @@ export function GithubBotRow(props: {
   return (
     <GithubStatusRow
       status={view.status}
+      pause={props.pause}
       menu={answers ? props.menu : null}
       notice={presses ? reasonBeside(view, exit, props.failure) : null}
       form={null}

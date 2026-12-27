@@ -198,7 +198,8 @@ function issueRows(
   rows: readonly ConnectorPlaceRow[],
 ): readonly ConnectorPlaceRow[] {
   return rows.filter(
-    ({ thread, receiverChatId }) => thread !== null || receiverChatId !== null,
+    ({ thread, receiverChatId, level }) =>
+      level !== "off" && (thread !== null || receiverChatId !== null),
   );
 }
 

@@ -33,6 +33,7 @@ import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import type { GithubDirectConnect } from "@/stores/settings/github-accounts-store";
 import type { ChannelRowMenu } from "../channel-row";
+import { useServiceListening } from "../listening/use-bot-listening";
 import { ServiceRowButton } from "../service-row";
 import { ServiceNameDialog } from "../service-name-window";
 import { GithubBotRow, GithubRowExit, GithubStatusRow } from "./github-bot-row";
@@ -124,6 +125,13 @@ export function GithubChannel(props: {
     onConnect: props.onReconnect,
   });
   const { addresses } = rename;
+  const { pause } = useServiceListening(
+    bot,
+    "github",
+    null,
+    trip === null && props.view.kind === "on",
+    locked || !edits || removingNow,
+  );
   const closePanel = (): void => {
     setListening(false);
     props.onPanelClosed();
@@ -153,6 +161,7 @@ export function GithubChannel(props: {
               : props.view
           }
           addresses={addresses}
+          pause={pause}
           menu={menu}
           canEdit={canEdit}
           canConnect={props.canConnect}

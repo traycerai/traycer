@@ -3,8 +3,10 @@ import type { UseInfiniteQueryResult } from "@tanstack/react-query";
 import { ChevronRight, Search } from "lucide-react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import { GITHUB_BOT_COPY as COPY } from "@traycer/protocol/environment/connector-github-bot";
-import type { ConnectorPlaceRow } from "@traycer/protocol/environment/connector-places";
-import type { ListeningLevel } from "@traycer/protocol/persistence/epic/outside-conversation";
+import type {
+  ConnectorPlaceRow,
+  PlaceLevel,
+} from "@traycer/protocol/environment/connector-places";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -60,7 +62,7 @@ export function GithubConversations(
     <div className="flex min-w-0 flex-col border-t px-3.5">
       <Rows
         bot={bot}
-        locked={locked}
+        locked={locked || first.canEdit === false}
         rows={first.threads.slice(0, phone ? 1 : 2)}
         levels={first.levels.thread}
         dense={false}
@@ -121,7 +123,7 @@ export function GithubAllConversations(props: ConversationsProps): ReactNode {
       </div>
       <Rows
         bot={bot}
-        locked={locked}
+        locked={locked || pages[0].canEdit === false}
         rows={rows}
         levels={pages[0].levels.thread}
         dense
@@ -181,7 +183,7 @@ function Unread({
 function Rows(
   props: ConversationsProps & {
     readonly rows: readonly ConnectorPlaceRow[];
-    readonly levels: readonly ListeningLevel[];
+    readonly levels: readonly PlaceLevel[];
     readonly dense: boolean;
   },
 ): ReactNode {
