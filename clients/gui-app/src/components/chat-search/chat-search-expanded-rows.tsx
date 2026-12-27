@@ -10,6 +10,7 @@ import {
 import {
   useChatSearchMessageRows,
   type ChatSearchBaseRequest,
+  type ChatSearchReadScope,
 } from "@/hooks/chats/use-chat-search-query";
 import { collapseIdenticalSnippets } from "@/lib/chat-search/chat-search-results";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -20,6 +21,7 @@ export function ChatSearchExpandedRows(
   props: ChatSearchExpansionTarget & {
     readonly client: HostClient<HostRpcRegistry> | null;
     readonly base: ChatSearchBaseRequest;
+    readonly readScope?: ChatSearchReadScope;
     readonly onOpenMessage: (hit: ChatSearchMessageHit) => void;
     readonly lead: ChatSearchRowLead;
   },
@@ -39,7 +41,13 @@ export function ChatSearchExpandedRows(
   } = props;
   const navProps = useChatSearchNavProps();
   const childTabIndex = navProps.onKeyDown === undefined ? 0 : -1;
-  const { showMore, status } = usePagedRows({ client, base, epicId, chatId });
+  const { showMore, status } = usePagedRows({
+    client,
+    base,
+    epicId,
+    chatId,
+    readScope: props.readScope,
+  });
   const messages = status.kind === "ready" ? status.messages : [];
   const snippets = collapseIdenticalSnippets(
     best === null ? messages : [best, ...messages],
@@ -167,7 +175,7 @@ function usePagedRows(
   // A cursor belongs to the request it came back for, and a row can stay open
   // while the query around it changes.
   const { base, chatId, epicId } = request;
-  const key = JSON.stringify([base, epicId, chatId]);
+  const key = JSON.stringify([base, epicId, chatId, request.readScope?.key]);
   const [paging, setPaging] = useState<{
     readonly key: string;
     readonly cursors: ReadonlyArray<string>;
@@ -180,11 +188,15 @@ function usePagedRows(
   return {
     status,
     showMore: (cursor: string) =>
-      setPaging((previous) => ({
-        key,
-        cursors:
-          previous.key === key ? [...previous.cursors, cursor] : [cursor],
-      })),
+      setPaging((previous) =>
+        previous.key === key && previous.cursors.includes(cursor)
+          ? previous
+          : {
+              key,
+              cursors:
+                previous.key === key ? [...previous.cursors, cursor] : [cursor],
+            },
+      ),
   };
 }
 
