@@ -1,4 +1,9 @@
-import { use } from "react";
+import { use, useLayoutEffect } from "react";
+import { create, type StoreApi } from "zustand";
+import { useChatTileSession } from "@/components/chat/chat-tile-session-context";
+import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-registry";
+import type { ChatSessionState } from "@/stores/chats/chat-session-store";
+import { TranscriptOnScreenContext } from "@/stores/chats/use-transcript-on-screen";
 import { ChatOwnerContext } from "@/components/chat/chat-transcript-context";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
@@ -18,6 +23,65 @@ import { conversationId } from "./outside-fold-open";
 import { useCourierSkin } from "./courier-skin-context";
 import type { ActivityLine } from "./outside-activity";
 import { ActivityTabContext } from "./outside-activity-context";
+
+interface VisibleActivity {
+  readonly store: StoreApi<ChatSessionState>;
+  readonly courier: boolean;
+  readonly lines: ReadonlyMap<string, ActivityLine>;
+}
+
+const useVisibleActivity = create<ReadonlyMap<string, VisibleActivity>>(
+  () => new Map(),
+);
+
+/** A sibling tab must read the same row boundaries as the chat that opened it. */
+export function usePublishActivityLines(
+  instanceId: string,
+  lines: ReadonlyMap<string, ActivityLine>,
+): void {
+  const courier = useCourierSkin();
+  const session = useChatTileSession();
+  const transcript = use(TranscriptOnScreenContext);
+  const fallback = useExistingChatSessionHandle(
+    session?.epicId ?? "",
+    session?.address ?? "",
+    transcript ? null : (session?.hostId ?? null),
+  );
+  const store = transcript ?? fallback?.store;
+  useLayoutEffect(() => {
+    if (!store) return;
+    useVisibleActivity.setState(
+      (current) => new Map(current).set(instanceId, { store, courier, lines }),
+      true,
+    );
+  }, [instanceId, store, courier, lines]);
+  useLayoutEffect(() => {
+    if (!store) return;
+    return () => {
+      useVisibleActivity.setState((current) => {
+        const next = new Map(current);
+        next.delete(instanceId);
+        return next;
+      }, true);
+    };
+  }, [instanceId, store]);
+}
+
+export function useVisibleActivityLine(
+  store: StoreApi<ChatSessionState>,
+  courier: boolean,
+  lineId: string,
+): ActivityLine | undefined {
+  return useVisibleActivity((views) => {
+    for (const view of views.values()) {
+      if (view.store === store && view.courier === courier) {
+        const line = view.lines.get(lineId);
+        if (line) return line;
+      }
+    }
+    return undefined;
+  });
+}
 
 function besideChat(
   canvas: EpicCanvasState,

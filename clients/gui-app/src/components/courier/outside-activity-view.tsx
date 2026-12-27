@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { LegendList } from "@legendapp/list/react";
+import { ChatTranscriptPlaceholderRow } from "@/components/chat/chat-transcript-placeholder-row";
 import { ChatMessage } from "@/components/chat/chat-message";
 import { ExternalProviderMark } from "@/components/task-bots/external-provider-mark";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
@@ -72,7 +73,14 @@ function ConversationRow(props: {
                   nextStepActions={null}
                 />
               </OutsideConversationMessage>
-            ) : null,
+            ) : (
+              <ChatTranscriptPlaceholderRow
+                key={row.key}
+                ordinal={row.ordinal}
+                entry={row.entry}
+                heightMemory={null}
+              />
+            ),
           )
         : null}
     </div>
@@ -82,7 +90,7 @@ function ConversationRow(props: {
 function ActivityTitle({ line }: { readonly line: ActivityLine }): ReactNode {
   const day = courierDayLabel(line.day, useSampledNow());
   return (
-    <h2 className="flex h-10 min-w-0 shrink-0 items-center gap-2 border-b px-4 text-ui-sm font-semibold">
+    <h2 className="hidden h-10 min-w-0 md:flex shrink-0 items-center gap-2 border-b px-4 text-ui-sm font-semibold">
       {line.providers.slice(0, 3).map((provider) => (
         <ExternalProviderMark key={provider} provider={provider} />
       ))}

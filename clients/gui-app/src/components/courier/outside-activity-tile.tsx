@@ -5,7 +5,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { useStore } from "zustand";
+import { useStore, type StoreApi } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
 import { ChatTileSessionContext } from "@/components/chat/chat-tile-session-context";
@@ -49,9 +49,12 @@ import { TranscriptOnScreenContext } from "@/stores/chats/use-transcript-on-scre
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { OutsideActivityTileRef } from "@/stores/epics/canvas/types";
 import { foldOutsideActivity } from "./courier-outside-folds";
+import { CourierChatScopeContext } from "./courier-chat-scope";
+import { useCourierChatScopeValue } from "./use-courier-chat-scope";
 import { CourierSkinContext } from "./courier-skin-context";
 import { projectCourierTranscript } from "./courier-transcript-projection";
 import { outsideTurnEvents } from "./outside-events";
+import { useVisibleActivityLine } from "./outside-activity-tab";
 import { ActivityGone, OutsideActivityView } from "./outside-activity-view";
 import { useChatExchangePeers } from "./use-courier-exchange-peers";
 
@@ -106,7 +109,7 @@ function selectTranscript(
     rowContext: s.transcriptRowContext,
     setupCardWindows: s.transcriptDerived?.setupCardWindows ?? EMPTY_WINDOWS,
     pendingUserMessages: s.pendingUserMessages,
-    pendingTurn: s.pendingTurn,
+    pendingTurn: s.pendingTurn ?? null,
     withdrawnMessageId: withdrawnMessageDeliveryId(s.messageDelivery),
     liveAssistantMessage: s.liveAssistantMessage,
     activeTurn: s.activeTurn,
@@ -166,6 +169,55 @@ function ActivitySession(
     epicId,
     chatId,
   });
+  const setFilter = useEpicCanvasStore(
+    (s) => s.updateOutsideActivityFilterInTab,
+  );
+  const scope = useCourierChatScopeValue(epicId, chatId, hostId, false);
+  const published = useVisibleActivityLine(store, courier, lineId);
+  if (gone) return <ActivityGone />;
+  if (!loaded) return <ActivityLoading />;
+
+  return (
+    <ChatTileSessionContext value={{ epicId, address, hostId }}>
+      <ChatOwnerContext value={ownerUserId}>
+        <ChatTranscriptProvider value={{ chatId, hostId, payerHostId: hostId }}>
+          <TranscriptOnScreenContext value={store}>
+            <ChatAttachmentScopeContext value={attachmentScope}>
+              <ProposalEditContext value={hostLetsAct && canEdit}>
+                <CourierSkinContext value={courier}>
+                  <CourierChatScopeContext value={courier ? scope : null}>
+                    {published ? (
+                      <OutsideActivityView
+                        key={node.filter}
+                        node={node}
+                        onDemand={store.getState().holdTranscriptOrdinals}
+                        onFilter={(filter) =>
+                          setFilter(viewTabId, node.instanceId, filter)
+                        }
+                        line={published}
+                      />
+                    ) : (
+                      <RestoredActivity {...props} store={store} />
+                    )}
+                  </CourierChatScopeContext>
+                </CourierSkinContext>
+              </ProposalEditContext>
+            </ChatAttachmentScopeContext>
+          </TranscriptOnScreenContext>
+        </ChatTranscriptProvider>
+      </ChatOwnerContext>
+    </ChatTileSessionContext>
+  );
+}
+
+/** A phone or a restored activity tab can be the chat's only mounted reader. */
+function RestoredActivity({
+  node,
+  epicId,
+  viewTabId,
+  store,
+}: TileProps & { readonly store: StoreApi<ChatSessionState> }): ReactNode {
+  const { chatId, courier, lineId } = node;
   const profile = useAuthStore((s) => s.profile);
   const identify = usePersonIdentityResolver();
   const display = useMemo(
@@ -244,35 +296,15 @@ function ActivitySession(
   const setFilter = useEpicCanvasStore(
     (s) => s.updateOutsideActivityFilterInTab,
   );
-  if (gone) return <ActivityGone />;
-  if (
-    !loaded ||
-    (!line && (waitingForMixed || (window && !window.skeletonComplete)))
-  )
+  if (!line && (waitingForMixed || (window && !window.skeletonComplete)))
     return <ActivityLoading />;
   return (
-    <ChatTileSessionContext value={{ epicId, address, hostId }}>
-      <ChatOwnerContext value={ownerUserId}>
-        <ChatTranscriptProvider value={{ chatId, hostId, payerHostId: hostId }}>
-          <TranscriptOnScreenContext value={store}>
-            <ChatAttachmentScopeContext value={attachmentScope}>
-              <ProposalEditContext value={hostLetsAct && canEdit}>
-                <CourierSkinContext value={courier}>
-                  <OutsideActivityView
-                    key={node.filter}
-                    node={node}
-                    line={line ?? null}
-                    onDemand={hold}
-                    onFilter={(filter) =>
-                      setFilter(viewTabId, node.instanceId, filter)
-                    }
-                  />
-                </CourierSkinContext>
-              </ProposalEditContext>
-            </ChatAttachmentScopeContext>
-          </TranscriptOnScreenContext>
-        </ChatTranscriptProvider>
-      </ChatOwnerContext>
-    </ChatTileSessionContext>
+    <OutsideActivityView
+      key={node.filter}
+      node={node}
+      line={line ?? null}
+      onDemand={hold}
+      onFilter={(filter) => setFilter(viewTabId, node.instanceId, filter)}
+    />
   );
 }
