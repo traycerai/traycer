@@ -1,3 +1,4 @@
+import { deferDraftUntilBound } from "@/lib/drafts/defer-draft-until-bound";
 import { desktopSavedTabsPending } from "@/stores/tabs/desktop-landing-admission";
 import { noteNewDraftOpened } from "@/lib/drafts/new-draft-opened";
 import { v4 as uuidv4 } from "uuid";
@@ -846,6 +847,11 @@ export class TabNavigationController {
     intent: TabActivationIntent,
     options: TabNavigationOptions | undefined,
   ): boolean {
+    if (
+      intent.kind === "new-draft" &&
+      deferDraftUntilBound(() => this.activate(navigate, intent, options))
+    )
+      return true;
     this.navigator = navigate;
     if (!this.hydrationReady) {
       const superseded = this.queuedActivation;

@@ -1,7 +1,8 @@
+import { toast } from "sonner";
 import { SELECTION_AUTHORITY_CONTRACT_VERSION } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import "fake-indexeddb/auto";
 import type { UseNavigateResult } from "@tanstack/react-router";
-import { useEffect } from "react";
+import { isValidElement, useEffect } from "react";
 import { openShellSettings } from "@/lib/commands/actions/open-shell-settings";
 import {
   clearModalApi,
@@ -1087,6 +1088,99 @@ describe("<WindowsBridgeProvider />", () => {
     window.localStorage.clear();
   });
 
+  it("lets the person retry a stalled account load on /draft/new without losing the requested text", async () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout"],
+      shouldAdvanceTime: true,
+    });
+    const pending = await mountVerifiedPendingStart({
+      holdAccountPreferenceInstall: true,
+    });
+    try {
+      const text = "Keep this prompt";
+      act(() => startNewTask({ replace: false, text }));
+      const notice = () =>
+        toast
+          .getToasts()
+          .find(
+            (entry) =>
+              "title" in entry &&
+              entry.title === "Still waiting for your saved tabs.",
+          );
+      expect(notice()).toBeUndefined();
+      await act(() => vi.advanceTimersByTimeAsync(4_000));
+      const shown = notice();
+      if (!shown || !("action" in shown) || !isValidElement(shown.action))
+        throw new Error("Missing saved tabs retry");
+      render(shown.action);
+      expect(useLandingDraftStore.getState().drafts).toEqual([]);
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      await screen.findByTestId("opened-start-draft");
+      expect(notice()).toBeUndefined();
+      const { activeDraftId } = useLandingDraftStore.getState();
+      await act(async () => {
+        pending.releaseHeldAccountPreferences();
+        await pending.main.service.flush();
+      });
+      expect(useLandingDraftStore.getState().drafts).toContainEqual(
+        expect.objectContaining({
+          id: activeDraftId,
+          content: landingDesktopContent(text),
+        }),
+      );
+      expect(useLandingDraftStore.getState().activeDraftId).toBe(activeDraftId);
+    } finally {
+      vi.useRealTimers();
+      await pending.dispose();
+    }
+  });
+
+  it.each([undefined, "Start a task"])(
+    "opens the requested new task once after the account binds (prefill %s)",
+    async (text) => {
+      const pending = await mountVerifiedPendingStart({
+        holdAccountPreferenceInstall: true,
+      });
+      try {
+        act(() =>
+          startNewTask(
+            text === undefined ? { replace: false } : { replace: false, text },
+          ),
+        );
+        expect(useLandingDraftStore.getState().drafts).toEqual([]);
+        await act(async () => {
+          pending.releaseHeldAccountPreferences();
+          await pending.main.service.flush();
+        });
+        await screen.findByTestId("opened-start-draft");
+        const { activeDraftId, drafts } = useLandingDraftStore.getState();
+        const content =
+          text === undefined
+            ? EMPTY_LANDING_DRAFT_CONTENT
+            : landingDesktopContent(text);
+        const created = drafts.filter(({ id }) => id !== pending.legacyDraftId);
+        expect(created).toMatchObject([
+          {
+            id: activeDraftId,
+            content,
+            intro: { accountId: pending.accountId },
+          },
+        ]);
+        expect(pending.router.state.location.pathname).toBe(
+          `/draft/${activeDraftId}`,
+        );
+        await flushActiveDesktopPerWindowProjection();
+        expect(
+          pending.perWindow
+            .landingProjection("window-1")
+            .landingDrafts.find(({ id }) => id === activeDraftId),
+        ).toMatchObject({ deviceOnly: { content } });
+      } finally {
+        await pending.dispose();
+      }
+    },
+  );
+
   it("keeps every draft while the window still shows the neutral layout", async () => {
     const { pending, open, closed } = await startUnadmittedWindowWithDrafts();
     try {
@@ -1823,8 +1917,6 @@ describe("<WindowsBridgeProvider />", () => {
           pending.releaseAdmissionNotices();
           pending.setHoldProjectionNotices(false);
           await act(() => pending.main.bridge.waitForHeldLoadCount(1));
-          act(() => startNewTask({ replace: false }));
-          act(() => startNewTask({ replace: false, text: "Start a task" }));
           expect(useLandingDraftStore.getState().drafts).toEqual([]);
           // Electron binds the window before returning the account load.
           await act(async () => {
