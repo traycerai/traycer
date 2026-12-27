@@ -4,13 +4,15 @@ import {
   readProcessHostRpcTierPlan,
 } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
-// The local process can appear before its registry owner. Use the person's
-// pool feed until the directory confirms a personal computer.
+// A personal computer can serve its local feed offline, before the registry
+// has named its owner. Only a known team computer needs the pool.
 export function canServePersonalNotifications(
   entry: HostDirectoryEntry | null | undefined,
 ): boolean {
   return (
     readProcessHostRpcTierPlan().pool === null ||
-    (entry?.owner?.kind === "user" && !isTeamComputer(entry))
+    entry === null ||
+    entry === undefined ||
+    !isTeamComputer(entry)
   );
 }

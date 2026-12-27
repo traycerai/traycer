@@ -22,8 +22,7 @@ export function useNotificationsServingHost() {
     localEntry === null && runnerHost !== null && !runnerHost.hasLocalHost;
   const boundEntry = useHostDirectoryEntry(takesFallback ? boundHostId : null);
   const computer = localEntry ?? (takesFallback ? boundEntry : null);
-  const cloudOnly =
-    computer !== null && !canServePersonalNotifications(computer);
+  const cloudOnly = !canServePersonalNotifications(computer);
   return {
     entry: cloudOnly ? null : computer,
     cloudOnly,

@@ -267,7 +267,10 @@ import {
 } from "@/lib/view-replica/notification-feed-replica";
 import { viewReplicaStore } from "@/lib/view-replica/view-replica-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { __resetHostNotificationsStoreForTests } from "@/stores/notifications/host-notifications-store";
+import {
+  __resetHostNotificationsStoreForTests,
+  useHostNotificationsStore,
+} from "@/stores/notifications/host-notifications-store";
 import {
   cloudNotificationFeedId,
   useCloudNotificationsStore,
@@ -504,12 +507,12 @@ function recordTeamComputerManifest(): void {
   );
 }
 
-function fatalUnauthorized(): StreamCloseReason {
+function fatalClose(code: "UNAUTHORIZED" | "INCOMPATIBLE"): StreamCloseReason {
   return {
     kind: "fatalError",
     signInVerdict: null,
     details: {
-      code: "UNAUTHORIZED",
+      code,
       reason: "test host refusal",
       incompatibleMethods: null,
       upgradeGuidance: null,
@@ -633,8 +636,7 @@ async function renderPoolNotificationsProvider(options: {
 
   if (options.waitForInitialOpen !== false) {
     await waitFor(() => {
-      const opensCloudOnly =
-        options.noComputer || options.teamServing !== false;
+      const opensCloudOnly = options.noComputer || options.teamServing === true;
       const openedClient = opensCloudOnly ? pool : serving;
       const openedMethod = opensCloudOnly
         ? "host.notifications.cloudFeed.subscribe"
@@ -707,7 +709,7 @@ describe("NotificationsSessionProvider pool sign-in recovery", () => {
     });
     act(() => {
       sessionFor(pool, "host.notifications.cloudFeed.subscribe").emitClosed(
-        fatalUnauthorized(),
+        fatalClose("UNAUTHORIZED"),
       );
     });
     expect(mockAuth.revalidateCurrentContext).toHaveBeenCalledTimes(1);
@@ -1131,18 +1133,71 @@ describe("NotificationsSessionProvider pool sign-in recovery", () => {
     expect(serving.subscribes).toEqual([]);
   });
 
-  it("keeps the pool feed when an unknown local owner resolves to a team beside a personal computer", async () => {
-    const { serving, pool, remote, messenger } =
-      await renderPoolNotificationsProvider({
-        noComputer: false,
-        teamServing: null,
-        servingPeer: "remote",
-        child: <BellAndDots />,
-      });
+  it("keeps the personal bell working offline without a registry owner", async () => {
+    const { serving, pool } = await renderPoolNotificationsProvider({
+      noComputer: false,
+      teamServing: null,
+      servingPeer: "computer",
+      legacyLocalFloors: true,
+      cloudFeedUnavailable: true,
+      waitForInitialOpen: false,
+      child: <NotificationsBell />,
+    });
+    const feed = sessionFor(serving, "host.notifications.feed.subscribe");
+    act(() =>
+      feed.emit(
+        {
+          kind: "snapshot",
+          hasBinaryPayload: false,
+          attention: { entries: [], nextCursor: null },
+          recent: { entries: [cloudRow("offline", 1).entry], nextCursor: null },
+          summary: { unreadCount: 1, attentionCount: 0 },
+        },
+        null,
+      ),
+    );
+    expect(pool.subscribes).toEqual([]);
+    expect(
+      screen.getByTestId("notifications-bell").getAttribute("aria-label"),
+    ).toBe("Notifications, unread activity");
+  });
+
+  it("recovers on the pool when a refused computer's owner resolves to a team", async () => {
+    const { serving, pool } = await renderPoolNotificationsProvider({
+      noComputer: false,
+      teamServing: null,
+      servingPeer: "computer",
+      legacyLocalFloors: true,
+      waitForInitialOpen: false,
+      child: <BellAndDots />,
+    });
+    const feed = sessionFor(serving, "host.notifications.feed.subscribe");
+    act(() => feed.emitClosed(fatalClose("INCOMPATIBLE")));
+    expect(useHostNotificationsStore.getState().refusedFeedClientId).toBe(
+      serving.instanceId,
+    );
+    expect(pool.subscribes).toEqual([]);
     act(() => {
       harness.teamServing = true;
       for (const listener of directoryListeners) listener();
     });
+    const session = sessionFor(pool, "host.notifications.cloudFeed.subscribe");
+    act(() => emitCloudSnapshot(session, 1, [cloudRow("answer", 1)]));
+    expect(
+      screen.getByTestId("notifications-bell").getAttribute("aria-label"),
+    ).toBe("Notifications, unread activity");
+    expect(screen.getByLabelText("Unread").textContent).toBe("1");
+    expect(screen.getByText("History dot")).toBeDefined();
+  });
+
+  it("counts team and personal notifications once when both computers are open", async () => {
+    const { serving, pool, remote, messenger } =
+      await renderPoolNotificationsProvider({
+        noComputer: false,
+        teamServing: true,
+        servingPeer: "remote",
+        child: <BellAndDots />,
+      });
     expect(serving.subscribes).toEqual([]);
     expect(remote.subscribes).toEqual([]);
     expect(pool.subscribes).toHaveLength(1);
@@ -1309,7 +1364,7 @@ describe("NotificationsSessionProvider pool sign-in recovery", () => {
         child: <div />,
       });
       act(() => {
-        sessionFor(serving, method).emitClosed(fatalUnauthorized());
+        sessionFor(serving, method).emitClosed(fatalClose("UNAUTHORIZED"));
       });
       expect(mockAuth.revalidateCurrentContext).not.toHaveBeenCalled();
     },

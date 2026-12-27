@@ -301,11 +301,21 @@ export function useFleetNotificationIndicators(input: {
       return input.unaskedHostIds;
     const unasked = new Set(input.unaskedHostIds);
     for (const { hostId } of input.scopes) {
-      if (!canServePersonalNotifications(entriesByHost.get(hostId)))
-        unasked.add(hostId);
+      // The list query can still be loading when the requester already
+      // knows this computer belongs to a team.
+      const entry =
+        binding?.hostClient.resolveHostById(hostId) ??
+        entriesByHost.get(hostId);
+      if (!canServePersonalNotifications(entry)) unasked.add(hostId);
     }
     return unasked;
-  }, [entriesByHost, input.isCloud, input.scopes, input.unaskedHostIds]);
+  }, [
+    binding,
+    entriesByHost,
+    input.isCloud,
+    input.scopes,
+    input.unaskedHostIds,
+  ]);
   // An unasked host's cached answer is dropped, so a later request starts
   // from nothing instead of folding an answer from before the pause.
   useEffect(() => {
