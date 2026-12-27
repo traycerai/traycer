@@ -53,6 +53,7 @@ import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-
 import { SandboxSetupTaskTranscript } from "@/components/sandbox-setup/sandbox-setup-task-transcript";
 import type { ChatCatchingUpReason } from "@traycer/protocol/host/chat-serving/index";
 import { ComposerDropPane } from "@/components/chat/composer/composer-drop-pane";
+import { useLandedViewPick } from "@/stores/courier/courier-detailed-view-store";
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
 import { DetailedBotScope } from "@/components/courier/detailed-bot-scope";
 import {
@@ -4633,14 +4634,20 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
   // switch starts with nothing handled and would otherwise land the old
   // request again, over the place the reader had. Only a report drops it - a
   // request the surface has not taken yet (no snapshot, no list) still waits.
-  const onSurfaceScrollRequestSettled = useCallback(
+  const retireScrollRequest = useCallback(
     (requestId: number): void => {
-      onScrollRequestSettled(requestId);
       setIssuedScrollRequest((current) =>
         current?.request.requestId === requestId ? null : current,
       );
     },
-    [onScrollRequestSettled, setIssuedScrollRequest],
+    [setIssuedScrollRequest],
+  );
+  const onSurfaceScrollRequestSettled = useCallback(
+    (requestId: number): void => {
+      onScrollRequestSettled(requestId);
+      retireScrollRequest(requestId);
+    },
+    [onScrollRequestSettled, retireScrollRequest],
   );
   // ...and a landing whose surface never reports (unmounted mid-flight, or a
   // request that never found its row) must not hold the ordinal forever.
@@ -5209,6 +5216,9 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
                                             view.lower.backgroundItems
                                           }
                                           scrollRequest={scrollRequest}
+                                          onEndRequestTaken={
+                                            retireScrollRequest
+                                          }
                                           onScrollRequestSettled={
                                             onSurfaceScrollRequestSettled
                                           }
@@ -10193,6 +10203,7 @@ export interface ChatSessionMessagesSurfaceProps {
   readonly coldRewrittenMessageIds: ReadonlySet<string>;
   readonly backgroundItems: ReadonlyArray<BackgroundItem> | undefined;
   readonly scrollRequest: ChatMessageScrollRequest | null;
+  readonly onEndRequestTaken: (requestId: number) => void;
   readonly onScrollRequestSettled: (requestId: number) => void;
   readonly systemOverlayActive: boolean;
   readonly getMessageActions: (
@@ -10260,8 +10271,10 @@ export function ChatSessionMessagesSurface(
     if (visible && reader) return displayChatStore(instanceId, reader.getState);
   }, [instanceId, reader, visible]);
   const courierSkin = useCourierSkin();
+  const pick = useLandedViewPick(props.node.id, courierSkin);
   const fadeTarget = useViewSwitchFade({
     chatId: props.node.id,
+    pick,
     courierSkin,
     shown: props.snapshotLoaded && visible,
   });
@@ -10313,9 +10326,9 @@ export function ChatSessionMessagesSurface(
     <WorkerSkillChangesContext value={props.workerSkillChanges}>
       <CourierOldHistoryContext value={props.oldHistory}>
         <ChatMessages
-          // The conversation and the full transcript list different rows, so a
-          // switch between them starts a fresh list rather than reconciling one.
-          key={courierSkin ? "courier" : "transcript"}
+          // A local switch starts a fresh list at its handed-over position.
+          // Late facts update the list that already owns the viewport.
+          key={pick}
           firstMessageHeader={sandboxHeader}
           taskTitle={props.taskTitle}
           taskId={props.node.id}
@@ -10337,6 +10350,7 @@ export function ChatSessionMessagesSurface(
           coldRewrittenMessageIds={props.coldRewrittenMessageIds}
           backgroundItems={props.backgroundItems}
           scrollRequest={props.scrollRequest}
+          onEndRequestTaken={props.onEndRequestTaken}
           onScrollRequestSettled={props.onScrollRequestSettled}
           onReaderMoved={props.onReaderMoved ?? null}
           getMessageActions={props.getMessageActions}
@@ -10373,8 +10387,9 @@ export function ChatSessionMessagesSurface(
                 tabId={props.viewTabId}
                 workspaceRoots={props.workspaceRoots}
               >
-                {courierSkin ? (
+                <DetailedBotScope chatId={props.node.id}>
                   <CourierConversationScope
+                    enabled={courierSkin}
                     taskId={props.epicId}
                     chatId={props.node.id}
                     sessionHostId={props.tabHostId}
@@ -10384,6 +10399,7 @@ export function ChatSessionMessagesSurface(
                     transcriptWindow={props.transcriptWindow}
                   >
                     <ChatGreetingHeader
+                      enabled={courierSkin}
                       taskId={props.epicId}
                       chatId={props.node.id}
                       opening={transcriptOpening(
@@ -10394,11 +10410,7 @@ export function ChatSessionMessagesSurface(
                       {messagesView}
                     </ChatGreetingHeader>
                   </CourierConversationScope>
-                ) : (
-                  <DetailedBotScope chatId={props.node.id}>
-                    {messagesView}
-                  </DetailedBotScope>
-                )}
+                </DetailedBotScope>
               </ChatMarkdownLinkProvider>
             </ThinkingTokensSourceContext.Provider>
           </WorkingVerbContext.Provider>
@@ -10423,27 +10435,34 @@ const VIEW_SWITCH_FADE_MS = 150;
  * Returns where the list hands its element.
  */
 function useViewSwitchFade(input: {
+  readonly pick: number;
   readonly chatId: string;
   readonly courierSkin: boolean;
   /** The transcript is loaded and its pane is on screen. */
   readonly shown: boolean;
 }): (node: HTMLElement | null) => void {
-  const { chatId, courierSkin, shown } = input;
+  const { chatId, pick, courierSkin, shown } = input;
   const motionEnabled = useMotionEnabled();
   const nodeRef = useRef<HTMLElement | null>(null);
-  const laidOutRef = useRef({ chatId, courierSkin, shown });
+  const laidOutRef = useRef({ chatId, pick, courierSkin, shown });
   const fadeRef = useRef<Animation | null>(null);
   const setNode = useCallback((node: HTMLElement | null) => {
     // A list going away takes a settled fade with it, so nothing keeps its
     // element; a running one lets go of itself as it settles, below.
     if (node === null && fadeRef.current?.playState !== "running") {
+      fadeRef.current?.cancel();
       fadeRef.current = null;
     }
     nodeRef.current = node;
   }, []);
   useLayoutEffect(() => {
     const before = laidOutRef.current;
-    laidOutRef.current = { chatId, courierSkin, shown };
+    laidOutRef.current = { chatId, pick, courierSkin, shown };
+    if (before.courierSkin !== courierSkin && before.pick === pick) {
+      fadeRef.current?.cancel();
+      fadeRef.current = null;
+      return;
+    }
     const switched =
       before.chatId === chatId &&
       before.courierSkin !== courierSkin &&
@@ -10466,7 +10485,7 @@ function useViewSwitchFade(input: {
       if (fadeRef.current === fade) fadeRef.current = null;
     };
     void fade.finished.then(release, release);
-  }, [chatId, courierSkin, shown, motionEnabled]);
+  }, [chatId, pick, courierSkin, shown, motionEnabled]);
   useLayoutEffect(() => {
     if (motionEnabled && shown) return;
     fadeRef.current?.cancel();
