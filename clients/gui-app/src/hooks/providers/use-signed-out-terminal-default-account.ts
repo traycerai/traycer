@@ -39,6 +39,9 @@ export const ACCOUNTS_LOADING_HINT = "Loading accounts";
 /** The most a first message waits, in all, for a computer's accounts to arrive. */
 export const DEFAULT_ACCOUNT_SETTLE_WAIT_MS = 5_000;
 
+/** Allow for a cold sign-in check (8–10 seconds) and the next provider poll. */
+export const ACCOUNT_PROBE_WAIT_MS = 15_000;
+
 type ProviderRow = ProvidersListResponse["providers"][number];
 
 export interface DeferredDefaultProfileInput {
@@ -196,8 +199,12 @@ export function useSignedOutTerminalDefaultAccount(
   toolbarStore: ComposerToolbarStore,
   active: boolean,
   client: HostClient<HostRpcRegistry> | null,
-  hostId: string | null,
+  target: {
+    readonly hostId: string | null;
+    readonly waitFrom: "first-list" | "placement";
+  },
 ): boolean {
+  const { hostId, waitFrom } = target;
   const harnessId = useStore(
     toolbarStore,
     (state) => state.selection.harnessId,
@@ -262,9 +269,33 @@ export function useSignedOutTerminalDefaultAccount(
           : null,
       );
   }, [defaultAccount, harnessId, hostId, toolbarStore]);
-  // The provider query already retries an initial failure. Keep waiting for
-  // that first result while the composer still needs an automatic account.
-  return !shouldResolve || data !== undefined;
+  // A cold list can arrive before either login has a verdict. A known
+  // default (including Local) can go ahead without waiting for other probes.
+  // Only enabled providers with authPending get the fast follow-up polls.
+  const probing = defaultAccount === undefined && pendingAuthCheck(provider);
+  // Only draft tiles used to send without a list. Bound their whole wait.
+  // Other composers still rely on the query retrying an unanswered first list.
+  const needsList = shouldResolve && data === undefined;
+  const waiting = useAccountWait(
+    shouldResolve && (!needsList || waitFrom === "placement")
+      ? JSON.stringify([hostId, harnessId])
+      : null,
+    ACCOUNT_PROBE_WAIT_MS,
+    needsList || probing,
+  );
+  return !waiting && !(needsList && waitFrom === "first-list");
+}
+
+function pendingAuthCheck(provider: ProviderRow | undefined): boolean {
+  return provider?.enabled === true && provider.authPending;
+}
+
+/** Keep the first edit armed without starting an agent on a provisional login. */
+export function accountPrestartHostId(
+  hostId: string | null,
+  accountReady: boolean,
+): string | null {
+  return accountReady ? hostId : null;
 }
 
 function defaultAccountForComposer(input: {
@@ -439,7 +470,11 @@ export function useDeferredDefaultProfileId(
           local,
           explicit,
         })));
-  const waiting = useMessageWait(settling ? requestId : null);
+  const waiting = useAccountWait(
+    settling ? requestId : null,
+    DEFAULT_ACCOUNT_SETTLE_WAIT_MS,
+    settling,
+  );
   return {
     profileId: provider === undefined || seedIsHeld(pin) ? profileId : resolved,
     waiting,
@@ -447,7 +482,11 @@ export function useDeferredDefaultProfileId(
 }
 
 /** Whether `requestId` is still inside its one wait, which a pause does not extend. */
-function useMessageWait(requestId: string | null): boolean {
+function useAccountWait(
+  requestId: string | null,
+  budgetMs: number,
+  pending: boolean,
+): boolean {
   const deadline = useRef<{
     readonly requestId: string;
     readonly at: number;
@@ -459,8 +498,9 @@ function useMessageWait(requestId: string | null): boolean {
     if (deadline.current?.requestId !== waitingFor)
       deadline.current = {
         requestId: waitingFor,
-        at: Date.now() + DEFAULT_ACCOUNT_SETTLE_WAIT_MS,
+        at: Date.now() + budgetMs,
       };
+    if (!pending) return;
     const timer = window.setTimeout(
       () => {
         setExpired(waitingFor);
@@ -468,6 +508,6 @@ function useMessageWait(requestId: string | null): boolean {
       Math.max(0, deadline.current.at - Date.now()),
     );
     return () => window.clearTimeout(timer);
-  }, [waitingFor]);
-  return waitingFor !== null;
+  }, [waitingFor, budgetMs, pending]);
+  return pending && waitingFor !== null;
 }

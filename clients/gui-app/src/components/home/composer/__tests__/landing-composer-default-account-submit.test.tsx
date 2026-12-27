@@ -1,5 +1,6 @@
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import type { ProviderAuthStatus } from "@traycer/protocol/host/provider-schemas";
 import { commitProfileSelection } from "@/stores/composer/commit-selection";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import {
@@ -29,6 +30,7 @@ import * as landingImageStore from "@/lib/composer/landing-image-store";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import { HELD_LANDING_SEND_DEADLINE_MS } from "@traycer-clients/shared/landing-send-operations";
 import {
+  HOST_ID,
   LANDING_SURFACE,
   WORK_PROFILE,
   clickComposerSend,
@@ -50,7 +52,147 @@ import {
   toolbar,
 } from "./landing-composer-real-actions-harness";
 
+import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selection-store";
+import { SIGNED_OUT_SEND_HINT } from "@/components/chat/composer/use-provider-reauth-gate";
+import {
+  ACCOUNTS_LOADING_HINT,
+  ACCOUNT_PROBE_WAIT_MS,
+} from "@/hooks/providers/use-signed-out-terminal-default-account";
+
 const { host, createEpic } = sharedComposerMocks();
+
+function reportAccounts(
+  local: ProviderAuthStatus,
+  work: ProviderAuthStatus,
+  authPending: boolean,
+): void {
+  const provider = host.providers?.[0];
+  if (provider === undefined) throw new Error("missing test provider");
+  act(() =>
+    updateProvidersQuery({
+      providers: [
+        {
+          ...provider,
+          authPending,
+          auth: { ...provider.auth, status: local },
+          profiles: provider.profiles.map((profile) => ({
+            ...profile,
+            auth: {
+              ...profile.auth,
+              status: profile.kind === "ambient" ? local : work,
+            },
+          })),
+        },
+      ],
+    }),
+  );
+}
+
+function startWhileChecking(): HTMLButtonElement {
+  reportAccounts("unknown", "unknown", true);
+  mountComposer(null, null);
+  typeComposerContent();
+  const send = screen.getByRole<HTMLButtonElement>("button", {
+    name: "Submit landing",
+  });
+  expect(send.disabled).toBe(true);
+  expect(host.sendDisabledHint).toBe(ACCOUNTS_LOADING_HINT);
+  return send;
+}
+
+async function expectFirstMessage(profileId: string | null): Promise<void> {
+  await clickComposerSend();
+  await waitFor(() => expect(createEpic).toHaveBeenCalledTimes(1));
+  expect(
+    payloadAt(createEpic.mock.calls[0]?.[0], [
+      "chat",
+      "initialMessage",
+      "settings",
+      "profileId",
+    ]),
+  ).toBe(profileId);
+}
+
+describe("the first account check on the landing composer", () => {
+  it.each([
+    ["unauthenticated", WORK_PROFILE],
+    ["authenticated", null],
+    ["unknown", null],
+  ] as const)(
+    "waits for the local check to finish with %s",
+    async (local, expected) => {
+      const send = startWhileChecking();
+      fireEvent.click(send);
+      expect(createEpic).not.toHaveBeenCalled();
+      reportAccounts(local, "authenticated", false);
+      expect(send.disabled).toBe(false);
+      await expectFirstMessage(expected);
+    },
+  );
+
+  it("offers sign-in when both checks finish signed out", () => {
+    const send = startWhileChecking();
+    reportAccounts("unauthenticated", "unauthenticated", false);
+    expect(send.disabled).toBe(true);
+    expect(host.sendDisabledHint).toBe(SIGNED_OUT_SEND_HINT);
+  });
+
+  it.each([
+    { pick: true, pending: true },
+    { pick: true, pending: false },
+    { pick: false, pending: true },
+  ])(
+    "sends with a working local login, named pick $pick, pending check $pending",
+    async ({ pick, pending }) => {
+      reportAccounts(
+        "authenticated",
+        pending ? "unknown" : "authenticated",
+        pending,
+      );
+      mountComposer(null, null);
+      if (pick) act(() => commitProfileSelection(toolbar(), WORK_PROFILE));
+      typeComposerContent();
+      await expectFirstMessage(pick ? WORK_PROFILE : null);
+    },
+  );
+
+  it("respects a local pick during the checks", async () => {
+    const send = startWhileChecking();
+    act(() => commitProfileSelection(toolbar(), null));
+    expect(send.disabled).toBe(false);
+    await expectFirstMessage(null);
+  });
+
+  it("gives all pending replies one deadline", () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const send = startWhileChecking();
+    act(() => {
+      vi.advanceTimersByTime(ACCOUNT_PROBE_WAIT_MS - 1);
+    });
+    reportAccounts("unknown", "authenticated", true);
+    expect(send.disabled).toBe(true);
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(send.disabled).toBe(false);
+    expect(host.sendDisabledHint).toBeNull();
+  });
+
+  it("drops the pending check when its computer goes away", () => {
+    const pins = useSurfaceHostSelectionStore.getState();
+    pins.setSelection(LANDING_SURFACE, HOST_ID);
+    startWhileChecking();
+    setComposerPlacementHostless(true);
+    act(() => pins.setSelection(LANDING_SURFACE, null));
+    act(() => updateProvidersQuery({ providers: undefined, status: "error" }));
+    expect(composerPlacedHostId()).toBeNull();
+    expect(host.sendDisabledHint).not.toBe(ACCOUNTS_LOADING_HINT);
+    expect(createEpic).not.toHaveBeenCalled();
+  });
+});
 
 describe("a signed-out Terminal login submitted from the landing composer", () => {
   it("does not time a desktop press out while main's copy of the draft catches up", async () => {

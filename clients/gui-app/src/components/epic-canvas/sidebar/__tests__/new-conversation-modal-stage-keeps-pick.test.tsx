@@ -55,6 +55,8 @@ const host = vi.hoisted(() => ({
   providers: undefined as
     | ReadonlyArray<{
         readonly providerId: string;
+        readonly enabled?: boolean;
+        readonly authPending?: boolean;
         readonly auth: { readonly status: string };
         readonly profiles: readonly {
           readonly profileId: string;
@@ -943,6 +945,42 @@ describe("a new conversation following the default account", () => {
   afterEach(() => {
     useComposerRunSettingsStore.getState().resetForTests();
     host.providers = [];
+  });
+
+  it("holds a new conversation until the first account check answers, including Enter", async () => {
+    const [provider] = claudeListing(["profile-work"]);
+    const auth = { status: "unknown" };
+    host.providers = [
+      {
+        ...provider,
+        auth,
+        enabled: true,
+        authPending: true,
+        profiles: provider.profiles.map((profile) => ({ ...profile, auth })),
+      },
+    ];
+    useNewConversationModalStore.getState().setContent(EPIC_ID, DIRTY_CONTENT);
+    const view = renderModal();
+    act(() => host.installEditor?.());
+    const send = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Send",
+    });
+    expect(send.disabled).toBe(true);
+    act(() => host.bodySubmit?.());
+    expect(host.createChat).not.toHaveBeenCalled();
+
+    host.providers = [provider];
+    view.rerender(<Harness />);
+    await waitFor(() => expect(send.disabled).toBe(false));
+    await userEvent.click(send);
+    await waitFor(() => expect(host.createChat).toHaveBeenCalledTimes(1));
+    expect(
+      payloadAt(host.createChat.mock.calls[0]?.[0], [
+        "initialMessage",
+        "settings",
+        "profileId",
+      ]),
+    ).toBe("profile-work");
   });
 
   const savedWork: ChatRunSettings = {

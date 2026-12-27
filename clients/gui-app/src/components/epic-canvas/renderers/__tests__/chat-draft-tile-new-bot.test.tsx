@@ -13,6 +13,8 @@ import {
   USER,
   type MountedTileRig,
 } from "@/components/epic-canvas/renderers/__tests__/chat-draft-tile-test-support";
+import { queryKeys } from "@/lib/query-keys";
+import { ACCOUNT_PROBE_WAIT_MS } from "@/hooks/providers/use-signed-out-terminal-default-account";
 import type { ComponentProps } from "react";
 import { File as NodeFile } from "node:buffer";
 import { defaultScheduler, notifyManager } from "@tanstack/react-query";
@@ -292,6 +294,21 @@ function claudeSignedInWithWorkAccount(): ResponseOfMethod<
     ],
     native: null,
   };
+}
+
+// Only the switches and folder writes should still be pending at the press.
+async function cacheAccountsOnLastComputer(
+  queryClient: MountedTileRig["queryClient"],
+): Promise<void> {
+  await queryClient.fetchQuery({
+    queryKey: queryKeys.hostMethod<HostRpcRegistry, "providers.list">(
+      HOST_C,
+      "providers.list",
+      { native: null },
+    ),
+    queryFn: claudeSignedInWithWorkAccount,
+    meta: { hostRpcMethod: "providers.list" },
+  });
 }
 
 function tiles(rig: MountedTileRig) {
@@ -590,6 +607,58 @@ describe("ChatDraftTile New bot draft", () => {
       hostNotConnectedLine(HOST_B_LABEL),
     );
     expect(composerBody().workspaceDisabledHint).not.toBe("Loading models…");
+  });
+
+  it("holds a new bot's first Send until its computer resolves the default account", async () => {
+    const [work] = claudeSignedInWithWorkAccount().providers;
+    let checking = true;
+    const { messenger, queryClient } = await mountDraftTileRig({
+      thread: null,
+      remoteHosts: [],
+      rows: [],
+      prepareDraft: async (created) => {
+        await editChatDraft(created, { content: doc("hello") });
+        useComposerRunSettingsStore
+          .getState()
+          .setGlobalRunSettings(HOST, settingsFor("model-a"), 1);
+      },
+      handlers: {
+        ...claudeCatalog(["model-a"], []),
+        "providers.list": () => ({
+          providers: [
+            checking
+              ? { ...providerRow("claude-code", null), authPending: true }
+              : { ...work, auth: { ...work.auth, status: "unauthenticated" } },
+          ],
+          native: null,
+        }),
+        "epic.createChat": (request) => ({
+          chatId: request.chatId,
+          resolution: "created",
+        }),
+      },
+    });
+    await untilClockless(
+      () => composerBody().workspaceDisabledHint === "Loading accounts",
+    );
+    expect(composerBody().canSubmit).toBe(false);
+    act(() => {
+      composerBody().onSubmit();
+    });
+    expect(composerBody().turnStarting).toBe(false);
+
+    checking = false;
+    await act(() => queryClient.invalidateQueries());
+    await untilClockless(() => composerBody().canSubmit);
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    const creates = () =>
+      messenger.calls.filter((call) => call.method === "epic.createChat");
+    await untilClockless(
+      () => creates().length > 0 && (locks?.heldNames().length ?? 0) === 0,
+    );
+    expect(creates()).toMatchObject([
+      { params: { settings: { profileId: "work" } } },
+    ]);
   });
 
   it("holds Send while the picked agent downloads on the draft's computer, and sends once it is installed", async () => {
@@ -1579,8 +1648,73 @@ describe("ChatDraftTile New bot draft", () => {
     ]);
   });
 
+  it.each(["answers", "hangs"] as const)(
+    "waits once for the chosen computer when its first account list %s",
+    async (outcome) => {
+      const list =
+        Promise.withResolvers<
+          ResponseOfMethod<HostRpcRegistry, "providers.list">
+        >();
+      const { messenger } = await mountDraftTileRig({
+        thread: null,
+        remoteHosts: [remoteHost(HOST_C)],
+        rows: [],
+        prepareDraft: async (created) => {
+          await editChatDraft(created, { content: doc("hello") });
+          for (const id of [HOST, HOST_C])
+            useComposerRunSettingsStore
+              .getState()
+              .setGlobalRunSettings(id, settingsFor("model-a"), 1);
+        },
+        handlers: {
+          ...claudeCatalog(["model-a"], []),
+          "providers.list": () => list.promise,
+          "epic.createChat": (request) => ({
+            chatId: request.chatId,
+            resolution: "created",
+          }),
+        },
+      });
+      await untilClockless(() => runSettings().model === "model-a");
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      try {
+        switchComputer(HOST_C);
+        expect(composerBody().canSubmit).toBe(false);
+        expect(composerBody().workspaceDisabledHint).toBe("Loading accounts");
+        if (outcome === "hangs") {
+          await act(() =>
+            vi.advanceTimersByTimeAsync(ACCOUNT_PROBE_WAIT_MS - 1),
+          );
+          expect(composerBody().canSubmit).toBe(false);
+          await act(() => vi.advanceTimersByTimeAsync(1));
+          expect(composerBody().canSubmit).toBe(true);
+          return;
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+      const [work] = claudeSignedInWithWorkAccount().providers;
+      list.resolve({
+        providers: [
+          { ...work, auth: { ...work.auth, status: "unauthenticated" } },
+        ],
+        native: null,
+      });
+      await untilClockless(() => composerBody().canSubmit);
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      const creates = () =>
+        messenger.calls.filter((call) => call.method === "epic.createChat");
+      await untilClockless(
+        () => creates().length > 0 && (locks?.heldNames().length ?? 0) === 0,
+      );
+      expect(creates()).toMatchObject([
+        { params: { hostId: HOST_C, settings: { profileId: "work" } } },
+      ]);
+    },
+  );
+
   it("sends to the last computer chosen when Send is pressed before the switches are saved", async () => {
-    const { draft, messenger } = await mountDraftTileRig({
+    const { draft, messenger, queryClient } = await mountDraftTileRig({
       thread: null,
       remoteHosts: [remoteHost(HOST_B), remoteHost(HOST_C)],
       rows: [],
@@ -1600,6 +1734,7 @@ describe("ChatDraftTile New bot draft", () => {
     });
     await untilClockless(() => composerBody().canSubmit);
 
+    await cacheAccountsOnLastComputer(queryClient);
     switchComputer(HOST_B);
     switchComputer(HOST_C);
     expect(useChatDrafts.getState().get(draft.id)?.hostId).toBe(HOST);
@@ -2014,7 +2149,7 @@ describe("ChatDraftTile New bot draft", () => {
     async ({ earlierEdits }) => {
       const savedAtSend =
         Promise.withResolvers<LandingDraftWorkspaceSnapshot | null>();
-      const { draft, messenger } = await mountDraftTileRig({
+      const { draft, messenger, queryClient } = await mountDraftTileRig({
         thread: null,
         remoteHosts: [remoteHost(HOST_B), remoteHost(HOST_C)],
         rows: [],
@@ -2039,6 +2174,7 @@ describe("ChatDraftTile New bot draft", () => {
       });
       await untilClockless(() => composerBody().canSubmit);
 
+      await cacheAccountsOnLastComputer(queryClient);
       switchComputer(HOST_B);
       switchComputer(HOST_C);
       expect(seedFolders()).toEqual(["/c/bucket"]);

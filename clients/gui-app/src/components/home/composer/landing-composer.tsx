@@ -230,6 +230,7 @@ import { useGuiHarnessesQueryForClient } from "@/hooks/harnesses/use-gui-harness
 import { useFirstMessageDefaultProfileId } from "@/hooks/providers/use-first-message-default-profile-id";
 import {
   ACCOUNTS_LOADING_HINT,
+  accountPrestartHostId,
   useSignedOutTerminalDefaultAccount,
 } from "@/hooks/providers/use-signed-out-terminal-default-account";
 import { startVisibleInterval } from "@/lib/dom/visible-interval";
@@ -1359,7 +1360,7 @@ function ComputerLandingComposer(
     toolbarStore,
     activityEnabled,
     hostClient,
-    activeHostId,
+    { hostId: activeHostId, waitFrom: "first-list" },
   );
   const harnessId = useStore(toolbarStore, (s) => s.selection.harnessId);
   const profileId = useStore(toolbarStore, (s) => s.selection.profileId);
@@ -1474,7 +1475,7 @@ function ComputerLandingComposer(
   const prestart = useLandingNewChatPrestart({
     // The id the first edit creates the draft under (`ensureBoundDraftId`).
     draftKey: draftId ?? props.pendingCreateId,
-    hostId: resolvedHostId,
+    hostId: accountPrestartHostId(resolvedHostId, defaultAccountReady),
     surfaceKey: composerSurfaceKey,
     hasSubmittableContent,
     closed: landingEditMark.closed === true,
