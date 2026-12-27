@@ -1044,6 +1044,48 @@ describe("a line in the bell whose change can't be opened", () => {
     },
   );
 
+  it("stays on the skill's History where an older server can't name which change an accepted entry took", async () => {
+    const shell = new SkillStoreShell();
+    const { readAt, at } = clock();
+    showChanges(
+      shell,
+      readAt,
+      new Map([[ENVIRONMENT_ID, [edit("migrations", at(2))]]]),
+    );
+    shell.skills = [
+      skillOn(TEAM_OWNER, "migrations", [{ kind: "environment" }]),
+    ];
+    shell.histories.set("migrations", [
+      historyVersion({ version: "before", reason: "First draft" }),
+      // Accepted, with nothing that says which request it was.
+      historyVersion({
+        version: "taken",
+        reason: "Accepted",
+        settled: { took: "request", by: HEAD, reason: "Tightened the steps." },
+      }),
+    ]);
+    for (const version of ["before", "taken"])
+      shell.addVersion(version, { "SKILL.md": `# ${version}\n` }, {});
+    mountBell(shell, [PERSONAL, TRAYCERAI]);
+    const user = userEvent.setup();
+
+    await user.click(
+      await screen.findByRole("button", {
+        name: "Integration head edited migrations",
+      }),
+    );
+
+    const skill = await screen.findByRole("dialog", { name: "migrations" });
+    expect(
+      await within(skill).findByRole("button", {
+        name: /Tightened the steps/,
+      }),
+    ).toBeTruthy();
+    expect(
+      within(skill).getByRole("tab", { name: "History", selected: true }),
+    ).toBeTruthy();
+  });
+
   it("shows no other change while the skill's History is being read, and where that read fails says so with Retry in a window that stays", async () => {
     const shell = new SkillStoreShell();
     const { readAt, at } = clock();
