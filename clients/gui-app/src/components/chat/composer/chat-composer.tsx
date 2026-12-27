@@ -1,6 +1,6 @@
 import { useHoldChatPaint } from "@/components/chat/chat-first-paint";
 import { PROFILE_DISABLED_HINT } from "@/components/providers/provider-profile-model";
-import { recordComposerAuthoredEdit } from "@/stores/composer/composer-draft-store";
+import { recordComposerTransaction } from "@/stores/composer/composer-draft-store";
 import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import {
   settingsFromDerived,
@@ -1265,11 +1265,14 @@ function ChatComposerImpl(
   // (a fresh id, same content) before the keystroke lands; the editor is
   // never held for it.
   const startAsleepSandbox = useStartAsleepSandbox();
-  const handleAuthoredDocumentChange = useCallback(() => {
-    startAsleepSandbox();
-    if (openingDraft !== undefined) return;
-    recordComposerAuthoredEdit(draftAddress);
-  }, [draftAddress, openingDraft, startAsleepSandbox]);
+  const handleAuthoredDocumentChange = useCallback(
+    (before: () => JsonContent | undefined) => {
+      startAsleepSandbox();
+      if (openingDraft !== undefined) return;
+      recordComposerTransaction(draftAddress, before);
+    },
+    [draftAddress, openingDraft, startAsleepSandbox],
+  );
   const handleDocumentChangeNotingEdit = useCallback(
     (content: JsonContent, selection: { from: number; to: number }): void => {
       if (openingDraft?.mayEdit() === false) return;

@@ -34,6 +34,7 @@ import { useBotListening } from "@/components/task-bots/bot-channels/listening/u
 import {
   inChatService,
   chatMembershipUnread,
+  offersNoChatService,
   type BotChannelsForm,
   type SlackChannelRow,
 } from "@/components/task-bots/bot-channels/use-bot-channels-form";
@@ -569,16 +570,6 @@ function ChannelsReadStatus(props: {
   ) : null;
 }
 
-function offersNothing(form: BotChannelsForm): boolean {
-  const { channels, slackApp, teamsApp } = form;
-  return (
-    !slackApp.own &&
-    !teamsApp.own &&
-    !channels.data?.failed?.length &&
-    channels.data?.channels.length === 0
-  );
-}
-
 function jiraAppOutage({ query }: BotChannelsForm["jiraApp"]): boolean {
   return query.data === undefined && query.isError && isOutage(query.error);
 }
@@ -701,7 +692,7 @@ export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
     !drawsOtherChats(props, mentionsUnread) &&
     !telegramDraws(telegram) &&
     !keepsTeams &&
-    (chats === null || offersNothing(form))
+    (chats === null || offersNoChatService(form))
   )
     return (
       <div className="flex min-w-0 flex-col gap-3 empty:hidden">

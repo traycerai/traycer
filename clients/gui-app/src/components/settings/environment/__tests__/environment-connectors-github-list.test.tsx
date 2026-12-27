@@ -157,20 +157,48 @@ describe("the GitHub account list", () => {
   });
 
   it.each([
-    { button: "Use a different account", trip: "install" },
-    { button: "Switch GitHub user", trip: "switch" },
-  ])("starts the $trip trip from $button", async ({ button, trip }) => {
+    { connected: 0, line: null },
+    { connected: 1, line: "octo-org stays connected." },
+    { connected: 2, line: "Your connected accounts stay connected." },
+  ])(
+    "describes what stays connected when the list marks $connected as connected",
+    async ({ connected, line }) => {
+      const { harness } = await mountList({
+        status: "known",
+        list: () =>
+          listAnswer([
+            listed("octocat", {
+              accountType: "User",
+              state: connected === 2 ? "connected" : "available",
+              alsoIn: ["Staging"],
+            }),
+            listed("octo-org", {
+              installationId: "43",
+              state: connected > 0 ? "connected" : "available",
+            }),
+          ]),
+      });
+      const list = await openLoaded(harness, "octo-org");
+      const note = within(list).queryByText(/stays? connected\.$/u);
+      expect(note?.textContent ?? null).toBe(line);
+    },
+  );
+
+  it("offers only the install trip to use another GitHub account", async () => {
     const { harness, wire } = await mountList({
       status: "known",
       list: () => listAnswer([listed("octo-org", {})]),
     });
     const list = await openLoaded(harness, "octo-org");
+    expect(
+      within(list).queryByRole("button", { name: "Switch GitHub user" }),
+    ).toBeNull();
 
-    press(list, button);
+    press(list, "Use another GitHub account");
 
     await waitFor(() => expect(wire.prepares()).toHaveLength(1));
     expect(wire.prepares()[0].body.selection).toHaveProperty("github", {
-      trip,
+      trip: "install",
     });
     expect(screen.queryByRole("dialog")).toBeNull();
   });

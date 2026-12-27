@@ -926,7 +926,9 @@ export const GITHUB_ACCOUNT_COPY = {
   alsoIn: (environments: readonly string[]) =>
     `Also in ${environmentNames(environments)}`,
   checkOnGithub: "Check on GitHub",
-  differentAccount: "Use a different account",
+  differentAccount: "Use another GitHub account",
+  accountStaysConnected: (login: string) => `${login} stays connected.`,
+  accountsStayConnected: "Your connected accounts stay connected.",
   ownerOnly: "Only an owner can connect it",
   loadingAccounts: "Loading accounts",
   accountsFailed: "Couldn’t load GitHub accounts",

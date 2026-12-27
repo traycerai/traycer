@@ -365,11 +365,12 @@ vi.mock("@/stores/composer/composer-draft-store", async (importOriginal) => {
     >();
   return {
     ...actual,
-    recordComposerAuthoredEdit: (
-      address: Parameters<typeof actual.recordComposerAuthoredEdit>[0],
+    recordComposerTransaction: (
+      address: Parameters<typeof actual.recordComposerTransaction>[0],
+      before: Parameters<typeof actual.recordComposerTransaction>[1],
     ) => {
       answers.authoredEdits.push(address);
-      actual.recordComposerAuthoredEdit(address);
+      actual.recordComposerTransaction(address, before);
     },
   };
 });

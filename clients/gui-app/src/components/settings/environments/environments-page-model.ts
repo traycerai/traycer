@@ -392,7 +392,7 @@ export function buildCloudDetailMetaLine(input: {
   if (env.kind === "personal") {
     return {
       envName,
-      metaLine: counts === null ? "Cloud" : `Cloud · ${counts}`,
+      metaLine: counts === null ? "Individual" : `Individual · ${counts}`,
     };
   }
   const rolePart =

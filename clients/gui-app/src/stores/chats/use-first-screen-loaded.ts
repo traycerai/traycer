@@ -27,9 +27,15 @@ const FIRST_SCREEN_WAIT_MS = 2_000;
  * What a store holds of the view that is to be drawn from it: the rows it opens
  * on, or some of them (`current`), its rows from before its stream ended
  * (`behind`), or none it can be told by yet (`unknown`). `held` rows are drawn
- * as they are, because no stream can bring others.
+ * as they are, because no stream can bring others. A `shared` window serving
+ * both views can be settled in one while missing the other opening.
  */
-export type HeldRowsStanding = "current" | "behind" | "unknown" | "held";
+export type HeldRowsStanding =
+  | "current"
+  | "behind"
+  | "unknown"
+  | "held"
+  | "shared";
 
 /** The view to be drawn from a store. */
 export interface FirstScreenView {
@@ -114,7 +120,10 @@ export function useFirstScreenLoaded(
       ? oldestHeld
       : null;
   const waits =
-    standing !== "held" && (standing === "unknown" || settled?.store !== store);
+    standing !== "held" &&
+    (standing === "unknown" ||
+      settled?.store !== store ||
+      standing === "shared");
   const screen = useStoreWithEqualityFn(
     store,
     (state) => {
@@ -123,12 +132,15 @@ export function useFirstScreenLoaded(
         return NOTHING_TO_LOAD;
       if (standing === "unknown") return notHereYet(false);
       const screen = firstScreenOf(state, view, held);
-      if (state.connectionStatus === "open") {
-        // The timeout may fall back to a complete previous picture, never
-        // to an empty slot. Old hosts do not report Focused read progress.
-        if (standing === "behind") return notHereYet(screen.loaded);
-        if (!screen.loaded) return { ...screen, chatLoaded: false };
-      }
+      if (standing === "behind" && state.connectionStatus === "open")
+        return notHereYet(screen.loaded);
+      // A lost connection may end the wait for an initial page. It cannot
+      // make a partial page a replacement for a readable one.
+      if (
+        !screen.loaded &&
+        (view.replaces || state.connectionStatus === "open")
+      )
+        return { ...screen, chatLoaded: false };
       return screen;
     },
     sameFirstScreen,
@@ -307,7 +319,7 @@ function openingReadStart(
 
 function firstScreenOf(
   state: ChatSessionState,
-  { index, opening }: FirstScreenView,
+  { index, opening, replaces }: FirstScreenView,
   held: OldestHeld | null,
 ): FirstScreen {
   const { snapshotLoaded: chatLoaded, transcriptWindow: transcript } = state;
@@ -317,6 +329,7 @@ function firstScreenOf(
     window: transcript,
     index,
     opening,
+    replaces,
     screenHeightPx: window.innerHeight,
     exchangePeers: transcript.exchangePeers,
   });

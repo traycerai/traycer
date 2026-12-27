@@ -13,6 +13,8 @@ interface SettingsPanelShellProps {
   title: string;
   scopeControl?: ReactNode;
   description?: ReactNode;
+  /** The description already names the selected environment. */
+  descriptionIncludesScope?: boolean;
   /** Optional control rendered at the top-right of the header (e.g. refresh). */
   headerAction?: ReactNode;
   /**
@@ -89,7 +91,7 @@ export function SettingsPanelShell(props: SettingsPanelShellProps) {
           >
             {title}
           </h1>
-          <SettingsPhoneScopeLine />
+          {props.descriptionIncludesScope ? null : <SettingsPhoneScopeLine />}
           {description ? (
             <p className="max-w-[72ch] wrap-anywhere text-ui-sm text-muted-foreground">
               {description}

@@ -769,6 +769,7 @@ import {
   hostFileCopyStartV10,
   hostFileCopyStatusV10,
   hostFileTransferCloseV10,
+  hostFileTransferDigestV10,
   hostFileTransferEnumerateV10,
   hostFileTransferOpenV10,
   hostFileTransferReadChunkV10,
@@ -1267,6 +1268,11 @@ import {
   epicRetryMigrationV10,
 } from "@traycer/protocol/host/epic/lane-unaries";
 import {
+  epicChangeChatRoleV10,
+  epicPreviewChatRoleChangeV10,
+} from "@traycer/protocol/host/epic/chat-role-change";
+import { epicListChatsDuringMigrationV10 } from "@traycer/protocol/host/epic/chats-during-migration";
+import {
   workspaceBrowseFoldersV10,
   workspaceBrowseFoldersV11,
   workspaceMentionFilesV10,
@@ -1589,10 +1595,6 @@ import {
   providersSettingsFileStatusV10,
   providersSettingsFileStatusV11,
 } from "@traycer/protocol/host/provider-settings-file/contracts";
-import {
-  chatAutoArchiveGetV10,
-  chatAutoArchiveSetV10,
-} from "@traycer/protocol/host/chat-auto-archive/contracts";
 import {
   permissionAllowsListUpgradeV10ToV11,
   permissionAllowsListUpgradeV11ToV12,
@@ -7777,35 +7779,6 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
-  // The account-wide chat auto-archive setting, proxied like `autoPolicy.*`.
-  // Optional capabilities, never floor methods - see
-  // `chat-auto-archive/contracts.ts`.
-  "chatAutoArchive.get": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: chatAutoArchiveGetV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "chatAutoArchive.set": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: chatAutoArchiveSetV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
   // The host's live "Allow in this chat" passes (Permissions > Allowed).
   // Optional capabilities, never floor methods - see
   // `permission-allows/contracts.ts`.
@@ -10855,6 +10828,36 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
+  // Optional (non-floor) capabilities: making a chat a bot, a worker or a
+  // thread (`epic/chat-role-change.ts`). Names of their own rather than a
+  // minor of `epic.reparentChat`: a host states the versions of the protocol
+  // it is built with, and an optional name only when it has code for it.
+  "epic.previewChatRoleChange": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicPreviewChatRoleChangeV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  "epic.changeChatRole": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicChangeChatRoleV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
   // Optional (non-floor) capability: on-demand publication coverage for a chat
   // this host OWNS, so the fork dialog can tell a user BEFORE they fork that a
   // cross-host target could not read the transcript. Registered exactly like
@@ -12029,6 +12032,22 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
     degrade: { kind: "unsupported" },
   },
+  // Optional and off the released floor: a person's own chats on this computer
+  // while their task's data is migrating (`epic/chats-during-migration.ts`). A
+  // host without it leaves the client with the server's list alone.
+  "epic.listChatsDuringMigration": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicListChatsDuringMigrationV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
   // One chat image attachment's bytes off the CHAT plane, resolved by the
   // viewer's tab host (its own disk store, else a bearer pass-through to the
   // published cloud blob). Optional for the usual reason - a new method name is
@@ -12783,6 +12802,19 @@ const HOST_RPC_REGISTRY_BASE_REMAINDER_DEFINITION = {
       versions: {
         0: {
           contract: hostFileTransferReadChunkV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.fileTransfer.digest": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostFileTransferDigestV10,
           upgradeFromPreviousVersion: null,
         },
       },

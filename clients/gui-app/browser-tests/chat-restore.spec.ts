@@ -660,7 +660,8 @@ test("the task wait keeps a single still glyph with reduced motion", async ({
   await page.clock.pauseAt(new Date("2026-01-01T00:00:01Z"));
   await page.goto(fixture("task-column") + "?hold&recovery");
   await page.evaluate(() => window.__taskColumnProbe?.startDiscovery());
-  await expect(page.getByText("Loading task…")).toBeVisible();
+  const task = page.getByText("Loading task…");
+  await expect(task).toBeVisible();
   const first = await waitFrame(page, "Loading task…");
   expect(first.glyph).toHaveLength(1);
   expect(first.gradient).toBe("none");
@@ -668,12 +669,17 @@ test("the task wait keeps a single still glyph with reduced motion", async ({
   await page.clock.runFor(240);
   expect(await waitFrame(page, "Loading task…")).toEqual(first);
   await page.emulateMedia({ reducedMotion: "no-preference" });
-  await page.clock.runFor(240);
+  // Chromium delivers the media change asynchronously. The shimmer writes
+  // its first position when it rejoins the shared clock, even while paused.
+  await expect(task).toHaveAttribute("style", /background-position:/);
   const normal = await waitFrame(page, "Loading task…");
-  expect(normal.glyph).not.toBe(first.glyph);
   expect(normal.gradient).toContain("linear-gradient");
+  expect(normal.glyph).toHaveLength(1);
   await page.clock.runFor(80);
-  expect((await waitFrame(page, "Loading task…")).sweep).not.toBe(normal.sweep);
+  const next = await waitFrame(page, "Loading task…");
+  expect(next.glyph).toHaveLength(1);
+  expect(next.glyph).not.toBe(normal.glyph);
+  expect(next.sweep).not.toBe(normal.sweep);
 });
 
 test("split panes show one spinner each on the same frame", async ({

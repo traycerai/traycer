@@ -12,7 +12,6 @@ import {
 import { PreventSleepSettingsSection } from "@/components/settings/prevent-sleep-settings-section";
 import { HostLifecycleSettingsRow } from "@/components/settings/host-lifecycle-settings-section";
 import { WorktreeBranchPrefixSection } from "@/components/settings/worktree-branch-prefix-section";
-import { ChatAutoArchiveSettingsRow } from "@/components/settings/panels/chat-auto-archive-settings-row";
 import { HostOverviewDesktopAppRow } from "@/components/settings/panels/host-overview-desktop-app-row";
 import { useDesktopAppUpdates } from "@/hooks/runner/use-desktop-app-updates";
 import { useSettingsDensity } from "@/providers/settings-density-context";
@@ -212,7 +211,6 @@ export function GeneralSettingsPanel() {
               }
             />
           ) : null}
-          <ChatAutoArchiveSettingsRow />
           <AskBeforeBotLeavesRow window="archive" />
           <AskBeforeBotLeavesRow window="delete" />
         </SettingsGroup>

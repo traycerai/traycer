@@ -1,4 +1,10 @@
+import { firstConnectMarker } from "./connector-first-connect";
+import { teamsConnectionKey } from "@/hooks/environment/use-teams-connection";
+import type { TeamsConnection } from "@traycer/protocol/environment/connector-teams-app";
 import {
+  CONNECTOR_POLL_MS,
+  onConnectorServicesRead,
+  pollConnectorServices,
   retireUnreplacedConnectorRead,
   type ConnectorServicesFencedRead,
 } from "@/hooks/environment/use-connector-services";
@@ -140,6 +146,8 @@ interface GithubTarget {
 
 /** The bot that a trip to Discord's page completes. */
 export interface DiscordTrip {
+  /** Settings remembers which servers already had this bot before the press. */
+  readonly priorServers?: ReadonlyMap<string, boolean>;
   readonly bot: ConnectorBotKey;
   readonly waitingId: string;
   /** Its name on the page. */
@@ -274,6 +282,8 @@ export interface ReturnView {
   readonly state: State;
   readonly busy: boolean;
   readonly doing: Doing | null;
+  /** This attempt submitted a proof or received its own connection result. */
+  readonly ownReturn?: boolean;
   /** Why it failed, for a surface with words of its own. */
   readonly failure: ConnectorFailure | null;
   /** The sign-in page never opened, so only a copied link reaches it. */
@@ -304,7 +314,6 @@ type NextAttempt = NonNullable<
   Extract<ConnectorReturnResult, { kind: "connected" }>["next"]
 >;
 const RETENTION_MS = 86_400_000;
-const RECHECK_MS = 3_000;
 const SLOW_RECHECK_MS = 15_000;
 const SLOW_RECHECK_AFTER_MS = 30_000;
 /** The browser can end an attempt and never come back to say so. */
@@ -455,6 +464,7 @@ async function restoreRecord(
   };
   if (held()) return;
   if (record.expiresAtMs + RETENTION_MS <= Date.now()) {
+    firstConnectMarker(record, app.scope).forget();
     await app.store.remove(app.scope, record.attemptId).catch(() => undefined);
     return;
   }
@@ -474,6 +484,8 @@ async function restoreRecord(
       cloud,
       environmentId,
       name,
+      ...(record.provider === "discord" &&
+        record.forBot && { bot: record.forBot }),
       current,
       lifetime: current,
       read: null,
@@ -483,8 +495,34 @@ async function restoreRecord(
     app,
   );
   spendRetries(key);
+  owners.get(key)?.remove();
   owners.set(key, owner);
   await owner.restore(record);
+}
+
+/** Only an untargeted first connection can finish on the service list alone. */
+function firstConnection(
+  origin: Origin,
+  { part, offer }: Attempt["selection"],
+  bots: ReturnView["bots"],
+) {
+  if (bots.length > 0 || part === "person") return false;
+  if (
+    part === "tools"
+      ? offer.tools === "connected"
+      : offer.events === "connected"
+  )
+    return false;
+  switch (origin.kind) {
+    case "teams":
+      return origin.botAddress === null && origin.approval === "full";
+    case "service":
+      return !origin.reconnect && !origin.person && origin.discord === null;
+    case "github":
+      return !origin.trip.linkId && !origin.trip.accountLogin;
+    case "custom":
+      return false;
+  }
 }
 
 /**
@@ -1061,6 +1099,7 @@ class Connection {
   private withdrawn: string | null = null;
   private retirement: number | undefined;
   private recheck: number | undefined;
+  private stopReadingServices: (() => void) | undefined;
   /** When the server first left this attempt's status undecided. */
   private undecidedSince: number | null = null;
   private queuedReceipt: string | null = null;
@@ -1192,7 +1231,7 @@ class Connection {
       approvedPlace: this.approvedPlace,
       cancelling: this.cancelling,
       line,
-      catalogueId: this.attempt?.selection.catalogueId ?? null,
+      catalogueId: this.attempt?.selection.catalogueId ?? this.view.catalogueId,
       copyLimit: (this.attempt?.copies ?? 0) >= 5,
     };
     this.watch();
@@ -1208,7 +1247,7 @@ class Connection {
     }
     this.undecidedSince ??= now;
     return now < deadline && now - this.undecidedSince < SLOW_RECHECK_AFTER_MS
-      ? RECHECK_MS
+      ? CONNECTOR_POLL_MS
       : SLOW_RECHECK_MS;
   }
   /**
@@ -1251,13 +1290,124 @@ class Connection {
     const due = now + step < deadline || now >= expired ? now + step : expired;
     if (due <= deadline + EXPIRED_RECHECK_FOR_MS)
       this.recheck = window.setTimeout(() => {
-        if (this.watch()) this.refresh();
+        if (!this.watch() || document.visibilityState !== "visible") return;
+        this.refresh();
+        // Let a return carrying our own receipt finish first. A still-open
+        // attempt can also be overtaken by a connection on another page.
+        if (this.stopReadingServices && this.statusRead)
+          void this.statusRead.then(() => {
+            if (
+              this.live() &&
+              this.stopReadingServices &&
+              this.view.state.kind === "waiting" &&
+              !this.view.busy &&
+              document.visibilityState === "visible"
+            )
+              pollConnectorServices(
+                this.app.client,
+                this.environmentId,
+                this.app.scope.userId,
+                this.view.catalogueId === "teams"
+                  ? teamsConnectionKey(
+                      this.environmentId,
+                      this.app.scope.userId,
+                    )
+                  : null,
+              );
+          });
       }, due - now);
     return true;
   }
+  /** From submission on, only this return can settle the attempt. A status
+   * read can also deliver its result after a restart or a lost response. */
+  private takeOwnReturn(): void {
+    this.stopReadingServices?.();
+    this.stopReadingServices = undefined;
+    this.view = { ...this.view, ownReturn: true };
+  }
+
+  /** Only a first connection can be satisfied by the service alone. Another
+   * account, a bot's own app or a personal sign-in needs its own return. */
+  private watchService(selection: Attempt["selection"]): void {
+    this.stopReadingServices?.();
+    this.stopReadingServices = undefined;
+    const { catalogueId } = selection;
+    const { origin } = this.subject;
+    if (
+      this.view.ownReturn ||
+      catalogueId === null ||
+      !firstConnection(origin, selection, this.view.bots)
+    )
+      return;
+    const { client, scope } = this.app;
+    const teamsKey = teamsConnectionKey(this.environmentId, scope.userId);
+    if (
+      origin.kind === "teams" &&
+      client.getQueryData<TeamsConnection>(teamsKey)?.state === "connected"
+    )
+      return;
+
+    const connected = () => {
+      if (!this.live() || this.cancelling) return;
+      if (
+        this.view.state.kind === "failed" ||
+        this.view.state.kind === "rereading"
+      ) {
+        this.remove();
+      } else if (
+        this.attempt?.selection === selection &&
+        this.view.state.kind === "waiting" &&
+        !this.view.busy
+      ) {
+        this.finishFromRead();
+      }
+    };
+    const stopList = onConnectorServicesRead(
+      (client, environment, viewer, services) => {
+        if (
+          client !== this.app.client ||
+          environment !== this.environmentId ||
+          viewer !== this.app.scope.userId
+        )
+          return;
+        const row = services.connectors.find(
+          (service) => service.catalogueId === catalogueId,
+        );
+        if (row && connectorServiceConnection(row) === "connected") connected();
+      },
+    );
+    // Teams' own apps have their own read under the services key.
+    const cache = client.getQueryCache();
+    const stopTeams =
+      catalogueId === "teams"
+        ? cache.subscribe((event) => {
+            if (
+              event.type !== "updated" ||
+              event.action.type !== "success" ||
+              event.action.manual
+            )
+              return;
+            if (
+              event.query === cache.find({ queryKey: teamsKey, exact: true }) &&
+              client.getQueryData<TeamsConnection>(teamsKey)?.state ===
+                "connected"
+            )
+              connected();
+          })
+        : undefined;
+    this.stopReadingServices = () => {
+      stopList();
+      stopTeams?.();
+    };
+  }
+
   private retain(attempt: Attempt): void {
     forgetEndedAttempt(attempt.attemptId);
+    if (this.attempt !== attempt)
+      this.view = { ...this.view, ownReturn: false };
     this.attempt = attempt;
+    if (!this.restored || firstConnectMarker(attempt, this.app.scope).matches())
+      this.watchService(attempt.selection);
     window.clearTimeout(this.retirement);
     this.retirement = window.setTimeout(
       () => {
@@ -1271,7 +1421,12 @@ class Connection {
     this.inherited = null;
     publish();
   }
-  private forget(): void {
+  private forget(keepWatching: boolean): void {
+    if (!keepWatching) {
+      this.stopReadingServices?.();
+      this.stopReadingServices = undefined;
+    }
+    window.clearTimeout(this.recheck);
     window.clearTimeout(this.retirement);
     this.retirement = undefined;
     const attempt = this.attempt;
@@ -1281,6 +1436,7 @@ class Connection {
     this.claimingReceipt = null;
     this.approvedPlace = null;
     if (attempt && this.live()) {
+      firstConnectMarker(attempt, this.app.scope).forget();
       const { store, scope, client } = this.app;
       void runConnectorOperation(client, async () => {
         await store.remove(scope, attempt.attemptId).catch(() => undefined);
@@ -1368,6 +1524,17 @@ class Connection {
     if (this.againOnceEnded && !this.cancelling) this.refresh();
   }
 
+  /** A list read can satisfy a plain Connect. It cannot authorize adding a
+   * bot to whichever account someone else connected while we were waiting. */
+  private finishFromRead(): boolean {
+    if (this.view.bots.length > 0 || this.view.discord !== null) {
+      this.fail("revision_conflict", null);
+      return false;
+    }
+    this.end("connected");
+    return true;
+  }
+
   async startFresh(): Promise<void> {
     const epoch = ++this.epoch;
     const { cloud, environmentId } = this;
@@ -1386,7 +1553,7 @@ class Connection {
     }
     if (!this.live() || epoch !== this.epoch) return;
     if (target === null) {
-      this.end("connected");
+      if (!this.finishFromRead()) return;
       await this.app.refresh(
         environmentId,
         "awaited",
@@ -1412,6 +1579,10 @@ class Connection {
       return;
     }
     this.followers.push(press);
+    // A bot following a Settings press now needs this very return too.
+    this.stopReadingServices?.();
+    this.stopReadingServices = undefined;
+    if (this.attempt) firstConnectMarker(this.attempt, this.app.scope).forget();
     this.view = { ...this.view, bots: [...bots, bot] };
     publish();
   }
@@ -1431,7 +1602,7 @@ class Connection {
   }
   remove(): void {
     if (owners.get(this.key) !== this) return;
-    this.forget();
+    this.forget(false);
     this.firstAttemptId = null;
     this.queuedReceipt = null;
     owners.delete(this.key);
@@ -1452,7 +1623,8 @@ class Connection {
     const teams = attempt?.provider === "teams";
     if (attempt) this.rememberEnded(attempt, attempt.expiresAtMs);
     if (this.gaveWay()) return;
-    this.forget();
+    // Keep an outside connection watcher only if no return took over.
+    this.forget(true);
     this.queuedReceipt = null;
     let line: string;
     if (this.github) line = githubRefusalLine(code, failure, this.boundLogin);
@@ -1498,6 +1670,9 @@ class Connection {
   }
   private async admitGithub(target: GithubTarget, current: () => boolean) {
     const { environmentId, cloud } = this;
+    // A changed selection can refuse the press before a draft exists.
+    // The failure's own reread must still be able to retire that line.
+    this.watchService(githubSelection(target.row, target.row, target.trip));
     const fresh = await readService(cloud, environmentId, "github");
     if (!current()) throw new SetupRefusal("revision_conflict", null);
     const { trip } = target;
@@ -1564,7 +1739,7 @@ class Connection {
     const row = target.kind === "service" ? target.row : null;
     const step = targetConnectStep(row, startsAgain(target));
     if (step?.kind === "done") {
-      this.end("connected");
+      this.finishFromRead();
       return null;
     }
     if (step?.kind === "unavailable")
@@ -1614,11 +1789,14 @@ class Connection {
       attemptId,
       verifier,
       selection: saved,
+      ...(this.view.discord && { forBot: this.view.discord.bot }),
       phaseId: null,
       expiresAtMs: Date.now() + 60_000,
       copies: 0,
     };
     this.retain(attempt);
+    if (this.stopReadingServices)
+      firstConnectMarker(attempt, this.app.scope).remember();
     await this.app.store.save(this.app.scope, { ...attempt });
     if (!current()) throw new SetupRefusal("revision_conflict", null);
     publish();
@@ -1797,8 +1975,10 @@ class Connection {
     )
       return false;
     const attempt: Attempt = { ...first, ...next, phaseId: null, copies: 0 };
-    this.forget();
+    const firstConnect = firstConnectMarker(first, this.app.scope).matches();
+    this.forget(false);
     this.queuedReceipt = null;
+    if (firstConnect) firstConnectMarker(attempt, this.app.scope).remember();
     this.retain(attempt);
     this.firstAttemptId ??= first.attemptId;
     this.inherited = {
@@ -1936,7 +2116,7 @@ class Connection {
       const next = unifiedConnectStep(continuation);
       if (next.kind === "start") {
         this.firstAttemptId = null;
-        this.forget();
+        this.forget(false);
         this.queuedReceipt = null;
         this.prepared = false;
         this.second = true;
@@ -2003,6 +2183,13 @@ class Connection {
     source: ReturnSource,
   ) {
     const { result, phaseId, expiresAtMs } = envelope;
+    // After a restart, status may be the first we hear of our own return.
+    // Expiry alone says nothing about whether the person came back.
+    if (
+      result.kind === "connected" ||
+      (source === "status" && bringsBack(result))
+    )
+      this.takeOwnReturn();
     const samePhase = attempt.phaseId === phaseId;
     if (!samePhase) {
       // A browser that went on to its next approval takes no code field from
@@ -2660,11 +2847,10 @@ class Connection {
     }
     const epoch = ++this.epoch;
     this.claimingReceipt = action.kind === "receipt" ? action.receipt : null;
-    if (
-      attempt.selection.part === "tools" &&
-      (action.kind === "receipt" || action.kind === "code")
-    )
-      this.proof = action;
+    if (action.kind === "receipt" || action.kind === "code") {
+      this.takeOwnReturn();
+      if (attempt.selection.part === "tools") this.proof = action;
+    }
     const source = claimSource(action, this.app);
     this.update(state, claimDoing(action), null);
     void runConnectorOperation(this.app.client, async () => {
@@ -2750,6 +2936,20 @@ export function returnActions(view: ReturnView) {
     return owner?.live() && owner.view.phase === view.phase ? owner : null;
   };
   return {
+    /** A Discord add visible on the server needs no second add from this page. */
+    discordArrived: () => {
+      const owner = current();
+      if (
+        owner?.view === view &&
+        !view.ownReturn &&
+        view.catalogueId === "discord" &&
+        view.discordInstall === null &&
+        !view.busy &&
+        !view.cancelling &&
+        view.state.kind === "failed"
+      )
+        owner.remove();
+    },
     cancel: () => current()?.cancel(),
     cancelAndWait: (): Promise<boolean> => {
       const owner = current();
@@ -2824,6 +3024,7 @@ function beginOwner(
   run: (owner: Connection) => Promise<void>,
 ): Promise<void> {
   spendRetries(owner.key);
+  owners.get(owner.key)?.remove();
   owners.set(owner.key, owner);
   publish();
   return runConnectorOperation(app.client, () => run(owner));

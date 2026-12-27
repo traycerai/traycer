@@ -2371,11 +2371,10 @@ interface ReviewJumpPlacement {
  * can resize earlier rows, invalidating the first frame even when the end
  * stays put. A stationary miss must still reach the app's validator.
  */
-function resumeAfterJumpScroll(
-  node: HTMLElement,
-  messageId: string,
-  resume: () => void,
-): void {
+function applyJumpPlacement(placement: ReviewJumpPlacement): void {
+  const { node, messageId, pending, resumeSettlement: resume } = placement;
+  if (pending === null || resume === null)
+    throw new Error("Jump must hold both the write and its settlement");
   const sample = (): void => {
     if (host.rangeInFlight) {
       requestAnimationFrame(sample);
@@ -2400,6 +2399,14 @@ function resumeAfterJumpScroll(
       resume();
     });
   };
+  const before = node.scrollTop;
+  placement.native(pending);
+  // A smaller range can clamp the held write to the current end. There
+  // is no scroll event in that case, but the same quiet window still applies.
+  if (node.scrollTop === before) {
+    requestAnimationFrame(sample);
+    return;
+  }
   node.addEventListener("scroll", () => requestAnimationFrame(sample), {
     once: true,
   });
@@ -2669,16 +2676,13 @@ function WindowedFixtureBody(): ReactElement {
         if (placement === null) throw new Error("No placement to release");
         Reflect.deleteProperty(placement.node, "scrollTo");
         reviewPlacement.current = null;
-        const resume = placement.resumeSettlement;
         if (!apply) {
+          const resume = placement.resumeSettlement;
           if (resume !== null)
             requestAnimationFrame(() => requestAnimationFrame(resume));
           return;
         }
-        if (placement.pending === null || resume === null)
-          throw new Error("Jump must hold both the write and its settlement");
-        resumeAfterJumpScroll(placement.node, placement.messageId, resume);
-        placement.native(placement.pending);
+        applyJumpPlacement(placement);
       },
       follow: (): void => {
         setReviewRequest({ kind: "end", animated: false, requestId: 702 });

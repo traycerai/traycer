@@ -6,6 +6,9 @@ import {
   HOST_FILE_COPY_MANIFEST_PATH_MAX_LENGTH,
   HOST_FILE_TRANSFER_MAX_CHUNK_BASE64_CHARS,
   HOST_FILE_TRANSFER_MAX_CHUNK_BYTES,
+  HOST_FILE_TRANSFER_MAX_BATCH_BYTES,
+  HOST_FILE_TRANSFER_MAX_BATCH_READS,
+  HOST_FILE_TRANSFER_MAX_DIGEST_BYTES,
   HOST_FILE_TRANSFER_UNREADABLE_MESSAGE_MAX_LENGTH,
   hostAgentCreateFromRemoteSenderV13,
   hostFileCopyCancelV10,
@@ -15,9 +18,13 @@ import {
   hostFileCopyStartV10,
   hostFileCopyStatusV10,
   hostFileTransferCloseV10,
+  hostFileTransferDigestRequestSchema,
+  hostFileTransferDigestResponseSchema,
+  hostFileTransferDigestV10,
   hostFileTransferEnumerateV10,
   hostFileTransferOpenV10,
   hostFileTransferReadChunkV10,
+  hostFileTransferReadRequestSchema,
   hostFileTransferReadV10,
   hostOneOffShellRunV10,
   hostResolveRepoPathsV10,
@@ -48,6 +55,7 @@ const NEW_METHODS = [
   hostFileCopyCancelV10.method,
   hostFileTransferEnumerateV10.method,
   hostFileTransferOpenV10.method,
+  hostFileTransferDigestV10.method,
   hostFileTransferReadChunkV10.method,
   hostFileTransferReadV10.method,
   hostFileTransferCloseV10.method,
@@ -66,6 +74,244 @@ describe("host-agent capability contracts", () => {
       expect(entry).toBeDefined();
       expect(entry.degrade).toEqual({ kind: "unsupported" });
     }
+  });
+
+  describe("host.fileTransfer.digest@1.0", () => {
+    const source = { epicId: "epic-1", sourcePath: "/source" };
+    const range = { relativePath: "", offset: 0, length: 4 * 1024 };
+
+    it("uses the shared range fields and accepts a root-relative range", () => {
+      const request = { ...source, reads: [range] };
+      expect(hostFileTransferDigestRequestSchema.parse(request)).toEqual(
+        request,
+      );
+    });
+
+    it("caps digest work at 4 MiB while keeping each range capped at 256 KiB", () => {
+      expect(HOST_FILE_TRANSFER_MAX_BATCH_BYTES).toBe(256 * 1024);
+      expect(HOST_FILE_TRANSFER_MAX_BATCH_READS).toBe(64);
+      expect(HOST_FILE_TRANSFER_MAX_DIGEST_BYTES).toBe(4 * 1024 * 1024);
+
+      expect(
+        hostFileTransferDigestRequestSchema.safeParse({
+          ...source,
+          reads: Array.from({ length: 64 }, () => ({
+            ...range,
+            length: 64 * 1024,
+          })),
+        }).success,
+      ).toBe(true);
+      const fullRange = {
+        ...range,
+        length: HOST_FILE_TRANSFER_MAX_BATCH_BYTES,
+      };
+      const fullList = Array.from(
+        {
+          length:
+            HOST_FILE_TRANSFER_MAX_DIGEST_BYTES /
+            HOST_FILE_TRANSFER_MAX_BATCH_BYTES,
+        },
+        () => fullRange,
+      );
+      expect(
+        hostFileTransferDigestRequestSchema.safeParse({
+          ...source,
+          reads: fullList,
+        }).success,
+      ).toBe(true);
+      expect(
+        hostFileTransferDigestRequestSchema.safeParse({
+          ...source,
+          reads: [...fullList, { ...range, length: 1 }],
+        }).success,
+      ).toBe(false);
+
+      expect(
+        hostFileTransferDigestRequestSchema.safeParse({
+          ...source,
+          reads: Array.from({ length: 65 }, () => range),
+        }).success,
+      ).toBe(false);
+      expect(
+        hostFileTransferDigestRequestSchema.safeParse({
+          ...source,
+          reads: [{ ...range, length: HOST_FILE_TRANSFER_MAX_BATCH_BYTES + 1 }],
+        }).success,
+      ).toBe(false);
+      expect(
+        hostFileTransferDigestRequestSchema.safeParse({
+          ...source,
+          reads: [],
+        }).success,
+      ).toBe(false);
+    });
+
+    it("keeps ordinary reads capped at 256 KiB total", () => {
+      const readRange = { ...range, length: 4 * 1024 };
+      expect(
+        hostFileTransferReadRequestSchema.safeParse({
+          ...source,
+          reads: Array.from(
+            { length: HOST_FILE_TRANSFER_MAX_BATCH_READS },
+            () => readRange,
+          ),
+        }).success,
+      ).toBe(true);
+      expect(
+        hostFileTransferReadRequestSchema.safeParse({
+          ...source,
+          reads: [
+            { ...range, length: HOST_FILE_TRANSFER_MAX_BATCH_BYTES },
+            { ...range, length: 1 },
+          ],
+        }).success,
+      ).toBe(false);
+      expect(
+        hostFileTransferReadRequestSchema.safeParse({
+          ...source,
+          reads: [{ ...range, length: HOST_FILE_TRANSFER_MAX_BATCH_BYTES + 1 }],
+        }).success,
+      ).toBe(false);
+    });
+
+    it("rejects empty authorization fields and invalid ranges", () => {
+      expect(
+        hostFileTransferDigestRequestSchema.safeParse({
+          ...source,
+          epicId: "",
+          reads: [range],
+        }).success,
+      ).toBe(false);
+      expect(
+        hostFileTransferDigestRequestSchema.safeParse({
+          ...source,
+          sourcePath: "",
+          reads: [range],
+        }).success,
+      ).toBe(false);
+      for (const invalidRange of [
+        { ...range, offset: -1 },
+        { ...range, length: 0 },
+      ]) {
+        expect(
+          hostFileTransferDigestRequestSchema.safeParse({
+            ...source,
+            reads: [invalidRange],
+          }).success,
+        ).toBe(false);
+      }
+    });
+
+    it("preserves one ordered result for each range, including an empty failure result", () => {
+      const response = {
+        results: [
+          {
+            ok: true,
+            sizeBytes: 10,
+            pin: "file-version",
+            sha256: "a".repeat(64),
+          },
+          { ok: false },
+          {
+            ok: true,
+            sizeBytes: 0,
+            pin: "empty-file-version",
+            sha256: "b".repeat(64),
+          },
+        ],
+      };
+      expect(hostFileTransferDigestResponseSchema.parse(response)).toEqual(
+        response,
+      );
+      expect(
+        hostFileTransferDigestResponseSchema.parse({
+          results: [
+            { ok: false, operation: "read", message: "private detail" },
+          ],
+        }),
+      ).toEqual({ results: [{ ok: false }] });
+    });
+
+    it("rejects invalid success hashes and malformed digest results", () => {
+      const validResult = {
+        ok: true,
+        sizeBytes: Number.MAX_SAFE_INTEGER,
+        pin: "file-version",
+        sha256: "a".repeat(64),
+      };
+      for (const sha256 of [
+        "a".repeat(63),
+        "a".repeat(65),
+        "A".repeat(64),
+        "g".repeat(64),
+      ]) {
+        expect(
+          hostFileTransferDigestResponseSchema.safeParse({
+            results: [{ ...validResult, sha256 }],
+          }).success,
+        ).toBe(false);
+      }
+      for (const invalidSize of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+        expect(
+          hostFileTransferDigestResponseSchema.safeParse({
+            results: [{ ...validResult, sizeBytes: invalidSize }],
+          }).success,
+        ).toBe(false);
+      }
+      expect(
+        hostFileTransferDigestResponseSchema.safeParse({
+          results: [{ ...validResult, pin: "" }],
+        }).success,
+      ).toBe(false);
+      for (const count of [1, 64]) {
+        expect(
+          hostFileTransferDigestResponseSchema.safeParse({
+            results: Array.from({ length: count }, () => ({ ok: false })),
+          }).success,
+        ).toBe(true);
+      }
+      for (const results of [
+        [],
+        Array.from({ length: 65 }, () => ({ ok: false })),
+      ]) {
+        expect(
+          hostFileTransferDigestResponseSchema.safeParse({ results }).success,
+        ).toBe(false);
+      }
+      expect(
+        hostFileTransferDigestResponseSchema.safeParse({
+          results: [{ ok: "true" }],
+        }).success,
+      ).toBe(false);
+    });
+
+    it("registers a distinct unary 1.0 capability and preserves legacy transfer methods", () => {
+      const entry = hostRpcRegistry["host.fileTransfer.digest"];
+      expect(hostFileTransferDigestV10.method).toBe("host.fileTransfer.digest");
+      expect(hostFileTransferDigestV10.schemaVersion).toEqual({
+        major: 1,
+        minor: 0,
+      });
+      expect(entry.degrade).toEqual({ kind: "unsupported" });
+      expect(entry[1].latestMinor).toBe(0);
+      expect(entry[1].versions[0].contract).toBe(hostFileTransferDigestV10);
+      expect(entry[1].versions[0].upgradeFromPreviousVersion).toBeNull();
+      expect(entry[1].downgradePathsFromLatest).toEqual({});
+      expect(RELEASED_FLOOR_METHOD_NAMES).not.toContain(
+        hostFileTransferDigestV10.method,
+      );
+
+      const legacyContracts = [
+        ["host.fileTransfer.enumerate", hostFileTransferEnumerateV10],
+        ["host.fileTransfer.open", hostFileTransferOpenV10],
+        ["host.fileTransfer.read", hostFileTransferReadV10],
+        ["host.fileTransfer.readChunk", hostFileTransferReadChunkV10],
+        ["host.fileTransfer.close", hostFileTransferCloseV10],
+      ] as const;
+      for (const [method, contract] of legacyContracts) {
+        expect(hostRpcRegistry[method][1].versions[0].contract).toBe(contract);
+      }
+    });
   });
 
   it("parses a one-off shell result", () => {
