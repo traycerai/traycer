@@ -9,7 +9,7 @@ import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
 // under the card. The `skill-review-list` fixture mounts the real message box
 // with twelve skills attached, and says what its switches do.
 
-const CARD = /skills? to review/;
+const CARD = /^\d+ skills? to review/;
 
 function card(page: Page): Locator {
   return page.getByRole("button", { name: CARD });
