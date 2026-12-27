@@ -765,3 +765,91 @@ test("R2: a row read by its last pixels, hydrated in place, is held through a na
     );
   });
 });
+
+// Keep the list's height fixed so no scroll event can repair a stale save.
+// The row at the 49px reading line starts at -20, then moves to -9 and +3.
+// At +3 the preceding row still peeks into view, so track this row by id.
+for (const contact of ["scrollbar", "touch"] as const) {
+  test.describe(contact, () => {
+    test.use({ hasTouch: contact === "touch" });
+    for (const passes of ["one size pass", "two size passes"]) {
+      test(`held through hydration with ${passes}, then collapse`, async ({
+        page,
+      }) => {
+        await openAtRest(page, "&turns=42");
+        if (contact === "touch") await setPane(page, 360, 700, 20);
+        await page.evaluate(() => window.__chatScrollProbe.holdRanges());
+        // Send the press to the scroll node itself, as a scrollbar drag does.
+        await page.addStyleTag({
+          content: `
+          [data-testid="chat-messages-scroll"] * { pointer-events: none !important }
+          [data-testid="chat-transcript-placeholder-row"], [data-row-key] {
+            height: 88px !important; padding: 0 !important; overflow: hidden;
+          }
+          [data-row-key][data-message-id="assistant:turn-25"] { height: 99px !important }
+          [data-row-key][data-message-id="message-52"] { height: 77px !important }
+        `,
+        });
+        const id = "message-52";
+        const rowTop = () =>
+          page.evaluate((key) => window.__chatScrollProbe.rowTop(key), id);
+        await wheelToPlaceholderEnd(page, id);
+        await settle(page, 10);
+        const cdp =
+          contact === "touch" ? await page.context().newCDPSession(page) : null;
+        if (cdp)
+          await cdp.send("Input.dispatchTouchEvent", {
+            type: "touchStart",
+            touchPoints: [{ x: 180, y: 350 }],
+          });
+        else await page.mouse.down();
+        await page.getByTestId("chat-messages-scroll").evaluate((node, key) => {
+          const top = window.__chatScrollProbe.rowTop(key);
+          if (top === null) throw new Error("reading row missing");
+          node.scrollTop += top + 20;
+        }, id);
+        const parked = await settle(page, 10);
+        expect(await rowTop()).toBe(-20);
+        expect(
+          await page.evaluate(
+            (key) => window.__chatScrollProbe.isPlaceholder(key),
+            id,
+          ),
+        ).toBe(true);
+        await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
+        await restHydrated(page);
+        expect(await rowTop()).toBe(-9);
+
+        if (passes === "two size passes") {
+          await page.addStyleTag({
+            content: `
+            [data-row-key][data-message-id="message-50"] { height: 100px !important }
+            [data-row-key][data-message-id="message-52"] { height: 65px !important }
+          `,
+          });
+          await nextFrames(page, 12);
+          expect(await rowTop()).toBe(3);
+        }
+        const measured = await rowTop();
+        if (cdp) {
+          await cdp.send("Input.dispatchTouchEvent", {
+            type: "touchEnd",
+            touchPoints: [],
+          });
+          await cdp.detach();
+        } else await page.mouse.up();
+        await nextFrames(page, 20);
+        const released = await settle(page, 4);
+        expect(released.scrollTop).toBe(parked.scrollTop);
+        expect(released.scrollHeight).toBe(parked.scrollHeight);
+        expect(await rowTop()).toBe(measured);
+        await hideAndShow(page, "collapse");
+        await restHydrated(page);
+        expect(await rowTop()).toBe(measured);
+        expect(
+          await page.evaluate(() => window.__chatScrollProbe.saved()),
+        ).toMatchObject({ anchorMessageId: id, offset: measured });
+      });
+    }
+  });
+}

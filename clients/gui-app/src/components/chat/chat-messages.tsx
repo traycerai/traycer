@@ -6898,9 +6898,15 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       const key = snapshot.anchorMessageId;
       const index =
         key === null ? undefined : rowIndexByKeyRef.current.get(key);
+      // A held scrollbar or finger defers the reader capture. Even after
+      // this row loads, another batch above it can move it without scrolling.
+      const awaitingReader =
+        key !== null &&
+        key === placeholderAnchorRef.current &&
+        followLatchRef.current?.readerAnchor.getSnapshot().capture === null;
       placeholderAnchorRef.current =
         index !== undefined &&
-        listRowsRef.current[index]?.kind === "placeholder"
+        (listRowsRef.current[index]?.kind === "placeholder" || awaitingReader)
           ? key
           : null;
       lastVisibleCourierBodyInsetRef.current = captureCourierAnchorBodyInset({
@@ -8772,6 +8778,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       // silently resolve to the WRONG row (verified empirically: row 0, not
       // the target). Keep the last coherent capture from the visible list.
       const snapshot = lastVisibleScrollSnapshotRef.current;
+      placeholderAnchorRef.current = null;
       if (snapshot !== null) {
         saveChatTabState({ identity, ...snapshot });
         // A concealed tab stays mounted. Keep its latest reading row in the
@@ -10385,31 +10392,47 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     transcriptWindow,
   ]);
 
-  // The last wheel can land on a placeholder. Measuring the real rows above
-  // it can shift its top without changing scrollTop. Wait for the list to
-  // apply that batch of sizes, then save the position the reader actually
-  // sees. A later scroll or hide always wins.
-  const refreshLoadedAnchor = useAnimationFrameThrottle((key: string) => {
-    if (
-      wasSurfaceVisibleRef.current &&
-      placeholderAnchorRef.current === key &&
-      lastVisibleScrollSnapshotRef.current?.anchorMessageId === key
-    ) {
-      captureLastVisibleScrollSnapshot();
-    }
-  });
+  // LegendList can queue its size pass *after* onItemSizeChanged. Read
+  // the measured position in the following frame, even if growth above
+  // and shrinkage below cancel and no scroll event follows.
+  const cancelAnchorRefreshRef = useRef<(() => void) | null>(null);
+  useLayoutEffect(() => {
+    return () => {
+      cancelAnchorRefreshRef.current?.();
+      cancelAnchorRefreshRef.current = null;
+    };
+  }, [visible]);
 
-  const onChatTimelineItemSizeChanged = useCallback((): void => {
-    onTimelineItemSizeChanged();
+  const refreshLoadedAnchor = useCallback((): void => {
     const key = placeholderAnchorRef.current;
     if (key === null || !wasSurfaceVisibleRef.current) return;
     const index = rowIndexByKeyRef.current.get(key);
-    if (
-      index !== undefined &&
-      listRowsRef.current[index]?.kind === "hydrated"
-    ) {
-      refreshLoadedAnchor(key);
-    }
+    if (index === undefined || listRowsRef.current[index]?.kind !== "hydrated")
+      return;
+
+    const snapshot = lastVisibleScrollSnapshotRef.current;
+    const generation = readerPositionGenerationRef.current;
+    cancelAnchorRefreshRef.current?.();
+    cancelAnchorRefreshRef.current = scheduleChatTimelineDoubleRaf(() => {
+      cancelAnchorRefreshRef.current = null;
+      if (
+        wasSurfaceVisibleRef.current &&
+        generation === readerPositionGenerationRef.current &&
+        lastVisibleScrollSnapshotRef.current === snapshot
+      ) {
+        captureLastVisibleScrollSnapshot();
+      }
+    });
+  }, [captureLastVisibleScrollSnapshot]);
+
+  // On release the latch publishes where the reader finally settled.
+  useLayoutEffect(() => {
+    if (readerCapture !== null) refreshLoadedAnchor();
+  }, [readerCapture, refreshLoadedAnchor]);
+
+  const onChatTimelineItemSizeChanged = useCallback((): void => {
+    onTimelineItemSizeChanged();
+    refreshLoadedAnchor();
   }, [onTimelineItemSizeChanged, refreshLoadedAnchor]);
 
   // Use the exact slice handed to ChatTimeline. A bot can project away
