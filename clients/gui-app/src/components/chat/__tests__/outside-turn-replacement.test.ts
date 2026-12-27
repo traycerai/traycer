@@ -1,5 +1,5 @@
 import { cleanup } from "@testing-library/react";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { buildRowSkeleton } from "@traycer/protocol/persistence/chat-transcript/build-skeleton";
 import { buildTranscriptRecordLookup } from "@traycer/protocol/persistence/chat-transcript/read-range";
 import { projectTranscriptRows } from "@traycer/protocol/persistence/chat-transcript/row-projection";
@@ -20,6 +20,9 @@ import { outsideTurnEvents } from "@/components/courier/outside-events";
 import { createActivityProjection } from "@/components/courier/courier-outside-folds";
 import {
   createChatSessionStore,
+  HYDRATION_REQUEST_TIMEOUT_MS,
+  MAX_WATCHDOG_RESTREAMS_PER_EPOCH,
+  STREAM_COMPLETION_TIMEOUT_MS,
   type ChatSessionState,
 } from "@/stores/chats/chat-session-store";
 import {
@@ -310,5 +313,69 @@ it("keeps six closed lines and the new seventh at every Support turn frame", () 
     check("reconnected suffix");
   } finally {
     handle.dispose();
+  }
+});
+
+it.each(["index", "body", "disconnect", "invalidated"])("limits replacement waits while connected (%s)", (missing) => {
+  vi.useFakeTimers();
+  const session = fakeStreams(true, CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR);
+  const handle = createChatSessionStore({
+    ...storeOptions(session),
+    transcriptViews: { opensIn: "focused", streamClientFactory: session.factory },
+  });
+  const stream = streamAt(session, 0);
+  const cb = stream.callbacks;
+  const read = reader();
+  const prior = [outsideRow(priya("arrival",1)),ownerRow("owner",2)];
+  const first = history(prior,null);
+  const next = history([...prior, ...Array.from({length: 38}, (_,i) => ownerRow("end-"+i, i+3))],null);
+  const state = handle.store.getState;
+  function picture() {
+    const window = state().transcriptWindow;
+    const owner = window.screenScope;
+    if (!owner) throw new Error("No scope");
+    const rows = transcriptListRows({window,rendered:[],oldHistory:null,splitLongTurns:true});
+    return heldPresentation({owner,identity,window,rows,rendered:[]});
+  }
+  try {
+    connect(stream);
+    cb.onWindowedSnapshot(first.frame(1,0,null));
+    cb.onSkeletonChunk(first.chunk(1,0,2));
+    expect(read(state())).toHaveLength(2);
+    if (missing === "invalidated") {
+      cb.onIndexChanged(indexChanged({
+        epoch:1,rowCount:2,indexRevision:1,changes:[{type:"reindexed"}],
+      }));
+      expect(state().transcriptWindow.invalidated).toBe(true);
+      vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS + 1);
+      expect(picture()).not.toBeNull();
+      vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS + 1);
+      expect(picture()).toBeNull();
+      return;
+    }
+    cb.onWindowedSnapshot(next.frame(2,39,null));
+    cb.onSkeletonChunk(next.chunk(2,0,missing === "index" ? 10 : 40));
+    expect(picture()).not.toBeNull();
+    if (missing === "index") {
+      for (let round = 0; round < MAX_WATCHDOG_RESTREAMS_PER_EPOCH; round++) {
+        vi.advanceTimersByTime(STREAM_COMPLETION_TIMEOUT_MS + HYDRATION_REQUEST_TIMEOUT_MS);
+        expect(picture()).not.toBeNull();
+      }
+      vi.advanceTimersByTime(STREAM_COMPLETION_TIMEOUT_MS + 1);
+      expect(picture()).toBeNull();
+      return;
+    }
+    state().reportVisibleTranscriptRange({fromOrdinal:6,toOrdinal:8});
+    const asks = stream.ranges.length;
+    expect(asks).toBeGreaterThan(0);
+    vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS+1);
+    expect(stream.ranges.length).toBeGreaterThan(asks);
+    expect(picture()).not.toBeNull();
+    if (missing === "disconnect") cb.onConnectionStatus("reconnecting",null,null,null);
+    vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS+1);
+    expect(picture() === null).toBe(missing === "body");
+  } finally {
+    handle.dispose();
+    vi.useRealTimers();
   }
 });

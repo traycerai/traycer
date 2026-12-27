@@ -279,6 +279,19 @@ function stillDrawn(
   return previous === screen.rows.length;
 }
 
+function alreadyDrawn(
+  screen: DrawnScreen,
+  rows: readonly TranscriptListRow[],
+  window: TranscriptWindow,
+  complete: boolean,
+) {
+  if (complete && sameStream(screen, window)) return true;
+  if (!stillDrawn(screen, rows, window.invalidated)) return false;
+  return !complete || screen.seats.every(
+    seat => window.skeleton[seat.ordinal]?.rowId === seat.id,
+  );
+}
+
 function canHandBack(
   screen: DrawnScreen,
   reader: DrawnScreen,
@@ -311,15 +324,7 @@ export function heldPresentation({
   const screen = screenFor(owner, identity);
   if (!screen || screen.foldEnd !== closedFoldEnd(rows)) return null;
   const complete = window.skeletonComplete && !window.invalidated;
-  if (complete && sameStream(screen, window)) return null;
-  if (
-    stillDrawn(screen, rows, window.invalidated) &&
-    (!complete ||
-      screen.seats.every(
-        (seat) => window.skeleton[seat.ordinal]?.rowId === seat.id,
-      ))
-  )
-    return null;
+  if (alreadyDrawn(screen, rows, window, complete)) return null;
   const count = replacementRowCount(screen, height);
   const reader =
     movedReader?.token === screen.token

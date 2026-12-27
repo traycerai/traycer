@@ -1,4 +1,4 @@
-import { retireDrawnRows, releaseHiddenScreens } from "./drawn-screen";
+import { releaseFailedActivity, retireDrawnRows, releaseHiddenScreens } from "./drawn-screen";
 import { replaceEqualDeep } from "@tanstack/react-query";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import {
@@ -9640,11 +9640,19 @@ function buildChatSessionStore(
     };
 
     let resnapshotRequestTimer: number | null = null;
+    let expiredInvalidation: number | null = null;
 
     const clearResnapshotRequestTimer = (): void => {
       if (resnapshotRequestTimer === null) return;
       window.clearTimeout(resnapshotRequestTimer);
       resnapshotRequestTimer = null;
+    };
+
+    const releaseFailedPicture = (): void => {
+      const { transcriptWindow, connectionStatus } = get();
+      if (connectionStatus !== "open") return;
+      if (releaseFailedActivity(transcriptWindow.screenScope))
+        set({ transcriptWindow: { ...transcriptWindow } });
     };
 
     /**
@@ -9688,6 +9696,10 @@ function buildChatSessionStore(
         resnapshotRequestTimer = null;
         if (disposed || !recovery.hasOpenResnapshot(epoch)) return;
         recovery.releaseResnapshot(epoch);
+        if (get().transcriptWindow.invalidated && get().connectionStatus === "open") {
+          if (expiredInvalidation === epoch) releaseFailedPicture();
+          expiredInvalidation = epoch;
+        }
         requestPlannedHydration();
         // `requestPlannedHydration` retries only what it can SEE, and it looks
         // at the transcript: an invalidated window re-asks here, and a planned
@@ -9947,6 +9959,7 @@ function buildChatSessionStore(
           // planner keeps running over whatever the partial skeleton
           // delivered; abandonment is about streams nothing will re-ask for.
           recovery.abandonEpochRecovery(epoch);
+          if (!get().transcriptWindow.skeletonComplete) releaseFailedPicture();
           return;
         }
         watchdogRestreamsForEpoch = { epoch, count: spent + 1 };
@@ -10462,6 +10475,26 @@ function buildChatSessionStore(
       if (mark !== undefined) mark.wait = null;
     };
 
+    // The planner keeps retrying a missing body. The saved presentation
+    // gives the visible read one retry before yielding to the current view.
+    let expiredVisibleRead: HydrationRequest | null = null;
+    const onBodyDeadline = (request: HydrationRequest): void => {
+      const state = get();
+      const visible = visibleTranscriptRange;
+      if (
+        request.speculative || !visible ||
+        request.range.toOrdinal <= visible.fromOrdinal ||
+        request.range.fromOrdinal >= visible.toOrdinal ||
+        state.connectionStatus !== "open" ||
+        !state.transcriptWindow.skeletonComplete
+      ) return;
+      if (
+        expiredVisibleRead?.epoch === request.epoch &&
+        sameOrdinalDemand(expiredVisibleRead.range, request.range)
+      ) releaseFailedPicture();
+      expiredVisibleRead = request;
+    };
+
     const awaitHydration = (request: HydrationRequest): void => {
       const displaced = inFlightHydrationRequest;
       if (displaced !== null && displaced !== request) {
@@ -10476,6 +10509,7 @@ function buildChatSessionStore(
         () => {
           if (disposed || inFlightHydrationRequest !== request) return;
           endHydrationWait(request);
+          onBodyDeadline(request);
           requestPlannedHydration();
         },
         Math.max(0, request.deadline - performance.now()),
@@ -12900,6 +12934,7 @@ function buildChatSessionStore(
         transcript,
       );
       visibleTranscriptRange = range;
+      expiredVisibleRead = null;
       if (disposed) return;
       readOpeningRows();
       // Off the windowed line the value is recorded (the line can be
@@ -18550,6 +18585,8 @@ function buildChatSessionStore(
       const applyConnectionStatus = (event: ChatStreamStatus): void => {
         if (!streamGuard.isCurrent(streamGeneration)) return;
         const { status, reason, poolHandshake } = event;
+        expiredVisibleRead = null;
+        expiredInvalidation = null;
         trackAttemptOpen(attempt, status);
         recordPoolExpectationClose(event);
         const poolCopyRefusal =

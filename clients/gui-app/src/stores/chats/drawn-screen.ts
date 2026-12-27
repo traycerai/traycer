@@ -147,6 +147,20 @@ export function screenFor(
   return screen && sameChat(screen.identity, identity) ? screen : undefined;
 }
 
+// Keep the tile's ownership and shown history. Only the held picture has
+// outlived the recovery that was supposed to replace it.
+export function releaseFailedActivity(scope: object | undefined): boolean {
+  const active = scope && screens.get(scope);
+  if (!active) return false;
+  let released = false;
+  for (const [key, screen] of active) {
+    if (!screen.rows.some(row => row.activity)) continue;
+    active.delete(key);
+    released = true;
+  }
+  return released;
+}
+
 export function displayedIds(
   window: TranscriptWindow,
 ): ReadonlySet<string> | null {
