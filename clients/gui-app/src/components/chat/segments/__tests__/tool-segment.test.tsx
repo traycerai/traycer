@@ -1198,7 +1198,7 @@ describe("<ToolSegment /> cross-host send delivery", () => {
           receiverAgentId: "agent-receiver-1",
           message: "Please pick this up.",
           responseId: null,
-          expectReply: false,
+          expectReply: true,
         }}
         managedCommand={null}
         agentMessageReceipt={null}
@@ -1232,6 +1232,7 @@ describe("<ToolSegment /> cross-host send delivery", () => {
     (state) => {
       renderDelivery(state, false);
       expect(screen.getByText("Sent message").className).toContain("sr-only");
+      expect(screen.getByRole("img", { name: "Reply expected" })).toBeTruthy();
       expect(screen.queryByText("queued")).toBeNull();
       expect(screen.queryByText(/Queued for/)).toBeNull();
       expect(screen.queryByText(/Delivered on/)).toBeNull();
@@ -1279,6 +1280,7 @@ describe("<ToolSegment /> cross-host send delivery", () => {
       const badge = screen.getByText("not delivered");
       expect(badge.className).toContain("text-destructive");
       expect(badge.className).not.toContain("bg-muted");
+      expect(screen.queryByRole("img", { name: "Reply expected" })).toBeNull();
       expect(screen.queryByText(/looked offline/)).toBeNull();
     },
   );

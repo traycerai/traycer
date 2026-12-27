@@ -110,6 +110,41 @@ const MISMATCH_ERROR =
 const PREFIX_NOT_AT_START_ERROR =
   "traycer_send_message failed: X - not reachable from this host: Reviewer runs on someone else's sandbox.";
 
+describe.each(["card", "row"] as const)(
+  "what a send's %s promises of a reply",
+  (variant) => {
+    it("says a send that went through was sent and expects a reply", () => {
+      renderSend(null, variant);
+
+      expect(screen.getByRole("button", { name: /Sent message/ })).toBeTruthy();
+      expect(screen.getByRole("img", { name: "Reply expected" })).toBeTruthy();
+      openSend();
+      expect(screen.getByText("Reply expected")).toBeTruthy();
+    });
+
+    it.each([
+      ["a refused send", TEAM_ERROR, /Undelivered message/],
+      ["a failed send", MISMATCH_ERROR, /Failed message/],
+    ])(
+      "doesn't say %s was sent, and expects no reply",
+      (_name, error, label) => {
+        renderSend(error, variant);
+
+        expect(screen.getByRole("button", { name: label })).toBeTruthy();
+        expect(screen.queryByText("Sent message")).toBeNull();
+        expect(
+          screen.queryByRole("img", { name: "Reply expected" }),
+        ).toBeNull();
+        openSend();
+        expect(
+          screen.getByRole("button", { name: "Copy message" }),
+        ).toBeTruthy();
+        expect(screen.queryByText("Reply expected")).toBeNull();
+      },
+    );
+  },
+);
+
 describe("a2aSendRefusalSentence", () => {
   it("carries the prefix the host's refusals start with", () => {
     expect(A2A_REFUSAL_PREFIX).toBe("not reachable from this host: ");
@@ -193,12 +228,12 @@ function OpenSendButton() {
   );
 }
 
-function renderSend(error: string, variant: "card" | "row"): void {
+function renderSend(error: string | null, variant: "card" | "row"): void {
   const input = {
     toAgentId: "agent-receiver-1",
     message: "Please inspect the failing test.",
     responseId: null,
-    expectReply: false,
+    expectReply: true,
   };
   render(
     <>
@@ -215,7 +250,7 @@ function renderSend(error: string, variant: "card" | "row"): void {
           receiverAgentId: "agent-receiver-1",
           message: "Please inspect the failing test.",
           responseId: null,
-          expectReply: false,
+          expectReply: true,
         }}
         managedCommand={null}
         artifact={null}
