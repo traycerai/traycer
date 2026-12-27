@@ -153,47 +153,80 @@ async function expectNoBrokenFrames(
     .toBe(0);
 }
 
-test("the watch detects two rows stacked for a single painted frame", async ({
-  page,
-}) => {
+async function checkStackedRows(
+  page: Page,
+  duration: "one round" | "one frame",
+): Promise<void> {
   await open(page);
   await pickAndRest(page, 28);
   await startOverlapWatch(page);
-  await page.evaluate(async (selector) => {
-    const scroller = document.querySelector<HTMLElement>(selector);
-    if (scroller === null) throw new Error("no scroll node");
-    const viewport = scroller.getBoundingClientRect();
-    const rows = Array.from(
-      scroller.querySelectorAll<HTMLElement>("[data-row-key]"),
-      (row) => row.closest<HTMLElement>('[style*="position: absolute"]'),
-    );
-    const [first, second] = [...new Set(rows)].filter((row) => {
-      if (row === null) return false;
-      const rect = row.getBoundingClientRect();
-      return (
-        rect.height > 1 &&
-        rect.top >= viewport.top &&
-        rect.top < viewport.bottom
+  await startPaintedRowWatch(page);
+  const stacked = await page.evaluate(
+    async ({ selector, duration: hold }) => {
+      const scroller = document.querySelector<HTMLElement>(selector);
+      if (scroller === null) throw new Error("no scroll node");
+      const viewport = scroller.getBoundingClientRect();
+      const rows = Array.from(
+        scroller.querySelectorAll<HTMLElement>("[data-row-key]"),
+        (row) => row.closest<HTMLElement>('[style*="position: absolute"]'),
       );
-    });
-    if (!first || !second) throw new Error("need two visible list containers");
+      const [first, second] = [...new Set(rows)].filter((row) => {
+        if (row === null) return false;
+        const rect = row.getBoundingClientRect();
+        return (
+          rect.height > 1 &&
+          rect.top >= viewport.top &&
+          rect.top < viewport.bottom
+        );
+      });
+      if (!first || !second)
+        throw new Error("need two visible list containers");
 
-    // Keep both row sizes intact so the list has no reason to lay them out.
-    await new Promise<void>((resolve) => {
-      requestAnimationFrame(() => {
+      // Stack the rows without resizing them. Leave them together through
+      // one observer round, then separate them either before or after paint.
+      return new Promise<boolean>((resolve) => {
         const top = second.style.top;
-        second.style.top = first.style.top;
-        requestAnimationFrame(() => {
-          second.style.top = top;
-          resolve();
+        let round = 0;
+        const stop = window.__inEveryFrame(() => {
+          round += 1;
+          if (round === 1) {
+            second.style.top = first.style.top;
+            return;
+          }
+          stop();
+          const overlap = second.offsetTop === first.offsetTop;
+          const restore = (): void => {
+            second.style.top = top;
+            resolve(overlap);
+          };
+          if (hold === "one round") restore();
+          else requestAnimationFrame(restore);
         });
       });
-    });
-  }, SCROLL);
+    },
+    { selector: SCROLL, duration },
+  );
   await nextFrames(page, 2);
   const report = await stopOverlapWatch(page);
-  expect(report.overlapFrames, report.firstOverlap ?? "missed overlap").toBe(1);
-  expect(report.firstOverlap).toContain("overlap");
+  const painted = await stopPaintedRowWatch(page);
+  expect(stacked, "the two visible containers shared a slot").toBe(true);
+  expect(report.frames).toBeGreaterThan(0);
+  const expected = duration === "one frame" ? 1 : 0;
+  expect
+    .soft(report.overlapFrames, report.firstOverlap ?? "list overlap count")
+    .toBe(expected);
+  expect.soft(painted).toHaveLength(expected);
+  if (expected === 1) expect(report.firstOverlap).toContain("overlap");
+}
+
+test("both watches ignore rows separated before paint", async ({ page }) => {
+  await checkStackedRows(page, "one round");
+});
+
+test("both watches detect two rows stacked for a single painted frame", async ({
+  page,
+}) => {
+  await checkStackedRows(page, "one frame");
 });
 
 test("a flick from the tail to the top keeps every row apart", async ({
@@ -241,45 +274,8 @@ declare global {
   }
 }
 
-test("growing a row above the view during an upward wheel scroll parks stale spare containers", async ({
-  page,
-}) => {
-  await open(page);
+async function startPaintedRowWatch(page: Page): Promise<void> {
   await installFrameReader(page);
-  // Visit turn 39 first so its rows stay mounted in the spare container pool
-  // when the reader jumps up to turn 28 and reads partway down that turn.
-  await pickAndRest(page, 39);
-  await pickAndRest(page, 28);
-  await pointAtTranscript(page);
-  await wheelsDelivered(page, [{ deltaX: 0, deltaY: 360 }], 1);
-  await settle(page, PICK_REST_FRAMES);
-
-  const spareTopAtRest = await page.evaluate((selector) => {
-    const scroller = document.querySelector<HTMLElement>(selector);
-    if (scroller === null) return -1;
-    let furthest = -1;
-    for (const rowNode of scroller.querySelectorAll<HTMLElement>(
-      "[data-row-key], [data-testid='chat-transcript-placeholder-row']",
-    )) {
-      let node: HTMLElement | null = rowNode;
-      while (node !== null && node !== scroller) {
-        if (node.style.position === "absolute" && node.style.top !== "") {
-          if (node.offsetHeight > 0 && node.offsetTop > furthest) {
-            furthest = node.offsetTop;
-          }
-          break;
-        }
-        node = node.parentElement;
-      }
-    }
-    return furthest;
-  }, SCROLL);
-  const scrollTopAtRest = await scrollTopOf(page);
-  expect(
-    spareTopAtRest - scrollTopAtRest,
-    "a spare container from turn 39 remains mounted below the view",
-  ).toBeGreaterThan(4000);
-
   await page.evaluate((selector) => {
     const containerOf = (
       scroller: HTMLElement,
@@ -295,9 +291,8 @@ test("growing a row above the view during an upward wheel scroll parks stale spa
       return null;
     };
     const paintedOverlaps: string[] = [];
-    const seenFrames = new Set<number>();
-    const stop = window.__inEveryFrame((frame) => {
-      if (seenFrames.has(frame)) return;
+    const stop = window.__inEveryFrame((frame, finalLayout) => {
+      if (!finalLayout) return;
       const scroller = document.querySelector<HTMLElement>(selector);
       if (scroller === null || scroller.clientHeight === 0) return;
       const scrollerTop = scroller.getBoundingClientRect().top;
@@ -343,7 +338,6 @@ test("growing a row above the view during an upward wheel scroll parks stale spa
             Math.min(a.top + a.height, b.top + b.height) -
             Math.max(a.top, b.top);
           if (overlap > 1) {
-            seenFrames.add(frame);
             paintedOverlaps.push(
               `frame ${String(frame)} overlap ${overlap.toFixed(0)}px ${a.key}[top=${String(a.top)} h=${String(a.height)}] and ${b.key}[top=${String(b.top)} h=${String(b.height)}] scrollTop=${scroller.scrollTop.toFixed(0)}`,
             );
@@ -357,7 +351,57 @@ test("growing a row above the view during an upward wheel scroll parks stale spa
       return paintedOverlaps;
     };
   }, SCROLL);
+}
 
+async function stopPaintedRowWatch(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const stop = window.__stopPaintedRowOverlap;
+    if (stop === undefined) {
+      throw new Error("painted overlap watcher was not installed");
+    }
+    return stop();
+  });
+}
+
+test("growing a row above the view during an upward wheel scroll parks stale spare containers", async ({
+  page,
+}) => {
+  await open(page);
+  // Visit turn 39 first so its rows stay mounted in the spare container pool
+  // when the reader jumps up to turn 28 and reads partway down that turn.
+  await pickAndRest(page, 39);
+  await pickAndRest(page, 28);
+  await pointAtTranscript(page);
+  await wheelsDelivered(page, [{ deltaX: 0, deltaY: 360 }], 1);
+  await settle(page, PICK_REST_FRAMES);
+
+  const spareTopAtRest = await page.evaluate((selector) => {
+    const scroller = document.querySelector<HTMLElement>(selector);
+    if (scroller === null) return -1;
+    let furthest = -1;
+    for (const rowNode of scroller.querySelectorAll<HTMLElement>(
+      "[data-row-key], [data-testid='chat-transcript-placeholder-row']",
+    )) {
+      let node: HTMLElement | null = rowNode;
+      while (node !== null && node !== scroller) {
+        if (node.style.position === "absolute" && node.style.top !== "") {
+          if (node.offsetHeight > 0 && node.offsetTop > furthest) {
+            furthest = node.offsetTop;
+          }
+          break;
+        }
+        node = node.parentElement;
+      }
+    }
+    return furthest;
+  }, SCROLL);
+  const scrollTopAtRest = await scrollTopOf(page);
+  expect(
+    spareTopAtRest - scrollTopAtRest,
+    "a spare container from turn 39 remains mounted below the view",
+  ).toBeGreaterThan(4000);
+
+  await startPaintedRowWatch(page);
   await expectNoBrokenFrames(page, async () => {
     await pointAtTranscript(page);
     await wheelsDelivered(
@@ -413,12 +457,5 @@ test("growing a row above the view during an upward wheel scroll parks stale spa
     await settle(page, REST_FRAMES);
   });
 
-  const paintedOverlaps = await page.evaluate(() => {
-    const stop = window.__stopPaintedRowOverlap;
-    if (stop === undefined) {
-      throw new Error("painted overlap watcher was not installed");
-    }
-    return stop();
-  });
-  expect(paintedOverlaps).toEqual([]);
+  expect(await stopPaintedRowWatch(page)).toEqual([]);
 });
