@@ -129,9 +129,13 @@ function BotsDepthBody(props: {
     const lane = depthLane(workers.get(row.id) ?? NO_WORKERS);
     return { row, lane, depths: laneDepths(lane, openIds.has(row.id)) };
   });
+  // Sized for every lane open, so selecting a row moves nothing but its lanes.
   const box = drawingBox(
     height,
-    lanes.map(({ row, depths }) => ({ top: row.top, depth: depths.total })),
+    lanes.map(({ row, lane }) => ({
+      top: row.top,
+      depth: laneDepths(lane, true).total,
+    })),
   );
   const select = (rowId: string | null, next: WorkerFilter): void => {
     setSelectedId(rowId);
@@ -140,10 +144,13 @@ function BotsDepthBody(props: {
 
   return (
     <div
-      className="flex size-full min-h-0 flex-wrap bg-background"
+      className="flex size-full min-h-0 flex-wrap overflow-auto bg-background"
       data-testid="bots-depth-view"
     >
-      <div className="min-h-0 min-w-0 flex-[1_1_24rem] overflow-auto p-4">
+      <div
+        className="max-h-full min-h-0 min-w-0 flex-[1_1_24rem] overflow-auto p-4"
+        data-testid="bots-depth-drawing"
+      >
         <div
           className="relative"
           style={{ width: box.width, height: box.height }}

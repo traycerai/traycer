@@ -6,8 +6,9 @@ import { boxOf, centreOf, fixture, nextFrames } from "./support/fixtures.ts";
 // fixture's task: two live bots with workers under them and under a thread,
 // some archived. jsdom lays nothing out and applies no transform, so the
 // claims here are boxes and hit tests: the list's rows are never covered by a
-// lane, a lane grows when its row is selected, and the archived block is
-// pressable where it is drawn.
+// lane, a lane grows when its row is selected while the list stays in place,
+// the archived block is pressable where it is drawn, and a drawing taller than
+// the tile scrolls inside it.
 //
 // Pictures, saved with the test's output path: a) nothing selected, b) a bot
 // selected, c) its archived workers listed.
@@ -61,12 +62,15 @@ test("a selected bot's lanes grow and its workers are listed, archived ones behi
   await open(page);
   const side = lane(page, RELEASE_BOT).locator("> div").nth(1);
   const resting = (await boxOf(side)).width;
+  const place = await boxOf(row(page, RELEASE_BOT));
 
   await row(page, RELEASE_BOT).click();
   await expect(row(page, RELEASE_BOT)).toHaveAttribute("aria-pressed", "true");
   await expect
     .poll(async () => (await boxOf(side)).width)
     .toBeGreaterThan(resting * 2);
+  // The list stays where it was: only the lanes grow.
+  expect(await boxOf(row(page, RELEASE_BOT))).toEqual(place);
   await page.screenshot({ path: testInfo.outputPath("b-bot-selected.png") });
 
   const workers = page.getByTestId("bots-depth-workers");
@@ -86,4 +90,24 @@ test("a selected bot's lanes grow and its workers are listed, archived ones behi
     /Release notes first draft/,
   ]);
   await page.screenshot({ path: testInfo.outputPath("c-archived.png") });
+});
+
+test("a drawing taller than the tile scrolls inside it", async ({ page }) => {
+  await open(page);
+  await page.setViewportSize({ width: 1440, height: 260 });
+  await nextFrames(page, 2);
+
+  const drawing = page.getByTestId("bots-depth-drawing");
+  const first = page.getByTestId("bots-depth-row").first();
+  const pane = await boxOf(drawing);
+  expect(pane.y + pane.height).toBeLessThanOrEqual(260);
+  const before = await boxOf(first);
+
+  const scrolled = await drawing.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+    return element.scrollTop;
+  });
+  expect(scrolled).toBeGreaterThan(0);
+  await nextFrames(page, 2);
+  expect((await boxOf(first)).y).toBeCloseTo(before.y - scrolled, 0);
 });

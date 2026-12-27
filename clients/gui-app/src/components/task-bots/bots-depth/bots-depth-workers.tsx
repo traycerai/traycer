@@ -92,7 +92,7 @@ export function BotsDepthWorkers(props: {
   const selected = tree.at(0);
   if (selected === undefined) {
     return (
-      <aside className="flex min-w-0 flex-[0_1_18rem] flex-col gap-2 border-s border-border p-3">
+      <aside className="flex max-h-full min-w-0 flex-[0_1_18rem] flex-col gap-2 border-s border-border p-3">
         <ListCaption />
         <p className="text-ui-xs text-muted-foreground">
           Select a bot or thread to list its workers.
@@ -113,7 +113,7 @@ export function BotsDepthWorkers(props: {
   const to = Math.min(shown.length, from + PAGE_SIZE);
   return (
     <aside
-      className="flex min-h-0 min-w-0 flex-[0_1_18rem] flex-col gap-2 border-s border-border p-3"
+      className="flex max-h-full min-h-0 min-w-0 flex-[0_1_18rem] flex-col gap-2 border-s border-border p-3"
       data-testid="bots-depth-workers"
     >
       <ListCaption />
