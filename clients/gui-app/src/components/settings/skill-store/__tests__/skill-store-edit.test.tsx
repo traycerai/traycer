@@ -353,8 +353,7 @@ describe("editing a skill's text on the page", () => {
     );
     const user = userEvent.setup();
     const dialog = await openNotes(shell, user);
-    const first = await typeInto(user, dialog, "SKILL.md", "Keep them.");
-    expect(document.activeElement).toBe(first);
+    await typeInto(user, dialog, "SKILL.md", "Keep them.");
     await typeInto(user, dialog, "notes.md", "Date them.");
 
     await user.click(
@@ -380,12 +379,16 @@ describe("editing a skill's text on the page", () => {
     });
   });
 
-  it("gives the keyboard back to Edit on Cancel, and sends nothing", async () => {
+  it("takes the keyboard from Edit into the text, and back to Edit on Cancel, which sends nothing", async () => {
     const shell = shellOfNotes();
     const user = userEvent.setup();
     const dialog = await openNotes(shell, user);
-    await typeInto(user, dialog, "notes.md", "Date them.");
+    await choose(user, dialog, "notes.md");
 
+    await user.click(
+      await within(dialog).findByRole("button", { name: "Edit" }),
+    );
+    expect(document.activeElement).toBe(textOf(dialog, "notes.md"));
     await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
 
     await waitFor(() => {
