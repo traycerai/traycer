@@ -233,6 +233,7 @@ export function useUnsentSends(
       messages.map((message): [string, UnsentSend] => [
         message.messageId,
         {
+          deliveryUnknown: message.reason === null && !message.spoken,
           reason: message.reason,
           retry: canAct ? () => retry(message) : null,
           retrying: retrying.has(message.messageId),

@@ -1,12 +1,13 @@
-import { createContext, use, useEffect, useState, type ReactNode } from "react";
+import { use, useEffect, useState, type ReactNode } from "react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
-import { QueuedMessageStagesContext } from "@/components/chat/queued-message-stages";
+import {
+  QueuedMessageStagesContext,
+  ReconnectNotice,
+} from "@/components/chat/queued-message-stages";
 
 const CHAT_STREAM_RECONNECTING_COPY =
   "Reconnecting. Your messages go out when the connection is back.";
-
-const ReconnectNotice = createContext<string | null>(null);
 
 /** Keep time above the editor, which remounts when a queue edit ends. */
 export function ChatReconnectClock(props: {

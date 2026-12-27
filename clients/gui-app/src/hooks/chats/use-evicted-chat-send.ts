@@ -31,12 +31,23 @@ import {
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { displacedRestorationNotice } from "@/stores/chats/chat-queue-reconciler";
-import type { PendingUserMessage } from "@/stores/chats/chat-session-store";
+import type {
+  ChatSessionStoreHandle,
+  PendingUserMessage,
+} from "@/stores/chats/chat-session-store";
+import { useSignOutConfirmStore } from "@/stores/auth/sign-out-confirm-store";
+import {
+  imageRootsHolder,
+  editReconnectDraft,
+  returnReconnectDrafts,
+} from "./reconnect-draft-return";
 import { giveBackToComposer } from "@/stores/composer/composer-draft-store";
 import { useKeptPicksStore } from "@/stores/composer/kept-picks-store";
 
 /** A message held until the chat's host holds the chat again. */
 export interface ParkedEvictedSend {
+  /** A reconnect must return to this session. Hydration deliberately changes sessions. */
+  readonly session?: ChatSessionStoreHandle["store"];
   readonly input: ChatComposerSubmitInput;
   /** The pending row the transcript draws while the message waits. */
   readonly row: PendingUserMessage;
@@ -66,6 +77,17 @@ export interface EvictedChatSend {
     input: ChatComposerSubmitInput,
     sender: UserMessageSender,
   ) => boolean;
+  readonly parkForConnection: (
+    input: ChatComposerSubmitInput,
+    sender: UserMessageSender,
+    session: ChatSessionStoreHandle["store"],
+  ) => boolean;
+  readonly resumeLater: (send: ParkedEvictedSend) => void;
+  readonly withdraw: (send: ParkedEvictedSend, edit: boolean) => void;
+  readonly returnWaiting: (
+    reason: string,
+    refused: ParkedEvictedSend | null,
+  ) => void;
   /** Takes the oldest message only when no earlier send awaits `settle`. */
   readonly take: () => readonly ParkedEvictedSend[];
   /** Whether a taken message is still this hook's to send, not handed back. */
@@ -139,10 +161,6 @@ export function pendingRowsWithParked(
   ];
 }
 
-function imageRootsHolder(send: ParkedEvictedSend): string {
-  return `evicted-send:${send.row.clientActionId}`;
-}
-
 /**
  * Puts a message that did not go back in the composer. A newer draft there
  * wins, and the message is stated in a toast that quotes it, the rule a failed
@@ -188,6 +206,11 @@ function failSend(address: ChatDraftAddress, send: ParkedEvictedSend): void {
     CHAT_ACTION_REPORT_CONTEXT,
   );
 }
+
+export const CHAT_CLOSED = "This message wasn't sent: this chat was closed.";
+export const CHAT_ACCESS_LOST =
+  "This message wasn't sent: you no longer have access to this chat.";
+const SIGNED_OUT = "This message wasn't sent: you're signed out.";
 
 /**
  * A chat tile's road for a message to a chat its host dropped the records of
@@ -243,10 +266,42 @@ export function useEvictedChatSend(input: {
     if (next.length === 0) setReady(false);
   }, []);
 
+  const returnWaiting = useCallback(
+    (reason: string, refused: ParkedEvictedSend | null) => {
+      const sends = parkedRef.current;
+      if (sends[0]?.session === undefined) return;
+      takenRef.current.clear();
+      replaceParked([]);
+      returnReconnectDrafts({ epicId, chatId }, sends, refused);
+      reportableWarningToast(reason, undefined, CHAT_ACTION_REPORT_CONTEXT);
+    },
+    [chatId, epicId, replaceParked],
+  );
+
+  const withdraw = useCallback(
+    (send: ParkedEvictedSend, edit: boolean) => {
+      if (!send.onOriginSignIn() || !parkedRef.current.includes(send)) return;
+      if (edit && !editReconnectDraft({ epicId, chatId }, send)) return;
+      takenRef.current.delete(send);
+      replaceParked(parkedRef.current.filter((item) => item !== send));
+      releaseComposerContentImageRoots(imageRootsHolder(send));
+    },
+    [chatId, epicId, replaceParked],
+  );
+
+  const resumeLater = useCallback(
+    (send: ParkedEvictedSend) => {
+      if (takenRef.current.delete(send)) replaceParked([...parkedRef.current]);
+    },
+    [replaceParked],
+  );
+
   const retireEndedOrigins = useCallback(() => {
     const waiting = parkedRef.current;
     const retained = waiting.filter((send) => send.onOriginSignIn());
     if (retained.length === waiting.length) return;
+    if (waiting[0]?.session !== undefined)
+      return returnWaiting(SIGNED_OUT, null);
     for (const send of waiting) {
       if (send.onOriginSignIn()) continue;
       takenRef.current.delete(send);
@@ -258,7 +313,7 @@ export function useEvictedChatSend(input: {
       releaseHoldRef.current = null;
       setAskFirst(false);
     }
-  }, [replaceParked]);
+  }, [replaceParked, returnWaiting]);
 
   const hasParked = parked.length > 0;
   const userId = useAuthStore((state) => state.profile?.userId ?? null);
@@ -273,24 +328,40 @@ export function useEvictedChatSend(input: {
     const unsubscribe = auth
       .getRequestContextProvider()
       .onChange(retireEndedOrigins);
+    // Seal the draft while the desktop still accepts writes for this owner.
+    // External sign-out can instead leave the draft waiting for its owner.
+    const beforeSignOut = useSignOutConfirmStore.subscribe(
+      (current, previous) => {
+        if (current.status === "pending" && previous.status !== "pending")
+          returnWaiting(SIGNED_OUT, null);
+      },
+    );
     retireEndedOrigins();
-    return unsubscribe;
-  }, [auth, hasParked, retireEndedOrigins]);
+    return () => {
+      beforeSignOut();
+      unsubscribe();
+    };
+  }, [auth, hasParked, retireEndedOrigins, returnWaiting]);
 
   const handBackParked = useCallback((): void => {
     const sends = parkedRef.current;
     if (sends.length === 0) return;
+    if (sends[0].session !== undefined) return returnWaiting(CHAT_CLOSED, null);
     takenRef.current.clear();
     replaceParked([]);
     for (const failed of sends) failSend({ epicId, chatId }, failed);
-  }, [chatId, epicId, replaceParked]);
+  }, [chatId, epicId, replaceParked, returnWaiting]);
 
   const refuse = useCallback(() => {
     setAskFirst(true);
   }, []);
 
-  const park = useCallback(
-    (message: ChatComposerSubmitInput, sender: UserMessageSender): boolean => {
+  const enqueue = useCallback(
+    (
+      message: ChatComposerSubmitInput,
+      sender: UserMessageSender,
+      session: ChatSessionStoreHandle["store"] | null,
+    ): boolean => {
       retireEndedOrigins();
       if (auth === null || sender.type !== "user") return false;
       const origin = auth.environmentCloud();
@@ -299,13 +370,28 @@ export function useEvictedChatSend(input: {
         auth.getRequestContextProvider().current()?.identity.userId ===
           sender.userId;
       if (!onOriginSignIn()) return false;
-      const send = parkedSend(message, sender, onOriginSignIn);
+      const prior = parkedRef.current.at(0);
+      if (prior !== undefined && (prior.session ?? null) !== session)
+        return false;
+      if (
+        session !== null &&
+        useSignOutConfirmStore.getState().status === "pending"
+      )
+        return false;
+      const send: ParkedEvictedSend = {
+        ...parkedSend(message, sender, onOriginSignIn),
+        ...(session === null ? {} : { session }),
+      };
       holdComposerContentImageRoots(imageRootsHolder(send), message.content);
       const waiting = parkedRef.current;
       replaceParked([...waiting, send]);
       // The request belongs to this batch's first send. A refusal can hand
       // the batch back while the request is still outstanding.
       if (waiting.length > 0) return true;
+      if (session !== null) {
+        setReady(true);
+        return true;
+      }
       hydrate(
         { epicId, chatId },
         {
@@ -356,6 +442,12 @@ export function useEvictedChatSend(input: {
     ],
   );
 
+  const park = useCallback(
+    (message: ChatComposerSubmitInput, sender: UserMessageSender) =>
+      enqueue(message, sender, null),
+    [enqueue],
+  );
+
   const take = useCallback((): readonly ParkedEvictedSend[] => {
     retireEndedOrigins();
     // The live session can arm only one folder-consent submit. Keep later
@@ -378,17 +470,28 @@ export function useEvictedChatSend(input: {
       if (!send.onOriginSignIn()) return;
       // Cleanup may have restored it before a consent promise resolved.
       if (!takenRef.current.delete(send)) return;
+      if (!accepted && send.session !== undefined) {
+        returnWaiting(
+          "This message wasn't sent. Check the chat and try again.",
+          null,
+        );
+        return;
+      }
       replaceParked(parkedRef.current.filter((waiting) => waiting !== send));
       if (accepted) releaseComposerContentImageRoots(imageRootsHolder(send));
       else failSend({ epicId, chatId }, send);
     },
-    [chatId, epicId, replaceParked, retireEndedOrigins],
+    [chatId, epicId, replaceParked, retireEndedOrigins, returnWaiting],
   );
 
   const returnForFiles = useCallback(
     (send: ParkedEvictedSend, refusal: MessageFilesRefusal): void => {
       retireEndedOrigins();
       if (!takenRef.current.delete(send)) return;
+      if (send.session !== undefined) {
+        returnWaiting(messageFilesReturnReason(refusal), null);
+        return;
+      }
       const behind = parkedRef.current.filter((waiting) => waiting !== send);
       replaceParked([]);
       const address = { epicId, chatId };
@@ -396,7 +499,7 @@ export function useEvictedChatSend(input: {
         showMessageFilesRefusal(refusal, "message");
       for (const waiting of behind) failSend(address, waiting);
     },
-    [chatId, epicId, replaceParked, retireEndedOrigins],
+    [chatId, epicId, replaceParked, retireEndedOrigins, returnWaiting],
   );
 
   // The host has the chat's records again and still refuses to open it.
@@ -435,6 +538,10 @@ export function useEvictedChatSend(input: {
       parked,
       ready,
       park,
+      resumeLater,
+      returnWaiting,
+      withdraw,
+      parkForConnection: enqueue,
       take,
       holds,
       settle,
@@ -448,6 +555,10 @@ export function useEvictedChatSend(input: {
       parked,
       ready,
       park,
+      resumeLater,
+      returnWaiting,
+      withdraw,
+      enqueue,
       take,
       holds,
       settle,

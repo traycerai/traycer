@@ -18998,8 +18998,8 @@ function buildChatSessionStore(
         set({ missingWorktreePaths: next });
       },
       sendMessage: (input) => {
-        const clientActionId = uuidv4();
-        const messageId = uuidv4();
+        const clientActionId = input.parkedIdentity?.clientActionId ?? uuidv4();
+        const messageId = input.parkedIdentity?.messageId ?? uuidv4();
         // A worktree staged mid-chat ("Create new worktree") rides on this send;
         // the host creates it at turn-start before gating on setup. Mirrors
         // the landing page bundling its intent with `epic.create`. A send that
@@ -22799,6 +22799,8 @@ export function disposingForIdentityTeardown(run: () => void): void {
  * went red only when someone ran the file.
  */
 export interface SendChatSessionMessageInput {
+  /** A waiting row already has an identity, before its first wire dispatch. */
+  readonly parkedIdentity?: SentChatMessageAction;
   readonly content: SendableContent;
   readonly sender: UserMessageSender;
   readonly settings: ChatRunSettings;
