@@ -1,4 +1,3 @@
-import "./task-notices";
 import { signInComposerViewer } from "./composer-viewer";
 import {
   useMemo,
@@ -303,19 +302,7 @@ function earlierTurn(kind: "starting" | "running"): ChatActiveTurn {
   };
 }
 
-const sample = new URLSearchParams(window.location.search).has("notices")
-  ? [
-      [
-        "Can we visit the museum and the market on the same day?",
-        "Saturday looks good. The museum opens at 10 and the river market runs until 4.",
-      ],
-      [
-        "What route would you suggest?",
-        "Start at the museum, walk to the market for lunch, then take the riverside path back to the station.",
-      ],
-    ]
-  : null;
-const SEED_TURNS = sample?.length ?? 36;
+const SEED_TURNS = 36;
 
 function seededMessages(withEarlier: boolean): Chat["messages"] {
   const out: Chat["messages"][number][] = [];
@@ -334,10 +321,7 @@ function seededMessages(withEarlier: boolean): Chat["messages"] {
       sender: { type: "user", userId: OWNER_ID },
       message: {
         kind: "user",
-        content: promptContent(
-          sample?.[turn]?.[0] ?? `Seed question ${String(turn)}`,
-          false,
-        ),
+        content: promptContent(`Seed question ${String(turn)}`, false),
         browserAnnotations: [],
       },
       timestamp: 10 + turn * 2,
@@ -360,7 +344,7 @@ function seededMessages(withEarlier: boolean): Chat["messages"] {
           blockId: `seed-text-${String(turn)}`,
           status: "completed",
           timestamp: 11 + turn * 2,
-          text: sample?.[turn]?.[1] ?? replyText,
+          text: replyText,
           providerNotice: null,
         },
       ],
