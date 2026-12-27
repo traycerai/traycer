@@ -1,3 +1,5 @@
+import { renderHook } from "@testing-library/react";
+import { useNoteChatTabReading } from "@/stores/chats/chat-tab-reading";
 import { publishMountedSidebarTask } from "./mount-projected-sidebar-task";
 import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
 import {
@@ -11,9 +13,11 @@ import {
   vi,
 } from "vitest";
 import {
+  cacheCloudChatList,
   cachePublicationTargets,
   signInViewer,
 } from "@/lib/chats/__tests__/publication-lookup-fixture";
+import { cloudRowOwnedBy } from "@/lib/chats/__tests__/cloud-row-fixtures";
 import { queryClient } from "@/lib/query-client";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -256,6 +260,32 @@ function placeChat(
     },
     rawNestedFocus,
   );
+}
+
+/** Traycer cloud lists the chat, with the head of its copy or none. */
+function listCloudCopy(headSha256: string | null): void {
+  cacheCloudChatList({
+    hostId: HOST_ID,
+    epicId: EPIC_ID,
+    viewerUserId: OWNER_ID,
+    chats: [
+      {
+        ...cloudRowOwnedBy({
+          taskId: EPIC_ID,
+          chatId: CHAT_ID,
+          ownerUserId: OWNER_ID,
+          isOwnedByViewer: true,
+          ownerHostId: HOST_ID,
+        }),
+        headSha256,
+      },
+    ],
+  });
+  signInViewer(OWNER_ID);
+  onTestFinished(() => {
+    queryClient.clear();
+    useAuthStore.setState(useAuthStore.getInitialState(), true);
+  });
 }
 
 beforeAll(() => {
@@ -622,6 +652,34 @@ describe("committing a task chat row onto the canvas", () => {
         pane.tabInstanceIds.map((id) => tileForInstance(tabId, id)),
       ),
     ).toEqual([[tile("anchor")], [live]]);
+  });
+
+  it("puts the published copy in the place of a dropped live tab that shows only the refusal", () => {
+    refusal.refuses = true;
+    listCloudCopy("a".repeat(64));
+    const canvasStore = useEpicCanvasStore.getState();
+    const tabId = canvasStore.openEpicTab(EPIC_ID, "Task");
+    canvasStore.openTileInTab(tabId, tile("anchor"));
+    canvasStore.openTileInTab(tabId, {
+      id: CHAT_ID,
+      instanceId: "refused-tab",
+      type: "chat",
+      name: CHAT.title,
+      hostId: HOST_ID,
+      ownerUserId: OWNER_ID,
+    });
+    renderHook(() => useNoteChatTabReading("refused-tab", "unreadable"));
+
+    expect(placeChat(tabId, paneAt(tabId, 0).id, 2, "right")).toBe(true);
+
+    expect(
+      collectPanes(canvasFor(tabId).root).map((pane) =>
+        pane.tabInstanceIds.map((id) => tileForInstance(tabId, id)),
+      ),
+    ).toMatchObject([
+      [{ id: "anchor" }],
+      [{ type: "published-chat", chatId: CHAT_ID, ownerHostId: HOST_ID }],
+    ]);
   });
 
   it.each([
@@ -996,6 +1054,18 @@ describe.each(DROP_PLACES)("dropping a chat's name on %s", (place) => {
 
     expect(drop.refs).toHaveLength(1);
     expect(drop.refs.every(isPublishedChatTileRef)).toBe(true);
+  });
+
+  it("opens the live tab when its computer refuses the task's data and Traycer cloud has no copy", () => {
+    refusal.refuses = true;
+    listCloudCopy(null);
+    const tabId = openTabWithAnchor();
+
+    const drop = dropOn(place, tabId, nameSource(tabId, CHAT_ID, undefined));
+
+    expect(drop.refs).toEqual([
+      expect.objectContaining({ type: "chat", id: CHAT_ID, hostId: HOST_ID }),
+    ]);
   });
 
   it("goes to the message a click on the name goes to, in the tile it opened", () => {

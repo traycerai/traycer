@@ -414,6 +414,39 @@ describe("taskRecipients", () => {
       ).toEqual(["bot-mine"]);
     });
 
+    it("leaves out a bot whose computer refuses the task, also with its live tab open", () => {
+      const task = openTask([
+        bot("bot-mine", { createdAt: 1 }),
+        bot("bot-refused", {
+          createdAt: 2,
+          hostId: "host-too-old",
+          userId: "owner-1",
+        }),
+      ]);
+      const canvas = useEpicCanvasStore.getState();
+      const tabId = canvas.openEpicTab(EPIC_ID, "Task");
+      canvas.openBotsPaneTileInTab(tabId, {
+        id: "bot-refused",
+        instanceId: "live-tab",
+        type: "chat",
+        name: "bot-refused",
+        hostId: "host-too-old",
+        ownerUserId: "owner-1",
+      });
+      const listed = (): string[] =>
+        ids(taskRecipients(task.store.getState(), HERE, null));
+      expect(listed()).toEqual(["bot-mine", "bot-refused"]);
+
+      recordHostOlderThanDataRefusal({
+        hostId: "host-too-old",
+        epicId: EPIC_ID,
+        hostVersion: null,
+        now: 1,
+      });
+
+      expect(listed()).toEqual(["bot-mine"]);
+    });
+
     it("leaves out a bot whose address another owner's tab holds, until that tab is closed", () => {
       const task = openTask([
         bot("bot-mine", { createdAt: 1 }),

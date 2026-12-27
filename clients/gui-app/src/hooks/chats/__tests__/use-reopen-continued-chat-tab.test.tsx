@@ -1,4 +1,5 @@
 import { renderHook } from "@testing-library/react";
+import type { ListCloudChatsResponseV16 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { ReactNode } from "react";
 import {
   afterEach,
@@ -16,11 +17,22 @@ import {
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { useReopenContinuedChatTab } from "@/hooks/chats/use-continued-chat";
 import { showChatTabAs } from "@/lib/canvas/tile-open/__tests__/chat-tab-shown-as";
+import { cloudRowOwnedBy } from "@/lib/chats/__tests__/cloud-row-fixtures";
+import {
+  cloudChatListQueryKey,
+  cloudChatViewerIdSnapshot,
+} from "@/lib/chats/cloud-chat-list-cache";
+import {
+  recordHostOlderThanDataRefusal,
+  resetHostOlderThanDataRefusalsForTests,
+} from "@/lib/chats/host-older-than-data-refusals";
+import { queryClient } from "@/lib/query-client";
 import {
   EpicSessionContext,
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useNoteChatTabReading } from "@/stores/chats/chat-tab-reading";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
@@ -95,6 +107,8 @@ beforeEach(() => {
 afterEach(() => {
   useAuthStore.setState(useAuthStore.getInitialState(), true);
   coolAllEpics();
+  resetHostOlderThanDataRefusalsForTests();
+  queryClient.clear();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
 });
 
@@ -342,5 +356,74 @@ describe("a tab under a second id, of the chat on this computer", () => {
 
     expect(tilesOf(tabId)).toEqual([theirs]);
     expect(canvasOf(tabId).tilesByInstanceId[theirs.instanceId]).toBe(held);
+  });
+});
+
+/** The chat's computer refuses the task's data, and the list says this. */
+function refuseWithCopyUnderSecond(published: boolean): void {
+  const response: ListCloudChatsResponseV16 = {
+    chats: [
+      {
+        ...cloudRowOwnedBy({
+          taskId: TASK_ID,
+          chatId: SECOND,
+          ownerUserId: OWNER,
+          isOwnedByViewer: true,
+          ownerHostId: HOST_ID,
+        }),
+        chatKind: "thread",
+        headSha256: published ? "a".repeat(64) : null,
+      },
+    ],
+  };
+  queryClient.setQueryData(
+    cloudChatListQueryKey({
+      hostId: HOST_ID,
+      viewerUserId: cloudChatViewerIdSnapshot(),
+      taskId: TASK_ID,
+    }),
+    response,
+  );
+  recordHostOlderThanDataRefusal({
+    hostId: HOST_ID,
+    epicId: TASK_ID,
+    hostVersion: null,
+    now: 1,
+  });
+}
+
+describe("a tab under a chat's second id, while its computer refuses the task's data", () => {
+  it.each([
+    {
+      published: true,
+      becomes: "the copy published under that id",
+      tile: { type: "published-chat", chatId: SECOND, ownerUserId: OWNER },
+    },
+    {
+      published: false,
+      becomes: "the live tab of the first id, with none published",
+      tile: { type: "chat", id: FIRST, hostId: HOST_ID },
+    },
+  ])("turns a live tab into $becomes", ({ published, tile }) => {
+    const tabId = openTask(OWNER);
+    useEpicCanvasStore.getState().openTileInTab(tabId, LIVE_UNDER_SECOND);
+    refuseWithCopyUnderSecond(published);
+
+    reopen(tabId, LIVE_UNDER_SECOND);
+
+    expect(tilesOf(tabId)).toEqual([expect.objectContaining(tile)]);
+  });
+
+  it("gives an unreadable copy's place to the chat, with none published under that id", () => {
+    const tabId = openTask(OWNER);
+    useEpicCanvasStore.getState().openTileInTab(tabId, COPY);
+    renderHook(() => useNoteChatTabReading(COPY.instanceId, "unreadable"));
+    refuseWithCopyUnderSecond(false);
+
+    reopen(tabId, COPY);
+
+    expect(tilesOf(tabId)).toEqual([
+      expect.objectContaining({ type: "chat", id: FIRST, hostId: HOST_ID }),
+    ]);
   });
 });

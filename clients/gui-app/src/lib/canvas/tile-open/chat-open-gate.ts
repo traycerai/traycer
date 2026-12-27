@@ -23,18 +23,23 @@ import {
 import {
   canAskChatPublication,
   readChatPublication,
+  readListedCopy,
   UNANSWERED_PUBLICATION,
   type ChatPublication,
+  type ListedCopy,
 } from "@/lib/chats/chat-publication";
+import { chatHostRefuses } from "@/lib/chats/chat-host-refuses";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { readChatTabReading } from "@/stores/chats/chat-tab-reading";
 import { findPaneTabForRef } from "@/stores/epics/canvas/actions";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { collectPanes } from "@/stores/epics/canvas/tile-tree";
+import { collectPanes, type TilePane } from "@/stores/epics/canvas/tile-tree";
 import {
   isPublishedChatTileRef,
   type EpicArtifactRef,
   type EpicCanvasState,
   type EpicCanvasTileRef,
+  type PublishedChatTileRef,
 } from "@/stores/epics/canvas/types";
 
 type ChatOpening = RequestedTile & {
@@ -42,6 +47,8 @@ type ChatOpening = RequestedTile & {
   readonly tabId: string | null;
   /** Asked as a second view of the chat (`dedupe` off, a middle-click). */
   readonly fresh: boolean;
+  /** Set for an open by address, whose opener proved the owner itself. */
+  readonly addressOwnerUserId?: string;
 };
 
 /** A placement that is an answer: nobody is asked for it. */
@@ -76,6 +83,8 @@ export function placeChatTile(
     useEpicCanvasStore.getState().nameCopysFirstChat(tabId, placement.tile);
   }
   for (const replacement of placement.takes) giveCopysTab(tabId, replacement);
+  if (placement.kind === "open-copy" || placement.kind === "new-copy")
+    giveLiveTabsTo(tabId, placement.tile, placement.takesLive);
   return placement.tile;
 }
 
@@ -177,13 +186,35 @@ export function giveCopysTab(
   tabId: string,
   replacement: CopyReplacement,
 ): void {
-  const store = useEpicCanvasStore.getState();
-  const { instanceId } = replacement.copy;
-  const pane = collectPanes(store.canvasByTabId[tabId]?.root ?? null).find(
+  const pane = paneOf(tabId, replacement.copy.instanceId);
+  if (pane !== undefined)
+    useEpicCanvasStore
+      .getState()
+      .replacePublishedChatTileInTab(tabId, pane.id, replacement);
+}
+
+/** Puts `copy` in each of the live `tabs` of its chat. */
+function giveLiveTabsTo(
+  tabId: string,
+  copy: PublishedChatTileRef,
+  tabs: readonly EpicArtifactRef[],
+): void {
+  for (const { instanceId } of tabs) {
+    const store = useEpicCanvasStore.getState();
+    const pane = paneOf(tabId, instanceId);
+    if (pane !== undefined)
+      store.replaceTileInTab(tabId, pane.id, instanceId, {
+        ...copy,
+        instanceId: uuidv4(),
+      });
+  }
+}
+
+function paneOf(tabId: string, instanceId: string): TilePane | undefined {
+  const { canvasByTabId } = useEpicCanvasStore.getState();
+  return collectPanes(canvasByTabId[tabId]?.root ?? null).find(
     ({ tabInstanceIds }) => tabInstanceIds.includes(instanceId),
   );
-  if (pane !== undefined)
-    store.replacePublishedChatTileInTab(tabId, pane.id, replacement);
 }
 
 /**
@@ -253,7 +284,7 @@ function chatInTab(opening: ChatOpening): AskedChat | null {
 function chatOnCanvas(
   taskId: string,
   canvas: EpicCanvasState | undefined,
-  opening: RequestedTile & { readonly fresh: boolean },
+  opening: Omit<ChatOpening, "tabId">,
 ): AskedChat | null {
   const { node } = opening;
   if (node.type !== "chat") return null;
@@ -268,6 +299,7 @@ function chatOnCanvas(
   const owned = ownerUserId === null ? null : { ...chat, ownerUserId };
   // Read once, and only where the place depends on it.
   let publication = opening.publication;
+  let listedCopy: ListedCopy | undefined;
   return {
     chat: {
       ...chat,
@@ -276,6 +308,11 @@ function chatOnCanvas(
         publication ??=
           owned === null ? UNANSWERED_PUBLICATION : readChatPublication(owned);
         return publication;
+      },
+      get listedCopy() {
+        listedCopy ??=
+          owned === null ? "unknown" : readListedCopy(owned, this.publication);
+        return listedCopy;
       },
     },
     question: {
@@ -292,6 +329,10 @@ function chatOnCanvas(
       get canAsk() {
         return opening.publication === undefined && this.connected;
       },
+      readingWhileRefused: chatHostRefuses(node.hostId, taskId)
+        ? readChatTabReading
+        : null,
+      byAddress: opening.addressOwnerUserId !== undefined,
     },
   };
 }

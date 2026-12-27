@@ -7,7 +7,7 @@ import {
 } from "@/components/task-bots/chat-rows";
 import { threadWritten } from "@/components/task-bots/chat-authority";
 import { ownBotsInOrder } from "@/lib/bots-in-tasks/bot-order";
-import { taskChatOpensPublishedCopy } from "@/lib/bots-in-tasks/open-task-pane";
+import { taskChatOpensReadOnly } from "@/lib/bots-in-tasks/open-task-pane";
 import {
   chatPowersIn,
   readChatPowersFacts,
@@ -87,7 +87,7 @@ export function taskRecipients(
 
 /**
  * Whether the person can write in a chat's message box: it is their own, it
- * does not open as a published copy, and its computer has checked it.
+ * does not open read-only, and its computer has checked it.
  */
 export function personCanWriteIn(
   state: Pick<OpenEpicState, "epicId" | "chats" | "chatMigration">,
@@ -96,7 +96,7 @@ export function personCanWriteIn(
 ): boolean {
   if (
     !chat.ownedByViewer ||
-    taskChatOpensPublishedCopy({
+    taskChatOpensReadOnly({
       taskId: state.epicId,
       chatId: chat.id,
       ownerHostId: chat.hostId,

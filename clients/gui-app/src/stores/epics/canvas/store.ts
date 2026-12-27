@@ -79,6 +79,7 @@ import {
   seedChatTabView,
   type SavedChatTabScrollState,
 } from "@/stores/chats/chat-tab-state-cache";
+import { evictChatTabReadings } from "@/stores/chats/chat-tab-reading";
 import { evictChatTileLoadEpisodes } from "@/stores/chats/chat-tile-load-waits";
 import {
   evictPendingHydrationRestores,
@@ -5627,6 +5628,7 @@ useEpicCanvasStore.subscribe((state) => {
     const removedViews = chatViewTabKeys(removed);
     evictChatTabState(removed);
     evictChatTileLoadEpisodes(removed);
+    evictChatTabReadings(removed);
     evictPendingHydrationRestores(removedViews);
     evictActivityGroupOpenStores(removedViews);
     evictA2AOpenStores(removedViews);

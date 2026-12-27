@@ -10,10 +10,20 @@ import { openTileIntoTargetGroup } from "@/lib/commands/actions/open-into-target
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { createElement } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createAppQueryClient, queryClient } from "@/lib/query-client";
+import {
+  cloudChatListQueryKey,
+  cloudChatViewerIdSnapshot,
+} from "@/lib/chats/cloud-chat-list-cache";
+import {
+  recordHostOlderThanDataRefusal,
+  resetHostOlderThanDataRefusalsForTests,
+} from "@/lib/chats/host-older-than-data-refusals";
+import { useNoteChatTabReading } from "@/stores/chats/chat-tab-reading";
 import {
   cacheCloudChatList,
   cachePublicationTargets,
@@ -2608,6 +2618,125 @@ describe("Bots and Threads opener rows by kind and source", () => {
         ownerHostId: hostId,
       });
       expect(after.theirs).toEqual(theirs);
+    },
+  );
+
+  it.each(
+    [
+      {
+        row: "a recorded bot's",
+        itemId: "open:chats:c:colon",
+        chatId: "c:colon",
+        hostId: "default-host",
+      },
+      {
+        row: "a cloud bot's",
+        itemId: "open:chats:cloud:user-test:older-remote",
+        chatId: "older-remote",
+        hostId: "chat-host",
+      },
+    ].flatMap((target) => [
+      { ...target, headSha256: "a".repeat(64), opened: "published-chat" },
+      { ...target, headSha256: null, opened: "chat" },
+    ]),
+  )(
+    "opens $row row as a new $opened tab beside unreadable ones while its computer refuses the task",
+    ({ itemId, chatId, hostId, headSha256, opened }) => {
+      onTestFinished(() => {
+        resetHostOlderThanDataRefusalsForTests();
+        queryClient.clear();
+        coolAllEpics();
+        useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+      });
+      warmEpicAtHost(
+        "epic-1",
+        [
+          chatProjection("c:colon", {
+            userId: "user-test",
+            hostId: "default-host",
+          }),
+        ],
+        "session-host",
+      );
+      directoryRowsMock.current = {
+        "chat-host": {
+          hostId: "chat-host",
+          label: "Other Mac",
+          kind: "remote",
+          websocketUrl: "ws://chat-host.test",
+          version: null,
+          transportDialability: "dialable",
+        },
+      };
+      const listed: CloudChatSummaryV13 = {
+        ...cloudChat({
+          chatId,
+          ownerUserId: "user-test",
+          ownerHostId: hostId,
+          title: null,
+          chatKind: "bot",
+          publishedAt: 10,
+        }),
+        headSha256,
+      };
+      cloudChatsMock.current = [listed];
+      queryClient.setQueryData(
+        cloudChatListQueryKey({
+          hostId: "session-host",
+          viewerUserId: cloudChatViewerIdSnapshot(),
+          taskId: "epic-1",
+        }),
+        { chats: [listed] },
+      );
+      const live: EpicCanvasTileRef = {
+        id: chatId,
+        instanceId: "live-tab",
+        type: "chat",
+        name: "Held live",
+        hostId,
+        ownerUserId: "user-test",
+      };
+      const copy = makePublishedChatTileRef({
+        taskId: "epic-1",
+        chatId,
+        ownerUserId: "user-test",
+        ownerHostId: hostId,
+        name: "Held copy",
+        hostId: "session-host",
+      });
+      const store = useEpicCanvasStore.getState();
+      store.openEpicTabWithId("tab-1", "epic-1", "Task");
+      store.openTileInTab("tab-1", copy);
+      store.openTileInTab("tab-1", live);
+      for (const tab of [copy, live]) {
+        renderHook(() => useNoteChatTabReading(tab.instanceId, "unreadable"));
+      }
+      recordHostOlderThanDataRefusal({
+        hostId,
+        epicId: "epic-1",
+        hostVersion: null,
+        now: 1,
+      });
+
+      runById(renderItems(useBotsOpenerItems), itemId);
+      const [pane] = collectPanes(
+        useEpicCanvasStore.getState().canvasByTabId["tab-1"]?.root ?? null,
+      );
+      openTileIntoTargetGroup({
+        ...lastTileOpen(),
+        groupId: pane.id,
+        navigateNestedFocus: commitWithoutNavigation,
+      });
+
+      const canvas = useEpicCanvasStore.getState().canvasByTabId["tab-1"];
+      const [after] = collectPanes(canvas?.root ?? null);
+      expect(
+        after.tabInstanceIds.map((id) => canvas?.tilesByInstanceId[id]),
+      ).toMatchObject([
+        { instanceId: copy.instanceId },
+        { instanceId: live.instanceId },
+        { type: opened },
+      ]);
     },
   );
 

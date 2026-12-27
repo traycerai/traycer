@@ -4,6 +4,7 @@ import {
   POOL_HOST_ID,
   type HostDirectoryEntry,
 } from "@traycer-clients/shared/host-client/host-directory";
+import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import {
   isRemoteHostDirectoryEntry,
@@ -135,13 +136,37 @@ export function readChatOwnerPoolState(
 ): ChatOwnerPoolState {
   const eligible = eligibleOwnerHost(hostId);
   if (eligible === null) return "legacy";
-  return ownerPoolState({
+  return poolStateOfListed(eligible, {
     entry: directory?.findById(eligible) ?? null,
+    discovered: discoverySucceeded(directory),
+  });
+}
+
+/**
+ * Whether live tabs read the chats of `hostId` in Traycer cloud because the
+ * computer is away, for a caller that holds no directory.
+ */
+export function cloudStandsInForHost(hostId: string): boolean {
+  const eligible = eligibleOwnerHost(hostId);
+  if (eligible === null) return false;
+  const entry = readHostDirectoryEntry(eligible);
+  const state = poolStateOfListed(eligible, {
+    entry,
+    discovered: entry !== null,
+  });
+  return state === "offline" || state === "connecting";
+}
+
+function poolStateOfListed(
+  hostId: string,
+  listed: Pick<OwnerHostFacts, "entry" | "discovered">,
+): ChatOwnerPoolState {
+  return ownerPoolState({
+    ...listed,
     lease:
       useSelectionAuthorityStore
         .getState()
-        .leases.find((lease) => lease.hostId === eligible) ?? null,
-    discovered: discoverySucceeded(directory),
+        .leases.find((lease) => lease.hostId === hostId) ?? null,
     poolOpen: hasReadyRemoteSession(POOL_HOST_ID),
   });
 }

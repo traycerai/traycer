@@ -14,7 +14,7 @@ import { findPaneById } from "@/stores/epics/canvas/tile-tree";
 import {
   openInBotsPane,
   openInSidePane,
-  taskChatOpensPublishedCopy,
+  taskChatOpensReadOnly,
   taskChatTileRef,
 } from "../open-task-pane";
 
@@ -118,7 +118,7 @@ describe("opening a chat with a tab that names no owner and another owner's tab 
     openInSidePane(TASK_ID, { node: THREAD, chatOwnerUserId: null });
     openTheirs(TASK_ID, { node: THEIRS, chatOwnerUserId: "someone-else" });
 
-    expect(taskChatOpensPublishedCopy(MINE)).toBe(true);
+    expect(taskChatOpensReadOnly(MINE)).toBe(true);
     openInSidePane(TASK_ID, taskChatTileRef(MINE));
 
     const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
@@ -172,7 +172,7 @@ describe("a saved copy of a chat beside the owner's own live tab", () => {
       );
     expect(tiles()).toEqual([SAVED.instanceId, OWN.instanceId, "inst-front"]);
 
-    expect(taskChatOpensPublishedCopy(MINE)).toBe(false);
+    expect(taskChatOpensReadOnly(MINE)).toBe(false);
     openInSidePane(TASK_ID, taskChatTileRef(MINE));
 
     const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];

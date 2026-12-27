@@ -56,6 +56,7 @@ import {
   useBoundedHostLoad,
 } from "@/hooks/host/use-bounded-host-load";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
+import { useNoteChatTabReading } from "@/stores/chats/chat-tab-reading";
 import { forgetChatTileLoadEpisode } from "@/stores/chats/chat-tile-load-waits";
 import { CHAT_LOAD_DEADLINE_MS } from "./chat-pre-content";
 import {
@@ -861,6 +862,30 @@ function usePublishedCopyLoad(
   };
 }
 
+/**
+ * Notes a copy's tab that found no copy to show. The chat view says it of a
+ * copy it draws, and a read that is pending or failed finds nothing out.
+ */
+function useNoteMissingCopy(
+  instanceId: string,
+  copy: {
+    readonly readEnded: boolean;
+    readonly reader: PublishedChatSessionHandle | null;
+    readonly refused: boolean;
+    readonly replicaFailure: HostRpcError | null;
+  },
+): void {
+  const missing =
+    copy.readEnded &&
+    copy.reader === null &&
+    copy.refused &&
+    copy.replicaFailure === null;
+  useNoteChatTabReading(
+    use(SubstitutedChatOccurrenceContext) ?? instanceId,
+    missing ? "unreadable" : null,
+  );
+}
+
 type CopyReaderProps = PublishedChatTileProps & {
   readonly retryId: string | undefined;
   readonly restartRead: () => void;
@@ -994,11 +1019,23 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
     cloudUnpublished,
     replicaPending: replicaQuery.isPending,
   });
+  const reader = handle ?? replicaHandle;
   const { load: boundedLoad, retry } = usePublishedCopyLoad(
     props,
-    handle ?? replicaHandle,
+    reader,
     copyPending,
   );
+
+  const replicaFailure = replicaTransportFailure(
+    cloudUnpublished,
+    replicaQuery,
+  );
+  useNoteMissingCopy(node.instanceId, {
+    readEnded: boundedLoad.kind === "ready",
+    reader,
+    refused: state.kind === "refused",
+    replicaFailure,
+  });
 
   if (cloudMismatch || replicaMismatch) {
     const outcome = {
@@ -1088,10 +1125,6 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
     );
   }
 
-  const replicaFailure = replicaTransportFailure(
-    cloudUnpublished,
-    replicaQuery,
-  );
   if (applied === null) {
     return (
       <div className="flex h-full min-h-0 flex-col" data-node-id={node.id}>

@@ -235,6 +235,22 @@ export function useEnvironmentArmChats(
   return useEnvironmentArmChatState(taskId).chats;
 }
 
+/**
+ * The rows of one environment read without an observer. None where no mounted
+ * view reads them.
+ */
+export function readEnvironmentArmChats(
+  taskId: string,
+  environmentId: string,
+): readonly CloudChatSummary[] {
+  const { scope } = publishedArmState;
+  if (scope === null) return NO_CHATS.chats;
+  return chatLanes.read(
+    laneKey("environment.chats.subscribe", scope, environmentId, taskId),
+    NO_CHATS,
+  ).chats;
+}
+
 export function useEnvironmentArmChatState(
   taskId: string,
 ): ChatsState & { readonly discoveryFailed: boolean } {

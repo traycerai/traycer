@@ -12,8 +12,20 @@ import {
   type RenderHookResult,
 } from "@testing-library/react";
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
+import {
+  recordHostOlderThanDataRefusal,
+  resetHostOlderThanDataRefusalsForTests,
+} from "@/lib/chats/host-older-than-data-refusals";
 import { createAppQueryClient } from "@/lib/query-client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  onTestFinished,
+} from "vitest";
 import type { Mock } from "vitest";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
@@ -201,6 +213,8 @@ interface TestState {
    * (`isOwnedByViewer: false`) - rows the sweep's liveness set must ignore,
    * because the substitution resolver refuses to serve them. */
   cloudCollaboratorChatIds: ReadonlySet<string>;
+  /** Whether the cloud's list states a copy of each collaborator chat. */
+  cloudCollaboratorChatsSaved: boolean;
   chatRecordListAuthoritative: boolean;
   /** Whether the task's chat-record read failed (no answer is coming). */
   chatRecordListFailed: boolean;
@@ -298,6 +312,7 @@ const testState = vi.hoisted<TestState>(() => ({
   records: [],
   cloudChatIds: new Set<string>(),
   cloudCollaboratorChatIds: new Set<string>(),
+  cloudCollaboratorChatsSaved: false,
   chatRecordListAuthoritative: true,
   chatRecordListFailed: false,
   cloudChatListEnabled: true,
@@ -656,6 +671,7 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", () => {
     const key = JSON.stringify([
       [...testState.cloudChatIds],
       [...testState.cloudCollaboratorChatIds],
+      testState.cloudCollaboratorChatsSaved,
       testState.cloudOwnerHostId,
       testState.cloudChatActivity,
       testState.cloudChatParents,
@@ -670,7 +686,9 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", () => {
               cloudRow(chatId, true),
             ),
             ...[...testState.cloudCollaboratorChatIds].map((chatId) =>
-              cloudRow(chatId, false),
+              testState.cloudCollaboratorChatsSaved
+                ? savedCloudRow(chatId, false)
+                : cloudRow(chatId, false),
             ),
           ],
         },
@@ -822,6 +840,7 @@ function resetStores(): void {
   testState.records = [];
   testState.cloudChatIds = new Set();
   testState.cloudCollaboratorChatIds = new Set();
+  testState.cloudCollaboratorChatsSaved = false;
   testState.chatRecordListAuthoritative = true;
   testState.chatRecordListFailed = false;
   testState.cloudChatListEnabled = true;
@@ -3098,6 +3117,36 @@ describe("useEpicRouteSynchronization", () => {
         await waitFor(() => {
           expect(openedTileRefs()).toMatchObject([
             { id: "theirs-1", type: "chat", hostId: "owner-host" },
+          ]);
+        });
+      });
+    });
+
+    it("lands on the collaborator's published copy when its reachable owner host refuses the task", async () => {
+      onTestFinished(resetHostOlderThanDataRefusalsForTests);
+      recordHostOlderThanDataRefusal({
+        hostId: "owner-host",
+        epicId: EPIC_ID,
+        hostVersion: null,
+        now: 1,
+      });
+      await withRealCanvas("Shared task", async ({ tabId, mount }) => {
+        testState.useRealResolver = true;
+        testState.hostDirectory = { "owner-host": REACHABLE_OWNER };
+
+        testState.cloudCollaboratorChatIds = new Set(["theirs-1"]);
+        testState.cloudCollaboratorChatsSaved = true;
+
+        mount(routeIntent(tabId, undefined, undefined));
+
+        await waitFor(() => {
+          expect(openedTileRefs()).toMatchObject([
+            {
+              id: `published-chat:${EPIC_ID}:collaborator-1:theirs-1`,
+              type: "published-chat",
+              hostId: "host-1",
+              ownerHostId: "owner-host",
+            },
           ]);
         });
       });

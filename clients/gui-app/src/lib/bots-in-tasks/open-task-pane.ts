@@ -161,12 +161,14 @@ export function taskChatTileRef(input: TaskChatOpen): RequestedChatTile {
 }
 
 /**
- * Whether {@link taskChatTileRef} opens the chat as its read-only published
- * copy.
+ * Whether the chat opens with no message box to write in: its computer is known
+ * to refuse the task's data, or {@link taskChatTileRef} opens its read-only
+ * published copy.
  */
-export function taskChatOpensPublishedCopy(
+export function taskChatOpensReadOnly(
   input: Omit<TaskChatOpen, "name">,
 ): boolean {
+  if (readHostRefusesEpicStore(input.ownerHostId, input.taskId)) return true;
   const asked = taskChatTileRef({ ...input, name: "" });
   const placement = taskChatPlaceNow(input.taskId, asked);
   return placement === null

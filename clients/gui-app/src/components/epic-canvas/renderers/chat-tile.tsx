@@ -661,6 +661,10 @@ import {
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useQueryClient } from "@tanstack/react-query";
 import { useRecordHostOlderThanDataRefusal } from "@/hooks/chats/use-host-refuses-epic-store";
+import {
+  readingOfDrawnChat,
+  useNoteChatTabReading,
+} from "@/stores/chats/chat-tab-reading";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useHostRecoversMissingFolders } from "@/hooks/workspace/use-host-recovers-missing-folders";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
@@ -915,7 +919,10 @@ import {
   type ChatTilePreContentFrame,
 } from "./chat-pre-content";
 import { useChatMovePreContentSession } from "./use-chat-move-pre-content-session";
-import { useChatTileLoadWait } from "./use-chat-tile-load-wait";
+import {
+  SubstitutedChatOccurrenceContext,
+  useChatTileLoadWait,
+} from "./use-chat-tile-load-wait";
 import { useChatOriginalComputerRetryAction } from "./use-chat-original-computer-retry";
 import {
   useChatRefusalUnsettled,
@@ -4062,6 +4069,26 @@ function typingStartsSandbox(input: {
   );
 }
 
+/** Notes for the tab this view fills, live or a copy's, what it has to read. */
+function useNoteDrawnChat(
+  instanceId: string,
+  drawn: {
+    readonly isCopy: boolean;
+    readonly hasMessages: boolean;
+    readonly holdsEdit: boolean;
+    readonly fatalClose: FatalErrorDetails | null;
+  },
+): void {
+  useNoteChatTabReading(
+    use(SubstitutedChatOccurrenceContext) ?? instanceId,
+    readingOfDrawnChat({
+      isCopy: drawn.isCopy,
+      holdsRowsOrEdit: drawn.hasMessages || drawn.holdsEdit,
+      fatalCode: drawn.fatalClose?.code ?? null,
+    }),
+  );
+}
+
 // Drawn neither when its task leaves nor when it returns: what must follow the
 // screen is in `ChatTileOnScreen` and in the small components that ask for it.
 const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
@@ -4084,6 +4111,12 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
   const { courierChat } = view;
   const oldHistory = useDrawnOldHistory(view.node.id, courierSkin);
   const hasMessages = courierHasMessages(view.messages, view.transcriptWindow);
+  useNoteDrawnChat(view.node.instanceId, {
+    isCopy: !props.isLiveSession,
+    hasMessages,
+    holdsEdit: view.holdsEdit,
+    fatalClose: view.fatalClose,
+  });
   // The tile's own owner: the live tile's tab names it, a published copy's
   // tile does, and its cloud row when it has one.
   const ownerUserId = chatTileOwnerUserId(props);
@@ -9557,6 +9590,8 @@ function useChatTileSessionViewModel(
     messages: pinnedTodoRenderState.messages,
     reactions: reactionsValue,
     sendOffReason: takesSends && !readsOnly ? sendOffReason : null,
+    holdsEdit:
+      uiState.inlineEdit !== null || uiState.editingQueueItemId !== null,
     pendingInlineEditMessageId: uiState.inlineEdit?.pendingMessageId ?? null,
     reopenedInlineEditTargetMessageId:
       uiState.inlineEdit?.pendingMessageId &&

@@ -6,6 +6,7 @@ import {
   fetchChatPublicationId,
   readChatPublicationAnswer,
 } from "@/lib/chats/chat-publication-answers";
+import { readEnvironmentArmChats } from "@/hooks/environment/use-environment-arms";
 import { readCachedCloudChatsForTask } from "@/lib/chats/chat-tab-ownership";
 import { cloudChatViewerIdSnapshot } from "@/lib/chats/cloud-chat-list-cache";
 import { isLocalHostBootingEntry } from "@/lib/host/transport-key";
@@ -26,6 +27,12 @@ export type ChatPublication =
   /** The cloud lists the chat and has no copy of it. */
   | { readonly kind: "none" }
   | { readonly kind: "unanswered" };
+
+/**
+ * Whether Traycer cloud lists a copy of a chat. `unknown` where no list this
+ * device holds has the chat.
+ */
+export type ListedCopy = "published" | "none" | "unknown";
 
 /** A chat known by its owner and the computer it lives on. */
 interface OwnedChat {
@@ -56,22 +63,42 @@ export function readChatPublication(chat: OwnedChat): ChatPublication {
       : null;
   if (answer !== null && answer !== chatId)
     return { kind: "known", chatId: answer };
+  const listed = listedCopyUnder(chat, chatId);
+  if (listed === "none") return { kind: "none" };
+  return answer === null && listed === "unknown"
+    ? UNANSWERED_PUBLICATION
+    : { kind: "known", chatId };
+}
+
+/** Whether Traycer cloud lists the copy `publication` names. */
+export function readListedCopy(
+  chat: OwnedChat,
+  publication: ChatPublication,
+): ListedCopy {
+  if (publication.kind === "known")
+    return listedCopyUnder(chat, publication.chatId);
+  return publication.kind === "none" ? "none" : "unknown";
+}
+
+function listedCopyUnder(chat: OwnedChat, publishedId: string): ListedCopy {
+  const { taskId, ownerUserId, hostId } = chat;
   const session = getOpenEpicRegistry().peek(taskId);
-  const listed = readCachedCloudChatsForTask(
+  const cached = readCachedCloudChatsForTask(
     queryClient,
     taskId,
     session === null ? null : getEpicSessionHandleHostId(session),
-  )?.find(
+  );
+  const listed = [
+    ...(cached ?? []),
+    ...readEnvironmentArmChats(taskId, ownerUserId),
+  ].find(
     (row) =>
-      row.identity.chatId === chatId &&
+      row.identity.chatId === publishedId &&
       row.identity.ownerUserId === ownerUserId &&
       row.ownerHostId === hostId,
   );
-  if (listed !== undefined)
-    return listed.headSha256 === null
-      ? { kind: "none" }
-      : { kind: "known", chatId };
-  return answer === null ? UNANSWERED_PUBLICATION : { kind: "known", chatId };
+  if (listed === undefined) return "unknown";
+  return listed.headSha256 === null ? "none" : "published";
 }
 
 /** Whether `chat`'s computer is connected and can be asked. */
