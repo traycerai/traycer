@@ -77,7 +77,11 @@ export function HistoryRow(props: {
           ) : null}
         </span>
         {pullRequest === null ? null : (
-          <span data-slot="row-controls" className="flex shrink-0">
+          <span
+            data-slot="row-controls"
+            // The same room for a heading in view as `RowOpener` leaves.
+            className="flex shrink-0 [&_button]:scroll-mt-14"
+          >
             <OpenPullRequest pullRequest={pullRequest} />
           </span>
         )}
