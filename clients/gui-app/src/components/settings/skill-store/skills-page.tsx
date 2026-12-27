@@ -789,30 +789,20 @@ type SkillShown = Extract<ShownOverList, { readonly kind: "skill" }>;
  * the change after it take its place; otherwise, or with none left, the review
  * closes.
  */
-function useReviewQueue(input: {
-  readonly rows: readonly WaitingRow[] | undefined;
-  readonly listStatus: SkillListsStatus;
-  readonly open: OpenOverList | null;
-  readonly shown: ShownOverList | null;
-  /** What closing the review leaves open. */
-  readonly onceClosed: OpenOverList | null;
-  readonly writing: boolean;
-}): {
+function useReviewQueue(
+  input: QueueNow & {
+    readonly shown: ShownOverList | null;
+    readonly writing: boolean;
+  },
+): {
   /**
    * What the list shows for the selection, or the review held for its
    * decision.
    */
   readonly shown: ShownOverList | null;
   readonly steps: ReviewSteps | null;
-  /**
-   * Where a decision that has just landed takes the review, what it came to,
-   * and whether the next one's window says so; null when none has.
-   */
-  readonly afterDecision: {
-    readonly opens: OpenOverList | null;
-    readonly said: string;
-    readonly inWindow: boolean;
-  } | null;
+  /** Null when no decision has just landed. */
+  readonly afterDecision: AfterDecision | null;
   readonly onDecided: (decision: Decision) => void;
 } {
   const { rows } = input;
@@ -832,16 +822,6 @@ function useReviewQueue(input: {
     review !== null &&
     rows !== undefined &&
     ((input.shown === null && held !== null) || isListed(review, rows));
-  const next =
-    decided === null
-      ? null
-      : (reviewAfterDecision(decided.review, input.listStatus, rows, through) ??
-        input.onceClosed);
-  // The bell or a chat's card can open another review meanwhile. That one stays.
-  const elsewhere =
-    decided !== null &&
-    input.open?.kind === "review" &&
-    input.open.skillId !== decided.review.skill.skillId;
   return {
     shown,
     steps: counted
@@ -851,16 +831,39 @@ function useReviewQueue(input: {
           through,
         )
       : null,
-    afterDecision:
-      decided === null
-        ? null
-        : {
-            opens: elsewhere ? input.open : next,
-            said: decided.said,
-            inWindow: !elsewhere && next?.kind === "review",
-          },
+    afterDecision: decided === null ? null : afterDecision(decided, input),
     onDecided: setDecided,
   };
+}
+
+/** What the queue goes on from. */
+interface QueueNow {
+  readonly rows: readonly WaitingRow[] | undefined;
+  readonly listStatus: SkillListsStatus;
+  readonly open: OpenOverList | null;
+  /** What closing the review leaves open. */
+  readonly onceClosed: OpenOverList | null;
+}
+
+/** Where a decision takes the review, what it came to, and whether the next one's window says so. */
+interface AfterDecision {
+  readonly opens: OpenOverList | null;
+  readonly said: string;
+  readonly inWindow: boolean;
+}
+
+function afterDecision(
+  { review, said }: Decision,
+  { rows, listStatus, open, onceClosed }: QueueNow,
+): AfterDecision {
+  const reviewed = open?.kind === "review" ? open : null;
+  // The bell or a chat's card can open another review meanwhile. That one stays.
+  if (reviewed !== null && reviewed.skillId !== review.skill.skillId)
+    return { opens: reviewed, said, inWindow: false };
+  const opens =
+    reviewAfterDecision(review, listStatus, rows, reviewed?.through ?? null) ??
+    onceClosed;
+  return { opens, said, inWindow: opens?.kind === "review" };
 }
 
 /**
