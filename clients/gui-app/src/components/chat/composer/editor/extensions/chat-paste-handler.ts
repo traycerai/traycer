@@ -575,13 +575,14 @@ function plainSlashFragment(fragment: Fragment, schema: Schema): Fragment {
   return Fragment.fromArray(nodes);
 }
 
-// ProseMirror's fallback also replaces the selection. Empty paragraphs alone
-// can be intentional, unless they are all that survived a rejected attachment.
+// A refused attachment can leave one empty wrapper. Two paragraphs still
+// carry a line break, even when both are empty.
 function isEmptyPaste(slice: Slice, removedAttachment: boolean): boolean {
   return (
     slice.content.size === 0 ||
     (removedAttachment &&
-      slice.content.content.every((node) => isNodeEmpty(node)))
+      slice.content.childCount === 1 &&
+      isNodeEmpty(slice.content.child(0)))
   );
 }
 

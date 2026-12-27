@@ -379,6 +379,18 @@ describe("composer rich clipboard paste", () => {
     }
   });
 
+  it("keeps a line break next to a picture the composer refuses", () => {
+    const editor = makeEditor(KNOWN_SLASH_NAMES);
+    editor.commands.setContent("abc");
+    editor.commands.setTextSelection({ from: 2, to: 3 });
+    const clip = clipboard();
+    clip.data.setData("text/html", '<p></p><p></p><img src="x.png">');
+    clip.send(editor, "paste");
+    expect(editor.state.doc.toString()).toBe(
+      'doc(paragraph("a"), paragraph("c"))',
+    );
+  });
+
   it("keeps the selection when Markdown parses to no content", () => {
     const editor = makeEditor(KNOWN_SLASH_NAMES);
     editor.commands.setContent("keep this draft");
