@@ -6514,6 +6514,49 @@ describe("useChatTimelineFollowLatch", () => {
     },
   );
 
+  describe.each([
+    { first: "report", distance: 4 },
+    { first: "maintenance", distance: 16 },
+  ])("first observed by $first", ({ first, distance }) => {
+    it.each(["touch", "wheel", "scrollbar", "key"])(
+      "keeps a %s move away that lands on the intermediate end during resize",
+      (input) => {
+        const { node, listRef, result, onFollowIntentChange } =
+          mountHeldFollowing();
+        fireNativeScroll(node);
+        if (input === "touch") {
+          fireTouch(node, "touchstart", 400);
+          fireTouch(node, "touchmove", 400 + distance);
+        } else if (input === "wheel") {
+          node.dispatchEvent(new WheelEvent("wheel", { deltaY: -distance }));
+        } else {
+          result.current.noteReaderGesture({
+            direction: input === "key" ? "away-from-end" : "indeterminate",
+            freezeInFlightScroll: true,
+            publishesReaderPosition: true,
+          });
+        }
+
+        // The viewport shrinks first, so the browser never clamps the offset.
+        shim.setGeometry(node, { clientHeight: 366 });
+        shim.setGeometry(node, {
+          scrollHeight: 1500 - distance,
+          scrollTop: 1000 - distance,
+        });
+        if (first === "maintenance") result.current.followEndIfPermitted();
+        fireNativeScroll(node);
+        if (input === "touch") fireTouch(node, "touchend", 400 + distance);
+        if (input === "scrollbar")
+          node.dispatchEvent(new PointerEvent("pointerup"));
+
+        shim.setGeometry(node, { scrollHeight: 1550 });
+        result.current.followEndIfPermitted();
+        expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
+        expect(listRef.scrollToEnd).not.toHaveBeenCalled();
+      },
+    );
+  });
+
   // N1 - a reader who really scrolled through the same unobserved window must
   // still be departed: absorption is refused whenever the observed offset
   // does not land exactly on the clamp `viewportResizeClamp` predicts, so a

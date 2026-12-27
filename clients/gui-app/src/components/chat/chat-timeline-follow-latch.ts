@@ -409,13 +409,20 @@ function scrollerMoveOf(event: Event): ChatTimelineScrollerMove | null {
 function viewportResizeClamp(
   reference: ChatTimelineScrollGeometry,
   geometry: ChatTimelineScrollGeometry,
+  arm: ArmedReaderDeparture,
+  touchMovingAway: boolean,
 ): number | null {
   const epsilon = CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX;
   const grew = geometry.clientHeight > reference.clientHeight + epsilon;
+  // If the pane shrank first there was no clamp. A drag can land on
+  // the same offset, so let the pending reader movement account for it.
   const shrankAtEnd =
     geometry.clientHeight < reference.clientHeight - epsilon &&
     geometry.scrollHeight < reference.scrollHeight &&
-    Math.abs(reference.scrollTop - maxScrollTop(reference)) <= epsilon;
+    Math.abs(reference.scrollTop - maxScrollTop(reference)) <= epsilon &&
+    !touchMovingAway &&
+    !armHoldsPressContact(arm) &&
+    !armAwaitsScrollAway(arm);
   if (!grew && !shrankAtEnd) return null;
   const end = grew
     ? reference.scrollHeight - geometry.clientHeight
@@ -3489,7 +3496,12 @@ export function useChatTimelineFollowLatch(
         readerEndCandidateRef.current = null;
         shortReaderGestureRef.current = readerGestureGenerationRef.current;
       }
-      const delta = viewportResizeClamp(reference, geometry);
+      const delta = viewportResizeClamp(
+        reference,
+        geometry,
+        armedReaderDepartureRef.current,
+        touchAwayFloorRef.current !== null,
+      );
       if (delta === null) return;
       accountReaderAnchorViewportClamp(
         readerAnchorTravelRef.current,
