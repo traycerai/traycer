@@ -17447,6 +17447,60 @@ describe("<ChatTile />", () => {
     expect(chatHarness.sent).toHaveLength(1);
   });
 
+  it("sends a later Enter after an unacknowledged initial handoff passes 30 seconds", async () => {
+    registerWaitingChatHandoff();
+    renderChatTile();
+    await advanceLegendListTime(0);
+    await waitFor(() => expect(chatHarness.sent).toHaveLength(1));
+    const earlier = chatHarness.sent[0];
+    if (earlier.kind !== "send") throw new Error("expected send frame");
+
+    await advanceLegendListTime(30_000);
+    act(() => {
+      useComposerDraftStore.getState().replaceDraft(
+        CHAT_ADDRESS,
+        {
+          type: "doc",
+          content: [
+            {
+              type: "paragraph",
+              content: [{ type: "text", text: "later text" }],
+            },
+          ],
+        },
+        null,
+      );
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("composer-editor").textContent).toContain(
+        "later text",
+      ),
+    );
+    fireEvent.keyDown(screen.getByTestId("composer-editor"), {
+      key: "Enter",
+      code: "Enter",
+    });
+    await waitFor(() => expect(chatHarness.sent).toHaveLength(2));
+    const later = chatHarness.sent[1];
+    if (later.kind !== "send") throw new Error("expected send frame");
+    expect(earlier.messageId).not.toBe(later.messageId);
+    expect(extractPlainTextFromComposerJSONContent(later.content)).toBe(
+      "later text",
+    );
+    expect(screen.getByText("later text")).toBeTruthy();
+    expect(
+      extractPlainTextFromComposerJSONContent(
+        readComposerDraftSnapshot(CHAT_ADDRESS).content,
+      ),
+    ).toBe("");
+    expect(
+      chatHarness.sent.filter(
+        (frame) =>
+          frame.kind === "send" && frame.messageId === earlier.messageId,
+      ),
+    ).toHaveLength(1);
+  });
+
   it("consumes an initial handoff after the send action is accepted", async () => {
     registerWaitingChatHandoff();
 
