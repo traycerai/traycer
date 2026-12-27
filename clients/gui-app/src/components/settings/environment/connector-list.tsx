@@ -334,7 +334,9 @@ export function YourConnectors(props: {
       {props.count === null ? null : (
         <ListHeading title={COPY.yours} count={props.count} />
       )}
-      <ul className="connected-services overflow-hidden rounded-lg border border-border/60 divide-y divide-border/60">
+      {/* When Settings shares the window with its sidebar, borrow the page
+          gutters so Edit and the menu still fit together under a bot. */}
+      <ul className="connected-services overflow-hidden rounded-lg border border-border/60 divide-y divide-border/60 max-sm:@max-[8rem]:-mx-4">
         {props.children}
       </ul>
     </div>

@@ -29,7 +29,10 @@ import {
 } from "@/stores/epics/artifact-index/pinned-artifact";
 import { epicIndexSelectionPositionKey } from "@traycer/protocol/host/epic/index-questions";
 import { isArtifactIndexRowSelected } from "@/stores/epics/artifact-index/artifact-index-selection";
-import { canonicalIndexLevelKey } from "@/stores/epics/artifact-index/artifact-index-store";
+import {
+  canonicalIndexLevelKey,
+  indexLevelOf,
+} from "@/stores/epics/artifact-index/artifact-index-store";
 import { pinnedPosition } from "@/stores/epics/artifact-index/index-write-overlay";
 import type { ArtifactIndexTreeRow } from "@/stores/epics/artifact-index/artifact-index-tree";
 import {
@@ -141,11 +144,27 @@ function IndexTreeViewport(props: {
   const report = use(FirstArtifactPageContext);
   useLayoutEffect(() => {
     if (report === null || window.start === window.end) return;
+    // An expanded child can exhaust its own watch retry while the root
+    // stays covered. Only levels needed for this page can release the chat.
+    let missing = false;
     for (let i = window.start; i < window.end; i++) {
       const row = tree.rowAt(i);
-      if (row === null || row.kind === "loading") return;
+      if (row === null) {
+        missing = true;
+        continue;
+      }
+      if (row.kind !== "loading") continue;
+      missing = true;
+      const coverage = indexLevelOf(
+        session.store.getState(),
+        row.level,
+      )?.coverage;
+      if (coverage?.state === "uncovered" && !coverage.acquiring) {
+        report(session, "unavailable");
+        return;
+      }
     }
-    report(session);
+    if (!missing) report(session, "presented");
   }, [report, session, tree, window]);
   const { reveal, restart } = useArtifactIndexReveal(
     session,

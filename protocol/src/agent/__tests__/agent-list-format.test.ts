@@ -2421,3 +2421,132 @@ describe("formatAgentListPage description token", () => {
     expect(last).toContain(LEGEND);
   });
 });
+
+describe("formatAgentListPage row kind token", () => {
+  const kindListing = response(
+    [
+      agent({ id: "bot" }),
+      agent({ id: "thread" }),
+      agent({ id: "worker" }),
+      agent({ id: "worker-unknown-parent" }),
+      agent({ id: "unknown" }),
+      agent({ id: "terminal", surface: "tui", harnessId: null }),
+    ],
+    "bot",
+  );
+  const kinds = new Map([
+    ["bot", { role: "bot" } as const],
+    ["thread", { role: "thread", of: null } as const],
+    ["worker", { role: "worker", of: "parent-7" } as const],
+    ["worker-unknown-parent", { role: "worker", of: null } as const],
+    ["unknown", { role: "unknown" } as const],
+    ["terminal", null],
+  ]);
+
+  function withKinds(
+    listing: ListAgentsResponse,
+    detail: "full" | "compact",
+    page: { offset: number; limit: number } | null,
+  ): string {
+    return formatAgentListPage(listing, {
+      detail,
+      page,
+      renderRowId: undefined,
+      rowDescription: undefined,
+      rowKind: (row) => kinds.get(row.id) ?? null,
+    });
+  }
+
+  it("prints each kind immediately after surface/harness in full and compact rows", () => {
+    for (const detail of ["full", "compact"] as const) {
+      const output = withKinds(kindListing, detail, null);
+      const full = detail === "full";
+      const suffix = full
+        ? " profile: unobservable mode: unobservable R/S activity: idle"
+        : " R/S";
+      expect(agentLine(output, "bot gui/claude")).toBe(
+        `bot gui/claude bot${suffix}`,
+      );
+      expect(agentLine(output, "thread gui/claude")).toBe(
+        `thread gui/claude thread@?${suffix}`,
+      );
+      expect(agentLine(output, "worker gui/claude")).toBe(
+        `worker gui/claude worker@parent-7${suffix}`,
+      );
+      expect(agentLine(output, "worker-unknown-parent gui/claude")).toBe(
+        `worker-unknown-parent gui/claude worker@?${suffix}`,
+      );
+      expect(agentLine(output, "unknown gui/claude")).toBe(
+        `unknown gui/claude unknown${suffix}`,
+      );
+      expect(agentLine(output, "terminal tui/-")).toBe(
+        `terminal tui/-${suffix}`,
+      );
+    }
+  });
+
+  it("leaves a row exactly unchanged when its kind callback returns null", () => {
+    const listing = response([agent({ id: "row" })], "row");
+    for (const detail of ["full", "compact"] as const) {
+      const plain = formatAgentListPage(listing, {
+        detail,
+        page: null,
+        renderRowId: undefined,
+        rowDescription: undefined,
+      });
+      const withoutKind = formatAgentListPage(listing, {
+        detail,
+        page: null,
+        renderRowId: undefined,
+        rowDescription: undefined,
+        rowKind: () => null,
+      });
+      expect(agentLine(withoutKind, "row gui/")).toBe(
+        agentLine(plain, "row gui/"),
+      );
+    }
+  });
+
+  it("keeps sections, connectors, page cuts and footer unchanged apart from row tokens", () => {
+    const listing = response(
+      [
+        agent({ id: "caller", isSelf: true }),
+        agent({ id: "child-a", parentId: "caller" }),
+        agent({ id: "child-b", parentId: "caller" }),
+        agent({ id: "other" }),
+      ],
+      "caller",
+    );
+    const stripKinds = (output: string): string =>
+      output.replace(
+        / (?:bot|thread@[^ ]+|worker@[^ ]+|unknown)(?= |\n|$)/g,
+        "",
+      );
+    const rowKinds = new Map([
+      ["caller", { role: "bot" } as const],
+      ["child-a", { role: "thread", of: "caller" } as const],
+      ["child-b", { role: "worker", of: "caller" } as const],
+      ["other", { role: "unknown" } as const],
+    ]);
+
+    for (const detail of ["full", "compact"] as const) {
+      for (const page of [null, { offset: 1, limit: 2 }]) {
+        const plain = formatAgentListPage(listing, {
+          detail,
+          page,
+          renderRowId: undefined,
+          rowDescription: undefined,
+        });
+        const printed = formatAgentListPage(listing, {
+          detail,
+          page,
+          renderRowId: undefined,
+          rowDescription: undefined,
+          rowKind: (row) => rowKinds.get(row.id) ?? null,
+        });
+        expect(printed).toContain("child-a gui/claude thread@caller");
+        expect(stripKinds(printed)).toBe(plain);
+      }
+    }
+  });
+});

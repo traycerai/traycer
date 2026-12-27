@@ -760,11 +760,11 @@ describe("HistoryMessageHits: where an opened hit lands", () => {
     expect(parkedTarget()).toEqual(replyTarget);
   });
 
-  it("lands a human message hit on its record", () => {
+  it("lands a hit with an unknown writer on its record", () => {
     testState.status = readyStatus([messageMatch("chat-1", 1)]);
 
     renderSection({});
-    fireEvent.click(screen.getByRole("button", { name: /^You,/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Message,/ }));
 
     expect(parkedTarget()).toEqual({
       kind: "message",

@@ -477,10 +477,10 @@ describe("the bots, threads and workers task window", () => {
         new DOMRect(820, 700, 180, 60),
       );
 
-      expect(noticeLift("bottom-right", 75)).toBe(108);
+      expect(noticeLift("bottom-right")).toBe(108);
       fireEvent.click(done);
       expect(onClose).toHaveBeenCalledTimes(1);
-      expect(noticeLift("bottom-right", 75)).toBeNull();
+      expect(noticeLift("bottom-right")).toBeNull();
     } finally {
       vi.unstubAllGlobals();
     }

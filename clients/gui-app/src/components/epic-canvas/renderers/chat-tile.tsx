@@ -491,6 +491,7 @@ import {
 } from "@/components/chat/segments/subagent-open-as-chat";
 import { useToolOpenStore } from "@/stores/chats/tool-open-store";
 import {
+  lastTurnPromisesContinuation,
   transcriptShowsSetupCard,
   transcriptShowsWorkingRow,
   useRenderedMessages,
@@ -525,6 +526,7 @@ import { noteShownTranscript } from "@/stores/chats/drawn-screen";
 import { canResumeTranscript } from "@/stores/chats/use-first-screen-loaded";
 import type { ViewOpening } from "@/stores/chats/opening-screen";
 import {
+  isFromTaskHost,
   sessionWithOpening,
   type ChatOpeningTranscript,
 } from "@/stores/chats/opening-transcript";
@@ -561,7 +563,10 @@ import {
   type ChatLocateRowArgs,
 } from "@/hooks/chats/use-chat-locate-row";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
-import type { ChatServingKey } from "@traycer-clients/shared/host-client/host-rpc-routing";
+import {
+  isMachineHostDirectoryEntry,
+  type ChatServingKey,
+} from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { describeCloudChatRefusal } from "@/lib/chats/cloud-chat-refusal";
 import { useHostBinding } from "@/lib/host";
 import {
@@ -3534,8 +3539,13 @@ function useComposerNavigationHighlight(): {
  */
 export function ChatTileSessionView(props: ChatTileSessionViewProps) {
   const tileChatKind = useChatTitleKind(props.node.id);
+  const fromTask = isFromTaskHost(
+    useMaybeOpenEpicHandle()?.hostId ?? null,
+    props.handle.servingHostId,
+  );
   const opencodeLine = useStore(props.handle.store, (s) => {
-    const chat = s.chat ?? s.openingTranscript?.chat ?? null;
+    const chat =
+      s.chat ?? (fromTask ? s.openingTranscript?.chat : null) ?? null;
     return chat === null ? null : chatOpencodeLine(chat);
   });
   const opencodeLineHeld = useStore(
@@ -3907,6 +3917,7 @@ function ChatTileTranscriptView(props: ChatTileSessionViewProps) {
   const wantedIndex = props.statedChatAwaited === true ? null : knownIndex;
   const carriedMove = props.carriedMoveTranscript;
   const openingText = useOpeningText({
+    tabId: props.viewTabId,
     handle: props.handle,
     hostId: useTabHostId(),
     tileInstanceId: props.node.instanceId,
@@ -7086,6 +7097,23 @@ function useChatTileSessionViewModel(
     state.restoringWithdrawnMessageId,
     state.restoringWithdrawnOrigin,
   ]);
+  // Focused can omit a whole settled turn. Only watch Detailed's index
+  // when that could leave a promise on screen. Never open it for this.
+  const focused = transcript.transcriptWindow.focused !== null;
+  const checkContinuation = useMemo(
+    () =>
+      focused &&
+      activeTurnId === null &&
+      lastTurnPromisesContinuation(transcript.messages),
+    [focused, activeTurnId, transcript.messages],
+  );
+  const detailedSkeleton = useStore(
+    handle.transcripts?.storeOf("detailed") ?? handle.store,
+    (session) =>
+      checkContinuation && session.transcriptWindow.focused === null
+        ? session.transcriptWindow.skeleton
+        : undefined,
+  );
   const liveAssistantMessage = useFocusedLiveMessage(
     transcript.liveAssistantMessage,
     props.courierSkin,
@@ -7097,6 +7125,12 @@ function useChatTileSessionViewModel(
       // Published in the same `set` as `messages`, so the rows and what they
       // render WITH can never be a frame apart - see `row-context.ts`.
       rowContext: transcript.transcriptRowContext,
+      skeleton: transcript.transcriptWindow.skeleton,
+      latestForkable: checkContinuation
+        ? (transcript.transcriptDerived?.latestForkableAssistantMessageId ??
+          null)
+        : null,
+      detailedSkeleton,
       setupCardWindows,
       pendingUserMessages,
       reconnectOrder: props.evictedSend?.reconnectOrder,
@@ -7138,7 +7172,14 @@ function useChatTileSessionViewModel(
     renderedDisplayContext,
   );
   const chatSettingsSeed = state.chat?.settings ?? null;
+  const computer = useHostDirectoryEntry(chatHostId);
   const modelScope = useChatModelScope({
+    personalComputer:
+      computer !== null &&
+      isMachineHostDirectoryEntry(computer) &&
+      computer.owner?.kind === "user" &&
+      computer.owner.id === currentUserId,
+    online: state.connectionStatus === "open",
     current: state.currentComposerSettings,
     stillAuthorized: useCallback(() => {
       const live = handle.store.getState();
@@ -9465,11 +9506,22 @@ function useChatTileSessionViewModel(
       : null,
     "live",
   );
+  const showingCopy = isCopy || isPoolAtRest;
+  // If the host sets the chat aside, keep the space the copy had already
+  // reserved. A chat that opened set aside has no composer to make room for.
+  const copyWithInput = showingCopy && !inputClosed;
+  const showedCopyWithInput = useShownOnce(copyWithInput);
+  const reserveComposer =
+    (copyWithInput ||
+      (showedCopyWithInput && readOnlyReason === "set-aside")) &&
+    (qualifiedRecord?.ownedByViewer === true ||
+      (currentUserId !== null && sourceOwnerUserId === currentUserId));
   const lowerAccess = useMemo(
     () => ({
       ownerHostId: props.ownerHostId,
       ownerUserId: sourceOwnerUserId,
-      isCopy: isCopy || isPoolAtRest,
+      isCopy: showingCopy,
+      reserveComposer,
       awayDraft,
       isViewer: readsOnly,
       sandboxesReadOnly,
@@ -9485,8 +9537,8 @@ function useChatTileSessionViewModel(
         !sendingPausedForAccess && (captureConnection || evictedSend?.parks),
     }),
     [
-      isCopy,
-      isPoolAtRest,
+      showingCopy,
+      reserveComposer,
       awayDraft,
       readsOnly,
       sandboxesReadOnly,

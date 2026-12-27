@@ -412,6 +412,11 @@ for (const line of ["legacy", "windowed"] as const) {
         for (let frame = 0; frame < 2; frame++) {
           await pending.evaluate((input) => input.grow());
           await page.waitForFunction((input) => input.grew(), pending);
+          // Only this wheel lands on the intermediate end. A taller DOM
+          // alone doesn't mean Chrome has painted that scroll range yet.
+          if (frame === 0 && timing === "on both sides of the native scroll") {
+            await nextFrames(page, 2);
+          }
         }
         await pending.evaluate((input) => input.deliver());
         if (timing === "before input") {

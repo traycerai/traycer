@@ -97,23 +97,26 @@ function openedAt(
 }
 
 describe("ChatStreamClient text before the first snapshot", () => {
-  it("asks for it on every subscribe that finds the chat without its text", () => {
-    const chat = { empty: true };
-    const { client, subscribe } = openedAt(
-      V175,
-      {
-        wanted: () => chat.empty,
-        onFrame: () => undefined,
-        onState: () => undefined,
-      },
-      {},
-    );
+  it.each([75, 76, 77])(
+    "asks a 1.%i computer on every subscribe that finds the chat without its text",
+    (minor) => {
+      const chat = { empty: true };
+      const { client, subscribe } = openedAt(
+        { major: 1, minor },
+        {
+          wanted: () => chat.empty,
+          onFrame: () => undefined,
+          onState: () => undefined,
+        },
+        {},
+      );
 
-    expect(subscribe()).toMatchObject({ openingTranscript: true });
-    chat.empty = false;
-    expect(subscribe()).not.toHaveProperty("openingTranscript");
-    client.close();
-  });
+      expect(subscribe()).toMatchObject({ openingTranscript: true });
+      chat.empty = false;
+      expect(subscribe()).not.toHaveProperty("openingTranscript");
+      client.close();
+    },
+  );
 
   it.each([
     [
