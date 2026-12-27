@@ -94,17 +94,21 @@ async function startSampling(
 }
 
 async function streamUntilGrowth(page: Page): Promise<void> {
-  const before = await page
-    .locator(SCROLL)
-    .evaluate((node) => node.scrollHeight);
+  // Older rows can finish loading above a newly focused card while the
+  // first paragraph is still in flight. Only growth below it tests the hold.
+  const heightBelow = (): Promise<number> =>
+    page.locator(SCROLL).evaluate((node) => {
+      const card = document.activeElement?.closest("[data-request-card]");
+      if (!card || !node.contains(card)) return node.scrollHeight;
+      const bottom =
+        card.getBoundingClientRect().bottom - node.getBoundingClientRect().top;
+      return node.scrollHeight - node.scrollTop - bottom;
+    });
+  const before = await heightBelow();
   await page.evaluate(() => window.__chatScrollProbe.startParagraphStream(18));
-  await page.waitForFunction(
-    ({ selector, beforeHeight }) => {
-      const node = document.querySelector<HTMLElement>(selector);
-      return node !== null && node.scrollHeight > beforeHeight + 80;
-    },
-    { selector: SCROLL, beforeHeight: before },
-  );
+  await expect
+    .poll(heightBelow, { intervals: [16, 32, 64] })
+    .toBeGreaterThan(before + 80);
 }
 
 async function stopStream(page: Page): Promise<void> {

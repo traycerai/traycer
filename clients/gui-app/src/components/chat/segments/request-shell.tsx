@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from "react";
+import { useId, useState, type ReactNode, type Ref } from "react";
 import {
   ArrowDown,
   ChevronDown,
@@ -153,7 +153,11 @@ export interface RequestSettledHead {
  * the same body and footer, read-only. The body's parts are
  * {@link RequestAsk}, {@link RequestCommand} and {@link RequestWhy}.
  */
-export function RequestShell(props: {
+export function RequestShell({
+  ref,
+  ...props
+}: {
+  readonly ref?: Ref<HTMLElement>;
   /**
    * Drawn without "Needs you": a proposal whose decision the viewer cannot
    * read, or a request that was answered and stays open.
@@ -180,6 +184,7 @@ export function RequestShell(props: {
   }
   return (
     <section
+      ref={ref}
       aria-label={props.label}
       data-find-skip={props.find === null ? "" : undefined}
       data-request-card=""

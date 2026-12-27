@@ -1376,7 +1376,7 @@ function focusedField(typed: TypedField | null): HTMLElement | null {
 }
 
 /** Whether content came in below a field the person is typing in, which
- *  going to the end would carry away: the field is on screen. */
+ *  going to the end would carry away. */
 function endLeavesTypedField(
   typed: TypedField,
   field: HTMLElement,
@@ -1386,8 +1386,11 @@ function endLeavesTypedField(
   const box = field.getBoundingClientRect();
   const top = node.getBoundingClientRect().top + node.clientTop;
   return (
-    box.bottom > top &&
-    box.top < top + node.clientHeight &&
+    // On a phone the card can be the only visible content. Older rows
+    // measuring above it can move it outside the view in the same frame
+    // that the first reply grows below it. Keep that editor anchored too.
+    ((box.bottom > top && box.top < top + node.clientHeight) ||
+      field.closest("[data-mobile-question-editing-card]") !== null) &&
     contentBelowField(field, node, end) >
       typed.contentBelowPx + CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX
   );

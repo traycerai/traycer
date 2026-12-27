@@ -16,6 +16,7 @@ import { useInterviewOptionDetailsDisclosure } from "@/components/chat/segments/
 import { questionAllowsCustomAnswer } from "@/components/chat/segments/interview-custom-answer";
 import { ChatLoadAutofocusContext } from "@/components/chat/chat-load-focus-hold";
 import { usePaneActivationFocusIntent } from "@/components/epic-canvas/pane-activation";
+import { hasMobileQuestionEditingCard } from "@/hooks/ui/use-mobile-question-editing";
 import { isMobileApp } from "@/lib/mobile-app";
 import { focusAnswerOnFramePress } from "../answer-frame-press";
 import { cn } from "@/lib/utils";
@@ -101,7 +102,15 @@ export function QuestionPage(props: QuestionPageProps) {
   const loadAutofocus = use(ChatLoadAutofocusContext);
   const focusFieldIfActive = useCallback(
     (node: HTMLInputElement | HTMLTextAreaElement | null) => {
-      if (!focusActive || disabled || node === null || isMobileApp()) return;
+      if (!focusActive || disabled || node === null) return;
+      if (
+        isMobileApp() &&
+        !hasMobileQuestionEditingCard(
+          node.closest('[data-testid="interview-card"]'),
+        )
+      ) {
+        return;
+      }
       // Decided at scheduling as well as before the focus: a key pressed in
       // between releases the hold, and must not let this load's focus land.
       if (paneActivationFocusIntent.shouldYieldAutoFocus()) return;
@@ -144,6 +153,7 @@ export function QuestionPage(props: QuestionPageProps) {
         rows={2}
         aria-label="Interview answer"
         disabled={disabled}
+        data-question-answer-input="interview"
       />
     );
   }
@@ -226,6 +236,7 @@ export function OtherRow(props: OtherRowProps) {
           rows={1}
           className="field-sizing-content max-h-[3lh] min-w-0 flex-1 resize-none overflow-y-auto bg-transparent text-ui-sm text-foreground outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-60"
           disabled={disabled}
+          data-question-answer-input="interview"
         />
       </OtherAnswerFrame>
     );

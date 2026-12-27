@@ -237,6 +237,10 @@ import {
 import type { NextStepActionHandler } from "@/components/chat/segments/next-steps-action-group";
 import { useAnimationFrameThrottle } from "@/hooks/use-animation-frame-throttle";
 import {
+  useMobileTranscriptQuestionEditing,
+  useMobileTranscriptQuestionView,
+} from "@/hooks/ui/use-mobile-question-editing";
+import {
   isUnreadLineSeen,
   lineStandsAtReply,
   loadedReplyBlockId,
@@ -3943,7 +3947,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     ],
   );
   const chatTimelineRef = useRef<LegendListRef | null>(null);
-  const endInset = composerOverlayHeight;
+  const activeTranscriptQuestion = useMobileTranscriptQuestionEditing(
+    instanceId,
+    taskId,
+  );
+  const endInset =
+    activeTranscriptQuestion !== null ? 0 : composerOverlayHeight;
   const committedEndInsetRef = useRef(endInset);
   useLayoutEffect(() => {
     committedEndInsetRef.current = endInset;
@@ -4862,6 +4871,15 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // The one ref every imperative callback reads/writes synchronously;
   // `scrollMode` below is purely a render-time mirror of it.
   const isAtEndRef = useRef(initialIsAtEnd);
+  const getTimelineScroller = useCallback(
+    () => chatTimelineRef.current?.getScrollableNode() ?? null,
+    [],
+  );
+  useMobileTranscriptQuestionView({
+    session: activeTranscriptQuestion,
+    getScroller: getTimelineScroller,
+    isFollowingEndRef: isAtEndRef,
+  });
   // A generation bump marks any in-flight settle/navigation loop (explicit
   // navigation, restoration convergence) superseded - decoupled from follow
   // ownership, which no longer exists as a separate concept.

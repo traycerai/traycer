@@ -24,6 +24,7 @@ import {
 import { interviewChoiceModeHint } from "./interview-choice-mode";
 import { QuestionPage } from "./question-page";
 import { QUESTION_TRANSITION, useInterviewCard } from "./use-interview-card";
+import { useMobileQuestionCardCleanup } from "@/hooks/ui/use-mobile-question-editing";
 import { cn } from "@/lib/utils";
 
 interface PendingInterviewCardProps {
@@ -114,6 +115,10 @@ export function PendingInterviewCard(props: PendingInterviewCardProps) {
     props.highlightGeneration ?? 0,
     containerRef,
   );
+  useMobileQuestionCardCleanup(
+    containerRef,
+    !props.isBusy && props.onSubmit !== null,
+  );
   // The scroll container below outlives the question inside it, so an offset
   // left by a long question would open the next one below its header.
   const questionScrollRef = useRef<HTMLDivElement | null>(null);
@@ -159,6 +164,7 @@ export function PendingInterviewCard(props: PendingInterviewCardProps) {
         // and scrolls while the pager and Skip/Submit row below stay put.
         <div
           ref={questionScrollRef}
+          data-interview-scroll=""
           data-native-scrollbar="true"
           className="min-h-0 max-h-[min(55dvh,36rem)] overflow-y-auto overscroll-contain"
         >
