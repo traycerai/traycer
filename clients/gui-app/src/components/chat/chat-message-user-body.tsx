@@ -674,10 +674,12 @@ function ExternalMessageHead(props: {
   );
   if (isReference)
     return (
-      <>
-        <span className="min-w-0 truncate">{writer}</span>
-        <span className="shrink-0 whitespace-pre">{place}</span>
-      </>
+      <span className="min-w-0 truncate">
+        <span className="inline-flex max-w-full align-bottom">
+          <span className="min-w-0 truncate">{writer}</span>
+          <span className="shrink-0 whitespace-pre">{place}</span>
+        </span>
+      </span>
     );
   if (number === null)
     return (
