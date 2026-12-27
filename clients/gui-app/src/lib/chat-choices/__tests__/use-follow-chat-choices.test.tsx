@@ -13,6 +13,7 @@ import { useChatChoicesStore } from "@/lib/chat-choices/chat-choices-store";
 import { useFollowChatChoices } from "@/lib/chat-choices/use-follow-chat-choices";
 
 interface StreamBinding {
+  readonly transportKey: string;
   readonly client: {
     subscribeAvailabilityRecovered(
       listener: (kind: "reconnect") => void,
@@ -72,6 +73,7 @@ function wrapper(
 function makeBinding(): { readonly binding: StreamBinding; reconnect(): void } {
   let listener: ((kind: "reconnect") => void) | null = null;
   const binding: StreamBinding = {
+    transportKey: "hook-binding",
     client: {
       subscribeAvailabilityRecovered: (next) => {
         listener = next;

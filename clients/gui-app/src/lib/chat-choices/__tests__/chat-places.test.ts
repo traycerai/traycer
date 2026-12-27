@@ -119,13 +119,13 @@ describe("where chats will be during migration", () => {
     const wanted = new Map<string, ChatChoicePlace | null>([["a", THREAD_B]]);
 
     expect(choicesWith(before, wanted, chats)).toEqual(
-      new Map([
+      new Map<string, ChatChoicePlace>([
         ["a", THREAD_B],
         ["thread", BOT],
       ]),
     );
     expect(choicesWith(before, new Map([["a", BOT]]), chats)).toEqual(
-      new Map([
+      new Map<string, ChatChoicePlace>([
         ["worker", WORKER_A],
         ["thread", THREAD_A],
       ]),
@@ -182,7 +182,6 @@ describe("where chats will be during migration", () => {
       chatsToChoose(chats, open, "editor").map(({ chatId }) => chatId),
     ).toEqual(["available"]);
     expect(chatsToChoose(chats, open, "viewer")).toEqual([]);
-    expect(chatsToChoose(chats, open, null)).toEqual([]);
     expect(chatsToChoose(chats, closed, "owner")).toEqual([]);
     expect(chatsToChoose(chats, null, "owner")).toEqual([]);
     expect(

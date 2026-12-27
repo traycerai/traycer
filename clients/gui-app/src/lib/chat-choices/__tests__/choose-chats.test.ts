@@ -368,10 +368,10 @@ describe("one list and one request for each task and computer", () => {
 
     await chooseChats(rig.way, BOTS, ["a"], BOT);
     expect(rig.requests).toEqual([]);
-    expect(
-      state(rig.way.epicId).newest?.kind === "choices" &&
-        state(rig.way.epicId).newest.choices,
-    ).toHaveLength(100);
+    const newest = state(rig.way.epicId).newest;
+    expect(newest?.kind === "choices" ? newest.choices : null).toHaveLength(
+      100,
+    );
     expect(state(rig.way.epicId).notChosen.get("a")?.cause.reason).toBe(
       "too-many",
     );
@@ -434,4 +434,93 @@ describe("one list and one request for each task and computer", () => {
     rig.reconnect();
     expect(rig.requests).toHaveLength(1);
   });
+  it("lets each queued press keep its own thirty-second deadline and reads before the next save", async () => {
+    const rig = makeRig("choices-queued-deadline");
+    seed(rig.way.epicId, "r0", []);
+    rig.connect();
+    vi.useFakeTimers();
+    const first = chooseChats(rig.way, BOTS, ["a"], BOT);
+    await vi.waitFor(() => expect(rig.requests).toHaveLength(1));
+    await vi.advanceTimersByTimeAsync(3_000);
+    const second = chooseChats(rig.way, BOTS, ["b"], BOT);
+    await vi.advanceTimersByTimeAsync(27_000);
+    await first;
+    await vi.waitFor(() => expect(rig.requests).toHaveLength(2));
+    expect(rig.requests[1]).toEqual({ kind: "read", epicId: rig.way.epicId });
+    rig.respond(1, choicesAnswer("r1", [], true));
+    await vi.waitFor(() => expect(rig.requests).toHaveLength(3));
+    expect(rig.requests[2]).toEqual({
+      kind: "save",
+      epicId: rig.way.epicId,
+      mark: "r1",
+      choices: [{ chatId: "b", place: BOT }],
+    });
+    rig.respond(
+      2,
+      choicesAnswer(
+        "r2",
+        [{ chatId: "b", place: BOT, parentChatId: null, status: "waiting" }],
+        true,
+      ),
+    );
+    await second;
+  });
+
+  it.each(["choice", "takeback", "undo"] as const)(
+    "retries the exact save until the task closes for a late %s",
+    async (action) => {
+      const rig = makeRig(`choices-late-close-${action}`);
+      seed(rig.way.epicId, "r0", [
+        { chatId: "a", place: BOT, parentChatId: null, status: "waiting" },
+      ]);
+      if (action === "undo") {
+        changeTaskChoices(
+          taskChoicesKey(PERSON_ID, rig.way.epicId, HOST_ID),
+          () => ({
+            last: {
+              chatIds: ["a"],
+              changes: new Map([["a", { before: null, after: BOT }]]),
+            },
+          }),
+        );
+      }
+      rig.connect();
+      vi.useFakeTimers();
+      const press =
+        action === "undo"
+          ? undoLastPress(rig.way, BOTS)
+          : chooseChats(
+              rig.way,
+              BOTS,
+              ["a"],
+              action === "takeback" ? null : { kind: "thread", botChatId: "b" },
+            );
+      await vi.waitFor(() => expect(rig.requests).toHaveLength(1));
+      rig.fail(0);
+      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.waitFor(() => expect(rig.requests).toHaveLength(2));
+      rig.fail(1);
+      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.waitFor(() => expect(rig.requests).toHaveLength(3));
+      expect(rig.requests[1]).toEqual(rig.requests[0]);
+      expect(rig.requests[2]).toEqual(rig.requests[0]);
+      rig.respond(
+        2,
+        choicesAnswer(
+          "closed",
+          [{ chatId: "a", place: BOT, parentChatId: null, status: "waiting" }],
+          false,
+        ),
+      );
+      await press;
+      expect(state(rig.way.epicId).onTheWay.size).toBe(0);
+      if (action === "choice") {
+        expect(state(rig.way.epicId).notChosen.get("a")?.cause.reason).toBe(
+          CAME_LATE,
+        );
+      } else {
+        expect(state(rig.way.epicId).notChosen.has("a")).toBe(false);
+      }
+    },
+  );
 });
