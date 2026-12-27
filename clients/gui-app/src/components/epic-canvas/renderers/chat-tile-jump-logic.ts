@@ -1,3 +1,11 @@
+import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
+import {
+  projectCourierTranscript,
+  type CourierTranscriptInput,
+} from "@/components/courier/courier-transcript-projection";
+import { foldHoldsRowId, oldHistoryCut } from "@/lib/chat/old-history-cut";
+import { personReactionOfRow } from "@/lib/chat/person-reaction-rows";
+import { isTransientLiveAssistantMessageId } from "@/lib/chat/transient-live-assistant-message-id";
 import { connectorHeaderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import { personMessageOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import { chatTranscriptEventRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
@@ -23,6 +31,8 @@ import { requestStampOf } from "@/components/chat/segments/request-answer-links"
 import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
 import { visibleComposerApprovals } from "@/components/epic-canvas/renderers/chat-approval-visibility";
 import {
+  focusedIndexLeavesOut,
+  skeletonOrdinalByRowId,
   unhydratedRowCount,
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
@@ -210,11 +220,63 @@ export function messageJumpRowId(input: {
   return landed?.rowId ?? null;
 }
 
+/** A cold or missing message alone is no reason to change the reader's
+ * view. Only a row known to exist and omitted from Focused needs Detailed. */
+export function detailedMessageRow(
+  input: CourierTranscriptInput & {
+    readonly focused: boolean;
+    readonly target: ChatTranscriptJumpTarget;
+    readonly landing: LocatedRow | null;
+    readonly oldHistory: ChatOldHistory | null;
+    readonly transcriptWindow: TranscriptWindow | null;
+    readonly located: ChatLocateRowAnswer;
+  },
+): string | null {
+  const { target, located, messages, transcriptWindow, oldHistory } = input;
+  if (!input.focused || target.kind !== "message") return null;
+  const history = { oldHistory, messages, window: transcriptWindow };
+  const cut = oldHistoryCut(history);
+  if (cut?.kind === "whole") return null;
+  if (located.status === "hidden") return located.row.rowId;
+  const found = located.status === "found" ? located.row : null;
+  const rowId = input.landing?.rowId ?? found?.rowId ?? target.messageId;
+  if (cut?.kind === "fold" && foldHoldsRowId({ ...history, cut }, rowId))
+    return null;
+
+  return omittedMessageRow(input, rowId);
+}
+
+function omittedMessageRow(
+  input: CourierTranscriptInput & {
+    readonly transcriptWindow: TranscriptWindow | null;
+  },
+  rowId: string,
+): string | null {
+  // A worker exchange can be indexed without its body ever loading here.
+  const window = input.transcriptWindow;
+  if (window?.focused) {
+    const ordinal = skeletonOrdinalByRowId(window.skeleton).get(rowId);
+    const entry = ordinal === undefined ? undefined : window.skeleton[ordinal];
+    if (entry && focusedIndexLeavesOut(entry, input.exchangePeers))
+      return rowId;
+  }
+  const row = input.messages.find((message) => message.id === rowId);
+  if (
+    !row ||
+    personReactionOfRow(row) !== null ||
+    (row.persistentMessageId !== null &&
+      isTransientLiveAssistantMessageId(row.persistentMessageId))
+  )
+    return null;
+  return projectCourierTranscript(input).some((message) => message.id === rowId)
+    ? null
+    : rowId;
+}
+
 /**
  * The host's answer as somewhere to land, or `null` while its row is still to
- * be loaded. A row Focused hides is never loaded and is landed on as it is: the
- * list has no such row, so it leaves the viewport where it stands and keeps the
- * request for the other view.
+ * be loaded. A row Focused omits never loads there. Its id lets the Detailed
+ * list pick up the landing when the view switches.
  */
 export function locatedLanding(
   located: ChatLocateRowAnswer,

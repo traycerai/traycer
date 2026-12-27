@@ -232,6 +232,7 @@ function PickBot(props: {
   return (
     <ServiceBotList
       service="Jira"
+      editableOrder={editable.data}
       bots={bots.map((bot) => {
         const stands = jiraAppOnItsWay(bot.jiraApp);
         return {

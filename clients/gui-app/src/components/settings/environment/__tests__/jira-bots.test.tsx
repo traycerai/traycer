@@ -73,6 +73,39 @@ describe("Atlassian where no bot can be in Jira under its own name", () => {
 });
 
 describe("Atlassian with no bot in Jira yet", () => {
+  it("offers Jira bots in the editable list’s order even if Jira returned them backwards", async () => {
+    const world = new JiraAppWorld();
+    const page = await mountAtlassian({
+      row: { jiraBots: NO_BOTS, tools: "disconnected", shared: "none" },
+      world,
+      role: "editor",
+    });
+    const bots = world.bots.map(
+      ({ taskId, botOwnerKey, botChatId, title }) => ({
+        taskId,
+        botOwnerKey,
+        botChatId,
+        title,
+        taskTitle: "On call",
+      }),
+    );
+    world.bots.reverse();
+    const send = page.client.send.bind(page.client);
+    vi.spyOn(page.client, "send").mockImplementation((request, origin) =>
+      request.op === "bots.list"
+        ? Promise.resolve({ kind: "ok", answer: { op: request.op, bots } })
+        : send(request, origin),
+    );
+    pressTile();
+    const dialog = await screen.findByRole("dialog", { name: PICKER });
+    await within(dialog).findAllByText("On call");
+    expect(
+      within(dialog)
+        .getAllByRole("button", { name: /^Add .* to Jira$/ })
+        .map((button) => button.getAttribute("aria-label")),
+    ).toEqual(["Add Reviewer to Jira", "Add Triage to Jira"]);
+  });
+
   it("asks which bot, adds it in the same window and closes once it is connected", async () => {
     const world = new JiraAppWorld();
     const page = await mountAtlassian({

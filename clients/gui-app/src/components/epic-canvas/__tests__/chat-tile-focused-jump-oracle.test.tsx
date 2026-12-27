@@ -13,7 +13,10 @@ import {
   setLegendListScrollContainerScrollHeightOverride,
   settleLegendList,
 } from "@/components/chat/__tests__/legend-list-test-environment";
-import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
+import {
+  readCourierDetailedView,
+  setCourierDetailedView,
+} from "@/stores/courier/courier-detailed-view-store";
 import { useToolOpenStore } from "@/stores/chats/tool-open-store";
 import { evictChatTabStateForEpic } from "@/stores/chats/chat-tab-state-cache";
 import {
@@ -94,6 +97,7 @@ describe("a jump in the Focused view", () => {
     jumpTo({ kind: "message", messageId: "message-person" });
     await settleLegendList();
 
+    expect(readCourierDetailedView(CHAT_ARTIFACT.id, "new")).toBe(false);
     expectLandedOn("message-person");
     expect(highlighted()).toBe(1);
     expect(await afterNewMessages(messages)).toBe("in place");
@@ -134,38 +138,33 @@ describe("a jump in the Focused view", () => {
     expect(highlighted()).toBe(1);
   });
 
-  it("lands nowhere on a turn the view hides, keeps following, and lands it in Detailed", async () => {
+  it("keeps Focused when a message has not arrived", async () => {
+    await openFocused(personTurns());
+    jumpTo({ kind: "message", messageId: "message-not-here" });
+    await settleLegendList();
+    expect(readCourierDetailedView(CHAT_ARTIFACT.id, "new")).toBe(false);
+  });
+
+  it("opens Detailed to land on a message Focused omits", async () => {
     const messages = around(silentTurn());
     await openFocused(messages);
-    const before = scrollTop();
 
     jumpTo({ kind: "message", messageId: "message-silent" });
     await settleLegendList();
 
-    expect(mountedRow("assistant:turn-message-silent")).toBeNull();
-    expect(scrollTop()).toBe(before);
-    expect(highlighted()).toBe(0);
-    expect(await afterNewMessages(messages)).toBe("the end");
-
-    await showDetailed();
+    expect(readCourierDetailedView(CHAT_ARTIFACT.id, "new")).toBe(true);
     expectLandedOn("assistant:turn-message-silent");
     expect(highlighted()).toBe(1);
   });
 
-  it("lands a message jump nowhere when the record's last row is hidden, though an earlier row is listed", async () => {
+  it("opens Detailed for a hidden last row even when an earlier slice is visible", async () => {
     const messages = around(steeredTurn());
     await openFocused(messages);
-    const before = scrollTop();
 
     jumpTo({ kind: "message", messageId: "message-steered" });
     await settleLegendList();
 
-    expect(scrollTop()).toBe(before);
-    expect(highlighted()).toBe(0);
-    expect(await afterNewMessages(messages)).toBe("the end");
-
-    // The Detailed view lands it on the record's last row, not the earlier one.
-    await showDetailed();
+    expect(readCourierDetailedView(CHAT_ARTIFACT.id, "new")).toBe(true);
     expectLandedOn("assistant:turn-message-steered:part:1");
     expect(highlighted()).toBe(1);
   });
