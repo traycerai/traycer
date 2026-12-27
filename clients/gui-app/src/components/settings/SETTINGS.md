@@ -5294,10 +5294,9 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     this page, and lives in the chat rather than in Settings
     (`chat/segments/approval-card-disclosure.ts`, rendered by
     `composer-slot-approval-queue.tsx`). The host's `auto: …` reason is not
-    printed; the card says it in a human sentence instead. There are three
-    sentences, because
-    the constants describe three situations and one sentence is false for two
-    of them:
+    printed; the card says it in a human sentence instead. Each
+    situation the constants describe has its own sentence, because one sentence
+    is false for most of them:
     - **did not run** (`auto: no judge configured`, `auto: judge unavailable
 (…)`, `auto: judge failed`): `judgeCouldNotRunSentence` says "The judge
       couldn't run." or, when the machine string carries a cause in its
@@ -5308,6 +5307,9 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
       verdict, so it's asking you instead."
     - **ran out of time** (`auto: judge timed out`, `auto: judge exceeded <n>
 min`): "The judge didn't finish in time, so it's asking you instead."
+    - **blocked under a team's policy** (`auto: blocked under the team's
+policy`, on a team's computer): "Blocked under the team's policy, so it's
+      asking you instead."
 
     The second family is the one a single sentence got wrong: the judge's own
     reasoning about the action sits directly above that line. The wire carries
