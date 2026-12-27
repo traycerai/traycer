@@ -240,7 +240,10 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
   });
 
   /** The answer to a decision that comes too late: somebody replaced the change that waited. */
-  function replacedMeanwhile(shell: SkillStoreShell, skillId: string): ShellAnswer {
+  function replacedMeanwhile(
+    shell: SkillStoreShell,
+    skillId: string,
+  ): ShellAnswer {
     shell.skills = shell.skills.map((skill) =>
       skill.skillId === skillId
         ? {
