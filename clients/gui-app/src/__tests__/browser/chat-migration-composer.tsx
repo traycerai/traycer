@@ -18,7 +18,7 @@ import {
 } from "@traycer/protocol/host/agent/gui/unary-schemas";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import type { Message } from "@traycer/protocol/persistence/epic/schemas";
+import { QUESTION } from "./chat-interview-fixture";
 import type {
   ChatAccessVerdict,
   ChatPublicationFact,
@@ -105,60 +105,6 @@ const sentFrames: string[] = [];
 /** When the transcript's message was written. */
 const SENT_AT = Date.UTC(2026, 11, 4, 9, 30);
 let stream: ChatStreamCallbacks | null = null;
-
-const QUESTION: Message = {
-  role: "assistant",
-  messageId: "message-question",
-  startedAt: 2,
-  sender: {
-    type: "agent",
-    harnessId: "claude",
-    agentId: "claude",
-    displayName: "Claude",
-    reply: { expectsReply: false },
-    inReplyTo: null,
-  },
-  blocks: [
-    {
-      type: "interview",
-      blockId: "question-1",
-      status: "streaming",
-      timestamp: 3,
-      toolName: "AskUserQuestion",
-      title: "Need input",
-      description: "One decision is required.",
-      questions: [
-        {
-          questionId: null,
-          question: "Which branch should the release go from?",
-          header: null,
-          options: [
-            { label: "main", description: null, preview: null },
-            { label: "development", description: null, preview: null },
-          ],
-          multiSelect: false,
-          allowsCustomAnswer: null,
-        },
-      ],
-      answers: [],
-      error: null,
-      metadata: null,
-      outcome: null,
-      draftAnswers: [],
-      settlement: null,
-      diagnostics: [],
-      delivery: null,
-      settlementExtensions: {},
-    },
-  ],
-  timestamp: 3,
-  turnId: "turn-1",
-  usage: null,
-  reasoningEffort: null,
-  serviceTier: null,
-  envCredentialVar: null,
-  imageResolutions: [],
-};
 
 function sendSnapshot(callbacks: ChatStreamCallbacks, asking: boolean): void {
   callbacks.onConnectionStatus("open", null, null, null);

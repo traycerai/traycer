@@ -1,3 +1,5 @@
+import { withRouter } from "@/__tests__/connector-router";
+import { connectorHandOver } from "./environment-mcp-servers-test-support";
 import {
   spinningButtons,
   spinners,
@@ -312,6 +314,22 @@ describe("GitHub's per-account actions", () => {
       expect(screen.queryByText(/Couldn't read/u)).toBeNull();
     });
 
+    it("does not show a disconnect from the same viewer's previous sign-in", async () => {
+      const { harness, signIn, dropPage, showPage, answer } =
+        await holdDisconnect();
+      expect(accountItem(await githubItem(), "octo-1").textContent).toContain(
+        "Disconnecting",
+      );
+      dropPage();
+      signIn.reenter();
+      showPage();
+      const github = await githubItem();
+      await waitFor(() => accountItem(github, "octo-1"));
+      expect(github.textContent).not.toContain("Disconnecting");
+      answer();
+      await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
+    });
+
     it("leaves every environment's read alone when the sign-in changed mid-Disconnect", async () => {
       const { harness, environmentB, signIn, answer } = await holdDisconnect();
       signIn.switchTo("another-user");
@@ -330,6 +348,77 @@ describe("GitHub's per-account actions", () => {
           .filter((query) => query.state.isInvalidated),
       ).toEqual([]);
     });
+  });
+
+  it("keeps just the disconnecting account through a focus read and reopening Settings", async () => {
+    const account = githubAccount(1, {});
+    const waiting = githubAccount(2, {
+      status: "awaiting_approval",
+      statusReason: "github_install_requested",
+    });
+    const world = newWorld([account, waiting]);
+    const harness = mountGithub(world, "editor", [], []);
+    harness.cloudResponses.set(
+      `POST ${GITHUB_PATHS.disconnect(account.linkId)}`,
+      () => {
+        world.accounts = [waiting, githubAccount(3, {})];
+        return json(200, { status: "disconnected" });
+      },
+    );
+    const page = render(<EnvironmentMcpServersPage />, {
+      wrapper: withRouter(harness),
+    });
+    const github = await githubItem();
+    choose(accountItem(github, "octo-1"), "Disconnect for Acme");
+    const applied = Promise.withResolvers<void>();
+    connectorHandOver.mockReturnValueOnce(applied.promise);
+    confirmDisconnect();
+    await waitFor(() =>
+      expect(connectorHandOver).toHaveBeenCalledWith("env-a"),
+    );
+    const before = servicesReads(harness);
+    fireEvent.focus(window);
+    await waitFor(() => expect(servicesReads(harness)).toBeGreaterThan(before));
+    await waitFor(() => accountItem(github, "octo-3"));
+    expect(accountItem(github, "octo-1").textContent).toContain(
+      "Disconnecting",
+    );
+    page.unmount();
+    renderPage(harness);
+    const reopened = await githubItem();
+    await waitFor(() => accountItem(reopened, "octo-3"));
+    expect(accountItem(reopened, "octo-1").textContent).toContain(
+      "Disconnecting",
+    );
+    applied.resolve();
+    await waitFor(() => expect(screen.queryByText(/octo-1/u)).toBeNull());
+    expect(accountItem(reopened, "octo-3")).toBeTruthy();
+  });
+
+  it("shows the last account disconnecting until the computer answers", async () => {
+    const world = newWorld([githubAccount(1, {})]);
+    const harness = mountGithub(world, "editor", [], []);
+    harness.cloudResponses.set(
+      `POST ${GITHUB_PATHS.disconnect(world.accounts[0].linkId)}`,
+      () => {
+        world.accounts = [];
+        return json(200, { status: "disconnected" });
+      },
+    );
+    renderPage(harness);
+    const github = await githubItem();
+    choose(accountItem(github, "octo-1"), "Disconnect for Acme");
+    const applied = Promise.withResolvers<void>();
+    connectorHandOver.mockReturnValueOnce(applied.promise);
+    confirmDisconnect();
+    await waitFor(() =>
+      expect(connectorHandOver).toHaveBeenCalledWith("env-a"),
+    );
+    expect(accountItem(github, "octo-1").textContent).toContain(
+      "Disconnecting",
+    );
+    applied.resolve();
+    await waitFor(() => expect(screen.queryByText(/octo-1/u)).toBeNull());
   });
 
   it.each([
