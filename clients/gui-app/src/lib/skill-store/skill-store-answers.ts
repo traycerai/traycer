@@ -441,13 +441,6 @@ export const skillListSchema = z.object({
   newSkillsMode: newSkillsModeSchema,
   /** Null while a skill created here is made in Traycer. */
   newSkillsIn: newSkillsInSchema.nullable().default(null),
-  /**
-   * Whether agents may propose changes to a skill that a followed repository
-   * adds. A server from before the setting leaves it out.
-   */
-  followedSkillsPropose: z.boolean().default(false),
-  /** Off, the environment's agents have none of `skills` and no skill tool. */
-  skillsOn: z.boolean().default(true),
   /** Off, agents use every skill and change none. A server from before the switch leaves it out. */
   agentsChangeSkills: z.boolean().default(true),
   /** Whether a skill Traycer adds later arrives on. */
@@ -457,20 +450,6 @@ export const skillListSchema = z.object({
   skills: z.array(listedSkillSchema),
 });
 export type SkillList = z.infer<typeof skillListSchema>;
-
-/** `new-skills`: the setting for new skills once the change is made. */
-export const newSkillsSettingSchema = z.object({
-  mode: newSkillsModeSchema,
-  createdIn: newSkillsInSchema.nullable().default(null),
-  followedSkillsPropose: z.boolean().default(false),
-});
-export type NewSkillsSetting = z.infer<typeof newSkillsSettingSchema>;
-
-/** `switch`: whether the environment's skills are on once the change is made. */
-export const skillsSwitchSchema = z.object({ on: z.boolean() });
-
-/** `later-traycer-skills`: whether a skill Traycer adds later arrives on once the change is made. */
-export const laterTraycerSkillsSchema = z.object({ enabled: z.boolean() });
 
 /** `traycer-skill`: whether the environment has the skill once the change is made. */
 export const traycerSkillSettingSchema = z.object({ enabled: z.boolean() });
@@ -1056,7 +1035,7 @@ const skillRepositorySchema = z.object({
   follow: z
     .object({
       newSkillsFolder: z.string().default(""),
-      places: z.array(placeSchema).default([]),
+      places: z.tuple([placeSchema], placeSchema),
       agentsPropose: z.boolean().default(false),
       laterOn: z.boolean().default(true),
       notAdded: z.array(z.string()).default([]),
@@ -1086,10 +1065,19 @@ export const skillRepositoriesSchema = z.object({
   repositories: z.array(skillRepositorySchema),
 });
 
-/** `repository/check`: the repositories that could not be read. */
+/** `repository/check`: what came of the check, and the repositories that could not be read. */
 export const skillRepositoryCheckedSchema = z.object({
+  added: z.number(),
+  updated: z.number(),
+  removed: z.number(),
+  /** Updates to skills that were changed here, which wait to be approved. */
+  waiting: z.number(),
   failures: z.array(skillRepositoryFailureSchema),
 });
+export type SkillRepositoryChecked = Omit<
+  z.infer<typeof skillRepositoryCheckedSchema>,
+  "failures"
+>;
 
 /** `repository/stop`. */
 export const skillRepositoryStoppedSchema = z.object({

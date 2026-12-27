@@ -14,6 +14,8 @@ import {
   type RefObject,
 } from "react";
 import { Folder, Upload } from "lucide-react";
+import { utf8Text } from "@traycer-clients/shared/cloud-chat/bytes";
+import { SKILL_ENTRY_FILE } from "@/components/settings/panels/provider-skill-markdown";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -66,7 +68,6 @@ import {
 } from "@/lib/skill-store/skill-store-answers";
 import { SkillRepositoryUnreadableError } from "@/lib/skill-store/skill-store-call";
 import {
-  WHO_GETS_IT,
   NAME_ALREADY_HERE,
   type BotPlace,
 } from "@/lib/skill-store/skill-store-words";
@@ -75,23 +76,24 @@ import { cn } from "@/lib/utils";
 import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
 import {
   AddSkillFooter,
+  AppliesToField,
+  Fields,
   FilledButtonSpinner,
   GivenLine,
+  ModeField,
 } from "./add-skill-parts";
-import { NewSkillAppliesTo } from "./applies-to-panel";
 import {
-  EmptyRepositoryForm,
+  FollowedRepositoryView,
   FoundRepositoryForm,
   type AddRefusal,
-  type FollowChoice,
 } from "./found-repository-form";
 import {
   NAME_IS_TRAYCERS,
   notASkillLine,
   skillModeOptions,
 } from "./skill-dialog-words";
-import { SkillModeSelect } from "./skill-mode-select";
-import { followedRepositoryName, isFollowed } from "./skill-repository";
+import { SkillFilePreview } from "./skill-files-tab";
+import { followedRepository, followedRepositoryName } from "./skill-repository";
 
 function unreadableRepositoryMessage(
   canShowConnect: boolean,
@@ -133,8 +135,9 @@ export function AddSkillDialog(props: {
   const list = useSkillListQuery(environmentId).data ?? null;
   const repositoriesRead = useSkillRepositoriesQuery(environmentId);
   const repositories = repositoriesRead.data ?? [];
-  const settings = settingsOf(list, environment);
-  const { reviewer, newSkillsMode } = settings;
+  const { reviewer, newSkillsMode } = settingsOf(list, environment);
+  const waits = (to: AppliesTo): boolean =>
+    !reviewer && (newSkillsMode === "supervised" || to.kind === "all_users");
   const writes = useAddWrites({
     environmentId,
     onAdded: props.onAdded,
@@ -177,11 +180,13 @@ export function AddSkillDialog(props: {
         layout="banded"
         showCloseButton={!busy}
         aria-describedby={undefined}
-        className="sm:max-w-lg"
+        className="flex max-h-[min(85dvh,48rem)] flex-col overflow-hidden sm:max-w-xl"
       >
         <DialogHeader>
           <div className="flex min-w-0 items-baseline gap-2">
-            <DialogTitle>Add skill</DialogTitle>
+            <DialogTitle>
+              {found === null ? "Add skill" : "Add from GitHub"}
+            </DialogTitle>
             <span className="min-w-0 truncate text-muted-foreground">
               {environment.name}
             </span>
@@ -196,7 +201,7 @@ export function AddSkillDialog(props: {
             repositoriesUnread={repositoriesRead.isError}
             appliesTo={appliesTo}
             reviewer={reviewer}
-            newSkillsMode={newSkillsMode}
+            waits={waits(appliesTo)}
             pending={busy}
             refusal={writes.refusal}
             onAppliesTo={setAppliesTo}
@@ -222,8 +227,9 @@ export function AddSkillDialog(props: {
             found={found}
             environment={environment}
             bot={bot}
-            list={list}
-            settings={settings}
+            reviewer={reviewer}
+            newSkillsMode={newSkillsMode}
+            waits={waits}
             repositories={repositories}
             writes={writes}
             onChangeSource={() => {
@@ -234,7 +240,7 @@ export function AddSkillDialog(props: {
           />
         )}
         {skill === null && found === null ? (
-          <div className="flex flex-col gap-4 px-5 py-4">
+          <div className="flex min-h-0 flex-col gap-4 overflow-y-auto px-5 py-4">
             <DropArea notASkill={drop?.label ?? null} onRead={show} />
             <div className="flex items-center gap-3 text-ui-xs text-muted-foreground">
               <div className="h-px flex-1 bg-border/60" />
@@ -284,55 +290,61 @@ function missedBot(
   return bot === null || reachesBot(appliesTo, bot) ? null : bot;
 }
 
-/** The form for the repository found, by whether it has skills. */
+/** What there is to do with the repository found: nothing but look, once it is followed. */
 function RepositoryForm(props: {
   readonly found: SkillRepositoryFound | SkillRepositoryEmpty;
   readonly environment: SkillsPickEnvironment;
   readonly bot: BotPlace | null;
-  /** Null until read. */
-  readonly list: SkillList | null;
-  readonly settings: AddSettings;
+  readonly reviewer: boolean;
+  readonly newSkillsMode: NewSkillsMode;
+  readonly waits: (appliesTo: AppliesTo) => boolean;
   readonly repositories: readonly SkillRepository[];
   readonly writes: AddWrites;
   readonly onChangeSource: () => void;
   readonly onCancel: () => void;
 }): ReactNode {
-  const { found, bot, list, settings, repositories, writes } = props;
+  const { found, environment, bot, repositories, writes } = props;
   const { source } = found;
-  const shared = {
-    environment: props.environment,
-    starts: settings,
-    // Once followed, the repository is itself in the list.
-    followedAlready: !writes.following && isFollowed(source, repositories),
-    pending: writes.busy,
-    refusal: writes.refusal,
-    onChangeSource: props.onChangeSource,
-    onCancel: props.onCancel,
-    onFollow: (choice: FollowChoice) =>
-      writes.followRepository({
-        source,
-        name: followedRepositoryName(repositories, source),
-        bringsSkills: found.outcome === "ok",
-        ...choice,
-      }),
-  };
-  return found.outcome === "empty" ? (
-    <EmptyRepositoryForm
-      {...shared}
-      found={found}
-      newSkillsGoElsewhere={list === null || list.newSkillsIn !== null}
-    />
-  ) : (
+  // Once this follow is written, the repository is itself in the list.
+  const followed = writes.following
+    ? null
+    : followedRepository(source, repositories);
+  if (followed !== null)
+    return (
+      <FollowedRepositoryView
+        found={found}
+        environment={environment}
+        followed={followed}
+        onChangeSource={props.onChangeSource}
+        onClose={props.onCancel}
+      />
+    );
+  return (
     <FoundRepositoryForm
-      {...shared}
       found={found}
+      environment={environment}
+      repositories={repositories}
       bot={bot}
-      reviewer={settings.reviewer}
+      reviewer={props.reviewer}
+      waits={props.waits}
+      pending={writes.busy}
+      refusal={writes.refusal}
       onForgetRefusal={writes.forgetRefusal}
-      onImport={(choice) =>
+      onChangeSource={props.onChangeSource}
+      onCancel={props.onCancel}
+      onFollow={(choice) =>
+        writes.followRepository({
+          source,
+          name: followedRepositoryName(repositories, source),
+          bringsSkills: found.outcome === "ok",
+          ...choice,
+        })
+      }
+      onImport={({ mode, ...choice }) =>
         writes.importSkills({
           source,
           missedBot: missedBot(bot, choice.appliesTo),
+          mode: mode ?? props.newSkillsMode,
           ...choice,
         })
       }
@@ -508,11 +520,8 @@ function useRepositorySearch(props: {
   };
 }
 
-/** Whose environment it is and how skills start in it. */
-type AddSettings = Pick<
-  SkillList,
-  "reviewer" | "newSkillsMode" | "followedSkillsPropose"
->;
+/** Whose environment it is and how a skill starts in it. */
+type AddSettings = Pick<SkillList, "reviewer" | "newSkillsMode">;
 
 /** The environment's settings: as a new one has them, until its list is read. */
 function settingsOf(
@@ -523,7 +532,6 @@ function settingsOf(
     list ?? {
       reviewer: environment.personal,
       newSkillsMode: "self_evolving",
-      followedSkillsPropose: false,
     }
   );
 }
@@ -789,7 +797,8 @@ function ReadSkillForm(props: {
   readonly repositoriesUnread: boolean;
   readonly appliesTo: AppliesTo;
   readonly reviewer: boolean;
-  readonly newSkillsMode: NewSkillsMode;
+  /** What this person adds waits for an admin. */
+  readonly waits: boolean;
   readonly pending: boolean;
   readonly refusal: AddRefusal | null;
   readonly onAppliesTo: (appliesTo: AppliesTo) => void;
@@ -799,10 +808,7 @@ function ReadSkillForm(props: {
 }): ReactNode {
   const { skill, list, pending } = props;
   const count = skill.files.length;
-  const appliesToLabel = useId();
-  // What the reviewer set for this skill; null while it starts as new skills here do.
-  const [pickedMode, setPickedMode] = useState<SkillMode | null>(null);
-  const mode = pickedMode ?? props.newSkillsMode;
+  const [mode, setMode] = useState<SkillMode>("supervised");
   const proposes = list !== null && list.newSkillsIn !== null;
   const repository =
     props.repositories.find(
@@ -812,7 +818,7 @@ function ReadSkillForm(props: {
   const nameRefused = pending ? null : whyNameRefused(skill.name, list);
   return (
     <>
-      <div className="flex min-w-0 flex-col gap-4 px-5 py-4">
+      <div className="flex min-h-0 min-w-0 flex-col gap-4 overflow-y-auto px-5 py-4">
         <GivenLine
           icon={Folder}
           label={skill.label}
@@ -825,44 +831,36 @@ function ReadSkillForm(props: {
           disabled={pending}
           onAction={props.onReplace}
         />
-        <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-4 gap-y-3.5">
-          <dt className="text-muted-foreground">Name</dt>
-          <dd className="flex min-w-0 flex-col gap-1">
-            <span className="font-mono wrap-anywhere">{skill.name}</span>
-            {nameRefused === null ? null : (
-              <span className="text-ui-xs text-destructive">{nameRefused}</span>
-            )}
-          </dd>
-          <dt className="text-muted-foreground">Description</dt>
-          <dd className="min-w-0 whitespace-pre-line wrap-anywhere">
-            {skill.description}
-          </dd>
-          <dt id={appliesToLabel} className="text-muted-foreground">
-            {WHO_GETS_IT}
-          </dt>
-          <dd className="flex min-w-0 flex-wrap items-center gap-2">
-            <NewSkillAppliesTo
-              environment={props.environment}
-              labelledBy={appliesToLabel}
-              appliesTo={props.appliesTo}
+        {nameRefused === null ? null : (
+          <p role="alert" className="text-ui-xs text-destructive">
+            {nameRefused}
+          </p>
+        )}
+        <div className="max-h-[30dvh] shrink-0 overflow-y-auto rounded-md border border-border/60 p-3">
+          <SkillFilePreview path={SKILL_ENTRY_FILE} text={entryText(skill)} />
+        </div>
+        <Fields>
+          <AppliesToField
+            label="Who gets it"
+            environment={props.environment}
+            appliesTo={props.appliesTo}
+            disabled={pending}
+            onApply={props.onAppliesTo}
+          />
+          {proposes || !props.reviewer ? null : (
+            <ModeField
+              mode={mode}
+              options={skillModeOptions(null)}
               disabled={pending}
-              onApply={props.onAppliesTo}
+              onMode={setMode}
             />
-            {proposes ? null : (
-              <SkillModeSelect
-                look="boxed"
-                value={mode}
-                options={skillModeOptions(null)}
-                disabled={pending}
-                memberReadOnly={!props.reviewer}
-                pending={false}
-                paused={null}
-                ariaLabel="Skill setting"
-                onChange={setPickedMode}
-              />
-            )}
-          </dd>
-        </dl>
+          )}
+        </Fields>
+        {props.waits && !proposes ? (
+          <p className="text-ui-sm text-muted-foreground">
+            Agents use it once an admin approves it.
+          </p>
+        ) : null}
         {proposes ? (
           <PullRequestLine
             repository={repository}
@@ -873,7 +871,7 @@ function ReadSkillForm(props: {
       </div>
       <AddSkillFooter
         refusal={props.refusal?.words ?? null}
-        label={proposes ? "Open pull request" : "Add"}
+        label={addWords(proposes, props.waits)}
         ready={
           list !== null &&
           nameRefused === null &&
@@ -887,6 +885,17 @@ function ReadSkillForm(props: {
   );
 }
 
+/** The skill's own `SKILL.md`, which every one that was read has. */
+function entryText({ files }: DroppedSkill): string | null {
+  const entry = files.find(({ path }) => path === SKILL_ENTRY_FILE);
+  return entry === undefined ? null : utf8Text(entry.bytes);
+}
+
+function addWords(proposes: boolean, waits: boolean): string {
+  if (proposes) return "Open pull request";
+  return waits ? "Ask to add" : "Add";
+}
+
 /** Where the pull request goes, or why that is not known, which keeps "Open pull request" off. */
 function PullRequestLine(props: {
   readonly repository: SkillRepository | null;
@@ -897,9 +906,10 @@ function PullRequestLine(props: {
   if (repository !== null)
     return (
       <p className="text-muted-foreground wrap-anywhere">
-        Becomes a pull request in{" "}
-        {followedRepositoryName(props.repositories, repository)}
-        {repository.isPublic === true ? ", which is public" : ""}.
+        Opens a pull request in{" "}
+        {followedRepositoryName(props.repositories, repository)}. The skill
+        arrives once it merges.
+        {repository.isPublic === true ? " The repository is public." : ""}
       </p>
     );
   return props.unread ? (

@@ -1,16 +1,11 @@
 import { useRef, type ReactNode } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
-import { SKILLS } from "@/components/settings/panels/skills.definitions";
 import { skillRepositoriesReadFailed } from "@/components/settings/environment/mcp-skills-copy";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
-import { SettingsGroup } from "@/components/settings/settings-group";
-import { SettingsRow } from "@/components/settings/settings-row";
-import { useSettingsRowDescriptionId } from "@/components/settings/settings-row-description";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
-import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import {
-  useBuiltInSkillsChange,
+  useLaterTraycerSkillsChange,
   useSkillsSwitch,
 } from "@/hooks/skill-store/use-skill-settings-mutations";
 import {
@@ -23,18 +18,22 @@ import type {
 } from "@/lib/skill-store/skill-store-answers";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { cn } from "@/lib/utils";
-import { useSettingsDensity } from "@/providers/settings-density-context";
 import { AdminOnly } from "./admin-only";
+import { ChoiceSelect } from "./choice-select";
+import { LATER_SKILLS_ON_OR_OFF } from "./skill-starts";
 import { focusOpenTab } from "./focus-open-tab";
-import { NewSkillsStart } from "./new-skills-start";
-import { RepositorySources } from "./repository-sources";
-import { TRAYCER_SOURCE } from "./skill-list-model";
+import { MadeHereRow } from "./made-here-row";
+import { PausedMark } from "./paused-mark";
+import { RepositoryRow } from "./repository-row";
+import { LOCK_TOOLTIP_MEMBER } from "./skill-dialog-words";
+import { listRows, sourceKey, type ListRow } from "./skill-list-model";
+import { skillCount } from "./skill-count";
 import { SkillListRead } from "./skill-list-read";
+import { MADE_HERE, TRAYCER } from "./skill-table-model";
+import { TableBox } from "./skill-table-parts";
+import { SkillsFrom, SourceRow } from "./source-row";
 
-/**
- * The Sources tab: where the environment's skills come from, agents, GitHub
- * and Traycer, and what a new one from each starts as.
- */
+/** The Sources tab: where the environment's skills come from, a row for each source, and how new ones from there start. */
 export function SourcesTab(props: {
   readonly environment: SkillsPickEnvironment;
   /** The page's list could not be read, or not again. */
@@ -63,7 +62,12 @@ export function SourcesTab(props: {
               repositories={repositories}
             />
           )}
-          <Sources
+          <AgentsSwitch
+            environmentId={environment.environmentId}
+            reviewer={list.reviewer}
+            on={list.agentsChangeSkills}
+          />
+          <SourcesTable
             environment={environment}
             list={list}
             repositories={repositories.data ?? null}
@@ -75,7 +79,7 @@ export function SourcesTab(props: {
   );
 }
 
-/** Says that the repositories cannot be read, until they are. Without any read before, how a new skill starts and the repositories are missing below. */
+/** Says that the repositories cannot be read, until they are. Without any read before, their rows and how agents' new skills start are missing below. */
 function RepositoriesRead(props: {
   readonly environmentName: string;
   readonly repositories: UseQueryResult<readonly SkillRepository[]>;
@@ -102,161 +106,153 @@ function RepositoriesRead(props: {
   );
 }
 
-function Sources(props: {
+const AGENTS_CHANGE = "Agents can add and edit skills";
+
+/** Whether agents may change skills. It stands over the table, since it is about all skills and not about one source. */
+function AgentsSwitch(props: {
+  readonly environmentId: string;
+  readonly reviewer: boolean;
+  readonly on: boolean;
+}): ReactNode {
+  const turn = useSkillsSwitch(props.environmentId);
+  const on = turn.isPending ? turn.variables : props.on;
+  return (
+    <div className="flex items-center justify-between gap-4 text-ui-sm">
+      {/* Both take the same place, so what is under them stays where it is also where the longer one wraps. */}
+      <p role="status" className="grid min-w-0 items-center *:[grid-area:1/1]">
+        <span
+          aria-hidden={!on}
+          className={cn("font-medium", !on && "invisible")}
+        >
+          {AGENTS_CHANGE}
+        </span>
+        <span
+          aria-hidden={on}
+          className={cn(
+            "inline-flex items-center gap-2 text-muted-foreground",
+            on && "invisible",
+          )}
+        >
+          <PausedMark hangs={false} />
+          Agents can use skills, but not add or edit them.
+        </span>
+      </p>
+      <span className="inline-flex shrink-0 items-center gap-2">
+        {turn.isPending ? <MutedAgentSpinner /> : null}
+        <AdminOnly reviewer={props.reviewer}>
+          <Switch
+            aria-label={AGENTS_CHANGE}
+            checked={on}
+            disabled={!props.reviewer}
+            // Not `disabled`: the keyboard stays on it while its press is on its way.
+            aria-disabled={turn.isPending || undefined}
+            onCheckedChange={(next) => {
+              if (!turn.isPending) turn.mutate(next);
+            }}
+          />
+        </AdminOnly>
+      </span>
+    </div>
+  );
+}
+
+function SourcesTable(props: {
   readonly environment: SkillsPickEnvironment;
   readonly list: SkillList;
   /** Null while they cannot be read: what depends on them is not shown, and the rest stays. */
   readonly repositories: readonly SkillRepository[] | null;
   readonly onShowSkills: (sources: readonly string[]) => void;
 }): ReactNode {
-  const { environment, list, repositories } = props;
-  const { environmentId } = environment;
-  const { reviewer, skillsOn } = list;
-  const gap = useSettingsDensity() === "compact" ? "gap-3.5" : "gap-5";
+  const { environment, list, onShowSkills } = props;
+  const rows = listRows(environment, list);
+  const rowsOf = (source: string): readonly ListRow[] =>
+    rows.filter((row) => sourceKey(environment, row) === source);
+  const repositories = props.repositories ?? [];
   return (
-    <div className={cn("flex flex-col", gap)}>
-      <p className="max-w-[72ch] text-ui-sm text-pretty text-muted-foreground">
-        Where skills come from, and what a new one starts as. A skill keeps its
-        mode until it is changed on the skill itself, in Shared.
-      </p>
-      <SettingsGroup
-        group={SKILLS.definitions.agents}
-        showTitle
-        tone="default"
-        dataTestId="skill-sources-agents"
-        fill={false}
-      >
-        <SettingsRow
-          row={SKILLS.definitions.skillsOn}
-          control={
-            <SkillsSwitch
-              environmentId={environmentId}
-              reviewer={reviewer}
-              on={skillsOn}
-            />
-          }
-          details={
-            !skillsOn || repositories === null ? null : (
-              <NewSkillsStart
-                environment={environment}
-                list={list}
-                repositories={repositories}
-              />
-            )
-          }
+    <TableBox label="Sources" rowCount={repositories.length + 2}>
+      {/* The line over the first row goes under the box's own. */}
+      <div role="rowgroup" className="-mt-px">
+        <MadeHereRow
+          environmentId={environment.environmentId}
+          list={list}
+          repositories={props.repositories}
+          rows={rowsOf(MADE_HERE.key)}
+          onShow={() => onShowSkills([MADE_HERE.key])}
         />
-      </SettingsGroup>
-      {repositories === null ? null : (
-        <div inert={!skillsOn} className={cn(!skillsOn && "opacity-60")}>
-          <RepositorySources
-            environment={environment}
-            list={list}
-            repositories={repositories}
-            onShowSkills={props.onShowSkills}
-          />
-        </div>
-      )}
-      {/* Agents use these also while they use none of the others. */}
-      <BuiltInSkills
-        environmentId={environmentId}
-        list={list}
-        onShow={() => props.onShowSkills([TRAYCER_SOURCE])}
-      />
-    </div>
+        {repositories.map((repository, index) => {
+          const theirs = rows.filter(({ skill }) =>
+            repository.skills.some(({ skillId }) => skillId === skill?.skillId),
+          );
+          return (
+            <RepositoryRow
+              key={repository.sourceId}
+              rowIndex={index + 2}
+              environment={environment}
+              repository={repository}
+              repositories={repositories}
+              reviewer={list.reviewer}
+              newSkillsIn={list.newSkillsIn}
+              rows={theirs}
+              onShow={() =>
+                onShowSkills([
+                  ...new Set(theirs.map((row) => sourceKey(environment, row))),
+                ])
+              }
+            />
+          );
+        })}
+        <TraycerRow
+          rowIndex={repositories.length + 2}
+          environmentId={environment.environmentId}
+          list={list}
+          rows={rowsOf(TRAYCER.key)}
+          onShow={() => onShowSkills([TRAYCER.key])}
+        />
+      </div>
+    </TableBox>
   );
 }
 
-function SkillsSwitch(props: {
-  readonly environmentId: string;
-  readonly reviewer: boolean;
-  readonly on: boolean;
-}): ReactNode {
-  const turn = useSkillsSwitch(props.environmentId);
-  return (
-    <SourceSwitch
-      label={SKILLS.definitions.skillsOn.label}
-      reviewer={props.reviewer}
-      saving={turn.isPending}
-      on={turn.isPending ? turn.variables : props.on}
-      onTurn={(on) => turn.mutate(on)}
-    />
-  );
-}
-
-/** Traycer's own skills: how many are here, and whether a new one is used as soon as the app brings it. */
-function BuiltInSkills(props: {
+/** Traycer's own skills, and whether one that the app brings later comes in on. */
+function TraycerRow(props: {
+  readonly rowIndex: number;
   readonly environmentId: string;
   readonly list: SkillList;
+  readonly rows: readonly ListRow[];
   readonly onShow: () => void;
 }): ReactNode {
-  const { list } = props;
-  const { traycerSkills } = list;
-  const change = useBuiltInSkillsChange(props.environmentId);
+  const { list, rows } = props;
+  const change = useLaterTraycerSkillsChange(props.environmentId);
   const on = change.isPending ? change.variables : list.laterTraycerSkillsOn;
-  const used = traycerSkills.filter(({ off }) => off === null).length;
   return (
-    <SettingsGroup
-      group={SKILLS.definitions.traycer}
-      showTitle
-      tone="default"
-      dataTestId="skill-sources-traycer"
-      fill={false}
-    >
-      <SettingsRow
-        row={SKILLS.definitions.builtInSkills}
-        status={
-          <>
-            <Button
-              type="button"
-              variant="underlined"
-              size="inline"
-              onClick={props.onShow}
-            >
-              {traycerSkills.length === 1
-                ? "1 skill"
-                : `${String(traycerSkills.length)} skills`}
-            </Button>
-            {` · ${String(used)} on · `}
-            {on
-              ? "Agents use a new one as soon as the app brings it."
-              : "A new one is listed in Shared, off, until you turn it on."}
-          </>
-        }
-        control={
-          <SourceSwitch
-            label={SKILLS.definitions.builtInSkills.label}
-            reviewer={list.reviewer}
-            saving={change.isPending}
-            on={on}
-            onTurn={(next) => change.mutate(next)}
-          />
-        }
-      />
-    </SettingsGroup>
-  );
-}
-
-/** A switch only an admin may use, at the end of its row. */
-function SourceSwitch(props: {
-  readonly label: string;
-  readonly reviewer: boolean;
-  readonly saving: boolean;
-  readonly on: boolean;
-  readonly onTurn: (on: boolean) => void;
-}): ReactNode {
-  const describedById = useSettingsRowDescriptionId();
-  return (
-    <span className="inline-flex items-center gap-2">
-      {props.saving ? <MutedAgentSpinner /> : null}
-      <AdminOnly reviewer={props.reviewer}>
-        <Switch
-          aria-label={props.label}
-          aria-describedby={describedById}
-          checked={props.on}
-          disabled={!props.reviewer}
-          onCheckedChange={props.onTurn}
+    <SourceRow
+      rowIndex={props.rowIndex}
+      mark={{ kind: "traycer" }}
+      name={TRAYCER.label}
+      facts={
+        <SkillsFrom
+          rows={rows}
+          words={skillCount(rows.length)}
+          onShow={props.onShow}
         />
-      </AdminOnly>
-    </span>
+      }
+      newSkills={
+        <>
+          {on
+            ? "New skills from Traycer are "
+            : "New skills from Traycer stay "}
+          <ChoiceSelect
+            look="word"
+            label="What becomes of new skills from Traycer"
+            value={on ? "on" : "off"}
+            choices={LATER_SKILLS_ON_OR_OFF}
+            locked={list.reviewer ? null : LOCK_TOOLTIP_MEMBER}
+            disabled={false}
+            onPick={(picked) => change.mutate(picked === "on")}
+          />
+        </>
+      }
+      end={change.isPending ? <MutedAgentSpinner /> : null}
+    />
   );
 }

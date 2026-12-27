@@ -144,7 +144,7 @@ export function BulkSettleConfirmDialog(props: {
     !props.pending && !props.agentAvailable
       ? NO_OWN_HOST_FOR_AGENT_REVIEW
       : null;
-  const focusAfterClose = useFocusAfterClose();
+  const focusAfterClose = useFocusAfterClose(null);
 
   return (
     <Dialog

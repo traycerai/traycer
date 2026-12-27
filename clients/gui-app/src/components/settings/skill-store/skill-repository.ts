@@ -53,6 +53,20 @@ export function repositoryNameAmong(
 }
 
 /**
+ * The path in the repository that agents' new skills go to. `folder` is counted
+ * from the folder followed; null until one is chosen, when they go where most
+ * of its skills lie.
+ */
+export function newSkillsPath(
+  { subpath, follow }: SkillRepository,
+  folder: string | null,
+): string {
+  return [subpath, folder ?? follow?.newSkillsFolder ?? ""]
+    .filter((part) => part !== "")
+    .join("/");
+}
+
+/**
  * What tells a followed repository, or one about to be, apart from the others
  * followed: its folder is named only where another of the same repository is
  * among them, and its branch only where they have the same folder too.
@@ -72,20 +86,32 @@ export function followedRepositoryName(
     : repositoryNameAmong(others, repository);
 }
 
-/** Whether the environment follows this branch, and this folder in it. */
-export function isFollowed(
+/** The repository among `repositories` that follows this branch, and this folder in it; null when none does. */
+export function followedRepository(
   source: SkillRepositoryPlace,
   repositories: readonly SkillRepository[],
-): boolean {
+): SkillRepository | null {
+  if (source.refKind !== "branch") return null;
   return (
-    source.refKind === "branch" &&
-    repositories.some(
+    repositories.find(
       (repository) =>
         repository.follow !== null &&
         isSameRepository(repository, source) &&
         repository.ref === source.ref &&
         repository.subpath === source.subpath,
-    )
+    ) ?? null
+  );
+}
+
+/** The names of the skills that came from the repository already, whichever branch or folder of it. */
+export function skillsHereFrom(
+  source: SkillRepositoryPlace,
+  repositories: readonly SkillRepository[],
+): ReadonlySet<string> {
+  return new Set(
+    repositories
+      .filter((repository) => isSameRepository(repository, source))
+      .flatMap(({ skills }) => skills.map(({ name }) => name)),
   );
 }
 

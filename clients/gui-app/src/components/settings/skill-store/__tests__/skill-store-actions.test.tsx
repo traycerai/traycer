@@ -313,11 +313,11 @@ describe("every failure is said with what failed and why", () => {
       const user = userEvent.setup();
       const review = await openReview(user);
 
-      await user.click(within(review).getByRole("button", { name: "Accept" }));
+      await user.click(within(review).getByRole("button", { name: "Approve" }));
 
-      const notice = await findNotice("Couldn't accept the change.");
+      const notice = await findNotice("Couldn't approve the change.");
       if (line === null) {
-        expect(notice.textContent).toBe("Couldn't accept the change.");
+        expect(notice.textContent).toBe("Couldn't approve the change.");
       } else {
         expect(within(notice).getByText(line)).toBeTruthy();
       }

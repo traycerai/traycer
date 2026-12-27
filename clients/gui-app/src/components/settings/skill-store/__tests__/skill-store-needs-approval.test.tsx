@@ -237,9 +237,9 @@ describe("the Needs approval table", () => {
     expect(
       within(review).getByRole("heading", { name: "brand-new" }),
     ).toBeTruthy();
-    expect(within(review).getByText("2 changes waiting")).toBeTruthy();
+    expect(within(review).getByText("2 changes need approval")).toBeTruthy();
     expect(
-      within(review).getByText("Accepting one drops the other."),
+      within(review).getByText("Approving one drops the other."),
     ).toBeTruthy();
     const tabs = within(review).getAllByRole("tab");
     expect(tabs).toHaveLength(2);
@@ -254,14 +254,14 @@ describe("the Needs approval table", () => {
     expect(within(review).queryByText("first line")).toBeNull();
     expect(within(review).getByText("Who gets it")).toBeTruthy();
     expect(within(review).getByText("All of traycerai")).toBeTruthy();
-    const choice = labeledModeSelectOf(review, "Once accepted");
+    const choice = labeledModeSelectOf(review, "Mode");
     expect(modeValue(choice)).toBe("Supervised");
     expect(choice.hasAttribute("disabled")).toBe(false);
     expect(
       within(review).getByRole("button", { name: "Decline both" }),
     ).toBeTruthy();
     expect(
-      within(review).getByRole("button", { name: "Accept Scribe's" }),
+      within(review).getByRole("button", { name: "Approve Scribe's" }),
     ).toBeTruthy();
 
     await user.click(tabs[1]);
@@ -325,7 +325,9 @@ describe("the Needs approval table", () => {
 
     await user.click(needsApprovalRowButton(strip, "style-guide", false));
     const review = await screen.findByRole("dialog", { name: "style-guide" });
-    expect(within(review).getByText("Waiting for an admin")).toBeTruthy();
+    expect(
+      within(review).getByText("Waiting for an admin of Acme."),
+    ).toBeTruthy();
   });
 
   it("does not list a pull request a bot raised, which shows in History and on the skill", async () => {
@@ -350,7 +352,7 @@ describe("the Needs approval table", () => {
 
     await openPageTab("Needs approval");
 
-    expect(await screen.findByText("Nothing waits.")).toBeTruthy();
+    expect(await screen.findByText("Nothing to approve.")).toBeTruthy();
     expect(screen.queryByText(/Pull request/)).toBeNull();
   });
 });

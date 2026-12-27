@@ -135,9 +135,7 @@ describe("the bell's row for several skills waiting in one environment", () => {
     mountWaitingInTeamAndPersonal();
 
     const group = await screen.findByTestId("skill-review-environment-item");
-    expect(
-      within(group).getByText("2 skills waiting for approval"),
-    ).toBeTruthy();
+    expect(within(group).getByText("2 skills need approval")).toBeTruthy();
     expect(
       within(group).getByText("traycerai · latest from Linter"),
     ).toBeTruthy();
@@ -337,9 +335,7 @@ describe("the bell's waiting rows, read by the person's seen moment", () => {
     const unread = await waitingRowIn("unread", REQUEST_ROW);
     expect(within(unread).getByText("journal")).toBeTruthy();
     const read = await waitingRowIn("read", ENVIRONMENT_ROW);
-    expect(
-      within(read).getByText("2 skills waiting for approval"),
-    ).toBeTruthy();
+    expect(within(read).getByText("2 skills need approval")).toBeTruthy();
     expect(waitingRows("unread", ENVIRONMENT_ROW)).toEqual([]);
     expect(screen.queryByText("Needs attention")).toBeNull();
     // The unread row gives the bell its dot, in no number.
@@ -387,9 +383,7 @@ describe("the bell's waiting rows, read by the person's seen moment", () => {
     await user.click(within(rowAround(row)).getByTestId(ENVIRONMENT_TICK));
 
     const moved = await waitingRowIn("read", ENVIRONMENT_ROW);
-    expect(
-      within(moved).getByText("2 skills waiting for approval"),
-    ).toBeTruthy();
+    expect(within(moved).getByText("2 skills need approval")).toBeTruthy();
     // gamma's request, not alpha's older one.
     expect(seenUpTo(world.shell, ENVIRONMENT_ID)).toEqual([world.at(10)]);
   });
@@ -404,7 +398,7 @@ describe("the bell's waiting rows, read by the person's seen moment", () => {
     const bell = within(recentActivitySection());
     expect(
       bell.getByRole("button", {
-        name: "2 skills waiting for approval",
+        name: "2 skills need approval",
         description: "traycerai · latest from Linter",
       }),
     ).toBe(team);
@@ -549,9 +543,7 @@ describe("the bell's waiting rows, read by the person's seen moment", () => {
     await readAgain(harness);
 
     const unread = await waitingRowIn("unread", ENVIRONMENT_ROW);
-    expect(
-      within(unread).getByText("3 skills waiting for approval"),
-    ).toBeTruthy();
+    expect(within(unread).getByText("3 skills need approval")).toBeTruthy();
     expect(
       within(rowAround(unread)).getByTestId(ENVIRONMENT_TICK),
     ).toBeTruthy();

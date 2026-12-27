@@ -18,7 +18,6 @@ import {
   unmountSkillsPage,
   type Place,
   PICKER_NAME,
-  whoChoice,
 } from "./skill-store-test-support";
 import {
   box,
@@ -39,13 +38,20 @@ import {
 } from "./skill-bot-table-test-support";
 import { openAddSkillDialog } from "./skill-repository-import-test-support";
 import {
-  addButton,
   choice,
   findAcmeSkills,
+  followButton,
+  importButton,
   scanned,
   shellFinding,
 } from "./follow-repository-test-support";
-import { encoder, makeFile, skillMarkdown } from "./add-skill-test-support";
+import {
+  encoder,
+  makeFile,
+  pickOnly,
+  shownSkill,
+  skillMarkdown,
+} from "./add-skill-test-support";
 
 afterEach(() => {
   unmountSkillsPage();
@@ -92,31 +98,30 @@ async function giveDeployNotes(dialog: HTMLElement): Promise<void> {
       encoder.encode(skillMarkdown("deploy-notes", "Checklist.")),
     ),
   ]);
-  await within(dialog).findByText("deploy-notes");
+  await shownSkill(dialog, "deploy-notes");
 }
 
+/** "Who gets it" of a file, "Who gets them" of a repository's skills, by the reach it says. */
 function appliesTo(dialog: HTMLElement, reach: string): HTMLElement {
   return within(dialog).getByRole("button", {
-    name: new RegExp(`^${PICKER_NAME}\\s*${reach}$`),
+    name: new RegExp(`^Who gets (it|them)\\s*${reach}$`),
   });
 }
 
-/** Presses these boxes of the dialog's "Who gets it". */
+/** Presses these boxes of the dialog's "Who gets …", on its only-some choice. */
 async function pressInAppliesTo(
   user: UserEvent,
   dialog: HTMLElement,
   boxes: readonly string[],
 ): Promise<void> {
-  await user.click(
-    within(dialog).getByRole("button", {
-      name: new RegExp(`^${PICKER_NAME}`),
-    }),
+  await pickOnly(
+    user,
+    dialog,
+    within(dialog).queryByRole("button", { name: /^Who gets it/ }) === null
+      ? "Who gets them"
+      : PICKER_NAME,
+    boxes,
   );
-  const panel = await screen.findByRole("dialog", { name: PICKER_NAME });
-  await user.click(whoChoice(panel, "only"));
-  for (const name of boxes)
-    await user.click(await within(panel).findByRole("checkbox", { name }));
-  await user.click(within(panel).getByRole("button", { name: "Apply" }));
 }
 
 describe("Add skill from a bot's table", () => {
@@ -269,7 +274,7 @@ describe("Add skill from a bot's table", () => {
     expect(appliesTo(dialog, "Only Review bot")).toBeTruthy();
     await user.click(choice(dialog, "Follow"));
     expect(appliesTo(dialog, "Only Review bot")).toBeTruthy();
-    await user.click(addButton(dialog, 1));
+    await user.click(followButton(dialog));
 
     expect(await findNotice("Following acme/skills.")).toBeTruthy();
     expect(screen.queryByText(/reach Release bot/)).toBeNull();
@@ -290,7 +295,6 @@ describe("Add skill from a bot's table", () => {
   ])(
     "says what was imported for another bot is not in this table: $names",
     async ({ names, notice }) => {
-      // Where Traycer may not propose, the dialog starts on Import.
       const shell = shellFinding(
         names.map((name) => scanned(name, {})),
         false,
@@ -309,9 +313,13 @@ describe("Add skill from a bot's table", () => {
       const user = await openBotTable(shell, "admin");
 
       const dialog = await findAcmeSkills(user);
+      await user.click(choice(dialog, "Import"));
+      // None is ticked at first.
+      for (const name of names)
+        await user.click(within(dialog).getByRole("checkbox", { name }));
       expect(appliesTo(dialog, "Only Release bot")).toBeTruthy();
       await pressInAppliesTo(user, dialog, ["Review bot", "Release bot"]);
-      await user.click(addButton(dialog, names.length));
+      await user.click(importButton(dialog));
 
       expect(await findNotice(notice)).toBeTruthy();
       expect(wholeListLink("Acme")).toBeTruthy();

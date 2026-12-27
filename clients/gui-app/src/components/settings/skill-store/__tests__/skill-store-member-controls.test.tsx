@@ -52,7 +52,7 @@ vi.mock("@/components/diff/diff-content-primitive", async () => {
 
 afterEach(unmountSkillsPage);
 
-const WAITING_DELETION = "Asks an admin. Agents use it until one accepts.";
+const WAITING_DELETION = "Asks an admin. Agents use it until one approves.";
 const STOPS_HERE = "Stops on these computers. An admin decides for the rest.";
 const ORDINARY_DELETION =
   "Agents stop using it. You can restore it from History.";
@@ -209,13 +209,15 @@ describe("what Delete tells a member, and what the store's answer says afterward
       const table = await openNeedsApproval();
       expect(within(table).queryAllByRole("checkbox")).toEqual([]);
       expect(
-        within(table).queryByRole("button", { name: "Accept" }),
+        within(table).queryByRole("button", { name: "Approve" }),
       ).toBeNull();
       expect(screen.getByText("An admin decides on these.")).toBeTruthy();
 
       await user.click(needsApprovalRowButton(table, "notes", false));
       const review = await screen.findByRole("dialog");
-      expect(within(review).getByText("Waiting for an admin")).toBeTruthy();
+      expect(
+        within(review).getByText("Waiting for an admin of Acme."),
+      ).toBeTruthy();
       expect(
         await within(review).findByText("Deletes this skill."),
       ).toBeTruthy();
@@ -239,7 +241,7 @@ describe("what Delete tells a member, and what the store's answer says afterward
       who: "a member which team's admin it is sent to",
       fields: { mode: "supervised" as const },
       question: "Delete notes?",
-      line: "Asks an admin of Acme. Agents use it until one accepts.",
+      line: "Asks an admin of Acme. Agents use it until one approves.",
     },
   ])(
     "tells $who, on a team's skill in Personal",

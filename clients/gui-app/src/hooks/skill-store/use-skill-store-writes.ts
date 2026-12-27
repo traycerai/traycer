@@ -13,11 +13,11 @@ import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
   failedOnPress,
+  onWritePress,
   pressEndedError,
   sendOnPress,
   useWritePress,
   writePressEnded,
-  writePressTold,
   type WritePress,
 } from "@/hooks/use-write-press";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
@@ -44,6 +44,7 @@ import {
   type ListedSkill,
   type SkillInUse,
   type SkillMode,
+  type SkillRepositoryFollowAnswer,
   type SkillRepositoryImportAnswer,
   type SkillRepositoryScanAnswer,
   type SkillRepositorySource,
@@ -56,8 +57,8 @@ import {
   followSkillRepository,
   importSkillRepository,
   scanSkillRepository,
-  writeNewSkillsSetting,
   writeSkillStore,
+  type FollowedSkillsStart,
   type SkillStoreCaller,
 } from "@/lib/skill-store/skill-store-call";
 import {
@@ -1139,35 +1140,21 @@ export function useSkillRepositoryImport(
   });
 }
 
-export interface SkillRepositoryFollowInput {
+export interface SkillRepositoryFollowInput extends FollowedSkillsStart {
   readonly source: SkillRepositorySource;
   /** What tells it apart from those followed already. */
   readonly name: string;
   readonly appliesTo: AppliesTo;
-  readonly setting: SkillSetting;
   /** It held skills when it was found, so some come. */
   readonly bringsSkills: boolean;
-  /** New skills are to be raised as pull requests in this repository from now on. */
-  readonly newSkillsHere: boolean;
 }
 
-export interface SkillRepositoryFollowed {
-  /** The repository's id in `repository/list`; null when the store did not say it. */
-  readonly sourceId: string | null;
-  readonly added: number;
-  /** New skills were to be raised there, and the request for that failed. */
-  readonly newSkillsFailed: boolean;
-}
-
-/**
- * Follows a scanned GitHub repository and, when asked, has new skills raised
- * there. Once it is followed, that second request failing leaves it so.
- */
+/** Follows a scanned GitHub repository. */
 export function useSkillRepositoryFollow(
   environmentId: string,
   showFailure: ShowWriteFailure,
 ): UseMutationResult<
-  SkillRepositoryFollowed,
+  SkillRepositoryFollowAnswer,
   Error,
   SkillRepositoryFollowInput
 > {
@@ -1175,7 +1162,7 @@ export function useSkillRepositoryFollow(
   const queryClient = useQueryClient();
   const press = useWritePress();
   return usePressCapturedMutation<
-    SkillRepositoryFollowed,
+    SkillRepositoryFollowAnswer,
     Error,
     SkillRepositoryFollowInput,
     WritePress
@@ -1184,57 +1171,27 @@ export function useSkillRepositoryFollow(
       `follow:${environmentId}`,
       "repository-follow",
     ),
-    mutationFn: (input: SkillRepositoryFollowInput, write: WritePress) =>
-      failedOnPress(write, "skills.repository.follow", null, async () => {
-        if (writePressEnded(write))
-          throw pressEndedError(write, "skills.repository.follow", null, null);
-        if (auth === null || userId === null) throw new Error("Sign in again.");
-        const caller = { auth, environmentId, userId };
-        const { owner, repo, ref, subpath } = input.source;
-        const { added, sourceId } = await sendOnPress(
-          write,
-          "skills.repository.follow",
-          null,
-          () =>
-            followSkillRepository(caller, {
-              source: { owner, repo, ref, subpath },
-              appliesTo: appliesToWire(input.appliesTo),
-              ...skillSettingFields(input.setting),
-            }),
-        );
-        if (!input.newSkillsHere)
-          return { sourceId, added, newSkillsFailed: false };
-        const newSkillsFailed = await sendOnPress(
-          write,
-          "skills.newSkills",
-          null,
-          async () => {
-            if (sourceId === null) throw new Error();
-            await writeNewSkillsSetting(caller, {
-              mode: undefined,
-              createdIn: { sourceId, folder: null },
-              followedSkillsPropose: undefined,
-            });
-          },
-        ).then(
-          () => false,
-          (error: unknown) => {
-            // Another account is signed in by now, and this is not its follow.
-            if (!writePressTold(write)) throw error;
-            return true;
-          },
-        );
-        return { sourceId, added, newSkillsFailed };
-      }),
-    onSuccess: ({ added, newSkillsFailed }, { name, bringsSkills }) => {
+    mutationFn: (input: SkillRepositoryFollowInput, write: WritePress) => {
+      if (auth === null || userId === null) throw new Error("Sign in again.");
+      const caller = { auth, environmentId, userId };
+      const { owner, repo, ref, subpath } = input.source;
+      return onWritePress(write, "skills.repository.follow", null, () =>
+        followSkillRepository(caller, {
+          source: { owner, repo, ref, subpath },
+          appliesTo: appliesToWire(input.appliesTo),
+          agentsPropose: input.agentsPropose,
+          startsOff: input.startsOff,
+          laterOn: input.laterOn,
+        }),
+      );
+    },
+    onSuccess: ({ added }, { name, bringsSkills }) => {
       const arriveLater = added === 0 && bringsSkills;
       toast.success(
         arriveLater
           ? `Following ${name}. Its skills arrive in a minute.`
           : `Following ${name}.`,
       );
-      if (newSkillsFailed)
-        toast.error("Couldn't set where new skills go. Set it in Sources.");
       if (arriveLater)
         for (const seconds of SKILLS_ARRIVE_AFTER_SECONDS)
           window.setTimeout(

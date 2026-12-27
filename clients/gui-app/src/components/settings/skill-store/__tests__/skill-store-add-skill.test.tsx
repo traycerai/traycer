@@ -23,27 +23,28 @@ import {
   SkillStoreShell,
   WHOLE_ENVIRONMENT,
   answered,
-  chooseMode,
   dropFiles,
   findListRow,
   searchBoxText,
   findNotice,
-  labeledModeSelectOf,
   listedSkill,
   minutesAgo,
-  modeTooltipTriggerOf,
-  modeValue,
   mountSkillsPage,
   mountSkillsPageInApp,
   mountSkillsPageWithHandlers,
-  tooltipOf,
   unmountSkillsPage,
   PICKER_NAME,
-  whoChoice,
 } from "./skill-store-test-support";
 import { chips, openFilter } from "./skill-store-list-test-support";
 import { openAddSkillDialog } from "./skill-repository-import-test-support";
-import { encoder, makeFile, skillMarkdown } from "./add-skill-test-support";
+import {
+  NAME_IN_USE,
+  encoder,
+  makeFile,
+  pickOnly,
+  shownSkill,
+  skillMarkdown,
+} from "./add-skill-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
   const { DiffStandIn, DiffFrameStandIn } = await import("./diff-stand-in");
@@ -110,8 +111,10 @@ describe("Add skill dialog", () => {
 
     expect(await within(dialog).findByText("deploy-notes.zip")).toBeTruthy();
     expect(within(dialog).getByText("· 2 files")).toBeTruthy();
-    expect(within(dialog).getByText("deploy-notes")).toBeTruthy();
-    expect(within(dialog).getByText("Checklist before shipping.")).toBeTruthy();
+    expect(await shownSkill(dialog, "deploy-notes")).toBeTruthy();
+    expect(
+      within(dialog).getByText(/description: Checklist before shipping\./),
+    ).toBeTruthy();
     expect(
       within(dialog).getByRole("button", {
         name: `${PICKER_NAME} All of Acme`,
@@ -141,17 +144,10 @@ describe("Add skill dialog", () => {
     const md = skillMarkdown("release-check", "Verify release artifacts.");
     dropFiles(dialog, [makeFile("SKILL.md", encoder.encode(md))]);
 
-    await user.click(
-      await within(dialog).findByRole("button", {
-        name: `${PICKER_NAME} All of Acme`,
-      }),
-    );
-    const panel = await screen.findByRole("dialog", { name: PICKER_NAME });
-    await user.click(whoChoice(panel, "only"));
-    await user.click(
-      await within(panel).findByRole("checkbox", { name: "Release bot" }),
-    );
-    await user.click(within(panel).getByRole("button", { name: "Apply" }));
+    await within(dialog).findByRole("button", {
+      name: `${PICKER_NAME} All of Acme`,
+    });
+    await pickOnly(user, dialog, PICKER_NAME, ["Release bot"]);
     expect(
       await within(dialog).findByRole("button", {
         name: `${PICKER_NAME} Only Release bot`,
@@ -169,7 +165,7 @@ describe("Add skill dialog", () => {
         ],
         files: [{ path: "SKILL.md", content: btoa(md) }],
         reason: "Added",
-        mode: "self_evolving",
+        mode: "supervised",
       },
     ]);
   });
@@ -188,11 +184,7 @@ describe("Add skill dialog", () => {
       ),
     ]);
 
-    expect(
-      await within(dialog).findByText(
-        "This name is in use. Rename it in the file.",
-      ),
-    ).toBeTruthy();
+    expect(await within(dialog).findByText(NAME_IN_USE)).toBeTruthy();
     expect(
       within(dialog)
         .getByRole("button", { name: "Add" })
@@ -222,11 +214,7 @@ describe("Add skill dialog", () => {
           "Names that start with traycer- are Traycer's. Rename it in the file.",
         ),
       ).toBeTruthy();
-      expect(
-        within(dialog).queryByText(
-          "This name is in use. Rename it in the file.",
-        ),
-      ).toBeNull();
+      expect(within(dialog).queryByText(NAME_IN_USE)).toBeNull();
       expect(
         within(dialog)
           .getByRole("button", { name: "Add" })
@@ -248,16 +236,14 @@ describe("Add skill dialog", () => {
         encoder.encode(skillMarkdown("deploy-notes", "Checklist.")),
       ),
     ]);
-    await within(dialog).findByText("deploy-notes");
+    await shownSkill(dialog, "deploy-notes");
 
     expect(
       within(dialog)
         .getByRole("button", { name: "Add" })
         .hasAttribute("disabled"),
     ).toBe(true);
-    expect(
-      within(dialog).queryByText("This name is in use. Rename it in the file."),
-    ).toBeNull();
+    expect(within(dialog).queryByText(NAME_IN_USE)).toBeNull();
 
     releaseList();
 
@@ -268,9 +254,7 @@ describe("Add skill dialog", () => {
           .hasAttribute("disabled"),
       ).toBe(false);
     });
-    expect(
-      within(dialog).queryByText("This name is in use. Rename it in the file."),
-    ).toBeNull();
+    expect(within(dialog).queryByText(NAME_IN_USE)).toBeNull();
   });
 
   it("creates the skill on live, says Added, closes, marks the new skill id for its tint, and does not flash Already here while pending", async () => {
@@ -299,15 +283,13 @@ describe("Add skill dialog", () => {
 
     const dialog = await openAddSkillDialog(user);
     dropFiles(dialog, [makeFile("SKILL.md", encoder.encode(md))]);
-    await within(dialog).findByText("deploy-notes");
+    await shownSkill(dialog, "deploy-notes");
 
     await user.click(within(dialog).getByRole("button", { name: "Add" }));
 
     // Wait for the list refresh to render the new row while Add is still pending.
     expect(await findListRow("deploy-notes")).toBeTruthy();
-    expect(
-      within(dialog).queryByText("This name is in use. Rename it in the file."),
-    ).toBeNull();
+    expect(within(dialog).queryByText(NAME_IN_USE)).toBeNull();
 
     if (deletedGate.release === null) throw new Error("expected deleted hold");
     deletedGate.release();
@@ -328,7 +310,7 @@ describe("Add skill dialog", () => {
         places: [{ kind: "environment", environmentId: ENVIRONMENT_ID }],
         files: [{ path: "SKILL.md", content: btoa(md) }],
         reason: "Added",
-        mode: "self_evolving",
+        mode: "supervised",
       },
     ]);
   });
@@ -373,7 +355,7 @@ describe("Add skill dialog", () => {
     const dialog = await openAddSkillDialog(user);
     const md = skillMarkdown("deploy-notes", "Checklist before shipping.");
     dropFiles(dialog, [makeFile("SKILL.md", encoder.encode(md))]);
-    await within(dialog).findByText("deploy-notes");
+    await shownSkill(dialog, "deploy-notes");
     await user.click(within(dialog).getByRole("button", { name: "Add" }));
 
     const row = await findListRow("deploy-notes");
@@ -391,45 +373,87 @@ describe("Add skill dialog", () => {
     scrolled.mockRestore();
   });
 
-  it("shows a member how new skills start, locked, sends no mode of theirs, and says Sent for approval on waiting", async () => {
+  it.each<{
+    readonly when: string;
+    readonly newSkillsMode: "supervised" | "self_evolving";
+    readonly everyone: boolean;
+    readonly label: string;
+    readonly answer: object;
+    readonly notice: string;
+  }>([
+    {
+      when: "new skills start Supervised",
+      newSkillsMode: "supervised",
+      everyone: false,
+      label: "Ask to add",
+      answer: { outcome: "waiting", skillId: "w-1" },
+      notice: "Sent for approval",
+    },
+    {
+      when: "it is also for everyone's Personal",
+      newSkillsMode: "self_evolving",
+      everyone: true,
+      label: "Ask to add",
+      answer: { outcome: "waiting", skillId: "w-1" },
+      notice: "Sent for approval",
+    },
+    {
+      when: "new skills start Self-evolving",
+      newSkillsMode: "self_evolving",
+      everyone: false,
+      label: "Add",
+      answer: { outcome: "live", skillId: "w-1", version: "v1" },
+      notice: "Added",
+    },
+  ])(
+    "has a member press $label where $when, with no mode of theirs to pick",
+    async ({ newSkillsMode, everyone, label, answer, notice }) => {
+      const shell = new SkillStoreShell();
+      shell.reviewer = false;
+      shell.newSkillsMode = newSkillsMode;
+      shell.onWrite = () => answered(answer);
+      mountSkillsPage(shell, "team", "editor");
+      const user = userEvent.setup();
+      const dialog = await openAddSkillDialog(user);
+      dropFiles(dialog, [
+        makeFile(
+          "SKILL.md",
+          encoder.encode(skillMarkdown("deploy-notes", "Checklist.")),
+        ),
+      ]);
+      await shownSkill(dialog, "deploy-notes");
+      if (everyone) {
+        await user.click(
+          within(dialog).getByRole("button", {
+            name: new RegExp(`^${PICKER_NAME}`),
+          }),
+        );
+        const panel = await screen.findByRole("dialog", { name: PICKER_NAME });
+        await user.click(
+          within(panel).getByRole("radio", { name: /everyone's Personal/ }),
+        );
+        await user.click(within(panel).getByRole("button", { name: "Apply" }));
+      }
+      expect(
+        within(dialog).queryByRole("combobox", { name: "Mode" }),
+      ).toBeNull();
+      // It waits for an admin, and the window says so before the press.
+      expect(
+        within(dialog).queryByText(/once an admin approves/) !== null,
+      ).toBe(label === "Ask to add");
+
+      await user.click(within(dialog).getByRole("button", { name: label }));
+
+      expect(await findNotice(notice)).toBeTruthy();
+      expect(shell.writes()).toMatchObject([{ kind: "create", mode: null }]);
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog", { name: "Add skill" })).toBeNull();
+      });
+    },
+  );
+
+  it("offers an admin Self-evolving, Supervised and Frozen for a file, starting on Supervised, and sends the one picked", async () => {
     const shell = new SkillStoreShell();
-    shell.reviewer = false;
-    shell.newSkillsMode = "supervised";
-    shell.onWrite = () => answered({ outcome: "waiting", skillId: "w-1" });
-    mountSkillsPage(shell, "team", "editor");
-    const user = userEvent.setup();
-
-    const dialog = await openAddSkillDialog(user);
-    dropFiles(dialog, [
-      makeFile(
-        "SKILL.md",
-        encoder.encode(skillMarkdown("deploy-notes", "Checklist.")),
-      ),
-    ]);
-    await within(dialog).findByText("deploy-notes");
-    await waitFor(() => {
-      expect(modeValue(labeledModeSelectOf(dialog, "Skill setting"))).toBe(
-        "Supervised",
-      );
-    });
-    const setting = labeledModeSelectOf(dialog, "Skill setting");
-    expect(setting.hasAttribute("disabled")).toBe(true);
-    const tip = modeTooltipTriggerOf(setting);
-    if (tip === null) throw new Error("expected the member's tooltip");
-    expect(await tooltipOf(tip)).toBe("Only admins change this.");
-
-    await user.click(within(dialog).getByRole("button", { name: "Add" }));
-
-    expect(await findNotice("Sent for approval")).toBeTruthy();
-    expect(shell.writes()).toMatchObject([{ kind: "create", mode: null }]);
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog", { name: "Add skill" })).toBeNull();
-    });
-  });
-
-  it("offers an admin Self-evolving, Supervised and Frozen for a skill added by hand, starting on how new skills start here", async () => {
-    const shell = new SkillStoreShell();
-    shell.newSkillsMode = "supervised";
     shell.onWrite = () => answered({ outcome: "live", skillId: "by-hand" });
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
@@ -441,15 +465,11 @@ describe("Add skill dialog", () => {
         encoder.encode(skillMarkdown("deploy-notes", "Checklist.")),
       ),
     ]);
-    await within(dialog).findByText("deploy-notes");
-    await waitFor(() => {
-      expect(modeValue(labeledModeSelectOf(dialog, "Skill setting"))).toBe(
-        "Supervised",
-      );
-    });
-    expect(within(dialog).queryByText("Changes")).toBeNull();
+    await shownSkill(dialog, "deploy-notes");
+    const mode = () => within(dialog).getByRole("combobox", { name: "Mode" });
+    expect(mode().textContent).toBe("Supervised");
 
-    await user.click(labeledModeSelectOf(dialog, "Skill setting"));
+    await user.click(mode());
     expect(
       screen.getAllByRole("option").map((option) => option.textContent),
     ).toEqual([
@@ -457,8 +477,7 @@ describe("Add skill dialog", () => {
       expect.stringMatching(/^Supervised/),
       expect.stringMatching(/^Frozen/),
     ]);
-    await user.keyboard("{Escape}");
-    await chooseMode(user, dialog, "Skill setting", "Frozen");
+    await user.click(screen.getByRole("option", { name: /^Frozen/ }));
     await user.click(within(dialog).getByRole("button", { name: "Add" }));
 
     expect(await findNotice("Added")).toBeTruthy();
@@ -478,7 +497,7 @@ describe("Add skill dialog", () => {
         encoder.encode(skillMarkdown("deploy-notes", "Checklist.")),
       ),
     ]);
-    await within(dialog).findByText("deploy-notes");
+    await shownSkill(dialog, "deploy-notes");
 
     await user.click(within(dialog).getByRole("button", { name: "Add" }));
 
@@ -570,8 +589,10 @@ describe("Add skill dialog", () => {
 
     expect(await within(dialog).findByText("deploy-steps")).toBeTruthy();
     expect(within(dialog).getByText("· 2 files")).toBeTruthy();
-    expect(within(dialog).getByText("deploy-notes")).toBeTruthy();
-    expect(within(dialog).getByText("Checklist before shipping.")).toBeTruthy();
+    expect(await shownSkill(dialog, "deploy-notes")).toBeTruthy();
+    expect(
+      within(dialog).getByText(/description: Checklist before shipping\./),
+    ).toBeTruthy();
 
     await user.click(within(dialog).getByRole("button", { name: "Add" }));
 
@@ -585,7 +606,7 @@ describe("Add skill dialog", () => {
           { path: "references/guide.md", content: btoa("Extra guide.\n") },
         ],
         reason: "Added",
-        mode: "self_evolving",
+        mode: "supervised",
       },
     ]);
   });
@@ -605,8 +626,10 @@ describe("Add skill dialog", () => {
 
     expect(await within(dialog).findByText("SKILL.md")).toBeTruthy();
     expect(within(dialog).getByText("· 1 file")).toBeTruthy();
-    expect(within(dialog).getByText("deploy-notes")).toBeTruthy();
-    expect(within(dialog).getByText("Checklist before shipping.")).toBeTruthy();
+    expect(await shownSkill(dialog, "deploy-notes")).toBeTruthy();
+    expect(
+      within(dialog).getByText(/description: Checklist before shipping\./),
+    ).toBeTruthy();
 
     await user.click(within(dialog).getByRole("button", { name: "Add" }));
 
@@ -617,7 +640,7 @@ describe("Add skill dialog", () => {
         places: [{ kind: "environment", environmentId: ENVIRONMENT_ID }],
         files: [{ path: "SKILL.md", content: btoa(md) }],
         reason: "Added",
-        mode: "self_evolving",
+        mode: "supervised",
       },
     ]);
   });

@@ -1,367 +1,231 @@
 import "../../../../../__tests__/test-browser-apis";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { toast } from "sonner";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { useAuthStore } from "@/stores/auth/auth-store";
-import {
-  BRANCH_SCAN_SOURCE,
-  openAddSkillDialog,
-} from "./skill-repository-import-test-support";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   ACME_PLACE,
   ENVIRONMENT_ID,
-  SkillStoreShell,
   answered,
   botRow,
-  chooseMode,
-  dropFiles,
   environmentRow,
   findNotice,
   mountSkillsPage,
-  noticeIsShown,
   unmountSkillsPage,
-  PICKER_NAME,
-  whoChoice,
 } from "./skill-store-test-support";
 import {
-  COULD_NOT_SET_NEW_SKILLS,
-  TICK,
+  WHO_GETS_THEM,
+  checked,
+  choice,
+  chooseIn,
+  findAcmeSkills,
+  followButton,
+  importButton,
+  laterOf,
+  modeOf,
+  optionsOfField,
   scanned,
   shellFinding,
-  findAcmeSkills,
-  choice,
-  checked,
-  addButton,
-  addButtonReady,
-  optionsOfSetting,
-  settingOf,
 } from "./follow-repository-test-support";
+import { pickOnly } from "./add-skill-test-support";
 
-afterEach(() => {
-  vi.useRealTimers();
-  unmountSkillsPage();
-});
+afterEach(unmountSkillsPage);
 
-describe("the one setting and who gets the skills", () => {
-  it("offers Auto-update, agents propose and Frozen with Follow, and goes back to each choice's start on a switch", async () => {
-    const shell = shellFinding([scanned("deploy", {})], true);
-    shell.newSkillsMode = "supervised";
-    shell.onRepositoryImport = () =>
-      answered({ outcome: "imported", skills: [], skipped: [] });
-    mountSkillsPage(shell, "team", "admin");
-    const user = userEvent.setup();
-    const dialog = await findAcmeSkills(user);
+const PLACES = [
+  environmentRow(ACME_PLACE),
+  botRow("task-release", "chat-release", "Release bot", ACME_PLACE),
+];
 
-    expect(settingOf(dialog)).toBe("Auto-update");
-    expect(await optionsOfSetting(user, dialog)).toEqual([
-      expect.stringMatching(/^Auto-update(?!, agents)/),
-      expect.stringMatching(/^Auto-update, agents open PRs/),
-      expect.stringMatching(/^Frozen/),
-    ]);
-    await chooseMode(user, dialog, "Skill setting", "Frozen");
+const ONLY_THE_BOT = {
+  kind: "only",
+  places: [{ kind: "bot", taskId: "task-release", chatId: "chat-release" }],
+};
 
-    await user.click(choice(dialog, "Import"));
-    expect(settingOf(dialog)).toBe("Auto-update");
-    await chooseMode(user, dialog, "Skill setting", "Supervised");
-
-    await user.click(choice(dialog, "Follow"));
-    expect(settingOf(dialog)).toBe("Auto-update");
-
-    await user.click(choice(dialog, "Import"));
-    await chooseMode(user, dialog, "Skill setting", "Supervised");
-    await user.click(addButton(dialog, 1));
-
-    await waitFor(() => {
-      expect(
-        shell.callsTo("repository/import").map((call) => call.body),
-      ).toMatchObject([{ mode: "supervised" }]);
-    });
-  });
-
-  it("starts Follow on agents proposing where new skills say so for a followed one, and sends that", async () => {
-    const shell = shellFinding([scanned("deploy", {})], true);
-    shell.followedSkillsPropose = true;
-    mountSkillsPage(shell, "team", "admin");
-    const user = userEvent.setup();
-    const dialog = await findAcmeSkills(user);
-
-    expect(settingOf(dialog)).toBe("Auto-update, agents open PRs");
-    await user.click(addButton(dialog, 1));
-
-    await waitFor(() => {
-      expect(
-        shell.callsTo("repository/follow").map((call) => call.body),
-      ).toMatchObject([{ mode: "auto_update", agentsPropose: true }]);
-    });
-  });
-
-  it("offers no proposing and no pull request tick where Traycer may not propose", async () => {
-    const shell = shellFinding([scanned("deploy", {})], false);
-    shell.followedSkillsPropose = true;
-    mountSkillsPage(shell, "team", "admin");
-    const user = userEvent.setup();
-    const dialog = await findAcmeSkills(user);
-
-    await user.click(choice(dialog, "Follow"));
-
-    expect(settingOf(dialog)).toBe("Auto-update");
-    expect(await optionsOfSetting(user, dialog)).toEqual([
-      expect.stringMatching(/^Auto-update(?!, agents)/),
-      expect.stringMatching(/^Frozen/),
-    ]);
-    expect(within(dialog).queryByRole("checkbox", { name: TICK })).toBeNull();
-  });
-
-  it("sends who gets them as chosen, to Follow and to Import", async () => {
-    const shell = shellFinding([scanned("deploy", {})], true);
-    shell.places = [
-      environmentRow(ACME_PLACE),
-      botRow("task-release", "chat-release", "Release bot", ACME_PLACE),
-    ];
-    shell.onRepositoryFollow = () => ({ status: 500, body: {} });
-    shell.onRepositoryImport = () => ({ status: 500, body: {} });
-    mountSkillsPage(shell, "team", "admin");
-    const user = userEvent.setup();
-    const dialog = await findAcmeSkills(user);
-
-    await user.click(
-      within(dialog).getByRole("button", {
-        name: `${PICKER_NAME} All of Acme`,
-      }),
-    );
-    const panel = await screen.findByRole("dialog", { name: PICKER_NAME });
-    await user.click(whoChoice(panel, "only"));
-    await user.click(
-      await within(panel).findByRole("checkbox", { name: "Release bot" }),
-    );
-    await user.click(within(panel).getByRole("button", { name: "Apply" }));
-    expect(
-      await within(dialog).findByRole("button", {
-        name: `${PICKER_NAME} Only Release bot`,
-      }),
-    ).toBeTruthy();
-
-    await user.click(addButton(dialog, 1));
-    await within(dialog).findByText("Couldn't follow acme/skills.");
-    await addButtonReady(dialog, 1);
-    await user.click(choice(dialog, "Import"));
-    await user.click(addButton(dialog, 1));
-    await within(dialog).findByText("Couldn't import these skills.");
-
-    const chosen = {
-      appliesTo: {
-        kind: "only",
-        places: [
-          { kind: "bot", taskId: "task-release", chatId: "chat-release" },
-        ],
-      },
-    };
-    expect(
-      shell.callsTo("repository/follow").map((call) => call.body),
-    ).toMatchObject([chosen]);
-    expect(
-      shell.callsTo("repository/import").map((call) => call.body),
-    ).toMatchObject([chosen]);
-  });
-
-  it("shows a member Follow off, saying only an admin can, with Import chosen and no tick", async () => {
-    const shell = shellFinding([scanned("deploy", {})], true);
-    shell.reviewer = false;
-    mountSkillsPage(shell, "team", "editor");
-    const user = userEvent.setup();
-    const dialog = await findAcmeSkills(user);
-
-    expect(choice(dialog, "Follow").hasAttribute("disabled")).toBe(true);
-    expect(checked(choice(dialog, "Import"))).toBe(true);
-    expect(within(dialog).queryByRole("checkbox", { name: TICK })).toBeNull();
-    expect(
-      within(dialog).getByRole("checkbox", { name: "deploy" }),
-    ).toBeTruthy();
-    await user.hover(within(dialog).getByText("Follow"));
-    expect((await screen.findByRole("tooltip")).textContent).toBe(
-      "Only an admin can follow a repository.",
-    );
-  });
-});
-
-describe("New skills become pull requests here", () => {
-  it("is off at first and only with Follow, and left off changes nothing about new skills", async () => {
-    const shell = shellFinding([scanned("deploy", {})], true);
-    mountSkillsPage(shell, "team", "admin");
-    const user = userEvent.setup();
-    const dialog = await findAcmeSkills(user);
-
-    expect(checked(within(dialog).getByRole("checkbox", { name: TICK }))).toBe(
-      false,
-    );
-    await user.click(choice(dialog, "Import"));
-    expect(within(dialog).queryByRole("checkbox", { name: TICK })).toBeNull();
-    await user.click(choice(dialog, "Follow"));
-    await user.click(addButton(dialog, 1));
-
-    await findNotice("Following acme/skills. Its skills arrive in a minute.");
-    expect(shell.callsTo("new-skills")).toEqual([]);
-  });
-
-  it("ticked, has new skills raised in the repository followed, so that the next upload is a pull request", async () => {
-    const shell = shellFinding([scanned("deploy", {})], true);
-    shell.newSkillsMode = "supervised";
-    shell.onRepositoryFollow = () => {
-      shell.repositories = [{ follow: {}, mayPropose: true, skills: [] }];
-      return answered({ added: 0, sourceId: "source-1" });
-    };
-    mountSkillsPage(shell, "team", "admin");
-    const user = userEvent.setup();
-    const dialog = await findAcmeSkills(user);
-
-    await user.click(within(dialog).getByRole("checkbox", { name: TICK }));
-    await user.click(addButton(dialog, 1));
-
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog", { name: "Add skill" })).toBeNull();
-    });
-    // Only where they are made: the mode new skills start on is not sent.
-    expect(shell.callsTo("new-skills").map((call) => call.body)).toEqual([
-      {
-        caller: { as: "person", environmentId: ENVIRONMENT_ID },
-        createdIn: { sourceId: "source-1", folder: null },
-      },
-    ]);
-    expect(shell.newSkillsMode).toBe("supervised");
-    expect(noticeIsShown(COULD_NOT_SET_NEW_SKILLS)).toBe(false);
-
-    const next = await openAddSkillDialog(user);
-    dropFiles(next, [
-      new File(
-        ["---\nname: by-hand\ndescription: Mine.\n---\nSteps.\n"],
-        "SKILL.md",
-      ),
-    ]);
-    expect(
-      await within(next).findByText("Becomes a pull request in acme/skills."),
-    ).toBeTruthy();
-    expect(within(next).queryByRole("button", { name: "Add" })).toBeNull();
-  });
-
-  it.each<{
-    readonly said: string;
-    readonly scan: { readonly isPublic?: boolean | null };
-    readonly described: string | null;
-  }>([
-    {
-      said: "is public",
-      scan: { isPublic: true },
-      described: "This repository is public.",
-    },
-    {
-      said: "is not known to be either",
-      scan: { isPublic: null },
-      described: null,
-    },
-    {
-      said: "comes from a server that does not say",
-      scan: {},
-      described: null,
-    },
-  ])(
-    "describes the tick by what it means for a repository that $said",
-    async ({ scan, described }) => {
-      const shell = new SkillStoreShell();
-      shell.onRepositoryScan = () =>
-        answered({
-          outcome: "ok",
-          source: BRANCH_SCAN_SOURCE,
-          truncated: false,
-          mayPropose: true,
-          ...scan,
-          skills: [scanned("deploy", {})],
-        });
-      mountSkillsPage(shell, "team", "admin");
-      const user = userEvent.setup();
-
-      const dialog = await findAcmeSkills(user);
-
-      const tick = within(dialog).getByRole("checkbox", { name: TICK });
-      const description = document.getElementById(
-        tick.getAttribute("aria-describedby") ?? "",
+describe("AD10: the mode, one for all of them", () => {
+  it.each([{ mayPropose: true }, { mayPropose: false }])(
+    "offers a follow Auto-update or agents proposing, never Frozen, and proposing only where Traycer can: $mayPropose",
+    async ({ mayPropose }) => {
+      mountSkillsPage(
+        shellFinding([scanned("deploy", {})], mayPropose),
+        "team",
+        "admin",
       );
-      expect(description?.textContent ?? null).toBe(described);
-      expect(
-        within(dialog).queryByText("This repository is public.") !== null,
-      ).toBe(described !== null);
+      const user = userEvent.setup();
+      const dialog = await findAcmeSkills(user);
+      expect(modeOf(dialog).textContent).toBe("Auto-update");
+
+      const options = await optionsOfField(user, modeOf(dialog));
+
+      expect(options.map((option) => option.words)).toEqual([
+        expect.stringMatching(/^Auto-update(?!, agents)/),
+        expect.stringMatching(/^Auto-update, agents open PRs/),
+      ]);
+      expect(options.map((option) => option.off)).toEqual([false, !mayPropose]);
+      // Off, it says why and of which repository.
+      expect(options[1].words.includes("acme/skills")).toBe(!mayPropose);
     },
   );
 
-  it("tells another account nothing of a follow whose new skills setting failed", async () => {
-    const shell = shellFinding([scanned("deploy", {})], true);
-    shell.onRepositoryFollow = () =>
-      answered({ added: 1, sourceId: "source-1" });
-    shell.failing.set("new-skills", {
-      kind: "answered",
-      status: 500,
-      text: null,
-    });
-    const release = shell.hold("new-skills");
-    const { harness } = mountSkillsPage(shell, "team", "admin");
-    const user = userEvent.setup();
-    const dialog = await findAcmeSkills(user);
-    await user.click(within(dialog).getByRole("checkbox", { name: TICK }));
-    await user.click(addButton(dialog, 1));
-    await waitFor(() => {
-      expect(shell.callsTo("new-skills")).toHaveLength(1);
-    });
-    const [follow] = harness.queryClient
-      .getMutationCache()
-      .findAll({ status: "pending" });
+  it.each([
+    { picked: "Auto-update", agentsPropose: false },
+    { picked: "Auto-update, agents open PRs", agentsPropose: true },
+  ])(
+    "follows with $picked for all of them",
+    async ({ picked, agentsPropose }) => {
+      const shell = shellFinding([scanned("deploy", {})], true);
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+      const dialog = await findAcmeSkills(user);
 
-    await act(async () => {
-      await harness.auth.signOut();
-      useAuthStore.setState({
-        status: "signed-in",
-        profile: {
-          userId: "user-other",
-          userName: "Other",
-          email: "other@example.test",
-        },
-        contextMetadata: { userId: "user-other", username: "other" },
+      if (agentsPropose) await chooseIn(user, modeOf(dialog), picked);
+      await user.click(followButton(dialog));
+
+      await findNotice("Following acme/skills. Its skills arrive in a minute.");
+      expect(shell.callsTo("repository/follow")[0]?.body).toMatchObject({
+        agentsPropose,
       });
-    });
-    release();
-    await waitFor(() => {
-      expect(follow.state.status).not.toBe("pending");
-    });
-    // Raised after the follow ended, so whatever it raised is drawn by now.
-    act(() => {
-      toast.info("after the follow");
-    });
-    await findNotice("after the follow");
+    },
+  );
 
-    expect(noticeIsShown("Following acme/skills.")).toBe(false);
-    expect(noticeIsShown(COULD_NOT_SET_NEW_SKILLS)).toBe(false);
-  });
-
-  it("closes as after following and says to set it in Sources when setting it fails", async () => {
+  it("offers an import every mode, starting on Supervised, and sends the one picked", async () => {
     const shell = shellFinding([scanned("deploy", {})], true);
-    shell.failing.set("new-skills", {
-      kind: "answered",
-      status: 500,
-      text: null,
-    });
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const dialog = await findAcmeSkills(user);
-
-    await user.click(within(dialog).getByRole("checkbox", { name: TICK }));
-    await user.click(addButton(dialog, 1));
-
-    expect(await findNotice(COULD_NOT_SET_NEW_SKILLS)).toBeTruthy();
+    await user.click(choice(dialog, "Import"));
+    expect(modeOf(dialog).textContent).toBe("Supervised");
+    // Nothing comes later to an import.
     expect(
-      noticeIsShown("Following acme/skills. Its skills arrive in a minute."),
-    ).toBe(true);
-    expect(noticeIsShown("Couldn't follow acme/skills.")).toBe(false);
+      within(dialog).queryByRole("combobox", { name: "Skills added later" }),
+    ).toBeNull();
+
+    const options = await optionsOfField(user, modeOf(dialog));
+    expect(options.map((option) => option.words)).toEqual([
+      expect.stringMatching(/^Auto-update/),
+      expect.stringMatching(/^Supervised/),
+      expect.stringMatching(/^Self-evolving/),
+      expect.stringMatching(/^Frozen/),
+    ]);
+    await chooseIn(user, modeOf(dialog), "Self-evolving");
+    await user.click(within(dialog).getByRole("checkbox", { name: "deploy" }));
+    await user.click(importButton(dialog));
+
     await waitFor(() => {
-      expect(screen.queryByRole("dialog", { name: "Add skill" })).toBeNull();
+      expect(shell.callsTo("repository/import")).toHaveLength(1);
+    });
+    expect(shell.callsTo("repository/import")[0]?.body).toMatchObject({
+      skillNames: ["deploy"],
+      mode: "self_evolving",
     });
   });
+});
+
+describe("AD10: who gets them, one for all", () => {
+  it.each(["Follow", "Import"] as const)(
+    "sends the tasks and bots picked with %s",
+    async (way) => {
+      const shell = shellFinding([scanned("deploy", {})], true);
+      shell.places = PLACES;
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+      const dialog = await findAcmeSkills(user);
+      await user.click(choice(dialog, way));
+
+      await pickOnly(user, dialog, WHO_GETS_THEM, ["Release bot"]);
+      expect(
+        within(dialog).getByRole("button", {
+          name: `${WHO_GETS_THEM} Only Release bot`,
+        }),
+      ).toBeTruthy();
+      if (way === "Import")
+        await user.click(
+          within(dialog).getByRole("checkbox", { name: "deploy" }),
+        );
+      await user.click(
+        way === "Follow" ? followButton(dialog) : importButton(dialog),
+      );
+
+      const route =
+        way === "Follow" ? "repository/follow" : "repository/import";
+      await waitFor(() => {
+        expect(shell.callsTo(route)).toHaveLength(1);
+      });
+      expect(shell.callsTo(route)[0]?.body).toMatchObject({
+        caller: { as: "person", environmentId: ENVIRONMENT_ID },
+        appliesTo: ONLY_THE_BOT,
+      });
+    },
+  );
+
+  it("keeps the field for later skills off the window of an import, and where it was on Follow", async () => {
+    mountSkillsPage(
+      shellFinding([scanned("deploy", {})], true),
+      "team",
+      "admin",
+    );
+    const user = userEvent.setup();
+    const dialog = await findAcmeSkills(user);
+    await chooseIn(user, laterOf(dialog), "Off until");
+
+    await user.click(choice(dialog, "Import"));
+    expect(
+      within(dialog).queryByRole("combobox", { name: "Skills added later" }),
+    ).toBeNull();
+    await user.click(choice(dialog, "Follow"));
+
+    expect(laterOf(dialog).textContent).toBe("Off until you turn them on");
+  });
+});
+
+describe("AD13: a member importing", () => {
+  it.each<{
+    readonly newSkillsMode: "supervised" | "self_evolving";
+    readonly words: RegExp;
+    readonly waits: boolean;
+  }>([
+    { newSkillsMode: "supervised", words: /^Ask to add 1$/, waits: true },
+    { newSkillsMode: "self_evolving", words: /^Import 1$/, waits: false },
+  ])(
+    "has a member press $words where new skills start $newSkillsMode, with no Follow and no mode",
+    async ({ newSkillsMode, words, waits }) => {
+      const shell = shellFinding([scanned("deploy", {})], true);
+      shell.reviewer = false;
+      shell.newSkillsMode = newSkillsMode;
+      shell.onRepositoryImport = () =>
+        answered({
+          outcome: "imported",
+          skills: [
+            {
+              skillId: "imp",
+              name: "deploy",
+              version: "imp-v1",
+              status: waits ? "waiting" : "live",
+            },
+          ],
+          skipped: [],
+        });
+      mountSkillsPage(shell, "team", "editor");
+      const user = userEvent.setup();
+      const dialog = await findAcmeSkills(user);
+
+      expect(checked(choice(dialog, "Import"))).toBe(true);
+      expect(choice(dialog, "Follow").hasAttribute("disabled")).toBe(true);
+      expect(
+        within(dialog).queryByRole("combobox", { name: "Mode" }),
+      ).toBeNull();
+      await user.click(
+        within(dialog).getByRole("checkbox", { name: "deploy" }),
+      );
+      expect(
+        within(dialog).queryByText(/once an admin approves/) !== null,
+      ).toBe(waits);
+      expect(within(dialog).getByRole("button", { name: words })).toBeTruthy();
+
+      await user.click(importButton(dialog));
+
+      await findNotice(waits ? "Sent for approval" : "Added 1 skill.");
+      expect(shell.callsTo("repository/import")[0]?.body).toMatchObject({
+        mode: newSkillsMode,
+      });
+    },
+  );
 });

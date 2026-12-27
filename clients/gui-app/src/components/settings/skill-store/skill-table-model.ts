@@ -19,6 +19,7 @@ import {
   placeKey,
   rowMatches,
   sourceKey,
+  sourceRepositoryName,
   whoKeys,
   type ListPlace,
   type ListRow,
@@ -104,11 +105,11 @@ export function placeValue(
     }
     case "environment":
     case "all_environments": {
-      const label = `All of ${environment.name}`;
+      const words = reachWords([place], environment.name);
       return {
         key,
-        label,
-        title: label,
+        label: words.text,
+        title: words.tooltip,
         mark: { kind: "environment", personal: environment.personal },
       };
     }
@@ -163,16 +164,20 @@ export function sourceValue(
     return { key, label: row.owner.name ?? "A team", mark: { kind: "team" } };
   return row.source === null
     ? MADE_HERE
-    : { key, label: row.source.label, mark: { kind: "repository" } };
+    : {
+        key,
+        label: sourceRepositoryName(row.source),
+        mark: { kind: "repository" },
+      };
 }
 
-const MADE_HERE: ColumnValue = {
+export const MADE_HERE: ColumnValue = {
   key: "here",
   label: "Made here",
   mark: { kind: "made_here" },
 };
 
-const TRAYCER: ColumnValue = {
+export const TRAYCER: ColumnValue = {
   key: TRAYCER_SOURCE,
   label: "Traycer built-in",
   mark: { kind: "traycer" },
