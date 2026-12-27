@@ -31,7 +31,7 @@ import {
   spinningButtons,
   spinners,
 } from "./environment-connectors-github-test-support";
-import { choose, offeredBy } from "./connector-list-test-support";
+import { choose, offeredBy, standingOf } from "./connector-list-test-support";
 import {
   act,
   fireEvent,
@@ -556,7 +556,7 @@ describe("GitHub Connect over the return wire", () => {
         deliverConnectorReturn({ attemptId, receipt: RECEIPT });
       });
 
-      expect(await within(github).findByText(line)).toBeTruthy();
+      await waitFor(() => expect(standingOf(github)).toBe(line));
     },
   );
 
@@ -846,11 +846,11 @@ describe("an account line's Reconnect", () => {
     await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
     comeBack(wire.prepares()[0].attemptId);
 
-    expect(
-      await screen.findByText(
+    await waitFor(() =>
+      expect(standingOf(github)).toBe(
         "Your linked GitHub account, @main-user, doesn't own octo-2. An owner can reconnect it, or you can change your linked account in Account settings.",
       ),
-    ).toBeTruthy();
+    );
   });
 });
 

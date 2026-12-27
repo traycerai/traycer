@@ -1,3 +1,8 @@
+import { updateRequestDraft } from "@/stores/composer/request-drafts";
+import {
+  rememberSentPictures,
+  forgetSentPictures,
+} from "@/lib/attachments/sent-chat-pictures";
 import { computerReturnPossible } from "./chat-owner-return";
 import { holdLiveSend } from "@/hooks/chats/reconnect-send-order";
 import { retireDrawnRows, releaseHiddenScreens } from "./drawn-screen";
@@ -3494,6 +3499,8 @@ export interface ChatSessionStoreOptions {
    * absent, every refusal is final.
    */
   readonly taskRefusesAccess?: () => boolean;
+  /** A settled deletion of this exact session's row. */
+  readonly chatDeleted?: (ownerUserId: string) => boolean;
   /** An address-open refusal is handled by the tile that filed the expectation. */
   readonly openedByAddress?: boolean;
   /** This attempt starts as a probe until a live view takes over its open stream. */
@@ -4343,6 +4350,31 @@ function actionRejectionSurfaces(input: {
       rejectionLastCopySend(noticeInput),
     ),
   };
+}
+
+// A question can have scrolled out of the transcript before its answer
+// is refused. Restore its unsent status even when no card is mounted.
+function restoreRefusedAnswer(
+  pending: PendingChatAction | null,
+  state: ChatSessionState,
+  frame: ChatActionAckFrame,
+): void {
+  if (pending?.action !== "requestAnswer" || !pending.requestId) return;
+  const { requestId } = pending;
+  if (
+    state.settledRequests.has(requestId) ||
+    !state.pendingRequests.some(
+      (request) => request.id === requestId && request.settlement === null,
+    )
+  )
+    return;
+  updateRequestDraft(requestId, (draft) =>
+    draft.sent !== null &&
+    draft.address?.epicId === frame.epicId &&
+    draft.address.chatId === frame.chatId
+      ? { ...draft, sent: null }
+      : draft,
+  );
 }
 
 function stopCancelLostRace(
@@ -5477,6 +5509,8 @@ function buildChatSessionStore(
     frame: ChatActionAckFrame,
   ): void => {
     const { status } = frame;
+    if (status === "rejected")
+      forgetSentPictures(options, { clientActionId: frame.clientActionId });
     if (frame.action === "send" && frame.status === "accepted")
       removeConfirmedDraftPrompts(
         options,
@@ -6099,6 +6133,7 @@ function buildChatSessionStore(
       input.pending.restore?.draftDeliveries !== undefined
     )
       settleDesktopChatDraftSend(chatDraftScope, input.frame.messageId, false);
+    forgetSentPictures(options, { clientActionId });
     retireSweptEvidence(clientActionId);
     input.set((state) => ({
       pendingActions: withoutPendingAction(
@@ -6241,6 +6276,17 @@ function buildChatSessionStore(
     };
     const dispatched = () => {
       if (input.frame.kind === "send") {
+        // The writer can defer a waiting send, or reject it synchronously.
+        // Keep only the frame actually dispatched, including re-inlined retries.
+        if (
+          stillPending(input.get, pending.clientActionId, pending.submittedAt)
+        )
+          rememberSentPictures(
+            options,
+            input.frame,
+            input.frame.content,
+            pending.withdrawal?.signal,
+          );
         sendTimings.mark(input.frame.messageId, "dispatched");
         armUnconfirmedSendDeadline(
           { get: input.get, set: input.set },
@@ -8273,6 +8319,13 @@ function buildChatSessionStore(
           withdrawal?.signal,
         ),
       );
+      if (stillPending(get, clientActionId, submittedAt))
+        rememberSentPictures(
+          options,
+          { clientActionId, messageId: original.messageId },
+          wireContent,
+          withdrawal?.signal,
+        );
       armUnconfirmedSendDeadline({ get, set }, clientActionId, submittedAt);
       return true;
     };
@@ -15199,6 +15252,9 @@ function buildChatSessionStore(
         return;
       }
       if (phase !== "withdrawn") return;
+      // An accepted create can be withdrawn before this window sees a row.
+      // Delivery names the message, including any retry under a new action.
+      forgetSentPictures(options, { messageId: delivery.messageId });
       const slot = get().failedSendRestoration;
       if (slot?.messageId === delivery.messageId) {
         releaseStagingRevisionFor(slot.clientActionId);
@@ -17483,6 +17539,7 @@ function buildChatSessionStore(
           frame.status === "rejected"
             ? pendingActionForId(get().pendingActions, frame.clientActionId)
             : null;
+        restoreRefusedAnswer(rejectedPending, get(), frame);
         const rejectionStagingKey: WorktreeStagingKey = {
           surface: "owner",
           hostId: options.hostId,
@@ -19044,7 +19101,17 @@ function buildChatSessionStore(
         options.taskRefusesAccess?.() === false;
       // The set-aside card says why too (`closeExplainsItself`), and a chat
       // whose refusal isn't settled still shows that it is opening.
+      const knownDeletion = (reason: StreamCloseReason): boolean => {
+        if (
+          reason.kind !== "fatalError" ||
+          reason.details.code !== "CHAT_NOT_VISIBLE"
+        )
+          return false;
+        const owner = get().access?.ownerUserId ?? get().chat?.userId;
+        return !!owner && options.chatDeleted?.(owner) === true;
+      };
       const closeHasOwnSurface = (reason: StreamCloseReason): boolean =>
+        knownDeletion(reason) ||
         refusalUnsettled(reason) ||
         fatalCloseHasOwnSurface(reason) ||
         closeExplainsItself(reason);
@@ -21635,6 +21702,7 @@ function buildChatSessionStore(
       },
       dispose: () => {
         if (disposed) return;
+        forgetSentPictures(options, null);
         releasedDeliveryRestoreHoldIds.clear();
         if (get().restoringWithdrawnMessageId !== null) {
           rawSet({

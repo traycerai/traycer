@@ -241,7 +241,7 @@ const workspaceRpcTestState = vi.hoisted(() => ({
   }>,
   /** How the host answers a settings write; `null` takes it at once. */
   answerSettingsWrite: null as (() => Promise<{ updated: boolean }>) | null,
-  answerPutBlob: null as Promise<{ ok: true }> | null,
+  answerPutBlob: null as (() => Promise<{ ok: true }>) | null,
   /** How the host answers `drafts.findFiles`; `null` answers none missing. */
   answerFindFiles: null as
     | (() => Promise<{
@@ -340,6 +340,10 @@ const poolComposerActionsTestState = vi.hoisted(() => {
 });
 const nextConversationCreateTestState = vi.hoisted(() => ({
   useRealMutation: false,
+  reply: null as Promise<{
+    chatId: string;
+    initialTurnStarted: boolean;
+  }> | null,
   calls: [] as Array<{
     readonly hostId: string;
     readonly input: unknown;
@@ -595,6 +599,8 @@ function requestFromHost(
   }
   if (method === "epic.createChat") {
     nextConversationCreateTestState.calls.push({ hostId, input: params });
+    if (nextConversationCreateTestState.reply !== null)
+      return nextConversationCreateTestState.reply;
     return Promise.resolve({
       chatId: params?.chatId,
       initialTurnStarted: true,
@@ -648,6 +654,8 @@ function requestWithOptionsFromHost(
   params: HostRequestParams | undefined,
 ): Promise<unknown> {
   if (method === "chat.locateRow") return locateFromHost(hostId, params);
+  if (method === "epic.createChat")
+    return requestFromHost(hostId, method, params);
   if (method === "drafts.findFiles")
     return (
       workspaceRpcTestState.answerFindFiles?.() ??
@@ -656,7 +664,9 @@ function requestWithOptionsFromHost(
   if (method !== "drafts.putBlob")
     return Promise.reject(new Error(`${method} is not answered here`));
   void requestFromHost(hostId, method, params);
-  return workspaceRpcTestState.answerPutBlob ?? Promise.resolve({ ok: true });
+  return (
+    workspaceRpcTestState.answerPutBlob?.() ?? Promise.resolve({ ok: true })
+  );
 }
 
 const MOCK_HOST_CLIENT = {
@@ -1707,6 +1717,7 @@ import {
 } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import * as sessionConnectivity from "@/lib/host/session-connectivity";
 import * as hostConnectionRegistry from "@traycer-clients/shared/host-client/host-connection-registry";
+import * as landingSends from "@/lib/persist/landing-sends-port";
 import * as chatPrewarmHandoff from "@/components/epic-canvas/chat-prewarm-handoff";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
@@ -4731,6 +4742,7 @@ describe("<ChatTile />", () => {
     poolComposerActionsTestState.teamAttachCalls.length = 0;
     nextConversationCreateTestState.calls.length = 0;
     nextConversationCreateTestState.useRealMutation = false;
+    nextConversationCreateTestState.reply = null;
     poolComposerActionsTestState.auth.createSandbox.mockReset();
     poolComposerActionsTestState.auth.createSandbox.mockResolvedValue({
       kind: "network-error",
@@ -11435,14 +11447,133 @@ describe("<ChatTile />", () => {
     expect((await sendDraft()).profileId).toBeNull();
   });
 
-  it("keeps a mobile blank-chat draft when held image prep retries across a default-account change", async () => {
+  function refuseFirstDesktopTrack() {
+    vi.spyOn(landingSends, "desktopLandingSends").mockReturnValue(true);
+    return vi
+      .spyOn(landingSends, "trackDesktopChatDraftSend")
+      .mockReturnValueOnce(false)
+      .mockReturnValue(true);
+  }
+
+  function refuseFirstDesktopTake() {
+    const track = refuseFirstDesktopTrack();
+    const send = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Send",
+    });
+    fireEvent.click(send);
+    expect(track).toHaveBeenCalledTimes(1);
+    expect(send.getAttribute("aria-busy")).toBe("true");
+
+    return track;
+  }
+
+  it("retries a desktop send with the saved account when the toolbar changes to Local", async () => {
+    installSignedOutCodexAccounts();
+    const settings = { ...QUEUED_SETTINGS, profileId: "profile-work" };
+    await openHydratedChat({ ...BLANK_CHAT, settings });
+    expect(getFocusedComposerControls()?.catalogSelection.profileId).toBe(
+      "profile-work",
+    );
+    refuseFirstDesktopTake();
+    await pickSignedOutLocalCodexAccount();
+    expect(getFocusedComposerControls()?.catalogSelection.profileId).toBeNull();
+    expect(
+      chatHarness.sent.filter((frame) => frame.kind === "send"),
+    ).toHaveLength(0);
+    await advanceLegendListTime(250);
+    const sends = chatHarness.sent.filter((frame) => frame.kind === "send");
+    expect(sends).toHaveLength(1);
+    expect(sends[0].settings.profileId).toBe("profile-work");
+  });
+
+  it.each(["renewed check", "another default", "local sign-in"] as const)(
+    "keeps the draft instead of retrying a desktop send after %s",
+    async (change) => {
+      const local = signedInTerminalCodex();
+      if (change === "renewed check") {
+        installResolvedToolbarCatalog();
+        composerProvidersTestState.providers = [local];
+      } else {
+        installSignedOutCodexAccounts();
+      }
+      await openHydratedChat(BLANK_CHAT);
+      const profile = () =>
+        getFocusedComposerControls()?.catalogSelection.profileId;
+      expect(profile()).toBe(
+        change === "renewed check" ? null : "profile-work",
+      );
+
+      const track = refuseFirstDesktopTake();
+      act(() => {
+        if (change === "renewed check") {
+          composerProvidersTestState.publish([
+            {
+              ...local,
+              authPending: true,
+              auth: { ...local.auth, status: "unknown" },
+              profiles: local.profiles.map((item) => ({
+                ...item,
+                auth: { ...item.auth, status: "unknown" as const },
+              })),
+            },
+          ]);
+        } else if (change === "another default") {
+          composerProvidersTestState.publish([
+            signedOutTerminalProvider("codex", [
+              "profile-home",
+              "profile-work",
+              "profile-team",
+              "profile-lab",
+            ]),
+          ]);
+        } else {
+          composerProvidersTestState.publish([local]);
+        }
+      });
+      await advanceLegendListTime(0);
+      const profileId = change === "another default" ? "profile-home" : null;
+      expect(profile()).toBe(profileId);
+      if (change === "renewed check")
+        expect(
+          screen
+            .getByRole("button", { name: "Send" })
+            .getAttribute("aria-disabled"),
+        ).toBe("true");
+      await advanceLegendListTime(250);
+      expect(
+        chatHarness.sent.filter((frame) => frame.kind === "send"),
+      ).toHaveLength(0);
+      expect(screen.queryByText("Sends when reconnected")).toBeNull();
+      expect(screen.queryByText("Sends after the message above.")).toBeNull();
+      expect(track).toHaveBeenCalledTimes(1);
+      expect(
+        useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+          ?.content,
+      ).toEqual(PENDING_DRAFT_CONTENT);
+      if (change === "renewed check") {
+        act(() => composerProvidersTestState.publish([local]));
+      }
+      await advanceLegendListTime(2000);
+      expect(
+        chatHarness.sent.filter((frame) => frame.kind === "send"),
+      ).toHaveLength(0);
+      expect(await sendDraft()).toMatchObject({
+        harnessId: "codex",
+        profileId,
+      });
+      expect(
+        chatHarness.sent.filter((frame) => frame.kind === "send"),
+      ).toHaveLength(1);
+    },
+  );
+
+  async function startHeldImageSend() {
     installSignedOutCodexAccounts();
     const imageCapableCodexModel = {
       ...modelCatalogRow("codex", "queued-model"),
       metadata: { supportsImages: true },
     };
     replaceCodexModels([imageCapableCodexModel]);
-    viewport.mobile = true;
     const read = Promise.withResolvers<ImageBytes | null>();
     draftImageResolverTestState.hash = MOBILE_SEND_IMAGE_HASH;
     draftImageResolverTestState.pending = read.promise;
@@ -11479,6 +11610,43 @@ describe("<ChatTile />", () => {
       [],
     );
 
+    async function release() {
+      const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+      draftImageResolverTestState.pending = null;
+      draftImageResolverTestState.bytes = bytes;
+      await act(async () => {
+        read.resolve(bytes);
+        await read.promise;
+      });
+    }
+    return { release, imageCapableCodexModel, editor };
+  }
+
+  it("keeps an automatic desktop press from retrying after Local is picked during image preparation", async () => {
+    const { release } = await startHeldImageSend();
+    await pickSignedOutLocalCodexAccount();
+    expect(getFocusedComposerControls()?.catalogSelection.profileId).toBeNull();
+    const track = refuseFirstDesktopTrack();
+    await release();
+    await waitFor(() => expect(track).toHaveBeenCalledTimes(1));
+    expect(track.mock.calls[0][3].settings).toMatchObject({
+      profileId: "profile-work",
+    });
+    await advanceLegendListTime(250);
+    expect(
+      chatHarness.sent.filter((frame) => frame.kind === "send"),
+    ).toHaveLength(0);
+    expect(track).toHaveBeenCalledTimes(1);
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+        ?.content,
+    ).toEqual(MOBILE_SEND_IMAGE_DRAFT);
+  });
+
+  it("keeps a mobile blank-chat draft when held image prep retries across a default-account change", async () => {
+    viewport.mobile = true;
+    const { release, imageCapableCodexModel, editor } =
+      await startHeldImageSend();
     const revisionBeforeEdit =
       useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
         ?.revision ?? 0;
@@ -11523,14 +11691,7 @@ describe("<ChatTile />", () => {
       await screen.findByRole("button", { name: /queued-model/ }),
     ).not.toBeNull();
 
-    const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
-    draftImageResolverTestState.pending = null;
-    draftImageResolverTestState.bytes = bytes;
-    await act(async () => {
-      read.resolve(bytes);
-      await read.promise;
-    });
-
+    await release();
     const currentSend = () =>
       screen.getByRole<HTMLButtonElement>("button", { name: "Send" });
     await waitFor(() => expect(currentSend().disabled).toBe(false));
@@ -17908,7 +18069,7 @@ describe("<ChatTile />", () => {
     expect(await screen.findByText("Read-only viewer.")).not.toBeNull();
   });
 
-  it("keeps another computer's chat read-only after the app moves to the pool", async () => {
+  it("keeps draft input but blocks sending after the app moves a writable chat to the pool", async () => {
     poolChatRoutingTestState.enabled = true;
     poolChatRoutingTestState.directoryEnabled = true;
     poolChatRoutingTestState.directoryConcluded = true;
@@ -17958,6 +18119,7 @@ describe("<ChatTile />", () => {
         HOST_ID,
       );
     });
+    const liveEditor = chatTileQueries.getByTestId("composer-editor");
     const originalTaskHandle = __getOpenEpicRegistryForTests().get(EPIC_ID);
     if (originalTaskHandle === null) {
       throw new Error("expected the computer-served task handle");
@@ -18019,12 +18181,12 @@ describe("<ChatTile />", () => {
     expect(
       currentChatTileQueries.getByText("Host chat content"),
     ).not.toBeNull();
-    expect(
-      currentChatTileQueries.queryByRole("button", { name: "Send" }),
-    ).toBeNull();
-    const composerEditor =
-      currentChatTileQueries.queryByTestId("composer-editor");
-    expect(composerEditor?.getAttribute("contenteditable")).not.toBe("true");
+    expect(sendDisabled()).toBe(true);
+    expect(currentChatTileQueries.getByTestId("composer-editor")).toBe(
+      liveEditor,
+    );
+    expect(liveEditor.getAttribute("contenteditable")).toBe("true");
+    fireEvent.keyDown(liveEditor, { key: "Enter", ctrlKey: true });
     expect(chatHarness.sent).toHaveLength(0);
   });
 
@@ -18342,7 +18504,7 @@ describe("<ChatTile />", () => {
   });
 
   it.each(["without a question", "with a pending simple question"] as const)(
-    "keeps an owner-tagged chat's message box while a word is composed as its owner dies and the chat moves to a pool session that has not answered, until the word is in (%s)",
+    "keeps an owner-tagged chat's message box while a word is composed as its owner dies and the chat moves to a pool session that has not answered, including after composition ends (%s)",
     async (question) => {
       poolChatRoutingTestState.enabled = true;
       harness.teardown();
@@ -18397,10 +18559,9 @@ describe("<ChatTile />", () => {
             .some((handle) => handle.servingHostId === POOL_HOST_ID),
         ).toBe(true);
       });
-      await waitFor(() => {
-        expect(screen.queryByTestId("composer-editor")).toBeNull();
-      });
+      expect(screen.getByTestId("composer-editor")).toBe(editor);
       expect(tabBodyReads.result.current).toBe(false);
+      expect(chatHarness.sent).toHaveLength(0);
       expect(chatDraftPlainText()).toBe("composedword");
     },
   );
@@ -18417,13 +18578,14 @@ describe("<ChatTile />", () => {
   }
 
   function openChatBeforeComputerLoss(pool: boolean) {
-    return openChatOnComputer(pool, "remote", pool);
+    return openChatOnComputer(pool, "remote", pool, "owner-1");
   }
 
   async function openChatOnComputer(
     pool: boolean,
     owner: "remote" | "local",
     directoryEnabled: boolean,
+    chatOwner: string,
   ) {
     poolChatRoutingTestState.enabled = pool;
     poolChatRoutingTestState.directoryEnabled = directoryEnabled;
@@ -18446,7 +18608,7 @@ describe("<ChatTile />", () => {
     poolChatRoutingTestState.authority = authority;
     const view = renderChatTileWithNode({
       ...CHAT_ARTIFACT,
-      ownerUserId: "owner-1",
+      ownerUserId: chatOwner,
     });
     await advanceLegendListTime(0);
     const snapshot = (messageText: string, canAct: boolean) => {
@@ -18454,7 +18616,7 @@ describe("<ChatTile />", () => {
         const callbacks = chatHarness.callbacks();
 
         const frame = poolWindowedSnapshot({
-          ownerUserId: "owner-1",
+          ownerUserId: chatOwner,
           messageText,
           canAct,
         });
@@ -18481,6 +18643,7 @@ describe("<ChatTile />", () => {
 
   it("keeps an offline computer's transcript until the cloud's copy is there, and keeps the box's text", async () => {
     const { authority, content } = await openChatBeforeComputerLoss(true);
+    const editor = screen.getByTestId("composer-editor");
     const connect = () =>
       screen.getByRole("button", { name: "Connect a computer" });
 
@@ -18490,11 +18653,12 @@ describe("<ChatTile />", () => {
     await advanceLegendListTime(0);
 
     expect(screen.getByText("Computer copy")).toBeTruthy();
-    expect(screen.queryByTestId("composer-editor")).toBeNull();
+    expect(screen.getByTestId("composer-editor")).toBe(editor);
     expect(connect()).toBeTruthy();
 
     await content("Cloud copy", false);
 
+    expect(screen.getByTestId("composer-editor")).toBe(editor);
     expect(screen.getByText("Cloud copy")).toBeTruthy();
     expect(screen.queryByText("Computer copy")).toBeNull();
     expect(connect()).toBeTruthy();
@@ -18504,9 +18668,204 @@ describe("<ChatTile />", () => {
     expect(chatDraftPlainText()).toBe("kept words");
   });
 
+  it.each([
+    ["owner-1", "Change host"],
+    ["other-person", "Clone"],
+  ])(
+    "offers %s the %s action and retires the editor on loss of task permission",
+    async (owner, button) => {
+      const { authority, content } = await openChatOnComputer(
+        true,
+        "remote",
+        true,
+        owner,
+      );
+      const editor = screen.getByTestId("composer-editor");
+      act(() => {
+        authority.goCold(HOST_ID);
+      });
+      await advanceLegendListTime(0);
+      await content("Cloud copy", false);
+      const other = fleetHost("other-computer", "remote");
+      act(() => {
+        authority.publishFleet([...authority.fleetComputers(), other], null);
+        authority.connectComputer(other.hostId);
+        authority.finishReturnDamping();
+      });
+      await advanceLegendListTime(0);
+      expect(screen.getByTestId("composer-editor")).toBe(editor);
+      expect(screen.getByRole("button", { name: button })).toBeTruthy();
+      expect(
+        screen.queryByRole("button", { name: "Start a sandbox" }),
+      ).toBeNull();
+      const task = __getOpenEpicRegistryForTests().get(EPIC_ID);
+      if (!task) throw new Error("expected the active task");
+      act(() => task.store.setState({ permissionRole: null }));
+      await advanceLegendListTime(0);
+      expect(screen.getByTestId("composer-editor")).toBe(editor);
+      act(() => {
+        task.store.setState({
+          permissionRole: null,
+          confirmedPermissionRole: null,
+          accessLost: true,
+        });
+      });
+      await advanceLegendListTime(0);
+      expect(screen.queryByTestId("composer-editor")).toBeNull();
+      expect(chatDraftPlainText()).toBe("kept words");
+      expect(chatHarness.sent).toHaveLength(0);
+    },
+  );
+
+  it.each(["next step", "plan", "confirmation"])(
+    "pauses a %s with the away box before the cloud snapshot",
+    async (action) => {
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      if (action === "confirmation") stageChatWorktreeDraft("/wt/a");
+      const { authority } = await openChatBeforeComputerLoss(true);
+      const show = async () => {
+        const frame = poolWindowedSnapshot({
+          canAct: true,
+          messageText: "Computer copy",
+          additionalMessages: [
+            openMessageSchema.parse(
+              action === "plan"
+                ? planAssistantMessage()
+                : nextStepsAssistantMessage(),
+            ),
+          ],
+        });
+        act(() => {
+          chatHarness.callbacks().onWindowedSnapshot({
+            ...frame,
+            snapshot: {
+              ...frame.snapshot,
+              worktreeBinding: testWorktreeBinding(),
+              managedCommands:
+                action === "confirmation" ? [runningShellOnProject()] : [],
+            },
+          });
+        });
+        await settleLegendList();
+      };
+      await show();
+      const button = () =>
+        getButtonContainingText(
+          action === "plan" ? "Implement" : "/implementation-validation all",
+        );
+      expect(button().disabled).toBe(false);
+      if (action === "confirmation") {
+        fireEvent.click(button());
+        await advanceLegendListTime(0);
+        expect(
+          screen
+            .getByTestId("teardown-commit-immediate")
+            .hasAttribute("disabled"),
+        ).toBe(false);
+      }
+      act(() => {
+        authority.goCold(HOST_ID);
+      });
+      await advanceLegendListTime(0);
+      expect(screen.getByText("Computer copy")).toBeTruthy();
+      const paused =
+        action === "confirmation"
+          ? screen.getByTestId("teardown-commit-immediate")
+          : button();
+      expect(paused.hasAttribute("disabled")).toBe(true);
+      fireEvent.click(paused);
+      expect(chatHarness.sent).toHaveLength(0);
+      act(() => {
+        authority.connectComputer(HOST_ID);
+        authority.finishReturnDamping();
+      });
+      await advanceLegendListTime(0);
+      await show();
+      expect(chatHarness.sent).toHaveLength(0);
+      const restored =
+        action === "confirmation"
+          ? screen.getByTestId("teardown-commit-immediate")
+          : button();
+      expect(restored.hasAttribute("disabled")).toBe(false);
+    },
+  );
+
+  it("finishes an away clone after the original computer returns", async () => {
+    openMovedChatTab({
+      tabId: CHAT_TILE_TAB_ID,
+      epicId: EPIC_ID,
+      chatId: CHAT_ARTIFACT.id,
+      hostId: HOST_ID,
+    });
+    onTestFinished(() => {
+      useEpicCanvasStore.getState().discardTabState(CHAT_TILE_TAB_ID);
+    });
+    const reply = Promise.withResolvers<{
+      chatId: string;
+      initialTurnStarted: boolean;
+    }>();
+    nextConversationCreateTestState.useRealMutation = true;
+    nextConversationCreateTestState.reply = reply.promise;
+    poolChatRoutingTestState.namedHostClientsEnabled = true;
+    const { authority, content } = await openChatOnComputer(
+      true,
+      "remote",
+      true,
+      "other-person",
+    );
+    const editor = screen.getByTestId("composer-editor");
+    act(() => {
+      authority.goCold(HOST_ID);
+    });
+    await advanceLegendListTime(0);
+    await content("Cloud copy", false);
+    const other = fleetHost("other-computer", "remote");
+    act(() => {
+      authority.publishFleet([...authority.fleetComputers(), other], null);
+      authority.connectComputer(other.hostId);
+      authority.finishReturnDamping();
+    });
+    await advanceLegendListTime(0);
+    fireEvent.click(screen.getByRole("button", { name: "Clone" }));
+    await advanceLegendListTime(0);
+    expect(nextConversationCreateTestState.calls).toMatchObject([
+      { hostId: other.hostId },
+    ]);
+    act(() => {
+      authority.connectComputer(HOST_ID);
+    });
+    await advanceLegendListTime(0);
+    await content("Live again", true);
+    expect(screen.getByTestId("composer-editor")).toBe(editor);
+    expect(screen.queryByRole("button", { name: "Clone" })).toBeNull();
+    const original = readComposerDraftSnapshot(CHAT_ADDRESS);
+    await act(async () => {
+      reply.resolve({ chatId: "actual-clone", initialTurnStarted: false });
+      await reply.promise;
+    });
+    await advanceLegendListTime(0);
+    expect(
+      readComposerDraftSnapshot({ ...CHAT_ADDRESS, chatId: "actual-clone" })
+        .content,
+    ).toEqual(original.content);
+    const canvas =
+      useEpicCanvasStore.getState().canvasByTabId[CHAT_TILE_TAB_ID];
+    if (canvas === undefined) throw new Error("The clone has no canvas");
+    expect(Object.values(canvas.tilesByInstanceId)).toContainEqual(
+      expect.objectContaining({ id: "actual-clone", hostId: other.hostId }),
+    );
+    expect(chatDraftPlainText()).toBe("kept words");
+    expect(chatHarness.sent).toHaveLength(0);
+  });
+
   it("keeps approvals and dock controls active while the chat stream is still open during a restart", async () => {
     dockChat.forced = true;
-    const { authority } = await openChatOnComputer(true, "local", true);
+    const { authority } = await openChatOnComputer(
+      true,
+      "local",
+      true,
+      "owner-1",
+    );
     act(() => {
       const callbacks = chatHarness.callbacks();
       callbacks.onQueueChanged({
@@ -18558,6 +18917,7 @@ describe("<ChatTile />", () => {
         true,
         kind === "remote" ? "remote" : "local",
         true,
+        "owner-1",
       );
       const editor = screen.getByTestId("composer-editor");
       const check = async () => {
@@ -18657,6 +19017,7 @@ describe("<ChatTile />", () => {
       true,
       "local",
       true,
+      "owner-1",
     );
     const editor = screen.getByTestId("composer-editor");
     const lose = () => {
@@ -18688,7 +19049,7 @@ describe("<ChatTile />", () => {
       authority.advance(85_000);
     });
     await advanceLegendListTime(0);
-    expect(screen.queryByTestId("composer-editor")).toBeNull();
+    expect(screen.getByTestId("composer-editor")).toBe(editor);
   });
 
   it("releases a closed editor on time when only the other window has reconnected", async () => {
@@ -18696,6 +19057,7 @@ describe("<ChatTile />", () => {
       true,
       "local",
       true,
+      "owner-1",
     );
     const editor = screen.getByTestId("composer-editor");
     act(() => {
@@ -18760,6 +19122,7 @@ describe("<ChatTile />", () => {
         true,
         "local",
         true,
+        "owner-1",
       );
       const editor = screen.getByTestId("composer-editor");
       const expectEditor = async () => {
@@ -18873,7 +19236,7 @@ describe("<ChatTile />", () => {
             .some((handle) => handle.servingHostId === POOL_HOST_ID),
         ).toBe(true);
         await content("Published copy after relay timeout", false);
-        expect(screen.queryByTestId("composer-editor")).toBeNull();
+        expect(screen.getByTestId("composer-editor")).toBe(editor);
         expect(chatDraftPlainText()).toBe("kept words");
         expect(chatHarness.sent).toHaveLength(0);
         return;
@@ -18900,6 +19263,7 @@ describe("<ChatTile />", () => {
       true,
       "remote",
       true,
+      "owner-1",
     );
     const editor = screen.getByTestId("composer-editor");
     act(() => {
@@ -18926,44 +19290,92 @@ describe("<ChatTile />", () => {
         .some((handle) => handle.servingHostId === POOL_HOST_ID),
     ).toBe(true);
     await content("Copy after confirmed absence", false);
-    expect(screen.queryByTestId("composer-editor")).toBeNull();
+    expect(screen.getByTestId("composer-editor")).toBe(editor);
     expect(screen.getByText("Copy after confirmed absence")).toBeTruthy();
     expect(chatDraftPlainText()).toBe("kept words");
   });
 
-  it("ends an open editor's wait on the original session deadline even when the lease is already dead", async () => {
-    const { authority, content } = await openChatOnComputer(
-      true,
-      "local",
-      true,
-    );
-    const editor = screen.getByTestId("composer-editor");
-    act(() => {
-      chatHarness
-        .callbacks()
-        .onConnectionStatus("reconnecting", null, null, null);
-      authority.stopComputer(HOST_ID, "snapshot");
-      authority.advance(89_999);
-    });
-    await advanceLegendListTime(0);
-    expect(screen.getByTestId("composer-editor")).toBe(editor);
-    act(() => {
-      authority.advance(1);
-    });
-    await advanceLegendListTime(0);
-    await content("Cloud copy after expiry", false);
-    expect(screen.queryByTestId("composer-editor")).toBeNull();
-    expect(
-      screen.getByRole("button", { name: "Connect a computer" }),
-    ).toBeTruthy();
-    expect(chatDraftPlainText()).toBe("kept words");
-  });
+  it.each(["empty", "filled"])(
+    "keeps the %s editor through the computer deadline, pool snapshot and return",
+    async (draft) => {
+      const { authority, content } = await openChatOnComputer(
+        true,
+        "local",
+        true,
+        "owner-1",
+      );
+      if (draft === "empty")
+        useComposerDraftStore
+          .getState()
+          .replaceDraft(
+            { epicId: EPIC_ID, chatId: CHAT_ARTIFACT.id },
+            { type: "doc", content: [{ type: "paragraph" }] },
+            null,
+          );
+      await advanceLegendListTime(0);
+      const editor = screen.getByTestId("composer-editor");
+      act(() => {
+        chatHarness
+          .callbacks()
+          .onConnectionStatus("reconnecting", null, null, null);
+        authority.stopComputer(HOST_ID, "snapshot");
+        authority.advance(89_999);
+      });
+      await advanceLegendListTime(0);
+      expect(screen.getByTestId("composer-editor")).toBe(editor);
+      act(() => {
+        authority.advance(1);
+      });
+      await advanceLegendListTime(0);
+      expect(screen.queryByTestId("composer-editor") === editor).toBe(true);
+      await advanceLegendListTime(15_000);
+      expect(screen.queryByTestId("composer-editor") === editor).toBe(true);
+      await content("Cloud copy after expiry", false);
+      expect(screen.getByText("Cloud copy after expiry")).toBeTruthy();
+      expect(screen.getByTestId("composer-editor")).toBe(editor);
+      expect(screen.getByText(/is offline — sending is paused/)).toBeTruthy();
+      expect(
+        screen.getByRole("button", { name: "Connect a computer" }),
+      ).toBeTruthy();
+      expect(
+        screen.getByRole("button", { name: "Start a sandbox" }),
+      ).toBeTruthy();
+      expect(chatDraftPlainText()).toBe(draft === "empty" ? "" : "kept words");
+      pasteComputerDraft("new text");
+      fireEvent.keyDown(editor, { key: "Enter" });
+      await advanceLegendListTime(0);
+      expect(chatDraftPlainText()).toContain("new text");
+      act(() => {
+        authority.connectComputer(HOST_ID);
+        authority.finishReturnDamping();
+      });
+      await advanceLegendListTime(0);
+      act(() => {
+        const owner = chatHarness.callbacksAt(0);
+        owner.onConnectionStatus("open", null, null, null);
+        owner.onWindowedSnapshot(
+          poolWindowedSnapshot({
+            ownerUserId: "owner-1",
+            messageText: "Back online",
+            canAct: true,
+          }),
+        );
+      });
+      await settleLegendList();
+      expect(screen.getByText("Back online")).toBeTruthy();
+      expect(screen.getByTestId("composer-editor")).toBe(editor);
+      expect(screen.queryByText(/is offline — sending is paused/)).toBeNull();
+      expect(chatDraftPlainText()).toContain("new text");
+      expect(chatHarness.sent).toHaveLength(0);
+    },
+  );
 
   async function restartChatComputer(drop: "reconnecting" | "closed") {
     const { authority, content } = await openChatOnComputer(
       true,
       "local",
       true,
+      "owner-1",
     );
     const editor = screen.getByTestId("composer-editor");
     const expectEditor = () => {
@@ -19038,8 +19450,10 @@ describe("<ChatTile />", () => {
     async (ending) => {
       const { authority, content } = await restartChatComputer("reconnecting");
       act(() => {
-        if (ending === "directory-removed") authority.publishFleet([], null);
-        else if (ending === "computer-dead") authority.goCold(HOST_ID);
+        if (ending === "directory-removed") {
+          authority.publishFleet([], null);
+          authority.publishRegistry([]);
+        } else if (ending === "computer-dead") authority.goCold(HOST_ID);
         else useAuthStore.getState().setSignedOut();
       });
       await advanceLegendListTime(0);
@@ -19291,7 +19705,7 @@ describe("<ChatTile />", () => {
       }));
     onTestFinished(() => current.mockRestore());
     setCourierDetailedView(CHAT_ARTIFACT.id, true);
-    return openChatOnComputer(pool, "remote", true);
+    return openChatOnComputer(pool, "remote", true, "owner-1");
   }
 
   async function parkOnComputer(continuity: "held" | null, pool: boolean) {
@@ -26320,6 +26734,31 @@ describe("<ChatTile />", () => {
       },
     );
 
+    it("keeps Send draft-only through a failed move while the pool copy is late", async () => {
+      const { authority } = await openChatBeforeComputerLoss(true);
+      act(() => {
+        failChatLiveMove({
+          ...move(HOST_ID, "host-target"),
+          errorMessage: null,
+          retry: vi.fn(),
+        });
+      });
+      expect(sendRefused()).toBe(false);
+      act(() => {
+        authority.goCold(HOST_ID);
+      });
+      await advanceLegendListTime(0);
+      expect(screen.getByText("Couldn't move to Studio.")).toBeTruthy();
+      expect(screen.getByText("Computer copy")).toBeTruthy();
+      expect(sendRefused()).toBe(true);
+      fireEvent.keyDown(screen.getByTestId("composer-editor"), {
+        key: "Enter",
+      });
+      await advanceLegendListTime(0);
+      expect(chatDraftPlainText()).toBe("kept words");
+      expect(chatHarness.sent).toHaveLength(0);
+    });
+
     it("shows a failed move with Retry and Change host, leaving the composer usable", async () => {
       directoryListTestState.entries = [
         remoteEntry(HOST_ID, null),
@@ -28877,7 +29316,11 @@ describe("<ChatTile />", () => {
           });
         onTestFinished(() => write.mockRestore());
         const put = Promise.withResolvers<{ ok: true }>();
-        workspaceRpcTestState.answerPutBlob = put.promise;
+        const started = Promise.withResolvers<void>();
+        workspaceRpcTestState.answerPutBlob = () => {
+          started.resolve();
+          return put.promise;
+        };
         onTestFinished(() => {
           workspaceRpcTestState.answerPutBlob = null;
           put.resolve({ ok: true });
@@ -28890,9 +29333,21 @@ describe("<ChatTile />", () => {
         const file = await screen.findByLabelText("Attached file report.pdf");
         const draft = readComposerDraftSnapshot(CHAT_ADDRESS).content;
         const [id] = pendingFileAttachmentIds(draft);
-        await waitFor(() =>
-          expect(workspaceRpcTestState.methods).toContain("drafts.putBlob"),
-        );
+        // The chip appears before the second read, digest and encoding.
+        // Put the sandbox to sleep only once its host has the PDF request.
+        await started.promise;
+        expect(
+          workspaceRpcTestState.calls.find(
+            (call) => call.method === "drafts.putBlob",
+          ),
+        ).toMatchObject({
+          hostId: HOST_ID,
+          params: {
+            kind: "file",
+            fileName: "report.pdf",
+            bytesBase64: btoa("%PDF pending over sleep"),
+          },
+        });
 
         await sandboxGoesToSleep(chat);
         await chat.cloudCopy();

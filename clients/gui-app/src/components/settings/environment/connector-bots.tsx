@@ -33,6 +33,9 @@ import {
 import type { TriggersOpening } from "@/components/task-bots/bot-settings-dialog-store";
 import { useTaskTitles } from "@/components/settings/panels/use-worktree-task-titles";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
+import { JIRA_APP_COPY } from "@traycer/protocol/environment/connector-jira-app";
+import { useJiraAppBotsQuery } from "@/hooks/bot-connectors/use-jira-app-bots-query";
+import { TeamReadFailed } from "./team-read-failed";
 import { GITHUB_BOT_COPY } from "@traycer/protocol/environment/connector-github-bot";
 import {
   githubGroups,
@@ -84,7 +87,11 @@ export function ConnectorBotsButton(props: {
   const { usedBy } = props;
   if (usedBy === null) return null;
   if (usedBy === "unread")
-    return <span className="text-ui-sm text-muted-foreground">Unknown</span>;
+    return (
+      <span className="text-ui-sm text-muted-foreground">
+        Bot count unavailable
+      </span>
+    );
   // Every bot of a team answers on GitHub when named. Those behind the fold
   // aren't set up for it, so they don't count here.
   const { configured, named, fold } = githubGroups(usedBy.bots, "");
@@ -189,6 +196,8 @@ interface BotListProps {
  */
 export function ConnectorBotList(props: BotListProps): ReactNode {
   const { bots, more } = props.usedBy;
+  if (props.catalogueId === "atlassian" && more > 0)
+    return <JiraBotNames environmentId={props.usedBy.environmentId} />;
   if (bots.length === 0 && more === 0)
     return (
       <div className="border-t py-2 text-ui-sm text-muted-foreground">
@@ -204,6 +213,19 @@ export function ConnectorBotList(props: BotListProps): ReactNode {
         </div>
       )}
     </>
+  );
+}
+
+/** Opening the count retries the failed query. The row takes over on success. */
+function JiraBotNames(props: { readonly environmentId: string }): ReactNode {
+  const read = useJiraAppBotsQuery(props.environmentId);
+  return read.isError ? (
+    <TeamReadFailed
+      message={JIRA_APP_COPY.botsFailed}
+      onRetry={() => void read.refetch()}
+    />
+  ) : (
+    <MutedAgentSpinner />
   );
 }
 

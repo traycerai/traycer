@@ -97,7 +97,11 @@ it.each(
       );
     const row = rowFor(FIRST_TEXT);
     if (decision === "snapshot") {
-      snapshotMessages.push(asSnapshotMessage(first));
+      // The host records the live send after the second local press.
+      snapshotMessages.push({
+        ...asSnapshotMessage(first),
+        timestamp: Date.now() + 1,
+      });
       reopen();
     } else {
       fireEvent.click(within(row).getByRole("button", { name: decision }));
@@ -128,8 +132,16 @@ it.each(
     await waitFor(() => expect(later()).toHaveLength(1));
     if (decision === "snapshot" || decision === "Send again") {
       await settleLegendList();
-      if (decision === "snapshot") expectTypedOrder();
-      else {
+      if (decision === "snapshot") {
+        expectTypedOrder();
+        snapshotMessages.push({
+          ...asSnapshotMessage(later()[0]),
+          timestamp: Date.now() + 2,
+        });
+        reopen();
+        await settleLegendList();
+        expectTypedOrder();
+      } else {
         const queued = screen.getByTestId("queued-message-row");
         expect(within(queued).getByText(SECOND_TEXT)).toBeTruthy();
         expect(
@@ -143,3 +155,35 @@ it.each(
     ]);
   },
 );
+
+it("does not treat a transcript row as a predecessor on a sibling lock alone", async () => {
+  const { other } = otherWindow("live", null);
+  const first = other.sent.find((frame) => frame.kind === "send");
+  if (!first) throw new Error("missing live send");
+  // Same words, different ID. Only the other window knows the live send.
+  snapshotMessages.push({
+    ...asSnapshotMessage(first),
+    messageId: "unrelated",
+    timestamp: Date.now() + 60_000,
+  });
+  await mountOnItsHost(ADMITTED_SAVED_CREATOR_ACCESS, TEAM_CREATOR_CHAT_SOURCE);
+  const stream = streams[0];
+  act(() =>
+    stream.callbacks.onConnectionStatus("reconnecting", null, null, null),
+  );
+  putInComposer(SECOND_TEXT);
+  clickSend();
+  await screen.findByText("Sends when reconnected");
+  openStream(
+    stream,
+    ADMITTED_SAVED_CREATOR_ACCESS,
+    undefined,
+    TEAM_ENVIRONMENT_OWNER_ID,
+  );
+  await screen.findByText("Sends after the message above.");
+  await settleLegendList();
+  expect(sendFramesOf(stream)).toEqual([]);
+  const top = (text: string) =>
+    Number.parseFloat(rowFor(text).parentElement?.style.top ?? "");
+  expect(top(SECOND_TEXT)).toBeLessThan(top(FIRST_TEXT));
+});

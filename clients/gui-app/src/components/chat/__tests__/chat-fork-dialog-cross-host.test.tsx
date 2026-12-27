@@ -9,7 +9,15 @@ import {
   type RenderResult,
 } from "@testing-library/react";
 import { useSyncExternalStore } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import {
@@ -2165,6 +2173,11 @@ describe("ChatForkDialog cross-host routing", () => {
     };
 
     beforeEach(() => {
+      const prior = useAuthStore.getState();
+      useAuthStore.setState({
+        contextMetadata: { userId: "viewer", username: "Viewer" },
+      });
+      onTestFinished(() => useAuthStore.setState(prior));
       useComposerDraftStore.setState({ drafts: {} });
       useComposerDraftStore.getState().replaceDraft(source, REFUSED, null);
     });

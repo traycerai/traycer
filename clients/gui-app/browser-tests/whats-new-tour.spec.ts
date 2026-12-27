@@ -16,13 +16,11 @@ const SIZES = {
   phone: { width: 390, height: 844 },
   "small-phone": { width: 360, height: 640 },
   "phone-on-its-side": { width: 844, height: 390 },
+  "narrow-window": { width: 768, height: 850 },
 } as const;
 type Size = keyof typeof SIZES;
 
-const FLOORS = {
-  "from-v1": [0, 1, 2, 3, 4, 5],
-  new: [0, 1, 2, 5],
-} as const;
+const FLOORS = [0, 1, 2, 3, 4, 5];
 
 async function open(page: Page, size: Size, query: string): Promise<void> {
   await page.setViewportSize(SIZES[size]);
@@ -59,7 +57,7 @@ async function expectFits(page: Page): Promise<void> {
   const way = await boxOf(page.locator(".whats-new-go"));
   expect(way.y + way.height).toBeLessThanOrEqual(window_.height);
   const pinned = page.locator(
-    ".whats-new-window, .whats-new-setup, .whats-new-leave",
+    ".whats-new-window, .whats-new-setup, .whats-new-leave, .whats-new-lift",
   );
   const boxes = [copy];
   for (const each of await pinned.all()) {
@@ -114,6 +112,7 @@ for (const opening of ["from-v1", "new"] as const) {
     "phone",
     "small-phone",
     "phone-on-its-side",
+    "narrow-window",
   ] as const) {
     test(`every screen fits: ${opening}, ${size}`, async ({ page }, info) => {
       // Still pictures: each screen is drawn as it ends up.
@@ -122,7 +121,7 @@ for (const opening of ["from-v1", "new"] as const) {
       await nextFrames(page, 2);
       await picture(page, info, "intro");
       await page.getByRole("button", { name: "Show me around" }).click();
-      for (const floor of FLOORS[opening]) {
+      for (const floor of FLOORS) {
         await expect(page.locator(".whats-new")).toHaveAttribute(
           "data-step",
           String(floor),
@@ -169,6 +168,7 @@ for (const size of [
   "phone",
   "small-phone",
   "phone-on-its-side",
+  "narrow-window",
 ] as const) {
   test(`the setup fits with every agent and many sessions: ${size}`, async ({
     page,
@@ -258,6 +258,25 @@ test("covers the window from inside another dialog, and gives it back", async ({
   await expect(openTour).toBeFocused();
 });
 
+test("Escape closes the building first, and then the tour over a dialog", async ({
+  page,
+}) => {
+  await open(page, "phone", "?over");
+  await page.getByRole("button", { name: "Open the tour" }).click();
+  await page.getByRole("button", { name: "Show me around" }).click();
+  await page.getByRole("button", { name: "All floors" }).click();
+  const building = page.locator(".whats-new-lift");
+  await expect(building).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(building).toBeHidden();
+  await expect(page.locator(".whats-new-world")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".whats-new-world")).toHaveCount(0);
+  await expect(
+    page.getByText("Open the tour again in Settings › Getting started."),
+  ).toBeVisible();
+});
+
 test("a notice stands clear of the tour's words and buttons", async ({
   page,
 }, info) => {
@@ -281,4 +300,49 @@ test("a notice stands clear of the tour's words and buttons", async ({
   await expect(page.locator(".whats-new")).toHaveAttribute("data-step", "0");
   await expectClear();
   await picture(page, info, "notice-floor");
+});
+
+for (const size of ["phone", "small-phone", "phone-on-its-side"] as const) {
+  test(`a small window has the building behind a button: ${size}`, async ({
+    page,
+  }, info) => {
+    await open(page, size, "?opening=new");
+    await page.getByRole("button", { name: "Show me around" }).click();
+    const building = page.locator(".whats-new-lift");
+    await expect(building).toBeHidden();
+    await page.getByRole("button", { name: "All floors" }).click();
+    await expect(building).toBeVisible();
+    await nextFrames(page, 3);
+    const box = await boxOf(building);
+    expect(box.y).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(SIZES[size].width);
+    await picture(page, info, "building");
+    await page.getByRole("button", { name: "Floor 5, Environments" }).click();
+    await expect(building).toBeHidden();
+    await expect(page.locator(".whats-new")).toHaveAttribute("data-step", "4");
+  });
+}
+
+test("the telephones on the Calls floor play the call again", async ({
+  page,
+}) => {
+  await open(page, "desktop", "?opening=new");
+  await page.getByRole("button", { name: "Show me around" }).click();
+  await page.getByRole("button", { name: "Floor 2, Calls" }).click();
+  const first = page.locator(".whats-new-said li").first();
+  await expect(first).toHaveCSS("opacity", "1", { timeout: 10_000 });
+  await page.locator(".whats-new-telephone").click();
+  await expect(first).toHaveCSS("opacity", "0");
+  await expect(first).toHaveCSS("opacity", "1", { timeout: 10_000 });
+  // The one in the message box is back once the call is over. The call is made
+  // of CSS animations, so ending them ends it.
+  await page.locator(".whats-new-window").evaluate((node) => {
+    for (const animation of node.getAnimations({ subtree: true })) {
+      if (animation.effect?.getComputedTiming().endTime !== Infinity)
+        animation.finish();
+    }
+  });
+  await page.locator(".whats-new-phone > button").click();
+  await expect(first).toHaveCSS("opacity", "0");
+  await expect(first).toHaveCSS("opacity", "1", { timeout: 10_000 });
 });
