@@ -1,3 +1,7 @@
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import { collectImageAtoms } from "@/lib/composer/image-atoms";
+import { base64ToBytes } from "@/lib/composer/image-base64";
+import { sha256Hex } from "@/lib/composer/landing-image-store";
 import { enableTestCalls, measuredReply } from "./first-send-calls";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -54,6 +58,7 @@ interface NewBotProbe {
   readonly streamSendCount: () => number;
   readonly streamSentText: (text: string) => boolean;
   readonly streamSentAt: (index: number, text: string) => boolean;
+  readonly deliverPictureSnapshot: () => Promise<void>;
   readonly deliverFirstSnapshot: () => void;
   /** The same chat, longer by one message for each text. */
   readonly deliverMoreMessages: (texts: ReadonlyArray<string>) => void;
@@ -164,7 +169,22 @@ getOpenEpicRegistry().acquire(EPIC_ID, () => OPEN_SESSION);
 let createRequest: CreateChatRequestV18 | null = null;
 let createAnswer = Promise.withResolvers<CreateChatResponseV18>();
 
-function firstMessage(request: CreateChatRequestV18): Chat["messages"] {
+function persistedPicture(node: JsonContent, hash: string): JsonContent {
+  if (node.type === "imageAttachment") {
+    return { ...node, attrs: { ...node.attrs, hash, b64content: null } };
+  }
+  return node.content
+    ? {
+        ...node,
+        content: node.content.map((child) => persistedPicture(child, hash)),
+      }
+    : node;
+}
+
+function firstMessage(
+  request: CreateChatRequestV18,
+  pictureHash: string | null,
+): Chat["messages"] {
   const { initialMessage } = request;
   if (initialMessage === null || initialMessage === undefined) return [];
   return [
@@ -174,7 +194,10 @@ function firstMessage(request: CreateChatRequestV18): Chat["messages"] {
       sender: { type: "user", userId: OWNER_ID },
       message: {
         kind: "user",
-        content: initialMessage.content,
+        content:
+          pictureHash === null
+            ? initialMessage.content
+            : persistedPicture(initialMessage.content, pictureHash),
         browserAnnotations: [],
       },
       timestamp: Date.now(),
@@ -262,6 +285,7 @@ export function deliverChatSnapshot(
 function deliverSnapshot(
   moreTexts: ReadonlyArray<string>,
   finished: boolean,
+  pictureHash: string | null,
 ): void {
   if (createRequest === null || liveCallbacks === null)
     throw new Error("the new bot's chat is not open yet");
@@ -270,7 +294,7 @@ function deliverSnapshot(
     title: createRequest.title,
     finished,
     messages: [
-      ...firstMessage(createRequest),
+      ...firstMessage(createRequest, pictureHash),
       ...moreMessages(moreTexts),
       ...(finished
         ? [measuredReply("reply", "The login test passes.", Date.now())]
@@ -280,6 +304,7 @@ function deliverSnapshot(
 }
 
 recordNegotiatedHostManifest(HOST_ID, {
+  "epic.readChatAttachment": { major: 1, minor: 1, supportedMajors: [1] },
   "epic.createChat": { major: 1, minor: 9, supportedMajors: [1] },
   "drafts.putBlob": { major: 1, minor: 2, supportedMajors: [1] },
 });
@@ -323,6 +348,7 @@ export function newBotMessengerFactory(
           rows: [],
           folderlessCwd: null,
         }),
+        "epic.readChatAttachment": () => ({ ok: false, reason: "missing" }),
         "epic.createChat": (request) => {
           createRequest = request;
           return createAnswer.promise;
@@ -406,9 +432,16 @@ export const newBotProbe: NewBotProbe = {
   streamSentAt: (index, text) =>
     JSON.stringify(streamActions[index] ?? null).includes(text),
   streamSentText: (text) => JSON.stringify(streamActions).includes(text),
-  finish: () => deliverSnapshot([], true),
-  deliverFirstSnapshot: () => deliverSnapshot([], false),
-  deliverMoreMessages: (texts) => deliverSnapshot(texts, false),
+  finish: () => deliverSnapshot([], true, null),
+  deliverPictureSnapshot: async () => {
+    const content = createRequest?.initialMessage?.content;
+    const inline = content && collectImageAtoms(content)[0]?.b64content;
+    const bytes = inline && base64ToBytes(inline);
+    if (!bytes) throw new Error("Expected an inline image");
+    deliverSnapshot([], false, await sha256Hex(bytes));
+  },
+  deliverFirstSnapshot: () => deliverSnapshot([], false, null),
+  deliverMoreMessages: (texts) => deliverSnapshot(texts, false, null),
   openingRetired: () =>
     useInitialChatHandoffStore.getState().sentDrafts.size === 0,
 };

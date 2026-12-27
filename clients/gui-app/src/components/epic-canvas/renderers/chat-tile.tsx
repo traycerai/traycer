@@ -7097,6 +7097,7 @@ function useChatTileSessionViewModel(
       rowContext: transcript.transcriptRowContext,
       setupCardWindows,
       pendingUserMessages,
+      reconnectOrder: props.evictedSend?.reconnectOrder,
       pendingTurn: state.pendingTurn,
       turnObservedAt: state.turnObservedAt,
       queuedPromptMessageIds: transcriptQueuedIds,
