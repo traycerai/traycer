@@ -373,6 +373,17 @@ export const botConnectorQueryKeys = {
     ...scopeParts(scope),
     ...botParts(bot),
   ],
+  servicePlaces: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+    provider: string,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "places",
+    ...scopeParts(scope),
+    ...botParts(bot),
+    provider,
+  ],
   /**
    * `set`: what somebody set or asked for. `all`: every place and thread.
    * `installKey` names one of several connections, null all of the service.
@@ -383,11 +394,7 @@ export const botConnectorQueryKeys = {
     source: { readonly provider: string; readonly installKey: string | null },
     view: "set" | "all",
   ): readonly unknown[] => [
-    "bot-connector-settings",
-    "places",
-    ...scopeParts(scope),
-    ...botParts(bot),
-    source.provider,
+    ...botConnectorQueryKeys.servicePlaces(scope, bot, source.provider),
     source.installKey,
     view,
   ],
@@ -720,6 +727,17 @@ export const botConnectorMutationKeys = {
     [
       "bot-connector-settings.removeInUse",
       hashAppQueryKey(botConnectorQueryKeys.inUse(scope, bot)),
+    ] as const,
+  pauseService: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+    provider: string,
+  ) =>
+    [
+      "bot-connector-settings.pauseService",
+      hashAppQueryKey(
+        botConnectorQueryKeys.servicePlaces(scope, bot, provider),
+      ),
     ] as const,
   savePlaceLevel: (
     scope: BotConnectorReadScope,

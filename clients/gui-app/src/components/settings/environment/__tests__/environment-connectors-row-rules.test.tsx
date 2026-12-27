@@ -46,6 +46,7 @@ import { menus } from "./environment-connectors-flat-menus";
 import {
   CONNECTOR_CATALOGUE_PROVIDERS,
   connectorCatalogueProvider,
+  connectorOffered,
 } from "@traycer/protocol/environment/connector-catalogue";
 import {
   GITHUB_ACCOUNT_STATUS_REASONS,
@@ -246,6 +247,12 @@ function namesDrawn(step: Step): Set<string> {
     ...SERVICES.filter((service) => {
       if (step.listed.has(service.id)) return true;
       const cell = step.cells.get(service.id) ?? ABSENT;
+      // One that takes only the apps on its own list has no tile to connect it.
+      if (
+        !connectorOffered(service.id) &&
+        cell.tools?.status === "disconnected"
+      )
+        return false;
       // A service with no address has a row only for its bots part.
       return service.hasAddress
         ? cell.tools !== null || cell.events !== null

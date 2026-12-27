@@ -1547,6 +1547,7 @@ describe("the line under the sign-in choices", () => {
   const PLAIN = ADDRESS.replace(/^https:/u, "http:");
   const LOGIN = `https://sam:${PASSWORD}@tools.acme.example/mcp`;
   const HASH = `${ADDRESS}#tools`;
+  const LOCAL = "https://localhost:4321/mcp";
 
   it.each<[string, CustomConnectorForm, string | null, string | null]>([
     ["a default key", signingIn(ADDRESS, "key"), sandboxes, null],
@@ -1578,8 +1579,38 @@ describe("the line under the sign-in choices", () => {
       computers,
     ],
     [
+      "a default key to a server on a computer",
+      chooseSignIn(pasted(LOCAL), "key"),
+      neither,
+      computers,
+    ],
+    [
+      "a header to a server on a computer",
+      withHeader(chooseSignIn(pasted(LOCAL), "none")),
+      neither,
+      computers,
+    ],
+    [
+      "no login to a server on a computer",
+      chooseSignIn(pasted(LOCAL), "none"),
+      null,
+      null,
+    ],
+    [
       "a browser login with a header over http",
       withHeader(signingIn(PLAIN, "browser")),
+      null,
+      null,
+    ],
+    [
+      "a browser login with a header to a server on a computer",
+      withHeader(chooseSignIn(pasted(LOCAL), "browser")),
+      neither,
+      null,
+    ],
+    [
+      "a browser login to a server on a computer",
+      chooseSignIn(pasted(LOCAL), "browser"),
       null,
       null,
     ],

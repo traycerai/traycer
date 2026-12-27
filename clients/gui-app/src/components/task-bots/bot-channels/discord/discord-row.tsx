@@ -11,6 +11,7 @@ import type { ReturnView } from "@/components/settings/environment/connector-ret
 import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import { Input } from "@/components/ui/input";
+import type { ServicePause } from "@/hooks/bot-connectors/use-bot-places";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import type { ChannelRowMenu } from "../channel-row";
 import { BotListeningPanel } from "../listening/bot-listening-panel";
@@ -83,7 +84,10 @@ export function DiscordChannel(
     installKey: hears?.installKey ?? null,
     mentionsOnly: hears?.mentionsOnly === true,
     first: hears?.first === true,
-    connected: hears !== null,
+    connected:
+      hears !== null ||
+      (shown.row.state.menu && shown.row.state.status.tone === "waiting"),
+    pauseOnly: hears === null,
     teams: null,
     disabled,
     locked: shown.locked,
@@ -91,7 +95,12 @@ export function DiscordChannel(
   });
   return (
     <>
-      <DiscordServiceRow {...shown} bot={bot} menu={listening.menu} />
+      <DiscordServiceRow
+        {...shown}
+        bot={bot}
+        menu={listening.menu}
+        pause={listening.pause}
+      />
       {listening.panel === null ? null : (
         <BotListeningPanel {...listening.panel} />
       )}
@@ -104,6 +113,7 @@ function DiscordServiceRow(
     readonly bot: ConnectorBotKey;
     /** Opens what the bot listens to there. */
     readonly menu: ChannelRowMenu | null;
+    readonly pause: ServicePause | null;
   },
 ): ReactNode {
   const { row } = props;
@@ -132,6 +142,8 @@ function DiscordServiceRow(
           ? { ...state.status, text: row.server }
           : state.status)
       }
+      connection={row.server}
+      pause={props.pause}
       menu={props.menu}
       below={
         <DiscordRowBelow
