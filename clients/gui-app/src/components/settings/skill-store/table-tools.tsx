@@ -47,7 +47,8 @@ export function TableSearch(props: {
         type="search"
         value={value}
         onChange={(event) => onChange(event.target.value)}
-        placeholder={label}
+        // Short enough for the narrowest field. The tab above says what is searched.
+        placeholder="Search"
         aria-label={label}
         autoComplete="off"
         spellCheck={false}
