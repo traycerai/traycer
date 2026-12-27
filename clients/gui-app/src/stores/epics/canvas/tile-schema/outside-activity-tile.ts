@@ -89,5 +89,6 @@ export const outsideActivityTileSchema: TileSchema<OutsideActivityTileRef> = {
       readTileInstanceId(value.instanceId),
     );
   },
-  serialize: (ref) => ({ ...ref }),
+  serialize: ({ ownerUserId, ...ref }) =>
+    ownerUserId === undefined ? ref : { ...ref, ownerUserId },
 };

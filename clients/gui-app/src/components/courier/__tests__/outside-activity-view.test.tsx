@@ -20,6 +20,10 @@ import {
   settleLegendList,
 } from "@/components/chat/__tests__/legend-list-test-environment";
 import { makeOutsideActivityTileRef } from "@/stores/epics/canvas/tile-schema/outside-activity-tile";
+import {
+  parseTileRef,
+  serializeTileRef,
+} from "@/stores/epics/canvas/tile-schema";
 import type { OutsideActivityFilter } from "@/stores/epics/canvas/types";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 import {
@@ -200,6 +204,11 @@ describe("OutsideActivityView", () => {
       title: "Support bot",
     });
     const todayLine = { ...line([UNANSWERED]), day: Date.now() };
+    const restoredNode = parseTileRef(
+      serializeTileRef({ ...NODE, epicId, day: todayLine.day }),
+    );
+    if (restoredNode?.type !== "outside-activity")
+      throw new Error("activity tile did not restore");
     warmEpic(epicId, [chat]);
     const handle = __getOpenEpicRegistryForTests().peek(epicId);
     if (handle === null) throw new Error("activity task did not warm");
@@ -208,7 +217,7 @@ describe("OutsideActivityView", () => {
       <EpicSessionContext value={handle}>
         <ActivityGroupOpenStoreProvider store={null}>
           <OutsideActivityView
-            node={{ ...NODE, epicId }}
+            node={restoredNode}
             line={todayLine}
             onFilter={vi.fn()}
             onDemand={vi.fn()}
@@ -396,6 +405,24 @@ describe("OutsideActivityView", () => {
         .getAllByTestId("chat-transcript-placeholder-row")
         .map((row) => row.getAttribute("data-ordinal")),
     ).toEqual(["10", "30", "40", "50"]);
+    view.rerender(
+      <OutsideActivityView
+        node={NODE}
+        line={activity}
+        onFilter={vi.fn()}
+        onDemand={onDemand}
+      />,
+    );
+    await settleLegendList();
+    expect(
+      screen
+        .getAllByTestId("chat-transcript-placeholder-row")
+        .map((row) => row.getAttribute("data-ordinal")),
+    ).toEqual(["10", "20", "30", "40", "50"]);
+    expect(screen.queryByTestId("expanded-message")).toBeNull();
+    // Only the preview hold was released, when the full thread replaced it.
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(onDemand).toHaveBeenCalledTimes(2);
   });
 
   it("keeps a conversation open when activity arrives and its source chat closes", async () => {

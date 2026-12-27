@@ -47,6 +47,13 @@ describe("outside activity tile schema", () => {
     ).not.toBe(first.id);
   });
 
+  it("omits an absent owner from the saved tab and restores the same activity", () => {
+    const ref = makeOutsideActivityTileRef({ ...TILE, ownerUserId: undefined });
+    const saved = serializeTileRef(ref);
+    expect(saved).not.toHaveProperty("ownerUserId");
+    expect(parseTileRef(saved)).toEqual(ref);
+  });
+
   it("round trips the saved filter and chat view through the registered schema", () => {
     const ref = makeOutsideActivityTileRef(TILE);
 

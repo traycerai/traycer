@@ -314,10 +314,7 @@ import {
   type WorktreeStagingKey,
 } from "@/stores/worktree/worktree-intent-staging-store";
 import type { ChatRestoreContextValue } from "@/components/chat/chat-restore-context-core";
-import {
-  buildPinnedTodoRenderState,
-  pinnedTodoSnapshotsEqual,
-} from "@/components/chat/chat-pinned-todos";
+import { pinnedTodoSnapshotsEqual } from "@/components/chat/chat-pinned-todos";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
 import { isQueuedPersonReaction } from "@/lib/chat/person-reaction-rows";
 import {
@@ -327,20 +324,16 @@ import {
 import { CourierReactionsContext } from "@/components/courier/courier-reactions-context";
 import { ChatSendOffReasonContext } from "@/components/chat/chat-send-off-reason-context";
 import { usePersonReactionsValue } from "@/components/epic-canvas/renderers/use-person-reactions-value";
-import { withholdUnpaintedRows } from "@/components/chat/chat-special-segment";
 import {
-  withWorkerSkillChanges,
-  workerSkillChangesByTurn,
-  type WorkerSkillChangesByTurn,
-} from "@/components/chat/worker-skill-changes";
+  usePaintedChatRows,
+  useJudgingApprovalIds,
+} from "@/components/chat/use-painted-chat-rows";
+import type { WorkerSkillChangesByTurn } from "@/components/chat/worker-skill-changes";
 import { WorkerSkillChangesContext } from "@/components/chat/worker-skill-changes-context";
-import { useKnownWorkerSkillChanges } from "@/hooks/skill-store/use-worker-skill-changes";
 import {
   ChatQuoteJumpContext,
   useChatQuoteJumpValue,
 } from "@/components/chat/chat-quote-jump";
-import { foldBackgroundEventRows } from "@/stores/chats/background-event-fold";
-import { foldTraycerNoticeRows } from "@/stores/chats/traycer-notice-fold";
 import type { ChatMessageActions } from "@/components/chat/chat-message";
 import type { NextStepActionHandler } from "@/components/chat/segments/next-steps-action-group";
 import type {
@@ -3892,18 +3885,7 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
         s.transcriptBaselineEpoch === s.connectionEpoch,
     })),
   );
-  const judgingApprovalIdList = useStore(
-    viewHandle.store,
-    useShallow((s) =>
-      s.pendingApprovals
-        .filter(approvalAwaitingJudge)
-        .map((approval) => approval.approvalId),
-    ),
-  );
-  const judgingApprovalIds = useMemo(
-    () => new Set(judgingApprovalIdList),
-    [judgingApprovalIdList],
-  );
+  const judgingApprovalIds = useJudgingApprovalIds(viewHandle.store);
   const courierWorking = view.hasTurnActivity;
   // A string, so the working line re-renders when the step changes and not
   // on every token the rows take.
@@ -7230,41 +7212,15 @@ function useChatTileSessionViewModel(
     }
     return [...renderedMessages, activeInlineEdit.originalMessage];
   }, [activeInlineEdit, renderedMessages]);
-  const workerChanges = useKnownWorkerSkillChanges({
+  const { workerSkillChanges, pinnedTodoRenderState } = usePaintedChatRows({
     taskId: currentEpicId,
     chatId: node.id,
+    displayedMessages,
+    foldWindow: windowedTranscript ? transcript.transcriptWindow : null,
+    transcriptDerived: transcript.transcriptDerived,
+    activeTurnId,
+    courierSkin: props.courierSkin,
   });
-  const foldWindow = windowedTranscript ? transcript.transcriptWindow : null;
-  const workerSkillChanges = useMemo(
-    () =>
-      workerSkillChangesByTurn(
-        workerChanges ?? [],
-        displayedMessages,
-        foldWindow,
-        props.courierSkin,
-      ),
-    [displayedMessages, foldWindow, props.courierSkin, workerChanges],
-  );
-  // Renderer policy, like the pinned-todo pass below: a row that paints
-  // nothing (`rowPaintsNothing`: the legacy auto-mode judge notice; a person's
-  // reaction leaves later, after the bots view's projection reads it as a
-  // turn boundary) leaves the list here, so `transcriptListRows` omits its ordinal instead of
-  // the timeline framing an empty row. `useRenderedMessages` still enumerates
-  // it, because that list is held to the host's projection row for row. The
-  // skill changes of a bot's workers go in first: a silent turn that holds one
-  // has something to draw, and is not withheld or folded away.
-  const unfoldedPaintedMessages = useMemo(
-    () =>
-      withholdUnpaintedRows(
-        withWorkerSkillChanges(
-          displayedMessages,
-          workerSkillChanges,
-          foldWindow,
-          props.courierSkin,
-        ),
-      ),
-    [displayedMessages, foldWindow, props.courierSkin, workerSkillChanges],
-  );
   // Reactions are paired from the chat's rows: a person's reaction is a row
   // the view never draws (it withholds it after its projection), read here as
   // a mark under the bot's bubble it names. The rows change on every streamed
@@ -7274,41 +7230,6 @@ function useChatTileSessionViewModel(
     [displayedMessages],
   );
   const reactions = useStableValue(pairedReactions, courierReactionsEqual);
-  // The same renderer policy: background events the agent let pass fold into
-  // the newest card from their source, and the rows they leave behind are
-  // omitted the same way. So do notices from Traycer, into the newest of each
-  // run, once the background rows between them are gone. Their neighbours are proven against the window's
-  // ordinals, which only the windowed line has.
-  const paintedMessages = useMemo(
-    () =>
-      foldTraycerNoticeRows(
-        foldBackgroundEventRows(unfoldedPaintedMessages, foldWindow),
-        foldWindow,
-      ),
-    [unfoldedPaintedMessages, foldWindow],
-  );
-  // On the legacy line the rendered rows are the full history, so the pinned
-  // snapshot derives from the same walk that strips the inline segments. On
-  // the windowed line the rows are the HYDRATED SUBSET and the fold's answer
-  // comes from the host's whole-transcript copy instead - a todo created
-  // outside the hydrated spans would otherwise vanish from the dock. The
-  // discriminator is `transcriptDerived` itself (null exactly on the legacy
-  // line), the same rule `isWindowedTranscript` names.
-  const pinnedTodoRenderState = useMemo(
-    () =>
-      buildPinnedTodoRenderState(
-        paintedMessages,
-        transcript.transcriptDerived === null
-          ? { kind: "derive" }
-          : {
-              kind: "host",
-              todo: transcript.transcriptDerived.pinnedTodo,
-              taskItems: transcript.transcriptDerived.pinnedTaskTodoItems,
-              activeTurnId,
-            },
-      ),
-    [paintedMessages, transcript.transcriptDerived, activeTurnId],
-  );
   // The fold above re-runs on every streamed flush and builds a new snapshot
   // each time, so the dock's todo chip and list are handed the checklist they
   // already show by value only.

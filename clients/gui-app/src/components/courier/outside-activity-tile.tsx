@@ -1,5 +1,4 @@
 import {
-  use,
   useCallback,
   useEffect,
   useMemo,
@@ -13,7 +12,10 @@ import {
   courierRowView,
   useChatDrawing,
 } from "@/components/chat/use-chat-drawing";
-import { WorkerSkillChangesContext } from "@/components/chat/worker-skill-changes-context";
+import {
+  usePaintedChatRows,
+  useJudgingApprovalIds,
+} from "@/components/chat/use-painted-chat-rows";
 import { oldHistoryCut } from "@/lib/chat/old-history-cut";
 import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
 import { ChatTileSessionContext } from "@/components/chat/chat-tile-session-context";
@@ -67,10 +69,7 @@ import { useFocusedLiveMessage } from "./use-focused-live-message";
 import { ChatSessionHandleContext } from "./chat-history-fact";
 import { CourierChatScopeContext } from "./courier-chat-scope";
 import { useCourierChatScopeValue } from "./use-courier-chat-scope";
-import {
-  CourierSkinContext,
-  useCourierJudgingApprovals,
-} from "./courier-skin-context";
+import { CourierSkinContext } from "./courier-skin-context";
 import { useDrawnOldHistory } from "./use-courier-chat";
 import { useVisibleActivityLine } from "./outside-activity-tab";
 import { ActivityGone, OutsideActivityView } from "./outside-activity-view";
@@ -264,7 +263,7 @@ function RestoredActivity({
     input.liveAssistantMessage,
     courier,
   );
-  const messages = useRenderedMessages(
+  const displayedMessages = useRenderedMessages(
     {
       ...input,
       liveAssistantMessage,
@@ -280,7 +279,19 @@ function RestoredActivity({
   );
   const hold = useStore(store, (s) => s.holdTranscriptOrdinals);
   const exchangePeers = useChatExchangePeers(chatId);
-  const workerChanges = use(WorkerSkillChangesContext);
+  const transcriptDerived = useStore(store, (s) => s.transcriptDerived);
+  const {
+    workerSkillChanges: workerChanges,
+    pinnedTodoRenderState: { messages },
+  } = usePaintedChatRows({
+    taskId: epicId,
+    chatId,
+    displayedMessages,
+    foldWindow: window,
+    transcriptDerived,
+    activeTurnId: input.activeTurn?.turnId ?? null,
+    courierSkin: courier,
+  });
   const oldHistory = useDrawnOldHistory(chatId, courier);
   const cut = useMemo(
     () => oldHistoryCut({ oldHistory, messages, window }),
@@ -293,7 +304,7 @@ function RestoredActivity({
       courierSkin: courier,
       exchangePeers,
       oldHistoryCutNow: cut,
-      judgingApprovalIds: useCourierJudgingApprovals(),
+      judgingApprovalIds: useJudgingApprovalIds(store),
       workerChanges,
     });
   const rows = useMemo(() => {
