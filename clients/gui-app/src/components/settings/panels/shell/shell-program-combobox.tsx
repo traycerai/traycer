@@ -341,12 +341,15 @@ export function ShellProgramCombobox(props: {
               }}
               className="min-w-0 flex-1 bg-transparent font-mono text-code-sm outline-none placeholder:text-muted-foreground/60"
             />
+            {/* The target reaches 5.5 spacing units toward the input and has
+                two px-2 paddings on the other side. Reserve the rest of 44px
+                so the popover cannot clip it when the return glyph is narrow. */}
             <button
               type="button"
               disabled={disabled || !canAdd}
               aria-label="Add this shell"
               onClick={() => commitAdd(trimmedInput)}
-              className="shrink-0 rounded border border-border/60 px-1 text-ui-xs text-muted-foreground transition-colors hover:enabled:border-border hover:enabled:text-foreground disabled:opacity-50 pointer-coarse:relative pointer-coarse:ms-4 pointer-coarse:after:absolute pointer-coarse:after:-start-5.5 pointer-coarse:after:top-1/2 pointer-coarse:after:size-[44px] pointer-coarse:after:-translate-y-1/2"
+              className="shrink-0 rounded border border-border/60 px-1 text-ui-xs text-muted-foreground transition-colors hover:enabled:border-border hover:enabled:text-foreground disabled:opacity-50 pointer-coarse:relative pointer-coarse:ms-4 pointer-coarse:min-w-[calc(44px-(--spacing(9.5)))] pointer-coarse:after:absolute pointer-coarse:after:-start-5.5 pointer-coarse:after:top-1/2 pointer-coarse:after:size-[44px] pointer-coarse:after:-translate-y-1/2"
             >
               ⏎
             </button>

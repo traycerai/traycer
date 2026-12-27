@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { chatAppearanceSchema } from "@traycer/protocol/host/epic/chat-appearance";
+import { externalMessagePlaceSchema } from "@traycer/protocol/persistence/epic/outside-conversation";
 import { chatKindSchema } from "@traycer/protocol/host/bot/schemas";
 
 /**
@@ -63,13 +64,10 @@ export const chatSearchScopeSchema = lazySchema(() =>
 export type ChatSearchScope = z.infer<typeof chatSearchScopeSchema>;
 
 /**
- * Whose words a body match may land on. `human` is only the prompts a person
- * typed (`user` documents not sent by another agent); `assistant` is only the
- * chat's own replies (`assistant` documents). Notices, cards and prompts
- * another agent sent into the chat match under `any` alone. `person` (`1.1`)
- * is the conversation as the person reads it in a bot's or a thread's chat:
- * the prompts a person typed and the `reply` documents. Title matches are
- * unaffected.
+ * Whose words a body match may land on. `human` selects user documents,
+ * including messages from connected services. `assistant` selects the
+ * chat's own replies. `person` (1.1) selects user documents and the
+ * `reply` documents delivered to the person. Title matches are unaffected.
  */
 export const chatSearchRoleFilterSchema = lazySchema(() =>
   z.enum(["any", "human", "assistant", "person"]),
@@ -206,7 +204,7 @@ const chatSearchChatFields = {
   mark: lazySchema(() => chatSearchChatMarkSchema.nullable()),
 };
 
-export const chatSearchMessageHitSchema = lazySchema(() =>
+const chatSearchMessageHitSchemaV13 = lazySchema(() =>
   z.object({
     messageId: z.string(),
     tier: chatSearchTierSchema,
@@ -216,6 +214,36 @@ export const chatSearchMessageHitSchema = lazySchema(() =>
     /** The document was cut at the index's size cap; later text is unsearched. */
     truncated: z.boolean(),
     snippet: chatSearchSnippetSchema,
+  }),
+);
+/** Only the visible attribution. No vendor account, delivery, or place IDs. */
+export const chatSearchWriterSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("self") }),
+    z.object({ kind: z.literal("agent"), title: z.string().nullable() }),
+    z.object({
+      kind: z.literal("external"),
+      provider: z.string(),
+      displayName: z.string().nullable(),
+      place: externalMessagePlaceSchema
+        .pick({
+          kind: true,
+          name: true,
+          threadKey: true,
+          threadReference: true,
+          threadTitle: true,
+          thread: true,
+        })
+        .optional(),
+    }),
+  ]),
+);
+export type ChatSearchWriter = z.infer<typeof chatSearchWriterSchema>;
+
+export const chatSearchMessageHitSchema = lazySchema(() =>
+  chatSearchMessageHitSchemaV13.extend({
+    /** Absent on older hosts and where the writer is unknown. */
+    writer: chatSearchWriterSchema.optional(),
   }),
 );
 export type ChatSearchMessageHit = z.infer<typeof chatSearchMessageHitSchema>;
@@ -230,13 +258,19 @@ export const chatSearchChatMatchSchema = lazySchema(() =>
 );
 export type ChatSearchChatMatch = z.infer<typeof chatSearchChatMatchSchema>;
 
-export const chatSearchMessageMatchSchema = lazySchema(() =>
+const chatSearchMessageMatchSchemaV13 = lazySchema(() =>
   z.object({
     ...chatSearchChatFields,
     /** At least one: `best` is one of them. */
     matchCount: z.number().int().positive(),
-    best: chatSearchMessageHitSchema,
+    best: chatSearchMessageHitSchemaV13,
     /** A page of this chat's matching rows under `scope: chat`; else empty. */
+    messages: z.array(chatSearchMessageHitSchemaV13),
+  }),
+);
+export const chatSearchMessageMatchSchema = lazySchema(() =>
+  chatSearchMessageMatchSchemaV13.extend({
+    best: chatSearchMessageHitSchema,
     messages: z.array(chatSearchMessageHitSchema),
   }),
 );
@@ -244,18 +278,23 @@ export type ChatSearchMessageMatch = z.infer<
   typeof chatSearchMessageMatchSchema
 >;
 
-export const chatSearchResponseSchema = lazySchema(() =>
+export const chatSearchResponseSchemaV13 = lazySchema(() =>
   z.object({
     chatMatches: z.array(chatSearchChatMatchSchema),
     /** Bounded like the request cursors: a page's cursor is the next request's. */
     chatNextCursor: cursorSchema,
-    messageMatches: z.array(chatSearchMessageMatchSchema),
+    messageMatches: z.array(chatSearchMessageMatchSchemaV13),
     messageNextCursor: cursorSchema,
     /**
      * `partial` while the host's index has not yet caught up with every chat,
      * so a missing result may still appear.
      */
     indexState: z.enum(["complete", "partial"]),
+  }),
+);
+export const chatSearchResponseSchema = lazySchema(() =>
+  chatSearchResponseSchemaV13.extend({
+    messageMatches: z.array(chatSearchMessageMatchSchema),
   }),
 );
 export type ChatSearchResponse = z.infer<typeof chatSearchResponseSchema>;
@@ -265,9 +304,11 @@ export type ChatSearchResponse = z.infer<typeof chatSearchResponseSchema>;
  * chat they are in.
  */
 export const chatSearchResponseSchemaV12 = lazySchema(() =>
-  chatSearchResponseSchema.extend({
+  chatSearchResponseSchemaV13.extend({
     chatMatches: z.array(chatSearchChatMatchSchema.omit({ mark: true })),
-    messageMatches: z.array(chatSearchMessageMatchSchema.omit({ mark: true })),
+    messageMatches: z.array(
+      chatSearchMessageMatchSchemaV13.omit({ mark: true }),
+    ),
   }),
 );
 
@@ -293,13 +334,13 @@ export const chatSearchRequestSchemaV10 = lazySchema(() =>
 );
 
 const chatSearchMessageHitSchemaV10 = lazySchema(() =>
-  chatSearchMessageHitSchema.extend({ tier: chatSearchTierSchemaV10 }),
+  chatSearchMessageHitSchemaV13.extend({ tier: chatSearchTierSchemaV10 }),
 );
 
 export const chatSearchResponseSchemaV10 = lazySchema(() =>
   chatSearchResponseSchemaV12.extend({
     messageMatches: z.array(
-      chatSearchMessageMatchSchema.omit({ mark: true }).extend({
+      chatSearchMessageMatchSchemaV13.omit({ mark: true }).extend({
         best: chatSearchMessageHitSchemaV10,
         messages: z.array(chatSearchMessageHitSchemaV10),
       }),

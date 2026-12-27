@@ -362,26 +362,25 @@ async function openFoldAmongNewReplies(page: Page): Promise<void> {
   await expect(oldAnswer(page).first()).toBeVisible();
 }
 
-/** Wheel up to the top of the chat, `frames` painted frames a wheel. */
-async function scrollToTop(page: Page, frames: number): Promise<void> {
+/** Shorter than the viewport so consecutive wheels leave rows in common. */
+const WHEEL_STEP = 480;
+
+async function scrollToEnd(page: Page): Promise<void> {
   await wheelUntil(
     page,
-    { delta: -320, frames },
-    async () => (await scrollTopOf(page)) <= 1,
+    { delta: WHEEL_STEP, frames: 1 },
+    async () => (await distanceFromEnd(page)) <= 1,
   );
 }
 
-/**
- * Down past the cut into the new replies, up through the old rows to the top
- * of the chat, and back down across the cut again, a wheel every frame, as a
- * reader flings it. Each leg stops where the list does: a wheel there moves
- * nothing and shows nothing new.
- */
+/** Cross the cut into the new replies, then fling back through every old row. */
 async function scrollAcrossTheCut(page: Page): Promise<void> {
-  const atEnd = async () => (await distanceFromEnd(page)) <= 1;
-  await wheelUntil(page, { delta: 320, frames: 1 }, atEnd);
-  await scrollToTop(page, 1);
-  await wheelUntil(page, { delta: 320, frames: 1 }, atEnd);
+  await scrollToEnd(page);
+  await wheelUntil(
+    page,
+    { delta: -WHEEL_STEP, frames: 1 },
+    async () => (await scrollTopOf(page)) <= 1,
+  );
   await nextFrames(page, 6);
 }
 
@@ -423,12 +422,15 @@ async function watchRowOverlaps(page: Page) {
       }
       painted.set(number, { rows: rows.length, overlap });
     });
+    const samples = () =>
+      [...painted.values()].filter((each) => each.rows >= 3).length;
     return {
+      samples,
       finish: () => {
         stop();
         const frames = [...painted.values()];
         return {
-          samples: frames.filter((each) => each.rows >= 3).length,
+          samples: samples(),
           overlaps: frames.flatMap((each) =>
             each.overlap === null ? [] : [each.overlap],
           ),
@@ -519,9 +521,17 @@ test("scrolling across the opened old rows and the cut draws every row clear of 
   await openFoldAmongNewReplies(page);
   const watched = await watchRowOverlaps(page);
   await scrollAcrossTheCut(page);
-  // Up once more, slowly enough for each place to be seen coming to rest, and
-  // for more than the 200 readings asked for below.
-  await scrollToTop(page, 5);
+  await scrollToEnd(page);
+  // Always watch the full fling in both directions. If the browser painted
+  // fewer frames between wheels, take only the extra readings we need on
+  // the slower climb, stopping at the top even if the reader missed frames.
+  await wheelUntil(
+    page,
+    { delta: -320, frames: 5 },
+    async () =>
+      (await watched.evaluate((watch) => watch.samples())) > 200 ||
+      (await scrollTopOf(page)) <= 1,
+  );
   await nextFrames(page, 6);
   const { samples, overlaps } = await watched.evaluate((watch) =>
     watch.finish(),

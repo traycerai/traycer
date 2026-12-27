@@ -30,9 +30,12 @@ export interface EnvironmentArmGraph {
   readonly events: readonly HostCommunicationGraphCloudFeedEvent[];
   /**
    * Every arm the task reads has handed over its history up to the head the
-   * server read when it opened, or has ended. True with no arm to read.
+   * server read when the stream open now began, or has ended. True with no arm
+   * to read.
    */
   readonly historySettled: boolean;
+  /** The same of any of its streams: what is held runs to the end, as last read. */
+  readonly historyRead: boolean;
   /**
    * Which arms the task reads is not known yet, or no longer. A sign-in that
    * lapsed takes their events away until it is; a new connection to the pool

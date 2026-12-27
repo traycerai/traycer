@@ -54,6 +54,7 @@ vi.mock("@/hooks/host/use-listed-hosts", async () => {
  */
 const arm = vi.hoisted(() => ({
   historySettled: true,
+  historyRead: true,
   pending: false,
   events: [] as HostCommunicationGraphCloudFeedEvent[],
   arrivals: [],

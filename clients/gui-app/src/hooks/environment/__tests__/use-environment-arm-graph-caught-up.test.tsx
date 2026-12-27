@@ -70,6 +70,7 @@ describe("useEnvironmentArmGraphEvents history gate", () => {
     expect(view.result.current).toEqual({
       events: [],
       historySettled: false,
+      historyRead: false,
       pending: false,
       arrivals: [],
     });
@@ -189,6 +190,10 @@ describe("useEnvironmentArmGraphEvents history gate", () => {
 
     expect(eventIds(view.result.current.events)).toEqual(["first-1"]);
     expect(view.result.current.historySettled).toBe(true);
+
+    // On the same connection the answer stands, for another reader too.
+    renderHook(() => useEnvironmentArmGraphEvents(EPIC_ID));
+    expect(opensOf(SECOND_ENVIRONMENT)).toHaveLength(1);
   });
 
   it("starts an arm the pool ended over when the task is attached to it, and is settled again only once the fresh history is in", () => {
@@ -323,6 +328,7 @@ describe("useEnvironmentArmGraphEvents history gate", () => {
     expect(view.result.current).toEqual({
       events: [],
       historySettled: true,
+      historyRead: true,
       pending: false,
       arrivals: [],
     });

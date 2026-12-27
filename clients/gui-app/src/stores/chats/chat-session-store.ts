@@ -1,5 +1,6 @@
 import { updateRequestDraft } from "@/stores/composer/request-drafts";
 import { activityReplyReads } from "./activity-reply-reads";
+import { getEpicSessionHostId } from "@/lib/registries/epic-session-registry";
 import {
   activityPictures,
   releaseActivityPicture,
@@ -17024,6 +17025,13 @@ function buildChatSessionStore(
       });
     };
 
+    // Prewarming can precede registration of the task. Keep the offer on
+    // this stream until the tile can positively match its host for display.
+    const canReceiveOpening = (): boolean => {
+      const taskHost = getEpicSessionHostId(options.epicId);
+      return taskHost === null || taskHost === servingHostId;
+    };
+
     const callbacks: Omit<ChatStreamCallbacks, "onConnectionStatus"> & {
       readonly applyStatus: (
         event: ChatStreamStatus,
@@ -17770,11 +17778,13 @@ function buildChatSessionStore(
         wanted: () =>
           !disposed &&
           expectedPoolOwner === null &&
+          canReceiveOpening() &&
           !(storeReady && get().snapshotLoaded),
         onFrame: (frame) => {
           if (
             disposed ||
             get().snapshotLoaded ||
+            !canReceiveOpening() ||
             !matchesChat(options, frame.epicId, frame.chatId)
           ) {
             return;

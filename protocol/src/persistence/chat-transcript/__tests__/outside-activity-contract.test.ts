@@ -1,3 +1,4 @@
+import type { OutsidePlace } from "../../epic/outside-conversation";
 import { describe, expect, it } from "vitest";
 import {
   rowSkeletonEntrySchemaV176,
@@ -7,6 +8,7 @@ import {
   type RowSkeletonEntry,
 } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
+  outsidePost,
   outsideBlockDisposition,
   outsideBlockRows,
   outsideTurnStopped,
@@ -22,6 +24,7 @@ import { planAssistantTurnRows } from "../row-projection";
 import { messageSchema } from "../../epic/messages";
 import {
   EXTERNAL_MESSAGE,
+  STAMPS,
   externalRow,
 } from "../../../host/agent/gui/__tests__/outside-conversations-fixtures";
 import { contentBlockSchema } from "@traycer/protocol/persistence/epic/content-blocks";
@@ -194,6 +197,39 @@ describe("outside activity index records", () => {
     expect(skeletonResumeBlockDigest([unresolved])).not.toBe(
       skeletonResumeBlockDigest([resolved]),
     );
+  });
+
+  it("keeps saved Slack ids out of direct conversation titles for both arrivals and posts", () => {
+    const { note: _note, event: _event, ...arrival } = EXTERNAL_MESSAGE;
+    const id = "UWRITER9";
+    const direct = {
+      id: "D1",
+      name: id,
+      kind: "direct",
+    } satisfies OutsidePlace;
+    const message = messageSchema.parse(
+      externalRow({
+        ...arrival,
+        sender: { ...arrival.sender, displayName: id, accountId: id },
+        place: { ...arrival.place, ...direct },
+      }),
+    );
+    const [row] = buildRowSkeleton(
+      { messages: [message], events: [], activeTurnId: null, chatId: "chat-1" },
+      transcriptPreviewProjection,
+      null,
+    );
+    expect(row?.outside).toMatchObject({ kind: "arrival", name: "Slack" });
+    const post = { ...STAMPS.connectorPost, files: [], place: direct };
+    expect(outsidePost(post, "post", 3, undefined).name).toBe("Slack");
+    expect(
+      outsidePost(
+        { ...post, place: { ...direct, name: "Mia Chen" } },
+        "post",
+        3,
+        undefined,
+      ).name,
+    ).toBe("Mia Chen");
   });
 
   it("measures the serialized size of 20,000 outside rows", () => {
