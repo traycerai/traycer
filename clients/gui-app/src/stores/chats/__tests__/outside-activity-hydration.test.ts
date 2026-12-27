@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { assert, describe, expect, it } from "vitest";
 import type {
   OutsidePost,
   RowSkeletonEntry,
@@ -364,15 +364,12 @@ describe("outside activity in a long indexed transcript", () => {
     );
     expect(activityRows.length).toBe(closedLines.length);
     const firstActivity = activityRows[0];
-    if (firstActivity?.kind !== "hydrated")
-      throw new Error("Expected the opened activity card row");
+    assert(firstActivity.kind === "hydrated");
     const content = firstActivity.activity?.content;
-    if (content?.kind !== "preview")
-      throw new Error("Expected activity card content");
+    assert(content?.kind === "preview");
     expect(content.cards).toHaveLength(4);
     expect(content.more).toBe(true);
     const firstLine = closedLines[0];
-    if (!firstLine) throw new Error("expected the first activity line");
     expect(content.expanded.size).toBe(firstLine.conversations.length);
     const beforeScroll = visibleOrdinalRange(activityRows, 0, 1);
     const afterScroll = visibleOrdinalRange(

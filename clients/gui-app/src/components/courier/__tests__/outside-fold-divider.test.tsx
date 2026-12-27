@@ -7,8 +7,10 @@ import {
   within,
 } from "@testing-library/react";
 import { ChatTileSessionContext } from "@/components/chat/chat-tile-session-context";
-import { ChatSessionHandleContext } from "@/components/courier/chat-history-fact";
-import { PublishedCloudChatHistoryContext } from "@/components/courier/chat-history-fact";
+import {
+  ChatSessionHandleContext,
+  PublishedCloudChatHistoryContext,
+} from "@/components/courier/chat-history-fact";
 import {
   DAY_ONE,
   asListed,
@@ -45,7 +47,6 @@ function openedItem(messages: ReadonlyArray<Message>): {
     asListed,
   );
   const line = [...closed.lines.values()][0];
-  if (!line) throw new Error("expected an activity line");
   const drawn = drawRun(
     messages,
     { events: [], activeTurn: null },
@@ -73,7 +74,6 @@ describe("opened outside activity cards", () => {
     });
     const { drawn, item } = openedItem(messages);
     const message = drawn.rendered[0];
-    if (!message) throw new Error("expected a transcript message");
 
     render(
       <ActivityGroupOpenStoreProvider store={null}>
@@ -121,7 +121,7 @@ describe("opened outside activity cards", () => {
     const message = drawn.rendered[0];
     const target =
       item.content.kind === "preview" ? item.content.cards[0]?.group : undefined;
-    if (!message || !target) throw new Error("expected a place card");
+    if (!target) throw new Error("expected a place card");
     render(
       <ActivityGroupOpenStoreProvider store={null}>
         <OutsideActivityRow item={item} message={message}>
@@ -147,8 +147,6 @@ describe("opened outside activity cards", () => {
       turn("failed-turn", DAY_ONE + 1, [failed]),
     ]);
     const transcriptMessage = drawn.rendered[0];
-    if (!transcriptMessage)
-      throw new Error("expected a failed-answer transcript message");
 
     render(
       <PublishedCloudChatHistoryContext value={{ chatId: "published-chat" }}>
