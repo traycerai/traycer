@@ -124,6 +124,8 @@ export interface ChatScrollProbe {
   readonly reindex: () => void;
   /** Ranges requested from now on wait for `releaseRanges`. */
   readonly holdRanges: () => void;
+  /** Resume replies starting at or below this row, keeping earlier pages back. */
+  readonly resumeRangesFrom: (ordinal: number) => void;
   readonly holdOrdinal: (ordinal: number | null) => void;
   /** Answer the current batch and keep subsequent requests on hold. */
   readonly releaseRangeBatch: () => void;

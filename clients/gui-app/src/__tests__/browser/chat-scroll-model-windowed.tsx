@@ -1089,8 +1089,12 @@ class WindowedHostDouble {
         this.pendingRanges -= 1;
       }
     };
-    if (this.heldRanges !== null) {
-      this.heldRanges.push(answer);
+    this.scheduleRange(request.fromOrdinal, answer);
+  }
+
+  private scheduleRange(from: number, answer: () => void): void {
+    if (from < this.holdBefore) {
+      this.heldRanges.push({ from, answer });
       return;
     }
     window.setTimeout(answer, this.latencyMs);
@@ -1098,19 +1102,28 @@ class WindowedHostDouble {
 
   /** Ranges requested from now on wait for `answerHeldRanges`. */
   holdRanges(): void {
-    this.heldRanges ??= [];
+    this.holdBefore = Infinity;
+  }
+
+  /** Let a later page arrive first, including requests already in flight. */
+  resumeRangesFrom(ordinal: number): void {
+    this.holdBefore = ordinal;
+    for (const { from, answer } of this.heldRanges.splice(0)) {
+      this.scheduleRange(from, answer);
+    }
   }
 
   answerHeldRanges(followUps: "hold" | "release"): void {
-    const held = this.heldRanges ?? [];
+    const held = this.heldRanges.splice(0);
     // Answering a range can synchronously request the page beside it.
     // Install its queue before invoking any of the answers.
-    this.heldRanges = followUps === "hold" ? [] : null;
+    this.holdBefore = followUps === "hold" ? Infinity : 0;
     this.note(`release ${String(held.length)} held ranges`);
-    for (const answer of held) answer();
+    for (const { answer } of held) answer();
   }
 
-  private heldRanges: Array<() => void> | null = null;
+  private holdBefore = 0;
+  private readonly heldRanges: { from: number; answer: () => void }[] = [];
   private spanReviewOmitTail = false;
 
   startSpanReview(): void {
@@ -2980,6 +2993,8 @@ function WindowedFixtureBody(): ReactElement {
       // on the page's own clock, so a caller outside the page can time input
       // against the commit they cause.
       holdRanges: (): void => host.holdRanges(),
+      resumeRangesFrom: (ordinal: number): void =>
+        host.resumeRangesFrom(ordinal),
       releaseRangeBatch: (): void => host.answerHeldRanges("hold"),
       releaseRangesIn: (ms: number): void => {
         window.setTimeout(() => host.answerHeldRanges("release"), ms);

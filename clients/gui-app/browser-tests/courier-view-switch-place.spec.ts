@@ -296,9 +296,7 @@ async function readIntoUnloadedMessages(
   const leftAt = await topParagraph(page);
   await switchView(page, "detailed");
   await wheelTranscript(page, 6_000);
-  await page.evaluate(() =>
-    window.__chatScrollProbe.setHydrationLatency(4_000),
-  );
+  await page.evaluate(() => window.__chatScrollProbe.holdRanges());
   // Past the 80 loaded rows even if the text moves no farther than the wheel
   // turns.
   await wheel(
@@ -315,12 +313,22 @@ async function readIntoUnloadedMessages(
   return leftAt;
 }
 
-async function switchWhileUnloaded(page: Page, latency: number): Promise<void> {
+async function switchWhileUnloaded(
+  page: Page,
+  latency: number,
+  ordinal: number | null,
+): Promise<void> {
+  const detailed = await page.locator(SCROLL).elementHandle();
   await page.evaluate(() => window.__burstProbe.setView("bots"));
-  await nextFrames(page, 5);
+  await page.waitForFunction((oldView) => !oldView.isConnected, detailed);
   await page.evaluate(
-    (ms) => window.__chatScrollProbe.setHydrationLatency(ms),
-    latency,
+    ({ latency, ordinal }) => {
+      const probe = window.__chatScrollProbe;
+      probe.setHydrationLatency(latency);
+      if (ordinal === null) probe.releaseRanges();
+      else probe.resumeRangesFrom(ordinal);
+    },
+    { latency, ordinal },
   );
   await restHydrated(page);
 }
@@ -398,7 +406,7 @@ for (const latency of [50, 100]) {
     // Keep the text where it first painted, even as the row loses its heading.
     await installFrameReader(page);
     const track = await page.evaluateHandle(
-      ({ scroll, key }) => {
+      ({ scroll, key, latency }) => {
         const frames: { row: number; text: number; heading: boolean }[] = [];
         const stop = window.__inEveryFrame((frame) => {
           const node = document.querySelector(scroll);
@@ -407,6 +415,9 @@ for (const latency of [50, 100]) {
           );
           const text = row?.querySelector("p");
           if (!text && !frames.length) return;
+          // The old view can still have a request spanning both the target
+          // and its predecessor. Only answer it after the target paints.
+          if (!frames.length) window.__chatScrollProbe.releaseRangesIn(latency);
           const top = node?.getBoundingClientRect().top ?? NaN;
           frames[frame] = {
             row: (row?.getBoundingClientRect().top ?? NaN) - top,
@@ -419,9 +430,9 @@ for (const latency of [50, 100]) {
           return frames.filter(Boolean);
         };
       },
-      { scroll: SCROLL, key },
+      { scroll: SCROLL, key, latency },
     );
-    await switchWhileUnloaded(page, latency);
+    await switchWhileUnloaded(page, latency, next.ordinal);
     // Wait for both earlier messages, including the one that takes the
     // heading from the first predecessor.
     await page.waitForFunction((ordinal) => {
@@ -456,7 +467,7 @@ test("the other view opens where it was for a row with no name", async ({
   const leftAt = await readIntoUnloadedMessages(page, "&skeletonChunkMs=60000");
   expect((await readView(page)).reading?.messageId).toBeNull();
 
-  await switchWhileUnloaded(page, 50);
+  await switchWhileUnloaded(page, 50, null);
 
   expect(await topParagraph(page)).toBe(leftAt);
 });
