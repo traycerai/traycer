@@ -26,6 +26,7 @@ import { PermissionsSettingsPanel } from "@/components/settings/panels/permissio
 import { SandboxesSettingsPanel } from "@/components/settings/environment/sandboxes-page-slot";
 import { useSettingsAvailabilityContext } from "@/hooks/settings/use-settings-availability-context";
 import type { RecordingSaveChannel } from "@/lib/soundtrack/recording";
+import { sourceBridge } from "@/lib/soundtrack/__tests__/source-bridge";
 import { setMobileApp, setPhoneLayoutOnly } from "@/lib/mobile-app";
 import type { SettingsAvailabilityContext } from "@/lib/settings/settings-availability";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
@@ -302,8 +303,8 @@ function assertLayoutRegionMatchesForm(
  * Mounts `panel` in exactly the shell `context` describes: its runner host (or
  * none), the window-level feature-settings and recording bridges, the
  * mobile-app flag, whether the phone layout is drawn (the installed app draws it
- * at every width), and whether the build has a soundtrack to play (a development
- * build does) and whether Music is on.
+ * at every width), whether the build has a soundtrack to play (the source
+ * bridge says so) and whether Music is on.
  */
 function mountInShell(
   context: SettingsAvailabilityContext,
@@ -314,7 +315,6 @@ function mountInShell(
   setMobileApp(context.mobileApp);
   setPhoneLayoutOnly(context.phoneLayout);
   setWindowBridges(context);
-  if (context.soundtrackOffered) vi.stubEnv("MODE", "development");
   useSettingsStore.setState({
     soundtrackEnabled: context.soundtrackOn,
     tracyEnabled: context.tracyOn,
@@ -369,27 +369,18 @@ const RECORDING_CHANNEL: RecordingSaveChannel = {
 };
 
 function setWindowBridges(context: SettingsAvailabilityContext): void {
-  const {
-    featureSettings,
-    soundtrackRecordingOffered,
-    soundtrackSetPiecesOffered,
-  } = context;
+  const { featureSettings, soundtrackOffered, soundtrackRecordingOffered } =
+    context;
   (globalThis as { runnerHost?: unknown }).runnerHost =
     featureSettings === null &&
-    !soundtrackRecordingOffered &&
-    !soundtrackSetPiecesOffered
+    !soundtrackOffered &&
+    !soundtrackRecordingOffered
       ? undefined
       : {
           platform: { featureSettings },
           soundtrackRecording: soundtrackRecordingOffered
             ? RECORDING_CHANNEL
             : null,
-          ...(soundtrackSetPiecesOffered
-            ? {
-                soundtrackSourceAvailable: true,
-                readSoundtrackSet: () =>
-                  Promise.resolve({ kind: "unavailable" as const }),
-              }
-            : {}),
+          ...(soundtrackOffered ? sourceBridge(null) : {}),
         };
 }

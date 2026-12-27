@@ -161,7 +161,8 @@ export function createResetHost(options: Options) {
   const subscribers = new Map<ChatStreamCallbacks, boolean>();
   let epoch = 1;
   let stream = 0;
-  let blocked = quietTail;
+  const parkHistory = params.has("parkHistory");
+  let blocked = quietTail || parkHistory;
   const pages: number[][] = [];
   let pending = 0;
   let peak = 0;
@@ -260,6 +261,7 @@ export function createResetHost(options: Options) {
   // the last assistant and adds the already accepted person message.
   const suffixStart = splitAtEnd ? options.count - 1 : options.count;
   function tailSize(bridge: boolean) {
+    if (parkHistory) return 180;
     if (quietTail) return 7 + Number(tailReplies);
     if (params.has("workerSteer")) return 286;
     if (workerHistory) return 64;
@@ -969,6 +971,7 @@ export function createResetHost(options: Options) {
         peak = Math.max(peak, pending);
       }
       if (blocked) {
+        if (parkHistory) pages.push([request.fromOrdinal, request.toOrdinal]);
         rangesHeld++;
         requests.push(() => answer(cb, request));
       } else if (turn && subscribers.get(cb) === options.focused) {

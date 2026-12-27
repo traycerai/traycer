@@ -12,10 +12,7 @@ import type { ReactNode } from "react";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { HostRpcRegistry } from "@traycer/protocol/host";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  useGettingStartedChecklist,
-  useGettingStartedGuideIsComplete,
-} from "@/components/onboarding/getting-started-checklist";
+import { useGettingStartedChecklist } from "@/components/onboarding/getting-started-checklist";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import {
   buildEnvironmentClient,
@@ -207,9 +204,13 @@ function GuideSecretCard(): ReactNode {
   );
 }
 
-function GuideRail(): ReactNode {
-  const complete = useGettingStartedGuideIsComplete();
-  return <output data-testid="guide-in-rail">{String(!complete)}</output>;
+function GuideCount(): ReactNode {
+  const { complete, guideCount } = useGettingStartedChecklist();
+  return (
+    <output data-testid="guide-steps-left">
+      {String(guideCount - complete)}
+    </output>
+  );
 }
 
 /** The query strings of the secrets-list requests, in order. */
@@ -379,7 +380,7 @@ describe("the Guide's secret card through authn", () => {
     );
     render(
       <>
-        <GuideRail />
+        <GuideCount />
         <GuideSecretCard />
       </>,
       { wrapper },
@@ -477,7 +478,7 @@ describe("the Guide's secret card through authn", () => {
     render(
       <OwnEnvironmentAuthProvider binding={runtime.binding}>
         <QueryClientProvider client={queryClient}>
-          <GuideRail />
+          <GuideCount />
           <GuideSecretCard />
         </QueryClientProvider>
       </OwnEnvironmentAuthProvider>,
@@ -493,13 +494,13 @@ describe("the Guide's secret card through authn", () => {
       sandboxes: [sandboxSummaryFixture({ hostId: "second-host" })],
     },
   ])(
-    "drops the Guide group from the rail on the cloud once the secret is the last step, the second host $second",
+    "has no step left on the cloud once the secret is the last one, the second host $second",
     async ({ kind, sandboxes }) => {
       guideFacts.sandboxes = sandboxes;
       mountGuideOnCloud({ hostId: "second-host", kind });
 
       await waitFor(() => {
-        expect(screen.getByTestId("guide-in-rail").textContent).toBe("false");
+        expect(screen.getByTestId("guide-steps-left").textContent).toBe("0");
       });
     },
   );
@@ -513,7 +514,7 @@ describe("the Guide's secret card through authn", () => {
     },
     { second: "a sandbox the list has no row for", sandboxes: [] },
   ])(
-    "keeps the Guide group in the rail when the second host is $second",
+    "leaves a step open when the second host is $second",
     async ({ sandboxes }) => {
       guideFacts.sandboxes = sandboxes;
       const queryClient = mountGuideOnCloud({
@@ -529,7 +530,7 @@ describe("the Guide's secret card through authn", () => {
         expect(authnRequestsFor("/api/sandboxes")).not.toHaveLength(0);
         expect(queryClient.isFetching()).toBe(0);
       });
-      expect(screen.getByTestId("guide-in-rail").textContent).toBe("true");
+      expect(screen.getByTestId("guide-steps-left").textContent).toBe("1");
     },
   );
 });

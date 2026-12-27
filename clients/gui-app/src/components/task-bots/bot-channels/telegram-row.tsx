@@ -435,6 +435,7 @@ function EditorControls(
             {
               ...rowAction(Trash2, "Remove", () => setQuestion("asked")),
               destructive: true,
+              asksRemoval: true,
               disabled: locked || telegram.removing,
             },
           ]}
@@ -454,7 +455,7 @@ function EditorControls(
   );
 }
 
-export function TelegramRemoveQuestion(props: {
+function TelegramRemoveQuestion(props: {
   readonly botName: string;
   readonly connected: Connected;
   readonly showSwitch: boolean;

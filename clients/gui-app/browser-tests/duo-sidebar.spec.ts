@@ -18,7 +18,7 @@ const showButton = (page: Page) => page.getByTestId("mobile-sidebar-button");
 const taskRows = (page: Page) => strip(page).getByTestId("mobile-nav-task-row");
 /** How long the finger rests after its move before it lifts, in seconds. */
 const REST_S = 0.2;
-/** In the content beside the sidebar, below the grip. */
+/** In the content beside the sidebar, below the edge's middle. */
 const BESIDE_EDGE = { x: 10, y: 440 };
 
 /** Turns the screen, whose clock column is at the right only on its side. */
@@ -145,20 +145,17 @@ test("a finger widens the docked sidebar, and the width is kept", async ({
   await expect.poll(() => stripWidth(page)).toBe(400);
 });
 
-test("a finger that lands on the rows' side of the grip still drags the edge", async ({
+test("a finger that lands on the rows' side of the edge's middle still drags it", async ({
   page,
 }, testInfo) => {
   await showButton(page).tap();
   await expect.poll(() => stripWidth(page)).toBe(240);
-  const grip = await page
-    .getByTestId("phone-strip-resize-grip")
-    .evaluate((node) => {
-      const { top, height } = node.getBoundingClientRect();
-      return top + height / 2;
-    });
-  await page.screenshot({ path: testInfo.outputPath("grip.png") });
+  const middle = await strip(page).evaluate((node) => {
+    const { top, height } = node.getBoundingClientRect();
+    return top + height / 2;
+  });
 
-  const release = await holdSidebarEdge(page, { x: -16, y: grip + 40 }, 80);
+  const release = await holdSidebarEdge(page, { x: -16, y: middle + 40 }, 80);
   await expect.poll(() => stripWidth(page)).toBe(320);
   await page.screenshot({ path: testInfo.outputPath("dragging.png") });
   await release();

@@ -1,9 +1,9 @@
 import { useLayoutEffect, useRef, type ReactNode } from "react";
 import type { SetupStep } from "@/components/whats-new/building/scene";
 import type { TourSetup } from "@/components/whats-new/tour-setup";
+import { WhatsNewGo } from "@/components/whats-new/whats-new-go";
 import { SETUP } from "@/components/whats-new/whats-new-words";
 import { keepNoticesAbove } from "@/components/ui/notice-clearance";
-import { cn } from "@/lib/utils";
 
 /** The ground floor while this computer is set up: a panel, and its words. */
 export function WhatsNewSetup(props: {
@@ -42,13 +42,11 @@ export function WhatsNewSetup(props: {
           <p>{words.text}</p>
         </div>
         <div className="whats-new-way">
-          <button
-            type="button"
-            className={cn("whats-new-go", passes && "whats-new-go-past")}
-            onClick={props.onGo}
-          >
-            {passes ? "Skip this" : props.goLabel}
-          </button>
+          <WhatsNewGo
+            label={passes ? "Skip this" : props.goLabel}
+            passes={passes}
+            onGo={props.onGo}
+          />
           {props.nav}
         </div>
       </section>

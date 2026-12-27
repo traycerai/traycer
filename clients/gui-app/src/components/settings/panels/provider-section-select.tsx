@@ -9,6 +9,7 @@ import {
   ShieldCheck,
   Sparkles,
   SquareTerminal,
+  UserRound,
   type LucideIcon,
 } from "lucide-react";
 import {
@@ -26,6 +27,7 @@ type Section = ProviderTabKey | HostProviderSegment;
 const PROVIDER_SECTION_ICONS: Record<Section, LucideIcon> = {
   account: KeyRound,
   usage: Gauge,
+  "sign-in": UserRound,
   general: SquareTerminal,
   cli: SquareTerminal,
   // Not the sidebar's `KeyRound`: this strip's Account tab already draws a

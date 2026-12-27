@@ -94,8 +94,6 @@ const ACTS: Readonly<Record<string, string>> = {
     "drawn where the task alone is read",
   "components/epic-canvas/renderers/chat-draft-tile.tsx":
     "drawn where the task alone is read",
-  "components/epic-canvas/sidebar/chat-row-actions.tsx":
-    "the row menu closes its items",
   "components/epic-canvas/sidebar/epic-sidebar.tsx":
     "drawn where the task alone is read",
   "components/epic-canvas/sidebar/new-conversation-modal.tsx":
