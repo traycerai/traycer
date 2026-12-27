@@ -4395,12 +4395,60 @@ export class DesktopStateService {
       record.value,
       "serve",
     );
+    if (visible !== record.value) this.heldMirroredDraftRecords.add(unit);
+    if (
+      unit.route.file === "composer-drafts-by-task" &&
+      visible.heldLiveSends !== undefined
+    ) {
+      const { heldLiveSends: _private, ...value } = visible;
+      return { ...record, value };
+    }
     if (visible === record.value) return record;
-    this.heldMirroredDraftRecords.add(unit);
     return { ...record, value: visible };
   }
 
   admitDraftAuthorEdit(edit: AuthoredDraftEdit): DraftTakeSlot | null {
+    const slot = this.prepareDraftAuthorEdit(edit);
+    const writer = JSON.stringify([
+      edit.editorId,
+      edit.address.kind,
+      edit.address.key,
+    ]);
+    if (
+      slot !== null &&
+      edit.sequence > (this.admittedDraftEdits.get(writer) ?? 0)
+    )
+      this.installDraftRestore(edit, slot);
+    return slot;
+  }
+
+  /** Kept on the same preference write that removes the submitted draft.
+   * The renderer only ever sees the account-filtered landing sends view. */
+  readHeldLiveSends(): string | null {
+    const saved = this.records.get("composer-drafts-by-task")?.current.value
+      ?.heldLiveSends;
+    return typeof saved === "string" ? saved : null;
+  }
+
+  saveHeldLiveSends(serialized: string | null): void {
+    this.runTurn(() => {
+      const unit = this.records.get("composer-drafts-by-task");
+      if (!unit || this.readHeldLiveSends() === serialized)
+        return Promise.resolve();
+      const { heldLiveSends: _previous, ...value } = unit.current.value ?? {};
+      this.applyOrdinary(unit, {
+        version: CURRENT_PERSIST_VERSION,
+        state: {},
+        ...value,
+        ...(serialized === null ? {} : { heldLiveSends: serialized }),
+      });
+      return Promise.resolve();
+    });
+  }
+
+  private prepareDraftAuthorEdit(
+    edit: AuthoredDraftEdit,
+  ): DraftTakeSlot | null {
     if (edit.clearRevision !== this.clearRevision) return null;
     const { address } = edit;
     const held = this.draftTakeSlot(address);
@@ -4424,7 +4472,7 @@ export class DesktopStateService {
       current === null &&
       edit.address.kind === "chat-composer" &&
       this.draftSlotReleased(address, edit.draftId);
-    const slot = admitAuthoredDraftEdit(
+    return admitAuthoredDraftEdit(
       edit,
       released
         ? {
@@ -4436,12 +4484,6 @@ export class DesktopStateService {
           }
         : current,
     );
-    if (slot === null) return null;
-    if (slot.draftId !== edit.draftId)
-      this.takenDraftAddresses.set(edit.draftId, address);
-    this.admittedDraftEdits.set(writer, edit.sequence);
-    this.installDraftTakeSlot(address, slot, null);
-    return slot;
   }
 
   /**
@@ -4712,6 +4754,44 @@ export class DesktopStateService {
       this.publishRecord(null, unit, null, true);
       return Promise.resolve();
     });
+  }
+
+  /**
+   * Resolve a provisional id against the authored edit, without installing
+   * anything before the send and its take have committed together.
+   */
+  prepareLiveDraftTake(source: DraftTakeSource): DraftTake | null {
+    if (source.clearRevision !== this.clearRevision) return null;
+    const { pendingEdit, address } = source;
+    if (
+      pendingEdit &&
+      (!sameDraftTakeAddress(address, pendingEdit.address) ||
+        pendingEdit.draftId !== source.draftId)
+    )
+      return null;
+    const slot = pendingEdit
+      ? this.prepareDraftAuthorEdit(pendingEdit)
+      : this.draftTakeSlot(address);
+    const editId = pendingEdit
+      ? authoredDraftEditId(pendingEdit)
+      : source.observedEditId;
+    if (pendingEdit && !slot) return null;
+    if (
+      slot !== null &&
+      (slot.editId !== editId ||
+        (editId === null &&
+          (slot.draftId !== source.draftId ||
+            parseMirroredDraftRow(slot.row)?.hostRevision !==
+              parseMirroredDraftRow(source.row)?.hostRevision)))
+    )
+      return null;
+    const draftId = slot?.draftId ?? source.draftId;
+    if (this.takenDraftAddresses.has(draftId)) return null;
+    return prepareDraftTake(
+      { ...source, draftId, observedEditId: editId },
+      slot,
+      this.ledger.cutoffs.clearGeneration,
+    );
   }
 
   prepareChatDraftTake(source: DraftTakeSource): DraftTake | null {

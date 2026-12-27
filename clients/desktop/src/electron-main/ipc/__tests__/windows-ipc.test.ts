@@ -2282,6 +2282,67 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
     },
   );
 
+  it("revokes live send ownership on navigation before the same window can dispatch again", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "traycer-live-document-"));
+    const windows = await registerDraftWindows(directory, true, true);
+    const landing = installLandingStore(directory, windows);
+    const document = movingDocument();
+    const scope = {
+      accountId: ACCOUNT,
+      hostId: "host",
+      epicId: "task",
+      chatId: "chat",
+    };
+    const request = {
+      kind: "track-chat-draft-send" as const,
+      send: {
+        ...scope,
+        messageId: "a",
+        clientActionId: "send-a",
+        drafts: [],
+        submissionFingerprint: "a".repeat(64),
+        live: {
+          payload: "captured",
+          journal: null,
+          deadlineAt: Date.now() + 2000,
+        },
+      },
+    };
+    try {
+      const handlers = ipcMainState.syncListeners.get(
+        RunnerHostSync.landingSends,
+      );
+      if (!handlers || handlers.size !== 1)
+        throw Error("missing synchronous send handler");
+      const event = { ...document, returnValue: undefined };
+      for (const handler of handlers) handler(event, request);
+      expect(event.returnValue).toMatchObject({
+        kind: "chat-draft-send-tracked",
+        version: 0,
+      });
+      expect(
+        landingSync(202, { kind: "read-live-chat-sends", scope }),
+      ).toMatchObject({ sends: [] });
+      document.sender.emit("did-navigate");
+      expect(landingSync(101, request)).toMatchObject({
+        kind: "chat-send-taken",
+      });
+      expect(
+        landingSync(202, { kind: "read-live-chat-sends", scope }),
+      ).toMatchObject({ sends: [{ messageId: "a", payload: "captured" }] });
+      expect(
+        landingSync(202, {
+          ...request,
+          send: { ...request.send, messageId: "b", clientActionId: "send-b" },
+        }),
+      ).toMatchObject({ kind: "chat-send-blocked" });
+    } finally {
+      landing.dispose();
+      await closeDraftWindows(windows);
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it("attests a marked move refused for a stale admission, and the next request moves", async () => {
     const directory = await mkdtemp(join(tmpdir(), "traycer-stale-move-"));
     const windows = await registerDraftWindows(directory, true, true);

@@ -36,6 +36,7 @@ import type {
   LandingDraftRetirementSnapshot,
   PendingComposerSave,
   LandingSendsRequest,
+  LiveChatSend,
   LandingSendsResponse,
   LandingSendsView,
 } from "@traycer-clients/shared/landing-send-operations";
@@ -194,7 +195,19 @@ const trackedDraftSchema = desktopDraftDeliverySchema.extend({
   hadHostCopy: z.literal(true).optional(),
 });
 const trackedChatSendSchema = chatDraftSendSchema.extend({
-  drafts: z.array(trackedDraftSchema).min(1),
+  drafts: z.array(trackedDraftSchema),
+  admission: z
+    .strictObject({
+      originalActionId: z.string().min(1),
+      owner: z.uuid(),
+      version: z.number().int().nonnegative(),
+      retryConsumed: z.boolean(),
+      failed: z.boolean(),
+      memoryHeld: z.boolean(),
+      keys: z.array(z.string()),
+      clearGeneration: z.number().int().nonnegative(),
+    })
+    .optional(),
   returned: z
     .enum([
       "retry-preparing",
@@ -244,6 +257,8 @@ interface HeldChatSend {
 }
 
 interface LandingSendsState {
+  /** Payload-free keys survive retirement of the last copy of a send. */
+  readonly liveReceipts: ReadonlySet<string>;
   readonly chatSends: readonly TrackedChatSend[];
   readonly restoreReceipts: readonly RestoreReceipt[];
   readonly deliveries: readonly StoredDelivery[];
@@ -302,11 +317,15 @@ export interface LandingSendsLedger {
     clearRevision: number,
     clearSharedEdit: boolean,
   ): void;
+  readHeldLiveSends?(): string | null;
+  saveHeldLiveSends?(serialized: string | null): void;
+  prepareLiveDraftTake?(source: DraftTakeSource): DraftTake | null;
   prepareChatDraftTake?(source: DraftTakeSource): DraftTake | null;
   applyChatDraftTake?(take: DraftTake): void;
   canRestoreChatDraftTake?(take: DraftTake, newAddress: boolean): boolean;
   restoreChatDraftTake?(take: DraftTake, newAddress: boolean): boolean;
   chatDraftReturnId?(take: DraftTake): string;
+  clearAwaitingProof?(): boolean;
   unreadIndexRevision?(): number | null;
   unreadIndexAllowsSends?(): boolean;
   mirroredDraftOwner?(draftId: string): string | null;
@@ -338,6 +357,7 @@ export interface LandingSendsAnswer {
 }
 
 const EMPTY_STATE: LandingSendsState = {
+  liveReceipts: new Set(),
   chatSends: [],
   restoreReceipts: [],
   deliveries: [],
@@ -393,6 +413,19 @@ export class LandingSendStore {
   private readonly originatedChatTakes = new Set<string>();
   /** The window whose document dispatched each originated take. */
   private readonly chatTakeOwners = new Map<string, string>();
+  private readonly liveDocuments = new Map<string, string>();
+  private liveDeadline: DesktopStateTimer | null = null;
+  private loadedLiveBackup = false;
+  private knownLiveReceipts = EMPTY_STATE.liveReceipts;
+  private readonly retryingLiveSends = new Map<
+    string,
+    {
+      readonly owner: string;
+      readonly send: ChatDraftSend;
+      readonly until: number;
+      readonly deadlineAt: number;
+    }
+  >();
   /**
    * Originated takes whose window's document ended before the take was
    * settled (a reload, a crash, a closed window), each with the time its
@@ -511,6 +544,8 @@ export class LandingSendStore {
     const fence = this.options.ledger.clearFence();
     if (fence !== null || this.options.ledger.unreadIndexRevision?.() != null)
       this.loadWithFence(fence, true);
+    // Even an unreadable ledger must not hide a backup in the draft store.
+    this.restoreLiveBackup();
   }
 
   private loadWithFence(
@@ -541,7 +576,10 @@ export class LandingSendStore {
     this.retryAttempt = 0;
     const wasIndexHeld = this.indexHeld;
     this.fileGeneration = parsed.generation;
-    const state = parsed.state;
+    const state = fence
+      ? this.withoutClearedLiveSends(parsed.state, fence.cutoff)
+      : parsed.state;
+    if (state !== parsed.state) this.wholeListOwed = true;
     this.status = { kind: "ready", state };
     this.resumeLines(parsed);
     if (!this.changes.empty && this.clearedSinceList(fence))
@@ -555,7 +593,10 @@ export class LandingSendStore {
         return;
       }
     }
+    this.knownLiveReceipts = this.readyState().liveReceipts;
     this.knownChatSends = this.readyState().chatSends;
+    this.restoreLiveBackup();
+    this.scheduleLiveDeadline();
     this.indexHeld = fence === null;
     this.flushTakenDraftReceipts();
     if (fence !== null) {
@@ -680,12 +721,17 @@ export class LandingSendStore {
       throw new Error("landing send retirement is held");
     for (const [name, row] of this.heldChatSends) {
       if (
-        row.outcome !== "confirmed" &&
+        (row.send.admission || row.outcome !== "confirmed") &&
         row.send.sandboxReservation === undefined &&
         credentialAccountHash(row.send.accountId) === hash
       ) {
         this.heldChatSends.delete(name);
       }
+    }
+    this.saveLiveBackup();
+    for (const [id, { send }] of this.retryingLiveSends) {
+      if (credentialAccountHash(send.accountId) === hash)
+        this.retryingLiveSends.delete(id);
     }
     // A failed write before rename can leave an older copy in the temp file.
     this.unlinkIfPresent(this.tmpPath);
@@ -742,6 +788,7 @@ export class LandingSendStore {
     if (this.status.kind === "ready" && !this.changes.empty)
       this.commit(this.status.state, "whole-list");
     this.disposed = true;
+    this.liveDeadline?.cancel();
     this.stopLedger();
     this.stopDraftAccountSession?.();
     this.stopDraftAccountSession = null;
@@ -761,10 +808,11 @@ export class LandingSendStore {
     if (!this.retirementReady() || !this.accountEvidenceReady())
       throw new Error("chat sends are not readable");
     const hashes = new Set<string>();
-    for (const { drafts } of [
+    for (const { drafts, live } of [
       ...this.knownChatSends,
       ...[...this.heldChatSends.values()].map(({ send }) => send),
     ]) {
+      if (live) hexHashesIn(live.payload, hashes);
       for (const { take } of drafts) {
         if (take === undefined) continue;
         hexHashesIn(take.submitted, hashes);
@@ -783,8 +831,11 @@ export class LandingSendStore {
     if (!this.retirementReady()) this.load();
     this.replayHeldChatSends();
     this.flushTakenDraftReceipts();
-    const drafts = [...this.heldChatSends.values()].flatMap(
-      ({ send }) => send.drafts,
+    // A memory-only send shares the preference write that took the draft.
+    // Never retire that last recovery copy just because main is exiting.
+    this.saveLiveBackup();
+    const drafts = [...this.heldChatSends.values()].flatMap(({ send }) =>
+      send.admission ? [] : send.drafts,
     );
     if (drafts.length > 0) await removeSubmitted(drafts);
   }
@@ -874,13 +925,17 @@ export class LandingSendStore {
     // The fanned-out view carries the custody change to the windows left.
     this.releaseComposerWriters((owner) => !live.has(owner));
     this.abandonChatTakes((owner) => !live.has(owner));
+    for (const id of this.liveDocuments.keys())
+      if (!live.has(id)) this.forgetDocument(id);
     this.prune();
   }
 
   documentEnded(windowId: string): void {
     this.acks.delete(windowId);
     this.takeAcks.delete(windowId);
-    const abandoned = this.abandonChatTakes((owner) => owner === windowId);
+    const ended = this.forgetDocument(windowId);
+    const abandoned =
+      this.abandonChatTakes((owner) => owner === windowId) || ended;
     this.releaseComposerWriters((owner) => owner === windowId);
     let released = false;
     for (const [actionId, owner] of this.preparingImageRetries) {
@@ -929,6 +984,8 @@ export class LandingSendStore {
       const next = desktopLocalAccountId(session.get());
       if (next === accountId) return;
       accountId = next;
+      this.liveDocuments.clear();
+      this.retryingLiveSends.clear();
       this.settleLandingRecoveryWrites();
       this.settleReturnedChatDrafts();
       this.displacedDraftRevision++;
@@ -1235,7 +1292,10 @@ export class LandingSendStore {
         ? this.options.ledger.unreadIndexAllowsSends?.() === true
         : this.accountEvidenceReady())
     )
-      return this.hasInMemoryDeletes() ? this.viewOf(EMPTY_STATE) : null;
+      return this.hasInMemoryDeletes() ||
+        this.chatSendsWithHeldChanges().some((row) => row.admission)
+        ? this.viewOf(EMPTY_STATE)
+        : null;
     return this.viewOf(this.status.state);
   }
 
@@ -1398,6 +1458,12 @@ export class LandingSendStore {
           : { ...edit, address, row: saving?.row ?? edit.row };
       const authored =
         normalizedEdit === null ||
+        this.hasLiveReceipt(
+          editReceipt(
+            normalizedEdit.address,
+            authoredDraftEditId(normalizedEdit),
+          ),
+        ) ||
         !this.isCurrentDraftAccount(accountId) ||
         this.isRetiredAccount(accountId) ||
         (this.retiredState(normalizedEdit.draftId) !== "retired" &&
@@ -1530,6 +1596,10 @@ export class LandingSendStore {
         windowId,
         request.queueEdit,
       );
+    if (request.kind === "read-live-chat-sends")
+      return this.readLiveChatSends(request.scope);
+    if (request.kind === "claim-chat-send")
+      return this.claimChatSend(request, windowId);
     if (request.kind === "track-chat-draft-send")
       return this.trackChatDraftSend(request.send, windowId);
     if (request.kind === "refuse-chat-draft-send")
@@ -1573,9 +1643,6 @@ export class LandingSendStore {
       });
     const { state } = status;
     switch (request.kind) {
-      case "claim-chat-send":
-      case "read-live-chat-sends":
-        return unchanged({ kind: "unavailable", reason: "no live send" });
       case "list":
         return unchanged({ kind: "listed", view: this.viewOf(state) });
       case "ack":
@@ -1599,6 +1666,25 @@ export class LandingSendStore {
     )
       return state;
     const messageId = claim.id.slice(UNSENT_EDIT_PREFIX.length);
+    const live = this.chatSendsWithHeldChanges().find(
+      (send) =>
+        send.admission &&
+        send.messageId === messageId &&
+        sameChatDraftScope(send, claim),
+    );
+    if (live?.admission) {
+      if (
+        claim.liveVersion !== live.admission.version ||
+        !this.liveAccount(claim.accountId)
+      )
+        return null;
+      return this.consumeLiveSend(state, live);
+    }
+    if (
+      claim.liveVersion !== undefined ||
+      this.hasLiveReceipt(messageReceipt({ ...claim, messageId }))
+    )
+      return null;
     const receipts = new Map<string, TakenDraftReceipt>();
     let revision = Math.max(
       state.deliveryRevision,
@@ -1715,6 +1801,16 @@ export class LandingSendStore {
         ))
     )
       return refused;
+    if (claim?.liveVersion !== undefined && next !== state) {
+      this.heldChatSends.delete(
+        messageReceipt({
+          ...claim,
+          messageId: claim.id.slice(UNSENT_EDIT_PREFIX.length),
+        }),
+      );
+      this.saveLiveBackup();
+      this.emit();
+    }
     this.options.ledger.installDraftRestore?.(edit, slot);
     this.admittedComposerIds.add(slot.draftId);
     if (next !== state) this.scheduleRetirementRetry();
@@ -1874,6 +1970,342 @@ export class LandingSendStore {
     });
   }
 
+  private hasLiveReceipt(key: string): boolean {
+    if (this.knownLiveReceipts.has(key)) return true;
+    // Until settlement the record itself fences the press. Copying the
+    // historical set belongs off the synchronous Enter path.
+    for (const send of this.knownChatSends) {
+      if (send.admission?.keys.includes(key)) return true;
+    }
+    for (const { send } of this.heldChatSends.values()) {
+      if (send.admission?.keys.includes(key)) return true;
+    }
+    return false;
+  }
+
+  /** The disposition, host deletes and the release of ordering are one write,
+   * including when no mirrored draft was involved. */
+  private consumeLiveSend(
+    state: LandingSendsState,
+    send: TrackedChatSend,
+  ): LandingSendsState | null {
+    const receipts = new Map<string, TakenDraftReceipt>();
+    let revision = Math.max(
+      state.deliveryRevision,
+      this.inMemoryDeliveryRevision,
+    );
+    for (const { draftId, take, target } of send.drafts) {
+      if (state.retirements.entries.has(draftId) || receipts.has(draftId))
+        continue;
+      if (
+        take &&
+        take.kept !== null &&
+        this.options.ledger.keptChatDraftIsSafe?.(take) === false
+      )
+        return null;
+      receipts.set(draftId, takenDraftReceipt(draftId, target, 0, ++revision));
+    }
+    const next =
+      receipts.size === 0
+        ? state
+        : withTakenDraftReceipts(state, receipts, revision);
+    return {
+      ...next,
+      chatSends: next.chatSends.filter((row) => !sameChatSendAction(row, send)),
+      liveReceipts: next.liveReceipts.has(messageReceipt(send))
+        ? next.liveReceipts
+        : new Set([...next.liveReceipts, ...(send.admission?.keys ?? [])]),
+    };
+  }
+
+  private saveLiveBackup(): void {
+    const rows = [...this.heldChatSends.values()].filter(
+      (row) => row.send.admission,
+    );
+    this.options.ledger.saveHeldLiveSends?.(
+      rows.length ? JSON.stringify(rows) : null,
+    );
+  }
+
+  private restoreLiveBackup(): void {
+    if (this.loadedLiveBackup) return;
+    this.loadedLiveBackup = true;
+    const raw = this.options.ledger.readHeldLiveSends?.();
+    if (!raw) return;
+    let entries: unknown;
+    try {
+      entries = JSON.parse(raw);
+    } catch {
+      return;
+    }
+    if (!Array.isArray(entries)) return;
+    for (const entry of entries) {
+      if (!isRecord(entry)) continue;
+      const parsed = trackedChatSendSchema.safeParse(entry.send);
+      if (!parsed.success) continue;
+      const send = parsed.data;
+      if (
+        !send.admission ||
+        !send.live ||
+        this.isRetiredAccount(send.accountId) ||
+        send.admission.clearGeneration <
+          (this.options.ledger.clearFence()?.cutoff ?? 0)
+      )
+        continue;
+      const outcome = entry.outcome === "confirmed" ? "confirmed" : "pending";
+      const saved = this.knownChatSends.find((row) =>
+        sameChatSendAction(row, send),
+      );
+      if (!saved && this.knownLiveReceipts.has(messageReceipt(send))) continue;
+      if (
+        saved?.admission &&
+        outcome === "pending" &&
+        saved.admission.version >= send.admission.version
+      )
+        continue;
+      send.admission.memoryHeld = true;
+      this.heldChatSends.set(messageReceipt(send), { send, outcome });
+      for (const draft of send.drafts)
+        if (draft.take) this.options.ledger.applyChatDraftTake?.(draft.take);
+    }
+    this.saveLiveBackup();
+    if (this.heldChatSends.size) this.scheduleRetirementRetry();
+  }
+
+  private promoteLiveSends(): boolean {
+    let next = this.readyState();
+    const promoted: string[] = [];
+    for (const [id, { send, outcome }] of this.heldChatSends) {
+      if (!send.admission || this.isRetiredAccount(send.accountId)) continue;
+      const current = next.chatSends.find((row) =>
+        sameChatSendAction(send, row),
+      );
+      if (
+        send.admission.clearGeneration <
+          (this.options.ledger.clearFence()?.cutoff ?? 0) ||
+        (current?.admission &&
+          current.admission.version > send.admission.version)
+      ) {
+        promoted.push(id);
+        continue;
+      }
+      if (outcome === "confirmed") {
+        const consumed = this.consumeLiveSend(next, send);
+        if (!consumed) continue;
+        next = consumed;
+      } else if (current || !next.liveReceipts.has(messageReceipt(send))) {
+        next = {
+          ...next,
+          chatSends: current
+            ? next.chatSends.map((row) => (row === current ? send : row))
+            : [...next.chatSends, send],
+        };
+      }
+      promoted.push(id);
+    }
+    if (!promoted.length || !this.commit(next, "track-chat-send")) return false;
+    for (const id of promoted) this.heldChatSends.delete(id);
+    this.saveLiveBackup();
+    return true;
+  }
+
+  private documentOwner(windowId: string): string {
+    let owner = this.liveDocuments.get(windowId);
+    if (!owner) {
+      owner = randomUUID();
+      this.liveDocuments.set(windowId, owner);
+    }
+    return owner;
+  }
+
+  private forgetDocument(windowId: string): boolean {
+    const owner = this.liveDocuments.get(windowId);
+    if (!owner) return false;
+    this.liveDocuments.delete(windowId);
+    // Keep precommit reservations through their original deadline. Even
+    // the same window id now belongs to a different document.
+    const abandoned = this.chatSendsWithHeldChanges().some(
+      (row) => row.admission?.owner === owner,
+    );
+    if (abandoned) this.displacedDraftRevision++;
+    return abandoned;
+  }
+
+  private liveAccount(accountId: string): boolean {
+    return (
+      this.options.ledger.clearAwaitingProof?.() !== true &&
+      this.isCurrentDraftAccount(accountId) &&
+      !this.isRetiredAccount(accountId) &&
+      this.accountEvidenceReady()
+    );
+  }
+
+  private requiresRecovery(send: TrackedChatSend): boolean {
+    const { admission, live } = send;
+    return (
+      !!live &&
+      !!admission &&
+      (admission.failed ||
+        this.options.clock.now() >= live.deadlineAt ||
+        ![...this.liveDocuments.values()].includes(admission.owner))
+    );
+  }
+
+  private scheduleLiveDeadline(): void {
+    this.liveDeadline?.cancel();
+    this.liveDeadline = null;
+    const now = this.options.clock.now();
+    let deadline = Infinity;
+    for (const [id, press] of this.retryingLiveSends) {
+      if (press.deadlineAt <= now) this.retryingLiveSends.delete(id);
+      else deadline = Math.min(deadline, press.deadlineAt);
+    }
+    for (const send of this.chatSendsWithHeldChanges()) {
+      if (send.live && !send.admission?.failed && send.live.deadlineAt > now)
+        deadline = Math.min(deadline, send.live.deadlineAt);
+    }
+    if (deadline === Infinity || this.disposed) return;
+    this.liveDeadline = this.options.clock.schedule(
+      Math.min(deadline - now, 2_147_483_647),
+      () => {
+        this.displacedDraftRevision++;
+        this.emit();
+        this.scheduleLiveDeadline();
+      },
+    );
+  }
+
+  private readLiveChatSends(scope: ChatDraftSendScope): LandingSendsAnswer {
+    if (!this.liveAccount(scope.accountId))
+      return unchanged(ACCOUNT_EVIDENCE_UNAVAILABLE);
+    const sends: LiveChatSend[] = [];
+    for (const row of this.chatSendsWithHeldChanges()) {
+      const {
+        admission,
+        live,
+        messageId,
+        clientActionId,
+        submissionFingerprint,
+      } = row;
+      if (
+        !admission ||
+        !live ||
+        !clientActionId ||
+        !submissionFingerprint ||
+        !sameChatDraftScope(scope, row) ||
+        !this.requiresRecovery(row)
+      )
+        continue;
+      sends.push({
+        messageId,
+        clientActionId,
+        submissionFingerprint,
+        payload: live.payload,
+        journal: live.journal,
+        deadlineAt: live.deadlineAt,
+        version: admission.version,
+        retryConsumed: admission.retryConsumed,
+        memoryHeld: admission.memoryHeld,
+      });
+    }
+    return unchanged({ kind: "live-chat-sends", sends });
+  }
+
+  private claimChatSend(
+    request: Extract<LandingSendsRequest, { kind: "claim-chat-send" }>,
+    windowId: string | null,
+  ): LandingSendsAnswer {
+    const denied = unchanged({
+      kind: "unavailable",
+      reason: "send claim expired",
+    });
+    const { scope, messageId, action, version } = request;
+    if (!windowId || !this.liveAccount(scope.accountId)) return denied;
+    const sends = this.chatSendsWithHeldChanges();
+    const current = sends.find(
+      (row) =>
+        !row.queueEdit &&
+        row.messageId === messageId &&
+        sameChatDraftScope(row, scope),
+    );
+    if (
+      !current?.admission ||
+      !current.live ||
+      current.clientActionId !== request.clientActionId ||
+      current.admission.version !== version ||
+      current.submissionFingerprint !== request.submissionFingerprint ||
+      !sameJournal(current.live.journal, request.journal)
+    )
+      return denied;
+    const { admission } = current;
+    const automatic = action === "automatic";
+    const write = automatic || action === "manual";
+    const owner = this.documentOwner(windowId);
+    if (
+      automatic &&
+      (!request.journal ||
+        request.payload !== current.live.payload ||
+        admission.retryConsumed ||
+        admission.memoryHeld)
+    )
+      return denied;
+    if (
+      write &&
+      ((current.returned === "retry-preparing" &&
+        this.preparingImageRetries.has(request.clientActionId)) ||
+        sends.find((row) => row.admission && sameChatDraftScope(row, scope)) !==
+          current)
+    )
+      return denied;
+    if (action === "failed" && (admission.owner !== owner || admission.failed))
+      return denied;
+    const state = this.readyState();
+    const updated = {
+      ...current,
+      returned: undefined,
+      admission: {
+        ...admission,
+        owner,
+        version: version + 1,
+        failed: action === "failed",
+        retryConsumed: write || admission.retryConsumed,
+      },
+    };
+    const held = [...this.heldChatSends].find(
+      ([, row]) => row.send === current,
+    );
+    const next =
+      action === "remove"
+        ? this.consumeLiveSend(state, current)
+        : {
+            ...state,
+            chatSends: state.chatSends.map((row) =>
+              row === current ? updated : row,
+            ),
+          };
+    if (!next) return denied;
+    if (
+      held ||
+      !this.retirementReady() ||
+      !this.commit(next, "track-chat-send")
+    ) {
+      if (automatic || (action !== "failed" && !admission.memoryHeld))
+        return denied;
+      updated.admission.memoryHeld = true;
+      this.holdChatSend(
+        held?.[0],
+        updated,
+        action === "remove" ? "confirmed" : "pending",
+      );
+    }
+    this.preparingImageRetries.delete(request.clientActionId);
+    return {
+      response: { kind: "chat-send-claimed", version: version + 1 },
+      changed: true,
+      delivered: null,
+    };
+  }
+
   private trackChatDraftSend(
     send: ChatDraftSend,
     windowId: string | null,
@@ -1888,7 +2320,147 @@ export class LandingSendStore {
       other.sandboxReservation === sandboxSendId &&
       other.accountId === send.accountId &&
       other.epicId === send.epicId;
+    const { live, waitingRelease } = send;
+    if (
+      !this.isCurrentDraftAccount(send.accountId) ||
+      this.isRetiredAccount(send.accountId) ||
+      ((live || waitingRelease) && !this.liveAccount(send.accountId)) ||
+      send.drafts.some(({ target }) => target.accountId !== send.accountId)
+    )
+      return unchanged(ACCOUNT_EVIDENCE_UNAVAILABLE);
+    // Keep an older memory-held A before B when the disk starts accepting
+    // writes again between retries.
+    const heldPredecessor = () =>
+      [...this.heldChatSends.values()].some(
+        (row) =>
+          row.send.admission &&
+          row.outcome === "pending" &&
+          sameChatDraftScope(row.send, send),
+      );
+    if (
+      live &&
+      this.heldChatSends.size &&
+      this.retirementReady() &&
+      heldPredecessor()
+    )
+      this.promoteLiveSends();
     const state = this.readyState();
+    const unavailable = unchanged({
+      kind: "unavailable",
+      reason: "live send not admitted",
+    });
+    const taken = unchanged({ kind: "chat-send-taken" });
+    const blocked = unchanged({ kind: "chat-send-blocked" });
+    const now = this.options.clock.now();
+    const owner = windowId === null ? null : this.documentOwner(windowId);
+    const key = messageReceipt(send);
+    const currentLive = this.chatSendsWithHeldChanges().filter(
+      (row) => row.admission && sameChatDraftScope(row, send),
+    );
+    const prior = currentLive.find((row) => row.messageId === send.messageId);
+    if (prior) {
+      if (!live || !owner || prior.admission?.owner !== owner) return taken;
+      if (prior.clientActionId === send.clientActionId) return taken;
+      return this.retryChatDraftSend(
+        state,
+        prior,
+        send,
+        [...this.heldChatSends].find(([, row]) => row.send === prior),
+      );
+    }
+    if (this.hasLiveReceipt(key)) return taken;
+    if (live || waitingRelease) {
+      if (
+        !owner ||
+        !send.clientActionId ||
+        !send.submissionFingerprint ||
+        send.queueEdit ||
+        send.sandboxReservation ||
+        send.retriesActionId ||
+        send.drafts.some((d) => d.sandboxSendId)
+      )
+        return unavailable;
+      for (const [id, other] of this.retryingLiveSends) {
+        if (now >= other.deadlineAt) {
+          this.retryingLiveSends.delete(id);
+          continue;
+        }
+        if (
+          other.send.accountId !== send.accountId ||
+          other.send.epicId !== send.epicId ||
+          other.send.chatId !== send.chatId
+        )
+          continue;
+        if (id !== key) return blocked;
+        // This comparison is confined to a failed disk retry. Even the
+        // authored revision and the original deadline must stay frozen.
+        if (
+          other.owner !== owner ||
+          JSON.stringify(other.send) !== JSON.stringify(send)
+        )
+          return unavailable;
+      }
+      if (waitingRelease && currentLive.length > 0) return blocked;
+      if (waitingRelease)
+        return !live && !send.drafts.length
+          ? unchanged({ kind: "chat-draft-send-tracked" })
+          : unavailable;
+    }
+    const keys = [key];
+    let deliveries = send.drafts;
+    if (live) {
+      if (send.clientActionId)
+        keys.push(actionReceipt(send, send.clientActionId));
+      if (live.source) {
+        const source = live.source;
+        const draft = deliveries.find((d) => d.draftId === source.draftId);
+        const existing =
+          draft?.source ?? deliveries.find((d) => d.source)?.source;
+        if (existing) {
+          const revision = sourceEditId(source);
+          if (
+            revision !== sourceEditId(existing) ||
+            (revision === null && existing.draftId !== source.draftId) ||
+            source.clearRevision !== existing.clearRevision ||
+            requestDraftAddress(send.accountId, source.address)?.key !==
+              requestDraftAddress(send.accountId, existing.address)?.key
+          )
+            return unavailable;
+        }
+        if (draft && !draft.source)
+          deliveries = deliveries.map((d) =>
+            d === draft ? { ...draft, source } : d,
+          );
+        else if (!draft && !deliveries.some((d) => d.source))
+          deliveries = [
+            ...deliveries,
+            {
+              draftId: source.draftId,
+              target: { accountId: send.accountId, hostId: send.hostId },
+              source,
+            },
+          ];
+      }
+      if (deliveries.length && !deliveries.some((d) => d.source))
+        return unavailable;
+      for (const { source } of deliveries) {
+        if (!source) continue;
+        const address = requestDraftAddress(send.accountId, source.address);
+        if (
+          !address ||
+          address.kind !== "chat-composer" ||
+          address.key !== stampDraftKey(send.accountId, chatDraftKey(send))
+        )
+          return unavailable;
+        const editId = sourceEditId(source);
+        if (editId !== null) keys.push(editReceipt(address, editId));
+        if (!source.pendingEdit)
+          keys.push(draftReceipt(address, source.draftId));
+      }
+      if (keys.some((id) => this.hasLiveReceipt(id))) return taken;
+      if (currentLive.some((row) => this.requiresRecovery(row))) return blocked;
+      if (now >= live.deadlineAt) return unavailable;
+    }
     const held = [...this.heldChatSends].find(
       ([, row]) => sameChatSendAction(row.send, send) || related(row.send),
     );
@@ -1899,14 +2471,11 @@ export class LandingSendStore {
           this.knownChatSends.find(
             (row) => sameChatSendAction(row, send) || related(row),
           ));
-    if (current === undefined && send.drafts.length === 0)
-      return unchanged({ kind: "chat-draft-send-tracked" });
-    if (
-      !this.isCurrentDraftAccount(send.accountId) ||
-      this.isRetiredAccount(send.accountId) ||
-      send.drafts.some(({ target }) => target.accountId !== send.accountId)
-    )
-      return unchanged(ACCOUNT_EVIDENCE_UNAVAILABLE);
+    if (!live && current === undefined && !send.drafts.length)
+      return send.queueEdit
+        ? unchanged({ kind: "chat-draft-send-tracked" })
+        : unavailable;
+    if (live && current) return taken;
     if (current !== undefined && sameChatSendAction(current, send))
       return this.retryChatDraftSend(state, current, send, held);
     if (send.retriesActionId !== undefined)
@@ -1949,7 +2518,7 @@ export class LandingSendStore {
       readonly knownOwner: string | null;
       readonly fallbackTarget: LandingDraftDeleteTarget;
     }> = [];
-    for (const draft of send.drafts) {
+    for (const draft of deliveries) {
       const { source, ...delivery } = draft;
       if (source !== undefined) {
         const preTakeOwner = this.knownDraftOwner(
@@ -1960,12 +2529,19 @@ export class LandingSendStore {
         const take =
           normalizedSource === null
             ? null
-            : this.options.ledger.prepareChatDraftTake?.(normalizedSource);
+            : live
+              ? this.options.ledger.prepareLiveDraftTake?.(normalizedSource)
+              : this.options.ledger.prepareChatDraftTake?.(normalizedSource);
         if (take == null || !this.canUseComposerDraft(take.draftId))
           return unchanged({
             kind: "unavailable",
             reason: "draft take refused",
           });
+        if (live) {
+          const canonical = draftReceipt(take.address, take.draftId);
+          if (this.hasLiveReceipt(canonical)) return taken;
+          keys.push(canonical, draftReceipt(take.address, delivery.draftId));
+        }
         if (delivery.draftId !== take.draftId) {
           pendingSuperseded.push({
             supersededId: delivery.draftId,
@@ -2002,16 +2578,73 @@ export class LandingSendStore {
         drafts.push(draft);
       }
     }
-    const captured = { ...send, drafts };
-    const saved =
+    const admission =
+      live && owner && send.clientActionId
+        ? {
+            owner,
+            originalActionId: send.clientActionId,
+            version: 0,
+            retryConsumed: false,
+            failed: false,
+            memoryHeld: false,
+            keys: [...new Set(keys)],
+            clearGeneration:
+              this.options.ledger.clearFence()?.generation ??
+              this.fileGeneration,
+          }
+        : undefined;
+    const captured: TrackedChatSend = {
+      ...send,
+      drafts,
+      ...(live && {
+        live: {
+          payload: live.payload,
+          deadlineAt: live.deadlineAt,
+          journal: live.journal,
+        },
+        admission,
+      }),
+    };
+    const canCommit =
       this.retirementReady() &&
       this.accountEvidenceReady() &&
       held === undefined &&
+      (!live || !this.heldChatSends.size || !heldPredecessor());
+    const saved =
+      canCommit &&
       this.commit(
-        { ...state, chatSends: [...state.chatSends, captured] },
+        {
+          ...state,
+          chatSends: [...state.chatSends, captured],
+        },
         "track-chat-send",
       );
-    if (!saved) {
+    // A failed force after rename or a line we couldn't truncate can
+    // already own the draft. Keep it recoverable without a dispatch grant.
+    const ambiguous = canCommit && !saved && this.status.kind === "held";
+    if (admission && live) {
+      if (!saved) {
+        admission.failed = ambiguous;
+        const first = this.retryingLiveSends.get(key);
+        const until = first?.until ?? now + RETRY_BASE_MS;
+        if (!ambiguous && live.source && now < until) {
+          this.retryingLiveSends.set(key, {
+            owner: admission.owner,
+            send,
+            until,
+            deadlineAt: live.deadlineAt,
+          });
+          if (!first) this.scheduleLiveDeadline();
+          return unchanged({
+            kind: "chat-send-retrying",
+            retryAfterMs: Math.min(250, until - now),
+          });
+        }
+        admission.memoryHeld = true;
+        this.holdChatSend(undefined, captured, "pending");
+      }
+      this.retryingLiveSends.delete(key);
+    } else if (!saved) {
       this.holdChatSend(held?.[0], captured, "pending");
     }
     for (const { take } of drafts) {
@@ -2049,8 +2682,17 @@ export class LandingSendStore {
     if (drafts.some(({ take }) => take !== undefined))
       this.emitRetirementChange();
     return {
-      response: { kind: "chat-draft-send-tracked" },
-      changed: saved || retiredRemapped,
+      response:
+        admission && ambiguous
+          ? { kind: "chat-send-taken" }
+          : {
+              kind: "chat-draft-send-tracked",
+              ...(admission && {
+                version: admission.version,
+                memoryHeld: admission.memoryHeld,
+              }),
+            },
+      changed: !!admission || saved || retiredRemapped,
       delivered: null,
     };
   }
@@ -2138,7 +2780,7 @@ export class LandingSendStore {
       return unchanged(refused);
     if (current.clientActionId === requested.clientActionId)
       return unchanged(
-        current.returned === undefined
+        !current.admission && current.returned === undefined
           ? { kind: "chat-draft-send-tracked" }
           : refused,
       );
@@ -2147,15 +2789,38 @@ export class LandingSendStore {
       current.queueEdit === true ||
       current.submissionFingerprint === undefined ||
       current.retriesActionId !== undefined ||
-      current.drafts.length !== requested.drafts.length ||
+      (!current.admission &&
+        current.drafts.length !== requested.drafts.length) ||
       requested.clientActionId === undefined ||
       requested.retriesActionId === undefined ||
       requested.retriesActionId !== current.clientActionId ||
       held?.[1].outcome === "confirmed"
     )
       return unchanged(refused);
+    if (
+      current.admission &&
+      (!current.live ||
+        !requested.live ||
+        requested.submissionFingerprint !== current.submissionFingerprint ||
+        !sameJournal(current.live.journal, requested.live.journal) ||
+        this.hasLiveReceipt(
+          actionReceipt(requested, requested.clientActionId),
+        ) ||
+        !this.preparingImageRetries.has(requested.retriesActionId))
+    )
+      return unchanged(refused);
     const retried = {
       ...current,
+      ...(current.admission && {
+        admission: {
+          ...current.admission,
+          keys: [
+            ...current.admission.keys,
+            actionReceipt(requested, requested.clientActionId),
+          ],
+          version: current.admission.version + 1,
+        },
+      }),
       returned: undefined,
       clientActionId: requested.clientActionId,
       retriesActionId: requested.retriesActionId,
@@ -2175,10 +2840,24 @@ export class LandingSendStore {
         },
         "track-chat-send",
       )
-    )
-      return unchanged(refused);
+    ) {
+      if (!retried.admission || this.pendingDirectorySync)
+        return unchanged(refused);
+      retried.admission.memoryHeld = true;
+      this.holdChatSend(held?.[0], retried, "pending");
+    }
     this.preparingImageRetries.delete(requested.retriesActionId);
-    return unchanged({ kind: "chat-draft-send-tracked" });
+    return retried.admission
+      ? {
+          response: {
+            kind: "chat-draft-send-tracked",
+            version: retried.admission.version,
+            memoryHeld: retried.admission.memoryHeld,
+          },
+          changed: true,
+          delivered: null,
+        }
+      : unchanged({ kind: "chat-draft-send-tracked" });
   }
 
   private prepareChatImageRetry(
@@ -2192,9 +2871,15 @@ export class LandingSendStore {
         sameChatDraftScope(row, request.scope),
     );
     if (send === undefined)
-      return unchanged({ kind: "chat-draft-send-tracked" });
+      return this.hasLiveReceipt(
+        messageReceipt({ ...request.scope, messageId: request.messageId }),
+      )
+        ? unchanged({ kind: "chat-send-taken" })
+        : unchanged({ kind: "chat-draft-send-tracked" });
     if (
       windowId === null ||
+      (send.admission &&
+        this.documentOwner(windowId) !== send.admission.owner) ||
       !this.isCurrentDraftAccount(send.accountId) ||
       this.isRetiredAccount(send.accountId) ||
       send.clientActionId !== request.clientActionId ||
@@ -2235,6 +2920,7 @@ export class LandingSendStore {
     const takes = state.chatSends.flatMap((send): ChatDraftTakeProjection[] => {
       if (
         send.accountId !== accountId ||
+        send.admission !== undefined ||
         send.messageId === send.sandboxReservation ||
         (send.returned !== undefined && !hasDisplacedReturn(send)) ||
         send.recoveryWrite !== undefined
@@ -2420,6 +3106,11 @@ export class LandingSendStore {
       [...this.heldChatSends.values()].find(
         ({ send: held, outcome }) => outcome !== "refused" && matches(held),
       )?.send ?? this.knownChatSends.find(matches);
+    if (draftSend?.admission)
+      return unchanged({
+        kind: "unavailable",
+        reason: "live send requires its version",
+      });
     if (draftSend === undefined && !this.retirementReady()) {
       const { accountId, hostId, epicId, chatId } = request.scope;
       this.unreadRefusals.set(
@@ -2621,7 +3312,12 @@ export class LandingSendStore {
       held === undefined &&
       this.retirementReady() &&
       this.commit({ ...state, chatSends }, "track-chat-send");
-    if (!saved && returned === "retry-preparing") return false;
+    if (
+      !saved &&
+      returned === "retry-preparing" &&
+      (!send.admission || this.pendingDirectorySync)
+    )
+      return false;
     if (!saved) this.holdChatSend(held?.[0], next, "pending");
 
     if (saved && this.isCurrentDraftAccount(send.accountId)) {
@@ -2644,14 +3340,25 @@ export class LandingSendStore {
   }
 
   private chatSendsWithHeldChanges(): readonly TrackedChatSend[] {
+    if (this.heldChatSends.size === 0) return this.knownChatSends;
     const held = [...this.heldChatSends.values()];
     return [
-      ...this.knownChatSends.filter(
-        (send) => !held.some((row) => sameChatSendAction(row.send, send)),
-      ),
+      ...this.knownChatSends.flatMap((send) => {
+        const replacement = held.find((row) =>
+          sameChatSendAction(row.send, send),
+        );
+        if (!replacement) return [send];
+        return visibleHeldSend(replacement) ? [replacement.send] : [];
+      }),
       ...held
-        .filter(({ outcome }) => outcome !== "refused")
-        .map(({ send }) => send),
+        .filter(
+          (row) =>
+            visibleHeldSend(row) &&
+            !this.knownChatSends.some((send) =>
+              sameChatSendAction(send, row.send),
+            ),
+        )
+        .map((row) => row.send),
     ];
   }
 
@@ -2660,7 +3367,15 @@ export class LandingSendStore {
     send: TrackedChatSend,
     outcome: HeldChatSend["outcome"],
   ): void {
-    this.heldChatSends.set(name ?? randomUUID(), { send, outcome });
+    this.heldChatSends.set(
+      name ?? (send.admission ? messageReceipt(send) : randomUUID()),
+      { send, outcome },
+    );
+    if (send.admission) {
+      this.saveLiveBackup();
+      this.displacedDraftRevision++;
+      this.scheduleLiveDeadline();
+    }
     if (outcome === "confirmed") this.emitRetirementChange();
     this.scheduleRetirementRetry();
   }
@@ -2675,6 +3390,7 @@ export class LandingSendStore {
     for (const [name, row] of this.heldChatSends) {
       const { send } = row;
       if (
+        send.admission ||
         send.queueEdit !== queueEdit ||
         !ids.has(send.messageId) ||
         !sameChatDraftScope(send, scope)
@@ -2699,11 +3415,12 @@ export class LandingSendStore {
   private replayHeldChatSends(): boolean {
     if (this.heldChatSends.size === 0) return false;
     if (!this.retirementReady() || !this.accountEvidenceReady()) return false;
+    const promoted = this.promoteLiveSends();
     const state = this.readyState();
     let chatSends = state.chatSends;
     for (const row of this.heldChatSends.values()) {
       const { send: held, outcome } = row;
-      if (this.isRetiredAccount(held.accountId)) continue;
+      if (held.admission || this.isRetiredAccount(held.accountId)) continue;
       const send =
         outcome === "pending" ? this.revalidateHeldChatReturn(held) : held;
       const matches = (other: TrackedChatSend): boolean =>
@@ -2736,10 +3453,10 @@ export class LandingSendStore {
     )
       return false;
 
-    let changed = chatSends !== state.chatSends;
+    let changed = promoted || chatSends !== state.chatSends;
     for (const [name, row] of this.heldChatSends) {
       const { send, outcome } = row;
-      if (this.isRetiredAccount(send.accountId)) continue;
+      if (send.admission || this.isRetiredAccount(send.accountId)) continue;
       if (outcome === "confirmed") {
         changed =
           this.confirmTrackedChatSends(
@@ -2846,7 +3563,11 @@ export class LandingSendStore {
     const actions = [
       ...this.knownChatSends,
       ...[...this.heldChatSends.values()]
-        .filter(({ outcome }) => outcome !== "refused")
+        .filter(
+          ({ outcome, send }) =>
+            outcome !== "refused" &&
+            !(send.admission && outcome === "confirmed"),
+        )
         .map(({ send }) => send),
     ].flatMap((send) =>
       send.queueEdit === true &&
@@ -2895,6 +3616,16 @@ export class LandingSendStore {
     windowId: string | null,
     queueEdit: true | undefined,
   ): LandingSendsAnswer {
+    if (
+      !this.liveAccount(scope.accountId) &&
+      this.chatSendsWithHeldChanges().some(
+        (row) =>
+          row.admission &&
+          messageIds.has(row.messageId) &&
+          sameChatDraftScope(row, scope),
+      )
+    )
+      return unchanged(ACCOUNT_EVIDENCE_UNAVAILABLE);
     const held = this.decideHeldChatSends(
       scope,
       messageIds,
@@ -2940,6 +3671,27 @@ export class LandingSendStore {
         ),
     );
     for (const send of sends) {
+      if (
+        send.admission &&
+        messageIds.has(send.messageId) &&
+        !queueEdit &&
+        sameChatDraftScope(send, scope)
+      ) {
+        const next = this.consumeLiveSend(this.readyState(), send);
+        if (
+          !next ||
+          !this.retirementReady() ||
+          !this.commit(next, "retire-draft")
+        )
+          this.holdChatSend(undefined, send, "confirmed");
+        else {
+          if (this.heldChatSends.delete(messageReceipt(send)))
+            this.saveLiveBackup();
+          this.scheduleRetirementRetry();
+        }
+        changed = true;
+        continue;
+      }
       if (
         send.returned !== undefined ||
         !messageIds.has(send.messageId) ||
@@ -2999,6 +3751,7 @@ export class LandingSendStore {
     let retry = false;
     for (const send of this.chatSendsWithHeldChanges()) {
       if (
+        send.admission ||
         send.returned === undefined ||
         this.isRetiredAccount(send.accountId) ||
         !this.readyState().chatSends.includes(send)
@@ -3532,8 +4285,10 @@ export class LandingSendStore {
       state.deliveries.some(
         (row) => row.draftId === draftId && row.deleteTarget === null,
       );
-    const chatSends = state.chatSends.filter((send) =>
-      send.drafts.some(({ draftId: id }) => !retirements.entries.has(id)),
+    const chatSends = state.chatSends.filter(
+      (send) =>
+        send.admission ||
+        send.drafts.some(({ draftId: id }) => !retirements.entries.has(id)),
     );
     if (
       retirements !== state.retirements ||
@@ -3814,6 +4569,18 @@ export class LandingSendStore {
     return this.status.kind === "ready" ? this.status.state : EMPTY_STATE;
   }
 
+  private withoutClearedLiveSends(
+    state: LandingSendsState,
+    cutoff: number,
+  ): LandingSendsState {
+    const chatSends = state.chatSends.filter(
+      (send) => !send.admission || send.admission.clearGeneration >= cutoff,
+    );
+    return chatSends.length === state.chatSends.length
+      ? state
+      : { ...state, chatSends };
+  }
+
   /** Clear removes local drafts while their creates can still land. */
   private acceptClear(): void {
     this.displacedDraftRevision++;
@@ -3827,13 +4594,25 @@ export class LandingSendStore {
     this.admittedComposerIds.clear();
     this.composerWriters.clear();
     this.servedComposerIds.clear();
+    this.retryingLiveSends.clear();
+    for (const [key, { send }] of this.heldChatSends)
+      if (send.admission) this.heldChatSends.delete(key);
+    this.knownChatSends = this.knownChatSends.filter((send) => !send.admission);
     if (this.status.kind !== "ready") {
       this.emitRetirementChange();
       return;
     }
     if (wasIndexHeld) this.emitRetirementChange();
     // The lines hold the words of hours ago.
-    if (!this.changes.empty) this.commit(this.status.state, "clear");
+    const next = this.withoutClearedLiveSends(
+      this.status.state,
+      this.options.ledger.clearFence()?.cutoff ?? 0,
+    );
+    if (
+      (!this.changes.empty || next !== this.status.state) &&
+      !this.commit(next, "clear")
+    )
+      this.hold("could not clear send recovery", null);
     this.settleReturnedChatDrafts();
     this.emit();
   }
@@ -3892,7 +4671,10 @@ export class LandingSendStore {
           this.abandonedChatTakes.delete(id);
         }
     }
+    this.knownLiveReceipts = next.liveReceipts;
+    const changedSends = this.knownChatSends !== next.chatSends;
     this.knownChatSends = next.chatSends;
+    if (changedSends) this.scheduleLiveDeadline();
     this.fileGeneration = generation;
     if (
       next.retirements.hardCapActive &&
@@ -4315,6 +5097,7 @@ function fileText(state: LandingSendsState, generation: number): string {
     generation,
     written: randomUUID(),
     body: {
+      liveReceipts: [...state.liveReceipts],
       chatSends: state.chatSends,
       restoreReceipts: state.restoreReceipts,
       deliveries: state.deliveries,
@@ -4342,6 +5125,13 @@ function changeBetween(
     change: {
       generation,
       deliveryRevision: next.deliveryRevision,
+      ...(previous.liveReceipts === next.liveReceipts
+        ? {}
+        : {
+            liveReceipts: [...next.liveReceipts].filter(
+              (key) => !previous.liveReceipts.has(key),
+            ),
+          }),
       sequence: next.retirements.sequence,
       hardCapActive: next.retirements.hardCapActive,
       entries: Object.fromEntries(
@@ -4373,10 +5163,12 @@ function textIds({
   "chatSends" | "restoreReceipts"
 >): ReadonlySet<string> {
   return new Set([
-    ...chatSends.flatMap(({ messageId, drafts }) =>
-      drafts.flatMap(({ draftId, take }) =>
-        take === undefined ? [] : [JSON.stringify([messageId, draftId])],
-      ),
+    ...chatSends.flatMap(({ messageId, drafts, admission }) =>
+      admission
+        ? [admission.originalActionId]
+        : drafts.flatMap(({ draftId, take }) =>
+            take === undefined ? [] : [JSON.stringify([messageId, draftId])],
+          ),
     ),
     ...restoreReceipts.map(({ editId }) => editId),
   ]);
@@ -4504,6 +5296,7 @@ function parseList(parsed: unknown, now: number): ParsedList {
     kind: "ok",
     generation,
     state: {
+      liveReceipts: parseIds(body.liveReceipts),
       chatSends: readChatDraftSends(body.chatSends),
       restoreReceipts: readRestoreReceipts(body.restoreReceipts),
       deliveries,
@@ -4553,8 +5346,10 @@ function withTakenDraftReceipts(
         confirmedAt,
       );
   }
-  const chatSends = state.chatSends.filter(({ drafts }) =>
-    drafts.some(({ draftId }) => !retirements.entries.has(draftId)),
+  const chatSends = state.chatSends.filter(
+    ({ drafts, admission }) =>
+      admission ||
+      drafts.some(({ draftId }) => !retirements.entries.has(draftId)),
   );
   return {
     ...state,
@@ -4578,6 +5373,62 @@ function takenDelivery(
 
 function queueEditProofKey(messageId: string, fingerprint: string): string {
   return JSON.stringify([messageId, fingerprint]);
+}
+
+function visibleHeldSend(row: HeldChatSend): boolean {
+  return (
+    row.outcome !== "refused" &&
+    !(row.send.admission && row.outcome === "confirmed")
+  );
+}
+
+function receipt(parts: readonly string[]): string {
+  return createHash("sha256").update(JSON.stringify(parts)).digest("base64url");
+}
+
+function messageReceipt(
+  send: ChatDraftSendScope & { messageId: string },
+): string {
+  return receipt([
+    "message",
+    send.accountId,
+    send.hostId,
+    send.epicId,
+    send.chatId,
+    send.messageId,
+  ]);
+}
+
+function actionReceipt(send: ChatDraftSendScope, actionId: string): string {
+  return receipt([
+    "action",
+    send.accountId,
+    send.hostId,
+    send.epicId,
+    send.chatId,
+    actionId,
+  ]);
+}
+
+function draftReceipt(address: DraftTakeAddress, draftId: string): string {
+  return receipt(["draft", address.kind, address.key, draftId]);
+}
+
+function sourceEditId(source: DraftTakeSource): string | null {
+  return source.pendingEdit
+    ? authoredDraftEditId(source.pendingEdit)
+    : source.observedEditId;
+}
+
+function editReceipt(address: DraftTakeAddress, editId: string): string {
+  return receipt(["edit", address.kind, address.key, editId]);
+}
+
+function sameJournal(
+  left: LiveChatSend["journal"],
+  right: LiveChatSend["journal"],
+): boolean {
+  return left?.seq === right?.seq && left?.token === right?.token;
 }
 
 function sameChatDraftScope(
@@ -4674,6 +5525,7 @@ function readChatDraftSends(value: unknown): readonly TrackedChatSend[] {
     const parsed = trackedChatSendSchema.safeParse(entry);
     if (!parsed.success) return [];
     const send = parsed.data;
+    if (!send.admission && !send.drafts.length) return [];
     return [
       {
         ...send,

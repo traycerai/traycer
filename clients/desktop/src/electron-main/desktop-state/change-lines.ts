@@ -15,6 +15,7 @@ const changeSchema = z
     hardCapActive: z.boolean(),
     entries: z.record(z.string(), z.unknown()),
     deliveries: z.array(z.unknown()).optional(),
+    liveReceipts: z.array(z.string()).optional(),
   })
   // One row the list can't be read with would cost all the other lines too.
   .refine((change) => readLandingDraftRetirements(change, 0) !== null);
@@ -280,10 +281,14 @@ export function withLines(
   const entries = new Map(Object.entries(parsed.body.retirements.entries));
   let list: Record<string, unknown> = parsed;
   let body = parsed.body;
+  const liveReceipts = new Set<unknown>(
+    Array.isArray(body.liveReceipts) ? body.liveReceipts : [],
+  );
   let sequence =
     typeof retirements.sequence === "number" ? retirements.sequence : 0;
   let hardCapActive = false;
   for (const { change, texts } of lines) {
+    for (const key of change.liveReceipts ?? []) liveReceipts.add(key);
     for (const [id, row] of Object.entries(change.entries))
       entries.set(id, row);
     sequence = Math.max(sequence, change.sequence);
@@ -324,6 +329,7 @@ export function withLines(
     ...list,
     body: {
       ...body,
+      liveReceipts: [...liveReceipts],
       retirements: {
         sequence,
         hardCapActive,
