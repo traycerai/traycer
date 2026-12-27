@@ -6086,6 +6086,44 @@ describe("a message for an existing chat whose sandbox rests", () => {
       expect(sendFrames()).toHaveLength(1);
     });
 
+    it("orders a direct store send after the seeded sandbox send (does not exercise the message box's parked row)", async () => {
+      const seededId = "seeded-store-order";
+      seedAwakeMessage(seededId);
+      session.openAsOwner();
+      mount();
+
+      await waitFor(() => expect(sendFrames()).toHaveLength(1));
+      const seeded = sendFrames()[0];
+      const seededActionId = onlyPendingActionId();
+      const seededMessage =
+        usePendingSandboxSendStore.getState().sends[seededId]?.dispatch?.input
+          .initialMessage;
+      if (seededMessage === undefined)
+        throw new Error("expected the seeded dispatch message");
+      expect(seeded.messageId).toBe(seededMessage.messageId);
+      expect(seeded.clientActionId).toBe(seededActionId);
+
+      const later = session.handle.store.getState().sendMessage({
+        content: sendable(MESSAGE_CONTENT),
+        sender: { type: "user", userId: "user-1" },
+        settings: PICKED_SETTINGS,
+        attachments: [],
+        deliveryPolicy: "auto",
+        restore: { content: MESSAGE_CONTENT, browserAnnotations: [] },
+      });
+      if (later === null) throw new Error("expected the direct store send");
+      await waitFor(() => expect(sendFrames()).toHaveLength(2));
+
+      const [first, second] = sendFrames();
+      expect(first).toBe(seeded);
+      expect(second.messageId).toBe(later.messageId);
+      expect(second.clientActionId).toBe(later.clientActionId);
+      expect(second.content).toEqual(sendable(MESSAGE_CONTENT));
+      expect(
+        sendFrames().filter((frame) => frame.messageId === seededMessage.messageId),
+      ).toHaveLength(1);
+    });
+
     it("sends nothing while the dispatch host's context is another account's, and sends once it is the owner's", async () => {
       seedAwakeMessage(SEND_ID);
       mocks.requestContextUserId = "user-other";
