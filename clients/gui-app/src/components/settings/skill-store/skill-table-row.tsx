@@ -33,6 +33,7 @@ import {
 import { fromValue, sourceValue, type PlaceValue } from "./skill-table-model";
 import {
   RowControls,
+  RowControlsPart,
   RowOpener,
   RowTick,
   TableRow,
@@ -151,26 +152,28 @@ export function SkillTableRow(props: {
           </RowControls>
         )}
       </span>
-      <RowControls className="col-start-3 row-start-1 flex justify-end @xl/skills:col-start-6">
-        {skill === null ? (
-          <TraycerSkillSwitchAndBin
-            place="row"
-            environment={environment}
-            bot={bot}
-            name={row.name}
-            off={row.off}
-          />
-        ) : (
-          <SkillSwitchAndBin
-            place="row"
-            environment={environment}
-            bot={bot}
-            skill={skill}
-            onDeleted={() => undefined}
-          />
-        )}
-      </RowControls>
-      <DiffersOn row={row} overrides={props.overrides} />
+      <span role="cell" className="contents">
+        <RowControlsPart className="col-start-3 row-start-1 flex justify-end @xl/skills:col-start-6">
+          {skill === null ? (
+            <TraycerSkillSwitchAndBin
+              place="row"
+              environment={environment}
+              bot={bot}
+              name={row.name}
+              off={row.off}
+            />
+          ) : (
+            <SkillSwitchAndBin
+              place="row"
+              environment={environment}
+              bot={bot}
+              skill={skill}
+              onDeleted={() => undefined}
+            />
+          )}
+        </RowControlsPart>
+        <DiffersOn row={row} overrides={props.overrides} />
+      </span>
     </TableRow>
   );
 }
@@ -282,7 +285,7 @@ function DiffersOn(props: {
   );
   if (diffingIds.length === 0) return null;
   return (
-    <RowControls className="col-start-2 -col-end-1 row-start-3 flex @xl/skills:row-start-2">
+    <RowControlsPart className="col-start-2 -col-end-1 row-start-3 flex @xl/skills:row-start-2">
       <DiffersOnLink
         hosts={overrides.hosts}
         diffingHostIds={diffingIds}
@@ -297,7 +300,7 @@ function DiffersOn(props: {
         hostFilterLabel={row.name}
         className={undefined}
       />
-    </RowControls>
+    </RowControlsPart>
   );
 }
 

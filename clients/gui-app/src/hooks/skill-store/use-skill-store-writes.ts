@@ -82,7 +82,7 @@ import {
 } from "@/lib/skill-store/skill-store-words";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { followedRepository } from "@/components/settings/skill-store/skill-repository";
-import { notSavedWords, sendEachSkillWrite } from "./send-each-skill-write";
+import { restWords, sendEachSkillWrite } from "./send-each-skill-write";
 import {
   changeSkillListsLocally,
   useSkillStoreViewer,
@@ -687,7 +687,7 @@ export interface SkillBulkSettleResult {
   }[];
   readonly stale: number;
   readonly failed: number;
-  readonly unknown: boolean;
+  readonly lost: number;
   readonly firstError: Error | null;
 }
 
@@ -789,7 +789,7 @@ export function useSkillBulkSettle(
         return;
       }
       toast.info(
-        `${verb} ${String(changes)} of ${String(total)}. The rest changed or ${notSavedWords(result)}.`,
+        `${verb} ${String(changes)} of ${String(total)}. The rest ${restWords(result, verb.toLowerCase()) ?? "changed or couldn't be saved"}.`,
       );
     },
     onError: (error, input) => {

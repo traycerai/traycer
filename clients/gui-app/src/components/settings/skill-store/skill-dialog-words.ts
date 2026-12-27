@@ -703,7 +703,11 @@ function whatIsWanted(
   { gone, changes }: WaitingChange,
 ): string {
   if (gone) return "delete this";
-  if (isNewSkill(skill)) return "add this";
+  // The team that uses it already is asked for the rest (`isNewSkill`).
+  if (isNewSkill(skill))
+    return skill.inUse === null
+      ? "add this"
+      : "add this to everyone's Personal";
   return changes.places && !changes.text ? "change who gets it" : "edit this";
 }
 
