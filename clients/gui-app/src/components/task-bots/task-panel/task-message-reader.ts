@@ -7,7 +7,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { hashKey, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   readHostDirectoryEntry,
   subscribeHostRowChanged,
@@ -280,9 +280,10 @@ export function TaskMessageReader(props: SourceProps) {
     });
     const offRow = subscribeHostRowChanged(hostId, invalidate);
     const offClient = client?.onChange(invalidate);
+    const ownerHash = cache.defaultQueryOptions({ queryKey: key }).queryHash;
     const offCache = cache.getQueryCache().subscribe((event) => {
       if (
-        event.query.queryHash === hashKey(key) &&
+        event.query.queryHash === ownerHash &&
         directoryHostOwner(hostId) === "local"
       )
         invalidate();
@@ -302,6 +303,7 @@ export function TaskMessageReader(props: SourceProps) {
       offRow();
       offClient?.();
       offCache();
+      if (signal.aborted) return;
       lifetime.abort();
       publish(hostId, null);
     };
