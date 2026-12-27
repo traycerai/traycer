@@ -291,6 +291,11 @@ export function authorDesktopDraft(edit: AuthoredDraftEdit, accountId: string) {
   return result.kind === "draft-authored" ? result : null;
 }
 
+export function readClaimedDesktopDraft(claim: ChatDraftRestoreClaim) {
+  const answer = callLandingRetirement({ kind: "read-claimed-draft", claim });
+  return answer.kind === "claimed-draft" ? answer : null;
+}
+
 export type DesktopDraftRestore =
   | {
       readonly kind: "restored";

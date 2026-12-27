@@ -27,6 +27,8 @@ import {
   type ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
 import {
+  type ClaimedDraftExtras,
+  projectClaimedComposerDraft,
   readComposerDraftSnapshot,
   restoreComposerDraft,
   restoreBrowserComposerDraft,
@@ -41,13 +43,25 @@ import type { ParkedEvictedSend } from "./use-evicted-chat-send";
 // Only the original restore object can settle this transfer.
 const desktopTakes = new WeakMap<
   ChatSendRestore,
-  { readonly scope: ChatDraftSendScope; readonly transferId: string }
+  {
+    readonly scope: ChatDraftSendScope;
+    readonly transferId: string;
+    saved?: {
+      readonly claim: ChatDraftRestoreClaim;
+      readonly extras: ClaimedDraftExtras | null;
+    };
+  }
 >();
+
+export function reconnectEditSaved(restore: ChatSendRestore): boolean {
+  return desktopTakes.get(restore)?.saved !== undefined;
+}
 
 export function finishReconnectDraft(restore: ChatSendRestore): void {
   const take = desktopTakes.get(restore);
   if (take === undefined) return;
   desktopTakes.delete(restore);
+  if (take.saved) acknowledgeDesktopDraftRestore(take.saved.claim);
   returnDesktopDraftTake(take.scope, take.transferId, { savedHandBack: true });
 }
 
@@ -98,6 +112,7 @@ export function imageRootsHolder(send: ParkedEvictedSend): string {
 }
 
 interface DraftReturn {
+  readonly source: "edit" | "close";
   readonly owner: string;
   readonly address: ChatDraftAddress;
   readonly messages: readonly ChatSendRestore[];
@@ -128,7 +143,7 @@ function waitingContent(
 }
 
 function restoreWaiting(batch: DraftReturn): boolean {
-  const { address, owner, uncertain, refusedHead } = batch;
+  const { address, owner, uncertain } = batch;
   const auth = useAuthStore.getState();
   if (
     auth.status !== "signed-in" ||
@@ -143,9 +158,24 @@ function restoreWaiting(batch: DraftReturn): boolean {
     chatSendConfirmed(uncertain.session.getState(), uncertain.messageId);
   const messages = confirmed ? batch.messages.slice(1) : batch.messages;
   if (messages.length === 0) return true;
+  if (!writeWaiting(batch, messages)) return false;
+  if (!confirmed && uncertain !== null) {
+    markUnconfirmedDraft(owner, address);
+    retireSendReturnedToDraft(uncertain.session, uncertain.messageId);
+  }
+  return true;
+}
+
+function writeWaiting(
+  batch: DraftReturn,
+  messages: readonly ChatSendRestore[],
+): boolean {
+  const { address, refusedHead } = batch;
   const take = messages
     .map((message) => desktopTakes.get(message))
     .find((entry) => entry !== undefined);
+  if (take?.saved)
+    return projectClaimedComposerDraft(take.saved.claim, take.saved.extras);
   const claim: ChatDraftRestoreClaim | null = take
     ? {
         ...take.scope,
@@ -153,6 +183,7 @@ function restoreWaiting(batch: DraftReturn): boolean {
         id: UNSENT_EDIT_PREFIX + take.transferId,
       }
     : null;
+  let extras: ClaimedDraftExtras | null = null;
   const write = (): void => {
     const drafts = useComposerDraftStore.getState();
     const { content } = readComposerDraftSnapshot(address);
@@ -165,6 +196,9 @@ function restoreWaiting(batch: DraftReturn): boolean {
       address,
       messages.flatMap((message) => message.browserAnnotations),
     );
+    const { browserAnnotations, returnedDraftDeliveries } =
+      readComposerDraftSnapshot(address);
+    extras = { browserAnnotations, returnedDraftDeliveries };
   };
   // Main saves the claim with the merged row. Ask once more under that
   // same claim if the answer was lost before leaving Edit dispatchable.
@@ -172,12 +206,15 @@ function restoreWaiting(batch: DraftReturn): boolean {
   if (result === "refused" && claim !== null)
     result = restoreComposerDraft(address, write, claim);
   if (result === "refused") return false;
-  if (claim !== null && result !== "claimed")
-    acknowledgeDesktopDraftRestore(claim);
-  if (!confirmed && uncertain !== null) {
-    markUnconfirmedDraft(owner, address);
-    retireSendReturnedToDraft(uncertain.session, uncertain.messageId);
-  }
+  if (claim && take && result !== "restored") {
+    // Keep Edit and Remove on a failed read, but never dispatch a prompt
+    // already committed to the draft. A later Edit only reads the slot.
+    take.saved = { claim, extras: result === "unacknowledged" ? extras : null };
+    const shown = projectClaimedComposerDraft(claim, take.saved.extras);
+    // A closing window only needs proof of custody. Finish every take in
+    // the batch now, even if this window never receives the saved row.
+    return shown || batch.source === "close";
+  } else if (claim) acknowledgeDesktopDraftRestore(claim);
   return true;
 }
 
@@ -246,6 +283,7 @@ export function editReconnectDraft(
     );
   }
   return restoreWaiting({
+    source: "edit",
     owner: sender.userId,
     address,
     messages: [send.input.restore],
@@ -295,10 +333,12 @@ export function returnReconnectDrafts(
   refused: ParkedEvictedSend | null,
   uncertain: ParkedEvictedSend | null,
 ): void {
-  // A pending browser Edit already has a durable recovery source. A
-  // second handback on close would prepend it twice after journal replay.
+  // A saved Edit already has a durable recovery source. Exclude it so
+  // the other waiting messages get their own handback on close.
   const returning = sends.filter((send) => {
-    if (!hasSavedEdit(send.row.messageId)) return true;
+    if (reconnectEditSaved(send.input.restore))
+      finishReconnectDraft(send.input.restore);
+    else if (!hasSavedEdit(send.row.messageId)) return true;
     releaseComposerContentImageRoots(imageRootsHolder(send));
     return false;
   });
@@ -313,6 +353,7 @@ export function returnReconnectDrafts(
     }
     returnToOwner(
       {
+        source: "close",
         owner,
         address,
         uncertain:

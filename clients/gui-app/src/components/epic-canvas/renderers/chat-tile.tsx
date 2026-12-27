@@ -8622,7 +8622,7 @@ function useChatTileSessionViewModel(
         }
         const armed = evictedSend.holds(send);
         const withdrawn = evictedSend.withdraw(send, edit);
-        if (armed && withdrawn) dropArmedEvictedSend();
+        if (armed && !evictedSend.holds(send)) dropArmedEvictedSend();
         return withdrawn;
       };
       rows.set(send.row.messageId, {
