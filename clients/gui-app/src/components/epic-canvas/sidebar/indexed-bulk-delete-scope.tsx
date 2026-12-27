@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { displayTitle } from "@/lib/display-title";
 import {
   canonicalIndexLevelKey,
+  confirmedLevelArtifact,
   indexLevelOf,
   indexLevelRowAt,
   type IndexLevelRowAt,
@@ -49,9 +50,10 @@ function readHeldTitle(
     known = indexLevelRowAt(level, place.offset);
   }
   if (known?.current !== true || known.row.row !== "artifact") return null;
-  const { artifact } = known.row;
-  if ("artifactId" in target && artifact.id !== target.artifactId) return null;
-  return displayTitle(artifact.title, artifact.kind);
+  const { id } = known.row.artifact;
+  if ("artifactId" in target && id !== target.artifactId) return null;
+  const answered = confirmedLevelArtifact(state, id);
+  return answered === null ? null : displayTitle(answered.title, answered.kind);
 }
 
 /** The Artifacts header opens the dialog beside the section it acts on. */
@@ -70,7 +72,11 @@ export function IndexedBulkDeleteScope(props: {
   } | null>(null);
   if (index === null || selection === null) return props.children;
   const requestDelete = (opener: HTMLElement): void => {
-    if (selection.selectedCount === 0) return;
+    if (
+      !index.session.store.getState().indexConfirmed ||
+      selection.selectedCount === 0
+    )
+      return;
     const revision = selection.readSelectionRevision();
     setConfirmation((previous) => {
       if (previous?.session === index.session && previous.tabId === props.tabId)
@@ -94,6 +100,7 @@ export function IndexedBulkDeleteScope(props: {
           session={index.session}
           tabId={props.tabId}
           snapshot={confirmation.selection}
+          currentSelection={selection.selection}
           returnFocusTo={confirmation.opener}
           readHeldTitle={(target) => readHeldTitle(index, target)}
           selectionIsCurrent={() =>
@@ -103,6 +110,12 @@ export function IndexedBulkDeleteScope(props: {
           }
           onClose={() => setConfirmation(null)}
           onDeletedSelection={selection.cancelSelection}
+          onRootsEnded={(ended) =>
+            selection.dropEndedPicks(ended, confirmation.revision)
+          }
+          onRootsDeleted={(roots) =>
+            selection.dropDeletedRoots(roots, confirmation.revision)
+          }
         />
       )}
     </IndexedBulkDeleteRequestContext.Provider>

@@ -451,6 +451,9 @@ export function useEpicRouteSynchronization(
   const [askingFirstOpenable, setAskingFirstOpenable] = useState(false);
   const landingIndex = useLandingIndexArtifacts({
     requestedArtifactId: focusArtifactId,
+    automatic: ![routeFocus, focusAgentPublicId, focusThreadId].some(
+      (id) => id !== undefined,
+    ),
     persistedFocus,
     records,
   });
@@ -732,6 +735,13 @@ export function useEpicRouteSynchronization(
     requestedArtifactId,
     focusedAt,
   );
+  const {
+    persistedFocus: rememberedForLanding,
+    awaitingAutomaticPlacement,
+    awaitingRememberedPin,
+    passRememberedFocus,
+    readForPlacement,
+  } = landingIndex;
   const autoOpenKey = landingKeyOf({
     epicId,
     agentAnswer,
@@ -753,6 +763,7 @@ export function useEpicRouteSynchronization(
       asking: askingFirstOpenable,
       gates: {
         snapshotLoaded,
+        awaitingAutomaticPlacement,
         agentRequestHoldsLanding,
         suppression: {
           agentRequestAsking,
@@ -772,8 +783,7 @@ export function useEpicRouteSynchronization(
         records,
         requestedArtifactId,
         requestedBoundHostId,
-        persistedFocus,
-        persistedFocusPending: landingIndex.persistedFocusPending,
+        persistedFocus: rememberedForLanding,
         landingChatsAnswered,
         cloudChatList,
         sessionHostId,
@@ -794,25 +804,12 @@ export function useEpicRouteSynchronization(
     cloudFailures: cloudChats.failureCount,
     askingFirstOpenable,
     fetchingFirstOpenable,
+    passRememberedFocus,
   });
   const firstOpenable = adoptedFirstOpenable(
     firstOpenableWait,
     { landingKey: autoOpenKey, confirmation: indexConfirmation },
     offeredFirstOpenable,
-  );
-  const indexLanding = useMemo(
-    (): AutoOpenIndexLanding | null =>
-      landingIndex.readsIndex
-        ? {
-            persistedFocusPending: landingIndex.persistedFocusPending,
-            firstOpenable,
-          }
-        : null,
-    [
-      landingIndex.readsIndex,
-      landingIndex.persistedFocusPending,
-      firstOpenable,
-    ],
   );
   const artifactRequestOpen = routeRequestsFocus(
     requestKeyId,
@@ -1090,6 +1087,11 @@ export function useEpicRouteSynchronization(
       settleLanding("snapshot");
       return;
     }
+    const placement = readForPlacement({
+      confirmation: indexConfirmation,
+      answer: firstOpenable,
+    });
+    if (placement.awaitingAutomaticPlacement) return;
     // A retirement SPENT this key (below), which is what stops a late record
     // reviving a request the person left. Coming back to the request's own
     // entry is them asking for it again, so the spend is released - once per
@@ -1171,7 +1173,7 @@ export function useEpicRouteSynchronization(
     const epicState = handle.store.getState();
     const { candidates, chats } = landingChoices({
       epicState,
-      landingRecords,
+      landingRecords: placement.landingRecords,
       records,
       hasExplicitFocus,
       landingChatsAnswered,
@@ -1181,10 +1183,10 @@ export function useEpicRouteSynchronization(
     const target = routeAutoOpenTarget({
       agentTarget,
       records: candidates,
-      index: indexLanding,
+      index: placement.index,
       focusArtifactId: requestedArtifactId,
       focusBoundHostId: requestedBoundHostId,
-      persistedFocus,
+      persistedFocus: placement.persistedFocus,
       chats,
       requestableCloudChats,
       session: {
@@ -1206,12 +1208,10 @@ export function useEpicRouteSynchronization(
     // The index lane has not answered what the landing needs: the key stays
     // unspent, and the answer arrives on this effect's own dependencies.
     if (target !== null && "askFirstOpenable" in target) {
-      if (target.askFirstOpenable) {
-        setFirstOpenableWait((wait) =>
-          wait?.landingKey === key ? wait : { landingKey: key, adopted: null },
-        );
-        setAskingFirstOpenable(true);
-      }
+      setFirstOpenableWait((wait) =>
+        wait?.landingKey === key ? wait : { landingKey: key, adopted: null },
+      );
+      setAskingFirstOpenable(true);
       settleLanding(target);
       return;
     }
@@ -1356,9 +1356,14 @@ export function useEpicRouteSynchronization(
   }, [
     settleLanding,
     snapshotLoaded,
+    // Coverage and non-live receipts can wake placement without adding a row.
+    awaitingAutomaticPlacement,
+    awaitingRememberedPin,
     records,
+    // Pin answers schedule placement. The effect reads them under current standing.
     landingRecords,
-    indexLanding,
+    readForPlacement,
+    firstOpenable,
     autoOpenKey,
     offeredFirstOpenable,
     indexConfirmation,
@@ -1376,7 +1381,6 @@ export function useEpicRouteSynchronization(
     heldAgentExpectation,
     activeSatisfiesRequest,
     focusedAt,
-    persistedFocus,
     canvasHoldsTiles,
     navigate,
     router,
@@ -2918,6 +2922,7 @@ function landingAsksFirstOpenable(args: {
   readonly asking: boolean;
   readonly gates: {
     readonly snapshotLoaded: boolean;
+    readonly awaitingAutomaticPlacement: boolean;
     readonly agentRequestHoldsLanding: boolean;
     readonly suppression: LegacyAutoOpenSuppression;
     readonly canvasHoldsTiles: boolean;
@@ -2927,7 +2932,12 @@ function landingAsksFirstOpenable(args: {
 }): boolean {
   const { asking, gates } = args;
   if (!asking) return false;
-  if (!gates.snapshotLoaded || gates.agentRequestHoldsLanding) return false;
+  if (
+    !gates.snapshotLoaded ||
+    gates.awaitingAutomaticPlacement ||
+    gates.agentRequestHoldsLanding
+  )
+    return false;
   if (shouldSuppressLegacyAutoOpen(gates.suppression)) return false;
   const inputs = args.landing();
   // A landing with no explicit request stands down on a canvas with tiles.
@@ -2990,7 +3000,6 @@ interface LandingReachInputs {
   readonly requestedArtifactId: string | undefined;
   readonly requestedBoundHostId: string | null;
   readonly persistedFocus: string | null;
-  readonly persistedFocusPending: boolean;
   readonly landingChatsAnswered: boolean;
   readonly cloudChatList:
     | { readonly chats: readonly CloudChatSummaryV13[] }
@@ -3015,13 +3024,9 @@ function landingReachesFirstOpenable(args: LandingReachInputs): boolean {
       persistedFocus: args.persistedFocus,
       chats,
     },
-    { persistedFocusPending: args.persistedFocusPending, firstOpenable: null },
+    { firstOpenable: null },
   );
-  return (
-    landing !== null &&
-    landing.kind === "awaiting-index" &&
-    landing.askFirstOpenable
-  );
+  return landing?.kind === "awaiting-index";
 }
 
 /**

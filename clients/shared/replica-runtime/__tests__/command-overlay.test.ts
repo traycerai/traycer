@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  commandOutcomeUnknown,
   createCommandQueue,
   COMMAND_AUTO_RETRY_WINDOW_MS,
   COMMAND_SELF_RETRY_MAX_DELAY_MS,
@@ -661,6 +662,49 @@ describe("createCommandQueue", () => {
     await settleQueueMicrotasks();
     expect(attempts).toBe(2);
     expect(queue.list()[0]?.state).toBe("committed");
+  });
+
+  it("keeps a write whose failed attempt may have run unknown through its retry, until it commits", async () => {
+    let answer: (resolution: CommandResolution) => void = () => undefined;
+    const queue = makeQueue({
+      ...DEFAULT_QUEUE_OPTIONS,
+      send: (command) => {
+        if (command.attempts === 1) {
+          queue.noteMayHaveRun(command.commandId);
+          return Promise.reject(new Error("offline"));
+        }
+        return new Promise((resolve) => {
+          answer = resolve;
+        });
+      },
+    });
+    const read = (): CommandRecord<Intent> => queue.list()[0];
+    queue.enqueue({ intent: { value: "a" }, expectedEntityVersion: null });
+    await settleQueueMicrotasks();
+
+    expect(read()).toMatchObject({ delivery: "queued", mayHaveRun: true });
+    expect(commandOutcomeUnknown(read())).toBe(true);
+
+    queue.retryPending();
+    expect(read()).toMatchObject({ delivery: "sending", mayHaveRun: true });
+    expect(commandOutcomeUnknown(read())).toBe(true);
+
+    answer(committed("host-a"));
+    await settleQueueMicrotasks();
+    expect(read().state).toBe("committed");
+    expect(commandOutcomeUnknown(read())).toBe(false);
+  });
+
+  it("does not read a plain queued write as unknown", async () => {
+    const queue = makeQueue({
+      ...DEFAULT_QUEUE_OPTIONS,
+      send: () => Promise.reject(new Error("offline")),
+    });
+    queue.enqueue({ intent: { value: "a" }, expectedEntityVersion: null });
+    await settleQueueMicrotasks();
+
+    expect(queue.list()[0].delivery).toBe("queued");
+    expect(commandOutcomeUnknown(queue.list()[0])).toBe(false);
   });
 
   it("does not auto-retry an unknown outcome; retry(commandId) is explicit", async () => {

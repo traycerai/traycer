@@ -23,23 +23,16 @@ import {
  *
  * ## How to keep this honest
  *
- * An entry describes what the client CONSTRUCTS, not which majors the registry
- * installs. Deleting an entry is how a major becomes advertised, so the change
- * that wires an implementation up is the same change that removes its
- * restriction - there is no separate flag to remember, and no way to ship the
- * client half while still declaring it absent.
+ * An entry names the majors the client constructs. Widen the offer in the
+ * change that wires up a major's implementation.
  *
  * A method omitted here advertises every installed major, which is the right
  * default: the overwhelmingly common case is one client implementation
  * covering the whole line.
  */
 export const CLIENT_SERVED_STREAM_MAJORS: ServedMajorsByMethod = {
-  /**
-   * `@1` only until the app reads the artifact index from
-   * `epic.index.subscribe`: `@2` carries no artifact rows, and the app still
-   * builds its artifact tree from `@1`'s.
-   */
-  "epic.state.subscribe": [1],
+  /** Whole-list tasks use `@1`. Paged tasks pair `@2` with the artifact index. */
+  "epic.state.subscribe": [1, 2],
   /**
    * `@2` only: this client has no `@1` half. The registry still installs `@1`
    * because the host keeps serving it, so without these an endpoint that

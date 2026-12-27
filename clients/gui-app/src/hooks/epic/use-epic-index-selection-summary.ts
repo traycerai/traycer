@@ -20,6 +20,7 @@ import {
   epicIndexConfirmationOf,
   useEpicIndexConfirmation,
   useEpicIndexQuestion,
+  useEpicIndexQuestionFailed,
 } from "./use-epic-index-question";
 
 type SummaryPage = Extract<
@@ -31,6 +32,8 @@ export type EpicIndexSummarizedSubtree = SummaryPage["subtrees"][number];
 
 export interface EpicIndexSelectionSummary {
   readonly subtrees: readonly EpicIndexSummarizedSubtree[];
+  /** The `include` ids with no live artifact. */
+  readonly notLive: readonly string[];
   readonly selectedCount: number;
   readonly descendantsByKind: ArtifactDescendantCounts;
 }
@@ -49,14 +52,12 @@ interface Reading {
 type Progress =
   | Reading
   | { readonly kind: "answer"; readonly summary: EpicIndexSelectionSummary }
-  | { readonly kind: "unavailable"; readonly retryOnNewConfirmation: boolean };
+  | { readonly kind: "unavailable" };
 
-const UNAVAILABLE: Progress = {
-  kind: "unavailable",
-  retryOnNewConfirmation: false,
-};
+const UNAVAILABLE: Progress = { kind: "unavailable" };
 
 interface Pass {
+  readonly selection: EpicIndexSelection;
   readonly confirmation: string | null;
   readonly hostId: string | null;
   readonly generation: number;
@@ -72,19 +73,8 @@ type SelectionSummaryResult =
     }
   | { readonly kind: "pending" | "unavailable" };
 
-function startPass(
-  confirmation: string | null,
-  hostId: string | null,
-  generation: number,
-  awaitingConfirmation: boolean,
-): Pass {
-  return {
-    confirmation,
-    hostId,
-    generation,
-    awaitingConfirmation,
-    progress: { kind: "reading", cursor: null, pages: [] },
-  };
+function startPass(args: Omit<Pass, "progress">): Pass {
+  return { ...args, progress: { kind: "reading", cursor: null, pages: [] } };
 }
 
 function complete(
@@ -98,9 +88,11 @@ function complete(
     }
   }
   const subtrees: EpicIndexSummarizedSubtree[] = [];
+  const notLive: string[] = [];
   const roots = new Set<string>();
   let selectedCount = 0;
   for (const page of [...earlier, last]) {
+    notLive.push(...page.notLive);
     for (const subtree of page.subtrees) {
       if (roots.has(subtree.artifactId)) return UNAVAILABLE;
       roots.add(subtree.artifactId);
@@ -110,7 +102,7 @@ function complete(
   }
   return {
     kind: "answer",
-    summary: { subtrees, selectedCount, descendantsByKind },
+    summary: { subtrees, notLive, selectedCount, descendantsByKind },
   };
 }
 
@@ -137,23 +129,15 @@ function advance(
     return null;
   if (data.kind === "cursorExpired" && reading.cursor !== null)
     return "cursorExpired";
-  if (data.kind === "answer") return addPage(reading, data);
-  return data.kind === "unavailable" && data.reason === "notOpen"
-    ? { kind: "unavailable", retryOnNewConfirmation: true }
-    : UNAVAILABLE;
+  return data.kind === "answer" ? addPage(reading, data) : UNAVAILABLE;
 }
 
 function resultForPass(
   pass: Pass,
   current: boolean,
-  queryUnavailable: boolean,
+  failed: boolean,
 ): SelectionSummaryResult {
   const { confirmation, hostId, progress } = pass;
-  if (
-    progress.kind === "unavailable" &&
-    (current || !progress.retryOnNewConfirmation)
-  )
-    return { kind: "unavailable" };
   if (!current) return { kind: "pending" };
   if (confirmation !== null && hostId !== null && progress.kind === "answer") {
     return {
@@ -162,11 +146,16 @@ function resultForPass(
       summary: progress.summary,
     };
   }
-  return { kind: queryUnavailable ? "unavailable" : "pending" };
+  return {
+    kind: failed || progress.kind === "unavailable" ? "unavailable" : "pending",
+  };
 }
 
 /**
- * Reads one immutable selection while its confirmation dialog is open.
+ * Reads one selection while its confirmation dialog is open, and reads again
+ * from the first page when given another or when the index is confirmed again.
+ * `unavailable` is a read that ended without an answer; a held index leaves it
+ * `pending`. The caller keeps the object stable.
  * Only a completed pass exposes tokens or counts. Each dialog owns its query
  * keys, so discarding an expired cursor cannot evict another reader's answer.
  */
@@ -185,12 +174,21 @@ export function useEpicIndexSelectionSummary(args: {
   const confirmation = useEpicIndexConfirmation(session);
   const hostId = client?.getActiveHostId() ?? null;
   const [pass, setPass] = useState(() =>
-    startPass(confirmation, hostId, 0, false),
+    startPass({
+      selection,
+      confirmation,
+      hostId,
+      generation: 0,
+      awaitingConfirmation: false,
+    }),
   );
   const needed = useRef(true);
   const binding = useRef({ session, client });
   const { progress } = pass;
-  const current = pass.confirmation === confirmation && pass.hostId === hostId;
+  const current =
+    pass.selection === selection &&
+    pass.confirmation === confirmation &&
+    pass.hostId === hostId;
   const passId = `${dialogId}/${pass.generation}`;
   const reading =
     current && !pass.awaitingConfirmation && progress.kind === "reading"
@@ -212,7 +210,7 @@ export function useEpicIndexSelectionSummary(args: {
       session,
     ],
   );
-  const { data, fetchStatus, isError, isEnabled } = useEpicIndexQuestion({
+  const question = useEpicIndexQuestion({
     session,
     client,
     method: "epic.index.summarizeSubtrees",
@@ -222,6 +220,8 @@ export function useEpicIndexSelectionSummary(args: {
     passId,
     passIsCurrent,
   });
+  const { data, fetchStatus, isError, isEnabled } = question;
+  const failed = useEpicIndexQuestionFailed(question);
   const discardPages = useCallback(() => {
     queryClient.removeQueries({
       predicate: (query) => query.queryKey.at(-2) === passId,
@@ -232,10 +232,24 @@ export function useEpicIndexSelectionSummary(args: {
     discardPages();
     setPass((previous) =>
       previous === pass
-        ? startPass(confirmation, hostId, pass.generation + 1, false)
+        ? startPass({
+            selection,
+            confirmation,
+            hostId,
+            generation: pass.generation + 1,
+            awaitingConfirmation: false,
+          })
         : previous,
     );
-  }, [confirmation, current, discardPages, hostId, pass, passIsCurrent]);
+  }, [
+    confirmation,
+    current,
+    discardPages,
+    hostId,
+    pass,
+    passIsCurrent,
+    selection,
+  ]);
 
   useLayoutEffect(() => {
     needed.current = true;
@@ -260,20 +274,23 @@ export function useEpicIndexSelectionSummary(args: {
     const restart = (awaitingConfirmation: boolean) => {
       discardPages();
       replace(
-        startPass(
+        startPass({
+          selection,
           confirmation,
           hostId,
-          pass.generation + 1,
+          generation: pass.generation + 1,
           awaitingConfirmation,
-        ),
+        }),
       );
     };
-    if (progress.kind === "unavailable" && !progress.retryOnNewConfirmation)
-      return;
     if (!current) {
       // The requester can point at the new host before the stream reports its
       // new standing. The previous host's confirmation cannot authorize B.
-      restart(confirmation !== null && confirmation === pass.confirmation);
+      restart(
+        confirmation !== null &&
+          confirmation === pass.confirmation &&
+          (hostId !== pass.hostId || pass.awaitingConfirmation),
+      );
       return;
     }
     if (reading === null || !isEnabled || fetchStatus !== "idle") return;
@@ -297,11 +314,9 @@ export function useEpicIndexSelectionSummary(args: {
     isError,
     pass,
     passIsCurrent,
-    progress,
     reading,
+    selection,
   ]);
 
-  const queryUnavailable =
-    fetchStatus === "idle" && data?.kind === "unavailable";
-  return { result: resultForPass(pass, current, queryUnavailable), refresh };
+  return { result: resultForPass(pass, current, failed), refresh };
 }

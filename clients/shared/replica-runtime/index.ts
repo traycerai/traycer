@@ -172,6 +172,7 @@ export type {
 } from "./command-overlay";
 export {
   COMMAND_AUTO_RETRY_WINDOW_MS,
+  commandOutcomeUnknown,
   commandOwesWork,
   createCommandQueue,
 } from "./command-overlay";

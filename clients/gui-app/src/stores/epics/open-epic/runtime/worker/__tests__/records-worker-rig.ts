@@ -46,14 +46,6 @@ export interface RecordsWorker {
   readonly postRawCall: (kind: string, request: unknown) => Promise<unknown>;
 }
 
-/** A worker whose lane selection is task-selected; see its entry's header. */
-export function taskStateWorker(): Worker {
-  return new Worker(
-    new URL("../test-support/task-state-worker-entry.ts", import.meta.url),
-    { type: "module" },
-  );
-}
-
 /** Main's answers to the worker about which methods the computer serves. */
 export interface MethodSupportControl {
   readonly set: (
@@ -91,11 +83,18 @@ function messageChannelWorker(): RuntimeWorkerLike {
   };
 }
 
-function recordsWorkerTarget(
-  entry: "boot-probe" | "task-state" | undefined,
-): RuntimeWorkerLike {
-  if (entry === undefined) return messageChannelWorker();
-  const worker = entry === "task-state" ? taskStateWorker() : bootProbeWorker();
+/** The pair a status lead declares to select the `major` records line. */
+function defaultPair(
+  major: 1 | 2,
+  statusMinor: 3 | 4,
+): EpicArtifactPair | null {
+  if (major === 2) return "state2Index1";
+  return statusMinor === 4 ? "state1" : null;
+}
+
+function recordsWorkerTarget(bootProbe: true | undefined): RuntimeWorkerLike {
+  if (bootProbe !== true) return messageChannelWorker();
+  const worker = bootProbeWorker();
   return {
     postMessage: (message, transfers) => worker.postMessage(message, transfers),
     addEventListener: (_kind, listener) =>
@@ -205,11 +204,12 @@ export const LEGACY_ROWS = {
 /** A worker with a real store on its projection: main's end, and its writes. */
 export interface RecordsWorkerMain {
   readonly hostId: string | null;
-  /** Answers each write the worker sends, with the attempt it carries. */
+  /** Answers each write the worker sends, with what its request carries. */
   readonly writeCommand: (
     commandId: string,
     intent: unknown,
     attempt: number,
+    fieldValues: readonly (string | number | null)[] | null,
   ) => Promise<WriteCommandOutcome>;
   /** Receives every projection publication, as the store's own handler. */
   readonly projection: {
@@ -230,6 +230,8 @@ export async function openRecordsWorker(options: {
   readonly writeCommand?: (
     commandId: string,
     intent: unknown,
+    attempt: number,
+    fieldValues: readonly (string | number | null)[] | null,
   ) => Promise<WriteCommandOutcome>;
 }): Promise<RecordsWorker> {
   const { writeCommand } = options;
@@ -242,8 +244,8 @@ export async function openRecordsWorker(options: {
     },
     {
       hostId: options.hostId ?? null,
-      writeCommand: (commandId, intent) =>
-        writeCommand?.(commandId, intent) ??
+      writeCommand: (commandId, intent, attempt, fieldValues) =>
+        writeCommand?.(commandId, intent, attempt, fieldValues) ??
         Promise.resolve({
           ok: true,
           hostId: options.hostId ?? "worker-records-host",
@@ -254,23 +256,12 @@ export async function openRecordsWorker(options: {
   );
 }
 
-/** The worker module an open boots through; `undefined` for the message channel. */
-function workerEntry(
-  taskState: boolean | undefined,
-  bootProbe: true | undefined,
-): "boot-probe" | "task-state" | undefined {
-  if (taskState === true) return "task-state";
-  return bootProbe === true ? "boot-probe" : undefined;
-}
-
 /** {@link openRecordsWorker} with main's end given: a store, or `null`. */
 export async function openRecordsWorkerWith(
   options: {
     readonly major: 1 | 2;
     readonly statusMinor: 3 | 4;
     readonly waitForRecordsLead: boolean;
-    /** Boots the task-selected entry instead of the pin-off boot probe. */
-    readonly taskState?: boolean;
     readonly bootProbe?: true | undefined;
     /** Receives the control for main's method support; every method is supported until set. */
     readonly onSupportControl?: (control: MethodSupportControl) => void;
@@ -280,9 +271,7 @@ export async function openRecordsWorkerWith(
   const { major, statusMinor } = options;
   const hostId = main.hostId ?? "worker-records-host";
   const recording = createRecordingStreamClient();
-  const worker = recordsWorkerTarget(
-    workerEntry(options.taskState, options.bootProbe),
-  );
+  const worker = recordsWorkerTarget(options.bootProbe);
   const supportOverrides = new Map<
     string,
     "unknown" | "supported" | "unsupported"
@@ -326,9 +315,9 @@ export async function openRecordsWorkerWith(
     body: { applyDocUpdate: () => {}, applyAwareness: () => {} },
     laneUnary: () =>
       Promise.resolve({ ok: false, reason: "Unavailable in fixture" }),
-    writeCommand: (commandId, intent, attempt) => {
+    writeCommand: (commandId, intent, attempt, fieldValues) => {
       writes.push(intent);
-      return main.writeCommand(commandId, intent, attempt);
+      return main.writeCommand(commandId, intent, attempt, fieldValues);
     },
     projection: {
       accept: (value): Partial<EpicRuntimeProjection> | null =>
@@ -386,8 +375,15 @@ export async function openRecordsWorkerWith(
     await settle();
     const status = latest(STATUS);
     openOn(status, 1, statusMinor);
-    if (!options.waitForRecordsLead)
+    if (!options.waitForRecordsLead) {
+      // The shipped selection opens records only behind a status lead.
+      status.emitFrame(
+        statusSnapshot(EPOCH, defaultPair(major, statusMinor)),
+        null,
+      );
+      await settle();
       openOn(latest(RECORDS), major, major === 1 ? 7 : 0);
+    }
     return {
       handle,
       recording,
