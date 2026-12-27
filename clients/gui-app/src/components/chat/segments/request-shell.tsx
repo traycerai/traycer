@@ -73,6 +73,10 @@ const MUTED_VERDICTS = new Set([
   "Closed",
 ]);
 
+function isConnectorRequest(kind: RequestKindLabel): boolean {
+  return kind === "Connector" || kind === "Telegram";
+}
+
 export function ProposalRequestShell({
   blockId,
   request,
@@ -86,7 +90,7 @@ export function ProposalRequestShell({
   const { kind, readOnly, verdict, subject, body, footer, verdictNotice } =
     request;
   const muted = verdict !== null && MUTED_VERDICTS.has(verdict);
-  if ((kind === "Connector" || kind === "Telegram") && !muted) {
+  if (isConnectorRequest(kind) && !muted) {
     return (
       <ServiceCardFrame
         label={PROPOSAL_LABEL[kind]}
@@ -282,6 +286,7 @@ function SettledShell(props: {
         "group/settled @container flex w-full min-w-0 scroll-mb-12 flex-col text-ui-sm transition-colors duration-150 has-[[data-settled-toggle]:focus-visible]:ring-3 has-[[data-settled-toggle]:focus-visible]:ring-ring/40 motion-reduce:transition-none",
         COURIER_BOT_BUBBLE,
         REQUEST_INSET,
+        isConnectorRequest(props.kind) && "rounded-sm",
         "py-2",
         !open && "border-input/60 pointer-fine:hover:border-input",
       )}
