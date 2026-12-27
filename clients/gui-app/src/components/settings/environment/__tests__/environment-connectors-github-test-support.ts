@@ -247,7 +247,10 @@ export function githubHeld(github: HTMLElement): boolean {
 
 /** Starts another account beside the ones held, or the first from the tile. */
 export function pressConnect(github: HTMLElement): void {
-  choose(github, isTile(github) ? "Connect" : CONNECT_ANOTHER);
+  if (isTile(github)) choose(github, "Connect");
+  else if (within(github).queryByRole("button", { name: CONNECT_ANOTHER }))
+    choose(github, CONNECT_ANOTHER);
+  else choose(github, "Use another account");
 }
 
 /** The other ways on that "Having trouble?" offers a waiting attempt. */

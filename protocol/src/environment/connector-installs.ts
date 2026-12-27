@@ -862,6 +862,7 @@ export const GITHUB_ACCOUNT_COPY = {
   cancel: (login: string) => `Cancel request for ${login}`,
 
   addAccount: "Add account",
+  anotherAccount: "Use another account",
   chooseAccount: "Choose an account",
   signIn: "Sign in",
   signInEnded: "Your GitHub sign-in ended",
@@ -909,7 +910,7 @@ export const GITHUB_ACCOUNT_COPY = {
     `Bots and sandboxes stop working with ${login} on GitHub.`,
 
   signedInAs: (login: string) => `Signed in as ${login}`,
-  switchUser: "Switch GitHub user",
+  switchUser: "Switch user",
   switchTitle: (login: string) => `Switch GitHub user to ${login}?`,
   switchConfirm: "Switch",
   keepUser: (login: string) => `Keep ${login}`,
@@ -926,7 +927,7 @@ export const GITHUB_ACCOUNT_COPY = {
   alsoIn: (environments: readonly string[]) =>
     `Also in ${environmentNames(environments)}`,
   checkOnGithub: "Check on GitHub",
-  differentAccount: "Use another GitHub account",
+  differentAccount: "Install on another account",
   accountStaysConnected: (login: string) => `${login} stays connected.`,
   accountsStayConnected: "Your connected accounts stay connected.",
   ownerOnly: "Only an owner can connect it",
