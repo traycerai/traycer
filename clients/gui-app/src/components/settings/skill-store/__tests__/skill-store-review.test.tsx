@@ -97,7 +97,7 @@ function shellWaiting(
 }
 
 async function openReview(user: UserEvent): Promise<HTMLElement> {
-  // The longest-waiting skill row is on top of Needs approval.
+  // The skill with the newest change is on top of Needs approval.
   const strip = await openNeedsApproval();
   await user.click(needsApprovalRowButtons(strip, false)[0]);
   return screen.findByRole("dialog");
