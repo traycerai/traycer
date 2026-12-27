@@ -5,6 +5,7 @@ import {
   type ErrorInfo,
   type ReactNode,
 } from "react";
+import { HoldLaunchCover } from "@/lib/launch/launch-cover";
 import { appLogger } from "@/lib/logger";
 import { loadWhatsNewPage } from "@/components/whats-new/load-whats-new-page";
 import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
@@ -45,7 +46,14 @@ class CloseTourOnError extends Component<
 export function WhatsNewTour(): ReactNode {
   return (
     <CloseTourOnError>
-      <Suspense fallback={<div className="h-full bg-background" aria-busy />}>
+      <Suspense
+        fallback={
+          <>
+            <HoldLaunchCover />
+            <div className="h-full bg-background" aria-busy />
+          </>
+        }
+      >
         <LazyWhatsNewPage />
       </Suspense>
     </CloseTourOnError>

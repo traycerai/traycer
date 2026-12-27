@@ -202,6 +202,7 @@ export function ComposerBody({
     selection,
   ) => {
     edits.current++;
+    imageJobs?.cancelRemoved(content);
     change(content, selection);
   };
 

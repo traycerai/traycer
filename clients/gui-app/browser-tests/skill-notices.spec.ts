@@ -109,6 +109,18 @@ async function openReview(page: Page, waiting: Locator): Promise<Locator> {
   return foot;
 }
 
+async function closeReview(
+  page: Page,
+  waiting: Locator,
+  foot: Locator,
+): Promise<void> {
+  await page.keyboard.press("Escape");
+  await expect(foot).toHaveCount(0);
+  await expect(
+    waiting.getByRole("button", { name: "bravo", exact: true }),
+  ).toBeFocused();
+}
+
 /** Off the review and the ticks, the notice is where it was. */
 async function expectHomeAgain(
   page: Page,
@@ -134,8 +146,7 @@ for (const width of [1144, 760, 400]) {
     const foot = await openReview(page, waiting);
     await expectKeptOff(page, home, foot);
 
-    await page.keyboard.press("Escape");
-    await expect(foot).toHaveCount(0);
+    await closeReview(page, waiting, foot);
     await expectHomeAgain(page, home, bar);
   });
 }
@@ -151,8 +162,7 @@ test("leaves a notice where it stands beside the review in a wide window, and le
   expect(overlap(home, await boxOf(foot))).toBe(false);
   expect(await noticeBox(page)).toEqual(home);
 
-  await page.keyboard.press("Escape");
-  await expect(foot).toHaveCount(0);
+  await closeReview(page, waiting, foot);
   const bar = await tickAlpha(page, waiting);
   await expectKeptOff(page, home, bar);
   await expectHomeAgain(page, home, bar);

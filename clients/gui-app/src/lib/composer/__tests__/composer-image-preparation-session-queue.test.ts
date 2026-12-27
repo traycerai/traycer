@@ -13,6 +13,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createComposerImagePreparationSession } from "@/lib/composer/composer-image-preparation";
+import { makeDecoded } from "./composer-image-preparation-test-helpers";
+import {
+  createImagePreparationSession,
+  type DecodedImage,
+  ImagePreparationStopped,
+  PREPARED_IMAGE_POLICY,
+} from "@/lib/composer/composer-image-preparation-session";
 import { pngBytesOfSize } from "./composer-image-preparation-fixtures";
 
 const originalCreateImageBitmap = globalThis.createImageBitmap;
@@ -23,6 +30,7 @@ afterEach(() => {
     writable: true,
     value: originalCreateImageBitmap,
   });
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -79,6 +87,66 @@ function installGatedDecodeDouble(): DecodeOrderDouble {
 }
 
 describe("createComposerImagePreparationSession - the queue", () => {
+  it("releases the queue at 15 seconds and closes a late bitmap", async () => {
+    vi.useFakeTimers();
+    const double = installGatedDecodeDouble();
+    const session = createComposerImagePreparationSession();
+    const input = {
+      bytes: distinctPngBytes(1),
+      fileName: "held.png",
+      declaredMimeType: "image/png",
+    };
+    const timeout = expect(session.prepare(input)).rejects.toBeInstanceOf(
+      ImagePreparationStopped,
+    );
+    const next = session.prepare({ ...input, fileName: "next.png" });
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(double.events).toEqual(["decode-call:0"]);
+    await vi.advanceTimersByTimeAsync(1);
+    await timeout;
+    expect(double.events).toEqual(["decode-call:0", "decode-call:1"]);
+    double.gates[0]?.();
+    double.gates[1]?.();
+    expect((await next).fileName).toBe("next.png");
+    expect(double.events).toEqual([
+      "decode-call:0",
+      "decode-call:1",
+      "close:0",
+      "close:1",
+    ]);
+  });
+
+  it("shares one deadline across decoding and encoding the same picture", async () => {
+    vi.useFakeTimers();
+    const close = vi.fn();
+    const decoded = Promise.withResolvers<DecodedImage>();
+    const encode = vi.fn(() => Promise.withResolvers<never>().promise);
+    const session = createImagePreparationSession({
+      policy: PREPARED_IMAGE_POLICY,
+      codec: {
+        decode: () => decoded.promise,
+        supportsWebP: () => Promise.resolve(true),
+        encode,
+      },
+    });
+    const timeout = expect(
+      session.prepare({
+        bytes: distinctPngBytes(1),
+        fileName: "wide.png",
+        declaredMimeType: "image/png",
+      }),
+    ).rejects.toBeInstanceOf(ImagePreparationStopped);
+    await vi.advanceTimersByTimeAsync(14_000);
+    decoded.resolve(makeDecoded(2400, 100, close));
+    await vi.advanceTimersByTimeAsync(999);
+    expect(encode).toHaveBeenCalledOnce();
+    expect(close).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await timeout;
+    expect(encode).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledOnce();
+  });
+
   it("serializes two prepare calls issued in the same tick: the second does not begin until the first settles", async () => {
     const double = installGatedDecodeDouble();
     const session = createComposerImagePreparationSession();

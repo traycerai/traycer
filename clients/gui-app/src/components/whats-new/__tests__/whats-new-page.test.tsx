@@ -125,6 +125,14 @@ describe("WhatsNewPage", () => {
     expect(scenes.every(({ opening }) => opening === "new")).toBe(true);
   });
 
+  it("keeps a floor lit when its own way there is pressed again", () => {
+    openTour("new");
+    press("Show me around");
+    lightUp();
+    fireEvent.click(screen.getByRole("button", { name: /^Floor 1/ }));
+    expect(scenes.at(-1)).toMatchObject({ step: 0, lamp: true });
+  });
+
   it("keeps the opening it has when the answer comes late", () => {
     useWhatsNewStore.setState({ phase: "launch" });
     render(<WhatsNewPage />);
@@ -134,7 +142,7 @@ describe("WhatsNewPage", () => {
     expect(scenes.at(-1)).toMatchObject({ opening: "new" });
   });
 
-  it("keeps a floor in version 1 until its light is turned on, there and back", () => {
+  it("keeps every floor in version 1 until its light is turned on, there and back", () => {
     openTour("from-v1");
     press("Show me around");
     wait(60_000);
@@ -150,36 +158,11 @@ describe("WhatsNewPage", () => {
     expect(scenes.at(-1)).toMatchObject({ step: 0, lamp: false });
     press("Turn on the light");
     press("Next floor");
-    expect(scenes.at(-1)).toMatchObject({ step: 1, lamp: false });
-  });
-
-  it("lights later floors by itself once the first light was turned on", () => {
-    openTour("from-v1");
-    press("Show me around");
-    press("Turn on the light");
-    press("Next floor");
-    expect(scenes.at(-1)).toMatchObject({ step: 1, lamp: false });
-    wait(4_300);
-    expect(scenes.at(-1)).toMatchObject({ step: 1, lamp: true });
-    wait(2_000);
-    // Back in version 1 by hand, it stays there.
-    press("Next floor");
-    press("Turn on the light");
-    fireEvent.click(screen.getByRole("switch"));
     wait(60_000);
-    expect(scenes.at(-1)).toMatchObject({ step: 2, lamp: false });
-  });
-
-  it("does not ride on when the light came on under the press", () => {
-    openTour("from-v1");
-    press("Show me around");
-    press("Turn on the light");
-    press("Next floor");
-    while (scenes.at(-1)?.lamp !== true) wait(50);
-    press("Next floor");
+    expect(scenes.at(-1)).toMatchObject({ step: 1, lamp: false });
+    fireEvent.keyDown(window, { key: "ArrowRight" });
     expect(scenes.at(-1)).toMatchObject({ step: 1, lamp: true });
-    wait(2_000);
-    press("Next floor");
+    fireEvent.keyDown(window, { key: "ArrowRight" });
     expect(scenes.at(-1)).toMatchObject({ step: 2, lamp: false });
   });
 
