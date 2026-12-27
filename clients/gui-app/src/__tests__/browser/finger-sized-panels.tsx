@@ -7,6 +7,7 @@ import {
   MockTraycerCli,
 } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { DiffTabToolbar } from "@/components/epic-canvas/git-diff/diff-tab-toolbar";
+import { MobileHistoryDeleteSheet } from "@/components/epics/mobile/mobile-history-delete-sheet";
 import { RecentWorkspacesSection } from "@/components/home/host-workspace-selector/recent-workspaces-section";
 import {
   PickerPopover,
@@ -26,7 +27,7 @@ import { createPageQueryClient } from "./page-query-client";
 
 /**
  * The small controls of the phone's panels, each in the real component that
- * draws it: `?panel=folders|computers|themes|shells|diff`. The page is at the
+ * draws it: `?panel=folders|computers|themes|shells|delete|diff`. The page is at the
  * app's default text size, or at `&text=<px>`, since these controls' sizes
  * follow the text. Forgetting a folder takes its row away, so a spec can see
  * where a press landed; its fourth folder is one that failed to open.
@@ -175,11 +176,45 @@ function DiffSettings(): ReactNode {
   );
 }
 
+function HistoryDelete(): ReactNode {
+  // Nine worktrees cross the limit for showing individual checkboxes.
+  const candidates = Array.from({ length: 9 }, (_, index) => ({
+    worktreePath: `/repo/work-${String(index)}`,
+    repoLabel: "repo",
+    branch: null,
+    branchStatus: null,
+    uncommittedCount: 0,
+    ownerEpicIds: ["task"],
+    provenRemovable: true,
+  }));
+  return (
+    <MobileHistoryDeleteSheet
+      pending={{
+        request: {
+          ids: ["task"],
+          tasks: [],
+          fromSelectAll: false,
+          worktreeHostId: null,
+        },
+        worktrees: {
+          candidates,
+          isChecking: false,
+          isPathChecked: () => false,
+          onCheckPaths: noop,
+        },
+      }}
+      onClose={noop}
+      onConfirm={noop}
+    />
+  );
+}
+
 const PANELS: Readonly<Record<string, () => ReactNode>> = {
   folders: Folders,
   computers: Computers,
   themes: () => <ThemeGallery />,
   shells: Shells,
+  delete: HistoryDelete,
   diff: DiffSettings,
 };
 

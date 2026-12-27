@@ -17,6 +17,9 @@ import { cn } from "@/lib/utils";
  */
 const TOUCH_BODY_CLASS = cn(
   "[&_[data-slot=collapsible-trigger]]:min-h-[44px] [&_[data-slot=collapsible-trigger]]:items-center [&_li:has(>[data-slot=collapsible])>span]:h-[44px]",
+  // The centre is 1.75rem from the sheet edge and 1.25rem from the disclosure.
+  // Move it off the heading's alignment only if the sheet would clip the target.
+  "[&_div>[data-slot=checkbox]]:ms-[max(0px,22px-1.75rem)] [&_div>[data-slot=checkbox]]:me-[max(0px,22px-1rem)]",
   "[&_div>[data-slot=checkbox]]:relative [&_div>[data-slot=checkbox]]:after:absolute [&_div>[data-slot=checkbox]]:after:top-1/2 [&_div>[data-slot=checkbox]]:after:left-1/2 [&_div>[data-slot=checkbox]]:after:size-[44px] [&_div>[data-slot=checkbox]]:after:-translate-1/2",
 );
 
