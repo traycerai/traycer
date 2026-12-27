@@ -22,9 +22,11 @@ import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { CourierRowAuthorsContext } from "@/components/courier/courier-thread-context";
 import { useCommGraphAgents } from "@/components/epic-canvas/comm-graph/use-comm-graph-agents";
 import {
+  UNDELIVERABLE_STATUSES,
   useCommGraphComposition,
   useCommGraphRelays,
   useHeldCommGraphEvents,
+  type CommGraphHistoryState,
   type CommGraphRelays,
 } from "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot";
 import { useEnvironmentArmGraphEvents } from "@/hooks/environment/use-environment-arms";
@@ -34,11 +36,9 @@ import { createCommGraphCloudSubscriptionOpener } from "@/lib/comm-graph/comm-gr
 import { normalizeCloudEvent } from "@/lib/comm-graph/comm-graph-cloud-subscription";
 import {
   compareCommGraphEvents,
-  UNDELIVERABLE_STATUSES,
   type CommGraphEvent,
   type CommGraphHostStatus,
 } from "@/lib/comm-graph/comm-graph-events";
-import type { CommGraphHistoryState } from "@/lib/comm-graph/comm-graph-feed-plan";
 import { getCommGraphCloudSubscriptionOpenerOverride } from "@/lib/comm-graph/comm-graph-opener-override";
 import { useDurableStreamTransportFactory } from "@/lib/host/use-durable-stream-transport";
 import {

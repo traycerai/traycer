@@ -16,7 +16,7 @@ import type {
   CommGraphHostStatus,
 } from "@/lib/comm-graph/comm-graph-events";
 import {
-  getCommGraphCloudFeeds,
+  getCommGraphCloudSubscriptionManager,
   observeCommGraphCloudSubscription,
   releaseCommGraphCloudObserver,
   useCommGraphCloudTask,
@@ -97,8 +97,8 @@ export function useCommGraphFeedHealth(
   // headers must count as two owners.
   const [observer] = useState<object>(() => ({}));
   const cloudTask = useCommGraphCloudTask(epicId);
-  const cloudFeeds = useMemo(
-    () => getCommGraphCloudFeeds(cloudTask),
+  const cloudManager = useMemo(
+    () => getCommGraphCloudSubscriptionManager(cloudTask),
     [cloudTask],
   );
   useEffect(() => {
@@ -108,18 +108,18 @@ export function useCommGraphFeedHealth(
     };
   }, [cloudTask, observer]);
   const subscribe = useCallback(
-    (listener: () => void) => cloudFeeds.subscribe(listener),
-    [cloudFeeds],
+    (listener: () => void) => cloudManager.subscribe(listener),
+    [cloudManager],
   );
   const read = useCallback((): {
     readonly attached: boolean;
     readonly hosts: ReadonlyArray<CommGraphHostState>;
   } => {
     return {
-      attached: cloudFeeds.isAttached(),
-      hosts: cloudFeeds.getSnapshot().hosts,
+      attached: cloudManager.isAttached(),
+      hosts: cloudManager.getSnapshot().hosts,
     };
-  }, [cloudFeeds]);
+  }, [cloudManager]);
   const key = useSyncExternalStore(
     subscribe,
     () => {
@@ -129,7 +129,7 @@ export function useCommGraphFeedHealth(
     () => "",
   );
   return useMemo(() => {
-    // `key` is the dependency that matters; `read` is stable for as long as the feeds are
+    // `key` is the dependency that matters; `read` is stable per manager
     // and re-reading it here is what turns the key back into host states.
     if (key === "") return null;
     const { attached, hosts } = read();

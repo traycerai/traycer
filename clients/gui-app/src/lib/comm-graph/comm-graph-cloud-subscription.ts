@@ -1,3 +1,4 @@
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type {
   HostCommunicationGraphCloudFeedCursor,
   HostCommunicationGraphCloudFeedEvent,
@@ -5,14 +6,16 @@ import type {
 import {
   compareCommGraphEvents,
   type CommGraphEvent,
-  type CommGraphHostSnapshotBoundary,
   type CommGraphHostStatus,
+  type CommGraphSnapshot,
 } from "@/lib/comm-graph/comm-graph-events";
 import {
   CommGraphCloudRelay,
+  sameOrderedHostIds,
   type CommGraphRelayReconciliation,
   type CommGraphRelayTurn,
 } from "@/lib/comm-graph/comm-graph-cloud-relay";
+import { isPersonCommGraphFeed } from "@/lib/comm-graph/comm-graph-feed";
 import { commGraphEventKey } from "@/lib/comm-graph/comm-graph-timeline";
 
 export type CommGraphCloudAvailability =
@@ -57,30 +60,10 @@ export type CommGraphCloudSubscriptionOpener = (
   request: CommGraphCloudSubscriptionRequest,
 ) => CommGraphCloudSubscriptionHandle;
 
-/** One feed as last published: its rows, and what it says of itself. */
-export interface CommGraphFeedSnapshot {
-  readonly events: ReadonlyArray<CommGraphEvent>;
-  readonly status: CommGraphHostStatus;
-  /** Whose turn it is to relay the feed, or `null` while no host can be asked. */
-  readonly relayHostId: string | null;
-  /** The ingest version of the last row applied. */
-  readonly cursor: number | null;
-  readonly snapshotBoundary: CommGraphHostSnapshotBoundary | null;
-  readonly historyCaughtUp: boolean;
-  /**
-   * The history has been read to its end. Its rows are kept and a later stream
-   * goes on after them, so this holds while the feed is closed as well.
-   */
-  readonly historyRead: boolean;
-  readonly lastArrival: CommGraphEvent | null;
-  /** The last computer asked said that the feed does not hold the task. */
-  readonly refused: boolean;
-}
-
 /**
- * One retained cloud-authoritative feed of an epic (`commGraphFeedsOf`). The
- * hosts that relay it are transport choices only: changing one never changes
- * the graph authority, event set, or compound cursor.
+ * One retained cloud-authoritative feed per epic. Relay hosts are transport
+ * choices only: changing one never changes the graph authority, event set, or
+ * compound cursor.
  */
 export class CommGraphCloudSubscriptionManager {
   private readonly epicId: string;
@@ -88,8 +71,12 @@ export class CommGraphCloudSubscriptionManager {
   private readonly onRowsPruned: (rowKeys: ReadonlySet<string>) => void;
   private readonly listeners = new Set<() => void>();
   private readonly relay: CommGraphCloudRelay;
-  private readonly refusedForAll: boolean;
-  private refused = false;
+  /** Every host whose agents this epic projects. The cloud feed is shared
+   * across them, so its state must not be shown only on the transport relay. */
+  private originHostIds: ReadonlyArray<string> = [];
+  /** The hosts that what is held was read through. */
+  private readonly readThrough = new Set<string>();
+  private publishedRelayStatus: CommGraphHostStatus = "connecting";
   private cursor: HostCommunicationGraphCloudFeedCursor | null = null;
   private historyBoundary: number | null = null;
   private historyBoundaryInitialized = false;
@@ -103,41 +90,28 @@ export class CommGraphCloudSubscriptionManager {
   /** When the snapshot was last published, by any path. */
   private lastCommitAt = Number.NEGATIVE_INFINITY;
   private disposed = false;
-  private snapshot: CommGraphFeedSnapshot = {
+  private snapshot: CommGraphSnapshot = {
     events: [],
-    status: "connecting",
-    relayHostId: null,
-    cursor: null,
-    snapshotBoundary: null,
-    historyCaughtUp: false,
-    historyRead: false,
+    hosts: [],
+    initialHistoryCaughtUp: false,
     lastArrival: null,
-    refused: false,
   };
 
   /**
    * `dataCommitWindowMs` is how long rows arriving on the heels of a publish
    * are held before the next one - see `requestDataCommit`. Zero publishes
    * every frame as it is applied.
-   *
-   * `refusedForAll` says that a refusal one host brings is every host's: they
-   * all ask as the feed's owner, a team, which the task does not belong to. In
-   * a feed that is read as the person, another host is asked instead.
    */
   constructor(
     epicId: string,
     opener: CommGraphCloudSubscriptionOpener,
     onRowsPruned: (rowKeys: ReadonlySet<string>) => void,
-    {
-      dataCommitWindowMs,
-      refusedForAll,
-    }: { readonly dataCommitWindowMs: number; readonly refusedForAll: boolean },
+    dataCommitWindowMs: number,
   ) {
     this.epicId = epicId;
     this.opener = opener;
     this.onRowsPruned = onRowsPruned;
     this.dataCommitWindowMs = dataCommitWindowMs;
-    this.refusedForAll = refusedForAll;
     this.relay = new CommGraphCloudRelay(
       epicId,
       (turn) => this.openStream(turn),
@@ -148,9 +122,41 @@ export class CommGraphCloudSubscriptionManager {
     );
   }
 
+  setRelayHostIds(hostIds: ReadonlyArray<string>): void {
+    if (this.disposed) return;
+    this.relay.setRelayHostIds(hostIds);
+  }
+
+  /**
+   * A host this was read through that turns out to be a team's may have brought
+   * the team's feed. All is then read again, where there is a pool to read it.
+   */
   reconcileRelays(reconciliation: CommGraphRelayReconciliation): void {
     if (this.disposed) return;
+    const wasAttached = this.isAttached();
+    const startsOver =
+      reconciliation.hostIds.includes(POOL_HOST_ID) &&
+      Array.from(reconciliation.feeds).some(
+        ([hostId, feed]) =>
+          this.readThrough.has(hostId) && !isPersonCommGraphFeed(feed),
+      );
+    if (startsOver) {
+      this.readThrough.clear();
+      this.events = [];
+      this.cursor = null;
+      this.historyRead = false;
+      this.detach();
+    }
     this.relay.reconcileRelays(reconciliation);
+    if (startsOver && wasAttached) this.attach();
+  }
+
+  setOriginHostIds(hostIds: ReadonlyArray<string>): void {
+    if (this.disposed) return;
+    const next = Array.from(new Set(hostIds));
+    if (sameOrderedHostIds(next, this.originHostIds)) return;
+    this.originHostIds = next;
+    this.commit();
   }
 
   attach(): void {
@@ -175,21 +181,38 @@ export class CommGraphCloudSubscriptionManager {
     this.relay.redialHosts(hostIds);
   }
 
-  /** Asks every host again, whatever each has said. */
-  askAgain(): void {
-    this.relay.askAgain();
-  }
-
   getAvailability(): CommGraphCloudAvailability {
     return this.availability;
   }
 
-  getSnapshot(): CommGraphFeedSnapshot {
+  getSnapshot(): CommGraphSnapshot {
     return this.snapshot;
+  }
+
+  /** See `CommGraphSubscriptionManager.isAttached`. */
+  isAttached(): boolean {
+    return this.relay.isAttached();
   }
 
   isInitialHistoryCaughtUp(): boolean {
     return this.historyCaughtUp;
+  }
+
+  /**
+   * The history has been read to its end. Its rows are kept and a later stream
+   * goes on after them, so this holds while the feed is closed as well.
+   */
+  isHistoryRead(): boolean {
+    return this.historyRead;
+  }
+
+  /**
+   * The feed's delivery status as last published, whether or not any origin
+   * host carries it in the snapshot: a task with no known origin hosts still
+   * learns that its last relay was refused.
+   */
+  getPublishedRelayStatus(): CommGraphHostStatus {
+    return this.publishedRelayStatus;
   }
 
   subscribe(listener: () => void): () => void {
@@ -217,7 +240,6 @@ export class CommGraphCloudSubscriptionManager {
   private openStream(
     turn: CommGraphRelayTurn,
   ): CommGraphCloudSubscriptionHandle {
-    this.refused = false;
     return this.opener({
       hostId: turn.hostId,
       epicId: this.epicId,
@@ -229,6 +251,7 @@ export class CommGraphCloudSubscriptionManager {
         },
         onSnapshot: (events, headVersion, frontier) => {
           if (!turn.isCurrent()) return;
+          this.readThrough.add(turn.hostId);
           this.apply(events, headVersion, frontier);
         },
         onEvent: (event) => {
@@ -240,11 +263,7 @@ export class CommGraphCloudSubscriptionManager {
           this.applyCaughtUp(cursor, headVersion);
         },
         onStatus: (status) => {
-          if (status === "denied" && this.refusedForAll) {
-            this.applyRefusal(turn);
-            return;
-          }
-          // The person's own feed ends on a refusal as on any other close.
+          // The graph draws a denied feed as it draws any that ended.
           this.applyStatus(turn, status === "denied" ? "unreachable" : status);
         },
       },
@@ -377,18 +396,34 @@ export class CommGraphCloudSubscriptionManager {
     // anyone downstream hears of this relay.
     if (
       status === this.relay.getRelayStatus() &&
-      status === this.snapshot.status &&
-      this.relay.getRelayHostId() === this.snapshot.relayHostId
+      this.publishedStatusIs(status)
     ) {
       return;
     }
     turn.report(status);
   }
 
-  private applyRefusal(turn: CommGraphRelayTurn): void {
-    if (!turn.isCurrent()) return;
-    this.refused = true;
-    this.relay.refuse();
+  /** The hosts the feed's status is reported on - see `originHostIds`. */
+  private statusHostIds(): ReadonlyArray<string> {
+    const relayHostId = this.relay.getRelayHostId();
+    if (this.originHostIds.length === 0 && relayHostId !== null) {
+      return [relayHostId];
+    }
+    return this.originHostIds;
+  }
+
+  /** Whether `status` is already published, for the feed and on these hosts. */
+  private publishedStatusIs(status: CommGraphHostStatus): boolean {
+    const expected = this.statusHostIds();
+    const published = this.snapshot.hosts;
+    return (
+      this.publishedRelayStatus === status &&
+      published.length === expected.length &&
+      published.every(
+        (host, index) =>
+          host.hostId === expected[index] && host.status === status,
+      )
+    );
   }
 
   /**
@@ -448,18 +483,19 @@ export class CommGraphCloudSubscriptionManager {
     if (this.disposed) return;
     this.clearDataCommitTimer();
     this.lastCommitAt = Date.now();
+    this.publishedRelayStatus = this.relay.getRelayStatus();
     this.snapshot = {
       events: this.events,
-      status: this.relay.getRelayStatus(),
-      relayHostId: this.relay.getRelayHostId(),
-      cursor: this.cursor?.ingestVersion ?? null,
-      snapshotBoundary: this.historyBoundaryInitialized
-        ? { highestId: this.historyBoundary }
-        : null,
-      historyCaughtUp: this.historyCaughtUp,
-      historyRead: this.historyRead,
+      hosts: this.statusHostIds().map((hostId) => ({
+        hostId,
+        status: this.publishedRelayStatus,
+        cursor: this.cursor?.ingestVersion ?? null,
+        snapshotBoundary: this.historyBoundaryInitialized
+          ? { highestId: this.historyBoundary }
+          : null,
+      })),
+      initialHistoryCaughtUp: this.historyCaughtUp,
       lastArrival: this.lastArrival,
-      refused: this.refused,
     };
     for (const listener of Array.from(this.listeners)) listener();
   }

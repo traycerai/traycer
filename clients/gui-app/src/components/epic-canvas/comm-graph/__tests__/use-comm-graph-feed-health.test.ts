@@ -17,7 +17,7 @@ import type {
 import {
   __resetCommGraphCloudRegistryForTests,
   acquireCommGraphCloudSubscription,
-  getCommGraphCloudFeeds,
+  getCommGraphCloudSubscriptionManager,
   releaseCommGraphCloudSubscription,
   useCommGraphCloudTask,
   type CommGraphCloudTask,
@@ -28,9 +28,9 @@ import type {
 } from "@/lib/comm-graph/comm-graph-cloud-subscription";
 import { __setCommGraphDataCommitWindowMsForTests } from "@/lib/comm-graph/comm-graph-data-commit-window";
 import {
-  askedOf,
-  feedsUpdate,
-} from "@/lib/comm-graph/__tests__/cloud-feed-test-support";
+  personComputer,
+  relaysThrough,
+} from "@/lib/comm-graph/__tests__/listed-computers";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 /** The task as whoever is signed in now reads it. */
@@ -48,19 +48,12 @@ function signIn(userId: string): void {
     );
 }
 
-/** A surface's acquire, with `hostId` the one computer of the person's feed. */
-function readThrough(
-  task: CommGraphCloudTask,
-  claim: object,
-  opener: CommGraphCloudSubscriptionOpener,
-  hostId: string,
-): void {
-  // As a surface does: the feeds are made as it renders, then claimed.
-  const feeds = getCommGraphCloudFeeds(task);
-  acquireCommGraphCloudSubscription(task, claim, opener);
-  feeds.reconcile(
-    feedsUpdate({ person: askedOf([hostId]) }, { [hostId]: "person" }),
-  );
+/** The two computers as the person's own, so that the feed is read through them. */
+function tellRelayFeeds(task: CommGraphCloudTask): void {
+  getCommGraphCloudSubscriptionManager(task).reconcileRelays({
+    ...relaysThrough([personComputer("host-a"), personComputer("host-b")]),
+    hostIds: [],
+  });
 }
 
 function host(hostId: string, status: CommGraphHostStatus): CommGraphHostState {
@@ -131,10 +124,10 @@ describe("deriveCommGraphFeedHealth", () => {
 /**
  * Integrated against the REAL cloud registry: only the relay boundary is
  * faked, exactly as `comm-graph-tile.test.tsx` does for the cloud
- * feeds themselves.
+ * subscription manager itself.
  *
  * The hook never acquires a claim of its own - it only observes - so every
- * case here drives the feeds through a separately acquired claim, the same
+ * case here drives the manager through a separately acquired claim, the same
  * way a mounted `useCommGraphSnapshot` caller would.
  */
 describe("useCommGraphFeedHealth", () => {
@@ -160,6 +153,7 @@ describe("useCommGraphFeedHealth", () => {
     };
     const claim = {};
     const task = taskOf(epicId);
+    tellRelayFeeds(task);
 
     const { result } = renderHook(() => useCommGraphFeedHealth(epicId));
 
@@ -167,7 +161,7 @@ describe("useCommGraphFeedHealth", () => {
     expect(result.current).toBeNull();
 
     act(() => {
-      readThrough(task, claim, opener, "host-a");
+      acquireCommGraphCloudSubscription(task, claim, opener, ["host-a"]);
     });
     // Freshly attached and still dialing ("connecting") - nothing to report.
     expect(result.current).toBeNull();
@@ -187,7 +181,7 @@ describe("useCommGraphFeedHealth", () => {
     expect(result.current).toBeNull();
 
     // Degrade again, then release while still degraded: the detach gate must
-    // win over the retained (stale) status the feeds still carry.
+    // win over the retained (stale) status the manager still carries.
     act(() => {
       handlers?.onStatus("reconnecting");
     });
@@ -204,16 +198,17 @@ describe("useCommGraphFeedHealth", () => {
     let handlers: CommGraphCloudSubscriptionHandlers | null = null;
     signIn("user-a");
     const task = taskOf(epicId);
+    tellRelayFeeds(task);
     const { result } = renderHook(() => useCommGraphFeedHealth(epicId));
     act(() => {
-      readThrough(
+      acquireCommGraphCloudSubscription(
         task,
         {},
         (request) => {
           handlers = request.handlers;
           return { close: () => undefined };
         },
-        "host-a",
+        ["host-a"],
       );
     });
     act(() => {
@@ -226,15 +221,16 @@ describe("useCommGraphFeedHealth", () => {
     expect(result.current).toBeNull();
 
     const taskOfB = taskOf(epicId);
+    tellRelayFeeds(taskOfB);
     act(() => {
-      readThrough(
+      acquireCommGraphCloudSubscription(
         taskOfB,
         {},
         (request) => {
           handlers = request.handlers;
           return { close: () => undefined };
         },
-        "host-b",
+        ["host-b"],
       );
     });
     act(() => {
@@ -246,18 +242,18 @@ describe("useCommGraphFeedHealth", () => {
   it("leaves no registry entry for an epic whose graph was never opened, once the hook unmounts", () => {
     // The hook is claim-free (see the module doc) - it registers as an
     // OBSERVER, not a claimant, so it must not strand a registry entry for
-    // every epic a header was ever rendered for. Proof by identity:
-    // feeds fetched after unmount for the same epic id must be a
+    // every epic a header was ever rendered for. Proof by identity: a
+    // manager fetched after unmount for the same epic id must be a
     // DIFFERENT instance, and the original must report itself disposed.
     const epicId = "epic-feed-health-unmount-only";
-    const before = getCommGraphCloudFeeds(taskOf(epicId));
+    const before = getCommGraphCloudSubscriptionManager(taskOf(epicId));
 
     const { unmount } = renderHook(() => useCommGraphFeedHealth(epicId));
     act(() => {
       unmount();
     });
 
-    const after = getCommGraphCloudFeeds(taskOf(epicId));
+    const after = getCommGraphCloudSubscriptionManager(taskOf(epicId));
     expect(after).not.toBe(before);
     expect(before.isDisposed()).toBe(true);
   });

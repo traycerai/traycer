@@ -60,6 +60,20 @@ export class CommGraphCloudRelay {
     this.onChange = onChange;
   }
 
+  setRelayHostIds(hostIds: ReadonlyArray<string>): void {
+    const next = Array.from(new Set(hostIds));
+    if (sameOrderedHostIds(next, this.relayHostIds)) return;
+    this.relayHostIds = next;
+    this.retainVerdictsForListedHosts(next);
+    if (this.relayHostId !== null && next.includes(this.relayHostId)) {
+      this.scheduleReconnectingFailover(this.relayHostId);
+      return;
+    }
+    this.closeCurrent();
+    if (this.attached) this.openNextRelay();
+    this.onChange();
+  }
+
   /**
    * Installs a relay list, its readiness keys and its hosts' feeds as ONE
    * update, with every dial-affecting side effect deferred until all are
@@ -181,27 +195,6 @@ export class CommGraphCloudRelay {
     }
     this.closeCurrent();
     this.openNextRelay();
-  }
-
-  /**
-   * Ends the turn, and asks no other listed host: what this one brought back
-   * holds for each of them. One whose transport identity moves, or that is
-   * listed later, is still asked.
-   */
-  refuse(): void {
-    for (const hostId of this.relayHostIds) {
-      this.rejectedRelayHostIds.add(hostId);
-    }
-    this.relayStatus = "unreachable";
-    this.closeCurrent();
-    this.openNextRelay();
-  }
-
-  /** Forgets every refusal but `unsupported`, and asks if nobody is asked now. */
-  askAgain(): void {
-    this.rejectedRelayHostIds = new Set(this.unsupportedRelayHostIds);
-    this.openNextRelay();
-    this.onChange();
   }
 
   isAttached(): boolean {
@@ -419,7 +412,7 @@ export class CommGraphCloudRelay {
  * next candidate `openNextRelay` picks. Comparing as sets would let a reorder
  * take an early return and never reach the incumbent decision.
  */
-function sameOrderedHostIds(
+export function sameOrderedHostIds(
   left: ReadonlyArray<string>,
   right: ReadonlyArray<string>,
 ): boolean {

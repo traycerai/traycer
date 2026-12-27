@@ -154,12 +154,17 @@ describe("cloud relay failover while the host holds the stream", () => {
         return { wsStreamClient: fake, close: vi.fn() };
       }),
       () => undefined,
-      { dataCommitWindowMs: 0, refusedForAll: false },
+      0,
     );
     try {
-      manager.reconcileRelays(
-        relaysThrough([personComputer("relay-a"), personComputer("relay-b")]),
-      );
+      manager.reconcileRelays({
+        ...relaysThrough([
+          personComputer("relay-a"),
+          personComputer("relay-b"),
+        ]),
+        hostIds: [],
+      });
+      manager.setRelayHostIds(["relay-a", "relay-b"]);
       manager.attach();
       const session = clients.get("relay-a")?.sessions[0];
       if (session === undefined) throw new Error("relay-a was not opened");
