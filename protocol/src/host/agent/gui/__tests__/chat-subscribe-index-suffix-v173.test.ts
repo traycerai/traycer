@@ -96,7 +96,7 @@ const live = [
 describe("chat.subscribe@1.73", () => {
   it("introduces the suffix with 1.72's open and client frames", () => {
     expect(CHAT_SUBSCRIBE_INDEX_SUFFIX_MINOR).toBe(73);
-    expect(line.latestMinor).toBe(74);
+    expect(line.latestMinor).toBe(75);
     expect(line.versions[74].contract).toBe(chatSubscribeV174);
     expect(line.versions[73].contract).toBe(chatSubscribeV173);
     expect(line.versions[72].contract).toBe(chatSubscribeV172);

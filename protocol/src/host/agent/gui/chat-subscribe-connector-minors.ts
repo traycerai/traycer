@@ -103,3 +103,6 @@ export const CHAT_SUBSCRIBE_INDEX_SUFFIX_MINOR = 73;
  * sent no such block.
  */
 export const CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR = 74;
+
+/** Outside activity on both indexes and the reading mark on accepted replies. */
+export const CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR = 75;

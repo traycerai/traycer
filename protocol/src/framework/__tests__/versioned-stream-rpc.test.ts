@@ -162,7 +162,8 @@ describe("validateVersionedStreamRpcRegistry", () => {
     // @1.72 Focused view's own index.
     // @1.73 a bounded index suffix on the snapshot.
     // @1.74 a tool call's post, quiet line, answered message and webhook card.
-    expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(74);
+    // @1.75 outside activity in the index and reading on replies.
+    expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(75);
     // @1.6 added the `viewer` intent on the open request; @1.7 added the
     // `viewer` client frame; @1.8 added the `viewers` server frame.
     expect(hostStreamRpcRegistry["terminal.subscribe"][1].latestMinor).toBe(8);

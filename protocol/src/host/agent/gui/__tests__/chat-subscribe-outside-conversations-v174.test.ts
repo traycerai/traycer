@@ -72,7 +72,7 @@ const stampedBlock = () => toolCallBlock("post-1", STAMPS);
 
 describe("chat.subscribe@1.74: conversations outside Traycer", () => {
   it("is the registered line, over 1.72's open request and 1.71's client frames", () => {
-    expect(line.latestMinor).toBe(74);
+    expect(line.latestMinor).toBe(75);
     expect(line.versions[74].contract).toBe(chatSubscribeV174);
     expect(chatSubscribeV174.openRequestSchema).toBe(
       chatSubscribeV172.openRequestSchema,
