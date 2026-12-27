@@ -175,7 +175,10 @@ export default defineConfig({
   // keeps unrelated GUI tests on their existing fast transform path.
   plugins: [
     vitestRunTemp(),
-    ...compiledAsShipped([REACT_COMPILER_REGRESSION_FILES]),
+    ...compiledAsShipped([
+      REACT_COMPILER_REGRESSION_FILES,
+      /[/\\](?:use-mention-items|new-bot-window|use-cached-providers-list)\.(?:ts|tsx)$/,
+    ]),
     react(),
     // This config is ALSO what the browser regressions serve their fixtures
     // from - every driver in `scripts/*-browser.mjs` spawns vite with
