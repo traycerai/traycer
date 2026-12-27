@@ -7,8 +7,15 @@
  * mounts; the layout is the task's records session, as on any task, and is
  * opened only for a canvas the app draws.
  */
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
-import { useEffect, type ReactNode } from "react";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { useContext, useEffect, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { markerOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
@@ -18,6 +25,7 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { ObjectArtifactTile } from "@/components/epic-canvas/renderers/object-artifact-tile";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
+import { CanvasShareButtonContext } from "@/components/canvas-artifact/canvas-surface-context";
 import { RecordsCanvasLayoutStore } from "@/components/canvas-artifact/records-canvas-layout-store";
 import {
   createIndexLaneRig,
@@ -80,7 +88,22 @@ const mocks = vi.hoisted(() => ({
   layoutStore: null as RecordsCanvasLayoutStore | null,
   tabHostReads: [] as unknown[],
   sessionClient: null as HostClient<HostRpcRegistry> | null,
+  shareOffered: false,
 }));
+
+// Whether the host offers sharing; how it is asked is the Share action's own.
+vi.mock(
+  "@/hooks/epic/use-epic-artifact-share-query",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/epic/use-epic-artifact-share-query")
+    >()),
+    useArtifactShareOffer: () => ({
+      offered: mocks.shareOffered,
+      reason: null,
+    }),
+  }),
+);
 
 vi.mock("@/components/canvas-artifact/canvas-artifact-editor", () => ({
   CanvasArtifactEditor: (props: EditorProps) => {
@@ -91,7 +114,11 @@ vi.mock("@/components/canvas-artifact/canvas-artifact-editor", () => ({
         mocks.editorUnmounts += 1;
       };
     }, []);
-    return <div data-testid="canvas-editor" />;
+    return (
+      <div data-testid="canvas-editor">
+        {useContext(CanvasShareButtonContext)}
+      </div>
+    );
   },
 }));
 vi.mock(
@@ -361,6 +388,7 @@ describe("<ObjectArtifactTile /> with a canvas on a task read through the index 
     mocks.layoutOpens = [];
     mocks.layoutStore = new RecordsCanvasLayoutStore(EPIC_ID, "board");
     mocks.tabHostReads = [];
+    mocks.shareOffered = false;
     resetSessionReads();
     payloads.set(SHA_A, BOARD_A);
     payloads.set(SHA_B, BOARD_B);
@@ -423,6 +451,17 @@ describe("<ObjectArtifactTile /> with a canvas on a task read through the index 
     ).toContain(MARKER_A);
     expect(readsOf(SHA_A)).toHaveLength(1);
     expect(mocks.tabHostReads).toEqual([]);
+  });
+
+  it("hands the canvas's controls the tile's Share button once sharing is offered", async () => {
+    mocks.shareOffered = true;
+    await showBoards();
+
+    expect(
+      within(screen.getByTestId("canvas-editor")).getByRole("button", {
+        name: "Share",
+      }),
+    ).toBeTruthy();
   });
 
   describe("a board shown through a gap", () => {
