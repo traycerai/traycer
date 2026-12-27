@@ -70,6 +70,8 @@ const READERS: Readonly<Record<string, string>> = {
     "that a chat its computer still converts opens no tab",
   "lib/canvas/tile-open/tile-to-save.ts":
     "that a tab opened for one of them is saved without its name",
+  "lib/chats/chat-open-tile-ref.ts":
+    "whose chat a tab shows, to find the public id its tab is matched by",
   "lib/chats/published-chat-session.ts": "that a published copy has none",
   "lib/epic-selectors.ts":
     "a chat's name, time and kind where another task's is drawn, and whether it is archived or still converted",

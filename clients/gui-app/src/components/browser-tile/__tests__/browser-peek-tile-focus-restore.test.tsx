@@ -1,4 +1,11 @@
 import "../../../../__tests__/test-browser-apis";
+import {
+  hostDirectoryEntryModule,
+  hostStreamClientForModule,
+  runnerOpenExternalLinkModule,
+  streamAuthRevalidatorModule,
+  tabHostIdModule,
+} from "@/components/browser-tile/__tests__/browser-peek-tile-module-mocks";
 import { presentLiveFrame } from "./browser-peek-tile-live-frame";
 
 import { getMobileAppPlatform, setMobileAppPlatform } from "@/lib/mobile-app";
@@ -17,13 +24,8 @@ import { renderPeekTile } from "@/components/browser-tile/__tests__/browser-peek
 import {
   clearScreencastOwner,
   FakeStreamClient,
-  hostDirectoryEntryModule,
-  hostStreamClientForModule,
   liveStream as fixtureLiveStream,
   PEEK_NODE,
-  runnerOpenExternalLinkModule,
-  streamAuthRevalidatorModule,
-  tabHostIdModule,
   type FakeStreamSession,
 } from "@/components/browser-tile/__tests__/browser-peek-tile-stream-fixture";
 import { BrowserPeekTile } from "@/components/browser-tile/browser-peek-tile";
