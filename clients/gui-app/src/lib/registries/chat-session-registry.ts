@@ -1155,15 +1155,9 @@ function computerReturnPossible(
         fatal.code !== "UNAUTHORIZED"))
   )
     return false;
-  if (state.connectionStatus !== "closed") return true;
-  // On clients that replay unanswered sends during reconciliation, even a
-  // viewer snapshot could otherwise schedule a send from the prior epoch.
   return (
-    retriedBaseline.get(handle) !== state.transcriptBaselineEpoch &&
-    !Object.values(state.pendingActions).some(
-      (action) =>
-        action.action === "send" || action.action === "editUserMessage",
-    )
+    state.connectionStatus !== "closed" ||
+    retriedBaseline.get(handle) !== state.transcriptBaselineEpoch
   );
 }
 
@@ -1244,7 +1238,7 @@ function reopenClosedOwnerRead(
     return;
   retriedBaseline.set(handle, state.transcriptBaselineEpoch);
   try {
-    state.retryKeepingTranscript();
+    state.retryAfterComputerReturn();
   } catch (cause) {
     appLogger.warn(
       "[chat-session] reopening a returning computer's chat failed",

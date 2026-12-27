@@ -18319,6 +18319,15 @@ describe("<ChatTile />", () => {
     });
     await advanceLegendListTime(0);
     expect(chatHarness.streamCreations()).toBe(2);
+    act(() =>
+      chatHarness.callbacks().onConnectionStatus("open", null, null, null),
+    );
+    await advanceLegendListTime(0);
+    const waiting = screen.getByRole("button", { name: "Send" });
+    fireEvent.click(waiting);
+    expect(chatHarness.sent).toHaveLength(0);
+    expect(waiting.getAttribute("aria-disabled")).toBe("true");
+    expect(screen.getByTestId("chat-composer-reconnecting")).toBeTruthy();
     await content("Computer back", true);
     expect(screen.queryByTestId("chat-composer-reconnecting")).toBeNull();
     const ready = screen.getByRole("button", { name: "Send" });
@@ -18327,6 +18336,23 @@ describe("<ChatTile />", () => {
     expect(screen.getByTestId("composer-editor").textContent).toContain(
       "kept words",
     );
+    expect(chatHarness.sent).toHaveLength(0);
+
+    // A later ordinary reconnect follows the normal transport path.
+    act(() =>
+      chatHarness
+        .callbacks()
+        .onConnectionStatus("reconnecting", null, null, null),
+    );
+    await advanceLegendListTime(0);
+    await content("Another connection", true);
+    expect(chatHarness.streamCreations()).toBe(2);
+    expect(screen.queryByTestId("chat-composer-reconnecting")).toBeNull();
+    expect(
+      screen
+        .getByRole("button", { name: "Send" })
+        .getAttribute("aria-disabled"),
+    ).toBeNull();
     expect(chatHarness.sent).toHaveLength(0);
   });
 
@@ -18406,7 +18432,7 @@ describe("<ChatTile />", () => {
   });
 
   it("waits for another admission on a continuously ready returning computer and stops on a second refusal", async () => {
-    await openChatBeforeComputerLoss(true);
+    const { view } = await openChatBeforeComputerLoss(true);
     const visibility = vi
       .spyOn(document, "visibilityState", "get")
       .mockReturnValue("hidden");
@@ -18429,6 +18455,11 @@ describe("<ChatTile />", () => {
     await advanceLegendListTime(0);
     expect(chatHarness.streamCreations()).toBe(2);
     act(() =>
+      chatHarness.callbacks().onConnectionStatus("open", null, null, null),
+    );
+    await advanceLegendListTime(0);
+    expect(screen.getByTestId("chat-composer-reconnecting")).toBeTruthy();
+    act(() =>
       closeComputerStream(chatHarness.callbacks(), "TEAM_MEMBER_REMOVED"),
     );
     await advanceLegendListTime(0);
@@ -18438,6 +18469,14 @@ describe("<ChatTile />", () => {
     await advanceLegendListTime(0);
     expect(chatHarness.streamCreations()).toBe(2);
     expect(screen.queryByTestId("chat-composer-reconnecting")).toBeNull();
+    view.unmount();
+    renderChatTileWithNode({
+      ...CHAT_ARTIFACT,
+      instanceId: "after-second-refusal",
+      ownerUserId: "owner-1",
+    });
+    await advanceLegendListTime(0);
+    expect(chatHarness.streamCreations()).toBe(2);
   });
 
   it.each(["TEAM_MEMBERSHIP_REQUIRED", "INCOMPATIBLE"] as const)(
@@ -18450,7 +18489,7 @@ describe("<ChatTile />", () => {
     },
   );
 
-  it("does not reopen a returning computer with a dispatched message still awaiting confirmation", async () => {
+  it("reads the returning computer to settle a pending send without replay to a viewer", async () => {
     const { authority, content } = await openChatBeforeComputerLoss(true);
     const owner = __getChatSessionRegistryForTests()
       .listHandles()
@@ -18476,6 +18515,50 @@ describe("<ChatTile />", () => {
       authority.connectComputer(HOST_ID);
     });
     await advanceLegendListTime(0);
+    expect(chatHarness.streamCreations()).toBe(3);
+    await content("Access changed", false);
+    expect(owner.store.getState().pendingActions).toEqual({});
+    expect(chatHarness.sent).toHaveLength(1);
+  });
+
+  it("does not replay a checkpoint or a new press when the returning computer answers viewer", async () => {
+    const { authority, content } = await openChatBeforeComputerLoss(false);
+    const owner = __getChatSessionRegistryForTests()
+      .listHandles()
+      .find((handle) => handle.servingHostId === HOST_ID);
+    if (!owner) throw new Error("missing computer");
+    act(() => {
+      const clientActionId = owner.store
+        .getState()
+        .restoreCheckpoint("checkpoint-1", false);
+      if (clientActionId === null) throw new Error("expected restore");
+      chatHarness.callbacks().onActionAck({
+        kind: "actionAck",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        clientActionId,
+        action: "restoreCheckpoint",
+        status: "accepted",
+        reason: null,
+        code: null,
+        backgroundStopTaskIds: [],
+        token: null,
+      });
+      authority.loseSession(HOST_ID);
+      closeComputerStream(chatHarness.callbacks(), "TEAM_MEMBER_REMOVED");
+    });
+    await advanceLegendListTime(0);
+    act(() => {
+      authority.connectComputer(HOST_ID);
+    });
+    await advanceLegendListTime(0);
+    act(() =>
+      chatHarness.callbacks().onConnectionStatus("open", null, null, null),
+    );
+    await advanceLegendListTime(0);
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await content("Now a viewer", false);
     expect(chatHarness.streamCreations()).toBe(2);
     expect(chatHarness.sent).toHaveLength(1);
   });
