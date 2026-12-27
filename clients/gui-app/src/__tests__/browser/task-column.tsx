@@ -371,7 +371,7 @@ const CHATS = [
 ];
 
 if (PAGE_PARAMS.has("teamPending")) {
-  publishEnvironmentArmScope(null, "pending");
+  publishEnvironmentArmScope(null, "pending", false);
   CHATS.push(
     chatProjection("task-column-checks", {
       title: "Check the release notes",
@@ -617,7 +617,7 @@ export function Column(): ReactNode {
           tree: answeredTree(state.chats.allIds.length > 0, populated),
           ...(populated ? { artifacts: records.artifacts } : {}),
         })),
-      teamDiscovery: (state) => publishEnvironmentArmScope(null, state),
+      teamDiscovery: (state) => publishEnvironmentArmScope(null, state, false),
       answerBots: (answer) =>
         SESSION.store.setState((state) => ({
           chatRecordListAuthoritative:

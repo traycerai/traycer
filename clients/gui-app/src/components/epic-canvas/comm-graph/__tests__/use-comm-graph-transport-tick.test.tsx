@@ -12,11 +12,15 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import { commGraphPlaybackPace } from "@/lib/comm-graph/comm-graph-transport";
-import { useCommGraphTransport } from "@/components/epic-canvas/comm-graph/use-comm-graph-transport";
+import {
+  useCommGraphTransport,
+  type CommGraphHeldRows,
+  type CommGraphTransport,
+} from "@/components/epic-canvas/comm-graph/use-comm-graph-transport";
 import {
   COMM_GRAPH_PLAYBACK_SPEEDS,
   readCommGraphTimelineEpicState,
-  reconcilePrunedCommGraphTimelineRows,
+  returnCommGraphToLive,
   useCommGraphTimelineStore,
 } from "@/stores/epics/comm-graph-timeline-store";
 
@@ -53,6 +57,13 @@ const EVENTS: ReadonlyArray<CommGraphEvent> = Array.from(
   (_unused, index) => event(index + 1),
 );
 
+/** All of them, with none on its way. */
+const WHOLE: CommGraphHeldRows = {
+  events: EVENTS,
+  isWhole: true,
+  isComplete: true,
+};
+
 /** Which row the cursor is on, as a 1-based id, or `null` for live. */
 function cursorId(): number | null {
   const cursor = readCommGraphTimelineEpicState(EPIC).cursor;
@@ -73,7 +84,7 @@ function cycleTo(speed: number): void {
 }
 
 function playAt(speed: number) {
-  const rendered = renderHook(() => useCommGraphTransport(EPIC, EVENTS));
+  const rendered = renderHook(() => useCommGraphTransport(EPIC, WHOLE));
   act(() => {
     cycleTo(speed);
     rendered.result.current.togglePlay();
@@ -203,7 +214,7 @@ function jumps(): number {
 }
 
 function mountTransport() {
-  return renderHook(() => useCommGraphTransport(EPIC, EVENTS));
+  return renderHook(() => useCommGraphTransport(EPIC, WHOLE));
 }
 
 /** Runs `move` once and returns how far it raised the jump count. */
@@ -255,6 +266,24 @@ describe("the comm-graph jump count", () => {
     expect(cursorId()).toBeNull();
   });
 
+  it("stays put on a step that has nowhere known to go", () => {
+    const { result } = renderHook(() =>
+      useCommGraphTransport(EPIC, {
+        events: EVENTS,
+        isWhole: false,
+        isComplete: false,
+      }),
+    );
+    act(() => {
+      // A message that is not among the rows, and may still come.
+      useCommGraphTimelineStore
+        .getState()
+        .setCursor(EPIC, { ...EVENTS[1], timestamp: 2_500, id: 99 });
+    });
+
+    expect(jumpsRaisedBy(() => result.current.stepForward())).toBe(0);
+  });
+
   it("stays put when Live is pressed while live", () => {
     const { result } = mountTransport();
 
@@ -276,16 +305,117 @@ describe("the comm-graph jump count", () => {
     expect(jumps()).toBe(afterPlay);
   });
 
-  it("stays put when the row the position is on is pruned", () => {
+  it("stays put when the graph returns to live by itself", () => {
     const { result } = mountTransport();
     act(() => result.current.seekToEvent(EVENTS[4]));
     const afterSeek = jumps();
 
-    act(() => {
-      reconcilePrunedCommGraphTimelineRows(EPIC, new Set(["host-a:5"]));
-    });
+    act(() => returnCommGraphToLive(EPIC));
 
     expect(cursorId()).toBeNull();
     expect(jumps()).toBe(afterSeek);
+  });
+});
+
+describe("play while more messages are on their way", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    useCommGraphTimelineStore.setState({ stateByEpicId: {} });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    useCommGraphTimelineStore.setState({ stateByEpicId: {} });
+  });
+
+  function mountHeld(initialProps: CommGraphHeldRows) {
+    return renderHook(
+      (rows: CommGraphHeldRows) => useCommGraphTransport(EPIC, rows),
+      { initialProps },
+    );
+  }
+
+  /** `events`, with more that may come after them or between them. */
+  function partial(events: ReadonlyArray<CommGraphEvent>): CommGraphHeldRows {
+    return { events, isWhole: false, isComplete: false };
+  }
+
+  function holdOn(row: CommGraphEvent): void {
+    useCommGraphTimelineStore.getState().setCursor(EPIC, row);
+  }
+
+  function playing(): boolean {
+    return readCommGraphTimelineEpicState(EPIC).playing;
+  }
+
+  it("waits on the last held row, goes to the next one, and goes live once that is all", () => {
+    const { result, rerender } = mountHeld(partial(EVENTS.slice(0, 3)));
+    act(() => {
+      holdOn(EVENTS[2]);
+      result.current.togglePlay();
+    });
+
+    tick(1, 2);
+
+    expect(cursorId()).toBe(3);
+    expect(playing()).toBe(true);
+
+    rerender(partial(EVENTS.slice(0, 4)));
+    tick(1, 2);
+
+    expect(cursorId()).toBe(4);
+    expect(playing()).toBe(true);
+
+    rerender({
+      events: EVENTS.slice(0, 4),
+      isWhole: true,
+      isComplete: true,
+    });
+    tick(1, 1);
+
+    expect(cursorId()).toBeNull();
+    expect(playing()).toBe(false);
+  });
+
+  it("stops a tick of several rows on the last held one", () => {
+    expect(commGraphPlaybackPace(FASTEST).rowsPerTick).toBeGreaterThan(2);
+    const { result } = mountHeld(partial(EVENTS));
+    act(() => {
+      cycleTo(FASTEST);
+      holdOn(EVENTS[9]);
+      result.current.togglePlay();
+    });
+
+    tick(FASTEST, 1);
+
+    expect(cursorId()).toBe(12);
+    expect(playing()).toBe(true);
+  });
+
+  it.each([
+    {
+      move: "a seek to the newest row",
+      rows: partial(EVENTS),
+      go: (transport: CommGraphTransport) => transport.seekToEvent(EVENTS[11]),
+    },
+    {
+      move: "a step off the newest end",
+      rows: { events: EVENTS, isWhole: true, isComplete: false },
+      go: (transport: CommGraphTransport) => transport.stepForward(),
+    },
+  ])("ends with $move, which goes live", ({ rows, go }) => {
+    const { result } = mountHeld(rows);
+    act(() => {
+      holdOn(EVENTS[10]);
+      result.current.togglePlay();
+    });
+    act(() => go(result.current));
+    expect(cursorId()).toBeNull();
+
+    tick(1, 1);
+
+    expect(playing()).toBe(false);
+    expect(cursorId()).toBeNull();
   });
 });
