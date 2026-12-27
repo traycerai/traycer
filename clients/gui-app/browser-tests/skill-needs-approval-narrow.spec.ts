@@ -154,7 +154,10 @@ for (const width of [440, 640, 760, 900] as const) {
   }) => {
     const table = await openTable(page, width);
 
-    await expectWhole(authorIn(rowOf(table, "format-rules"), "acme/kit"));
+    // The element around the words, which would cut them.
+    await expectWhole(
+      authorIn(rowOf(table, "format-rules"), "acme/kit").locator("xpath=.."),
+    );
   });
 }
 

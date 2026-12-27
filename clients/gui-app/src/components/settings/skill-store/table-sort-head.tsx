@@ -16,6 +16,8 @@ export function TableSortHead<Column extends string>(props: {
   readonly onSort: (column: Column) => void;
   /** Where in its column it stands, as the values under it. */
   readonly align: "start" | "end";
+  /** Where the heads stand over no columns (`TableColumns`), one that is not shown still names its cells for a screen reader. */
+  readonly shownNarrow: boolean;
   readonly className: string;
 }): ReactNode {
   const { column, sort, words } = props;
@@ -31,9 +33,12 @@ export function TableSortHead<Column extends string>(props: {
     <div
       role="columnheader"
       aria-sort={sorted ? direction : "none"}
+      // Its button, which has the name, is off the screen then and off the screen reader.
+      aria-label={props.shownNarrow ? undefined : props.label}
       className={cn(
         "flex min-w-0 items-center",
-        props.align === "end" && "justify-end",
+        props.align === "end" && "justify-end @max-xl/skills:ms-auto",
+        !props.shownNarrow && "@max-xl/skills:sr-only",
         props.className,
       )}
     >
@@ -50,11 +55,12 @@ export function TableSortHead<Column extends string>(props: {
           variant="muted"
           size="xs"
           // Its box hangs over the edge, border included, so the name stands on it.
-          className={
+          className={cn(
             props.align === "end"
               ? "-me-[calc(--spacing(2)+1px)]"
-              : "-ms-[calc(--spacing(2)+1px)]"
-          }
+              : "-ms-[calc(--spacing(2)+1px)]",
+            !props.shownNarrow && "@max-xl/skills:hidden",
+          )}
           onClick={() => props.onSort(column)}
         >
           {props.label}

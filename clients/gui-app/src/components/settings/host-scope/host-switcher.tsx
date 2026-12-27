@@ -224,7 +224,7 @@ const HOST_SWITCHER_SURFACES: Record<
   },
   toolbar: {
     trigger:
-      "h-8 rounded-md border border-border bg-background px-2.5 py-0 hover:bg-foreground/5 dark:border-input dark:bg-input/30 dark:hover:bg-input/50",
+      "h-7 rounded-md border border-border bg-background px-2.5 py-0 hover:bg-foreground/5 dark:border-input dark:bg-input/30 dark:hover:bg-input/50",
     list: "",
     sideOffsetPx: 4,
   },

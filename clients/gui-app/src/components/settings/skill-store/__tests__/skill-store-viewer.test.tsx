@@ -279,7 +279,7 @@ describe("the Skills page for a viewer of the team", () => {
     await expectLocked(
       user,
       within(dialog).getByRole("button", { name: "Restore" }),
-      ADMINS_ONLY,
+      VIEWER_LOCK,
     );
 
     expect(shell.writes()).toEqual([]);
