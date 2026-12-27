@@ -825,7 +825,6 @@ type ChatWindowedSnapshotFrame = Parameters<
 >[0];
 
 interface SnapshotProof {
-  readonly resume: ChatSessionState["pendingResume"];
   readonly chat: Pick<OpenChat, "id" | "hostId" | "userId">;
   readonly access: ChatAccess;
   readonly connectionEpoch: number;
@@ -5693,25 +5692,24 @@ function buildChatSessionStore(
     extra: Partial<ChatSessionState> | null,
     state: ChatSessionState,
   ) => {
-    // A snapshot received before a resume can finish hydrating afterwards.
-    const status =
-      proof?.resume === state.pendingResume ? { pendingResume: undefined } : {};
-    if (!returningComputer) return { mayReplay: true, status };
+    if (!returningComputer) return { mayReplay: true, status: {} };
     const fresh = proof?.connectionEpoch === connectionEpoch;
     const releaseOpen = fresh && heldOpenEpoch === connectionEpoch;
+    const verdict = (extra?.accessVerdict ?? state.accessVerdict).kind;
     const mayReplay =
       fresh &&
       proof.access.canAct &&
       (extra?.accessVerdictEpoch ?? state.accessVerdictEpoch) ===
         connectionEpoch &&
-      (extra?.accessVerdict ?? state.accessVerdict).kind === "allowed";
-    if (releaseOpen) heldOpenEpoch = null;
+      verdict === "allowed";
+    if (releaseOpen) {
+      appLogger.debug("[waiting-send] fresh access answer", { verdict });
+      heldOpenEpoch = null;
+    }
     if (mayReplay) returningComputer = false;
     return {
       mayReplay,
-      status: releaseOpen
-        ? { ...status, connectionStatus: "open" as const }
-        : status,
+      status: releaseOpen ? { connectionStatus: "open" as const } : {},
     };
   };
   const poolSessionId = options.poolRead === undefined ? null : uuidv4();
@@ -6254,6 +6252,7 @@ function buildChatSessionStore(
       // Keep a frame discarded by a closing stream out of snapshot reconciliation.
       const controller = pending.withdrawal;
       if (!submissionIsCurrent()) return null;
+      appLogger.debug("[waiting-send] released to writer", {});
       client.sendAction(
         withHostWithdrawal(
           guardHostDispatch(
@@ -6264,6 +6263,7 @@ function buildChatSessionStore(
         ),
       );
       const commit = () => {
+        appLogger.debug("[waiting-send] first write handed off", {});
         publishPending();
         dispatched();
       };
@@ -8051,6 +8051,7 @@ function buildChatSessionStore(
       readonly accountContext: AccountContext;
       readonly sentFromHostId: string | null;
       readonly worktreeIntent: WorktreeIntent | null;
+      readonly originalSentAt: number;
       /** Sent again from its "Not sent" copy. */
       readonly resent: boolean;
     }
@@ -8088,7 +8089,8 @@ function buildChatSessionStore(
       const placement = snapshotCurrent
         ? sendPlacement(placementState)
         : "transcript";
-      const sentAt = Date.now();
+      // Keep the row in typed order. The retry deadline starts at this press.
+      const sentAt = input.originalSentAt;
       const rendersAsPendingUserMessage = placement === "transcript";
       if (!snapshotCurrent) {
         set({
@@ -8180,7 +8182,7 @@ function buildChatSessionStore(
           // document. A retry rebuilt from the restore document delivered
           // the prompt with the annotation screenshot silently missing.
           wireContent: frame.content,
-          submittedAt: input.submittedAt ?? sentAt,
+          submittedAt: input.submittedAt ?? Date.now(),
           afterMessageId: placementState.messages.at(-1)?.messageId,
           createdAt: sentAt,
         },
@@ -8300,6 +8302,7 @@ function buildChatSessionStore(
       const message = readUnsentMessage(messageId);
       if (message === null) return false;
       const sent = dispatchMessage({
+        originalSentAt: message.sentAt,
         clientActionId: message.unconfirmedActionId ?? uuidv4(),
         messageId,
         content,
@@ -14873,7 +14876,6 @@ function buildChatSessionStore(
         chat: snapshot.chat,
         access: snapshot.access,
         connectionEpoch,
-        resume: get().pendingResume,
       };
     }
 
@@ -14890,7 +14892,6 @@ function buildChatSessionStore(
         chat,
         access,
         connectionEpoch,
-        resume: get().pendingResume,
       };
       if (!windowedLine) {
         // The legacy line's `messages` IS the transcript, so the scan is the
@@ -18749,6 +18750,8 @@ function buildChatSessionStore(
           // until an authoritative post-reconnect snapshot arrives.
           bumpConnectionEpoch();
         }
+        if (status === "open")
+          appLogger.debug("[waiting-send] chat stream open", { continuity });
         const visibleStatus = computerConnectionStatus(status, get());
         let requested = false;
         const requestResumeSnapshot = () => {
@@ -18759,9 +18762,10 @@ function buildChatSessionStore(
           )
             return;
           requested = true;
-          if (windowedLine)
-            requestResnapshotOnceForEpoch(get().transcriptWindow.epoch);
-          else get().retryKeepingTranscript();
+          // A resumed stream can still deliver a pre-cut snapshot. Only a
+          // new subscription fences off that inbound gap on existing hosts.
+          appLogger.debug("[waiting-send] requesting fresh subscription", {});
+          get().retryAfterComputerReturn();
         };
         const resetHistoryRetry =
           status === "open" ? null : { retryingHistoryFromRevision: null };
@@ -18873,7 +18877,7 @@ function buildChatSessionStore(
           return {
             connectionStatus: visibleStatus,
             pendingResume:
-              continuity === "continued"
+              continuity === "continued" && !returningComputer
                 ? requestResumeSnapshot
                 : retainedResume,
             ...resetHistoryRetry,
@@ -19277,6 +19281,7 @@ function buildChatSessionStore(
       closeStreamClient();
       clearBufferedDeltas();
       set({
+        pendingResume: undefined,
         connectionStatus: "connecting",
         steerProtocolSupported: false,
         draftBlobBridgeSupported: false,
@@ -19781,6 +19786,7 @@ function buildChatSessionStore(
         const putBackStaging = staging.consume(clientActionId);
         const sent = dispatchMessage({
           ...input,
+          originalSentAt: Date.now(),
           restoreStaging: putBackStaging,
           clientActionId,
           messageId,

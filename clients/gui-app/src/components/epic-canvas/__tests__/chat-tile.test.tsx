@@ -1675,6 +1675,7 @@ import {
 import { parseTileRef } from "@/stores/epics/canvas/tile-schema";
 import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
 import {
+  hostDispatchIsCurrent,
   hostWithdrawal,
   noteHostHandoff,
 } from "@traycer/protocol/host-transport/dispatch-lifetime";
@@ -18498,6 +18499,7 @@ describe("<ChatTile />", () => {
     );
     await advanceLegendListTime(0);
     expect(chatHarness.resnapshotRequests()).toBe(requests);
+    expect(chatHarness.streamCreations()).toBe(1);
     expect(screen.getByTestId("composer-editor").textContent).toContain(
       "kept words",
     );
@@ -18544,58 +18546,78 @@ describe("<ChatTile />", () => {
     },
   );
 
-  it.each(["replacement", "same stream"] as const)(
-    "waits for fresh access after continued on the %s",
-    async (route) => {
-      const { content, snapshot } = await parkOnComputer("held");
+  it.each(["before the effect", "during replacement"] as const)(
+    "ignores the resumed stream's old snapshot %s and waits for fresh access after continued",
+    async (when) => {
+      const { snapshot } = await parkOnComputer("held");
       await advanceLegendListTime(3_001);
       const line = screen.getByTestId("chat-composer-reconnecting");
-      const requests = chatHarness.resnapshotRequests();
-      act(() =>
-        chatHarness
-          .callbacks()
-          .onConnectionStatus("open", null, null, "continued"),
-      );
+      const old = chatHarness.callbacks();
+      const stale = poolWindowedSnapshot({
+        ownerUserId: "owner-1",
+        messageText: "Old answer",
+        canAct: true,
+      });
+      act(() => {
+        old.onConnectionStatus("open", null, null, "continued");
+        if (when === "before the effect") old.onWindowedSnapshot(stale);
+      });
       await advanceLegendListTime(0);
       expect(sentMessages()).toHaveLength(0);
-      expect(screen.getByText("Sends when reconnected")).toBeTruthy();
-      expect(screen.getByTestId("chat-composer-reconnecting")).toBe(line);
-      expect(chatHarness.resnapshotRequests()).toBe(requests + 1);
-      if (route === "replacement") {
+      expect(chatHarness.streamCreations()).toBe(2);
+      const fresh = chatHarness.callbacks();
+      act(() => {
+        old.onWindowedSnapshot(stale);
+        closeComputerStream(old, "TEAM_MEMBER_REMOVED");
+        fresh.onConnectionStatus("open", null, null, null);
+      });
+      await advanceLegendListTime(0);
+      if (when === "during replacement") {
+        act(() => fresh.onConnectionStatus("reconnecting", null, null, "held"));
+        await advanceLegendListTime(0);
+        act(() => fresh.onConnectionStatus("open", null, null, "continued"));
         await advanceLegendListTime(30_001);
-        expect(sentMessages()).toHaveLength(0);
-        expect(screen.getByText("Sends when reconnected")).toBeTruthy();
-        expect(screen.getByTestId("chat-composer-reconnecting")).toBe(line);
-        expect(screen.queryByText(missingReceipt)).toBeNull();
-        await replaceAfterRefusal();
-        expect(sentMessages()).toHaveLength(0);
-        await content("Fresh computer answer", true);
-      } else {
-        act(() =>
-          chatHarness
-            .callbacks()
-            .onConnectionStatus("reconnecting", null, null, "held"),
-        );
-        await advanceLegendListTime(0);
-        act(() =>
-          chatHarness
-            .callbacks()
-            .onConnectionStatus("open", null, null, "continued"),
-        );
-        await advanceLegendListTime(0);
-        expect(screen.getByTestId("chat-composer-reconnecting")).toBe(line);
-        expect(chatHarness.resnapshotRequests()).toBe(requests + 1);
-        expect(sentMessages()).toHaveLength(0);
-        snapshot("Fresh computer answer", true);
-        await advanceLegendListTime(0);
       }
+      expect(chatHarness.streamCreations()).toBe(2);
+      expect(screen.getByTestId("chat-composer-reconnecting")).toBe(line);
+      expect(sentMessages()).toHaveLength(0);
+      expect(screen.getByText("Sends when reconnected")).toBeTruthy();
+      expect(screen.queryByText(missingReceipt)).toBeNull();
+      snapshot("Fresh computer answer", true);
+      await advanceLegendListTime(0);
       expect(sentMessages()).toHaveLength(1);
       expect(screen.queryByText(missingReceipt)).toBeNull();
       expect(screen.queryByText("Sends when reconnected")).toBeNull();
     },
   );
 
-  it.each(["closed", "queued", "written"] as const)(
+  it("retries a closed unanswered subscription after continued when the computer returns", async () => {
+    const { content } = await parkOnComputer("held");
+    act(() =>
+      chatHarness
+        .callbacks()
+        .onConnectionStatus("open", null, null, "continued"),
+    );
+    await advanceLegendListTime(0);
+    expect(chatHarness.streamCreations()).toBe(2);
+    act(() =>
+      chatHarness.callbacks().onConnectionStatus("open", null, null, null),
+    );
+    await advanceLegendListTime(30_001);
+    expect(sentMessages()).toHaveLength(0);
+    expect(screen.getByText("Sends when reconnected")).toBeTruthy();
+    act(() =>
+      closeComputerStream(chatHarness.callbacks(), "TEAM_MEMBER_REMOVED"),
+    );
+    await advanceLegendListTime(0);
+    act(() => appHostDoorObserver(HOST_ID).admitted()());
+    await advanceLegendListTime(0);
+    expect(chatHarness.streamCreations()).toBe(3);
+    await content("Fresh after retry", true);
+    expect(sentMessages()).toHaveLength(1);
+  });
+
+  it.each(["closed", "queued", "written", "updating"] as const)(
     "settles the first waiting write after a late refusal (%s)",
     async (stage) => {
       const { content } = await parkOnComputer(null);
@@ -18621,6 +18643,34 @@ describe("<ChatTile />", () => {
       await content("First answer", true);
       expect(queued).toHaveBeenCalledTimes(stage === "closed" ? 0 : 1);
       expect(screen.getByText("Sends when reconnected")).toBeTruthy();
+      if (stage === "updating") {
+        action.mockRestore();
+        const callbacks = chatHarness.callbacks();
+        const change = {
+          kind: "accessPublicationChanged" as const,
+          hasBinaryPayload: false as const,
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          publication: { kind: "published" as const },
+        };
+        act(() => {
+          callbacks.onAccessPublicationChanged({
+            ...change,
+            chatRole: { kind: "historical", historical: { state: "updating" } },
+            accessVerdict: { kind: "refused", code: "updating" },
+          });
+          expect(hostDispatchIsCurrent(queued.mock.calls[0][0])).toBe(false);
+          callbacks.onAccessPublicationChanged({
+            ...change,
+            chatRole: { kind: "bot" },
+            accessVerdict: { kind: "allowed" },
+          });
+        });
+        await advanceLegendListTime(0);
+        expect(sentMessages()).toHaveLength(1);
+        expect(screen.queryByText(missingReceipt)).toBeNull();
+        return;
+      }
       if (stage === "written") {
         const signal = hostWithdrawal(queued.mock.calls[0][0]);
         if (!signal) throw new Error("Expected a withdrawable send");

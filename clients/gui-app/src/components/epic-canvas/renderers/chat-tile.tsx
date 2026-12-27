@@ -8323,37 +8323,37 @@ function useChatTileSessionViewModel(
     state.connectionStatus !== "open" &&
     (state.fatalClose?.code === "TEAM_MEMBER_REMOVED" ||
       (state.fatalClose === null && state.awaitingComputerAccess));
-  const captureConnection = canHoldHere && waitingForChatConnection(state);
+
   const stopDisabled =
     turnStopBusy || !canAct || connectionAccessVerdict.kind === "pending";
 
   // A retry hides its saved offer while pending. The offer still holds its
   // place until the host accepts the retry or the person withdraws it.
-  const earlierSaved = useUnsentMessageStore(
-    (saved) =>
-      reconnectingQueue &&
-      Object.values(saved.messages).some(
-        (message) =>
-          message.userId === handle.userId &&
-          message.epicId === currentEpicId &&
-          message.chatId === node.id &&
-          !message.spoken &&
-          message.reason === null &&
-          !parkedEvictedSends?.some(
-            ({ row }) => row.messageId === message.messageId,
-          ),
-      ),
+  const earlierSaved = useUnsentMessageStore((saved) =>
+    Object.values(saved.messages).some(
+      (message) =>
+        message.userId === handle.userId &&
+        message.epicId === currentEpicId &&
+        message.chatId === node.id &&
+        !message.spoken &&
+        !parkedEvictedSends?.some(
+          ({ row }) => row.messageId === message.messageId,
+        ),
+    ),
   );
-  const earlierPending =
-    reconnectingQueue &&
-    Object.values(state.pendingActions).some(
-      (action) =>
-        action.action === "send" &&
-        !action.spoken &&
-        action.restore !== null &&
-        !action.messageConfirmedByHost,
-    );
+  const earlierPending = Object.values(state.pendingActions).some(
+    (action) =>
+      action.action === "send" &&
+      (reconnectingQueue ||
+        action.resent === true ||
+        unconfirmedIds.has(action.clientActionId)) &&
+      !action.spoken &&
+      action.restore !== null &&
+      !action.messageConfirmedByHost,
+  );
   const waitingForEarlier = earlierPending || earlierSaved;
+  const captureConnection =
+    canHoldHere && (waitingForEarlier || waitingForChatConnection(state));
   const showOrder =
     state.connectionStatus === "open" &&
     connectionAccessVerdict.kind === "allowed" &&
@@ -8378,6 +8378,7 @@ function useChatTileSessionViewModel(
         afterEarlier:
           showOrder &&
           (waitingForEarlier ||
+            send.turn?.active() === false ||
             send !== firstWaiting ||
             evictedSend.awaitingAck),
         edit: () => withdraw(true),
@@ -8409,12 +8410,13 @@ function useChatTileSessionViewModel(
         liveState.connectionStatus !== "open"
       )
         return false;
-      if (evictedSend?.maySubmit(input, userId) === false) return false;
+      if (evictedSend === null) return submitLiveMessage(input, null, null);
+      if (!evictedSend.maySubmit(input, userId)) return false;
       if (
-        evictedSend !== null &&
-        (reconnectingQueue ||
-          evictedSend.awaitingAck ||
-          (!evictedSend.parks && waitingForChatConnection(liveState)))
+        reconnectingQueue ||
+        evictedSend.awaitingAck ||
+        (!evictedSend.parks &&
+          (waitingForEarlier || waitingForChatConnection(liveState)))
       ) {
         if (
           !canHoldHere ||
@@ -8429,7 +8431,7 @@ function useChatTileSessionViewModel(
           handle,
         );
       }
-      if (evictedSend?.parks === true) {
+      if (evictedSend.parks) {
         return evictedSend.park(input, {
           type: "user",
           userId,
@@ -8443,6 +8445,7 @@ function useChatTileSessionViewModel(
       handle,
       personWriteBlockedNow,
       reconnectingQueue,
+      waitingForEarlier,
       submitLiveMessage,
     ],
   );
@@ -8578,12 +8581,14 @@ function useChatTileSessionViewModel(
             props.restingSandbox !== undefined ||
             evictedSend?.parks === true ||
             evictedSend?.awaitingAck === true ||
-            (canHoldHere && waitingForChatConnection(live)));
+            (canHoldHere &&
+              (waitingForEarlier || waitingForChatConnection(live))));
       return held ? null : supplyChatFiles(content, press);
     },
     [
       activeEditingQueueItemId,
       canHoldHere,
+      waitingForEarlier,
       evictedSend?.parks,
       evictedSend?.awaitingAck,
       handle.store,

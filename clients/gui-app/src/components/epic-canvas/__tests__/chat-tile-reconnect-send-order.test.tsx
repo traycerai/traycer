@@ -1,4 +1,5 @@
 import "./chat-tile-evicted-send-stubs";
+import { useUnsentMessageStore } from "@/stores/chats/unsent-message-store";
 import {
   act,
   screen,
@@ -80,13 +81,17 @@ function otherWindow() {
   return { other, open };
 }
 
+function rowFor(text: string): HTMLElement {
+  const row = screen.getByText(text).closest<HTMLElement>("[data-row-key]");
+  if (!row) throw new Error("missing message row");
+  return row;
+}
+
 function expectTypedOrder() {
-  expect(
-    screen
-      .getByText(FIRST_TEXT)
-      .compareDocumentPosition(screen.getByText(SECOND_TEXT)) &
-      Node.DOCUMENT_POSITION_FOLLOWING,
-  ).toBeTruthy();
+  // LegendList reuses absolutely positioned cells in a different DOM order.
+  const top = (text: string) =>
+    Number.parseFloat(rowFor(text).parentElement?.style.top ?? "");
+  expect(top(FIRST_TEXT)).toBeLessThan(top(SECOND_TEXT));
 }
 
 it.each(
@@ -138,25 +143,20 @@ it.each(
     if (sibling) {
       await settleLegendList();
       expect(later()).toEqual([]);
+      expect(screen.getByText("Sends after the message above.")).toBeTruthy();
       act(() => sibling.open());
     }
     await settleLegendList();
     expect(later()).toEqual([]);
     expect(screen.getByText("Sends after the message above.")).toBeTruthy();
     expectTypedOrder();
-    const waiting = screen
-      .getByText(SECOND_TEXT)
-      .closest<HTMLElement>("[data-row-key]");
-    if (!waiting) throw new Error("missing waiting message");
+    const waiting = rowFor(SECOND_TEXT);
     for (const name of ["Edit", "Remove"])
       expect(within(waiting).getByRole("button", { name })).toHaveProperty(
         "disabled",
         false,
       );
-    const row = screen
-      .getByText(FIRST_TEXT)
-      .closest<HTMLElement>("[data-row-key]");
-    if (!row) throw new Error("missing first row");
+    const row = rowFor(FIRST_TEXT);
     if (decision === "snapshot") {
       snapshotMessages.push(asSnapshotMessage(first));
       reopen();
@@ -189,10 +189,103 @@ it.each(
     await waitFor(() => expect(later()).toHaveLength(1));
     if (decision === "snapshot" || decision === "Send again") {
       await settleLegendList();
-      expectTypedOrder();
+      if (decision === "snapshot") expectTypedOrder();
+      else {
+        const queued = screen.getByTestId("queued-message-row");
+        expect(within(queued).getByText(SECOND_TEXT)).toBeTruthy();
+        expect(
+          rowFor(FIRST_TEXT).compareDocumentPosition(queued) &
+            Node.DOCUMENT_POSITION_FOLLOWING,
+        ).toBeTruthy();
+      }
     }
     expect(later().map((frame) => textInContent(frame.content))).toEqual([
       SECOND_TEXT,
     ]);
   },
 );
+
+it.each(["reconnected", "fresh tile", "refused retry"] as const)(
+  "holds Enter behind an earlier unresolved message (%s)",
+  async (mode) => {
+    if (mode === "fresh tile") {
+      const sibling = otherWindow();
+      sibling.open();
+      sibling.other.handle.dispose();
+      await useUnsentMessageStore.persist.rehydrate();
+    }
+    await mountOnItsHost(
+      ADMITTED_SAVED_CREATOR_ACCESS,
+      TEAM_CREATOR_CHAT_SOURCE,
+    );
+    const stream = streams[0];
+    if (mode !== "fresh tile") {
+      putInComposer(FIRST_TEXT);
+      clickSend();
+      await waitFor(() => expect(sendFramesOf(stream)).toHaveLength(1));
+      act(() =>
+        stream.callbacks.onConnectionStatus("reconnecting", null, null, null),
+      );
+      openStream(
+        stream,
+        ADMITTED_SAVED_CREATOR_ACCESS,
+        undefined,
+        TEAM_ENVIRONMENT_OWNER_ID,
+      );
+    }
+    await screen.findByText("Couldn't check whether this was sent.");
+    const later = () =>
+      sendFramesOf(stream).filter(
+        (frame) => textInContent(frame.content) === SECOND_TEXT,
+      );
+    putInComposer(SECOND_TEXT);
+    fireEvent.keyDown(screen.getByTestId("composer-editor"), { key: "Enter" });
+    await settleLegendList();
+    expect(later()).toEqual([]);
+    expect(screen.getByText("Sends after the message above.")).toBeTruthy();
+    expectTypedOrder();
+    const earlier = rowFor(FIRST_TEXT);
+    if (mode === "refused retry") {
+      fireEvent.click(
+        within(earlier).getByRole("button", { name: "Send again" }),
+      );
+      await waitFor(() => expect(sendFramesOf(stream)).toHaveLength(2));
+      act(() =>
+        stream.callbacks.onActionAck({
+          ...CHAT_ADDRESS,
+          kind: "actionAck",
+          hasBinaryPayload: false,
+          clientActionId: sendFramesOf(stream)[1].clientActionId,
+          action: "send",
+          status: "rejected",
+          reason: "The chat refused this message.",
+          code: null,
+          backgroundStopTaskIds: [],
+          token: null,
+        }),
+      );
+      await settleLegendList();
+      expect(later()).toEqual([]);
+      expectTypedOrder();
+    }
+    const current = rowFor(FIRST_TEXT);
+    fireEvent.click(
+      within(current).getByRole("button", {
+        name: mode === "refused retry" ? "Delete unsent message" : "Remove",
+      }),
+    );
+    await waitFor(() => expect(later()).toHaveLength(1));
+  },
+);
+
+it("keeps consecutive healthy sends live without waiting for the first receipt", async () => {
+  await mountOnItsHost(ADMITTED_SAVED_CREATOR_ACCESS, TEAM_CREATOR_CHAT_SOURCE);
+  for (const text of [FIRST_TEXT, SECOND_TEXT]) {
+    putInComposer(text);
+    fireEvent.keyDown(screen.getByTestId("composer-editor"), { key: "Enter" });
+    await settleLegendList();
+  }
+  expect(
+    sendFramesOf(streams[0]).map((frame) => textInContent(frame.content)),
+  ).toEqual([FIRST_TEXT, SECOND_TEXT]);
+});

@@ -49,6 +49,7 @@ import {
 } from "./reconnect-send-order";
 import {
   chatSendSettled,
+  connectionChatAccessVerdict,
   chatSendConfirmed,
   type ChatSessionStoreHandle,
   type ChatSessionState,
@@ -706,6 +707,7 @@ export function useEvictedChatSend(input: {
         const live = session.getState();
         if (
           live.connectionStatus !== "open" ||
+          connectionChatAccessVerdict(live).kind !== "allowed" ||
           live.pendingResume !== undefined
         )
           finish();

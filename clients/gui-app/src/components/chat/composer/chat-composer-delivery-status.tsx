@@ -30,6 +30,8 @@ export function ChatReconnectClock(props: {
     !props.hideReconnecting;
   const [notice, setNotice] = useState<string | null>(null);
   if (!active && notice !== null) setNotice(null);
+  if (active && notice === null && (uncertain || stages.sendingPausedForAccess))
+    setNotice(CHAT_STREAM_RECONNECTING_COPY);
   useEffect(() => {
     if (!active) return;
     const show = setTimeout(
