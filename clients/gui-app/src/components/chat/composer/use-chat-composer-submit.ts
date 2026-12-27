@@ -646,8 +646,8 @@ export function useChatComposerSubmit(
   const handover = useDraftHandover(
     draftAddress,
     onSubmitMessage,
-    targetHostId,
     draftStored && queueEditTargetId === null,
+    { hostId: targetHostId, blocked: gate !== null, toolbarStore },
   );
   const { attempt, busy } = handover;
 

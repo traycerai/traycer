@@ -1707,6 +1707,7 @@ import {
 } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import * as sessionConnectivity from "@/lib/host/session-connectivity";
 import * as hostConnectionRegistry from "@traycer-clients/shared/host-client/host-connection-registry";
+import * as landingSends from "@/lib/persist/landing-sends-port";
 import * as chatPrewarmHandoff from "@/components/epic-canvas/chat-prewarm-handoff";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
@@ -11434,6 +11435,122 @@ describe("<ChatTile />", () => {
     expect(workspaceRpcTestState.writtenRunSettings).toEqual([]);
     expect((await sendDraft()).profileId).toBeNull();
   });
+
+  function refuseFirstDesktopTake() {
+    vi.spyOn(landingSends, "desktopLandingSends").mockReturnValue(true);
+    const track = vi
+      .spyOn(landingSends, "trackDesktopChatDraftSend")
+      .mockReturnValueOnce(false)
+      .mockReturnValue(true);
+    const send = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Send",
+    });
+    fireEvent.click(send);
+    expect(track).toHaveBeenCalledTimes(1);
+    expect(send.getAttribute("aria-busy")).toBe("true");
+
+    return track;
+  }
+
+  it("retries a desktop send with the saved account when the toolbar changes to Local", async () => {
+    installSignedOutCodexAccounts();
+    const settings = { ...QUEUED_SETTINGS, profileId: "profile-work" };
+    await openHydratedChat({ ...BLANK_CHAT, settings });
+    expect(getFocusedComposerControls()?.catalogSelection.profileId).toBe(
+      "profile-work",
+    );
+    refuseFirstDesktopTake();
+    await pickSignedOutLocalCodexAccount();
+    expect(getFocusedComposerControls()?.catalogSelection.profileId).toBeNull();
+    expect(
+      chatHarness.sent.filter((frame) => frame.kind === "send"),
+    ).toHaveLength(0);
+    await advanceLegendListTime(250);
+    const sends = chatHarness.sent.filter((frame) => frame.kind === "send");
+    expect(sends).toHaveLength(1);
+    expect(sends[0].settings.profileId).toBe("profile-work");
+  });
+
+  it.each(["renewed check", "another default", "local sign-in"] as const)(
+    "keeps the draft instead of retrying a desktop send after %s",
+    async (change) => {
+      const local = signedInTerminalCodex();
+      if (change === "renewed check") {
+        installResolvedToolbarCatalog();
+        composerProvidersTestState.providers = [local];
+      } else {
+        installSignedOutCodexAccounts();
+      }
+      await openHydratedChat(BLANK_CHAT);
+      const profile = () =>
+        getFocusedComposerControls()?.catalogSelection.profileId;
+      expect(profile()).toBe(
+        change === "renewed check" ? null : "profile-work",
+      );
+
+      const track = refuseFirstDesktopTake();
+      act(() => {
+        if (change === "renewed check") {
+          composerProvidersTestState.publish([
+            {
+              ...local,
+              authPending: true,
+              auth: { ...local.auth, status: "unknown" },
+              profiles: local.profiles.map((item) => ({
+                ...item,
+                auth: { ...item.auth, status: "unknown" as const },
+              })),
+            },
+          ]);
+        } else if (change === "another default") {
+          composerProvidersTestState.publish([
+            signedOutTerminalProvider("codex", [
+              "profile-home",
+              "profile-work",
+              "profile-team",
+              "profile-lab",
+            ]),
+          ]);
+        } else {
+          composerProvidersTestState.publish([local]);
+        }
+      });
+      await advanceLegendListTime(0);
+      const profileId = change === "another default" ? "profile-home" : null;
+      expect(profile()).toBe(profileId);
+      if (change === "renewed check")
+        expect(
+          screen
+            .getByRole("button", { name: "Send" })
+            .getAttribute("aria-disabled"),
+        ).toBe("true");
+      await advanceLegendListTime(250);
+      expect(
+        chatHarness.sent.filter((frame) => frame.kind === "send"),
+      ).toHaveLength(0);
+      expect(screen.queryByText("Sends when reconnected")).toBeNull();
+      expect(screen.queryByText("Sends after the message above.")).toBeNull();
+      expect(track).toHaveBeenCalledTimes(1);
+      expect(
+        useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+          ?.content,
+      ).toEqual(PENDING_DRAFT_CONTENT);
+      if (change === "renewed check") {
+        act(() => composerProvidersTestState.publish([local]));
+      }
+      await advanceLegendListTime(2000);
+      expect(
+        chatHarness.sent.filter((frame) => frame.kind === "send"),
+      ).toHaveLength(0);
+      expect(await sendDraft()).toMatchObject({
+        harnessId: "codex",
+        profileId,
+      });
+      expect(
+        chatHarness.sent.filter((frame) => frame.kind === "send"),
+      ).toHaveLength(1);
+    },
+  );
 
   it("keeps a mobile blank-chat draft when held image prep retries across a default-account change", async () => {
     installSignedOutCodexAccounts();

@@ -1,5 +1,10 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { useWritePress, writePressEnded } from "@/hooks/use-write-press";
+import {
+  submitAccountChangedOnHost,
+  type ComposerSubmitAccount,
+} from "@/lib/composer/composer-submit-generation";
+import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import { desktopLandingSends } from "@/lib/persist/landing-sends-port";
 import {
@@ -28,15 +33,38 @@ export interface HandoverStatus {
   readonly clear: () => void;
 }
 
+interface RetryReadiness {
+  readonly hostId: string | null;
+  readonly blocked: boolean;
+  readonly toolbarStore: ComposerToolbarStore;
+}
+
+// Desktop refused before taking the draft. The retry is still a first send,
+// so a new account check or default can invalidate it.
+function canRetry(
+  live: RetryReadiness,
+  hostId: string | null,
+  automatic: ComposerSubmitAccount | null,
+): boolean {
+  if (live.blocked || live.hostId !== hostId) return false;
+  return (
+    automatic === null ||
+    !submitAccountChangedOnHost(automatic, {
+      ...live.toolbarStore.getState().selection,
+      hostId: live.hostId,
+    })
+  );
+}
+
 export function useDraftHandover(
   address: ChatDraftAddress,
   submit: Submit | null,
-  hostId: string | null,
   enabled: boolean,
+  { hostId, blocked, toolbarStore }: RetryReadiness,
 ) {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
-  const current = useRef(submit);
+  const current = useRef({ submit, hostId, blocked, toolbarStore });
   const takePress = useWritePress();
   const cancel = useRef<(() => void) | null>(null);
   const unsubscribe = useRef<(() => void) | null>(null);
@@ -65,8 +93,8 @@ export function useDraftHandover(
     setNotice(REFUSED);
   }, [address, clear]);
   useLayoutEffect(() => {
-    current.current = submit;
-  }, [submit]);
+    current.current = { submit, hostId, blocked, toolbarStore };
+  }, [submit, hostId, blocked, toolbarStore]);
   useLayoutEffect(
     () => clear,
     [address.chatId, address.epicId, hostId, clear, enabled],
@@ -80,6 +108,12 @@ export function useDraftHandover(
       if (cancel.current !== null) return false;
       clear();
       const press = takePress();
+      const toolbar = toolbarStore.getState();
+      const automatic =
+        toolbar.catalog.defaultsSignedOutAccount === true &&
+        !toolbar.accountChosen
+          ? { ...message.settings, hostId }
+          : null;
       const before = readComposerDraftSnapshot(address);
       // A suspended renderer can pause the monotonic clock on some systems.
       const deadline = performance.now() + 2000;
@@ -137,13 +171,18 @@ export function useDraftHandover(
             stop();
             return;
           }
-          if (performance.now() >= deadline || Date.now() >= wallDeadline) {
+          const live = current.current;
+          if (
+            performance.now() >= deadline ||
+            Date.now() >= wallDeadline ||
+            !canRetry(live, hostId, automatic)
+          ) {
             refuse();
             stop();
             return;
           }
           resetRefusal(outcome);
-          const sent = current.current?.(input) ?? false;
+          const sent = live.submit?.(input) ?? false;
           if (typeof sent !== "boolean") {
             void sent.then(finish, stop);
             return;
@@ -160,7 +199,17 @@ export function useDraftHandover(
         timer = window.setTimeout(retry, 250);
       });
     },
-    [address, clear, enabled, onTabBlocked, refuse, submit, takePress],
+    [
+      address,
+      clear,
+      enabled,
+      hostId,
+      onTabBlocked,
+      refuse,
+      submit,
+      takePress,
+      toolbarStore,
+    ],
   );
   return { busy, notice, clear, refuse, attempt, onTabBlocked };
 }
