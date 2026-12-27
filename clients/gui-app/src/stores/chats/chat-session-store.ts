@@ -307,7 +307,6 @@ import {
   type TranscriptWindowStore,
 } from "@/stores/chats/chat-transcript-views";
 import {
-  isFromTaskHost,
   openingTranscriptOf,
   openingWithRows,
   sessionAfterWord,
@@ -17026,6 +17025,13 @@ function buildChatSessionStore(
       });
     };
 
+    // Prewarming can precede registration of the task. Keep the offer on
+    // this stream until the tile can positively match its host for display.
+    const canReceiveOpening = (): boolean => {
+      const taskHost = getEpicSessionHostId(options.epicId);
+      return taskHost === null || taskHost === servingHostId;
+    };
+
     const callbacks: Omit<ChatStreamCallbacks, "onConnectionStatus"> & {
       readonly applyStatus: (
         event: ChatStreamStatus,
@@ -17772,16 +17778,13 @@ function buildChatSessionStore(
         wanted: () =>
           !disposed &&
           expectedPoolOwner === null &&
-          isFromTaskHost(getEpicSessionHostId(options.epicId), servingHostId) &&
+          canReceiveOpening() &&
           !(storeReady && get().snapshotLoaded),
         onFrame: (frame) => {
           if (
             disposed ||
             get().snapshotLoaded ||
-            !isFromTaskHost(
-              getEpicSessionHostId(options.epicId),
-              servingHostId,
-            ) ||
+            !canReceiveOpening() ||
             !matchesChat(options, frame.epicId, frame.chatId)
           ) {
             return;
