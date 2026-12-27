@@ -45,8 +45,8 @@ export function usePersonIdentityResolver(): (
   userId: string,
 ) => PersonIdentity | null {
   const viewer = useAuthStore((state) => state.profile);
-  const collaborators =
-    useLoadedTaskCollaborators()?.flatRows ?? NO_COLLABORATORS;
+  const loaded = useLoadedTaskCollaborators()?.flatRows;
+  const collaborators = loaded?.length ? loaded : NO_COLLABORATORS;
   const resolveMember = use(PersonMembersContext);
   return useCallback(
     (userId) =>

@@ -9,6 +9,7 @@ import type {
   TriggerProposalStamp,
 } from "@traycer/protocol/persistence/epic/connector-proposal";
 import { ConnectorMark } from "@/components/settings/environment/connector-mark";
+import { TriggerInstruction } from "@/components/task-bots/bot-triggers/trigger-instruction";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import {
@@ -122,6 +123,7 @@ function TriggerDetails(props: {
           ))}
         </div>
       )}
+      <TriggerInstruction text={text.instruction} removed={false} />
     </>
   );
 }

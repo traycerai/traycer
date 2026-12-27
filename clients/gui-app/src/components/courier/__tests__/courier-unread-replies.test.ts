@@ -6,6 +6,7 @@ import {
   DAY_TWO,
   asListed,
   drawRun,
+  type Drawn,
   issueRow,
   marksSince,
   outsideRow,
@@ -18,6 +19,9 @@ import {
   words,
   type ContentBlock,
 } from "@/components/courier/__tests__/courier-outside-folds-support";
+import { foldOutsideActivity } from "@/components/courier/courier-outside-folds";
+import { skeletonEntry } from "@/stores/chats/__tests__/transcript-list-rows-fixtures";
+import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import { unreadMarks } from "@/components/courier/unread-reply";
 import { event } from "@/components/courier/__tests__/courier-webhook-folds-support";
 
@@ -100,34 +104,134 @@ describe("unread replies in the loaded conversation and chat.unreadReplies", () 
       firstBlockId: count === 1 ? "send" : null,
     });
     if (result === null) throw new Error("Expected a complete turn");
-    for (const open of outside ? [[], ["ask"]] : [[]]) {
-      const drawn = drawRun(
-        earlier ? [...earlier, ...messages] : messages,
-        { events, activeTurn: null },
-        open,
-        asListed,
-      );
-      const first = result.firstRowId;
-      const header = earlier ? "earlier" : "ask";
-      const from =
-        first !== null && outside && open.length === 0 ? header : first;
-      expect(unreadSince(drawn.rows, DAY_ONE)).toEqual({
-        count: result.count,
-        from,
+    const drawn = drawRun(
+      earlier ? [...earlier, ...messages] : messages,
+      { events, activeTurn: null },
+      [],
+      asListed,
+    );
+    expect(unreadSince(drawn.rows, DAY_ONE)).toEqual({
+      count: result.count,
+      from: result.firstRowId,
+    });
+    expect(marksSince(drawn.rows, DAY_ONE).unreadReply?.blockId ?? null).toBe(
+      result.firstBlockId,
+    );
+    expect(unreadMarks(result, drawn.rows, drawn.closedOver)).toEqual({
+      unreadCount: result.count,
+      unreadFrom: result.firstRowId,
+      unreadMore: false,
+    });
+  });
+
+  it("keeps the counted reply on the heading while its expanded conversation is still loading", () => {
+    const firstRowId = "assistant:pending";
+    const entry: RowSkeletonEntry = {
+      ...skeletonEntry(firstRowId),
+      outside: { kind: "work", outsideOnly: true, target: "ask" },
+    };
+    const project = (opened: ReadonlySet<string>) =>
+      foldOutsideActivity({
+        skeleton: [entry],
+        rows: [
+          {
+            kind: "placeholder",
+            key: firstRowId,
+            entry,
+            ordinal: 0,
+            provenance: "index",
+          },
+        ],
+        turnEvents: new Map(),
+        opened,
       });
-      expect(marksSince(drawn.rows, DAY_ONE).unreadReply?.blockId ?? null).toBe(
-        result.firstBlockId,
+    const closed = project(new Set());
+    const target = closed.targets.get(firstRowId);
+    if (!target) throw new Error("Expected an indexed conversation");
+    const expanded = project(new Set([target.line, target.conversation]));
+    const answer = { count: 1, firstRowId, firstBlockId: "waiting" };
+    expect(
+      unreadMarks(answer, expanded.rows, expanded.closedOver).unreadFrom,
+    ).toBe(target.line);
+  });
+
+  it("keeps New on the first personal reply when a later folded send reuses its block id", () => {
+    const messages = [
+      ownerRow("mine", at),
+      turn("direct", at + 1, [reply("dup", at + 1, null)]),
+      outsideRow(priya("ask", at + 2)),
+      turn("external", at + 3, [
+        { ...reply("dup", at + 3, "ask"), reading: "skippable" },
+      ]),
+    ];
+    const events = [
+      event("turn.started", "direct", "mine", at),
+      event("turn.completed", "direct", null, at + 1),
+      event("turn.started", "external", "ask", at + 2),
+      event("turn.completed", "external", null, at + 4),
+    ];
+    const { rows, closedOver } = drawRun(
+      messages,
+      { events, activeTurn: null },
+      [],
+      asListed,
+    );
+    const answer = {
+      count: 2,
+      firstRowId: "assistant:direct",
+      firstBlockId: "dup",
+    };
+    expect(unreadMarks(answer, rows, closedOver).unreadFrom).toBe(
+      "assistant:direct",
+    );
+    expect(
+      unreadMarks(
+        { ...answer, count: 1, firstRowId: "assistant:external" },
+        rows,
+        closedOver,
+      ).unreadFrom,
+    ).toBe(rows[2].key);
+  });
+
+  it("places New at the second hidden note across an important reply, then at the revealed piece", () => {
+    const messages = [
+      issueRow("ask", DAY_ONE, "CHECKOUT-1"),
+      turn("t1", DAY_ONE + 1, [
+        { ...reply("first", DAY_ONE + 2, "ask"), reading: "skippable" },
+        reply("important", DAY_ONE + 3, "ask"),
+        { ...reply("second", DAY_ONE + 4, "ask"), reading: "skippable" },
+      ]),
+    ];
+    const run = {
+      events: [
+        event("turn.started", "t1", "ask", DAY_ONE + 1),
+        event("turn.completed", "t1", null, DAY_ONE + 10),
+      ],
+      activeTurn: null,
+    };
+    const closed = drawRun(messages, run, [], asListed);
+    const second = closed.targets.get("second");
+    if (!second) throw new Error("Expected a second hidden note");
+    expect(second.line).not.toBe(closed.targets.get("first")?.line);
+    const answer = {
+      count: 1,
+      firstRowId: "assistant:t1",
+      firstBlockId: "second",
+    };
+    const check = (drawn: Drawn, expected: string): void => {
+      expect(unreadMarks(answer, drawn.rows, drawn.closedOver).unreadFrom).toBe(
+        expected,
       );
-      expect(unreadMarks(result, drawn.rows, drawn.closedOver)).toEqual({
-        unreadCount: result.count,
-        unreadFrom: from,
-        unreadMore: false,
+      expect(unreadSince(drawn.rows, DAY_ONE + 3)).toEqual({
+        count: 1,
+        from: expected,
       });
-      if (!outside || open.length > 0) {
-        expect(drawn.rows.some((row) => row.key === "assistant:t1")).toBe(true);
-      } else {
-        expect(drawn.closedOver.get("assistant:t1")).toBe("ask");
-      }
-    }
+    };
+    check(closed, second.line);
+    check(drawRun(messages, run, [second.line], asListed), second.line);
+    check(
+      drawRun(messages, run, [second.line, second.conversation], asListed),
+      second.key,
+    );
   });
 });

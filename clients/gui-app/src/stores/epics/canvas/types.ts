@@ -29,6 +29,7 @@ import {
   TILE_KIND_BOTS_DEPTH,
   TILE_KIND_DELETED_ARTIFACTS,
   TILE_KIND_AGENT_CONVERSATION,
+  TILE_KIND_OUTSIDE_ACTIVITY,
   TILE_KIND_CHAT_OPENING,
   TILE_KIND_GIT_DIFF,
   TILE_KIND_MANAGED_COMMAND_OUTPUT,
@@ -862,6 +863,31 @@ export interface ChatDraftTileRef {
   readonly name: string;
 }
 
+export type OutsideActivityFilter =
+  | "all"
+  | "answered"
+  | "unanswered"
+  | "failed";
+
+/** A single stretch of activity, bound to the chat and view it came from. */
+export interface OutsideActivityTileRef {
+  readonly id: string;
+  readonly instanceId: string;
+  readonly type: typeof TILE_KIND_OUTSIDE_ACTIVITY;
+  readonly name: string;
+  readonly hostId: string;
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly ownerUserId: string | undefined;
+  readonly courier: boolean;
+  readonly lineId: string;
+  /** A member of the selected line survives a change of its preceding boundary. */
+  readonly memberKey?: string;
+  readonly day: number;
+  readonly place: string | null;
+  readonly filter: OutsideActivityFilter;
+}
+
 export type EpicCanvasTileRef =
   | ChatDraftTileRef
   | EpicNodeRef
@@ -875,6 +901,7 @@ export type EpicCanvasTileRef =
   | DeletedArtifactsTileRef
   | PublishedChatTileRef
   | AgentConversationTileRef
+  | OutsideActivityTileRef
   | ChatOpeningTileRef
   | PrDetailTileRef
   | PrDiffTileRef

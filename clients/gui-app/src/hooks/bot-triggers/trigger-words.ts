@@ -161,8 +161,9 @@ function saidParameters(
  */
 export function proposedFilterWords(
   provider: ConnectorProviderId | null,
-  { kind, parameters }: TriggerDraft,
+  trigger: TriggerDraft,
 ): readonly string[] {
+  const { kind, parameters } = trigger;
   const offered = Object.entries(triggerServiceForm(provider).choices).flatMap(
     ([key, { events }]) => (events.includes(kind) ? [key] : []),
   );
@@ -182,7 +183,7 @@ export function proposedFilterWords(
         Object.hasOwn(parameters, key) ? parameters[key] : undefined,
       ),
     ),
-    provider === "traycer" ? traycerTimings(parameters) : null,
+    provider === "traycer" ? traycerTimings(trigger) : null,
   ].filter((words) => words !== null);
 }
 

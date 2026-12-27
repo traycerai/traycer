@@ -129,7 +129,7 @@ function FindChild(props: {
     visible: true,
     getFirstRowKey: () => null,
     revealRowInSlice: NO_SLICE_CHANGE,
-    openFoldOverRow: () => undefined,
+    openFoldOverRow: () => false,
     getScroller: GET_SCROLLER,
     scrollToLocation: SETTLE_SCROLL,
     cancelManualNavigation: CANCEL_NAVIGATION,

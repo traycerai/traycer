@@ -76,11 +76,37 @@ export function postPlaceNumber(post: ConnectorPostStamp): string | null {
     : threadNumber(post.provider, post.thread);
 }
 
-/** Why a post did not go out, as its line says it. */
-export function postFailureText(
+// Only these two messages confirm that the computer never sent the post.
+function confirmedUnsentGitHubPost(post: ConnectorPostStamp): boolean {
+  return (
+    post.cause === "no_answer" &&
+    post.provider === "github" &&
+    (post.reason === "The comment wasn’t sent" ||
+      post.reason === "It wasn’t sent to GitHub")
+  );
+}
+
+export function activityFailureText(
   post: ConnectorPostStamp,
   botName: string,
 ): string {
+  const service = connectorProviderLabel(post.provider);
+  switch (post.cause) {
+    case "no_answer":
+      if (confirmedUnsentGitHubPost(post)) return "Not sent";
+      return `Not sent · ${service} didn’t respond`;
+    case null:
+      return post.reason ? `Not sent · ${post.reason}` : "Not sent";
+    case "refused":
+      return `Not sent · ${post.reason ?? `${service} refused it`}`;
+    case "not_in_place":
+    case "place_archived":
+      return `Not sent · ${postFailureText(post, botName)}`;
+  }
+}
+
+/** Why a post did not go out, as its line says it. */
+function postFailureText(post: ConnectorPostStamp, botName: string): string {
   const service = connectorProviderLabel(post.provider);
   const { name, kind } = post.place;
   switch (post.cause) {
@@ -97,18 +123,34 @@ export function postFailureText(
     }
     case "no_answer":
     case null:
-      // Only these two messages confirm that the computer never sent the post.
-      if (
-        post.cause === "no_answer" &&
-        post.provider === "github" &&
-        (post.reason === "The comment wasn’t sent" ||
-          post.reason === "It wasn’t sent to GitHub")
-      )
+      if (post.reason !== null && confirmedUnsentGitHubPost(post))
         return post.reason;
       return post.threadReference === undefined
         ? `${service} didn’t answer`
         : `Couldn’t send to ${post.threadReference}`;
   }
+}
+
+export function postFindUnitId(
+  blockId: string,
+  part: "files" | "delivery",
+): string {
+  return `segment:${blockId}:${part}`;
+}
+
+/** The status line under a post, without its action buttons. */
+export function postDeliveryText(
+  post: ConnectorPostStamp,
+  botName: string,
+): string {
+  if (post.status === "failed")
+    return post.dismissed ? "" : postFailureText(post, botName);
+  const number = postPlaceNumber(post);
+  const place = postPlaceName(post);
+  const numbered = number === null ? place : `${place} ${number}`;
+  return post.status === "checking"
+    ? `Checking that ${numbered} got this`
+    : `Sent to ${numbered}`;
 }
 
 /** Whether sending the same post again can help. */

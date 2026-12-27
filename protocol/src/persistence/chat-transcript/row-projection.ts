@@ -1980,7 +1980,7 @@ export function* foldTranscriptRows(
     }
 
     if (
-      event.type === "turn.stopped" &&
+      (event.type === "turn.stopped" || event.type === "turn.started") &&
       event.turnId !== null &&
       event.messageId !== null
     ) {
@@ -2520,11 +2520,15 @@ export function* foldTranscriptRows(
     );
 
   // Every other user record a re-described row reads: the targets of
-  // re-described turns' steer blocks, and the message their last stop names.
+  // re-described turns' starts, steer blocks and last stops.
   {
     const neededUsers: string[] = [];
     for (const turnKey of touchedTurns) {
       neededUsers.push(...targetsOf(turnKey));
+      for (const { event } of decoratingByTurn.get(turnKey) ?? []) {
+        if (event.type === "turn.started" && event.messageId !== null)
+          neededUsers.push(event.messageId);
+      }
       const lastStop = stopsOf(turnKey).at(-1);
       if (lastStop !== undefined && lastStop.event.messageId !== null) {
         neededUsers.push(lastStop.event.messageId);
@@ -2581,6 +2585,12 @@ export function* foldTranscriptRows(
         if (record !== undefined && record.message.role === "user") {
           usersById.set(messageId, record.message);
         }
+      }
+      for (const { event } of decorating) {
+        if (event.type !== "turn.started" || event.messageId === null) continue;
+        const record = liveUsers.get(event.messageId);
+        if (record?.message.role === "user")
+          usersById.set(event.messageId, record.message);
       }
       const descriptors = describeTurnRows({
         turn,
