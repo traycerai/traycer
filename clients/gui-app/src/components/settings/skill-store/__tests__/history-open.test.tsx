@@ -502,10 +502,21 @@ describe("a team's skill taken from everyone's Personal, seen by a member there"
     version: "after",
   };
 
-  /** Opens the only row of History in Personal, where the version after is answered as `after` says. */
+  /** The line that gave the skill to everyone's Personal, from a version they never had. */
+  const BROUGHT: Happened = {
+    kind: "changed",
+    before: "never-here",
+    version: "was",
+    what: "places",
+    places: [{ kind: "all_users" }],
+    restored: false,
+  };
+
+  /** Opens the only row of History in Personal, where the version `refused` is answered as `answer` says. */
   async function openInPersonal(
     happened: Happened,
-    after: SkillsRequestResult,
+    refused: "after" | "never-here",
+    answer: SkillsRequestResult,
   ): Promise<HTMLElement> {
     const shell = new SkillStoreShell();
     shell.addVersion(
@@ -513,7 +524,7 @@ describe("a team's skill taken from everyone's Personal, seen by a member there"
       { "SKILL.md": "the steps as they were\n" },
       { name: "notes", places: [{ kind: "all_users" }] },
     );
-    shell.failingVersions.set("after", after);
+    shell.failingVersions.set(refused, answer);
     shell.log = [press(2, ada, "notes", happened)];
     mountSkillsPage(shell, "personal", "owner");
     const user = userEvent.setup();
@@ -527,7 +538,7 @@ describe("a team's skill taken from everyone's Personal, seen by a member there"
   ])(
     "shows where it applied and its text as it was, with no error: $what",
     async ({ happened }) => {
-      const dialog = await openInPersonal(happened, NOT_HERE);
+      const dialog = await openInPersonal(happened, "after", NOT_HERE);
 
       expect(
         await within(dialog).findByText("the steps as they were"),
@@ -555,14 +566,35 @@ describe("a team's skill taken from everyone's Personal, seen by a member there"
   ])(
     "keeps the error with its Retry where $what",
     async ({ happened, after }) => {
-      const dialog = await openInPersonal(happened, after);
+      const dialog = await openInPersonal(happened, "after", after);
 
       expect(
         await within(dialog).findByRole("button", { name: "Retry" }),
       ).toBeTruthy();
-      expect(
-        within(dialog).queryByText("the steps as they were"),
-      ).toBeNull();
+      expect(within(dialog).queryByText("the steps as they were")).toBeNull();
     },
   );
+
+  it("shows the skill as it came, like a new one, on the line that brought it", async () => {
+    const dialog = await openInPersonal(BROUGHT, "never-here", NOT_HERE);
+
+    await waitFor(() =>
+      expect(diffLines()).toEqual({
+        removed: [],
+        added: ["the steps as they were"],
+      }),
+    );
+    expect(within(dialog).queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
+  it("keeps the error with its Retry on that line where the connection is lost", async () => {
+    const dialog = await openInPersonal(BROUGHT, "never-here", {
+      kind: "no_response",
+    });
+
+    expect(
+      await within(dialog).findByRole("button", { name: "Retry" }),
+    ).toBeTruthy();
+    expect(screen.queryByTestId("diff-patch")).toBeNull();
+  });
 });
