@@ -12,7 +12,7 @@ const EVENTS_SHOWN = 4;
 /**
  * What happened to a sandbox: its last operation if that failed, then its
  * history, newest first. Showing the earlier events moves focus to the first of
- * them, since the button is gone.
+ * them; the button then folds them again.
  */
 export function SandboxActivityGroup(props: {
   readonly summary: SandboxSummary;
@@ -61,17 +61,17 @@ export function SandboxActivityGroup(props: {
             ),
           )}
         </ol>
-        {showsAll || earlier <= 0 ? null : (
+        {earlier <= 0 ? null : (
           <Button
             type="button"
             variant="link"
             size="inline-xs"
             onClick={() => {
-              flushSync(() => setShowsAll(true));
+              flushSync(() => setShowsAll(!showsAll));
               firstRevealed.current?.focus();
             }}
           >
-            {`Show ${earlier} earlier`}
+            {showsAll ? "Show less" : `Show ${earlier} earlier`}
           </Button>
         )}
       </div>
