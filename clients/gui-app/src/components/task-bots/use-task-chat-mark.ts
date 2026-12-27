@@ -354,7 +354,7 @@ function resolveObservedAppearances(
   observer: SharedStoreMarkObserver,
   state: OpenEpicState,
 ): ReadonlyMap<string, TaskBotAppearanceEntry> {
-  observer.readBotsAndThreads ??= makeBotAndThreadReader();
+  observer.readBotsAndThreads ??= makeBotAndThreadReader("infer");
   return resolveTaskBotAppearances(state, observer.readBotsAndThreads);
 }
 

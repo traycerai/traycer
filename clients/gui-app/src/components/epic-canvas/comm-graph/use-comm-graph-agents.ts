@@ -19,6 +19,7 @@ import { useMemo } from "react";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import {
   useEpicBotAndThreadRecords,
+  useEpicChatHostIds,
   useHeldChatRecords,
   useMaybeOpenEpicId,
 } from "@/lib/epic-selectors";
@@ -217,33 +218,7 @@ function byCreation(
 
 export function useCommGraphAgents(): CommGraphListedAgents {
   const chats = useEpicBotAndThreadRecords();
-
-  // Derived through a string key so the array identity is stable across
-  // projection churn: the subscription effect keys on `hostIds`, and a fresh
-  // array on every title / `updatedAt` update would reopen every host socket.
-  // JSON round-trip rather than a delimiter join: host ids are opaque, so no
-  // separator is collision-safe by contract.
-  const hostKey = useMemo(
-    () =>
-      JSON.stringify(
-        Array.from(
-          new Set(
-            chats.flatMap((chat) =>
-              chat.hostId === null ? [] : [chat.hostId],
-            ),
-          ),
-        ).sort(),
-      ),
-    [chats],
-  );
-
-  const hostIds = useMemo<ReadonlyArray<string>>(() => {
-    const parsed: unknown = JSON.parse(hostKey);
-    return Array.isArray(parsed)
-      ? parsed.filter((entry): entry is string => typeof entry === "string")
-      : [];
-  }, [hostKey]);
-
+  const hostIds = useEpicChatHostIds();
   return { chats, hostIds };
 }
 

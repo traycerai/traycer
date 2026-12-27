@@ -20,7 +20,9 @@ export type BotAndThreadReader = (
  * name its rows. Any other change is read by the rows it names: which role a
  * chat has rests on its own record and on the list's ids alone.
  */
-export function makeBotAndThreadReader(): BotAndThreadReader {
+export function makeBotAndThreadReader(
+  unstated: "infer" | "keep",
+): BotAndThreadReader {
   let previous: ChatsSlice | undefined;
   let placeById: ReadonlyMap<string, number> = new Map();
   let census = censusOf({ chatIds: [], uncheckedChatIds: [] });
@@ -36,11 +38,17 @@ export function makeBotAndThreadReader(): BotAndThreadReader {
       placeById = new Map(chats.allIds.map((id, place) => [id, place]));
       // Without the chats no computer could check: they say whether a bot's
       // role is settled, never that a chat is a worker.
-      census = censusOf({ chatIds: chats.allIds, uncheckedChatIds: [] });
+      if (unstated === "infer") {
+        census = censusOf({ chatIds: chats.allIds, uncheckedChatIds: [] });
+      }
     }
     previous = chats;
-    const isWorker = (id: string): boolean =>
-      classifyTaskChat(classifiableChat(chats.byId[id]), census) === "agent";
+    const isWorker = (id: string): boolean => {
+      const chat = chats.byId[id];
+      return unstated === "keep"
+        ? chat.chatKind === "agent"
+        : classifyTaskChat(classifiableChat(chat), census) === "agent";
+    };
     if (changed === null) {
       ids = new Set(chats.allIds.filter((id) => !isWorker(id)));
     } else {

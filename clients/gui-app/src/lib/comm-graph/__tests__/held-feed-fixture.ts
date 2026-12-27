@@ -4,7 +4,7 @@ import {
   type CommGraphEvent,
 } from "@/lib/comm-graph/comm-graph-events";
 import type { CommGraphHeldFeed } from "@/lib/comm-graph/held-feed";
-import type { StretchChat } from "@/lib/comm-graph/held-stretch";
+import type { StretchChat } from "@/lib/comm-graph/held-feed";
 
 type StretchCard = Extract<StretchChat, { readonly result: "card" }>;
 

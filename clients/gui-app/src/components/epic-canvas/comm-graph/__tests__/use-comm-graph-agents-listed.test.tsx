@@ -1395,7 +1395,7 @@ describe("useCommGraphKnownAgents model read of workers", () => {
       "worker-older",
       "worker-placed",
     ]);
-    expect(result.current.hostIds).toEqual([HOST_A]);
+    expect(result.current.hostIds).toEqual([HOST_A, HOST_B]);
     expect(host.asked.flat().sort()).toEqual([
       "bot",
       "thread",
@@ -1444,7 +1444,7 @@ describe("useCommGraphKnownAgents model read of workers", () => {
     { named: "no message", receivers: [] },
     { named: "a message of the picture", receivers: ["child"] },
   ])(
-    "reads a child chat that says no kind as a worker, named by $named",
+    "keeps a child chat that says no kind, named by $named",
     async ({ receivers }) => {
       const host = addHost(
         HOST_A,
@@ -1465,23 +1465,21 @@ describe("useCommGraphKnownAgents model read of workers", () => {
         },
       ]);
       const held = naming(receivers);
-      const isNamed = receivers.length > 0;
 
       const { result } = renderKnown(held, held.events);
 
       await vi.waitFor(() => {
         expect(nodeOf(result.current.nodes, "parentless")?.model).toBe(OPUS);
-        expect(nodeOf(result.current.nodes, "child")?.model ?? null).toBe(
-          isNamed ? OPUS : null,
-        );
+        expect(nodeOf(result.current.nodes, "child")?.model).toBe(OPUS);
       });
-      expect(result.current.nodes.map((node) => node.id)).toEqual(
-        isNamed ? ["parentless", "child"] : ["parentless"],
-      );
-      expect([...result.current.namedOnlyIds]).toEqual(receivers);
-      expect(result.current.hostIds).toEqual([HOST_A]);
+      expect(result.current.nodes.map((node) => node.id)).toEqual([
+        "parentless",
+        "child",
+      ]);
+      expect([...result.current.namedOnlyIds]).toEqual([]);
+      expect(result.current.hostIds).toEqual([HOST_A, HOST_B]);
       expect(host.asked.flat()).toEqual(["parentless"]);
-      expect(other.asked.flat()).toEqual(receivers);
+      expect(other.asked.flat()).toEqual(["child"]);
     },
   );
 });

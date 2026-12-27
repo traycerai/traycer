@@ -7,12 +7,38 @@
  * one here follows it as soon as its messages are held, and until then the
  * last complete picture stays.
  */
+import type { ChatKind } from "@traycer/protocol/host/bot/schemas";
 import type {
   CommGraphEvent,
   CommGraphHostState,
 } from "@/lib/comm-graph/comm-graph-events";
 import type { CommGraphTimeCursor } from "@/lib/comm-graph/comm-graph-timeline";
-import type { StretchChat } from "@/lib/comm-graph/held-stretch";
+
+/** What the cloud can tell this reader about one chat a page's rows name. */
+export type StretchChat =
+  | {
+      readonly result: "card";
+      readonly taskId: string;
+      readonly chatId: string;
+      readonly named: boolean;
+      readonly title: string | null;
+      readonly tenantKind: "chat" | "tui-agent";
+      readonly kind: ChatKind | null;
+      readonly parentChatId: string | null;
+      readonly ownerUserId: string;
+      readonly hostId: string;
+      readonly harnessId: string | null;
+      readonly archived: boolean;
+      readonly archivedAt: number | null;
+      readonly createdAt: number;
+    }
+  | {
+      readonly result: "unknown";
+      /** `null` where the row does not settle which task the chat is in. */
+      readonly taskId: string | null;
+      readonly chatId: string;
+      readonly named: boolean;
+    };
 
 /** Where the asked position stands. */
 export type CommGraphHeldState =

@@ -17,7 +17,7 @@ import type {
   CommGraphHeldEnd,
   CommGraphHeldFeed,
 } from "@/lib/comm-graph/held-feed";
-import type { StretchChat } from "@/lib/comm-graph/held-stretch";
+import type { StretchChat } from "@/lib/comm-graph/held-feed";
 import { displayTitle } from "@/lib/display-title";
 
 type StretchCard = Extract<StretchChat, { readonly result: "card" }>;

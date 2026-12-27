@@ -1605,13 +1605,55 @@ export function useEpicHasChats(): boolean {
 }
 
 /**
- * {@link useEpicChatRecords} without the workers, of which a task can hold
- * thousands. A chat is one by the role the task panel gives it, so an older one
- * whose record does not say what it is counts by its place in the task.
+ * {@link useEpicChatRecords} without the stated workers. The graph keeps
+ * a place for older chats whose records do not state a kind.
  */
 export function useEpicBotAndThreadRecords(): ReadonlyArray<ChatProjection> {
-  const [select] = useState(makeBotAndThreadReader);
+  const [select] = useState(() => makeBotAndThreadReader("keep"));
   return useMaybeEpicStore(select, EMPTY_CHAT_PROJECTIONS);
+}
+
+/** The computers of every held chat, including workers the graph does not draw. */
+export function useEpicChatHostIds(): ReadonlyArray<string> {
+  const [select] = useState(makeChatHostReader);
+  return useMaybeEpicStore(select, EMPTY_CHAT_HOST_IDS);
+}
+
+const EMPTY_CHAT_HOST_IDS: ReadonlyArray<string> = [];
+
+function makeChatHostReader() {
+  let previous: ChatsSlice | undefined;
+  let hosts = EMPTY_CHAT_HOST_IDS;
+  const counts = new Map<string, number>();
+  const count = (hostId: string | null, difference: number): void => {
+    if (hostId === null) return;
+    const next = (counts.get(hostId) ?? 0) + difference;
+    if (next === 0) counts.delete(hostId);
+    else counts.set(hostId, next);
+  };
+  return ({ chats }: OpenEpicState): ReadonlyArray<string> => {
+    if (chats === previous) return hosts;
+    const before = previous;
+    previous = chats;
+    const changed =
+      before?.allIds === chats.allIds
+        ? changedRows(before.byId, chats.byId)
+        : null;
+    if (changed === null || before === undefined) {
+      counts.clear();
+      for (const id of chats.allIds) count(chats.byId[id].hostId, 1);
+    } else {
+      for (const id of changed) {
+        const oldHost = before.byId[id].hostId;
+        const newHost = chats.byId[id].hostId;
+        if (oldHost === newHost) continue;
+        count(oldHost, -1);
+        count(newHost, 1);
+      }
+    }
+    hosts = retainRows(hosts, Array.from(counts.keys()).sort());
+    return hosts;
+  };
 }
 
 /** Looks its chats up only when the ids asked for or one of their rows change. */

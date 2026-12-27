@@ -53,7 +53,7 @@ import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import { commGraphCursorForEvent } from "@/lib/comm-graph/comm-graph-timeline";
 import { useAgentsOfChatList } from "@/components/epic-canvas/comm-graph/__tests__/use-agents-of-chat-list";
 import type { CommGraphHeldFeed } from "@/lib/comm-graph/held-feed";
-import type { StretchChat } from "@/lib/comm-graph/held-stretch";
+import type { StretchChat } from "@/lib/comm-graph/held-feed";
 import {
   commGraphMessageOf,
   heldChatsOf,

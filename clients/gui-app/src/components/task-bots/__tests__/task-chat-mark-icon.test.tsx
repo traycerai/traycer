@@ -54,7 +54,9 @@ vi.mock("@/lib/bots-in-tasks/bot-and-thread-reader", async (importOriginal) => {
     >();
   return {
     ...actual,
-    makeBotAndThreadReader: vi.fn(() => vi.fn(actual.makeBotAndThreadReader())),
+    makeBotAndThreadReader: vi.fn((unstated: "infer" | "keep") =>
+      vi.fn(actual.makeBotAndThreadReader(unstated)),
+    ),
   };
 });
 

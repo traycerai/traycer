@@ -291,11 +291,11 @@ describe("useEpicBotAndThreadRecords", () => {
   });
 
   it.each([
-    { parent: "a chat of the task", parentKind: "chat", kept: false },
-    { parent: "an artifact", parentKind: "artifact", kept: true },
+    { parent: "a chat of the task", parentKind: "chat" },
+    { parent: "an artifact", parentKind: "artifact" },
   ] as const)(
-    "goes by its place in the task for a chat of $parent whose record says no kind",
-    ({ parentKind, kept }) => {
+    "keeps a chat of $parent whose record says no kind",
+    ({ parentKind }) => {
       const child: ChatProjection = {
         ...chat("child", null),
         parentId: parentKind === "chat" ? "bot" : "spec",
@@ -306,9 +306,7 @@ describe("useEpicBotAndThreadRecords", () => {
         wrapper: session.wrapper,
       });
 
-      expect(result.current.map((entry) => entry.id)).toEqual(
-        kept ? ["bot", "child"] : ["bot"],
-      );
+      expect(result.current.map((entry) => entry.id)).toEqual(["bot", "child"]);
     },
   );
 
