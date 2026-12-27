@@ -131,7 +131,7 @@ function chunked<T>(items: ReadonlyArray<T>, size: number): T[][] {
  * Each side is cut into shares of one size (the last can be smaller): `share`
  * chats of `a` against as many of `b` as fill a read. The size that needs the
  * fewest reads is taken. Reads of differing sizes could cover a few more shapes,
- * 9 by 13 chats for one; those go to the whole feed too.
+ * 9 by 13 chats for one; those use feed pages too.
  */
 function pairReads(
   sides: AgentConversationSides,
@@ -352,29 +352,23 @@ export interface PairSource {
   readonly refused: ReadonlySet<string>;
 }
 
-/** The task's whole feed. */
-interface FeedSource {
+/** An independent backward read of the task's feed. */
+export interface FeedSource {
   readonly kind: "feed";
-  readonly read: Omit<ConversationRead, "feed">;
+  readonly read: PairState;
+  readonly waits: boolean;
   readonly refused: ReadonlySet<string>;
 }
 
 /**
- * What the tab draws the conversation from: its own pages or the task's whole
- * feed, never both in one list.
+ * The tab reads pages of the pair, or pages of the task filtered to the pair.
  *
- * - From its pages it draws what this read has brought, also with nobody to ask,
- *   and until the first of them is in, the list of the read before.
- * - From the whole feed it draws what the task's shared feed holds, and nothing
- *   of the pages.
- * - It goes from the pages to the whole feed for good once they cannot be had:
- *   the chats are too many, the cloud or a host does not serve them, or every
- *   computer of the feed has failed. Only a tab that has read nothing yet, with
- *   nobody to ask and no team refused, draws the shared feed until it can ask.
- * - Another feed or set of chats starts a new read only from the pages. The
- *   whole feed follows the shared snapshot. A team refusal the tab handles
- *   starts a read without that team's feed. Another account or reopening
- *   starts from nothing.
+ * - If the pair pages cannot be had, the tab switches to its own feed pages.
+ *   Only a tab that has read nothing and has nobody to ask can draw what the
+ *   graph already holds while waiting.
+ * - A different feed or set of chats starts a new read. Until its newest page
+ *   is in, the previous list stays. A team refusal removes that team's list
+ *   immediately. Another account or reopening starts from nothing.
  */
 export type ConversationSource =
   | PairSource
@@ -399,8 +393,7 @@ export type ConversationAction =
   | { readonly type: "denied"; readonly feed: string };
 
 /**
- * `read` from its pages, over what is on screen of those before, or from the
- * whole feed when it is of too many chats.
+ * Starts the pair's pages, or feed pages when the pair has too many chats.
  */
 export function openedConversation(input: {
   readonly read: ConversationRead;
@@ -408,14 +401,30 @@ export function openedConversation(input: {
   readonly waits: boolean;
   readonly refused: ReadonlySet<string>;
 }): ConversationSource {
-  const { read, onScreen, waits, refused } = input;
-  const reads = pairReads(read.sides);
-  if (reads === null) {
-    const { readId, sidesKey, sides } = read;
-    return { kind: "feed", read: { readId, sidesKey, sides }, refused };
-  }
+  return openPagedConversation(input, "pair");
+}
+
+function openPagedConversation(
+  {
+    read,
+    onScreen,
+    waits,
+    refused,
+  }: {
+    readonly read: ConversationRead;
+    readonly onScreen: DrawnMessages | null;
+    readonly waits: boolean;
+    readonly refused: ReadonlySet<string>;
+  },
+  preferred: "pair" | "feed",
+): PairSource | FeedSource {
+  const pairs = preferred === "pair" ? pairReads(read.sides) : null;
+  const { a, b } = read.sides;
+  const reads = pairs ?? [
+    { sides: { a: Array.from(a), b: Array.from(b) }, before: null },
+  ];
   return {
-    kind: "pair",
+    kind: pairs === null ? "feed" : "pair",
     waits,
     refused,
     read: {
@@ -468,13 +477,16 @@ function withRefusal(
   // A read and the live feed can both be told of the one refusal.
   if (refused.has(feed)) return source;
   const { readId, sidesKey, sides } = read;
-  const drawn = source.kind === "pair" ? drawnMessages(source.read) : null;
-  return openedConversation({
-    read: { readId: readId + 1, sidesKey, sides, feed: null },
-    onScreen: drawn?.feed === feed ? null : drawn,
-    waits: false,
-    refused: new Set(refused).add(feed),
-  });
+  const drawn = drawnMessages(source.read);
+  return openPagedConversation(
+    {
+      read: { readId: readId + 1, sidesKey, sides, feed: null },
+      onScreen: drawn.feed === feed ? null : drawn,
+      waits: false,
+      refused: new Set(refused).add(feed),
+    },
+    source.kind,
+  );
 }
 
 export function conversationSource(
@@ -483,15 +495,17 @@ export function conversationSource(
 ): ConversationSource {
   if (source.kind === "denied") return source;
   if (action.type === "denied") return withRefusal(source, action.feed);
-  if (source.kind !== "pair") return source;
   if (action.type === "start") {
     const { sidesKey, sides, feed } = action;
-    return openedConversation({
-      read: { readId: source.read.readId + 1, sidesKey, sides, feed },
-      onScreen: drawnMessages(source.read),
-      waits: source.waits,
-      refused: source.refused,
-    });
+    return openPagedConversation(
+      {
+        read: { readId: source.read.readId + 1, sidesKey, sides, feed },
+        onScreen: drawnMessages(source.read),
+        waits: source.waits,
+        refused: source.refused,
+      },
+      source.kind,
+    );
   }
   const { read, refused } = source;
   switch (action.type) {
@@ -504,8 +518,16 @@ export function conversationSource(
       return { ...source, waits: action.waits };
     case "leave": {
       const { readId, sidesKey, sides } = read;
-      if (action.readId !== readId) return source;
-      return { kind: "feed", read: { readId, sidesKey, sides }, refused };
+      if (source.kind === "feed" || action.readId !== readId) return source;
+      return openPagedConversation(
+        {
+          read: { readId: readId + 1, sidesKey, sides, feed: null },
+          onScreen: drawnMessages(read),
+          waits: false,
+          refused,
+        },
+        "feed",
+      );
     }
   }
 }

@@ -286,6 +286,7 @@ function PairBody(props: {
   );
   const { drawn, opened, ...pair } = usePairConversation({
     epicId: EPIC_ID,
+    from: "pair",
     opener,
     visible,
     relay,

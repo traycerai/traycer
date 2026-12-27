@@ -105,7 +105,7 @@ const READ = reading(PAIR, newest([8, 9]));
 const FEED = after(PAIR, { type: "leave", readId: 0 });
 const DENIED = after(PAIR, { type: "denied", feed: PERSON });
 
-/** What is said of a read, which the whole feed has none of. */
+/** Actions for a read, also sent after it has been replaced. */
 const OF_THE_PAGES: ReadonlyArray<ConversationAction> = [
   { type: "read", readId: 0, step: newest([9]) },
   { type: "leave", readId: 0 },
@@ -168,11 +168,16 @@ describe("conversationSource", () => {
     );
   });
 
-  it("keeps the read that went to the whole feed for a refusal", () => {
-    expect(FEED).toEqual({
+  it("starts the fallback with a fresh backward cursor", () => {
+    expect(FEED).toMatchObject({
       kind: "feed",
-      read: { readId: 0, sidesKey: "sides", sides: SIDES },
-      refused: new Set(),
+      read: {
+        readId: 1,
+        sidesKey: "sides",
+        sides: SIDES,
+        opening: null,
+        reads: [{ before: null }],
+      },
     });
   });
 
@@ -183,25 +188,32 @@ describe("conversationSource", () => {
     expect(after(started, { type: "leave", readId })).toBe(started);
   });
 
-  it.each(OF_THE_PAGES)("does not leave the whole feed on $type", (action) => {
-    expect(conversationSource(FEED, action)).toBe(FEED);
+  it("ignores a pair response from before the switch", () => {
+    expect(after(FEED, { type: "read", readId: 0, step: newest([9]) })).toBe(
+      FEED,
+    );
   });
 
   it.each([
     { what: "the feed", action: startAgain(SIDES, TEAM) },
     { what: "the chats", action: startAgain(OTHER_SIDES, PERSON) },
-  ])("keeps the whole feed when $what change", ({ action }) => {
-    expect(after(FEED, action)).toBe(FEED);
+  ])("starts fresh fallback pages when $what change", ({ action }) => {
+    expect(after(FEED, action)).toMatchObject({
+      kind: "feed",
+      read: { readId: 2, opening: null, reads: [{ before: null }] },
+    });
   });
 
-  it("starts a read without the team's feed when it refuses on the whole feed", () => {
+  it("starts a fallback read without the team's feed when it is refused", () => {
     const team = after(opened(SIDES, TEAM), { type: "leave", readId: 0 });
 
-    const refused = pairOf(after(team, { type: "denied", feed: TEAM }));
+    const refused = after(team, { type: "denied", feed: TEAM });
 
-    expect(refused.read.readId).toBe(1);
-    expect(refused.read.feed).toBeNull();
-    expect(refused.refused).toEqual(new Set([TEAM]));
+    expect(refused).toMatchObject({
+      kind: "feed",
+      read: { readId: 2, feed: null, previous: null },
+      refused: new Set([TEAM]),
+    });
   });
 
   it("leaves the whole feed once the person is refused", () => {
@@ -213,16 +225,15 @@ describe("conversationSource", () => {
     expect(conversationSource(DENIED, action)).toBe(DENIED);
   });
 
-  it("goes to the whole feed when the chats become too many", () => {
+  it("starts one feed-page read when the pair has too many chats", () => {
     const many = Array.from({ length: 11 }, (_, index) => String(index));
     const sides = { a: new Set(many), b: new Set(many) };
 
     const left = after(READ, startAgain(sides, PERSON));
 
-    expect(left).toEqual({
+    expect(left).toMatchObject({
       kind: "feed",
-      read: { readId: 1, sidesKey: "others", sides },
-      refused: new Set(),
+      read: { readId: 1, sidesKey: "others", sides, reads: [{ before: null }] },
     });
   });
 

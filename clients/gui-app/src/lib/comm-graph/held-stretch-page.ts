@@ -3,6 +3,7 @@ import {
   hostCommunicationGraphFeedPageResponseSchemaV10,
   type HostCommunicationGraphCloudFeedCursor,
   type HostCommunicationGraphFeedPageEventV10,
+  type HostCommunicationGraphFeedPageResponseV10,
 } from "@traycer/protocol/host/epic/communication-graph";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { normalizeCloudEvent } from "@/lib/comm-graph/comm-graph-cloud-subscription";
@@ -35,6 +36,30 @@ export async function readStretchPage(
   read: StretchRead,
   signal: AbortSignal,
 ): Promise<StretchPageAnswer> {
+  const { chats, events, next, resumeCursor, taskId } = await readGraphPage(
+    client,
+    epicId,
+    read,
+    signal,
+  );
+  return {
+    page: {
+      taskId,
+      rows: events.map(pageRow),
+      next,
+      readAt: resumeCursor.ingestVersion,
+      chats,
+    },
+    resumeCursor,
+  };
+}
+
+export async function readGraphPage(
+  client: HostClient<HostRpcRegistry>,
+  epicId: string,
+  read: Omit<StretchRead, "purpose">,
+  signal: AbortSignal,
+): Promise<HostCommunicationGraphFeedPageResponseV10> {
   const answer = await client.requestWithOptions(
     "host.communicationGraph.readPage",
     {
@@ -52,18 +77,7 @@ export async function readStretchPage(
       signal,
     },
   );
-  const { chats, events, next, resumeCursor, taskId } =
-    hostCommunicationGraphFeedPageResponseSchemaV10.parse(answer);
-  return {
-    page: {
-      taskId,
-      rows: events.map(pageRow),
-      next,
-      readAt: resumeCursor.ingestVersion,
-      chats,
-    },
-    resumeCursor,
-  };
+  return hostCommunicationGraphFeedPageResponseSchemaV10.parse(answer);
 }
 
 function pageRow(event: HostCommunicationGraphFeedPageEventV10): StretchRow {

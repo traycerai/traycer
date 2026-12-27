@@ -3,11 +3,14 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   PROFILE,
   addThreads,
+  chatMessagesFixture,
   configureFeed,
   deliver,
   expectNotice,
   expectUnavailable,
   feedConfiguration,
+  feedPageAt,
+  feedReadFixture,
   holdInSharedFeed,
   moveReadiness,
   onlyPage,
@@ -15,7 +18,9 @@ import {
   openerCalls,
   pageAt,
   pairReadFixture,
+  REFUSED_PAIRS,
   publish,
+  reachFirstMessage,
   readUpFrom,
   reads,
   rowTop,
@@ -32,13 +37,67 @@ import {
   advanceLegendListTime,
   settleLegendList,
 } from "@/components/chat/__tests__/legend-list-test-environment";
-import { deferred, pairPosition } from "./pair-read-fixtures";
+import { deferred, pairCursor, pairPosition } from "./pair-read-fixtures";
 
 function expectAbsent(text: string): void {
   expect(screen.queryByText(text)).toBeNull();
 }
 
 describe("a conversation the whole feed has taken over", () => {
+  it("reads the filtered newest page and opens a live tail from that page", async () => {
+    pairReadFixture.pages = [REFUSED_PAIRS];
+    const shown = sent(100, "From the person’s feed page");
+    const unrelated = {
+      ...sent(101, "Another conversation"),
+      receiverAgentId: "different",
+    };
+    feedReadFixture.pages = [feedPageAt([shown, unrelated], 101, null)];
+    setup(true, true);
+    await reads(1);
+    await settleLegendList();
+
+    expect(
+      feedReadFixture.requests.map(({ direction, cursor }) => [
+        direction,
+        cursor,
+      ]),
+    ).toEqual([["before", null]]);
+    expect(feedReadFixture.detailsRequests).toEqual([[shown.eventId]]);
+    expect(openerCalls.calls).toHaveLength(1);
+    const [tail] = openerCalls.calls;
+    expect(tail.readSinceCursor()).toEqual(pairCursor(101));
+    expect(screen.getByText("From the person’s feed page")).toBeTruthy();
+    expectAbsent("Another conversation");
+  });
+
+  it("reads back from the feed’s page cursor when the tab reaches its first row", async () => {
+    chatMessagesFixture.captureCallbacks = true;
+    pairReadFixture.pages = [REFUSED_PAIRS];
+    const before = pairPosition(100);
+    feedReadFixture.pages = [
+      feedPageAt([sent(100, "Newest row")], 100, before),
+      feedPageAt([sent(50, "Older row")], 100, null),
+    ];
+    setup(true, true);
+    await reads(1);
+    await settleLegendList();
+    expect(feedReadFixture.requests.map(({ cursor }) => cursor)).toEqual([
+      null,
+    ]);
+    expect(chatMessagesFixture.drawnRows).toBe(1);
+
+    reachFirstMessage();
+    await settleLegendList();
+
+    expect(feedReadFixture.requests.map(({ cursor }) => cursor)).toEqual([
+      null,
+      before,
+    ]);
+    expect(chatMessagesFixture.drawnRows).toBe(2);
+    expect(openerCalls.calls).toHaveLength(1);
+    expect(openerCalls.calls[0].readSinceCursor()).toEqual(pairCursor(100));
+  });
+
   const pageRows = [sent(60, "Older page row"), sent(101, "Page row")];
 
   /** A page shown, then its only computer's feed ends. */
@@ -53,13 +112,13 @@ describe("a conversation the whole feed has taken over", () => {
     return wholeFeed(1);
   }
 
-  it("draws nothing of its pages once it is on the whole feed", async () => {
+  it("replaces the pair rows once an empty feed page is in", async () => {
     await pagesThenWholeFeed();
     await publish();
 
     expectAbsent("Older page row");
     expectAbsent("Page row");
-    expectNotice("Loading this task's messages…");
+    expectNotice("No messages between them yet.");
   });
 
   it("draws no message that the whole feed has deleted", async () => {
@@ -194,7 +253,7 @@ describe("a new read after a computer has failed", () => {
     expect(pairReadFixture.askedHosts).toEqual(["host-a", "host-b", "host-a"]);
   });
 
-  it("stays on the whole feed when its feed is another", async () => {
+  it("keeps the person’s pages when only a team’s computer is left", async () => {
     pairReadFixture.pages = ["fail", pageAt([sent(80, "Team row")], 80)];
     const { handle, view } = setup(true, true);
     await reads(1);
@@ -213,11 +272,12 @@ describe("a new read after a computer has failed", () => {
 
     expect(flushPlace).not.toHaveBeenCalled();
     expect(pairReadFixture.askedHosts).toEqual(["host-a"]);
-    const shared = await wholeFeed(1);
-    expect(shared.hostId).toBe("host-b");
-    await deliver(shared, [sent(130, "New shared row")]);
-
-    expect(screen.getByText("New shared row")).toBeTruthy();
+    expect(feedReadFixture.requests.map(({ hostId }) => hostId)).toEqual([
+      "host-a",
+    ]);
+    expect(openerCalls.calls).toHaveLength(1);
+    expect(screen.getByText("Whole row")).toBeTruthy();
+    expectUnavailable();
     expect(pairReadFixture.requests).toHaveLength(1);
     expectAbsent("Team row");
   });

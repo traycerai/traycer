@@ -250,7 +250,7 @@ export function useCommGraphRelays(
  * the pool behind them where it does not lead. A team's computer would bring
  * another feed, in which the cursor of this one means nothing.
  */
-function sharedGraphRelays(
+export function sharedGraphRelays(
   relays: CommGraphRelayReconciliation,
   awaitsList: boolean,
 ): CommGraphRelayReconciliation {

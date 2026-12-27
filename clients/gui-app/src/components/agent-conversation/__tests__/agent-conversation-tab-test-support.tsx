@@ -15,6 +15,9 @@ import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type {
   HostCommunicationGraphCloudFeedEvent,
   HostCommunicationGraphCloudFeedCursor,
+  HostCommunicationGraphEventDetailsResponseV10,
+  HostCommunicationGraphEventDetailsV10,
+  HostCommunicationGraphFeedPageResponseV10,
 } from "@traycer/protocol/host/epic/communication-graph";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
@@ -209,10 +212,40 @@ interface PairReadRequestFixture {
 interface PairReadClientFixture {
   readonly requestWithOptions: (
     method: string,
-    params: PairReadRequestFixture,
+    params:
+      | PairReadRequestFixture
+      | FeedReadRequestFixture
+      | DetailReadRequestFixture,
     options: { readonly signal: AbortSignal | undefined },
-  ) => Promise<PairReadAnswerFixture>;
+  ) => Promise<
+    | PairReadAnswerFixture
+    | HostCommunicationGraphFeedPageResponseV10
+    | HostCommunicationGraphEventDetailsResponseV10
+  >;
 }
+
+interface FeedReadRequestFixture {
+  readonly cursor: PairPosition | null;
+  readonly direction: "before" | "after";
+  readonly includeCursor: boolean;
+  readonly maxRows: number;
+}
+
+interface DetailReadRequestFixture {
+  readonly eventIds: ReadonlyArray<string>;
+}
+
+type QueuedFeedPage =
+  | HostCommunicationGraphFeedPageResponseV10
+  | Promise<HostCommunicationGraphFeedPageResponseV10>
+  | Error;
+
+const feedReadFixture = vi.hoisted(() => ({
+  pages: [] as QueuedFeedPage[],
+  requests: [] as Array<FeedReadRequestFixture & { readonly hostId: string }>,
+  detailsRequests: [] as ReadonlyArray<string>[],
+  details: new Map<string, HostCommunicationGraphEventDetailsV10>(),
+}));
 
 /** With nothing queued every read fails. */
 const pairReadFixture = vi.hoisted(() => {
@@ -237,7 +270,32 @@ const pairReadFixture = vi.hoisted(() => {
       const held = clients.get(hostId);
       if (held !== undefined) return held;
       const client: PairReadClientFixture = {
-        requestWithOptions: (_method, params, { signal }) => {
+        requestWithOptions: (method, params, { signal }) => {
+          if (
+            method === "host.communicationGraph.readPage" &&
+            "cursor" in params
+          ) {
+            feedReadFixture.requests.push({ ...params, hostId });
+            const page = feedReadFixture.pages.shift();
+            if (page instanceof Error) return Promise.reject(page);
+            return Promise.resolve(page ?? emptyFeedPage());
+          }
+          if (
+            method === "host.communicationGraph.readDetails" &&
+            "eventIds" in params
+          ) {
+            feedReadFixture.detailsRequests.push(params.eventIds);
+            const entries = params.eventIds.flatMap((id) => {
+              const entry = feedReadFixture.details.get(id);
+              return entry === undefined ? [] : [entry];
+            });
+            return Promise.resolve({
+              settledCount: params.eventIds.length,
+              entries,
+            });
+          }
+          if (!("before" in params))
+            return Promise.reject(new Error("wrong request"));
           fixture.requests.push(params);
           fixture.signals.push(signal);
           fixture.askedHosts.push(hostId);
@@ -259,6 +317,16 @@ const pairReadFixture = vi.hoisted(() => {
   const clients = new Map<string, PairReadClientFixture>();
   return fixture;
 });
+
+function emptyFeedPage(): HostCommunicationGraphFeedPageResponseV10 {
+  return {
+    taskId: EPIC_ID,
+    events: [],
+    next: null,
+    resumeCursor: pairCursor(0),
+    chats: [],
+  };
+}
 
 const feedArrivals = vi.hoisted(() => arrivals());
 
@@ -523,7 +591,7 @@ export function setupWithThreads(count: number): void {
 export function sent(
   id: number,
   messageText: string,
-): HostCommunicationGraphCloudFeedEvent {
+): HostCommunicationGraphCloudFeedEvent & { readonly kind: "a2a_message" } {
   return pairEvent({
     id,
     from: CHAT_A,
@@ -531,6 +599,32 @@ export function sent(
     messageText,
     originRefId: `receipt-${String(id)}`,
   });
+}
+
+export function feedPageAt(
+  messages: ReadonlyArray<
+    HostCommunicationGraphCloudFeedEvent & { readonly kind: "a2a_message" }
+  >,
+  head: number,
+  next: PairPosition | null,
+): HostCommunicationGraphFeedPageResponseV10 {
+  return {
+    ...emptyFeedPage(),
+    events: messages.map(
+      ({ messageText, originKind, originChatId, originRefId, ...row }) => {
+        feedReadFixture.details.set(row.eventId, {
+          eventId: row.eventId,
+          messageText,
+          originKind: originKind === "remote_host" ? null : originKind,
+          originChatId: originKind === "remote_host" ? null : originChatId,
+          originRefId: originKind === "remote_host" ? null : originRefId,
+        });
+        return { ...row, peerEnd: null };
+      },
+    ),
+    next,
+    resumeCursor: pairCursor(head),
+  };
 }
 
 /** A newest page holding `events`, read when the feed stood at `head`. */
@@ -649,6 +743,7 @@ export async function openedFeed(
 export async function wholeFeed(
   index: number,
 ): Promise<CommGraphCloudSubscriptionRequest> {
+  await settleLegendList();
   const request = await openedFeed(index);
   act(() => request.handlers.onAvailability("available"));
   return request;
@@ -827,6 +922,10 @@ beforeEach(() => {
   pairReadFixture.signals = [];
   pairReadFixture.pages = [];
   pairReadFixture.requests = [];
+  feedReadFixture.pages = [];
+  feedReadFixture.requests = [];
+  feedReadFixture.detailsRequests = [];
+  feedReadFixture.details.clear();
   pairReadFixture.askedHosts = [];
   pairReadFixture.clientAvailable = true;
   armFixture.events = [];
@@ -901,4 +1000,5 @@ export {
   openerCalls,
   chatMessagesFixture,
   pairReadFixture,
+  feedReadFixture,
 };
