@@ -61,7 +61,6 @@ export const providersMutationKeys = {
   awaitModelProviderAuth: () => ["providers.awaitModelProviderAuth"] as const,
   cancelModelProviderAuth: () => ["providers.cancelModelProviderAuth"] as const,
   pluginsMutate: () => ["providers.pluginsMutate"] as const,
-  skillsMutate: () => ["providers.skillsMutate"] as const,
   consumeRateLimitResetCredit: () =>
     ["providers.consumeRateLimitResetCredit"] as const,
   refreshProfileStatus: (hostId: string | null) =>

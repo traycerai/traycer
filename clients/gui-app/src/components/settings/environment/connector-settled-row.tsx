@@ -1010,7 +1010,9 @@ function ReadStanding(props: {
   const retried = useProvidersAskedAgain(server.item?.key);
   const reads = lists.map((list, at) => ({
     list,
-    retried: retried.includes(providers[at]),
+    retried:
+      retried.includes(providers[at]) ||
+      (providers[at] === "antigravity" && list.isFetching),
   }));
   return children(reachedLine(serverReach(server, reads), standing));
 }

@@ -108,29 +108,6 @@ export function diffingHostIdsFor(
   return ids;
 }
 
-/**
- * Host IDs from authn's summary that differ on any provider's override whose
- * key ends with `keySuffix` (e.g. `:<mcpServerId>` or `:store:<skillId>`).
- */
-export function diffingHostIdsForKeySuffix(
-  summary: readonly HostOverrideSummaryHostRead[] | undefined,
-  kinds: readonly HostOverrideKind[],
-  keySuffix: string,
-): readonly string[] {
-  if (summary === undefined) return [];
-  const ids: string[] = [];
-  for (const host of summary) {
-    if (
-      host.entries.some(
-        (entry) => kinds.includes(entry.kind) && entry.key.endsWith(keySuffix),
-      )
-    ) {
-      ids.push(host.hostId);
-    }
-  }
-  return ids;
-}
-
 /** An environment row set per OS: the row's OS, and the OSes with their own row for the same setting. */
 export interface OsRow {
   /** Null is the all-OS row, as authn answers a kind with no per-OS rows. */
@@ -228,12 +205,6 @@ export function formatHostLabelWithDisambiguator(
   });
 }
 
-function stripSkillKeyPrefix(raw: string): string {
-  if (raw.startsWith("store:")) return raw.slice("store:".length);
-  if (raw.startsWith("builtin:")) return raw.slice("builtin:".length);
-  return raw;
-}
-
 function focusKeyForOverrideEntry(
   entry: HostOverrideSummaryEntryRead,
 ): string | null {
@@ -244,11 +215,8 @@ function focusKeyForOverrideEntry(
       return null;
     case "shell":
       return "shell";
-    case "skill_provider_toggle":
-      return stripSkillKeyPrefix(overrideKeyName(entry.kind, entry.key));
     case "mcp_server_toggle":
     case "host_mcp_server":
-    case "host_skill":
     case "variable":
     case "host_variable":
     case "env_override":

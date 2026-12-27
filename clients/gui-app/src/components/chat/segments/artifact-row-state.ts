@@ -134,6 +134,8 @@ export function useCardVersion(props: {
   readonly html: boolean;
   readonly live: LiveHtmlBundle | null;
   readonly pinned: HtmlArtifactVersionSelection | null;
+  /** Reads the capture and, where it is Latest, the page as it is served now. */
+  readonly readSpan: ArtifactReadSpan;
   readonly onSelect: (version: HtmlArtifactVersionSelection | null) => void;
 }): {
   readonly version: HtmlArtifactVersionState;
@@ -143,6 +145,7 @@ export function useCardVersion(props: {
   // A phone's card has no picker, so it asks for no history.
   const version = useHtmlArtifactVersion({
     ...props,
+    readers: { captured: props.readSpan, live: props.readSpan },
     html: props.html && !phone,
   });
   // The history can name a listed save with a capture's files. The card keeps

@@ -162,6 +162,10 @@ import {
 } from "@/stores/home/landing-draft-store";
 import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
 import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
+import {
+  clearDesktopLandingAdmission,
+  setDesktopLandingAdmission,
+} from "@/stores/tabs/desktop-landing-admission";
 import * as DesktopTabsPersistence from "@/stores/tabs/desktop-tabs-persistence";
 import {
   flattenLayoutRefs,
@@ -321,6 +325,7 @@ beforeEach(async () => {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  clearDesktopLandingAdmission();
   crashControl.epicRoute = false;
   crashControl.rootRoute = false;
   useRootCrashGateStore.setState({ armed: false });
@@ -728,5 +733,53 @@ describe("Return to Start Page error recovery with open tabs", () => {
     });
     expect(useLandingDraftStore.getState().drafts).toHaveLength(0);
     expect(useTabsStore.getState().activeItemId).toBe(tabItemId(epic.ref));
+  });
+
+  it("waits for the saved tabs and focuses their open Start Page draft instead of adding one", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    seedSignedInUser();
+    const epic = seedActiveEpicTab("epic-6", "Zeta");
+    crashControl.epicRoute = true;
+    const router = createAppRouter(epic.pathname, null);
+    const queryClient = makeQueryClient();
+    renderBoundaryTree({
+      router,
+      hasLocalHost: true,
+      hasHydrated: true,
+      queryClient,
+    });
+    await screen.findByTestId("app-error-screen");
+    await waitFor(() => {
+      expect(tabNavigationController.hasHydrated()).toBe(true);
+    });
+    // The desktop has not bound this account's saved tabs yet.
+    setDesktopLandingAdmission({ accountScoped: true, applied: null });
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /return to start page/i }),
+    );
+
+    expect(useLandingDraftStore.getState().drafts).toHaveLength(0);
+
+    // Binding installs the saved draft and tabs, then admits them.
+    let savedId = "";
+    act(() => {
+      savedId = useLandingDraftStore.getState().createDraft(null);
+      useLandingDraftStore
+        .getState()
+        .setDraftContent(savedId, TYPED_DRAFT_CONTENT, null);
+      seedTabsLayout([{ kind: "draft", id: savedId }, epic.ref], epic.ref);
+      setDesktopLandingAdmission({ accountScoped: true, applied: 1 });
+    });
+
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe(draftPathname(savedId));
+    });
+    expect(useLandingDraftStore.getState().drafts.map((d) => d.id)).toEqual([
+      savedId,
+    ]);
+    expect(useTabsStore.getState().activeItemId).toBe(
+      tabItemId({ kind: "draft", id: savedId }),
+    );
   });
 });

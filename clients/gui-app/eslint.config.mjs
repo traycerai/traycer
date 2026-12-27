@@ -1459,15 +1459,6 @@ const restyleExemptions = [
     contracts: [{ pattern: "^Input$", allow: ["color"] }],
   },
   {
-    // An input used as the TITLE of the thing being edited - it is the
-    // heading, and it keeps the heading's type when it turns into a field.
-    files: ["src/components/settings/panels/provider-skill-detail-dialog.tsx"],
-    contracts: [
-      { pattern: "^Input$", allow: ["typography", ...fontSizeTokens] },
-      { pattern: "^Label$", allow: ["spacing"] },
-    ],
-  },
-  {
     // The theme editor's own chrome, in fixed colours on purpose, as its
     // Button entry above already says.
     files: ["src/components/settings/themes/theme-editor-panel.tsx"],

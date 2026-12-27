@@ -1,6 +1,6 @@
 /**
  * Shared workspace/host mock state for tabs that call `useProviderNativeScope`
- * (Plugins, Skills, MCP). Each suite still declares its own `vi.mock(...)`
+ * (Plugins, MCP). Each suite still declares its own `vi.mock(...)`
  * factories (Vitest hoists those to the file that contains them) and reads
  * these mutable bags from the factories.
  *

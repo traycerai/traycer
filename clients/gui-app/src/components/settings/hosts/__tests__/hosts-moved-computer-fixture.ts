@@ -455,6 +455,7 @@ export function mountShell(generation: (() => number) | undefined): {
                 route === "personal_to_team" ? "Personal" : "Team T",
               sourceTeamId: source.teamId ?? null,
               sourceSnapshot: source,
+              skills: { before: [], after: [] },
               storedSourceTeamSnapshot: null,
               destSnapshot:
                 route === "team_to_personal"

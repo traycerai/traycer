@@ -148,7 +148,8 @@ const defaultRemote = {
 let remote: Omit<typeof defaultRemote, "owner"> & {
   owner:
     | typeof defaultRemote.owner
-    | { kind: "team"; id: string; name: string };
+    | { kind: "team"; id: string; name: string }
+    | null;
 } = defaultRemote;
 let localHost = mockLocalHostEntry;
 let directoryChanged: () => void;
