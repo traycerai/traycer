@@ -1,5 +1,5 @@
 import { ExternalLink, RefreshCw } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   FailedLine,
   LoadingLine,
@@ -72,6 +72,7 @@ type PickManyListProps = {
 export function PickManyList(props: PickManyListProps) {
   const { any, onOpen, options, values, read } = props;
   const collisionPadding = useListCollisionPadding();
+  const [open, setOpen] = useMenuKeptOnLeave();
   const ticked = (value: string): boolean =>
     values === null ? any === null : values.includes(value);
   const toggle = (value: string): void => {
@@ -96,8 +97,10 @@ export function PickManyList(props: PickManyListProps) {
     );
   return (
     <DropdownMenu
-      onOpenChange={(open) => {
-        if (open) onOpen?.();
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (next) onOpen?.();
       }}
     >
       <SelectTrigger
@@ -145,6 +148,41 @@ export function PickManyList(props: PickManyListProps) {
       </DropdownMenuContent>
     </DropdownMenu>
   );
+}
+
+/**
+ * Whether a menu is open. A menu closes itself as the window loses the focus.
+ * This one stays, for a person who looks something up in the service and comes
+ * back to tick it, as the list with a search box does.
+ */
+function useMenuKeptOnLeave(): readonly [boolean, (open: boolean) => void] {
+  const [open, setOpen] = useState(false);
+  const leavingRef = useRef(false);
+  useEffect(() => {
+    if (!open) return;
+    // The menu's own listener runs between these two: the first captures, and
+    // the second is added after it.
+    const leaving = (event: FocusEvent): void => {
+      // A control inside that loses the focus passes here too.
+      leavingRef.current = event.eventPhase === Event.AT_TARGET;
+    };
+    const left = (): void => {
+      leavingRef.current = false;
+    };
+    window.addEventListener("blur", leaving, { capture: true });
+    window.addEventListener("blur", left);
+    return () => {
+      window.removeEventListener("blur", leaving, { capture: true });
+      window.removeEventListener("blur", left);
+      leavingRef.current = false;
+    };
+  }, [open]);
+  return [
+    open,
+    (next) => {
+      if (next || !leavingRef.current) setOpen(next);
+    },
+  ];
 }
 
 type SearchedListProps = PickManyListProps & {
