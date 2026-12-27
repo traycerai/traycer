@@ -129,7 +129,7 @@ function pressOf(shell: SkillStoreShell): unknown[] {
 }
 
 describe("restoring a deletion from History", () => {
-  it("brings the skill back from the deletion, though the skills can't be read: it says so when that fails, sends one write while one is on its way, and keeps the keyboard in the window", async () => {
+  it("brings the skill back from the deletion, though the skills can't be read: it says the change may have been made where the answer is lost, sends one write while one is on its way, and keeps the keyboard in the window", async () => {
     const shell = shellWithDeleted(["notes"]);
     shell.failing.set("list", { kind: "no_response" });
     const { user, table } = await openHistoryOf(shell, "admin");
@@ -145,7 +145,10 @@ describe("restoring a deletion from History", () => {
     shell.failing.set("write", { kind: "no_response" });
     act(() => restore().focus());
     await user.keyboard("{Enter}");
-    await findNotice("Couldn't restore notes.");
+    const lost = await findNotice("Couldn't reach Traycer.");
+    expect(
+      within(lost).getByText("The change may have been made."),
+    ).toBeTruthy();
     await waitFor(() =>
       expect(restore().getAttribute("aria-disabled")).toBeNull(),
     );
