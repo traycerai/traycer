@@ -36,7 +36,10 @@ import {
 import type { ConfigurationConnectorServer } from "@traycer-clients/shared/environment/configuration-settings";
 import type { ConnectorUsageRead } from "@/hooks/bot-connectors/use-connector-usage-query";
 import type { JiraAppBot } from "@/hooks/bot-connectors/use-jira-app-bots-query";
-import type { ConnectorServicesFencedRead } from "@/hooks/environment/use-connector-services";
+import type {
+  ConnectorServicesFencedRead,
+  ConnectorServicesResult,
+} from "@/hooks/environment/use-connector-services";
 import type { GithubConnection } from "@/hooks/environment/use-github-connect";
 import type {
   EnvironmentMcpServer,
@@ -291,6 +294,28 @@ function foldedConnectorEntry(
       isOAuthCatalogueServer(candidate, entry),
   );
   return sameKind.length === 1 ? entry : null;
+}
+
+/** The names and keys behind both the Connectors page and Settings search. */
+export function connectorPageListings(
+  environmentId: string | null,
+  services: ConnectorServicesResult,
+  query: UseQueryResult<readonly ConfigurationConnectorServer[], HostRpcError>,
+) {
+  const rows = services.data?.connectors ?? [];
+  const { listed, genericServers, githubServers } = githubServerRows(
+    rows,
+    query,
+  );
+  const listings = connectorListings({
+    servers: genericServers,
+    listed,
+    rows,
+    readAt: services.readAt,
+    environmentId,
+    combinedUnavailable: environmentId !== null && services.data === undefined,
+  });
+  return { rows, genericServers, githubServers, listings };
 }
 
 export function githubServerRows(

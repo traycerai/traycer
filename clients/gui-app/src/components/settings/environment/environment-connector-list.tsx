@@ -38,6 +38,7 @@ import {
   acknowledgeSettingsOpenIntent,
   useSettingsOpenIntent,
 } from "@/stores/tabs/settings-open-intent-store";
+import { connectorSuggestion } from "./connector-search";
 import { WEBHOOK_SERVICE } from "./bot-service";
 import { BotServiceRow, BotServiceTile } from "./bot-service-entry";
 import {
@@ -187,6 +188,7 @@ export function EnvironmentConnectorList(props: {
   /** How many connectors the page's own forms have saved. */
   readonly saved: number;
   readonly search: string;
+  readonly onSuggest: (name: string) => void;
   readonly onSearch: (value: string) => void;
   /** Null where the person can't change connectors. */
   readonly onAddCustom: AddCustom | null;
@@ -283,6 +285,13 @@ export function EnvironmentConnectorList(props: {
       {searched && rows.length === 0 && tiles.length === 0 ? (
         <NoConnectorMatches
           search={search.trim()}
+          suggestion={connectorSuggestion(
+            search,
+            entries.filter(
+              (entry) => props.offersServices || entry.row !== null,
+            ),
+          )}
+          onSuggest={props.onSuggest}
           onAddCustom={props.onAddCustom}
         />
       ) : null}
