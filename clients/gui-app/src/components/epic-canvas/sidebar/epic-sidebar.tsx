@@ -1243,6 +1243,8 @@ function StackedPanelSections(props: {
   );
 }
 
+// The empty opening belongs to the creating computer's live session without a
+// terminal verdict. Another session may already hold artifacts.
 function useArtifactOpening(epicId: string) {
   const handoff = useNewTaskHandoff(epicId);
   const handle = useMaybeOpenEpicHandle();
