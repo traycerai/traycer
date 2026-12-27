@@ -25,6 +25,45 @@ const QUEUE_MS = 10_000;
 export class ChatPartWindow {
   private readonly pending = new Map<number, Pending>();
   private readonly admission: TimerHandle;
+  // Transfer ids after bootstrap are consecutive in allocation order. A
+  // paused transfer may leave a gap while many newer transfers finish.
+  private readonly spans: { start: number; end: number }[] = [];
+  private readonly cancelled = new Set<number>();
+
+  terminal(transfer: number): "finished" | "cancelAck" | null {
+    if (!this.spans.some((s) => s.start <= transfer && transfer <= s.end))
+      return null;
+    return this.cancelled.has(transfer) ? "cancelAck" : "finished";
+  }
+
+  private complete(transfer: number, cancelled: boolean): boolean {
+    if (this.terminal(transfer)) return true;
+    if (cancelled) {
+      this.cancelled.add(transfer);
+      // Cancellation replays carry their own disposition. Very late data
+      // beyond this cache gets the equivalent terminal receipt, finished.
+      if (this.cancelled.size > 64) {
+        const oldest = this.cancelled.values().next();
+        if (!oldest.done) this.cancelled.delete(oldest.value);
+      }
+    }
+    this.forget(transfer);
+    const left = this.spans.find((s) => s.end === transfer - 1);
+    const right = this.spans.find((s) => s.start === transfer + 1);
+    if (left && right) {
+      left.end = right.end;
+      this.spans.splice(this.spans.indexOf(right), 1);
+    } else if (left) left.end = transfer;
+    else if (right) right.start = transfer;
+    else if (this.spans.length <= CHAT_PART_TRANSFER_LIMIT)
+      this.spans.push({ start: transfer, end: transfer });
+    else {
+      // Too many unexplained holes to retain a bounded replay fence.
+      this.expired();
+      return false;
+    }
+    return true;
+  }
   constructor(
     private readonly credit: number,
     private readonly expired: () => void,
@@ -45,6 +84,7 @@ export class ChatPartWindow {
   }
 
   accept(generation: number, f: Fragment, identity: string): boolean {
+    if (this.terminal(f.transfer)) return false;
     const held = this.pending.get(f.transfer);
     if (held) {
       if (
@@ -102,8 +142,7 @@ export class ChatPartWindow {
   // transfer releases admission independently of the reducer's Applied.
   control(control: ChatPartControl): boolean {
     if (control.type === "cancelAck" || control.type === "finished") {
-      this.forget(control.transfer);
-      return true;
+      return this.complete(control.transfer, control.type === "cancelAck");
     }
     if (control.type !== "receipt") return true;
     const held = this.pending.get(control.transfer);

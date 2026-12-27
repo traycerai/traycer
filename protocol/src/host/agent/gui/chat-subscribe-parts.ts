@@ -156,6 +156,9 @@ export type ChatPartServerFrame = z.infer<typeof chatPartServerFrameSchema>;
 
 // Only a repeat of the initial begin can be requested without a generation.
 // Receipt restores byte credit. It never acknowledges a reducer commit.
+// Terminal receipts release transfer resources only. Neither proves a held
+// definition. Both end a replayed transfer, including delayed data after
+// cancellation. A repeated cancelled signal always gets cancelAck.
 const control = lazySchema(() =>
   z.discriminatedUnion("type", [
     z.strictObject({ type: z.literal("repeatBegin") }),

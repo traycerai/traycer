@@ -69,6 +69,7 @@ function configured(wantPreview: boolean, focused: boolean) {
   };
   const reconnect = vi.spyOn(session, "requestReconnect");
   const withdraw = vi.fn();
+  const restart = vi.fn();
   const wsStreamClient: IStreamClient<typeof hostStreamRpcRegistry> = {
     subscribe: () => session,
     subscribeWithParamsProviderAtVersion: (_method, _pin, provider) => {
@@ -104,6 +105,7 @@ function configured(wantPreview: boolean, focused: boolean) {
         onState: state,
       },
       parts: {
+        restart,
         reserve: (_attempt, send) => {
           controls.push(send);
           return {
@@ -120,6 +122,7 @@ function configured(wantPreview: boolean, focused: boolean) {
   return {
     params,
     status,
+    restart,
     reconnect,
     withdraw,
     checked,
@@ -424,8 +427,8 @@ it.each(["questioned", "frozen"])(
     c.receive(withdrawal("refused"), null);
     c.receive(suffix, bytes);
     c.receive(provisional, bytes);
-    expect(c.withdraw).toHaveBeenCalledExactlyOnceWith(state);
-    expect(c.dispose).not.toHaveBeenCalled();
+    expect(c.withdraw.mock.calls).toEqual([[state], ["refused"]]);
+    expect(c.dispose).toHaveBeenCalledOnce();
     expect(c.dispatch).toHaveBeenCalledTimes(2);
     expect(c.dispatch).toHaveBeenLastCalledWith(data, bytes);
     expect(c.checked).toHaveBeenCalledOnce();
@@ -448,27 +451,79 @@ it("preserves held continuity but disposes and fences controls before an unheld 
   expect(c.dispose).toHaveBeenCalledOnce();
   c.client.close();
 });
-it("expires a silent admission and an unfinished transfer even with repeated begins", () => {
-  vi.useFakeTimers();
-  try {
-    const c = open();
-    c.params(version);
-    vi.advanceTimersByTime(100001);
-    expect(c.dispose).toHaveBeenCalledOnce();
-    expect(c.reconnect).toHaveBeenCalledOnce();
-    c.params(version);
-    const next = { ...data, attempt: 2 };
-    c.receive(next, bytes);
-    vi.advanceTimersByTime(60000);
-    c.receive(next, bytes);
-    vi.advanceTimersByTime(30001);
-    expect(c.dispose).toHaveBeenCalledTimes(2);
-    expect(c.reconnect).toHaveBeenCalledTimes(2);
-    c.client.close();
-  } finally {
-    vi.useRealTimers();
-  }
-});
+it.each(["silent", "partial"])(
+  "replaces just the %s logical chat on expiry, even across a held resume",
+  (mode) => {
+    vi.useFakeTimers();
+    try {
+      const sessions: StubStreamSession[] = [];
+      const statuses: StatusChangeHandler[] = [];
+      const dispatch = vi.fn(),
+        dispose = vi.fn();
+      const wsStreamClient: IStreamClient<typeof hostStreamRpcRegistry> = {
+        subscribe: () => {
+          throw new Error("Expected a provider");
+        },
+        subscribeWithParamsProvider: (_method, provider) => {
+          const session = new StubStreamSession(version);
+          vi.spyOn(session, "close");
+          vi.spyOn(session, "requestReconnect");
+          session.onStatusChange = (fn) => {
+            statuses.push(fn);
+          };
+          sessions.push(session);
+          // The transport reads params as part of subscribing, never on resume.
+          provider(version);
+          return session;
+        },
+        getMethodSchemaVersion: () => version,
+      };
+      const frames: ServerFrameHandler[] = [];
+      const start = (): ChatStreamClient =>
+        new ChatStreamClient({
+          wsStreamClient,
+          ...IDS,
+          callbacks: noopCallbacks({
+            onOpenStream: (stream) => {
+              stream.onServerFrame = (handler) => {
+                frames.push(handler);
+              };
+            },
+            parts: {
+              restart: () => {
+                client = start();
+              },
+              reserve: () => ({
+                credit: 1048576,
+                maxFrameBytes: 600000,
+                withdraw: vi.fn(),
+                receive: dispatch,
+                dispose,
+              }),
+            },
+          }),
+        });
+      let client = start();
+      if (mode === "partial") frames[0](data, bytes);
+      statuses[0]("reconnecting", null, null, "held");
+      vi.advanceTimersByTime(mode === "partial" ? 90001 : 100001);
+      statuses[0]("open", null, null, "continued");
+      frames[0](data, bytes);
+      frames[0](probe, null);
+      expect(dispose).toHaveBeenCalledOnce();
+      expect(sessions[0].requestReconnect).not.toHaveBeenCalled();
+      expect(sessions[0].close).toHaveBeenCalledOnce();
+      expect(sessions).toHaveLength(2);
+      expect(dispatch).toHaveBeenCalledTimes(mode === "partial" ? 1 : 0);
+      frames[1](data, bytes);
+      expect(sessions[1].sent).toMatchObject([{ control: { type: "began" } }]);
+      client.close();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
 it("charges the aggregate window before dispatch and bounds simultaneous transfers", () => {
   const c = open();
   c.params(version);
@@ -584,3 +639,155 @@ it.each([
     c.client.close();
   },
 );
+
+const live = {
+  ...data,
+  packet: {
+    ...packet,
+    objectEnd: true,
+    end: true,
+    begin: { ...packet.begin, bytes: 2 },
+  },
+};
+const applied = {
+  type: "applied",
+  generation: 7,
+  bootstrap: 4,
+  through: 0,
+} as const;
+const finished = { type: "finished", generation: 7, transfer: 4 } as const;
+it.each(["ordinary", "parts"])(
+  "delivers %s preview withdrawal during bootstrap and fences a pending promotion",
+  (origin) => {
+    const c = open();
+    c.params(version);
+    if (origin === "ordinary") c.receive(OPENING, null);
+    else c.receive(provisional, bytes);
+    c.receive(data, bytes);
+    c.receive(withdrawal("deleted"), null);
+    c.receive({ ...suffix, packet: { ...suffix.packet, transfer: 4 } }, bytes);
+    expect(c.state).toHaveBeenCalledOnce();
+    expect(c.withdraw).toHaveBeenCalledExactlyOnceWith("deleted");
+    expect(c.dispose).toHaveBeenCalledOnce();
+    expect(c.dispatch).toHaveBeenLastCalledWith(data, bytes);
+    c.client.close();
+  },
+);
+it("withdraws the provisional task list without disposing a committed live chat", () => {
+  const c = open();
+  c.params(version);
+  c.receive(OPENING, null);
+  c.receive(live, bytes);
+  c.controls[0](finished);
+  c.controls[0](applied);
+  c.receive(withdrawal("refused"), null);
+  expect(c.state).toHaveBeenCalledOnce();
+  expect(c.withdraw).toHaveBeenCalledExactlyOnceWith("refused");
+  expect(c.dispose).not.toHaveBeenCalled();
+  c.receive(probe, null);
+  expect(c.dispatch).toHaveBeenLastCalledWith(probe, null);
+  c.client.close();
+});
+it.each([{ chatId: "other" }, { epicId: "other" }])(
+  "ignores declines and withdrawals for another target %o",
+  (target) => {
+    const c = open();
+    c.params(version);
+    const f = snapshotEnvelope([], []);
+    if (!f.snapshot || typeof f.snapshot !== "object")
+      throw new Error("Missing snapshot");
+    c.receive(
+      {
+        ...f,
+        ...target,
+        snapshot: {
+          ...f.snapshot,
+          chatRole: { kind: "unavailable", reason: "missing-chat-facts" },
+          accessVerdict: { kind: "allowed" },
+          publication: { kind: "published" },
+        },
+      },
+      null,
+    );
+    c.receive({ ...withdrawal("refused"), ...target }, null);
+    expect(c.checked).not.toHaveBeenCalled();
+    expect(c.snapshot).not.toHaveBeenCalled();
+    expect(c.state).not.toHaveBeenCalled();
+    expect(c.dispose).not.toHaveBeenCalled();
+    c.receive(data, bytes);
+    expect(c.dispatch).toHaveBeenCalledOnce();
+    c.client.close();
+  },
+);
+it.each(["finished", "cancelAck"] as const)(
+  "repeats %s for a late transfer without renewing a lease",
+  (type) => {
+    vi.useFakeTimers();
+    try {
+      const c = open();
+      c.params(version);
+      c.receive(live, bytes);
+      c.controls[0](finished);
+      c.controls[0](applied);
+      const range = {
+        ...data,
+        packet: {
+          ...live.packet,
+          transfer: 5,
+          begin: { ...live.packet.begin, purpose: { type: "range", at: 0 } },
+        },
+      };
+      c.receive(range, bytes);
+      const terminal = { type, generation: 7, transfer: 5 };
+      if (type === "cancelAck") {
+        c.controls[0]({ ...terminal, type: "cancel" });
+        c.receive(
+          { ...probe, packet: { type: "cancelled", transfer: 5 } },
+          null,
+        );
+      }
+      c.controls[0](terminal);
+      const before = c.dispatch.mock.calls.length,
+        sent = c.sent.length;
+      c.receive(range, bytes);
+      expect(c.dispatch).toHaveBeenCalledTimes(before);
+      expect(c.sent.slice(sent)).toMatchObject([{ control: terminal }]);
+      vi.advanceTimersByTime(100001);
+      expect(c.dispose).not.toHaveBeenCalled();
+      expect(c.restart).not.toHaveBeenCalled();
+      c.client.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+it("holds a hole for a paused range while later transfers finish and replay", () => {
+  const c = open();
+  c.params(version);
+  c.receive(live, bytes);
+  c.controls[0](finished);
+  c.controls[0](applied);
+  const range = (transfer: number) => ({
+    ...data,
+    packet: {
+      ...live.packet,
+      transfer,
+      begin: { ...live.packet.begin, purpose: { type: "range", at: 0 } },
+    },
+  });
+  c.receive(range(5), bytes);
+  for (let transfer = 6; transfer < 500; transfer++) {
+    c.receive(range(transfer), bytes);
+    c.controls[0]({ ...finished, transfer });
+  }
+  expect(c.dispatch).toHaveBeenCalledTimes(496);
+  c.receive(range(6), bytes);
+  expect(c.dispatch).toHaveBeenCalledTimes(496);
+  c.controls[0]({ ...finished, transfer: 5 });
+  c.receive(range(5), bytes);
+  expect(c.sent.at(-1)).toMatchObject({
+    control: { ...finished, transfer: 5 },
+  });
+  expect(c.dispatch).toHaveBeenCalledTimes(496);
+  c.client.close();
+});
