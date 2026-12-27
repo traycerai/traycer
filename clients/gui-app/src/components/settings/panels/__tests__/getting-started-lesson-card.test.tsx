@@ -250,7 +250,7 @@ function mount(
 }
 
 function mountLessonHost(
-  host: LessonHost,
+  host: Pick<LessonHost, "handler">,
   additionalComputers:
     | AccountWidePeerOptions["additionalComputers"]
     | undefined,
@@ -804,6 +804,77 @@ describe("Getting started migration lesson card", () => {
     ]);
   });
 
+  it.each(["same window", "Escape and reopen"] as const)(
+    "writes on after an off save was stored but its reply was lost (%s)",
+    async (retryHow) => {
+      const lostReply = deferredAnswer();
+      let computerSaved = answered(true, "on");
+      const host: Pick<LessonHost, "handler"> = {
+        handler(request) {
+          if (request.action === "read") return computerSaved;
+          computerSaved = answered(true, request.hideForOtherTasks);
+          return request.hideForOtherTasks === "off"
+            ? lostReply.promise
+            : computerSaved;
+        },
+      };
+      const { peers } = mountLessonHost(host, undefined);
+      await screen.findByTestId("getting-started-card-lesson");
+      const card = screen.getByTestId("getting-started-card-lesson");
+      fireEvent.click(card);
+      let box = await screen.findByRole("checkbox", {
+        name: "Don't show for migrated tasks",
+      });
+      expect(box.getAttribute("aria-checked")).toBe("true");
+      fireEvent.click(box);
+      fireEvent.click(screen.getByRole("button", { name: "Done" }));
+      await waitFor(() =>
+        expect(peers.sentMethods()).toEqual([METHOD, METHOD]),
+      );
+      expect(computerSaved).toEqual(answered(true, "off"));
+      lostReply.reject(
+        new RetryableTransportError({
+          code: "RPC_ERROR",
+          message: "Request timed out after transport retries",
+          requestId: "migration-lesson-save-timeout",
+          method: METHOD,
+          fatalDetails: null,
+          replaySafetyFromKey: false,
+        }),
+      );
+      expect((await screen.findByRole("alert")).textContent).toBe(
+        "Couldn't save. Try again.",
+      );
+      expect(screen.getByRole("dialog")).toBeTruthy();
+
+      if (retryHow === "same window") {
+        fireEvent.click(box);
+      } else {
+        fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+        fireEvent.click(card);
+        box = await screen.findByRole("checkbox", {
+          name: "Don't show for migrated tasks",
+        });
+        expect(box.getAttribute("aria-checked")).toBe("true");
+      }
+
+      fireEvent.click(screen.getByRole("button", { name: "Done" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await waitFor(() =>
+        expect(peers.sentMethods()).toEqual([METHOD, METHOD, METHOD, METHOD]),
+      );
+      expect(computerSaved).toEqual(answered(true, "on"));
+      expect(peers.messenger.calls.map(({ params }) => params)).toEqual([
+        { action: "read" },
+        { action: "set", hideForOtherTasks: "off" },
+        { action: "set", hideForOtherTasks: "on" },
+        { action: "read" },
+      ]);
+      exactMethods(peers, [METHOD, METHOD, METHOD, METHOD]);
+    },
+  );
+
   it("keeps the changed box open on refusal and closes after a successful retry", async () => {
     const answers: MigrationLessonSettingsResponse[] = [
       { outcome: "refused", reason: "not-saved" },
@@ -865,6 +936,18 @@ describe("Getting started migration lesson card", () => {
         })
       ).getAttribute("aria-checked"),
     ).toBe("true");
+    exactMethods(peers, [METHOD]);
+  });
+
+  it("returns focus to the card after Escape even when clicking it did not focus it", async () => {
+    const { peers } = mount(answered(true, "on"));
+    await screen.findByTestId("getting-started-card-lesson");
+    const card = screen.getByTestId("getting-started-card-lesson");
+    fireEvent.click(card);
+    expect(document.activeElement).not.toBe(card);
+    fireEvent.keyDown(await screen.findByRole("dialog"), { key: "Escape" });
+    await waitFor(() => expect(document.activeElement).toBe(card));
+    expect(screen.queryByRole("dialog")).toBeNull();
     exactMethods(peers, [METHOD]);
   });
 
