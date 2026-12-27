@@ -3,6 +3,7 @@ import {
   buildRowSkeleton,
   transcriptPreviewProjection,
 } from "@traycer/protocol/persistence/chat-transcript/build-skeleton";
+import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import { focusedRowClasses } from "@traycer/protocol/persistence/chat-transcript/focused-classes";
 import { projectTranscriptRows } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import {
@@ -98,6 +99,22 @@ function providerMessage(
   name: string,
 ): Outside {
   return { ...input, provider, place: { ...input.place, id: placeId, name } };
+}
+
+function coldRows(skeleton: readonly RowSkeletonEntry[]) {
+  return transcriptListRows({
+    window: windowOf({
+      rowCount: skeleton.length,
+      skeleton,
+      skeletonComplete: true,
+      invalidated: false,
+      spans: [],
+    }),
+    rendered: [],
+    projected: [],
+    splitLongTurns: true,
+    oldHistory: null,
+  });
 }
 
 function summaries(
@@ -546,6 +563,39 @@ describe("outside activity intervals", () => {
     );
   });
 
+  it("reads a saved Slack direct title even when the old index used a writer id", () => {
+    const direct = priya("ask", DAY_ONE);
+    const messages = [
+      outsideRow({
+        ...direct,
+        place: {
+          ...direct.place,
+          id: "D123",
+          kind: "direct",
+          name: direct.name,
+        },
+      }),
+    ];
+    const skeleton = buildRowSkeleton(
+      { messages, events: [], activeTurnId: null, chatId: "chat" },
+      transcriptPreviewProjection,
+      null,
+    ).map((row) =>
+      row.outside?.kind === "arrival"
+        ? { ...row, outside: { ...row.outside, name: "U023ABCDE45" } }
+        : row,
+    );
+    const { lines } = foldOutsideActivity({
+      rows: coldRows(skeleton),
+      skeleton,
+      turnEvents: new Map(),
+      opened: new Set(),
+    });
+    expect([...lines.values()]).toMatchObject([
+      { name: "Slack", conversations: [{ name: "Slack" }] },
+    ]);
+  });
+
   it("keeps the same place cards when a bot note gains its target from the body", () => {
     const messages: Message[] = [
       outsideRow(priya("ask", DAY_ONE)),
@@ -566,19 +616,7 @@ describe("outside activity intervals", () => {
       transcriptPreviewProjection,
       null,
     );
-    const cold = transcriptListRows({
-      window: windowOf({
-        rowCount: skeleton.length,
-        skeleton,
-        skeletonComplete: true,
-        invalidated: false,
-        spans: [],
-      }),
-      rendered: [],
-      projected: [],
-      splitLongTurns: true,
-      oldHistory: null,
-    });
+    const cold = coldRows(skeleton);
     const loaded = drawRun(
       messages,
       { events, activeTurn: null },

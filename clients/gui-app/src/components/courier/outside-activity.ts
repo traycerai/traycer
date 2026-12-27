@@ -1,5 +1,8 @@
 import { formatCount } from "@/lib/format-count";
-import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
+import {
+  connectorProviderLabel,
+  savedWriterName,
+} from "@traycer/protocol/environment/connector-provider-labels";
 import type {
   OutsideArrival,
   OutsidePost,
@@ -152,13 +155,16 @@ function conversationFor(
   ]);
   const known = groups.get(id);
   if (known) return known;
+  // A saved Slack direct title can predate removal of account ids.
+  const name =
+    source?.provider === "slack" && source.placeId.startsWith("D")
+      ? savedWriterName({ provider, displayName: source.name })
+      : source?.name;
   const group: Conversation = {
     id,
     place,
     provider,
-    name:
-      source?.name ||
-      (provider ? connectorProviderLabel(provider) : "Activity"),
+    name: name || (provider ? connectorProviderLabel(provider) : "Activity"),
     parts: [],
     at: part.at,
     count: 0,

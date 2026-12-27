@@ -298,6 +298,7 @@ export function collapseIdenticalSnippets(
     seen.add(identity);
     const key = JSON.stringify([
       hit.tier,
+      hit.writer?.kind,
       hit.writer?.kind === "external" ? hit.writer.provider : null,
       chatSearchRoleLabels(hit).short,
       hit.snippet.text.replace(/\s+/g, " ").trim(),
@@ -320,19 +321,20 @@ export interface ChatSearchRoleLabels {
 }
 
 function outsideRoleLabels(writer: OutsideSearchWriter): ChatSearchRoleLabels {
-  const name =
-    connectorHeaderLabel(writer.displayName ?? "") ||
-    connectorHeaderLabel(connectorProviderLabel(writer.provider));
+  const service = connectorHeaderLabel(connectorProviderLabel(writer.provider));
+  const name = connectorHeaderLabel(writer.displayName ?? "") || service;
   const { place, number } = externalHead({
     sender: writer,
     place: writer.place,
   });
   const label = name + place + (number === null ? "" : " " + number);
-  return { short: label, full: label };
+  const shown = label === "You" ? `You · ${service}` : label;
+  return { short: shown, full: shown };
 }
 
 function agentRoleLabels(name: string | null): ChatSearchRoleLabels {
-  const title = connectorHeaderLabel(name ?? "");
+  const label = connectorHeaderLabel(name ?? "");
+  const title = label === "You" ? "You · Agent" : label;
   return {
     short: title || "Other agent",
     full: title ? "From " + title : "From another agent",

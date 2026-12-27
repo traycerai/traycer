@@ -146,6 +146,36 @@ describe("chatSearchRoleLabels", () => {
     expect(collapseIdenticalSnippets([mia, anonymous])).toHaveLength(2);
   });
 
+  it("reserves You for the reader even when an agent or an outside writer uses that name", () => {
+    const row = hit({
+      messageId: "mine",
+      tier: "user",
+      interAgent: false,
+      text: "hello",
+    });
+    const groups = collapseIdenticalSnippets([
+      { ...row, writer: { kind: "self" } },
+      {
+        ...row,
+        messageId: "bot",
+        interAgent: true,
+        writer: { kind: "agent", title: "You" },
+      },
+      {
+        ...row,
+        messageId: "other",
+        writer: { kind: "external", provider: "slack", displayName: "You" },
+      },
+    ]);
+    expect(
+      groups.map(({ representative }) => chatSearchRoleLabels(representative)),
+    ).toEqual([
+      { short: "You", full: "You" },
+      { short: "You · Agent", full: "From You · Agent" },
+      { short: "You · Slack", full: "You · Slack" },
+    ]);
+  });
+
   it("labels each role", () => {
     expect(
       chatSearchRoleLabels({
