@@ -7363,7 +7363,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       );
       return {
         messageId,
-        blockId,
+        // A boundary uses the block to open its conversation. Centering it
+        // afterwards would move the New divider off its landing.
+        blockId: request.kind === "message" ? blockId : null,
         fixedRowKey: piece || request.unread ? rowKey : null,
       };
     },
