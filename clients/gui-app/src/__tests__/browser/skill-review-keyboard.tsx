@@ -42,6 +42,9 @@ import { createPageQueryClient } from "./page-query-client";
  * `answer-places` do the same for a search of those bots, whose words, as last
  * asked, stand on `<body data-places-asked>`.
  *
+ * With `?many` there are 200 skills more, older than these, in a pane as the
+ * Settings window has it; a mode set on one of them makes it the newest.
+ *
  * With `?notices` the app's `Toaster` is on the page, and the window event
  * `raise-notice` shows a notice that stays, as somebody else's `toast` would.
  * Skills can be added then, and `acme/skills` is found to hold one.
@@ -52,6 +55,7 @@ import { createPageQueryClient } from "./page-query-client";
 
 const NOW = Date.now();
 const NOTICES = new URLSearchParams(window.location.search).has("notices");
+const MANY = new URLSearchParams(window.location.search).has("many");
 const MINUTE = 60_000;
 const SIGN_IN_TOKEN = "skill-review-keyboard-token";
 const VIEWER_ID = "user-viewer";
@@ -173,6 +177,31 @@ function runbook() {
   };
 }
 
+/** The mode last set on one of the many, and when. */
+const modesSet = new Map<string, { mode: unknown; at: number }>();
+
+function oneOfMany(index: number) {
+  const name = `filler-${String(index).padStart(3, "0")}`;
+  const set = modesSet.get(name);
+  return {
+    skillId: name,
+    owner: OWNER,
+    mode: set?.mode ?? "supervised",
+    reviewer: true,
+    shared: `${name}-v1`,
+    inUse: {
+      version: `${name}-v1`,
+      name,
+      description: "One of many.",
+      places: PLACES,
+      changedAt: set?.at ?? NOW - (300 + index) * MINUTE,
+    },
+    waiting: [],
+  };
+}
+
+const MANY_SKILLS = MANY ? 200 : 0;
+
 const VERSIONS = new Map(
   WAITING.flatMap(({ name }) =>
     [`${name}-ours`, `${name}-next`].map(
@@ -191,6 +220,16 @@ function settle(operation: unknown): object {
     throw new Error("A write names its skill.");
   const skillId = String(operation.skillId);
   if ("appliesTo" in operation) return place(operation.appliesTo);
+  // A decision on a waiting change carries a mode too.
+  if (
+    "kind" in operation &&
+    operation.kind === "set_mode" &&
+    "mode" in operation
+  ) {
+    modesSet.set(skillId, { mode: operation.mode, at: Date.now() });
+    const { mode } = operation;
+    return { outcome: "mode_set", skillId, mode, held: [], released: [] };
+  }
   settled.add(skillId);
   return { outcome: "live", skillId, version: `${skillId}-settled` };
 }
@@ -250,7 +289,11 @@ function answerTo(route: SkillsRoute, body: object): object {
     return {
       reviewer: true,
       newSkillsMode: "supervised",
-      skills: [...WAITING.map(listedSkill), runbook()],
+      skills: [
+        ...WAITING.map(listedSkill),
+        runbook(),
+        ...Array.from({ length: MANY_SKILLS }, (_, index) => oneOfMany(index)),
+      ],
     };
   if (route === "version" && "version" in body) {
     const version = String(body.version);
@@ -356,6 +399,7 @@ function SignedInSettings(): ReactNode {
     <DialogPrimitive.Root open>
       <DialogPrimitive.Content
         aria-describedby={undefined}
+        data-settings-panel-pane={MANY ? "" : undefined}
         className="h-safe-dvh overflow-auto bg-background p-4 text-foreground"
       >
         <DialogPrimitive.Title>Settings</DialogPrimitive.Title>
