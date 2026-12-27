@@ -221,6 +221,18 @@ export function withPage(
     : withSidePage(stretch, read.purpose, page, view);
 }
 
+/** A late or invalid answer leaves the edge it was asked for unchanged. */
+export function tookStretchPage(
+  before: HeldStretch,
+  after: HeldStretch,
+  read: StretchRead,
+): boolean {
+  if (read.purpose !== "chats") {
+    return before[read.purpose] !== after[read.purpose];
+  }
+  return after !== before && !after[inner].failed.chats;
+}
+
 /** The read's purpose stays failed, and is not offered, until a retry. */
 export function withReadFailed(
   stretch: HeldStretch,

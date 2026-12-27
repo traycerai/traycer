@@ -6,7 +6,7 @@ import {
   openedConversation,
   type ConversationAction,
   type ConversationSource,
-  type PairSource,
+  type PagedConversationSource,
   type PairStep,
 } from "@/components/agent-conversation/conversation-source";
 import type { AgentConversationSides } from "@/components/agent-conversation/agent-conversation-rows";
@@ -42,7 +42,7 @@ function opened(
   });
 }
 
-function pairOf(source: ConversationSource): PairSource {
+function pairOf(source: ConversationSource): PagedConversationSource {
   if (source.kind !== "pair") throw new Error("expected the pair's pages");
   return source;
 }

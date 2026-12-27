@@ -34,7 +34,7 @@ import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id
 import { CommGraphCloudRelay } from "@/lib/comm-graph/comm-graph-cloud-relay";
 import { createCommGraphCloudSubscriptionOpener } from "@/lib/comm-graph/comm-graph-cloud-stream-opener";
 import { normalizeCloudEvent } from "@/lib/comm-graph/comm-graph-cloud-subscription";
-import { isPersonCommGraphFeed } from "@/lib/comm-graph/comm-graph-feed";
+import { hasReclassifiedCommGraphSupplier } from "@/lib/comm-graph/comm-graph-feed";
 import {
   compareCommGraphEvents,
   type CommGraphEvent,
@@ -54,9 +54,8 @@ import {
   sentAfter,
   type ConversationAction,
   type ConversationSource,
-  type FeedSource,
+  type PagedConversationSource,
   type PairPosition,
-  type PairSource,
   type PairState,
 } from "@/components/agent-conversation/conversation-source";
 import {
@@ -204,16 +203,10 @@ function useConversationSource(args: {
     }),
   );
   const kind = source.kind;
-  const relays = useMemo(() => {
-    if (kind !== "feed") return listed;
-    const shared = sharedGraphRelays(listed, awaitsList);
-    return {
-      ...shared,
-      hostIds: shared.hostIds.filter((hostId) =>
-        isPersonCommGraphFeed(shared.feeds.get(hostId) ?? ""),
-      ),
-    };
-  }, [awaitsList, kind, listed]);
+  const relays = useMemo(
+    () => (kind === "feed" ? sharedGraphRelays(listed, awaitsList) : listed),
+    [awaitsList, kind, listed],
+  );
   // Each way of reading the conversation draws a list of its own, which looks
   // up the reader's saved place as it is made, before the list that goes would
   // save it on its way out. So the list there is saves it first.
@@ -233,24 +226,44 @@ function useConversationSource(args: {
           noneDialable,
           refused: source.refused,
         });
+  const reclassified =
+    source.kind === "feed" &&
+    (hasReclassifiedCommGraphSupplier(source.read.suppliers, relays.feeds) ||
+      (source.read.previous !== null &&
+        hasReclassifiedCommGraphSupplier(
+          source.read.previous.suppliers,
+          relays.feeds,
+        )));
   const outdated =
     source.kind !== "denied" &&
-    (source.read.feed !== feed || source.read.sidesKey !== sidesKey);
+    (source.read.feed !== feed ||
+      source.read.sidesKey !== sidesKey ||
+      reclassified);
   useLayoutEffect(() => {
-    if (outdated) changeSource({ type: "start", sidesKey, sides, feed });
-  }, [changeSource, feed, outdated, sides, sidesKey]);
+    if (outdated)
+      changeSource({
+        type: "start",
+        sidesKey,
+        sides,
+        feed,
+        discardPrevious: reclassified,
+      });
+  }, [changeSource, feed, outdated, reclassified, sides, sidesKey]);
   const computers = useMemo(
     (): CommGraphRelays => ({
       relays: {
         ...relays,
-        hostIds: relays.hostIds.filter(
-          (hostId) => relays.feeds.get(hostId) === feed,
-        ),
+        // A successor must start after the previous read's cursor is dropped.
+        hostIds: outdated
+          ? []
+          : relays.hostIds.filter(
+              (hostId) => relays.feeds.get(hostId) === feed,
+            ),
       },
       awaitsList,
       noneDialable,
     }),
-    [awaitsList, feed, noneDialable, relays],
+    [awaitsList, feed, noneDialable, outdated, relays],
   );
   return { source, computers, dispatch, changeSource };
 }
@@ -269,7 +282,7 @@ interface ConversationBodyProps {
  */
 function PairConversationBody(
   props: ConversationBodyProps & {
-    readonly source: PairSource | FeedSource;
+    readonly source: PagedConversationSource;
     /** The computers that read its feed. */
     readonly computers: CommGraphRelays;
     readonly dispatch: Dispatch<ConversationAction>;
@@ -285,9 +298,9 @@ function PairConversationBody(
   }, [changeSource, readId]);
   const readers = useMemo(
     (): PairReaders => ({
-      onStep: (step) => {
+      onStep: (step, supplier) => {
         const send = step.type === "newest" ? changeSource : dispatch;
-        send({ type: "read", readId, step });
+        send({ type: "read", readId, step, supplier });
       },
       onUnserved: leave,
       onDenied: (feed) => {
@@ -635,7 +648,11 @@ function savedReadingAnchor(node: AgentConversationTileRef): string | null {
  */
 function WaitingConversationBody(props: ConversationBodyProps): ReactNode {
   const held = useHeldCommGraphEvents(props.node.epicId);
-  return <UndeliveredConversationBody {...props} held={held} />;
+  const withText = useMemo(
+    () => held.filter((row) => row.messageText !== null),
+    [held],
+  );
+  return <UndeliveredConversationBody {...props} held={withText} />;
 }
 
 /** The conversation from `held` and the arms, with nothing on its way. */

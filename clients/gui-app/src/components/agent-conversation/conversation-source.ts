@@ -48,7 +48,8 @@ const MAX_COMBINATIONS_PER_READ = 32;
 const MAX_READS = 4;
 /** What one request asks for: the whole conversation or a share of its chats. */
 export interface PairRead {
-  readonly sides: { readonly a: string[]; readonly b: string[] };
+  /** Chats of a pair request, or `null` when reading the feed. */
+  readonly sides: { readonly a: string[]; readonly b: string[] } | null;
   /** Where its next older page starts, `null` once its first message is in. */
   readonly before: PairPosition | null;
 }
@@ -67,6 +68,7 @@ export interface DrawnMessages {
   readonly sides: AgentConversationSides;
   readonly feed: string | null;
   readonly events: ReadonlyArray<CommGraphEvent>;
+  readonly suppliers: ReadonlyMap<string, string>;
 }
 
 /** What one read is of. */
@@ -87,6 +89,7 @@ export interface PairState extends ConversationRead {
    */
   readonly previous: DrawnMessages | null;
   readonly reads: ReadonlyArray<PairRead>;
+  readonly suppliers: ReadonlyMap<string, string>;
   /** `null` until the newest page of every one of `reads` is in. */
   readonly opening: PairOpening | null;
   /** Each once, by event id, normalized on arrival. */
@@ -291,8 +294,8 @@ function broughtMessages({
 /** What the tab draws of its pages. */
 export function drawnMessages(read: PairState): DrawnMessages {
   if (read.previous !== null) return read.previous;
-  const { readId, sides, feed } = read;
-  return { readId, sides, feed, events: broughtMessages(read) };
+  const { readId, sides, feed, suppliers } = read;
+  return { readId, sides, feed, suppliers, events: broughtMessages(read) };
 }
 
 /** What a page, a live row or the reader adds to what has been read. */
@@ -342,21 +345,13 @@ function withStep(read: PairState, step: PairStep): PairState {
   }
 }
 
-/** The pair's own pages. */
-export interface PairSource {
-  readonly kind: "pair";
+/** The tab's own pages, from the pair read or the feed. */
+export interface PagedConversationSource {
+  readonly kind: "pair" | "feed";
   readonly read: PairState;
   /** It has read nothing yet and has nobody to ask. */
   readonly waits: boolean;
   /** The teams' feeds the cloud has refused the task in. None is read again. */
-  readonly refused: ReadonlySet<string>;
-}
-
-/** An independent backward read of the task's feed. */
-export interface FeedSource {
-  readonly kind: "feed";
-  readonly read: PairState;
-  readonly waits: boolean;
   readonly refused: ReadonlySet<string>;
 }
 
@@ -368,11 +363,11 @@ export interface FeedSource {
  *   graph already holds while waiting.
  * - A different feed or set of chats starts a new read. Until its newest page
  *   is in, the previous list stays. A team refusal removes that team's list
- *   immediately. Another account or reopening starts from nothing.
+ *   immediately, as does a computer that supplied pages changing feeds.
+ *   Another account or reopening starts from nothing.
  */
 export type ConversationSource =
-  | PairSource
-  | FeedSource
+  | PagedConversationSource
   /** The cloud has said that this person may not read the task. */
   | { readonly kind: "denied" };
 
@@ -383,9 +378,15 @@ export type ConversationAction =
       readonly sidesKey: string;
       readonly sides: AgentConversationSides;
       readonly feed: string | null;
+      readonly discardPrevious?: boolean;
     }
   /** What one read brought. For any other it says nothing. */
-  | { readonly type: "read"; readonly readId: number; readonly step: PairStep }
+  | {
+      readonly type: "read";
+      readonly readId: number;
+      readonly step: PairStep;
+      readonly supplier?: { readonly hostId: string; readonly feed: string };
+    }
   | { readonly type: "wait"; readonly waits: boolean }
   /** The pages of one read cannot be had. For any other it says nothing. */
   | { readonly type: "leave"; readonly readId: number }
@@ -417,12 +418,9 @@ function openPagedConversation(
     readonly refused: ReadonlySet<string>;
   },
   preferred: "pair" | "feed",
-): PairSource | FeedSource {
+): PagedConversationSource {
   const pairs = preferred === "pair" ? pairReads(read.sides) : null;
-  const { a, b } = read.sides;
-  const reads = pairs ?? [
-    { sides: { a: Array.from(a), b: Array.from(b) }, before: null },
-  ];
+  const reads = pairs ?? [{ sides: null, before: null }];
   return {
     kind: pairs === null ? "feed" : "pair",
     waits,
@@ -431,6 +429,7 @@ function openPagedConversation(
       ...read,
       previous: onScreen?.events.length === 0 ? null : onScreen,
       reads,
+      suppliers: new Map(),
       opening: null,
       events: new Map(),
       unreplayed: null,
@@ -469,7 +468,7 @@ export function feedToRead(input: {
  * that team can help.
  */
 function withRefusal(
-  source: PairSource | FeedSource,
+  source: PagedConversationSource,
   feed: string,
 ): ConversationSource {
   if (isPersonCommGraphFeed(feed)) return { kind: "denied" };
@@ -500,7 +499,7 @@ export function conversationSource(
     return openPagedConversation(
       {
         read: { readId: source.read.readId + 1, sidesKey, sides, feed },
-        onScreen: drawnMessages(source.read),
+        onScreen: action.discardPrevious ? null : drawnMessages(source.read),
         waits: source.waits,
         refused: source.refused,
       },
@@ -512,6 +511,22 @@ export function conversationSource(
     case "read": {
       if (action.readId !== read.readId) return source;
       const next = withStep(read, action.step);
+      const { supplier } = action;
+      if (
+        supplier !== undefined &&
+        read.suppliers.get(supplier.hostId) !== supplier.feed
+      ) {
+        return {
+          ...source,
+          read: {
+            ...next,
+            suppliers: new Map(read.suppliers).set(
+              supplier.hostId,
+              supplier.feed,
+            ),
+          },
+        };
+      }
       return next === read ? source : { ...source, read: next };
     }
     case "wait":

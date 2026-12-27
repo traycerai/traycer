@@ -28,7 +28,6 @@ import {
   conversationSource,
   openedConversation,
   type ConversationAction,
-  type ConversationSource,
   type PairState,
 } from "@/components/agent-conversation/conversation-source";
 import type { AgentConversationSides } from "@/components/agent-conversation/agent-conversation-rows";
@@ -304,14 +303,14 @@ function PairBody(props: {
 }
 
 function LeftPair(props: {
-  readonly source: Exclude<ConversationSource, { readonly kind: "pair" }>;
+  readonly status: "feed" | "denied";
   readonly shownRef: ShownRef;
 }): null {
-  const { source, shownRef } = props;
+  const { status, shownRef } = props;
   useLayoutEffect(() => {
     shownRef.current = {
       ...NOTHING_SHOWN,
-      status: source.kind,
+      status,
     };
   });
   return null;
@@ -344,7 +343,7 @@ function Tab(props: {
       shownRef={shownRef}
     />
   ) : (
-    <LeftPair source={source} shownRef={shownRef} />
+    <LeftPair status={source.kind} shownRef={shownRef} />
   );
 }
 

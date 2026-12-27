@@ -115,6 +115,7 @@ class Cloud {
     return {
       read: (read, signal) => this.receive(read, signal),
       follow: () => this.joins.push(reader.liveCursor),
+      onPageAccepted: () => {},
       onReadFailed: (error) => this.failures.push(error),
     };
   }
@@ -341,6 +342,33 @@ describe("HeldStretchReader opening", () => {
       expect(reader.isReady()).toBe(true);
     },
   );
+
+  it("waits to show both ends until replay reaches the newer of two page snapshots", async () => {
+    const { cloud, reader } = begun(new Cloud(10, 20), atMessage(5), 2, 2);
+    const [older, newer] = cloud.out();
+    newer.pick();
+    const late = paged("late", 45, 12);
+    cloud.rows.push(message(11), late);
+    await older.send();
+    await newer.send();
+
+    expect(reader.stretch.older.kind).toBe("end");
+    expect(reader.stretch.newer.kind).toBe("end");
+    expect(cloud.joins).toEqual([cursorOf(message(10))]);
+    expect(reader.isReady()).toBe(false);
+
+    reader.takeRows([live(rowId(11), 110, 11)], cursorOf(message(11)));
+    expect(reader.isReady()).toBe(false);
+
+    reader.endTurn();
+    reader.beginTurn(cloud.turn(reader));
+    expect(cloud.joins.at(-1)).toEqual(cursorOf(message(11)));
+    expect(reader.isReady()).toBe(false);
+    cloud.deliver(reader);
+
+    expect(reader.isReady()).toBe(true);
+    expect(heldIds(reader)).toEqual([...ids(1, 4), "late", ...ids(5, 11)]);
+  });
 
   it("holds a row that arrives between the first page and the joining", async () => {
     const { cloud, reader } = begun(new Cloud(10, 500), LIVE, 2, 2);
@@ -641,6 +669,29 @@ describe("HeldStretchReader failures", () => {
     cloud.deliver(reader);
 
     expect(cloud.out().map((call) => call.read)).toEqual([first.read]);
+  });
+
+  it("starts the next page when a failed chat read releases its direction", async () => {
+    const { cloud, reader } = await ready(new Cloud(20, 4), atMessage(5), 1, 1);
+    const unnamed = { ...paged("late", 65, 21), senderAgentId: "stranger" };
+    cloud.rows.push(unnamed);
+    cloud.deliver(reader);
+    const [card] = cloud.out();
+    expect(card.read.purpose).toBe("chats");
+
+    reader.ask(atMessage(9), null);
+    expect(cloud.out()).toEqual([card]);
+    expect(reader.isReady()).toBe(false);
+
+    await card.fail(new Error("card unavailable"));
+
+    expect(cloud.out().map(({ read }) => read.purpose)).toEqual(["newer"]);
+    expect(cloud.failures).toEqual([]);
+    await cloud.sendAll();
+    expect(reader.isReady()).toBe(true);
+    expect(cloud.calls.filter(({ read }) => read.purpose === "chats")).toEqual([
+      card,
+    ]);
   });
 
   it("reports a page that gets no further, when its side is needed", async () => {

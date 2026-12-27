@@ -21,6 +21,7 @@ import {
   type CommGraphCloudSubscriptionOpener,
   type CommGraphCloudSubscriptionRequest,
 } from "@/lib/comm-graph/comm-graph-cloud-subscription";
+import type { StretchRead } from "@/lib/comm-graph/held-stretch";
 import type { StretchPageAnswer } from "@/lib/comm-graph/held-stretch-page";
 import {
   commGraphEventKey,
@@ -125,12 +126,15 @@ beforeEach(() => {
 });
 
 describe("Paged cloud history", () => {
-  it("opens one newest page before streaming, handing an old relay to the pool", async () => {
+  it("joins the pool tail from the newest page and waits for the picture before publishing", async () => {
     const recorded = recordedOpener();
     const manager = synchronousManager("epic-1", recorded.opener, () => {});
     const { promise, resolve } = Promise.withResolvers<StretchPageAnswer>();
-    const read = vi.fn(async (hostId: string) => {
-      if (hostId === POOL_HOST_ID) return promise;
+    const older = Promise.withResolvers<StretchPageAnswer>();
+    const read = vi.fn(async (hostId: string, request: StretchRead) => {
+      if (hostId === POOL_HOST_ID) {
+        return request.cursor === null ? promise : older.promise;
+      }
       throw new HostRpcError({
         code: "E_HOST_UNSUPPORTED",
         message: "method not served",
@@ -162,17 +166,29 @@ describe("Paged cloud history", () => {
         chats: [],
       },
     });
-    await vi.waitFor(() =>
-      expect(manager.getWindow()?.stretch.rows).toHaveLength(1),
-    );
-    expect(read.mock.calls.map(([hostId]) => hostId)).toEqual([
-      "relay-a",
-      POOL_HOST_ID,
+    await vi.waitFor(() => expect(recorded.requests).toHaveLength(1));
+    expect(
+      read.mock.calls
+        .slice(0, 3)
+        .map(([hostId, request]) => [hostId, request.cursor?.eventId ?? null]),
+    ).toEqual([
+      ["relay-a", null],
+      [POOL_HOST_ID, null],
+      [POOL_HOST_ID, wire.eventId],
     ]);
+    expect(manager.getWindow()).toBeNull();
     expect(recorded.requests).toHaveLength(1);
     const tail = recorded.requests[0];
     expect(tail.hostId).toBe(POOL_HOST_ID);
     expect(tail.readSinceCursor()).toEqual(resumeCursor);
+
+    older.resolve({
+      resumeCursor,
+      page: { taskId: "epic-1", rows: [], next: null, readAt: 10, chats: [] },
+    });
+    await vi.waitFor(() =>
+      expect(manager.getWindow()?.stretch.rows).toHaveLength(1),
+    );
 
     tail.handlers.onSnapshot([wire], 10, null);
     tail.handlers.onEvent(cloudEvent({ eventId: "next", ingestVersion: 11 }));
@@ -184,6 +200,44 @@ describe("Paged cloud history", () => {
       eventId: "next",
       ingestVersion: 11,
     });
+    manager.dispose();
+  });
+
+  it("keeps the window when a computer that failed its page changes owner", async () => {
+    const recorded = recordedOpener();
+    const manager = synchronousManager("epic-1", recorded.opener, () => {});
+    const resumeCursor = { eventId: "event-1", ingestVersion: 10 };
+    const answer: StretchPageAnswer = {
+      resumeCursor,
+      page: { taskId: "epic-1", rows: [], next: null, readAt: 10, chats: [] },
+    };
+    const read = vi.fn((hostId: string) =>
+      hostId === "relay-a"
+        ? Promise.reject(new Error("out of reach"))
+        : Promise.resolve(answer),
+    );
+    manager.enablePaging(read);
+    const b = personComputer("relay-b");
+    manager.reconcileRelays({
+      ...relaysThrough([personComputer("relay-a"), b]),
+      hostIds: ["relay-a", "relay-b", POOL_HOST_ID],
+    });
+    manager.attach();
+    await vi.waitFor(() => expect(manager.getWindow()).not.toBeNull());
+    const window = manager.getWindow();
+
+    manager.reconcileRelays({
+      ...relaysThrough([teamComputer("relay-a", "launch"), b]),
+      hostIds: ["relay-b", POOL_HOST_ID],
+    });
+
+    expect(manager.getWindow()).toBe(window);
+    expect(recorded.requests.map(({ hostId }) => hostId)).toEqual(["relay-b"]);
+    expect(recorded.requests[0].readSinceCursor()).toEqual(resumeCursor);
+    expect(read.mock.calls.map(([hostId]) => hostId)).toEqual([
+      "relay-a",
+      "relay-b",
+    ]);
     manager.dispose();
   });
 });

@@ -17,7 +17,7 @@ import {
   type CommGraphRelayReconciliation,
   type CommGraphRelayTurn,
 } from "@/lib/comm-graph/comm-graph-cloud-relay";
-import { isPersonCommGraphFeed } from "@/lib/comm-graph/comm-graph-feed";
+import { hasReclassifiedCommGraphSupplier } from "@/lib/comm-graph/comm-graph-feed";
 import {
   commGraphCursorForEvent,
   commGraphEventKey,
@@ -115,7 +115,7 @@ export class CommGraphCloudSubscriptionManager {
    * across them, so its state must not be shown only on the transport relay. */
   private originHostIds: ReadonlyArray<string> = [];
   /** The hosts that what is held was read through. */
-  private readonly readThrough = new Set<string>();
+  private readonly readThrough = new Map<string, string>();
   private publishedRelayStatus: CommGraphHostStatus = "connecting";
   private cursor: HostCommunicationGraphCloudFeedCursor | null = null;
   private historyBoundary: number | null = null;
@@ -214,9 +214,9 @@ export class CommGraphCloudSubscriptionManager {
       reader: new HeldStretchReader(
         stretchPosition(requested),
         {
-          behind: 1_000,
-          ahead: 1_000,
-          liveBehind: 0,
+          behind: 1_999,
+          ahead: 250,
+          liveBehind: 1_999,
           isKnownChat: () => false,
         },
         () => this.commit(),
@@ -242,10 +242,7 @@ export class CommGraphCloudSubscriptionManager {
     const wasAttached = this.isAttached();
     const startsOver =
       reconciliation.hostIds.includes(POOL_HOST_ID) &&
-      Array.from(reconciliation.feeds).some(
-        ([hostId, feed]) =>
-          this.readThrough.has(hostId) && !isPersonCommGraphFeed(feed),
-      );
+      hasReclassifiedCommGraphSupplier(this.readThrough, reconciliation.feeds);
     if (startsOver) {
       this.readThrough.clear();
       this.events = [];
@@ -367,16 +364,17 @@ export class CommGraphCloudSubscriptionManager {
         },
         onSnapshot: (events, headVersion, frontier) => {
           if (!isCurrent()) return;
-          this.readThrough.add(turn.hostId);
-          this.apply(events, headVersion, frontier);
+          if (this.paging === null)
+            this.readThrough.set(turn.hostId, turn.feed);
+          this.apply(turn, events, headVersion, frontier);
         },
         onEvent: (event) => {
           if (!isCurrent()) return;
-          this.apply([event], null, null);
+          this.apply(turn, [event], null, null);
         },
         onCaughtUp: (cursor, headVersion) => {
           if (!isCurrent()) return;
-          this.applyCaughtUp(cursor, headVersion);
+          this.applyCaughtUp(turn, cursor, headVersion);
         },
         onStatus: (status) => {
           if (!isCurrent()) return;
@@ -399,9 +397,9 @@ export class CommGraphCloudSubscriptionManager {
       turn.report(unsupported ? "unsupported" : "unreachable");
     };
     const endTurn = reader.beginTurn({
-      read: async (request, signal) => {
-        this.readThrough.add(turn.hostId);
-        return read(turn.hostId, request, signal);
+      read: (request, signal) => read(turn.hostId, request, signal),
+      onPageAccepted: () => {
+        if (turn.isCurrent()) this.readThrough.set(turn.hostId, turn.feed);
       },
       follow: () => {
         const cursor = reader.liveCursor;
@@ -446,6 +444,7 @@ export class CommGraphCloudSubscriptionManager {
 
   /** Snapshot and incremental frames share this cursor-aware apply path. */
   private apply(
+    turn: CommGraphRelayTurn,
     wireEvents: ReadonlyArray<HostCommunicationGraphCloudFeedEvent>,
     headVersion: number | null,
     frontier: number | null,
@@ -468,6 +467,7 @@ export class CommGraphCloudSubscriptionManager {
       this.historyBoundaryInitialized = true;
     }
     if (accepted.length > 0) {
+      this.readThrough.set(turn.hostId, turn.feed);
       if (this.paging === null) {
         this.events = this.events.concat(accepted).sort(compareCommGraphEvents);
       } else {
@@ -486,6 +486,7 @@ export class CommGraphCloudSubscriptionManager {
     // rows it was reset FOR, still listed until the timer fired. A frontier
     // moves rarely, so publishing it at once costs the window nothing.
     if (pruned) {
+      this.readThrough.set(turn.hostId, turn.feed);
       this.commit();
       return;
     }
@@ -539,11 +540,13 @@ export class CommGraphCloudSubscriptionManager {
   }
 
   private applyCaughtUp(
+    turn: CommGraphRelayTurn,
     cursor: HostCommunicationGraphCloudFeedCursor | null,
     headVersion: number,
   ): void {
     if (cursor !== null && isCursorAfter(cursor, this.cursor)) {
       this.cursor = cursor;
+      this.readThrough.set(turn.hostId, turn.feed);
     }
     this.paging?.reader.takeRows([], this.cursor);
     const boundary = this.historyBoundary;

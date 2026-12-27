@@ -11,6 +11,7 @@ import {
   openStretch,
   stretchReads,
   stretchState,
+  tookStretchPage,
   withChatsRetry,
   withDeletedBelow,
   withLiveRows,
@@ -46,6 +47,8 @@ export interface StretchReaderTurn {
   ) => Promise<StretchPageAnswer>;
   /** Asks for the live feed from `liveCursor` on, in place of an earlier one. */
   readonly follow: () => void;
+  /** This turn contributed a page to the reader's history or cards. */
+  readonly onPageAccepted: () => void;
   /**
    * A page that is needed did not come, or could not be used. Told once: the
    * turn reads nothing more after it, unless too much comes in to be held and
@@ -68,6 +71,8 @@ interface Holding {
   stretch: HeldStretch;
   position: StretchPosition;
   toward: StretchSide | null;
+  /** The live feed has to cover the gap between the pages of this stretch. */
+  pageThrough: HostCommunicationGraphCloudFeedCursor | null;
 }
 
 interface ReadOut {
@@ -120,9 +125,12 @@ export class HeldStretchReader {
   /** Whether the messages of the asked position are held. */
   isReady(): boolean {
     const holding = this.wanted();
+    const cursor = this.liveCursor;
     return (
       this.reaches(holding, holding.position) &&
-      this.stateOf(holding) === "ready"
+      this.stateOf(holding) === "ready" &&
+      (holding.pageThrough === null ||
+        (cursor !== null && !isEarlier(cursor, holding.pageThrough)))
     );
   }
 
@@ -322,16 +330,26 @@ export class HeldStretchReader {
   ): void {
     if (!this.out.delete(out)) return;
     const { holding, read } = out;
-    holding.stretch = withPage(
-      holding.stretch,
-      read,
-      page,
-      this.viewOf(holding),
-    );
+    const before = holding.stretch;
+    holding.stretch = withPage(before, read, page, this.viewOf(holding));
+    const taken = tookStretchPage(before, holding.stretch, read);
+    if (taken) {
+      this.turn?.onPageAccepted();
+      if (
+        read.purpose !== "chats" &&
+        (holding.pageThrough === null ||
+          isEarlier(holding.pageThrough, resumeCursor))
+      ) {
+        holding.pageThrough = resumeCursor;
+      }
+    }
     if (this.first.delete(out)) {
       // Of pages read side by side the live feed goes on from the earlier one,
       // or a row that only the later one was read with would never come.
-      if (this.cursor === null || isEarlier(resumeCursor, this.cursor)) {
+      if (
+        taken &&
+        (this.cursor === null || isEarlier(resumeCursor, this.cursor))
+      ) {
         this.cursor = resumeCursor;
       }
     }
@@ -347,10 +365,14 @@ export class HeldStretchReader {
     const { turn } = this;
     if (turn === null) return;
     this.joinLiveFeed(turn);
+    if (this.turn !== turn) return;
     // Read ahead or for a chat's entry, and the picture still stands.
-    if (this.failed || this.stateOf(this.wanted()) !== "failed") return;
-    this.failed = true;
-    turn.onReadFailed(error);
+    if (!this.failed && this.stateOf(this.wanted()) === "failed") {
+      this.failed = true;
+      turn.onReadFailed(error);
+      return;
+    }
+    this.readOn();
   }
 }
 
@@ -358,7 +380,12 @@ function holdingFor(
   position: StretchPosition,
   toward: StretchSide | null,
 ): Holding {
-  return { stretch: openStretch(targetOf(position)), position, toward };
+  return {
+    stretch: openStretch(targetOf(position)),
+    position,
+    toward,
+    pageThrough: null,
+  };
 }
 
 function targetOf(position: StretchPosition): StretchTarget {
