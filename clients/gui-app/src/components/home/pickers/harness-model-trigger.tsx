@@ -85,11 +85,11 @@ function triggerSummary(input: {
     .join(", ");
 }
 
-function triggerAccount({
-  profileLabel,
-  profileAccentDot,
-  lastSignIn,
-}: HarnessModelTriggerProps) {
+function triggerAccount(
+  profileLabel: string | null,
+  profileAccentDot: ProfileAccentDotInput | null,
+  lastSignIn: LastSignIn | null | undefined,
+) {
   const previous =
     profileAccentDot === null && profileLabel === null ? lastSignIn : null;
   const dot = previous
@@ -112,6 +112,9 @@ export function HarnessModelTrigger(props: HarnessModelTriggerProps) {
     serviceTierActive,
     ultracode,
     maxModeRequired,
+    profileLabel,
+    profileAccentDot,
+    lastSignIn,
     isLoading,
     disabled,
     labelDisplay,
@@ -129,7 +132,11 @@ export function HarnessModelTrigger(props: HarnessModelTriggerProps) {
     reasoningLabel,
     reasoningStep,
   );
-  const { dot, name } = triggerAccount(props);
+  const { dot, name } = triggerAccount(
+    profileLabel,
+    profileAccentDot,
+    lastSignIn,
+  );
   const summary = triggerSummary({
     label,
     reasoningLabel,
