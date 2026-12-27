@@ -813,7 +813,7 @@ async function readWindowsRegistrationMode(
     return (await windowsTaskFileAbsent(taskName)) ? "absent" : "unavailable";
   }
   // A hidden task could start at boot. We cannot establish either its
-  // principal or its mode. Only an ordinary failed read gets a retry.
+  // principal or its mode. Retry once, just as for a failed query.
   if (task.kind === "not-owned" && task.probe === "hidden-from-caller") {
     return "hidden";
   }
@@ -829,7 +829,9 @@ export async function retryWindowsRegistrationMode(
   label: ServiceLabel,
 ): Promise<WindowsRegistrationMode> {
   const mode = await readWindowsRegistrationMode(label);
-  return mode === "unavailable" ? readWindowsRegistrationMode(label) : mode;
+  return mode === "unavailable" || mode === "hidden"
+    ? readWindowsRegistrationMode(label)
+    : mode;
 }
 
 function taskRegistrationFailed(

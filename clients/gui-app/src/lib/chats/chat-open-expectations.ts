@@ -1,3 +1,4 @@
+import { hasConflictingChatPublicIds } from "@/stores/epics/canvas/types";
 import { createContext, useMemo, useSyncExternalStore } from "react";
 import type { ChatOpenExpectation } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatTitleOwner } from "@/lib/epic-selectors";
@@ -194,7 +195,7 @@ export function deferOccupiedChatOpenExpectation(
   if (entries.has(key)) return null;
   const tiles = openChatTiles(useEpicCanvasStore.getState()).get(key)?.tiles;
   if (tiles === undefined || tiles.length === 0) return null;
-  if (tiles.some((tile) => !surfaceMatches(tile, expected.ownerUserId))) {
+  if (tiles.some((tile) => !surfaceMatches(tile, expected))) {
     return CHAT_OPEN_EXPECTATION_REFUSED;
   }
   const entry = freshEntry(expected, askedText);
@@ -204,7 +205,7 @@ export function deferOccupiedChatOpenExpectation(
     seat: (state) => {
       if (seated || entries.has(key)) return null;
       const occupants = openChatTiles(state).get(key)?.tiles ?? [];
-      if (occupants.some((tile) => !surfaceMatches(tile, expected.ownerUserId)))
+      if (occupants.some((tile) => !surfaceMatches(tile, expected)))
         return null;
       seatEntry(key, entry, occupants);
       seated = true;
@@ -246,7 +247,7 @@ export function installChatOpenExpectation(
   const key = keyOf(address);
   const tiles =
     openChatTiles(useEpicCanvasStore.getState()).get(key)?.tiles ?? [];
-  if (tiles.some((tile) => !surfaceMatches(tile, expected.ownerUserId))) {
+  if (tiles.some((tile) => !surfaceMatches(tile, expected))) {
     return CHAT_OPEN_EXPECTATION_REFUSED;
   }
   const held = entries.get(key);
@@ -293,7 +294,11 @@ export function chatPlacementAuthority(args: {
       ((deferredFiling !== undefined && placement.kind === "created") ||
         (args.joinConnection === true && placement.kind === "created"
           ? mayJoinChatOpen(state, address, ownerUserId, token)
-          : !hasUnprovenChatOccupant(state, address, ownerUserId))) &&
+          : !hasUnprovenChatOccupant(state, address, {
+              ownerUserId,
+              publicId:
+                readChatOpenExpectation(address)?.expected.publicId ?? null,
+            }))) &&
       checkDestination(state, tabId, placement),
   };
 }
@@ -394,6 +399,7 @@ interface AddressTile extends ChatOpenAddress {
   readonly instanceId: string;
   /** The owner the tile's reference is tagged with, as persisted. */
   readonly ownerUserId: string | undefined;
+  readonly publicId: string | null | undefined;
 }
 
 interface AddressTiles {
@@ -426,6 +432,7 @@ function chatTilesOnHeaders(
         hostId: tile.hostId,
         instanceId: tile.instanceId,
         ownerUserId: tile.ownerUserId,
+        publicId: tile.publicId,
       });
       byKey.set(key, held);
     }
@@ -433,22 +440,27 @@ function chatTilesOnHeaders(
   return byKey;
 }
 
-function surfaceMatches(tile: AddressTile, owner: string): boolean {
+function surfaceMatches(
+  tile: AddressTile,
+  expected: ChatOpenExpectation,
+): boolean {
   return (
-    (tile.ownerUserId === undefined || tile.ownerUserId === owner) &&
-    readChatTileSurfaceOwner(tile) === owner
+    !hasConflictingChatPublicIds(tile.publicId, expected.publicId) &&
+    (tile.ownerUserId === undefined ||
+      tile.ownerUserId === expected.ownerUserId) &&
+    readChatTileSurfaceOwner(tile) === expected.ownerUserId
   );
 }
 
 export function hasUnprovenChatOccupant(
   state: CanvasTiles,
   address: ChatOpenAddress,
-  owner: string,
+  expected: ChatOpenExpectation,
 ): boolean {
   return (
     openChatTiles(state)
       .get(keyOf(address))
-      ?.tiles.some((tile) => !surfaceMatches(tile, owner)) ?? false
+      ?.tiles.some((tile) => !surfaceMatches(tile, expected)) ?? false
   );
 }
 
@@ -462,8 +474,9 @@ export function conflictingChatOpenNotice(
   const held = readChatOpenExpectation(address);
   const differentOwner = tiles.some((tile) => {
     if (
-      tile.ownerUserId !== undefined &&
-      tile.ownerUserId !== expected.ownerUserId
+      hasConflictingChatPublicIds(tile.publicId, expected.publicId) ||
+      (tile.ownerUserId !== undefined &&
+        tile.ownerUserId !== expected.ownerUserId)
     )
       return true;
     const owner = readChatTileSurfaceOwner(tile);
@@ -632,7 +645,7 @@ function arrivalPlan(
       ((sameOccurrence && admitted.has(instanceId)) ||
         rejoinsFromPreservedHeader(key, entry, tile) ||
         receipted ||
-        surfaceMatches(tile, owner))
+        surfaceMatches(tile, entry.expected))
     ) {
       admitted.add(instanceId);
       present.add(instanceId);
@@ -942,16 +955,7 @@ export function openAgreesWithHeldExpectation(
 ): boolean {
   if (held === null) return true;
   if (held.ownerUserId !== opened.ownerUserId) return false;
-  return (
-    held.publicId === null ||
-    opened.publicId === null ||
-    publicIdsEqual(held.publicId, opened.publicId)
-  );
-}
-
-/** Public ids name one agent whatever their letter case; storage ids do not. */
-export function publicIdsEqual(a: string, b: string): boolean {
-  return a.toLowerCase() === b.toLowerCase();
+  return !hasConflictingChatPublicIds(held.publicId, opened.publicId);
 }
 
 export function subscribeChatOpenExpectations(

@@ -796,7 +796,12 @@ export function unlistedHostOption(
 ): HostScopeOption {
   const state = missingHostState(lists);
   if (state === "connecting" && lists.isLoading) {
-    return connectingHostOption(hostId, null);
+    const row = connectingHostOption(hostId, null);
+    // The directory can supply a name early, but falls back to the host id.
+    return name === "Unavailable" ||
+      hostNameFromLabel(name, hostId) === UNNAMED_HOST_LABEL
+      ? row
+      : { ...row, name };
   }
   const row = unavailableHostOption(hostId, name);
   if (state === "vanished") return row;

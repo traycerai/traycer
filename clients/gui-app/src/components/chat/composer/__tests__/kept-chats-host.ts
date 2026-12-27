@@ -49,6 +49,11 @@ function ambientProfile(authenticated: boolean): ProviderProfile {
   return { ...account, usageUpdatedAt };
 }
 
+const METHODS = {
+  "providers.list": { major: 1, minor: 0 },
+  "providers.readModelRoutes": { major: 1, minor: 0 },
+};
+
 let reads: ListRead[] = [];
 let signedIn = true;
 let usageUpdatedAt: number | null = null;
@@ -76,6 +81,13 @@ const messenger = new MockHostMessenger<HostRpcRegistry>({
     "agent.gui.listCommands": ({ harnessId, workingDirectories }) => {
       read("agent.gui.listCommands", workingDirectories[0] ?? null);
       return { harnessId, commands: [] };
+    },
+    "agent.gui.listAgentSkills": ({ epicId, chat }) => {
+      read(
+        "agent.gui.listAgentSkills",
+        chat.kind === "existing" ? `${epicId} ${chat.chatId}` : null,
+      );
+      return { skills: [] };
     },
     "providers.list": () => {
       read("providers.list", null);
@@ -127,6 +139,13 @@ export const keptChatsHost = {
     reads = [];
     return taken;
   },
+  /** The computer also has the read of a chat's own skills, until `reset`. */
+  offerAgentSkills: (): void => {
+    recordNegotiatedHostManifest(ENTRY.hostId, {
+      ...METHODS,
+      "agent.gui.listAgentSkills": { major: 1, minor: 0 },
+    });
+  },
   /** What `providers.list` says from now on. */
   setSignedIn: (next: boolean): void => {
     signedIn = next;
@@ -155,9 +174,6 @@ export const keptChatsHost = {
     signedIn = true;
     usageUpdatedAt = null;
     queryClient.clear();
-    recordNegotiatedHostManifest(ENTRY.hostId, {
-      "providers.list": { major: 1, minor: 0 },
-      "providers.readModelRoutes": { major: 1, minor: 0 },
-    });
+    recordNegotiatedHostManifest(ENTRY.hostId, METHODS);
   },
 };

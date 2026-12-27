@@ -122,7 +122,7 @@ function seedArtifact(kind: ArtifactProjection["kind"]): void {
   });
 }
 
-function renderRowMenu(host: ShareHost): void {
+function renderRowMenu(host: ShareHost, input: ArtifactRowMenuInput): void {
   seedArtifact("spec");
   render(
     <SidebarRowMoreMenuFrame
@@ -130,7 +130,7 @@ function renderRowMenu(host: ShareHost): void {
       label="Artifact actions"
       drawn={{ className: "", size: "icon-xs" }}
     >
-      <ArtifactRowMenuItems input={INPUT} surface="dropdown" />
+      <ArtifactRowMenuItems input={input} surface="dropdown" />
     </SidebarRowMoreMenuFrame>,
     { wrapper: host.Wrapper },
   );
@@ -156,7 +156,7 @@ describe("an artifact row menu's Share", () => {
   it("is there but not pressable until the host answers", async () => {
     const held = heldRead();
     const host = serve({ methods: SHARE_METHODS, read: held.read });
-    renderRowMenu(host);
+    renderRowMenu(host, INPUT);
     openRowMenu();
 
     expect(shareItem()).not.toBeNull();
@@ -190,7 +190,7 @@ describe("an artifact row menu's Share", () => {
         methods: SHARE_METHODS,
         read: () => held.read().then(read),
       });
-      renderRowMenu(host);
+      renderRowMenu(host, INPUT);
       openRowMenu();
       const order = (): ReadonlyArray<string | null> =>
         screen
@@ -221,7 +221,7 @@ describe("an artifact row menu's Share", () => {
       methods: SHARE_METHODS,
       read: () => personalShare(),
     });
-    renderRowMenu(host);
+    renderRowMenu(host, INPUT);
     const reopenAfter = async (milliseconds: number): Promise<void> => {
       vi.setSystemTime(Date.now() + milliseconds);
       openRowMenu();
@@ -246,7 +246,7 @@ describe("an artifact row menu's Share", () => {
       methods: SHARE_METHODS,
       read: () => personalShare(),
     });
-    renderRowMenu(host);
+    renderRowMenu(host, INPUT);
     openRowMenu();
     await waitFor(() => expect(pressable(shareItem())).toBe(true));
 
@@ -265,7 +265,7 @@ describe("an artifact row menu's Share", () => {
         read: () => personalShare(),
       });
       setArtifactSharingDogfoodEnvironment(environment);
-      renderRowMenu(host);
+      renderRowMenu(host, INPUT);
       openRowMenu();
 
       expect(screen.getByRole("menuitem", { name: "Rename" })).toBeTruthy();
@@ -282,7 +282,7 @@ describe("an artifact row menu's Share", () => {
         methods: [method],
         read: () => personalShare(),
       });
-      renderRowMenu(host);
+      renderRowMenu(host, INPUT);
       openRowMenu();
 
       expect(shareItem()).toBeNull();
@@ -290,6 +290,20 @@ describe("an artifact row menu's Share", () => {
       expect(host.reads).toEqual([]);
     },
   );
+
+  it("is neither offered nor asked about on what is not an artifact", () => {
+    const host = serve({
+      methods: SHARE_METHODS,
+      read: () => personalShare(),
+    });
+    renderRowMenu(host, { ...INPUT, artifactType: "chat" });
+    openRowMenu();
+
+    expect(screen.getByRole("menuitem", { name: "Rename" })).toBeTruthy();
+    expect(shareItem()).toBeNull();
+    expect(host.queryClient.isFetching()).toBe(0);
+    expect(host.reads).toEqual([]);
+  });
 });
 
 /** The phone's row menu decides what can be shared from the artifact's kind. */
@@ -316,29 +330,38 @@ describe("Share by the kind of artifact", () => {
     });
   }
 
-  it("is offered on an html artifact", async () => {
-    const host = serve({
-      methods: SHARE_METHODS,
-      read: () => personalShare(),
-    });
-    openKindMenu(host, "html");
+  it.each(["html", "canvas"] as const)(
+    "is offered on a %s artifact",
+    async (kind) => {
+      const host = serve({
+        methods: SHARE_METHODS,
+        read: () => personalShare(),
+      });
+      openKindMenu(host, kind);
 
-    await waitFor(() => expect(pressable(shareItem())).toBe(true));
-    expect(host.reads).toEqual([{ epicId: EPIC_ID, artifactId: ARTIFACT_ID }]);
-  });
+      await waitFor(() => expect(pressable(shareItem())).toBe(true));
+      expect(host.reads).toEqual([
+        { epicId: EPIC_ID, artifactId: ARTIFACT_ID },
+      ]);
+    },
+  );
 
-  it("is neither offered nor asked about on a canvas", () => {
-    const host = serve({
-      methods: SHARE_METHODS,
-      read: () => personalShare(),
-    });
-    openKindMenu(host, "canvas");
+  it.each(["production", "preview"])(
+    "is absent on a canvas artifact in a %s install",
+    (environment) => {
+      const host = serve({
+        methods: SHARE_METHODS,
+        read: () => personalShare(),
+      });
+      setArtifactSharingDogfoodEnvironment(environment);
+      openKindMenu(host, "canvas");
 
-    expect(screen.getByRole("menuitem", { name: "Rename" })).toBeTruthy();
-    expect(shareItem()).toBeNull();
-    expect(host.queryClient.isFetching()).toBe(0);
-    expect(host.reads).toEqual([]);
-  });
+      expect(screen.getByRole("menuitem", { name: "Rename" })).toBeTruthy();
+      expect(shareItem()).toBeNull();
+      expect(host.queryClient.isFetching()).toBe(0);
+      expect(host.reads).toEqual([]);
+    },
+  );
 
   it("is a file's only outward action, set apart from Rename", async () => {
     const host = serve({

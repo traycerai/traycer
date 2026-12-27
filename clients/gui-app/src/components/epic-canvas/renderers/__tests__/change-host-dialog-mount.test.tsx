@@ -24,6 +24,7 @@ import {
   chatMoveRunnerHost,
   computer,
   ENVIRONMENTS,
+  MOVED_STAY,
   offline,
   openMovedChatTab,
   PERSONAL_ENVIRONMENT_ID,
@@ -262,6 +263,7 @@ beforeEach(() => {
     kind: "accepted",
     operationId: "5f0b1d1e-5c3a-4a55-9b52-2f1e0c9a7d11",
     ownerHostId: SANDBOX_HOST_ID,
+    ...MOVED_STAY,
   });
   harness.client = chatMoveClient(request);
   queryClient = new QueryClient({

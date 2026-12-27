@@ -1,7 +1,14 @@
-import { renderHook } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { renderHook, type RenderHookResult } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ListGuiAgentCommandsResponse } from "@traycer/protocol/host/index";
-import { useSlashCommands } from "../use-slash-commands";
+import {
+  useSlashCommands,
+  type UseSlashCommandsParams,
+  type UseSlashCommandsResult,
+} from "../use-slash-commands";
+import { createAppQueryClient } from "@/lib/query-client";
 import type { LocalSlashCommand } from "@/lib/composer/types";
 
 const mockState = vi.hoisted(() => ({
@@ -47,6 +54,21 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
   },
 }));
 
+/** Under a query client, which the read of an agent's own skills needs. */
+function renderSlashCommands(
+  query: string,
+  params: UseSlashCommandsParams,
+): RenderHookResult<UseSlashCommandsResult, unknown> {
+  const queryClient = createAppQueryClient();
+  return renderHook(() => useSlashCommands(query, params), {
+    wrapper: (props: { readonly children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>
+        {props.children}
+      </QueryClientProvider>
+    ),
+  });
+}
+
 describe("useSlashCommands", () => {
   beforeEach(() => {
     mockState.calls = [];
@@ -85,16 +107,15 @@ describe("useSlashCommands", () => {
   });
 
   it("queries the selected provider and returns provider commands", () => {
-    const { result } = renderHook(() =>
-      useSlashCommands("", {
-        hostClient: null,
-        harnessId: "codex",
-        profileId: "managed-a",
-        workingDirectories: ["/repo", "/repo/packages/app"],
-        enabled: true,
-        localCommands: [],
-      }),
-    );
+    const { result } = renderSlashCommands("", {
+      hostClient: null,
+      harnessId: "codex",
+      profileId: "managed-a",
+      workingDirectories: ["/repo", "/repo/packages/app"],
+      agentSkills: null,
+      enabled: true,
+      localCommands: [],
+    });
 
     expect(mockState.calls.at(-1)).toEqual({
       harnessId: "codex",
@@ -117,16 +138,15 @@ describe("useSlashCommands", () => {
   it("ranks the best fuzzy match first and exposes loading state", () => {
     mockState.isPending = true;
 
-    const { result } = renderHook(() =>
-      useSlashCommands("front", {
-        hostClient: null,
-        harnessId: "codex",
-        profileId: null,
-        workingDirectories: ["/repo"],
-        enabled: true,
-        localCommands: [],
-      }),
-    );
+    const { result } = renderSlashCommands("front", {
+      hostClient: null,
+      harnessId: "codex",
+      profileId: null,
+      workingDirectories: ["/repo"],
+      agentSkills: null,
+      enabled: true,
+      localCommands: [],
+    });
 
     expect(result.current.isLoading).toBe(true);
     expect(result.current.data[0]).toMatchObject({
@@ -176,16 +196,15 @@ describe("useSlashCommands", () => {
       },
     };
 
-    const { result } = renderHook(() =>
-      useSlashCommands("", {
-        hostClient: null,
-        harnessId: "claude",
-        profileId: null,
-        workingDirectories: ["/repo"],
-        enabled: true,
-        localCommands: [localBtw],
-      }),
-    );
+    const { result } = renderSlashCommands("", {
+      hostClient: null,
+      harnessId: "claude",
+      profileId: null,
+      workingDirectories: ["/repo"],
+      agentSkills: null,
+      enabled: true,
+      localCommands: [localBtw],
+    });
 
     const btwRows = result.current.data.filter(
       (command) => command.name.toLowerCase() === "btw",

@@ -1370,6 +1370,7 @@ function PublishedChatDeadTileBanner(props: {
       epicId={props.epicId}
       tabId={props.tabId}
       chatId={props.node.chatId}
+      publicId={props.node.publicId}
       sourceHostId={props.node.ownerHostId}
       hostLabel={hostName}
       reason="host-offline"

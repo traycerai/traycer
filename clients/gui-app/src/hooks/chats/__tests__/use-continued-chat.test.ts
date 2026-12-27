@@ -1,9 +1,18 @@
+import { createElement, type ReactNode } from "react";
 import { renderHook } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   useContinuedChatFirstId,
+  useReopenContinuedChatTab,
   type ListedChats,
 } from "@/hooks/chats/use-continued-chat";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
+import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 const SECOND = "bcb127befecbadb420f4a35ccf6f9985";
@@ -90,5 +99,110 @@ describe("useContinuedChatFirstId", () => {
       expect(result.current).toEqual({ firstId: null, waiting: false });
       expect(asked.enabled).toBe(false);
     }
+  });
+});
+
+describe("useReopenContinuedChatTab", () => {
+  afterEach(() => {
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  });
+
+  it("reuses the first chat through its publication target even when the two rows have distinct public IDs", () => {
+    const epicId = "task-1";
+    const hostId = "host-1";
+    const ownerUserId = "u-1";
+    const firstId = "first";
+    const firstPublicId = "first-public-id";
+    const task = openStoreForTest({
+      epicId,
+      userId: ownerUserId,
+      factories: silentLaneFactories(),
+      writeCommand: null,
+    });
+    const firstRow: ChatProjection = {
+      id: firstId,
+      title: "First",
+      parentId: null,
+      pendingMove: false,
+      chatKind: "bot",
+      createdAt: 1,
+      updatedAt: 1,
+      userId: ownerUserId,
+      ownedByViewer: true,
+      hostId,
+      isTitleEditedByUser: false,
+      docResident: false,
+      settings: null,
+      archivedAt: null,
+    };
+    task.store.setState((state) => ({
+      chats: { allIds: [firstId], byId: { [firstId]: firstRow } },
+      chatRecordRefs: {
+        ...state.chatRecordRefs,
+        byKey: {
+          [chatRecordKey(ownerUserId, hostId, firstId)]: {
+            chatId: firstId,
+            hostId,
+            ownerUserId,
+            title: firstRow.title,
+            publicId: firstPublicId,
+            ownerEpoch: 1,
+            pendingMove: false,
+            deltaSeq: null,
+            listedHarnessId: null,
+            runSettingsSummary: null,
+          },
+        },
+      },
+    }));
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: ownerUserId, username: "Test reader" },
+    });
+    asked.lookup = "answered";
+    const store = useEpicCanvasStore.getState();
+    const viewTabId = store.openEpicTab(epicId, "Task");
+    store.openTileInTab(viewTabId, {
+      id: firstId,
+      instanceId: "first-tab",
+      type: "chat",
+      name: "First",
+      hostId,
+      publicId: firstPublicId,
+    });
+    const copy = makePublishedChatTileRef({
+      chatId: SECOND,
+      taskId: epicId,
+      ownerUserId,
+      ownerHostId: hostId,
+      name: "Second",
+      hostId,
+      publicId: "second-public-id",
+    });
+    store.openTileInTab(viewTabId, copy);
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[viewTabId];
+    if (canvas === undefined || canvas.activePaneId === null)
+      throw new Error("expected a pane");
+    const { unmount } = renderHook(
+      () =>
+        useReopenContinuedChatTab({
+          chatId: SECOND,
+          viewTabId,
+          paneId: canvas.activePaneId ?? "",
+          instanceId: copy.instanceId,
+        }),
+      {
+        wrapper: ({ children }: { readonly children: ReactNode }) =>
+          createElement(EpicSessionContext.Provider, { value: task }, children),
+      },
+    );
+
+    const after = useEpicCanvasStore.getState().canvasByTabId[viewTabId];
+    expect(Object.keys(after?.tilesByInstanceId ?? {})).toEqual(["first-tab"]);
+    expect(after?.tilesByInstanceId["first-tab"]).toMatchObject({
+      publicId: firstPublicId,
+    });
+    unmount();
+    task.dispose();
   });
 });

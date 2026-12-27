@@ -109,6 +109,7 @@ import { NO_LOCAL_SLASH_COMMANDS } from "@/hooks/composer/use-slash-commands";
 import { useDraftsPutFileBlob } from "@/hooks/drafts/use-drafts-put-file-blob-mutation";
 import { useEpicSendChatDraft } from "@/hooks/epic/use-epic-chat-mutations";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
+import type { AgentSkillsScope } from "@/hooks/harnesses/use-agent-skills-query";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostDirectoryListQuery } from "@/hooks/host/use-host-directory-list-query";
 import { useHostNegotiatedMethodVersions } from "@/hooks/host/use-host-negotiated-method-version";
@@ -2260,6 +2261,16 @@ function draftFileRoute(
   };
 }
 
+/** A thread's box lists its bot's skills before the thread exists. */
+function useDraftAgentSkills(draft: ChatDraft): AgentSkillsScope {
+  const { epicId, thread } = draft;
+  const botChatId = thread?.botChatId ?? null;
+  return useMemo(
+    () => ({ epicId, chat: { kind: "new", botChatId } }),
+    [epicId, botChatId],
+  );
+}
+
 function useDraftSteering(sentTo: OpeningChat | null, chatId: string) {
   return useCourierChatSkin(sentTo?.chatId ?? chatId);
 }
@@ -2388,6 +2399,7 @@ function DraftEditor(props: {
     defaultAccountReady,
     active,
   });
+  const agentSkills = useDraftAgentSkills(draft);
   useComposerPickerItems({
     pickerStore,
     hostClient,
@@ -2397,6 +2409,7 @@ function DraftEditor(props: {
     mentionRoots,
     currentEpicId: epicId,
     currentChatId: null,
+    agentSkills,
     isActive: active,
     localSlashCommands: NO_LOCAL_SLASH_COMMANDS,
   });
