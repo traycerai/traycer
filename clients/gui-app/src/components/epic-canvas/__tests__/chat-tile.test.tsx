@@ -12696,11 +12696,16 @@ describe("<ChatTile />", () => {
       expect(screen.getByRole("button", { name: "Resume" })).toBeTruthy();
       vi.mocked(startSandboxWake).mockClear();
 
-      fireEvent.keyDown(screen.getByTestId("composer-editor"), {
-        key: "Enter",
-      });
-
-      expect(await screen.findByText("Not sent. Try again.")).toBeTruthy();
+      const notice = vi.spyOn(toast, "info");
+      try {
+        fireEvent.keyDown(screen.getByTestId("composer-editor"), {
+          key: "Enter",
+        });
+        expect(await screen.findByText("Not sent. Try again.")).toBeTruthy();
+        expect(notice).not.toHaveBeenCalled();
+      } finally {
+        notice.mockRestore();
+      }
       expect(screen.queryByText(otherTabWaiting)).toBeNull();
       expect(chatDraftPlainText()).toBe("later draft");
       expect(CHAT_SENDS()).toHaveLength(0);

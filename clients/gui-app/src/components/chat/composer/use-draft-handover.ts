@@ -75,7 +75,7 @@ export function useDraftHandover(
   const attempt = useCallback(
     (
       message: ChatComposerSubmitInput,
-    ): boolean | "tab-blocked" | Promise<boolean> => {
+    ): boolean | "refusal-reported" | Promise<boolean> => {
       if (!enabled) return submit?.(message) ?? false;
       if (cancel.current !== null) return false;
       clear();
@@ -105,10 +105,10 @@ export function useDraftHandover(
       };
       const result = submit?.(input) ?? false;
       if (result !== false) return result;
-      if (outcome.blocked) return "tab-blocked";
+      if (outcome.blocked) return "refusal-reported";
       if (!outcome.refused) {
         refuse();
-        return false;
+        return "refusal-reported";
       }
 
       // Only the synchronous, pre-wire desktop take can request another
