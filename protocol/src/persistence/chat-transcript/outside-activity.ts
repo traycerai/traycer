@@ -1,3 +1,4 @@
+import { savedPlaceName } from "@traycer/protocol/environment/connector-provider-labels";
 import {
   isRequestAnswerMessageId,
   sliceBlockIndicesHomedToCards,
@@ -136,7 +137,11 @@ export function outsideArrival(
     messageId,
     provider,
     placeId: webhook?.bindingId ?? issue ?? place?.id ?? (service || provider),
-    name: shortName(webhook?.name ?? issue ?? place?.name ?? service),
+    name: shortName(
+      webhook?.name ??
+        issue ??
+        (place ? savedPlaceName(message.sender, place) : service),
+    ),
     conversation:
       webhook !== undefined
         ? messageId
@@ -167,7 +172,7 @@ export function outsidePost(
     at,
     provider: post.provider,
     placeId: issue ?? post.place.id,
-    name: shortName(issue ?? post.place.name),
+    name: shortName(issue ?? savedPlaceName(post, post.place)),
     conversation: post.thread ?? issue ?? blockId,
     status:
       post.status === "failed" && post.dismissed ? "dismissed" : post.status,

@@ -68,5 +68,9 @@ export function useSidebarArtifactIndexTree(): SidebarIndexTree | null {
 
 /** A total can precede the first visible page. Keep measuring the covered list. */
 export const FirstArtifactPageContext = createContext<
-  ((session: ArtifactIndexSession) => void) | null
+  | ((
+      session: ArtifactIndexSession,
+      status: "presented" | "unavailable",
+    ) => void)
+  | null
 >(null);

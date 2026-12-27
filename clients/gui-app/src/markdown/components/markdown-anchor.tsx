@@ -153,8 +153,15 @@ export function MarkdownAnchor({
       </FileLinkAnchor>
     );
   }
+  // A written address starts left to right, but a named link may be RTL.
+  // Neither should inherit a direction override from the surrounding prose.
   const anchor = (
-    <a {...anchorProps} href={navigableHref} className={className}>
+    <a
+      {...anchorProps}
+      href={navigableHref}
+      className={cn(className, "[unicode-bidi:isolate]")}
+      dir="auto"
+    >
       {children}
     </a>
   );
