@@ -1,4 +1,5 @@
 import "../../../../../__tests__/test-browser-apis";
+import type { ReactNode } from "react";
 import {
   cleanup,
   render,
@@ -40,6 +41,7 @@ import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { InstalledTab } from "../installed-tab";
+import { useKeptTables } from "../use-kept-tables";
 import { filterButton, openFilter } from "./skill-store-list-test-support";
 
 /** The computers the app knows, the first of them the one that serves it. */
@@ -178,11 +180,16 @@ function laptop(): MockHostMessenger<HostRpcRegistry> {
   });
 }
 
+/** The tab as its page has it, which holds what is set on it. */
+function InstalledOnItsPage(): ReactNode {
+  return <InstalledTab kept={useKeptTables().installed} />;
+}
+
 function show(): UserEvent {
   render(
     <QueryClientProvider client={queryClient}>
       <TooltipProvider delayDuration={0}>
-        <InstalledTab />
+        <InstalledOnItsPage />
       </TooltipProvider>
     </QueryClientProvider>,
   );
