@@ -766,10 +766,11 @@ describe("<UserMessageBody /> host send-state paths in Focus view", () => {
       stampFrame(view.container).style.getPropertyValue("--courier-stamp"),
     ).toBe(expectedRoom);
 
+    const yesterday = sentRow.createdAt - 24 * 60 * 60 * 1000;
     harness.ack(sent.clientActionId, "accepted");
     harness.queueStatus(
       sent.messageId,
-      sentRow.createdAt,
+      yesterday,
       "steer_requested",
       "same_turn",
     );

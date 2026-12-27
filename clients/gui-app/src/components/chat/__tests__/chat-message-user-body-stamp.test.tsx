@@ -188,16 +188,26 @@ describe("its time in the bubble", () => {
     );
 
     const now = Date.now();
+    const sendingNow = roomOf(
+      { ...text, statusLabel: "Sending" },
+      marksAt(now),
+    );
+    const waitingFromYesterday = roomOf(
+      { ...text, statusLabel: "Sent" },
+      marksAt(now - 24 * 60 * 60_000),
+    );
     const justNow = roomOf(text, marksAt(now));
     const oneMinuteAgo = roomOf(text, marksAt(now - 60_000));
     const tenMinutesAgo = roomOf(text, marksAt(now - 10 * 60_000));
 
     const expectedRoom = `${courierDayLabel(SENT_AT, Date.now())} at ${courierWidestClockLabel()}`;
     expect(sending).toBe(JSON.stringify(expectedRoom));
-    expect(waiting).toBe(sending);
     expect(beforeNoon).toBe(sending);
     expect(atNoon).toBe(sending);
     expect(justNow).toBe(JSON.stringify("59 minutes ago"));
+    expect(sendingNow).toBe(justNow);
+    expect(waiting).toBe(justNow);
+    expect(waitingFromYesterday).toBe(justNow);
     expect(oneMinuteAgo).toBe(justNow);
     expect(tenMinutesAgo).toBe(justNow);
   });
@@ -234,10 +244,21 @@ describe("its time in the bubble", () => {
     ).toBe(JSON.stringify("Waiting"));
   });
 
-  it("keeps the room for its corner the same while the message is sent, waiting and taken: the widest clock's, and at least 9em", () => {
-    const roomOf = (message: ChatMessageModel) => {
+  it("keeps the room for its corner the same while the message is sent, waiting and taken: 59 minutes ago, and at least 9.2em", () => {
+    const now = Date.now();
+    const marksAt = (at: number): CourierThreadMarks => ({
+      ...MARKS,
+      personBubbleTime: new Map([
+        ["message-1", { at, label: courierClockLabel(at) }],
+      ]),
+    });
+    const roomOf = (message: ChatMessageModel, marks: CourierThreadMarks) => {
       const { container } = render(
-        <Stamped bubbles hidden={false} message={message} />,
+        <CourierThreadContext value={marks}>
+          <Conversation bubbles>
+            <UserMessageBody actions={null} message={message} />
+          </Conversation>
+        </CourierThreadContext>,
       );
       const frame = container.querySelector<HTMLElement>(
         "[data-courier-stamp-frame]",
@@ -250,18 +271,20 @@ describe("its time in the bubble", () => {
       return room;
     };
     const text = plainUserMessage("Investigate this failure.");
-    const sending = roomOf({ ...text, statusLabel: "Sending" });
-    const waiting = roomOf({ ...text, statusLabel: "Sent" });
-    const taken = roomOf(text);
+    const sending = roomOf({ ...text, statusLabel: "Sending" }, marksAt(now));
+    const waiting = roomOf(
+      { ...text, statusLabel: "Sent" },
+      marksAt(now - 24 * 60 * 60_000),
+    );
+    const taken = roomOf(text, marksAt(now));
 
-    const expectedRoom = `${courierDayLabel(SENT_AT, Date.now())} at ${courierWidestClockLabel()}`;
-    expect(taken.label).toBe(JSON.stringify(expectedRoom));
+    expect(taken.label).toBe(JSON.stringify("59 minutes ago"));
     expect(sending).toEqual(taken);
     expect(waiting).toEqual(taken);
     expect(waiting.label).not.toContain("waiting for");
     // A least width in the time's own em, so a typeface swap or a new
     // minute leaves the room as it was.
-    expect(taken.least).toBe("9em");
+    expect(taken.least).toBe("9.2em");
   });
 
   it("draws a waiting message's bar in full strength, and a send not yet acknowledged faded with its time", () => {
