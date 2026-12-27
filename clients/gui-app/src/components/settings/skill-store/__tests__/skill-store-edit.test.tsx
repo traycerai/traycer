@@ -524,9 +524,28 @@ describe("editing a skill's text on the page", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
-  it.each(["admin", "editor"] as const)(
-    "opens a followed skill's file on GitHub in place of editing it, for an %s",
-    async (role) => {
+  const ITS_FILE = "skills/my notes/SKILL.md";
+  const ON_THE_FILE =
+    "https://github.com/acme/skills/edit/release/next/skills/my%20notes/notes%20%231.md";
+
+  it.each<{
+    readonly whom: string;
+    readonly role: "admin" | "editor";
+    /** The skill's `SKILL.md` in the repository; null where no check has seen it. */
+    readonly file: string | null;
+    readonly url: string;
+  }>([
+    { whom: "an admin", role: "admin", file: ITS_FILE, url: ON_THE_FILE },
+    { whom: "a member", role: "editor", file: ITS_FILE, url: ON_THE_FILE },
+    {
+      whom: "an admin, at the repository where no file is known",
+      role: "admin",
+      file: null,
+      url: "https://github.com/acme/skills",
+    },
+  ])(
+    "opens a followed skill's file on GitHub in place of editing it, for $whom",
+    async ({ role, file, url }) => {
       const shell = new SkillStoreShell();
       shell.reviewer = role === "admin";
       shell.skills = [
@@ -538,7 +557,7 @@ describe("editing a skill's text on the page", () => {
             ...branchSkillSource("notes-v1"),
             home: "git",
             ref: "release/next",
-            file: "skills/my notes/SKILL.md",
+            file,
           },
         }),
       ];
@@ -559,9 +578,7 @@ describe("editing a skill's text on the page", () => {
         await within(dialog).findByRole("button", { name: "Edit on GitHub" }),
       );
 
-      expect(links.open.mock.calls[0]?.[0]).toBe(
-        "https://github.com/acme/skills/edit/release/next/skills/my%20notes/notes%20%231.md",
-      );
+      expect(links.open.mock.calls[0]?.[0]).toBe(url);
     },
   );
 });
