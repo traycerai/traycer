@@ -7886,11 +7886,11 @@ describe("Windows controller — task registration mode and rollback", () => {
         reason: "unconfirmed",
       },
     });
-    expect(hiddenProbe).toHaveBeenCalledTimes(1);
+    expect(hiddenProbe).toHaveBeenCalledTimes(2);
     expect(runner).not.toHaveBeenCalled();
 
     await expect(retryWindowsRegistrationMode(label)).resolves.toBe("hidden");
-    expect(hiddenProbe).toHaveBeenCalledTimes(2);
+    expect(hiddenProbe).toHaveBeenCalledTimes(4);
   });
 
   it("treats a readable task owned by another user as absent for the swap", async () => {
