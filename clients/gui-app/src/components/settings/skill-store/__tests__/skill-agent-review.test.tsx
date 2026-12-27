@@ -854,7 +854,7 @@ describe("Review with an agent and Merge with an agent", () => {
     );
   });
 
-  it("opens a folderless chat with the (2 changes) prompt from a competing dialog's Merge with an agent", async () => {
+  it("opens a folderless chat with the (2 changes) prompt and the skill's card from a competing dialog's Merge with an agent", async () => {
     seedMixedFleet({
       activePersonalOnline: true,
       backupPersonalOnline: false,
@@ -883,7 +883,7 @@ describe("Review with an agent and Merge with an agent", () => {
     );
   });
 
-  it("opens a folderless chat with the merge prompt for a repository's update from Merge with an agent", async () => {
+  it("opens a folderless chat with the merge prompt and the skill's card for a repository's update from Merge with an agent", async () => {
     seedMixedFleet({
       activePersonalOnline: true,
       backupPersonalOnline: false,

@@ -206,6 +206,11 @@ describe("a followed skill's setting", () => {
       await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
 
       await expectOffered(dialog, [AUTO_UPDATE, PROPOSING_OFF, FROZEN]);
+      expect(
+        within(openModeSelect(dialog))
+          .getByRole("option", { name: /^Auto-update, agents open PRs/ })
+          .getAttribute("aria-disabled"),
+      ).toBe("true");
     },
   );
 

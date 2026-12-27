@@ -253,6 +253,8 @@ export type ListedSkill = {
   readonly owner: Owner;
   readonly mode: SkillMode;
   readonly agentsPropose?: boolean;
+  /** Something waits that `waiting` leaves out; a server from before it was sent leaves it out. */
+  readonly moreWaits?: boolean;
   /** Whose switch keeps agents from changing it now; a server from before the switch leaves it out. */
   readonly agentsStoppedBy?: "environment" | "owner" | null;
   readonly pullRequests?: readonly PullRequest[];

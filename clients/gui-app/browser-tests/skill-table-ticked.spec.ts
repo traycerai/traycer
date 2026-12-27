@@ -124,3 +124,34 @@ test("moves no row as one is ticked, and keeps the bar in view however far the l
   );
   expect(barBox.y).toBeGreaterThanOrEqual(paneBox.y);
 });
+
+for (const way of ["Clear", "Escape"] as const) {
+  test(`brings the box over the table into view as ${way} takes the ticks off`, async ({
+    page,
+  }) => {
+    const { table, pane } = await openTable(page);
+    await table.getByRole("checkbox", { name: "Select skill-000" }).click();
+    await pane.evaluate((element) => {
+      element.scrollTop = 3000;
+    });
+    await nextFrames(page, 3);
+    await expect(
+      table.getByRole("checkbox", { name: "Clear selection" }),
+    ).not.toBeInViewport();
+    const clear = page
+      .getByTestId("skills-selection-action-bar")
+      .getByRole("button", { name: "Clear" });
+
+    if (way === "Clear") await clear.click();
+    else {
+      await clear.focus();
+      await page.keyboard.press("Escape");
+    }
+
+    const box = table.getByRole("checkbox", {
+      name: "Select all skills shown",
+    });
+    await expect(box).toBeFocused();
+    await expect(box).toBeInViewport();
+  });
+}
