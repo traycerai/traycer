@@ -28,6 +28,9 @@ type DispatchSite = {
 
 type SourceFile = { readonly path: string; readonly contents: string };
 const appRoot = resolve(import.meta.dirname, "../../../../");
+const floatingCreateMarker = "createThread.mutateAsync(submission)";
+const floatingCreateCall =
+  /\bcreateThread\s*\.\s*mutateAsync\s*\(\s*submission\s*,?\s*\)/g;
 
 const censusRows: ReadonlyArray<{
   readonly firstId: number;
@@ -274,7 +277,7 @@ const censusRows: ReadonlyArray<{
           },
           {
             source: "src/components/comments/floating-draft-popover.tsx",
-            evidence: "createThread.mutateAsync(submission)",
+            evidence: floatingCreateMarker,
           },
         ],
       },
@@ -318,6 +321,9 @@ const censusRows: ReadonlyArray<{
         source:
           "src/components/epic-canvas/sidebar/use-artifact-rename-delete.ts",
         evidence: "useEpicRenameArtifact(nodeId, true)",
+        relatedEvidence: [
+          ".mutateAsync({ epicId, artifactId: nodeId, title: trimmed, openedOn })",
+        ],
       },
       {
         name: "Canvas tab Rename",
@@ -327,7 +333,8 @@ const censusRows: ReadonlyArray<{
       {
         name: "Phone switcher Rename",
         source: "src/components/epic-canvas/mobile/use-switcher-rename.ts",
-        evidence: "renameArtifact.mutate(",
+        evidence:
+          ".mutateAsync({\n            epicId,\n            artifactId: nodeId,\n            title: trimmed,\n            openedOn: sentArtifact?.openedOn,\n          })",
         relatedEvidence: ["useEpicRenameArtifact(null, true)"],
       },
       {
@@ -827,6 +834,8 @@ function readProductionSourceFiles(clientsRoot: string): SourceFile[] {
 }
 
 function markerCounts(source: string, marker: string): number {
+  if (marker === floatingCreateMarker)
+    return [...source.matchAll(floatingCreateCall)].length;
   let count = 0;
   for (
     let foundAt = source.indexOf(marker);
@@ -1137,6 +1146,25 @@ describe("T7 task-write dispatch census", () => {
       ),
     ).toThrow(/Unclassified T7 dispatch source markers/);
   });
+
+  it.each(["void submission", "createThread.mutateAsync(otherSubmission)"])(
+    "rejects replacing the floating thread create with %s",
+    (replacement) => {
+      const path = "src/components/comments/floating-draft-popover.tsx";
+      const contents = inventory.sources.get(path)?.contents;
+      if (contents === undefined)
+        throw new Error("Missing floating draft source");
+      const changed = contents.replace(floatingCreateCall, replacement);
+      expect(changed).not.toBe(contents);
+      expect(() =>
+        assertCompleteSourceCensus(
+          injectSource(inventory, { path, contents: changed }),
+        ),
+      ).toThrow(
+        /floating-draft-popover\.tsx: "createThread\.mutateAsync\(submission\)" \(expected 1, found 0\)/,
+      );
+    },
+  );
 
   it.each([
     'client.requestWithOptions("epic.setPinned", params, options);',

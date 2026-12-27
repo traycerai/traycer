@@ -1,4 +1,7 @@
-import { hostDispatchIsCurrent } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import {
+  hostDispatchIsCurrent,
+  noteHostHandoff,
+} from "@traycer/protocol/host-transport/dispatch-lifetime";
 import {
   isRpcErrorCode,
   UNARY_CAPABILITY_GRACEFUL_SHUTDOWN,
@@ -662,7 +665,9 @@ export class LocalUnarySession<Registry extends VersionedRpcRegistry> {
               `Persistent session failed before the request was sent: ${message}`,
             ),
           );
+          return;
         }
+        noteHostHandoff(call.options.authority.abortSignal);
       }),
     };
   }

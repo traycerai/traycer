@@ -137,6 +137,7 @@ export interface FakeEpicIndexQuestions {
   readonly holdNext: <Name extends EpicIndexQuestionName>(
     name: Name,
   ) => {
+    readonly requested: Promise<QuestionContracts[Name]["request"]>;
     readonly release: (response: QuestionContracts[Name]["response"]) => void;
   };
   /** One question's requests received so far, in order. */
@@ -169,9 +170,11 @@ export function createFakeEpicIndexQuestions(
   const arrivals: unknown[] = [];
   const answers: { [Name in EpicIndexQuestionName]?: Answer<Name> } = {};
   const failures = new Map<EpicIndexQuestionName, string>();
-  const heldPromises: {
+  const heldAnswers: {
     [Name in EpicIndexQuestionName]: Array<
-      Promise<QuestionContracts[Name]["response"]>
+      (
+        request: QuestionContracts[Name]["request"],
+      ) => Promise<QuestionContracts[Name]["response"]>
     >;
   } = {
     resolvePaths: [],
@@ -199,9 +202,11 @@ export function createFakeEpicIndexQuestions(
       const request = contract.request.parse(raw);
       received[name].push(request);
       arrivals.push(request);
-      const held = heldPromises[name].shift();
+      const held = heldAnswers[name].shift();
       if (held !== undefined) {
-        return held.then((response) => contract.response.parse(response));
+        return held(request).then((response) =>
+          contract.response.parse(response),
+        );
       }
       const failure = failures.get(name);
       if (failure !== undefined) throw new Error(failure);
@@ -302,15 +307,15 @@ export function createFakeEpicIndexQuestions(
       for (const listener of rowListeners) listener();
     },
     holdNext: (name) => {
-      let release: (
-        response: QuestionContracts[typeof name]["response"],
-      ) => void = () => undefined;
-      heldPromises[name].push(
-        new Promise((resolve) => {
-          release = resolve;
-        }),
-      );
-      return { release: (response) => release(response) };
+      const requested =
+        Promise.withResolvers<QuestionContracts[typeof name]["request"]>();
+      const answer =
+        Promise.withResolvers<QuestionContracts[typeof name]["response"]>();
+      heldAnswers[name].push((request) => {
+        requested.resolve(request);
+        return answer.promise;
+      });
+      return { requested: requested.promise, release: answer.resolve };
     },
     requests: (name) => received[name],
     allRequests: () => arrivals,

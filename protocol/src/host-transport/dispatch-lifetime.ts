@@ -1,4 +1,5 @@
 const dispatchChecks = new WeakMap<object, () => boolean>();
+const handoffListeners = new WeakMap<object, () => void>();
 
 /** Keep a dispatch check local to the caller rather than serializing it. */
 export function guardHostDispatch<T extends object>(
@@ -11,4 +12,32 @@ export function guardHostDispatch<T extends object>(
 
 export function hostDispatchIsCurrent(item: object | null): boolean {
   return item === null || (dispatchChecks.get(item)?.() ?? true);
+}
+
+/**
+ * Runs `handedOff` each time a transport takes the request dispatched under
+ * `item` to send it: past its last {@link hostDispatchIsCurrent} read, so
+ * from then on the host may run it. A request stopped wherever it waited is
+ * never taken. One transport attempt is taken once: a session that sends the
+ * same frame again after a reconnect takes nothing new.
+ */
+export function onHostHandoff<T extends object>(
+  item: T,
+  handedOff: () => void,
+): T {
+  handoffListeners.set(item, handedOff);
+  return item;
+}
+
+/** A transport has taken the request dispatched under `item`. */
+export function noteHostHandoff(item: object | null): void {
+  if (item !== null) handoffListeners.get(item)?.();
+}
+
+/** `item` stands in for `from`: `from`'s dispatch check and handoffs apply. */
+export function carryHostDispatch<T extends object>(item: T, from: object): T {
+  guardHostDispatch(item, () => hostDispatchIsCurrent(from));
+  return onHostHandoff(item, () => {
+    noteHostHandoff(from);
+  });
 }

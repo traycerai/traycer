@@ -62,12 +62,14 @@ import {
   type ChatTimelineOldHistory,
 } from "@/components/chat/chat-timeline";
 import {
+  CHAT_TIMELINE_SCROLLER_MOVED_EVENT,
   CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX,
   type ChatTimelineFollowLatch,
   type ChatTimelineReaderGesture,
   type ChatTimelineReaderGestureIntent,
   chatTimelineEndScrollTop,
   isChatTimelineAtStrictBottom,
+  moveChatTimelineScroller,
   type ChatTimelineScrollGeometry,
 } from "@/components/chat/chat-timeline-follow-latch";
 import {
@@ -7264,34 +7266,64 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       // The list writes the new positions to its containers' styles and
       // can recycle the target's container. Read the current one after
       // those writes, before paint, only while this restore owns the view.
+      const correctHandoff = (): void => {
+        if (
+          readerPositionGenerationRef.current !== generationAtIssue ||
+          pendingHydrationRestoreAnchorIdRef.current !== messageId ||
+          !handoffBodyRef.current ||
+          !isLaidOutScrollNode(scrollNode)
+        )
+          return;
+        const state = list.getState();
+        const index = state.indexByKey(messageId);
+        const row: unknown =
+          index === undefined ? null : state.elementAtIndex(index);
+        if (!(row instanceof HTMLElement) || !scrollNode.contains(row)) return;
+        const top =
+          row.getBoundingClientRect().top -
+          scrollNode.getBoundingClientRect().top;
+        const delta = top - targetViewOffset();
+        if (!Number.isFinite(delta) || Math.abs(delta) <= 0.5) return;
+        const target = scrollNode.scrollTop + delta;
+        moveChatTimelineScroller(scrollNode, target, () => {
+          scrollNode.scrollTop = target;
+        });
+      };
+      // Let the list finish accounting for its own write before correcting it.
+      // Its last offset adjustment can come after all the style writes, and
+      // waiting for native scroll would risk a paint and include reader input.
+      let queued = false;
+      const afterListMove = (): void => {
+        if (queued) return;
+        queued = true;
+        queueMicrotask(() => {
+          if (!queued) return;
+          correctHandoff();
+          queued = false;
+        });
+      };
       const observer = restoringHandoff
-        ? new MutationObserver(() => {
-            if (
-              readerPositionGenerationRef.current !== generationAtIssue ||
-              pendingHydrationRestoreAnchorIdRef.current !== messageId ||
-              !handoffBodyRef.current ||
-              !isLaidOutScrollNode(scrollNode)
-            )
-              return;
-            const state = list.getState();
-            const index = state.indexByKey(messageId);
-            const row: unknown =
-              index === undefined ? null : state.elementAtIndex(index);
-            if (!(row instanceof HTMLElement) || !scrollNode.contains(row))
-              return;
-            const top =
-              row.getBoundingClientRect().top -
-              scrollNode.getBoundingClientRect().top;
-            const delta = top - targetViewOffset();
-            if (Math.abs(delta) > 0.5) scrollNode.scrollTop += delta;
-          })
+        ? new MutationObserver(correctHandoff)
         : null;
-      observer?.observe(scrollNode, {
-        subtree: true,
-        attributeFilter: ["style"],
-      });
+      if (observer) {
+        observer.observe(scrollNode, {
+          subtree: true,
+          attributeFilter: ["style"],
+        });
+        scrollNode.addEventListener(
+          CHAT_TIMELINE_SCROLLER_MOVED_EVENT,
+          afterListMove,
+        );
+      }
       const releaseRestore = (): void => {
-        observer?.disconnect();
+        if (observer) {
+          queued = false;
+          observer.disconnect();
+          scrollNode.removeEventListener(
+            CHAT_TIMELINE_SCROLLER_MOVED_EVENT,
+            afterListMove,
+          );
+        }
         releaseSettle();
       };
       const endRestore = (): void => {

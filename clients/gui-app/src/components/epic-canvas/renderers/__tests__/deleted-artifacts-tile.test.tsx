@@ -28,6 +28,13 @@ import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-co
 import { TileFindScope } from "@/components/epic-canvas/tile-find/tile-find-scope";
 import { openActiveTileFind } from "@/lib/commands/tile-find";
 import { useTileFindStore } from "@/stores/tile-find";
+import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-lane-unaries";
+import {
+  openLaneRig,
+  type LaneRig,
+} from "@/stores/epics/open-epic/test-support/lane-arm-rig";
+import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
 
 const state = vi.hoisted(() => ({
   entries: [] as DeletedArtifactEntry[],
@@ -334,6 +341,7 @@ function restoreButton(title: string): HTMLElement {
 }
 
 let queryClient = createAppQueryClient();
+let task: LaneRig;
 
 function renderTile(epicId: string): {
   readonly unmount: () => void;
@@ -352,7 +360,9 @@ function renderTile(epicId: string): {
             epicId={epicId}
             isActive
           >
-            <DeletedArtifactsTile node={node} />
+            <EpicSessionContext value={task.handle}>
+              <DeletedArtifactsTile node={node} />
+            </EpicSessionContext>
           </TileFindScope>
         </TabBodySelectedContext>
       </PaneVisibilityContext>
@@ -405,6 +415,11 @@ function rowStatus(title: string): string | null {
 
 describe("<DeletedArtifactsTile />", () => {
   beforeEach(() => {
+    task = openLaneRig({ unaries: absentLaneUnaries() });
+    task.handle.store.setState({
+      artifactRecordMode: WHOLE_LIST_MODE,
+      artifactRecordDisplayMode: WHOLE_LIST_MODE,
+    });
     toast.mockReset();
     toast.error.mockReset();
     viewers.html.mockReset();
@@ -438,6 +453,7 @@ describe("<DeletedArtifactsTile />", () => {
 
   afterEach(() => {
     cleanup();
+    task.handle.dispose();
     queryClient.clear();
     useTileFindStore.getState().resetForTests();
     resetNegotiatedManifests();

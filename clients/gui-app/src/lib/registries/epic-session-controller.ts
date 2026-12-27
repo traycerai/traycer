@@ -200,6 +200,10 @@ import {
 import { EPIC_LANE_METHODS } from "@traycer-clients/shared/epic-lanes";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import {
+  indexCanAnswerLanding,
+  type ArtifactIndexState,
+} from "@/stores/epics/artifact-index/artifact-index-store";
+import {
   indexLaneOn,
   openArtifactIndexSession,
   type ArtifactIndexLaneSource,
@@ -335,6 +339,8 @@ export interface EpicSessionTabSnapshot {
    * (`artifact-index-seam.ts`).
    */
   readonly artifactIndexSession: ArtifactIndexSession | null;
+  /** The selected lane is waiting for its first standing in this epoch. */
+  readonly artifactIndexAcquiring: boolean;
   /** The last confirmed index lane, also available to draw through a hold. */
   readonly artifactIndexDisplaySession: ArtifactIndexSession | null;
   readonly presentation: EpicSessionPresentationState;
@@ -705,6 +711,7 @@ interface AttachedArtifactIndex {
   readonly handle: OpenEpicStoreHandle;
   /** An index session with standing under the held handle's current selection. */
   session: ArtifactIndexSession | null;
+  readonly isAcquiring: () => boolean;
   displaySession: ArtifactIndexSession | null;
   /** Releases the handle and connection subscriptions and any index lane. */
   stopDeciding: () => void;
@@ -760,11 +767,14 @@ function artifactIndexTabSnapshot(
   handle: OpenEpicStoreHandle | null,
 ): Pick<
   EpicSessionTabSnapshot,
-  "artifactIndexSession" | "artifactIndexDisplaySession"
+  | "artifactIndexSession"
+  | "artifactIndexAcquiring"
+  | "artifactIndexDisplaySession"
 > {
   const index = attached?.handle === handle ? attached : null;
   return {
     artifactIndexSession: index?.session ?? null,
+    artifactIndexAcquiring: index?.isAcquiring() ?? false,
     artifactIndexDisplaySession: index?.displaySession ?? null,
   };
 }
@@ -780,6 +790,7 @@ function sameTabSnapshot(
     a.sessionHostId === b.sessionHostId &&
     a.sessionHostClient === b.sessionHostClient &&
     a.artifactIndexSession === b.artifactIndexSession &&
+    a.artifactIndexAcquiring === b.artifactIndexAcquiring &&
     a.artifactIndexDisplaySession === b.artifactIndexDisplaySession &&
     a.presentation === b.presentation
   );
@@ -791,6 +802,7 @@ const NO_SESSION_SNAPSHOT: EpicSessionTabSnapshot = {
   sessionHostId: null,
   sessionHostClient: null,
   artifactIndexSession: null,
+  artifactIndexAcquiring: false,
   artifactIndexDisplaySession: null,
   presentation: NO_SESSION_PRESENTATION,
 };
@@ -1004,17 +1016,24 @@ function createEpicSessionController(): EpicSessionController {
     if (source === null) return;
     const client = handleStreamClients.get(held);
     if (client === undefined) return;
-    const next: AttachedArtifactIndex = {
-      handle: held,
-      session: null,
-      displaySession: null,
-      stopDeciding: () => undefined,
-    };
-    entry.artifactIndex = next;
     let lane: ArtifactIndexSession | null = null;
     let mode: OpenEpicState["artifactRecordMode"] = null;
     let serving = false;
     let stood = false;
+    const acquiring = (state: ArtifactIndexState): boolean =>
+      serving &&
+      mode?.pair === "state2Index1" &&
+      !stood &&
+      indexCanAnswerLanding(state) &&
+      state.authorityEpoch === null;
+    const next: AttachedArtifactIndex = {
+      handle: held,
+      session: null,
+      displaySession: null,
+      isAcquiring: () => lane !== null && acquiring(lane.store.getState()),
+      stopDeciding: () => undefined,
+    };
+    entry.artifactIndex = next;
     let stopStanding: (() => void) | null = null;
     const releaseLane = (): void => {
       stopStanding?.();
@@ -1049,8 +1068,10 @@ function createEpicSessionController(): EpicSessionController {
         source.streamClientFor(client),
         handleArtifactIndexAccounts.get(held) ?? null,
       );
-      stopStanding = lane.store.subscribe(() => {
-        if (entry.artifactIndex === next && syncStanding()) notify();
+      stopStanding = lane.store.subscribe((state, previous) => {
+        if (entry.artifactIndex !== next) return;
+        const acquisitionChanged = acquiring(state) !== acquiring(previous);
+        if (syncStanding() || acquisitionChanged) notify();
       });
     };
     const decide = (): boolean | null => {

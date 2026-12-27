@@ -1250,6 +1250,7 @@ describe("<TestEpicSessionTab />", () => {
           </TestEpicSessionTab>,
         );
       });
+      await act(() => lanes.waitForStateStream(1));
       expect(lanes.stateStreams).toHaveLength(2);
       act(() => {
         lanes.openLaneStreams(1);
@@ -1973,6 +1974,7 @@ describe("<TestEpicSessionTab />", () => {
           </TestEpicSessionTab>,
         );
       });
+      await act(() => lanes.waitForStateStream(1));
       expect(lanes.stateStreams).toHaveLength(2);
 
       await act(async () => {
@@ -4157,6 +4159,7 @@ describe("<TestEpicSessionTab />", () => {
       act(() => {
         presentations.at(-1)?.retry();
       });
+      await act(() => lanes.waitForStateStream(1));
       expect(lanes.stateStreams).toHaveLength(2);
       expect(presentations.at(-1)?.kind).toBe("establishing");
       expect(presentations.at(-1)?.targetHostId).toBe("host-a");
@@ -4184,6 +4187,7 @@ describe("<TestEpicSessionTab />", () => {
       act(() => {
         failed.retry();
       });
+      await act(() => lanes.waitForStateStream(2));
       expect(lanes.stateStreams).toHaveLength(3);
       expect(lanes.stateStreams[1]?.closeCount()).toBe(1);
       act(() => {

@@ -3,6 +3,7 @@ import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { useTaskPanelDrawerCloseThen } from "@/components/task-bots/task-panel/task-panel-drawer-context";
 import { Button } from "@/components/ui/button";
+import { useCommentTargetStands } from "@/hooks/comments/use-comment-target-stands";
 import {
   commentDraftOwner,
   subscribeToCommentEditors,
@@ -41,13 +42,14 @@ function PendingText(props: { readonly status: PendingCommentStatus }) {
   );
 }
 
-function RetryButton(props: { readonly threadId: string }) {
+function RetryButton({ entry }: { readonly entry: PendingComment }) {
+  if (!useCommentTargetStands(entry.request)) return null;
   return (
     <Button
       type="button"
       variant="outline"
       size="sm"
-      onClick={() => retryPendingComment(props.threadId)}
+      onClick={() => retryPendingComment(entry.request.ids.threadId)}
     >
       Retry
     </Button>
@@ -64,7 +66,7 @@ function EditButton(props: {
   const closeDrawerThen = useTaskPanelDrawerCloseThen();
   const canOpen = useSyncExternalStore(
     subscribeToCommentEditors,
-    () => commentDraftOwner(epicId, artifactId, draft) !== null,
+    () => commentDraftOwner(epicId, artifactId, draft, "any") !== null,
   );
   return (
     <Button
@@ -74,7 +76,8 @@ function EditButton(props: {
       size="sm"
       disabled={!canOpen}
       onClick={() => {
-        const edit = (): void => editPendingComment(epicId, ids.threadId);
+        const edit = (): void =>
+          editPendingComment(epicId, ids.threadId, "any");
         props.onReveal();
         // The phone's drawer lies over the box, and a press that closes it
         // lands outside the box, which would ask about discarding the text.
@@ -113,7 +116,7 @@ export function PendingCommentNotice(props: {
       {status.state === "saving" ? null : (
         <div className="flex items-center gap-1">
           {status.state === "failed" && !isPendingCommentEditable(status) ? (
-            <RetryButton threadId={threadId} />
+            <RetryButton entry={entry} />
           ) : null}
           {isPendingCommentEditable(status) ? (
             <EditButton entry={entry} onReveal={props.onReveal} />

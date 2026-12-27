@@ -1,4 +1,6 @@
 import "../../../../../__tests__/test-browser-apis";
+import { coolAllEpics } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { withTriggerTask } from "./trigger-task-fixture";
 import type { ReactNode } from "react";
 import {
   cleanup,
@@ -295,6 +297,7 @@ function drawIn(
         </HostDirectoryReadingContext>
       </BotConnectorSettingsClientContext>
     </QueryClientProvider>,
+    { wrapper: withTriggerTask(BOT) },
   );
 }
 
@@ -331,6 +334,7 @@ beforeEach(startTriggersTest);
 afterEach(() => {
   closeBotSettings();
   endTriggersTest();
+  coolAllEpics();
 });
 
 describe("a proposed PagerDuty trigger", () => {
@@ -616,6 +620,7 @@ describe("a proposed PagerDuty trigger", () => {
     fireEvent.click(button("Edit"));
     expect(useBotSettingsDialogStore.getState().target).toMatchObject({
       botChatId: BOT.botChatId,
+      botOwnerKey: BOT.botOwnerKey,
       initialTab: "triggers",
       triggersOn: { kind: "trigger", bindingId: "pd-1" },
     });
@@ -769,6 +774,7 @@ describe("a proposed PagerDuty trigger", () => {
 
     expect(useBotSettingsDialogStore.getState().target).toMatchObject({
       botChatId: BOT.botChatId,
+      botOwnerKey: BOT.botOwnerKey,
       initialTab: "triggers",
       triggersOn: {
         kind: "new",
