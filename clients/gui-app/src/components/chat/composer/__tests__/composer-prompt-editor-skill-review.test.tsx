@@ -3,149 +3,42 @@
  * message box. Their names are text the agent reads and the box does not show,
  * so editing the text must not take them along.
  */
-import { useState, type ReactNode } from "react";
 import {
   act,
-  cleanup,
   fireEvent,
-  render,
   screen,
   waitFor,
   within,
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import type { Editor } from "@tiptap/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { jsonContentToMarkdown } from "@traycer/protocol/common/json-content-serializer";
-import type { JsonContent } from "@traycer/protocol/common/registry";
-import { skillReviewNode, type SkillReview } from "@/lib/composer/skill-review";
 import {
-  ComposerPromptEditor,
-  type ComposerPromptEditorHandle,
-} from "../composer-prompt-editor";
-import { createComposerPickerStore } from "../picker/composer-picker-store";
+  SkillStoreShell,
+  unmountSkillsPage,
+} from "@/components/settings/skill-store/__tests__/skill-store-test-support";
+import type { ComposerPromptEditorHandle } from "../composer-prompt-editor";
 import { chatMention } from "./chat-mention-fixture";
-import { editableIn, editorOf } from "./composer-editor-dom-support";
+import {
+  CARD_NAME,
+  REMOVE_NAME,
+  REVIEW,
+  SENTENCE,
+  agentText,
+  expectCard,
+  mountBox,
+  mountBoxOn,
+  openList,
+  paragraph,
+  shellFor,
+  toReview,
+  type MessageBox,
+} from "./composer-skill-review-test-support";
 
-afterEach(() => {
-  cleanup();
-});
+afterEach(unmountSkillsPage);
 
-const SENTENCE = "Go through these skill changes waiting in Acme with me.";
 const ALL_THREE =
   "Skills to review in Acme: deploy (new skill), triage (change), review-rules (2 changes).";
 const ATTACHED_TEXT = `${SENTENCE}\n\n${ALL_THREE}`;
-
-function toReview(
-  name: string,
-  what: string,
-  changes: number,
-): SkillReview["skills"][number] {
-  return { skillId: name, name, what, changes, included: true };
-}
-
-const REVIEW: SkillReview = {
-  environmentName: "Acme",
-  skills: [
-    toReview("deploy", "new skill", 1),
-    toReview("triage", "change", 1),
-    toReview("review-rules", "2 changes", 2),
-  ],
-};
-
-function paragraph(text: string): JsonContent {
-  return { type: "paragraph", content: [{ type: "text", text }] };
-}
-
-function Harness({
-  handleRef,
-  review,
-  disabled,
-}: {
-  readonly handleRef: { current: ComposerPromptEditorHandle | null };
-  readonly review: SkillReview;
-  readonly disabled: boolean;
-}): ReactNode {
-  const [pickerStore] = useState(() => createComposerPickerStore());
-  const setHandle = (handle: ComposerPromptEditorHandle | null): void => {
-    handleRef.current = handle;
-  };
-  return (
-    <ComposerPromptEditor
-      ref={setHandle}
-      initialContent={{
-        type: "doc",
-        content: [paragraph(SENTENCE), skillReviewNode(review)],
-      }}
-      initialSelection={null}
-      pickerStore={pickerStore}
-      placeholder="Message"
-      editorClassName={undefined}
-      isActive={false}
-      disabled={disabled}
-      slashProviderId="claude"
-      hasPastedImageBytes={null}
-      ingestPastedComposerImages={null}
-      stabilizeImageAttachmentCaret={false}
-      onDocumentChange={() => undefined}
-      onSelectionChange={() => undefined}
-      onSubmit={() => undefined}
-      onPaste={() => undefined}
-      onDragOver={() => undefined}
-      onDrop={() => undefined}
-      onKeyDown={undefined}
-      onFocus={() => undefined}
-      onBlur={() => undefined}
-      onEditorReady={null}
-    />
-  );
-}
-
-interface MessageBox {
-  readonly handle: ComposerPromptEditorHandle;
-  readonly editable: HTMLElement;
-  readonly editor: Editor;
-}
-
-async function mountBox(
-  review: SkillReview,
-  disabled: boolean,
-): Promise<MessageBox> {
-  const handleRef: { current: ComposerPromptEditorHandle | null } = {
-    current: null,
-  };
-  const { container } = render(
-    <Harness handleRef={handleRef} review={review} disabled={disabled} />,
-  );
-  await waitFor(() => {
-    expect(handleRef.current?.isReady()).toBe(true);
-  });
-  if (handleRef.current === null) throw new Error("no editor handle");
-  const editable = editableIn(container);
-  return { handle: handleRef.current, editable, editor: editorOf(editable) };
-}
-
-/** What the message in the box says to an agent. */
-function agentText(handle: ComposerPromptEditorHandle): string {
-  return jsonContentToMarkdown(handle.getJSON(), {
-    mentionFormat: "llm",
-    platform: "POSIX",
-  });
-}
-
-const CARD_NAME = /^\d+ skills? to review/;
-const REMOVE_NAME = "Remove the skills to review";
-
-function expectCard(skills: string, changes: string): void {
-  const card = screen.getByRole("button", { name: CARD_NAME });
-  expect(within(card).getByText(skills)).toBeTruthy();
-  expect(within(card).getByText(changes)).toBeTruthy();
-}
-
-async function openList(user: UserEvent): Promise<HTMLElement> {
-  await user.click(screen.getByRole("button", { name: CARD_NAME }));
-  return screen.findByRole("dialog", { name: "Skills to review" });
-}
 
 /** Gives `control` the keyboard, then presses `keys`. */
 async function pressOn(
@@ -180,11 +73,10 @@ describe("the skills attached to a message", () => {
     const many = Array.from({ length: 120 }, (_, index) =>
       toReview(
         `skill-${String(index + 1)}`,
-        index % 2 === 0 ? "change" : "new skill",
-        1,
+        index % 2 === 0 ? "Change" : "New skill",
       ),
     );
-    await mountBox({ environmentName: "Acme", skills: many }, false);
+    await mountBox({ ...REVIEW, skills: many }, false);
     const user = userEvent.setup();
     expectCard("120 skills to review", "Acme · 120 changes");
 
@@ -193,8 +85,8 @@ describe("the skills attached to a message", () => {
     expect(
       within(list)
         .getAllByRole("listitem")
-        .map((item) => item.textContent),
-    ).toEqual(many.map(({ name, what }) => `${name}${what}`));
+        .map((item) => within(item).getByRole("checkbox").ariaLabel),
+    ).toEqual(many.map(({ name }) => name));
     expect(
       within(list).getAllByRole("checkbox", { checked: true }),
     ).toHaveLength(120);
@@ -466,6 +358,50 @@ describe("the skills attached to a message", () => {
     expect(written.get("text/plain")).toBe(SENTENCE);
     expect(written.get("text/html")).toContain(SENTENCE);
     expect(written.get("text/html")).not.toContain("skill-review");
+  });
+
+  it("are still the card, with what was left out, in a draft that is opened again", async () => {
+    const first = await mountBox(REVIEW, false);
+    const user = userEvent.setup();
+    const list = await openList(user);
+    await user.click(
+      within(list).getByRole("checkbox", { name: "review-rules" }),
+    );
+    const draft = first.handle.getJSON();
+    first.unmount();
+
+    const again = await mountBoxOn(shellFor(REVIEW), draft, false);
+
+    expectCard("2 skills to review", "Acme · 2 changes");
+    const reopened = await openList(user);
+    expect(
+      within(reopened).getByRole("checkbox", {
+        name: "review-rules",
+        checked: false,
+      }),
+    ).toBeTruthy();
+    expect(agentText(again.handle)).toBe(
+      `${SENTENCE}\n\nSkills to review in Acme: deploy (new skill), triage (change).`,
+    );
+  });
+
+  it("leave a box without them asking the skill store for nothing", async () => {
+    const shell = new SkillStoreShell();
+    const { handle, editable } = await mountBoxOn(
+      shell,
+      { type: "doc", content: [paragraph(SENTENCE)] },
+      false,
+    );
+    const user = userEvent.setup();
+
+    await user.type(editable, " And more.");
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+
+    expect(screen.queryByRole("button", { name: CARD_NAME })).toBeNull();
+    expect(agentText(handle)).toContain("And more.");
+    expect(shell.calls).toEqual([]);
   });
 
   it("cannot be changed from the card while the box is off", async () => {

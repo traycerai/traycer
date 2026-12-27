@@ -1,10 +1,15 @@
 import { useState } from "react";
 import {
+  SKILL_ENTRY_FILE,
+  parseSkillMarkdown,
+} from "@/components/settings/panels/provider-skill-markdown";
+import {
   useSkillEdit,
   useSkillWriteOnItsWay,
 } from "@/hooks/skill-store/use-skill-store-writes";
 import {
   skillIsFollowed,
+  type ListedSkill,
   type SkillVersion,
   type SkillWithCopy,
 } from "@/lib/skill-store/skill-store-answers";
@@ -15,6 +20,7 @@ import {
   SKILL_WAS_DELETED,
   editInRepository,
   fileWasDeleted,
+  whyNameRefused,
 } from "./skill-dialog-words";
 
 /** What the person has typed into a skill's files, and what can be done with it. */
@@ -57,14 +63,17 @@ interface OpenFile {
  * nothing away that was typed: whatever becomes of the skill, its text stays
  * open, and only cannot be saved.
  */
-export function useSkillEditing(
-  environmentId: string,
-  skill: SkillWithCopy,
+export function useSkillEditing(input: {
+  readonly environmentId: string;
+  readonly skill: SkillWithCopy;
   /** The version in use here, once it is read. */
-  version: SkillVersion | undefined,
+  readonly version: SkillVersion | undefined;
   /** Somebody deleted the skill while it was open. */
-  deleted: boolean,
-): SkillEditing | null {
+  readonly deleted: boolean;
+  /** The skills listed with it, whose names it cannot take. */
+  readonly listed: readonly ListedSkill[];
+}): SkillEditing | null {
+  const { environmentId, skill, version, deleted, listed } = input;
   const [open, setOpen] = useState<OpenFiles | null>(null);
   const [returnsTo, setReturnsTo] = useState<string | null>(null);
   const edit = useSkillEdit(environmentId, skill);
@@ -91,7 +100,9 @@ export function useSkillEditing(
     locked: skill.mode === "frozen" ? FROZEN_EDIT : null,
     unsavable: deleted
       ? SKILL_WAS_DELETED
-      : (whyNotHere(skill) ?? whyUnsavable(skill, version, typed)),
+      : (whyNotHere(skill) ??
+        whyUnsavable(skill, version, typed) ??
+        whyRenameRefused(skill, typed, listed)),
     overtaken: open !== null && open.since !== shared,
     saving: edit.isPending,
     onEdit: (path, text) => change(path, { opened: text, text }),
@@ -125,6 +136,18 @@ export function useSkillEditing(
 }
 
 const NOTHING_OPEN: ReadonlyMap<string, OpenFile> = new Map();
+
+/** Why the skill cannot have the name typed into its `SKILL.md`: the skill that has it would be used no more. */
+function whyRenameRefused(
+  skill: SkillWithCopy,
+  typed: ReadonlyMap<string, string>,
+  listed: readonly ListedSkill[],
+): string | null {
+  const { name } = parseSkillMarkdown(typed.get(SKILL_ENTRY_FILE) ?? "");
+  return name === null || name === skill.inUse.name
+    ? null
+    : whyNameRefused(name, { skills: listed });
+}
 
 /** Why the skill's text is not this person's to edit here; null where it is. */
 function whyNotHere(skill: SkillWithCopy): string | null {

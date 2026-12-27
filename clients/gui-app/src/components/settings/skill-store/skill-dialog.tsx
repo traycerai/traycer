@@ -26,6 +26,7 @@ import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import {
   skillIsFollowed,
   type Author,
+  type ListedSkill,
   type SkillDerivation,
   type SkillMode,
   type SkillOwner,
@@ -106,6 +107,8 @@ export function SkillDialog(props: {
   /** The page's environment: in Personal a team's skill says whose it is. */
   readonly environment: SkillsPickEnvironment;
   readonly skill: SkillWithCopy;
+  /** The page's, this one among them. */
+  readonly listed: readonly ListedSkill[];
   /** Whose list it was opened over; null over the whole one. */
   readonly bot: BotPlace | null;
   /** The version a chat's card asked for: the dialog opens on History with it chosen. */
@@ -132,7 +135,13 @@ export function SkillDialog(props: {
   // History's own read: a copy's source is History's first entry, and the
   // header names it too.
   const history = useSkillHistoryQuery(environmentId, skill.skillId);
-  const editing = useSkillEditing(environmentId, skill, version.data, deleted);
+  const editing = useSkillEditing({
+    environmentId,
+    skill,
+    version: version.data,
+    deleted,
+    listed: props.listed,
+  });
   const unsaved = editing?.unsaved ?? false;
   const sayUnsaved = useEffectEvent(props.onUnsaved);
   useEffect(() => {

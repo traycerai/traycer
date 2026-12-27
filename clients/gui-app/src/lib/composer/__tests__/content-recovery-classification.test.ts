@@ -1720,12 +1720,14 @@ describe("content recovery classification", () => {
       type: "doc",
       content: [
         skillReviewNode({
+          environmentId: "env-acme",
           environmentName: "Acme",
           skills: [
             {
               skillId: "deploy",
               name: "deploy",
               what: "new skill",
+              kind: "New skill",
               changes: 1,
               included: true,
             },

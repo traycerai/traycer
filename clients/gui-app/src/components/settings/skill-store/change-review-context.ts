@@ -3,7 +3,10 @@ import {
   type ListedSkill,
   type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
-import { sourceUpdateName } from "@/lib/skill-store/skill-store-words";
+import {
+  authorName,
+  sourceUpdateName,
+} from "@/lib/skill-store/skill-store-words";
 import { REVIEW_DIFF_HEADINGS } from "./skill-dialog-words";
 
 function changeReviewHeadings(
@@ -15,6 +18,17 @@ function changeReviewHeadings(
   if (!customized) return { before: "Now", after: source };
   if (sourceChanges) return { before: "Before", after: "Now" };
   return { before: "Yours", after: source };
+}
+
+/** What stands over the two sides of one of several changes, which is named by who made it. */
+export function competingHeadings(
+  skill: ListedSkill,
+  change: WaitingChange,
+): { readonly before: string; readonly after: string } {
+  return {
+    before: skillIsCustomized(skill) ? "Yours" : "Now",
+    after: authorName(change.by),
+  };
 }
 
 /** The two versions a review sets side by side for `change`, and what stands over each. */

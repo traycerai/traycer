@@ -90,7 +90,7 @@ describe("Group by", () => {
     expect(headingIsOpen("All of Acme")).toBe(false);
   });
 
-  it("starts a repository's heading folded, says how it comes in by all its skills, and folds or opens every heading from the menu", async () => {
+  it("starts every heading open, says how a repository comes in by all its skills, folds or opens them all from the menu, and leaves nothing that a search finds under a folded one", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [
       ...world(),
@@ -105,12 +105,12 @@ describe("Group by", () => {
 
     await groupBy(user, "Source");
 
-    await waitFor(() => {
-      expect(headingIsOpen("acme/skills")).toBe(false);
-    });
+    await showsRows(...WORLD_NAMES);
     expect(headingIsOpen("Made here")).toBe(true);
+    expect(headingIsOpen("acme/skills")).toBe(true);
     expect(heading("acme/skills").textContent).toContain("Followed");
-    expect(screen.queryByRole("button", { name: "alpha" })).toBeNull();
+    // The source is in the heading, so the row's cell is empty.
+    expect((await findListRow("gamma")).textContent).not.toContain("Made here");
 
     // A search that leaves only the imported one still says it is followed.
     await user.type(searchBox(), "copied");
@@ -120,27 +120,19 @@ describe("Group by", () => {
     expect(heading("acme/skills").textContent).toContain("Followed");
     await user.clear(searchBox());
 
-    await pressInGroupMenu(user, "Open all");
-    await showsRows(...WORLD_NAMES);
-    // The source is in the heading, so the row's cell is empty.
-    expect((await findListRow("gamma")).textContent).not.toContain("Made here");
-
     await pressInGroupMenu(user, "Fold all");
     await showsRows();
     expect(headingIsOpen("Made here")).toBe(false);
-  });
 
-  it("opens a repository's heading that is ticked", async () => {
-    const user = mountWorld();
-    await findListRow("gamma");
-    const source = await openFilter(user);
-    await user.click(box(source, "acme/skills"));
-    await user.keyboard("{Escape}");
+    await user.type(searchBox(), "copied");
+    expect(await screen.findByRole("button", { name: "copied" })).toBeTruthy();
+    // It can still be folded.
+    await user.click(heading("acme/skills"));
+    expect(screen.queryByRole("button", { name: "copied" })).toBeNull();
+    await user.clear(searchBox());
 
-    await groupBy(user, "Source");
-
-    await showsRows("alpha");
-    expect(headingIsOpen("acme/skills")).toBe(true);
+    await pressInGroupMenu(user, "Open all");
+    await showsRows(...WORLD_NAMES);
   });
 
   it("puts them under their mode, as Filter counts them, and under on or off, where Traycer's that are off stand too", async () => {

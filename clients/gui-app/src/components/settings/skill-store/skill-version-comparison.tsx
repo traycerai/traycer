@@ -10,6 +10,7 @@ import {
   type SkillFileRef,
 } from "@/hooks/skill-store/use-skill-store-reads";
 import { statusBadgeStyle } from "@/lib/git/status-icon";
+import { cn } from "@/lib/utils";
 import type {
   SkillOwner,
   SkillPlace,
@@ -22,7 +23,7 @@ import {
   type DiffHeadings,
 } from "./skill-dialog-words";
 import type { ChangedSkillFile } from "./skill-files";
-import { SkillFileText } from "./skill-files-tab";
+import { SkillFileText, SkillFilesTab } from "./skill-files-tab";
 import { SkillPlaceChip } from "./skill-place-chip";
 import { SkillTextDiff } from "./skill-text-diff";
 import {
@@ -33,6 +34,7 @@ import {
   type VersionChange,
 } from "./skill-version-change";
 import { useReportSettled, type OnSettled } from "./use-report-settled";
+import { useWholeSkill } from "./use-whole-skill";
 
 /** The skill compared: which one, and whose, for the words its places are said in. */
 interface ComparedSkill {
@@ -43,9 +45,11 @@ interface ComparedSkill {
 /**
  * Two versions of one skill side by side, as History, the review of a change
  * and a row of Activity show them: what the later one does besides its files,
- * and the files that differ, one at a time. A move to other places is said in
- * a sentence, or `movedAs: "chips"` draws the old and new place chips. Null
- * says nothing besides the files: History says it on top of the comparison.
+ * and the files that differ, one at a time. A review says a move to other
+ * places in a sentence, over the whole skill where no file changes, since
+ * whoever approves it may never have read it. `movedAs: "chips"` draws the old
+ * and new place chips. Null says nothing besides the files: History says it on
+ * top of the comparison.
  */
 export function SkillVersionComparison(props: {
   readonly environmentId: string;
@@ -53,6 +57,8 @@ export function SkillVersionComparison(props: {
   readonly compared: ComparedChange;
   readonly headings: DiffHeadings;
   readonly movedAs: "sentence" | "chips" | null;
+  /** It stands among other things, not in a window of its own, so a skill shown whole gets a frame. */
+  readonly framed: boolean;
   readonly readFailed: string;
   /** Beside the file switcher: History's "Restore this version", or null. */
   readonly action: ReactNode;
@@ -88,6 +94,7 @@ export function SkillVersionComparison(props: {
       change={compared.change}
       headings={props.headings}
       movedAs={props.movedAs}
+      framed={props.framed}
       readFailed={props.readFailed}
       action={props.action}
       entryFileWhole={props.entryFileWhole}
@@ -102,6 +109,7 @@ function ReadComparison(props: {
   readonly change: VersionChange;
   readonly headings: DiffHeadings;
   readonly movedAs: "sentence" | "chips" | null;
+  readonly framed: boolean;
   readonly readFailed: string;
   readonly action: ReactNode;
   readonly entryFileWhole: boolean;
@@ -116,7 +124,11 @@ function ReadComparison(props: {
     props.change.files.at(0) ??
     offered.at(0);
   const chosenWhole = props.entryFileWhole && chosen?.path === SKILL_ENTRY_FILE;
-  useReportSettled(props.onSettled, chosen === undefined ? "drawn" : null);
+  const moved = shownWhole(props.change, props.movedAs);
+  useReportSettled(
+    props.onSettled,
+    chosen === undefined && moved === null ? "drawn" : null,
+  );
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
       {chosen === undefined && props.action === null ? null : (
@@ -141,6 +153,15 @@ function ReadComparison(props: {
           change={props.change}
           movedAs={props.movedAs}
           owner={props.skill.owner}
+        />
+      )}
+      {moved === null ? null : (
+        <MovedSkill
+          environmentId={props.environmentId}
+          skillId={props.skill.skillId}
+          version={moved.version}
+          framed={props.framed}
+          onSettled={props.onSettled}
         />
       )}
       {chosen === undefined ? null : (
@@ -169,10 +190,56 @@ function ReadComparison(props: {
   );
 }
 
+/** The version that a review shows whole: it only gives the skill other places. */
+function shownWhole(
+  change: VersionChange,
+  movedAs: "sentence" | "chips" | null,
+): SkillFileRef | null {
+  if (movedAs !== "sentence" || !movesOnly(change)) return null;
+  return change.entryFile?.after ?? null;
+}
+
+/** The files of a skill that only gets other places. */
+function MovedSkill(props: {
+  readonly environmentId: string;
+  readonly skillId: string;
+  readonly version: string;
+  readonly framed: boolean;
+  readonly onSettled: OnSettled;
+}): ReactNode {
+  const { environmentId, skillId } = props;
+  const { version, loading, shown } = useWholeSkill(
+    environmentId,
+    skillId,
+    props.version,
+  );
+  const settled = shown ? "drawn" : "failed";
+  useReportSettled(props.onSettled, loading ? null : settled);
+  return (
+    <div
+      className={cn(
+        "flex min-h-0 flex-1 flex-col border-border/60",
+        // To the window's edges, as a new skill's files stand in its review.
+        props.framed
+          ? "overflow-hidden rounded-md border"
+          : "-mx-5 -mb-4 border-t",
+      )}
+    >
+      <SkillFilesTab
+        environmentId={environmentId}
+        skillId={skillId}
+        version={version}
+        renderText={null}
+        drafted={[]}
+      />
+    </div>
+  );
+}
+
 /**
  * What the later version does besides its files: a move, as chips or a
- * sentence, a rename or a removal; that nothing changed; or, for a move alone,
- * that no file did.
+ * sentence, a rename or a removal; that nothing changed; or, for a move alone
+ * whose files are not shown, that none did.
  */
 function BesidesFiles(props: {
   readonly change: VersionChange;
@@ -200,7 +267,7 @@ function BesidesFiles(props: {
       {change.files.length === 0 && shift === null && movedChips === null ? (
         <p className="text-muted-foreground">{NO_CHANGES}</p>
       ) : null}
-      {movesOnly(change) ? (
+      {movesOnly(change) && props.movedAs === "chips" ? (
         <p className="rounded-md border border-border/60 py-6 text-center text-ui-xs text-muted-foreground">
           {NO_FILE_CHANGES}
         </p>

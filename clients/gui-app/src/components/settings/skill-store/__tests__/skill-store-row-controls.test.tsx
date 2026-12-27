@@ -397,6 +397,11 @@ describe("the skills that are ticked", () => {
     act(() => searchBox().focus());
     expect(taken()).toBe(false);
     expect(isTicked("notes")).toBe(true);
+    // With something in the search, it empties that first.
+    await user.type(searchBox(), "notes");
+    expect(taken()).toBe(true);
+    expect(searchBox()).toHaveProperty("value", "");
+    expect(taken()).toBe(false);
 
     act(() => box("notes").focus());
     expect(taken()).toBe(true);
@@ -408,6 +413,7 @@ describe("the skills that are ticked", () => {
     const user = userEvent.setup();
     await findListRow("deploy");
     await groupBy(user, "Source");
+    await user.click(heading("acme/skills"));
     const all = screen.getByRole("checkbox", {
       name: "Select all skills shown",
     });

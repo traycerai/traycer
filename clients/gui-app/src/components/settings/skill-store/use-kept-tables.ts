@@ -4,10 +4,10 @@ import { BY_PROVIDERS } from "./installed-skills";
 import type { TableSort } from "./table-sort";
 import { useKeptRowsView, type KeptRowsView } from "./use-table-rows";
 
-/** "waiting", the longest waiting first, is how the table opens and a review steps through it. */
-export type WaitingSort = "waiting" | "name" | "what" | "from" | "who" | "when";
-export const LONGEST_WAITING: TableSort<WaitingSort> = {
-  column: "waiting",
+export type WaitingSort = "name" | "what" | "from" | "who" | "when";
+/** How Needs approval opens and a review steps through it, which is how its rows come. */
+export const NEWEST_FIRST: TableSort<WaitingSort> = {
+  column: "when",
   reversed: false,
 };
 
@@ -38,7 +38,7 @@ export function useKeptTables(): {
   readonly installed: KeptInstalledView;
 } {
   const waiting = useKeptRowsView(null);
-  const [sort, onSort] = useState(LONGEST_WAITING);
+  const [sort, onSort] = useState(NEWEST_FIRST);
   const history = useKeptRowsView(BY_DAY);
   const installed = useKeptRowsView(BY_PROVIDERS);
   const [computer, onComputer] = useState<KeptComputer | null>(null);
@@ -49,7 +49,7 @@ export function useKeptTables(): {
       onSort,
       onReset: () => {
         waiting.onReset();
-        onSort(LONGEST_WAITING);
+        onSort(NEWEST_FIRST);
       },
     },
     history,

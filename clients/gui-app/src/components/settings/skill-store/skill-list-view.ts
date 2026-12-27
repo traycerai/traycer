@@ -1,4 +1,4 @@
-import { ALL_OPEN, AS_GROUPED, type Folding } from "./table-values";
+import { ALL_OPEN, type Folding } from "./table-values";
 import type { TableSort } from "./table-sort";
 
 /**
@@ -50,7 +50,7 @@ export const OPENING_VIEW: SkillListView = {
   ticks: NO_TICKS,
   sort: NEWEST_FIRST,
   groupBy: null,
-  folding: AS_GROUPED,
+  folding: ALL_OPEN,
 };
 
 export const OPENING_BOT_VIEW: SkillListView = {

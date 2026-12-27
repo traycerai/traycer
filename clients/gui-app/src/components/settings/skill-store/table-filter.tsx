@@ -22,6 +22,7 @@ import { cn } from "@/lib/utils";
 import { SkillValueMark } from "./skill-value-mark";
 import {
   tickState,
+  tickedPart,
   tickedValues,
   withToggled,
   type FilterColumn,
@@ -113,12 +114,16 @@ function ColumnValues(props: {
   const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set());
   const listed = searchedValues(values, search);
   const hasBots = values.some(({ bots }) => bots.length > 0);
-  const option = (value: TableValue) => ({
-    value,
-    checked: tickState(value, ticked),
-    count: countOf(value),
-    onToggle: () => onTicks((stand) => withToggled(value, stand)),
-  });
+  const option = (value: TableValue) => {
+    const checked = tickState(value, ticked);
+    return {
+      value,
+      checked,
+      // Of a task with a bot unticked, what the ticks left on it stand for.
+      count: countOf(checked === "mixed" ? tickedPart(value, ticked) : value),
+      onToggle: () => onTicks((stand) => withToggled(value, stand)),
+    };
+  };
   return (
     <FilterSection label={label} trailing={null}>
       {values.flatMap(({ keys }) => keys).length > LIST_WITHOUT_SEARCH ? (

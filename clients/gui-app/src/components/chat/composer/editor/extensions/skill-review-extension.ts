@@ -56,6 +56,7 @@ export const SkillReviewNode = TiptapNode.create({
 
   addAttributes() {
     return {
+      environmentId: { default: "", rendered: false },
       environmentName: { default: "", rendered: false },
       skills: { default: [], rendered: false },
     };

@@ -221,7 +221,8 @@ export function SkillsPage(props: {
           {tab === "sources" || tab === "installed" ? null : (
             <SkillsOffNote environmentId={environmentId} />
           )}
-          <TabsContent value="shared">
+          {/* Each tab's controls are the stops for Tab. The panel itself would be one that nothing shows. */}
+          <TabsContent value="shared" tabIndex={-1}>
             <SkillListTab
               environment={environment}
               rows={read?.rows}
@@ -251,7 +252,7 @@ export function SkillsPage(props: {
               }
             />
           </TabsContent>
-          <TabsContent value="needs-approval">
+          <TabsContent value="needs-approval" tabIndex={-1}>
             <SkillListRead
               environmentName={environment.name}
               failed={failed}
@@ -278,7 +279,7 @@ export function SkillsPage(props: {
               )}
             </SkillListRead>
           </TabsContent>
-          <TabsContent value="history">
+          <TabsContent value="history" tabIndex={-1}>
             <HistoryTab
               key={pageOpen?.opens === "activity" ? pageOpen.id : null}
               environment={environment}
@@ -288,7 +289,6 @@ export function SkillsPage(props: {
               onSources={() => moveToTab("sources")}
             />
           </TabsContent>
-          {/* Its controls are the stops for Tab. The panel itself would be one that nothing shows. */}
           <TabsContent value="sources" tabIndex={-1}>
             <SourcesTab
               environment={environment}
@@ -299,7 +299,7 @@ export function SkillsPage(props: {
               }
             />
           </TabsContent>
-          <TabsContent value="installed">
+          <TabsContent value="installed" tabIndex={-1}>
             <InstalledTab kept={kept.installed} />
           </TabsContent>
         </Tabs>
@@ -492,6 +492,7 @@ function OpenedOverTabs(props: {
           environment={environment}
           bot={bot}
           skill={shown.skill}
+          listed={read.list.skills}
           historyAt={shown.historyAt}
           deleted={props.selection.keptForText}
           afterReview={props.selection.afterReview}
