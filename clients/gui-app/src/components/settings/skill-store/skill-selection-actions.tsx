@@ -37,6 +37,7 @@ import {
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import {
   UNAVAILABLE_WHILE_WAITING,
+  deletionAsksAdmin,
   deletionQuestionOf,
   turnOffQuestion,
 } from "./skill-dialog-words";
@@ -212,6 +213,7 @@ export function SkillSelectionActions(props: {
               {
                 kind: "delete",
                 where: whereShown(environment),
+                asksAdmin: deletionAsksAdmin(asksToDelete),
                 skills: asksToDelete.flatMap((skill) => {
                   const changeable = changeableSkill(skill);
                   return changeable === null ? [] : [changeable];

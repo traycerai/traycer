@@ -526,12 +526,6 @@ const ASK_TO_DELETE = "Ask to delete";
 /** How many skills a question names before it counts the rest. */
 const MOST_NAMED = 5;
 
-/**
- * What Delete asks of several skills at once, on the page of `environment`. A
- * member's waits for an admin where a skill's own mode makes it, or it is
- * everyone's. A team's that the person decides on goes for everyone in the
- * team, which Personal has to say.
- */
 function someNamed(names: readonly string[]): string {
   return formatNaturalList(
     names.length > MOST_NAMED
@@ -543,20 +537,37 @@ function someNamed(names: readonly string[]): string {
   );
 }
 
+/**
+ * Whether deleting `skills` only asks an admin. A member's does where the
+ * skill's own mode makes it wait. One of a Self-evolving skill that everyone
+ * gets is made where the person is, and asks for the rest.
+ */
+export function deletionAsksAdmin(
+  skills: readonly SkillWithCopy[],
+): "all" | "some" | "none" {
+  const ofMember = skills.filter(({ reviewer }) => !reviewer);
+  const waits = ofMember.filter(({ mode }) => mode !== "self_evolving");
+  if (waits.length === skills.length) return "all";
+  return waits.length > 0 ||
+    ofMember.some(({ inUse }) =>
+      inUse.places.some((place) => place.kind === "all_users"),
+    )
+    ? "some"
+    : "none";
+}
+
+/**
+ * What Delete asks of several skills at once, on the page of `environment`. A
+ * member's waits for an admin where a skill's own mode makes it, or it is
+ * everyone's. A team's that the person decides on goes for everyone in the
+ * team, which Personal has to say.
+ */
 export function deletionQuestionOf(
   environment: SkillsPickEnvironment,
   bot: BotPlace | null,
   skills: readonly SkillWithCopy[],
 ): DeletionQuestion {
-  const asks = skills.filter(
-    ({ reviewer, mode }) => !reviewer && mode !== "self_evolving",
-  );
-  const asksAdmin =
-    asks.length > 0 ||
-    skills.some(
-      ({ reviewer, inUse }) =>
-        !reviewer && inUse.places.some((place) => place.kind === "all_users"),
-    );
+  const asksAdmin = deletionAsksAdmin(skills);
   const names = skills.map(({ inUse }) => inUse.name);
   // Not all that were ticked can be deleted, so it says which.
   const which = someNamed(names);
@@ -569,11 +580,11 @@ export function deletionQuestionOf(
         ? `Delete ${names[0]}?`
         : `Delete ${String(names.length)} skills?`,
     description: `${what}${forTeams(environment, skills)} ${
-      asksAdmin
+      asksAdmin !== "none"
         ? "Where an admin has to approve first, one is asked."
         : "You can restore from History."
     }`,
-    actionLabel: asks.length === skills.length ? ASK_TO_DELETE : "Delete",
+    actionLabel: asksAdmin === "all" ? ASK_TO_DELETE : "Delete",
   };
 }
 
