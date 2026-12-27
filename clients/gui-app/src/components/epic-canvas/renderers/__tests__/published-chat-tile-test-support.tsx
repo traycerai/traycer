@@ -858,11 +858,7 @@ export const NODE: PublishedChatTileRef = {
 };
 
 /**
- * The SAME ref shape the canvas builds when this device's own connected host
- * answers `CHAT_NOT_VISIBLE` for one of its chats: the
- * serving host and the owning host are one machine, which is exactly what
- * `hostId === ownerHostId` says. Nothing about it is probed - the copy's
- * footer has to read that off the ref.
+ * The same ref applies during a restart and after CHAT_NOT_VISIBLE.
  */
 export const SAME_HOST_NODE: PublishedChatTileRef = {
   ...NODE,

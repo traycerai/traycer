@@ -45,7 +45,7 @@ import {
 } from "./older-computer-clone-action";
 import { useChatTileHostLabel } from "./use-chat-tile-host-label";
 import { QueuedMessageStagesContext } from "@/components/chat/queued-message-stages";
-import { CHAT_COMPUTER_RETURN } from "./use-chat-computer-return";
+import { CHAT_COMPUTER_RETURN } from "./published-chat-lock-reason";
 import { MessageBotButton } from "./message-bot-button";
 import {
   ChatReadOnlyReasonContext,
@@ -2364,7 +2364,8 @@ function ViewerComposerSurface(props: {
           notice={model.access.readOnlyNotice}
           actions={
             assistantTask ||
-            model.access.readOnlyNotice === CHAT_COMPUTER_RETURN ? null : (
+            model.access.readOnlyNotice?.startsWith(CHAT_COMPUTER_RETURN) ===
+              true ? null : (
               <Button
                 type="button"
                 variant="outline"

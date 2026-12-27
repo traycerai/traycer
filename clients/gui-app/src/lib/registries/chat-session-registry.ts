@@ -1066,6 +1066,8 @@ function useChatSessionHandleInContainer(
   if (settledPhase !== phase) setPhase(settledPhase);
   const selected = usePool ? poolBinding : ownerBinding;
   const hostRefuses = useChatSessionFact(ownerHandle, hostRefusesChat);
+  // The selected reader may still be the pool while the owner answers.
+  const ownerRead = useCopyOwnerRead(ownerHandle, enabled);
   const retryRefusedOwner = useOwnerProbeStoreRefusal({
     hostId,
     epicId: input.epicId,
@@ -1094,6 +1096,7 @@ function useChatSessionHandleInContainer(
     ownerHandle,
     hostRefuses,
     hostCannotOpen,
+    ownerRead,
     retryOwnerProbe:
       expectedOwner !== undefined &&
       (input.ownerProbe === true || (usePool && enabled))
@@ -1739,14 +1742,45 @@ function useChatSessionFact(
   handle: ChatSessionStoreHandle | null,
   read: (state: ChatSessionState) => boolean,
 ): boolean {
+  return useChatSessionValue(handle, read, false);
+}
+
+function useChatSessionValue<T>(
+  handle: ChatSessionStoreHandle | null,
+  read: (state: ChatSessionState) => T,
+  fallback: T,
+): T {
   return useSyncExternalStore(
     useCallback(
       (listener: () => void) =>
         handle === null ? () => undefined : handle.store.subscribe(listener),
       [handle],
     ),
-    () => handle !== null && read(handle.store.getState()),
+    () => (handle === null ? fallback : read(handle.store.getState())),
   );
+}
+
+export type CopyOwnerRead = "pending" | "missing" | "unknown";
+
+/** Only the chat's own computer can confirm that its live history is gone. */
+function useCopyOwnerRead(
+  handle: ChatSessionStoreHandle | null,
+  enabled: boolean,
+): CopyOwnerRead {
+  return useChatSessionValue<CopyOwnerRead>(
+    enabled && handle?.servingHostId !== POOL_HOST_ID ? handle : null,
+    copyOwnerRead,
+    "unknown",
+  );
+}
+
+function copyOwnerRead(state: ChatSessionState): CopyOwnerRead {
+  if (state.fatalClose?.code === "CHAT_NOT_VISIBLE") return "missing";
+  if (state.fatalClose !== null || state.connectionStatus === "closed")
+    return "unknown";
+  return ownerStreamVerdict(state, undefined) === "unproven"
+    ? "pending"
+    : "unknown";
 }
 
 type OwnerStreamVerdict =
@@ -1914,6 +1948,7 @@ interface SelectedChatSessionBinding extends ChatSessionPeerBinding {
   readonly hostRefuses: boolean;
   /** The chat's running host was asked and says that it cannot open it now. */
   readonly hostCannotOpen: boolean;
+  readonly ownerRead: CopyOwnerRead;
   readonly retryOwnerProbe: (() => void) | null;
 }
 
@@ -2676,11 +2711,13 @@ export function useExistingChatSessionHandle(
 }
 
 export interface ChatSessionClosure {
+  readonly ownerRead: CopyOwnerRead;
   readonly fatalClose: FatalErrorDetails | null;
   readonly poolIdentityMismatch: boolean;
 }
 
 const NO_CHAT_SESSION_CLOSURE: ChatSessionClosure = {
+  ownerRead: "unknown",
   fatalClose: null,
   poolIdentityMismatch: false,
 };
@@ -2748,6 +2785,12 @@ export function useExistingChatSessionClosure(
     const state = getSnapshot();
     if (state === null) return NO_CHAT_SESSION_CLOSURE;
     return {
+      // The selected session can be a pool copy. Its refusal says nothing
+      // about the computer that owns the chat.
+      ownerRead:
+        handle?.servingHostId === hostId && hostId !== POOL_HOST_ID
+          ? copyOwnerRead(state)
+          : "unknown",
       fatalClose: state.fatalClose,
       poolIdentityMismatch:
         qualifiedOwner !== null &&
