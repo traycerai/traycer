@@ -200,6 +200,10 @@ import {
   buildChatActivityTimeline,
   type ChatActivityTimelineItem,
 } from "@/components/chat/chat-activity-groups";
+import {
+  appendedOutsideArrival,
+  type OutsideArrivalTail,
+} from "./outside-arrival-tail";
 import { resolveScrollToEndPillState } from "@/components/chat/chat-scroll-to-end-pill-state";
 import { ScrollToEndPill } from "@/components/chat/scroll-to-end-pill";
 import {
@@ -5249,10 +5253,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       return holdChatNotificationPresence(instanceId);
   }, [instanceId, scrollMode, visible]);
   const [showScrollToBottom, setShowScrollToBottom] = useState(!initialIsAtEnd);
-  // A turn completed while the reader was away from the tail and they have
-  // not returned since - drives the pill's "New reply" state. Reset on
-  // returning to the tail.
-  const [hasUnseenTurnCompletion, setHasUnseenTurnCompletion] = useState(false);
+  // A connector arrival remains news even while the bot starts another
+  // turn. An ordinary completion still yields to the working indicator.
+  const [unseenReply, setUnseenReply] = useState<
+    "completion" | "arrival" | null
+  >(null);
   const [unreadReport, setUnreadReport] = useState<CourierUnreadReport>(null);
   const unreadLine = unreadReport?.rowKey === null ? null : unreadReport;
   const unreadLineRef = useRef(unreadLine);
@@ -5320,7 +5325,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         }
         setShowScrollToBottom(false);
         // Reaching the tail "sees" everything.
-        setHasUnseenTurnCompletion(false);
+        setUnseenReply(null);
       }
       setScrollMode(next);
     },
@@ -10409,8 +10414,34 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     // is already at the tail (nothing to signal).
     if (timelineScrollModeRef.current === "following-end") return;
     if (newestCompletionFolded.current) return;
-    setHasUnseenTurnCompletion(true);
+    setUnseenReply((prior) => prior ?? "completion");
   }, [announcement]);
+
+  const sourceTail = useRef<OutsideArrivalTail | null>(null);
+  useLayoutEffect(() => {
+    if (!foldsActivity) return;
+    const previous = sourceTail.current;
+    const key = unfoldedChatRows.at(-1)?.key;
+    if (!key || isUnplacedRowKey(key)) return;
+    const sameSession = previous?.baselineEpoch === baselineEpoch;
+    if (sameSession && previous.key === key) return;
+    const arrived =
+      sameSession &&
+      appendedOutsideArrival(unfoldedChatRows, previous, activityTargets);
+    // A replacement stream can omit the last line briefly. Compare the
+    // complete replacement to the last real tail instead of that gap.
+    if (!arrived && transcriptWindow && !everyRowIsNamed) return;
+    sourceTail.current = { key, baselineEpoch };
+    if (arrived && timelineScrollModeRef.current !== "following-end")
+      setUnseenReply("arrival");
+  }, [
+    activityTargets,
+    baselineEpoch,
+    everyRowIsNamed,
+    foldsActivity,
+    transcriptWindow,
+    unfoldedChatRows,
+  ]);
 
   // --- Stateful scroll-to-end pill -------------------------------------------
 
@@ -10440,8 +10471,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   }, [landOnUnreadLine]);
   const scrollToEndPillState = resolveScrollToEndPillState({
     visible: showScrollToBottom,
-    turnRunning,
-    unseenCompletion: hasUnseenTurnCompletion,
+    turnRunning: turnRunning && unseenReply !== "arrival",
+    unseenCompletion: unseenReply !== null,
     workingVerb,
   });
   // The rail navigates the transcript, which an open-as-chat view covers; it

@@ -14,6 +14,7 @@ import {
   span,
   windowOf,
 } from "@/stores/chats/__tests__/transcript-list-rows-fixtures";
+import type { ChatMessage } from "@/stores/composer/chat-store";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import { evictActivityGroupOpenStores } from "@/stores/chats/activity-group-open-store-core";
 import {
@@ -33,7 +34,9 @@ import {
   cleanUpOldHistoryEnvironment,
   installOldHistoryEnvironment,
   mount,
+  newReplyPillShown,
   railEntries,
+  bubbleRow,
   rowOf,
   scene,
   sceneIdentity,
@@ -51,10 +54,127 @@ afterEach(() => {
   evictActivityGroupOpenStores([sceneIdentity(null).tileInstanceId]);
 });
 
+function indexedIssue(row: ChatMessage): RowSkeletonEntry {
+  if (!row.externalMessage) throw new Error("Missing issue");
+  const outside = outsideArrival(row.externalMessage, row.id, "unknown");
+  if (!outside) throw new Error("Missing arrival");
+  return {
+    ...skeletonEntry(row.id),
+    role: "user",
+    preview: row.content,
+    outside,
+  };
+}
+
 describe("revealing activity inside the chat", () => {
   const arrivals = Array.from({ length: 6 }, (_, index) =>
     activityArrival(index),
   );
+
+  const beforeActivity = Array.from({ length: 22 }, (_, index) =>
+    userRow(index, "Before", index),
+  );
+
+  it("marks one arrival, clears at the end, then marks ten joining the same closed line", async () => {
+    const view = mount(scene(null, beforeActivity));
+    await settle();
+    await scrollAwayFromEnd();
+    expect(screen.getByRole("button", { name: "Jump to latest" })).toBeTruthy();
+
+    const one = [...beforeActivity, activityArrival(30)];
+    view.update({ messages: one });
+    await settle();
+    expect(newReplyPillShown()).toBe(true);
+    fireEvent.click(
+      screen.getByRole("button", { name: "New reply, jump to latest" }),
+    );
+    await settle();
+    await scrollAwayFromEnd();
+    expect(newReplyPillShown()).toBe(false);
+
+    const ten = Array.from({ length: 10 }, (_, index) =>
+      activityArrival(31 + index),
+    );
+    view.update({ messages: [...one, ...ten] });
+    await settle();
+    expect(newReplyPillShown()).toBe(true);
+    expect(screen.getByTestId("scroll-to-end-pill-new-reply-dot")).toBeTruthy();
+    expect(screen.queryByTestId("outside-activity-cards")).toBeNull();
+    view.update({ messages: [...one, ...ten, userRow(50, "Later", 160)] });
+    await settle();
+    expect(newReplyPillShown()).toBe(true);
+  });
+
+  it("keeps the dot when a closed last line grows by ten indexed events and the bot is working", async () => {
+    const issues = Array.from({ length: 17 }, (_, index) =>
+      activityArrival(index + 30),
+    );
+    const working = bubbleRow(60, "Checking", 180, true);
+    const window = (count: number, ready: boolean, running: boolean) => {
+      const skeleton: RowSkeletonEntry[] = beforeActivity.map((row) => ({
+        ...skeletonEntry(row.id),
+        role: "user",
+        createdAt: row.createdAt,
+        outside: { kind: "end" },
+      }));
+      skeleton.push(...issues.slice(0, count).map(indexedIssue));
+      const spans = [
+        span(
+          0,
+          beforeActivity.map((row) => row.id),
+        ),
+      ];
+      if (running) {
+        spans.push(span(skeleton.length, [working.id]));
+        skeleton.push({
+          ...skeletonEntry(working.id),
+          role: "assistant",
+          createdAt: working.createdAt,
+        });
+      }
+      return windowOf({
+        rowCount: skeleton.length,
+        skeleton,
+        skeletonComplete: ready,
+        invalidated: !ready,
+        spans,
+      });
+    };
+    const view = mount({
+      ...scene(null, beforeActivity),
+      transcriptWindow: window(7, true, false),
+    });
+    await settle();
+    await scrollAwayFromEnd();
+    expect(newReplyPillShown()).toBe(false);
+    view.update({ transcriptWindow: window(0, false, false) });
+    await settle();
+    view.update({ transcriptWindow: window(17, true, false) });
+    await settle();
+    expect(newReplyPillShown()).toBe(true);
+    view.update({
+      messages: [...beforeActivity, working],
+      transcriptWindow: window(17, true, true),
+    });
+    await settle();
+    expect(newReplyPillShown()).toBe(true);
+  });
+
+  it("does not signal an older event loaded above or an event already seen at the end", async () => {
+    const start = Array.from({ length: 14 }, (_, index) =>
+      userRow(index + 1, "Before", index + 101),
+    );
+    const view = mount(scene(null, start));
+    await settle();
+    const atEnd = [...start, activityArrival(20)];
+    view.update({ messages: atEnd });
+    await settle();
+    await scrollAwayFromEnd();
+    expect(newReplyPillShown()).toBe(false);
+    view.update({ messages: [activityArrival(0), ...atEnd] });
+    await settle();
+    expect(screen.getByRole("button", { name: "Jump to latest" })).toBeTruthy();
+  });
 
   it("holds a reader inside the same row when the line above opens, grows and gains older history", async () => {
     const reading = userRow(12, "Reading here", 200);
@@ -226,17 +346,7 @@ describe("revealing activity inside the chat", () => {
     "holds a cold %s target until its own row mounts, then releases it",
     async (source) => {
       const tail = userRow(6, "My question", CUT_AT);
-      const skeleton: RowSkeletonEntry[] = arrivals.map((row) => {
-        if (!row.externalMessage) throw new Error("Missing issue");
-        const outside = outsideArrival(row.externalMessage, row.id, "unknown");
-        if (!outside) throw new Error("Missing arrival");
-        return {
-          ...skeletonEntry(row.id),
-          role: "user",
-          preview: row.content,
-          outside,
-        };
-      });
+      const skeleton = arrivals.map(indexedIssue);
       skeleton.push({
         ...skeletonEntry(tail.id),
         createdAt: CUT_AT,
