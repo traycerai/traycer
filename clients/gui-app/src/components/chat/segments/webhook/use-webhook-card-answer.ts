@@ -15,11 +15,14 @@ import {
 import { useBotWebhookWriteMutation } from "@/hooks/bot-connectors/use-bot-webhooks";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostMutation } from "@/hooks/host/use-host-query";
-import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
+import {
+  useHostMethodSchemaVersion,
+  useHostSupportsMethod,
+} from "@/hooks/host/use-host-supports-method";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import { botConnectorMutationKeys } from "@/lib/query-keys";
 
-type Answer = "allow" | "resume" | "dismiss";
+type Answer = "allow" | "resume" | "dismiss" | "reopen";
 
 /** What an answer made of the card, until the computer has written it down. */
 interface Given {
@@ -52,6 +55,7 @@ export interface WebhookCardAnswer {
   readonly allow: (always: boolean) => void;
   readonly resume: (webhook: ConnectorWebhook) => void;
   readonly dismiss: () => void;
+  readonly reopen: (() => void) | null;
 }
 
 /** A person's answer to a webhook's card, one at a time. */
@@ -69,6 +73,10 @@ export function useWebhookCardAnswer(input: {
   const settles =
     useHostSupportsMethod(input.hostId, "chat.triggerProposal") &&
     !input.publishedCopy;
+  const version = useHostMethodSchemaVersion(
+    input.hostId,
+    "chat.triggerProposal",
+  );
   const slot = useWriteSlot<Answer>();
   const [given, setGiven] = useState<Given | null>(null);
   const [telling, setTelling] = useState(false);
@@ -127,6 +135,9 @@ export function useWebhookCardAnswer(input: {
     };
   };
 
+  // Once a snapshot replaces the local answer it must not return if the
+  // person later opens or dismisses this same card again.
+  if (given !== null && given.over !== over) setGiven(null);
   const current = given?.over === over ? given : null;
   const drawn = current?.stamp ?? stamp;
   return {
@@ -195,6 +206,23 @@ export function useWebhookCardAnswer(input: {
           failure: webhookFailure("Couldn’t resume", isOutage(error)),
         }),
       ),
+    reopen:
+      settles && version?.major === 1 && version.minor >= 2
+        ? () =>
+            press(
+              "reopen",
+              async () => {
+                const answer = await tell("reopen");
+                if (
+                  answer.kind !== "webhook" ||
+                  answer.webhook.state !== "waiting"
+                )
+                  throw new Error("Not reopened");
+                return answer.webhook;
+              },
+              () => ({ stamp: drawn, failure: "Couldn’t reopen this request" }),
+            )
+        : null,
     dismiss: () =>
       press(
         "dismiss",

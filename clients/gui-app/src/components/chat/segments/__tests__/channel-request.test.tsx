@@ -321,7 +321,7 @@ function expectFoundOnce(segment: ToolSegment): void {
     `[data-chat-find-unit="${proposalFindUnitId(BLOCK_ID)}"]`,
   );
   expect([...marked].map((unit) => unit.textContent)).toEqual([
-    proposalFindText(segment, true, () => null),
+    proposalFindText(segment, () => null),
   ]);
 }
 
@@ -871,14 +871,14 @@ describe("a request to add the bot to Slack", () => {
     expectFoundOnce(segment);
   });
 
-  it("draws nothing for a dismissed request in the Detailed view", () => {
+  it("keeps a dismissed request's closed card in the Detailed view", () => {
     mount(new SlackChatServer(NONE), proposal("slack", ASKED, true), {
       ...CONVERSATION,
       courierSkin: false,
     });
 
-    expect(screen.queryByText("Dismissed")).toBeNull();
-    expect(sentence("Add @Reviewer to Slack")).toBeNull();
+    expect(screen.getByText("Dismissed")).not.toBeNull();
+    expect(sentence("Add @Reviewer to Slack")).not.toBeNull();
   });
 
   it("shows somebody who may not edit the sentence alone where the server names nobody", async () => {

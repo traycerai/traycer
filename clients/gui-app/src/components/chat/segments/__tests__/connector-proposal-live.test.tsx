@@ -64,7 +64,11 @@ import {
 import { describe, expect, it, vi } from "vitest";
 import type { EnvironmentConnectorsResponse } from "@traycer/protocol/environment/connector-installs";
 import { EnvironmentCloudError } from "@traycer-clients/shared/environment/environment-cloud";
-import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  recordNegotiatedHostManifest,
+  recordNegotiatedHostMethods,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import type { ChatConnectorProposalRequest } from "@traycer/protocol/host/chat/connector-proposal";
 import {
   registerUnifiedConnectorConnect,
   type UnifiedConnectorConnect,
@@ -83,7 +87,11 @@ import {
   withHeldConnectorNotifications,
 } from "@/components/settings/environment/__tests__/environment-connectors-support";
 import { slackServiceRow } from "@/components/settings/environment/__tests__/environment-connectors-plain-row-support";
-import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
+import {
+  buildEnvironmentClient,
+  environmentStatusFixture,
+  hostEntryFixture,
+} from "@/lib/environment/__tests__/environment-test-support";
 import {
   createOwnEnvironmentAuthRuntime,
   jsonResponse,
@@ -140,6 +148,75 @@ function mountFailedEnvironmentList(
 }
 
 describe("ConnectorProposalLive", () => {
+  it("reopens the same dismissed connector on 1.2 and hides Ask again on 1.1", async () => {
+    if (harness.runtime === null)
+      throw new Error("auth runtime was not started");
+    const requests: ChatConnectorProposalRequest[] = [];
+    const built = buildEnvironmentClient({
+      hostId: HOST_ID,
+      handlers: {
+        "chat.connectorProposal": (request) => {
+          requests.push(request);
+          return Promise.resolve({
+            kind: "proposal",
+            proposal: {
+              catalogueId: CATALOGUE_ID,
+              reason: "Use Slack for team updates.",
+              dismissed: request.action !== "reopen",
+            },
+          });
+        },
+      },
+    });
+    built.hosts.set(HOST_ID, hostEntryFixture(HOST_ID));
+    recordNegotiatedHostManifest(HOST_ID, {
+      "chat.connectorProposal": { major: 1, minor: 2 },
+    });
+    const binding = {
+      ...harness.runtime.binding,
+      hostClient: built.spine,
+      hostId: null,
+    };
+    const live = renderLive({
+      environmentResolver: undefined,
+      connect: undefined,
+      dismiss: undefined,
+      dismissed: true,
+      transcriptHostId: HOST_ID,
+      binding,
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Ask again" }));
+    await waitFor(() => expect(requests).toHaveLength(1));
+    expect(requests).toEqual([
+      {
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        blockId: "block-1",
+        action: "reopen",
+      },
+    ]);
+    expect(screen.getByText("Dismissed")).toBeTruthy();
+
+    live.reopenPrimary();
+    await screen.findByTestId("connector-proposal");
+    live.unmount();
+
+    recordNegotiatedHostManifest(HOST_ID, {
+      "chat.connectorProposal": { major: 1, minor: 1 },
+    });
+    renderLive({
+      environmentResolver: undefined,
+      connect: undefined,
+      dismiss: undefined,
+      dismissed: true,
+      transcriptHostId: HOST_ID,
+      binding,
+    });
+    expect(screen.getByText("Dismissed")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Ask again" })).toBeNull();
+  });
+
   it("shows Slack with Dismiss when the resolver is unavailable", async () => {
     const gate = deferred<ProposalEnvironmentAnswer>();
     const resolve = vi.fn(() => gate.promise);

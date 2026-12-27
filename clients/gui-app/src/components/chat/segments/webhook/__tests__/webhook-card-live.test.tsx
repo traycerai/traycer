@@ -346,6 +346,21 @@ describe("WebhookCardLive, asking", () => {
     expect(writes()).toEqual([{ ...TOLD, action: "dismiss" }]);
   });
 
+  it("reopens a dismissed webhook on a 1.2 host and offers no Ask again on an older host", async () => {
+    const user = userEvent.setup();
+    const cardView = mount({ stamp: stamp({ state: "dismissed" }) });
+
+    await user.click(await findButton("Ask again"));
+
+    expect(writes()).toEqual([{ ...TOLD, action: "reopen" }]);
+    expect(await findButton("Allow")).toBeTruthy();
+
+    cardView.redraw([{ stamp: stamp({ state: "waiting" }) }]);
+    state.proposalVersion = { major: 1, minor: 1 };
+    cardView.redraw([{ stamp: stamp({ state: "dismissed" }) }]);
+    expect(maybeButton("Ask again")).toBeNull();
+  });
+
   it("offers no Not now where the computer cannot take it", async () => {
     state.settles = false;
     mount({});

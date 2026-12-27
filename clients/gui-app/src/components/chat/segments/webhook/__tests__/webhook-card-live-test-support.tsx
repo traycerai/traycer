@@ -48,6 +48,7 @@ const hoisted = vi.hoisted(() => ({
   openedChats: [] as string[],
   /** Whether the card's computer has `chat.triggerProposal`. */
   settles: true,
+  proposalVersion: { major: 1, minor: 2 },
 }));
 export const state = hoisted;
 
@@ -66,6 +67,8 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
 }));
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
   useHostSupportsMethod: () => state.settles,
+  useHostMethodSchemaVersion: () =>
+    state.settles ? state.proposalVersion : null,
 }));
 vi.mock("@/hooks/host/use-host-query", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/hooks/host/use-host-query")>()),
@@ -136,14 +139,12 @@ export const PAUSED: ConnectorWebhook = { ...ALERTS, state: "paused" };
 
 /** The computer that writes down what the card was answered. */
 function settles(card: WebhookStamp): Told {
-  return (request) =>
-    Promise.resolve({
-      kind: "webhook",
-      webhook: {
-        ...card,
-        state: request.action === "dismiss" ? "dismissed" : "done",
-      },
-    });
+  return (request) => {
+    let state: WebhookStamp["state"] = "done";
+    if (request.action === "dismiss") state = "dismissed";
+    if (request.action === "reopen") state = "waiting";
+    return Promise.resolve({ kind: "webhook", webhook: { ...card, state } });
+  };
 }
 
 interface Scene {
@@ -298,6 +299,7 @@ beforeEach(() => {
   state.openedChats = [];
   readsRight = false;
   state.settles = true;
+  state.proposalVersion = { major: 1, minor: 2 };
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });

@@ -38,4 +38,15 @@ describe("chat.connectorProposal versions", () => {
       line[1].versions[1].contract.requestSchema.safeParse(added).success,
     ).toBe(true);
   });
+
+  it("only lets a 1.2 caller reopen a dismissed proposal", () => {
+    const reopen = { ...request, action: "reopen" };
+
+    expect(
+      line[1].versions[1].contract.requestSchema.safeParse(reopen).success,
+    ).toBe(false);
+    expect(line[1].versions[2].contract.requestSchema.parse(reopen)).toEqual(
+      reopen,
+    );
+  });
 });

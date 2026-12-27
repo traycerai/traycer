@@ -69,7 +69,6 @@ async function foundIn(webhooks: ReadonlyArray<ConnectorWebhook>) {
       triggerProposal: undefined,
       webhook: stamp({}),
     },
-    true,
     view.result.current.words,
   );
 }
