@@ -64,6 +64,28 @@ export function projectionDisplaysArtifactRecords(
   );
 }
 
+/** A live row can be used during a hold. Only a marker or a current list can prove absence. */
+export function wholeListArtifactAnswer(
+  state: Pick<
+    OpenEpicState,
+    | "artifacts"
+    | "deletedArtifacts"
+    | "snapshotLoaded"
+    | "artifactRecordMode"
+    | "artifactRecordDisplayMode"
+    | "artifactMembershipNeedsSnapshot"
+  > | null,
+  artifactId: string,
+): "live" | "deleted" | "unanswered" {
+  if (state === null) return "unanswered";
+  if (Object.hasOwn(state.deletedArtifacts.byId, artifactId)) return "deleted";
+  if (!projectionDisplaysArtifactRecords(state)) return "unanswered";
+  if (Object.hasOwn(state.artifacts.byId, artifactId)) return "live";
+  return state.snapshotLoaded && projectionHasCurrentArtifactMembership(state)
+    ? "deleted"
+    : "unanswered";
+}
+
 /**
  * Whether only the index can say which artifacts the open task has: it is
  * read through the index lane, or how it is read is not known yet. A reader

@@ -163,7 +163,10 @@ import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
 import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
-import { projectionHasArtifactRecords } from "@/lib/registries/artifact-index-seam";
+import {
+  projectionHasArtifactRecords,
+  wholeListArtifactAnswer,
+} from "@/lib/registries/artifact-index-seam";
 import {
   collectPanes,
   seededOpenerPaneId,
@@ -245,6 +248,7 @@ import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
 import type { TaskChatCensus } from "@/lib/bots-in-tasks";
 import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useStore } from "zustand";
+import { useShallow } from "zustand/react/shallow";
 
 const PRIMARY_CHAT_COMPOSER_SELECTOR =
   "[data-chat-composer] [data-composer-editor]";
@@ -565,14 +569,17 @@ export function useEpicRouteSynchronization(
   );
   const canvas = useEpicCanvas(tabId);
   const indexSession = useArtifactIndexSession();
-  const projectionHasArtifacts = useStore(
+  const artifactEvidence = useStore(
     handle.store,
-    projectionHasArtifactRecords,
+    useShallow((state) => ({
+      artifacts: state.artifacts,
+      deletedArtifacts: state.deletedArtifacts,
+      artifactRecordMode: state.artifactRecordMode,
+      artifactRecordDisplayMode: state.artifactRecordDisplayMode,
+      artifactMembershipNeedsSnapshot: state.artifactMembershipNeedsSnapshot,
+    })),
   );
-  const deletedArtifacts = useStore(
-    handle.store,
-    (state) => state.deletedArtifacts,
-  );
+  const { deletedArtifacts } = artifactEvidence;
   const stateStreamVersion = useNegotiatedStreamMethodVersion(
     sessionHostId,
     "epic.state.subscribe",
@@ -1433,58 +1440,21 @@ export function useEpicRouteSynchronization(
     handle.store.getState().setLastFocusedArtifactId(activeArtifactId);
   }, [snapshotLoaded, activeArtifactId, handle]);
 
-  // Close any open tab whose underlying record was removed (sidebar delete,
-  // server-side cascade, or remote delete by another collaborator). The
-  // sidebar's optimistic Y.Doc delete unmounts the row before the mutation's
-  // per-call `onSuccess` can fire (TanStack Query v5 drops observer-attached
-  // callbacks on unmount), so the close has to be driven by record→canvas
-  // sync rather than by mutation callbacks. `isTileRefRecordLive` is the same
-  // predicate back/forward's preview-reopen path uses before restoring a
-  // closed tile, so "is this tile's record gone" is answered in one place.
-  // An UNANSWERED cloud list is not an empty one, and this decision cannot
-  // tell the difference from `data` alone: while the list is in flight (or
-  // after it FAILED on a transient transport error) every cloud row reads as
-  // absent, which is exactly the never-adopted same-host chat the exemption
-  // below exists for - and closing its tab is not undoable by the response
-  // that would have saved it.
-  //
-  // The predicate is the query's own, not flags spelled out here, and it is
-  // the sweep-authorizing one rather than plain settledness: a transiently
-  // failed list is settled but has produced no evidence about any chat, so it
-  // must not authorize closing tabs. `E_HOST_UNSUPPORTED` and a DISABLED
-  // query DO authorize - nothing will ever answer through either, and record
-  // policing on local records alone is the correct degraded behavior.
-  //
-  // An UNVERIFIED session does not. Its list is disabled because it may not
-  // spend the account's cloud capability, not because there is nothing to
-  // learn - the cloud rows are there and this session simply cannot look - so
-  // the guard fails closed on the authorization arm and no CHAT tab is closed
-  // on that ignorance.
-  //
-  // Only the chat verdict is withheld, though, not the sweep. Artifacts are
-  // doc-shared; an absent artifact outside a body hold can be closed without
-  // consulting the cloud list. This keeps local deletion working for an
-  // unverified user. The sweep runs for an unauthorized session
-  // with chat absence marked NON-authoritative: `isTileRefRecordLive` keeps
-  // every record-less chat on that flag alone, and the cloud-known set is
-  // empty by construction. An authorized session whose list has not answered
-  // is a different ignorance and still stops the projection's verdicts, as
-  // before. An artifact tab's pin is not one of them: where the task has an
-  // index session, its `deleted` answer closes the tab whatever the list says.
+  // Artifact evidence can settle a tab before the chat query answers. The
+  // chat sweep still waits for usable chat standing, so an unanswered query
+  // cannot close a chat that a later cloud row would keep.
   const cloudChatsAuthorizeSweep = cloudChatListAuthorizesRecordSweep(
     cloudChats,
     cloudChatsCloudAuthorized,
   );
-  const recordSweepRuns =
-    cloudChatsAuthorizeSweep || !cloudChatsCloudAuthorized;
+  const chatSweepRuns = cloudChatsAuthorizeSweep || !cloudChatsCloudAuthorized;
   const cloudChatsAnswered = cloudChats.isSuccess;
   const chatLookups = useChatLookupRevision(handle);
   useEffect(() => {
-    const projectionDecides = snapshotLoaded && recordSweepRuns;
-    if (!projectionDecides && indexSession === null) return;
+    const chatProjectionDecides = snapshotLoaded && chatSweepRuns;
     const liveIds = new Set(records.map((record) => record.id));
     const hasLiveRecord = (id: string) => liveIds.has(id);
-    if (projectionDecides && projectionHasArtifacts) {
+    if (snapshotLoaded && projectionHasArtifactRecords(artifactEvidence)) {
       forgetNotifiedRemovedArtifacts(epicId, liveIds);
       const { selfDeletedArtifactIds, unmarkArtifactSelfDeleted } =
         useEpicCanvasStore.getState();
@@ -1522,23 +1492,31 @@ export function useEpicRouteSynchronization(
     const isChatGone = (id: string) =>
       cloudChatsAuthorizeSweep &&
       chatFactClosesTab(chatGoneFact(handle, id), cloudChatsAnswered);
-    // Where the task is read through the index lane, the projection holds no
-    // artifact rows: an artifact tab closes only on its pin's `deleted`
-    // answer. One not answered yet, or unknown to the computer, stays and its
-    // tile says so, as does one being created. A closed tile is pinned by
-    // nobody, so the recovery prune below keeps it.
-    const keepsArtifactTab = (tile: EpicCanvasTileRef) =>
-      pendingCreateArtifactIds.has(tile.id) ||
-      artifactTabPins.get(tile.id)?.state !== "deleted" ||
-      (indexSession !== null && !indexSession.pinAnswerConfirmed(tile.id));
     const keepsTile = (tile: EpicCanvasTileRef) => {
       if (isEpicArtifactKind(tile.type)) {
-        if (indexSession !== null) return keepsArtifactTab(tile);
-        if (!projectionHasArtifacts) return true;
+        if (pendingCreateArtifactIds.has(tile.id)) return true;
+        if (indexSession !== null) {
+          return (
+            artifactTabPins.get(tile.id)?.state !== "deleted" ||
+            !indexSession.pinAnswerConfirmed(tile.id)
+          );
+        }
+        // An outgoing editor can still hold work across a session change.
+        if (
+          isMarkdownArtifactKind(tile.type) &&
+          heldRecordIds.has(tile.id) &&
+          !Object.hasOwn(deletedArtifacts.byId, tile.id)
+        )
+          return true;
+        return (
+          wholeListArtifactAnswer(
+            { ...artifactEvidence, snapshotLoaded },
+            tile.id,
+          ) !== "deleted"
+        );
       }
       return (
-        !projectionDecides ||
-        (isMarkdownArtifactKind(tile.type) && heldRecordIds.has(tile.id)) ||
+        !chatProjectionDecides ||
         isTileRefRecordLive(
           tile,
           pendingCreateArtifactIds,
@@ -1586,7 +1564,7 @@ export function useEpicRouteSynchronization(
     });
   }, [
     snapshotLoaded,
-    recordSweepRuns,
+    chatSweepRuns,
     chatRecordListAuthoritative,
     cloudChatsAuthorizeSweep,
     cloudChatsAnswered,
@@ -1601,7 +1579,7 @@ export function useEpicRouteSynchronization(
     tabId,
     closeCanvasTab,
     indexSession,
-    projectionHasArtifacts,
+    artifactEvidence,
     artifactTabPins,
     deletedArtifacts,
     handle,

@@ -2270,7 +2270,7 @@ describe("epic sidebar selection mode", () => {
   });
 
   it.each(["before", "after"] as const)(
-    "retires an acknowledged artifact and preserves its restore %s the batch ends",
+    "preserves a restored artifact when it comes back %s the batch ends",
     async (restore) => {
       const first = {
         ...treeNode("spec-one", null, "One", "spec"),
@@ -2303,9 +2303,10 @@ describe("epic sidebar selection mode", () => {
         },
       );
 
-      const { useEpicCanvasStore: canvas } = await vi.importActual<
-        typeof import("@/stores/epics/canvas/store")
-      >("@/stores/epics/canvas/store");
+      const { useEpicCanvasStore: canvas, findOpenArtifactInTab } =
+        await vi.importActual<typeof import("@/stores/epics/canvas/store")>(
+          "@/stores/epics/canvas/store",
+        );
       const canvasState = vi
         .spyOn(useEpicCanvasStore, "getState")
         .mockImplementation(canvas.getState);
@@ -2359,12 +2360,15 @@ describe("epic sidebar selection mode", () => {
         writeCommand: null,
       });
       try {
-        const deletedPane = openAndClose(oldTile);
-        const saved = () =>
-          canvas.getState().closedTilePayloadsByTabId[tabId]?.[
-            oldTile.instanceId
-          ]?.node;
-        expect(saved()).toEqual(oldTile);
+        canvas.getState().openTileInTab(tabId, oldTile);
+        const target = findOpenArtifactInTab(tabId, oldTile.id);
+        if (target === null) throw new Error("Expected the real artifact tab");
+        testState.openArtifactById = { [oldTile.id]: target };
+        testState.closeCanvasTab.mockImplementation(
+          canvas.getState().closeCanvasTab,
+        );
+        const openInstance = (instanceId: string) =>
+          canvas.getState().canvasByTabId[tabId]?.tilesByInstanceId[instanceId];
         const records = [first, second].map(({ id, title }) =>
           laneArtifactRecord({
             id,
@@ -2410,14 +2414,7 @@ describe("epic sidebar selection mode", () => {
         expect(handle.store.getState().deletedArtifacts.allIds).toContain(
           first.id,
         );
-        expect(saved()).toBeUndefined();
-        expect(testState.pruneRecoveryTiles).toHaveBeenCalledTimes(1);
-        goBackTo(deletedPane, oldTile.instanceId);
-        expect(
-          canvas.getState().canvasByTabId[tabId]?.tilesByInstanceId[
-            oldTile.instanceId
-          ],
-        ).toBeUndefined();
+        expect(openInstance(oldTile.instanceId)).toEqual(oldTile);
 
         const restoreFirst = () =>
           act(async () => {
@@ -2431,7 +2428,6 @@ describe("epic sidebar selection mode", () => {
             expect(handle.store.getState().artifacts.byId[first.id]?.id).toBe(
               first.id,
             );
-            canvas.getState().openTileInTab(tabId, restoredTile);
           });
         if (restore === "before") await restoreFirst();
         await act(async () => {
@@ -2441,25 +2437,22 @@ describe("epic sidebar selection mode", () => {
         await waitFor(() =>
           expect(screen.queryByText("2 selected")).toBeNull(),
         );
-        if (restore === "after") await restoreFirst();
-
-        expect(
-          canvas.getState().canvasByTabId[tabId]?.tilesByInstanceId[
-            restoredTile.instanceId
-          ],
-        ).toEqual(restoredTile);
-        const restoredPane = openAndClose(restoredTile);
-        goBackTo(restoredPane, restoredTile.instanceId);
-        expect(
-          canvas.getState().canvasByTabId[tabId]?.tilesByInstanceId[
-            restoredTile.instanceId
-          ],
-        ).toEqual(restoredTile);
+        if (restore === "after") {
+          expect(openInstance(oldTile.instanceId)).toBeUndefined();
+          await restoreFirst();
+        } else {
+          expect(openInstance(oldTile.instanceId)).toEqual(oldTile);
+        }
+        const liveTile = restore === "before" ? oldTile : restoredTile;
+        const restoredPane = openAndClose(liveTile);
+        goBackTo(restoredPane, liveTile.instanceId);
+        expect(openInstance(liveTile.instanceId)).toEqual(liveTile);
         expect(testState.markArtifactSelfDeleted).not.toHaveBeenCalled();
       } finally {
         handle.dispose();
         for (const key of historyKeys) window.localStorage.removeItem(key);
         canvas.getState().discardTabState(tabId);
+        testState.closeCanvasTab.mockReset();
         canvasState.mockRestore();
       }
     },
@@ -2513,14 +2506,7 @@ describe("epic sidebar selection mode", () => {
     });
     expect(toastError).toHaveBeenCalledTimes(1);
     expect(toastMessage).not.toHaveBeenCalled();
-    expect(testState.pruneRecoveryTiles).toHaveBeenCalledTimes(1);
-    const isDeleted = testState.pruneRecoveryTiles.mock.calls[0]?.[0] as (
-      tile: { readonly id?: string; readonly type?: string },
-      epicId: string,
-    ) => boolean;
-    expect(isDeleted({ id: specA.id, type: "spec" }, EPIC_ID)).toBe(true);
-    expect(isDeleted({ id: specB.id, type: "spec" }, EPIC_ID)).toBe(false);
-    expect(isDeleted({ id: specC.id, type: "spec" }, EPIC_ID)).toBe(false);
+    expect(testState.pruneRecoveryTiles).not.toHaveBeenCalled();
     toastError.mockRestore();
     toastMessage.mockRestore();
   });
@@ -2598,17 +2584,7 @@ describe("epic sidebar selection mode", () => {
     });
     expect(toastError).toHaveBeenCalledTimes(1);
     expect(toastMessage).not.toHaveBeenCalled();
-    expect(testState.pruneRecoveryTiles).toHaveBeenCalledTimes(1);
-    const isDeleted = testState.pruneRecoveryTiles.mock.calls[0]?.[0] as (
-      tile: { readonly id?: string; readonly type?: string },
-      epicId: string,
-    ) => boolean;
-    expect(isDeleted({ id: applied.id, type: "spec" }, EPIC_ID)).toBe(true);
-    expect(isDeleted({ id: abandoned.id, type: "spec" }, EPIC_ID)).toBe(false);
-    expect(isDeleted({ id: abandonedChild.id, type: "spec" }, EPIC_ID)).toBe(
-      false,
-    );
-    expect(isDeleted({ id: unknown.id, type: "spec" }, EPIC_ID)).toBe(false);
+    expect(testState.pruneRecoveryTiles).not.toHaveBeenCalled();
     toastError.mockRestore();
     toastMessage.mockRestore();
   });
