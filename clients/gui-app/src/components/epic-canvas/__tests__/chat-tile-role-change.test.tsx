@@ -179,27 +179,46 @@ describe("an open chat follows a role change", () => {
     expect(await screen.findByTestId("old-history-fold")).not.toBeNull();
   });
 
-  it("takes Message Bot away when the role says bot before the list does", async () => {
-    await openAs("worker");
+  it("waits for the list to name the bot before offering Message Bot", async () => {
+    await openAs("bot");
     publishChats(
       [
         {
           chatId: "chat-1",
+          title: "Migrating chat",
+          chatKind: "bot",
+        },
+        { chatId: "bot-a", title: "Bot A", chatKind: "bot" },
+        { chatId: "bot-b", title: "Bot B", chatKind: "bot" },
+      ],
+      3,
+    );
+    applyWord("role", "worker", 4);
+    expect(
+      screen.getByText(
+        "Workers take their work from their bot. Message the bot instead.",
+      ),
+    ).not.toBeNull();
+    expect(screen.queryByRole("button", { name: /^Message / })).toBeNull();
+
+    publishChats(
+      [
+        {
+          chatId: "chat-1",
+          title: "Migrating chat",
           chatKind: "agent",
-          parentChatId: "bot-a",
+          parentChatId: "bot-b",
           parentKind: "chat",
           oldHistory: { version: 1, state: "new" },
         },
         { chatId: "bot-a", title: "Bot A", chatKind: "bot" },
+        { chatId: "bot-b", title: "Bot B", chatKind: "bot" },
       ],
-      4,
+      5,
     );
+
     expect(
-      screen.getByRole("button", { name: /Message Bot A/ }),
+      screen.getByRole("button", { name: /Message Bot B/ }),
     ).not.toBeNull();
-
-    applyWord("role", "bot", 5);
-
-    expect(screen.queryByTestId("message-bot-button")).toBeNull();
   });
 });
