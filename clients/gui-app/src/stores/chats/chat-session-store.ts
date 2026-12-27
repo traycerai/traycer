@@ -1,3 +1,4 @@
+import { updateRequestDraft } from "@/stores/composer/request-drafts";
 import {
   rememberSentPictures,
   forgetSentPictures,
@@ -3498,6 +3499,8 @@ export interface ChatSessionStoreOptions {
    * absent, every refusal is final.
    */
   readonly taskRefusesAccess?: () => boolean;
+  /** A settled deletion of this exact session's row. */
+  readonly chatDeleted?: (ownerUserId: string) => boolean;
   /** An address-open refusal is handled by the tile that filed the expectation. */
   readonly openedByAddress?: boolean;
   /** This attempt starts as a probe until a live view takes over its open stream. */
@@ -4347,6 +4350,31 @@ function actionRejectionSurfaces(input: {
       rejectionLastCopySend(noticeInput),
     ),
   };
+}
+
+// A question can have scrolled out of the transcript before its answer
+// is refused. Restore its unsent status even when no card is mounted.
+function restoreRefusedAnswer(
+  pending: PendingChatAction | null,
+  state: ChatSessionState,
+  frame: ChatActionAckFrame,
+): void {
+  if (pending?.action !== "requestAnswer" || !pending.requestId) return;
+  const { requestId } = pending;
+  if (
+    state.settledRequests.has(requestId) ||
+    !state.pendingRequests.some(
+      (request) => request.id === requestId && request.settlement === null,
+    )
+  )
+    return;
+  updateRequestDraft(requestId, (draft) =>
+    draft.sent !== null &&
+    draft.address?.epicId === frame.epicId &&
+    draft.address.chatId === frame.chatId
+      ? { ...draft, sent: null }
+      : draft,
+  );
 }
 
 function stopCancelLostRace(
@@ -17511,6 +17539,7 @@ function buildChatSessionStore(
           frame.status === "rejected"
             ? pendingActionForId(get().pendingActions, frame.clientActionId)
             : null;
+        restoreRefusedAnswer(rejectedPending, get(), frame);
         const rejectionStagingKey: WorktreeStagingKey = {
           surface: "owner",
           hostId: options.hostId,
@@ -19072,7 +19101,17 @@ function buildChatSessionStore(
         options.taskRefusesAccess?.() === false;
       // The set-aside card says why too (`closeExplainsItself`), and a chat
       // whose refusal isn't settled still shows that it is opening.
+      const knownDeletion = (reason: StreamCloseReason): boolean => {
+        if (
+          reason.kind !== "fatalError" ||
+          reason.details.code !== "CHAT_NOT_VISIBLE"
+        )
+          return false;
+        const owner = get().access?.ownerUserId ?? get().chat?.userId;
+        return !!owner && options.chatDeleted?.(owner) === true;
+      };
       const closeHasOwnSurface = (reason: StreamCloseReason): boolean =>
+        knownDeletion(reason) ||
         refusalUnsettled(reason) ||
         fatalCloseHasOwnSurface(reason) ||
         closeExplainsItself(reason);
