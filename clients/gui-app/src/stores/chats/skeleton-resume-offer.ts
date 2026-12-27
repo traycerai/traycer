@@ -2,6 +2,8 @@ import type { ChatSkeletonChunk } from "@traycer/protocol/host/agent/gui/subscri
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
   buildSkeletonResumeOffer,
+  acceptsSkeletonResume,
+  skeletonResumeBlockDigest,
   type ChatSkeletonResume,
   type SkeletonResumeOffer,
 } from "@traycer/protocol/persistence/chat-transcript/skeleton-resume";
@@ -126,12 +128,27 @@ export function createSkeletonResumeOfferHolder(): SkeletonResumeOfferHolder {
       let entries: readonly RowSkeletonEntry[];
       try {
         entries = offer.readEntries();
+        const { blockSize, blockDigests } = offer.claim;
+        if (
+          !acceptsSkeletonResume(offer.claim) ||
+          retainedRows > entries.length ||
+          retainedRows > blockSize * blockDigests.length
+        )
+          return chunk;
+        for (let start = 0; start < retainedRows; start += blockSize) {
+          if (
+            skeletonResumeBlockDigest(
+              entries.slice(start, start + blockSize),
+            ) !== blockDigests[start / blockSize]
+          )
+            return chunk;
+        }
       } catch {
         // The durable cache is untrusted input. Leave the chunk's gap intact;
         // the transcript window invalidates it and asks for a full resnapshot.
         return chunk;
       }
-      if (retainedRows > entries.length) return chunk;
+
       return {
         epoch: chunk.epoch,
         fromOrdinal: 0,

@@ -333,11 +333,19 @@ export class ChatPartDecoder {
         (packet.type === "fragment" && !packet.begin))
     ) {
       const terminal = current.budget.terminal(packet.transfer);
+      if (terminal === "forgotten" && packet.type !== "cancelled") {
+        this.disconnect();
+        this.reconnect();
+        return;
+      }
       if (terminal) {
         this.control(attempt, {
           generation,
           transfer: packet.transfer,
-          type: packet.type === "cancelled" ? "cancelAck" : terminal,
+          type:
+            packet.type === "cancelled" || terminal === "forgotten"
+              ? "cancelAck"
+              : terminal,
         });
         return;
       }

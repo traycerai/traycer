@@ -1,3 +1,4 @@
+import { createSkeletonResumeOfferHolder } from "../skeleton-resume-offer";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
@@ -487,4 +488,23 @@ describe("skeleton resume: re-opening a chat whose session was closed", () => {
     expect(reopened.callbacks().readSkeletonResume()).toBe(null);
     reopened.handle.dispose();
   });
+});
+
+it("refuses prefix credit when a retained entry changed after the offer", () => {
+  const holder = createSkeletonResumeOfferHolder();
+  const entries = Array.from({ length: BLOCK }, (_, i) => entry(i));
+  const claim = {
+    derivation: SKELETON_RESUME_DERIVATION,
+    blockSize: BLOCK,
+    blockDigests: [skeletonResumeBlockDigest(entries)],
+  };
+  holder.offer(null, () => ({ claim, readEntries: () => entries }));
+  entries[17] = entry(42);
+  const chunk = {
+    epoch: 1,
+    fromOrdinal: BLOCK,
+    entries: [entry(BLOCK)],
+    isFinal: true,
+  };
+  expect(holder.resolveChunk(chunk, BLOCK)).toEqual(chunk);
 });

@@ -1,3 +1,16 @@
+import { chatPartClientFrameSchema } from "@traycer/protocol/host/agent/gui/chat-subscribe-parts";
+import {
+  ChatRead,
+  ChatMoveBudget,
+  availableMoves,
+  bootstrapSeated,
+} from "../chat-part-delivery";
+import {
+  applySkeletonChunk,
+  applyWindowedSnapshot,
+  emptyTranscriptWindow,
+  windowInIndex,
+} from "../transcript-window";
 import { expect, it, vi, onTestFinished } from "vitest";
 import { chatLoadRangeRequestSchema } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import type { ChatPartPurpose } from "@traycer/protocol/host/agent/gui/chat-subscribe-parts";
@@ -21,6 +34,7 @@ import {
   hostTranscript,
   OVER_ONE_FRAME,
   SAVED_ROW,
+  userMessage,
   hostAnswer,
   oldTurnOf,
   runningTurnTranscript,
@@ -35,6 +49,24 @@ import {
   hostSkeleton,
 } from "./held-records-host-fixture";
 
+const setupEvent = {
+  eventId: "creating",
+  type: "setup.creating",
+  timestamp: 1,
+  clientActionId: null,
+  actor: null,
+  message: null,
+  turnId: null,
+  messageId: null,
+  queueItemId: null,
+  approvalId: null,
+  blockId: null,
+  severity: "info",
+  metadata: {
+    workspacePath: "/repo",
+    triggeringMessageId: "message",
+  },
+} as const;
 function open() {
   return openWithFlush(false);
 }
@@ -113,7 +145,18 @@ function openWithFlush(batch: boolean) {
         frame,
       ),
   };
-  return { port, session, fake, fragments, close, change };
+  const cancel = () =>
+    session.emit(
+      {
+        kind: "turnData",
+        hasBinaryPayload: false,
+        generation: 3,
+        attempt: 1,
+        packet: { type: "cancelled", transfer },
+      },
+      null,
+    );
+  return { port, session, fake, fragments, close, change, cancel };
 }
 it("holds the previous view until the last byte and retires just the requested read", () => {
   const { port, session, fragments, fake } = open();
@@ -166,7 +209,7 @@ it("keeps the subscription through a delayed first continuation and replaces it 
     vi.advanceTimersByTime(90001);
     expect(close).toHaveBeenCalledOnce();
     expect(fake.sessions).toHaveLength(2);
-    expect(fake.subscribes[1].params).toMatchObject({ parts: { attempt: 1 } });
+    expect(fake.subscribes[1].params).not.toHaveProperty("parts");
     for (const emit of read.slice(1)) emit();
     expect(seatedOldTurn(port, SAVED_ROW)).toBeUndefined();
   } finally {
@@ -647,28 +690,7 @@ it.each([false, true])(
         tail: {
           ...tail,
           rowIds: event ? ["setup-card:" + CHAT_ID + ":0:1"] : [],
-          events: event
-            ? [
-                {
-                  eventId: "creating",
-                  type: "setup.creating",
-                  timestamp: 1,
-                  clientActionId: null,
-                  actor: null,
-                  message: null,
-                  turnId: null,
-                  messageId: null,
-                  queueItemId: null,
-                  approvalId: null,
-                  blockId: null,
-                  severity: "info",
-                  metadata: {
-                    workspacePath: "/repo",
-                    triggeringMessageId: "message",
-                  },
-                },
-              ]
-            : [],
+          events: event ? [setupEvent] : [],
         },
       },
     });
@@ -872,3 +894,591 @@ it("replans after supersession and reindex at each fragment boundary under seede
     vi.useRealTimers();
   }
 });
+
+it.each([false, true])(
+  "a bootstrap cannot depend on an absent prefix, absent=%s",
+  (absent) => {
+    vi.useFakeTimers();
+    try {
+      const { port, session, fake } = open();
+      const h = hostTranscript("none", OVER_ONE_FRAME);
+      const frame = hostSnapshot(h, 2);
+      port.deliverSnapshot({
+        ...frame,
+        snapshot: {
+          ...frame.snapshot,
+          indexRevision: absent ? 0 : null,
+          indexSuffix: {
+            base: absent ? { epoch: 1, indexRevision: 1 } : null,
+            indexRevision: 0,
+            fromOrdinal: 11,
+            entries: h.entries.slice(11),
+          },
+        },
+      });
+      if (!absent)
+        port.deliverSkeleton(
+          hostSkeleton(h, 2, { fromOrdinal: 0, toOrdinal: h.rows.length }),
+        );
+      vi.advanceTimersByTime(1000000);
+      const controls = session
+        .framesOfKind("turnControl")
+        .map((f) => chatPartClientFrameSchema.parse(f).control.type);
+      const w = port.handle.store.getState().transcriptWindow;
+      expect({
+        finished: controls.includes("finished"),
+        applied: controls.includes("applied"),
+        invalidated: w.invalidated,
+        repair: session.framesOfKind("resnapshot").length,
+        restarts: fake.sessions.length - 1,
+      }).toEqual({
+        finished: !absent,
+        applied: !absent,
+        invalidated: false,
+        repair: 0,
+        restarts: absent ? 1 : 0,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+it("keeps one owned read across a two second view retry", () => {
+  vi.useFakeTimers();
+  try {
+    const { port, fake } = open(),
+      h = hostTranscript("none", OVER_ONE_FRAME);
+    const request = openAtSavedRow(port, h);
+    vi.advanceTimersByTime(2000);
+    port.handle.store.getState().askAgainForMissingRows();
+    vi.advanceTimersByTime(32000);
+    port.deliverRange(hostAnswer(h, request, 1));
+    vi.advanceTimersByTime(300000);
+    expect(oldTurnRequests(port)).toEqual([request]);
+    expect(fake.sessions).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("does not coalesce a retired read back into the ninth replacement", () => {
+  vi.useFakeTimers();
+  try {
+    const { port, fake } = open();
+    const old = hostTranscript("none", OVER_ONE_FRAME),
+      edited = hostTranscript("slice", OVER_ONE_FRAME);
+    openAtSavedRow(port, old);
+    for (let i = 0; i < 8; i++) {
+      const h = i % 2 ? old : edited;
+      const entries = h.entries.flatMap((entry, ordinal) =>
+        edited.entries[ordinal].bodyDigest === old.entries[ordinal].bodyDigest
+          ? []
+          : [{ ordinal, entry }],
+      );
+      port.deliverIndexChanged(
+        indexChanged({
+          epoch: 1,
+          rowCount: h.rows.length,
+          indexRevision: i + 2,
+          changes: [{ type: "updated", entries }],
+        }),
+      );
+      vi.advanceTimersByTime(500);
+    }
+    expect(oldTurnRequests(port)).toHaveLength(9);
+    const req = oldTurnRequests(port).at(-1);
+    if (!req) throw new Error("No replacement");
+    port.deliverRange(hostAnswer(old, req, 1));
+    vi.advanceTimersByTime(300000);
+    expect(fake.sessions).toHaveLength(1);
+    expect(seatedOldTurn(port, SAVED_ROW)).toEqual(oldTurnOf(old));
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it.each(["omission", "duplicate event"] as const)(
+  "refuses a range with %s without reporting success",
+  (bad) => {
+    vi.useFakeTimers();
+    try {
+      const { port, session, fake, fragments } = open();
+      const h = hostTranscript("none", OVER_ONE_FRAME);
+      const req = openAtSavedRow(port, h);
+      const answer = hostAnswer(h, req, 1);
+      const range = answer.range;
+      const invalid =
+        bad === "omission"
+          ? {
+              omitted: [
+                { kind: "message", id: "old-turn", tag: "v1", index: 0 },
+              ],
+              messages: range.messages.slice(1),
+            }
+          : { events: [setupEvent, setupEvent] };
+
+      const before = session.framesOfKind("turnControl").length;
+      for (const emit of fragments(
+        { type: "range", requestId: req.requestId, at: 2 },
+        { ...answer, range: { ...range, ...invalid } },
+      ))
+        emit();
+      vi.advanceTimersByTime(300000);
+      expect(fake.sessions).toHaveLength(2);
+      expect(fake.subscribes[1].params).not.toHaveProperty("parts");
+      expect(
+        session
+          .framesOfKind("turnControl")
+          .slice(before)
+          .map((f) => chatPartClientFrameSchema.parse(f).control.type),
+      ).not.toContain("finished");
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+it.each([true, false])(
+  "shares the move budget across fresh IDs, final success %s",
+  (success) => {
+    vi.useFakeTimers();
+    try {
+      const { port, session, fake } = open(),
+        h = hostTranscript("none", OVER_ONE_FRAME);
+      const first = openAtSavedRow(port, h);
+      const move = (requestId: string) =>
+        session.emit(
+          {
+            kind: "turnData",
+            hasBinaryPayload: false,
+            generation: 3,
+            attempt: 1,
+            packet: { type: "rangeOutcome", requestId, reason: "moved" },
+          },
+          null,
+        );
+      move(first.requestId);
+      move(first.requestId);
+      const second = oldTurnRequests(port)[1];
+      expect(second).toBeDefined();
+      move(second.requestId);
+      const last = oldTurnRequests(port)[2];
+      if (success) port.deliverRange(hostAnswer(h, last, 1));
+      else move(last.requestId);
+      vi.advanceTimersByTime(300000);
+      expect(oldTurnRequests(port)).toHaveLength(3);
+      expect(fake.sessions).toHaveLength(success ? 1 : 2);
+      if (success) expect(seatedOldTurn(port, SAVED_ROW)).toEqual(oldTurnOf(h));
+      else expect(fake.subscribes[1].params).not.toHaveProperty("parts");
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+it.each(["none", "exchange", "drawn"] as const)(
+  "checks the candidate after reusing a Focused %s final class",
+  (kind) => {
+    const h = hostTranscript("none", OVER_ONE_FRAME);
+    const entries = h.entries.slice(0, 3).map((e, i) => ({
+      ...e,
+      focusedClass: i === 2 ? kind : ("drawn" as const),
+      ...(kind === "exchange" && i === 2
+        ? { focusedExchangeAgentIds: ["peer"] }
+        : {}),
+    }));
+    const newest = { ...h.entries[2], focusedClass: "drawn" as const };
+    const tail = {
+      fromOrdinal: 2,
+      rowIds: [newest.rowId],
+      messages: [userMessage("u-2", 2)],
+      events: [],
+      rowContext: {},
+    };
+    const input = { epoch: 1, rowCount: 3, indexRevision: null, tail };
+    const start = () =>
+      windowInIndex(emptyTranscriptWindow(), { ruleVersion: 1 });
+    const first = applyWindowedSnapshot(start(), input, null, null);
+    const old = applySkeletonChunk(first, {
+      epoch: 1,
+      fromOrdinal: 0,
+      entries,
+      isFinal: true,
+    });
+    const indexSuffix = {
+      base: null,
+      indexRevision: 0,
+      fromOrdinal: 2,
+      entries: [newest],
+    };
+    const second = { ...input, indexSuffix };
+    const snap = {
+      ...hostSnapshot(h, 1).snapshot,
+      rowCount: 3,
+      tail,
+      indexSuffix,
+    };
+    expect(
+      bootstrapSeated(applyWindowedSnapshot(start(), second, null, null), snap),
+    ).toBe(true);
+    expect(
+      bootstrapSeated(applyWindowedSnapshot(old, second, null, null), snap),
+    ).toBe(kind === "drawn");
+  },
+);
+it.each(["passive", "catch-up"] as const)(
+  "settles exactly once if the last %s allowance moves",
+  (kind) => {
+    vi.useFakeTimers();
+    try {
+      const released = vi.fn(),
+        expire = vi.fn(),
+        send = vi.fn();
+      const a = new ChatRead(availableMoves(2, 1, 1), released, send, expire);
+      const fallback = vi.fn();
+      const budget = new ChatMoveBudget();
+      const charge = (limit: number) =>
+        budget.charge(1, { fromOrdinal: 7, toOrdinal: 9 }, limit);
+      expect(a.move(charge, fallback)).toBe(true);
+      const b = new ChatRead(
+        availableMoves(
+          a.remaining - 1,
+          kind === "passive" ? 0 : 2,
+          kind === "catch-up" ? 0 : 2,
+        ),
+        released,
+        send,
+        expire,
+      );
+      expect(b.remaining).toBe(0);
+      expect(
+        b.transition({ kind: "admitted", transfer: 3, cancel: vi.fn() }),
+      ).toBe(true);
+      expect(b.move(charge, fallback)).toBe(false);
+      expect(b.move(charge, fallback)).toBe(false);
+      expect(fallback).toHaveBeenCalledOnce();
+      vi.advanceTimersByTime(300000);
+      expect(released.mock.calls).toEqual([["replaced"], ["refused"]]);
+      expect(expire).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+it("keeps move counters shared after splitting and merging the unfinished ranges", () => {
+  const credits = new ChatMoveBudget();
+  const ask = (fromOrdinal: number, toOrdinal: number) =>
+    credits.charge(1, { fromOrdinal, toOrdinal }, 2);
+  expect(ask(0, 6)).toBe(true);
+  credits.served(1, { fromOrdinal: 2, toOrdinal: 4 });
+  expect(ask(4, 6)).toBe(true);
+  expect(ask(0, 2)).toBe(false);
+  expect(ask(0, 8)).toBe(false);
+  credits.served(1, { fromOrdinal: 0, toOrdinal: 6 });
+  expect(ask(0, 8)).toBe(true);
+});
+
+it("keeps both unbound waits through cancellation and retires a bound move only once", () => {
+  vi.useFakeTimers();
+  try {
+    const { port, session, fake, fragments, cancel } = open();
+    const h = hostTranscript("none", OVER_ONE_FRAME);
+    const first = openAtSavedRow(port, h);
+    port.handle.store.getState().holdTranscriptOrdinal(1);
+    const pending = port.requests();
+    expect(pending).toHaveLength(2);
+    const other = pending.find((req) => req.requestId !== first.requestId);
+    if (!other) throw new Error("Missing other request");
+    const range = (request: typeof first) =>
+      fragments(
+        { type: "range", requestId: request.requestId, at: 2 },
+        hostAnswer(h, request, 1),
+      );
+    const lost = range(first);
+    cancel();
+    vi.advanceTimersByTime(40001);
+    expect(port.requests()).toEqual([...pending, ...pending]);
+    for (const emit of lost) emit();
+    port.deliverRange(hostAnswer(h, other, 1));
+    const move = (requestId: string) =>
+      session.emit(
+        {
+          kind: "turnData",
+          hasBinaryPayload: false,
+          generation: 3,
+          attempt: 1,
+          packet: { type: "rangeOutcome", requestId, reason: "moved" },
+        },
+        null,
+      );
+    move(first.requestId);
+    const second = port.requests().at(-1);
+    if (!second) throw new Error("missing move");
+    range(second)[0]();
+    cancel();
+    move(second.requestId);
+    const last = port.requests().at(-1);
+    if (!last) throw new Error("missing last move");
+    port.deliverRange(hostAnswer(h, last, 1));
+    const before = session.framesOfKind("turnControl").length;
+    range(last)[0]();
+    expect(
+      session
+        .framesOfKind("turnControl")
+        .slice(before)
+        .map((f) => chatPartClientFrameSchema.parse(f).control.type),
+    ).toEqual(["cancel"]);
+    vi.advanceTimersByTime(300000);
+    expect(new Set(port.requests().map((r) => r.requestId)).size).toBe(4);
+    expect(fake.sessions).toHaveLength(1);
+    expect(seatedOldTurn(port, SAVED_ROW)).toEqual(oldTurnOf(h));
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it("drops a sealed future read on an earlier edit without forgetting the missing state", () => {
+  vi.useFakeTimers();
+  try {
+    const { port, fake, session, fragments } = open();
+    const old = hostTranscript("none", OVER_ONE_FRAME),
+      edited = hostTranscript("slice", OVER_ONE_FRAME);
+    const req = openAtSavedRow(port, old);
+    for (const emit of fragments(
+      { type: "range", at: 5, requestId: req.requestId },
+      hostAnswer(old, req, 1),
+    ))
+      emit();
+    const entries = edited.entries.flatMap((entry, ordinal) =>
+      entry.bodyDigest === old.entries[ordinal].bodyDigest
+        ? []
+        : [{ ordinal, entry }],
+    );
+    port.deliverIndexChanged(
+      indexChanged({
+        epoch: 1,
+        rowCount: edited.rows.length,
+        indexRevision: 2,
+        changes: [{ type: "updated", entries }],
+      }),
+    );
+    const controls = () =>
+      session
+        .framesOfKind("turnControl")
+        .map((f) => chatPartClientFrameSchema.parse(f).control);
+    expect(controls()).toContainEqual({
+      type: "cancel",
+      transfer: 4,
+      generation: 3,
+    });
+    expect(controls()).not.toContainEqual({
+      type: "finished",
+      transfer: 4,
+      generation: 3,
+    });
+    expect(seatedOldTurn(port, SAVED_ROW)).toBeUndefined();
+    vi.advanceTimersByTime(500);
+    const fresh = oldTurnRequests(port).at(-1);
+    if (!fresh) throw new Error("missing replacement");
+    port.deliverRange(hostAnswer(edited, fresh, 1));
+    vi.advanceTimersByTime(100001);
+    expect(
+      controls().some((c) => c.type === "repeatState" && c.next === 4),
+    ).toBe(true);
+    expect(fake.sessions).toHaveLength(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+function openForPassiveProof() {
+  const client = open(),
+    h = hostTranscript("none", OVER_ONE_FRAME);
+  client.port.deliverSnapshot(hostSnapshot(h, 1));
+  client.port.deliverSkeleton(
+    hostSkeleton(h, 1, { fromOrdinal: 0, toOrdinal: h.rows.length }),
+  );
+  const store = client.port.handle.store;
+  const ask = (i: number) =>
+    store.getState().requestPassiveFollowBodyProof(i, "reader" + i);
+  return { ...client, h, ask, store };
+}
+it.each([true, false])(
+  "handles an unbound move then the last permitted passive ID, success %s",
+  (success) => {
+    vi.useFakeTimers();
+    try {
+      const { port, session, fake, ask, fragments, cancel, h, close } =
+        openForPassiveProof();
+      ask(1);
+      expect(port.requests()).toHaveLength(1);
+      const move = (requestId: string) =>
+        session.emit(
+          {
+            kind: "turnData",
+            generation: 3,
+            attempt: 1,
+            hasBinaryPayload: false,
+            packet: { type: "rangeOutcome", requestId, reason: "moved" },
+          },
+          null,
+        );
+      move(port.requests()[0].requestId);
+      expect(port.requests()).toHaveLength(2);
+      const b = port.requests()[1];
+      const emits = fragments(
+        { type: "range", requestId: b.requestId, at: 1 },
+        hostAnswer(h, b, 1),
+      );
+      emits[0]();
+      if (success) for (const emit of emits.slice(1)) emit();
+      else cancel();
+      move(b.requestId);
+      vi.advanceTimersByTime(300000);
+      expect(port.requests()).toHaveLength(2);
+      expect(fake.sessions).toHaveLength(success ? 1 : 2);
+      expect(close).toHaveBeenCalledTimes(success ? 0 : 1);
+      if (!success)
+        expect(fake.subscribes[1].params).not.toHaveProperty("parts");
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+it("leaves room for a click and wakes pending passive reads on capacity release", () => {
+  vi.useFakeTimers();
+  try {
+    const { port, store, fake, ask, h } = openForPassiveProof();
+    for (let i = 1; i <= 9; i++) ask(i);
+    const ordinals = () => port.requests().map((r) => r.fromOrdinal);
+    expect(ordinals()).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    store.getState().holdTranscriptOrdinal(10);
+    expect(ordinals()).toEqual([1, 2, 3, 4, 5, 6, 7, 10]);
+    store.getState().completePassiveFollowBodyProof("reader9");
+    const serve = (i: number) =>
+      port.deliverRange(hostAnswer(h, port.requests()[i], 1));
+    serve(7);
+    serve(0);
+    expect(ordinals()).toEqual([1, 2, 3, 4, 5, 6, 7, 10, 8]);
+    for (const i of [1, 2, 3, 4, 5, 6, 8]) serve(i);
+    vi.advanceTimersByTime(300000);
+    expect(ordinals()).toEqual([1, 2, 3, 4, 5, 6, 7, 10, 8]);
+    expect(fake.sessions).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each([false, true])(
+  "retires a withdrawn passive read with a prefix %s",
+  (admitted) => {
+    vi.useFakeTimers();
+    try {
+      const { port, session, store, fake, ask, h, fragments } =
+        openForPassiveProof();
+      ask(1);
+      const read = port.requests()[0];
+      const lost = fragments(
+        { type: "range", at: 1, requestId: read.requestId },
+        hostAnswer(h, read, 1),
+      );
+      if (admitted) lost[0]();
+      store.getState().completePassiveFollowBodyProof("reader1");
+      vi.advanceTimersByTime(300000);
+      expect(port.requests()).toHaveLength(1);
+      expect(fake.sessions).toHaveLength(1);
+      if (admitted)
+        expect(
+          session
+            .framesOfKind("turnControl")
+            .map((f) => chatPartClientFrameSchema.parse(f).control),
+        ).toContainEqual({ type: "cancel", generation: 3, transfer: 3 });
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+it("retires the last offscreen hold without affecting another consumer", () => {
+  vi.useFakeTimers();
+  try {
+    const { store, fake, port } = openForPassiveProof();
+    const release = store.getState().holdTranscriptOrdinal(1);
+    const second = store.getState().holdTranscriptOrdinal(1);
+    release();
+    vi.advanceTimersByTime(40001);
+    expect(port.requests()).toHaveLength(2);
+    second();
+    vi.advanceTimersByTime(300000);
+    expect(port.requests()).toHaveLength(2);
+    expect(fake.sessions).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each([
+  "zero-row base",
+  "hidden omission",
+  "old row context",
+  "question past the end",
+  "other view",
+] as const)(
+  "refuses a first snapshot with %s before it opens the chat",
+  (reason) => {
+    vi.useFakeTimers();
+    try {
+      const { session, fragments, port, fake } = open();
+      const h = hostTranscript("none", OVER_ONE_FRAME);
+      const frame = hostSnapshot(h, 2);
+      const snap = frame.snapshot;
+      const variant = {
+        "zero-row base": {
+          rowCount: 0,
+          tail: { fromOrdinal: 0, rowIds: [], messages: [], events: [] },
+          indexSuffix: {
+            base: { epoch: 1, indexRevision: 0 },
+            fromOrdinal: 0,
+            indexRevision: 1,
+            entries: [],
+          },
+        },
+        "hidden omission": {
+          tail: {
+            ...snap.tail,
+            omitted: [{ id: "old-turn", kind: "message", tag: "v1", index: 0 }],
+          },
+        },
+        "old row context": {
+          tail: { ...snap.tail, rowContext: { "outside-tail": {} } },
+        },
+        "question past the end": {
+          derived: {
+            ...snap.derived,
+            interviewAnswerability: [
+              { blockId: "question", ordinal: snap.rowCount },
+            ],
+          },
+        },
+        "other view": { focusedIndex: { ruleVersion: 15 } },
+      }[reason];
+      for (const emit of fragments(
+        { type: "snapshot", through: 0 },
+        { ...frame, snapshot: { ...snap, ...variant } },
+      ))
+        emit();
+      vi.advanceTimersByTime(300000);
+      const controls = session
+        .framesOfKind("turnControl")
+        .map((f) => chatPartClientFrameSchema.parse(f).control.type);
+      expect(controls).not.toContain("finished");
+      expect(controls).not.toContain("applied");
+      expect(port.requests()).toHaveLength(0);
+      expect(session.framesOfKind("resnapshot")).toHaveLength(0);
+      expect(fake.sessions).toHaveLength(2);
+      expect(fake.subscribes[1].params).not.toHaveProperty("parts");
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);

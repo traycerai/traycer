@@ -28,23 +28,36 @@ export class ChatPartWindow {
   // Transfer ids after bootstrap are consecutive in allocation order. A
   // paused transfer may leave a gap while many newer transfers finish.
   private readonly spans: { start: number; end: number }[] = [];
-  private readonly cancelled = new Set<number>();
-
-  terminal(transfer: number): "finished" | "cancelAck" | null {
+  private bootstrap: number | null = null;
+  private readonly outcomes = new Map<
+    number,
+    "finished" | "cancel" | "cancelAck"
+  >();
+  terminal(
+    transfer: number,
+  ): "finished" | "cancel" | "cancelAck" | "forgotten" | null {
     if (!this.spans.some((s) => s.start <= transfer && transfer <= s.end))
       return null;
-    return this.cancelled.has(transfer) ? "cancelAck" : "finished";
+    return transfer === this.bootstrap
+      ? "finished"
+      : (this.outcomes.get(transfer) ?? "forgotten");
   }
 
-  private complete(transfer: number, cancelled: boolean): boolean {
-    if (this.terminal(transfer)) return true;
-    if (cancelled) {
-      this.cancelled.add(transfer);
-      // Cancellation replays carry their own disposition. Very late data
-      // beyond this cache gets the equivalent terminal receipt, finished.
-      if (this.cancelled.size > 64) {
-        const oldest = this.cancelled.values().next();
-        if (!oldest.done) this.cancelled.delete(oldest.value);
+  private complete(
+    transfer: number,
+    outcome: "finished" | "cancel" | "cancelAck",
+  ): boolean {
+    const prior = this.terminal(transfer);
+    if (prior) {
+      if (outcome === "cancelAck" && prior === "cancel")
+        this.outcomes.set(transfer, outcome);
+      return outcome === "cancelAck" || prior === outcome;
+    }
+    if (transfer !== this.bootstrap) {
+      this.outcomes.set(transfer, outcome);
+      if (this.outcomes.size > 64) {
+        const oldest = this.outcomes.keys().next();
+        if (!oldest.done) this.outcomes.delete(oldest.value);
       }
     }
     this.forget(transfer);
@@ -124,7 +137,10 @@ export class ChatPartWindow {
     if (end - (held?.high ?? 0) > free) return false;
     if (held) held.high = Math.max(held.high, end);
     else {
-      if (f.begin?.purpose.type === "snapshot") clearTimeout(this.admission);
+      if (f.begin?.purpose.type === "snapshot") {
+        this.bootstrap = f.transfer;
+        clearTimeout(this.admission);
+      }
       this.pending.set(f.transfer, {
         bytes: size.bytes,
         objects: size.objects,
@@ -148,7 +164,7 @@ export class ChatPartWindow {
       control.type === "cancelAck" ||
       control.type === "finished"
     ) {
-      return this.complete(control.transfer, control.type !== "finished");
+      return this.complete(control.transfer, control.type);
     }
     if (control.type !== "receipt") return true;
     const held = this.pending.get(control.transfer);

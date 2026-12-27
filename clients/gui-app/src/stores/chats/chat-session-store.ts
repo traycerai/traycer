@@ -55,7 +55,10 @@ import {
   type OpenStreamMark,
 } from "@traycer-clients/shared/host-transport/open-timing";
 import {
-  watchChatAdmission,
+  ChatRead,
+  ChatMoveBudget,
+  bootstrapSeated,
+  availableMoves,
   bindChatPartDelivery,
   type ChatPartLease,
 } from "./chat-part-delivery";
@@ -7237,6 +7240,7 @@ function buildChatSessionStore(
       readonly turnId: string | null;
       readonly chargedCatchUpTurnId: string | null;
       readonly chargedCatchUpRounds: number | null;
+      readonly movedFrom: string | undefined;
     }): UnconfirmedColdWrite | null => {
       const overlapped = rangeOverlapsOrdinals(
         input.range,
@@ -7246,7 +7250,12 @@ function buildChatSessionStore(
         input.turnId !== null &&
         input.turnId === input.chargedCatchUpTurnId &&
         input.chargedCatchUpRounds !== null;
-      if (!overlapped && !syncedWithActive) return null;
+      if (
+        !overlapped &&
+        !syncedWithActive &&
+        input.entry.lastChargedRequestId !== input.movedFrom
+      )
+        return null;
       const nextRounds = syncedWithActive
         ? Math.max(
             input.entry.rounds + (overlapped ? 1 : 0),
@@ -7268,6 +7277,7 @@ function buildChatSessionStore(
       readonly chargedCatchUpTurnId: string | null;
       readonly chargedCatchUpRounds: number | null;
       readonly chargedRoundsByTurn: Map<string, number>;
+      readonly movedFrom: string | undefined;
     }): void => {
       const {
         requestId,
@@ -7279,6 +7289,7 @@ function buildChatSessionStore(
       let mutated = false;
       for (const [turnId, entry] of [...unconfirmedColdTurns]) {
         const updated = chargedColdWriteEntry({
+          movedFrom: input.movedFrom,
           requestId,
           entry,
           range,
@@ -7300,6 +7311,7 @@ function buildChatSessionStore(
         const record = records.get(messageId)?.record;
         const turnId = record?.role === "assistant" ? record.turnId : null;
         const updated = chargedColdWriteEntry({
+          movedFrom: input.movedFrom,
           requestId,
           entry,
           range,
@@ -7499,6 +7511,7 @@ function buildChatSessionStore(
       requestId: string,
       range: OrdinalRange,
       repairs: boolean,
+      movedFrom: string | undefined,
     ): ReadonlyMap<string, number> | null => {
       let chargedTurnId: string | null = null;
       let chargedRounds: number | null = null;
@@ -7516,6 +7529,7 @@ function buildChatSessionStore(
         }
       }
       chargeUnconfirmedColdWritesForRange({
+        movedFrom,
         requestId,
         range,
         chargedCatchUpTurnId: chargedTurnId,
@@ -9172,6 +9186,9 @@ function buildChatSessionStore(
     let windowedLine = false;
     let partLease: ChatPartLease | null = null;
     let acceptedParts = 0;
+    const moveBudget = new ChatMoveBudget();
+    let stagingBootstrap = false;
+    let resumeIndex: string | null = null;
     let ordinaryRetry = false;
     const pendingRebuilds = new Set<number>();
     // Only the highest staged sequence needs a callback. A retry discards
@@ -9320,6 +9337,10 @@ function buildChatSessionStore(
      * ledger's range entries, keyed by the id this names.
      */
     interface HydrationRequest {
+      readonly movedFrom?: string;
+      readonly remaining?: number;
+      readonly passiveRemaining?: number;
+      readonly requiredByReader?: boolean;
       readonly requestId: string;
       readonly epoch: number;
       readonly range: OrdinalRange;
@@ -9424,7 +9445,8 @@ function buildChatSessionStore(
      */
     interface HydrationRequestMark {
       // The admission wait ends independently of the evidence for a late reply.
-      stopAdmission: (() => void) | null;
+      read: ChatRead | null;
+      readonly requiredByReader?: boolean;
       readonly seq: number;
       readonly sentAt: number;
       readonly connectionEpoch: number;
@@ -9446,23 +9468,19 @@ function buildChatSessionStore(
     }
     const hydrationRequestMarks = new Map<string, HydrationRequestMark>();
     const stopAdmission = (id: string): void => {
-      const mark = hydrationRequestMarks.get(id);
-      if (!mark) return;
-      mark.stopAdmission?.();
-      mark.stopAdmission = null;
+      hydrationRequestMarks.get(id)?.read?.transition({ kind: "replaced" });
+    };
+    const retryOrdinary = () => {
+      if (disposed || !partLease) return;
+      ordinaryRetry = true;
+      get().retryKeepingTranscript();
     };
     const invalidatedRead = (id: string): boolean => {
       const entry = recovery.range(id);
       return !entry || entry.superseded === "all" || entry.superseded.size > 0;
     };
-    const obsoleteRead = (id: string): boolean => {
-      const entry = recovery.range(id);
-      return (
-        !entry ||
-        entry.superseded === "all" ||
-        entry.superseded.size >= entry.range.toOrdinal - entry.range.fromOrdinal
-      );
-    };
+    const obsoleteRead = (id: string): boolean =>
+      !hydrationRequestMarks.get(id)?.read || invalidatedRead(id);
     // The admission or transfer lease owns a parts read. Keep sentAt and the original
     // write marks for judging whether the answer is still authoritative.
     const deadlineOf = (request: HydrationRequest): number =>
@@ -9584,7 +9602,7 @@ function buildChatSessionStore(
       requestId: string,
     ): HydrationRequestMark | undefined => {
       const mark = hydrationRequestMarks.get(requestId);
-      stopAdmission(requestId);
+      if (mark?.read) return mark;
       hydrationRequestMarks.delete(requestId);
       return mark;
     };
@@ -10548,16 +10566,10 @@ function buildChatSessionStore(
     }): void => {
       recovery.markRangesSuperseded(input);
       if (partLease) {
-        // Invalidation retires the wait, not the evidence. A shorter late
-        // answer can still cover ordinals outside an invalidated subrange.
+        // No future answer can donate bytes to an earlier cut.
         for (const [id, mark] of hydrationRequestMarks) {
-          if (!invalidatedRead(id)) continue;
-          stopAdmission(id);
-          mark.wait = null;
-          if (inFlightHydrationRequest?.requestId === id)
-            clearInFlightHydration();
-          if (pendingTail?.requestId === id) pendingTail = null;
-          reconsiderPassiveRead(recovery.range(id));
+          if (invalidatedRead(id))
+            mark.read?.transition({ kind: "superseded" });
         }
       }
       // The ordinary wait may already have displaced an open passive read.
@@ -10593,6 +10605,7 @@ function buildChatSessionStore(
 
     /** Ends the wait for an answer. It can still seat its rows via the ledger. */
     const endHydrationWait = (request: HydrationRequest): void => {
+      if (hydrationRequestMarks.get(request.requestId)?.read) return;
       if (inFlightHydrationRequest === request) clearInFlightHydration();
       if (pendingTail === request) pendingTail = null;
       const entry = recovery.range(request.requestId);
@@ -10872,6 +10885,24 @@ function buildChatSessionStore(
       return keepPendingTailWait(range, transcript, now);
     };
 
+    const ownedRange = (
+      range: OrdinalRange,
+      transcript: TranscriptWindow,
+    ): boolean => {
+      if (partLease) {
+        for (const [id, mark] of hydrationRequestMarks) {
+          const entry = recovery.range(id);
+          if (
+            mark.read &&
+            entry?.epoch === transcript.epoch &&
+            entry.range.fromOrdinal <= range.fromOrdinal &&
+            entry.range.toOrdinal >= range.toOrdinal
+          )
+            return true;
+        }
+      }
+      return false;
+    };
     const uncoveredRead = (
       range: OrdinalRange,
       transcript: TranscriptWindow,
@@ -10881,6 +10912,7 @@ function buildChatSessionStore(
         readonly speculative: boolean;
       },
     ): OrdinalRange | null => {
+      if (ownedRange(range, transcript)) return null;
       const waiting = keepHydrationWait(range, transcript, plan);
       if (
         plan.required ||
@@ -11398,9 +11430,35 @@ function buildChatSessionStore(
       };
       const mark = hydrationRequestMarks.get(request.requestId);
       if (partLease && mark) {
-        mark.stopAdmission = watchChatAdmission(
+        const remaining = availableMoves(
+          request.remaining ?? 2,
+          request.passiveRemaining ?? 2,
+          Math.min(
+            2,
+            ...Array.from(
+              mark.chargedTurnRounds?.values() ?? [],
+              (rounds) => MAX_PROVISIONAL_CATCH_UP_ROUNDS - rounds,
+            ),
+          ),
+        );
+        mark.read = new ChatRead(
+          remaining,
+          (end) => {
+            hydrationRequestMarks.delete(request.requestId);
+            mark.wait = null;
+            if (inFlightHydrationRequest?.requestId === request.requestId)
+              clearInFlightHydration();
+            if (pendingTail?.requestId === request.requestId)
+              pendingTail = null;
+            const entry = recovery.closeRange(request.requestId);
+            if (end !== "delivered") {
+              if (end !== "replaced") reconsiderPassiveRead(entry);
+              if (end === "refused" || end === "superseded")
+                tellRefusedOlderPage(request.requestId);
+            }
+          },
           () => client.requestTranscriptRange(payload),
-          () => get().retryKeepingTranscript(),
+          retryOrdinary,
         );
       }
       client.requestTranscriptRange(payload);
@@ -11446,7 +11504,8 @@ function buildChatSessionStore(
       markedWriter = null;
       const { transcriptWindow } = get();
       const requestMark = {
-        stopAdmission: null,
+        read: null,
+        requiredByReader: request.requiredByReader === true,
         seq: ++mintedRangeSeq,
         sentAt: performance.now(),
         connectionEpoch,
@@ -11466,6 +11525,7 @@ function buildChatSessionStore(
         requestId,
         next,
         repairs,
+        request.movedFrom,
       );
       const mark: HydrationRequestMark = {
         ...requestMark,
@@ -11545,6 +11605,69 @@ function buildChatSessionStore(
           widerDeclaration,
         );
       }
+    };
+
+    const passiveForMove = (entry: RecoveryRangeEntry) => {
+      const passive = entry.passiveRead;
+      const demand = passive && passiveFollowDemands.get(passive.readerId);
+      const previous = demand?.reads.get(entry.range.fromOrdinal);
+      return {
+        passive,
+        demand,
+        previous,
+        withdrawn: passive && (!demand || passive.proofId !== demand.proofId),
+      };
+    };
+    const moveRead = (id: string, reason: "moved" | "refused") => {
+      const entry = recovery.range(id);
+      const mark = hydrationRequestMarks.get(id);
+      if (!mark?.read || !entry || !partLease) return;
+      const read = mark.read;
+      const client = streamClient;
+      const requiredByReader = mark.requiredByReader === true;
+      const { passive, demand, previous, withdrawn } = passiveForMove(entry);
+      const older = olderPage?.request.requestId === id ? olderPage : null;
+      if (withdrawn) {
+        read.transition({ kind: "superseded" });
+        requestPlannedHydration();
+        return;
+      }
+      if (reason === "refused" || !client) {
+        if (read.transition({ kind: "refused" })) retryOrdinary();
+        return;
+      }
+      if (
+        !read.move(
+          (limit) => moveBudget.charge(entry.epoch, entry.range, limit),
+          retryOrdinary,
+        )
+      )
+        return;
+      const request: HydrationRequest = {
+        epoch: entry.epoch,
+        requestId: uuidv4(),
+        range: entry.range,
+        deadline: performance.now() + readWait(),
+        speculative: older !== null,
+        movedFrom: id,
+        remaining: read.remaining - 1,
+        requiredByReader,
+      };
+
+      let plan: PlannedPassiveRead | null = null;
+      if (passive && demand && previous) {
+        plan = {
+          demand,
+          previous,
+          range: entry.range,
+          read: passive,
+          interviewProgress: entry.interviewProgress,
+        };
+        registerPassiveRead(plan, request, get().transcriptWindow);
+      }
+      if (older) olderPage = { ...older, request };
+      awaitHydration(request);
+      sendHydrationRequest(client, request, plan, false);
     };
 
     const registerPassiveRead = (
@@ -11719,6 +11842,11 @@ function buildChatSessionStore(
       if (transcriptWindow.focused === null) return "done";
       const page = planOlderPage(transcriptWindow, limitBytes, continues);
       if (page === null) return "done";
+      if (
+        partLease &&
+        hydrationRequestMarks.size >= MAX_OUTSTANDING_HYDRATION_REQUESTS - 1
+      )
+        return "waiting";
       const request: HydrationRequest = {
         requestId: uuidv4(),
         epoch: transcriptWindow.epoch,
@@ -11749,7 +11877,28 @@ function buildChatSessionStore(
 
     // A reader that lets go of a row asks for no read, but what is still on
     // its way may now be no one's to wait for.
+    const releaseUnusedHolds = () => {
+      if (!partLease) return;
+      const required = requiredHydrationOrdinalsOf(get()).all;
+      for (const [id, mark] of hydrationRequestMarks) {
+        if (!mark.requiredByReader || !mark.read) continue;
+        const range = recovery.range(id)?.range;
+        if (
+          !range ||
+          required.some((i) => i >= range.fromOrdinal && i < range.toOrdinal)
+        )
+          continue;
+        if (
+          visibleTranscriptRange &&
+          range.fromOrdinal < visibleTranscriptRange.toOrdinal &&
+          range.toOrdinal > visibleTranscriptRange.fromOrdinal
+        )
+          continue;
+        mark.read.transition({ kind: "superseded" });
+      }
+    };
     const replanAfterRelease = (): void => {
+      releaseUnusedHolds();
       const { heldReadOrdinals, readerHeldOrdinals } = get();
       if (
         heldReadOrdinals.length > 0 ||
@@ -11826,6 +11975,7 @@ function buildChatSessionStore(
         !plan.required &&
         next.toOrdinal < transcriptTailEnd(window) &&
         canReuseHeldRecords(client);
+      if (!partCapacity(plan.speculative)) return null;
       const gap =
         cacheable && !window.skeletonComplete
           ? firstGapWithoutCarry(
@@ -11853,6 +12003,47 @@ function buildChatSessionStore(
     const hydrationClient = (): ChatStreamClientHandle | null =>
       readingCache || readsResting || disposed ? null : streamClient;
 
+    const partCapacity = (background: boolean) => {
+      if (
+        partLease &&
+        hydrationRequestMarks.size >=
+          MAX_OUTSTANDING_HYDRATION_REQUESTS - (background ? 1 : 0)
+      )
+        return false;
+      return true;
+    };
+    const passiveCredit = (passive: PlannedPassiveRead | null) =>
+      passive
+        ? {
+            passiveRemaining:
+              MAX_PASSIVE_READ_ATTEMPTS - 1 - (passive.previous?.attempts ?? 0),
+          }
+        : {};
+    const unownedOrdinals = (state: ChatSessionState): RequiredOrdinals => {
+      const required = requiredHydrationOrdinalsOf(state);
+      if (!partLease) return required;
+      const free = (fromOrdinal: number) =>
+        !ownedRange(
+          { fromOrdinal, toOrdinal: fromOrdinal + 1 },
+          state.transcriptWindow,
+        );
+      // Keep the active hold ahead of speculative neighbouring reads.
+      const all = required.all.filter(free);
+      if (
+        !all.some(
+          (ordinal) => !isOrdinalSeated(state.transcriptWindow, ordinal),
+        )
+      )
+        return required;
+      return {
+        blocking: required.blocking.filter(free),
+        all,
+      };
+    };
+    const requiredInRange = (required: RequiredOrdinals, range: OrdinalRange) =>
+      required.all.some(
+        (ordinal) => ordinal >= range.fromOrdinal && ordinal < range.toOrdinal,
+      );
     const sendPlannedHydration = (tryCache: boolean): void => {
       const client = hydrationClient();
       if (client === null) return;
@@ -11868,17 +12059,14 @@ function buildChatSessionStore(
         requestResnapshotOnceForEpoch(transcriptWindow.epoch);
         return;
       }
-      const required = requiredHydrationOrdinalsOf(state);
+      const required = unownedOrdinals(state);
       const ordinary = nextHydrationRange(state, required);
       const passive =
         ordinary === null ? nextPassiveFollowRange(transcriptWindow) : null;
       const planned =
         ordinary ?? passive?.range ?? planOlderHistory(transcriptWindow);
       if (planned === null) return;
-      const requiredRead = required.all.some(
-        (ordinal) =>
-          ordinal >= planned.fromOrdinal && ordinal < planned.toOrdinal,
-      );
+      const requiredRead = requiredInRange(required, planned);
       const options = { passive: passive !== null, required: requiredRead };
       const next = remainingRead(client, transcriptWindow, planned, {
         ...options,
@@ -11886,6 +12074,7 @@ function buildChatSessionStore(
         tryCache,
       });
       if (next === null) return;
+
       const requestId = uuidv4();
       const now = performance.now();
       const isTail = next.toOrdinal === transcriptTailEnd(transcriptWindow);
@@ -11895,6 +12084,8 @@ function buildChatSessionStore(
         range: next,
         deadline: now + readWait(),
         speculative: ordinary === null && passive === null,
+        ...passiveCredit(passive),
+        requiredByReader: requiredInRange(required, next),
         fillingSilentTail: readsSilentTail(transcriptWindow, options, isTail),
       };
       if (passive !== null)
@@ -12227,7 +12418,36 @@ function buildChatSessionStore(
       retiredReads.answered(response.requestId);
       const sendToAnswerMs =
         sentAt === undefined ? null : Math.round(receivedAt - sentAt);
-      return { reason, current, sentUnderMark, sendToAnswerMs };
+      clearPassiveRetry(response.requestId);
+      if (pendingTail?.requestId === response.requestId) pendingTail = null;
+      const read = sentUnderMark?.read;
+      const answered = read
+        ? recovery.range(response.requestId)
+        : recovery.closeRange(response.requestId);
+      if (read && current !== response) {
+        read.transition({ kind: "refused" });
+        return null;
+      }
+      return { reason, current, sentUnderMark, sendToAnswerMs, answered };
+    };
+
+    const finishRangeAnswer = (
+      mark: HydrationRequestMark | undefined,
+      current: OpenChatRangeResponse,
+      seated: TranscriptWindow,
+      beforeClock: number,
+    ): boolean => {
+      if (!mark?.read) return true;
+      if (seated.clock <= beforeClock || seated.invalidated) {
+        mark.read.transition({ kind: "refused" });
+        return false;
+      }
+      if (!mark.read.transition({ kind: "delivered" })) return false;
+      moveBudget.served(current.epoch, {
+        fromOrdinal: current.fromOrdinal,
+        toOrdinal: current.fromOrdinal + current.rowIds.length,
+      });
+      return true;
     };
 
     const rememberRangePrefix = (
@@ -16037,6 +16257,12 @@ function buildChatSessionStore(
       heldEpoch: number,
     ): boolean => {
       const { indexSuffix, transcriptEpoch, indexRevision } = frame.snapshot;
+      if (
+        partLease &&
+        indexSuffix?.base &&
+        !get().transcriptWindow.skeletonComplete
+      )
+        return true;
       if (indexSuffix?.base && transcriptEpoch <= heldEpoch) {
         // Only this subscription can identify a duplicate. On reconnect a
         // new producer may have restarted its counters at the same number.
@@ -16088,6 +16314,32 @@ function buildChatSessionStore(
       });
     };
 
+    const prepareSnapshot = (frame: ChatWindowedSnapshotFrame) => {
+      if (disposed || !matchesChat(options, frame.epicId, frame.chatId))
+        return null;
+      if (!stagingBootstrap) adoptOpeningRows(frame.snapshot);
+      const { focusedIndex } = frame.snapshot;
+      if (
+        stagingBootstrap &&
+        focusedIndex?.ruleVersion !==
+          (indexToAsk() === "focused" ? BOTS_VIEW_RULE_VERSION : undefined)
+      )
+        return null;
+      const heldEpoch = heldWindowIn(focusedIndex).epoch;
+      if (
+        ignoreSnapshot(frame, heldEpoch) ||
+        !acceptPoolSnapshot(frame.snapshot)
+      )
+        return null;
+      const establishSnapshot = () => {
+        forgetRecordsOfOtherIndex(focusedIndex);
+        finishOpen("snapshot");
+        noteSendSnapshot(frame.snapshot.tail.messages, frame.snapshot.queue);
+        windowedLine = true;
+      };
+      if (!stagingBootstrap) establishSnapshot();
+      return { heldEpoch, focusedIndex, establishSnapshot };
+    };
     const callbacks: Omit<ChatStreamCallbacks, "onConnectionStatus"> & {
       readonly applyStatus: (
         event: ChatStreamStatus,
@@ -16269,18 +16521,9 @@ function buildChatSessionStore(
       // session instead.
       onWindowedSnapshot: (frame) => {
         const snapshotConnectionEpoch = connectionEpoch;
-        if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
-          return;
-        }
-        adoptOpeningRows(frame.snapshot);
-        const { focusedIndex } = frame.snapshot;
-        const heldEpoch = heldWindowIn(focusedIndex).epoch;
-        if (ignoreSnapshot(frame, heldEpoch)) return;
-        if (!acceptPoolSnapshot(frame.snapshot)) return;
-        forgetRecordsOfOtherIndex(focusedIndex);
-        finishOpen("snapshot");
-        noteSendSnapshot(frame.snapshot.tail.messages, frame.snapshot.queue);
-        windowedLine = true;
+        const opened = prepareSnapshot(frame);
+        if (!opened) return;
+        const { heldEpoch, focusedIndex, establishSnapshot } = opened;
         // NEITHER the dedup slot nor the ledger is cleared here, and both
         // decisions are deferred to below for the same reason. A snapshot is
         // not only a reconnection on this line: an aux-only rebroadcast (a
@@ -16332,7 +16575,6 @@ function buildChatSessionStore(
         const snapshotAccepted = seated !== windowBeforeSnapshot;
         if (snapshotAccepted) {
           advancePoolWindow(windowBeforeSnapshot, seated);
-          acceptedParts++;
         }
         const proof = noteAcceptedWindowedSnapshot(
           frame.snapshot,
@@ -16415,6 +16657,14 @@ function buildChatSessionStore(
           snapshotAccepted,
           rebased,
         });
+        if (stagingBootstrap) {
+          // Old Focused classes must never shorten the required suffix.
+          // Check the actual post-eviction, post-reconciliation window.
+          if (!snapshotAccepted || !bootstrapSeated(window, frame.snapshot))
+            return;
+          establishSnapshot();
+        }
+        acceptedParts += Number(snapshotAccepted);
         if (window.skeletonComplete) {
           recovery.skeletonCompleted(window.epoch);
         }
@@ -16534,7 +16784,7 @@ function buildChatSessionStore(
         const before = get().transcriptWindow;
         const chunk = skeletonResumeOffers.resolveChunk(
           frame.chunk,
-          frame.retainedRows,
+          resumeIndex === indexToAsk() ? frame.retainedRows : undefined,
         );
         const window = applySkeletonChunk(before, chunk);
         if (recovery.hasOpenRanges()) {
@@ -16715,14 +16965,11 @@ function buildChatSessionStore(
               ? inFlightHydrationRequest
               : null;
           // Retire the mark even when the answer is stale or refused by the fold.
-          const { reason, current, sentUnderMark, sendToAnswerMs } =
-            retireRangeAnswerMark(frame.range);
-          // This request is answered: it can neither be superseded nor seat
-          // anything again, whichever way the staleness check just went.
-          const answered = recovery.closeRange(frame.range.requestId);
-          clearPassiveRetry(frame.range.requestId);
-          if (pendingTail?.requestId === frame.range.requestId)
-            pendingTail = null;
+          const answer = retireRangeAnswerMark(frame.range);
+          if (!answer) return;
+          const { reason, current, sentUnderMark, sendToAnswerMs, answered } =
+            answer;
+
           // Clear the slot ONLY for the request this response actually answers.
           //
           // Clearing it unconditionally forgets a replacement that is still on
@@ -16793,6 +17040,8 @@ function buildChatSessionStore(
               reason: "newer-index",
               sendToAnswerMs,
             });
+          if (!finishRangeAnswer(sentUnderMark, current, seated, beforeClock))
+            return;
           setObservedInterviewEpoch(seated.epoch);
           // A passive read vouches for the row it started from.
           if (current.fromOrdinal === frame.range.fromOrdinal) {
@@ -16826,17 +17075,19 @@ function buildChatSessionStore(
           rangeAnswerCharging = false;
         }
       },
-      readSkeletonResume: () =>
+      readSkeletonResume: () => {
+        resumeIndex = indexToAsk();
         // The first subscribe is read from inside the store's own initializer,
         // before `get()` has a state to return - and a chat that has not been
         // built yet holds no skeleton to describe anyway.
-        skeletonResumeOffers.offer(
+        return skeletonResumeOffers.offer(
           storeReady && !disposed ? get().transcriptWindow : null,
           () =>
             expectedPoolOwner === null
               ? readSkeletonForResume(skeletonCacheKey, indexToAsk())
               : null,
-        ),
+        );
+      },
       readFocusedIndex: () =>
         indexToAsk() === "focused"
           ? { ruleVersion: BOTS_VIEW_RULE_VERSION }
@@ -18680,11 +18931,11 @@ function buildChatSessionStore(
         }
         callbacks.applyStatus(event, poolCopyRefusal);
       };
-      // A failed first snapshot cannot heal by immediately offering the same
-      // representation again. Give this one replacement the ordinary path.
+      // A failed transfer must not loop on another parts offer. Give this
+      // one replacement the ordinary path.
       const reserve = ordinaryRetry ? undefined : options.reserveChatParts;
       ordinaryRetry = false;
-      let acceptedAtOpen = acceptedParts;
+
       const parts =
         reserve && poolSessionId === null
           ? bindChatPartDelivery({
@@ -18695,8 +18946,12 @@ function buildChatSessionStore(
                 !disposed &&
                 streamGuard.isCurrent(streamGeneration),
               accepted: () => acceptedParts,
+              read: (id) => hydrationRequestMarks.get(id)?.read ?? undefined,
+              bootstrap: (value) => {
+                stagingBootstrap = value;
+              },
               restart: guarded(() => {
-                ordinaryRetry = acceptedParts === acceptedAtOpen;
+                ordinaryRetry = true;
                 get().retryKeepingTranscript();
               }),
               reserve: () =>
@@ -18720,26 +18975,24 @@ function buildChatSessionStore(
                     restartDeadline: true,
                   });
               },
-              progress: (id) => stopAdmission(id),
+              bind: (id, transfer, cancel) =>
+                hydrationRequestMarks
+                  .get(id)
+                  ?.read?.transition({ kind: "admitted", transfer, cancel }) ??
+                false,
               obsolete: obsoleteRead,
               repairStarted: (through) => {
                 pendingRebuilds.add(through);
                 clearStreamCompletionWatchdog();
                 clearResnapshotRequestTimer();
               },
-              cancelled: guarded((id: string) => {
-                const mark = takeHydrationRequestMark(id);
-                if (!mark) return;
-                const entry = recovery.closeRange(id);
-                if (inFlightHydrationRequest?.requestId === id)
-                  clearInFlightHydration();
-                if (pendingTail?.requestId === id) pendingTail = null;
-                reconsiderPassiveRead(entry);
-                requestPlannedHydration();
-              }),
+              outcome: guarded((id: string, reason: "moved" | "refused") =>
+                moveRead(id, reason),
+              ),
               closed: (lease) => {
                 if (partLease === lease) {
                   partLease = null;
+                  moveBudget.clear();
                   confirmParts = null;
                   for (const id of hydrationRequestMarks.keys())
                     stopAdmission(id);
@@ -18750,7 +19003,6 @@ function buildChatSessionStore(
               },
               opened: (lease) => {
                 if (streamGuard.isCurrent(streamGeneration)) {
-                  acceptedAtOpen = acceptedParts;
                   partLease = lease;
                 }
               },
@@ -19284,6 +19536,7 @@ function buildChatSessionStore(
       requestTranscriptOrdinal: (ordinal: number | null) => {
         if (get().jumpTargetOrdinal === ordinal) return;
         set({ jumpTargetOrdinal: ordinal });
+        releaseUnusedHolds();
         if (ordinal === null) replanAfterRelease();
         else requestPlannedHydration();
       },
@@ -19299,6 +19552,7 @@ function buildChatSessionStore(
       requestFindReadOrdinal: (ordinal: number | null) => {
         if (get().findReadOrdinal === ordinal) return;
         set({ findReadOrdinal: ordinal });
+        releaseUnusedHolds();
         if (ordinal === null) replanAfterRelease();
         else requestPlannedHydration();
       },
@@ -19323,6 +19577,13 @@ function buildChatSessionStore(
         for (const { request } of demand.reads.values())
           clearPassiveRetry(request.requestId);
         passiveFollowDemands.delete(readerId);
+        if (partLease) {
+          for (const [id, mark] of hydrationRequestMarks) {
+            if (recovery.range(id)?.passiveRead?.proofId === demand.proofId)
+              mark.read?.transition({ kind: "superseded" });
+          }
+          replanAfterRelease();
+        }
       },
 
       /**

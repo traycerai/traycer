@@ -787,7 +787,7 @@ it("holds a hole for a paused range while later transfers finish and replay", ()
     c.controls[0]({ ...finished, transfer });
   }
   expect(c.dispatch).toHaveBeenCalledTimes(496);
-  c.receive(range(6), bytes);
+  c.receive(range(499), bytes);
   expect(c.dispatch).toHaveBeenCalledTimes(496);
   c.controls[0]({ ...finished, transfer: 5 });
   c.receive(range(5), bytes);
@@ -837,4 +837,33 @@ it("repeats the lost bootstrap disposition on an identical begin and suffix with
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("never infers delivery when a cancelled transfer outlives its exact receipt", () => {
+  const c = open();
+  c.params(version);
+  c.receive(live, bytes);
+  c.controls[0](finished);
+  c.controls[0](applied);
+  for (let transfer = 5; transfer <= 69; transfer++)
+    c.controls[0]({ type: "cancel", generation: 7, transfer });
+  const count = c.sent.length;
+  c.receive(
+    {
+      ...data,
+      packet: {
+        ...live.packet,
+        transfer: 5,
+        begin: {
+          ...live.packet.begin,
+          purpose: { type: "range", requestId: "old", at: 0 },
+        },
+      },
+    },
+    bytes,
+  );
+  expect(c.sent).toHaveLength(count);
+  expect(c.dispatch).toHaveBeenCalledOnce();
+  expect(c.restart).toHaveBeenCalledOnce();
+  c.client.close();
 });

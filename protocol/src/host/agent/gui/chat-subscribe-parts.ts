@@ -169,6 +169,16 @@ const signal = lazySchema(() =>
         .max(CHAT_PART_TRANSFER_LIMIT)
         .refine((ids) => new Set(ids).size === ids.length),
     }),
+    // A transfer cancellation alone cannot identify a read whose begin was lost.
+    z.strictObject({
+      type: z.literal("rangeOutcome"),
+      requestId: z
+        .string()
+        .min(1)
+        .max(RANGE_REQUEST_ID_MAX_CHARS)
+        .regex(RANGE_REQUEST_ID_PATTERN),
+      reason: z.enum(["moved", "refused"]),
+    }),
     z.strictObject({ type: z.literal("cancelled"), transfer: id }),
   ]),
 );
@@ -189,9 +199,9 @@ export type ChatPartServerFrame = z.infer<typeof chatPartServerFrameSchema>;
 
 // Only a repeat of the initial begin can be requested without a generation.
 // Receipt restores byte credit. It never acknowledges a reducer commit.
-// Terminal receipts release transfer resources only. Neither proves a held
-// definition. Both end a replayed transfer, including delayed data after
-// cancellation. A repeated cancelled signal always gets cancelAck.
+// Finished reports delivery of this exact transfer. Cancellation releases
+// its resources without proving delivery. Neither grants a held handle.
+// Outside the bounded receipt history a data replay ends the attachment.
 const control = lazySchema(() =>
   z.discriminatedUnion("type", [
     z.strictObject({ type: z.literal("repeatBegin") }),

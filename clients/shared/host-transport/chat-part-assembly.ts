@@ -68,6 +68,7 @@ function readManifest(
   for (const { object, definition } of parsed.pieces) {
     projected += definition.bytes;
     requireProof(projected <= scope.limit);
+    if (begin.purpose.type === "snapshot") requireProof(object !== null);
     if (object !== null) {
       supplied += definition.bytes;
       count++;
@@ -82,7 +83,28 @@ function proveTail(
 ): void {
   const { tail, rowCount, activeTurn, chat } = frame.snapshot;
   const { messages, events, fromOrdinal, rowIds, incompleteRowIds } = tail;
-  requireProof(!incompleteRowIds?.length);
+  const { indexSuffix, indexRevision } = frame.snapshot;
+  const supplied = new Set(rowIds);
+  requireProof(
+    Object.keys(tail.rowContext ?? {}).every((key) => supplied.has(key)),
+  );
+  for (const { ordinal } of frame.snapshot.derived.interviewAnswerability)
+    requireProof(ordinal === null || ordinal < rowCount);
+  requireProof(
+    indexRevision === null &&
+      !indexSuffix?.base &&
+      !indexSuffix?.updated?.length &&
+      !incompleteRowIds?.length,
+  );
+  if (indexSuffix) {
+    requireProof(
+      indexSuffix.fromOrdinal + indexSuffix.entries.length === rowCount,
+    );
+    for (const [i, entry] of indexSuffix.entries.entries()) {
+      const at = indexSuffix.fromOrdinal + i - fromOrdinal;
+      if (at >= 0) requireProof(entry.rowId === rowIds?.[at]);
+    }
+  }
   if (rowCount === 0) {
     requireProof(
       fromOrdinal === 0 &&
@@ -96,7 +118,7 @@ function proveTail(
     rowIds !== undefined &&
       rowIds.length > 0 &&
       rowIds.length === rowCount - fromOrdinal &&
-      new Set(rowIds).size === rowIds.length,
+      supplied.size === rowIds.length,
   );
   // The same turn may contribute several rows, or include siblings before
   // the requested suffix. Prove the actual suffix in projection order.
@@ -134,6 +156,10 @@ function checkProjection(
           ? frame.range
           : null;
   if (!source) return;
+  if (frame.kind === "range") requireProof(!frame.range.omitted?.length);
+  requireProof(
+    new Set(source.events.map((e) => e.eventId)).size === source.events.length,
+  );
   // Only the host may join physical parts. The final part owns metadata,
   // older parts can own images and a steer can straddle the boundary.
   // Legacy user messages may legitimately use a continuation-shaped id.
@@ -146,6 +172,35 @@ function checkProjection(
   }
 }
 
+// The open-frame schema accepts additional keys for compatibility. A
+// bootstrap cannot borrow coverage through an extension it would strip.
+function proveIndependent(value: unknown): void {
+  requireProof(typeof value === "object" && value !== null);
+  for (const key of [
+    "held",
+    "retainedRows",
+    "omitted",
+    "resume",
+    "resumeBase",
+  ]) {
+    if (!Object.hasOwn(value, key)) continue;
+    const dependency: unknown = Reflect.get(value, key);
+    requireProof(Array.isArray(dependency) && dependency.length === 0);
+  }
+}
+
+function proveBootstrapFields(value: unknown): void {
+  requireProof(
+    typeof value === "object" && value !== null && "snapshot" in value,
+  );
+  proveIndependent(value);
+  const snapshot = value.snapshot;
+  requireProof(
+    typeof snapshot === "object" && snapshot !== null && "tail" in snapshot,
+  );
+  proveIndependent(snapshot);
+  proveIndependent(snapshot.tail);
+}
 function decode(
   scope: AssemblyScope,
   begin: Begin,
@@ -164,9 +219,9 @@ function decode(
     chunks.push(decoder.decode(value.bytes, { stream: true }));
   }
   chunks.push(decoder.decode());
-  const frame = openChatSubscribeWindowedServerFrameSchema.parse(
-    JSON.parse(chunks.join("")),
-  );
+  const raw: unknown = JSON.parse(chunks.join(""));
+  if (begin.purpose.type === "snapshot") proveBootstrapFields(raw);
+  const frame = openChatSubscribeWindowedServerFrameSchema.parse(raw);
   requireProof(
     !frame.hasBinaryPayload &&
       (!("chatId" in frame) || frame.chatId === scope.chatId) &&

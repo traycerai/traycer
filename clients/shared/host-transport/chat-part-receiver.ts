@@ -27,6 +27,12 @@ export interface ChatPartDestination {
   readonly afterCommit?: (ack: () => void) => void;
   readonly obsolete?: (requestId: string) => boolean;
   readonly cancelled?: (requestId: string) => void;
+  readonly outcome?: (requestId: string, reason: "moved" | "refused") => void;
+  readonly bind?: (
+    requestId: string,
+    transfer: number,
+    cancel: () => void,
+  ) => boolean;
   readonly progress?: (purpose: ChatPartPurpose) => void;
   // Returning true acknowledges the store transaction, not just byte receipt.
   readonly commit: (
@@ -129,6 +135,10 @@ class ChatPartReceiver implements ChatPartReservation {
       case "retired":
         this.holdings.fence(generation, packet);
         break;
+      case "rangeOutcome":
+        this.destination.outcome?.(packet.requestId, packet.reason);
+        if (!this.dead) this.retireObsolete(generation);
+        break;
       case "cancelled": {
         const pending = this.transfers.get(packet.transfer);
         const kind = pending?.assembly.begin.purpose.type;
@@ -214,7 +224,16 @@ class ChatPartReceiver implements ChatPartReservation {
         this.generation = generation;
       }
       const p = begin.purpose;
-      if ("requestId" in p && this.destination.obsolete?.(p.requestId)) {
+      if (
+        "requestId" in p &&
+        (this.destination.obsolete?.(p.requestId) ||
+          this.destination.bind?.(p.requestId, transfer, () => {
+            if (this.dead || !this.transfers.delete(transfer)) return;
+            this.send({ type: "cancel", generation, transfer });
+            this.checkGap();
+            this.probe();
+          }) === false)
+      ) {
         this.send({ type: "cancel", generation, transfer });
         return;
       }
@@ -326,9 +345,9 @@ class ChatPartReceiver implements ChatPartReservation {
       // A single projected frame cannot witness intervening state changes.
       if (p.type === "state" && p.first !== p.through)
         throw new Error("Unproved interval");
-      this.holdings.install(definitions);
       if (!this.commit(t.sealed, p)) throw new Error("Chat admission refused");
       if (this.dead) return;
+      this.holdings.install(definitions);
       if ("through" in p) this.staged = p.through;
     }
     this.transfers.delete(transfer);
