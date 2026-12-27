@@ -21,13 +21,7 @@ import type {
   ProviderPlugin,
 } from "@traycer/protocol/host/provider-native-schemas";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
-import { providerProfile } from "@/components/chat/fallback/__tests__/fallback-fixtures";
-import { RateLimitPopover } from "@/components/layout/header/rate-limit-popover";
 import { providerState } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
-import {
-  hostScopeFixture,
-  hostScopeOptionFixture,
-} from "@/components/settings/host-scope/host-scope-fixture";
 import { HostConnectorsSegment } from "@/components/settings/hosts/tabs/providers/host-connectors-segment";
 import { HostPluginsSegment } from "@/components/settings/hosts/tabs/providers/host-plugins-segment";
 import { ProviderMcpTab } from "@/components/settings/panels/provider-mcp-tab";
@@ -36,9 +30,7 @@ import {
   PersonalPageContext,
   type PersonalPageContextValue,
 } from "@/components/settings/personal/personal-page-context";
-import { Popover, PopoverTrigger } from "@/components/ui/popover";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { useRateLimitProfileSelection } from "@/hooks/rate-limits/use-rate-limit-profile-selection";
 import {
   environmentStatusFixture,
   itemStatusFixture,
@@ -50,7 +42,6 @@ import {
   type HostRpcRegistry,
   type MessengerFactory,
 } from "@/lib/host";
-import { hostQueryKeys } from "@/lib/query-keys";
 import "@/lib/theme-applier";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import "@/index.css";
@@ -61,7 +52,7 @@ import { createPageQueryClient } from "./page-query-client";
  * Every provider list of plugins and connectors, on the host page and on the
  * Providers page, over fake answers. Each sits in a scroll box like the Settings
  * tab body's, and every text a person or a tool can choose is far wider than its
- * row. With `?panel=usage`, open Usage limits for a single signed-in profile.
+ * row.
  */
 const ENVIRONMENT_ID = "env-a";
 const ENVIRONMENT_NAME =
@@ -311,46 +302,10 @@ function withEveryAction(
         },
       };
 }
-
-const params = new URLSearchParams(window.location.search);
-const usage = params.get("panel") === "usage";
-
-function Usage({
-  client,
-}: {
-  readonly client: HostClient<HostRpcRegistry>;
-}): ReactNode {
-  const host = hostScopeOptionFixture({ hostId: LOCAL_HOST.hostId });
-  const selection = useRateLimitProfileSelection(host.hostId);
-  return (
-    <Popover open>
-      <PopoverTrigger>Usage limits</PopoverTrigger>
-      <RateLimitPopover
-        side="bottom"
-        align="start"
-        scope={hostScopeFixture({ host, client })}
-        hasExplicitPick={false}
-        profileSelection={selection}
-        onClose={() => undefined}
-      />
-    </Popover>
-  );
-}
-
 const MCP_STATE = providerState("claude-code", ["global"]);
 const MCP_CAPABILITIES = withEveryAction(MCP_STATE.nativeCapabilities.mcp);
 const STATE: ProviderCliState = {
   ...MCP_STATE,
-  profiles: usage
-    ? [
-        providerProfile({
-          profileId: "work",
-          kind: "managed",
-          label: "Work",
-          authenticated: true,
-        }),
-      ]
-    : MCP_STATE.profiles,
   nativeCapabilities: {
     ...MCP_STATE.nativeCapabilities,
     supportedTabs: ["mcp", "plugins"],
@@ -367,14 +322,6 @@ const STATE: ProviderCliState = {
     },
   },
 };
-
-if (usage) {
-  document.documentElement.style.fontSize = `${params.get("text") ?? "15"}px`;
-  queryClient.setQueryData(
-    hostQueryKeys.method(LOCAL_HOST.hostId, "providers.list", { native: null }),
-    { providers: [STATE], native: null },
-  );
-}
 
 let requestCounter = 0;
 const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
@@ -527,8 +474,7 @@ export function FixtureLists(): ReactNode {
     );
     return unsubscribe;
   }, [binding, client]);
-  if (client === null) return null;
-  return usage ? <Usage client={client} /> : <Lists client={client} />;
+  return client === null ? null : <Lists client={client} />;
 }
 
 export function Page(): ReactNode {
