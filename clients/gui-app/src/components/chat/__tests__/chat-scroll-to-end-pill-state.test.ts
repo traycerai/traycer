@@ -7,7 +7,7 @@ import {
 function resolve(input: {
   readonly visible: boolean;
   readonly turnRunning: boolean;
-  readonly unseenCompletion: boolean;
+  readonly unseenUpdate: "completion" | "arrival" | null;
   readonly workingVerb: string;
 }): ScrollToEndPillState {
   return resolveScrollToEndPillState(input);
@@ -19,7 +19,7 @@ describe("resolveScrollToEndPillState", () => {
       resolve({
         visible: false,
         turnRunning: true,
-        unseenCompletion: true,
+        unseenUpdate: "completion",
         workingVerb: "Cogitating",
       }),
     ).toEqual({ kind: "hidden" });
@@ -28,7 +28,7 @@ describe("resolveScrollToEndPillState", () => {
       resolve({
         visible: false,
         turnRunning: false,
-        unseenCompletion: false,
+        unseenUpdate: null,
         workingVerb: "Cogitating",
       }),
     ).toEqual({ kind: "hidden" });
@@ -39,7 +39,7 @@ describe("resolveScrollToEndPillState", () => {
       resolve({
         visible: true,
         turnRunning: true,
-        unseenCompletion: false,
+        unseenUpdate: null,
         workingVerb: "Pondering",
       }),
     ).toEqual({ kind: "streaming", workingVerb: "Pondering" });
@@ -50,7 +50,7 @@ describe("resolveScrollToEndPillState", () => {
       resolve({
         visible: true,
         turnRunning: false,
-        unseenCompletion: true,
+        unseenUpdate: "completion",
         workingVerb: "Pondering",
       }),
     ).toEqual({ kind: "new-reply" });
@@ -61,21 +61,21 @@ describe("resolveScrollToEndPillState", () => {
       resolve({
         visible: true,
         turnRunning: false,
-        unseenCompletion: false,
+        unseenUpdate: null,
         workingVerb: "Pondering",
       }),
     ).toEqual({ kind: "plain" });
   });
 
-  it("prioritizes turnRunning over unseenCompletion (streaming wins)", () => {
-    // Source order: hidden -> turnRunning -> unseenCompletion -> plain.
+  it("prioritizes turnRunning over an unseen completion (streaming wins)", () => {
+    // Source order: hidden -> arrival -> turnRunning -> completion -> plain.
     // A turn still streaming after a prior unseen completion must not
     // collapse to "New reply" - the live stream is the more urgent signal.
     expect(
       resolve({
         visible: true,
         turnRunning: true,
-        unseenCompletion: true,
+        unseenUpdate: "completion",
         workingVerb: "Brewing",
       }),
     ).toEqual({ kind: "streaming", workingVerb: "Brewing" });

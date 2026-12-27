@@ -13,6 +13,8 @@ function scrollToEndPillLabel(state: ScrollToEndPillState): string {
   switch (state.kind) {
     case "streaming":
       return `${state.workingVerb}…`;
+    case "new-activity":
+      return "New activity";
     case "new-reply":
       return "New reply";
     case "plain":
@@ -23,8 +25,8 @@ function scrollToEndPillLabel(state: ScrollToEndPillState): string {
 
 /** What the arrow does, said in words: its name and its tooltip. */
 function scrollToEndArrowName(state: ScrollToEndPillState): string {
-  return state.kind === "new-reply"
-    ? "New reply, jump to latest"
+  return state.kind === "new-reply" || state.kind === "new-activity"
+    ? `${scrollToEndPillLabel(state)}, jump to latest`
     : "Jump to latest";
 }
 
@@ -106,7 +108,7 @@ export function ScrollToEndPill({
             aria-hidden
             data-testid="scroll-to-end-pill-arrow"
           />
-          {state.kind === "new-reply" ? (
+          {state.kind === "new-reply" || state.kind === "new-activity" ? (
             <span
               aria-hidden
               data-testid="scroll-to-end-pill-new-reply-dot"

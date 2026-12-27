@@ -617,7 +617,10 @@ function isSilentRow(message: ChatMessageModel): boolean {
     message.segments.every(
       (segment) =>
         isCourierLine(segment) ||
-        (segment.kind === "text" && !isReplyBubble(segment)),
+        (segment.kind === "text" &&
+          (!isReplyBubble(segment) ||
+            (segment.connectorPost !== undefined &&
+              segment.connectorPost.status !== "posted"))),
     )
   );
 }
@@ -631,7 +634,8 @@ function activityTail(
 
 /**
  * `rows` without the bot turns that told the person nothing: turns whose
- * every row is made up of quiet lines and browser shortcuts. A turn is judged whole, by the turn key
+ * every row holds only quiet lines, browser shortcuts or unconfirmed posts.
+ * A turn is judged whole, by the turn key
  * its rows share, so a turn the person steered keeps its last row, which
  * carries the turn's completion, whatever that row draws.
  */
@@ -5503,7 +5507,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const [showScrollToBottom, setShowScrollToBottom] = useState(!initialIsAtEnd);
   // A connector arrival remains news even while the bot starts another
   // turn. An ordinary completion still yields to the working indicator.
-  const [unseenReply, setUnseenReply] = useState<
+  const [unseenUpdate, setUnseenUpdate] = useState<
     "completion" | "arrival" | null
   >(null);
   const [unreadReport, setUnreadReport] = useState<CourierUnreadReport>(null);
@@ -5573,7 +5577,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         }
         setShowScrollToBottom(false);
         // Reaching the tail "sees" everything.
-        setUnseenReply(null);
+        setUnseenUpdate(null);
       }
       setScrollMode(next);
     },
@@ -10948,7 +10952,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // this view keeps, so a bot turn the bot view hides announces nothing, and
   // before they join: a turn's last row carries its completion even when what
   // it holds is drawn on an earlier row's line.
-  // A turn with only quiet lines and browser shortcuts has no reply to
+  // A turn with only quiet lines, shortcuts or unconfirmed posts has no reply to
   // announce, mark as new or read aloud.
   const replyMessages = useMemo(
     () =>
@@ -10980,7 +10984,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     // is already at the tail (nothing to signal).
     if (timelineScrollModeRef.current === "following-end") return;
     if (newestCompletionFolded.current) return;
-    setUnseenReply((prior) => prior ?? "completion");
+    setUnseenUpdate("completion");
   }, [announcement]);
 
   const sourceTail = useRef<OutsideArrivalTail | null>(null);
@@ -10999,7 +11003,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     if (!arrived && transcriptWindow && !everyRowIsNamed) return;
     sourceTail.current = { key, baselineEpoch };
     if (arrived && timelineScrollModeRef.current !== "following-end")
-      setUnseenReply("arrival");
+      setUnseenUpdate((prior) => prior ?? "arrival");
   }, [
     activityTargets,
     baselineEpoch,
@@ -11037,8 +11041,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   }, [landOnUnreadLine]);
   const scrollToEndPillState = resolveScrollToEndPillState({
     visible: showScrollToBottom,
-    turnRunning: turnRunning && unseenReply !== "arrival",
-    unseenCompletion: unseenReply !== null,
+    turnRunning,
+    unseenUpdate,
     workingVerb,
   });
   // The rail navigates the transcript, which an open-as-chat view covers; it
