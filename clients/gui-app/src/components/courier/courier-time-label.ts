@@ -98,9 +98,18 @@ export function courierDayLabel(at: number, now: number): string {
 
 /**
  * Day and clock together: "Today at 1:33 AM", "Yesterday at 3:21 PM",
- * "Friday at 3:21 PM", or "Dec 20 at 3:21 PM".
+ * "Tomorrow at 12:02 AM", "Friday at 3:21 PM", or "Dec 20 at 3:21 PM".
  */
 export function courierDayClockLabel(at: number, now: number): string {
+  const days = localDaysAgo(at, now);
+  if (days < 0) {
+    const sameYear = new Date(at).getFullYear() === new Date(now).getFullYear();
+    const day =
+      days === -1
+        ? "Tomorrow"
+        : (sameYear ? shortDateFormat : yearDateFormat).format(at);
+    return `${day} at ${courierClockLabel(at)}`;
+  }
   return `${courierDayLabel(at, now)} at ${courierClockLabel(at)}`;
 }
 

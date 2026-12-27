@@ -59,4 +59,20 @@ describe("courierBubbleTimeLabel", () => {
       courierDayClockLabel(tenDaysAgo, now),
     );
   });
+
+  it("does not label future calendar dates as Today", () => {
+    const lateTonight = new Date(2026, 11, 27, 23, 58, 0, 0).getTime();
+    const earlyTomorrow = new Date(2026, 11, 28, 0, 2, 0, 0).getTime();
+    expect(courierBubbleTimeLabel(earlyTomorrow, lateTonight)).toBe(
+      `Tomorrow at ${courierClockLabel(earlyTomorrow)}`,
+    );
+
+    const nextYear = new Date(2027, 0, 2, 9, 15, 0, 0).getTime();
+    expect(courierBubbleTimeLabel(nextYear, lateTonight)).toBe(
+      courierDayClockLabel(nextYear, lateTonight),
+    );
+    expect(courierBubbleTimeLabel(nextYear, lateTonight)).not.toContain(
+      "Today",
+    );
+  });
 });

@@ -362,25 +362,20 @@ for (const { name, use } of VIEWPORTS) {
     test("a bubble keeps its box as a relative time ages from Just now to 1 minute ago to 10 minutes ago", async ({
       page,
     }) => {
+      await page.clock.install({ time: new Date("2026-12-27T12:00:00Z") });
       await openLoaded(page, "?block");
-      const setMinutesAgo = (minutes: number): Promise<void> =>
-        page.evaluate((m) => {
-          window.__bubbleTime?.setLastAt(Date.now() - m * 60_000);
-        }, minutes);
-
-      await setMinutesAgo(0);
       await expect(personBubble(page).locator("time")).toHaveText("Just now");
       await drawFrames(page, 6);
       const justNow = await personBubble(page).evaluate(measureOwnLine);
 
-      await setMinutesAgo(1);
+      await page.clock.fastForward(60_000);
       await expect(personBubble(page).locator("time")).toHaveText(
         "1 minute ago",
       );
       await drawFrames(page, 6);
       const oneMinute = await personBubble(page).evaluate(measureOwnLine);
 
-      await setMinutesAgo(10);
+      await page.clock.fastForward(9 * 60_000);
       await expect(personBubble(page).locator("time")).toHaveText(
         "10 minutes ago",
       );
