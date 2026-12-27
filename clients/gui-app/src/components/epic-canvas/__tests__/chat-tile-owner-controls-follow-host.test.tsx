@@ -1,4 +1,4 @@
-import "./chat-tile-queue-edit-stubs";
+import { bindReconnectOwner } from "./chat-tile-queue-edit-stubs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import {
@@ -217,7 +217,8 @@ describe("ChatTile owner controls follow the host's answer for this subscriber",
     expectOwnerControls(true);
   });
 
-  it("keeps Send usable through a reconnect and sends on it", async () => {
+  it("keeps Send usable through a reconnect and releases the message after owner confirmation", async () => {
+    await bindReconnectOwner();
     // A running turn puts Stop where Send sits, so Send is read on an idle chat.
     hostState.turnRunning = false;
     useComposerDraftStore
@@ -230,7 +231,12 @@ describe("ChatTile owner controls follow the host's answer for this subscriber",
     stream.reconnect();
 
     expect(screen.queryByTestId("chat-access-pending")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    const send = screen.getByRole("button", { name: "Send" });
+    expect(usable(send)).toBe(true);
+    fireEvent.click(send);
+    expect(await screen.findByText("Sends when reconnected")).toBeTruthy();
+    expect(stream.sent).toEqual([]);
+    stream.snapshot({ kind: "allowed" }, "owner", false);
     await waitFor(() => {
       expect(stream.sent).toMatchObject([
         { kind: "send", content: QUEUED_CONTENT },

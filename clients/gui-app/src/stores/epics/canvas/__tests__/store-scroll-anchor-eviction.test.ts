@@ -42,7 +42,10 @@ import {
 import { scopedChatOpenId } from "@/stores/chats/open-store-scope";
 import { useTileFindStore } from "@/stores/tile-find";
 import type { TileFindCapability, TileFindUiState } from "@/stores/tile-find";
-import type { ChatTabPersistenceIdentity } from "@/stores/chats/chat-tab-persistence-key";
+import {
+  chatViewPersistenceIdentity,
+  type ChatTabPersistenceIdentity,
+} from "@/stores/chats/chat-tab-persistence-key";
 import {
   pendingHydrationRestore,
   rememberPendingHydrationRestore,
@@ -371,6 +374,86 @@ describe("canvas store scroll-anchor sweep", () => {
 });
 
 describe("canvas store ticket-5 per-tab persistence sweep", () => {
+  it("restores courier choices into fresh stores when Back reopens the same tile", () => {
+    const epicId = "epic-t5-evict";
+    const store = useEpicCanvasStore.getState();
+    const tabId = store.openEpicTab(epicId, "Chat");
+    store.openTileInTab(tabId, CHAT_A);
+    const view = chatViewPersistenceIdentity(identityFor(epicId), true);
+    const a2a = getOrCreateA2AOpenStore(view);
+    a2a.getState().setSentOpen("sent", true);
+    a2a.getState().setReceivedOpen("reply", true);
+    const activity = getOrCreateActivityGroupOpenStore(view);
+    activity.getState().setOpen("work", true);
+    activity.getState().setOpen("earlier", false);
+
+    store.closeCanvasTabs(tabId, [CHAT_A.instanceId]);
+    const saved =
+      useEpicCanvasStore.getState().closedTilePayloadsByTabId[tabId]?.[
+        CHAT_A.instanceId
+      ];
+    if (!saved) throw new Error("Expected a closed chat tile");
+    store.restoreClosedTilePreview(tabId, null, saved.node);
+
+    const restoredA2A = getOrCreateA2AOpenStore(view);
+    const restoredActivity = getOrCreateActivityGroupOpenStore(view);
+    expect(restoredA2A).not.toBe(a2a);
+    expect(restoredActivity).not.toBe(activity);
+    expect(restoredA2A.getState().sentOpenIds.has("sent")).toBe(true);
+    expect(restoredA2A.getState().receivedOpenIds.has("reply")).toBe(true);
+    expect(restoredActivity.getState().openIds.has("work")).toBe(true);
+    expect(restoredActivity.getState().closedIds.has("earlier")).toBe(true);
+    restoredA2A.getState().setSentOpen("sent", false);
+    store.closeCanvasTabs(tabId, [CHAT_A.instanceId]);
+    store.restoreClosedTilePreview(tabId, null, saved.node);
+    expect(getOrCreateA2AOpenStore(view)).not.toBe(restoredA2A);
+    expect(getOrCreateA2AOpenStore(view).getState().sentOpenIds.size).toBe(0);
+    expect(
+      getOrCreateActivityGroupOpenStore(view).getState().openIds.has("work"),
+    ).toBe(true);
+    const fresh = chatViewPersistenceIdentity(
+      { ...identityFor(epicId), tileInstanceId: "fresh" },
+      true,
+    );
+    expect(getOrCreateA2AOpenStore(fresh).getState().sentOpenIds.size).toBe(0);
+    expect(
+      getOrCreateActivityGroupOpenStore(fresh).getState().openIds.size,
+    ).toBe(0);
+    clearTicket5PerTabState(fresh.tileInstanceId, epicId);
+    clearTicket5PerTabState(view.tileInstanceId, epicId);
+  });
+
+  it("keeps courier stores across a hide and releases them on permanent close", () => {
+    const epicId = "epic-t5-evict";
+    const store = useEpicCanvasStore.getState();
+    const tabId = store.openEpicTab(epicId, "Chat");
+    store.openTileInTab(tabId, CHAT_A);
+    const view = chatViewPersistenceIdentity(identityFor(epicId), true);
+    const key = view.tileInstanceId;
+    const a2a = getOrCreateA2AOpenStore(view);
+    const activity = getOrCreateActivityGroupOpenStore(view);
+    rememberPendingHydrationRestore(view, {
+      mode: "free-scrolling",
+      anchorMessageId: "pending",
+      anchorIndex: 1,
+      offset: 12,
+    });
+    toolOpenInitializedScopes.add(key);
+    subagentOpenInitializedScopes.add(key);
+
+    store.closeTab(tabId);
+    expect(getOrCreateA2AOpenStore(view)).toBe(a2a);
+    expect(getOrCreateActivityGroupOpenStore(view)).toBe(activity);
+
+    store.closeTabsForEpics([epicId]);
+    expect(getOrCreateA2AOpenStore(view)).not.toBe(a2a);
+    expect(getOrCreateActivityGroupOpenStore(view)).not.toBe(activity);
+    expect(pendingHydrationRestore(view)).toBeNull();
+    expect(toolOpenInitializedScopes.has(key)).toBe(false);
+    expect(subagentOpenInitializedScopes.has(key)).toBe(false);
+    clearTicket5PerTabState(key, epicId);
+  });
+
   it("evicts tab-key chat-tab-state, activity-group/A2A registries, tool/subagent scopes, and tile-find ui on permanent close - AND the sweep itself promotes durable state (ticket 15 review round 3)", () => {
     const epicId = "epic-t5-evict";
     const store = useEpicCanvasStore.getState();

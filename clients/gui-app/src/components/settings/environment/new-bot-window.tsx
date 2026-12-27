@@ -76,6 +76,7 @@ export function NewBotWindowHost(props: {
       {opened === null ? null : (
         <NewBotWindow
           environmentId={opened.environmentId}
+          service={opened.service}
           message={opened.message}
           opener={opened.opener}
           onClose={() => setOpened(null)}
@@ -90,6 +91,7 @@ export function NewBotWindowHost(props: {
  * first message. Send leaves Settings for the bot's chat.
  */
 export function NewBotWindow(props: {
+  readonly service?: string;
   readonly environmentId: string;
   /** The first message as it is written for the person. */
   readonly message: string;
@@ -118,9 +120,10 @@ export function NewBotWindow(props: {
       props.onClose();
     },
   };
+  const defaultTitle = place === null ? "New bot: choose a task" : "New bot";
   return (
     <NewBotFrame
-      title={place === null ? "New bot: choose a task" : "New bot"}
+      title={props.service ? `New bot for ${props.service}` : defaultTitle}
       detail={place === null ? null : placeTitle(place)}
       wide={place !== null}
       opener={props.opener}
@@ -134,6 +137,7 @@ export function NewBotWindow(props: {
     >
       {place === null ? (
         <TaskStep
+          showLabel={props.service !== undefined}
           environmentId={props.environmentId}
           search={search}
           onSearch={setSearch}
@@ -246,6 +250,7 @@ function useNewTaskHostId(environmentId: string): string | null {
 }
 
 function TaskStep(props: {
+  readonly showLabel: boolean;
   readonly environmentId: string;
   readonly search: string;
   readonly onSearch: (search: string) => void;
@@ -283,6 +288,9 @@ function TaskStep(props: {
   };
   return (
     <div className="flex min-h-0 min-w-0 flex-col gap-4">
+      {props.showLabel ? (
+        <p className="text-ui-sm font-medium">Choose a task</p>
+      ) : null}
       <InputGroup>
         <InputGroupAddon>
           <Search aria-hidden />

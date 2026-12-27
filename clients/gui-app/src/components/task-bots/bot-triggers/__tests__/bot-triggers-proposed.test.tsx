@@ -1,5 +1,14 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { ReactNode } from "react";
 import { describe, expect, it } from "vitest";
 import type { BotConnectorSettingsRequest } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import type { ConnectorBindingDetails } from "@traycer/protocol/environment/connector-bot-settings";
@@ -21,10 +30,22 @@ import {
 import { createServer } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import {
   FakeClient,
+  BOT,
+  endTriggersTest,
+  LINEAR,
+  linearDescriptors,
+  only,
   placeControl,
+  readScope,
+  startTriggersTest,
   STAMP,
+  createServer as createTriggerServer,
 } from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
 import { PAGERDUTY_DESCRIPTOR } from "@/components/task-bots/bot-triggers/__tests__/pagerduty-proposal-fixtures";
+import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
+import { useBotTriggers } from "@/hooks/bot-triggers/use-bot-triggers";
+import { botConnectorQueryKeys } from "@/lib/query-keys";
+import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 
 setupDialogChannelsHooks();
 
@@ -417,4 +438,89 @@ describe("the form a proposed trigger's Edit opens", () => {
     expect(screen.queryByRole("alertdialog")).toBeNull();
     expect(writes).toEqual([]);
   });
+});
+
+it("does not allow a retained proposal when a person adds a trigger by hand", async () => {
+  startTriggersTest();
+  const descriptors = {
+    providers: [
+      ...linearDescriptors(LINEAR.descriptor).providers,
+      PAGERDUTY_DESCRIPTOR,
+    ],
+  };
+  const server = createTriggerServer({ descriptors });
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false, queryKeyHashFn: hashAppQueryKey },
+    },
+  });
+  const wrapper = ({ children }: { readonly children: ReactNode }) => (
+    <QueryClientProvider client={queryClient}>
+      <BotConnectorSettingsClientContext value={server.client}>
+        {children}
+      </BotConnectorSettingsClientContext>
+    </QueryClientProvider>
+  );
+  try {
+    const key = botConnectorQueryKeys.descriptors(
+      readScope(server.client),
+      BOT,
+    );
+    const { result } = renderHook(
+      () =>
+        useBotTriggers({
+          bot: BOT,
+          services: [],
+          removalsOnly: false,
+          now: () => STAMP,
+          newId: () => "manual-id",
+        }),
+      { wrapper },
+    );
+    await waitFor(() => expect(result.current.phase).toBe("ready"));
+    act(() =>
+      result.current.editProposed(
+        { provider: "pagerduty", installKey: "PD1" },
+        {
+          scopeKey: "all",
+          triggers: [{ kind: "incident.triggered", parameters: {} }],
+          proposal: {
+            proposalRef: "old-proposal",
+            installSnapshot: {
+              state: "connected",
+              installKeys: ["PD1"],
+            },
+            to: { chatId: "receiver" },
+          },
+        },
+      ),
+    );
+    expect(result.current.form?.kind).toBe("new");
+    act(() => {
+      queryClient.setQueryData(key, { ...descriptors, failed: ["pagerduty"] });
+    });
+    await waitFor(() => expect(result.current.form).toBeNull());
+    act(() => result.current.setAdding("choose"));
+    act(() => {
+      queryClient.setQueryData(key, descriptors);
+    });
+    await waitFor(() =>
+      expect(
+        result.current.available.some((row) => row.provider === "pagerduty"),
+      ).toBe(true),
+    );
+
+    await act(() => result.current.addAtOnce("PD1", "PCHECK"));
+
+    expect(only(server, "bindings.allow")).toHaveLength(0);
+    expect(only(server, "bindings.create")).toHaveLength(1);
+    expect(only(server, "bindings.create")[0]?.binding).toMatchObject({
+      scopeKey: "all",
+      triggers: [
+        { kind: "incident.triggered", parameters: { serviceIds: ["PCHECK"] } },
+      ],
+    });
+  } finally {
+    endTriggersTest();
+  }
 });

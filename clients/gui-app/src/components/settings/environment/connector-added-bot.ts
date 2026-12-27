@@ -1,10 +1,8 @@
 import { useState } from "react";
-import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
 import {
   usageBotKey,
   type ConnectorUsageBot,
 } from "@traycer/protocol/environment/connector-usage";
-import type { TriggerDraft } from "@/hooks/bot-triggers/bot-trigger-model";
 import { listedBots, type ConnectorBots } from "./connector-list-model";
 
 /** The trigger a pick of a bot made, until the person moves on from it. */
@@ -12,21 +10,12 @@ export interface AddedTrigger {
   /** The bot, as {@link usageBotKey} has it. */
   readonly botKey: string;
   readonly bindingId: string;
+  readonly serviceId: string | null;
 }
 
 export interface AddingBots {
   readonly added: AddedTrigger | null;
   readonly setAdded: (added: AddedTrigger | null) => void;
-}
-
-/** What a pick adds with no form, for a service that has one obvious trigger. */
-const AT_ONCE: ReadonlyMap<ConnectorProviderId, readonly TriggerDraft[]> =
-  new Map([["pagerduty", [{ kind: "incident.triggered", parameters: {} }]]]);
-
-export function triggersAtOnce(
-  provider: ConnectorProviderId,
-): readonly TriggerDraft[] | null {
-  return AT_ONCE.get(provider) ?? null;
 }
 
 /**
