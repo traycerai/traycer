@@ -2,6 +2,7 @@ import {
   setupApprovalFailure,
   setupApprovalLabel,
 } from "./setup-approval-label";
+import { AskTriggerAgain } from "./ask-again";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import { listConfigurationConnectors } from "@traycer-clients/shared/environment/configuration-connectors";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
@@ -24,6 +25,7 @@ import {
   openBotTriggers,
   type ProposedStart,
 } from "@/components/task-bots/bot-settings-dialog-store";
+import { useCanOpenBotSettings } from "@/components/task-bots/chat-rows";
 import { useBotConnectorRight } from "@/components/task-bots/bot-channels/use-bot-mentions";
 import { AskAdminLine } from "@/components/task-bots/bot-triggers/ask-admin-line";
 import { Button } from "@/components/ui/button";
@@ -121,6 +123,11 @@ export function TriggerProposalLive(props: CardProps) {
         blockId={props.blockId}
         renderRequest={props.renderRequest}
         proposal={props.proposal}
+        reopen={
+          canEdit && session !== null ? (
+            <AskTriggerAgain blockId={props.blockId} />
+          ) : null
+        }
         eventLabel={proposedEventLabel(props.proposal, undefined)}
         disconnected={false}
         status={null}
@@ -494,8 +501,6 @@ function useProposalWrites(
     scopeGone:
       allow.error instanceof BotConnectorSettingsError &&
       allow.error.failure.kind === "not_found",
-    dismissed:
-      dismiss.data?.kind === "proposal" && dismiss.data.proposal.dismissed,
     dismissFailed: dismiss.isError || dismiss.data?.kind === "error",
     canDismiss: client !== null && dismissSupported,
     inFlight: () => queries.isMutating({ mutationKey }) > 0,
@@ -511,32 +516,39 @@ function useProposalWrites(
 }
 
 interface AlwaysAllow {
-  readonly offer: Offer;
-  readonly allow: () => Promise<void>;
+  /** Set where Allow on the card is this yes too, so nothing offers it apart. */
+  readonly withAllow: (() => Promise<void>) | null;
+  /** Set where it has a button of its own. */
+  readonly apart: {
+    readonly offer: Offer;
+    readonly allow: () => Promise<void>;
+  } | null;
 }
 
 /**
- * Lets the bot set up triggers of this service without asking. `null` where
+ * Lets the bot set up triggers of this service without asking. Both null where
  * that isn't what the bot waits for. Not offered where it may already, where
  * that can't be read, and on a server that keeps no such list. In PagerDuty it
  * is a yes for the account the card is for, and a yes for another one doesn't
- * hide it.
+ * hide it. A yes to a trigger of the person's own notifications covers the
+ * bot's later ones, whatever this one was held for.
  */
 function useAlwaysAllow(
   bot: ConnectorBotKey,
   proposal: TriggerProposalStamp,
   chosen: ProposedAccount | undefined,
-): AlwaysAllow | null {
+): AlwaysAllow {
+  const service = connectorCatalogueProvider(proposal.catalogueId);
   const provider =
-    proposal.heldBecause === "allow"
-      ? connectorCatalogueProvider(proposal.catalogueId)
-      : null;
+    service === "traycer" || proposal.heldBecause === "allow" ? service : null;
   const standing = useBotStanding(provider === null ? null : bot);
-  if (provider === null) return null;
+  if (provider === null) return { withAllow: null, apart: null };
   const installKey = setUpIsPerAccount(provider)
     ? chosen?.installKey
     : undefined;
   const action = CONNECTOR_SET_UP_ACTION;
+  const allow = () => standing.allow({ provider, action, installKey });
+  if (provider === "traycer") return { withAllow: allow, apart: null };
   const already = standing.rows.some(
     (row) =>
       row.provider === provider &&
@@ -545,10 +557,8 @@ function useAlwaysAllow(
   );
   const answered: Offer =
     standing.status === "ready" && !already ? "ready" : "gone";
-  return {
-    offer: standing.status === "loading" ? "waiting" : answered,
-    allow: () => standing.allow({ provider, action, installKey }),
-  };
+  const offer = standing.status === "loading" ? "waiting" : answered;
+  return { withAllow: null, apart: { offer, allow } };
 }
 
 function proposalStatus(
@@ -675,7 +685,7 @@ function editsProposed(
     return null;
   const { installKey } = chosen;
   return (opener) =>
-    openBotTriggers(bot.taskId, bot.botChatId, opener, {
+    openBotTriggers(bot, opener, {
       kind: "new",
       provider,
       installKey,
@@ -738,7 +748,6 @@ function EditableCard(props: EditableProps) {
     slot,
     duplicate,
     scopeGone,
-    dismissed,
     dismissFailed,
     canDismiss,
     inFlight,
@@ -755,13 +764,14 @@ function EditableCard(props: EditableProps) {
   } = useProposalRead(props, stillConfirmed(confirmed, allow.error), duplicate);
   const [selection, select] = useState("");
   const right = useBotConnectorRight(bot);
+  const canOpen = useCanOpenBotSettings(bot);
   const chosen = selectedAccount(view, selection);
-  const allowLater = useAlwaysAllow(bot, proposal, chosen);
+  const { withAllow, apart } = useAlwaysAllow(bot, proposal, chosen);
   const row = rowProvider(proposal.catalogueId);
   if (row !== null && view.action === "manage") {
     return <AddedCard card={props} provider={row} binding={view.binding} />;
   }
-  if (dismissed || isReplaced(proposal, view)) {
+  if (isReplaced(proposal, view)) {
     return (
       <ProposalCard
         bot={bot}
@@ -769,7 +779,7 @@ function EditableCard(props: EditableProps) {
         replaced={replacedWhenAsked(proposal)}
         blockId={props.blockId}
         renderRequest={props.renderRequest}
-        proposal={{ ...proposal, dismissed }}
+        proposal={proposal}
         eventLabel={label}
         disconnected={false}
         status={null}
@@ -868,8 +878,8 @@ function EditableCard(props: EditableProps) {
           chosen={chosen?.installKey}
           select={select}
           canPress={canPress}
-          manage={(opener) =>
-            openBotTriggers(bot.taskId, bot.botChatId, opener, null)
+          manage={
+            canOpen ? (opener) => openBotTriggers(bot, opener, null) : null
           }
           decline={canDismiss && dismissible(view) ? decline : null}
           connect={
@@ -881,16 +891,17 @@ function EditableCard(props: EditableProps) {
                   session.connect(connect);
                 }
           }
-          edit={editsProposed(props, chosen, replaces)}
+          edit={canOpen ? editsProposed(props, chosen, replaces) : null}
           allowLabel={allowLabel(proposal)}
-          approve={scopeGone ? null : () => approve(null)}
+          approve={scopeGone ? null : () => approve(withAllow)}
+          coversLater={withAllow !== null}
           always={
-            allowLater === null
+            apart === null
               ? null
               : {
-                  offer: allowLater.offer,
+                  offer: apart.offer,
                   label: setupApprovalLabel(proposal.catalogueId),
-                  press: () => approve(allowLater.allow),
+                  press: () => approve(apart.allow),
                 }
           }
           retrying={retry}
@@ -969,6 +980,7 @@ function ProposalActions({
   edit,
   allowLabel,
   approve,
+  coversLater,
   always,
   retrying,
 }: {
@@ -979,13 +991,15 @@ function ProposalActions({
   readonly chosen: string | undefined;
   readonly select: (key: string) => void;
   readonly canPress: boolean;
-  readonly manage: (opener: HTMLElement) => void;
+  readonly manage: ((opener: HTMLElement) => void) | null;
   readonly decline: (() => void) | null;
   readonly connect: (() => void) | null;
   /** Opens the trigger's form on what the bot proposes. */
   readonly edit: ((opener: HTMLElement) => void) | null;
   readonly allowLabel: "Allow" | "Resume";
   readonly approve: (() => void) | null;
+  /** Whether Allow also lets the bot set up later ones without asking. */
+  readonly coversLater: boolean;
   readonly always: AlwaysAnswer | null;
   readonly retrying: boolean;
 }) {
@@ -993,6 +1007,12 @@ function ProposalActions({
   const askAdmin = offer === "gone" && adds(view);
   return (
     <>
+      {coversLater && view.action === "allow" ? (
+        <p className="basis-full text-ui-xs text-muted-foreground">
+          Allow also lets Tracy add and change these triggers without asking
+          again.
+        </p>
+      ) : null}
       <ProposalAccount
         view={view}
         offer={offer}
@@ -1000,7 +1020,7 @@ function ProposalActions({
         select={select}
         canPress={canPress}
       />
-      {view.action === "manage" ? (
+      {view.action === "manage" && manage !== null ? (
         <Button
           type="button"
           size="sm"

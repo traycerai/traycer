@@ -291,11 +291,7 @@ const fixedPaletteFiles = [
   // Vendor brand marks. The fill IS the logo; a theme token would be wrong.
   "src/components/icons/editor-icons.tsx",
 
-  // The tour's diorama: a fixed dark scene rendered inside `StandaloneShell`,
-  // including a simulated macOS window's traffic lights. It does not follow
-  // the app theme because it is a picture OF an app, not the app.
-  "src/components/onboarding/onboarding-page.tsx",
-  "src/components/onboarding/onboarding-diorama.tsx",
+  // The setup's panels, which sit over the tour's fixed night scene.
   "src/components/onboarding/onboarding-host-picker.tsx",
   "src/components/onboarding/onboarding-login-import-stage.tsx",
   "src/components/onboarding/onboarding-detected-agents.tsx",
@@ -1714,8 +1710,7 @@ const restyleExemptions = [
   {
     // The discovery popover replaces Radix's default open/close animation and
     // the plate's ring with its own scale/opacity keyframes and box-shadow
-    // (onboarding-diorama.css's sibling stylesheet, onboarding-agents.css),
-    // driven by `data-motion`/`data-visible` rather than the `layout` prop -
+    // (onboarding-agents.css), driven by `data-motion`/`data-visible` rather than the `layout` prop -
     // no `layout` value expresses "cancel the ring for a hand-drawn shadow".
     files: ["src/components/onboarding/onboarding-provider-discovery.tsx"],
     contracts: [
@@ -2397,10 +2392,11 @@ export default tseslint.config(
   {
     // More raw-primitive consumers, restated here minus `overlayPortal`
     // rather than folded into the block above so no file inherits the
-    // shadcn-only rule turn-offs by accident. The two task-surface modals
+    // shadcn-only rule turn-offs by accident. The task-surface modals
     // (schema migration, task move) cover the task only, not the window.
     files: [
       "src/components/epic-canvas/dialogs/epic-migration-modal.tsx",
+      "src/components/epic-canvas/dialogs/task-window-frame.tsx",
       "src/components/task-move/task-move-moving.tsx",
       "src/components/command-palette/palette-item-row.tsx",
     ],
@@ -2963,9 +2959,12 @@ export default tseslint.config(
             "brand-entrance-*", // src/styles/auth-arrival.css
             "appearance-wallpaper-*", // src/components/home/appearance-wallpaper.css
             "landing-appearance-surface", // src/components/home/appearance-wallpaper.css
-            "onboarding-*", // a <style> element inside onboarding-page.tsx
-            "diorama-*", // src/components/onboarding/onboarding-diorama.css
+            "onboarding-*", // src/components/onboarding/*.css
             "session-import-*", // src/components/onboarding/onboarding-import.css
+            // src/components/whats-new/whats-new.css - a night scene with its
+            // own colours in every theme.
+            "whats-new",
+            "whats-new-*",
             // src/components/share-on-x/share-image.css - the share
             // pictures, drawn in pixels and in the social palette.
             "share-image",
@@ -3142,9 +3141,6 @@ export default tseslint.config(
     //     the current theme instead of the one under the cursor.
     //     `ThemeScope` does the same for a whole subtree: it writes a theme's
     //     registered tokens as custom properties and nothing else.
-    //   - the onboarding diorama is artwork on `StandaloneShell`'s fixed dark
-    //     backdrop (see the full-bleed note in AGENTS.md), with its own node
-    //     palette that is deliberately not the app's tokens.
     //   - the terminal output tile's find decorations are drawn in the
     //     TERMINAL's palette: the two literals are `--term-ansi-yellow` and
     //     `--term-ansi-bright-yellow` verbatim. Those ANSI roles are written
@@ -3156,19 +3152,9 @@ export default tseslint.config(
       "src/components/settings/themes/theme-editor-panel.tsx",
       "src/components/settings/themes/theme-inspector.tsx",
       "src/components/settings/themes/theme-scope.tsx",
-      "src/components/onboarding/onboarding-diorama.tsx",
       "src/components/epic-canvas/renderers/managed-command-output-tile.tsx",
       "src/components/settings/panels/link-phone-qr-tile.tsx",
     ],
-    rules: {
-      "shadcn/no-inline-styles": "off",
-    },
-  },
-  {
-    // The onboarding page's one `<style>` element and its backdrop image.
-    // The element carries the diorama's keyframes, which are written against
-    // its own `--onboarding-*` custom properties and have no utility form.
-    files: ["src/components/onboarding/onboarding-page.tsx"],
     rules: {
       "shadcn/no-inline-styles": "off",
     },

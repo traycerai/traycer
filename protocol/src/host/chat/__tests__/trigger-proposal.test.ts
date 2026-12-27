@@ -3,6 +3,7 @@ import {
   chatTriggerProposalUpgradeV10ToV11,
   chatTriggerProposalV10,
   chatTriggerProposalV11,
+  chatTriggerProposalV12,
   projectChatTriggerProposalResponseToV10,
   type ChatTriggerProposalResponse,
 } from "@traycer/protocol/host/chat/trigger-proposal";
@@ -77,5 +78,16 @@ describe("chat.triggerProposal 1.0 and 1.1", () => {
         ),
       ).toEqual(answer);
     }
+  });
+});
+
+describe("chat.triggerProposal reopen", () => {
+  it("only lets a 1.2 caller reopen a dismissed proposal", () => {
+    const reopen = { ...request, action: "reopen" };
+
+    expect(chatTriggerProposalV11.requestSchema.safeParse(reopen).success).toBe(
+      false,
+    );
+    expect(chatTriggerProposalV12.requestSchema.parse(reopen)).toEqual(reopen);
   });
 });

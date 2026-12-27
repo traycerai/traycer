@@ -186,7 +186,6 @@ import { TeamViewingHostBinding } from "./team-viewing-host-binding";
 import {
   ownAppsListings,
   ownTeamsConnection,
-  teamsAwaited,
   teamsBots,
   teamsDisconnectReach,
   type TeamsRowConnection,
@@ -1256,6 +1255,7 @@ function EnvironmentMcpServers({
     services,
     name,
   );
+  const listedTeams = teamsForList(allListings, teamsRead);
   const listings = ownAppsListings(allListings, teamsRead.connection);
   const firstBotPicker = useFirstBotPicker({
     environmentId: usageEnvId,
@@ -1945,7 +1945,7 @@ function EnvironmentMcpServers({
           <GithubConnectWindows connection={github} />
           <ConnectorsReadNotice
             services={servicesNotice}
-            teams={teamsRead}
+            teams={listedTeams}
             name={name}
           />
           <EmptyConnectorHostLine
@@ -1969,7 +1969,7 @@ function EnvironmentMcpServers({
             github={githubListing}
             addingKey={addingKey}
             offersServices={!combinedUnavailable}
-            teamsUnread={teamsAwaited(teamsRead)}
+            teams={listedTeams}
             saved={savedRow.count}
             search={search}
             onSearch={setSearch}
@@ -2029,14 +2029,22 @@ function GithubMessage(props: { readonly message: string | null }): ReactNode {
   );
 }
 
+/** Check the original list, before an unread Teams connection hides its row. */
+function teamsForList(
+  listings: readonly ConnectorListing[],
+  read: TeamsListingRead,
+) {
+  return listings.some(({ key }) => key === "teams") ? read : null;
+}
+
 /** One notice, whichever of the page's reads failed. */
 function ConnectorsReadNotice(props: {
   readonly services: ReactNode;
-  readonly teams: TeamsListingRead;
+  readonly teams: TeamsListingRead | null;
   readonly name: string;
 }): ReactNode {
   const { services, teams, name } = props;
-  if (services !== null || !teams.failed) return services;
+  if (services !== null || !teams?.failed) return services;
   return (
     <TeamReadFailed
       message={connectorsReadFailed(name)}

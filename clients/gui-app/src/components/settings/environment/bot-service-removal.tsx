@@ -2,7 +2,6 @@ import { useEffect, useState, type ReactNode } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import type { ConnectorWebhook } from "@traycer/protocol/environment/connector-webhooks";
-import { TelegramRemoveQuestion } from "@/components/task-bots/bot-channels/telegram-row";
 import { useWebhookActions } from "@/components/task-bots/bot-triggers/webhook/use-webhook-actions";
 import { WebhookRemoveQuestion } from "@/components/task-bots/bot-triggers/webhook/webhook-dialogs";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
@@ -14,7 +13,6 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useUsageBotLinks } from "./use-usage-bot-links";
-import { useBotTelegram } from "@/hooks/bot-connectors/use-bot-telegram";
 import { useBotWebhooksQuery } from "@/hooks/bot-connectors/use-bot-webhooks";
 
 /** Both services belong to a bot. There is no team install to disconnect. */
@@ -22,62 +20,38 @@ export function BotServiceRemoval(props: {
   readonly bot: ConnectorUsageBot;
   readonly service: "telegram" | "webhook";
 }): ReactNode {
-  const { taskId, botOwnerKey, botChatId, title } = props.bot;
+  const { taskId, botOwnerKey, botChatId } = props.bot;
   const bot = { taskId, botOwnerKey, botChatId };
   if (props.bot.canEdit === false) return null;
   return props.service === "telegram" ? (
-    <RemoveTelegram bot={bot} name={title} />
+    <RemoveTelegram bot={props.bot} />
   ) : (
     <RemoveWebhook bot={bot} owner={props.bot} />
   );
 }
 
-function RemoveTelegram(props: {
-  readonly bot: ConnectorBotKey;
-  readonly name: string;
+function RemoveTelegram({
+  bot,
+}: {
+  readonly bot: ConnectorUsageBot;
 }): ReactNode {
-  const [opener, setOpener] = useState<HTMLButtonElement | null>(null);
-  const [question, setQuestion] = useState<"closed" | "asked" | "confirmed">(
-    "closed",
-  );
-  const telegram = useBotTelegram({
-    bot: props.bot,
-    canEdit: true,
-    offered: question !== "closed",
-    listedLook: null,
-  });
-  const { standing, canEdit, removing, reading } = telegram;
-  if (question === "confirmed" && !removing) setQuestion("closed");
-  const connected = standing?.kind === "connected" && canEdit ? standing : null;
-  const unavailable = question === "asked" && !reading && connected === null;
+  const links = useUsageBotLinks();
   return (
-    <>
-      <Button
-        ref={setOpener}
-        type="button"
-        variant="outline"
-        size="sm"
-        disabled={removing || (question === "asked" && reading)}
-        onClick={() => {
-          if (unavailable && telegram.unread !== null) telegram.unread.retry();
-          else setQuestion(unavailable ? "closed" : "asked");
-        }}
-      >
-        Remove from Telegram
-        {question === "asked" && reading ? <MutedAgentSpinner /> : null}
-      </Button>
-      {unavailable ? <span role="alert">Couldn’t load Telegram.</span> : null}
-      {connected === null ? null : (
-        <TelegramRemoveQuestion
-          botName={props.name}
-          connected={connected}
-          telegram={telegram}
-          opener={opener}
-          question={question}
-          setQuestion={setQuestion}
-        />
-      )}
-    </>
+    <Button
+      type="button"
+      variant="outline"
+      size="sm"
+      disabled={links.editing}
+      onClick={(event) =>
+        links.removeFrom(
+          bot,
+          { provider: "telegram", installKey: null },
+          event.currentTarget,
+        )
+      }
+    >
+      Remove from Telegram
+    </Button>
   );
 }
 

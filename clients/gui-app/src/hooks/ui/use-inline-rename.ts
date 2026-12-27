@@ -10,6 +10,10 @@ import {
   type PointerEvent,
   type RefObject,
 } from "react";
+import {
+  useRenameEditor,
+  type RenameEditorControl,
+} from "@/hooks/epic/use-rename-editor";
 
 export interface InlineRenameInputProps {
   readonly ref: RefObject<HTMLInputElement | null>;
@@ -52,21 +56,30 @@ export interface InlineRename {
  * `onCommit` receives the trimmed value and is called only when it is non-empty
  * and actually changed; pass a stable (memoised) callback to keep `inputProps`
  * referentially stable.
+ *
+ * A caller that hears how its write ended passes its own `editor` and marks the
+ * rename sent in `onCommit`. A refusal then opens the edit again on its draft,
+ * without taking the focus from wherever the person went meanwhile.
  */
 export function useInlineRename(args: {
   readonly value: string;
   readonly canEdit: boolean;
   readonly onCommit: (next: string) => void;
   readonly isBlocked?: () => boolean;
+  readonly editor?: RenameEditorControl;
 }): InlineRename {
   const { value, canEdit, onCommit, isBlocked } = args;
-  const [isEditing, setIsEditing] = useState(false);
+  const ownEditor = useRenameEditor();
+  const { isOpen: isEditing, refusedDraft, setOpen } = args.editor ?? ownEditor;
   const [editValue, setEditValue] = useState("");
   const inputRef = useRef<HTMLInputElement | null>(null);
   const settledRef = useRef(true);
 
   useLayoutEffect(() => {
     if (!isEditing) return;
+    // A refused edit opens again with no press to start it.
+    settledRef.current = false;
+    if (refusedDraft !== null) return;
     const focusInput = () => {
       const input = inputRef.current;
       if (input === null) return;
@@ -76,27 +89,27 @@ export function useInlineRename(args: {
     focusInput();
     const frame = window.requestAnimationFrame(focusInput);
     return () => window.cancelAnimationFrame(frame);
-  }, [isEditing]);
+  }, [isEditing, refusedDraft]);
 
   const startEditing = useCallback(() => {
     if (!canEdit || isBlocked?.() === true) return;
     settledRef.current = false;
     setEditValue(value);
-    setIsEditing(true);
-  }, [canEdit, isBlocked, value]);
+    setOpen(true);
+  }, [canEdit, isBlocked, setOpen, value]);
 
   const finish = useCallback(
     (commit: boolean) => {
       if (settledRef.current) return;
       if (commit && isBlocked?.() === true) return;
       settledRef.current = true;
-      setIsEditing(false);
+      setOpen(false);
       if (!commit) return;
       const trimmed = editValue.trim();
       if (trimmed.length === 0 || trimmed === value) return;
       onCommit(trimmed);
     },
-    [editValue, isBlocked, onCommit, value],
+    [editValue, isBlocked, onCommit, setOpen, value],
   );
 
   const handleKeyDown = useCallback(

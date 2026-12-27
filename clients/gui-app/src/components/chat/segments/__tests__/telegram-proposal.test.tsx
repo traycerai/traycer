@@ -520,12 +520,12 @@ describe("a bot's request to be added to Telegram", () => {
     expect(server.requests).toEqual([]);
   });
 
-  it("draws nothing for a dismissed request outside a bot's conversation", () => {
+  it("keeps a dismissed request's closed card outside a bot's conversation", () => {
     const server = createTelegramServer({});
     renderCard(server, { ...BOTS_OWN, dismissed: true });
 
-    expect(screen.queryByTestId("connector-proposal")).toBeNull();
-    expect(document.body.textContent).toBe("");
+    expect(card().textContent).toBe("Telegram");
+    expect(screen.getByText("Dismissed")).toBeTruthy();
     expect(server.requests).toEqual([]);
   });
 
@@ -690,13 +690,8 @@ describe("a bot's request to be added to a Telegram group", () => {
   });
 
   it.each([
-    [
-      "in a bot's conversation",
-      true,
-      "Add Triage Bot to Launch team",
-      ["AddedLaunch team"],
-    ],
-    ["outside one", false, "Add Triage Bot to Launch teamAdded", []],
+    ["in a bot's conversation", true, "Add Triage Bot to Launch team", []],
+    ["outside one", false, "TelegramAdd Triage Bot to Launch teamAdded", []],
   ] as const)(
     "shows Added with no buttons or server reads once added, %s",
     (_name, focused, text, buttons) => {
@@ -769,12 +764,12 @@ describe("a bot's request to be added to a Telegram group", () => {
     expect(server.requests).toEqual([]);
   });
 
-  it("draws nothing for a dismissed group request outside a bot's conversation", () => {
+  it("keeps a dismissed group request's closed card outside a bot's conversation", () => {
     const server = connectedServer();
     renderCard(server, { ...GROUP_OWN, dismissed: true });
 
-    expect(screen.queryByTestId("connector-proposal")).toBeNull();
-    expect(document.body.textContent).toBe("");
+    expect(card().textContent).toBe("Launch team");
+    expect(screen.getByText("Dismissed")).toBeTruthy();
     expect(server.requests).toEqual([]);
   });
 
@@ -794,7 +789,7 @@ describe("a bot's request to be added to a Telegram group", () => {
   );
 
   it.each([
-    ["in a bot's conversation", true, "Launch team", ["AddedLaunch team"]],
+    ["in a bot's conversation", true, "Launch team", []],
     ["outside one", false, "Launch teamAdded", []],
   ] as const)(
     "shows Added and the group's name in a chat without a bot, %s",
@@ -819,47 +814,33 @@ describe("a bot's request to be added to a Telegram group", () => {
       name: "an open request",
       place: ASKED,
       dismissed: false,
-      isBotConversation: false,
       expected: "Launch team",
     },
     {
       name: "an added request",
       place: ADDED,
       dismissed: false,
-      isBotConversation: false,
       expected: "Launch team",
     },
     {
-      name: "dismissed in a bot's conversation",
+      name: "a dismissed request",
       place: ASKED,
       dismissed: true,
-      isBotConversation: true,
       expected: "Launch team",
     },
-    {
-      name: "dismissed outside one",
-      place: ASKED,
-      dismissed: true,
-      isBotConversation: false,
-      expected: null,
-    },
-  ])(
-    "indexes for find: $name",
-    ({ place, dismissed, isBotConversation, expected }) => {
-      expect(
-        proposalFindText(
-          {
-            connectorProposal: {
-              catalogueId: "telegram",
-              reason: "Post release notes.",
-              dismissed,
-              place,
-            },
+  ])("indexes for find: $name", ({ place, dismissed, expected }) => {
+    expect(
+      proposalFindText(
+        {
+          connectorProposal: {
+            catalogueId: "telegram",
+            reason: "Post release notes.",
+            dismissed,
+            place,
           },
-          isBotConversation,
-          () => null,
-        ),
-      ).toBe(expected);
-    },
-  );
+        },
+        () => null,
+      ),
+    ).toBe(expected);
+  });
 });

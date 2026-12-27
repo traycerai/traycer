@@ -2,7 +2,7 @@
 // migrations that read it, and loading it first is what lets the Vite dev
 // server evaluate them in order.
 import "@/lib/persist/preference-storage";
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -16,17 +16,34 @@ import { LazyMotion, domMax } from "motion/react";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-host";
 import type { HostListResponse } from "@traycer/protocol/host/host-status";
+import {
+  buildConnectionManifest,
+  SERVES_EVERY_INSTALLED_MAJOR,
+} from "@traycer/protocol/framework";
 import type { HostNotificationsCloudFeedRowV17 } from "@traycer/protocol/host/notifications/contracts";
+import { toast } from "sonner";
+import { EpicsListPanel } from "@/components/epics/epics-list-panel";
+import { SweepReviewDialogHost } from "@/components/epics/sweep-review-dialog-host";
 import { AppColumnFrame } from "@/components/layout/app-column-frame";
 import { TabNavigationRouteBridge } from "@/components/layout/bridges/tab-navigation-route-bridge";
 import { MobileNavDrawer } from "@/components/layout/shell/mobile-nav-drawer";
+import { PhoneNavDrawer } from "@/components/layout/shell/phone-shell";
+import { MobileAppHeader } from "@/components/layout/header/mobile-app-header";
+import { useShellStrip } from "@/components/layout/shell/use-shell-strip";
+import { MobileStripFormScope } from "@/components/layout/tabs/mobile-strip-form-scope";
+import { RootDndProvider } from "@/components/epic-canvas/dnd/root-dnd-provider";
+import { ThemeProvider } from "@/providers/theme-provider";
 import { NewTaskActionHost } from "@/components/task-bots/new-conversation-actions-host";
+import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   HostRuntimeProvider,
   hostRpcRegistry,
+  useHostBinding,
   type HostRpcRegistry,
   type MessengerFactory,
 } from "@/lib/host";
@@ -44,6 +61,10 @@ import { FIXTURE_ORGANIZATION_OWNER_ID } from "./organization-seed";
 import {
   PHONE_HISTORY_TASK_COUNT,
   phoneHistoryTaskId,
+  phoneHistoryTaskTitle,
+  phoneDrawerTasksPage,
+  setPhoneDrawerPin,
+  setPhoneDrawerTitle,
   seedLocalHomeTasks,
   seedPhoneDrawerBots,
   seedPhoneDrawerHistory,
@@ -52,6 +73,12 @@ import { feedRowInChat } from "./side-tab-strip-seed";
 import "@/lib/theme-applier";
 import "@/index.css";
 import { createPageQueryClient } from "./page-query-client";
+import { historyWorktree } from "./history-worktree";
+import { taskMoveQueryKeys } from "@/lib/query-keys/task-move-query-keys";
+import {
+  directHistoryGrant,
+  taskContextsAt14,
+} from "@/lib/history-composition/test-support/history-wire-fixtures";
 
 /**
  * THE PHONE'S DRAWER (`MobileNavDrawer`), open over the real stores.
@@ -66,17 +93,30 @@ import { createPageQueryClient } from "./page-query-client";
  * on two and failed is a local-only task, marked "Not synced". `?bots=1`, with
  * `?history=1`, gives two of the listed tasks live bots and a thread
  * (`seedPhoneDrawerBots`), which nest under their rows once "Show bots and
- * threads" is ticked.
+ * threads" is ticked. `?phase=1` adds a phase row for its menu; `?host=1`
+ * enables host-backed task menu actions for the phone row-menu fixture.
+ * `?notices=1` mounts the app toaster, `?sidebar=1` mounts the landscape
+ * sidebar, `?underlay=history` renders History beneath the drawer, and
+ * `?fail=rename|delete|sweep|pin` refuses that host action.
  */
 declare global {
   interface Window {
     __phoneDrawerProbe?: {
       readonly ready: boolean;
+      readonly deleteRequests: ReadonlyArray<ReadonlyArray<string>>;
+      sweepProofShouldChange: boolean;
+      readonly raiseUnrelatedWarning: () => void;
+      readonly unrelatedWarningActionPressed: () => boolean;
     };
   }
 }
 
 const params = new URLSearchParams(window.location.search);
+const HOST_ACTIONS = params.get("host") === "1";
+const NOTICE_FIXTURE = params.get("notices") === "1";
+const SIDEBAR_NOTICE_FIXTURE = params.get("sidebar") === "1";
+const HISTORY_UNDERLAY = params.get("underlay") === "history";
+const FAIL_METHOD = params.get("fail");
 
 const LOCAL_HOST: LocalHostSnapshot = {
   hostId: "fixture-host-workstation",
@@ -105,6 +145,21 @@ const runnerHost = new MockRunnerHost({
 const WINDOWS_BRIDGE = { bridge: null, hasHydrated: true } as const;
 
 const queryClient = createPageQueryClient();
+if (HOST_ACTIONS) {
+  recordNegotiatedHostManifest(
+    LOCAL_HOST.hostId,
+    buildConnectionManifest(hostRpcRegistry, SERVES_EVERY_INSTALLED_MAJOR),
+  );
+  for (let index = 0; index < PHONE_HISTORY_TASK_COUNT; index += 1) {
+    queryClient.setQueryData(
+      taskMoveQueryKeys.move(
+        FIXTURE_ORGANIZATION_OWNER_ID,
+        phoneHistoryTaskId(index),
+      ),
+      { kind: "move", move: null, startsAllowed: true },
+    );
+  }
+}
 queryClient.getQueryCache().subscribe(() => {
   for (const query of queryClient
     .getQueryCache()
@@ -115,6 +170,8 @@ queryClient.getQueryCache().subscribe(() => {
 });
 
 let requestCounter = 0;
+const deleteRequests: string[][] = [];
+let unrelatedWarningActionPressed = false;
 
 const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
   new MockHostMessenger<HostRpcRegistry>({
@@ -146,7 +203,110 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
         complete: true,
         copyDelta: null,
       }),
-      "epic.getTaskContexts": () => ({ tasks: {} }),
+      "epic.getTaskContexts": (request) =>
+        HOST_ACTIONS
+          ? taskContextsAt14(
+              request.taskIds,
+              request.taskIds.map((id) => {
+                const index = Number(id.slice("fixture-history-".length));
+                return {
+                  kind: "cloud-found",
+                  taskId: id,
+                  title: phoneHistoryTaskTitle(index),
+                  grant: directHistoryGrant(
+                    "owner",
+                    FIXTURE_ORGANIZATION_OWNER_ID,
+                  ),
+                  pinned: index < 3,
+                  recentAt: Date.now(),
+                };
+              }),
+            )
+          : { tasks: {} },
+      ...(HOST_ACTIONS
+        ? {
+            "epic.setPinned": (request) => {
+              if (FAIL_METHOD === "pin")
+                throw new Error("The fixture refused this pin update.");
+              setPhoneDrawerPin(request.epicId, request.pinned);
+              return { pinned: request.pinned, home: "cloud" as const };
+            },
+            "epic.updateTitle": (request) => {
+              if (FAIL_METHOD === "rename")
+                throw new Error("The fixture refused this title update.");
+              const delta = request.epicDelta;
+              if (delta !== null && delta.title !== undefined)
+                setPhoneDrawerTitle(delta.id, delta.title);
+              return { updated: true };
+            },
+            "epic.batchDelete": (request) => {
+              deleteRequests.push([...request.ids]);
+              return {
+                results: request.ids.map((taskId) => ({
+                  taskId,
+                  success: FAIL_METHOD !== "delete",
+                  ...(FAIL_METHOD === "delete"
+                    ? { errorMessage: "No access." }
+                    : {}),
+                })),
+              };
+            },
+            "epic.listTasks": (request) =>
+              phoneDrawerTasksPage(request.cursor, request.limit),
+            "worktree.listAllForHost": (request) => {
+              if (FAIL_METHOD === "sweep") {
+                const initial = historyWorktree(
+                  {
+                    epicId: phoneHistoryTaskId(3),
+                    title: phoneHistoryTaskTitle(3),
+                    repo: "app",
+                  },
+                  0,
+                );
+                const isForcedSelection =
+                  request.forceRefresh && request.activityPaths !== null;
+                const changed =
+                  isForcedSelection &&
+                  window.__phoneDrawerProbe?.sweepProofShouldChange === true;
+                return {
+                  worktrees: [
+                    {
+                      ...initial,
+                      worktreePath: "/worktrees/fixture-history-3",
+                      branch: changed ? "feature/changed" : "feature/choice",
+                      atBaseCommit: !changed,
+                      branchStatus: changed
+                        ? { ahead: 1, behind: 0, mergedIntoDefault: false }
+                        : { ahead: 0, behind: 0, mergedIntoDefault: true },
+                    },
+                  ],
+                  nextCursor: null,
+                };
+              }
+              return {
+                worktrees: [
+                  historyWorktree(
+                    {
+                      epicId: phoneHistoryTaskId(3),
+                      title: phoneHistoryTaskTitle(3),
+                      repo: "app",
+                    },
+                    0,
+                  ),
+                  historyWorktree(
+                    {
+                      epicId: phoneHistoryTaskId(6),
+                      title: phoneHistoryTaskTitle(6),
+                      repo: "app",
+                    },
+                    1,
+                  ),
+                ],
+                nextCursor: null,
+              };
+            },
+          }
+        : {}),
     },
   });
 
@@ -172,10 +332,8 @@ if (HISTORY_PARAM === "1" || HISTORY_PARAM === "all") {
     accountId: FIXTURE_ORGANIZATION_OWNER_ID,
     hostIds: [LOCAL_HOST.hostId],
     pageSize: HISTORY_PARAM === "all" ? PHONE_HISTORY_TASK_COUNT : 20,
-    assistantTaskOwnerId:
-      params.get("assistant") === "1"
-        ? FIXTURE_ORGANIZATION_OWNER_ID
-        : undefined,
+    includePhase: params.get("phase") === "1",
+    taskRole: HOST_ACTIONS ? "owner" : "editor",
   });
 }
 if (params.get("theme") === "dark")
@@ -190,6 +348,20 @@ useMobileNavStore.getState().setOpen(true);
 
 window.__phoneDrawerProbe = {
   ready: true,
+  deleteRequests,
+  sweepProofShouldChange: false,
+  raiseUnrelatedWarning: () => {
+    toast.warning("Unrelated draft warning", {
+      duration: Infinity,
+      action: {
+        label: "Review draft",
+        onClick: () => {
+          unrelatedWarningActionPressed = true;
+        },
+      },
+    });
+  },
+  unrelatedWarningActionPressed: () => unrelatedWarningActionPressed,
 };
 
 /**
@@ -263,29 +435,93 @@ export function Fixture(): ReactNode {
 }
 
 function DrawerScene(): ReactNode {
+  const underlay = HISTORY_UNDERLAY ? (
+    <div data-testid="history-underlay" className="size-full">
+      <EpicsListPanel
+        variant="page"
+        className={undefined}
+        onSelectEpic={null}
+        onOpenItem={null}
+        routeSearch={null}
+        historyNowMs={null}
+        autoFocusSearch={false}
+      />
+    </div>
+  ) : (
+    <div className="size-full bg-canvas" />
+  );
   const page = (
     <>
       <TabNavigationRouteBridge />
       <NewTaskActionHost />
-      <AppColumnFrame
-        placement="top"
-        titleBand="header"
-        columnRef={() => undefined}
-        header={null}
-        strip={null}
-        banners={null}
-        surface={<div className="size-full bg-canvas" />}
-        mainTail={null}
-        tail={null}
-      />
-      <MobileNavDrawer />
+      {NOTICE_FIXTURE ? <Toaster /> : null}
+      {NOTICE_FIXTURE ? <SweepReviewDialogHost /> : null}
+      {SIDEBAR_NOTICE_FIXTURE ? (
+        <MobileStripFormScope>
+          <ThemeProvider>
+            <RootDndProvider>
+              <LandscapeSidebarShell surface={underlay} />
+            </RootDndProvider>
+          </ThemeProvider>
+        </MobileStripFormScope>
+      ) : (
+        <>
+          <AppColumnFrame
+            placement="top"
+            titleBand="header"
+            columnRef={() => undefined}
+            header={null}
+            strip={null}
+            banners={null}
+            surface={underlay}
+            mainTail={null}
+            tail={null}
+          />
+          {NOTICE_FIXTURE ? <PhoneNavDrawer /> : <MobileNavDrawer />}
+        </>
+      )}
     </>
   );
-  return params.get("assistant") === "1" ? (
-    page
-  ) : (
-    <FixtureOrganizationContext>{page}</FixtureOrganizationContext>
+  const scene = <FixtureOrganizationContext>{page}</FixtureOrganizationContext>;
+  return HOST_ACTIONS ? <SignedInClient>{scene}</SignedInClient> : scene;
+}
+
+function LandscapeSidebarShell(props: {
+  readonly surface: ReactNode;
+}): ReactNode {
+  const { chrome, strip, drawer } = useShellStrip();
+  return (
+    <AppColumnFrame
+      columnRef={() => undefined}
+      {...chrome}
+      header={<MobileAppHeader />}
+      strip={strip}
+      banners={null}
+      surface={props.surface}
+      mainTail={null}
+      tail={drawer}
+    />
   );
+}
+
+function SignedInClient(props: { readonly children: ReactNode }): ReactNode {
+  const binding = useHostBinding();
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    if (ready || binding === null) return;
+    const unsubscribe = binding.hostClient.onChange(() => setReady(true));
+    binding.hostClient.setRequestContext(
+      createRendererContextFixture({
+        identity: {
+          userId: FIXTURE_ORGANIZATION_OWNER_ID,
+          username: "sample.person",
+          providerHandle: null,
+        },
+      }),
+    );
+    return unsubscribe;
+  }, [binding, ready]);
+  return ready ? props.children : null;
 }
 
 function buildRouter() {

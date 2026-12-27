@@ -12,6 +12,8 @@ export function setupApprovalLabel(catalogueId: string): string {
       return "Allow this bot to join other Discord servers without asking";
     case "sentry":
       return "Allow this bot to set up alerts for this Sentry organization";
+    case "traycer":
+      return "Allow Tracy to add and change these triggers without asking";
     default: {
       const service = connectorProviderLabel(provider ?? catalogueId);
       return provider && setUpIsPerAccount(provider)

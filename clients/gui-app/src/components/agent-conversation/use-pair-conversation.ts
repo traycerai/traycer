@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { readCommunicationGraphPairPage } from "@traycer-clients/shared/host-client/communication-graph-reads";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import type {
   HostCommunicationGraphCloudFeedCursor,
   HostCommunicationGraphCloudFeedEvent,
+  HostCommunicationGraphPairPageResponseV20,
 } from "@traycer/protocol/host/epic/communication-graph";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import {
+  compareBySentTime,
   isConversationMessage,
   type AgentConversationSides,
 } from "@/components/agent-conversation/agent-conversation-rows";
@@ -15,10 +17,9 @@ import {
   type CommGraphCloudSubscriptionHandle,
   type CommGraphCloudSubscriptionOpener,
 } from "@/lib/comm-graph/comm-graph-cloud-subscription";
-import {
-  compareCommGraphEvents,
-  type CommGraphEvent,
-  type CommGraphHostStatus,
+import type {
+  CommGraphEvent,
+  CommGraphHostStatus,
 } from "@/lib/comm-graph/comm-graph-events";
 
 const METHOD = "host.communicationGraph.readPairPage";
@@ -35,10 +36,12 @@ const FEED_ENDED: ReadonlySet<CommGraphHostStatus> = new Set([
 ]);
 
 type PairPageOf = Extract<
-  ResponseOfMethod<HostRpcRegistry, typeof METHOD>,
+  HostCommunicationGraphPairPageResponseV20,
   { readonly result: "page" }
 >;
-type PairCursor = HostCommunicationGraphCloudFeedCursor;
+/** Where the next older page starts: a stored time, never a place in the feed. */
+type PairPosition = NonNullable<PairPageOf["next"]>;
+type LiveCursor = HostCommunicationGraphCloudFeedCursor;
 
 /**
  * Where the pair's history stands:
@@ -54,7 +57,7 @@ export interface PairConversation {
   readonly status: PairConversationStatus;
   /** Every message read so far, each once, in display order. */
   readonly events: ReadonlyArray<CommGraphEvent>;
-  /** The pair's first message is in. */
+  /** There is no further page for this reader. */
   readonly reachedStart: boolean;
   readonly loadingOlder: boolean;
   /** Asks for the next older page; a no-op while one is in flight or none is left. */
@@ -65,7 +68,7 @@ interface PairState {
   readonly status: PairConversationStatus;
   /** The one store: each message once, by event id, normalized on arrival. */
   readonly events: ReadonlyMap<string, CommGraphEvent>;
-  readonly before: PairCursor | null;
+  readonly before: PairPosition | null;
   readonly reachedStart: boolean;
   readonly loadingOlder: boolean;
 }
@@ -95,8 +98,8 @@ function withEvents(
 }
 
 function cursorAfter(
-  candidate: PairCursor,
-  current: PairCursor | null,
+  candidate: LiveCursor,
+  current: LiveCursor | null,
 ): boolean {
   return (
     current === null ||
@@ -111,6 +114,10 @@ function cursorAfter(
  * history (`host.communicationGraph.readPairPage`) through `relayHostId`, and
  * followed live through the task's cloud feed opened where the first page
  * left it, only while `visible`.
+ *
+ * It reads through one relay for its life: `relayHostId` is that relay, or
+ * null while none is known. Another relay can serve another feed, with
+ * places of its own, so a view that changes relay mounts this anew.
  *
  * It serves the conversation's ordinary course only: pages, live rows and
  * `caughtUp`. Everything else sends the tab, for its life, to the whole-feed
@@ -132,7 +139,7 @@ export function usePairConversation(args: {
 }): PairConversation {
   const { epicId, sides, relayHostId, client, opener, visible } = args;
   const [state, setState] = useState<PairState>(INITIAL);
-  const liveCursorRef = useRef<PairCursor | null>(null);
+  const liveCursorRef = useRef<LiveCursor | null>(null);
   const sideArrays = useMemo(
     () => ({ a: [...sides.a], b: [...sides.b] }),
     [sides],
@@ -157,11 +164,12 @@ export function usePairConversation(args: {
   const readPage = useCallback(
     async (
       readClient: HostClient<HostRpcRegistry>,
-      before: PairCursor | null,
+      before: PairPosition | null,
       signal: AbortSignal,
     ): Promise<PairPageOf | "fallback" | null> => {
       try {
-        const page = await readClient.requestWithSignal(
+        const page = await readCommunicationGraphPairPage(
+          readClient,
           METHOD,
           {
             epicId,
@@ -170,7 +178,7 @@ export function usePairConversation(args: {
             maxRows: PAGE_ROWS,
             maxBytes: PAGE_BYTES,
           },
-          signal,
+          { responseTimeoutMs: null, signal },
         );
         return page.result === "page" ? page : "fallback";
       } catch {
@@ -199,8 +207,8 @@ export function usePairConversation(args: {
           : {
               status: "ready",
               events: withEvents(current.events, page.events),
-              before: page.before,
-              reachedStart: page.before === null,
+              before: page.next,
+              reachedStart: page.next === null,
               loadingOlder: false,
             },
       );
@@ -250,8 +258,8 @@ export function usePairConversation(args: {
           : {
               ...current,
               events: withEvents(current.events, page.events),
-              before: page.before,
-              reachedStart: page.before === null,
+              before: page.next,
+              reachedStart: page.next === null,
               loadingOlder: false,
             },
       );
@@ -329,7 +337,7 @@ export function usePairConversation(args: {
   }, [epicId, fallBack, opener, ready, relayHostId, sides, visible]);
 
   const events = useMemo(
-    () => [...state.events.values()].sort(compareCommGraphEvents),
+    () => [...state.events.values()].sort(compareBySentTime),
     [state.events],
   );
   return {

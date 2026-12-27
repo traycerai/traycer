@@ -519,7 +519,7 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     renderWithProviders(<EnvironmentsPage />);
     expect(
       screen.getByTestId("environments-preview-host-00000000-0101").textContent,
-    ).toContain("Studio0101This Mac");
+    ).toContain("Studio0101This computer");
     expect(
       screen.getByTestId("environments-preview-host-00000000-0202").textContent,
     ).toContain("Studio0202");
@@ -535,6 +535,37 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     expect(
       useSettingsHostScopeStore.getState().hostByEnvironment.personal,
     ).toEqual({ hostId: ids[0], name: "Studio" });
+  });
+
+  it("uses the host platform in the return link, Personal preview and search", () => {
+    setPickDirectly({ kind: "team", environmentId: "env-acme" });
+    const local = hostScopeOptionFixture({
+      hostId: "host-mac",
+      name: "Studio",
+      platform: "win32-x64",
+      isLocalMachine: true,
+    });
+    harnessState.hostScope = hostScopeFixture({ hosts: [local] });
+    renderWithProviders(<SidebarAndPage />);
+    expect(screen.getByTestId("environment-return-this-mac").textContent).toBe(
+      "Personal · This computer",
+    );
+    expect(
+      screen.getByTestId("environments-page-subtitle").textContent,
+    ).toContain("This computer (Studio) is in Personal");
+    fireEvent.click(screen.getByTestId("environments-row-personal"));
+    expect(
+      screen.getByTestId("environments-preview-host-host-mac").textContent,
+    ).toContain("This computer");
+    fireEvent.change(screen.getByTestId("environments-search-input"), {
+      target: { value: "This computer" },
+    });
+    expect(
+      screen.getByTestId("environments-row-personal").textContent,
+    ).toContain("This computer");
+    expect(
+      screen.getByTestId("environments-search-host-host-mac").textContent,
+    ).toContain("This computer");
   });
 
   it("keeps a listed computer whose status read failed under Personal", async () => {

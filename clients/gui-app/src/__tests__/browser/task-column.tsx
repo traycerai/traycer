@@ -28,6 +28,8 @@ import type { HostRpcRegistry } from "@/lib/host";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { WorktreeHostEntryV16 } from "@traycer/protocol/host/worktree-schemas";
 import type { ListTasksResponse } from "@traycer/protocol/host/epic/unary-schemas";
+import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
+import { installHostConnectionRegistrySource } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import {
@@ -137,8 +139,9 @@ declare global {
 }
 
 const EPIC_ID = "task-column-epic";
-const HOST_ID = "task-column-host";
-const OWNER_ID = "task-column-owner";
+// Match the requester created by createFixtureSessionHostClient.
+const HOST_ID = mockLocalHostEntry.hostId;
+const OWNER_ID = AUTHENTICATED_USER_FIXTURE_ID;
 const NOW = Date.now();
 let taskWorktreeCount = 0;
 
@@ -206,8 +209,6 @@ recordNegotiatedHostManifest(HOST_ID, {
   ...(PAGE_PARAMS.get("dashboard") === "1"
     ? { "host.factory.metrics": { major: 1, minor: 0 } }
     : {}),
-});
-recordNegotiatedHostManifest(mockLocalHostEntry.hostId, {
   "worktree.listAllForHost": { major: 1, minor: 7 },
 });
 const TERMINAL_HANDLERS: MockHandlerMap<HostRpcRegistry> = {
@@ -371,7 +372,7 @@ const CHATS = [
 ];
 
 if (PAGE_PARAMS.has("teamPending")) {
-  publishEnvironmentArmScope(null, "pending");
+  publishEnvironmentArmScope(null, "pending", false);
   CHATS.push(
     chatProjection("task-column-checks", {
       title: "Check the release notes",
@@ -594,6 +595,15 @@ function Drawer() {
 export function Column(): ReactNode {
   const [session, setSession] = useState(held ? null : SESSION);
   useEffect(() => {
+    installHostConnectionRegistrySource({
+      directory: {
+        findById: (id) => (id === HOST_ID ? mockLocalHostEntry : null),
+        onDirectoryChanged: () => ({ dispose: () => undefined }),
+      },
+      leases: null,
+    });
+  }, []);
+  useEffect(() => {
     window.__taskColumnProbe = {
       ready: true,
       startDiscovery: () => recovery?.startDiscovery(),
@@ -617,7 +627,7 @@ export function Column(): ReactNode {
           tree: answeredTree(state.chats.allIds.length > 0, populated),
           ...(populated ? { artifacts: records.artifacts } : {}),
         })),
-      teamDiscovery: (state) => publishEnvironmentArmScope(null, state),
+      teamDiscovery: (state) => publishEnvironmentArmScope(null, state, false),
       answerBots: (answer) =>
         SESSION.store.setState((state) => ({
           chatRecordListAuthoritative:

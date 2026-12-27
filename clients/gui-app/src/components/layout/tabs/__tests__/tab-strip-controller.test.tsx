@@ -275,10 +275,6 @@ class PoolMenuRunnerHost extends MockRunnerHost {
   override readonly poolBaseUrl = poolEntry.websocketUrl ?? "";
 }
 
-function registerPoolTaskSession(epicId: string): void {
-  registerTaskSession(epicId, POOL_HOST_ID);
-}
-
 function registerTaskSession(epicId: string, hostId: string): void {
   const handle = openStoreForTest({
     epicId,
@@ -355,12 +351,20 @@ function selectPoolMenuPeers(
   windowPeer: "pool" | "personal" | "team",
   taskPeer: "pool" | "personal" | "team" | null,
   includeLocalSelection: boolean,
+  poolConfigured: boolean,
 ) {
+  const teamEntry =
+    windowPeer === "team"
+      ? {
+          ...teamSandboxEntry,
+          sandbox: null,
+          owner: { kind: "team" as const, id: "team-1", name: "Team" },
+        }
+      : teamSandboxEntry;
   const peerFor = (peer: "personal" | "team") =>
-    peer === "personal" ? personalRemoteEntry : teamSandboxEntry;
+    peer === "personal" ? personalRemoteEntry : teamEntry;
   const windowComputer = windowPeer === "pool" ? null : peerFor(windowPeer);
-  const localProcessEntry =
-    windowPeer === "team" ? teamSandboxEntry : localEntry;
+  const localProcessEntry = windowPeer === "team" ? teamEntry : localEntry;
   const localHostId = windowPeer === "team" ? teamSandboxEntry.hostId : null;
   const selectionLocalHostId = includeLocalSelection
     ? localEntry.hostId
@@ -392,7 +396,7 @@ function selectPoolMenuPeers(
     readyComputers: [
       ...(windowComputer === null ? [] : [windowComputer.hostId]),
     ],
-    pool: "ready",
+    pool: poolConfigured ? "ready" : "disabled",
   });
   const windowSelection =
     windowComputer === null ? selection.openPool() : selection.snapshot();
@@ -434,11 +438,12 @@ function recordPoolMenuManifests(
 async function mountPoolOnlyTaskMenu(options: {
   readonly epicId: string;
   readonly listed: boolean;
-  readonly livePoolSession: boolean;
   readonly windowPeer?: "pool" | "personal" | "team";
-  readonly taskPeer?: "pool" | "personal" | "team" | null;
+  readonly taskPeer: "pool" | "personal" | "team" | null;
   readonly poolPinned?: boolean;
   readonly computerPinned?: boolean;
+  readonly computerHome?: "cloud" | "local";
+  readonly poolConfigured?: boolean;
   readonly seedStalePoolPage?: boolean;
   readonly includeLocalSelection?: boolean;
 }): Promise<{
@@ -449,18 +454,24 @@ async function mountPoolOnlyTaskMenu(options: {
   const {
     epicId,
     listed,
-    livePoolSession,
     windowPeer = "pool",
-    taskPeer = livePoolSession ? "pool" : null,
+    taskPeer,
     poolPinned = false,
     computerPinned = false,
+    computerHome = "cloud",
+    poolConfigured = true,
     seedStalePoolPage = false,
     includeLocalSelection = false,
   } = options;
   const userId = "synthetic-tab-viewer";
   const { selection, localProcessEntry, remoteEntries, taskComputer } =
-    selectPoolMenuPeers(windowPeer, taskPeer, includeLocalSelection);
-  const plan = routing.createHostRpcTierPlan(poolEntry);
+    selectPoolMenuPeers(
+      windowPeer,
+      taskPeer,
+      includeLocalSelection,
+      poolConfigured,
+    );
+  const plan = routing.createHostRpcTierPlan(poolConfigured ? poolEntry : null);
   vi.spyOn(routing, "readProcessHostRpcTierPlan").mockReturnValue(plan);
   useAuthStore.getState().setSignedIn(
     {
@@ -495,7 +506,7 @@ async function mountPoolOnlyTaskMenu(options: {
         taskContextsAt14(
           taskIds,
           taskIds.map((taskId): TaskContextScenarioAt14 =>
-            taskPeer === "team"
+            computerHome === "local"
               ? {
                   kind: "local-home-found",
                   taskId,
@@ -517,10 +528,7 @@ async function mountPoolOnlyTaskMenu(options: {
       "epic.setPinned": ({ pinned }) =>
         taskPeer === "pool"
           ? poolPinAcknowledgementAt11(pinned)
-          : computerPinAcknowledgementAt11(
-              pinned,
-              taskPeer === "team" ? "local" : "cloud",
-            ),
+          : computerPinAcknowledgementAt11(pinned, computerHome),
     },
   });
   const findHostById = (hostId: string) =>
@@ -622,10 +630,9 @@ async function mountPoolOnlyTaskMenu(options: {
     );
   }
   openEpicTab(epicId);
-  if (taskPeer === "pool") registerPoolTaskSession(epicId);
+  if (taskPeer === "pool") registerTaskSession(epicId, POOL_HOST_ID);
   else if (taskComputer !== null)
     registerTaskSession(epicId, taskComputer.hostId);
-  else if (livePoolSession) registerPoolTaskSession(epicId);
   let latestController: TabStripController | null = null;
   const captureController = (captured: TabStripController): void => {
     latestController = captured;
@@ -634,7 +641,7 @@ async function mountPoolOnlyTaskMenu(options: {
     <RouterProvider
       router={buildRouter(
         "/elsewhere",
-        windowPeer === "personal" ? (
+        windowPeer === "personal" || !poolConfigured ? (
           <ComputerContextTaskMenuPresentation epicId={epicId} />
         ) : (
           <PoolTaskMenuPresentation
@@ -863,7 +870,6 @@ describe("useTabStripController", () => {
       const { messenger } = await mountPoolOnlyTaskMenu({
         epicId,
         listed: true,
-        livePoolSession: true,
         windowPeer,
         taskPeer: "pool",
       });
@@ -902,6 +908,52 @@ describe("useTabStripController", () => {
   );
 
   it.each([
+    { windowPeer: "pool", poolConfigured: true },
+    { windowPeer: "personal", poolConfigured: true },
+    { windowPeer: "team", poolConfigured: true },
+    { windowPeer: "team", poolConfigured: false },
+  ] as const)(
+    "omits the personal cloud pin for a task on a team computer in a $windowPeer window (pool configured $poolConfigured)",
+    async ({ windowPeer, poolConfigured }) => {
+      const epicId = "team-computer-cloud";
+      const { messenger } = await mountPoolOnlyTaskMenu({
+        epicId,
+        listed: false,
+        windowPeer,
+        poolConfigured,
+        taskPeer: "team",
+        computerPinned: true,
+      });
+      fireEvent.contextMenu(await screen.findByText("Open task menu"));
+      await screen.findByTestId(`tab-close-epic-${epicId}-menu`);
+      await waitFor(() => {
+        expect(
+          messenger.calls.some(
+            (call) => call.method === "epic.getTaskContexts",
+          ),
+        ).toBe(true);
+        expect(queryClient.isFetching()).toBe(0);
+      });
+      expect(screen.queryByTestId(`tab-pin-history-${epicId}`)).toBeNull();
+      const separator = '[data-slot="context-menu-separator"]';
+      expect(
+        screen
+          .getByRole("menu")
+          .querySelector(
+            `:scope > ${separator}:first-child, ${separator} + ${separator}`,
+          ),
+      ).toBeNull();
+    },
+  );
+
+  it.each([
+    {
+      windowPeer: "pool" as const,
+      taskPeer: "team" as const,
+      label: "a local task on a team computer",
+      readHostId: teamSandboxEntry.hostId,
+      writeHostId: teamSandboxEntry.hostId,
+    },
     {
       windowPeer: "pool" as const,
       taskPeer: "personal" as const,
@@ -923,10 +975,9 @@ describe("useTabStripController", () => {
       const { messenger } = await mountPoolOnlyTaskMenu({
         epicId,
         listed: false,
-        livePoolSession: false,
         windowPeer,
         taskPeer,
-        computerPinned: false,
+        computerHome: taskPeer === "team" ? "local" : "cloud",
       });
       fireEvent.contextMenu(await screen.findByText("Open task menu"));
       const pin = await screen.findByTestId(`tab-pin-history-${epicId}`);
@@ -964,7 +1015,6 @@ describe("useTabStripController", () => {
     const { messenger } = await mountPoolOnlyTaskMenu({
       epicId,
       listed: true,
-      livePoolSession: true,
       windowPeer: "team",
       taskPeer: "personal",
       poolPinned: false,
@@ -1003,7 +1053,6 @@ describe("useTabStripController", () => {
     const { messenger } = await mountPoolOnlyTaskMenu({
       epicId,
       listed: true,
-      livePoolSession: true,
       windowPeer: "personal",
       taskPeer: "pool",
       computerPinned: false,
@@ -1053,7 +1102,6 @@ describe("useTabStripController", () => {
     const { messenger, selection } = await mountPoolOnlyTaskMenu({
       epicId,
       listed: true,
-      livePoolSession: true,
       windowPeer: "personal",
       taskPeer: "pool",
       computerPinned: false,
@@ -1125,7 +1173,7 @@ describe("useTabStripController", () => {
     const { messenger } = await mountPoolOnlyTaskMenu({
       epicId,
       listed,
-      livePoolSession,
+      taskPeer: livePoolSession ? "pool" : null,
     });
     fireEvent.contextMenu(await screen.findByText("Open task menu"));
     const pin = await screen.findByTestId(`tab-pin-history-${epicId}`);
@@ -1164,7 +1212,7 @@ describe("useTabStripController", () => {
     const { messenger, getController } = await mountPoolOnlyTaskMenu({
       epicId,
       listed: false,
-      livePoolSession: false,
+      taskPeer: null,
     });
     await screen.findByText("Open task menu");
     expect(sessions.getEpicSessionHostId(epicId)).toBeNull();

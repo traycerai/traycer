@@ -11,7 +11,8 @@ import { defineSettingsSection } from "@/lib/settings-search/settings-definition
  * Start a task and the download card have no other home, so each owns an
  * entry. Credits contributes too: Account ▸ Credits is the page that owns
  * those words once E4's section is on the index. So does the move, whose own
- * words belong to the sheet it opens rather than to a page.
+ * words belong to the sheet it opens rather than to a page. The lesson does
+ * too: it shows only for a person with a migrated task.
  */
 export const GETTING_STARTED = defineSettingsSection("getting-started", {
   page: {
@@ -65,6 +66,15 @@ export const GETTING_STARTED = defineSettingsSection("getting-started", {
     availableWhen: alwaysAvailable,
     keywords: ["download", "install", "another computer", "desktop"],
   },
+  tour: {
+    kind: "row",
+    group: null,
+    search: { anchor: "getting-started-tour" },
+    label: "What's new in 2.0",
+    description: "A short tour of what Traycer can do.",
+    availableWhen: alwaysAvailable,
+    keywords: ["what's new", "tour", "release", "2.0"],
+  },
   credits: {
     kind: "row",
     group: null,
@@ -73,5 +83,14 @@ export const GETTING_STARTED = defineSettingsSection("getting-started", {
     description: "Credits pay for your sandboxes.",
     availableWhen: alwaysAvailable,
     keywords: ["credits", "billing", "sandbox"],
+  },
+  lesson: {
+    kind: "row",
+    group: null,
+    search: { contributesTo: "page" },
+    label: "What changed in old tasks",
+    description: "Bots, threads and workers.",
+    availableWhen: alwaysAvailable,
+    keywords: ["migrated", "bot", "thread", "worker", "old chats"],
   },
 });

@@ -6,7 +6,7 @@ import {
   mayChangeConfiguration,
 } from "@/components/settings/environment/configuration-source";
 import { useMoveProgress } from "@/components/settings/move/use-move-progress";
-import { triggerProvider } from "@/hooks/bot-triggers/bot-trigger-model";
+import { setByHand } from "@/hooks/bot-triggers/bot-trigger-model";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useMoveHost } from "@/hooks/environment/use-one-plan-move";
@@ -24,7 +24,7 @@ import { TriggerServiceMark } from "./bot-triggers/trigger-service-mark";
 
 const LOCAL_TRIGGERS = [
   "webhook",
-  ...CONNECTOR_PROVIDER_IDS.filter(triggerProvider),
+  ...CONNECTOR_PROVIDER_IDS.filter(setByHand),
 ] as const;
 
 function MoveOwner(props: {

@@ -39,6 +39,7 @@ import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-ind
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import { ArtifactIndexSessionContext } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import { connectedIndexSession } from "@/stores/epics/artifact-index/test-support/index-session-on-lane";
+import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
 
 /*
  * The Deleted tile against a host that answers from records (2.0). The real
@@ -145,8 +146,11 @@ const hostClient = vi.hoisted(() => {
       (
         method: string,
         params: { readonly cursor?: string | null },
-        _options: { dispatchSignal: AbortSignal },
-      ) => send(method, params),
+        options: { readonly dispatchSignal?: AbortSignal },
+      ): Promise<unknown> =>
+        hostDispatchIsCurrent(options.dispatchSignal ?? null)
+          ? send(method, params)
+          : Promise.reject(new Error("the dispatch lost standing")),
     ),
   };
 });
@@ -269,6 +273,21 @@ async function openTask(deleted: readonly Entry[]): Promise<OpenTask> {
   };
   rig.openLaneSockets();
   if (!deferSnapshot) await deliver(() => snapshot("cold"));
+  // The wire-facing hold suite exercises the provider's real mode selection.
+  // This pagination fixture supplies the mode and drives its rows directly.
+  const mode =
+    indexSession === null
+      ? WHOLE_LIST_MODE
+      : {
+          ...WHOLE_LIST_MODE,
+          pair: "state2Index1" as const,
+          authorityEpoch:
+            indexSession.store.getState().authorityEpoch ?? "epoch-1",
+        };
+  rig.handle.store.setState({
+    artifactRecordMode: mode,
+    artifactRecordDisplayMode: mode,
+  });
   return {
     handle: rig.handle,
     loadSnapshot: () => deliver(() => snapshot("cold")),
@@ -398,6 +417,11 @@ async function row(title: string): Promise<HTMLElement> {
   if (parent === null) throw new Error(`no row for ${title}`);
   return parent;
 }
+
+const disabledRestoreIn = (element: HTMLElement): Promise<HTMLElement> =>
+  within(element).findByText("Restore artifact", {
+    selector: "button[disabled]",
+  });
 
 const restoreIn = (element: HTMLElement): HTMLElement =>
   within(element).getByRole("button", { name: "Restore artifact" });
@@ -743,8 +767,7 @@ describe("the Deleted tile on records", () => {
       view.rerender(tileElement());
       state.selected = true;
       view.rerender(tileElement());
-      const button = restoreIn(await row("Plan"));
-      expect(button.hasAttribute("disabled")).toBe(true);
+      const button = await disabledRestoreIn(await row("Plan"));
       if (outcome === "queued") {
         held.resolve(answer(plan, "queued"));
         expect(
@@ -770,7 +793,7 @@ describe("the Deleted tile on records", () => {
       async (method, params, options) => {
         queued.resolve();
         await release.promise;
-        if (!hostDispatchIsCurrent(options.dispatchSignal))
+        if (!hostDispatchIsCurrent(options.dispatchSignal ?? null))
           throw new HostRequestAbortedError({
             message: "Host write lifetime ended",
             requestId: "",
@@ -824,7 +847,8 @@ describe("the Deleted tile on records", () => {
       .requestWithOptions.mock.calls) {
       expect(method).toBe("epic.deletedArtifacts.revive");
       expect(params).toEqual(continuation);
-      expect(dispatchSignal).toBeInstanceOf(AbortSignal);
+      if (!(dispatchSignal instanceof AbortSignal))
+        throw new Error("the continuation needs a dispatch signal");
       expect(hostDispatchIsCurrent(dispatchSignal)).toBe(true);
       expect(options).toEqual({
         signal: undefined,
@@ -864,6 +888,8 @@ describe("the Deleted tile on records", () => {
     await act(() => sent.promise);
     const signal =
       hostClient.requestWithOptions.mock.calls[0][2].dispatchSignal;
+    if (signal === undefined)
+      throw new Error("the restore needs a dispatch signal");
     expect(hostDispatchIsCurrent(signal)).toBe(true);
     if (stop === "close") view.unmount();
     else if (stop !== "different deletion") {
@@ -1312,6 +1338,89 @@ describe("the Deleted tile on a task whose deletions the index lane reports", ()
     indexSessions.push(open.session);
     return open;
   }
+
+  it.each([
+    { when: "standing is lost", end: "hold" },
+    { when: "the tile closes", end: "close" },
+  ] as const)(
+    "ends a first paged Restore dispatch when $when",
+    async ({ end }) => {
+      const { lane } = await openOnLane();
+      const plan = entry("Plan", 1, "spec");
+      state.pages.set(null, { entries: [plan], nextCursor: null });
+      const queued = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const view = await renderTile([]);
+      const button = restoreIn(await row("Plan"));
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      hostClient.requestWithOptions.mockImplementationOnce(
+        async (method, params, options) => {
+          queued.resolve();
+          await release.promise;
+          if (!hostDispatchIsCurrent(options.dispatchSignal ?? null)) {
+            throw new HostRequestAbortedError({
+              message: "Host write lifetime ended",
+              requestId: "",
+              method,
+              mayHaveDispatched: false,
+            });
+          }
+          return hostClient.request(method, params);
+        },
+      );
+      fireEvent.click(button);
+      await act(() => queued.promise);
+      expect(queryClient.isMutating()).toBe(1);
+
+      if (end === "hold") act(() => lane.setIndexConfirmed(false));
+      else view.unmount();
+      act(() => release.resolve());
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+      expect(state.revives).toEqual([]);
+
+      if (end === "hold") {
+        act(() => lane.setIndexConfirmed(true));
+        await waitFor(() =>
+          expect(button.hasAttribute("disabled")).toBe(false),
+        );
+        expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+          "Couldn't restore this artifact",
+        );
+        expect(state.revives).toEqual([]);
+      } else {
+        expect(toast.error).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it("reports a paged Restore stopped before its waiting-for-text continuation", async () => {
+    const { lane } = await openOnLane();
+    const plan = entry("Plan", 1, "spec");
+    state.pages.set(null, { entries: [plan], nextCursor: null });
+    const first = Promise.withResolvers<unknown>();
+    const sent = Promise.withResolvers<void>();
+    state.answerRevive = () => {
+      sent.resolve();
+      return first.promise;
+    };
+    await renderTile([]);
+    fireEvent.click(restoreIn(await row("Plan")));
+    await act(() => sent.promise);
+    expect(queryClient.isMutating()).toBe(1);
+
+    act(() => lane.setIndexConfirmed(false));
+    act(() => first.resolve(answer(plan, "waiting-for-text")));
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+
+    act(() => lane.setIndexConfirmed(true));
+    await waitFor(async () =>
+      expect(restoreIn(await row("Plan")).hasAttribute("disabled")).toBe(false),
+    );
+    expect(state.revives).toHaveLength(1);
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+      "Couldn't restore this artifact",
+    );
+  });
 
   it("lists the first page again once for each deletions cue after mount, and the projection's deleted set does not change", async () => {
     const { lane } = await openOnLane();

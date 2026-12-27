@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
 import { expectTypingAtCaret, typeAndStepBack } from "./support/comment-box.ts";
-import { fixture, nextFrames } from "./support/fixtures.ts";
+import { fixture, nextFrames, settledLayer } from "./support/fixtures.ts";
 
 // Browser regression: a new-comment draft reaches the host once per user
 // action, and a slow answer to it cannot undo what the user did meanwhile.
@@ -176,8 +176,9 @@ for (const part of ["its padding", "the space beside its buttons"] as const)
     page,
   }) => {
     await page.getByRole("button", { name: "Draft on commentable" }).click();
+    const dialog = await settledLayer(page, page.getByRole("dialog"));
     await typeAndStepBack(page, composerEditor(page));
-    const box = await page.getByRole("dialog").boundingBox();
+    const box = await dialog.boundingBox();
     const cancel = await page
       .getByRole("button", { name: "Cancel" })
       .boundingBox();

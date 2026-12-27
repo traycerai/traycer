@@ -14,11 +14,13 @@ import {
   ALL_SCOPE,
   shownLabel,
   unnamedPlace,
+  type TriggerDraft,
 } from "@/hooks/bot-triggers/bot-trigger-model";
 import {
   placeId,
   placeLabel,
 } from "@/hooks/bot-triggers/shared-trigger-places";
+import { traycerPlace } from "@/hooks/bot-triggers/traycer-trigger-words";
 import { proposedFilterWords } from "@/hooks/bot-triggers/trigger-words";
 import type { ToolSegment } from "@/stores/composer/chat-store";
 import {
@@ -58,10 +60,10 @@ function deferredScope(proposal: DeferredTriggerProposalStamp): string {
 
 /**
  * What each service calls all its places, which the server names only "all". A
- * webhook has none, and a card of its own.
+ * webhook has none, and a card of its own. A Traycer trigger's are its tasks.
  */
 const EVERY_PLACE: Readonly<
-  Record<Exclude<ConnectorProviderId, "webhook">, string>
+  Record<Exclude<ConnectorProviderId, "webhook" | "traycer">, string>
 > = {
   slack: "All channels",
   github: "All repositories",
@@ -75,7 +77,12 @@ const EVERY_PLACE: Readonly<
   jira: "All projects",
 };
 
-function everyPlace(provider: ConnectorProviderId | null): string {
+function everyPlace(
+  provider: ConnectorProviderId | null,
+  parameters: TriggerDraft["parameters"],
+  names: string | null | undefined,
+): string {
+  if (provider === "traycer") return traycerPlace(parameters, names);
   return provider === null || provider === "webhook"
     ? unnamedPlace("", ALL_SCOPE)
     : EVERY_PLACE[provider];
@@ -85,14 +92,12 @@ function placeText(
   proposal: TriggerProposalStamp | DeferredTriggerProposalStamp,
   provider: ConnectorProviderId | null,
 ): string {
-  if (proposal.scopeKey === ALL_SCOPE) return everyPlace(provider);
+  const label = "state" in proposal ? undefined : proposal.scopeLabel;
+  if (proposal.scopeKey === ALL_SCOPE)
+    return everyPlace(provider, proposal.filters, label);
   const id = placeId(proposal.scopeKey);
   if (provider === "pagerduty" && id !== null)
-    return placeLabel(
-      "service",
-      id,
-      "state" in proposal ? undefined : proposal.scopeLabel,
-    );
+    return placeLabel("service", id, label);
   return "state" in proposal ? deferredScope(proposal) : proposal.scopeLabel;
 }
 
@@ -123,7 +128,10 @@ export function editedTriggerText(
   const place = unnamed ? unnamedPlace("", scopeKey) : label;
   return {
     name: connectorCatalogueName(proposal.catalogueId) ?? proposal.catalogueId,
-    scope: scopeKey === ALL_SCOPE ? everyPlace(provider) : place,
+    scope:
+      scopeKey === ALL_SCOPE
+        ? everyPlace(provider, triggers.at(0)?.parameters ?? {}, scopeName)
+        : place,
     findEvent: true,
     chips: triggers.flatMap((trigger) => {
       const event = definitions?.find(({ kind }) => kind === trigger.kind);
@@ -190,7 +198,6 @@ export function triggerFindText(
 
 /**
  * The words find counts in a proposal's card, `null` where the block has none.
- * Only a bot's conversation still draws a card the person dismissed.
  */
 export function proposalFindText(
   segment: Pick<
@@ -200,7 +207,6 @@ export function proposalFindText(
     | "triggerProposal"
     | "webhook"
   >,
-  isBotConversation: boolean,
   webhookWords: (
     bindingId: string,
   ) => { readonly name: string; readonly instruction: string } | null,
@@ -213,16 +219,12 @@ export function proposalFindText(
     return [words.name, words.instruction].join("\n");
   }
   if (connectorProposal !== undefined) {
-    const { catalogueId, dismissed, place, repository } = connectorProposal;
-    if (dismissed && !isBotConversation) return null;
+    const { catalogueId, place, repository } = connectorProposal;
     return repository === undefined
       ? (place?.name ?? connectorCatalogueName(catalogueId))
       : proposedRepositoryTitle(repository);
   }
   const trigger = segment.deferredTriggerProposal ?? segment.triggerProposal;
   if (trigger === undefined) return null;
-  const dismissed =
-    "state" in trigger ? trigger.state === "dismissed" : trigger.dismissed;
-  if (dismissed && !isBotConversation) return null;
   return triggerFindText(trigger, null);
 }

@@ -1,3 +1,4 @@
+import { removeFromConnectors } from "@/components/task-bots/bot-channels/__tests__/remove-from-connectors";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { toast } from "sonner";
@@ -184,6 +185,27 @@ function removeButton(dialog: HTMLElement): HTMLElement {
 const TWO_TRIGGERS_STOP = `Its 2 triggers stop. ${ONE_STAYS}`;
 
 describe("Remove from GitLab", () => {
+  it("opens GitLab's question from Connectors with the current triggers", async () => {
+    await removeFromConnectors("gitlab", null);
+    const server = triggeredServer();
+    const gate = Promise.withResolvers<void>();
+    server.state.bindingsGate = gate.promise;
+    mount(server, EDITABLE);
+    await screen.findByRole("button", { name: "More for GitLab" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await act(() => {
+      gate.resolve();
+      return gate.promise;
+    });
+    const dialog = await screen.findByRole("dialog", {
+      name: "Remove Triage Bot from GitLab?",
+    });
+    await waitFor(() =>
+      expect(dialog.textContent).toContain(TWO_TRIGGERS_STOP),
+    );
+    expect(opsOf(server, "gitlab.remove")).toEqual([]);
+  });
+
   it.each([
     { bot: "no trigger", names: [GITLAB_NAME], triggers: 0, says: ONE_STAYS },
     {

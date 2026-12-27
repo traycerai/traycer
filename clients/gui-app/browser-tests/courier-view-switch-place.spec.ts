@@ -73,10 +73,9 @@ async function expectInView(page: Page, messageId: string): Promise<void> {
 }
 
 /**
- * The first message that `starts` in the view, which is the place the app
- * keeps, or the first that `shows` at all, which is where find begins. They
- * differ while a message above is cut by the top of the view. A sliver of one
- * can be left behind by what only the other view draws between the two.
+ * The first message that `starts` in the view, or the first that `shows` at all,
+ * which is where find begins. They differ while a message above is cut by
+ * the top of the view.
  */
 async function topMessageId(
   page: Page,
@@ -122,13 +121,37 @@ async function topParagraph(page: Page): Promise<string> {
   }, SCROLL);
 }
 
+/** The saved position belongs to the row crossing the 49px reading line.
+ * The next row starting in view can move by an entire intervening reply
+ * when Detailed reveals it. Check the fixture's reading row independently. */
+async function readingMessageId(page: Page): Promise<string> {
+  const { id, probe } = await page.evaluate((scroll) => {
+    const node = document.querySelector(scroll);
+    if (!node) throw new Error("missing transcript");
+    const line = node.getBoundingClientRect().top + 49;
+    const row = Array.from(
+      node.querySelectorAll<HTMLElement>("[data-message-id]"),
+    ).find((element) => {
+      const box = element.getBoundingClientRect();
+      return box.top <= line && box.bottom > line;
+    });
+    return {
+      id: row?.dataset.messageId,
+      probe: window.__chatScrollProbe.readingRow()?.messageId,
+    };
+  }, SCROLL);
+  if (!id) throw new Error("no message crosses the reading line");
+  expect(probe).toBe(id);
+  return id;
+}
+
 test("a reader scrolled up stays at the same message through both switches", async ({
   page,
 }) => {
   await openAtRest(page, "&turns=160&botSends=12&botSendLines=3&view=bots");
   await pointAtTranscript(page);
   await wheelTranscript(page, -3_000);
-  const messageId = await topMessageId(page, "starts");
+  const messageId = await readingMessageId(page);
   const before = await placeOf(page, messageId);
 
   for (const view of ["detailed", "bots"] as const) {
@@ -140,6 +163,7 @@ test("a reader scrolled up stays at the same message through both switches", asy
       Math.abs(after.top - before.top),
       `${messageId} moved in ${view}`,
     ).toBeLessThanOrEqual(before.height);
+    expect(await readingMessageId(page)).toBe(messageId);
   }
 });
 
@@ -296,9 +320,7 @@ async function readIntoUnloadedMessages(
   const leftAt = await topParagraph(page);
   await switchView(page, "detailed");
   await wheelTranscript(page, 6_000);
-  await page.evaluate(() =>
-    window.__chatScrollProbe.setHydrationLatency(4_000),
-  );
+  await page.evaluate(() => window.__chatScrollProbe.holdRanges());
   // Past the 80 loaded rows even if the text moves no farther than the wheel
   // turns.
   await wheel(
@@ -315,12 +337,36 @@ async function readIntoUnloadedMessages(
   return leftAt;
 }
 
-async function switchWhileUnloaded(page: Page, latency: number): Promise<void> {
+async function switchWhileUnloaded(
+  page: Page,
+  latency: number,
+  order: number | { olderFirst: string; previous: number } | null,
+): Promise<void> {
+  const detailed = await page.locator(SCROLL).elementHandle();
   await page.evaluate(() => window.__burstProbe.setView("bots"));
-  await nextFrames(page, 5);
+  await page.waitForFunction((oldView) => !oldView.isConnected, detailed);
   await page.evaluate(
-    (ms) => window.__chatScrollProbe.setHydrationLatency(ms),
-    latency,
+    ({ latency, order }) => {
+      const probe = window.__chatScrollProbe;
+      probe.setHydrationLatency(latency);
+      if (order === null) probe.releaseRanges();
+      else if (typeof order === "number") probe.resumeRangesFrom(order);
+      else {
+        // The request covering the reading line can arrive after the switch.
+        // Answer through that batch, then hold the next one for the adjustment.
+        const deliver = (): void => {
+          if (probe.isPlaceholder(order.olderFirst) === false) return;
+          probe.releaseRangeBatch();
+          requestAnimationFrame(deliver);
+        };
+        // The viewport request can start at the reading line. Include the
+        // preceding question in this batch so it takes the day heading.
+        probe.holdOrdinal(order.previous);
+        deliver();
+        probe.holdOrdinal(null);
+      }
+    },
+    { latency, order },
   );
   await restHydrated(page);
 }
@@ -356,8 +402,12 @@ async function rowsInView(page: Page): Promise<RowPlace[]> {
   }, SCROLL);
 }
 
-for (const latency of [50, 100]) {
-  test(`a reader in messages not loaded yet lands there in the other view (${String(latency)} ms)`, async ({
+for (const { latency, olderPageFirst } of [
+  { latency: 50, olderPageFirst: false },
+  { latency: 100, olderPageFirst: false },
+  { latency: 50, olderPageFirst: true },
+]) {
+  test(`a reader in messages not loaded yet lands there in the other view (${String(latency)} ms${olderPageFirst ? ", older page first" : ""})`, async ({
     page,
   }) => {
     await readIntoUnloadedMessages(page, "");
@@ -395,11 +445,33 @@ for (const latency of [50, 100]) {
     ).toBe(true);
 
     // A cold message can open the day until the page above it arrives.
-    // Keep the text where it first painted, even as the row loses its heading.
+    // Keep the text where it first painted in either delivery order.
     await installFrameReader(page);
     const track = await page.evaluateHandle(
-      ({ scroll, key }) => {
+      ({ scroll, key, latency, olderPageFirst }) => {
+        let adjusted: boolean | null = null;
         const frames: { row: number; text: number; heading: boolean }[] = [];
+        // The list can adjust scrollTop after its last style write. Replay
+        // that adjustment after the first paint and keep the next batch
+        // back until the following frame so it cannot mask a jump.
+        const adjustAfterFirstPaint = (
+          node: Element | null,
+          frame: number,
+        ): void => {
+          if (adjusted !== null || !node || !frames[frame - 1]) return;
+          const probe = window.__chatScrollProbe;
+          const from = node.scrollTop;
+          const fromEnd = node.scrollHeight - node.clientHeight;
+          const to = from + 8;
+          node.scrollTop = to;
+          adjusted = node.scrollTop === to && probe.pendingRestore() !== null;
+          node.dispatchEvent(
+            new CustomEvent("legend-list-scroller-moved", {
+              detail: { from, fromEnd, to, intended: to, cause: "offset" },
+            }),
+          );
+          requestAnimationFrame(() => probe.releaseRanges());
+        };
         const stop = window.__inEveryFrame((frame) => {
           const node = document.querySelector(scroll);
           const row = node?.querySelector(
@@ -407,6 +479,11 @@ for (const latency of [50, 100]) {
           );
           const text = row?.querySelector("p");
           if (!text && !frames.length) return;
+          // In the target-first cases, wait for its first paint before
+          // answering the old view's request spanning both messages.
+          if (olderPageFirst) adjustAfterFirstPaint(node, frame);
+          else if (!frames.length)
+            window.__chatScrollProbe.releaseRangesIn(latency);
           const top = node?.getBoundingClientRect().top ?? NaN;
           frames[frame] = {
             row: (row?.getBoundingClientRect().top ?? NaN) - top,
@@ -416,12 +493,20 @@ for (const latency of [50, 100]) {
         });
         return () => {
           stop();
+          if (olderPageFirst && !adjusted)
+            throw new Error("No list adjustment during the pending restore");
           return frames.filter(Boolean);
         };
       },
-      { scroll: SCROLL, key },
+      { scroll: SCROLL, key, latency, olderPageFirst },
     );
-    await switchWhileUnloaded(page, latency);
+    await switchWhileUnloaded(
+      page,
+      latency,
+      olderPageFirst
+        ? { olderFirst: key, previous: next.ordinal - 2 }
+        : next.ordinal,
+    );
     // Wait for both earlier messages, including the one that takes the
     // heading from the first predecessor.
     await page.waitForFunction((ordinal) => {
@@ -441,10 +526,13 @@ for (const latency of [50, 100]) {
     const first = frames.at(0);
     if (!first) throw new Error("the message never painted");
     expect(Math.abs(first.row - before.top)).toBeLessThanOrEqual(40);
-    expect(first.heading).toBe(true);
+    expect(first.heading).toBe(!olderPageFirst);
     expect(frames.at(-1)?.heading).toBe(false);
     const tops = frames.map((frame) => frame.text);
-    expect(Math.max(...tops) - Math.min(...tops), key).toBeLessThanOrEqual(1);
+    expect(
+      Math.max(...tops) - Math.min(...tops),
+      `${key} paragraph tops by frame: ${tops.join(", ")}`,
+    ).toBeLessThanOrEqual(1);
     await expectInView(page, key);
     expect((await readView(page)).mode).toBe("free-scrolling");
   });
@@ -456,7 +544,7 @@ test("the other view opens where it was for a row with no name", async ({
   const leftAt = await readIntoUnloadedMessages(page, "&skeletonChunkMs=60000");
   expect((await readView(page)).reading?.messageId).toBeNull();
 
-  await switchWhileUnloaded(page, 50);
+  await switchWhileUnloaded(page, 50, null);
 
   expect(await topParagraph(page)).toBe(leftAt);
 });

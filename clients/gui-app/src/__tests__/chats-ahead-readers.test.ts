@@ -88,12 +88,12 @@ const ACTS: Readonly<Record<string, string>> = {
     "the computer sends no text ahead for a chat that has such a card",
   "components/courier/use-courier-chat.ts":
     "a chat counts as seen from its snapshot on",
+  "components/epic-canvas/canvas/use-rename-canvas-tab.ts":
+    "the selector reads artifact mode and the chat write routes against the task's own rows",
   "components/epic-canvas/mobile/switcher-row-actions.tsx":
     "drawn where the task alone is read",
   "components/epic-canvas/renderers/chat-draft-tile.tsx":
     "drawn where the task alone is read",
-  "components/epic-canvas/sidebar/chat-row-actions.tsx":
-    "the row menu closes its items",
   "components/epic-canvas/sidebar/epic-sidebar.tsx":
     "drawn where the task alone is read",
   "components/epic-canvas/sidebar/new-conversation-modal.tsx":

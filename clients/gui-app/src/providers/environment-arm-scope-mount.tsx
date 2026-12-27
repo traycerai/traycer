@@ -1,9 +1,11 @@
 import { useLayoutEffect, useMemo } from "react";
 import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
+import type { StreamMethodSupport } from "@traycer-clients/shared/host-transport/ws-stream-client";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import {
   publishEnvironmentArmScope,
   type EnvironmentArmMethod,
+  type EnvironmentArmScope,
   type ChatDiscovery,
 } from "@/hooks/environment/use-environment-arms";
 import { useRoutedStreamClient } from "@/hooks/host/use-pool-tier";
@@ -119,9 +121,41 @@ function PoolEnvironmentArmScope(): null {
       environments.failureCount === 0
         ? "directory"
         : "pending";
+  const graphPending = isGraphPending({
+    viewerId,
+    areTeamsRead: environmentData !== undefined,
+    hasTeams,
+    teamEnvironments: teams.length,
+    scope,
+    graph,
+  });
   useLayoutEffect(() => {
-    publishEnvironmentArmScope(scope, discovery);
-  }, [scope, discovery]);
-  useLayoutEffect(() => () => publishEnvironmentArmScope(null, "ready"), []);
+    publishEnvironmentArmScope(scope, discovery, graphPending);
+  }, [scope, discovery, graphPending]);
+  useLayoutEffect(
+    () => () => publishEnvironmentArmScope(null, "ready", false),
+    [],
+  );
   return null;
+}
+
+/**
+ * Whether there may be a graph arm that cannot say so itself yet. Without a team
+ * environment there is none, whatever becomes of the pool's connection. With one
+ * there is, until its stream can be opened; from then on each arm says itself
+ * whether it delivers or was refused. A list that could not be read leaves it as
+ * unknown which arms there are as one still on its way.
+ */
+function isGraphPending(known: {
+  readonly viewerId: string | null;
+  readonly hasTeams: boolean;
+  readonly areTeamsRead: boolean;
+  readonly teamEnvironments: number;
+  readonly scope: EnvironmentArmScope | null;
+  readonly graph: StreamMethodSupport | null;
+}): boolean {
+  if (known.viewerId === null) return false;
+  if (known.hasTeams && !known.areTeamsRead) return true;
+  const canOpen = known.scope !== null && known.graph !== "unknown";
+  return known.teamEnvironments > 0 && !canOpen;
 }

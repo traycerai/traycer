@@ -74,10 +74,6 @@ vi.mock("@/hooks/epic/use-epic-record-viewed-mutation", () => ({
   useEpicRecordViewed: () => ({ mutate: () => undefined }),
 }));
 
-vi.mock("@/components/onboarding/onboarding-page", () => ({
-  OnboardingPage: () => <div data-testid="onboarding-page-stub" />,
-}));
-
 vi.mock("@/providers/epic-session-provider", () => ({
   EpicSessionProvider: (props: {
     readonly children: ReactNode;
@@ -140,6 +136,7 @@ import { setMobileApp } from "@/lib/mobile-app";
 import { STARTUP_NAVIGATION_INTENT_KEY } from "@/lib/host/startup-navigation-intent";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
+import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { createFakeRunnerHost } from "../../../__tests__/create-fake-runner-host";
@@ -255,6 +252,7 @@ beforeEach(() => {
   __resetTabNavigationControllerForTesting();
   __resetTabNavigationHydrationForTesting();
   useOnboardingStore.setState({ completedAt: 1_700_000_000_000 });
+  useWhatsNewStore.setState({ phase: "closed" });
 });
 
 afterEach(() => {

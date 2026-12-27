@@ -1,5 +1,5 @@
 /**
- * The v1 manifest both the dev server and the desktop answer: accepted whole or
+ * The v1 manifest the desktop answers: accepted whole or
  * refused whole, because the engine trusts what it is given.
  */
 import { describe, expect, it } from "vitest";
@@ -146,7 +146,7 @@ function generative(value: unknown): VariableTrack {
 }
 
 describe("parseRemoteManifest", () => {
-  it("accepts the dev manifest in v1 form, without its version", () => {
+  it("accepts a manifest in v1 form, without its version", () => {
     const { version: _version, ...expected } = aquiloManifest();
 
     expect(parseRemoteManifest(aquiloManifest())).toEqual({

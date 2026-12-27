@@ -270,6 +270,35 @@ describe("ConnectorPostMark", () => {
     },
     { cause: "no_answer" as const, reason: null, line: "Slack didn’t answer" },
     {
+      cause: "no_answer" as const,
+      reason: "The comment wasn’t sent",
+      line: "The comment wasn’t sent",
+      post: PULL_POST,
+    },
+    {
+      cause: "no_answer" as const,
+      reason: "It wasn’t sent to GitHub",
+      line: "It wasn’t sent to GitHub",
+      post: { ...PULL_POST, text: null },
+    },
+    {
+      cause: "no_answer" as const,
+      reason: "Unexpected detail",
+      line: "GitHub didn’t answer",
+      post: PULL_POST,
+    },
+    {
+      cause: "no_answer" as const,
+      reason: null,
+      line: "GitHub didn’t answer",
+      post: PULL_POST,
+    },
+    {
+      cause: "no_answer" as const,
+      reason: "The comment wasn’t sent",
+      line: "Slack didn’t answer",
+    },
+    {
       cause: "place_archived" as const,
       reason: null,
       line: "A channel is archived",
@@ -299,6 +328,95 @@ describe("ConnectorPostMark", () => {
             reason,
             place: place ?? FAILED.place,
             ...post,
+          }}
+        />,
+      );
+
+      expect(screen.getByRole("alert").textContent).toBe(line);
+    },
+  );
+
+  it.each<{
+    readonly provider: string;
+    readonly kind: ConnectorPostStamp["place"]["kind"];
+    readonly line: string;
+  }>([
+    {
+      provider: "discord",
+      kind: "public",
+      line: "Couldn’t find that channel in Discord. If it’s private, add Reviewer there.",
+    },
+    {
+      provider: "teams",
+      kind: "team",
+      line: "Couldn’t find that team in Teams. If it’s private, add Reviewer there.",
+    },
+    {
+      provider: "slack",
+      kind: "group",
+      line: "Couldn’t find that group message in Slack.",
+    },
+    {
+      provider: "jira",
+      kind: "issue",
+      line: "Couldn’t find that issue in Jira.",
+    },
+    {
+      provider: "gitlab",
+      kind: "project",
+      line: "Couldn’t find that project in GitLab.",
+    },
+    {
+      provider: "github",
+      kind: "project",
+      line: "Couldn’t find that repository in GitHub.",
+    },
+    {
+      provider: "github",
+      kind: "public",
+      line: "Couldn’t find that repository in GitHub.",
+    },
+    {
+      provider: "github",
+      kind: "team",
+      line: "Couldn’t find that repository in GitHub.",
+    },
+    {
+      provider: "gitlab",
+      kind: "public",
+      line: "Couldn’t find that project in GitLab.",
+    },
+    {
+      provider: "jira",
+      kind: "team",
+      line: "Couldn’t find that project in Jira.",
+    },
+    {
+      provider: "telegram",
+      kind: "public",
+      line: "Couldn’t find that chat in Telegram.",
+    },
+    {
+      provider: "telegram",
+      kind: "group",
+      line: "Couldn’t find that chat in Telegram.",
+    },
+    {
+      provider: "slack",
+      kind: "direct",
+      line: "Not in a direct message. Add Reviewer there in Slack.",
+    },
+  ])(
+    "reports a failed post to an unnamed place ($provider, $kind)",
+    ({ provider, kind, line }) => {
+      renderInBotChat(
+        <ConnectorPostMark
+          blockId="block-1"
+          post={{
+            ...FAILED,
+            provider,
+            cause: "not_in_place",
+            place: { id: "404", name: "", kind },
           }}
         />,
       );

@@ -29,7 +29,10 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => ({
   useHostBinding: () => bound.binding,
 }));
 
-import { useAccountProfileSetEnabledForClient } from "@/hooks/providers/use-account-profile-set-enabled";
+import {
+  useAccountProfileSwitchesForClient,
+  useAccountProfileSetEnabledForClient,
+} from "@/hooks/providers/use-account-profile-set-enabled";
 
 const ENVIRONMENT_ID = "env-a";
 const FALLBACK_TOAST = "Couldn't update profile availability.";
@@ -350,4 +353,31 @@ describe("a profile record write whose press's sign-in ended between its legs", 
     expect(held.readNowCount()).toBe(1);
     expect(storedToastTitles()).toEqual([]);
   });
+});
+
+it("drops a pending profile switch when the same account signs in again", async () => {
+  harness = await mountHarness();
+  const held = harness;
+  const { result } = renderHook(
+    () =>
+      useAccountProfileSwitchesForClient(held.client, "claude-code", {
+        profiles: [PROFILE],
+        environmentId: ENVIRONMENT_ID,
+      }),
+    {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={held.queryClient}>
+          {children}
+        </QueryClientProvider>
+      ),
+    },
+  );
+  press(result.current.setEnabled);
+  await waitFor(() => expect(held.items).toEqual(["GET"]));
+  expect(result.current.profiles[0]?.enabled).toBe(false);
+  await act(async () => held.signIn.reenter());
+  expect(result.current.profiles[0]?.enabled).toBe(true);
+  press(result.current.setEnabled);
+  await waitFor(() => expect(held.items).toEqual(["GET", "GET"]));
+  for (const answer of held.answers) answer(itemsJson());
 });

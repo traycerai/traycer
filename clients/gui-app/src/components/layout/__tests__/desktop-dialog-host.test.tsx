@@ -334,6 +334,7 @@ function createBaseRunnerHost(): IRunnerHost {
     listUserSessions: () => Promise.resolve({ kind: "network-error" as const }),
     revokeUserSession: () =>
       Promise.resolve({ kind: "network-error" as const }),
+    claimWhatsNew: () => Promise.resolve({ kind: "network-error" as const }),
     revokeAllSessions: () =>
       Promise.resolve({ kind: "network-error" as const }),
     mintHostCredential: () =>
@@ -585,9 +586,11 @@ function createDirtyEpicHandle(
     chatRecordInitialPermissionModes: {},
     evictedChatIds: new Set(),
     chatRecordListAuthoritative: true,
+    chatRecordListCycle: null,
     ordinaryTeamCensusHostId: null,
     chatRecordListReaders: 0,
     chatRecordListFailed: false,
+    poolChatList: null,
     chatPublicationRedirectRevision: null,
     chatPublicationRedirectRevisionSupported: false,
     chatPublicationTargetCoverage: [],
@@ -611,6 +614,7 @@ function createDirtyEpicHandle(
     snapshotMeta: null,
     permissionRole: null,
     confirmedPermissionRole: null,
+    statusAuthorityEpoch: null,
     connectionStatus: "open",
     hostTransportStatus: "open",
     recordsTransportStatus: "open",
@@ -628,6 +632,7 @@ function createDirtyEpicHandle(
     conversionLoss: null,
     lesson: null,
     hasCurrentStatusSnapshot: false,
+    statusCycle: 0,
     durabilityLegsNegotiated: false,
     durabilityStatusNegotiated: false,
     retainedDurabilityStatus: null,
@@ -685,7 +690,12 @@ function createDirtyEpicHandle(
     preparePoolReplacementWrites: () => new Map(),
     pendingPoolReplacementAdoptions: () => [],
     retainWriteCommandSend: () => undefined,
-    dispatchLaneWrite: () => null,
+    laneWriteStanding: () => "send",
+    laneWriteHandedOff: () => undefined,
+    writeCommandFailure: () => ({
+      ok: false,
+      failure: { kind: "unknown-outcome", reason: "" },
+    }),
     laneWriteApplied: () => null,
     writeCommandSend: () => null,
     followReplacementWrites: () => undefined,
@@ -698,6 +708,7 @@ function createDirtyEpicHandle(
     applyChatRecordSnapshot: () => undefined,
     peekChatIngestSeq: () => 0,
     markChatRecordListAuthoritative: () => undefined,
+    noteChatRecordListCycle: () => undefined,
     setChatRecordListFailed: (failed) => {
       set({ chatRecordListFailed: failed });
     },

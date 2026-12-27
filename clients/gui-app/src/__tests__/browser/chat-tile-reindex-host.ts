@@ -1,12 +1,19 @@
+import { createRunningTurn } from "./running-turn";
+import { RecordFingerprintMemo } from "@traycer/protocol/persistence/chat-transcript/record-bytes";
 import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
 import {
   buildTranscriptRecordLookup,
   sliceTranscriptRange,
+  sliceTranscriptTail,
+  TRANSCRIPT_TAIL_MAX_BYTES,
 } from "@traycer/protocol/persistence/chat-transcript/read-range";
 import { accumulateEvent } from "@traycer/protocol/host/agent/gui/agent-runtime-accumulator";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
-import type { ChatLoadRangeRequest } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
+import type {
+  ChatIndexChange,
+  ChatLoadRangeRequest,
+} from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import { BOTS_VIEW_RULE_VERSION } from "@traycer/protocol/persistence/chat-transcript/bots-view";
 import { focusedRowClasses } from "@traycer/protocol/persistence/chat-transcript/focused-classes";
 import {
@@ -42,6 +49,7 @@ function project(
   messages: Message[],
   chatId: string,
   activeTurnId: string | null,
+  memo: RecordFingerprintMemo | null,
 ) {
   const input = { messages, events: [], chatId, activeTurnId };
   const descriptors = projectTranscriptRows(input);
@@ -51,7 +59,7 @@ function project(
     [],
     null,
   );
-  const rows = buildRowSkeleton(input, transcriptPreviewProjection, null).map(
+  const rows = buildRowSkeleton(input, transcriptPreviewProjection, memo).map(
     (entry, i) => ({
       ...entry,
       ...(fullIndex
@@ -110,10 +118,31 @@ function history(
       at + i * 100,
     );
   });
-  const { rows, descriptors } = project(messages, options.chatId, null);
+  const { rows, descriptors } = project(messages, options.chatId, null, null);
   if (rows.length !== options.count)
     throw new Error("Expected one row per historical message");
   return { messages, rows, descriptors: [...descriptors] };
+}
+
+export function runningTurn(
+  turnId: string,
+  userMessageId: string,
+  now: number,
+): ChatActiveTurn {
+  return {
+    turnId,
+    agentMode: "regular",
+    sameTurnSteeringSupported: false,
+    status: "running",
+    harnessId: "claude",
+    model: "claude-sonnet-4-5",
+    profileId: null,
+    userMessageId,
+    startedAt: now,
+    updatedAt: now,
+    reasoningEffort: null,
+    serviceTier: null,
+  };
 }
 
 export function createResetHost(options: Options) {
@@ -132,7 +161,8 @@ export function createResetHost(options: Options) {
   const subscribers = new Map<ChatStreamCallbacks, boolean>();
   let epoch = 1;
   let stream = 0;
-  let blocked = quietTail;
+  const parkHistory = params.has("parkHistory");
+  let blocked = quietTail || parkHistory;
   const pages: number[][] = [];
   let pending = 0;
   let peak = 0;
@@ -182,7 +212,7 @@ export function createResetHost(options: Options) {
     if (!subscribers.has(callbacks)) return;
     if (request.epoch !== epoch) return;
     const slice = sliceTranscriptRange(descriptors, lookup, request, null);
-    callbacks.onRange({
+    const frame: Parameters<ChatStreamCallbacks["onRange"]>[0] = {
       ...common,
       kind: "range",
       range: {
@@ -194,7 +224,12 @@ export function createResetHost(options: Options) {
         messages: [...slice.messages],
         events: [...slice.events],
       },
-    });
+    };
+    if (turn && subscribers.get(callbacks) === options.focused) {
+      turn.capture(request, () => {
+        if (subscribers.has(callbacks)) callbacks.onRange(frame);
+      });
+    } else callbacks.onRange(frame);
   }
   function replaceTail() {
     const start = options.count - 12;
@@ -202,6 +237,7 @@ export function createResetHost(options: Options) {
       messages.slice(start),
       chatId,
       activeTurn?.turnId ?? null,
+      null,
     );
     rows.splice(start, rows.length - start, ...tail.rows);
     descriptors.splice(start, descriptors.length - start, ...tail.descriptors);
@@ -225,6 +261,7 @@ export function createResetHost(options: Options) {
   // the last assistant and adds the already accepted person message.
   const suffixStart = splitAtEnd ? options.count - 1 : options.count;
   function tailSize(bridge: boolean) {
+    if (parkHistory) return 180;
     if (quietTail) return 7 + Number(tailReplies);
     if (params.has("workerSteer")) return 286;
     if (workerHistory) return 64;
@@ -257,15 +294,21 @@ export function createResetHost(options: Options) {
       snapshotCount++;
       through = 0;
     }
-    const start = aux?.start ?? rows.length - tailSize(bridge);
+    const runningTail =
+      turn &&
+      sliceTranscriptTail(descriptors, lookup, TRANSCRIPT_TAIL_MAX_BYTES, null);
+    const start =
+      runningTail?.fromOrdinal ?? aux?.start ?? rows.length - tailSize(bridge);
     const suffix = indexSuffix(bridge, start);
     trace.push(rows.slice(-5).map((r) => r.rowId));
-    const tail = sliceTranscriptRange(
-      descriptors,
-      lookup,
-      { fromOrdinal: start, toOrdinal: rows.length - 1, maxBytes: 1000000 },
-      null,
-    );
+    const tail =
+      runningTail ??
+      sliceTranscriptRange(
+        descriptors,
+        lookup,
+        { fromOrdinal: start, toOrdinal: rows.length - 1, maxBytes: 1000000 },
+        null,
+      );
     log.push("snapshot " + String(epoch));
     for (const [callbacks, focused] of [...subscribers]) {
       if (receiver && receiver !== callbacks) continue;
@@ -286,7 +329,8 @@ export function createResetHost(options: Options) {
               turnInProgress: !!activeTurn,
               transcriptEpoch: epoch,
               rowCount: rows.length,
-              indexRevision: aux?.revision ?? (bridge ? 0 : null),
+              indexRevision:
+                turn?.revision ?? aux?.revision ?? (bridge ? 0 : null),
               ...suffix,
               ...(focused && !fullIndex
                 ? { focusedIndex: { ruleVersion: BOTS_VIEW_RULE_VERSION } }
@@ -431,22 +475,6 @@ export function createResetHost(options: Options) {
     replaceTail();
     reset();
   }
-  function markRunning(turnId: string, userMessageId: string, now: number) {
-    activeTurn = {
-      turnId,
-      agentMode: "regular",
-      sameTurnSteeringSupported: false,
-      status: "running",
-      harnessId: "claude",
-      model: "claude-sonnet-4-5",
-      profileId: null,
-      userMessageId,
-      startedAt: now,
-      updatedAt: now,
-      reasoningEffort: null,
-      serviceTier: null,
-    };
-  }
   function beginReply() {
     const now = Date.now();
     const user = messages.findLast((m) => m.role === "user");
@@ -459,7 +487,7 @@ export function createResetHost(options: Options) {
     );
     if (base.role !== "assistant") throw new Error("Expected assistant");
     const turnId = "turn:draft-" + String(turnNumber);
-    markRunning(turnId, user.messageId, now);
+    activeTurn = runningTurn(turnId, user.messageId, now);
     for (const callbacks of [...subscribers.keys()])
       callbacks.onTurnStateChanged({
         ...common,
@@ -495,7 +523,7 @@ export function createResetHost(options: Options) {
     epoch = 0;
     blocked = true;
     const last = options.count - 1;
-    markRunning(
+    activeTurn = runningTurn(
       "row-" + String(last) + "-turn",
       "row-" + String(last - 1),
       runningAt,
@@ -666,7 +694,7 @@ export function createResetHost(options: Options) {
     epoch = 0;
     for (let i = 84; i < 94; i++) messages[i] = runningRow(i, 0);
     if (silent) messages[93] = runningRow(93, 3);
-    markRunning("row-93-turn", "row-92", runningAt + 93);
+    activeTurn = runningTurn("row-93-turn", "row-92", runningAt + 93);
     replaceTail();
     if (silent && !fullIndex)
       rows[93] = { ...rows[93], focusedClass: "pending" };
@@ -743,7 +771,7 @@ export function createResetHost(options: Options) {
           sender: null,
         });
     messages[messages.length - 2] = { ...assistant, blocks };
-    markRunning(
+    activeTurn = runningTurn(
       assistant.turnId ?? "",
       "row-" + String(options.count - 3),
       assistant.timestamp,
@@ -823,6 +851,68 @@ export function createResetHost(options: Options) {
       index: coordinate(),
     }),
   };
+  function refreshTurn() {
+    const current = project(
+      messages,
+      chatId,
+      activeTurn?.turnId ?? null,
+      new RecordFingerprintMemo(),
+    );
+    rows.splice(0, rows.length, ...current.rows);
+    descriptors.splice(0, descriptors.length, ...current.descriptors);
+    lookup = buildTranscriptRecordLookup(messages, []);
+    through = rows.length;
+  }
+
+  const turn = params.has("runningTurn")
+    ? createRunningTurn({
+        userMessage: options.userMessage,
+        assistantMessage: options.assistantMessage,
+        messages,
+        accept: publishSteer,
+        start(id, prompt, at) {
+          activeTurn = runningTurn(id, prompt, at);
+          refreshTurn();
+          driver.start();
+        },
+        delta(event) {
+          for (const cb of subscribers.keys())
+            cb.onBlockDelta({ ...common, kind: "blockDelta", event });
+        },
+        update(indexRevision, ordinals) {
+          const prior = rows.slice();
+          refreshTurn();
+          const changes: ChatIndexChange[] = [];
+          const changed =
+            ordinals ??
+            prior.flatMap((entry, i) =>
+              entry.bodyDigest !== rows[i].bodyDigest ? [i] : [],
+            );
+          if (changed.length)
+            changes.push({
+              type: "updated",
+              entries: changed.map((ordinal) => ({
+                ordinal,
+                entry: rows[ordinal],
+              })),
+            });
+          if (rows.length > prior.length)
+            changes.push({
+              type: "appended",
+              entries: rows.slice(prior.length),
+            });
+          for (const cb of subscribers.keys())
+            cb.onIndexChanged({
+              ...common,
+              kind: "indexChanged",
+              epoch,
+              rowCount: rows.length,
+              indexRevision,
+              changes,
+            });
+        },
+      })
+    : null;
   return {
     runningAt,
     lastTime: rows[rows.length - 1].createdAt,
@@ -832,6 +922,31 @@ export function createResetHost(options: Options) {
       subscribers.set(cb, focused);
       log.push("attach " + String(focused));
       Object.assign(window, { __resetTile: driver });
+      if (turn)
+        Object.assign(window, {
+          __runningTurn: {
+            ...turn.controls,
+            state() {
+              const records = transcript()?.records.messages;
+              function record(id: string) {
+                const m = records?.get(id)?.record;
+                if (m?.role !== "assistant") return null;
+                const text = m.blocks.find((b) => b.blockId === "after-s-3");
+                return {
+                  length: m.blocks.length,
+                  text: text?.type === "text" ? text.text : null,
+                  tokens: m.usage?.totalTokens,
+                };
+              }
+              return {
+                chatId,
+                count: rows.length,
+                whole: record("new-turn"),
+                continuation: record("new-turn:cont:2"),
+              };
+            },
+          },
+        });
       if (snapshotCount > 0)
         window.setTimeout(() => {
           if (!subscribers.has(cb)) return;
@@ -856,8 +971,13 @@ export function createResetHost(options: Options) {
         peak = Math.max(peak, pending);
       }
       if (blocked) {
+        if (parkHistory) pages.push([request.fromOrdinal, request.toOrdinal]);
         rangesHeld++;
         requests.push(() => answer(cb, request));
+      } else if (turn && subscribers.get(cb) === options.focused) {
+        // Freeze this reply before an index update can change the records.
+        // Only delivery to the window under test may be delayed.
+        answer(cb, request);
       } else window.setTimeout(() => answer(cb, request), 0);
     },
     resnapshot() {

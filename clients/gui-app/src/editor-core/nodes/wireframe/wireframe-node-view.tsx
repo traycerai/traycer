@@ -31,6 +31,31 @@ export function WireframeNodeView(props: NodeViewProps) {
     (node.attrs as { htmlContent?: string }).htmlContent ?? "";
   const title = (node.attrs as { title?: string }).title ?? "UI Preview";
 
+  return (
+    <NodeViewWrapper
+      className={cn("tc-node-wireframe", selected && "is-selected")}
+    >
+      <WireframePreview
+        editor={editor}
+        title={title}
+        htmlContent={htmlContent}
+        editSource={null}
+      />
+    </NodeViewWrapper>
+  );
+}
+
+export function WireframePreview({
+  editor,
+  title,
+  htmlContent,
+  editSource,
+}: {
+  readonly editor: NodeViewProps["editor"];
+  readonly title: string;
+  readonly htmlContent: string;
+  readonly editSource: (() => void) | null;
+}) {
   const [fullscreenOpen, setFullscreenOpen] = useState(false);
   useEffect(
     () => observeEditorOverlay(editor, () => () => setFullscreenOpen(false)),
@@ -49,45 +74,42 @@ export function WireframeNodeView(props: NodeViewProps) {
   const empty = htmlContent.trim().length === 0;
 
   return (
-    <NodeViewWrapper
-      className={cn("tc-node-wireframe", selected && "is-selected")}
-    >
-      <BlockErrorBoundary title="Wireframe block crashed" onCopy={handleCopy}>
-        <EditorOverlayPortal editor={editor}>
-          <WireframeBlockToolbar
-            onOpenFullscreen={openFullscreen}
-            onCopyHtml={handleCopy}
-          />
-        </EditorOverlayPortal>
+    <BlockErrorBoundary title="Wireframe block crashed" onCopy={handleCopy}>
+      <EditorOverlayPortal editor={editor}>
+        <WireframeBlockToolbar
+          onOpenFullscreen={openFullscreen}
+          onCopyHtml={handleCopy}
+          onEditSource={editSource}
+        />
+      </EditorOverlayPortal>
 
-        <div className="tc-node-wireframe__preview">
-          {empty ? (
-            <div className="tc-node-block__skeleton" aria-hidden="true">
-              <AgentSpinningDots
-                className={undefined}
-                testId={undefined}
-                variant={undefined}
-              />
-            </div>
-          ) : (
-            <WireframeIframe
-              htmlContent={htmlContent}
-              title={title}
-              className=""
-              mode="auto"
+      <div className="tc-node-wireframe__preview">
+        {empty ? (
+          <div className="tc-node-block__skeleton" aria-hidden="true">
+            <AgentSpinningDots
+              className={undefined}
+              testId={undefined}
+              variant={undefined}
             />
-          )}
-        </div>
-
-        <EditorOverlayPortal editor={editor}>
-          <WireframeFullscreenDialog
-            open={fullscreenOpen}
-            onOpenChange={setFullscreenOpen}
+          </div>
+        ) : (
+          <WireframeIframe
             htmlContent={htmlContent}
             title={title}
+            className=""
+            mode="auto"
           />
-        </EditorOverlayPortal>
-      </BlockErrorBoundary>
-    </NodeViewWrapper>
+        )}
+      </div>
+
+      <EditorOverlayPortal editor={editor}>
+        <WireframeFullscreenDialog
+          open={fullscreenOpen}
+          onOpenChange={setFullscreenOpen}
+          htmlContent={htmlContent}
+          title={title}
+        />
+      </EditorOverlayPortal>
+    </BlockErrorBoundary>
   );
 }

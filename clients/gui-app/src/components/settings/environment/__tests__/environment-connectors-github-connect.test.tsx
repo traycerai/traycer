@@ -31,7 +31,7 @@ import {
   spinningButtons,
   spinners,
 } from "./environment-connectors-github-test-support";
-import { choose, offeredBy } from "./connector-list-test-support";
+import { choose, offeredBy, standingOf } from "./connector-list-test-support";
 import {
   act,
   fireEvent,
@@ -126,7 +126,7 @@ describe("GitHub Connect over the return wire", () => {
       const reads = servicesReads(harness);
       world.released = released;
 
-      choose(github, CONNECT_ANOTHER);
+      choose(github, "Use another account");
 
       // The press reads the list fresh with GitHub's capability, so a gate
       // that never ran cannot pass for a refusal.
@@ -161,7 +161,7 @@ describe("GitHub Connect over the return wire", () => {
     const github = await githubItem();
     world.selectionVersion = MOVED_SELECTION_VERSION;
 
-    choose(github, CONNECT_ANOTHER);
+    choose(github, "Use another account");
 
     expect(
       await within(github).findByText(CHANGED_WHILE_CONNECTING_LINE),
@@ -182,7 +182,7 @@ describe("GitHub Connect over the return wire", () => {
     const github = await githubItem();
     const requestStart = harness.cloudRequests.length;
 
-    choose(github, CONNECT_ANOTHER);
+    choose(github, "Use another account");
 
     await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
     expect(runtime.launchPaths).toEqual([LAUNCH_PATH]);
@@ -242,7 +242,7 @@ describe("GitHub Connect over the return wire", () => {
       expect(leaked(harness)).not.toContain(secret);
   });
 
-  it("starts one attempt for two quick presses of Add account", async () => {
+  it("starts one attempt for two quick presses of Use another account", async () => {
     const world = newWorld([githubAccount(1, {})]);
     const { harness, wire, runtime } = await mountGithubReturns(
       world,
@@ -255,7 +255,7 @@ describe("GitHub Connect over the return wire", () => {
       within(github).getByRole("button", { name: "More for GitHub" }),
       { key: "Enter" },
     );
-    const add = screen.getByRole("menuitem", { name: CONNECT_ANOTHER });
+    const add = screen.getByRole("menuitem", { name: "Use another account" });
 
     fireEvent.click(add);
     fireEvent.click(add);
@@ -306,7 +306,7 @@ describe("GitHub Connect over the return wire", () => {
         renderPage(harness);
         const github = await githubItem();
 
-        choose(github, CONNECT_ANOTHER);
+        choose(github, "Use another account");
         if (stage === "status") {
           await waitFor(() =>
             expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]),
@@ -489,7 +489,7 @@ describe("GitHub Connect over the return wire", () => {
       });
       renderPage(harness);
       const github = await githubItem();
-      choose(github, CONNECT_ANOTHER);
+      choose(github, "Use another account");
       await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
 
       act(() => {
@@ -556,7 +556,7 @@ describe("GitHub Connect over the return wire", () => {
         deliverConnectorReturn({ attemptId, receipt: RECEIPT });
       });
 
-      expect(await within(github).findByText(line)).toBeTruthy();
+      await waitFor(() => expect(standingOf(github)).toBe(line));
     },
   );
 
@@ -846,11 +846,11 @@ describe("an account line's Reconnect", () => {
     await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
     comeBack(wire.prepares()[0].attemptId);
 
-    expect(
-      await screen.findByText(
+    await waitFor(() =>
+      expect(standingOf(github)).toBe(
         "Your linked GitHub account, @main-user, doesn't own octo-2. An owner can reconnect it, or you can change your linked account in Account settings.",
       ),
-    ).toBeTruthy();
+    );
   });
 });
 
@@ -865,7 +865,7 @@ describe("what else a GitHub Connect may answer", () => {
     });
     renderPage(harness);
     const github = await githubItem();
-    choose(github, CONNECT_ANOTHER);
+    choose(github, "Use another account");
     await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
 
     act(() => {

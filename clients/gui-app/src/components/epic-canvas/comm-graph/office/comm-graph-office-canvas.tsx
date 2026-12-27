@@ -51,13 +51,11 @@ import {
   type SurfaceNotificationIndicators,
   type UnreadLocalFailures,
 } from "@/stores/notifications/notification-indicator-state";
-import {
-  useCommGraphCursor,
-  useCommGraphSpeed,
-} from "@/stores/epics/comm-graph-timeline-store";
+import { useCommGraphSpeed } from "@/stores/epics/comm-graph-timeline-store";
 import type { CommGraphCanvasProps } from "@/components/epic-canvas/comm-graph/comm-graph-canvas";
 import {
   aggregateCommGraphEdges,
+  commGraphPairRows,
   type CommGraphAgentNode,
 } from "@/lib/comm-graph/comm-graph-model";
 import { useCommGraphOpenAgentById } from "@/components/epic-canvas/comm-graph/use-comm-graph-open-agent-by-id";
@@ -91,6 +89,7 @@ import {
   type OfficeStaticChunkDraw,
 } from "@/components/epic-canvas/comm-graph/office/office-static-layer";
 import {
+  officeBenchNamedAgentIds,
   officeBenchStatuses,
   useOfficeBenchScriptStep,
 } from "@/components/epic-canvas/comm-graph/office/office-bench";
@@ -113,6 +112,7 @@ import { commGraphPlaybackPace } from "@/lib/comm-graph/comm-graph-transport";
 import { agentAppearance } from "@/lib/comm-graph/office/office-appearance";
 import { sameTaskChatHost } from "@/components/task-bots/task-chat-mark";
 import { useTaskBotAppearances } from "@/components/task-bots/use-task-chat-mark";
+import { readBotAppearance } from "@/lib/task-bots/bot-appearance";
 import { chatMascot } from "@/lib/task-bots/mascot-mark";
 import {
   drawOfficeSprite,
@@ -131,10 +131,8 @@ import {
   officeLodForZoom,
   OFFICE_LOD_COUNT,
 } from "@/lib/comm-graph/office/office-lod";
-import {
-  partitionOfficePopulation,
-  type OfficePopulation,
-} from "@/lib/comm-graph/office/office-population";
+import { commGraphNamedAgentIds } from "@/lib/comm-graph/comm-graph-picture";
+import { partitionOfficePopulation } from "@/lib/comm-graph/office/office-population";
 import type {
   OfficeProjector,
   OfficeView,
@@ -148,17 +146,10 @@ import { officeModelTier } from "@/lib/comm-graph/office/office-model-tier";
 import { officeClockAngles } from "@/lib/comm-graph/office/office-clock";
 import { officeFlagKind } from "@/components/epic-canvas/comm-graph/office/office-flag-kind";
 import {
-  OFFICE_SIGN_FONT_PX,
-  OFFICE_SIGN_LETTER_SPACING_EM,
   OFFICE_SIGN_MONOSPACE_STACK,
-  OFFICE_SIGN_NARROW_PLATE_MAX_CHARS,
-  OFFICE_SIGN_PADDING_X,
-  OFFICE_SIGN_PADDING_Y,
-  OFFICE_SIGN_PLATE_MAX_CHARS,
   nameTagTextThatFits,
   officeFloorSignsToDraw,
   officePlateWidthPx,
-  officeSignCenterX,
   officeSignsToDraw,
   type OfficePlateMeasure,
   type OfficeFloorSignToDraw,
@@ -174,17 +165,24 @@ import {
   officeScreenLabelBaseline,
   officeScreenLabelBox,
   officeScreenLabelLineHeight,
-  OFFICE_LABEL_FIXED,
-  OFFICE_LABEL_FONT_PX,
-  OFFICE_LABEL_HALO_PX,
   placeOfficeLabel,
   resetLabelSpace,
   type OfficeLabelSpace,
 } from "@/components/epic-canvas/comm-graph/office/office-label-space";
 import {
-  OFFICE_CHARACTER_HEIGHT,
+  drawFloorSigns,
+  drawScreenLabel,
+  drawSignArt,
+  drawSignLabels,
+  LABEL_FONT,
+  LABEL_FONT_PX,
+  measuredWidth,
+  resetScratch,
+  signPlateMeasure,
+  type OfficeCamera,
+} from "@/components/epic-canvas/comm-graph/office/office-lettering";
+import {
   OFFICE_LOGO_SIZE,
-  OFFICE_TILE,
   type OfficeAgentInput,
   type OfficeAgentStatus,
   type OfficeBlockFill,
@@ -200,8 +198,6 @@ import {
   type OfficeRect,
   type OfficeSceneInput,
   type OfficeSign,
-  type OfficeSignKind,
-  type OfficeSpriteName,
   type OfficeSize,
   type OfficeTheme,
 } from "@/lib/comm-graph/office/office-types";
@@ -233,94 +229,12 @@ const AUTO_PAN_MS = 250;
 const CLICK_SLOP_PX = 4;
 /** Coalesces a pan/zoom gesture into one persisted view write. */
 const VIEW_PERSIST_DEBOUNCE_MS = 150;
-/**
- * The office's own small face. Taken from the label space rather than declared
- * here, because the box a label reserves is built from it and a second copy of
- * the number would be a copy that drifts.
- */
-const LABEL_FONT_PX = OFFICE_LABEL_FONT_PX;
 const HOVER_LABEL_FONT_PX = 11;
-/** The name-tag font, prebuilt: the width cache keys on text alone only
- * because this never varies. */
-const LABEL_FONT = `${LABEL_FONT_PX}px ${OFFICE_SIGN_MONOSPACE_STACK}`;
-const SIGN_PLATE_RADIUS = 3;
-/**
- * How solid a sign's plate is against the floor under it. See
- * {@link drawSignPlate}: enough to carry bold uppercase, little enough that
- * the art it sits on is still there.
- */
-const SIGN_PLATE_FILL_ALPHA = 0.55;
-/**
- * The gap between the ward's beacon and the plate below it, in screen pixels.
- *
- * ONE PIXEL, and it used to be the plate's own OUTLINE that asked for it: the
- * plate stroked at `lineWidth = 1` centred on the box's path, so its ink
- * reached half a pixel above `top` and a lamp flush to that edge had its bottom
- * row grazed at every zoom. That stroke is gone (see {@link drawSignPlate} -
- * an outline is what made a plate read as a panel over the art), so nothing
- * reaches above `top` any more.
- *
- * The gap stays anyway, and on its own terms: a lamp sitting flush on a filled
- * box reads as part of the box. One pixel is what separates the two, and it is
- * the property the seam case measures - "the beacon is clear of the plate" -
- * which should not quietly become true-by-accident because the thing it was
- * clearing was removed.
- */
-const SIREN_PLATE_GAP_PX = 1;
 const CLOCK_HOUR_HAND = 3;
 const CLOCK_MINUTE_HAND = 4;
 const CLOCK_HUB_RADIUS = 1.5;
 const DARK_LABEL_BACKING = "rgba(0, 0, 0, 0.85)";
 const LIGHT_LABEL_BACKING = "rgba(255, 255, 255, 0.85)";
-/** Baseline of a sign's name, measured down from the sign sprite's own top. */
-const SIGN_LABEL_BASELINE = 11;
-/**
- * The air between a floating sign's plate and what stands on the room's first
- * row.
- *
- * Two pixels rather than the beacon's one ({@link SIREN_PLATE_GAP_PX}): a
- * beacon is fixed to the plate it sits on and reads as one object with it, so
- * it wants the tightest seam that still shows a seam. This gap separates two
- * things that are NOT one object - lettering, and whatever agent or fixture
- * happens to be standing under it - and at one pixel the plate's backing reads
- * as resting on a head rather than hanging above it.
- */
-const FLOATING_SIGN_GAP_PX = 2;
-/**
- * How far above its own tile a standing figure reaches, in WORLD pixels.
- *
- * A character stands with its feet on the tile's bottom edge and is taller
- * than the tile, so the difference is head-room that hangs over the row above
- * - and a floating sign clearing only the TILE grazed the hair of whoever was
- * in the room's first bed. It scales with the camera, unlike the plate's own
- * backing, which is why it is applied in world space and the gap above is not.
- */
-const FIGURE_OVERHANG = OFFICE_CHARACTER_HEIGHT - OFFICE_TILE;
-const SIGN_WIDTH_TILES = 2;
-/** A plate's own height on screen, fixed at every zoom. */
-const SIGN_PLATE_HEIGHT_PX = OFFICE_SIGN_FONT_PX + OFFICE_SIGN_PADDING_Y * 2;
-/**
- * How far a plate with no board under it may climb to get out of the way.
- *
- * UP, because a floating plate hangs in the air over a room whose own first
- * row it was already lifted clear of - the air is the only direction with
- * nothing in it. A plate's height rather than a line of text, so two stacked
- * plates sit flush the way a plate and its claim line do, and two attempts
- * because a third would float a room's name three plates clear of the room,
- * by which point it names the air rather than anything under it.
- *
- * A LIFTED PLATE USUALLY LOSES ITS CLAIM LINE, and that is the trade rather
- * than an oversight: the claim hangs FIXED one plate below its own, which is
- * precisely the box that forced the lift, so it finds that box taken and is
- * dropped. A room keeps its name and gives up whose room it is - the right
- * way round, since the name is the thing a reader is scanning for.
- */
-const FLOATING_SIGN_LIFT = { dy: -SIGN_PLATE_HEIGHT_PX, max: 2 } as const;
-/** The same escape for a storey's name, in the face that name is set in. */
-const FLOOR_SIGN_LIFT = {
-  dy: -officeScreenLabelLineHeight(LABEL_FONT_PX),
-  max: 2,
-} as const;
 /**
  * How far Find's own label may walk down before it gives up.
  *
@@ -334,12 +248,6 @@ const FIND_LABEL_MAX_SHIFTS = 6;
 const PIP_RADIUS = 3;
 const PIP_RING_GAP = 2;
 const PIP_BANG_HEIGHT = 4;
-
-interface OfficeCamera {
-  x: number;
-  y: number;
-  zoom: number;
-}
 
 interface ScreenSize {
   readonly width: number;
@@ -558,13 +466,6 @@ interface OfficeRuntime {
   readonly getScene: () => OfficeScene | null;
   readonly setScene: (next: OfficeScene | null) => void;
   /**
-   * The partition the last input carried, which is the `previous` the next one
-   * folds in. Held here rather than in a ref so the memo that computes it can
-   * read it at all - see the note on this interface.
-   */
-  readonly getPartition: () => OfficePopulation | null;
-  readonly setPartition: (next: OfficePopulation) => void;
-  /**
    * Whether this office is allowed to do anything - see
    * {@link useOfficeEligibility}. Mirrored here because the frame loop starts
    * and stops on it and the loop is created once, outside React's data flow.
@@ -638,7 +539,6 @@ function createOfficeRuntime(view: CommGraphTileViewState): OfficeRuntime {
   let autoFitEnabled = isDefaultCommGraphView(view);
   let sceneInput: OfficeSceneInput | null = null;
   let scene: OfficeScene | null = null;
-  let partition: OfficePopulation | null = null;
   let eligible = false;
   let suspended = false;
   // Replaced by the frame loop on mount, like the invalidate listener above.
@@ -741,10 +641,6 @@ function createOfficeRuntime(view: CommGraphTileViewState): OfficeRuntime {
     getScene: () => scene,
     setScene: (next) => {
       scene = next;
-    },
-    getPartition: () => partition,
-    setPartition: (next) => {
-      partition = next;
     },
     isEligible: () => eligible,
     // Only a CHANGE reaches the loop: the effect that writes this runs on
@@ -883,6 +779,15 @@ const EMPTY_VIEWPORT: OfficeSize = { width: 0, height: 0 };
 const NO_SIGNS: ReadonlyArray<OfficeSign> = [];
 const NO_FLOORS: ReadonlyArray<OfficeFloor> = [];
 const NO_STATUSES: ReadonlyMap<string, OfficeAgentStatus> = new Map();
+
+/** Whether the tile now has another size; a hidden tile's 0x0 is no size. */
+function isNewViewport(viewport: ScreenSize, last: ScreenSize): boolean {
+  return (
+    viewport.width > 0 &&
+    viewport.height > 0 &&
+    (viewport.width !== last.width || viewport.height !== last.height)
+  );
+}
 
 /**
  * What the camera can SEE, in world pixels. The frame is built for this and
@@ -1045,55 +950,6 @@ function seatBoundsFor(
   }
   if (left === Number.POSITIVE_INFINITY) return null;
   return { x: left, y: top, width: right - left, height: bottom - top };
-}
-
-/**
- * Screen-space text with a one-pixel backing behind it.
- *
- * The floor's own colors are arbitrary (a character's shirt may land on the
- * foreground color), so a name is outlined rather than trusted to contrast
- * with whatever it happens to sit on. The backing's colour is the CALLER's,
- * because it has to contrast with the text rather than with the floor.
- *
- * THE OUTLINE IS INK THE LAYOUT HAS TO KNOW ABOUT, so its reach is
- * {@link OFFICE_LABEL_HALO_PX} rather than a literal here: the box every
- * caller reserves is built from the same constant, and an outline painted
- * past a box that did not account for it is the overlap this pass exists to
- * prevent, one pixel at a time.
- */
-const LABEL_BACKING_OFFSETS: ReadonlyArray<readonly [number, number]> = [
-  [-OFFICE_LABEL_HALO_PX, 0],
-  [OFFICE_LABEL_HALO_PX, 0],
-  [0, -OFFICE_LABEL_HALO_PX],
-  [0, OFFICE_LABEL_HALO_PX],
-];
-
-function drawScreenLabel(
-  ctx: CanvasRenderingContext2D,
-  label: {
-    readonly text: string;
-    readonly screenX: number;
-    readonly screenY: number;
-    readonly fontPx: number;
-    readonly color: string;
-    /** Sits behind the glyphs; must contrast with `color`, not with the floor. */
-    readonly backing: string;
-    readonly alpha: number;
-  },
-): void {
-  const { alpha, backing, color, fontPx, screenX, screenY, text } = label;
-  ctx.save();
-  ctx.globalAlpha = alpha;
-  ctx.font = `${fontPx}px ${OFFICE_SIGN_MONOSPACE_STACK}`;
-  ctx.textAlign = "center";
-  ctx.textBaseline = "alphabetic";
-  ctx.fillStyle = backing;
-  for (const [dx, dy] of LABEL_BACKING_OFFSETS) {
-    ctx.fillText(text, screenX + dx, screenY + dy);
-  }
-  ctx.fillStyle = color;
-  ctx.fillText(text, screenX, screenY);
-  ctx.restore();
 }
 
 interface DrawFrameArgs {
@@ -1322,162 +1178,6 @@ function drawAnchoredSprite(
   ctx.restore();
 }
 
-/**
- * A floor's name over its stairwell. Only drawn when the building has more
- * than one floor: with a single host the building IS the epic, and a sign over
- * it would label the obvious.
- *
- * THE FIRST LETTERING ON THE FLOOR TO CLAIM ITS PIXELS. It goes down before
- * any signage or name tag because it is the label a reader orients by - which
- * building am I looking at - and there is one of it per host, against a
- * hundred plates and however many tags the viewport holds. It is also
- * lettering on bare floor rather than on a board, so unlike a wall plate it
- * may lift a line out of a neighbour's way before it gives up.
- */
-function drawFloorSigns(args: {
-  readonly ctx: CanvasRenderingContext2D;
-  readonly camera: OfficeCamera;
-  readonly signs: ReadonlyArray<OfficeFloorSignToDraw>;
-  readonly color: string;
-  readonly backing: string;
-  readonly space: OfficeLabelSpace;
-}): void {
-  const { backing, camera, color, ctx, signs, space } = args;
-  ctx.save();
-  ctx.font = LABEL_FONT;
-  for (const entry of signs) {
-    const screenX = entry.anchor.x * camera.zoom + camera.x;
-    const screenY = entry.anchor.y * camera.zoom + camera.y - 2;
-    const box = placeOfficeLabel(
-      space,
-      officeScreenLabelBox({
-        centerX: screenX,
-        baselineY: screenY,
-        width: measuredWidth(ctx, entry.text),
-        fontPx: LABEL_FONT_PX,
-      }),
-      FLOOR_SIGN_LIFT,
-    );
-    if (box === null) continue;
-    drawScreenLabel(ctx, {
-      text: entry.text,
-      screenX,
-      screenY: officeScreenLabelBaseline(box),
-      fontPx: LABEL_FONT_PX,
-      color,
-      backing,
-      alpha: 1,
-    });
-  }
-  ctx.restore();
-}
-
-/** Puts the plate's own face on the context. Shared, so measuring matches drawing. */
-function applySignPlateFont(ctx: CanvasRenderingContext2D): void {
-  ctx.font = `bold ${OFFICE_SIGN_FONT_PX}px ${OFFICE_SIGN_MONOSPACE_STACK}`;
-  ctx.letterSpacing = `${OFFICE_SIGN_LETTER_SPACING_EM}em`;
-}
-
-/**
- * How wide this text's plate would be, measured in the face it is drawn in.
- *
- * The resolver picks a board's reading by this, so the thing that decides
- * whether a reading fits is the same measurement that lays it out. A count of
- * characters is not a width: tracking, boldness and the fallback stack all
- * move it, and a six-tile board that a character budget called comfortable
- * measured three times the room it was naming.
- */
-function signPlateMeasure(ctx: CanvasRenderingContext2D): OfficePlateMeasure {
-  return (text: string): number => {
-    ctx.save();
-    applySignPlateFont(ctx);
-    const width = ctx.measureText(text).width + OFFICE_SIGN_PADDING_X * 2;
-    ctx.restore();
-    return width;
-  };
-}
-
-/**
- * THE BOX A PLATE FILLS, in screen pixels.
- *
- * Factored out because two things need it and they must not measure it twice:
- * the plate paints it, and the ward's beacon hangs off its top edge. A second
- * copy of this arithmetic is a copy that drifts, and the drift would be the
- * lamp creeping back under the fill it is meant to sit clear of.
- */
-function signPlateBox(
-  ctx: CanvasRenderingContext2D,
-  text: string,
-  screenX: number,
-  screenY: number,
-): { left: number; top: number; width: number; height: number } {
-  const width = ctx.measureText(text).width + OFFICE_SIGN_PADDING_X * 2;
-  const height = OFFICE_SIGN_FONT_PX + OFFICE_SIGN_PADDING_Y * 2;
-  return {
-    left: screenX - width / 2,
-    top: screenY - OFFICE_SIGN_FONT_PX - OFFICE_SIGN_PADDING_Y,
-    width,
-    height,
-  };
-}
-
-/**
- * A room's name on a wall plate.
- *
- * SIGNAGE, not a name tag - and the distinction is the point. Cabin, area and
- * pod names used to be drawn in the same face as an agent's name, so a reader
- * counted "Cafeteria" as another person standing in the room. Uppercase,
- * tracked out, and set on a plate, it reads as a fixture instead. The plate is
- * also its own backing, so the four-offset outline the name tags use would
- * only muddy it.
- */
-function drawSignPlate(
-  ctx: CanvasRenderingContext2D,
-  sign: {
-    readonly text: string;
-    readonly screenX: number;
-    readonly screenY: number;
-    readonly palette: OfficePalette;
-  },
-): void {
-  const { palette, screenX, screenY, text } = sign;
-  ctx.save();
-  applySignPlateFont(ctx);
-  ctx.textAlign = "center";
-  ctx.textBaseline = "alphabetic";
-  const { height, left, top, width } = signPlateBox(
-    ctx,
-    text,
-    screenX,
-    screenY,
-  );
-  ctx.beginPath();
-  if (typeof ctx.roundRect === "function") {
-    ctx.roundRect(left, top, width, height, SIGN_PLATE_RADIUS);
-  } else {
-    ctx.rect(left, top, width, height);
-  }
-  // A WASH, NOT A PANEL - and no outline at all. The plate used to be an
-  // opaque `ink` fill inside a 1px `bright` stroke, which is a hard-edged
-  // rectangle sitting ON the art rather than lettering ON THE FLOOR. It was
-  // called "too prominent" in three views and "the labels
-  // completely cover the artwork" in a fourth. The stroke was the worst of it,
-  // because an outline reads as a separate object however quiet its fill.
-  //
-  // The FILL stays, at an alpha the letters can still be read against: what a
-  // plate is for is keeping bold uppercase legible over a busy floor, and text
-  // alone over pixel art is the unreadable state this box was added to fix.
-  // Keeping the letters at full `bright` is the other half of that bargain -
-  // the loudness the feedback named is the box, not the lettering.
-  ctx.globalAlpha = SIGN_PLATE_FILL_ALPHA;
-  ctx.fillStyle = palette.ink;
-  ctx.fill();
-  ctx.globalAlpha = 1;
-  ctx.fillStyle = palette.bright;
-  ctx.fillText(text, screenX, screenY);
-  ctx.restore();
-}
-
 type OfficeLabelDrawable = Extract<OfficeDrawable, { kind: "label" }>;
 type OfficeClockDrawable = Extract<OfficeDrawable, { kind: "clock" }>;
 type OfficePipDrawable = Extract<OfficeDrawable, { kind: "pip" }>;
@@ -1500,11 +1200,6 @@ const nameTagScratch: OfficeNameTagCandidate[] = [];
 /** Every label already placed this frame. Same lifetime as the buffers above. */
 const labelSpaceScratch = createLabelSpace();
 
-function resetScratch<T>(buffer: T[]): T[] {
-  buffer.length = 0;
-  return buffer;
-}
-
 /** The two label backings, per theme. Constant, so not rebuilt per frame. */
 const LABEL_BACKINGS: Readonly<
   Record<OfficeTheme, Readonly<Record<OfficeLabelTone, string>>>
@@ -1522,39 +1217,6 @@ const LABEL_BACKINGS: Readonly<
     bright: DARK_LABEL_BACKING,
   },
 };
-
-/**
- * Measured text widths, by string.
- *
- * `measureText` shapes the run and allocates a `TextMetrics` for every tag on
- * every frame, and an agent's name does not change width between two frames.
- * The font is a module constant, so the text alone is the whole key. Bounded
- * because a long session can meet a lot of names.
- *
- * THE BOUND IS PER READING, not per agent. A seated tag is fitted to its seat
- * by walking a ladder - the written name, then its clipped readings, then its
- * first word, then its initials - so one agent contributes up to about ten
- * strings rather than one. Every one of them is a string the ladder will ask
- * for again: the CANDIDATES do not move with the camera, only the budget they
- * are measured against does, so after the first couple of frames a zoom
- * gesture is served entirely from here. A bound that a single storey's
- * occupants could exceed would turn that into a fresh shaping run per rung per
- * frame, which is the cost this cache exists to refuse.
- */
-const MEASURE_CACHE_LIMIT = 4096;
-const measuredWidths = new Map<string, number>();
-
-function measuredWidth(ctx: CanvasRenderingContext2D, text: string): number {
-  const cached = measuredWidths.get(text);
-  if (cached !== undefined) return cached;
-  const width = ctx.measureText(text).width;
-  if (measuredWidths.size >= MEASURE_CACHE_LIMIT) {
-    const oldest = measuredWidths.keys().next();
-    if (oldest.done !== true) measuredWidths.delete(oldest.value);
-  }
-  measuredWidths.set(text, width);
-  return width;
-}
 
 interface DrawLayerArgs {
   readonly ctx: CanvasRenderingContext2D;
@@ -1704,48 +1366,6 @@ function envelopeEdgeFor(
 }
 
 /**
- * The world-space art a sign hangs ON: a two-tile wall board for a cabin or an
- * area, a one-tile plate for a pod. A board sign has none - it is lettering on
- * the storey itself, which the later views hang without furniture.
- */
-function signSpriteFor(sign: OfficeSign): "sign" | "pod-plate" | null {
-  if (
-    sign.kind === "room" ||
-    sign.kind === "area" ||
-    sign.kind === "host" ||
-    // A civic room's sign hangs on its own wall face exactly where an
-    // amenity's does, so it hangs on the same board.
-    sign.kind === "civic"
-  ) {
-    return "sign";
-  }
-  if (sign.kind === "pod" || sign.kind === "plate") return "pod-plate";
-  return null;
-}
-
-/**
- * How many characters fit across a sign of this width, before the ellipsis.
- *
- * A cabin's sign is two tiles wide and a pod's plate is ONE, so a pod's name
- * gets less room. Both budgets come from `office-signs.ts` and are NOT a copy
- * of them: the resolver picks a board's reading by measuring it against the
- * same two numbers, so that it never offers a rung this cut would take an
- * ellipsis out of - `BULLPEN · 9…` was that disagreement. One number in two
- * files is the drift the shared constants exist to make impossible; only the
- * two-valued step below is the renderer's own.
- */
-function signMaxChars(widthTiles: number): number {
-  return widthTiles >= SIGN_WIDTH_TILES
-    ? OFFICE_SIGN_PLATE_MAX_CHARS
-    : OFFICE_SIGN_NARROW_PLATE_MAX_CHARS;
-}
-
-function truncateSign(text: string, maxChars: number): string {
-  if (text.length <= maxChars) return text;
-  return `${text.slice(0, maxChars - 1)}…`;
-}
-
-/**
  * WHAT THIS TAG SAYS AT THIS ZOOM, or `null` when nothing readable fits.
  *
  * A label with no `fitTiles` is drawn as written: a walker has left its box,
@@ -1800,297 +1420,6 @@ function isNameTagCalledFor(args: {
 /** Overview draws none; see the note in `officeSignsToDraw`. */
 const NO_SIGN_ENTRIES: ReadonlyArray<OfficeSignToDraw> = [];
 const NO_FLOOR_SIGN_ENTRIES: ReadonlyArray<OfficeFloorSignToDraw> = [];
-
-/**
- * How far a sign's art reaches ABOVE its own tile.
- *
- * A sprite-space constant, so it is added to the PROJECTED top of the tile
- * rather than recomputed from an unprojected row - the same treatment the
- * overlay's clock face gets, and the reason signs now land on their cabins
- * under an isometric projector instead of beside them.
- */
-function signArtOverhang(name: OfficeSpriteName): number {
-  return OFFICE_TILE - officeSpriteSize({ name }).height;
-}
-
-/**
- * The two frames of the ward's beacon, in the order the resolver numbers them.
- *
- * The resolver says WHICH frame and this says what that frame is drawn from:
- * the cadence is a rule about occupancy and a clock, and the art is a pair of
- * pixel maps, so neither module needs to know the other's half.
- */
-const SIREN_FRAME_SPRITES: readonly [OfficeSpriteName, OfficeSpriteName] = [
-  "siren-light",
-  "siren-light-b",
-];
-
-/**
- * WHERE A SIGN'S BOARD HANGS, in sprite space.
- *
- * At the sign's own tile for every sign that is two tiles wide, which is every
- * one of them but a civic room's: a cabin, an area and a host sign are all
- * `SIGN_WIDTH_TILES` across and the board fills them.
- *
- * A CIVIC SIGN IS AS WIDE AS ITS ROOM - seven tiles for a Floor lounge, twenty
- * for a Towers dispensary - because that width is what its reading is fitted
- * to, and the lettering is centred on it (`officeSignCenterX`). A board left
- * at the tile would then sit three tiles left of its own words. So the board
- * follows the words: the art is centred under the text it backs, exactly as it
- * is for the two-tile signs where the two coincide.
- */
-function signBoardX(entry: OfficeSignToDraw, name: OfficeSpriteName): number {
-  if (entry.sign.kind !== "civic") return entry.anchor.x;
-  return officeSignCenterX(entry) - officeSpriteSize({ name }).width / 2;
-}
-
-/**
- * WHERE THE BEACON HANGS: on the PLATE's top edge, at its right end, in screen
- * pixels.
- *
- * It used to hang off the board, in world space, and that was wrong in two
- * ways at once. The board is under the camera and the plate is not, so the lamp
- * shrank with zoom while the opaque plate kept its fixed height; and the plate
- * is painted second. At office zoom (0.7) the 8px lamp came down to 5.6 screen
- * px above the anchor while the plate's top reached 4.3 px above it - so the
- * plate covered all but a sliver of the lens, and the alarm this whole pass
- * exists to show thinned out exactly as the view got wide enough to need it.
- *
- * So the lamp is CHROME, like the lettering it sits on: screen-space, fixed
- * size, drawn after the fill it must not disappear under. Anchored to the
- * plate's own box rather than to the board, because the plate is the thing it
- * has to stay clear of - the two cannot drift apart if only one of them
- * decides where both are.
- */
-function sirenPlacement(box: {
-  readonly left: number;
-  readonly top: number;
-  readonly width: number;
-}): OfficePoint {
-  const lamp = officeSpriteSize({ name: SIREN_FRAME_SPRITES[0] });
-  return {
-    x: box.left + box.width - lamp.width,
-    y: box.top - lamp.height - SIREN_PLATE_GAP_PX,
-  };
-}
-
-/**
- * The lettering the PLAN placed: cabin signs, pod plates, area names, boards.
- *
- * Two passes, because a sign is two things in two coordinate spaces: the board
- * it hangs on is world art under the camera, and the text on it is screen-space
- * so it stays crisp at every zoom. Both hang off the anchor the resolver
- * projected, so neither has any tile arithmetic of its own.
- *
- * THE BOARD GOES DOWN WHETHER OR NOT ITS PLATE DOES. This pass runs before the
- * lettering, under a transform the lettering has dropped, so it cannot know
- * that the frame will later find no room for the words - and it should not
- * wait to find out. A board with nothing on it is a blank plaque on a wall,
- * which is the same thing `officeSignLetteredAt` already leaves behind at
- * office zoom, and a wall with a board-shaped hole in it would be worse.
- */
-function drawSignArt(args: {
-  readonly ctx: CanvasRenderingContext2D;
-  readonly signs: ReadonlyArray<OfficeSignToDraw>;
-  readonly theme: OfficeTheme;
-}): void {
-  const { ctx, signs, theme } = args;
-  for (const entry of signs) {
-    // A FLOATING SIGN HAS NO BOARD: there is no wall under it to hang one on,
-    // and the tile it would hang in is furniture. See `OfficeSignMount`.
-    if (entry.mount.kind === "floating") continue;
-    const name = signSpriteFor(entry.sign);
-    if (name === null) continue;
-    const boardX = signBoardX(entry, name);
-    drawOfficeSprite(
-      ctx,
-      { name },
-      { x: boardX, y: entry.anchor.y + signArtOverhang(name) },
-      theme,
-    );
-  }
-}
-
-/**
- * WHICH SIGN KEEPS ITS PLATE when two of them want the same pixels.
- *
- * Signage is laid out in this order and a plate that finds no room is dropped,
- * so the order is a statement about what a reader can least afford to lose: a
- * host's building before a civic room before an area before a cabin, and the
- * boards and pod plates - the smallest, most numerous lettering, and the only
- * kind whose subject is also named by a name tag underneath it - last.
- */
-const SIGN_PLATE_RANK: Readonly<Record<OfficeSignKind, number>> = {
-  host: 0,
-  civic: 1,
-  area: 2,
-  room: 3,
-  "hq-board": 4,
-  board: 5,
-  pod: 6,
-  plate: 7,
-};
-
-/** Signs in the order their plates claim space, cheapest stable tiebreak last. */
-const signOrderScratch: OfficeSignToDraw[] = [];
-
-function drawSignLabels(args: {
-  readonly ctx: CanvasRenderingContext2D;
-  readonly signs: ReadonlyArray<OfficeSignToDraw>;
-  readonly camera: OfficeCamera;
-  readonly palette: OfficePalette;
-  readonly lod: OfficeLod;
-  /** For the one sign that carries art in this pass: the ward's beacon. */
-  readonly theme: OfficeTheme;
-  /** Everything already lettered this frame; see {@link OfficeLabelSpace}. */
-  readonly space: OfficeLabelSpace;
-}): void {
-  const { camera, ctx, lod, palette, signs, space, theme } = args;
-  const ordered = resetScratch(signOrderScratch);
-  for (const entry of signs) ordered.push(entry);
-  ordered.sort(
-    (a, b) =>
-      SIGN_PLATE_RANK[a.sign.kind] - SIGN_PLATE_RANK[b.sign.kind] ||
-      a.anchor.y - b.anchor.y ||
-      a.anchor.x - b.anchor.x,
-  );
-  for (const entry of ordered) {
-    const name = signSpriteFor(entry.sign);
-    const baseline =
-      entry.anchor.y +
-      (name === null ? 0 : signArtOverhang(name)) +
-      SIGN_LABEL_BASELINE;
-    const screenX = officeSignCenterX(entry) * camera.zoom + camera.x;
-    const plateText = signPlateText(entry).toUpperCase();
-    // A FLOATING SIGN HANGS ABOVE ITS ROOM rather than inside its first row.
-    //
-    // TWO SPACES, deliberately. The room's own head-room is world art and
-    // scales with the camera ({@link FIGURE_OVERHANG}); the air above it is
-    // the plate's, and a plate's backing is a fixed fourteen pixels tall
-    // whatever the camera is doing - the same argument the archive's two-row
-    // lift is made in. A clearance measured wholly in rows clears the
-    // furniture at close-up and sits back down on it as the reader zooms out;
-    // one measured wholly in screen pixels drifts off the room instead.
-    //
-    // MEASURED FROM THE MOUNT'S CLEARANCE, NOT THE ANCHOR. The resolver is
-    // where the room's own bounds are known; a lift taken from the sign's tile
-    // is a row short at every help desk. See {@link OfficeSignMount}.
-    const anchorY =
-      entry.mount.kind === "floating"
-        ? (entry.mount.clearWorldY - FIGURE_OVERHANG) * camera.zoom +
-          camera.y -
-          FLOATING_SIGN_GAP_PX -
-          OFFICE_SIGN_PADDING_Y
-        : baseline * camera.zoom + camera.y;
-    // WHERE THE PLATE ACTUALLY LANDS, once the rest of the frame's lettering
-    // is accounted for. A FLOATING plate may lift a line out of the way - it
-    // hangs in air over its room by construction, which is exactly what
-    // `OfficeSignMount` distinguishes - and a WALL plate may not, because the
-    // board sprite it sits on went down in the world pass and cannot follow.
-    // Either way a plate with nowhere to go is dropped rather than painted
-    // over the one already there.
-    ctx.save();
-    applySignPlateFont(ctx);
-    const offered = signPlateBox(ctx, plateText, screenX, anchorY);
-    ctx.restore();
-    const box = placeOfficeLabel(
-      space,
-      {
-        left: offered.left,
-        right: offered.left + offered.width,
-        top: offered.top,
-        bottom: offered.top + offered.height,
-      },
-      entry.mount.kind === "floating" ? FLOATING_SIGN_LIFT : OFFICE_LABEL_FIXED,
-    );
-    if (box === null) continue;
-    const screenY = anchorY + (box.top - offered.top);
-    drawSignPlate(ctx, { text: plateText, screenX, screenY, palette });
-    // THE WARD'S BEACON, where a ward has one: Mission control's medbay, which
-    // has no street for an ambulance to come down. Which frame is up is
-    // the resolver's answer - it is the one place the room's occupancy and the
-    // clock meet - and a sign that carries no beacon says `null`.
-    //
-    // AFTER the plate, and measured from the box the space GAVE it rather than
-    // the one the camera asked for, so a lifted plate takes its lamp with it.
-    if (entry.sirenFrame !== null) {
-      drawOfficeSprite(
-        ctx,
-        { name: SIREN_FRAME_SPRITES[entry.sirenFrame] },
-        sirenPlacement({
-          left: box.left,
-          top: box.top,
-          width: box.right - box.left,
-        }),
-        theme,
-      );
-    }
-    // THE CLAIM ONLY AT CLOSE-UP. The name is what a plate is for; the role
-    // under it is a second plate's worth of pixels, and at office zoom it
-    // would double the signage on a floor that is already mostly signage.
-    if (lod < 2 || entry.subtext === null) continue;
-    const subtext = truncateSign(
-      entry.subtext,
-      signMaxChars(entry.sign.widthTiles),
-    ).toUpperCase();
-    // A LINE UNDER THE PLATE ABOVE, and BOTH halves of that are screen-space.
-    //
-    // Measured from where the first plate actually landed rather than from
-    // `baseline`: the two agree for a wall sign and only the first is true
-    // for a floating one, which would otherwise sit its claim back down in
-    // the room the name was lifted out of.
-    //
-    // And the line height is NOT multiplied by the camera. `drawSignLabels`
-    // runs under `setTransform(dpr, 0, 0, dpr, 0, 0)` - the zoom is out of
-    // the transform by then, because a plate magnified by the camera is a
-    // blur at 4x - so `signPlateBox` returns a plate a fixed fourteen pixels
-    // tall at every zoom. Stacking a fixed-height plate under another one
-    // takes a fixed offset: scaled, it left a 28px hole at close-up and
-    // overlapped the name it belongs to below 1x.
-    const subY = screenY + OFFICE_SIGN_FONT_PX + OFFICE_SIGN_PADDING_Y * 2;
-    ctx.save();
-    applySignPlateFont(ctx);
-    const subOffered = signPlateBox(ctx, subtext, screenX, subY);
-    ctx.restore();
-    // FIXED, and dropped rather than moved. The claim reads as a second line of
-    // the plate above it, so a line of air between them would read as a label
-    // for whatever it had drifted onto instead.
-    const subBox = placeOfficeLabel(
-      space,
-      {
-        left: subOffered.left,
-        right: subOffered.left + subOffered.width,
-        top: subOffered.top,
-        bottom: subOffered.top + subOffered.height,
-      },
-      OFFICE_LABEL_FIXED,
-    );
-    if (subBox === null) continue;
-    drawSignPlate(ctx, { text: subtext, screenX, screenY: subY, palette });
-  }
-}
-
-/**
- * A board is already laid out to its own width by the resolver, so truncating
- * it here would cut a reading that was chosen to fit. A NAME is different: it
- * cannot be abbreviated by rule and keeps the ellipsis it always had.
- *
- * A CIVIC SIGN IS A SUMMARY, not a name, and so belongs with the boards: its
- * widest reading is the room plus what is in it (`Infirmary · 3 of 4`), chosen
- * by `officeCivicSignText` against the same measured face this draws in. Cut
- * to twelve characters here it would come out `INFIRMARY ·…` - the
- * `BULLPEN · 9…` the ladder exists to prevent, one sign kind later.
- */
-function signPlateText(entry: OfficeSignToDraw): string {
-  if (
-    entry.sign.kind === "board" ||
-    entry.sign.kind === "hq-board" ||
-    entry.sign.kind === "civic"
-  ) {
-    return entry.text;
-  }
-  return truncateSign(entry.text, signMaxChars(entry.sign.widthTiles));
-}
 
 /**
  * What a lod-0 block is painted in. Every role resolves in both themes - a
@@ -2727,7 +2056,10 @@ export interface CommGraphOfficeCanvasProps extends CommGraphCanvasProps {
    * its canvas ends and a detail panel begins.
    */
   readonly viewPicker: ReactNode;
-  /** The agent snapshot is ready to draw; feed history may still be loading. */
+  /**
+   * The agent snapshot is ready to draw; feed history may still be loading. An
+   * office that stands is drawn without it too, once everybody has left.
+   */
   readonly ready: boolean;
   /**
    * Hands the tile a way to TAKE this canvas's pending, debounced office
@@ -2753,10 +2085,12 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
   const {
     agentIds,
     agents,
+    asOfEvents,
     canJump,
     canJumpToCreated,
     canJumpToSender,
     canOpenAgentForEvent,
+    epicAgents,
     epicId,
     events,
     initialHistoryCaughtUp,
@@ -2768,7 +2102,9 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
     onOpenAgent,
     onCameraChange,
     onRegisterFlush,
+    placedEvents,
     playing,
+    position,
     pulse,
     pulseKey,
     ready,
@@ -2862,9 +2198,9 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
   const { resolvedTheme } = useResolvedTheme();
   const themeRevision = useThemeRevision();
   const speed = useCommGraphSpeed(epicId);
-  // The cursor's capture time decides which agents read as archived AS OF the
-  // floor being shown, and what the wall clock says during replay.
-  const cursorMs = useCommGraphCursor(epicId)?.timestamp ?? null;
+  // The position's time decides which agents read as archived AS OF the floor
+  // being shown, and what the wall clock says during replay.
+  const cursorMs = position?.timestamp ?? null;
   const activityTiers = useEpicAgentActivityTiers();
   const reducedMotion = usePrefersReducedMotion();
 
@@ -2920,8 +2256,8 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
   const { eligible } = useOfficeEligibility({ intersecting });
 
   const nameById = useMemo(
-    () => new Map(agents.map((agent) => [agent.id, agent.name])),
-    [agents],
+    () => new Map(epicAgents.map((agent) => [agent.id, agent.name])),
+    [epicAgents],
   );
   useEffect(() => {
     runtime.setNameById(nameById);
@@ -2949,7 +2285,13 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
         const bot = botAppearances.get(agent.id);
         const appearance =
           bot !== undefined && sameTaskChatHost(agent.hostId, bot.hostId)
-            ? { ...base, botMascot: chatMascot(agent.id, bot.appearance) }
+            ? {
+                ...base,
+                botMascot: chatMascot(
+                  agent.id,
+                  readBotAppearance(epicId, bot.appearance),
+                ),
+              }
             : base;
         return {
           id: agent.id,
@@ -2966,7 +2308,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
           appearance,
         };
       }),
-    [agents, botAppearances],
+    [agents, botAppearances, epicId],
   );
 
   // The "!" bubble's source. Read for every agent in one store subscription
@@ -3082,51 +2424,23 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
     return counts;
   }, [agentIds, events]);
 
-  // HQ, teams and solos, computed ONCE here and handed to the plan, the boards
-  // and (in time) the directory panel, so nothing downstream can re-derive a
-  // different answer. The previous partition is what freezes a classification
-  // for an agent that was already here; it is read off the runtime rather than
-  // a ref for the reason the runtime exists - a memo may not touch a ref.
+  // HQ, teams, solos and who a message names, computed ONCE here and handed to
+  // the plan and the boards, so nothing downstream can re-derive a different
+  // answer. It comes from the messages of the picture alone, so it says the same
+  // however the cursor got there, and a message still ahead only gives whoever
+  // it names a desk to come to.
+  const benchNamedAgentIds = officeBenchNamedAgentIds();
   const partition = useMemo(
     () =>
       partitionOfficePopulation({
         agents: officeAgents,
-        statusById,
-        previous: runtime.getPartition(),
+        shownAgentIds: agentIds,
+        namedAgentIds: benchNamedAgentIds ?? commGraphNamedAgentIds(events),
+        aheadAgentIds:
+          benchNamedAgentIds ?? commGraphNamedAgentIds(placedEvents),
       }),
-    [officeAgents, runtime, statusById],
+    [agentIds, benchNamedAgentIds, events, officeAgents, placedEvents],
   );
-  useEffect(() => {
-    // NOT committed until the input is real. Whatever is committed here
-    // becomes the `previous` every later partition is frozen against, so
-    // committing a half-replayed one makes incomplete data the permanent
-    // arrival classification for this mount: a member replay turns
-    // `awaiting` keeps `hotAtArrival: false` forever, while a fresh
-    // partition of the same finished input has `true`. Gating the scene sync
-    // alone does not help - this commit happens first and poisons the input
-    // the sync later reads.
-    //
-    // THE FEED IS STILL PART OF "REAL" HERE. Drawing an explicit view no
-    // longer waits for it: an office is a drawing of the agent list, and the
-    // events only decide who among them is busy. But a CLASSIFICATION is
-    // frozen for the life of the mount, so a partition taken while the feed
-    // is behind would make "not busy yet" permanent for everyone the replay
-    // had not reached. So the office draws from the uncommitted partition -
-    // recomputed from scratch, `previous` still null, while the feed catches
-    // up - and the first one committed is the first one taken from a settled
-    // feed.
-    //
-    // THE PLAN THAT SETTLING OWES is the scene's, asked for by the
-    // `feedSettled` flag on the sync input below rather than by anything here.
-    // This comment once read "the re-plan that follows is the same population
-    // change any arrival causes", which was wrong:
-    // an arrival changes the agent set and re-plans, while settling
-    // changes only statuses, which deliberately never re-plans on its own - so
-    // the provisional floor, cold teams and quiet cubbies and all, stayed on
-    // screen for the life of the mount.
-    if (!ready || !initialHistoryCaughtUp) return;
-    runtime.setPartition(partition);
-  }, [initialHistoryCaughtUp, partition, ready, runtime]);
 
   const sceneInput = useMemo<OfficeSceneInput>(
     () => ({
@@ -3137,7 +2451,8 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
       partition,
       // A PLACEHOLDER, like `clockMs` below: the measured box is written by a
       // ResizeObserver with no render behind it, so the sync effect stamps
-      // whatever it currently is. Nothing re-plans because it changed.
+      // whatever it currently is, and the frame loop stamps it again when the
+      // tile is resized: how many desks stand empty follows the tile's size.
       viewport: EMPTY_VIEWPORT,
       pulse,
       pulseKey,
@@ -3158,21 +2473,21 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
       playing,
       reducedMotion,
       // The one input the scene reads as a TRANSITION rather than a value: it
-      // going true under a floor planned without it is what makes the scene
-      // re-plan once from the settled partition. Carried in the input so that
-      // the sync which brings the settled statuses is the same sync that
+      // going true under a floor planned without it is what makes the scene seat
+      // everybody anew, once, from the settled partition. Carried in the input
+      // so that the sync which brings the settled statuses is the same sync that
       // reports the settling.
       feedSettled: initialHistoryCaughtUp,
     }),
     [
       activityById,
       agentIds,
+      cursorMs,
       initialHistoryCaughtUp,
       officeAgents,
       partition,
       playing,
       pulse,
-      cursorMs,
       openRequestsByReceiver,
       pulseKey,
       reducedMotion,
@@ -3226,7 +2541,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
     // READY as well as eligible. Until the tile has settled which view this
     // is, there is nothing to plan FOR - and the held input above means the
     // wait costs one sync when it settles, not a replay of everything missed.
-    if (!eligible || !ready) return;
+    if (!eligible || (!ready && peekScene() === null)) return;
     const scene = ensureScene();
     if (runtime.isSuspended()) {
       runtime.setSuspended(false);
@@ -3244,7 +2559,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
     // a no-op once the loop is running, so the common ready-at-mount case, where
     // the loop's own mount-time `start` already caught the scene, pays nothing.
     runtime.requestLoopStart();
-  }, [eligible, ensureScene, ready, runtime, sceneInput]);
+  }, [eligible, ensureScene, peekScene, ready, runtime, sceneInput]);
 
   // Pressing Play is an explicit request to follow the action again. Pause
   // leaves the current choice alone; only the next false -> true transition
@@ -3605,23 +2920,34 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
       gate.invalidate();
     });
 
-    // A wall clock only has to be right to the minute, but it must not be
-    // right only at mount. Re-syncing the SAME input with a fresh `clockMs`
-    // is what advances it: `sync` is idempotent and guarded by the pulse key,
-    // so re-supplying a row replays nothing.
-    const advanceLiveClock = (scene: OfficeScene): void => {
+    // The two inputs that move with no render behind them. A wall clock only
+    // has to be right to the minute, but it must not be right only at mount,
+    // and the empty desks belong to the tile's size as it is now. Re-syncing
+    // the SAME input with a fresh `clockMs` and `viewport` is what advances
+    // them: `sync` is idempotent and guarded by the pulse key, so re-supplying
+    // a row replays nothing.
+    const advanceClockAndViewport = (scene: OfficeScene): void => {
       const input = runtime.getSceneInput();
-      if (input === null || input.cursorMs !== null) return;
+      if (input === null) return;
+      const viewport = runtime.getViewport();
+      const isResized = isNewViewport(viewport, input.viewport);
       const now = Date.now();
       const second = Math.floor(now / 1000);
-      if (second === lastClockSecond) return;
-      lastClockSecond = second;
-      const stamped = { ...input, clockMs: now };
+      const isLater = input.cursorMs === null && second !== lastClockSecond;
+      if (!isResized && !isLater) return;
+      if (isLater) lastClockSecond = second;
+      const stamped = {
+        ...input,
+        clockMs: input.cursorMs ?? now,
+        viewport: isResized ? viewport : input.viewport,
+      };
       scene.sync(stamped);
       // Stored back, not merely synced: the idle skip reads the clock off the
       // runtime to decide whether the minute turned over, and a stamp only the
       // scene knows about leaves it comparing the mount-time value forever.
       runtime.setSceneInput(stamped);
+      // A desk that comes or goes with the tile's size moves nothing.
+      if (isResized) gate.invalidate();
     };
 
     // Re-fit an unframed tile whenever the floor's size OR the tile's changes -
@@ -3836,7 +3162,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
         raf = requestAnimationFrame(step);
         return;
       }
-      advanceLiveClock(scene);
+      advanceClockAndViewport(scene);
       scene.tick(elapsed);
       // A DPR change does not resize anything in CSS pixels, so no resize
       // event is guaranteed to arrive - a browser zoom on a secondary display
@@ -4426,18 +3752,19 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
     [agentIds, agents],
   );
 
-  // The same aggregation the node graph draws its edges from. The office draws
-  // no edges, but an envelope click opens a PAIR thread, and that thread is
-  // this pair's folded history - resolved here so both modes open the identical
-  // panel on the identical rows.
-  const aggregated = useMemo(
-    () => aggregateCommGraphEdges(events, agentIds),
-    [agentIds, events],
+  // The office draws no lines, but an envelope click opens a PAIR thread, on the
+  // same rows the node graph opens it on: every held one up to the cursor.
+  const epicAgentIds = useMemo(
+    () => new Set(epicAgents.map((agent) => agent.id)),
+    [epicAgents],
   );
-  const selectedEdge =
-    selectedEdgeId === null
-      ? null
-      : (aggregated.find((edge) => edge.id === selectedEdgeId) ?? null);
+  const selectedPair = useMemo(
+    () =>
+      selectedEdgeId === null
+        ? null
+        : commGraphPairRows(asOfEvents, epicAgentIds, selectedEdgeId),
+    [asOfEvents, epicAgentIds, selectedEdgeId],
+  );
 
   // Resolved against the VISIBLE set, not every agent the epic ever had: the
   // floor is drawn as of the cursor, and finding a card's subject among agents
@@ -4513,7 +3840,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
   );
   useRegisterTileFindAdapter(findAdapter);
 
-  const openAgentById = useCommGraphOpenAgentById(agents, onOpenAgent);
+  const openAgentById = useCommGraphOpenAgentById(epicAgents, onOpenAgent);
   const closePanel = useCallback(() => setSelectedDetail(null), []);
 
   return (
@@ -4656,10 +3983,10 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
           </Button>
         </div>
       </div>
-      {selectedEdge === null ? null : (
+      {selectedPair === null ? null : (
         <CommGraphThreadPanel
-          key={selectedEdge.id}
-          edge={selectedEdge}
+          key={selectedPair.id}
+          pair={selectedPair}
           endNames={nameById}
           epicId={epicId}
           agentNames={nameById}
@@ -4677,11 +4004,10 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
       )}
       <CommGraphAgentDetailSurface
         agentId={selectedAgentId}
-        // As of the cursor, like the floor: a panel opened live and then
-        // scrubbed to before its agent existed has nothing to show for it.
-        agents={visibleAgents}
+        agents={epicAgents}
+        shownAgentIds={agentIds}
         agentNames={nameById}
-        events={events}
+        events={asOfEvents}
         epicId={epicId}
         initialHistoryCaughtUp={initialHistoryCaughtUp}
         canOpenAgentForEvent={canOpenAgentForEvent}

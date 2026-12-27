@@ -14,6 +14,7 @@ export const CONNECTOR_PROVIDER_IDS = [
   "gitlab",
   "jira",
   "webhook",
+  "traycer",
 ] as const;
 
 export const connectorProviderIdSchema = lazySchema(() =>
@@ -358,7 +359,11 @@ function countsItsBots(row: {
 /** GET /api/connector-bindings/usage. A missing install has no known count. */
 const usageInstall = lazySchema(() => {
   const identity = {
-    provider: connectorProviderIdSchema.exclude(["telegram", "webhook"]),
+    provider: connectorProviderIdSchema.exclude([
+      "telegram",
+      "webhook",
+      "traycer",
+    ]),
     installKey: identifier,
     // A new account can reuse the same direct install key. Managed GitHub
     // accounts and older replies do not carry an ownership generation.

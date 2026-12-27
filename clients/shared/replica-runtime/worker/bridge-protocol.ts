@@ -236,8 +236,12 @@ import type { ChatRecordDelta } from "../../host-transport/chat-records-stream-c
  *
  * Version 39 adds `apply-unlisted-chat-rows`. An older worker throws on the
  * unknown command, which is fatal for the runtime.
+ *
+ * Version 40 adds `fieldValues` to `main/write-command`: what a lane write's
+ * field may show with no peer's edit, for main to judge the write on. Its
+ * failed reply gains `mayHaveRun` and `attemptDidNotRun`.
  */
-export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 39;
+export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 40;
 
 /**
  * The runtime facts main's books read between settlements.
@@ -792,11 +796,11 @@ export interface LanePinEvidence {
 }
 
 /**
- * Main handed attempt `attempt` of a lane write to the transport, past every
- * check that could stop it, having heard every answer up to
+ * The transport took attempt `attempt` of a lane write to send it, past every
+ * check that could stop it, when main had heard every answer up to
  * `observedThrough`. Only an answer with a greater
- * {@link LanePinObservation.seq} was heard after that request went out. An
- * attempt main never handed over has no mark.
+ * {@link LanePinObservation.seq} was heard after that request could run. An
+ * attempt stopped wherever it waited before that has no mark.
  */
 export interface LaneDispatchMark {
   readonly commandId: string;
@@ -828,6 +832,8 @@ export interface RuntimeCommandMap {
   "apply-confirmed-chat-mutation": { readonly mutation: ConfirmedChatMutation };
   "apply-unlisted-chat-rows": { readonly change: UnlistedChatRows };
   "mark-chat-records-authoritative": Record<string, never>;
+  /** Which status cycle the list answer applied just before it was asked under. */
+  "note-chat-record-list-cycle": { readonly statusCycle: number };
   "mark-chat-records-not-authoritative": Record<string, never>;
   /**
    * `pending` is `unknown` for the same reason `projectionCounts` and the
@@ -918,6 +924,7 @@ const RUNTIME_COMMAND_COVERAGE: {
   "apply-confirmed-chat-mutation": true,
   "apply-unlisted-chat-rows": true,
   "mark-chat-records-authoritative": true,
+  "note-chat-record-list-cycle": true,
   "mark-chat-records-not-authoritative": true,
   "begin-pending-chat-creation": true,
   "carry-pending-chat-creations": true,
@@ -1737,6 +1744,14 @@ export interface MainCallMap {
       readonly intent: unknown;
       /** The queue's attempt this request is, which a lane write's mark names. */
       readonly attempt: number;
+      /**
+       * Every value a lane write's field may show with no peer's edit: the one
+       * the person started from, and those this device's earlier writes of the
+       * field may have set. `null` where the queue does not know what the
+       * person started from, and for any other write. The queue judges nothing
+       * on them: it can be behind the pin, and main holds the pin's answer.
+       */
+      readonly fieldValues: readonly (string | number | null)[] | null;
     };
     readonly response: WriteCommandOutcome;
   };
@@ -1846,7 +1861,22 @@ export type WriteCommandOutcome =
       /** For a lane write main marked, `null` for any other. */
       readonly lane: LaneReplySighting | null;
     }
-  | { readonly ok: false; readonly failure: CommandSendFailure };
+  | {
+      readonly ok: false;
+      readonly failure: CommandSendFailure;
+      /**
+       * Whether this attempt may have run at the host, or for a lane write
+       * any attempt of it. A `queued` failure says only that the write waits
+       * to go again.
+       */
+      readonly mayHaveRun?: boolean;
+      /**
+       * For a lane write, whether it waits to go again and this attempt is
+       * known not to have run: it never left, or the host answered so.
+       * `mayHaveRun` cannot say so where an earlier attempt may have run.
+       */
+      readonly attemptDidNotRun?: boolean;
+    };
 
 export type MainCallKind = keyof MainCallMap;
 
@@ -1921,7 +1951,18 @@ export const MAIN_CALL_RESPONSE_PARSERS: {
     }
     if (value.ok !== false) return null;
     const failure = parseCommandSendFailure(value.failure);
-    return failure === null ? null : { ok: false, failure };
+    return failure === null
+      ? null
+      : {
+          ok: false,
+          failure,
+          ...(typeof value.mayHaveRun === "boolean"
+            ? { mayHaveRun: value.mayHaveRun }
+            : {}),
+          ...(typeof value.attemptDidNotRun === "boolean"
+            ? { attemptDidNotRun: value.attemptDidNotRun }
+            : {}),
+        };
   },
   "main/lane-unary": (value) => {
     if (!isRecord(value)) return null;

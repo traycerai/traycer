@@ -8,22 +8,12 @@ interface HookState {
   localEntry: HostDirectoryEntry | null;
   runnerHost: Pick<IRunnerHost, "hasLocalHost"> | null;
   boundHostId: string | null;
-  /**
-   * When `true`, the mocked `useHostDirectoryEntry` throws instead of
-   * answering - standing in for the real hook's documented behaviour outside
-   * a `<HostRuntimeProvider>` (it reads `useHostDirectory()`, which throws).
-   * Exists so a test can prove `useNotificationsServingHostId` never reaches
-   * the entry hook's fallback path: flip this on, and the ID hook must still
-   * answer from `fallbackHostId` without tripping it.
-   */
-  throwOnDirectoryEntry: boolean;
 }
 
 const state = vi.hoisted<HookState>(() => ({
   localEntry: null,
   runnerHost: null,
   boundHostId: null,
-  throwOnDirectoryEntry: false,
 }));
 
 vi.mock("@/hooks/host/use-reactive-local-host-entry", () => ({
@@ -39,15 +29,19 @@ vi.mock("@/hooks/host/use-addressable-host-id", () => ({
   useAddressableHostId: (): string | null => state.boundHostId,
 }));
 
-vi.mock("@/hooks/host/use-host-directory-entry", () => ({
-  useHostDirectoryEntry: (hostId: string): HostDirectoryEntry | null => {
-    if (state.throwOnDirectoryEntry) {
-      throw new Error(
-        "useHostDirectoryEntry called outside a HostRuntimeProvider",
-      );
-    }
-    return hostId.length === 0 ? null : { ...mockLocalHostEntry, hostId };
-  },
+vi.mock("@/lib/host", () => ({
+  useHostBinding: () =>
+    state.boundHostId === null
+      ? null
+      : {
+          directory: {
+            onChange: () => ({ dispose: () => undefined }),
+            findById: (hostId: string) =>
+              hostId === state.boundHostId
+                ? { ...mockLocalHostEntry, hostId }
+                : null,
+          },
+        },
 }));
 
 import {
@@ -61,7 +55,6 @@ describe("useNotificationsServingHostEntry", () => {
     state.localEntry = null;
     state.runnerHost = null;
     state.boundHostId = null;
-    state.throwOnDirectoryEntry = false;
   });
 
   it("returns the local entry when a local host is present and the shell declares local capability", () => {
@@ -131,23 +124,21 @@ describe("useNotificationsServingHostId", () => {
     state.localEntry = null;
     state.runnerHost = null;
     state.boundHostId = null;
-    state.throwOnDirectoryEntry = false;
   });
 
-  it("does not throw outside a HostRuntimeProvider - it answers from fallbackHostId directly, never through the entry hook's directory read", () => {
-    // Relay-only shell taking the fallback, with the mocked directory read
-    // configured to throw exactly as the real `useHostDirectoryEntry` does
-    // outside a `<HostRuntimeProvider>`. If this hook composed through
-    // `useNotificationsServingHostEntry()` (which calls that directory read
-    // to resolve the fallback), this render would throw.
-    state.localEntry = null;
+  it("returns null outside a HostRuntimeProvider", () => {
     state.runnerHost = { hasLocalHost: false };
-    state.boundHostId = "host-b";
-    state.throwOnDirectoryEntry = true;
-
     const { result } = renderHook(() => useNotificationsServingHostId());
+    expect(result.current).toBeNull();
+  });
 
-    expect(result.current).toBe("host-b");
+  it("keeps the local computer in a build without a pool", () => {
+    state.localEntry = {
+      ...mockLocalHostEntry,
+      owner: { kind: "team", id: "team", name: "Team" },
+    };
+    const { result } = renderHook(() => useNotificationsServingHostId());
+    expect(result.current).toBe(mockLocalHostEntry.hostId);
   });
 
   it("agrees with useNotificationsServingHostEntry when a local host is present", () => {

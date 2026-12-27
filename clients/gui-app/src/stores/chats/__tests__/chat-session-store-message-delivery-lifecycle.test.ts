@@ -21,6 +21,13 @@
  * jsdom does NOT clear localStorage between tests in one file - every test
  * that restores or acknowledges resets it in beforeEach/afterEach.
  */
+import {
+  chatPictureScope,
+  rememberSentPictures,
+  withSentPictures,
+} from "@/lib/attachments/sent-chat-pictures";
+import { bytesToBase64 } from "@/lib/composer/image-base64";
+import { sha256Hex } from "@/lib/composer/landing-image-store";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { BUDGET_PLANE_IDS } from "@traycer-clients/shared/replica-runtime";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -331,6 +338,42 @@ function takeRestoration(
 }
 
 describe("chat-session-store messageDelivery: synchronous drop", () => {
+  it.each(["first snapshot", "change event"])(
+    "releases a picture withdrawn in the %s before any viewer mounts",
+    async (arrival) => {
+      harness = createHarness();
+      const callbacks = harness.callbacks();
+      const bytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1]);
+      const hash = await sha256Hex(bytes);
+      const content = {
+        type: "imageAttachment",
+        attrs: { id: "picture", b64content: bytesToBase64(bytes) },
+      };
+      const opening = { clientActionId: "create", messageId: "opening" };
+      rememberSentPictures(ACK_SCOPE, opening, content, undefined);
+      const delivery = withdrawnDelivery(opening.messageId, 1, {
+        restore: content,
+        restoreClaimed: false,
+      });
+      if (arrival === "first snapshot")
+        emitSnapshot(callbacks, { messageDelivery: delivery });
+      else {
+        emitSnapshot(callbacks, {});
+        emitMessageDeliveryChanged(callbacks, delivery);
+      }
+      expect(harness.handle.store.getState().messageDelivery?.state.phase).toBe(
+        "withdrawn",
+      );
+      const source = withSentPictures({
+        scopeKey: chatPictureScope(ACK_SCOPE),
+        fetch: () => Promise.reject(new Error("missing")),
+      });
+      await expect(
+        source.fetch(hash, new AbortController().signal),
+      ).rejects.toThrow("missing");
+    },
+  );
+
   it("onMessageDeliveryChanged drops every local copy of the withdrawn message in the SAME update, leaving another message's copies untouched", () => {
     harness = createHarness();
     const callbacks = harness.callbacks();

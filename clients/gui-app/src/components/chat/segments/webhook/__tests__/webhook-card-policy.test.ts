@@ -41,7 +41,12 @@ function view(
   known: WebhookKnown,
   running: boolean,
 ): WebhookCardView {
-  return webhookCardView({ stamp: stamp(changes), known, running });
+  return webhookCardView({
+    stamp: stamp(changes),
+    known,
+    running,
+    allowing: false,
+  });
 }
 
 /** The heading and the body, with what each body carries. */
@@ -104,22 +109,22 @@ function carriedOut(kind: WebhookStamp["kind"], heading: string): Row {
 
 const ROWS: ReadonlyArray<Row> = [
   open("ask", "waiting", "ask with always", ADDED),
-  open("ask", "adding", "failed without a reason", ADDED),
+  open("ask", "adding", "ask with always", ADDED),
   open("ask", "failed", "failed no connection", ADDED),
   open("ask", "dismissed", "dismissed", ADDED),
   carriedOut("ask", ADDED),
   open("no-key", "waiting", "ask", ADDED),
-  open("no-key", "adding", "failed without a reason", ADDED),
+  open("no-key", "adding", "ask", ADDED),
   open("no-key", "failed", "failed no connection", ADDED),
   open("no-key", "dismissed", "dismissed", ADDED),
   carriedOut("no-key", ADDED),
   open("added", "waiting", "ask with always", ADDED),
-  open("added", "adding", "failed without a reason", ADDED),
+  open("added", "adding", "ask with always", ADDED),
   open("added", "failed", "failed no connection", ADDED),
   open("added", "dismissed", "dismissed", ADDED),
   carriedOut("added", ADDED),
   open("shown", "waiting", "ask with always", SHOWN),
-  open("shown", "adding", "failed without a reason", SHOWN),
+  open("shown", "adding", "ask with always", SHOWN),
   open("shown", "failed", "failed no connection", SHOWN),
   open("shown", "dismissed", "dismissed", SHOWN),
   carriedOut("shown", SHOWN),
@@ -183,9 +188,25 @@ describe("webhookCardView", () => {
     });
   });
 
-  it("reads an add as under way only while its call runs", () => {
+  it.each([true, false])(
+    "says it adds only for a person's Allow, with the bot's call running: %s",
+    (running) => {
+      const adding = stamp({ state: "adding" });
+
+      expect(
+        webhookCardView({
+          stamp: adding,
+          known: UNKNOWN,
+          running,
+          allowing: true,
+        }).body,
+      ).toEqual({ kind: "adding" });
+    },
+  );
+
+  it("prepares while the bot's own call runs", () => {
     expect(view({ state: "adding" }, UNKNOWN, true).body).toEqual({
-      kind: "adding",
+      kind: "preparing",
     });
   });
 

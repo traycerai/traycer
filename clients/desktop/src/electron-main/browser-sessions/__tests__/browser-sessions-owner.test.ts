@@ -2050,11 +2050,87 @@ describe("the browser.sessions jar plane lives in main", () => {
     // slice there, so asking twice would only ask for the same work twice.
     const second = await openLiveStream(harness, registry, "window-2");
 
-    const hosts = registry.forgetLoginsOnEveryHost("user-1");
+    const hosts = registry.prepareForgetLogins("user-1")();
 
-    expect(hosts).toBe(1);
+    expect(hosts).toEqual(new Map([[OPEN_REQUEST.hostId, true]]));
     expect(first.framesOfKind("forgetLogins")).toHaveLength(1);
     expect(second.framesOfKind("forgetLogins")).toHaveLength(0);
+  });
+
+  it("keeps the original computers and rejects a reconnected main stream", async () => {
+    const first = await openLiveStream(harness, registry, "first");
+    const lost = await openLiveStreamForHost(
+      harness,
+      registry,
+      "second",
+      "gone",
+    );
+    const backup = await openLiveStream(harness, registry, "backup");
+    const send = registry.prepareForgetLogins("user-1");
+    for (const connection of [first, lost]) {
+      connection.emitStatus("reconnecting");
+      connection.emitStatus("open");
+    }
+    const later = await openLiveStreamForHost(
+      harness,
+      registry,
+      "other",
+      "later",
+    );
+    expect(send()).toEqual(
+      new Map([
+        [OPEN_REQUEST.hostId, true],
+        ["gone", null],
+      ]),
+    );
+    expect(backup.framesOfKind("forgetLogins")).toHaveLength(1);
+    for (const connection of [first, lost, later])
+      expect(connection.framesOfKind("forgetLogins")).toEqual([]);
+  });
+
+  it("keeps sending after a failed write and excludes offline computers", async () => {
+    const failed = await openLiveStreamForHost(
+      harness,
+      registry,
+      "window",
+      "host-1",
+    );
+    const dropped = await openLiveStreamForHost(
+      harness,
+      registry,
+      "window",
+      "host-2",
+    );
+    const offline = await openLiveStreamForHost(
+      harness,
+      registry,
+      "window",
+      "host-3",
+    );
+    const live = await openLiveStreamForHost(
+      harness,
+      registry,
+      "window",
+      "host-4",
+    );
+    offline.emitStatus("reconnecting");
+    vi.spyOn(failed, "sendClientFrame").mockImplementationOnce(() => {
+      throw new Error("write failed");
+    });
+    vi.spyOn(dropped, "sendClientFrame").mockImplementationOnce(() => {
+      dropped.emitStatus("reconnecting");
+    });
+
+    expect(registry.prepareForgetLogins("user-1")()).toEqual(
+      new Map([
+        ["host-1", false],
+        ["host-2", false],
+        ["host-4", true],
+      ]),
+    );
+    expect(live.framesOfKind("forgetLogins")).toHaveLength(1);
+    offline.emitStatus("open");
+    expect(offline.framesOfKind("forgetLogins")).toEqual([]);
   });
 
   it("pushes the imported jar once per host, and counts the host that acked", async () => {
@@ -3076,11 +3152,11 @@ describe("owner-level primary-profile delta carrier election", () => {
     const own = await openLiveStream(harness, registry, "window-own");
 
     harness.jar.emitDelta(delta());
-    const hosts = registry.forgetLoginsOnEveryHost("user-1");
+    const hosts = registry.prepareForgetLogins("user-1")();
 
     expect(own.framesOfKind("primaryProfileDelta")).toHaveLength(1);
     expect(other.framesOfKind("primaryProfileDelta")).toHaveLength(0);
-    expect(hosts).toBe(1);
+    expect(hosts).toEqual(new Map([[OPEN_REQUEST.hostId, true]]));
     expect(own.framesOfKind("forgetLogins")).toHaveLength(1);
     expect(other.framesOfKind("forgetLogins")).toHaveLength(0);
   });
@@ -5492,13 +5568,43 @@ describe("a personal sandbox and the saved logins", () => {
     registry.dispose();
   });
 
-  it("sends a sandbox that refuses this desktop the Forget all digest, and never the jar or a change of it", async () => {
+  it("sends Remove all on the asking account's open stream even without a sandbox owner", async () => {
+    const harness = harnessWithHosts([
+      { ...sandboxEntryOwnedBy(SANDBOX_ID, TEAM_OWNER), owner: null },
+    ]);
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    harness.userId = "user-2";
+    const other = await openStreamWithVersion(
+      harness,
+      registry,
+      "other",
+      SANDBOX_ID,
+      14,
+    );
+    harness.userId = "user-1";
+    const own = await openStreamWithVersion(
+      harness,
+      registry,
+      "own",
+      SANDBOX_ID,
+      14,
+    );
+    const before = own.sentFrames.length;
+
+    registry.prepareForgetLogins("user-1")();
+    expect(own.sentFrames.slice(before)).toEqual([
+      { kind: "forgetLogins", hasBinaryPayload: false },
+    ]);
+    expect(other.framesOfKind("forgetLogins")).toEqual([]);
+    registry.dispose();
+  });
+
+  it("sends Remove all and the digest to a personal sandbox that refuses this desktop, without sharing the jar", async () => {
     const harness = harnessWithHosts([
       sandboxEntryOwnedBy(SANDBOX_ID, PERSONAL_OWNER),
     ]);
     harness.jar.ledger = { forgetAllAt: 99, domains: [], revision: 3 };
     const { registry, session } = await openSandbox(harness);
-    expect(registry.forgetLoginsOnEveryHost("user-1")).toBe(0);
 
     session.emit(acceptanceFrame("window-1", false), null);
     await vi.waitFor(() =>
@@ -5506,7 +5612,9 @@ describe("a personal sandbox and the saved logins", () => {
         session.framesOfKind("primaryProfileForgetLedger").at(-1),
       ).toMatchObject({ forgetAllAt: 99, revision: 3 }),
     );
-    expect(registry.forgetLoginsOnEveryHost("user-1")).toBe(0);
+    expect(registry.prepareForgetLogins("user-1")()).toEqual(
+      new Map([[SANDBOX_ID, true]]),
+    );
     harness.jar.emitDelta(SIGN_IN);
     await registry.capturePrimaryProfileOnEveryHost([]);
 
@@ -5515,7 +5623,35 @@ describe("a personal sandbox and the saved logins", () => {
         (kind) => kind !== "primaryProfileForgetLedger",
       ),
     ).toEqual([]);
-    expect(session.framesOfKind("forgetLogins")).toEqual([]);
+    expect(session.framesOfKind("forgetLogins")).toHaveLength(1);
+    registry.dispose();
+  });
+
+  it("sends a sandbox that refused this desktop the removals made afterwards on the same connection", async () => {
+    const harness = harnessWithHosts([
+      sandboxEntryOwnedBy(SANDBOX_ID, PERSONAL_OWNER),
+    ]);
+    const { registry, session } = await openSandbox(harness);
+    session.emit(acceptanceFrame("window-1", false), null);
+    const before = session.framesOfKind("primaryProfileForgetLedger").length;
+
+    // Remove all, then one site signed in to again and removed by itself.
+    harness.jar.ledger = {
+      forgetAllAt: 99,
+      domains: [{ domain: "later.example", forgottenAt: 120 }],
+      revision: 3,
+    };
+    harness.jar.emitLedgerChange();
+
+    expect(
+      session.framesOfKind("primaryProfileForgetLedger").slice(before),
+    ).toEqual([
+      {
+        kind: "primaryProfileForgetLedger",
+        hasBinaryPayload: false,
+        ...harness.jar.ledger,
+      },
+    ]);
     registry.dispose();
   });
 

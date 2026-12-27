@@ -1,17 +1,16 @@
+import { CONNECTOR_ACTION, CONNECTOR_DISMISS } from "./request-look";
 import type { ReactNode } from "react";
-import { Check, X } from "lucide-react";
+import { CheckCircle2 } from "lucide-react";
+import { JIRA_APP_COPY } from "@traycer/protocol/environment/connector-jira-app";
 import { CONNECTOR_LIST_COPY } from "@traycer/protocol/environment/connector-list";
 import { proposalFindUnitId } from "./proposal-card-text";
-import { REQUEST_END_TARGET } from "./request-look";
 import type { Offer } from "./answer-offer";
 import { OfferedButton } from "./offered-button";
-import type { RenderProposalRequest } from "./request-shell";
 import {
-  SERVICE_CARD_TARGET,
-  ServiceCardActions,
-  ServiceCardFrame,
-  ServiceCardHead,
-} from "./service-card";
+  ProposalRequestShell,
+  type RenderProposalRequest,
+} from "./request-shell";
+import { ServiceCardFrame, ConnectorIdentity } from "./service-card";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
@@ -48,6 +47,8 @@ interface ConnectorProposalCardProps {
   readonly connectedBy?: string | null | undefined;
   /** The proposal is to connect it again, so that bots can add notes. */
   readonly forNotes?: boolean | undefined;
+  /** Bots are in the service by themselves, so this connects its tools alone. */
+  readonly toolsAlone?: boolean | undefined;
   readonly connected: boolean;
   readonly dismissed: boolean;
   /** Whether there is something to connect, which its reads may still say. */
@@ -82,13 +83,24 @@ function ConnectorCardTitle(props: ConnectorProposalCardProps): ReactNode {
       </>
     );
   if (!props.environmentLabel) return name;
+  if (props.toolsAlone === true && !props.reconnect)
+    return (
+      <>
+        {JIRA_APP_COPY.connectTools} for {name}
+      </>
+    );
   return props.forNotes === true ? (
     <>
       {COPY.connect} {name} again to add notes
     </>
   ) : (
     <>
-      {connectVerb(props)} {name} to {props.environmentLabel}
+      <span className="sr-only">{connectVerb(props)} </span>
+      {name}
+      <span className="sr-only"> to </span>
+      <span className="block text-ui-sm font-normal text-muted-foreground">
+        {props.environmentLabel}
+      </span>
     </>
   );
 }
@@ -100,30 +112,39 @@ function connectedLine(props: ConnectorProposalCardProps): string {
   );
 }
 
+function ConnectorHeading(props: ConnectorProposalCardProps): ReactNode {
+  const { readOnly, connected } = props;
+  const focused = props.renderRequest !== undefined;
+  return (
+    <ConnectorIdentity
+      name={props.place?.service ?? props.name}
+      catalogueId={props.catalogueId}
+    >
+      {props.place && !readOnly ? (
+        <span className="block font-semibold">{props.place.service}</span>
+      ) : null}
+      <span
+        data-testid={focused ? "connector-proposal" : undefined}
+        className={cn(
+          "wrap-anywhere",
+          props.place ? "text-muted-foreground" : "text-ui font-semibold",
+        )}
+      >
+        <ConnectorCardTitle {...props} />
+      </span>
+      {connected ? <ConnectorDone {...props} /> : null}
+    </ConnectorIdentity>
+  );
+}
+
 export function ConnectorProposalCard(
   props: ConnectorProposalCardProps,
 ): ReactNode {
   if (props.dismissed) return null;
   const { readOnly, connected } = props;
-  const focused = props.renderRequest !== undefined;
   const done = props.place === undefined ? COPY.connected : COPY.added;
-  const content = (
-    <>
-      <ServiceCardHead
-        name={props.place?.service ?? props.name}
-        catalogueId={props.catalogueId}
-      >
-        <span
-          data-testid={focused ? "connector-proposal" : undefined}
-          className="font-medium wrap-anywhere"
-        >
-          <ConnectorCardTitle {...props} />
-        </span>
-      </ServiceCardHead>
-      {connected ? <ConnectorDone {...props} /> : null}
-      {readOnly ? null : props.standing}
-    </>
-  );
+  const content = <ConnectorHeading {...props} />;
+  const setup = readOnly ? null : props.standing;
   const actions =
     props.waiting || connected || readOnly ? null : (
       <ConnectorActions {...props} />
@@ -134,7 +155,8 @@ export function ConnectorProposalCard(
       readOnly,
       subject: props.name,
       verdict: connected ? done : null,
-      body: <div className="flex min-w-0 flex-col gap-3.5">{content}</div>,
+      body: content,
+      setup,
       footer: actions,
     });
   }
@@ -143,9 +165,14 @@ export function ConnectorProposalCard(
       data-testid="connector-proposal"
       className="@container w-full min-w-0 text-ui-sm"
     >
-      <ServiceCardFrame>
+      <ServiceCardFrame
+        label="Proposed connector"
+        needsAnswer={!readOnly && !connected}
+        settled={connected}
+        actions={actions}
+        details={setup}
+      >
         {content}
-        {actions}
       </ServiceCardFrame>
     </div>
   );
@@ -154,32 +181,41 @@ export function ConnectorProposalCard(
 /** Says that nothing is left to do, and which workspace it is. */
 function ConnectorDone(props: ConnectorProposalCardProps): ReactNode {
   return (
-    <ServiceCardActions>
-      <span
-        role="status"
-        className="flex min-w-0 items-center gap-2 wrap-anywhere text-success-foreground"
-      >
-        <Check className="size-3.5 shrink-0" aria-hidden />
-        {props.place === undefined ? connectedLine(props) : COPY.added}
-      </span>
-    </ServiceCardActions>
+    <span
+      role="status"
+      className="flex min-w-0 items-center gap-2 wrap-anywhere text-success-foreground"
+    >
+      <CheckCircle2 className="size-3.5 shrink-0" aria-hidden />
+      {props.place === undefined ? connectedLine(props) : COPY.added}
+    </span>
   );
 }
 
-/** A bot's conversation keeps one line of a proposal the person dismissed. */
+/** Keep the original request available in both transcript views. */
 export function DismissedConnectorProposal(props: {
   readonly blockId: string;
   readonly kind: "Connector" | "Telegram";
+  readonly reopen: ReactNode;
   /** Null for a service that isn't known here, which has no line. */
   readonly name: string | null;
   readonly renderRequest: RenderProposalRequest | undefined;
 }): ReactNode {
-  if (props.renderRequest === undefined || props.name === null) return null;
-  return props.renderRequest({
+  if (props.name === null) return null;
+  const render: RenderProposalRequest =
+    props.renderRequest ??
+    ((request) => (
+      <ProposalRequestShell
+        blockId={props.blockId}
+        request={request}
+        askedAt={null}
+      />
+    ));
+  return render({
     kind: props.kind,
     readOnly: true,
     subject: props.name,
     verdict: "Dismissed",
+    link: props.reopen,
     body: (
       <span
         data-testid="connector-proposal"
@@ -196,13 +232,15 @@ function ConnectorActions(props: ConnectorProposalCardProps): ReactNode {
   const { connectOffer, showDismiss } = props;
   if (!showDismiss && connectOffer !== "ready") return null;
   return (
-    <ServiceCardActions>
+    <>
       {showDismiss ? (
         <Button
           type="button"
           variant="ghost"
           size="sm"
-          className={SERVICE_CARD_TARGET}
+          className={
+            connectOffer === "gone" ? CONNECTOR_ACTION : CONNECTOR_DISMISS
+          }
           disabled={props.dismissDisabled}
           onClick={props.onDismiss}
         >
@@ -213,7 +251,7 @@ function ConnectorActions(props: ConnectorProposalCardProps): ReactNode {
       <OfferedButton
         offer={connectOffer}
         size="sm"
-        className={cn(SERVICE_CARD_TARGET, "min-w-24")}
+        className={cn(CONNECTOR_ACTION, "min-w-24 @max-3xs:min-w-0")}
         disabled={props.connectDisabled}
         onClick={(event) => {
           props.onConnect(event.currentTarget);
@@ -221,31 +259,6 @@ function ConnectorActions(props: ConnectorProposalCardProps): ReactNode {
       >
         {connectVerb(props)}
       </OfferedButton>
-    </ServiceCardActions>
-  );
-}
-
-/** `focused`: the card is a request in the bot's conversation. */
-export function ProposalDismissButton(props: {
-  readonly focused: boolean;
-  readonly disabled: boolean;
-  readonly onDismiss: () => void;
-}) {
-  const { focused, disabled } = props;
-  return (
-    <Button
-      type="button"
-      variant={focused ? "ghost" : "muted"}
-      className={focused ? REQUEST_END_TARGET : undefined}
-      size={focused ? "sm" : "icon-sm"}
-      aria-label={COPY.dismiss}
-      disabled={disabled}
-      onClick={() => {
-        if (disabled) return;
-        props.onDismiss();
-      }}
-    >
-      {focused ? COPY.dismiss : <X aria-hidden="true" />}
-    </Button>
+    </>
   );
 }

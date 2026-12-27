@@ -1,15 +1,16 @@
 import type { QueryState } from "@tanstack/react-query";
 import { collapseToSingleLine } from "@/lib/text/format-single-line";
 import {
+  skillSettingOf,
   type Author,
   type DeletedSkill,
   type ListedSkill,
   type ListedSkillSource,
-  type SkillInUse,
   type SkillList,
-  type SkillMode,
   type SkillOwner,
   type SkillPlace,
+  type SkillSetting,
+  type SkillWithCopy,
   type TraycerSkill,
   type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
@@ -20,26 +21,16 @@ import type { OpenOverList } from "./skill-open-selection";
 export type SkillListsStatus = "reading" | "ready" | "failed";
 
 /**
- * A skill under Deleted: `restore`, the version Restore brings back, null
- * where Restore is not offered; `waiting`, a change waits on it.
+ * A deleted skill: `restore`, the version Restore brings back, null where
+ * Restore is not offered; `admin`, the person decides on the environment's
+ * skills, which restoring one is, null until the list has said so; `waiting`, a
+ * change waits on it.
  */
 export interface DeletedRow {
   readonly skill: DeletedSkill;
   readonly restore: string | null;
+  readonly admin: boolean | null;
   readonly waiting: boolean;
-}
-
-/** One of Traycer's skills under Deleted: who removed it here (null for an account that is gone) and when, or `at` null for one that arrived off. */
-export interface RemovedTraycerSkill {
-  readonly name: string;
-  readonly by: string | null;
-  readonly at: number | null;
-}
-
-export interface DeletedSkillsView {
-  readonly rows: readonly DeletedRow[] | undefined;
-  readonly traycerSkills: readonly RemovedTraycerSkill[];
-  readonly failed: boolean;
 }
 
 /** Reconcile the two reads once for the Deleted rows, their count and what a decided review does next. */
@@ -51,7 +42,8 @@ export function skillListsForActions(
   readonly status: SkillListsStatus;
   /** Deleted has a current answer: what is under it, or that this person may not read it. */
   readonly deletedRead: boolean;
-  readonly deletedView: DeletedSkillsView;
+  /** Undefined until read, and where this person may not. */
+  readonly deletedRows: readonly DeletedRow[] | undefined;
 } {
   const listData = list?.data;
   const deletedData = deleted?.data;
@@ -59,7 +51,7 @@ export function skillListsForActions(
     return {
       status: "failed",
       deletedRead: true,
-      deletedView: { rows: undefined, traycerSkills: [], failed: true },
+      deletedRows: undefined,
     };
 
   const knownSkills = new Map(
@@ -73,22 +65,17 @@ export function skillListsForActions(
     );
   });
   const listFailed = list?.status === "error";
-  const deletedFailed = deleted?.status === "error";
   return {
     status: skillListsStatus(currentSkillRead(list), listFailed),
     deletedRead: currentSkillRead(deleted),
-    deletedView: {
-      failed: deletedFailed || (removedHere !== undefined && listFailed),
-      rows: removedHere?.map((skill) => ({
-        skill,
-        restore: skill.restore,
-        waiting: (knownSkills.get(skill.skillId)?.waiting.length ?? 0) > 0,
-      })),
-      traycerSkills:
-        listData?.traycerSkills.flatMap(({ name, off }) =>
-          off === null ? [] : [{ name, ...off }],
-        ) ?? [],
-    },
+    deletedRows: removedHere?.map((skill) => ({
+      skill,
+      restore: skill.restore,
+      // An admin has to be able to restore while the list can't be read. The
+      // store refuses anybody else.
+      admin: listData?.reviewer ?? (listFailed ? true : null),
+      waiting: (knownSkills.get(skill.skillId)?.waiting.length ?? 0) > 0,
+    })),
   };
 }
 
@@ -107,19 +94,20 @@ function currentSkillRead(read: QueryState | undefined): boolean {
   );
 }
 
-/** One row of the list: a skill with a copy in use here, or one of Traycer's skills (`skill` null) that is on here. */
+/** One row of the list: a skill with a copy in use here, or one of Traycer's skills (`skill` null). */
 export interface ListRow {
   readonly key: string;
-  readonly skill: ListedSkill | null;
+  readonly skill: SkillWithCopy | null;
   readonly name: string;
   /** The description as one line: what the row draws and what search matches. */
   readonly descriptionLine: string;
-  readonly places: SkillInUse["places"];
+  readonly places: readonly ListPlace[];
   readonly owner: SkillOwner;
   /** The repository it was imported from, pinned ones included, or null. */
   readonly source: ListedSkillSource | null;
-  /** Null for Traycer's skills, which only follow Traycer. */
-  readonly mode: SkillMode | null;
+  readonly setting: SkillSetting;
+  /** Null while agents use it. `by` turned it off, which only Traycer's skills say here. */
+  readonly off: { readonly by: string | null } | null;
   readonly waiting: readonly WaitingChange[];
   /** Who made the text in use, and when; null for Traycer's. */
   readonly lastChange: {
@@ -136,39 +124,51 @@ export interface ListRow {
 }
 
 /** Where every one of Traycer's skills applies: they are never narrowed. */
-const WHOLE_ENVIRONMENT: SkillInUse["places"] = [{ kind: "all_environments" }];
+export const WHOLE_ENVIRONMENT: readonly ListPlace[] = [
+  { kind: "all_environments" },
+];
 
-/** Every row of the environment's list: its skills with a copy in use, and Traycer's skills that are on. */
+/** Every row of the environment's list: its skills with a copy in use, and Traycer's skills, also those that are off. */
 export function listRows(
   environment: SkillsPickEnvironment,
   list: SkillList,
 ): readonly ListRow[] {
   const owner = environmentOwner(environment);
   return [
-    ...list.skills.flatMap((skill) =>
-      skill.inUse === null ? [] : [rowInUse(skill, skill.inUse, list.skills)],
-    ),
-    ...list.traycerSkills.flatMap((skill) =>
-      skill.off === null ? [traycerRow(skill, owner)] : [],
-    ),
+    ...list.skills
+      .filter(hasCopy)
+      .map((skill) =>
+        rowInUse(
+          skill,
+          list.skills,
+          environment.personal ? skill.owner : owner,
+        ),
+      ),
+    ...list.traycerSkills.map((skill) => traycerRow(skill, owner)),
   ];
 }
 
+function hasCopy(skill: ListedSkill): skill is SkillWithCopy {
+  return skill.inUse !== null;
+}
+
 function rowInUse(
-  skill: ListedSkill,
-  inUse: SkillInUse,
+  skill: SkillWithCopy,
   skills: readonly ListedSkill[],
+  team: SkillOwner,
 ): ListRow {
+  const { inUse } = skill;
   return {
     key: skill.skillId,
     skill,
     name: inUse.name,
     descriptionLine:
       inUse.description === null ? "" : collapseToSingleLine(inUse.description),
-    places: inUse.places,
+    places: listPlaces(inUse.places, team),
     owner: skill.owner,
     source: skill.source,
-    mode: skill.mode,
+    setting: skillSettingOf(skill),
+    off: inUse.on ? null : { by: null },
     waiting: skill.waiting,
     lastChange: { by: inUse.by, at: inUse.changedAt },
     notInUse: notInUse(skill, skills),
@@ -187,16 +187,23 @@ function notInUse(
   };
 }
 
+/** They have names and no ids. */
+export function traycerRowKey(name: string): string {
+  return `traycer:${name}`;
+}
+
 function traycerRow(skill: TraycerSkill, owner: SkillOwner): ListRow {
   return {
-    key: `traycer:${skill.name}`,
+    key: traycerRowKey(skill.name),
     skill: null,
     name: skill.name,
     descriptionLine: collapseToSingleLine(skill.description),
     places: WHOLE_ENVIRONMENT,
     owner,
     source: null,
-    mode: null,
+    // The app brings its new texts, and nobody sets another mode.
+    setting: "auto_update",
+    off: skill.off,
     waiting: [],
     lastChange: null,
     notInUse: null,
@@ -218,7 +225,34 @@ export function sourceKey(
   if (row.skill === null) return TRAYCER_SOURCE;
   if (!ownedHere(environment, row.owner))
     return `team:${row.owner.environmentId ?? ""}`;
-  return row.source === null ? "here" : `repository:${row.source.label}`;
+  return row.source === null
+    ? "here"
+    : `repository:${sourceRepositoryName(row.source)}`;
+}
+
+/** The repository a skill comes from, with its folder where only that is followed or imported from: two of one repository are two sources. */
+export function sourceRepositoryName({
+  label,
+  subpath,
+}: ListedSkillSource): string {
+  return subpath === "" ? label : `${label}/${subpath}`;
+}
+
+/**
+ * A place as a list shows it. Personal lists the skills of several teams, so
+ * one that everyone gets says of which team.
+ */
+export type ListPlace =
+  | Exclude<SkillPlace, { readonly kind: "all_users" }>
+  | { readonly kind: "all_users"; readonly team: SkillOwner };
+
+export function listPlaces(
+  places: readonly SkillPlace[],
+  team: SkillOwner,
+): readonly ListPlace[] {
+  return places.map((place) =>
+    place.kind === "all_users" ? { ...place, team } : place,
+  );
 }
 
 /** Who gets a skill, a key for each of its places. */
@@ -230,10 +264,10 @@ export function whoKeys(row: ListRow): readonly string[] {
  * The tasks this person cannot open share one key, and so do such bots of one
  * task: nothing tells them apart on screen.
  */
-export function placeKey(place: SkillPlace): string {
+export function placeKey(place: ListPlace): string {
   switch (place.kind) {
     case "all_users":
-      return "everywhere";
+      return `everyone:${place.team.environmentId ?? ""}`;
     case "environment":
     case "all_environments":
       return "environment";
@@ -250,7 +284,10 @@ function taskKey(taskId: string | null, name: string | null): string {
   return `task:${name === null || taskId === null ? "" : taskId}`;
 }
 
-function environmentOwner(environment: SkillsPickEnvironment): SkillOwner {
+/** Whose the environment's own skills are. */
+export function environmentOwner(
+  environment: SkillsPickEnvironment,
+): SkillOwner {
   return environment.personal
     ? { kind: "user", name: null, environmentId: environment.environmentId }
     : {
@@ -302,15 +339,13 @@ export interface WaitingRow {
   /** One-line description for the row. */
   readonly descriptionLine: string;
   /** Where the skill or waiting change applies here, for the reach chip. */
-  readonly places: readonly SkillPlace[];
-  /** Earliest waiting timestamp across `changes`, used for longest-waiting-first order. */
-  readonly oldestAt: number;
-  /** Newest waiting timestamp across `changes`, shown as the row's age. */
+  readonly places: readonly ListPlace[];
+  /** Newest waiting timestamp across `changes`: the row's age, and its place. */
   readonly latestAt: number;
 }
 
 /**
- * Needs approval, one row per skill, longest waiting first: every skill of the
+ * Needs approval, one row per skill, the newest change first: every skill of the
  * environment with a change waiting, also a new one and a removed one whose
  * restore waits. A team's skill in Personal is that team's to decide.
  */
@@ -329,8 +364,10 @@ export function waitingRows(
           skill,
           changes,
           descriptionLine: waitingRowDescription(skill, changes),
-          places: waitingRowPlaces(skill, changes),
-          oldestAt: Math.min(...changes.map((change) => change.at)),
+          places: listPlaces(
+            waitingRowPlaces(skill, changes),
+            environmentOwner(environment),
+          ),
           latestAt: first.at,
         },
       ];
@@ -371,14 +408,14 @@ function waitingRowPlaces(
 }
 
 /**
- * Needs approval's order: the longest waiting skill first, tie-broken by skill
- * id, so each skill has one place a review steps from, also once it leaves.
+ * Needs approval's order: the skill with the newest change first, tie-broken by
+ * skill id, so each has one place a review steps from, also once it leaves.
  */
 export function waitingRowOrder(
-  a: Pick<WaitingRow, "skill" | "oldestAt">,
-  b: Pick<WaitingRow, "skill" | "oldestAt">,
+  a: Pick<WaitingRow, "skill" | "latestAt">,
+  b: Pick<WaitingRow, "skill" | "latestAt">,
 ): number {
-  if (a.oldestAt !== b.oldestAt) return a.oldestAt - b.oldestAt;
+  if (a.latestAt !== b.latestAt) return b.latestAt - a.latestAt;
   if (a.skill.skillId !== b.skill.skillId)
     return a.skill.skillId < b.skill.skillId ? -1 : 1;
   return 0;

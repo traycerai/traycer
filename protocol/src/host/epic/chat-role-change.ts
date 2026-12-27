@@ -43,27 +43,37 @@ export const CHAT_ROLE_CHANGE_REASONS = [
   "connections-not-checked",
   /** It holds a conversation from another service; `connections` names it. */
   "outside-conversation",
-  /** The chat, one that would change with it, or the chosen bot has no role yet. */
+  /**
+   * The chat, one that would change with it, the chosen bot or the parent
+   * thread has no role yet.
+   */
   "not-updated",
   /** The task's chats are being given their roles now. */
   "update-running",
   "bot-archived",
   "bot-deleted",
   "bot-on-another-computer",
-  /** The chosen chat is a worker or a thread. */
+  /**
+   * The chosen bot is a worker or a thread, or the parent named for a thread
+   * is neither that bot nor a thread of it.
+   */
   "not-a-bot",
   /**
-   * The chosen bot stands below a picked chat: no chat may become its own
-   * parent, directly or through others. Stops the whole request.
+   * The chosen bot or parent thread stands below a picked chat: no chat may
+   * become its own parent, directly or through others. Stops the whole
+   * request.
    */
   "under-itself",
   /** The assistant's task keeps its chats as they are. */
   "assistant",
-  /** The mark no longer fits, or a chat was changed after the change to undo. */
+  /**
+   * The mark no longer fits, the host can no longer vouch for it, or a chat
+   * was changed after the change to undo.
+   */
   "changed-since-asked",
   /**
-   * The chosen bot is itself picked, or one picked chat's change would also
-   * write another picked chat. Stops the whole request.
+   * The chosen bot or parent thread is itself picked, or one picked chat's
+   * change would also write another picked chat. Stops the whole request.
    */
   "picked-together",
   /**
@@ -71,7 +81,10 @@ export const CHAT_ROLE_CHANGE_REASONS = [
    * the whole request.
    */
   "too-many",
-  /** A thread can become a bot, or a worker or thread of its own bot only. */
+  /**
+   * A thread can become a bot, a worker of its own bot, or a thread elsewhere
+   * in its own bot: right under the bot or under another thread of it.
+   */
   "thread-stays-in-bot",
   /** This host cannot make this change. */
   "unsupported",
@@ -80,12 +93,20 @@ export const CHAT_ROLE_CHANGE_REASONS = [
 ] as const;
 export type ChatRoleChangeReason = (typeof CHAT_ROLE_CHANGE_REASONS)[number];
 
-/** What a chat should become. `botChatId` is the bot it goes to. */
+/**
+ * What a chat should become. `botChatId` is the bot it goes to. A thread also
+ * names `parentChatId`, the chat it sits directly under: the bot itself, so
+ * equal to `botChatId`, or a thread of that bot.
+ */
 export const chatRolePlaceSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("bot") }),
     z.object({ kind: z.literal("agent"), botChatId: z.string().min(1) }),
-    z.object({ kind: z.literal("thread"), botChatId: z.string().min(1) }),
+    z.object({
+      kind: z.literal("thread"),
+      botChatId: z.string().min(1),
+      parentChatId: z.string().min(1),
+    }),
   ]),
 );
 export type ChatRolePlace = z.infer<typeof chatRolePlaceSchema>;
@@ -117,10 +138,11 @@ const pickedChatsShape = {
 /**
  * Stands for all an answer was based on: the person who asked, the host, this
  * very task (not a later one under its id), the place asked for, and each
- * picked chat, the chosen bot and every chat the change would write, with its
- * owner and the revision of its place. Not the place itself: a chat that left
- * and came back no longer fits. What the request itself has written does not
- * count against it. Only the host that made it reads it.
+ * picked chat, the chosen bot, the parent thread and every chat the change
+ * would write, with its owner and the revision of its place. Not the place
+ * itself: a chat that left and came back no longer fits. What the request
+ * itself has written does not count against it. Only the host that made it
+ * reads it.
  */
 const markSchema = lazySchema(() => z.string().min(1).max(256));
 
@@ -209,7 +231,8 @@ export const previewChatRoleChangeResponseSchema = lazySchema(() =>
       /**
        * The two roles say it all: `agent` to `agent` is a worker going to
        * another bot, a `bot` or an `agent` can become a thread of any bot, and
-       * a `thread` can become a worker or a thread of its own bot only.
+       * a `thread` can become a worker or a thread of its own bot only. A
+       * change to `thread` holds for every parent: the bot or a thread of it.
        */
       changes: z.array(z.object({ from: chatKindSchema, to: chatKindSchema })),
       undo: z.boolean(),
@@ -260,18 +283,18 @@ export type PreviewChatRoleChangeResponse = z.infer<
 
 /**
  * `requestId` is made once per press and sent again unchanged until its answer
- * arrives; only then may a client make a new one for the same chats. The host
- * keeps each request's results through a restart. It answers an id it knows,
- * from the same person and for the same task, with those results, writing only
- * what that request had left to do, and refuses the id with any other content.
- * It settles an earlier request whose result it does not know before it takes
- * a new id for the same chats.
+ * arrives; only then may a client make a new one for the same chats. A host
+ * need not keep every request's results through a restart. When a request is
+ * sent again, a chat it already changed answers `changed` again. Anything else
+ * is judged again against the chats' places now, and is refused with
+ * `changed-since-asked` when the host can no longer vouch for the `mark`.
  *
  * An `undo` puts back the places its change wrote, not approvals that ended or
  * sharing that became narrower. It is stopped as a whole once what its undo id
  * stands for no longer holds, and while any of its chats is busy; after the
  * latter it can be tried again. The id is used up when everything is back: the
- * same request id still gets its results, a new one gets `undo-over`.
+ * same request id answers `changed` again, a new one gets `undo-over`. An undo
+ * the host lost in a restart gets `undo-over` too.
  */
 export const changeChatRoleRequestSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
@@ -334,7 +357,7 @@ export const changeChatRoleResponseSchema = lazySchema(() =>
       /**
        * Takes back all that `changed` here, until `until` (epoch
        * milliseconds). `null` when nothing is known to be changed, this was an
-       * undo, or the host has no undo.
+       * undo, or the host has no undo for it, such as after a restart.
        */
       undo: z
         .object({ undoId: undoIdSchema, until: z.number().int().nonnegative() })

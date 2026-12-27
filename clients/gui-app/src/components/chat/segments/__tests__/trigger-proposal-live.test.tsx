@@ -1,3 +1,6 @@
+import type { ChatTriggerProposalRequest } from "@traycer/protocol/host/chat/trigger-proposal";
+import { coolAllEpics } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { withTriggerTask } from "./trigger-task-fixture";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import {
@@ -38,6 +41,7 @@ import type {
 import type { GithubConnectorAccount } from "@traycer/protocol/environment/connector-installs";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import type { TriggerProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
+import { TRAYCER_EVENTS } from "@/components/task-bots/bot-triggers/__tests__/traycer-trigger-test-support";
 import { ChatViewerContext } from "@/components/chat/chat-status-capabilities";
 import { mentionsAnswer } from "@/components/chat/segments/__tests__/connector-right-fixture";
 import { TriggerProposalLive } from "@/components/chat/segments/trigger-proposal-live";
@@ -81,7 +85,7 @@ const state = vi.hoisted(() => ({
   invalidationGate: null as Promise<void> | null,
   invalidationCalls: 0,
   invalidationSettled: 0,
-  descriptorProvider: "sentry" as "sentry" | "github" | "gitlab",
+  descriptorProvider: "sentry" as "sentry" | "github" | "gitlab" | "traycer",
   descriptorFailure: false,
   failNextGithub: false,
   failedServices: [] as ConnectorTriggerDescriptor["provider"][],
@@ -98,13 +102,17 @@ const state = vi.hoisted(() => ({
   mentionsHold: null as Promise<void> | null,
   standingWriteFailure: false,
   dismissed: false,
+  proposalVersion: { major: 1, minor: 2 } as {
+    major: number;
+    minor: number;
+  } | null,
   /** Set for a person without the connector right. */
   noConnectorRight: false,
   placementFailed: false,
   mentionsFailure: false,
   requests: [] as BotConnectorSettingsRequest[],
   allowWrites: [] as unknown[],
-  dismissRequests: [] as unknown[],
+  dismissRequests: [] as ChatTriggerProposalRequest[],
   viewer: null as {
     readonly client: BotConnectorSettingsClient;
     readonly userId: string;
@@ -147,6 +155,7 @@ vi.mock(
 );
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
   useHostSupportsMethod: () => true,
+  useHostMethodSchemaVersion: () => state.proposalVersion,
 }));
 vi.mock("@/hooks/host/use-host-query", () => ({
   useHostMutation: () => ({
@@ -155,12 +164,12 @@ vi.mock("@/hooks/host/use-host-query", () => ({
     data: state.dismissed
       ? { kind: "proposal", proposal: { dismissed: true } }
       : undefined,
-    mutateAsync: (request: unknown) => {
+    mutateAsync: (request: ChatTriggerProposalRequest) => {
       state.dismissRequests.push(request);
-      state.dismissed = true;
+      state.dismissed = request.action !== "reopen";
       return Promise.resolve({
         kind: "proposal",
-        proposal: { dismissed: true },
+        proposal: { dismissed: state.dismissed },
       });
     },
   }),
@@ -291,7 +300,7 @@ const GITHUB_PROPOSAL: TriggerProposalStamp = {
 
 function descriptors(
   installKeys: readonly string[],
-  provider: "sentry" | "github" | "gitlab",
+  provider: "sentry" | "github" | "gitlab" | "traycer",
 ): ConnectorTriggerDescriptors {
   const entry: Pick<ConnectorTriggerDescriptor, "provider" | "bindingSchema"> =
     {
@@ -303,6 +312,7 @@ function descriptors(
         },
         github: { scopeKinds: ["repo"], triggers: [GITHUB_EVENT] },
         gitlab: { scopeKinds: ["project", "all"], triggers: [GITLAB_EVENT] },
+        traycer: TRAYCER_EVENTS,
       }[provider],
     };
   return {
@@ -473,13 +483,14 @@ function mountForBlock(
   blockId: string,
   bot: ConnectorBotKey | null,
 ) {
+  let shownProposal = proposal;
   const client = new QueryClient({
     defaultOptions: {
       queries: { retry: false, retryDelay: 0 },
       mutations: { retry: false },
     },
   });
-  const tree = (
+  const tree = () => (
     <QueryClientProvider client={client}>
       <ChatViewerContext value={options.viewer ?? false}>
         <TriggerProposalProvider
@@ -490,12 +501,19 @@ function mountForBlock(
           canWrite={options.canEdit}
           canDismissConnect={options.canEdit}
         >
-          <TriggerProposalLive blockId={blockId} proposal={proposal} />
+          <TriggerProposalLive blockId={blockId} proposal={shownProposal} />
         </TriggerProposalProvider>
       </ChatViewerContext>
     </QueryClientProvider>
   );
-  return Object.assign(render(tree), { queryClient: client });
+  const rendered = render(tree(), { wrapper: withTriggerTask(BOT) });
+  return Object.assign(rendered, {
+    queryClient: client,
+    updateProposal(next: TriggerProposalStamp): void {
+      shownProposal = next;
+      rendered.rerender(tree());
+    },
+  });
 }
 
 /** An answer once it can be pressed: until then it waits in its place. */
@@ -552,6 +570,7 @@ beforeEach(() => {
   state.mentionsHold = null;
   state.standingWriteFailure = false;
   state.dismissed = false;
+  state.proposalVersion = { major: 1, minor: 2 };
   state.noConnectorRight = false;
   state.placementFailed = false;
   state.mentionsFailure = false;
@@ -579,6 +598,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  coolAllEpics();
   closeBotSettings();
 });
 
@@ -716,6 +736,7 @@ describe("TriggerProposalLive", () => {
           </ChatViewerContext>
         </ChatExpansionTestProviders>
       </QueryClientProvider>,
+      { wrapper: withTriggerTask(BOT) },
     );
   }
 
@@ -770,6 +791,14 @@ describe("TriggerProposalLive", () => {
     expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
     expect(state.dismissRequests).toHaveLength(0);
     fireEvent.click(dismiss);
+    await waitFor(() => expect(state.dismissRequests).toHaveLength(1));
+    cleanup();
+    mountFocusedAssistant({
+      proposal: { ...PROPOSAL, dismissed: true },
+      canEdit: true,
+      viewer: false,
+      bot: BOT,
+    });
     await screen.findByText("Dismissed");
     expect(state.dismissRequests).toEqual([
       {
@@ -778,6 +807,56 @@ describe("TriggerProposalLive", () => {
         blockId: BLOCK_ID,
         action: "dismiss",
       },
+    ]);
+  });
+
+  it("reopens the same dismissed trigger on 1.2 and hides Ask again on 1.1", async () => {
+    const mounted = mount(PROPOSAL, { canEdit: true });
+    fireEvent.click(await screen.findByRole("button", { name: "Not now" }));
+    await waitFor(() => expect(state.dismissRequests).toHaveLength(1));
+    mounted.updateProposal({ ...PROPOSAL, dismissed: true });
+    await screen.findByText("Dismissed");
+
+    fireEvent.click(screen.getByRole("button", { name: "Ask again" }));
+    await waitFor(() => expect(state.dismissRequests).toHaveLength(2));
+    expect(screen.getByText("Dismissed")).toBeTruthy();
+    expect(state.dismissRequests).toEqual([
+      {
+        epicId: BOT.taskId,
+        chatId: BOT.botChatId,
+        blockId: BLOCK_ID,
+        action: "dismiss",
+      },
+      {
+        epicId: BOT.taskId,
+        chatId: BOT.botChatId,
+        blockId: BLOCK_ID,
+        action: "reopen",
+      },
+    ]);
+    mounted.updateProposal(PROPOSAL);
+    expect(await screen.findByRole("button", { name: "Not now" })).toBeTruthy();
+
+    cleanup();
+    state.proposalVersion = { major: 1, minor: 1 };
+    mount({ ...PROPOSAL, dismissed: true }, { canEdit: true });
+    expect(screen.getByText("Dismissed")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Ask again" })).toBeNull();
+  });
+
+  it("enables Not now again when a newer open snapshot follows a settled dismissal", async () => {
+    const mounted = mount(PROPOSAL, { canEdit: true });
+    fireEvent.click(await pressable("Not now"));
+    await waitFor(() => expect(state.dismissRequests).toHaveLength(1));
+    await waitFor(() => expect(mounted.queryClient.isMutating()).toBe(0));
+    mounted.updateProposal(PROPOSAL);
+
+    const dismiss = await pressable("Not now");
+    fireEvent.click(dismiss);
+    await waitFor(() => expect(state.dismissRequests).toHaveLength(2));
+    expect(state.dismissRequests.map(({ action }) => action)).toEqual([
+      "dismiss",
+      "dismiss",
     ]);
   });
 
@@ -899,6 +978,7 @@ describe("TriggerProposalLive", () => {
       expect(useBotSettingsDialogStore.getState().target).toMatchObject({
         taskId: BOT.taskId,
         botChatId: BOT.botChatId,
+        botOwnerKey: BOT.botOwnerKey,
         initialTab: "triggers",
       });
       const viewer = state.viewer;
@@ -928,7 +1008,7 @@ describe("TriggerProposalLive", () => {
       expect(screen.getByText(/Issue regressed/)).toBeTruthy();
       expect(screen.getByText(/Error/)).toBeTruthy();
 
-      expect(readFind(findSegment, false)).toBe(
+      expect(readFind(findSegment)).toBe(
         "Sentry\nBilling\nIssue regressed\nError",
       );
 
@@ -954,7 +1034,7 @@ describe("TriggerProposalLive", () => {
       expect(screen.getByText(/Fatal/)).toBeTruthy();
       expect(screen.getByText(/Error/)).toBeTruthy();
       expect(screen.getByRole("button", { name: "Manage" })).toBeTruthy();
-      expect(readFind(findSegment, false)).toBe(
+      expect(readFind(findSegment)).toBe(
         "Sentry\n1 project\nIssue created\nFatal\nIssue regressed\nError",
       );
 
@@ -975,7 +1055,7 @@ describe("TriggerProposalLive", () => {
       });
       await screen.findByText("checkout-web");
       expect(screen.queryByText("Error")).toBeNull();
-      expect(readFind(findSegment, false)).toBe("Sentry\ncheckout-web\nFatal");
+      expect(readFind(findSegment)).toBe("Sentry\ncheckout-web\nFatal");
       view.unmount();
       find.unmount();
     },
@@ -1520,13 +1600,13 @@ describe("TriggerProposalLive", () => {
         installKeys: ["sentry-install-1"],
       },
     };
-    mount(proposal, { canEdit: true });
+    const mounted = mount(proposal, { canEdit: true });
     const dismiss = await screen.findByRole("button", { name: "Not now" });
     expect(state.dismissRequests).toHaveLength(0);
     fireEvent.click(dismiss);
-    await waitFor(() =>
-      expect(screen.queryByTestId("trigger-proposal")).toBeNull(),
-    );
+    await waitFor(() => expect(state.dismissRequests).toHaveLength(1));
+    mounted.updateProposal({ ...proposal, dismissed: true });
+    expect(await screen.findByText("Dismissed")).toBeTruthy();
     expect(state.dismissRequests).toEqual([
       {
         epicId: BOT.taskId,
@@ -1760,6 +1840,7 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
 
     fireEvent.click(await pressable(SENTRY_STANDING_LABEL));
     await waitFor(() => expect(state.allowWrites).toHaveLength(1));
+    expect(screen.queryByText(/Allow also lets Tracy/)).toBeNull();
     expect(writes()).toEqual(["bindings.allow"]);
     release();
 
@@ -1770,6 +1851,80 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
     expect(state.requests).toContainEqual({
       op: "standing.allow",
       write: { ...BOT, provider: "sentry", action: CONNECTOR_SET_UP_ACTION },
+    });
+  });
+
+  describe("Traycer", () => {
+    const TRAYCER: TriggerProposalStamp = {
+      ...HELD,
+      catalogueId: "traycer",
+      scopeKey: "all",
+      scopeLabel: "all",
+      eventKind: "notification",
+      filters: { startedByMe: true },
+      installSnapshot: { state: "connected", installKeys: ["traycer"] },
+    };
+
+    beforeEach(() => {
+      state.descriptorProvider = "traycer";
+      state.installKeys = ["traycer"];
+    });
+
+    it.each(["allow", "turned_down"] as const)(
+      "takes one Allow for the trigger and the later ones, held for %s",
+      async (heldBecause) => {
+        mount({ ...TRAYCER, heldBecause }, { canEdit: true });
+        const allow = await pressable("Allow");
+        screen.getByText(
+          "Allow also lets Tracy add and change these triggers without asking again.",
+        );
+        expect(
+          screen.queryByRole("button", { name: /^Allow (this bot|Tracy)/ }),
+        ).toBeNull();
+
+        fireEvent.click(allow);
+
+        await waitFor(() =>
+          expect(writes()).toEqual(["bindings.allow", "standing.allow"]),
+        );
+        expect(state.requests).toContainEqual({
+          op: "standing.allow",
+          write: {
+            ...BOT,
+            provider: "traycer",
+            action: CONNECTOR_SET_UP_ACTION,
+          },
+        });
+      },
+    );
+
+    it("keeps the trigger where only the lasting yes fails", async () => {
+      const failed = vi.spyOn(toast, "error");
+      state.standingWriteFailure = true;
+      mount(TRAYCER, { canEdit: true });
+
+      fireEvent.click(await pressable("Allow"));
+
+      await waitFor(() =>
+        expect(failed).toHaveBeenCalledExactlyOnceWith(
+          "Couldn’t save “Allow Tracy to add and change these triggers without asking”",
+        ),
+      );
+      screen.getByText("Trigger added");
+      failed.mockRestore();
+    });
+
+    it("gives no lasting yes where the trigger is refused", async () => {
+      state.allowFailure = { kind: "not_found" };
+      mount(TRAYCER, { canEdit: true });
+
+      fireEvent.click(await pressable("Allow"));
+      await screen.findByText(
+        "No longer available. Ask the bot to propose this trigger again.",
+      );
+      await waitFor(() => expect(button("Not now").disabled).toBe(false));
+
+      expect(writes()).toEqual(["bindings.allow"]);
     });
   });
 

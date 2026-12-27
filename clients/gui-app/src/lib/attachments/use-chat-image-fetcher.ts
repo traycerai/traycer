@@ -1,3 +1,4 @@
+import { chatPictureScope } from "./sent-chat-pictures";
 import { useCallback, useMemo } from "react";
 
 import {
@@ -15,7 +16,10 @@ import type {
   ScopedImageBytesFetcher,
 } from "@/lib/attachments/image-blob-cache";
 import { persistTranscriptImageBytes } from "@/lib/attachments/transcript-image-bytes-store";
-import { ImageSourceNotReadyError } from "@/lib/attachments/can-image-still-come";
+import {
+  ChatImageMissingError,
+  ImageSourceNotReadyError,
+} from "@/lib/attachments/can-image-still-come";
 import type { ImageBlobUrlState } from "@/lib/attachments/use-image-blob-url";
 import type { ImageBytes } from "@/lib/attachments/image-bytes";
 import { base64ToBytes } from "@/lib/composer/image-base64";
@@ -214,16 +218,11 @@ function isHostUnsupported(error: unknown): boolean {
   return error instanceof HostRpcError && isUnservedMethodCode(error.code);
 }
 
+type ChatImageRead = ImageBytesResult | "missing" | null;
+
 /**
- * The chat-plane leg: ask the peer serving the chat (the scope's host) for one
- * attachment's bytes.
- *
- * Returns `null` for every "these bytes are not obtainable here" answer - the
- * peer said `missing`, the peer predates the method (an older Traycer cloud
- * too), or there is no chat scope / no reachable peer - so the caller can fall
- * through to the doc replica. It
- * THROWS for transient failures, which is what keeps the image blob cache's
- * retry ladder alive for a blob that is one publish away.
+ * Only a peer that answered can say the picture is missing. A missing
+ * scope or unsupported method returns null. Both still try the local store.
  *
  * The response's `mediaType` rides along with the bytes rather than being
  * dropped: it is derived from the delivered bytes' magic bytes and is the only
@@ -236,7 +235,7 @@ async function readChatAttachmentFromHost(
   scope: ChatAttachmentScopeValue | null,
   hash: string,
   signal: AbortSignal,
-): Promise<ImageBytesResult | null> {
+): Promise<ChatImageRead> {
   if (scope === null) return null;
   if (scope.client === null) throw new ImageSourceNotReadyError();
   const buildKey = hostBuildKey(scope);
@@ -280,7 +279,7 @@ async function readChatAttachmentFromHost(
         signal,
       },
     );
-    if (!response.ok) return null;
+    if (!response.ok) return "missing";
     const bytes = base64ToBytes(response.bytesBase64);
     if (bytes === null) {
       // A malformed base64 body is a wire bug, not an absent image: throwing
@@ -313,7 +312,7 @@ async function readChatPlaneOrOwnCopy(
   scope: ChatAttachmentScopeValue | null,
   hash: string,
   signal: AbortSignal,
-): Promise<ImageBytesResult | null> {
+): Promise<ChatImageRead> {
   const read = new AbortController();
   const cancel = (): void => read.abort();
   if (signal.aborted) cancel();
@@ -375,7 +374,7 @@ export function useChatImageFetcher(
     async (hash, signal) => {
       // Re-read per fetch, not captured at hook time: a Retry or a late
       // render after a demotion must see the verdict as it is now.
-      let fromChatPlane: ImageBytesResult | null = null;
+      let fromChatPlane: ChatImageRead = null;
       let hasChatPlaneError = false;
       let chatPlaneError: unknown;
       if (chatPlaneLegAdmitted(handle, scope)) {
@@ -395,7 +394,8 @@ export function useChatImageFetcher(
         hasChatPlaneError = true;
         chatPlaneError = new ImageSourceNotReadyError();
       }
-      if (fromChatPlane !== null) return fromChatPlane;
+      if (fromChatPlane !== null && fromChatPlane !== "missing")
+        return fromChatPlane;
       try {
         const fromLanding = hasChatPlaneError
           ? await readLandingImageBytesBounded(hash, signal)
@@ -407,6 +407,8 @@ export function useChatImageFetcher(
         // Partition missing (tests, no IndexedDB) is hash-only unavailable.
       }
       if (hasChatPlaneError) throw chatPlaneError;
+      if (fromChatPlane === "missing")
+        throw new ChatImageMissingError("Chat image unavailable");
       throw new Error(`Image attachment ${hash} unavailable`);
     },
     [scope, handle],
@@ -451,12 +453,9 @@ function chatAttachmentScopeKey(
   handle: OpenEpicStoreHandle | null,
   scope: ChatAttachmentScopeValue | null,
 ): string {
-  return JSON.stringify([
-    "chat-attachment",
-    scope?.hostId ?? "",
-    scope?.epicId ?? handle?.epicId ?? "",
-    scope?.chatId ?? "",
-  ]);
+  return chatPictureScope(
+    scope ?? { hostId: "", epicId: handle?.epicId ?? "", chatId: "" },
+  );
 }
 
 export type ChatAttachmentByteReader = (

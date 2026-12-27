@@ -1,7 +1,10 @@
+import { partitionOfficePopulation } from "@/lib/comm-graph/office/office-population";
+import { officeAgent } from "@/lib/comm-graph/office/__tests__/office-agent-fixtures";
 /**
  * Mission control plan: amphitheatre packing, growth, hosts, and the shared
  * layout invariants at the scales the fit estimates are quoted at.
  */
+import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { describe, expect, it } from "vitest";
 import { findOfficePath } from "@/lib/comm-graph/office/office-path";
 import {
@@ -10,7 +13,7 @@ import {
   officeSpriteSize,
   rasterizeSpriteMap,
 } from "@/lib/comm-graph/office/office-pixel-art";
-import { partitionOfficePopulation } from "@/lib/comm-graph/office/office-population";
+import { shownOfficePopulation } from "@/lib/comm-graph/office/__tests__/office-population-fixtures";
 import type { OfficePopulation } from "@/lib/comm-graph/office/office-population";
 import { OfficeScene } from "@/lib/comm-graph/office/office-scene";
 import {
@@ -30,7 +33,6 @@ import {
   AISLE_EVERY,
   frozenOf,
   isMissionControlFrozen,
-  missionControlLettersReserve,
   TIER_BASE_SEATS,
   TIER_SEAT_GROWTH,
   tierSeatCount,
@@ -433,19 +435,21 @@ function planOffice(args: {
   readonly previousLayout: OfficeLayout | null;
   readonly previousPartition: OfficePopulation | null;
 }): Planned {
-  const partition = partitionOfficePopulation({
+  const partition = shownOfficePopulation({
     agents: args.agents,
-    statusById: args.statusById,
-    previous: args.previousPartition,
+    namedAgentIds: busyAgentIds(args.statusById),
   });
   const input: OfficePlanInput = {
     agents: args.agents,
     partition,
     occupancy: args.occupancy,
     needsCapacity: args.needsCapacity,
+    placesHad: new Map(),
+    atWork: new Set(),
     activityById: EMPTY_ACTIVITY,
     viewport: args.viewport,
     previous: args.previousLayout,
+    draft: null,
   };
   return {
     input,
@@ -485,6 +489,89 @@ function growPlan(request: {
 }
 
 describe("planMissionControl", () => {
+  /** How many of the hall's seats are consoles to work at. */
+  function consolesOf(layout: OfficeLayout): number {
+    return [...layout.seats.values()].filter(
+      (seat) => seat.kind === "console" || seat.kind === "desk",
+    ).length;
+  }
+
+  it("keeps at least the consoles of a hall opened for the same people as they arrive one by one", () => {
+    const epic = teamSizedEpic([6, 3, 4]);
+    let grown = planFresh(
+      { ...epic, agents: epic.agents.slice(0, 1) },
+      VIEWPORT_WIDE,
+    );
+    for (let count = 2; count <= epic.agents.length; count += 1) {
+      const agents = epic.agents.slice(0, count);
+      grown = growPlan({
+        previous: grown,
+        agents,
+        statusById: epic.statusById,
+        arrivals: [agents[count - 1].id],
+        viewport: VIEWPORT_WIDE,
+      });
+      const opened = planFresh({ ...epic, agents }, VIEWPORT_WIDE);
+
+      expect(consolesOf(grown.layout)).toBeGreaterThanOrEqual(
+        consolesOf(opened.layout),
+      );
+    }
+  });
+
+  it("gives somebody their console back once it is no longer kept for a team", () => {
+    const epic = teamSizedEpic([3]);
+    const root = rootAgent(epic.agents);
+    const agents = appendChildren(epic.agents, root, ["solo"]);
+    const before = planFresh({ ...epic, agents }, VIEWPORT_WIDE);
+    const [reserve] = requireFrozen(before.layout).teamReserveSeatIds;
+    const soloDesk = before.layout.desks.get("solo");
+    if (soloDesk === undefined) throw new Error("solo has no console");
+    const isTeam = (agentId: string): boolean => agentId.startsWith("team-");
+    // The team is back with nobody at any of its consoles.
+    const desks = new Map(
+      [...before.layout.desks].filter(([agentId]) => !isTeam(agentId)),
+    );
+    const input: OfficePlanInput = {
+      ...before.input,
+      occupancy: occupancyOf({ ...before.layout, desks }),
+      placesHad: new Map([[reserve.seatId, ["solo"]]]),
+      previous: { ...before.layout, desks },
+    };
+
+    const after = MISSION_CONTROL_VIEW.plan(input);
+
+    expect(soloDesk.seatId).not.toBe(reserve.seatId);
+    expect(after.desks.get("solo")?.seatId).toBe(reserve.seatId);
+  });
+
+  it("takes a computer's mark off a row once whoever sat there is on the hall's own computer", () => {
+    const epic = teamSizedEpic([3]);
+    const root = rootAgent(epic.agents);
+    const agents = appendChildren(epic.agents, root, ["solo"]);
+    const away = agents.map((agent) =>
+      agent.id === "solo" ? { ...agent, hostId: "host-2" } : agent,
+    );
+    const planned = planFresh({ ...epic, agents: away }, VIEWPORT_WIDE);
+    const marks = (layout: OfficeLayout): number =>
+      Object.keys(requireFrozen(layout).bandByTile).length;
+
+    // The same people are shown, so every sign says what it said.
+    const redressed = MISSION_CONTROL_VIEW.redress(planned.layout, {
+      ...planned.input,
+      agents,
+      partition: shownOfficePopulation({
+        agents,
+        namedAgentIds: new Set(),
+      }),
+    });
+
+    expect(marks(redressed)).toBeLessThan(marks(planned.layout));
+    expect(redressed.signs).toEqual(planned.layout.signs);
+    // The floor is drawn again with its signs, and the marks are part of it.
+    expect(redressed.signs).not.toBe(planned.layout.signs);
+  });
+
   it("grows tier widths by two", () => {
     const epic = makeTestEpic("triage", 309, 1);
     const planned = planFresh(epic, VIEWPORT_WIDE);
@@ -1070,16 +1157,18 @@ function grownFrom(
   }
   return {
     agents,
-    partition: partitionOfficePopulation({
+    partition: shownOfficePopulation({
       agents,
-      statusById: statuses,
-      previous: input.partition,
+      namedAgentIds: busyAgentIds(statuses),
     }),
     occupancy,
     needsCapacity: [],
+    placesHad: new Map(),
+    atWork: new Set(),
     activityById: input.activityById,
     viewport: input.viewport,
     previous,
+    draft: null,
   };
 }
 
@@ -1204,13 +1293,13 @@ function sceneAdvance(
   const next: OfficePlanInput = {
     ...input,
     agents,
-    partition: partitionOfficePopulation({
+    partition: shownOfficePopulation({
       agents,
-      statusById: statuses,
-      previous: input.partition,
+      namedAgentIds: busyAgentIds(statuses),
     }),
     occupancy: occupancyOf(previous),
     previous,
+    draft: null,
   };
   scene.sync({ ...sceneInputFor(next), reducedMotion: true });
   return next;
@@ -1260,7 +1349,7 @@ class CountingSeatMap extends Map<string, OfficeSeat> {
 }
 
 describe("mission-control cold-review findings", () => {
-  it("keeps the incumbent on the podium when an earlier HQ arrives from another host", () => {
+  it("gives the podium to an earlier HQ arriving from another host", () => {
     const fixture = makeTestEpic("many-roots", 2, 1);
     const agents = fixture.agents.map((agent, index) => ({
       ...agent,
@@ -1284,10 +1373,10 @@ describe("mission-control cold-review findings", () => {
     scene.sync({ ...sceneInputFor(next), reducedMotion: true });
     const layout = requireLayout(scene);
     expect(layout.desks.size).toBe(3);
-    expect(layout.desks.get(incumbent.id)?.seatId).toBe(
-      prior.desks.get(incumbent.id)?.seatId,
-    );
-    expect(layout.desks.get(arrival.id)?.seatId).not.toBe("-/0/hall/podium");
+    expect(prior.desks.get(incumbent.id)?.seatId).toBe("-/0/hall/podium");
+    expect(layout.desks.get(arrival.id)?.seatId).toBe("-/0/hall/podium");
+    expect(layout.desks.get(incumbent.id)?.kind).toBe("console");
+    expect(layout.desks.get(incumbent.id)?.seatId).not.toBe("-/0/hall/podium");
     expect(scene.locate(incumbent.id)).not.toEqual(scene.locate(arrival.id));
     expect(scene.locate(arrival.id)).not.toBeNull();
   });
@@ -1673,10 +1762,9 @@ describe("mission-control cold-review findings", () => {
       ...next,
       previous: consumed,
       occupancy: new Map(),
-      partition: partitionOfficePopulation({
+      partition: shownOfficePopulation({
         agents: next.agents,
-        statusById: statuses,
-        previous: next.partition,
+        namedAgentIds: busyAgentIds(statuses),
       }),
     });
     expect(statusOnly.seats.size).toBe(consumed.seats.size);
@@ -2639,16 +2727,8 @@ describe("mission-control cold review: one hall for every host", () => {
   });
 });
 
-/**
- * Rule 4, mission control's own version (see
- * `MissionControlFrozen.reserveLabelSeatIds`'s own doc comment): `paintSeat`
- * used to letter `reserve` under every empty console, which on a full bank
- * was several identical grey words in a row. `missionControlLettersReserve`
- * now names one seat a TIER - mirroring the oblique views' per-storey rule,
- * `obliqueReserveLabelSeatId` - and only that seat's empty console draws the
- * label.
- */
-describe("mission control painters: fixup 6 rule 4 - one reserve label per tier, not one per empty console", () => {
+/** A bank of empty consoles would otherwise say the same word once each. */
+describe("mission control: one empty console of a tier says reserve", () => {
   const EMPTY_CONSOLE_STATE: OfficeDeskState = {
     agentId: null,
     name: null,
@@ -2661,78 +2741,77 @@ describe("mission control painters: fixup 6 rule 4 - one reserve label per tier,
     accentId: null,
   };
 
-  /**
-   * GROUPED BY ROW, not by a re-derived tier index: every console on one
-   * tier shares its `deskTile.row` by construction (`buildSlots`'s
-   * `consoleRow = TIERS_ORIGIN_ROW + tier * ROWS_PER_TIER` depends only on
-   * the tier, never on a seat's position within it - the same fact
-   * `aisleIndexOf` above already leans on), so distinct rows among console
-   * seats already are distinct tiers.
-   */
-  function consoleSeatsByRow(
-    layout: OfficeLayout,
-  ): ReadonlyMap<number, OfficeSeat[]> {
-    const byRow = new Map<number, OfficeSeat[]>();
-    for (const seat of layout.seats.values()) {
-      if (seat.kind !== "console") continue;
-      const bucket = byRow.get(seat.deskTile.row);
-      if (bucket === undefined) byRow.set(seat.deskTile.row, [seat]);
-      else bucket.push(seat);
+  function officeWithSpares() {
+    const epic = makeTestEpic("triage", 309, 1);
+    const { layout, input } = planFresh(epic, VIEWPORT_WIDE);
+    if (MISSION_CONTROL_VIEW.spareDesks === null) {
+      throw new Error("expected Mission control to draw empty consoles");
     }
-    return byRow;
+    const spare = MISSION_CONTROL_VIEW.spareDesks(layout, input, {
+      lent: new Map(),
+      owed: new Map(),
+    });
+    const drawnEmpty = [...layout.seats.values()].filter(
+      (seat) => seat.kind === "console" && spare.seatIds.has(seat.seatId),
+    );
+    /** What the painter draws at a console the scene shows as empty. */
+    const propsOf = (seat: OfficeSeat) =>
+      MISSION_CONTROL_VIEW.painter.seatProps(
+        layout,
+        seat,
+        {
+          ...EMPTY_CONSOLE_STATE,
+          saysReserve: spare.letteredSeatIds.has(seat.seatId),
+        },
+        2,
+      );
+    return { layout, spare, drawnEmpty, propsOf };
   }
 
-  it("letters at most one console a tier, and exactly one on a tier with a free console", () => {
-    const epic = makeTestEpic("triage", 309, 1);
-    const { layout } = planFresh(epic, VIEWPORT_WIDE);
-    const assignedSeatIds = new Set(
-      [...layout.desks.values()].map((desk) => desk.seatId),
-    );
-    const byRow = consoleSeatsByRow(layout);
-    // Multiple tiers really are in play here, not one lucky bank.
-    expect(byRow.size).toBeGreaterThan(1);
-    let tiersWithFreeConsole = 0;
-    let tiersWithExactlyOneLabel = 0;
-    for (const seatsInTier of byRow.values()) {
-      const free = seatsInTier.filter(
-        (seat) => !assignedSeatIds.has(seat.seatId),
-      );
-      const labelled = seatsInTier.filter((seat) =>
-        missionControlLettersReserve(layout, seat.seatId),
-      );
-      // AT MOST ONE, whether or not the tier has any vacancy at all.
-      expect(labelled.length).toBeLessThanOrEqual(1);
-      if (free.length === 0) {
-        // A FULL tier has nothing to nominate a spokesman for.
-        expect(labelled.length).toBe(0);
-        continue;
-      }
-      tiersWithFreeConsole += 1;
-      // EXACTLY ONE: a tier with any vacancy always nominates a spokesman.
-      expect(labelled.length).toBe(1);
-      if (labelled.length === 1) tiersWithExactlyOneLabel += 1;
-    }
-    // Not vacuous: at least one tier actually had a vacancy, and every one
-    // that did was counted as exactly one above rather than the loop finding
-    // nothing to walk.
-    expect(tiersWithFreeConsole).toBeGreaterThan(0);
-    expect(tiersWithExactlyOneLabel).toBe(tiersWithFreeConsole);
+  it("offers no podium while somebody heads the hall", () => {
+    const { layout, spare } = officeWithSpares();
+    const podium = [...layout.desks.values()].find((desk) => desk.manager);
+    if (podium === undefined) throw new Error("expected somebody heading it");
+
+    expect(spare.seatIds).not.toContain(podium.seatId);
   });
 
-  it("letters the reserve label clear of the console's own bottom edge, not across its face (feedback round 1: labels were unreadable on the console art)", () => {
-    const epic = makeTestEpic("triage", 309, 1);
-    const { layout } = planFresh(epic, VIEWPORT_WIDE);
-    const painter = MISSION_CONTROL_VIEW.painter;
-    const assignedSeatIds = new Set(
-      [...layout.desks.values()].map((desk) => desk.seatId),
+  // Every console of one tier shares its desk tile's row.
+  it("letters on each tier the drawn console nearest the hall's centre", () => {
+    const { layout, spare, drawnEmpty, propsOf } = officeWithSpares();
+    const { centerCol } = requireFrozen(layout);
+    const rows = new Set(drawnEmpty.map((seat) => seat.deskTile.row));
+    expect(rows.size).toBeGreaterThan(1);
+    const offset = (seat: OfficeSeat) =>
+      Math.abs(seat.deskTile.col - centerCol);
+    const nearest = [...rows].map((row) => {
+      const [first] = drawnEmpty
+        .filter((seat) => seat.deskTile.row === row)
+        .sort(
+          (one, other) =>
+            offset(one) - offset(other) ||
+            one.deskTile.col - other.deskTile.col,
+        );
+      return first.seatId;
+    });
+    const lettered = drawnEmpty.filter((seat) =>
+      propsOf(seat).some(
+        (item) =>
+          item.drawable.kind === "label" && item.drawable.text === "reserve",
+      ),
     );
+
+    expect([...spare.letteredSeatIds].sort()).toEqual(nearest.sort());
+    expect(lettered.map((seat) => seat.seatId).sort()).toEqual(nearest.sort());
+  });
+
+  it("letters below the console's own bottom edge, not across its face", () => {
+    const { spare, drawnEmpty, propsOf } = officeWithSpares();
     const consoleHeight = officeSpriteSize({ name: "console" }).height;
     let checked = 0;
-    for (const seat of layout.seats.values()) {
-      if (seat.kind !== "console") continue;
-      if (assignedSeatIds.has(seat.seatId)) continue;
-      if (!missionControlLettersReserve(layout, seat.seatId)) continue;
-      const props = painter.seatProps(layout, seat, EMPTY_CONSOLE_STATE, 2);
+    for (const seat of drawnEmpty) {
+      if (!spare.letteredSeatIds.has(seat.seatId)) continue;
+      const props = propsOf(seat);
       const consoleSprite = props.find(
         (item) =>
           item.drawable.kind === "sprite" &&
@@ -2746,27 +2825,99 @@ describe("mission control painters: fixup 6 rule 4 - one reserve label per tier,
         consoleSprite === undefined ||
         consoleSprite.drawable.kind !== "sprite"
       ) {
-        throw new Error("expected this tier's spokesman to draw a console");
+        throw new Error("expected the lettered console to draw a console");
       }
       if (label === undefined || label.drawable.kind !== "label") {
-        throw new Error("expected this tier's spokesman to carry the label");
+        throw new Error("expected the lettered console to carry the label");
       }
       expect(consoleSprite.drawable.y).toBe(seat.deskTile.row * OFFICE_TILE);
       const consoleBottom = consoleSprite.drawable.y + consoleHeight;
-      // ON THE FLOOR UNDER THE CHAIR - the seated agents' own name-tag line,
-      // read straight off the seat's own chair-tile geometry - not the
-      // console's bottom edge, which is where `deskY + OFFICE_TILE` used to
-      // land it (grey-on-grey, unreadable against the
-      // console art).
+      // On the floor under the chair, where a seated agent's name tag is, and
+      // not on the console art.
       expect(label.drawable.y).toBe(
         (seat.chairTile.row + 1) * OFFICE_TILE + OFFICE_LABEL_GAP,
       );
-      // CLEAR OF THE FURNITURE either way: at or below the console sprite's
-      // own bottom edge.
       expect(label.drawable.y).toBeGreaterThanOrEqual(consoleBottom);
       checked += 1;
     }
-    // Not vacuous: at least one tier's spokesman seat was actually walked.
     expect(checked).toBeGreaterThan(0);
+  });
+});
+
+describe("Mission control: whoever is not there yields the seat they had", () => {
+  const hq = officeAgent({ id: "hq", parentId: null, createdAt: 1 });
+  const stays = officeAgent({ id: "stays", parentId: "hq", createdAt: 2 });
+  const coming = officeAgent({ id: "coming", parentId: "hq", createdAt: 3 });
+  const agents = [hq, stays, coming];
+  const ids = new Set(agents.map((agent) => agent.id));
+
+  /** A plan of the three of them, of whom `shown` are there. */
+  function planOf(
+    shown: ReadonlySet<string>,
+    previous: OfficeLayout | null,
+    placesHad: OfficePlanInput["placesHad"],
+  ): OfficeLayout {
+    return MISSION_CONTROL_VIEW.plan({
+      agents,
+      partition: partitionOfficePopulation({
+        agents,
+        shownAgentIds: shown,
+        namedAgentIds: ids,
+        aheadAgentIds: ids,
+      }),
+      occupancy: new Map(
+        Array.from(previous?.desks.values() ?? [], (desk) => [
+          desk.seatId,
+          desk.agentId,
+        ]),
+      ),
+      needsCapacity: [],
+      placesHad,
+      atWork: new Set(),
+      activityById: new Map(),
+      viewport: VIEWPORT_WIDE,
+      previous,
+      draft: null,
+    });
+  }
+  /** The office of all three, and the plan after it with one still to come. */
+  function after(hadOwnPlace: boolean) {
+    const before = planOf(ids, null, new Map());
+    const seatOf = (layout: OfficeLayout, id: string) =>
+      layout.desks.get(id)?.seatId;
+    const theirs = seatOf(before, stays.id);
+    const other = seatOf(before, coming.id);
+    if (theirs === undefined || other === undefined) {
+      throw new Error("an agent has no seat");
+    }
+    // `stays` was given the seat that `coming` had.
+    const layout = planOf(
+      new Set([hq.id, stays.id]),
+      before,
+      new Map([
+        [theirs, [coming.id]],
+        ...(hadOwnPlace ? [[other, [stays.id]] as const] : []),
+      ]),
+    );
+    return {
+      theirs,
+      other,
+      stays: seatOf(layout, stays.id),
+      coming: seatOf(layout, coming.id),
+    };
+  }
+
+  it("leaves somebody there at it, who has no place of their own", () => {
+    const seats = after(false);
+
+    expect(seats.stays).toBe(seats.theirs);
+    expect(seats.coming).not.toBe(seats.theirs);
+  });
+
+  it("gives it back in the same plan where the one there has a place to go to", () => {
+    const seats = after(true);
+
+    expect(seats.stays).toBe(seats.other);
+    expect(seats.coming).toBe(seats.theirs);
   });
 });

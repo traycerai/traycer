@@ -10,9 +10,15 @@ import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-ru
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
   ProposalEditContext,
+  ProposalDismissConnectContext,
   TriggerProposalContext,
   type TriggerProposalSession,
 } from "@/components/chat/segments/trigger-proposal-context";
+import { ChatTileSessionContext } from "@/components/chat/chat-tile-session-context";
+import { ChannelRequest } from "@/components/chat/segments/channel-request";
+import { ConnectorProposalLive } from "@/components/chat/segments/connector-proposal-live";
+import { TriggerProposalLive } from "@/components/chat/segments/trigger-proposal-live";
+import { ProposalRequestShell } from "@/components/chat/segments/request-shell";
 import { WebhookCardLive } from "@/components/chat/segments/webhook/webhook-card-live";
 import { CourierTeamChatContext } from "@/components/courier/courier-thread-context";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
@@ -82,7 +88,8 @@ const DRAWN_AT = Date.now() - 20 * 60_000;
 
 // The computer can keep a "Not now".
 recordNegotiatedHostManifest(HOST_ID, {
-  "chat.triggerProposal": { major: 1, minor: 0 },
+  "chat.triggerProposal": { major: 1, minor: 2 },
+  "chat.connectorProposal": { major: 1, minor: 2 },
 });
 
 function ago(minutes: number): string {
@@ -138,6 +145,7 @@ const PAUSED = { ...USED, state: "paused" } as const;
 
 const CARDS: Readonly<Record<string, CardScene>> = {
   "c-ask": { stamp: ASK, webhook: null },
+  "dismissed-cards": { stamp: { ...ASK, state: "dismissed" }, webhook: null },
   "s-addfail": {
     stamp: {
       ...stampOf(ALERTS, { kind: "added", state: "failed" }),
@@ -580,9 +588,86 @@ if (sceneName === "l-recard" && scene.webhook !== null) {
   useWebhookPressStore.getState().offerReplaced("key", scene.webhook);
 }
 
+function DismissedCards(): ReactElement {
+  return (
+    <ChatTileSessionContext
+      value={{ epicId: EPIC_ID, address: BOT_ID, hostId: HOST_ID }}
+    >
+      <ProposalDismissConnectContext value>
+        <div className="mx-auto flex w-full max-w-3xl flex-col gap-3">
+          <div data-testid="dismissed-webhook">
+            <WebhookCardLive
+              blockId="webhook"
+              stamp={scene.stamp}
+              startedAt={DRAWN_AT}
+            />
+          </div>
+          <div data-testid="dismissed-trigger">
+            <TriggerProposalLive
+              blockId="trigger"
+              proposal={{
+                catalogueId: "sentry",
+                scopeKey: "project:checkout",
+                scopeLabel: "checkout",
+                eventKind: "issue.created",
+                filters: { levels: ["fatal"] },
+                reason: "Find fatal checkout errors.",
+                installSnapshot: { state: "disconnected" },
+                dismissed: true,
+              }}
+            />
+          </div>
+          <div data-testid="dismissed-connector">
+            <ConnectorProposalLive
+              blockId="connector"
+              catalogueId="slack"
+              dismissed
+              repository={undefined}
+              place={undefined}
+              environmentResolver={undefined}
+              connect={undefined}
+              dismiss={undefined}
+            />
+          </div>
+          <div data-testid="dismissed-channel">
+            <ChannelRequest
+              blockId="channel"
+              catalogueId="slack"
+              dismissed
+              channel={{ state: "asked", name: null, url: null }}
+              renderRequest={(request) => (
+                <ProposalRequestShell
+                  blockId="channel"
+                  request={request}
+                  askedAt={DRAWN_AT}
+                />
+              )}
+            />
+          </div>
+        </div>
+      </ProposalDismissConnectContext>
+    </ChatTileSessionContext>
+  );
+}
+
 // Exported, though nothing imports it: `react(only-export-components)` reads a
 // file with components and no export as a mistake.
 export function Fixture(): ReactElement {
+  const cards =
+    sceneName === "dismissed-cards" ? (
+      <DismissedCards />
+    ) : (
+      <div
+        data-testid="webhook-scene"
+        className="mx-auto flex w-full max-w-3xl flex-col gap-3 p-4"
+      >
+        <WebhookCardLive
+          blockId="webhook-block"
+          stamp={scene.stamp}
+          startedAt={DRAWN_AT}
+        />
+      </div>
+    );
   return (
     <FixtureProviders
       queryClient={queryClient}
@@ -596,16 +681,7 @@ export function Fixture(): ReactElement {
               <ProposalEditContext value={CAN_EDIT_PROPOSALS}>
                 <main className="flex h-safe-dvh flex-col bg-canvas text-canvas-foreground">
                   {conversation === null ? (
-                    <div
-                      data-testid="webhook-scene"
-                      className="mx-auto flex w-full max-w-3xl flex-col gap-3 p-4"
-                    >
-                      <WebhookCardLive
-                        blockId="webhook-block"
-                        stamp={scene.stamp}
-                        startedAt={DRAWN_AT}
-                      />
-                    </div>
+                    cards
                   ) : (
                     <div
                       data-testid="webhook-scene"

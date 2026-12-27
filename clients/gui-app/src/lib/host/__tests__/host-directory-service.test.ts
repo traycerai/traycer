@@ -1,3 +1,5 @@
+import { useHostCredentialStatusStore } from "@/stores/host/host-credential-status-store";
+import { localHostCredential } from "@/lib/host/test-support/local-host-credential";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DefaultRequestContextProvider } from "@traycer-clients/shared/auth/request-context-provider";
@@ -1289,6 +1291,37 @@ describe("HostDirectoryService", () => {
       { count: 1, hasLocal: true },
       { count: 0, hasLocal: false },
     ]);
+  });
+
+  it("forgets a sign-in report on host stop, restart or address change", async () => {
+    const host = makeHost(localSnapshot);
+    const directory = makeDirectory({
+      authContextId: null,
+      credentialGeneration: null,
+      runnerHost: host,
+      localHostIdSeeder: null,
+      remoteFetcher: null,
+    });
+    await directory.start();
+    const computer = localHostCredential(localSnapshot.hostId);
+    const report = () =>
+      useHostCredentialStatusStore.getState().reports[localSnapshot.hostId];
+    computer.report("needs-reauth", false);
+    host.setLocalHost({ ...localSnapshot, displayName: "renamed" });
+    expect(report()).toBeDefined();
+    host.setLocalHost(null);
+    expect(report()).toBeUndefined();
+    host.setLocalHost(localSnapshot);
+    computer.report("needs-reauth", false);
+    host.setLocalHost({ ...localSnapshot, pid: localSnapshot.pid + 1 });
+    expect(report()).toBeUndefined();
+    computer.report("needs-reauth", false);
+    host.setLocalHost({
+      ...localSnapshot,
+      pid: localSnapshot.pid + 1,
+      websocketUrl: "ws://127.0.0.1:4918/rpc",
+    });
+    expect(report()).toBeUndefined();
   });
 
   it("makes a new released-host instance when the local host id is published under another pid, and not for the same pid", async () => {

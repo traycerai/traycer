@@ -45,6 +45,9 @@ export const MASCOT_ACCESSORIES = [
 ] as const;
 type MascotAccessory = (typeof MASCOT_ACCESSORIES)[number];
 
+/** The assistant task's bot's own colour. */
+const PLAIN_COLOR = "#4fc3c8";
+
 /**
  * The colours a bot that saved none is drawn in, picked by its chat id, and
  * the settings' quick row. Fixed: an entry added here moves the pick, which
@@ -56,7 +59,7 @@ export const MASCOT_DEFAULT_COLORS = [
   { name: "Violet", hex: "#a78bf0" },
   { name: "Green", hex: "#63c58e" },
   { name: "Pink", hex: "#ee7fb6" },
-  { name: "Teal", hex: "#4fc3c8" },
+  { name: "Teal", hex: PLAIN_COLOR },
   { name: "Red", hex: "#f08a7a" },
 ] as const;
 
@@ -975,6 +978,22 @@ export function chatMascotColor(
   if (isMascotColorHex(color)) return color;
   const createdColor = appearance?.createdColor ?? null;
   return isMascotColorHex(createdColor) ? createdColor : ownMascotColor(chatId);
+}
+
+/**
+ * `appearance` with each part it did not save plain: the first body in teal,
+ * wearing and carrying nothing.
+ */
+export function plainChatAppearance(
+  appearance: ChatAppearance | null,
+): ChatAppearance {
+  return {
+    ...appearance,
+    mark: appearance?.mark ?? { kind: "mascot", shape: MASCOT_SHAPES[0] },
+    color: appearance?.color ?? PLAIN_COLOR,
+    eyewear: appearance?.eyewear ?? "none",
+    accessory: appearance?.accessory ?? "none",
+  };
 }
 
 /**

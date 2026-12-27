@@ -138,10 +138,17 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
       class: "NOT-AN-ANSWER",
       reason: "The desktop's own browser-session stream bookkeeping",
     },
-  "desktop/src/electron-main/browser-sessions/browser-sessions-owner.ts::addressed":
+  "desktop/src/electron-main/browser-sessions/browser-sessions-owner.ts::routes":
     {
       class: "NOT-AN-ANSWER",
-      reason: "The desktop's own browser-session stream bookkeeping",
+      reason:
+        "For one Remove all request, main groups the account's original connections by computer. Before writing it rechecks the account, owner, client and uninterrupted open period.",
+    },
+  "desktop/src/electron-main/browser-sessions/browser-sessions-owner.ts::results":
+    {
+      class: "NOT-AN-ANSWER",
+      reason:
+        "Local write outcomes for one Remove all request prevent a second send to the same computer, even if ownership changes. They contain no host acknowledgement.",
     },
   "desktop/src/electron-main/browser-sessions/browser-sessions-owner.ts::homes":
     {
@@ -159,6 +166,12 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
       class: "NOT-AN-ANSWER",
       reason:
         "Directory rows (registry) by host id, not a host answer: replaced whole by each adopted registry read, and a key signal only upgrades a row's K or removes the row",
+    },
+  "desktop/src/electron-main/browser-sessions/direct-login-removals.ts::assignments":
+    {
+      class: "NOT-AN-ANSWER",
+      reason:
+        "Each Remove all request selects at most one original connection per computer across windows and tasks. The window rechecks the account used to connect and the exact open stream.",
     },
   "desktop/src/electron-main/host/host-key-pins.ts::pendingReplacements": {
     class: "NOT-AN-ANSWER",
@@ -361,6 +374,11 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     class: "NOT-AN-ANSWER",
     reason:
       "The control plane's answer to this person's destroy of a sandbox, written over that host's directory row; not a host process's answer. The first refresh started after the note retires it, and a commit under another identity drops it",
+  },
+  "gui-app/src/lib/host/host-door-observer.ts::admissionListeners": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "Listeners of closed chats waiting for their computer to admit them again; holds no answer. A listener leaves when its chat reopens, changes or unmounts, and the last one takes the host's entry with it. It runs only for the current process of the host, and the chat then checks the signed-in person and its lease itself",
   },
   "gui-app/src/lib/host/host-door-retry.ts::rebuildOwners": {
     class: "NOT-AN-ANSWER",

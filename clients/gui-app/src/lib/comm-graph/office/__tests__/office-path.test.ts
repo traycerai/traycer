@@ -68,12 +68,15 @@ function isAdjacent(left: OfficeTilePos, right: OfficeTilePos): boolean {
 }
 
 describe("findOfficePath", () => {
-  const layout = layoutOffice([
-    agent("root", 1),
-    agent("second", 2),
-    agent("third", 3),
-    agent("fourth", 4),
-  ]);
+  const layout = layoutOffice(
+    [
+      agent("root", 1),
+      agent("second", 2),
+      agent("third", 3),
+      agent("fourth", 4),
+    ],
+    null,
+  );
 
   it("walks from the door to a chair without crossing furniture", () => {
     const desk = layout.desks.get("fourth");

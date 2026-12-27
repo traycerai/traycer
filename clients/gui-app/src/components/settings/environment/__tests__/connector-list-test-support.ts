@@ -1,6 +1,6 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { CONNECTOR_LIST_COPY } from "@traycer/protocol/environment/connector-list";
-import { expect } from "vitest";
+import { expect, onTestFinished } from "vitest";
 
 /**
  * The Connectors list as a person finds it: a service is a tile until it is
@@ -8,6 +8,31 @@ import { expect } from "vitest";
  * in its "⋯". A scope is a row's own `li`; GitHub's accounts are rows inside
  * GitHub's.
  */
+
+/** Wait for the list’s own reads. A test can still be holding Discord’s reply. */
+export async function waitForConnectorList(): Promise<void> {
+  await new Promise<void>((resolve) => {
+    const check = (): void => {
+      if (
+        !document.querySelector(
+          'section[aria-label="Connectors"][data-settled]',
+        )
+      )
+        return;
+      observer.disconnect();
+      resolve();
+    };
+    const observer = new MutationObserver(check);
+    onTestFinished(() => observer.disconnect());
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributeFilter: ["data-settled"],
+    });
+    check();
+  });
+  screen.getByRole("region", { name: "Connectors" });
+}
 
 /** Every list item, of the closed part too; not what is behind a dialog. */
 function listItems(): HTMLElement[] {

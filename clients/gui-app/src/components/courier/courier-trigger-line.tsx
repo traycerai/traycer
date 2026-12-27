@@ -1,5 +1,5 @@
-import { use, type ReactNode } from "react";
-import { TriggerProposalContext } from "@/components/chat/segments/trigger-proposal-context";
+import type { ReactNode } from "react";
+import { useTriggerBot } from "@/components/chat/segments/trigger-proposal-context";
 import {
   connectorLineText,
   type DrawnConnectorLine,
@@ -7,6 +7,8 @@ import {
 import { CourierQuietLine } from "@/components/courier/courier-quiet-line";
 import { useReplyQuoteBot } from "@/components/courier/detailed-bot-context";
 import { openBotTriggers } from "@/components/task-bots/bot-settings-dialog-store";
+import { useCanOpenBotSettings } from "@/components/task-bots/chat-rows";
+import { useBindingsReadAfterLine } from "@/hooks/bot-triggers/use-bot-connector-bindings";
 
 /**
  * What a bot listens to now, or who gets a service's events: a quiet line that
@@ -17,7 +19,9 @@ export function CourierTriggerLine(props: {
   readonly findUnitId: string;
 }): ReactNode {
   const { line, findUnitId } = props;
-  const bot = use(TriggerProposalContext)?.bot ?? null;
+  const bot = useTriggerBot();
+  useBindingsReadAfterLine(bot, findUnitId);
+  const canOpen = useCanOpenBotSettings(bot);
   const botName = useReplyQuoteBot()?.botName ?? null;
   return (
     <CourierQuietLine
@@ -25,12 +29,11 @@ export function CourierTriggerLine(props: {
       text={connectorLineText(line, botName)}
       findUnitId={findUnitId}
       onOpen={
-        bot === null
+        bot === null || !canOpen
           ? null
           : (opener) =>
               openBotTriggers(
-                bot.taskId,
-                bot.botChatId,
+                bot,
                 opener,
                 line.kind === "watching"
                   ? { kind: "trigger", bindingId: line.bindingId }

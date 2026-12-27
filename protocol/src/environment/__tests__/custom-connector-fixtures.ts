@@ -192,17 +192,17 @@ export const READ_CASES: readonly ReadCase[] = [
   read(
     "a config with a placeholder key",
     `{"mcpServers":{"acme":{"url":"${A}","headers":{"Authorization":"Bearer YOUR_API_KEY"}}}}`,
-    { key: "", wantsKey: true, name: "Acme", count: 1 },
+    { key: "", wantsKey: true, name: "acme", count: 1 },
   ),
   read(
     "a config with a placeholder variable",
     `{"mcpServers":{"acme":{"url":"${A}","headers":{"X-API-Key":"\${ACME_KEY}"}}}}`,
-    { key: "", wantsKey: true, keyHeader: "X-API-Key" },
+    { key: "", wantsKey: true, keyHeader: "X-API-Key", name: "acme" },
   ),
   read(
     "two servers in one config",
     `{"mcpServers":{"a":{"url":"${A}"},"b":{"command":"npx","args":["-y","@playwright/mcp"]}}}`,
-    { count: 2 },
+    { count: 2, name: "a" },
   ),
   read(
     "a config in a code fence with trailing commas",
@@ -212,23 +212,23 @@ export const READ_CASES: readonly ReadCase[] = [
       key: K,
       keyHeader: "X-API-Key",
       headers: [["X-Workspace", "acme"]],
-      name: "Acme tools",
+      name: "acme-tools",
     },
   ),
   read(
     "the inner part of a config",
     `"acme": {\n "url": "${A}",\n "headers": {"Authorization": "Bearer ${K}"}\n}`,
-    { address: A, key: K, name: "Acme" },
+    { address: A, key: K, name: "acme" },
   ),
   read("an inner part with a trailing comma", `"acme": {"url": "${A}"},`, {
     address: A,
-    name: "Acme",
+    name: "acme",
   }),
   read("a bare entry", `{"type":"http","url":"${A}"}`, { address: A }),
   read(
     "a VS Code config",
     `{"servers":{"acme":{"type":"http","url":"${A}"}}}`,
-    { address: A },
+    { address: A, name: "acme" },
   ),
   read(
     "a command config with variables",
@@ -237,13 +237,13 @@ export const READ_CASES: readonly ReadCase[] = [
       kind: "command",
       address: 'npx -y acme-mcp --dir "/a b"',
       variables: ["ACME_TOKEN", "REGION"],
-      name: "Acme",
+      name: "acme",
     },
   ),
   read(
     "a forwarder to a web server",
     `{"mcpServers":{"acme":{"command":"npx","args":["-y","mcp-remote","${A}","--header","Authorization: Bearer \${T}"],"env":{"T":"${K}"}}}}`,
-    { kind: "web", address: A, key: K },
+    { kind: "web", address: A, key: K, name: "acme" },
   ),
   read(
     "a forwarder after the variable that holds its key",
@@ -253,12 +253,12 @@ export const READ_CASES: readonly ReadCase[] = [
   read(
     "TOML naming a variable for the key",
     `[mcp_servers.acme]\nurl = "${A}"\nbearer_token_env_var = "ACME_TOKEN"\n`,
-    { address: A, key: "", wantsKey: true, name: "Acme" },
+    { address: A, key: "", wantsKey: true, name: "acme" },
   ),
   read(
     "TOML headers",
     `[mcp_servers.acme]\nurl = "${A}"\nhttp_headers = { "X-Workspace" = "acme" }`,
-    { address: A, headers: [["X-Workspace", "acme"]] },
+    { address: A, headers: [["X-Workspace", "acme"]], name: "acme" },
   ),
   read(
     "a TOML command",
@@ -267,6 +267,7 @@ export const READ_CASES: readonly ReadCase[] = [
       kind: "command",
       address: "npx -y @playwright/mcp",
       variables: ["A_B"],
+      name: "pw",
     },
   ),
   read(
@@ -274,14 +275,14 @@ export const READ_CASES: readonly ReadCase[] = [
     `claude mcp add --transport http acme-docs https://docs.acme.example/mcp --header "X-Workspace: acme"`,
     {
       address: "https://docs.acme.example/mcp",
-      name: "Acme docs",
+      name: "acme-docs",
       headers: [["X-Workspace", "acme"]],
     },
   ),
   read(
     "claude mcp add over several lines",
     `claude mcp add --transport http \\\n acme ${A} \\\n -H "Authorization: Bearer ${K}"`,
-    { address: A, key: K, name: "Acme" },
+    { address: A, key: K, name: "acme" },
   ),
   read(
     "claude mcp add of a command",
@@ -289,13 +290,13 @@ export const READ_CASES: readonly ReadCase[] = [
     {
       kind: "command",
       address: "npx -y @playwright/mcp",
-      name: "Pw",
+      name: "pw",
       variables: ["TOKEN"],
     },
   ),
   read("codex mcp add", `codex mcp add acme --url ${A}`, {
     address: A,
-    name: "Acme",
+    name: "acme",
   }),
   read(
     "curl with a bearer key",

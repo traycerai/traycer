@@ -598,7 +598,7 @@ describe("preference storage ordering", () => {
     expect(composer.readComposerDraftSnapshot(addr).draftId).toBe(projectedId);
   });
 
-  it("rehydrates when an equal-revision draftProjection arrives after a write settled that revision", async () => {
+  it.each([5, 6])("replays revision 6 on projection %i", async (revision) => {
     const bridge = new ScriptedBridge(
       snapshotFor(
         {
@@ -668,7 +668,11 @@ describe("preference storage ordering", () => {
       kind: "record",
       requestId: null,
       id: { key: COMPOSER_DRAFTS_KEY, accountId: null },
-      record: { value: projectedValue, revision: 6, draftProjection: true },
+      record: {
+        value: revision === 6 ? projectedValue : null,
+        revision,
+        draftProjection: true,
+      },
     });
 
     expect(composer.readComposerDraftSnapshot(addr).draftId).toBe(projectedId);

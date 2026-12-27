@@ -30,6 +30,7 @@ import {
 } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { getConditionPollEpisodeCoordinator } from "@/lib/query/condition-poll-episode-coordinator";
 import { withHostQueryErrorBoundary } from "@/lib/query/host-query-error-boundary";
+import { movesQueryState } from "@/lib/query/subscribe-to-query-family";
 import { queryKeys } from "@/lib/query-keys";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 
@@ -64,7 +65,7 @@ interface StatusHost {
 
 /**
  * `environment.status` for each host in `hosts`, one Query per host
- * through that host's own requester, unpolled. The key is the one
+ * through that host's own requester. The key is the one
  * `useHostQuery` files the same read under, so a page that polls one host's
  * status (the Personal frame, the Overview) keeps that host's row current
  * here, and this read never duplicates it.
@@ -78,24 +79,50 @@ function useStatusQueryInputs(hosts: ReadonlyArray<StatusHost>) {
   const binding = useHostBinding();
   const queryClient = useQueryClient();
   const coordinator = getConditionPollEpisodeCoordinator(queryClient);
-  return hosts.map((host) => {
-    const queryKey = queryKeys.hostMethod<HostRpcRegistry, typeof METHOD>(
-      host.hostId,
-      METHOD,
-      EMPTY_PARAMS,
-    );
-    const cached = queryClient.getQueryData<StatusAnswer>(queryKey);
-    const polling = movePollWanted(cached)
-      ? coordinator.pollOptionsFor(METHOD, true)
-      : {};
-    return {
-      hostId: host.hostId,
-      binding,
-      enabled: host.connectable && binding !== null,
-      queryKey,
-      polling,
-    };
-  });
+  const cache = queryClient.getQueryCache();
+  const inputs = useMemo(
+    () =>
+      hosts.map(({ hostId, connectable }) => {
+        const queryKey = queryKeys.hostMethod<HostRpcRegistry, typeof METHOD>(
+          hostId,
+          METHOD,
+          EMPTY_PARAMS,
+        );
+        const { queryHash } = queryClient.defaultQueryOptions({ queryKey });
+        return { hostId, connectable, queryKey, queryHash };
+      }),
+    [hosts, queryClient],
+  );
+  const subscribe = useCallback(
+    (onChange: () => void) => {
+      const hashes = new Set(inputs.map(({ queryHash }) => queryHash));
+      const notify = notifyManager.batchCalls(onChange);
+      return cache.subscribe((event) => {
+        if (movesQueryState(event) && hashes.has(event.query.queryHash))
+          notify();
+      });
+    },
+    [cache, inputs],
+  );
+  // The binding and host list can stay fixed throughout a move. Track just
+  // the poll decision per host so unrelated cache changes don't redraw rows.
+  const read = () =>
+    inputs
+      .map(({ queryHash }) =>
+        movePollWanted(cache.get<StatusAnswer>(queryHash)?.state.data)
+          ? "1"
+          : "0",
+      )
+      .join("");
+  const polling = useSyncExternalStore(subscribe, read, read);
+  return inputs.map(({ hostId, connectable, queryKey }, index) => ({
+    hostId,
+    binding,
+    enabled: connectable && binding !== null,
+    queryKey,
+    polling:
+      polling[index] === "1" ? coordinator.pollOptionsFor(METHOD, true) : {},
+  }));
 }
 
 /**

@@ -81,12 +81,14 @@ import {
 import { HostConnectorsSegment } from "./providers/host-connectors-segment";
 import { HostEnvSegment } from "./providers/host-env-segment";
 import { HostPluginsSegment } from "./providers/host-plugins-segment";
+import { HostSignInSegment } from "./providers/host-sign-in-segment";
 import { HostSkillsSegment } from "./providers/host-skills-segment";
 import { useHostProviderExistingAuth } from "./host-provider-standing";
 import {
   useHostLiveReadiness,
   useHostTabMeta,
   type HostLiveReadiness,
+  type HostTabMeta,
 } from "./providers/use-host-live-readiness";
 
 const PROVIDER_MENU_SEARCH_THRESHOLD = 8;
@@ -97,6 +99,7 @@ const SEGMENT_ORDER: readonly {
   readonly id: HostProviderSegment;
   readonly label: string;
 }[] = [
+  { id: "sign-in", label: "Local sign-in" },
   { id: "cli", label: "CLI & Args" },
   { id: "env", label: "Env" },
   { id: "permissions", label: "Permissions" },
@@ -139,9 +142,11 @@ export interface HostProvidersTabProps {
 function segmentsForProvider(
   providerId: ProviderId | null,
 ): readonly { readonly id: HostProviderSegment; readonly label: string }[] {
-  return SEGMENT_ORDER.filter(
-    (entry) => entry.id !== "model-providers" || providerId === "opencode",
-  );
+  return SEGMENT_ORDER.filter(({ id }) => {
+    if (id === "model-providers") return providerId === "opencode";
+    // Traycer runs on the person's Traycer account, not on a CLI login.
+    return id !== "sign-in" || providerId !== "traycer";
+  });
 }
 
 function matchesOverrideFocusKey(
@@ -311,7 +316,7 @@ function resolveActiveSegment(
   ) {
     return requested;
   }
-  return availableSegments[0].id;
+  return "cli";
 }
 
 function resolveLiveProviderState(args: {
@@ -538,7 +543,7 @@ function HostProviderActiveSegment(props: {
   readonly overridesReady: boolean;
   readonly activeProvider: ProviderId;
   readonly activeHarnessId: string;
-  readonly meta: HostTabMetaView;
+  readonly meta: HostTabMeta;
   readonly envItems: readonly ConfigurationItem[];
   readonly overrides: readonly HostOverrideRow[];
   readonly readiness: HostLiveReadiness;
@@ -549,6 +554,17 @@ function HostProviderActiveSegment(props: {
   readonly antigravitySelection: AntigravityAccountSelection | null;
 }): ReactNode {
   switch (props.activeSegment) {
+    case "sign-in":
+      return (
+        <HostSignInSegment
+          environmentId={props.environmentId}
+          hostId={props.hostId}
+          providerId={props.activeProvider}
+          meta={props.meta}
+          readiness={props.readiness}
+          canEdit={props.canEdit}
+        />
+      );
     case "cli":
       return (
         <HostCliSegment
@@ -678,13 +694,6 @@ function HostProviderActiveSegment(props: {
         />
       );
   }
-}
-
-interface HostTabMetaView {
-  readonly hostName: string;
-  readonly hostDisplayName: string;
-  readonly hostOs: "linux" | "macos" | "windows" | null;
-  readonly environmentName: string;
 }
 
 function isCloudQuerySettled(

@@ -78,6 +78,9 @@ async function scrollRows(page: Page, deltaY: number): Promise<void> {
 const inTile = (page: Page, name: string | RegExp): Locator =>
   page.getByTestId("chat-tile").getByRole("button", { name }).last();
 
+const modelPicker = (page: Page): Locator =>
+  page.getByRole("dialog", { name: /^(Select model|Model)$/ });
+
 const PRESSES: readonly {
   readonly presses: string;
   readonly query: string;
@@ -88,31 +91,35 @@ const PRESSES: readonly {
     presses: "the model",
     query: CHATS[0].query,
     control: (page) => inTile(page, "Sonnet"),
-    opens: (page) => page.getByRole("dialog"),
+    opens: modelPicker,
   },
   {
     presses: "the permissions",
     query: CHATS[0].query,
     control: (page) => inTile(page, /Supervised/),
-    opens: (page) => page.locator("[role=menu], [role=dialog]"),
+    opens: (page) =>
+      page
+        .getByRole("menu", { name: /Supervised/ })
+        .or(page.getByRole("dialog", { name: "Permissions", exact: true })),
   },
   {
     presses: "the computer",
     query: CHATS[0].query,
     control: (page) => inTile(page, /^Host:/),
-    opens: (page) => page.getByRole("dialog"),
+    opens: (page) => page.getByTestId("settings-host-switcher-list"),
   },
   {
     presses: "the folder",
     query: CHATS[0].query,
     control: (page) => page.getByTestId("workspace-summary-trigger"),
-    opens: (page) => page.getByRole("dialog"),
+    // The read-only hover preview is also a dialog while the press is held.
+    opens: (page) => page.getByTestId("workspace-rows-popover"),
   },
   {
     presses: "Fork",
     query: CHATS[0].query,
     control: (page) => inTile(page, "Fork conversation"),
-    opens: (page) => page.getByRole("dialog"),
+    opens: (page) => page.getByRole("dialog", { name: "Fork bot" }),
   },
 ];
 
@@ -197,7 +204,7 @@ for (const { device, size } of DEVICES) {
 
       await answer(page);
 
-      await expect(page.getByRole("dialog")).toBeVisible();
+      await expect(modelPicker(page)).toBeVisible();
       await expect(labels).toHaveCount(0);
     });
 
@@ -209,7 +216,7 @@ for (const { device, size } of DEVICES) {
       await page.evaluate(() => window.__eyeProbe?.refuse());
       await expect(page.locator(TILE)).toHaveCount(0);
       await nextFrames(page, WATCHED_FRAMES);
-      await expect(page.getByRole("dialog")).toHaveCount(0);
+      await expect(modelPicker(page)).toHaveCount(0);
     });
   });
 }
