@@ -77,6 +77,38 @@ function readManifest(
 
 // These pages are bytes of the canonical projected frame. A physical
 // continuation never becomes another message in the application's ledger.
+function checkProjection(
+  frame: OpenChatSubscribeWindowedServerFrame,
+  purpose: Begin["purpose"],
+): void {
+  if (purpose.type === "state" && purpose.continuation) {
+    requireProof(
+      (frame.kind === "skeletonChunk" || frame.kind === "accumulatedChanges") &&
+        frame.kind === purpose.continuation.kind &&
+        frame.chunk.epoch === purpose.continuation.epoch,
+    );
+  }
+  const source =
+    frame.kind === "snapshot"
+      ? frame.snapshot.tail
+      : frame.kind === "openingTranscript"
+        ? frame.tail
+        : frame.kind === "range"
+          ? frame.range
+          : null;
+  if (!source) return;
+  // Only the host may join physical parts. The final part owns metadata,
+  // older parts can own images and a steer can straddle the boundary.
+  // Legacy user messages may legitimately use a continuation-shaped id.
+  const seen = new Set<string>();
+  for (const message of source.messages) {
+    requireProof(!seen.has(message.messageId));
+    if (message.role === "assistant")
+      requireProof(!/:cont:[0-9]+$/.test(message.messageId));
+    seen.add(message.messageId);
+  }
+}
+
 function seal(
   scope: AssemblyScope,
   begin: Begin,
@@ -103,6 +135,7 @@ function seal(
       (!("chatId" in frame) || frame.chatId === scope.chatId) &&
       (!("epicId" in frame) || frame.epicId === scope.epicId),
   );
+  checkProjection(frame, begin.purpose);
   switch (begin.purpose.type) {
     case "snapshot":
     case "resnapshot":
@@ -117,7 +150,10 @@ function seal(
       break;
     case "range":
     case "repair":
-      requireProof(frame.kind === "range");
+      requireProof(
+        frame.kind === "range" &&
+          frame.range.requestId === begin.purpose.requestId,
+      );
       break;
     case "state":
       requireProof(

@@ -21,6 +21,7 @@ export interface ChatPartDestination {
   readonly epicId: string;
   readonly chatId: string;
   readonly capacity: number;
+  readonly progress?: (purpose: ChatPartPurpose) => void;
   // Returning true acknowledges the store transaction, not just byte receipt.
   readonly commit: (
     frame: OpenChatSubscribeWindowedServerFrame,
@@ -183,7 +184,15 @@ class ChatPartReceiver implements ChatPartReservation {
       };
       this.transfers.set(transfer, t);
     }
+    const previous = t.assembly.contiguous;
     if (!t.sealed) t.sealed = t.assembly.accept(p, bytes);
+    const purpose = t.assembly.begin.purpose;
+    if (
+      t.assembly.contiguous > previous &&
+      (purpose.type !== "state" ||
+        (this.applied !== null && purpose.first === this.applied + 1))
+    )
+      this.destination.progress?.(purpose);
     this.send({
       type: "receipt",
       generation,

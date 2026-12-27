@@ -83,12 +83,20 @@ export function parts(
   purpose: ChatPartPurpose,
   values: readonly { bytes: Uint8Array; slot: number; held: boolean }[],
 ) {
+  return partsFor(IDS, transfer, purpose, values);
+}
+export function partsFor(
+  scope: typeof IDS,
+  transfer: number,
+  purpose: ChatPartPurpose,
+  values: readonly { bytes: Uint8Array; slot: number; held: boolean }[],
+) {
   let i = 0;
   const pieces = values.map((p) => ({
     object: p.held ? null : ++i,
     definition: definition(p.slot, p.bytes),
   }));
-  const descriptor = encoder.encode(JSON.stringify({ ...IDS, pieces }));
+  const descriptor = encoder.encode(JSON.stringify({ ...scope, pieces }));
   const data = values.filter((p) => !p.held);
   const begin = {
     purpose,

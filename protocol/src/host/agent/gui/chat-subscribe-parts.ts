@@ -1,3 +1,7 @@
+import {
+  RANGE_REQUEST_ID_MAX_CHARS,
+  RANGE_REQUEST_ID_PATTERN,
+} from "./subscribe-windowed";
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
@@ -32,10 +36,30 @@ const purpose = lazySchema(() =>
   z.discriminatedUnion("type", [
     z.strictObject({ type: z.literal("snapshot"), through: count }),
     z
-      .strictObject({ type: z.literal("state"), first: id, through: id })
+      .strictObject({
+        type: z.literal("state"),
+        first: id,
+        through: id,
+        continuation: z
+          .strictObject({
+            kind: z.enum(["skeletonChunk", "accumulatedChanges"]),
+            epoch: count,
+          })
+          .optional(),
+      })
       .refine((s) => s.first <= s.through),
     z.strictObject({
-      type: z.enum(["opening", "range", "repair", "resnapshot"]),
+      type: z.enum(["opening", "resnapshot"]),
+      at: count,
+    }),
+    // The store must own the correct deadline before the answer is complete.
+    z.strictObject({
+      type: z.enum(["range", "repair"]),
+      requestId: z
+        .string()
+        .min(1)
+        .max(RANGE_REQUEST_ID_MAX_CHARS)
+        .regex(RANGE_REQUEST_ID_PATTERN),
       at: count,
     }),
   ]),

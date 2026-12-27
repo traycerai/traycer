@@ -1,0 +1,241 @@
+import { expect, it, vi, onTestFinished } from "vitest";
+import { chatLoadRangeRequestSchema } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
+import type { ChatPartPurpose } from "@traycer/protocol/host/agent/gui/chat-subscribe-parts";
+import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
+import { ChatStreamClient } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import {
+  partsFor,
+  encoder,
+} from "@traycer-clients/shared/host-transport/__tests__/chat-part-fixture";
+import { CHAT_STORE_TEST_ENVIRONMENT } from "../test-support/chat-store-test-environment";
+import { createChatSessionStore } from "../chat-session-store";
+import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "../stream-flush-coordinator";
+import {
+  CHAT_ID,
+  EPIC_ID,
+  OWNER_ID,
+  hostTranscript,
+  OVER_ONE_FRAME,
+  SAVED_ROW,
+  hostAnswer,
+  oldTurnOf,
+  runningTurnTranscript,
+  oldTurnRequests,
+  seatedOldTurn,
+  openAtSavedRow,
+  type HeldRecordsPort,
+  hostSnapshot,
+  hostSkeleton,
+} from "./held-records-host-fixture";
+
+function open() {
+  const fake = new FakeStreamClient(false),
+    close = vi.fn();
+  const v = { major: 1, minor: 76 };
+  fake.subscribeWithParamsProvider = (method, provider) =>
+    fake.subscribe(method, provider(v));
+  const handle = createChatSessionStore({
+    environment: CHAT_STORE_TEST_ENVIRONMENT,
+    hostId: "host-viewport",
+    epicId: EPIC_ID,
+    chatId: CHAT_ID,
+    userId: OWNER_ID,
+    onAuthError: null,
+    onProviderAuthError: null,
+    wakeTransport: null,
+    streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
+    reserveChatParts: () => ({ capacity: 64 * 1024 * 1024, close }),
+    streamClientFactory: (epicId, chatId, callbacks) =>
+      new ChatStreamClient({ wsStreamClient: fake, epicId, chatId, callbacks }),
+  });
+  onTestFinished(() => handle.dispose());
+  const session = fake.sessions[0];
+  session.negotiatedSchemaVersion = v;
+  session.emitStatus("open");
+  expect(fake.subscribes[0].params).toMatchObject({ parts: { attempt: 1 } });
+  let transfer = 0,
+    state = 0;
+  function fragments(purpose: ChatPartPurpose, frame: object) {
+    const body = encoder.encode(JSON.stringify(frame));
+    const mid = Math.floor(body.length / 2);
+    const id = ++transfer;
+    return partsFor({ epicId: EPIC_ID, chatId: CHAT_ID }, id, purpose, [
+      { bytes: body.slice(0, mid), slot: 2 * id - 1, held: false },
+      { bytes: body.slice(mid), slot: 2 * id, held: false },
+    ]).frames.map(
+      ({ packet, bytes }) =>
+        () =>
+          session.emit(
+            {
+              kind: "turnData",
+              hasBinaryPayload: true,
+              generation: 3,
+              attempt: 1,
+              packet,
+            },
+            bytes,
+          ),
+    );
+  }
+  const send = (purpose: ChatPartPurpose, frame: object) => {
+    for (const emit of fragments(purpose, frame)) emit();
+  };
+  const change = (frame: object) =>
+    send({ type: "state", first: ++state, through: state }, frame);
+  const port: HeldRecordsPort = {
+    handle,
+    requests: () =>
+      session
+        .framesOfKind("loadRange")
+        .map((f) => chatLoadRangeRequestSchema.parse(f.request)),
+    deliverSnapshot: (frame) => send({ type: "snapshot", through: 0 }, frame),
+    deliverSkeleton: change,
+    deliverIndexChanged: change,
+    deliverRange: (frame) =>
+      send(
+        { type: "range", requestId: frame.range.requestId, at: state },
+        frame,
+      ),
+  };
+  return { port, session, fake, fragments, close };
+}
+it("holds the previous view until the last byte and retires just the requested read", () => {
+  const { port, session, fragments, fake } = open();
+  const host = hostTranscript("none", OVER_ONE_FRAME);
+  const request = openAtSavedRow(port, host);
+  const answer = hostAnswer(host, request, 1);
+  const sequence = fragments(
+    { type: "range", requestId: request.requestId, at: 2 },
+    answer,
+  );
+  for (const emit of sequence.slice(0, -1)) {
+    emit();
+    expect(seatedOldTurn(port, SAVED_ROW)).toBeUndefined();
+  }
+  const last = sequence.at(-1);
+  if (!last) throw new Error("No last fragment");
+  last();
+  expect(seatedOldTurn(port, SAVED_ROW)).toEqual(oldTurnOf(host));
+  last();
+  expect(seatedOldTurn(port, SAVED_ROW)).toEqual(oldTurnOf(host));
+  expect(session.framesOfKind("turnControl").at(-1)).toMatchObject({
+    control: { type: "finished" },
+  });
+  expect(fake.sessions).toHaveLength(1);
+});
+it("keeps the subscription through a delayed first continuation and replaces it on a silent partial read", () => {
+  vi.useFakeTimers();
+  try {
+    const { port, session, fragments, fake, close } = open();
+    const host = hostTranscript("none", OVER_ONE_FRAME);
+    port.deliverSnapshot(hostSnapshot(host, 1));
+    expect(session.framesOfKind("turnControl").at(-1)).toMatchObject({
+      control: { type: "applied", through: 0 },
+    });
+    vi.advanceTimersByTime(54000);
+    expect(session.framesOfKind("resnapshot")).toHaveLength(0);
+    port.deliverSkeleton(
+      hostSkeleton(host, 1, { fromOrdinal: 0, toOrdinal: host.rows.length }),
+    );
+    const state = port.handle.store.getState();
+    state.holdTranscriptOrdinal(SAVED_ROW);
+    const request = port.requests().at(-1);
+    if (!request) throw new Error("Expected a pending request");
+    const read = fragments(
+      { type: "range", requestId: request.requestId, at: 1 },
+      hostAnswer(host, request, 1),
+    );
+    read[0]();
+    session.emitContinuityStatus("reconnecting", "held");
+    vi.advanceTimersByTime(90001);
+    expect(close).toHaveBeenCalledOnce();
+    expect(fake.sessions).toHaveLength(2);
+    expect(fake.subscribes[1].params).toMatchObject({ parts: { attempt: 1 } });
+    for (const emit of read.slice(1)) emit();
+    expect(seatedOldTurn(port, SAVED_ROW)).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it("leaves one progressing range with its original request over multiple deadlines", () => {
+  vi.useFakeTimers();
+  try {
+    const { port, fake, fragments } = open();
+    const host = hostTranscript("none", OVER_ONE_FRAME);
+    const request = openAtSavedRow(port, host);
+    const sequence = fragments(
+      { type: "range", requestId: request.requestId, at: 2 },
+      hostAnswer(host, request, 1),
+    );
+    for (const emit of sequence.slice(0, -1)) {
+      emit();
+      vi.advanceTimersByTime(54_000);
+      expect(fake.sessions).toHaveLength(1);
+      expect(oldTurnRequests(port)).toEqual([request]);
+      expect(seatedOldTurn(port, SAVED_ROW)).toBeUndefined();
+    }
+    sequence[sequence.length - 1]();
+    expect(seatedOldTurn(port, SAVED_ROW)).toEqual(oldTurnOf(host));
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it("keeps the original skeleton stream while its first chunk is making progress", () => {
+  vi.useFakeTimers();
+  try {
+    const { port, fake, session, fragments } = open();
+    const host = hostTranscript("none", OVER_ONE_FRAME);
+    port.deliverSnapshot(hostSnapshot(host, 1));
+    const sequence = fragments(
+      {
+        type: "state",
+        first: 1,
+        through: 1,
+        continuation: { kind: "skeletonChunk", epoch: 1 },
+      },
+      hostSkeleton(host, 1, { fromOrdinal: 0, toOrdinal: host.rows.length }),
+    );
+    for (const emit of sequence) {
+      vi.advanceTimersByTime(54_000);
+      emit();
+      expect(session.framesOfKind("resnapshot")).toHaveLength(0);
+      expect(fake.sessions).toHaveLength(1);
+    }
+    expect(port.handle.store.getState().transcriptWindow.skeletonComplete).toBe(
+      true,
+    );
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it("seats one joined assistant with all six steers when an answered range is delivered again in new parts", () => {
+  const { port, fake } = open();
+  const host = runningTurnTranscript([]);
+  port.deliverSnapshot(hostSnapshot(host, 1));
+  port.handle.store.getState().holdTranscriptOrdinal(41);
+  port.deliverSkeleton(
+    hostSkeleton(host, 1, { fromOrdinal: 0, toOrdinal: host.rows.length }),
+  );
+  const prefix = port.requests().at(-1);
+  if (!prefix) throw new Error("Missing prefix request");
+  port.deliverRange(hostAnswer(host, prefix, 1));
+  const request = port.requests().at(-1);
+  if (!request) throw new Error("Missing tail request");
+  const answer = hostAnswer(host, request, 1);
+  const expected = answer.range.messages.find(
+    (m) => m.messageId === "new-turn",
+  );
+  if (expected?.role !== "assistant")
+    throw new Error("Missing running assistant after the initial prefix");
+  expect(expected.blocks).toHaveLength(13);
+  for (let delivery = 0; delivery < 2; delivery++) {
+    port.deliverRange(answer);
+    const records =
+      port.handle.store.getState().transcriptWindow.records.messages;
+    const matching = [...records.values()]
+      .map((v) => v.record)
+      .filter((m) => m.role === "assistant" && m.turnId === expected.turnId);
+    expect(matching).toEqual([expected]);
+    expect(fake.sessions).toHaveLength(1);
+  }
+});

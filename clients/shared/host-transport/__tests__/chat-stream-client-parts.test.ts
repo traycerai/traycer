@@ -537,7 +537,7 @@ it("charges the aggregate window before dispatch and bounds simultaneous transfe
           transfer,
           length,
           begin: {
-            purpose: { type: "range", at: 0 },
+            purpose: { type: "range", requestId: "range-1", at: 0 },
             objects: 1,
             bytes: length + 2,
           },
@@ -734,7 +734,10 @@ it.each(["finished", "cancelAck"] as const)(
         packet: {
           ...live.packet,
           transfer: 5,
-          begin: { ...live.packet.begin, purpose: { type: "range", at: 0 } },
+          begin: {
+            ...live.packet.begin,
+            purpose: { type: "range", requestId: "range-1", at: 0 },
+          },
         },
       };
       c.receive(range, bytes);
@@ -772,7 +775,10 @@ it("holds a hole for a paused range while later transfers finish and replay", ()
     packet: {
       ...live.packet,
       transfer,
-      begin: { ...live.packet.begin, purpose: { type: "range", at: 0 } },
+      begin: {
+        ...live.packet.begin,
+        purpose: { type: "range", requestId: "range-1", at: 0 },
+      },
     },
   });
   c.receive(range(5), bytes);

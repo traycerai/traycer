@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { ChatPartAssembly } from "../chat-part-assembly";
 import { IDS } from "./chat-stream-client-test-support";
 import { definition, encoder, parts, range } from "./chat-part-fixture";
-const purpose = { type: "range", at: 5 } as const;
+const purpose = { type: "range", requestId: "range-1", at: 5 } as const;
 const scope = { ...IDS, limit: 32 * 1024 * 1024, held: () => null };
 const frame = encoder.encode(JSON.stringify(range("💬")));
 const cut = frame.indexOf(240) + 2;
@@ -55,34 +55,37 @@ it("requires an exact held value, including its incarnation and revision", () =>
     range: { messages: [{ blocks: [{ text: "💬" }] }] },
   });
 });
-it.each(["corrupt", "foreign", "coordinate", "wrong-purpose"])(
-  "keeps %s bytes out of the store",
-  (fault) => {
-    const { frames, begin } = parts(9, purpose, pages);
-    const a = new ChatPartAssembly(
-      { ...scope, epicId: fault === "foreign" ? "other" : IDS.epicId },
-      fault === "wrong-purpose"
-        ? { ...begin, purpose: { type: "opening", at: 5 } }
+it.each([
+  "corrupt",
+  "foreign",
+  "coordinate",
+  "wrong-purpose",
+  "different-read",
+])("keeps %s bytes out of the store", (fault) => {
+  const { frames, begin } = parts(9, purpose, pages);
+  const a = new ChatPartAssembly(
+    { ...scope, epicId: fault === "foreign" ? "other" : IDS.epicId },
+    fault === "wrong-purpose"
+      ? { ...begin, purpose: { type: "opening", at: 5 } }
+      : fault === "different-read"
+        ? { ...begin, purpose: { ...purpose, requestId: "other" } }
         : begin,
-    );
-    let published = 0;
-    expect(() => {
-      for (const f of frames) {
-        const p = f.packet;
-        const sealed = a.accept(
-          fault === "coordinate" && p.end
-            ? { ...p, objectOffset: p.objectOffset + 1 }
-            : p,
-          fault === "corrupt" && p.end
-            ? new Uint8Array(f.bytes.length)
-            : f.bytes,
-        );
-        if (sealed) published++;
-      }
-    }).toThrow();
-    expect(published).toBe(0);
-  },
-);
+  );
+  let published = 0;
+  expect(() => {
+    for (const f of frames) {
+      const p = f.packet;
+      const sealed = a.accept(
+        fault === "coordinate" && p.end
+          ? { ...p, objectOffset: p.objectOffset + 1 }
+          : p,
+        fault === "corrupt" && p.end ? new Uint8Array(f.bytes.length) : f.bytes,
+      );
+      if (sealed) published++;
+    }
+  }).toThrow();
+  expect(published).toBe(0);
+});
 it.each([5, 20])(
   "assembles a %i MB body with no intermediate dispatch",
   (mb) => {
@@ -109,3 +112,16 @@ it.each([5, 20])(
     expect(seals).toBe(1);
   },
 );
+it("rejects a raw continuation instead of adding another assistant beside the joined message", () => {
+  const bytes = encoder.encode(
+    JSON.stringify(range("text")).replace(
+      '"messageId":"a1"',
+      '"messageId":"a1:cont:2"',
+    ),
+  );
+  const { frames, begin } = parts(9, purpose, [
+    { bytes, held: false, slot: 1 },
+  ]);
+  const a = new ChatPartAssembly(scope, begin);
+  expect(() => frames.map((f) => a.accept(f.packet, f.bytes))).toThrow();
+});

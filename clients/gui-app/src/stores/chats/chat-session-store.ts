@@ -54,6 +54,7 @@ import {
   timeOpenStream,
   type OpenStreamMark,
 } from "@traycer-clients/shared/host-transport/open-timing";
+import { bindChatPartDelivery, type ChatPartLease } from "./chat-part-delivery";
 import { PoolChatHandshakeChanged } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import {
   isPoolChatCopyFallbackClose,
@@ -3332,6 +3333,8 @@ export interface ChatSessionState {
 }
 
 export interface ChatSessionStoreOptions {
+  /** Absent on transports without guaranteed delivery capacity and fairness. */
+  readonly reserveChatParts?: () => ChatPartLease | null;
   readonly hostId: string;
   readonly epicId: string;
   readonly chatId: string;
@@ -9162,6 +9165,12 @@ function buildChatSessionStore(
      * duplicate rows.
      */
     let windowedLine = false;
+    let partLease: ChatPartLease | null = null;
+    let acceptedParts = 0;
+    const readWait = () =>
+      partLease === null ? HYDRATION_REQUEST_TIMEOUT_MS : 100_000;
+    const completionWait = () =>
+      partLease === null ? STREAM_COMPLETION_TIMEOUT_MS : 100_000;
     // Epoch numbers can be reused by another subscription to the same chat.
     let suffixStream: number | null = null;
 
@@ -9411,8 +9420,14 @@ function buildChatSessionStore(
       /** Rows rewritten since that joined the running turn. */
       joinedRewrites: Set<number> | null;
       wait: HydrationRequest | null;
+      partDeadline?: number;
     }
     const hydrationRequestMarks = new Map<string, HydrationRequestMark>();
+    // Byte progress extends only this wait. Keep sentAt and the original
+    // write marks for judging whether the answer is still authoritative.
+    const deadlineOf = (request: HydrationRequest): number =>
+      hydrationRequestMarks.get(request.requestId)?.partDeadline ??
+      request.deadline;
 
     // The answer can still come, and the index can judge it. What tracked its
     // rows is gone.
@@ -9708,7 +9723,7 @@ function buildChatSessionStore(
           readCompleteness: true,
           restartDeadline: true,
         });
-      }, HYDRATION_REQUEST_TIMEOUT_MS);
+      }, readWait());
       client.requestResnapshot();
     };
 
@@ -9948,7 +9963,7 @@ function buildChatSessionStore(
         }
         watchdogRestreamsForEpoch = { epoch, count: spent + 1 };
         requestResnapshotOnceForEpoch(epoch);
-      }, STREAM_COMPLETION_TIMEOUT_MS);
+      }, completionWait());
     };
 
     let hydrationRequestTimer: number | null = null;
@@ -9975,7 +9990,7 @@ function buildChatSessionStore(
       mark: HydrationRequestMark,
       now: number,
     ): RecoveryRangeEntry | undefined =>
-      now - mark.sentAt < HYDRATION_REQUEST_TIMEOUT_MS
+      now < (mark.partDeadline ?? mark.sentAt + readWait())
         ? recovery.range(id)
         : undefined;
 
@@ -10429,13 +10444,17 @@ function buildChatSessionStore(
     };
 
     const armPassiveRetry = (request: HydrationRequest): void => {
-      const { requestId, deadline } = request;
+      const { requestId } = request;
       // This wake belongs to the ledger entry. Viewport hydration may take
       // over the wait while an unchanged passive reply is still outstanding.
-      const retryAt = deadline + HYDRATION_REQUEST_TIMEOUT_MS;
+      const retryAt = deadlineOf(request) + readWait();
       const timer = window.setTimeout(
         () => {
           passiveRetryTimers.delete(requestId);
+          if (!disposed && deadlineOf(request) + readWait() > retryAt) {
+            armPassiveRetry(request);
+            return;
+          }
           if (!disposed && reconsiderPassiveRead(recovery.range(requestId)))
             requestPlannedHydration();
         },
@@ -10465,13 +10484,18 @@ function buildChatSessionStore(
       }
       clearInFlightHydration();
       inFlightHydrationRequest = request;
+      const deadline = deadlineOf(request);
       hydrationRequestTimer = window.setTimeout(
         () => {
           if (disposed || inFlightHydrationRequest !== request) return;
+          if (deadlineOf(request) > deadline) {
+            awaitHydration(request);
+            return;
+          }
           endHydrationWait(request);
           requestPlannedHydration();
         },
-        Math.max(0, request.deadline - performance.now()),
+        Math.max(0, deadline - performance.now()),
       );
     };
 
@@ -10504,7 +10528,7 @@ function buildChatSessionStore(
           wait.epoch === epoch &&
           wait.range.fromOrdinal === range.fromOrdinal &&
           wait.range.toOrdinal === range.toOrdinal &&
-          wait.deadline > now &&
+          deadlineOf(wait) > now &&
           write === activeTurnWriteMark &&
           !recovery.rangeAnswerIsStale({
             requestId: wait.requestId,
@@ -10645,7 +10669,7 @@ function buildChatSessionStore(
           range.toOrdinal - 1,
           writingTurnId() !== null,
         ) ||
-        tail.deadline <= now ||
+        deadlineOf(tail) <= now ||
         hydrationWaitWasSuperseded(tail)
       )
         return false;
@@ -10787,8 +10811,7 @@ function buildChatSessionStore(
         attempt.status === "retryable" ||
         (recovery.range(request.requestId) !== undefined &&
           (hydrationWaitWasSuperseded(request) ||
-            performance.now() >=
-              request.deadline + HYDRATION_REQUEST_TIMEOUT_MS))
+            performance.now() >= deadlineOf(request) + readWait()))
       );
     };
 
@@ -11375,7 +11398,7 @@ function buildChatSessionStore(
             requestId: widerRequestId,
             epoch,
             range: widerRange,
-            deadline: performance.now() + HYDRATION_REQUEST_TIMEOUT_MS,
+            deadline: performance.now() + readWait(),
             speculative: false,
           },
           widerDeclaration,
@@ -11559,7 +11582,7 @@ function buildChatSessionStore(
         requestId: uuidv4(),
         epoch: transcriptWindow.epoch,
         range: page.range,
-        deadline: performance.now() + HYDRATION_REQUEST_TIMEOUT_MS,
+        deadline: performance.now() + readWait(),
         speculative: true,
       };
       olderPage = {
@@ -11729,7 +11752,7 @@ function buildChatSessionStore(
         requestId,
         epoch: transcriptWindow.epoch,
         range: next,
-        deadline: now + HYDRATION_REQUEST_TIMEOUT_MS,
+        deadline: now + readWait(),
         speculative: ordinary === null && passive === null,
         fillingSilentTail: readsSilentTail(transcriptWindow, options, isTail),
       };
@@ -16165,7 +16188,10 @@ function buildChatSessionStore(
         // straggler), and every acceptance mints a new window - so identity IS
         // the acceptance fact, read before the evict below can obscure it.
         const snapshotAccepted = seated !== windowBeforeSnapshot;
-        if (snapshotAccepted) advancePoolWindow(windowBeforeSnapshot, seated);
+        if (snapshotAccepted) {
+          advancePoolWindow(windowBeforeSnapshot, seated);
+          acceptedParts++;
+        }
         const proof = noteAcceptedWindowedSnapshot(
           frame.snapshot,
           snapshotAccepted,
@@ -18495,7 +18521,42 @@ function buildChatSessionStore(
         }
         callbacks.applyStatus(event, poolCopyRefusal);
       };
+      const reserve = options.reserveChatParts;
+      const parts =
+        reserve && poolSessionId === null
+          ? bindChatPartDelivery({
+              epicId: options.epicId,
+              chatId: options.chatId,
+              current: () =>
+                storeReady &&
+                !disposed &&
+                streamGuard.isCurrent(streamGeneration),
+              accepted: () => acceptedParts,
+              restart: guarded(() => get().retryKeepingTranscript()),
+              reserve: () =>
+                streamGuard.isCurrent(streamGeneration) ? reserve() : null,
+              continuation: (epoch) => {
+                if (get().transcriptWindow.epoch === epoch)
+                  armStreamCompletionWatchdog({
+                    readCompleteness: true,
+                    restartDeadline: true,
+                  });
+              },
+              progress: (id) => {
+                const mark = hydrationRequestMarks.get(id);
+                if (mark?.connectionEpoch === connectionEpoch)
+                  mark.partDeadline = performance.now() + readWait();
+              },
+              closed: (lease) => {
+                if (partLease === lease) partLease = null;
+              },
+              opened: (lease) => {
+                if (streamGuard.isCurrent(streamGeneration)) partLease = lease;
+              },
+            })
+          : null;
       return {
+        ...(parts ? { parts } : {}),
         onOpenStream: openTiming?.bind,
         // Mux can send SUBSCRIBE again while still reporting reconnecting.
         onSubscribeAttempt: guarded(() => {

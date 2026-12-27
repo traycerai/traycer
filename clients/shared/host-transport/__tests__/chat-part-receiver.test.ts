@@ -104,7 +104,7 @@ function client(accept: boolean) {
 type ReturnFixture = {
   frames: readonly { packet: object; bytes: Uint8Array }[];
 };
-const tail = { type: "range", at: 0 } as const;
+const tail = { type: "range", requestId: "range-1", at: 0 } as const;
 const change = {
   kind: "skeletonChunk",
   ...IDS,
@@ -145,7 +145,7 @@ it("keeps a paused read outside the state prefix and closes a state gap in order
   ]);
   c.deliver({ frames: pending.frames.slice(0, 1) });
   c.send(3, { type: "state", first: 2, through: 2 }, change);
-  c.send(4, { type: "range", at: 2 }, range("future"));
+  c.send(4, { type: "range", requestId: "range-1", at: 2 }, range("future"));
   expect(c.committed).toEqual(["snapshot"]);
   c.send(5, { type: "state", first: 1, through: 1 }, change);
   expect(c.committed).toEqual([
@@ -176,7 +176,7 @@ it("keeps a referenced definition through crossed release, a missing begin and a
   c.signal(retired);
   c.send(4, { type: "state", first: 1, through: 1 }, change);
   expect(c.controls()).not.toContainEqual(released);
-  const repeated = parts(3, { type: "range", at: 1 }, [
+  const repeated = parts(3, { type: "range", requestId: "range-1", at: 1 }, [
     { bytes, slot: 2, held: true },
   ]);
   c.deliver(repeated);
