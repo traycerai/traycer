@@ -825,6 +825,78 @@ describe("the bots view during a void", () => {
     };
     return { first, steer, continuation };
   }
+  it.each([true, false])(
+    "places a reply before its only seated steer (persisted %s)",
+    (persisted) => {
+      const { first, steer, continuation } = splitRecords();
+      const key = persisted ? "s" : "steer:q";
+      const last = { ...continuation, blocks: continuation.blocks.slice(0, 1) };
+      const messages = persisted ? [first, last, steer] : [first, last];
+      const win = windowOf({
+        rowCount: 2,
+        skeleton: [],
+        skeletonComplete: false,
+        invalidated: false,
+        spans: [{ fromOrdinal: 1, rowIds: [key], messages }],
+      });
+      const keys = (window: TranscriptWindow) =>
+        botsRows(window, true)
+          .filter((row) => row.kind === "hydrated")
+          .map((row) => row.key);
+      expect(keys(win)).toEqual(["assistant:t:part:0", key]);
+      expect(
+        keys({ ...win, invalidated: true, liveMessages: messages }),
+      ).toEqual(["assistant:t:part:0", key]);
+    },
+  );
+  it("keeps both consecutive steers after their first slice, even with a displaced send", () => {
+    const { first, steer, continuation } = splitRecords();
+    const block = continuation.blocks[0];
+    if (block.type !== "steer") throw new Error("Expected a steer");
+    const reply = {
+      ...continuation,
+      blocks: [
+        block,
+        {
+          ...block,
+          blockId: "second",
+          queueItemId: "second",
+          messageId: "absent",
+        },
+        ...continuation.blocks.slice(1),
+      ],
+    };
+    const later = personMsg("later", "other send", 5000);
+    const win = windowOf({
+      rowCount: 4,
+      skeleton: [],
+      skeletonComplete: false,
+      invalidated: false,
+      spans: [
+        {
+          fromOrdinal: 2,
+          rowIds: ["steer:second", "assistant:t:part:1"],
+          messages: [first, reply, steer],
+        },
+      ],
+      liveMessages: [later],
+    });
+    for (const snapshotProvisionalMessageIds of [[], ["s"]]) {
+      const rows = botsRows(
+        { ...win, snapshotProvisionalMessageIds },
+        true,
+      ).filter((row) => row.kind === "hydrated");
+      expect(rows.map((row) => row.key)).toEqual([
+        "assistant:t:part:0",
+        "s",
+        "steer:second",
+        "assistant:t:part:1",
+        "later",
+      ]);
+      expect(rows.map((row) => row.ordinal)).toEqual([null, null, 2, 3, null]);
+    }
+  });
+
   function splitReply() {
     const { first, steer, continuation } = splitRecords();
     return windowOf({

@@ -1155,6 +1155,30 @@ function seatCarriedRows(input: StaleRowSeats): void {
   }
 }
 
+function splitTurnBounds<T>(
+  rows: readonly T[],
+  modelOf: (row: T) => ChatMessageModel | null,
+) {
+  const sliceRangeByTurnKey = new Map<
+    string,
+    { first: number; last: number }
+  >();
+  rows.forEach((row, index) => {
+    const model = modelOf(row);
+    if (model === null) return;
+    const turnKey = assistantRowTurnKey(model.id);
+    // The bare `assistant:<key>` id is the unsplit row, not a slice.
+    if (turnKey === null || model.id === assistantRowId(turnKey)) return;
+    const range = sliceRangeByTurnKey.get(turnKey);
+    if (range === undefined) {
+      sliceRangeByTurnKey.set(turnKey, { first: index, last: index });
+    } else {
+      range.last = index;
+    }
+  });
+  return sliceRangeByTurnKey;
+}
+
 /**
  * The rows of a live split turn the skeleton still names in its UNSPLIT shape,
  * held back from one-by-one seating so they can replace the unsplit turn as a
@@ -1194,21 +1218,10 @@ function preSplitSkeletonTurnRows(input: {
   readonly indexedOrdinal: (rowId: string) => number | undefined;
   readonly suppressedOrdinals: Set<number>;
 }): ReadonlyMap<string, number> {
-  const sliceRangeByTurnKey = new Map<
-    string,
-    { first: number; last: number }
-  >();
-  input.projected.forEach((model, index) => {
-    const turnKey = assistantRowTurnKey(model.id);
-    // The bare `assistant:<key>` id is the unsplit row, not a slice.
-    if (turnKey === null || model.id === assistantRowId(turnKey)) return;
-    const range = sliceRangeByTurnKey.get(turnKey);
-    if (range === undefined) {
-      sliceRangeByTurnKey.set(turnKey, { first: index, last: index });
-    } else {
-      range.last = index;
-    }
-  });
+  const sliceRangeByTurnKey = splitTurnBounds(
+    input.projected,
+    (model) => model,
+  );
   const held = new Map<string, number>();
   for (const [turnKey, range] of sliceRangeByTurnKey) {
     const unsplitOrdinal = input.indexedOrdinal(assistantRowId(turnKey));
@@ -2353,7 +2366,102 @@ function appendRowsWithoutOrdinals(
     }
     while (next < displaced.length) appendWithoutOrdinal(displaced[next++]);
   }
-  for (const model of unplaced) appendWithoutOrdinal(model);
+  // The ordinary live suffix is already in place. In particular, do not
+  // project the window again on every token after the index has caught up.
+  if (
+    unplaced.length === 0 ||
+    (window.skeletonComplete &&
+      unplaced.length === 1 &&
+      window.unavailableRowIds.length === 0 &&
+      unplaced[0] === rendered.at(-1))
+  ) {
+    for (const model of unplaced) appendWithoutOrdinal(model);
+    return;
+  }
+  const moved = insertSplitSiblings(window, rows, unplaced);
+  for (const model of unplaced) {
+    if (!moved?.has(model.id)) appendWithoutOrdinal(model);
+  }
+}
+
+function siblingSeats(rows: readonly TranscriptListRow[]): ReadonlySet<string> {
+  const seats = new Set<string>();
+  for (const row of rows) {
+    if (
+      row.kind === "hydrated" ||
+      (row.kind === "placeholder" &&
+        row.entry !== null &&
+        row.provenance === "index")
+    ) {
+      seats.add(row.key);
+    }
+  }
+  return seats;
+}
+
+/**
+ * A range serving the end of a split reply carries the whole turn. Before
+ * the index catches up its earlier slices have bodies but no ordinals. Appending
+ * them puts them after the served end, directly above the live continuation.
+ *
+ * A steer can be the only sibling with a seat. Use the same plan that names
+ * both kinds of steer, including consecutive ones. A carried placeholder
+ * cannot order a new body. Leave the moved rows without hydration ordinals.
+ */
+function insertSplitSiblings(
+  window: TranscriptWindow,
+  rows: TranscriptListRow[],
+  unplaced: readonly ChatMessageModel[],
+): ReadonlySet<string> | null {
+  if (
+    !unplaced.some((model) => {
+      const turn = assistantRowTurnKey(model.id);
+      return (
+        model.steerBadge?.status === "steered" ||
+        (turn !== null && model.id !== assistantRowId(turn))
+      );
+    })
+  )
+    return null;
+
+  const waiting = new Map(unplaced.map((model) => [model.id, model]));
+  const seats = siblingSeats(rows);
+  const pending = new Map<string, ChatMessageModel[]>();
+  const before = new Map<string, ChatMessageModel[]>();
+  for (const { rowId, source } of projectedRowsFor(window)) {
+    if (source.kind !== "steer" && source.kind !== "assistant-slice") continue;
+    const turn = source.turnKey;
+    const model = waiting.get(rowId);
+    if (model !== undefined) {
+      const run = pending.get(turn) ?? [];
+      run.push(model);
+      pending.set(turn, run);
+    } else if (seats.has(rowId)) {
+      const run = pending.get(turn);
+      if (run === undefined) continue;
+      before.set(rowId, run);
+      pending.delete(turn);
+    }
+  }
+  if (before.size === 0) return null;
+  const moved = new Set<string>();
+  for (const row of rows.splice(0)) {
+    const run = before.get(row.key);
+    if (run !== undefined) {
+      for (const model of run) {
+        rows.push({
+          kind: "hydrated",
+          key: model.id,
+          model,
+          ordinal: null,
+          part: null,
+        });
+        moved.add(model.id);
+      }
+    }
+    rows.push(row);
+  }
+  return moved;
 }
 
 /**
@@ -2468,13 +2576,35 @@ export function transcriptRowsForView(
   // Folding has already placed unknown rows on either side of the cut.
   // When opened, the classic part must keep its placeholders to hydrate.
   const classicEnd = rows[0]?.kind === "fold" ? rows[0].ordinalEnd : 0;
-  const drawsNothing = (row: TranscriptListRow): boolean =>
+  // The eager tail normally needs no placeholders. But collapsing a known
+  // hole between two visible parts of one reply joins unrelated text. Keep
+  // that slot even when the host won't be able to answer another request.
+  let bounds: Map<string, { first: number; last: number }> | undefined;
+  function separatesParts(row: Placeholder, index: number): boolean {
+    if (
+      row.provenance !== "index" ||
+      !row.entry ||
+      row.entry.role !== "assistant" ||
+      (!row.unavailable && row.entry.focusedClass !== "drawn") ||
+      view?.hidesIndexedRow?.(row.entry)
+    )
+      return false;
+    const turn = assistantRowTurnKey(row.key);
+    if (turn === null || row.key === assistantRowId(turn)) return false;
+    bounds ??= splitTurnBounds(rows, (item) =>
+      item.kind === "hydrated" ? item.model : null,
+    );
+    const range = bounds.get(turn);
+    return range !== undefined && range.first < index && index < range.last;
+  }
+  const drawsNothing = (row: TranscriptListRow, index: number): boolean =>
     row.kind === "placeholder" &&
     row.ordinal >= classicEnd &&
     (view.withheldRowIds.has(row.key) ||
-      view.hidesUnloadedRow(row.entry, row.ordinal));
+      (view.hidesUnloadedRow(row.entry, row.ordinal) &&
+        !separatesParts(row, index)));
   return rows.some(drawsNothing)
-    ? rows.filter((row) => !drawsNothing(row))
+    ? rows.filter((row, index) => !drawsNothing(row, index))
     : rows;
 }
 
