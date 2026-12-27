@@ -196,3 +196,75 @@ describe("outside activity in the list", () => {
     expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
   });
 });
+
+it("keeps focus on an open line when a local send sorts between a question and its late event", async () => {
+  const question: ChatMessage = {
+    ...makeMessageAt(1, "assistant", 110),
+    id: "assistant:R1",
+    joiningOutside: true,
+    segments: [
+      {
+        id: "question",
+        kind: "interview",
+        status: "streaming",
+        toolName: "AskUserQuestion",
+        questions: [
+          {
+            questionId: null,
+            question: "Which database?",
+            header: null,
+            options: [],
+            multiSelect: false,
+            allowsCustomAnswer: null,
+          },
+        ],
+        answers: [],
+        draftAnswers: [],
+        outcome: null,
+        settlement: null,
+        error: null,
+        delivery: null,
+        forkedWithoutAnswer: false,
+      },
+    ],
+  };
+  const before = [outsideMessage(0, QUESTION, 100), question];
+  const late = outsideMessage(2, "Update", 130);
+  const local = { ...userRow(3, "New", 130 - 300), statusLabel: "Sending" };
+  const mounted = mount(scene(null, [...before, late]));
+  await settle();
+  const button = within(screen.getAllByTestId("outside-fold")[1]).getByRole(
+    "button",
+  );
+  button.focus();
+  await press(button);
+  expect(document.activeElement).toBe(button);
+  for (const suffix of [
+    [local, late],
+    [late, local],
+  ]) {
+    mounted.update({ messages: [...before, ...suffix] });
+    await settle();
+    expect(document.activeElement).toBe(button);
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByTestId("outside-activity-cards")).toBeTruthy();
+  }
+});
+
+it("keeps separate lines on either side of a waiting local send", async () => {
+  const first = outsideMessage(0, QUESTION, 100);
+  const late = outsideMessage(2, "Update", 130);
+  const waiting = { ...userRow(1, "New", 110), statusLabel: "Waiting" };
+  const mounted = mount(scene(null, [first, waiting, late]));
+  await settle();
+  const [before, after] = screen.getAllByTestId("outside-fold");
+  await press(within(after).getByRole("button"));
+  expect(within(before).getByRole("button").getAttribute("aria-expanded")).toBe(
+    "false",
+  );
+  mounted.update({
+    messages: [first, { ...waiting, id: "another-local" }, late],
+  });
+  await settle();
+  expect(screen.getAllByTestId("outside-fold")[1]).toBe(after);
+});

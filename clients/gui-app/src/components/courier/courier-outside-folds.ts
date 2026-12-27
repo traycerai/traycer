@@ -48,10 +48,11 @@ import {
 } from "./outside-activity";
 import { assistantTurnPartSegments } from "@/stores/chats/assistant-turn-parts";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
-import type {
-  MessageSegment,
-  SubagentChildSegment,
-  SubagentSegment,
+import {
+  isUnstoredLocalSend,
+  type MessageSegment,
+  type SubagentChildSegment,
+  type SubagentSegment,
 } from "@/stores/composer/chat-store";
 import {
   hasNoOutsideFacts,
@@ -241,8 +242,13 @@ function applyAction(walk: Walk, action: Action): void {
   if (!("kind" in action)) return addPart(walk, action);
   if (action.kind !== "quiet") {
     if (action.kind === "gap" && walk.current) walk.current.complete = false;
+    // Local sends can move on acknowledgement. They cut the line, but only
+    // a stored boundary or the preceding line's last source can name its successor.
+    walk.after =
+      action.row.kind === "hydrated" && isUnstoredLocalSend(action.row.model)
+        ? (walk.current?.parts.at(-1)?.row ?? walk.after)
+        : action.row;
     walk.current = null;
-    walk.after = action.row;
     walk.uncertain = action.kind === "gap";
   }
   walk.order.push(action.row);
