@@ -1,14 +1,5 @@
 import "./chat-tile-evicted-send-stubs";
-import {
-  afterEach,
-  beforeAll,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-  onTestFinished,
-} from "vitest";
+import { describe, expect, it, vi, onTestFinished } from "vitest";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import * as images from "@/lib/composer/landing-image-store";
@@ -24,23 +15,17 @@ import {
   mountOnItsHost,
   openStream,
   putInComposer,
-  resetEvictedSendFixture,
   sendFramesOf,
-  settleEvictedSendHostTier,
   streams,
-  teardownEvictedSendFixture,
   textInContent,
   textOnlyDraftOf,
 } from "./chat-tile-evicted-send-support";
+import { installDeliveryFixture } from "./chat-tile-reconnect-delivery-support";
 import { TEAM_ENVIRONMENT_OWNER_ID } from "./chat-tile-evicted-send-mock-state";
 
 type SendFrame = Extract<ChatSubscribeClientFrame, { readonly kind: "send" }>;
 
-beforeAll(settleEvictedSendHostTier);
-
-beforeEach(resetEvictedSendFixture);
-
-afterEach(teardownEvictedSendFixture);
+installDeliveryFixture();
 
 describe("same-tile send ordering while the first result is unconfirmed", () => {
   it.each(["accepted", "rejected"] as const)(
@@ -127,6 +112,7 @@ it.each([
   "reading bytes",
   "inline retry",
   "refused inline retry",
+  "lost inline answer",
 ] as const)(
   "holds the next Enter behind a live message during its %s",
   async (phase) => {
@@ -205,6 +191,21 @@ it.each([
     expect(attempts()).toEqual(first);
     expect(screen.getByText("Sends after the message above.")).toBeTruthy();
     const last = sendFramesOf(stream)[first.length - 1];
+    if (phase === "lost inline answer") {
+      act(() =>
+        stream.callbacks.onConnectionStatus("reconnecting", null, null, null),
+      );
+      await screen.findByText("Sends when reconnected");
+      openStream(
+        stream,
+        ADMITTED_SAVED_CREATOR_ACCESS,
+        undefined,
+        TEAM_ENVIRONMENT_OWNER_ID,
+      );
+      await screen.findByText("Couldn't check whether this was sent.");
+      expect(screen.getByText("Sends after the message above.")).toBeTruthy();
+      expect(sendFramesOf(stream)).toEqual([original, last]);
+    }
     if (phase === "refused inline retry") {
       act(() =>
         stream.callbacks.onActionAck({
@@ -227,5 +228,11 @@ it.each([
       );
     } else acceptMessage(stream, last);
     await waitFor(() => expect(attempts()).toEqual([...first, SECOND_TEXT]));
+    if (phase === "lost inline answer") {
+      expect(
+        screen.queryByText("Couldn't check whether this was sent."),
+      ).toBeNull();
+      expect(screen.queryByText("Sends after the message above.")).toBeNull();
+    }
   },
 );
