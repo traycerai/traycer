@@ -1,3 +1,4 @@
+import { emptyConnectorUsage } from "@/__tests__/empty-connector-usage";
 import { withRouter } from "@/__tests__/connector-router";
 import { setupConnectorUser } from "@/__tests__/connector-user";
 import {
@@ -68,6 +69,8 @@ class EnvironmentUsageClient implements BotConnectorSettingsClient {
     _origin: BotConnectorSignIn,
   ): Promise<BotConnectorSettingsResult> {
     if (request.op !== "usage.list") return { kind: "not_found" };
+    if (request.part === "github")
+      return emptyConnectorUsage(request.environmentId);
     this.requests.push(request.environmentId);
     await this.gate.promise;
     return { kind: "ok", answer: { op: "usage.list", usage: LINEAR_USAGE } };
@@ -152,6 +155,8 @@ class ChangingUsageClient extends EnvironmentUsageClient {
     _origin: BotConnectorSignIn,
   ): Promise<BotConnectorSettingsResult> {
     if (request.op !== "usage.list") return { kind: "not_found" };
+    if (request.part === "github")
+      return emptyConnectorUsage(request.environmentId);
     this.requests.push(request.environmentId);
     if (request.environmentId === this.held) await this.gate.promise;
     if (this.answer === "unreadable") return { kind: "not_found" };
