@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import type {
   SkillWithCopy,
   WaitingChange,
@@ -72,6 +72,12 @@ export function SkillTable(props: {
   const firstAdded = rows.find(
     ({ skill }) => skill !== null && justAdded.has(skill.skillId),
   );
+  // The window of the one opened last gives the keyboard back to its row,
+  // which can be far from the screen by then: a change there puts it first.
+  const [opened, setOpened] = useState<string | null>(null);
+  const always = new Set(
+    [firstAdded?.key ?? null, opened].filter((key) => key !== null),
+  );
   const groups =
     groupBy === null
       ? null
@@ -95,7 +101,7 @@ export function SkillTable(props: {
     firstIndex: number,
   ) => (
     <RowsNearScreen
-      always={listed.findIndex((row) => row === firstAdded)}
+      always={always}
       rows={listed.map((row, position) => (
         <SkillTableRow
           key={row.key}
@@ -112,7 +118,10 @@ export function SkillTable(props: {
           added={row === firstAdded}
           overrides={props.rowOverrides}
           tick={selection.tickOf(row)}
-          onOpen={() => props.onOpen(row)}
+          onOpen={() => {
+            setOpened(row.key);
+            props.onOpen(row);
+          }}
           onReview={props.onReview}
         />
       ))}

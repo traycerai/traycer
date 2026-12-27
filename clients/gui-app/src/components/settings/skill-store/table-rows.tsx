@@ -58,6 +58,8 @@ export function TableRowsTools<Row>(props: {
   );
 }
 
+const NONE_ALWAYS: ReadonlySet<string> = new Set();
+
 /** A table's rows, under their headings while it is grouped, or that none match. */
 export function TableRowsBody<Row>(props: {
   readonly table: TableRows<Row>;
@@ -70,7 +72,7 @@ export function TableRowsBody<Row>(props: {
   const { table, columns, renderRow } = props;
   const drawn = (rows: readonly Row[], firstIndex: number) => (
     <RowsNearScreen
-      always={-1}
+      always={NONE_ALWAYS}
       rows={rows.map((row, position) => renderRow(row, firstIndex + position))}
     />
   );
