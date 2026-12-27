@@ -925,6 +925,7 @@ function AllowButtons(props: {
           size="sm"
           variant="outline"
           disabled={disabled}
+          className={className}
           onClick={(press) => edit(press.currentTarget)}
         >
           Edit
@@ -988,7 +989,7 @@ function ProposalActions({
   readonly always: AlwaysAnswer | null;
   readonly retrying: boolean;
 }) {
-  const target = focused ? REQUEST_PROPOSAL_TARGET : undefined;
+  const target = REQUEST_PROPOSAL_TARGET;
   const askAdmin = offer === "gone" && adds(view);
   return (
     <>
@@ -1014,11 +1015,11 @@ function ProposalActions({
           beside them wraps under them, so it moves none. */}
       <div
         className={cn(
-          "ml-auto flex min-w-0 flex-row-reverse flex-wrap items-center gap-2",
+          "ml-auto flex min-w-0 flex-row-reverse flex-wrap items-center gap-2 @max-md:w-full",
           askAdmin && "grow",
         )}
       >
-        <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
+        <div className="flex min-w-0 flex-wrap items-center justify-end gap-2 @max-md:w-full">
           {decline === null ? null : (
             <DeclineProposal
               focused={focused}
