@@ -399,12 +399,11 @@ export function PrPanelBodyContent(props: {
                 tabId={props.tabId}
                 hostId={props.hostId}
                 group={group}
-                // A search opens every group, so no match sits behind a fold,
-                // and holds them open: the saved folds return when it clears.
-                forcedOpen={searching}
-                collapsed={
-                  collapsedRepos.has(groupKey) && revealedRepoKey !== groupKey
-                }
+                // A search or active row reveal opens the group and holds it
+                // open, so no match or revealed row sits behind a fold: the
+                // saved fold returns when it clears.
+                forcedOpen={searching || revealedRepoKey === groupKey}
+                collapsed={collapsedRepos.has(groupKey)}
                 onToggle={toggleRepo}
                 buildEntry={buildEntry}
               />

@@ -504,11 +504,14 @@ describe("PrPanelBody card list", () => {
     });
     expect(header.getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByTestId("mock-pr-card-acme/App#2")).toBeTruthy();
+    expect(header.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(header);
 
     act(() => {
       vi.advanceTimersByTime(1);
     });
     expect(header.getAttribute("aria-expanded")).toBe("false");
+    expect(header.hasAttribute("disabled")).toBe(false);
     expect(screen.queryByTestId("mock-pr-card-acme/app#1")).toBeNull();
     expect(screen.queryByTestId("mock-pr-card-acme/App#2")).toBeNull();
   });
