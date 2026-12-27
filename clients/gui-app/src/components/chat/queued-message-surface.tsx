@@ -778,6 +778,7 @@ function QueuedMessageRowContent(props: {
   const framed =
     props.showOwnerActions || showCancelOnly || props.canAbortSteer;
   const compact = agentFoldCompact(props.agentFold);
+  const unconfirmed = props.localMark === "unconfirmed";
 
   return (
     <div className="min-w-0 flex-1">
@@ -831,15 +832,14 @@ function QueuedMessageRowContent(props: {
         <QueuedMessageRowText item={item} agentFold={props.agentFold} />
       </div>
       {isOptimisticQueuedItem(item) ? (
-        <span role="status" className="text-xs text-muted-foreground">
-          {props.localMark === "unconfirmed"
-            ? "Couldn't check whether this was sent."
-            : "Sending"}
+        <span
+          role="status"
+          className={unconfirmed ? "text-xs text-muted-foreground" : "sr-only"}
+        >
+          {unconfirmed ? "Couldn't check whether this was sent." : "Sending"}
         </span>
       ) : null}
-      {props.localMark === "unconfirmed" ? (
-        <UnsentSendActions unsent={recovery} />
-      ) : null}
+      {unconfirmed ? <UnsentSendActions unsent={recovery} /> : null}
       {/* A folded agent row is one line, its held reason included: the
           reason comes back with the rest of the message when it is unfolded
           (#2441). */}

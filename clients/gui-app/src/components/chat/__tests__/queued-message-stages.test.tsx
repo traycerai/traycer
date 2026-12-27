@@ -214,7 +214,7 @@ describe("queued rows name the stage the row is actually in", () => {
       within(rowWithText("Optimistic text"))
         .getByText("Sending")
         .closest(".sr-only"),
-    ).toBeNull();
+    ).not.toBeNull();
     expect(
       within(rowWithText("Optimistic text")).getByTestId(
         "queued-message-in-flight-mark",

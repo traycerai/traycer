@@ -121,7 +121,8 @@ describe("messages held for a reconnect stay on the message path", () => {
       await vi.advanceTimersByTimeAsync(0);
     });
     expect(sendFramesOf(stream)).toHaveLength(1);
-    expect(screen.getByText("Sending").closest(".sr-only")).toBeNull();
+    expect(screen.getByTestId("queued-message-in-flight-mark")).toBeTruthy();
+    expect(screen.getByText("Sending").closest(".sr-only")).not.toBeNull();
     act(() =>
       stream.callbacks.onConnectionStatus("reconnecting", null, null, null),
     );
