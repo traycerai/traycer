@@ -1,0 +1,184 @@
+import { expect, test, type Page } from "@playwright/test";
+import { centreOf, fixture } from "./support/fixtures";
+import {
+  readView,
+  settle,
+  STRICT_BOTTOM_PX,
+  transcriptMounted,
+  type ChatScrollView,
+} from "./support/chat-scroll-oracle";
+
+// A bot's focused chat: the person scrolls a little up from an open question,
+// then answers it or turns its page. The card gets shorter by more than the
+// distance scrolled, so the browser has to pull the view to the new end. The
+// person did not ask to follow: what arrives next must not move their line.
+
+const SCROLL = '[data-testid="chat-messages-scroll"]';
+const CARD = `${SCROLL} [data-request-card]`;
+const PILL = "[data-chat-scroll-pill]";
+/** Frames without change that count as rest. A follow granted on the clamped
+ *  view arrives a few frames after the clamp, inside this. */
+const STILL_FRAMES = 12;
+
+const REPLIES = [
+  { name: "a short reply", text: "short update" },
+  {
+    name: "a large reply",
+    text: Array.from(
+      { length: 10 },
+      (_, part) =>
+        `Part ${String(part)} message. ${"A longer answer. ".repeat(12)}`,
+    ).join("\n\n"),
+  },
+  { name: "another short reply", text: "another short update" },
+] as const;
+
+async function cardHeight(page: Page): Promise<number> {
+  const box = await page.locator(CARD).boundingBox();
+  if (box === null) throw new Error("question card has no layout box");
+  return box.height;
+}
+
+/** The bot sends a message, and the transcript comes to rest with it. */
+async function reply(page: Page, text: string): Promise<ChatScrollView> {
+  const before = (await readView(page)).scrollHeight;
+  await page.evaluate((message) => {
+    window.__chatScrollProbe.sendToPerson(message);
+  }, text);
+  await expect
+    .poll(() => page.locator(SCROLL).evaluate((node) => node.scrollHeight))
+    .toBeGreaterThan(before);
+  return settle(page, STILL_FRAMES);
+}
+
+/** The bot's focused chat at its end, with an open question card there. */
+async function openQuestion(
+  page: Page,
+  question: "choice" | "two",
+): Promise<void> {
+  await page.setViewportSize({ width: 1000, height: 768 });
+  await page.goto(
+    `${fixture("chat-scroll-model")}?line=windowed&view=bots&question=${question}&questionSession=1&focusedIndex=1&turns=40&botSends=18&botSendLines=3`,
+  );
+  await transcriptMounted(page);
+  await page.evaluate(() => {
+    window.__chatScrollProbe.askQuestion("q1");
+  });
+  await expect(page.locator(CARD)).toBeVisible();
+}
+
+for (const question of ["choice", "two"] as const) {
+  const action =
+    question === "choice"
+      ? "answering a question"
+      : "turning to a shorter question page";
+  test(`Focused view keeps the reader's place across replies after ${action}`, async ({
+    page,
+  }) => {
+    await openQuestion(page, question);
+    if (question === "two") {
+      // A long answer makes the first page taller than the empty second.
+      await page.locator(`${CARD} [role="textbox"]`).click();
+      await page.keyboard.insertText("Here is my answer. ".repeat(65));
+    }
+    const tail = await settle(page, STILL_FRAMES);
+    expect(tail.mode).toBe("following-end");
+
+    await page.mouse.move(310, 220);
+    await page.mouse.wheel(0, question === "choice" ? -70 : -12);
+    await expect(page.locator(SCROLL)).toHaveAttribute(
+      "data-scroll-mode",
+      "free-scrolling",
+    );
+    const scrolled = await settle(page, STILL_FRAMES);
+    const gap = scrolled.fromEnd;
+    expect(gap).toBeGreaterThan(STRICT_BOTTOM_PX);
+    const openHeight = await cardHeight(page);
+
+    if (question === "choice") {
+      const choice = await centreOf(page.locator(`${CARD} li button`).first());
+      await page.mouse.click(choice.x, choice.y);
+      await expect(page.locator(`${CARD}[data-settled]`)).toBeVisible();
+    } else {
+      await page.getByRole("button", { name: "Next question" }).click();
+      await expect(page.locator(CARD)).toContainText("2 of 2");
+    }
+    const shrunk = await settle(page, STILL_FRAMES);
+
+    // The premise: the card lost more than the gap, so the view was clamped
+    // onto the new end without the person moving it there.
+    expect(openHeight - (await cardHeight(page))).toBeGreaterThan(gap);
+    expect(shrunk.scrollTop).toBeLessThan(scrolled.scrollTop);
+    expect(shrunk.fromEnd).toBeLessThanOrEqual(STRICT_BOTTOM_PX);
+    expect(shrunk.mode).toBe("free-scrolling");
+
+    // Taken after the shrink: the clamp itself may move lines, replies may not.
+    const held = shrunk.reading;
+    if (!held?.messageId) throw new Error("missing reading row after shrink");
+    for (const { name, text } of REPLIES) {
+      const view = await reply(page, text);
+      expect(view.mode, name).toBe("free-scrolling");
+      expect(view.fromEnd, name).toBeGreaterThan(STRICT_BOTTOM_PX);
+      if (!view.reading) throw new Error("missing reading row after reply");
+      expect(view.reading.messageId, name).toBe(held.messageId);
+      expect(
+        Math.abs(view.reading.offset - held.offset),
+        name,
+      ).toBeLessThanOrEqual(1);
+    }
+
+    await page.locator(PILL).click();
+    await expect(page.locator(SCROLL)).toHaveAttribute(
+      "data-scroll-mode",
+      "following-end",
+    );
+    const returned = await settle(page, STILL_FRAMES);
+    expect(returned.fromEnd).toBeLessThanOrEqual(STRICT_BOTTOM_PX);
+
+    const followed = await reply(page, "a reply after returning");
+    expect(followed.mode).toBe("following-end");
+    expect(followed.scrollTop).toBeGreaterThan(returned.scrollTop);
+    expect(followed.fromEnd).toBeLessThanOrEqual(STRICT_BOTTOM_PX);
+  });
+}
+
+test("Focused view follows again when a later shrink brings the end to a reader who answered further up", async ({
+  page,
+}) => {
+  await openQuestion(page, "choice");
+  // Replies under the card keep it in view from further up.
+  for (let index = 0; index < 4; index += 1) {
+    await reply(page, `intermediate ${String(index)}`);
+  }
+  await page.mouse.move(310, 220);
+  await page.mouse.wheel(0, -260);
+  await expect(page.locator(SCROLL)).toHaveAttribute(
+    "data-scroll-mode",
+    "free-scrolling",
+  );
+  const gap = (await settle(page, STILL_FRAMES)).fromEnd;
+  const openHeight = await cardHeight(page);
+  const choice = await centreOf(page.locator(`${CARD} li button`).first());
+  await page.mouse.click(choice.x, choice.y);
+  await expect(page.locator(`${CARD}[data-settled]`)).toBeVisible();
+  const answered = await settle(page, STILL_FRAMES);
+  expect(openHeight - (await cardHeight(page))).toBeLessThan(gap);
+  expect(answered.fromEnd).toBeGreaterThan(STRICT_BOTTOM_PX);
+  expect(answered.mode).toBe("free-scrolling");
+
+  // Ordinary rows below the reader get shorter than what is left of the gap.
+  await page.locator(SCROLL).evaluate((node) => {
+    for (const row of node.querySelectorAll<HTMLElement>("[data-row-key]")) {
+      if (!row.textContent.includes("intermediate ")) continue;
+      row.style.height = "0px";
+      row.style.overflow = "hidden";
+    }
+  });
+  await expect(page.locator(SCROLL)).toHaveAttribute(
+    "data-scroll-mode",
+    "following-end",
+  );
+  const returned = await settle(page, STILL_FRAMES);
+  expect(returned.scrollTop).toBeLessThan(answered.scrollTop);
+  expect(returned.fromEnd).toBeLessThanOrEqual(STRICT_BOTTOM_PX);
+});

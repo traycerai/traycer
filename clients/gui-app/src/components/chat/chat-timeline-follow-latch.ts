@@ -61,6 +61,7 @@ function isSettledHeldDetail(
 }
 
 interface HeldReaderEvidence {
+  readonly remainder: number;
   readonly node: HTMLElement;
   readonly generation: number;
   readonly key: string;
@@ -231,6 +232,34 @@ export function moveChatTimelineScroller(
   node.dispatchEvent(
     new CustomEvent(CHAT_TIMELINE_SCROLLER_MOVED_EVENT, { detail }),
   );
+}
+
+interface LeavingQuestion {
+  readonly blockId: string;
+  readonly height: number;
+  readonly generation: number;
+}
+
+function questionAtEndShrank(
+  previous: LeavingQuestion,
+  held: HeldReaderEvidence,
+): boolean {
+  if (
+    previous.generation !== held.generation ||
+    !isChatTimelineGeometryMeasurable(held.geometry) ||
+    !isChatTimelineAtStrictBottom(held.geometry)
+  )
+    return false;
+  const card = held.node.querySelector(
+    `[data-block-id="${CSS.escape(previous.blockId)}"] [data-request-card]`,
+  );
+  return card !== null && card.getBoundingClientRect().height < previous.height;
+}
+
+const QUESTION_PAGE_LEAVING = "chat-question-page-leaving";
+
+export function announceQuestionPageLeaving(page: Element): void {
+  page.dispatchEvent(new Event(QUESTION_PAGE_LEAVING, { bubbles: true }));
 }
 
 const CHAT_TIMELINE_APP_REVEAL_EVENT = "chat-timeline-app-reveal";
@@ -2646,6 +2675,7 @@ export function useChatTimelineFollowLatch(
   // A reader's anchor is taken under the generation in force and is good for
   // that generation only.
   const ownerGenerationRef = useRef(1);
+  const questionClampGenerationRef = useRef<number | null>(null);
   // The generation of the anchor the list was last given, until the
   // generation moves past it.
   const suppliedGenerationRef = useRef<number | null>(null);
@@ -3159,6 +3189,7 @@ export function useChatTimelineFollowLatch(
     const node = listRef.current?.getScrollableNode();
     return (
       evaluatingHeldReaderRef.current &&
+      questionClampGenerationRef.current !== ownerGenerationRef.current &&
       !concealedRef.current &&
       heldReaderMatches(held, node, {
         generation: ownerGenerationRef.current,
@@ -5298,6 +5329,47 @@ export function useChatTimelineFollowLatch(
     const node = scrollNode;
     if (!node) return;
 
+    let questionExpiry: number | null = null;
+    let leavingQuestion: LeavingQuestion | null = null;
+    const watchingQuestion = (): boolean =>
+      !!readerViewRef.current?.focused &&
+      !permissionRef.current &&
+      !typedFieldRef.current?.held &&
+      !concealedRef.current;
+    const handleQuestionLeaving = (event: Event): void => {
+      if (!watchingQuestion() || !(event.target instanceof Element)) return;
+      const card = event.target.closest("[data-request-card]");
+      if (!card) return;
+      const blockId =
+        card.closest<HTMLElement>("[data-block-id]")?.dataset.blockId;
+      if (!blockId) return;
+      const rect = card.getBoundingClientRect();
+      const viewport = node.getBoundingClientRect();
+      if (rect.top >= viewport.bottom || rect.bottom <= viewport.top) return;
+      const generation = ownerGenerationRef.current;
+      const height =
+        leavingQuestion?.blockId === blockId &&
+        leavingQuestion.generation === generation
+          ? Math.max(leavingQuestion.height, rect.height)
+          : rect.height;
+      leavingQuestion = { blockId, height, generation };
+
+      // Away from the end a quiet hold may never be reported again. Allow
+      // the row measurement, content resize and held-reader check to run,
+      // then discard the change before an unrelated shrink can claim it.
+      if (questionExpiry !== null) cancelAnimationFrame(questionExpiry);
+      let frames = 4;
+      const expire = (): void => {
+        questionExpiry = null;
+        if (leavingQuestion === null) return;
+        frames -= 1;
+        if (frames === 0) leavingQuestion = null;
+        else questionExpiry = requestAnimationFrame(expire);
+      };
+      questionExpiry = requestAnimationFrame(expire);
+    };
+    node.addEventListener(QUESTION_PAGE_LEAVING, handleQuestionLeaving);
+
     let heldFrame: number | null = null;
     let renderedContentObserver: MutationObserver | null = null;
     const content = node.querySelector(
@@ -5360,6 +5432,19 @@ export function useChatTimelineFollowLatch(
       heldFrame = requestAnimationFrame(() => {
         heldFrame = null;
         refreshHeldEvidence();
+        const previous = leavingQuestion;
+        const held = heldReaderRef.current;
+        if (previous && held && !held.needsRecheck) {
+          leavingQuestion = null;
+          if (watchingQuestion() && questionAtEndShrank(previous, held)) {
+            // The card brought the end to the reader. Retire the unreachable
+            // position so that later replies cannot restore it. Even an exact
+            // fit is not evidence the reader chose to follow.
+            if (held.remainder > 0) retireReaderAnchorForMove("move");
+            questionClampGenerationRef.current = ownerGenerationRef.current;
+            return;
+          }
+        }
         evaluatingHeldReaderRef.current = true;
         try {
           const replay = pendingReplayRef.current;
@@ -5412,6 +5497,7 @@ export function useChatTimelineFollowLatch(
       heldReaderRef.current = {
         node,
         generation: detail.generation,
+        remainder: detail.remainder,
         key: detail.key,
         geometry: readScrollGeometry(node),
         capture,
@@ -6036,6 +6122,8 @@ export function useChatTimelineFollowLatch(
         CHAT_TIMELINE_SCROLLER_MOVED_EVENT,
         noteScrollerMoved,
       );
+      if (questionExpiry !== null) cancelAnimationFrame(questionExpiry);
+      node.removeEventListener(QUESTION_PAGE_LEAVING, handleQuestionLeaving);
       node.removeEventListener(CHAT_TIMELINE_APP_REVEAL_EVENT, handleAppReveal);
       window.removeEventListener("keydown", handleTabKeyDown, {
         capture: true,
