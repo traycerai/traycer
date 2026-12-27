@@ -305,8 +305,9 @@ test.describe("the notice and the controls of a canvas", () => {
   // narrower than 280px, or under 264px where it is narrower than 208px: Try
   // again is then its icon, and so are the view modes, which in the office are
   // too where it is narrower than 280px. The zoom buttons stand in a row where
-  // under 104px are left below the upper controls, and go under 44px. The notice
-  // lies above a canvas that is short, or under 208px wide.
+  // under 104px are left below the upper controls. They go under 44px, and in a
+  // canvas under 144px wide as soon as they would be a row. The notice lies above
+  // a canvas that is short, or under 208px wide.
   const SHORT: Form = {
     names: false,
     retry: false,
@@ -340,6 +341,19 @@ test.describe("the notice and the controls of a canvas", () => {
       form: { ...SHORT, zoom: "column", isNoticeCut: true },
     },
     { width: 200, height: 266, text: 16, form: { ...ICONS, notice: "above" } },
+    // A split can be this narrow once its window has shrunk.
+    {
+      width: 144,
+      height: 140,
+      text: 16,
+      form: { ...SHORT, isNoticeCut: true },
+    },
+    {
+      width: 143,
+      height: 140,
+      text: 16,
+      form: { ...SHORT, zoom: "gone", isNoticeCut: true },
+    },
     // Too narrow for the notice by the limit in rem alone.
     { width: 240, height: 384, text: 20, form: { ...ICONS, notice: "above" } },
   ];
@@ -357,7 +371,7 @@ test.describe("the notice and the controls of a canvas", () => {
     { mode: "office", sizes: OFFICE },
     { mode: "graph", sizes: GRAPH },
   ] as const) {
-    test(`take the form that each size of the ${mode} has room for, whole and clear of one another`, async ({
+    test(`take the form that each size of the ${mode} has room for, whole and clear of one another, and Try again takes a press`, async ({
       page,
     }) => {
       await openPage(page, `mode=${mode}&font=16&view=mission-control`);
@@ -376,6 +390,9 @@ test.describe("the notice and the controls of a canvas", () => {
       }
 
       expect(read).toEqual(wanted);
+
+      await retryButton(page).click();
+      await expect(page.getByLabel("Retries")).toHaveText("1");
     });
   }
 
@@ -875,7 +892,7 @@ test.describe("the detail panel", () => {
     expect(read).toEqual(wanted);
   });
 
-  test("keeps the reader's row where it was in the list as its form changes", async ({
+  test("keeps the reader's row where it was in the list as its form changes, and is read by the wheel in its low form", async ({
     page,
   }) => {
     /** The first row in view, and how far below the list's top it begins. */
@@ -913,6 +930,14 @@ test.describe("the detail panel", () => {
       expect(now.id).toBe(before.id);
       expect(Math.abs(now.offset - before.offset)).toBeLessThanOrEqual(1);
     }
+
+    await setTileSize(page, 240, 167);
+    await expect(listNote(page)).toHaveCount(1);
+    await scrollToStart(page, list(page));
+    expect(await isInView(listNote(page).getByText("Bot a"))).toBe(true);
+    await scrollToEnd(page, list(page));
+    const last = list(page).getByText("Line 12 of the newest message.");
+    expect((await linesInView(last)).at(-1)).toBe(true);
   });
 
   test("in its low form with 20px text, for an agent without activity, can be read to its last line above the bar", async ({

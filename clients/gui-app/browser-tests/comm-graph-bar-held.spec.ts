@@ -270,7 +270,7 @@ test.describe("communication graph transport bar over part of a log", () => {
     );
   });
 
-  test("a 240px bar with a 20px font drags along its track and keeps its height", async ({
+  test("a 240px bar with a 20px font drags along its track, moves by key from there, and keeps its height", async ({
     page,
   }) => {
     await openBar(page, "?width=240&font=20");
@@ -298,6 +298,11 @@ test.describe("communication graph transport bar over part of a log", () => {
 
     await expectFollowLiveInside(page);
     expect(await heightOf(page)).toBe(height);
+    // The press has given the slider the focus.
+    await page.keyboard.press("Home");
+    await expect(asked(page)).toHaveText("first");
+    await page.keyboard.press("End");
+    await expect(asked(page)).toHaveText("live");
     await playAt(page, 1);
     expect(await heightOf(page)).toBe(height);
   });
