@@ -66,12 +66,12 @@ describe("a file tile's share dialog", () => {
     });
     mocks.sessionClient = host.client;
     setArtifactSharingDogfoodEnvironment("production");
-    mountTile(tileRef("file"));
+    const tile = mountTile(tileRef("file"));
     await screen.findByText("alpha notes");
 
     expect(versionButton()).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Share link" })).toBeNull();
-    expect(host.queryClient.isFetching()).toBe(0);
+    expect(tile.queryClient.isFetching()).toBe(0);
     expect(host.reads).toEqual([]);
   });
 
@@ -200,7 +200,7 @@ describe("an open HTML tile's share button", () => {
       }),
     ).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^Share/ })).toBeNull();
-    expect(tile.host.queryClient.isFetching()).toBe(0);
+    expect(tile.queryClient.isFetching()).toBe(0);
     expect(tile.host.reads).toEqual([]);
   });
 

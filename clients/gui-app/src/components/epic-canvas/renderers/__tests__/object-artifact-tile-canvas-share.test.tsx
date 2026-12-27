@@ -17,6 +17,7 @@ import {
   SHARE_METHODS,
 } from "@/components/epic-canvas/artifact-share/__tests__/artifact-share-rig";
 import { createArtifactShareServer } from "@/components/epic-canvas/artifact-share/test-support/artifact-share-server";
+import { setArtifactSharingDogfoodEnvironment } from "@/lib/artifacts/artifact-sharing-dogfood";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { tileRef, versionTileHarness } from "./artifact-version-tile-harness";
 
@@ -133,6 +134,7 @@ afterEach(() => {
 /** The canvas open in its tile, with `read` answering how it is shared. */
 function mountCanvas(
   read: () => GetArtifactShareResponse | Promise<GetArtifactShareResponse>,
+  environment: string,
 ) {
   startHost({
     listFiles: () => {
@@ -165,6 +167,7 @@ function mountCanvas(
     update: server.update,
   });
   mocks.sessionClient = host.client;
+  setArtifactSharingDogfoodEnvironment(environment);
   return {
     ...mountTile(tileRef("canvas")),
     share: host,
@@ -186,7 +189,7 @@ describe("an open canvas's Share button", () => {
     "is among the canvas's controls on $where, and opens the dialog",
     async ({ phone, controls }) => {
       mocks.phone = phone;
-      const tile = mountCanvas(shareable);
+      const tile = mountCanvas(shareable, "staging");
 
       const button = await within(
         await screen.findByRole("toolbar", { name: controls }),
@@ -202,8 +205,43 @@ describe("an open canvas's Share button", () => {
     },
   );
 
+  it.each([
+    {
+      where: "a computer",
+      phone: false,
+      controls: "Canvas view",
+      environment: "production",
+    },
+    {
+      where: "a phone",
+      phone: true,
+      controls: "Canvas controls",
+      environment: "production",
+    },
+    {
+      where: "a computer",
+      phone: false,
+      controls: "Canvas view",
+      environment: "preview",
+    },
+  ])(
+    "is absent on $where in a $environment install",
+    async ({ phone, controls, environment }) => {
+      mocks.phone = phone;
+      const tile = mountCanvas(shareable, environment);
+
+      await screen.findByTitle("Home");
+      expect(
+        await screen.findByRole("toolbar", { name: controls }),
+      ).toBeTruthy();
+      expect(screen.queryByRole("button", { name: /^Share/ })).toBeNull();
+      expect(tile.queryClient.isFetching()).toBe(0);
+      expect(tile.share.reads).toEqual([]);
+    },
+  );
+
   it("is not there when the host says there is nothing to share", async () => {
-    const tile = mountCanvas(() => NOTHING);
+    const tile = mountCanvas(() => NOTHING, "staging");
 
     await screen.findByTitle("Home");
     await vi.waitFor(() => {
@@ -219,7 +257,7 @@ describe("an open canvas's Share button", () => {
     let reading = new Promise<GetArtifactShareResponse>((resolve) => {
       answer = resolve;
     });
-    const tile = mountCanvas(() => reading);
+    const tile = mountCanvas(() => reading, "staging");
     const frame = await screen.findByTitle("Home");
     expect(screen.queryByRole("button", { name: "Share" })).toBeNull();
     const drawn = {

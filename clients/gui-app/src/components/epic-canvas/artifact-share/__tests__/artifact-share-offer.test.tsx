@@ -265,7 +265,7 @@ describe("an artifact row menu's Share", () => {
         read: () => personalShare(),
       });
       setArtifactSharingDogfoodEnvironment(environment);
-      renderRowMenu(host);
+      renderRowMenu(host, INPUT);
       openRowMenu();
 
       expect(screen.getByRole("menuitem", { name: "Rename" })).toBeTruthy();
@@ -343,6 +343,23 @@ describe("Share by the kind of artifact", () => {
       expect(host.reads).toEqual([
         { epicId: EPIC_ID, artifactId: ARTIFACT_ID },
       ]);
+    },
+  );
+
+  it.each(["production", "preview"])(
+    "is absent on a canvas artifact in a %s install",
+    (environment) => {
+      const host = serve({
+        methods: SHARE_METHODS,
+        read: () => personalShare(),
+      });
+      setArtifactSharingDogfoodEnvironment(environment);
+      openKindMenu(host, "canvas");
+
+      expect(screen.getByRole("menuitem", { name: "Rename" })).toBeTruthy();
+      expect(shareItem()).toBeNull();
+      expect(host.queryClient.isFetching()).toBe(0);
+      expect(host.reads).toEqual([]);
     },
   );
 
