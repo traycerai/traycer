@@ -826,6 +826,20 @@ async function pressTranscript(
   };
 }
 
+// Hide without giving a release-time measurement a chance to run.
+async function hideAtRelease(
+  page: Page,
+  release: () => Promise<void>,
+  stillPressed: boolean,
+): Promise<void> {
+  if (!stillPressed) await release();
+  await page.evaluate(() => window.__chatScrollProbe.hide("collapse"));
+  if (stillPressed) await release();
+  await nextFrames(page, 20);
+  await page.evaluate(() => window.__chatScrollProbe.show());
+  await nextFrames(page, 40);
+}
+
 async function revealIntact(
   page: Page,
   hiddenLoad: boolean,
@@ -853,6 +867,8 @@ for (const contact of ["scrollbar", "touch"] as const) {
     test.use({ hasTouch: contact === "touch" });
     for (const passes of [
       "one size pass",
+      "hide while pressed",
+      "hide on release",
       "two size passes",
       "a growing reply",
       "load after intact reveal",
@@ -861,7 +877,12 @@ for (const contact of ["scrollbar", "touch"] as const) {
     ]) {
       const intact =
         passes === "load after intact reveal" || passes === "load while hidden";
-      const title = intact ? passes : `held through hydration with ${passes}`;
+      const growing = passes === "a growing reply";
+      const resizing = growing || passes === "alternating heights";
+      const hiddenLoad = passes === "load while hidden";
+      const earlyHide = passes.startsWith("hide ");
+      const title =
+        intact || earlyHide ? passes : `held through hydration with ${passes}`;
       test(`${title}, then collapse`, async ({ page }) => {
         await openAtRest(page, "&turns=42");
         if (contact === "touch") await setPane(page, 360, 700, 20);
@@ -896,16 +917,11 @@ for (const contact of ["scrollbar", "touch"] as const) {
             id,
           ),
         ).toBe(true);
-        const hiddenLoad = passes === "load while hidden";
         if (intact) {
           await release();
           await revealIntact(page, hiddenLoad, parked, rowTop);
         }
-        const growing = passes === "a growing reply";
-        const frames =
-          growing || passes === "alternating heights"
-            ? await resizeBelowReader(page, growing)
-            : null;
+        const frames = resizing ? await resizeBelowReader(page, growing) : null;
         if (!hiddenLoad)
           await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
         if (frames) {
@@ -927,21 +943,28 @@ for (const contact of ["scrollbar", "touch"] as const) {
         // When the row loads while hidden the list can compensate before
         // reveal. Keep whichever offset the reader actually sees on return.
         if (hiddenLoad) expect([-20, -9]).toContain(measured);
-        if (!intact) await release();
-        await nextFrames(page, 24);
-        const released = frames ? await readView(page) : await settle(page, 4);
-        if (frames)
-          expect(
-            await frames.evaluate((count) => count()),
-          ).toBeGreaterThanOrEqual(36);
-        expect(released.scrollTop).toBe(
-          parked.scrollTop + (hiddenLoad && measured === -20 ? 11 : 0),
-        );
-        if (growing)
-          expect(released.scrollHeight).toBeGreaterThan(parked.scrollHeight);
-        else expect(released.scrollHeight).toBe(parked.scrollHeight);
-        expect(await rowTop()).toBe(measured);
-        await hideAndShow(page, "collapse");
+        if (earlyHide) {
+          expect((await readView(page)).scrollTop).toBe(parked.scrollTop);
+          await hideAtRelease(page, release, passes === "hide while pressed");
+        } else {
+          if (!intact) await release();
+          await nextFrames(page, 24);
+          const released = frames
+            ? await readView(page)
+            : await settle(page, 4);
+          if (frames)
+            expect(
+              await frames.evaluate((count) => count()),
+            ).toBeGreaterThanOrEqual(36);
+          expect(released.scrollTop).toBe(
+            parked.scrollTop + (hiddenLoad && measured === -20 ? 11 : 0),
+          );
+          if (growing)
+            expect(released.scrollHeight).toBeGreaterThan(parked.scrollHeight);
+          else expect(released.scrollHeight).toBe(parked.scrollHeight);
+          expect(await rowTop()).toBe(measured);
+          await hideAndShow(page, "collapse");
+        }
         await restHydrated(page);
         expect(await rowTop()).toBe(measured);
         expect(

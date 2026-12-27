@@ -10384,6 +10384,13 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     if (!list) return false;
     const node = getScrollableNodeOrNull(list);
     if (!isLaidOutScrollNode(node)) return false;
+    // The browser can move before the scroll report reaches the list.
+    // Leave that new position to the synchronous scroll handler.
+    if (
+      lastVisibleScrollTopRef.current !== null &&
+      node.scrollTop !== lastVisibleScrollTopRef.current
+    )
+      return false;
     const state = {
       positionAtIndex: list.getState().positionAtIndex,
       scroll: node.scrollTop,
@@ -10408,7 +10415,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const anchorRefreshRef = useRef<{
     snapshot: typeof lastVisibleScrollSnapshotRef.current;
     generation: number;
-    capture: NonNullable<typeof readerCapture>;
     trailing: boolean;
     cancel: () => void;
   } | null>(null);
@@ -10419,21 +10425,17 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     };
   }, [visible, courierSkin]);
 
-  // A settled capture belongs to the detached reader. The latch retires
-  // it during a press or navigation and republishes it after landing.
+  // Measure during a stationary press. The pane can disappear before
+  // a release has a frame to run.
   const refreshReadingPosition = useCallback((): void => {
-    const capture = followLatchRef.current?.readerAnchor.getSnapshot().capture;
-    if (!capture || !wasSurfaceVisibleRef.current) return;
     const snapshot = lastVisibleScrollSnapshotRef.current;
+    if (!wasSurfaceVisibleRef.current || snapshot?.mode !== "free-scrolling")
+      return;
     const generation = readerPositionGenerationRef.current;
     const pending = anchorRefreshRef.current;
     // A reply can grow every frame. Keep the first deadline and fold any
     // further measurements into one trailing read of the settled layout.
-    if (
-      pending?.snapshot === snapshot &&
-      pending.generation === generation &&
-      pending.capture === capture
-    ) {
+    if (pending?.snapshot === snapshot && pending.generation === generation) {
       pending.trailing = true;
       return;
     }
@@ -10441,7 +10443,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     const refresh = {
       snapshot,
       generation,
-      capture,
       trailing: false,
       cancel: scheduleChatTimelineDoubleRaf(save),
     };
@@ -10452,8 +10453,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       if (
         !wasSurfaceVisibleRef.current ||
         generation !== readerPositionGenerationRef.current ||
-        followLatchRef.current?.readerAnchor.getSnapshot().capture !==
-          capture ||
         timelineScrollModeRef.current !== "free-scrolling" ||
         pendingScrollRequestLandingRef.current !== null ||
         inFlightNavigationSettleRef.current !== null ||
@@ -10472,12 +10471,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     }
   }, [captureLastVisibleScrollSnapshot, readingPositionChanged]);
 
-  // Release and reveal publish a settled reader. A change of view alone
-  // must not restart the previous view's cancelled measurement.
-  const refreshSettledReader = useEffectEvent(refreshReadingPosition);
+  // A retained list can finish measuring while hidden. Check it once
+  // when shown, without restarting cancelled work on a view switch.
+  const refreshOnReveal = useEffectEvent(refreshReadingPosition);
   useLayoutEffect(() => {
-    if (readerCapture !== null) refreshSettledReader();
-  }, [readerCapture]);
+    if (visible) refreshOnReveal();
+  }, [visible]);
 
   const onChatTimelineItemSizeChanged = useCallback((): void => {
     onTimelineItemSizeChanged();
