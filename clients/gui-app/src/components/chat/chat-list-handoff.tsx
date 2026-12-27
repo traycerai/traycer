@@ -18,11 +18,15 @@ interface Row {
 
 const FOLD = '[data-testid="old-history-fold"]';
 const ROW = "[data-row-key], " + FOLD;
+// Only the bubble or skeleton paints. A placeholder can reserve space with
+// invisible content, and a tall placeholder can have its preview offscreen.
+const ARRIVING =
+  ROW + ', [data-testid="chat-transcript-placeholder-row"] > div > *';
 
-function visibleRows(container: HTMLElement): Row[] {
+function visibleRows(container: HTMLElement, selector: string): Row[] {
   const view = container.getBoundingClientRect();
   const rows: Row[] = [];
-  for (const element of container.querySelectorAll<HTMLElement>(ROW)) {
+  for (const element of container.querySelectorAll<HTMLElement>(selector)) {
     if (element.closest("[data-chat-handoff]")) continue;
     const box = element.getBoundingClientRect();
     if (
@@ -45,7 +49,7 @@ function visibleRows(container: HTMLElement): Row[] {
 function ready(container: HTMLElement): boolean {
   return (
     container.hasAttribute("data-chat-empty") ||
-    visibleRows(container).length > 0
+    visibleRows(container, ARRIVING).length > 0
   );
 }
 
@@ -83,11 +87,12 @@ function holdRows(
     layer.append(element);
   }
 
-  let frames = 0;
   let frame = 0;
   const observer = new MutationObserver(check);
-  // Paused animation frames must not retain a detached transcript indefinitely.
-  const deadline = setTimeout(clear, 120);
+  // A missed initial scroll can leave measured rows transparent until the
+  // list's 500 ms fallback. Allow that retry, but bound a stalled handoff
+  // even when animation frames are paused.
+  const deadline = setTimeout(clear, 1_000);
   function clear() {
     clearTimeout(deadline);
     observer.disconnect();
@@ -99,7 +104,7 @@ function holdRows(
     if (ready(container)) clear();
   }
   function tick() {
-    if (++frames >= 4 || ready(container)) clear();
+    if (ready(container)) clear();
     else frame = requestAnimationFrame(tick);
   }
   function attach(next: HTMLElement) {
@@ -124,7 +129,7 @@ export class ChatListHandoff extends Component<Props, unknown, Row[] | null> {
   override getSnapshotBeforeUpdate(previous: Props): Row[] | null {
     const container = this.props.container.current;
     return previous.revision !== this.props.revision && container
-      ? visibleRows(container)
+      ? visibleRows(container, ROW)
       : null;
   }
   override componentDidUpdate(
@@ -133,6 +138,9 @@ export class ChatListHandoff extends Component<Props, unknown, Row[] | null> {
     rows: Row[] | null | undefined,
   ) {
     if (!rows) return;
+    // React retains the snapshot until the next update. Transfer its rows
+    // now so even a list that is already ready releases the old DOM.
+    const departing = rows.splice(0);
     const container = this.props.container.current;
     if (!container || ready(container)) {
       this.held?.clear();
@@ -140,12 +148,12 @@ export class ChatListHandoff extends Component<Props, unknown, Row[] | null> {
     }
     // The parent keys this boundary by chat. If a second replacement beats
     // first paint, move the same inert layer with its original deadline.
-    if (!rows.length) {
+    if (!departing.length) {
       this.held?.attach(container);
       return;
     }
     this.held?.clear();
-    this.held = holdRows(container, rows, () => {
+    this.held = holdRows(container, departing, () => {
       this.held = undefined;
     });
   }

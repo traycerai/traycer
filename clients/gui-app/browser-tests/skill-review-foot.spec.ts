@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-import { boxOf, fixture } from "./support/fixtures.ts";
+import { boxOf, fixture, waitForFiniteAnimations } from "./support/fixtures.ts";
 
 // A skill that eight people changed in their own Personal, which the
 // `skill-review-keyboard` fixture has with `?crowded`, gives its review a tab for
@@ -22,6 +22,7 @@ async function openCrowded(
     .click();
   const review = page.getByRole("dialog", { name: "crowded" });
   await expect(review.getByRole("region", { name: "SKILL.md" })).toBeAttached();
+  await waitForFiniteAnimations(page);
   return review;
 }
 
@@ -84,5 +85,6 @@ test("brings the tab into view that a review opens on", async ({ page }) => {
 
   const open = review.getByRole("tab", { selected: true });
   await expect(open).toHaveAccessibleName(/^Hana's bot/);
+  await waitForFiniteAnimations(page);
   await expect(open).toBeInViewport({ ratio: 1 });
 });

@@ -26,6 +26,10 @@ import {
   useVersionPagePlaceholder,
   type ArtifactVersionState,
 } from "@/hooks/epic/artifact-version-state";
+import {
+  useCommentMarkersOnly,
+  type ComparisonReaders,
+} from "@/hooks/epic/use-comment-markers-only";
 
 /** A local page can be served before it has a capture time. */
 export interface LiveHtmlBundle {
@@ -52,6 +56,7 @@ export function useEpicHtmlArtifactVersion(props: {
   readonly html: boolean;
   /** The bundle it serves now, `null` when no head is known. */
   readonly live: LiveHtmlBundle | null;
+  readonly readers: ComparisonReaders;
 }): HtmlArtifactVersionState {
   const viewTabId = useEpicViewTabId();
   const pinToTab = useCallback(
@@ -74,6 +79,7 @@ export function useEpicHtmlArtifactVersion(props: {
     html: props.html,
     live: props.live,
     pinned,
+    readers: props.readers,
     onSelect: pinToTab,
   });
   // The tab keeps the number the history gives its pin, so the label is the
@@ -129,6 +135,7 @@ export function useHtmlArtifactVersion(props: {
   readonly html: boolean;
   readonly live: LiveHtmlBundle | null;
   readonly pinned: HtmlArtifactVersionSelection | null;
+  readonly readers: ComparisonReaders;
   readonly onSelect: (version: HtmlArtifactVersionSelection | null) => void;
 }): HtmlArtifactVersionState {
   const client = useTabHostClient();
@@ -143,7 +150,11 @@ export function useHtmlArtifactVersion(props: {
   });
   const [before, setBefore] = useState<string | undefined>(undefined);
   const liveSelection = props.live;
-  const pinned = selectedHtmlVersion(props.pinned, liveSelection);
+  const { pinned, served, undecided, settle } = usePinThroughComments(
+    props.pinned,
+    liveSelection,
+    props.readers,
+  );
   const list = {
     epicId: props.epicId,
     artifactId: props.artifactId,
@@ -193,6 +204,7 @@ export function useHtmlArtifactVersion(props: {
     currentVersionNumber,
     liveSelection,
   );
+  settle(selectedVersion === null);
   const selectedVersionNumber = numberForHtmlSelection(
     selectedVersion,
     history.data?.versions ?? [],
@@ -210,21 +222,99 @@ export function useHtmlArtifactVersion(props: {
   );
 
   return {
-    manifest: selectedVersion?.manifest ?? liveSelection?.manifest ?? null,
+    manifest: selectedVersion?.manifest ?? served,
     entryPath: selectedVersion?.entryPath ?? null,
     selectedVersion,
     selectedVersionNumber,
     currentVersionNumber,
-    undecided:
-      liveSelection === null &&
-      props.pinned !== null &&
-      props.pinned.versionNumber === undefined,
+    undecided,
     selectionAvailable: viewTabId !== null,
     selectVersion,
     availability,
     history,
     ...artifactVersionPaging(before, setBefore, history.data?.nextCursor),
   };
+}
+
+/** A pin as a key: a save picked from the list is not the capture of its files. */
+function pinKey(pin: HtmlArtifactVersionSelection | null): string | null {
+  return pin === null
+    ? null
+    : `${pin.versionNumber ?? "capture"}:${htmlArtifactVersionIdentity(pin)}`;
+}
+
+/** A pin that was shown as Latest, and the live page it was. */
+interface LatestPin {
+  readonly key: string;
+  readonly live: LiveHtmlBundle;
+}
+
+/**
+ * {@link selectedHtmlVersion}, where a pin is Latest too though comments have
+ * marked the live page since it was captured: a comment writes an id into the
+ * element it is on, which changes the page's file and nothing a reader sees.
+ * A numbered pin names one save, so it is only kept as the Latest it was
+ * already shown as. While the pages are read, a pin shown as Latest stays so,
+ * on the page it was, and any other is undecided.
+ */
+function usePinThroughComments(
+  pin: HtmlArtifactVersionSelection | null,
+  live: LiveHtmlBundle | null,
+  readers: ComparisonReaders,
+): {
+  readonly pinned: HtmlArtifactVersionSelection | null;
+  /** The page Latest serves here. */
+  readonly served: LiveHtmlBundle["manifest"] | null;
+  readonly undecided: boolean;
+  /** Told whether this render shows Latest. */
+  readonly settle: (latest: boolean) => void;
+} {
+  const [shownLatest, setShownLatest] = useState<LatestPin | null>(null);
+  const key = pinKey(pin);
+  const kept = shownLatest?.key === key ? shownLatest : null;
+  const markersOnly = useCommentMarkersOnly(
+    comparedPin(pin, live, kept !== null)?.manifest ?? null,
+    live?.manifest ?? null,
+    readers,
+  );
+  const held = markersOnly === null ? kept : null;
+  return {
+    pinned:
+      markersOnly === true || held !== null
+        ? null
+        : selectedHtmlVersion(pin, live),
+    served: (held?.live ?? live)?.manifest ?? null,
+    undecided:
+      live === null ? isCapturePin(pin) : markersOnly === null && held === null,
+    settle: (latest) => {
+      // Without a live page, or a comparison's answer, nothing is decided.
+      if (live === null || markersOnly === null) return;
+      const next = latest && key !== null ? { key, live } : null;
+      if (!isSameLatestPin(next, shownLatest)) setShownLatest(next);
+    },
+  };
+}
+
+/** Whether a pin is a turn's capture, which names no save. */
+function isCapturePin(pin: HtmlArtifactVersionSelection | null): boolean {
+  return pin !== null && pin.versionNumber === undefined;
+}
+
+/** The pin where comments alone could leave it behind the live page. */
+function comparedPin(
+  pin: HtmlArtifactVersionSelection | null,
+  live: LiveHtmlBundle | null,
+  shownAsLatest: boolean,
+): HtmlArtifactVersionSelection | null {
+  return pin?.entryPath === live?.entryPath &&
+    (shownAsLatest || isCapturePin(pin))
+    ? pin
+    : null;
+}
+
+function isSameLatestPin(a: LatestPin | null, b: LatestPin | null): boolean {
+  if (a === null || b === null) return a === b;
+  return a.key === b.key && hasSameFiles(a.live, b.live);
 }
 
 /**

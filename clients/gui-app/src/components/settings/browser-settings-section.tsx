@@ -774,7 +774,7 @@ function SavedWebsiteSessionsManager(props: {
                     setStatus(removed === null ? REMOVE_ALL_FAILED : "");
                     return;
                   }
-                  setStatus("All website sessions removed.");
+                  setStatus("Removed here and on connected computers.");
                   requestAnimationFrame(() => {
                     emptyImportRef.current?.focus();
                   });

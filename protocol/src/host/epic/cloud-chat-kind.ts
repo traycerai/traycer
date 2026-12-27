@@ -5,6 +5,7 @@ import {
   chatOldHistorySchema,
   chatRecordFirstMessageAtSchema,
   chatRecordFirstMessageWithoutTimeSchema,
+  chatRecordPublicIdSchema,
   refineChatRecordFirstMessage,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
@@ -126,6 +127,35 @@ export const listCloudChatsResponseV16Schema = lazySchema(() =>
 );
 export type ListCloudChatsResponseV16 = z.infer<
   typeof listCloudChatsResponseV16Schema
+>;
+
+/**
+ * The `@1.7` cloud chat summary: the `@1.6` summary plus `publicId`, the
+ * chat's public id with the meaning it has on an `epic.listChatRecords` row:
+ * never the storage id echoed back (compared with letter case folded), and
+ * `null` when the row has no other id than its storage id, or none yet.
+ *
+ * Each cloud row states its own. A chat whose history split has two rows, and
+ * the second one's id is not the first's: `epic.listChatPublicationTargets`
+ * says which rows are one chat.
+ *
+ * Required at this minor. A peer before it sends no key, and the upgrade path
+ * fills `null`.
+ */
+export const cloudChatSummaryV17Schema = lazySchema(() =>
+  cloudChatSummaryV16Schema.safeExtend({
+    publicId: chatRecordPublicIdSchema,
+  }),
+);
+export type CloudChatSummaryV17 = z.infer<typeof cloudChatSummaryV17Schema>;
+
+export const listCloudChatsResponseV17Schema = lazySchema(() =>
+  listCloudChatsResponseV16Schema.extend({
+    chats: z.array(cloudChatSummaryV17Schema),
+  }),
+);
+export type ListCloudChatsResponseV17 = z.infer<
+  typeof listCloudChatsResponseV17Schema
 >;
 
 /**

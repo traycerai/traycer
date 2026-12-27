@@ -5,6 +5,7 @@ import {
   fixture,
   type Point,
   nextFrames,
+  waitForFiniteAnimations,
 } from "./support/fixtures.ts";
 import {
   NO_REOPEN_WINDOW_MS,
@@ -129,6 +130,7 @@ test("a hand-off from row to row never paints two cards in one frame", async ({
   // next, the frames where a fade and an instant open could overlap.
   await moveTo(page, centres.alpha);
   await expect(theOpenCard(page)).toContainText(STRIP_TITLES.alpha);
+  await waitForFiniteAnimations(page);
   for (const id of ["beta", "gamma"]) {
     await page.mouse.move(centres[id].x, centres[id].y, { steps: 4 });
     await expect(theOpenCard(page)).toContainText(STRIP_TITLES[id]);
@@ -261,6 +263,7 @@ test("the pointer can travel from a row into its card, and the card closes when 
   const alpha = await settledCentreOf(page, stripRow(page, "alpha"));
   await moveTo(page, alpha);
   await expect(theOpenCard(page)).toContainText(STRIP_TITLES.alpha);
+  await waitForFiniteAnimations(page);
 
   const rowBox = await row.boundingBox();
   const cardBox = await theOpenCard(page).boundingBox();

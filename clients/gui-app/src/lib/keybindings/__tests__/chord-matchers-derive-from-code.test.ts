@@ -293,6 +293,9 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "gui-app/src/components/whats-new/whats-new-page.tsx": 3,
   "gui-app/src/components/worktree/worktree-pr-state-icons.tsx": 2,
   "gui-app/src/editor-core/links/artifact-link-popover.tsx": 3,
+  // Plain up and down arrows go from the text to a diagram or wireframe block
+  // beside it. Named navigation keys, not registered chords.
+  "gui-app/src/editor-core/nodes/shared/fence-promotion-plugin.ts": 3,
   // Escape is left to the list that holds focus instead of the overlay around
   // it. A named key, not registered shortcut identity.
   "gui-app/src/hooks/ui/use-own-escape-key.ts": 1,

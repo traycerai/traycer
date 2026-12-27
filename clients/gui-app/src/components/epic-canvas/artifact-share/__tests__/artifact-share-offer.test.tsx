@@ -26,6 +26,7 @@ import {
 } from "@/components/epic-canvas/sidebar/artifact-row-menu-items";
 import { SidebarRowMoreMenuFrame } from "@/components/epic-canvas/sidebar/sidebar-row-more-menu";
 import { openSeededArtifactStore } from "@/components/epic-canvas/sidebar/test-support/artifact-tree-store-fixture";
+import { setArtifactSharingDogfoodEnvironment } from "@/lib/artifacts/artifact-sharing-dogfood";
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import {
@@ -255,6 +256,24 @@ describe("an artifact row menu's Share", () => {
 
     expect(host.reads).toHaveLength(1);
   });
+
+  it.each(["production", "preview"])(
+    "is absent, and nothing is asked, in a %s install",
+    (environment) => {
+      const host = serve({
+        methods: SHARE_METHODS,
+        read: () => personalShare(),
+      });
+      setArtifactSharingDogfoodEnvironment(environment);
+      renderRowMenu(host);
+      openRowMenu();
+
+      expect(screen.getByRole("menuitem", { name: "Rename" })).toBeTruthy();
+      expect(shareItem()).toBeNull();
+      expect(host.queryClient.isFetching()).toBe(0);
+      expect(host.reads).toEqual([]);
+    },
+  );
 
   it.each(SHARE_METHODS)(
     "is absent, and nothing is asked, where the host has only %s",

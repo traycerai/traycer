@@ -1,3 +1,4 @@
+import { useStoreWhen } from "@/hooks/use-store-when";
 import { use, useState } from "react";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
@@ -332,10 +333,23 @@ export function subscribeCourierViewPick(
 }
 
 /** The view the person chose for this chat on this device, or `null` for none. */
-export function useCourierViewChoice(
+export function useCourierViewChoice(chatId: string): ViewChoice | null {
+  return useCourierViewChoiceWhen(chatId, true);
+}
+
+export function useCourierViewChoiceWhen(
   chatId: string,
+  enabled: boolean,
 ): "detailed" | "conversation" | null {
-  return useCourierDetailedViewStore((state) => viewChoiceOf(state, chatId));
+  return useStoreWhen(
+    enabled,
+    {
+      subscribe: useCourierDetailedViewStore.subscribe,
+      getState: useCourierDetailedViewStore.getState,
+      getInitialState: useCourierDetailedViewStore.getInitialState,
+    },
+    (state) => viewChoiceOf(state, chatId),
+  );
 }
 
 /**
@@ -343,11 +357,21 @@ export function useCourierViewChoice(
  * can withdraw the first while its rows are still on the way. A history or
  * role arriving late changes the presentation inside the existing list.
  */
-export function useLandedViewPick(chatId: string, focused: boolean): number {
-  const pick = useCourierDetailedViewStore((s) =>
-    s.pick?.chatId === chatId ? s.pick : null,
+export function useLandedViewPick(
+  chatId: string,
+  focused: boolean,
+  enabled: boolean,
+): number {
+  const pick = useStoreWhen(
+    enabled,
+    {
+      subscribe: useCourierDetailedViewStore.subscribe,
+      getState: useCourierDetailedViewStore.getState,
+      getInitialState: useCourierDetailedViewStore.getInitialState,
+    },
+    (s) => (s.pick?.chatId === chatId ? s.pick : null),
   );
-  const choice = useCourierViewChoice(chatId);
+  const choice = useCourierViewChoiceWhen(chatId, enabled);
   const [prior, remember] = useState({
     chatId,
     pick,
@@ -375,7 +399,19 @@ export function useLandedViewPick(chatId: string, focused: boolean): number {
 
 /** Whether this device's default view is the Detailed view. */
 export function useDefaultDetailedView(): boolean {
-  return useDefaultViewStore((state) => state.detailed);
+  return useDefaultDetailedViewWhen(true);
+}
+
+export function useDefaultDetailedViewWhen(enabled: boolean): boolean {
+  return useStoreWhen(
+    enabled,
+    {
+      subscribe: useDefaultViewStore.subscribe,
+      getState: useDefaultViewStore.getState,
+      getInitialState: useDefaultViewStore.getInitialState,
+    },
+    (state) => state.detailed,
+  );
 }
 
 export function setDefaultDetailedView(detailed: boolean): void {

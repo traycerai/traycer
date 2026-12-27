@@ -106,6 +106,7 @@ export interface UseChatCloneOnHostSwitchArgs {
 export interface ChatCloneOnHostSwitch {
   readonly clone: () => void;
   readonly cloning: boolean;
+  readonly hasOtherComputer: boolean;
   readonly unavailableOnPool: boolean;
   readonly readUnavailableOnPool: () => boolean;
 }
@@ -487,6 +488,8 @@ export function useChatCloneOnHostSwitch(
 
   return {
     clone: startClone,
+    hasOtherComputer:
+      cloneTargetHostId !== null && cloneTargetHostId !== args.sourceHostId,
     cloning,
     unavailableOnPool,
     readUnavailableOnPool: () => readPoolComputerUnavailable(cloneTargetHostId),

@@ -12,6 +12,7 @@ import {
   type GithubConnectorAccount,
 } from "../connector-installs";
 import {
+  connectorUnnamedBots,
   connectorUsageBots,
   teamsUsage,
   webhookUsageBots,
@@ -803,6 +804,7 @@ describe("connector usage projection", () => {
     expect(teamsUsage(usage([completeRow]))).toEqual({
       bots: [BOT],
       more: 3,
+      unnamed: 0,
     });
     expect(
       teamsUsage(
@@ -816,7 +818,42 @@ describe("connector usage projection", () => {
           },
         ]),
       ),
-    ).toEqual({ bots: [BOT], more: null });
+    ).toEqual({ bots: [BOT], more: null, unnamed: 0 });
+  });
+});
+
+describe("bots that no row names", () => {
+  const answer = (provider: string, installKey: string) =>
+    connectorUsageResponseSchema.parse({
+      environmentId: ENVIRONMENT_ID,
+      installs: [
+        {
+          provider,
+          installKey,
+          complete: true,
+          bots: [BOT],
+          total: 1,
+          moreBots: true,
+          ...(provider === "teams" && { more: 2 }),
+        },
+      ],
+      unnamedBots: { [provider]: 43 },
+    });
+
+  it("are counted for their service alone", () => {
+    const usage = answer("linear", INSTALL_KEY);
+    expect(connectorUnnamedBots(service("linear", "connected"), usage)).toBe(
+      43,
+    );
+    expect(connectorUnnamedBots(service("slack", "connected"), usage)).toBe(0);
+  });
+
+  it("add to the bots that Teams counts because this person can't see them", () => {
+    expect(teamsUsage(answer("teams", "own-apps"))).toEqual({
+      bots: [BOT],
+      more: 45,
+      unnamed: 43,
+    });
   });
 });
 

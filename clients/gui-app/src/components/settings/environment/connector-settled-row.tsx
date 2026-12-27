@@ -65,7 +65,6 @@ import {
   ConnectorRowHead,
   ConnectorRowPanel,
   ConnectorStatus,
-  type ConnectorMenuEntry,
   type ConnectorMenuItem,
   type ConnectorTone,
 } from "./connector-list-row";
@@ -88,9 +87,12 @@ import { GitlabAddBot } from "./gitlab-add-bot";
 import { GitlabProjects } from "./gitlab-projects";
 import { GitlabUnlinkDialog } from "./gitlab-unlink-dialog";
 import { LinearActions } from "./linear-row-actions";
-import { LinearMenu } from "./linear-unnamed-bot";
 import { providersUsing } from "./mcp-servers-model";
-import { useDisconnectLabel, UNLINK_MY_ACCOUNT } from "./connector-row-actions";
+import {
+  useDisconnectLabel,
+  useNewBotItem,
+  UNLINK_MY_ACCOUNT,
+} from "./connector-row-actions";
 import { RemoveServerDialog } from "./remove-server-dialog";
 import { TeamViewingHostBinding } from "./team-viewing-host-binding";
 import { useJiraBotsMenu } from "./use-jira-bots-menu";
@@ -112,7 +114,7 @@ export interface ConnectorRowPage {
   readonly canEdit: boolean;
   /** A write of the page's own holds the rows' actions. */
   readonly held: boolean;
-  readonly usage: ConnectorUsageRead;
+  readonly githubUsage: ConnectorUsageRead;
   readonly providers: readonly ProviderId[];
   readonly overrideHosts: ReadonlyMap<string, EnvironmentOverrideHost>;
   readonly differences: ReadonlyMap<string, ConnectorDifference>;
@@ -121,6 +123,8 @@ export interface ConnectorRowPage {
 
 /** And what the rows of every connector but GitHub take. */
 export interface ConnectorListPage extends ConnectorRowPage {
+  readonly usage: ConnectorUsageRead;
+  readonly usageRefused: boolean;
   readonly pageCurrent: () => boolean;
   readonly onToolIssue: (
     serverId: string,
@@ -921,7 +925,7 @@ function SettledRowPanel(
 }
 
 /** What Slack's "⋯" holds before what every connector's does. */
-function slackMenu({ wait }: SlackRowBots): readonly ConnectorMenuEntry[] {
+function slackMenu({ wait }: SlackRowBots): readonly ConnectorMenuItem[] {
   return [
     ...(wait === null
       ? []
@@ -1006,7 +1010,9 @@ function ReadStanding(props: {
   const retried = useProvidersAskedAgain(server.item?.key);
   const reads = lists.map((list, at) => ({
     list,
-    retried: retried.includes(providers[at]),
+    retried:
+      retried.includes(providers[at]) ||
+      (providers[at] === "antigravity" && list.isFetching),
   }));
   return children(reachedLine(serverReach(server, reads), standing));
 }
@@ -1066,16 +1072,26 @@ function Standing(
 function RowMenu(props: {
   readonly listing: ConnectorListing;
   readonly page: ConnectorListPage;
-  readonly items: readonly ConnectorMenuEntry[];
+  readonly items: readonly ConnectorMenuItem[];
   readonly pending: boolean;
   readonly held: boolean;
 }): ReactNode {
-  return props.listing.service?.catalogueId === "linear" ? (
-    <LinearMenu {...props} />
-  ) : (
+  const { listing, page, items } = props;
+  const { service } = listing;
+  const newBot = useNewBotItem(
+    "linear",
+    service === undefined ? null : connectorShownAccount(service),
+  );
+  const offersNewBot =
+    service?.catalogueId === "linear" &&
+    listing.standing === "connected" &&
+    page.canEdit &&
+    takesBots(service) &&
+    listing.need === null;
+  return (
     <ConnectorMenu
-      name={props.listing.name}
-      items={props.items}
+      name={listing.name}
+      items={offersNewBot ? [newBot, ...items] : items}
       pending={props.pending}
       held={props.held}
     />
@@ -1156,16 +1172,16 @@ function rowMenu(
   own: readonly ConnectorMenuItem[],
   slackBots: SlackRowBots | null,
   onTools: (() => void) | null,
-): readonly ConnectorMenuEntry[] {
+): readonly ConnectorMenuItem[] {
   const items = slackBots === null ? own : [...slackMenu(slackBots), ...own];
   return onTools === null ? items : withTools(items, onTools);
 }
 
 /** Tools follows Edit, and leads a menu that has no Edit. */
 function withTools(
-  items: readonly ConnectorMenuEntry[],
+  items: readonly ConnectorMenuItem[],
   onSelect: () => void,
-): readonly ConnectorMenuEntry[] {
+): readonly ConnectorMenuItem[] {
   const tools: ConnectorMenuItem = {
     label: COPY.tools,
     opensPanel: true,

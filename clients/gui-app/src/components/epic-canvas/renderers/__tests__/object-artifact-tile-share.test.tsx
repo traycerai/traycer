@@ -7,6 +7,7 @@ import {
   SHARE_METHODS,
 } from "@/components/epic-canvas/artifact-share/__tests__/artifact-share-rig";
 import { createArtifactShareServer } from "@/components/epic-canvas/artifact-share/test-support/artifact-share-server";
+import { setArtifactSharingDogfoodEnvironment } from "@/lib/artifacts/artifact-sharing-dogfood";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   ALPHA,
@@ -53,6 +54,27 @@ afterEach(() => {
 });
 
 describe("a file tile's share dialog", () => {
+  it("has no button in a production install", async () => {
+    setTextFile(ALPHA);
+    startFileHost(() => singlePage([fileVersion(1, ALPHA)]));
+    const server = createArtifactShareServer({});
+    const host = serveArtifactShare({
+      handle: harness.handle(),
+      methods: SHARE_METHODS,
+      read: server.read,
+      update: server.update,
+    });
+    mocks.sessionClient = host.client;
+    setArtifactSharingDogfoodEnvironment("production");
+    mountTile(tileRef("file"));
+    await screen.findByText("alpha notes");
+
+    expect(versionButton()).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Share link" })).toBeNull();
+    expect(host.queryClient.isFetching()).toBe(0);
+    expect(host.reads).toEqual([]);
+  });
+
   it("outlasts a new version of the file, with what was typed into it", async () => {
     setTextFile(ALPHA);
     startFileHost(() => singlePage([fileVersion(1, ALPHA)]));
@@ -106,7 +128,7 @@ describe("an open HTML tile's share button", () => {
   const older = page("a", 1);
   const latest = page("b", 2);
 
-  function mountHtml(pinned: boolean) {
+  function mountHtml(pinned: boolean, environment: "staging" | "production") {
     startHost({
       listFiles: () => NO_VERSIONS,
       htmlPages: () => ({
@@ -133,24 +155,27 @@ describe("an open HTML tile's share button", () => {
       },
     });
     const server = createArtifactShareServer({});
-    mocks.sessionClient = serveArtifactShare({
+    const host = serveArtifactShare({
       handle: harness.handle(),
       methods: SHARE_METHODS,
       read: server.read,
       update: server.update,
-    }).client;
-    return mountTile(
+    });
+    mocks.sessionClient = host.client;
+    setArtifactSharingDogfoodEnvironment(environment);
+    const tile = mountTile(
       pinned
         ? { ...tileRef("html"), htmlVersion: { ...older, versionNumber: 1 } }
         : tileRef("html"),
     );
+    return { ...tile, host };
   }
 
   it.each([
     { version: "the latest", pinned: false },
     { version: "an older", pinned: true },
   ])("opens the share dialog on $version version", async ({ pinned }) => {
-    const tile = mountHtml(pinned);
+    const tile = mountHtml(pinned, "staging");
     if (pinned) {
       await screen.findByRole("button", {
         name: "HTML version history: v1 of 2",
@@ -166,9 +191,22 @@ describe("an open HTML tile's share button", () => {
     ).toBeTruthy();
   });
 
+  it("is absent in a production install", async () => {
+    const tile = mountHtml(false, "production");
+
+    expect(
+      await screen.findByRole("button", {
+        name: /^HTML version history/,
+      }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Share/ })).toBeNull();
+    expect(tile.host.queryClient.isFetching()).toBe(0);
+    expect(tile.host.reads).toEqual([]);
+  });
+
   it("is the icon button on a phone", async () => {
     mocks.phone = true;
-    const tile = mountHtml(false);
+    const tile = mountHtml(false, "staging");
 
     await tile.user.click(await screen.findByRole("button", { name: "Share" }));
 

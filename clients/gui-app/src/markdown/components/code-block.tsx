@@ -248,7 +248,7 @@ function subscribeToHighlight(
       plain &&
         ++frames < MAX_REVEAL_FRAMES &&
         typeof plain.checkVisibility === "function" &&
-        !plain.checkVisibility({ opacityProperty: true })
+        !plain.checkVisibility({ checkOpacity: true })
         ? afterReveal
         : draw,
     );
