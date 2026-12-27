@@ -15,6 +15,7 @@
 import {
   useCallback,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -39,6 +40,7 @@ import {
   type CommGraphShownFeed,
 } from "@/lib/comm-graph/comm-graph-transport";
 import { CommGraphEventRow } from "@/components/epic-canvas/comm-graph/comm-graph-event-row";
+import { useCommGraphPanelDetails } from "@/components/epic-canvas/comm-graph/use-comm-graph-panel-details";
 import { CommGraphReaderPlace } from "@/components/epic-canvas/comm-graph/comm-graph-reader-place";
 import { useCommGraphCoverBar } from "@/components/epic-canvas/comm-graph/use-comm-graph-cover-bar";
 import { useCommGraphPanelFocus } from "@/components/epic-canvas/comm-graph/use-comm-graph-panel-focus";
@@ -60,6 +62,8 @@ import {
   useCommGraphJumps,
 } from "@/stores/epics/comm-graph-timeline-store";
 import { cn } from "@/lib/utils";
+import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
+import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 
 export interface CommGraphDetailPanelProps {
   readonly title: ReactNode;
@@ -273,6 +277,16 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
     isShown ? jumps : lastDrawn.jumps,
   );
   if (drawn !== lastDrawn) setLastDrawn(drawn);
+  const paneVisible = usePaneVisible();
+  const selected = useTabBodySelected();
+  const drawnEvents = useMemo(
+    () => drawn.events.slice(drawn.start, drawn.end),
+    [drawn.events, drawn.start, drawn.end],
+  );
+  const detailedEvents = useCommGraphPanelDetails(
+    drawnEvents,
+    paneVisible && selected,
+  );
 
   // One step more at each end the reader is within a view's height of.
   const drawMore = (scroll: UIEvent<HTMLDivElement>) => {
@@ -391,7 +405,7 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
                 {olderNote}
               </p>
             )}
-            {drawn.events.slice(drawn.start, drawn.end).map((event) => (
+            {detailedEvents.map((event) => (
               <CommGraphEventRow
                 key={commGraphEventKey(event)}
                 event={event}

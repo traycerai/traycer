@@ -625,15 +625,26 @@ describe("live rows", () => {
     expect(ids(landed)).toEqual(["b", "z"]);
   });
 
-  it("keeps the held row when the live feed repeats a page's", () => {
+  it("keeps the page’s endpoint metadata and takes the live details once", () => {
     const stretch = heldFromB();
-    const again = withLiveRows(stretch, [live("c", 30, 3)], view({}));
+    const message = {
+      ...live("c", 30, 3),
+      messageText: "Arrived after the page was taken",
+      originKind: "gui_message" as const,
+      originRefId: "receipt-c",
+    };
+    const again = withLiveRows(stretch, [message], view({}));
 
-    expect(again).toBe(stretch);
-    expect(again.rows[1]).toBe(C);
+    expect(ids(again)).toEqual(ids(stretch));
+    expect(again.rows[1]).toEqual({
+      ...message,
+      peerEnd: C.peerEnd,
+      detailsMissing: false,
+    });
+    expect(withLiveRows(again, [message], view({}))).toBe(again);
   });
 
-  it("replaces a live row with the page's copy, set aside or held", () => {
+  it("adds the page’s endpoint metadata to a set-aside or held live row", () => {
     const opened = openStretch({ kind: "head" });
     const setAside = take(
       withLiveRows(opened, [live("c", 30, 3)], view({})),
@@ -641,16 +652,21 @@ describe("live rows", () => {
       page([C], null, 10),
     );
     expect(setAside.rows).toHaveLength(1);
-    expect(setAside.rows[0]).toBe(C);
+    expect(setAside.rows[0]).toEqual({ ...C, detailsMissing: false });
 
+    const received = { ...from("new", 50, 20), messageText: "Live detail" };
     const asking = start(
-      withLiveRows(heldFromB(), [from("new", 50, 20)], view({})),
+      withLiveRows(heldFromB(), [received], view({})),
       "chats",
     );
     const copy = { ...paged("new", 50, 20), senderAgentId: "new" };
     const replaced = land(asking, page([copy], null, 30));
     expect(ids(replaced)).toEqual(["b", "c", "d", "new"]);
-    expect(replaced.rows[3]).toBe(copy);
+    expect(replaced.rows[3]).toEqual({
+      ...copy,
+      messageText: received.messageText,
+      detailsMissing: false,
+    });
   });
 
   it("asks for a new stretch for good once more than 3,000 rows wait", () => {

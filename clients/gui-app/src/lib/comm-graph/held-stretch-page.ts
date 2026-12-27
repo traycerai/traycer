@@ -93,5 +93,6 @@ function pageRow(event: HostCommunicationGraphFeedPageEventV10): StretchRow {
     eventId,
     ingestVersion,
     peerEnd,
+    detailsMissing: true,
   };
 }

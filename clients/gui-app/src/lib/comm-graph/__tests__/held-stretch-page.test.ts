@@ -155,6 +155,7 @@ describe("readStretchPage", () => {
       originRefId: null,
       peerEpicId: "epic-peer",
       peerEnd: "receiver",
+      detailsMissing: true,
     });
   });
 });

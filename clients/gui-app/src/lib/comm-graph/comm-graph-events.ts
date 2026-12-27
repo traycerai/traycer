@@ -23,6 +23,8 @@ export type CommGraphEvent = EpicCommunicationGraphEvent & {
   readonly ingestVersion?: number;
   /** Backlog rows render normally but never drive a live arrival pulse. */
   readonly historicalUpload?: boolean;
+  /** The page omitted text and origin. An opened panel can ask for them. */
+  readonly detailsMissing?: boolean;
 };
 
 /** The two ends of a row, by the log's own sender and receiver. */

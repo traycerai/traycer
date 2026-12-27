@@ -381,7 +381,8 @@ function holds(rows: ReadonlyArray<StretchRow>, row: StretchRow): boolean {
 
 /**
  * `rows` with each added one at its place, the same array when none changes
- * it. A held row stays, except that a page's copy replaces a live one.
+ * it. Keep the page's endpoint metadata and the live row's text and origin
+ * when the same event arrives through both routes.
  */
 function withRowsSlotted(
   rows: ReadonlyArray<StretchRow>,
@@ -392,12 +393,36 @@ function withRowsSlotted(
     const current = slotted ?? rows;
     const at = lastIndexAt(current, placeOfStretchRow(row));
     const isHeld = at >= 0 && current[at].eventId === row.eventId;
-    if (isHeld && !(isLiveOnly(current[at]) && !isLiveOnly(row))) continue;
-    slotted ??= [...rows];
-    if (isHeld) slotted[at] = row;
-    else slotted.splice(at + 1, 0, row);
+    if (isHeld) {
+      const held = current[at];
+      const joined = joinPageAndLive(held, row);
+      if (joined === held) continue;
+      slotted ??= [...rows];
+      slotted[at] = joined;
+    } else {
+      slotted ??= [...rows];
+      slotted.splice(at + 1, 0, row);
+    }
   }
   return slotted ?? rows;
+}
+
+function joinPageAndLive(held: StretchRow, added: StretchRow): StretchRow {
+  const incomingLive = isLiveOnly(added);
+  if (isLiveOnly(held) === incomingLive) return held;
+  if (incomingLive && !held.detailsMissing) return held;
+  const page = incomingLive ? held : added;
+  const { messageText, originKind, originChatId, originRefId } = incomingLive
+    ? added
+    : held;
+  return {
+    ...page,
+    messageText,
+    originKind,
+    originChatId,
+    originRefId,
+    detailsMissing: false,
+  };
 }
 
 function rowsFrom(

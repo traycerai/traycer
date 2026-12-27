@@ -17,6 +17,11 @@ import {
   type Mock,
 } from "vitest";
 import { CommGraphReaderPlace } from "@/components/epic-canvas/comm-graph/comm-graph-reader-place";
+import {
+  CommGraphDetailsContext,
+  type CommGraphDetailsReader,
+} from "@/components/epic-canvas/comm-graph/comm-graph-details-context";
+import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import type { CommGraphAgentOpener } from "@/components/epic-canvas/comm-graph/use-comm-graph-jump";
 import {
   CommGraphThreadPanel,
@@ -1052,6 +1057,55 @@ describe("CommGraphThreadPanel long threads", () => {
 
     expectDrawn(151, 250);
     expect(eventList().scrollTop).toBe(bottomScrollTop());
+  });
+
+  it("asks for details of displayed page rows when the panel is shown", async () => {
+    const older = "00000000-0000-7000-8000-000000000001";
+    const newest = "00000000-0000-7000-8000-000000000150";
+    const events = numberedEvents(1, 150);
+    events[0] = {
+      ...events[0],
+      eventId: older,
+      messageText: null,
+      detailsMissing: true,
+    };
+    events[149] = {
+      ...events[149],
+      eventId: newest,
+      messageText: null,
+      detailsMissing: true,
+    };
+    const read = vi.fn<CommGraphDetailsReader>(() =>
+      Promise.resolve(
+        new Map([
+          [
+            newest,
+            {
+              eventId: newest,
+              messageText: "Fetched for the open pair panel",
+              originKind: null,
+              originChatId: null,
+              originRefId: null,
+            },
+          ],
+        ]),
+      ),
+    );
+    const panel = (shown: boolean): ReactNode => (
+      <TabBodySelectedContext value={shown}>
+        <CommGraphDetailsContext value={read}>
+          {longPanel(events, true)}
+        </CommGraphDetailsContext>
+      </TabBodySelectedContext>
+    );
+    const { rerender } = render(panel(false));
+    expect(read).not.toHaveBeenCalled();
+    rerender(panel(true));
+
+    expect(
+      await screen.findByText("Fetched for the open pair panel"),
+    ).toBeTruthy();
+    expect(read).toHaveBeenCalledExactlyOnceWith([newest], expect.anything());
   });
 
   it("draws older rows near the top and keeps the reader's place", () => {

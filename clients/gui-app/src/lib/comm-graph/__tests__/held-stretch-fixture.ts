@@ -42,7 +42,11 @@ export function paged(
   capturedAt: number,
   ingestVersion: number,
 ): StretchRow {
-  return { ...live(eventId, capturedAt, ingestVersion), peerEnd: null };
+  return {
+    ...live(eventId, capturedAt, ingestVersion),
+    peerEnd: null,
+    detailsMissing: true,
+  };
 }
 
 export function page(
