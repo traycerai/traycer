@@ -32,6 +32,7 @@ import {
 } from "@/components/courier/courier-outside-folds";
 import {
   activityTabOrdinals,
+  conversationDemand,
   previewConversations,
 } from "@/components/courier/outside-activity";
 import { outsideTurnEvents } from "@/components/courier/outside-events";
@@ -299,43 +300,69 @@ it("keeps a restored tab's mixed boundaries without fetching earlier turns", () 
   ]);
 });
 
-it("moves an answer-only line only while its question is loaded", () => {
-  const input = inputFor([
-    outsideRow(priya("question", DAY_ONE)),
-    ownerRow("boundary", DAY_ONE + 1),
-    turn("later", DAY_ONE + 2, [posted("answer", DAY_ONE + 2, "question")]),
-  ]);
-  const entry = input.skeleton[0];
-  if (!entry) throw new Error("Missing question");
-  const cold: ActivityInput = {
-    ...input,
-    rows: [
-      {
-        kind: "placeholder",
-        key: entry.rowId,
-        ordinal: 0,
-        entry,
-        provenance: "index",
-      },
-      ...input.rows.slice(1),
-    ],
+it("requests the reply to the previewed question in a shared thread", () => {
+  const ask = (id: string, at: number) => {
+    const message = priya(id, at);
+    return outsideRow({
+      ...message,
+      place: { ...message.place, thread: "shared" },
+    });
   };
-  const project = createActivityProjection();
-  const before = compare(project, cold);
-  const [question, later] = before.lines.values();
-  expect(before.targets.get("answer")?.line).toBe(later.id);
-  const loaded = compare(project, input);
-  expect([...loaded.lines.keys()]).toEqual([question.id]);
-  expect(loaded.targets.get("answer")?.line).toBe(question.id);
-  expect(
-    loaded.lines
-      .get(question.id)
-      ?.conversations[0].parts.map(
-        (part) => part.arrival?.messageId ?? part.post?.blockId,
-      ),
-  ).toEqual(["question", "answer"]);
-  expect(compare(project, cold).targets.get("answer")?.line).toBe(later.id);
+  const input = inputFor([
+    ask("first", DAY_ONE),
+    ask("second", DAY_ONE + 1),
+    ownerRow("boundary", DAY_ONE + 2),
+    turn("a", DAY_ONE + 3, [posted("one", DAY_ONE + 3, "first")]),
+    turn("b", DAY_ONE + 4, [posted("two", DAY_ONE + 4, "second")]),
+  ]);
+  const [line] = foldOutsideActivity(input).lines.values();
+  const [group] = line.conversations;
+  expect(conversationDemand(group, false)).toEqual([0, 3]);
+  expect(conversationDemand(group, true)).toEqual([0, 3, 1, 4]);
 });
+
+it.each([{ missing: [0] }, { missing: [2] }, { missing: [0, 2] }])(
+  "keeps the answer line until rows $missing load",
+  ({ missing }) => {
+    const messages = [
+      outsideRow(priya("question", DAY_ONE)),
+      ownerRow("boundary", DAY_ONE + 1),
+      turn("later", DAY_ONE + 2, [posted("answer", DAY_ONE + 2, "question")]),
+    ];
+    const skeleton = rowSkeletonOf("chat", messages);
+    const input = { ...inputFor(messages), skeleton };
+    const cold: ActivityInput = {
+      ...input,
+      rows: input.rows.map((row, ordinal) => {
+        if (!missing.includes(ordinal)) return row;
+        const entry = skeleton[ordinal];
+        return {
+          kind: "placeholder",
+          key: entry.rowId,
+          ordinal,
+          entry,
+          provenance: "index",
+        };
+      }),
+    };
+    const project = createActivityProjection();
+    const before = compare(project, cold);
+    expect(before.lines.size).toBe(2);
+    const [question, later] = before.lines.values();
+    expect(before.targets.get("answer")?.line).toBe(later.id);
+    const loaded = compare(project, input);
+    expect([...loaded.lines.keys()]).toEqual([question.id]);
+    expect(loaded.targets.get("answer")?.line).toBe(question.id);
+    expect(
+      loaded.lines
+        .get(question.id)
+        ?.conversations[0].parts.map(
+          (part) => part.arrival?.messageId ?? part.post?.blockId,
+        ),
+    ).toEqual(["question", "answer"]);
+    expect(compare(project, cold).targets.get("answer")?.line).toBe(later.id);
+  },
+);
 
 it("shows the next day's counts without loading a mixed turn before the previous line", () => {
   const messages = [

@@ -161,13 +161,18 @@ function partSource(part: OutsidePart, index: Delivery) {
 }
 
 function postedQuestion(part: OutsidePart, index: Delivery) {
-  if (part.post?.status !== "posted" || part.answers === undefined) return;
+  if (
+    part.post?.status !== "posted" ||
+    part.answers === undefined ||
+    part.row.kind !== "hydrated"
+  )
+    return;
   const source = partSource(part, index);
   return source && "messageId" in source ? source : undefined;
 }
 
 // Cut intervals first so a moved answer cannot change the next line's anchor.
-// A skeleton entry alone cannot show the question beside its answer.
+// Keep the original lines until both the question and its answer can be shown.
 export function groupPostedAnswers(
   order: readonly (TranscriptListRow | { parts: OutsidePart[] })[],
   index: Delivery,
@@ -618,16 +623,27 @@ export function activityTabWaiting(
   );
 }
 
+export function conversationPreviewParts(group: Conversation) {
+  const first = group.parts.find((part) => part.arrival) ?? group.parts[0];
+  const question = first.arrival?.messageId;
+  const reply =
+    question === undefined
+      ? undefined
+      : group.parts.findLast(
+          (part) => part.post?.status === "posted" && part.answers === question,
+        );
+  return { first, reply };
+}
+
 export function conversationDemand(
   group: Conversation,
   expanded: boolean,
 ): number[] {
-  const first = group.parts.find((p) => p.arrival) ?? group.parts[0];
-  const last = group.parts.findLast((p) => p.post?.status === "posted");
+  const { first, reply } = conversationPreviewParts(group);
   const needed = expanded
     ? group.parts
     : group.parts.filter(
-        (p) => p === first || p === last || p.post?.status === "failed",
+        (p) => p === first || p === reply || p.post?.status === "failed",
       );
   return [
     ...new Set(

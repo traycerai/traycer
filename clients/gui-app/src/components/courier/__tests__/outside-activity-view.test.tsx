@@ -337,7 +337,7 @@ describe("OutsideActivityView", () => {
     );
   });
 
-  it("requests edge rows first, then all disjoint rows on expansion and draws a hydrated middle row", async () => {
+  it("requests the preview and failure first, then the full thread on expansion", async () => {
     const arrival = (messageId: string, at: number): OutsideArrival => ({
       kind: "arrival",
       provider: "slack",
@@ -426,12 +426,13 @@ describe("OutsideActivityView", () => {
     );
 
     await settleLegendList();
-    expect(demands).toEqual([[10, 40, 50]]);
+    // Row 40 answers the third message, not the previewed first one.
+    expect(demands).toEqual([[10, 50]]);
 
     fireEvent.click(screen.getByRole("button", { name: /Priya/ }));
     await settleLegendList();
     expect(demands).toEqual([
-      [10, 40, 50],
+      [10, 50],
       [10, 20, 30, 40, 50],
     ]);
     expect(
