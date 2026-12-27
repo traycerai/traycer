@@ -21,46 +21,22 @@ export interface SoundtrackManifest {
   readonly stems: StemManifest;
 }
 
-/** No audio ships yet, so every view is silent until the originals arrive. */
+/** Silent fallback when the staging catalog is unavailable. */
 export const SOUNDTRACK_MANIFEST: SoundtrackManifest = {
   tracks: [],
   views: { home: [], task: [], bot: [], settings: [] },
   stems: { tracks: [] },
 };
 
-/**
- * Whether this build has anything to play, and so whether any control for it is
- * drawn: a switch that makes no sound would be a promise the app cannot keep.
- * A development build reads its manifest at `enable()`, so it always does, and
- * so does a desktop build that reports a source for the team's track set.
- */
+/** Saved preferences cannot grant access to the staging desktop catalog. */
 export function soundtrackOffered(): boolean {
-  return (
-    (import.meta.env.DEV && import.meta.env.MODE !== "test") ||
-    SOUNDTRACK_MANIFEST.tracks.length > 0 ||
-    desktopSoundtrackBridge() !== null
-  );
+  return desktopSoundtrackBridge() !== null;
 }
 
-/**
- * The manifest for a session about to open. A production build reads the bundled
- * one: the development branch and its import fall out of the bundle, and only a
- * staging desktop build has the bridge. Either read answers with a promise and
- * falls back to the bundled manifest, but the promise rejects if the development
- * chunk itself will not load.
- *
- * The set's reader is loaded here, on demand, not imported: this module also
- * says whether the build offers a soundtrack at all, which the settings section
- * table asks, and the reader brings the query client's whole graph with it.
- */
+// Settings reads availability on startup. Load the query client only on play.
 export function readSoundtrackManifest():
   | SoundtrackManifest
   | Promise<SoundtrackManifest> {
-  if (import.meta.env.DEV && import.meta.env.MODE !== "test") {
-    return import("./dev-manifest").then(({ fetchDevManifest }) =>
-      fetchDevManifest(),
-    );
-  }
   const bridge = desktopSoundtrackBridge();
   if (bridge === null) return SOUNDTRACK_MANIFEST;
   return import("./desktop-set")

@@ -13,6 +13,7 @@ import {
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
   ALL_NOTIFICATION_CATEGORIES,
+  NOTIFICATION_CATEGORY_LABELS,
   type NotificationCategory,
 } from "@/lib/notifications/notification-category";
 import {
@@ -20,15 +21,6 @@ import {
   NOTIFICATION_SEVERITIES,
   NOTIFICATION_SEVERITY_LABELS,
 } from "@/lib/notifications/notification-severity";
-
-// A `Record` gives every category exactly one label, and TypeScript rejects
-// the object if a category is ever added without one - unlike a hand-listed
-// options array, which would silently omit it instead of failing to compile.
-const CATEGORY_LABEL: Readonly<Record<NotificationCategory, string>> = {
-  task: "Task activity",
-  collaboration: "Collaboration",
-  system: "System issues",
-};
 
 interface NotificationFilterMenuProps {
   readonly unreadOnly: boolean;
@@ -141,7 +133,7 @@ export function NotificationFilterMenu(
             onSelect={(event) => event.preventDefault()}
             data-testid={`notifications-filter-category-${category}`}
           >
-            {CATEGORY_LABEL[category]}
+            {NOTIFICATION_CATEGORY_LABELS[category]}
           </DropdownMenuCheckboxItem>
         ))}
       </DropdownMenuContent>

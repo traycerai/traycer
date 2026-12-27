@@ -16,6 +16,7 @@ import {
   type FixedChoices,
   type ListedChoices,
 } from "@/hooks/bot-triggers/trigger-form-services";
+import { traycerTimings } from "@/hooks/bot-triggers/traycer-trigger-words";
 
 type ParameterValue = TriggerDraft["parameters"][string];
 
@@ -106,6 +107,7 @@ function eventWords(
   let label = shownLabel(definition?.label ?? "", trigger.kind);
   const filters: string[] = [];
   for (const { key } of saidParameters(definition?.parameters ?? [], trigger)) {
+    if (!isFilter(provider, key)) continue;
     const words = filterWords(
       provider,
       key,
@@ -121,6 +123,17 @@ function eventWords(
     else filters.push(words);
   }
   return { label, filter: filters.join(" · ") };
+}
+
+/**
+ * Whether a parameter is said as a filter. Of a Traycer trigger, its place
+ * says the tasks, and only the card that proposes it says the times.
+ */
+function isFilter(provider: ConnectorProviderId | null, key: string): boolean {
+  return (
+    provider !== "traycer" ||
+    Object.hasOwn(triggerServiceForm(provider).choices, key)
+  );
 }
 
 /**
@@ -153,21 +166,24 @@ export function proposedFilterWords(
   const offered = Object.entries(triggerServiceForm(provider).choices).flatMap(
     ([key, { events }]) => (events.includes(kind) ? [key] : []),
   );
-  const stored = Object.keys(parameters);
+  const stored = Object.keys(parameters).filter((key) =>
+    isFilter(provider, key),
+  );
   // A rule may filter by something the form no longer offers. To say "Any"
   // of what it does offer would then be wrong.
   const filtersByOther =
     stored.length > 0 && !offered.some((key) => stored.includes(key));
   const keys = filtersByOther ? stored : [...new Set([...offered, ...stored])];
-  return keys
-    .map((key) =>
+  return [
+    ...keys.map((key) =>
       proposedWords(
         provider,
         key,
         Object.hasOwn(parameters, key) ? parameters[key] : undefined,
       ),
-    )
-    .filter((words) => words !== null);
+    ),
+    provider === "traycer" ? traycerTimings(parameters) : null,
+  ].filter((words) => words !== null);
 }
 
 /**

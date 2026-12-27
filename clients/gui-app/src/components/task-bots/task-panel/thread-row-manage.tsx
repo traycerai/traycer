@@ -26,7 +26,7 @@ import {
 } from "@/components/ui/overlay-anchor-hold";
 import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useEpicStore } from "@/hooks/use-epic-store";
-import { EPIC_NODE_SENTENCE_NOUNS } from "@/lib/artifacts/node-display";
+import { chatDeleteTitle } from "@/lib/bots-in-tasks/chat-title-kind";
 import { settleDetachedEpicMutation } from "@/lib/artifacts/detached-epic-mutation";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { hasPrimaryFocusIntent } from "@/lib/focus/primary-focus-coordinator";
@@ -200,11 +200,8 @@ export function ManagedThreadRow(props: {
         blockedReason={manage.botDeleteReason}
         open={deletion.open}
         onOpenChange={deletion.setOpen}
-        title={`Delete ${EPIC_NODE_SENTENCE_NOUNS.chat} "${displayTitle}"?`}
-        description={deletion.disclosure.description}
-        cascadeSummary={deletion.disclosure.cascadeSummary}
-        cascadeNestedUnder={deletion.disclosure.cascadeNestedUnder}
-        actionLabel="Delete"
+        title={chatDeleteTitle("thread", displayTitle)}
+        actionLabel="Delete thread"
         isPending={deletion.pending}
         onConfirm={deletion.confirm}
         onPresent={() => {

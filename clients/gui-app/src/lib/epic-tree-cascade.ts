@@ -192,7 +192,8 @@ export interface TreeDeleteDisclosure {
 export type TreeDeleteDisclosureInput =
   | {
       readonly tree: TreeSlice;
-      readonly kind: "agent";
+      /** A single thread whose nested rows are known workers. */
+      readonly kind: "agent" | "thread";
       /** False preserves the single-agent delete and promotion behavior. */
       readonly includeNestedAgents: boolean;
       /** Read as a set, so a repeated id cannot count a child twice. */
@@ -264,7 +265,7 @@ export function describeTreeDeleteDisclosure(
       : new Set(input.nodeIds).size;
   const nestedUnder = selectedCount === 1 ? "it" : "them";
   if (
-    input.kind === "agent" &&
+    input.kind !== "artifact" &&
     input.includeNestedAgents &&
     input.nestedAgentsKnown
   ) {
@@ -272,9 +273,13 @@ export function describeTreeDeleteDisclosure(
     const allIds = new Set(
       [...nodeIds].flatMap((id) => agentSubtreeDeleteIds(input.tree, id)),
     );
-    const nestedCount = [...allIds].filter((id) => !nodeIds.has(id)).length;
+    const nestedIds = [...allIds].filter((id) => !nodeIds.has(id));
+    const nestedCount = nestedIds.length;
     return {
-      description: `This will delete ${nodeIds.size} ${nodeIds.size === 1 ? "agent" : "agents"} and ${nestedCount} nested ${nestedCount === 1 ? "agent" : "agents"}. ${DELETE_UNDONE}`,
+      description:
+        input.kind === "thread"
+          ? describeThreadDeletion(input.tree, nestedIds)
+          : `This will delete ${nodeIds.size} ${nodeIds.size === 1 ? "agent" : "agents"} and ${nestedCount} nested ${nestedCount === 1 ? "agent" : "agents"}. ${DELETE_UNDONE}`,
       cascadeSummary: null,
       cascadeNestedUnder: nestedUnder,
     };
@@ -292,6 +297,19 @@ export function describeTreeDeleteDisclosure(
 
 const DELETE_UNDONE = "This action cannot be undone.";
 
+function describeThreadDeletion(
+  tree: TreeSlice,
+  workerIds: readonly string[],
+): string {
+  if (workerIds.length === 1) {
+    const name = tree.nodeById[workerIds[0]].title.trim();
+    if (name)
+      return `This will delete the thread and the worker "${name}". ${DELETE_UNDONE}`;
+    return `This will delete 1 thread and 1 worker. ${DELETE_UNDONE}`;
+  }
+  return `This will delete 1 thread and ${workerIds.length} workers. ${DELETE_UNDONE}`;
+}
+
 /**
  * The opening sentence: what the delete costs the rows the reader picked.
  *
@@ -303,7 +321,8 @@ function describeDeleteCost(
   input: TreeDeleteDisclosureInput,
   selectedCount: number,
 ): string {
-  if (input.kind === "agent" || !input.restoreAvailable) return DELETE_UNDONE;
+  if (input.kind !== "artifact" || !input.restoreAvailable)
+    return DELETE_UNDONE;
   if (selectedCount === 0) return DELETE_UNDONE;
   return selectedCount === 1
     ? "You can bring it back from Deleted artifacts."

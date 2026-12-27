@@ -858,3 +858,83 @@ for (const replies of [1, 18])
       } else await expectNoMoreReads(page, []);
     },
   );
+
+for (const settled of ["unfolded", "new"] as const) {
+  test(`late facts: reading wins over a parked restore when history becomes ${settled}`, async ({
+    page,
+  }) => {
+    await page.goto(
+      fixture("courier-old-chat-eye") +
+        "?held=1&history=none&parkHistory&resetRows=900&fullIndex=1&leftAt=row-100",
+    );
+    await page.waitForFunction(() => "__resetTile" in window);
+    await page.evaluate(() => window.__resetTile.start());
+    await page.waitForFunction(() =>
+      window.__resetTile
+        .state()
+        .pages.some(([from, to]) => from <= 100 && to >= 100),
+    );
+    // The cold saved row may gate the opening of the Detailed pane. A
+    // change to Focused releases it without waiting for the old read.
+    const pane = page.locator(scroll);
+    await page.evaluate(
+      (state) => window.__eyeProbe?.settleHistory(state, false),
+      settled,
+    );
+    await expect(page.getByTestId("chat-history-issue-notice")).toHaveCount(0);
+    await expect(pane).toBeVisible();
+    await expect(
+      pane.getByText("Transcript line 899", { exact: true }),
+    ).toBeInViewport();
+    await nextFrames(page, 8);
+    const before = await pane.evaluateHandle((n) => n);
+    // Scroll to a loaded question shared by both views before the held range
+    // answers. Real wheel ownership supersedes the saved row.
+    await pane.evaluate((node) => {
+      const move = node.scrollHeight - node.clientHeight - node.scrollTop - 720;
+      node.dispatchEvent(
+        new WheelEvent("wheel", { deltaY: move, bubbles: true }),
+      );
+      node.scrollBy(0, move);
+    });
+    await expect(pane).toHaveAttribute("data-scroll-mode", "free-scrolling");
+    await nextFrames(page, 12);
+    const line = await pane.evaluate((node) => {
+      const top = node.getBoundingClientRect().top;
+      return Array.from(node.querySelectorAll("p")).find((el) => {
+        const delta = el.getBoundingClientRect().top - top;
+        return (
+          delta > 10 &&
+          delta < 410 &&
+          el.textContent.startsWith("Transcript line ")
+        );
+      })?.textContent;
+    });
+    if (!line) throw new Error("expected a visible loaded line");
+    const visible = pane.getByText(line, { exact: true });
+    await expect(visible).toBeInViewport();
+    const y = await visible.evaluate((n) => n.getBoundingClientRect().top);
+    await finish(page, "burst");
+    await nextFrames(page, 10);
+    expect(await before.evaluate((n) => n.isConnected)).toBe(true);
+    await expect(visible).toBeInViewport();
+    expect(
+      Math.abs(
+        (await visible.evaluate((n) => n.getBoundingClientRect().top)) - y,
+      ),
+    ).toBeLessThanOrEqual(2);
+    await page.evaluate(() => window.__resetTile.show(false));
+    await nextFrames(page, 3);
+    await page.evaluate(() => window.__resetTile.show(true));
+    await nextFrames(page, 6);
+    await expect(visible).toBeInViewport();
+    await page.evaluate(() => window.__resetTile.remount());
+    await nextFrames(page, 12);
+    await expect(visible).toBeInViewport();
+    expect(
+      Math.abs(
+        (await visible.evaluate((n) => n.getBoundingClientRect().top)) - y,
+      ),
+    ).toBeLessThanOrEqual(2);
+  });
+}

@@ -48,6 +48,7 @@ declare global {
       readonly say: (state: ChatOpeningTranscriptState) => void;
       readonly end: () => void;
       readonly answer: () => void;
+      readonly deny: () => void;
       readonly arrive: () => void;
     };
     __pictures?: Picture[];
@@ -109,7 +110,7 @@ async function picturesOf(page: Page): Promise<readonly Picture[]> {
 /** The two tasks, the first one's chat still waiting for its text. */
 async function openTasks(page: Page, query: string): Promise<void> {
   await page.goto(`${fixture("early-opening-refusal")}${query}`);
-  if (query === "") {
+  if (!new URLSearchParams(query).has("last")) {
     await expect(page.getByText(TEXTS.neighbour)).toBeVisible();
     await page.getByTestId("tab-epic-tab-refused").click();
   }
@@ -161,6 +162,29 @@ test.describe("a refusal after the text", () => {
       });
     }
   }
+
+  test("hides the text before the registry answers and closes the tab on cloud denial", async ({
+    page,
+  }) => {
+    await openEarly(page, "?unknownOwner");
+    await page.evaluate(() => {
+      // Start at the first paint after the refusal, even if it still shows the old text.
+      window.__pictures?.splice(0);
+      window.__earlyRefusal?.say("refused");
+    });
+    const waiting = {
+      ...OPEN,
+      refused: false,
+      waits: expect.arrayContaining([expect.stringContaining(WAIT_LINE)]),
+    };
+    expect(await picturesOf(page)).toEqual([waiting]);
+
+    await page.evaluate(() => window.__earlyRefusal?.deny());
+    expect(await picturesOf(page)).toEqual([waiting, NEXT_TASK]);
+    await expect(page.locator("[data-sonner-toast]")).toHaveText([
+      'You no longer have access to "Quarterly roadmap"',
+    ]);
+  });
 
   test("goes to the start page from the only tab, with no wait between", async ({
     page,

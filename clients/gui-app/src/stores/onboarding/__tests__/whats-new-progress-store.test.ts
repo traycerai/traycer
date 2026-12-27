@@ -68,8 +68,8 @@ describe("what's new progress", () => {
   });
 
   it("gives the bot to one task, and to one screen of it", () => {
-    const { look } = progressOf("user-1").bot;
-    changeWhatsNewBot("user-1", { name: "Biscuit", look });
+    const look = { ...progressOf("user-1").bot.look, color: "#f08a7a" };
+    changeWhatsNewBot("user-1", { look });
     giveWhatsNewBotToTask("user-1", TASK);
     expect(takeWhatsNewBotTask("epic-1", "user-1")).toBeNull();
 
@@ -81,7 +81,6 @@ describe("what's new progress", () => {
     expect(takeWhatsNewBotTask("epic-1", "user-1")).toEqual({
       ...TASK,
       userId: "user-1",
-      name: "Biscuit",
       look,
     });
     expect(takeWhatsNewBotTask("epic-1", "user-1")).toBeNull();

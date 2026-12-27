@@ -1465,6 +1465,7 @@ export function Fixture(): ReactElement {
                 coldRewrittenMessageIds={EMPTY_SET}
                 backgroundItems={state.backgroundItems}
                 scrollRequest={scroll}
+                onEndRequestTaken={sampleNoop}
                 onScrollRequestSettled={sampleNoop}
                 systemOverlayActive={false}
                 getMessageActions={() => null}

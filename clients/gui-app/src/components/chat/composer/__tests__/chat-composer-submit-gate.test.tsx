@@ -879,6 +879,7 @@ describe("chat-composer submit gate (paused send notice)", () => {
     readonly sendDisabledHint: string | null;
     readonly modelSlug: string;
     readonly submitResult?: boolean;
+    readonly draftStored?: boolean;
   }) {
     const editorRef = createRef<ComposerPromptEditorHandle | null>();
     editorRef.current = editorHandle({ content: args.content, ready: true });
@@ -887,6 +888,7 @@ describe("chat-composer submit gate (paused send notice)", () => {
     );
     const mounted = mountSubmitHookWith({
       taskId: "chat-notice",
+      draftStored: args.draftStored ?? true,
       editorRef,
       onSubmitMessage,
       workspaceBlocked: args.workspaceBlocked,
@@ -1041,7 +1043,7 @@ describe("chat-composer submit gate (paused send notice)", () => {
     );
   });
 
-  it("shows the same fallback when a typed message is refused synchronously", () => {
+  it("shows one fallback when a synchronous refusal has no inline explanation", () => {
     const { result, onSubmitMessage } = mountNotice({
       workspaceBlocked: false,
       content: DIRTY,
@@ -1049,6 +1051,7 @@ describe("chat-composer submit gate (paused send notice)", () => {
       sendDisabledHint: null,
       modelSlug: "claude-sonnet",
       submitResult: false,
+      draftStored: false,
     });
 
     act(() => {
@@ -1056,6 +1059,7 @@ describe("chat-composer submit gate (paused send notice)", () => {
     });
 
     expect(onSubmitMessage).toHaveBeenCalledTimes(1);
+    expect(result.current.handover.notice).toBeNull();
     expect(toast.info).toHaveBeenCalledExactlyOnceWith(
       "Couldn't confirm the send. Try again.",
       { id: NOTICE_ID },
@@ -1082,6 +1086,7 @@ function mountSubmitHook(args: {
 }
 
 function mountSubmitHookWith(args: {
+  readonly draftStored?: boolean;
   readonly workspaceBlocked: boolean;
   readonly taskId: string;
   readonly editorRef: RefObject<ComposerPromptEditorHandle | null>;
@@ -1121,7 +1126,7 @@ function mountSubmitHookWith(args: {
       useChatComposerSubmit({
         taskId: args.taskId,
         draftAddress: epic1Chat(args.taskId),
-        draftStored: true,
+        draftStored: args.draftStored ?? true,
         textOnly: false,
         editorRef: args.editorRef,
         pickerStore,

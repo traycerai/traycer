@@ -231,6 +231,7 @@ export interface SandboxServedPages {
   readonly onPageMissing: () => void;
   /** A page the artifact has, whose bytes the host would not hand over. */
   readonly onPageUnreachable: () => void;
+  readonly onPageWaiting?: (path: string) => void;
 }
 
 export interface SandboxBridgeHostOptions {
@@ -1727,6 +1728,20 @@ export class SandboxBridgeHost {
     return true;
   }
 
+  private reportPageLocation(
+    params: Record<string, unknown>,
+    pages: SandboxServedPages | null,
+  ): void {
+    const path =
+      pages === null ? null : pagePathFromUrl(params.url, pages.treePath);
+    // A waiting document proves its address but has no content. Reporting
+    // it as a successful navigation would reset the reader's retry delay.
+    if (params.waiting === true) {
+      if (path !== null && pages?.onPageWaiting) pages.onPageWaiting(path);
+      else this.reportPageAnswer((target) => target.onPageUnreachable());
+    } else if (pages !== null && path !== null) pages.onNavigate(path);
+  }
+
   private onDocumentReady(params: unknown): void {
     if (!isRecord(params) || params.nonce !== this.options.document.nonce) {
       this.rejectDocument();
@@ -1740,9 +1755,7 @@ export class SandboxBridgeHost {
     }
     this.phase = "ready";
     this.clearTimer(this.loadWatchdog);
-    const path =
-      pages === null ? null : pagePathFromUrl(params.url, pages.treePath);
-    if (pages !== null && path !== null) pages.onNavigate(path);
+    this.reportPageLocation(params, pages);
     if (this.crashed) {
       // Too late: the watchdog already reported this frame. Only a board opens
       // after all, since its files also come late after a silent break in the

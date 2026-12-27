@@ -47,6 +47,37 @@ export const RESIDENTS: ReadonlyArray<readonly Resident[]> = [
   ],
 ];
 
+/** Where the bots of the setup stand: across, and above the floor. */
+export const CREW_AT: ReadonlyArray<readonly [x: number, up: number]> = [
+  [208, 12],
+  [232, 12],
+  [256, 12],
+  [86, 0],
+  [62, 0],
+  [38, 0],
+];
+
+export const CREW_ON_THE_BENCH = 3;
+
+/** How many boxes fit beside the bot that brings them in. */
+export const BOXES = 12;
+const BOX_COLORS = ["#c99a5f", "#b98650", "#d6aa70"];
+
+/** The person's earlier work in boxes, each `landed` from 0 to 1. */
+export function drawBoxes(g: Surface, landed: readonly number[]): void {
+  landed.forEach((there, i) => {
+    if (there <= 0) return;
+    const row = Math.floor(i / 5);
+    const x = 14 + (i % 5) * 17 + row * 8;
+    const y = 104 - 12 * (row + 1) - Math.round((1 - there) * 80);
+    fill(g, [x, y, 16, 12], BOX_COLORS[i % BOX_COLORS.length]);
+    fill(g, [x, y, 16, 1], "#ecc98f");
+    fill(g, [x + 15, y, 1, 12], "#7d5532");
+    fill(g, [x, y + 11, 16, 1], "#7d5532");
+    fill(g, [x + 7, y, 3, 5], "#f3e3bd");
+  });
+}
+
 /** A pull request, as the factory's belt carries it. */
 const PULL_REQUEST = [
   "###..#..",

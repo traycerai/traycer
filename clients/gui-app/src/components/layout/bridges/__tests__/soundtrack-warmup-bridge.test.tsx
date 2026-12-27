@@ -3,10 +3,10 @@
  * the real settings store, the real soundtrack store and the real gesture
  * listener, behind a fake audio device.
  *
- * A build with tracks, as production will be, rather than a development build:
- * its `enable()` opens the device in the gesture's own call, so that a case
+ * A build with bundled tracks rather than one reading the team's set: its
+ * `enable()` opens the device in the gesture's own call, so that a case
  * asserting nothing opened is deciding that, and not reading the state before a
- * dynamic import and a fetch have had their turn.
+ * dynamic import and a read have had their turn.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";

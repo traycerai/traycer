@@ -198,6 +198,11 @@ const minuteClock = createSharedClock(MINUTE_MS);
 const { subscribe } = minuteClock;
 const sampledNowOf = minuteClock.sampledNow;
 
+/** Subscribe to the shared 60s clock for leaf timestamp hooks. */
+export const subscribeMinuteClock = subscribe;
+/** Current sample of the shared 60s clock, for `useSyncExternalStore`. */
+export const sampledMinuteNow = sampledNowOf;
+
 /**
  * The SECOND clock, for the provider-fallback grace countdown alone.
  *

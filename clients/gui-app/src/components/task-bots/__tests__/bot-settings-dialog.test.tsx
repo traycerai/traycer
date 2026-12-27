@@ -1091,6 +1091,208 @@ describe("closing a confirmation opened from a bot's row", () => {
   );
 });
 
+describe("deleting a thread with workers", () => {
+  const ownFamily = botFamily({ bot: {}, thread: {} });
+
+  async function openThreadDelete() {
+    const mounted = mountScenario(
+      scenarioOf(ownFamily, {
+        alongside: (
+          <AgentDeleteConfirmDialog
+            nodeId={THREAD_ID}
+            open
+            onOpenChange={() => undefined}
+            title='Delete thread "Changelog thread"?'
+            actionLabel="Delete thread"
+            isPending={false}
+            blockedReason={null}
+            onConfirm={() => undefined}
+          />
+        ),
+      }),
+    );
+    act(() => closeBotSettings());
+    const confirm = await screen.findByRole("dialog", {
+      name: 'Delete thread "Changelog thread"?',
+    });
+    expect(within(confirm).getByText(/the worker "Notes worker"/)).toBeTruthy();
+    return { mounted, confirm };
+  }
+
+  it.each<{ change: string; thread: Partial<ChatProjection> }>([
+    {
+      change: "becomes a bot",
+      thread: { chatKind: "bot", threadOf: undefined, parentId: null },
+    },
+    {
+      change: "moves to another bot",
+      thread: { threadOf: SIBLING_ID, parentId: SIBLING_ID },
+    },
+    { change: "changes owner", thread: NOT_THEIRS },
+    { change: "changes computer", thread: { hostId: "another-computer" } },
+  ])(
+    "stops if the thread $change while its worker is being deleted",
+    async ({ thread }) => {
+      const { mounted, confirm } = await openThreadDelete();
+      const release = mounted.hold(WORKER_ID);
+      fireEvent.click(
+        within(confirm).getByRole("button", { name: "Delete both" }),
+      );
+      await waitFor(() => expect(mounted.deletes).toEqual([WORKER_ID]));
+      act(() => seedTask(mounted.store, botFamily({ bot: {}, thread }), []));
+      release();
+      expect((await within(confirm).findByRole("alert")).textContent).toContain(
+        "Review the thread and try again.",
+      );
+      expect(mounted.deletes).toEqual([WORKER_ID]);
+    },
+  );
+
+  it("blocks a moving worker until its role settles", async () => {
+    const { mounted, confirm } = await openThreadDelete();
+    act(() =>
+      seedTask(
+        mounted.store,
+        ownFamily.map((chat) =>
+          chat.id === WORKER_ID ? { ...chat, pendingMove: true } : chat,
+        ),
+        [],
+      ),
+    );
+    expect(
+      within(confirm).getByText("“Notes worker” is still moving."),
+    ).toBeTruthy();
+    expect(
+      within(confirm).getByTestId("confirm-action").hasAttribute("disabled"),
+    ).toBe(true);
+    expect(within(confirm).queryByRole("checkbox")).toBeNull();
+    act(() => seedTask(mounted.store, ownFamily, []));
+    expect(
+      within(confirm)
+        .getByRole("button", { name: "Delete both" })
+        .hasAttribute("disabled"),
+    ).toBe(false);
+  });
+
+  it("allows keeping a worker only after the registry confirms its computer is gone", async () => {
+    signIn(OWNER_ID);
+    const { mounted, confirm } = await openThreadDelete();
+    const remote = "former-computer";
+    const authority = mountTestSelectionAuthority({
+      accountId: OWNER_ID,
+      localHostId: HOST_ID,
+      hosts: [
+        { hostId: HOST_ID, kind: "local", teamOwned: false, route: "relay" },
+      ],
+      readyComputers: [HOST_ID],
+    });
+    act(() => {
+      authority.publishRegistry(null);
+      seedTask(
+        mounted.store,
+        ownFamily.map((chat) =>
+          chat.id === WORKER_ID ? { ...chat, hostId: remote } : chat,
+        ),
+        [],
+      );
+    });
+    const action = () => within(confirm).getByTestId("confirm-action");
+    expect(action().hasAttribute("disabled")).toBe(true);
+    act(() => {
+      authority.publishRegistry([HOST_ID, remote]);
+    });
+    expect(action().hasAttribute("disabled")).toBe(true);
+    expect(within(confirm).queryByRole("checkbox")).toBeNull();
+    act(() => {
+      authority.publishRegistry([HOST_ID]);
+    });
+    expect(
+      within(confirm).getByRole("checkbox").getAttribute("aria-checked"),
+    ).toBe("false");
+    expect(action().textContent).toBe("Delete thread");
+    expect(action().hasAttribute("disabled")).toBe(false);
+    act(() => {
+      authority.publishRegistry([HOST_ID, remote]);
+    });
+    expect(action().hasAttribute("disabled")).toBe(true);
+  });
+
+  it("drops the focused delete action even when the single thread gains its first worker", async () => {
+    const { mounted, confirm } = await openThreadDelete();
+    act(() =>
+      seedTask(
+        mounted.store,
+        ownFamily.filter((chat) => chat.id !== WORKER_ID),
+        [],
+      ),
+    );
+    const button = within(confirm).getByRole("button", {
+      name: "Delete thread",
+    });
+    button.focus();
+    act(() => seedTask(mounted.store, ownFamily, []));
+    expect(button.isConnected).toBe(false);
+    expect(mounted.deletes).toEqual([]);
+  });
+
+  it("rejects a stale press if a second worker arrived before the dialog redrew", async () => {
+    const { mounted, confirm } = await openThreadDelete();
+    const button = within(confirm).getByRole("button", { name: "Delete both" });
+    act(() => {
+      seedTask(mounted.store, [...ownFamily, newChat(THREAD_ID)], []);
+      fireEvent.click(button);
+    });
+    expect((await within(confirm).findByRole("alert")).textContent).toBe(
+      "The nested agents changed. Review the updated count and try again.",
+    );
+    expect(mounted.deletes).toEqual([]);
+    expect(within(confirm).getByText(/1 thread and 2 workers/)).toBeTruthy();
+    expect(
+      within(confirm).getByRole("button", { name: "Delete all 3" }),
+    ).toBeTruthy();
+  });
+
+  it("restores the unchecked choice if a bot appears under a worker", async () => {
+    const { mounted, confirm } = await openThreadDelete();
+    act(() =>
+      seedTask(mounted.store, [...ownFamily, nestedBot(WORKER_ID)], []),
+    );
+    const choice = within(confirm).getByRole("checkbox", {
+      name: "Also delete all 2 nested agents",
+    });
+    expect(choice.getAttribute("aria-checked")).toBe("false");
+    expect(
+      within(confirm).getByRole("button", { name: "Delete thread" }),
+    ).toBeTruthy();
+    expect(mounted.deletes).toEqual([]);
+  });
+
+  it("stops before the thread and shows the new worker when one arrives during deletion", async () => {
+    const { mounted, confirm } = await openThreadDelete();
+    const release = mounted.hold(WORKER_ID);
+    fireEvent.click(
+      within(confirm).getByRole("button", { name: "Delete both" }),
+    );
+    await waitFor(() => expect(mounted.deletes).toEqual([WORKER_ID]));
+    const late = newChat(THREAD_ID);
+    act(() => seedTask(mounted.store, [...ownFamily, late], []));
+    release();
+    expect((await within(confirm).findByRole("alert")).textContent).toContain(
+      "Deleted 1 of 2 agents; stopped at “Changelog thread”",
+    );
+    expect(mounted.deletes).toEqual([WORKER_ID]);
+    act(() =>
+      seedTask(
+        mounted.store,
+        [...ownFamily.filter((chat) => chat.id !== WORKER_ID), late],
+        [],
+      ),
+    );
+    expect(within(confirm).getByText(/the worker "New helper"/)).toBeTruthy();
+    expect(within(confirm).queryByRole("checkbox")).toBeNull();
+  });
+});
+
 describe("a bot's Delete bot", () => {
   const ownFamily = botFamily({ bot: {}, thread: {} });
 
@@ -1635,8 +1837,6 @@ describe("a bot's Delete bot", () => {
               open
               onOpenChange={() => undefined}
               title='Delete agent "Changelog thread"?'
-              description="It is deleted for good."
-              cascadeSummary={null}
               actionLabel="Delete"
               isPending={false}
               blockedReason={null}
@@ -1657,7 +1857,7 @@ describe("a bot's Delete bot", () => {
         }),
       );
       fireEvent.click(
-        within(confirm).getByRole("button", { name: "Delete 2 agents" }),
+        within(confirm).getByRole("button", { name: "Delete both" }),
       );
 
       // The bot's delete went through; the thread's was refused.
