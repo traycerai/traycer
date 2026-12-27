@@ -19,6 +19,10 @@ import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body
 import * as courierChatModule from "@/components/courier/use-courier-chat";
 import * as backgroundTranscriptModule from "@/hooks/chats/use-background-transcript";
 import * as chatCloneModule from "@/components/epic-canvas/renderers/use-chat-clone-on-host-switch";
+import {
+  readUnsentMessage,
+  useUnsentMessageStore,
+} from "@/stores/chats/unsent-message-store";
 import { optimisticQueuedItemId } from "@/stores/chats/optimistic-queue";
 import * as chatMessagesModule from "@/components/chat/chat-messages";
 import { toast } from "sonner";
@@ -5378,6 +5382,7 @@ describe("<ChatTile />", () => {
   afterEach(() => {
     assistant.task = false;
     cleanup();
+    useUnsentMessageStore.setState(useUnsentMessageStore.getInitialState());
     resetReadingPositionServiceForTests();
     resetPendingHydrationRestoreForTesting();
     __resetChatOpenExpectationsForTests();
@@ -18507,7 +18512,8 @@ describe("<ChatTile />", () => {
       authority.goCold(HOST_ID);
       closeComputerStream(chatHarness.callbacks(), "TEAM_MEMBER_REMOVED");
     });
-    expect(chatHarness.sent.at(-1)?.kind).toBe("send");
+    const sent = chatHarness.sent.at(-1);
+    if (sent?.kind !== "send") throw new Error("expected a sent message");
     await advanceLegendListTime(0);
     await content("Cloud copy", false);
     expect(chatHarness.streamCreations()).toBe(2);
@@ -18518,6 +18524,7 @@ describe("<ChatTile />", () => {
     expect(chatHarness.streamCreations()).toBe(3);
     await content("Access changed", false);
     expect(owner.store.getState().pendingActions).toEqual({});
+    expect(readUnsentMessage(sent.messageId)).not.toBeNull();
     expect(chatHarness.sent).toHaveLength(1);
   });
 
