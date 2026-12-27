@@ -36,7 +36,16 @@ import { deriveInterviewReviewModel } from "@traycer/protocol/host/agent/gui/int
 import { deriveToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
 import { deriveToolInputSummary } from "@traycer/protocol/host/agent/gui/tool-input-summary";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import { posted } from "@/components/courier/__tests__/courier-outside-folds-support";
+import {
+  DAY_ONE,
+  IDLE,
+  asListed,
+  drawRun,
+  outsideRow,
+  posted,
+  priya,
+  turn,
+} from "@/components/courier/__tests__/courier-outside-folds-support";
 import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
 import { proposalFindUnitId } from "@/components/chat/segments/proposal-card-text";
 import type {
@@ -3071,6 +3080,35 @@ describe("chat find projection of what came from a place outside", () => {
         },
       }),
     ).toContain("Priya Shah · acme/web #42");
+  });
+
+  it("finds the posted reply in both views and its delivery label only in Detailed", () => {
+    const { listed, pieces, rendered } = drawRun(
+      [
+        outsideRow(priya("ask", DAY_ONE)),
+        turn("a", DAY_ONE + 1, [posted("note", DAY_ONE + 1, "ask")]),
+      ],
+      IDLE,
+      [],
+      asListed,
+    );
+    const focused = buildChatFindRows(
+      listed.flatMap((row) => (row.kind === "hydrated" ? [row.model] : [])),
+      TILE_INSTANCE_ID,
+      new Set(),
+      { ...PLAIN_FIND_RENDERING, pieces, isBotConversationRow: () => true },
+    );
+    const detailed = buildChatFindRows(
+      rendered,
+      TILE_INSTANCE_ID,
+      new Set(),
+      PLAIN_FIND_RENDERING,
+    );
+    expect(focused[1].units.map((unit) => unit.text)).toEqual(["note"]);
+    expect(detailed[1].units.map((unit) => unit.text)).toEqual([
+      "note",
+      "Sent to #eng",
+    ]);
   });
 
   it("keeps the order and row keys of a turn split into text, a failed post and a sent post", () => {

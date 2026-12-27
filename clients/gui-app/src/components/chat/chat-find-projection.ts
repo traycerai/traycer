@@ -546,6 +546,23 @@ function originalUnits(
   });
 }
 
+function botBubbleUnits(
+  segment: MessageSegment,
+  units: ReadonlyArray<ChatFindUnit>,
+  reading: ChatFindUnitReading,
+): ReadonlyArray<ChatFindUnit> {
+  // CourierTextDelivery omits the success mark in an outside conversation.
+  const delivery =
+    segment.kind === "text" && segment.connectorPost?.status === "posted"
+      ? postFindUnitId(segment.id, "delivery")
+      : null;
+  const visible =
+    delivery === null
+      ? units
+      : units.filter((unit) => unit.unitId !== delivery);
+  return [...visible, ...threadChipUnits(segment.id, reading)];
+}
+
 function chatFindUnitsForMessage(
   message: ChatMessageModel,
   promotedToolBlockIds: ReadonlySet<string>,
@@ -609,7 +626,7 @@ function chatFindUnitsForMessage(
         item.kind === "segment" &&
         isReplyBubble(item.segment);
       return isBotBubble
-        ? [...units, ...threadChipUnits(item.segment.id, rendering)]
+        ? botBubbleUnits(item.segment, units, rendering)
         : units;
     };
     const cuts = rendering.splitLongTurns
