@@ -1166,7 +1166,7 @@ function FirstTask() {
       <EpicSessionHostClientContext value={client}>
         <EpicViewTabContext value={tabId}>
           <RootDndProvider>
-            <div className="flex h-safe-dvh w-full">
+            <div className="task-ground-scope canvas-token-scope flex h-safe-dvh w-full">
               {options.has("panel") ? (
                 <BrowserSessionsProvider epicId={EPIC_ID}>
                   <EpicSidebarColumn

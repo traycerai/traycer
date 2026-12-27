@@ -132,6 +132,7 @@ const draftRestoreExpectationSchema = z.discriminatedUnion("kind", [
     kind: z.literal("row"),
     draftId: idSchema,
     editId: idSchema.nullable(),
+    replaceDeleted: z.literal(true).optional(),
   }),
   z.strictObject({ kind: z.literal("empty") }),
 ]);
@@ -202,6 +203,25 @@ export type ConfirmedLandingDraftSource = z.infer<
 export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("list") }),
   z.strictObject({
+    kind: z.literal("pending-composer-saves"),
+    accountId: idSchema,
+    address: draftTakeAddressSchema,
+    draftId: idSchema,
+  }),
+  z.strictObject({
+    kind: z.literal("claim-composer-save"),
+    hostId: idSchema,
+    revision: z.number().int().nonnegative(),
+    cloud: z.boolean(),
+    attempt: idSchema,
+    release: z.boolean(),
+    acceptedRevision: z.number().int().positive().nullable(),
+    accountId: idSchema,
+    address: draftTakeAddressSchema,
+    draftId: idSchema,
+    editId: idSchema.nullable(),
+  }),
+  z.strictObject({
     kind: z.literal("author-draft"),
     edit: authoredDraftEditSchema,
     accountId: idSchema,
@@ -232,6 +252,8 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
   }),
   z.strictObject({
     kind: z.literal("release-draft-slot"),
+    expectedEditId: idSchema.optional(),
+    expectedHostRevision: z.number().int().nonnegative().optional(),
     address: draftTakeAddressSchema,
     draftId: idSchema,
     clearRevision: z.number().int().nonnegative(),
@@ -413,8 +435,28 @@ export interface ChatDraftReturnDestination {
   readonly draftId: string;
 }
 
+export interface PendingComposerSave {
+  readonly revision: number;
+  readonly hostId: string;
+  readonly cloud: boolean;
+  readonly content: unknown;
+}
 export type LandingSendsResponse =
-  | { readonly kind: "draft-authored"; readonly draftId: string }
+  | {
+      readonly kind: "pending-composer-saves";
+      readonly saves: readonly PendingComposerSave[];
+      readonly row: string | null;
+    }
+  | {
+      readonly kind: "composer-save";
+      readonly result: "claimed" | "busy" | "stale";
+    }
+  | {
+      readonly kind: "draft-authored";
+      readonly draftId: string;
+      readonly saving?: unknown;
+      readonly joined?: string | undefined;
+    }
   | {
       readonly kind: "draft-restored";
       readonly draftId: string;

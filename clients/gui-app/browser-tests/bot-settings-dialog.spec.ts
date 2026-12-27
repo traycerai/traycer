@@ -244,12 +244,13 @@ for (const viewport of [
       await dialog.getByRole("button", { name: "More for Linear" }).click();
       await expect(
         page.getByRole(viewport.kind === "sheet" ? "button" : "menuitem", {
-          name: "Copy @traycerai Release helper 2",
+          name: "Copy @Release helper",
+          exact: true,
         }),
       ).toBeVisible();
-      expect(await page.evaluate(connectorOperationsInPage)).not.toContain(
-        "mention-name.get",
-      );
+      const operations = await page.evaluate(connectorOperationsInPage);
+      expect(operations).toContain("linear-app.get");
+      expect(operations).not.toContain("mention-name.get");
     });
 
     test("loads mention names only when editing from the Jira service submenu", async ({

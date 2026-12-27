@@ -39,6 +39,7 @@ import {
   Smartphone,
   SplitSquareHorizontal,
   SplitSquareVertical,
+  Layers,
   LayoutDashboard,
   Trash2,
   ArrowLeftRight,
@@ -74,7 +75,10 @@ import {
 import { ThreadMark } from "@/components/task-bots/thread-mark";
 import { WorkerMark } from "@/components/task-bots/worker-mark";
 import { tileChatIdentity } from "@/components/epic-canvas/mobile/mobile-tile-selection";
-import { useCourierViewSwitchOffered } from "@/components/courier/use-courier-chat";
+import {
+  courierViewSwitchLabel,
+  useCourierViewSwitch,
+} from "@/components/courier/use-courier-chat";
 import { useCourierThreadSummary } from "@/stores/courier/courier-thread-summary-store";
 import {
   useExistingChatSessionHandle,
@@ -723,7 +727,7 @@ interface ActiveChatTile {
 /**
  * Switches the bot's chat or the thread in front between its conversation and
  * Detailed view, as the eye in the chat does; none for any other chat, nor
- * where the eye is not offered (`useCourierViewSwitchOffered`), nor for a new
+ * where the eye is hidden (`useCourierViewSwitch`), nor for a new
  * thread nothing has been written in yet. In a bot nothing has been written
  * in, the pick is also this device's default view.
  * `onSwitched` runs after the switch, for the menu drawn over the chat to get
@@ -736,24 +740,30 @@ export function DetailedViewMenuItem(props: {
   readonly onSwitched: () => void;
 }): ReactNode {
   const { chatId } = props.chat;
-  const offered = useCourierViewSwitchOffered(chatId);
+  const viewSwitch = useCourierViewSwitch(chatId);
+  const disabled = viewSwitch === "disabled";
   const detailed = useCourierDetailedView(chatId);
   const blankThread = useIsBlankNewThread(props.chat);
   const emptyBot = useIsEmptyBotChat(props.chat);
   // Nothing to show yet is a reason not to go in, never one to stay.
-  if (!offered || (blankThread && !detailed)) return null;
+  if (viewSwitch === "hidden" || (blankThread && !detailed)) return null;
   return (
     <>
       <DropdownMenuSeparator />
       <DropdownMenuItem
-        onSelect={() => {
+        aria-disabled={disabled}
+        onSelect={(event) => {
+          if (disabled) {
+            event.preventDefault();
+            return;
+          }
           if (emptyBot) setUnwrittenBotDetailedView(chatId, !detailed);
           else setCourierDetailedView(chatId, !detailed);
           props.onSwitched();
         }}
       >
         {detailed ? <Eye aria-hidden /> : <EyeClosed aria-hidden />}
-        {detailed ? "Leave detailed view" : "Detailed view"}
+        {courierViewSwitchLabel({ disabled, detailed })}
       </DropdownMenuItem>
     </>
   );
@@ -1931,6 +1941,8 @@ function renderFixedTabIcon(
       );
     case "comm-graph":
       return <CommGraphTileIcon className="size-3.5" />;
+    case "bots-depth":
+      return <Layers className="size-3.5 shrink-0 text-muted-foreground" />;
     case "published-chat":
       return <Lock className="size-3.5 shrink-0 text-muted-foreground" />;
     case "dashboard":

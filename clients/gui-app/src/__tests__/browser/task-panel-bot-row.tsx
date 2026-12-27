@@ -1545,6 +1545,31 @@ function connectorAppAnswer(
           botAddress: null,
         },
       };
+    case "linear-app.get": {
+      const connected = SETTINGS_MENTIONS === "linear";
+      return {
+        kind: "ok",
+        answer: {
+          op: request.op,
+          linearApp: {
+            state: connected ? "connected" : "unavailable",
+            ref: connected
+              ? {
+                  installKey: LINEAR_INSTALL_KEY,
+                  ownershipGeneration: "22222222-2222-4222-8222-222222222223",
+                  stamp: "22222222-2222-4222-8222-222222222224",
+                }
+              : null,
+            workspaceName: connected ? "Traycer" : null,
+            workspaceUrl: connected ? "https://linear.app/traycer" : null,
+            name: connected ? IDLE_TITLE : null,
+            number: null,
+            expiresAt: null,
+            actions: connected ? ["disconnect"] : [],
+          },
+        },
+      };
+    }
     case "jira-app.get":
       return {
         kind: "ok",

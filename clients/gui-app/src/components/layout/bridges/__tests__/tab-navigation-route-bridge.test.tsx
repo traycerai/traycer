@@ -787,54 +787,52 @@ describe("TabNavigationRouteBridge restored-route replacement", () => {
     },
   );
 
-  it.each(["/draft/new", "/home"])(
-    "waits for the saved landing before resolving the automatic %s route",
-    (bootstrapPath) => {
-      const initial = pendingSettingsSnapshot();
-      DesktopTabsPersistence.hydrateDesktopTabs(initial, true, null);
-      DesktopTabsPersistence.observeDesktopLandingRoute(initial);
-      testState.routerLocation = {
-        pathname: bootstrapPath,
-        search: {},
-        searchStr: "",
-        state: {},
-      };
-      const synchronize = vi.spyOn(
-        tabNavigationController,
-        "synchronizeInitialLocation",
-      );
-      const writeRoute = vi.spyOn(
-        DesktopTabsPersistence,
-        "updateDesktopTabsActiveRoute",
-      );
-      const { rerender } = render(<TabNavigationRouteBridge />);
-      act(() => {
-        testState.subscriber?.({
-          location: { pathname: bootstrapPath, state: {}, search: "" },
-          action: { type: "REPLACE" },
-        });
+  it("waits for the saved landing before resolving the automatic Start Page route", () => {
+    const bootstrapPath = "/draft/new";
+    const initial = pendingSettingsSnapshot();
+    DesktopTabsPersistence.hydrateDesktopTabs(initial, true, null);
+    DesktopTabsPersistence.observeDesktopLandingRoute(initial);
+    testState.routerLocation = {
+      pathname: bootstrapPath,
+      search: {},
+      searchStr: "",
+      state: {},
+    };
+    const synchronize = vi.spyOn(
+      tabNavigationController,
+      "synchronizeInitialLocation",
+    );
+    const writeRoute = vi.spyOn(
+      DesktopTabsPersistence,
+      "updateDesktopTabsActiveRoute",
+    );
+    const { rerender } = render(<TabNavigationRouteBridge />);
+    act(() => {
+      testState.subscriber?.({
+        location: { pathname: bootstrapPath, state: {}, search: "" },
+        action: { type: "REPLACE" },
       });
-      expect(synchronize).not.toHaveBeenCalled();
-      expect(writeRoute).not.toHaveBeenCalled();
-      expect(useLandingDraftStore.getState().drafts).toEqual([]);
+    });
+    expect(synchronize).not.toHaveBeenCalled();
+    expect(writeRoute).not.toHaveBeenCalled();
+    expect(useLandingDraftStore.getState().drafts).toEqual([]);
 
-      const settled = {
-        ...initial,
-        landingRoutePending: false,
-        landingAdmissionId: 41,
-      };
-      act(() => {
-        DesktopTabsPersistence.hydrateDesktopTabs(settled, true, null);
-        DesktopTabsPersistence.observeDesktopLandingRoute(settled);
-        rerender(<TabNavigationRouteBridge />);
-      });
-      expect(synchronize).toHaveBeenCalled();
-      expect(testState.replaceCalls).toContainEqual({
-        path: "/settings/general",
-        ignoreBlocker: true,
-      });
-    },
-  );
+    const settled = {
+      ...initial,
+      landingRoutePending: false,
+      landingAdmissionId: 41,
+    };
+    act(() => {
+      DesktopTabsPersistence.hydrateDesktopTabs(settled, true, null);
+      DesktopTabsPersistence.observeDesktopLandingRoute(settled);
+      rerender(<TabNavigationRouteBridge />);
+    });
+    expect(synchronize).toHaveBeenCalled();
+    expect(testState.replaceCalls).toContainEqual({
+      path: "/settings/general",
+      ignoreBlocker: true,
+    });
+  });
 
   it("accepts a user navigation while the automatic new-draft route is deferred", () => {
     const initial = pendingSettingsSnapshot();

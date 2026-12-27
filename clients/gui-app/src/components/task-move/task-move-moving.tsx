@@ -31,7 +31,7 @@ import {
 import { invalidateTaskLists } from "@/hooks/chats/use-chat-continue-here";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { invalidateTaskListsAfterTaskChange } from "@/hooks/epic/use-epic-set-task-kind-mutation";
-import { useFocusStopAgent } from "@/hooks/home-focus/use-focus-stop-agent-mutation";
+import { useStopAgentOnHost } from "@/hooks/agent/use-stop-agent-on-host";
 import { useFollowMovedTask } from "@/hooks/task-move/use-follow-moved-task";
 import { useTaskMoveSendMutation } from "@/hooks/task-move/use-task-move-calls";
 import {
@@ -511,7 +511,7 @@ function useMovingActions(
   readonly stoppingChatId: string | null;
 } {
   const setMoveHidden = useTaskMoveDialogStore((state) => state.setMoveHidden);
-  const stop = useFocusStopAgent();
+  const stop = useStopAgentOnHost();
   const send = useTaskMoveSendMutation((answer) => {
     if (answer.kind === "refused") {
       toast(taskMoveRefusalSentence(answer.code, surroundings.toName));

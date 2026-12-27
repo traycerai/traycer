@@ -45,7 +45,6 @@ import { epicTabModule } from "@/stores/tabs/kinds/epic";
 import { draftTabModule } from "@/stores/tabs/kinds/draft";
 import { historyTabModule } from "@/stores/tabs/kinds/history";
 import { settingsTabModule } from "@/stores/tabs/kinds/settings";
-import { homeTabModule } from "@/stores/tabs/kinds/home";
 import { sampleWorkspaceTabModule } from "@/stores/tabs/kinds/sample-workspace";
 import {
   EMPTY_LANDING_DRAFT_CONTENT,
@@ -245,7 +244,6 @@ describe("TAB_KINDS surface exhaustiveness", () => {
       "draft",
       "epic",
       "history",
-      "home",
       "sample-workspace",
       "settings",
     ];
@@ -260,7 +258,6 @@ describe("TAB_KINDS surface exhaustiveness", () => {
     expectTypeOf(TAB_KINDS).toHaveProperty("draft");
     expectTypeOf(TAB_KINDS).toHaveProperty("history");
     expectTypeOf(TAB_KINDS).toHaveProperty("settings");
-    expectTypeOf(TAB_KINDS).toHaveProperty("home");
     expectTypeOf(TAB_KINDS).toHaveProperty("sample-workspace");
 
     expectTypeOf(tabSurfaceDescriptor("epic")).toEqualTypeOf<
@@ -274,9 +271,6 @@ describe("TAB_KINDS surface exhaustiveness", () => {
     >();
     expectTypeOf(tabSurfaceDescriptor("settings")).toEqualTypeOf<
       TabSurfaceDescriptor<"settings">
-    >();
-    expectTypeOf(tabSurfaceDescriptor("home")).toEqualTypeOf<
-      TabSurfaceDescriptor<"home">
     >();
     expectTypeOf(tabSurfaceDescriptor("sample-workspace")).toEqualTypeOf<
       TabSurfaceDescriptor<"sample-workspace">
@@ -294,9 +288,6 @@ describe("TAB_KINDS surface exhaustiveness", () => {
     expectTypeOf(TAB_KINDS.settings.descriptor.surface).toExtend<
       TabSurfaceDescriptor<"settings">
     >();
-    expectTypeOf(TAB_KINDS.home.descriptor.surface).toExtend<
-      TabSurfaceDescriptor<"home">
-    >();
     expectTypeOf(TAB_KINDS["sample-workspace"].descriptor.surface).toExtend<
       TabSurfaceDescriptor<"sample-workspace">
     >();
@@ -306,7 +297,6 @@ describe("TAB_KINDS surface exhaustiveness", () => {
       "draft",
       "history",
       "settings",
-      "home",
       "sample-workspace",
     ];
     headerKinds.forEach((kind) => {
@@ -359,13 +349,6 @@ describe("TAB_KINDS surface exhaustiveness", () => {
       {
         tab: settingsTabModule.build(SETTINGS_SOURCE),
         surface: settingsTabModule.descriptor.surface,
-        expectedNewWindow: "none",
-      },
-      // Home is fixed to its window, so both halves of the capability pair
-      // have to say so.
-      {
-        tab: homeTabModule.build(null),
-        surface: homeTabModule.descriptor.surface,
         expectedNewWindow: "none",
       },
       // Sample workspace is window-local and ephemeral too.
@@ -898,7 +881,7 @@ describe("layout reducers preserve invariants", () => {
         },
         allowAllSplits,
       );
-      const afterOne = removeLayoutRef(paired, EPIC_A, true);
+      const afterOne = removeLayoutRef(paired, EPIC_A);
       assertLayoutInvariants(afterOne);
       expect(findStripItemForRef(afterOne, EPIC_B)?.kind).toBe("tab");
       expect(afterOne.activeItemId).toBe(tabItemId(EPIC_B));
@@ -914,7 +897,7 @@ describe("layout reducers preserve invariants", () => {
         },
         allowAllSplits,
       );
-      const cleared = removeLayoutRef(incomplete, EPIC_A, true);
+      const cleared = removeLayoutRef(incomplete, EPIC_A);
       assertLayoutInvariants(cleared);
       expect(cleared.items).toEqual([]);
       expect(cleared.activeItemId).toBeNull();
@@ -928,17 +911,14 @@ describe("layout reducers preserve invariants", () => {
       const leftmost = removeLayoutRef(
         { ...base, activeItemId: tabItemId(EPIC_A) },
         EPIC_A,
-        true,
       );
       const middle = removeLayoutRef(
         { ...base, activeItemId: tabItemId(EPIC_B) },
         EPIC_B,
-        true,
       );
       const rightmost = removeLayoutRef(
         { ...base, activeItemId: tabItemId(EPIC_C) },
         EPIC_C,
-        true,
       );
 
       [leftmost, middle, rightmost].forEach(assertLayoutInvariants);
@@ -952,7 +932,7 @@ describe("layout reducers preserve invariants", () => {
       layout = focusLayoutRef(layout, EPIC_B);
       layout = focusLayoutRef(layout, EPIC_D);
 
-      const afterClose = removeLayoutRef(layout, EPIC_D, true);
+      const afterClose = removeLayoutRef(layout, EPIC_D);
 
       expect(afterClose.activeItemId).toBe(tabItemId(EPIC_B));
       expect(tabActivationHistory(afterClose)).toEqual([

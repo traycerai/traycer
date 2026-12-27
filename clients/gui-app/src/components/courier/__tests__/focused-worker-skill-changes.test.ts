@@ -12,7 +12,10 @@ import {
   laidInto,
   workerChange,
 } from "@/components/chat/__tests__/worker-skill-change-fixture";
-import { workerSkillChangesByTurn } from "@/components/chat/worker-skill-changes";
+import {
+  withWorkerSkillChanges,
+  workerSkillChangesByTurn,
+} from "@/components/chat/worker-skill-changes";
 import { personReactionOfRow } from "@/lib/chat/person-reaction-rows";
 import { withholdPersonReactionRows } from "@/components/chat/chat-special-segment";
 import { courierSkillChangesOf } from "@/components/courier/courier-skills";
@@ -28,8 +31,10 @@ import {
 } from "@/stores/chats/__tests__/transcript-list-rows-fixtures";
 import { transcriptListRows } from "@/stores/chats/transcript-list-rows";
 import {
+  applyIndexChange,
   applySkeletonChunk,
   applyWindowedSnapshot,
+  emptyTranscriptWindow,
   focusedIndexLeavesOut,
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
@@ -598,7 +603,7 @@ describe("a worker's skill change in a turn the Focused index does not name yet"
   it("keeps the middle separate from both the prefix and the tail until it is known", () => {
     const middle = workerChange("earlier", 150);
     const all = [middle, ...changes];
-    const complete = workerSkillChangesByTurn(all, rows, window);
+    const complete = workerSkillChangesByTurn(all, rows, window, true);
     expect([...complete.values()]).toEqual([[middle], changes]);
     for (const end of [1, 2]) {
       const partial = {
@@ -615,16 +620,21 @@ describe("a worker's skill change in a turn the Focused index does not name yet"
       );
       for (const carriedSkeleton of [[], preview]) {
         const held = { ...partial, carriedSkeleton };
-        expect([...workerSkillChangesByTurn(all, rows, held).values()]).toEqual(
-          [changes],
-        );
+        expect([
+          ...workerSkillChangesByTurn(all, rows, held, true).values(),
+        ]).toEqual([changes]);
       }
       // On replacement the previous index still names the middle.
       expect(
-        workerSkillChangesByTurn(all, rows, {
-          ...partial,
-          carriedSkeleton: window.skeleton,
-        }),
+        workerSkillChangesByTurn(
+          all,
+          rows,
+          {
+            ...partial,
+            carriedSkeleton: window.skeleton,
+          },
+          true,
+        ),
       ).toEqual(complete);
     }
   });
@@ -649,7 +659,7 @@ describe("a worker's skill change in a turn the Focused index does not name yet"
       laidInto(held, changes, window),
     );
     expect([
-      ...workerSkillChangesByTurn(changes, held, preview).keys(),
+      ...workerSkillChangesByTurn(changes, held, preview, true).keys(),
     ]).toEqual(["t-b"]);
   });
 
@@ -668,6 +678,7 @@ describe("a worker's skill change in a turn the Focused index does not name yet"
       [workerChange("earlier", 150), ...changes],
       running,
       partial,
+      true,
     );
     expect([...byTurn.values()]).toEqual([changes]);
   });
@@ -840,9 +851,186 @@ describe("a new reply in an old tail slot while the Focused index is replaced", 
             [workerChange("latest", 320)],
             rows,
             state,
+            true,
           ).keys(),
         ]),
       ).toEqual([["new"], ["new"], ["new"]]);
     },
   );
+});
+
+it("does not put a fresh change on a carried turn across an unnamed person and a new turn", () => {
+  const past = { ...skeletonEntry("assistant:old"), createdAt: 100 };
+  const prompt = {
+    ...skeletonEntry("person"),
+    role: "user" as const,
+    createdAt: 200,
+  };
+  const newest = { ...skeletonEntry("assistant:new"), createdAt: 300 };
+  const rows = renderedRows(
+    [
+      assistant("old", [sendToPerson("old", 100, {})], 101),
+      person("person", 200),
+    ],
+    [],
+  );
+  const partial = windowOf({
+    rowCount: 3,
+    skeleton: [past],
+    carriedSkeleton: [past],
+    skeletonComplete: false,
+    invalidated: false,
+    spans: [
+      { fromOrdinal: 0, rowIds: [past.rowId] },
+      { fromOrdinal: 2, rowIds: [newest.rowId] },
+    ],
+  });
+  const complete = {
+    ...partial,
+    skeleton: [past, prompt, newest],
+    skeletonComplete: true,
+    skeletonStreamCoveredThrough: 3,
+  };
+  const early = workerChange("earlier", 105);
+  const late = workerChange("later", 305);
+  const place = (state: TranscriptWindow) =>
+    workerSkillChangesByTurn([early, late], rows, state, true);
+  const positional = windowOf({
+    rowCount: 2,
+    skeleton: [past],
+    carriedSkeleton: [past],
+    skeletonComplete: false,
+    invalidated: false,
+    spans: [{ fromOrdinal: 1, rowIds: [""] }],
+  });
+  const moved = windowOf({
+    rowCount: 3,
+    skeleton: [past],
+    carriedSkeleton: [skeletonEntry("discard"), past],
+    skeletonComplete: false,
+    invalidated: false,
+    spans: [{ fromOrdinal: 2, rowIds: [""] }],
+  });
+  expect(place(moved).has("old")).toBe(false);
+  expect(place(positional).get("old")).toEqual([early]);
+  expect(place(partial).get("old") ?? []).not.toContain(late);
+  expect(place(complete).get("old")).toEqual([early]);
+  expect(place(complete).get("new")).toEqual([late]);
+});
+
+describe("Focused worker changes before the full index names the tail", () => {
+  const silent = assistant("silent", [call("read", 300, {})], 301);
+  const running = assistant("running", [sendToPerson("answer", 400, {})], 401);
+
+  function placements(
+    window: TranscriptWindow,
+    messages: readonly Message[],
+    times: readonly number[],
+  ): string[][] {
+    const rows = renderedRows(messages, []).map((row): ChatMessage =>
+      row.id === "assistant:running" ? { ...row, runState: "running" } : row,
+    );
+    const changes = times.map((time) => workerChange("notes", time));
+    const byTurn = workerSkillChangesByTurn(changes, rows, window, true);
+    return withWorkerSkillChanges(rows, byTurn, window, true).flatMap((row) =>
+      row.segments
+        .filter((segment) => segment.id.startsWith("worker-skill:"))
+        .map((segment) => [row.id, segment.id]),
+    );
+  }
+
+  it("places changes from a tail starting at a steer without claiming the preceding piece", () => {
+    const messages = [
+      agentMessage("report", WORKER, "Report", 150),
+      assistant(
+        "split",
+        [
+          sendToPerson("before", 100, {}),
+          workerSteer("report", 150),
+          sendToPerson("after", 200, {}),
+        ],
+        201,
+      ),
+      silent,
+      running,
+    ];
+    // The records include both pieces, but the first is outside the four served rows.
+    const window = applyWindowedSnapshot(
+      emptyTranscriptWindow(),
+      {
+        epoch: 1,
+        rowCount: 8,
+        indexRevision: null,
+        tail: { fromOrdinal: 4, messages, events: [] },
+      },
+      "running",
+      null,
+    );
+    expect(placements(window, messages, [110, 220, 350, 450])).toEqual([
+      ["assistant:split:part:1", "worker-skill:notes-220"],
+      ["assistant:silent", "worker-skill:notes-350"],
+      ["assistant:running", "worker-skill:notes-450"],
+    ]);
+  });
+
+  it("keeps a person's message in a former reply slot through a second replacement", () => {
+    const first = assistant("first", [sendToPerson("first", 100, {})], 101);
+    const old = assistant("old", [sendToPerson("old", 210, {})], 211);
+    const original = ["first", "old", "silent", "running"].map((id, i) => ({
+      ...skeletonEntry(`assistant:${id}`),
+      createdAt: [100, 210, 300, 400][i],
+    }));
+    let window = windowOf({
+      rowCount: 4,
+      skeleton: original,
+      skeletonComplete: true,
+      invalidated: false,
+      spans: [
+        {
+          fromOrdinal: 0,
+          rowIds: original.map((row) => row.rowId),
+          messages: [first, old, silent, running],
+        },
+      ],
+    });
+    const messages = [person("prompt", 200), silent, running];
+    // The old reply is still loaded when the new prompt takes its place.
+    const loaded = [first, ...messages, old];
+    const expected = [
+      ["assistant:silent", "worker-skill:notes-215"],
+      ["assistant:silent", "worker-skill:notes-350"],
+      ["assistant:running", "worker-skill:notes-450"],
+    ];
+    for (const epoch of [2, 3]) {
+      window = applyIndexChange(window, {
+        epoch,
+        rowCount: 4,
+        indexRevision: 1,
+        changes: [{ type: "reindexed" }],
+        activeTurnId: "running",
+      });
+      window = applyWindowedSnapshot(
+        window,
+        {
+          epoch,
+          rowCount: 4,
+          indexRevision: null,
+          tail: { fromOrdinal: 1, messages, events: [] },
+        },
+        "running",
+        null,
+      );
+      expect(placements(window, loaded, [215, 350, 450])).toEqual(expected);
+      window = applySkeletonChunk(window, {
+        epoch,
+        fromOrdinal: 0,
+        entries: [
+          original[0],
+          { ...skeletonEntry("prompt"), role: "user", createdAt: 200 },
+        ],
+        isFinal: false,
+      });
+      expect(placements(window, loaded, [215, 350, 450])).toEqual(expected);
+    }
+  });
 });

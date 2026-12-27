@@ -1,3 +1,7 @@
+import type { ProviderMcpServer } from "@traycer/protocol/host/provider-native-schemas";
+import { ToolsUnavailableState } from "../panels/mcp-tools-unavailable";
+import { useProvidersList } from "@/hooks/providers/use-providers-list-query";
+import { useProvidersMcpDiscover } from "@/hooks/providers/use-providers-mcp-discover-mutation";
 import { useState, type ReactNode } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { X } from "lucide-react";
@@ -78,6 +82,36 @@ function ToolsPanelFrame(props: {
   );
 }
 
+const ENABLE_TOOLS = "Enable this server to discover tools.";
+const SIGN_IN = "Sign in to discover tools for this server.";
+
+// A server can echo a private header in its diagnostic. Only a numeric HTTP
+// status and fixed labels may cross from that text into the connector panel.
+function connectionReason(server: ProviderMcpServer): string {
+  const detail = server.statusDetail ?? "";
+  if (server.status === "needs_auth") return SIGN_IN;
+  if (server.status === "config_only") return "Not checked yet";
+  if (server.status === "unknown")
+    return /needs approval/i.test(detail)
+      ? "Needs approval"
+      : COPY.notConnected;
+  const http =
+    /\b(?:HTTP(?: status)?|The server returned)\s+([45]\d{2})\b/i.exec(detail);
+  if (http) return `HTTP ${Number(http[1])}`;
+  if (/\b(?:unauthorized|forbidden|authentication failed)\b/i.test(detail))
+    return SIGN_IN;
+  if (/\b(?:ETIMEDOUT|timed out|timeout)\b/i.test(detail)) return "Timed out";
+  if (/\b(?:stopped|not running)\b/i.test(detail)) return "Stopped";
+  if (
+    (server.statusSource === "probe" && server.status === "disconnected") ||
+    /\b(?:ECONNREFUSED|ENOTFOUND|EHOSTUNREACH|ENETUNREACH|unreachable|fetch failed)\b/i.test(
+      detail,
+    )
+  )
+    return "Couldn’t reach this address";
+  return COPY.notConnected;
+}
+
 function NoTools(): ReactNode {
   return <ConnectorLine tone="plain">No tools listed yet</ConnectorLine>;
 }
@@ -96,13 +130,17 @@ export function ConnectorToolsPanel(
   props: ConnectorToolsPanelProps,
 ): ReactNode {
   const { server, providers } = props;
+  const using = providersUsing(server, providers);
+  const disabled =
+    server.item === null || (providers.length > 0 && using.length === 0);
   const unlisted = (
     <ToolsPanelFrame count={null} actions={null} onClose={props.onClose}>
-      <NoTools />
+      <ConnectorLine tone="plain">
+        {disabled ? ENABLE_TOOLS : COPY.notConnected}
+      </ConnectorLine>
     </ToolsPanelFrame>
   );
-  if (server.item === null) return unlisted;
-  const using = providersUsing(server, providers);
+  if (disabled) return unlisted;
   return (
     <TeamViewingHostBinding unavailable={unlisted}>
       <McpToolReads providers={using} lists={[]}>
@@ -227,7 +265,15 @@ function ListedTools(
       <ToolReads
         reading={reading}
         unread={unread}
-        empty={groups.length === 0}
+        empty={
+          groups.length === 0 ? (
+            <EmptyTools
+              lists={lists}
+              providers={using}
+              name={baseline.item?.key}
+            />
+          ) : null
+        }
         onRetry={() => {
           for (const list of unread) retryToolRead(list, hostId);
         }}
@@ -266,15 +312,89 @@ function ListedTools(
   );
 }
 
+function EmptyTools(props: {
+  readonly lists: readonly ToolListQuery[];
+  readonly providers: readonly ProviderId[];
+  readonly name: string | undefined;
+}): ReactNode {
+  const catalog = useProvidersList({ enabled: true, subscribed: true });
+  const discover = useProvidersMcpDiscover();
+  const rows = props.lists.flatMap((list, index) => {
+    const server = list.data?.servers.find((row) => row.name === props.name);
+    const providerId = props.providers.at(index);
+    return server && providerId ? [{ server, providerId }] : [];
+  });
+  const enabled = rows.filter(({ server }) => server.enabled);
+  if (rows.length === 0) {
+    // Disabled reads have no answer. Only hosts without native MCP support
+    // can omit the list altogether and still use the legacy empty state.
+    const answers = props.lists.flatMap((list) =>
+      list.data ? [list.data] : [],
+    );
+    if (answers.length > 0 && answers.every((list) => list.missingNativeList))
+      return <NoTools />;
+    return <ConnectorLine tone="plain">{COPY.notConnected}</ConnectorLine>;
+  }
+  if (enabled.length === 0)
+    return <ConnectorLine tone="plain">{ENABLE_TOOLS}</ConnectorLine>;
+
+  // One provider may still find tools when another has already failed.
+  const checking = enabled.find(
+    ({ server, providerId }) =>
+      server.discoveryPending ||
+      server.status === "connecting" ||
+      (discover.isPending &&
+        discover.variables.serverName === server.name &&
+        discover.variables.providerId === providerId),
+  );
+  const read =
+    checking ??
+    enabled.find(
+      ({ server }) =>
+        server.status === "error" || server.status === "disconnected",
+    ) ??
+    enabled.find(
+      ({ server }) =>
+        server.status !== "connected" ||
+        server.stdioDegraded ||
+        server.configOnly,
+    );
+  if (!read) return <NoTools />;
+  const { providerId, server } = read;
+  const canDiscover = catalog.data?.providers
+    .find((row) => row.providerId === providerId)
+    ?.nativeCapabilities.mcp?.actionScopes.discover.includes("global");
+  return (
+    <ToolsUnavailableState
+      message={checking ? "Connecting…" : connectionReason(server)}
+      status={server.status}
+      pending={checking !== undefined}
+      onLogin={null}
+      onRefresh={
+        canDiscover
+          ? () =>
+              discover.mutate({
+                providerId,
+                scope: "global",
+                workspaceRoot: null,
+                serverName: server.name,
+                forceRefresh: true,
+              })
+          : null
+      }
+    />
+  );
+}
+
 /** How the reads of the tools stand, where that needs saying. */
 function ToolReads(props: {
   readonly reading: boolean;
   readonly unread: readonly ToolListQuery[];
-  readonly empty: boolean;
+  readonly empty: ReactNode;
   readonly onRetry: () => void;
 }): ReactNode {
   if (props.reading) return <MutedAgentSpinner />;
-  if (props.unread.length === 0) return props.empty ? <NoTools /> : null;
+  if (props.unread.length === 0) return props.empty;
   return (
     <>
       <ConnectorLine tone="failed">Couldn't read the tools</ConnectorLine>

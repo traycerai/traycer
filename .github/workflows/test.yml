@@ -1027,6 +1027,8 @@ jobs:
             /^clients\/shared\// ||
             /^clients\/gui-app\/src\/components\/home\/host-workspace-selector\/worktree-intent-merge\.ts$/ ||
             /^clients\/gui-app\/src\/lib\/(bounded-record|context-usage-rows|json-values-equal|order-merge|provider-ordering|rate-limit-providers|theme-presets)\.ts$/ ||
+            /^clients\/gui-app\/src\/components\/chat\/composer\/draft-with-box-below\.ts$/ ||
+            /^clients\/gui-app\/src\/lib\/(composer\/composer-blocks|drafts\/join-composer-edits|editor\/join-typed-text)\.ts$/ ||
             /^clients\/gui-app\/src\/lib\/(editor\/prosemirror-json|notifications\/notification-(category|severity)|providers\/provider-ambient-auth|workspace\/workspace-file-list-tree|worktree\/(removed-worktree-refs|resolve-primary-path))\.ts$/ ||
             /^clients\/gui-app\/src\/lib\/layout\/(arrangement-persist|layout-arrangement|layout-presets|layout-values(-persist)?|rail)\.ts$/ ||
             /^clients\/gui-app\/src\/lib\/persist\/(apply-(account-|device-)?preference-operation|device-preference-lists|layout-record-versions|persist-options|preference-migrations)\.ts$/ ||
@@ -1052,7 +1054,7 @@ jobs:
             /^protocol\/src\/host\/notifications\/notification-category\.ts$/ ||
             /^protocol\/src\/host\/rate-limit\/(contracts|index|schemas|semantics)\.ts$/ ||
             /^protocol\/src\/host\/(agent-session-state|frozen-line-projection|host-status|last-known-connectivity|loopback-tunnel|page-egress|port-forward|provider-(credential-home-schemas|ids|native-schemas|profile-inheritance|schemas)|released-executable-write-grant|sandbox-(control|handoff|secrets|setup)|slack-app|tunnel-stream|worktree-schemas)\.ts$/ ||
-            /^protocol\/src\/host-transport\/(chunking|mux|stream-session|remote\/(logical-stream|noise-channel|rpc-types|tunnel-client|tunnel-stream))\.ts$/ ||
+            /^protocol\/src\/host-transport\/(chunking|mux|stream-session|remote\/(config|logical-stream|noise-channel|rpc-types|tunnel-client|tunnel-stream))\.ts$/ ||
             /^protocol\/src\/crypto\/(noise\/(bytes|cipher-state|constants|errors|handshake-state|index|primitives|replay-window|session|symmetric-state)|pq\/index)\.ts$/ ||
             /^protocol\/src\/host\/(browser\/|lifecycle|resource-scope|version-order)/ ||
             /^protocol\/utils\/text\// ||

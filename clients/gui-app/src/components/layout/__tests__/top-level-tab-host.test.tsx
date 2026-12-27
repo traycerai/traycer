@@ -1292,14 +1292,13 @@ describe("<TopLevelTabHost />", () => {
 
 /**
  * Sheet shell: `TopLevelSurfaceMount` is the single sheet
- * for every non-epic surface (Home/History/Settings/draft) and carries no
+ * for every non-epic surface (History/Settings/draft) and carries no
  * sheet marker of its own for an epic tab - the epic surface paints its own
  * two sheets (panel/content) internally, proven separately in
  * `epic-sidebar-side.test.tsx` against the REAL (unmocked) `EpicSurface`.
  * `EpicSurface` is mocked here, so this suite can only speak to the mount
  * wrapper's own marker, not the epic surface's internal structure. The
- * surface frame around the mount is `app-column-frame.test.tsx`'s, and Home's
- * retained marker is `home-surface-mount-latch.test.tsx`'s.
+ * surface frame around the mount is `app-column-frame.test.tsx`'s.
  */
 describe("TopLevelSurfaceMount: single-sheet route marker (D1/D2)", () => {
   beforeEach(() => {

@@ -387,7 +387,9 @@ describe("connector switch guards, ordering, and sibling controls", () => {
 
     write.release(null);
     await waitFor(() =>
-      expect(screen.getByText("No tools listed yet")).toBeTruthy(),
+      expect(
+        screen.getByText("Enable this server to discover tools."),
+      ).toBeTruthy(),
     );
     await settled(harness);
   });

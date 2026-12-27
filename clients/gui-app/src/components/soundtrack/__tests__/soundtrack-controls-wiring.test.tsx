@@ -19,7 +19,6 @@ import { SoundtrackPlaybackControls } from "@/components/soundtrack/soundtrack-p
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { TopLevelTabHost } from "@/components/layout/top-level-tab-host";
 import { SystemTabModalSurface } from "@/components/layout/dialogs/system-tab-modal-host";
-import { LayoutOverrideContext } from "@/lib/layout-overrides";
 import { systemTabOverlaySearchSchema } from "@/lib/system-tab-overlay-search";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
@@ -137,20 +136,6 @@ describe("the controls in the top-level surfaces", () => {
     render(<TopLevelTabHost />);
 
     expect(groups()).toHaveLength(0);
-  });
-
-  it("draws one group on Home when no tab is open", () => {
-    setItems([], null, null);
-
-    render(
-      <LayoutOverrideContext
-        value={{ values: { homeTab: { shown: "shown" } } }}
-      >
-        <TopLevelTabHost />
-      </LayoutOverrideContext>,
-    );
-
-    expect(groups()).toHaveLength(1);
   });
 
   it("draws the one group on the focused side of a split, and moves it with focus", () => {

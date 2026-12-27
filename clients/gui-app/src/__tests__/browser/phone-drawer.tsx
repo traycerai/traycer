@@ -12,7 +12,7 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
-import { LazyMotion, domAnimation } from "motion/react";
+import { LazyMotion, domMax } from "motion/react";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
@@ -35,7 +35,6 @@ import { installTabSyncCoordinator } from "@/lib/tab-sync/tab-sync-coordinator";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { WindowsBridgeContext } from "@/providers/windows-bridge-context";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useLayoutStore } from "@/stores/layout/layout-store";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
@@ -60,7 +59,7 @@ import { createPageQueryClient } from "./page-query-client";
  * `?history=1` seeds a long-used phone (`seedPhoneDrawerHistory`): 175 tasks
  * in History, every one still an open tab, with pins, recent use and a working
  * task; History answers its first page of 20 rows (`?history=all` answers all
- * 175). `?theme=dark` switches to dark mode; `?home=1` turns Home on; `?app=1`
+ * 175). `?theme=dark` switches to dark mode; `?app=1`
  * switches to the installed mobile app's drawer surface. `?pings=1`, with
  * `?history=1`, has the cloud feed hold requests and failures for the first
  * tasks, which their rows draw as needs-you and failed pills; the one waiting
@@ -162,9 +161,6 @@ useAuthStore.getState().setSignedIn(
   { userId: FIXTURE_ORGANIZATION_OWNER_ID, username: "sample.person" },
   [],
 );
-if (params.get("home") === "1") {
-  useLayoutStore.getState().setRegionValues("homeTab", { shown: "shown" });
-}
 const PINGS = params.get("pings") === "1";
 const BOTS = params.get("bots") === "1";
 // The pings scene's task waiting on two and failed is kept on this computer only.
@@ -176,6 +172,10 @@ if (HISTORY_PARAM === "1" || HISTORY_PARAM === "all") {
     accountId: FIXTURE_ORGANIZATION_OWNER_ID,
     hostIds: [LOCAL_HOST.hostId],
     pageSize: HISTORY_PARAM === "all" ? PHONE_HISTORY_TASK_COUNT : 20,
+    assistantTaskOwnerId:
+      params.get("assistant") === "1"
+        ? FIXTURE_ORGANIZATION_OWNER_ID
+        : undefined,
   });
 }
 if (params.get("theme") === "dark")
@@ -263,8 +263,8 @@ export function Fixture(): ReactNode {
 }
 
 function DrawerScene(): ReactNode {
-  return (
-    <FixtureOrganizationContext>
+  const page = (
+    <>
       <TabNavigationRouteBridge />
       <NewTaskActionHost />
       <AppColumnFrame
@@ -279,7 +279,12 @@ function DrawerScene(): ReactNode {
         tail={null}
       />
       <MobileNavDrawer />
-    </FixtureOrganizationContext>
+    </>
+  );
+  return params.get("assistant") === "1" ? (
+    page
+  ) : (
+    <FixtureOrganizationContext>{page}</FixtureOrganizationContext>
   );
 }
 
@@ -298,7 +303,7 @@ function buildRouter() {
             }
             fallback={<div data-fixture-runtime-fallback />}
           >
-            <LazyMotion features={domAnimation}>
+            <LazyMotion features={domMax}>
               <TooltipProvider>
                 <WindowsBridgeContext.Provider value={WINDOWS_BRIDGE}>
                   <Fixture />

@@ -26,6 +26,7 @@ import type { TeamsConnection } from "@traycer/protocol/environment/connector-te
 import type { ConfigurationSource } from "@/components/settings/environment/configuration-source";
 import { providerState } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { UnifiedConnectorConnectMount } from "@/components/settings/environment/unified-connector-connect-mount";
 import type { HostRpcRegistry, MessengerFactory } from "@/lib/host";
 import { ORDERED_PROVIDERS } from "@/lib/provider-ordering";
@@ -41,7 +42,10 @@ import {
   type AttemptAnswer,
 } from "./connector-list-world";
 import { ConnectorListDiscord } from "./connector-list-discord";
-import { ConnectorPageHarness } from "./connector-page-harness";
+import {
+  ConnectorPageHarness,
+  ConnectorSettingsDialogFixture,
+} from "./connector-page-harness";
 import { gitlabScenes } from "./gitlab-scenes";
 import { ConnectorPageRunner } from "./connector-page-runner";
 import { JiraAppWorld } from "./jira-app-world";
@@ -791,6 +795,14 @@ function shownPage(): ReactNode {
 
 const root = document.getElementById("root");
 if (root === null) throw new Error("fixture root missing");
+
+const settingsDialog = window.location.pathname.endsWith(
+  "/connector-settings-dialog.html",
+);
+if (settingsDialog)
+  useSettingsEnvironmentPickStore
+    .getState()
+    .setPick({ kind: "team", environmentId: ENVIRONMENT_ID });
 createRoot(root).render(
   <ConnectorPageHarness
     queryClient={queryClient}
@@ -799,6 +811,6 @@ createRoot(root).render(
     messengerFactory={messengerFactory}
     source={SOURCE}
     beside={<UnifiedConnectorConnectMount />}
-    page={shownPage()}
+    page={settingsDialog ? <ConnectorSettingsDialogFixture /> : shownPage()}
   />,
 );

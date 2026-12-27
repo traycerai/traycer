@@ -14,7 +14,10 @@ import {
   type DrawnIssues,
   type FoldedOutsideRows,
 } from "@/components/courier/courier-outside-folds";
-import { courierThreadMarks } from "@/components/courier/courier-thread-marks";
+import {
+  courierThreadMarks,
+  type CourierThreadMarks,
+} from "@/components/courier/courier-thread-marks";
 import { outsideTurnEvents } from "@/components/courier/outside-events";
 import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
 import {
@@ -454,11 +457,11 @@ export function asListed(
 }
 
 /** Where the New line goes and what it counts, everything after `after` being unseen. */
-export function unreadSince(
+export function marksSince(
   rows: ReadonlyArray<TranscriptListRow>,
   after: number,
-): { readonly from: string | null; readonly count: number } {
-  const marks = courierThreadMarks(rows, {
+): CourierThreadMarks {
+  return courierThreadMarks(rows, {
     now: DAY_TWO,
     unseen: { after, upTo: DAY_TWO },
     greetedAt: null,
@@ -468,6 +471,13 @@ export function unreadSince(
     viewerUserId: null,
     ownerUserId: null,
   });
+}
+
+export function unreadSince(
+  rows: ReadonlyArray<TranscriptListRow>,
+  after: number,
+): { readonly from: string | null; readonly count: number } {
+  const marks = marksSince(rows, after);
   return { from: marks.unreadFrom, count: marks.unreadCount };
 }
 

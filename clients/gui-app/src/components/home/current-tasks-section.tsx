@@ -410,8 +410,16 @@ function CurrentTaskRow(props: {
       contextMenuItems={
         isPhase ? null : (
           <>
-            <HistoryTaskOrganizationMenu item={item} canEdit={canEdit} />
-            <HistoryOpenInBackgroundMenuItem item={item} isOpen={isOpen} />
+            <HistoryTaskOrganizationMenu
+              item={item}
+              canEdit={canEdit}
+              dropdown={false}
+            />
+            <HistoryOpenInBackgroundMenuItem
+              item={item}
+              isOpen={isOpen}
+              dropdown={false}
+            />
           </>
         )
       }

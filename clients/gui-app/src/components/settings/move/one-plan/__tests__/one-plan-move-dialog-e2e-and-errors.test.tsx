@@ -601,7 +601,7 @@ function mountE2eDialog(input: {
     <RunnerHostProvider runnerHost={runnerHost}>
       <QueryClientProvider client={queryClient}>
         {input.showMoveCard === true ? (
-          <GettingStartedCards entries={[moveCardEntry]} surface="settings" />
+          <GettingStartedCards entries={[moveCardEntry]} />
         ) : null}
         <OnePlanMoveDialog />
         {input.watchMove === true ? <MoveProgressDialog /> : null}

@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -33,6 +33,7 @@ import {
 } from "../cli-host-tokens";
 import type { SignInRotationResult } from "../../store/credentials-store";
 import { nextCasePerson } from "./case-person-test-support";
+import { disposeAndRemoveCredentialsDirectory } from "./credentials-reserve-test-support";
 
 // The real token path (`acquireCliSignIn`: its single-flight mints, its
 // recovery and its sign-in judge) against a fake authn, whose first mint is held
@@ -68,6 +69,7 @@ const credentialsFile = vi.hoisted(() => ({
 }));
 
 const createdSources = vi.hoisted(() => [] as HostTokenSource[]);
+const createdStores = vi.hoisted(() => [] as CredentialsMutationStore[]);
 
 /** What a case injects into the store and revalidator the registry builds for its person. */
 const injected = vi.hoisted(() => ({
@@ -90,6 +92,7 @@ vi.mock("../../store/credentials-store", async (importOriginal) => {
     ...actual,
     createCliCredentialsStore: () => {
       const real = actual.createCliCredentialsStore();
+      createdStores.push(real);
       return injected.wrapStore === null ? real : injected.wrapStore(real);
     },
     createStoreBackedRevalidator: (
@@ -286,13 +289,18 @@ function rotateLease(lease: BearerLease, token: string): void {
 }
 
 afterEach(async () => {
-  for (const handle of handles.splice(0)) handle.dispose();
+  const dir = caseDir;
+  caseDir = "";
+  const disposables = [...handles.splice(0), ...createdStores.splice(0)];
   injected.wrapStore = null;
   injected.rotate = null;
   injected.onAdopt = null;
-  credentialsFile.path = "";
-  await rm(caseDir, { recursive: true, force: true });
-  processReleasedHosts.forgetAll();
+  try {
+    await disposeAndRemoveCredentialsDirectory(dir, disposables);
+  } finally {
+    credentialsFile.path = "";
+    processReleasedHosts.forgetAll();
+  }
 });
 
 /** The credentials refresh: each call is one rotation, and rotates the lease to the next sign-in. */
@@ -696,8 +704,14 @@ describe("a refusal of a sign-in a sibling process has since replaced on disk", 
   });
 
   afterEach(async () => {
-    credentialsFile.path = "";
-    await rm(workDir, { recursive: true, force: true });
+    const dir = workDir;
+    workDir = "";
+    const disposables = [...handles.splice(0), ...createdStores.splice(0)];
+    try {
+      await disposeAndRemoveCredentialsDirectory(dir, disposables);
+    } finally {
+      credentialsFile.path = "";
+    }
   });
 
   const credentialsOf = (token: string): StoredCredentials => ({

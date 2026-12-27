@@ -24,8 +24,8 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
  * - A selected cell stays scrolled into view when a resize changes the column
  *   count.
  * - The global palette is untouched.
- * - The first filter on Bots, Threads and Workers (a paste into an empty
- *   search, including an archived match) selects the first visible enabled
+ * - The first filter on Bots and Threads (a paste into an empty search,
+ *   including an archived match) selects the first visible enabled
  *   match, names it as the active descendant, and Enter opens it.
  * - Legacy combined queries ("agents release", "agent changelog") reach the
  *   moved Bots and Threads rows.
@@ -34,7 +34,7 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
  *   name.
  *
  * Set PANE_OPENER_SHOTS_DIR to also write review screenshots of the root,
- * Bots, Threads and Workers in both themes at 900, 320 and 390 wide, and of
+ * Bots and Threads in both themes at 900, 320 and 390 wide, and of
  * the root at 280.
  */
 
@@ -79,7 +79,9 @@ function openerUrl(chrome: Chrome, theme: "dark" | "light"): string {
 }
 
 function option(page: Page, name: string | RegExp): Locator {
-  return page.getByTestId("pane-opener").getByRole("option", { name });
+  return page
+    .getByTestId("pane-opener")
+    .getByRole("option", { name, exact: true });
 }
 
 function searchField(page: Page): Locator {
@@ -156,13 +158,16 @@ test.describe("wide pane", () => {
 
     const bots = await rect(option(page, "Bots"));
     const threads = await rect(option(page, "Threads"));
-    const workers = await rect(option(page, "Workers"));
+    const botsIn3d = await rect(option(page, "Bots in 3D"));
+    const office = await rect(option(page, "Worker office"));
     const files = await rect(option(page, "Files"));
     expect(Math.abs(bots.y - threads.y)).toBeLessThan(2);
     expect(threads.x).toBeGreaterThan(bots.x + 2);
-    expect(workers.y).toBeGreaterThan(bots.y + 2);
-    expect(Math.abs(workers.x - bots.x)).toBeLessThan(2);
-    expect(files.y).toBeGreaterThan(workers.y + 2);
+    expect(botsIn3d.y).toBeGreaterThan(bots.y + 2);
+    expect(Math.abs(botsIn3d.x - bots.x)).toBeLessThan(2);
+    expect(Math.abs(office.y - botsIn3d.y)).toBeLessThan(2);
+    expect(Math.abs(office.x - threads.x)).toBeLessThan(2);
+    expect(files.y).toBeGreaterThan(botsIn3d.y + 2);
     expect(Math.abs(files.x - bots.x)).toBeLessThan(2);
 
     const column = await rect(page.locator("[data-pane-opener-column]"));
@@ -190,7 +195,7 @@ test.describe("wide pane", () => {
     await page.keyboard.press("ArrowLeft");
     await expectSelected(page, "Files");
     await page.keyboard.press("ArrowUp");
-    await expectSelected(page, "Workers");
+    await expectSelected(page, "Bots in 3D");
 
     const before = await selectedValue(page);
     await page.setViewportSize({ width: 280, height: 620 });
@@ -348,7 +353,6 @@ test.describe("wide pane", () => {
   for (const [pageName, row, tile] of [
     ["Bots", "Release helper", "bot-release"],
     ["Threads", /^Changelog notes/, "thread-notes"],
-    ["Workers", "Idle worker", "worker-idle"],
   ] as const) {
     test(`choosing a row on ${pageName} opens that chat into the pane`, async ({
       page,
@@ -389,7 +393,6 @@ test.describe("wide pane", () => {
   for (const [pageName, query, row, tile] of [
     ["Bots", "retired", /^Retired helper/, "bot-retired"],
     ["Threads", "closed", /^Closed thread/, "thread-closed"],
-    ["Workers", "finished", /^Finished worker/, "worker-done"],
   ] as const) {
     test(`the first filter on ${pageName} selects the pasted match and Enter opens it`, async ({
       page,
@@ -449,12 +452,12 @@ test.describe("wide pane", () => {
   }) => {
     await openPage(page, openerUrl("lone", "dark"));
 
-    await searchField(page).fill("agents runningx");
+    await searchField(page).fill("agents changelogx");
     await expect(page.getByText("No matches")).toBeVisible();
 
     await page.keyboard.press("Backspace");
-    await expect(searchField(page)).toHaveValue("agents running");
-    await expect(option(page, /^Workers → Running worker/)).toBeVisible();
+    await expect(searchField(page)).toHaveValue("agents changelog");
+    await expect(option(page, /^Threads → Changelog notes/)).toBeVisible();
     await page.keyboard.press("Enter");
     await expect
       .poll(() =>
@@ -462,7 +465,7 @@ test.describe("wide pane", () => {
           () => window.__paneOpenerGridProbe?.tiles().map((t) => t.id) ?? [],
         ),
       )
-      .toEqual(["worker-running"]);
+      .toEqual(["thread-notes"]);
   });
 
   test("backspacing from zero hits on Threads re-ranks before selecting so Enter opens the top match", async ({
@@ -858,7 +861,7 @@ test.describe("narrow split pane", () => {
     await page.keyboard.press("ArrowDown");
     await expectSelected(page, "Threads");
     await page.keyboard.press("ArrowDown");
-    await expectSelected(page, "Workers");
+    await expectSelected(page, "Bots in 3D");
   });
 
   test("keeps a chat's title readable beside a long computer name", async ({
@@ -968,7 +971,6 @@ if (shotsDir !== undefined && shotsDir.length > 0) {
   const SHOT_PAGES = [
     ["bots", /^Roadmap helper/],
     ["threads", /^Which quarter first\?/],
-    ["workers", /^Teammate worker/],
   ] as const;
   const SHOT_SIZES = [
     { width: 900, height: 620, chrome: "lone" as const, touch: false },
@@ -992,7 +994,7 @@ if (shotsDir !== undefined && shotsDir.length > 0) {
           deviceScaleFactor: 1,
         });
 
-        test("root, bots, threads and workers", async ({ page }) => {
+        test("root, bots and threads", async ({ page }) => {
           await openPage(page, openerUrl(size.chrome, theme));
           const prefix = `pane-opener-${String(size.width)}-${theme}`;
           await shoot(page, `${prefix}-root`);

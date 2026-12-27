@@ -161,7 +161,7 @@ test("the Agent group of the layout settings, pictured", async ({ page }) => {
     const query = new URLSearchParams({ section: "appearance", theme });
     await page.goto(`${fixture("settings-modal-only")}?${query}`);
     await page
-      .getByRole("tablist", { name: "Customization" })
+      .getByRole("tablist", { name: "Appearance" })
       .getByRole("tab", { name: "Layout", exact: true })
       .click();
     await page
