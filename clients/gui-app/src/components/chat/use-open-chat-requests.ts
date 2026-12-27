@@ -158,7 +158,7 @@ function samePending(a: ChildPending, b: ChildPending): boolean {
 }
 
 /** The agent chats under `rootId`, at any depth, that name a host. */
-function descendantAgentChats(
+export function descendantAgentChats(
   chats: ChatsSlice,
   rootId: string,
 ): ReadonlyArray<ChildRequestChat> {

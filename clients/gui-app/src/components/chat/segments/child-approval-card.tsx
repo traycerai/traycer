@@ -7,7 +7,7 @@ import {
   OpenChildButton,
   type ChildAgentLink,
 } from "@/components/chat/segments/request-permission-card";
-import { useApprovalSettingsReach } from "@/components/chat/segments/use-approval-settings-reach";
+import { useApprovalSettingsReachOn } from "@/components/chat/segments/use-approval-settings-reach";
 import { useOpenSettingsOnChatHost } from "@/components/chat/segments/use-open-settings-on-chat-host";
 import type { ChildChatApproval } from "@/components/chat/use-open-chat-requests";
 import {
@@ -52,7 +52,9 @@ function ApprovalToAnswer(props: {
   readonly handle: ChatSessionStoreHandle;
 }): ReactNode {
   const { entry, handle } = props;
-  const { canOpenJudge, canDraftRule } = useApprovalSettingsReach();
+  const { canOpenJudge, canDraftRule } = useApprovalSettingsReachOn(
+    entry.chat.hostId,
+  );
   const openSettings = useOpenSettingsOnChatHost();
   const worktreeBinding = useStore(
     handle.store,

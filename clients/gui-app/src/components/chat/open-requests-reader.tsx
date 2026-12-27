@@ -26,6 +26,7 @@ import {
   type OpenRequestEntry,
 } from "@/components/chat/open-requests-text";
 import { useOpenRequests } from "@/components/chat/use-open-requests";
+import { useFullscreenBlocker } from "@/lib/sandbox/overlay-owner";
 import {
   chatDockKey,
   useChatDockOpenStore,
@@ -43,6 +44,9 @@ import {
 export function OpenRequestsReader(): ReactNode {
   const slot = useContext(OpenRequestsShownContext);
   const { asking, requests, childRequests, childApprovals } = useOpenRequests();
+  // As in the worker's own chat: nothing fullscreen may cover what a turn waits
+  // for.
+  useFullscreenBlocker(childApprovals.length > 0);
   const read = useMemo<ReadonlyArray<OpenRequestEntry>>(
     () => [
       ...requests.map((request) => ({

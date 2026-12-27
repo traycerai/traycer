@@ -164,7 +164,9 @@ export function RequestPermissionCard(props: PermissionCardProps): ReactNode {
   const open = stamp.settlement === null && session.settlement === null;
   const card = <PermissionCard {...props} session={session} />;
   return forChild === null ? (
-    <AnsweredAbove waiting={open}>{card}</AnsweredAbove>
+    <AnsweredAbove waiting={open} kept={null}>
+      {card}
+    </AnsweredAbove>
   ) : (
     card
   );

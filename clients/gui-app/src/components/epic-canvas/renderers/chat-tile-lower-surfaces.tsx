@@ -230,6 +230,7 @@ import type {
   UnanswerableInterviewView,
 } from "./chat-tile-types";
 import {
+  approvalAwaitingJudge,
   composerHasBlockingApprovals,
   humanActionableApprovals,
   visibleComposerApprovals,
@@ -1311,23 +1312,38 @@ function RuntimeGatedApprovalSurface(props: {
   ) {
     return null;
   }
+  const judging = model.approvals.pendingApprovals.filter(
+    approvalAwaitingJudge,
+  );
+  const queues = (
+    fileEdits: ReadonlyArray<ChatFileEditApprovalState>,
+    approvals: ReadonlyArray<ChatApprovalState>,
+  ): ReactNode => (
+    <PendingApprovalQueues
+      pendingFileEditApprovals={fileEdits}
+      pendingApprovals={approvals}
+      canAct={model.access.canAct}
+      onFileEditDecision={model.approvals.onFileEditDecision}
+      onApprovalDecision={model.approvals.onApprovalDecision}
+      highlightedApprovalId={model.approvals.highlightedApprovalId}
+      highlightedGeneration={model.approvals.highlightedGeneration}
+      ruleDraftWorkspace={model.approvals.ruleDraftWorkspace}
+      onOpenSettings={model.approvals.onOpenSettings}
+    />
+  );
   return (
     <ComposerSlotShell
       topSpacing={layout.topSpacing}
       bottomSpacing={layout.slotBottomSpacing}
     >
-      <AnsweredAbove waiting={model.hasPendingApprovals}>
-        <PendingApprovalQueues
-          pendingFileEditApprovals={model.approvals.pendingFileEditApprovals}
-          pendingApprovals={model.approvals.pendingApprovals}
-          canAct={model.access.canAct}
-          onFileEditDecision={model.approvals.onFileEditDecision}
-          onApprovalDecision={model.approvals.onApprovalDecision}
-          highlightedApprovalId={model.approvals.highlightedApprovalId}
-          highlightedGeneration={model.approvals.highlightedGeneration}
-          ruleDraftWorkspace={model.approvals.ruleDraftWorkspace}
-          onOpenSettings={model.approvals.onOpenSettings}
-        />
+      <AnsweredAbove
+        waiting={model.hasPendingApprovals}
+        kept={judging.length === 0 ? null : queues([], judging)}
+      >
+        {queues(
+          model.approvals.pendingFileEditApprovals,
+          model.approvals.pendingApprovals,
+        )}
       </AnsweredAbove>
     </ComposerSlotShell>
   );

@@ -23,6 +23,10 @@ vi.mock("@/hooks/epics/use-collaborator-display-name", () => ({
 }));
 vi.mock("@/components/chat/segments/use-approval-settings-reach", () => ({
   useApprovalSettingsReach: () => ({ canOpenJudge: true, canDraftRule: true }),
+  useApprovalSettingsReachOn: () => ({
+    canOpenJudge: true,
+    canDraftRule: true,
+  }),
 }));
 vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
   useSystemTabModalActions: () => ({ openSettings: () => undefined }),
@@ -52,7 +56,10 @@ import {
   settlement,
   stampOf,
 } from "@/stores/chats/__tests__/request-test-support";
+import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { __resetHostNotificationsStoreForTests } from "@/stores/notifications/host-notifications-store";
 
 const BOT = chatProjection("bot", { title: "Lead", chatKind: "bot" });
@@ -103,7 +110,7 @@ function renderCardIn(chatId: string, waiting: boolean) {
   return render(
     inChat(
       chatId,
-      <AnsweredAbove waiting={waiting}>
+      <AnsweredAbove waiting={waiting} kept={<p>Checking…</p>}>
         <button type="button">Approve</button>
       </AnsweredAbove>,
     ),
@@ -122,6 +129,7 @@ afterEach(() => {
   disposeAllChatSessions();
   coolAllEpics();
   __resetHostNotificationsStoreForTests();
+  useSelectionAuthorityStore.getState().reset();
 });
 
 describe("AnsweredAbove", () => {
@@ -187,6 +195,81 @@ describe("AnsweredAbove", () => {
 
     expect(approve()).not.toBeNull();
     expect(line()).toBeNull();
+  });
+
+  it.each<{
+    readonly label: string;
+    readonly chats: ReadonlyArray<ChatProjection>;
+  }>([
+    {
+      label: "the task lists a chat of the worker's id on another computer",
+      chats: [BOT, { ...worker("w", "bot"), hostId: "host-c" }],
+    },
+    {
+      label: "the task names no computer for the worker",
+      chats: [BOT, { ...worker("w", "bot"), hostId: null }],
+    },
+    {
+      label: "the bot is on a computer this window can't reach",
+      chats: [{ ...BOT, hostId: "host-gone" }, worker("w", "bot")],
+    },
+  ])("keeps the card where $label", ({ chats }) => {
+    warm(chats);
+    seedRows([approvalRow("w")]);
+    renderCardIn("w", true);
+
+    expect(approve()).not.toBeNull();
+    expect(line()).toBeNull();
+  });
+
+  it("gives the card back while Traycer cloud serves and the bot's computer doesn't answer", () => {
+    warm([BOT, worker("w", "bot")]);
+    seedRows([approvalRow("w")]);
+    renderCardIn("w", true);
+    expect(line()).not.toBeNull();
+
+    act(() => {
+      mountTestSelectionAuthority({ hosts: [] }).openPool();
+    });
+    expect(approve()).not.toBeNull();
+    expect(line()).toBeNull();
+  });
+
+  it.each<Pick<ChatSessionState, "accessVerdict">>([
+    { accessVerdict: { kind: "refused", code: "conflict" } },
+    { accessVerdict: { kind: "unavailable", reason: "read-error" } },
+  ])(
+    "gives the card back while the bot's open chat takes nothing from the person ($accessVerdict.kind)",
+    ({ accessVerdict }) => {
+      warm([BOT, worker("w", "bot")]);
+      seedRows([approvalRow("w")]);
+      renderCardIn("w", true);
+      expect(line()).not.toBeNull();
+
+      const bot = holdSession("bot", "host-a", []);
+      expect(line()).not.toBeNull();
+      act(() => {
+        bot.store.setState({ accessVerdict, accessVerdictEpoch: 1 });
+      });
+      expect(approve()).not.toBeNull();
+      expect(line()).toBeNull();
+
+      act(() => {
+        bot.store.setState({
+          accessVerdict: { kind: "allowed" },
+          accessVerdictEpoch: 1,
+        });
+      });
+      expect(approve()).toBeNull();
+      expect(line()).not.toBeNull();
+    },
+  );
+
+  it("keeps under the line what nobody answers", () => {
+    warm([BOT, worker("w", "bot")]);
+    seedRows([approvalRow("w")]);
+    renderCardIn("w", true);
+    expect(screen.getByText("Checking…")).toBeDefined();
   });
 
   it("keeps the card until the bot's chat has the notice it lists by", () => {

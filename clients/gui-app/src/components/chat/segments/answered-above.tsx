@@ -20,16 +20,24 @@ import type { ChatProjection } from "@/stores/epics/open-epic/types";
 export function AnsweredAbove(props: {
   /** Whether the person has something to answer in `children`. */
   readonly waiting: boolean;
+  /** What stays in this chat under the line: rows nobody answers. */
+  readonly kept: ReactNode;
   readonly children: ReactNode;
 }): ReactNode {
   const scope = useChatAttachmentScope();
-  const epicId = scope?.epicId ?? "";
+  // Most cards wait for nothing: those follow no task.
+  const epicId = props.waiting ? (scope?.epicId ?? "") : "";
   const chatId = scope?.chatId ?? "";
-  const above = useAnsweringChat(epicId, chatId);
+  const above = useAnsweringChat(epicId, chatId, scope?.hostId ?? null);
   // What the chat above lists by (`useChildChatRequests`).
   const listed = useChatsAskingPermission(epicId).has(chatId);
   if (!props.waiting || above === null || !listed) return props.children;
-  return <WaitingAboveLine epicId={epicId} chat={above} />;
+  return (
+    <div className="flex flex-col gap-2">
+      <WaitingAboveLine epicId={epicId} chat={above} />
+      {props.kept}
+    </div>
+  );
 }
 
 function WaitingAboveLine(props: {

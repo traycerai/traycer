@@ -52,6 +52,10 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/components/chat/segments/use-approval-settings-reach", () => ({
   useApprovalSettingsReach: () => ({ canOpenJudge: true, canDraftRule: true }),
+  useApprovalSettingsReachOn: () => ({
+    canOpenJudge: true,
+    canDraftRule: true,
+  }),
 }));
 vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
   useIsMobileViewport: () => mocks.phone,
