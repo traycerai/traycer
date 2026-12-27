@@ -77,6 +77,15 @@ describe("the role change in the migration window", () => {
     expect(querySentence("worker is a bot now")).toBeNull();
   });
 
+  it("lights the changed chat on both sides", async () => {
+    await changeWorkerToBot();
+    expect(
+      screen
+        .getAllByRole("button", { name: "worker" })
+        .map((row) => row.getAttribute("aria-pressed")),
+    ).toEqual(["true", "true"]);
+  });
+
   it("clears a done heading when its bot row moves to Office PC", async () => {
     const { rig } = await changeWorkerToBot();
     const officeWorker = {
@@ -172,43 +181,6 @@ describe("the role change in the migration window", () => {
     await waitFor(() => expect(rig.host.listRequests).toBeGreaterThan(reads));
     await waitFor(() => expect(rig.chatRecord("worker")?.chatKind).toBe("bot"));
     expect(querySentence("worker is a bot now")).toBeNull();
-  });
-
-  it("moves a worker under another bot and shows the new parent in the sentence", async () => {
-    const source = roleChangeChat("source", { createdAt: 1, chatKind: "bot" });
-    const destination = roleChangeChat("destination", {
-      createdAt: 2,
-      chatKind: "bot",
-    });
-    const worker = roleChangeChat("worker", {
-      createdAt: 3,
-      chatKind: "agent",
-      parentChatId: "source",
-      parentKind: "chat",
-    });
-    const rig = await openRoleChangeWindow([source, destination, worker]);
-    await openWorkers(1);
-    await chooseFor("worker", "destination");
-    await waitFor(() => expect(rig.host.asked).toHaveLength(1));
-    rig.host.respondNext(previewChange(rig.epicId, ["worker"]));
-    await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
-    rig.host.setListChats([
-      source,
-      destination,
-      asWorkerOf(worker, "destination"),
-    ]);
-    rig.host.respondNext(changedAnswer(["worker"], { statuses: undefined }));
-    await findSentence("worker works for destination now");
-    // On both sides, so its new bot is open.
-    expect(
-      screen
-        .getAllByRole("button", { name: "worker" })
-        .map((row) => row.getAttribute("aria-pressed")),
-    ).toEqual(["true", "true"]);
-    expect(rig.host.changeRequests[0]).toMatchObject({
-      kind: "change",
-      place: { kind: "agent", botChatId: "destination" },
-    });
   });
 
   it("shows the existing destination from the refreshed list without sending a change", async () => {

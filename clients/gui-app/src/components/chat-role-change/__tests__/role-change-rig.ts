@@ -302,11 +302,7 @@ export async function makeRoleChangeRig(
   });
   const defaultSupported: PreviewChatRoleChangeResponse = {
     kind: "supported",
-    changes: [
-      { from: "agent", to: "bot" },
-      { from: "agent", to: "agent" },
-      { from: "bot", to: "agent" },
-    ],
+    changes: [{ from: "agent", to: "bot" }],
     undo: true,
   };
   const availabilityListeners = new Map<

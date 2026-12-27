@@ -117,11 +117,7 @@ export function isAtPlace(
   chat: ChatProjection,
   { hostId, place }: Pick<RoleChange, "hostId" | "place">,
 ): boolean {
-  return (
-    chat.hostId === hostId &&
-    chat.chatKind === place.kind &&
-    (place.kind === "bot" || chat.parentId === place.botChatId)
-  );
+  return chat.hostId === hostId && chat.chatKind === place.kind;
 }
 
 /** What the row of `chat` says. A refusal ends when the chat goes elsewhere. */

@@ -51,8 +51,8 @@ import type { ChatProjection } from "@/stores/epics/open-epic/types";
 /** Between two tries of one request, and the longest wait for the lists. */
 const AGAIN_AFTER_MS = 5_000;
 /**
- * A row waits no longer for the list to show what was done: another device can
- * have put the chat back before any list had it.
+ * A row waits no longer for the list to show what was done: the computer can be
+ * off by then.
  */
 const SHOWN_WITHIN_MS = 60_000;
 

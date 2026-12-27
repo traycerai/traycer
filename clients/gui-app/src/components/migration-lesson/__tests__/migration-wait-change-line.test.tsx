@@ -183,9 +183,12 @@ describe("change information during migration", () => {
       hasAnswer: true,
     },
     {
-      label: "the computer names only a change this app does not offer",
+      label: "the computer names only changes this app does not offer",
       methods: METHODS,
-      changes: [{ from: "bot", to: "agent" }] as const,
+      changes: [
+        { from: "bot", to: "agent" },
+        { from: "agent", to: "agent" },
+      ] as const,
       hasAnswer: true,
     },
   ])("has no line when $label", async ({ methods, changes, hasAnswer }) => {

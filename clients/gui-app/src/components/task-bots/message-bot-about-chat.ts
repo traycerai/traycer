@@ -76,9 +76,7 @@ export function currentTaskBot(
 }
 
 /** The task's live bots, as rows, in the order they were added. */
-export function taskBotRows(
-  state: TaskChatCensusState,
-): ReadonlyArray<TaskChatRow> {
+function taskBotRows(state: TaskChatCensusState): ReadonlyArray<TaskChatRow> {
   return botsForPane(
     state.chats.allIds.flatMap((id) => {
       const chat = chatRow(state.chats.byId, id);

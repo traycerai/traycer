@@ -174,9 +174,7 @@ function ChangeButton(
     <ChangeTo
       // An open list closes when the chat moves or its computer goes off.
       key={JSON.stringify([standingOf(chat), isOff])}
-      epicId={epicId}
       chat={chat}
-      offered={offered}
       onChoose={changeTo}
       onPressInstead={
         isOff
