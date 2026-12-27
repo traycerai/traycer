@@ -105,8 +105,8 @@ const NO_PART_CUTS: readonly string[] = [];
  *
  * Pending sends, the live assistant row, and records the index has not placed
  * yet (`TranscriptWindow.liveMessages`) all render without owning an ordinal.
- * They go after every ordinal, which is also where they belong
- * chronologically - an unplaced record is the newest thing the client has.
+ * They usually follow the last ordinal. In a folded transcript the client
+ * can receive a live row before later history it already holds.
  *
  * "Unplaced" is decided by the SKELETON, not by absence from the spans. A
  * partially-hydrated steer-split turn renders rows the range never served
@@ -954,17 +954,10 @@ function carriedSendOrdinal(
   );
 }
 
-function displacedSendLookup(
-  window: TranscriptWindow,
-  isLiveBacked: (model: ChatMessageModel) => boolean,
-) {
+function displacedSendLookup(window: TranscriptWindow) {
   const holdsRow = heldRowLookup(window);
   return (model: ChatMessageModel): boolean => {
     if (window.rowCount === 0) return false;
-    // An accepted outside message can precede history already on screen.
-    // Use the same time order as the index until it names the arrival.
-    if (window.outsideView && model.externalMessage && isLiveBacked(model))
-      return true;
     // No index names it either: it is seated after the row it follows.
     if (rowBeforeRowBetweenTurns(model.id) !== null) return true;
     if (
@@ -1657,7 +1650,7 @@ function invalidatedTranscriptListRows(
     suppressedOrdinals: new Set(splitOrdinals),
     excludedRowIds: heldPreSplitRows,
   });
-  const isDisplacedSend = displacedSendLookup(window, isLiveBacked);
+  const isDisplacedSend = displacedSendLookup(window);
   const displaced: ChatMessageModel[] = [];
   const live: ChatMessageModel[] = [];
   const heldByOrdinal = new Map<number, ChatMessageModel[]>();
@@ -2177,7 +2170,7 @@ function unplacedRenderedRows(input: {
   const { window } = input;
   const isStaleBacked = staleBackingLookup(window);
   const heldByOrdinal = new Map<number, ChatMessageModel[]>();
-  const isDisplacedSend = displacedSendLookup(window, input.isLiveBacked);
+  const isDisplacedSend = displacedSendLookup(window);
   const displaced: ChatMessageModel[] = [];
   const unplaced: ChatMessageModel[] = [];
   const rowIds = new Set<string>();
@@ -2262,7 +2255,27 @@ function appendUnplacedRenderedRows(
       mergedIndex += 1;
     }
   }
-  appendRowsWithoutOrdinals(window, rows, tail, rendered);
+  appendRowsWithoutOrdinals(window, rows, orderedTail(window, rows, tail, rendered), rendered);
+}
+
+// The renderer already orders every kind of live row together, including
+// steers and split turns. Keep that order when merging with later history.
+function orderedTail(
+  window: TranscriptWindow,
+  rows: readonly TranscriptListRow[],
+  tail: UnplacedRenderedRows,
+  rendered: readonly ChatMessageModel[],
+): Pick<UnplacedRenderedRows, "displaced" | "unplaced"> {
+  if (!window.outsideView || !tail.unplaced.length) return tail;
+  if (!tail.displaced.length) {
+    const last = rows.at(-1);
+    const at = last?.kind === "hydrated" ? last.model.createdAt
+      : last?.kind === "placeholder" ? last.entry?.createdAt : undefined;
+    if (at !== undefined && tail.unplaced[0].createdAt >= at) return tail;
+    return { displaced: tail.unplaced, unplaced: [] };
+  }
+  const live = new Set([...tail.displaced, ...tail.unplaced]);
+  return { displaced: rendered.filter((model) => live.has(model)), unplaced: [] };
 }
 
 function appendRowsWithoutOrdinals(

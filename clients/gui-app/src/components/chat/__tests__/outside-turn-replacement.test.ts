@@ -544,3 +544,63 @@ it("seats a live arrival before later history until its index position arrives",
     handle.dispose();
   }
 });
+
+it.each([false, true].flatMap(arrivalFirst =>
+  ["person", "outside", "between"].map(end => ({ arrivalFirst, end }))
+))(
+  "keeps the person between lines before the index arrives ($end, arrival first $arrivalFirst)",
+  ({ arrivalFirst, end }) => {
+    const session = fakeStreams(true, CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR);
+    const handle = createChatSessionStore({
+      ...storeOptions(session),
+      transcriptViews: {
+        opensIn: "focused",
+        streamClientFactory: session.factory,
+      },
+    });
+    const stream = streamAt(session, 0);
+    const cb = stream.callbacks;
+    const read = reader();
+    const picture = () => read(handle.store.getState());
+    const initial = [
+      outsideRow(priya("earlier", 1)),
+      ownerRow("owner", 30),
+      outsideRow(priya("later", 40)),
+      end === "outside" ? outsideRow(priya("last", 50)) : ownerRow("last", 50),
+    ];
+    const between = end === "between";
+    const extra = ownerRow("extra", between ? 32 : 60);
+    const arrival = outsideRow(priya("new", between ? 35 : 70));
+    const prior = history(initial, null);
+    const final = [...initial];
+    final.splice(between ? 2 : final.length, 0, extra, arrival);
+    const next = history(final, null);
+    try {
+      connect(stream);
+      cb.onWindowedSnapshot(prior.frame(1, 0, null));
+      cb.onSkeletonChunk(prior.chunk(1, 0, 4));
+      const before = picture();
+      for (const message of arrivalFirst ? [arrival, extra] : [extra, arrival]) {
+        cb.onMessageAccepted({
+          kind: "messageAccepted",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          message,
+        });
+        picture();
+      }
+      const accepted = picture();
+      cb.onWindowedSnapshot(next.frame(2, 0, null));
+      cb.onSkeletonChunk(next.chunk(2, 0, 6));
+      const indexed = picture();
+      const at = between ? 2 : before.length;
+      expect(indexed.slice(0, at)).toEqual(before.slice(0, at));
+      expect(indexed[at]).toBe("extra");
+      expect(indexed[at + 1]).toMatchObject({ count: between ? 2 : 1 });
+      expect(accepted).toEqual(indexed);
+    } finally {
+      handle.dispose();
+    }
+  },
+);
