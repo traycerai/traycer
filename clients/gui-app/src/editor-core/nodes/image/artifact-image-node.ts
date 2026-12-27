@@ -8,6 +8,7 @@ export const ArtifactImageNode = Image.extend({
       alt: { default: null },
       attachmentHash: { default: null, rendered: false },
       mediaType: { default: null, rendered: false },
+      href: { default: null, rendered: false },
     };
   },
   // Images are admitted through the prepare/commit flow below the editor.

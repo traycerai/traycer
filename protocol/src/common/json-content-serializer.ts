@@ -2081,7 +2081,9 @@ function serializeChildren(
       flushTextRun();
       const rendered = serializeNode(child, ctx);
       const escapesItsOwnText =
-        child.type !== undefined && TABLE_CELL_CONTAINER_TYPES.has(child.type);
+        (child.type !== undefined &&
+          TABLE_CELL_CONTAINER_TYPES.has(child.type)) ||
+        (child.type === "image" && typeof child.attrs?.href === "string");
       parts.push(
         ctx.inTableCell && !escapesItsOwnText
           ? escapeTableCellText(rendered)
@@ -2126,14 +2128,37 @@ function asAutolink(node: JsonContent): JsonContent {
 function serializeImage(node: JsonContent, ctx: SerializerContext): string {
   const src = readStringAttr(node.attrs, "src");
   const alt = readStringAttr(node.attrs, "alt");
-  if (src.length === 0) return "";
-  if (!ctx.escapeText) {
+  const href = node.attrs?.href;
+  if (typeof href !== "string") {
+    if (src.length === 0) return "";
+    if (ctx.escapeText) return artifactImageMarkdown(alt, src);
     const destination = /[\s()<>]/.test(src)
       ? `<${src.replace(/[<>\\]/g, "\\$&")}>`
       : src;
     return `![${alt.replace(/[\\[\]]/g, "\\$&")}](${destination})`;
   }
-  return artifactImageMarkdown(alt, src);
+
+  // The outer link reader removes a layer of bracket escapes. Its image
+  // reader accepts flat pairs but no unmatched or further nested brackets.
+  let label = alt.replace(/\\+/g, (run, at: number) =>
+    /[\[\]]/.test(alt.charAt(at + run.length)) ? "" : run,
+  );
+  if (!/^(?:[^\[\]]|\[[^\[\]]*\])*$/.test(label)) {
+    label = label.replaceAll("[", "(").replaceAll("]", ")");
+  }
+  if (label.endsWith("\\")) label += " ";
+  const destination = markdownDestination(src);
+  const inner = destination.replace(/[\[\]`]/g, "\\$&");
+  const outer = markdownDestination(href).replace(/[\[\]]/g, "\\$&");
+  const prefix = artifactImageMarkdown(label, src).slice(
+    0,
+    -destination.length - 1,
+  );
+  const linked = `[${prefix}${inner})](${outer})`;
+  if (ctx.inTableCell) {
+    return linked.replace(/\|/g, "\\|");
+  }
+  return linked;
 }
 
 /**
