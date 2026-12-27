@@ -41,6 +41,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import { flushSync } from "react-dom";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
   ChevronFirstIcon,
@@ -69,7 +70,6 @@ import {
   type CommGraphTransportTrack,
 } from "@/lib/comm-graph/comm-graph-transport";
 import { COMM_GRAPH_PLAYBACK_SPEEDS } from "@/stores/epics/comm-graph-timeline-store";
-import { useSettingsStore } from "@/stores/settings/settings-store";
 import {
   useCommGraphTransport,
   type CommGraphTransport,
@@ -143,8 +143,6 @@ const OWN_WIDTHS: CommGraphTextWidths = {
 interface CommGraphDrag {
   readonly bar: CommGraphBar;
   readonly widths: CommGraphTextWidths;
-  /** The text size the widths were drawn at. */
-  readonly uiFontSize: number;
 }
 
 function markerTitle(event: CommGraphEvent): string {
@@ -185,29 +183,39 @@ export function CommGraphTransportBar(props: CommGraphTransportBarProps) {
   // A DRAG KEEPS THE BAR IT BEGAN ON. Reaching for a message can bring a page
   // in and let another go, and marks that moved under the pointer would make
   // the place it holds mean another message. So would a track that changed its
-  // width. The texts beside it decide that, and keep the widths they were drawn
-  // at when another font arrives. A change of the text size, which can come from
-  // another window, is like one of the tile's size: it lays the bar out anew.
+  // width or its row. The texts beside it decide both, and keep the widths they
+  // were drawn at when another font arrives. A change of the text size, which can
+  // come from another window, is like one of the tile's size: it lays the bar out
+  // anew, and the texts keep the widths they have then.
   const [drag, setDrag] = useState<CommGraphDrag | null>(null);
-  const uiFontSize = useSettingsStore((state) => state.uiFontSize);
-  const widths = drag?.uiFontSize === uiFontSize ? drag.widths : OWN_WIDTHS;
+  const widths = drag?.widths ?? OWN_WIDTHS;
   const bar = drag?.bar ?? current;
   const isEmpty = bar.events.length === 0;
   const speedTextRef = useRef<HTMLSpanElement | null>(null);
   const timeRef = useRef<HTMLSpanElement | null>(null);
   const labelRef = useRef<HTMLSpanElement | null>(null);
+  const drawnWidths = useCallback(
+    (): CommGraphTextWidths => ({
+      speed: drawnWidth(speedTextRef.current),
+      time: drawnWidth(timeRef.current),
+      label: drawnWidth(labelRef.current),
+    }),
+    [],
+  );
   const startDrag = useCallback(() => {
-    setDrag({
-      bar: current,
-      widths: {
-        speed: drawnWidth(speedTextRef.current),
-        time: drawnWidth(timeRef.current),
-        label: drawnWidth(labelRef.current),
-      },
-      uiFontSize,
-    });
-  }, [current, uiFontSize]);
+    setDrag({ bar: current, widths: drawnWidths() });
+  }, [current, drawnWidths]);
   const endDrag = useCallback(() => setDrag(null), []);
+  const isDragging = drag !== null;
+  useLayoutEffect(() => {
+    if (!isDragging) return;
+    const keep = (next: CommGraphTextWidths) =>
+      setDrag((held) => (held === null ? null : { ...held, widths: next }));
+    return onRootFontSizeChange(() => {
+      flushSync(() => keep(OWN_WIDTHS));
+      keep(drawnWidths());
+    });
+  }, [drawnWidths, isDragging]);
   const trackRef = useRef<HTMLDivElement | null>(null);
   const focusTrack = useCallback(() => trackRef.current?.focus(), []);
 
@@ -320,6 +328,22 @@ export function CommGraphTransportBar(props: CommGraphTransportBarProps) {
 
 function drawnWidth(element: Element | null): number | null {
   return element === null ? null : element.getBoundingClientRect().width;
+}
+
+/**
+ * Calls `onChange` once the page has another size for its `rem`. The setting is
+ * ahead of the page, which gets it in an effect. Returns the undo.
+ */
+function onRootFontSizeChange(onChange: () => void): () => void {
+  const root = document.documentElement;
+  let size = root.style.fontSize;
+  const observer = new MutationObserver(() => {
+    if (root.style.fontSize === size) return;
+    size = root.style.fontSize;
+    onChange();
+  });
+  observer.observe(root, { attributes: true, attributeFilter: ["style"] });
+  return () => observer.disconnect();
 }
 
 /**

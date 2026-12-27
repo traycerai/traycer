@@ -860,6 +860,84 @@ test.describe("a text size set in another window while the track is held", () =>
   }
 });
 
+test.describe("a font that arrives after a text size set in another window", () => {
+  test.use({ viewport: { width: 1000, height: 600 } });
+
+  const FALLBACK = "system-ui";
+  const useTextSize = async (page: Page, otherWindow: Page, size: number) => {
+    await feed(otherWindow, `Use a ${String(size)}px font`);
+    await expect(page.locator("html")).toHaveCSS(
+      "font-size",
+      `${String(size)}px`,
+    );
+    await frames(page);
+  };
+
+  test("leaves the held track as the new size laid it out", async ({
+    page,
+  }) => {
+    await openBar(page, "?font=16");
+    const loadedTrack = await boxOf(track(page));
+    const otherWindow = await page.context().newPage();
+    await openBar(otherWindow, "?font=20");
+    const letFontIn = await openBeforeFont(page, {
+      query: "?font=20",
+      fallback: FALLBACK,
+    });
+    const start = await centreOf(track(page));
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await useTextSize(page, otherWindow, 16);
+    const point = await pointOn(page, 14);
+    await page.mouse.move(point.x, point.y);
+    await expect(asked(page)).toHaveText("message 14");
+    const marksBefore = await markPlaces(page);
+    const boxesBefore = await boxesBesideTrack(page);
+    const textBefore = await textWidth(page);
+
+    await letFontIn();
+
+    expect(await textWidth(page)).not.toBe(textBefore);
+    expect(await markPlaces(page)).toEqual(marksBefore);
+    expect(await boxesBesideTrack(page)).toEqual(boxesBefore);
+    expect(barFaults(await readBarTexts(page))).toEqual([]);
+    await page.mouse.move(point.x, point.y + 1);
+    await expect(asked(page)).toHaveText("message 14");
+
+    await page.mouse.up();
+    await expect.poll(() => boxOf(track(page))).toEqual(loadedTrack);
+  });
+
+  test("is measured with, when the size goes back to the first", async ({
+    page,
+  }) => {
+    await openBar(page, "?font=16");
+    const loaded = await trackLayout(page);
+    const otherWindow = await page.context().newPage();
+    await openBar(otherWindow, "?font=16");
+    const letFontIn = await openBeforeFont(page, {
+      query: "?font=16",
+      fallback: FALLBACK,
+    });
+    const x = xBetween(await trackLayout(page), loaded);
+    const { y } = await centreOf(track(page));
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await expect(asked(page)).not.toHaveText("live");
+    const pressed = await asked(page).innerText();
+
+    await useTextSize(page, otherWindow, 20);
+    await letFontIn();
+    await useTextSize(page, otherWindow, 16);
+
+    expect(await trackLayout(page)).toEqual(loaded);
+    expect(barFaults(await readBarTexts(page))).toEqual([]);
+    await page.mouse.move(x, y + 1);
+    await expect(asked(page)).not.toHaveText(pressed);
+    await page.mouse.up();
+  });
+});
+
 /** Touches as a touch screen sends them, and what the track hears of them. */
 async function fingerOnTrack(page: Page) {
   const seen = await track(page).evaluateHandle((element) => {
