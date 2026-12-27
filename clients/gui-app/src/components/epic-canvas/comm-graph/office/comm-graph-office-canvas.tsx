@@ -2492,7 +2492,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
   const sceneInput = useMemo<OfficeSceneInput>(
     () => ({
       agents: officeAgents,
-      recordedAgents: epicAgents,
+
       visibleAgentIds: agentIds,
       statusById,
       activityById,
@@ -2534,7 +2534,6 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
       agentIds,
       cursorEventId,
       cursorMs,
-      epicAgents,
       initialHistoryCaughtUp,
       officeAgents,
       partition,
@@ -3939,7 +3938,6 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
     [runtime, showDetail, tileInstanceId],
   );
   useRegisterTileFindAdapter(findAdapter);
-
 
   return (
     <CommGraphBody>

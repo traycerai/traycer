@@ -18,11 +18,11 @@ import type {
   HostCommunicationGraphCloudFeedCursor,
   HostCommunicationGraphCloudFeedEvent,
 } from "@traycer/protocol/host/epic/communication-graph";
-import {
-  useCommGraphComposition,
-  useCommGraphSnapshot,
-} from "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot";
+import { useCommGraphComposition } from "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot";
+import { useCommGraphPlayback } from "@/components/epic-canvas/comm-graph/use-comm-graph-playback";
 import { useCommGraphTransport } from "@/components/epic-canvas/comm-graph/use-comm-graph-transport";
+import { useCommGraphHeldFeed } from "@/components/epic-canvas/comm-graph/use-comm-graph-held-feed";
+import { useCommGraphPictureRows } from "@/components/epic-canvas/comm-graph/use-comm-graph-timeline";
 import { __setCommGraphCloudSubscriptionOpenerForTests } from "@/lib/comm-graph/comm-graph-opener-override";
 import { __resetCommGraphCloudRegistryForTests } from "@/lib/comm-graph/comm-graph-cloud-registry";
 import { __resetCommGraphRegistryForTests } from "@/lib/comm-graph/comm-graph-registry";
@@ -138,8 +138,15 @@ async function openFeedOf(
   const closes: Array<Mock<() => void>> = [];
   const requests = captureSubscriptions(closes);
   const view = renderHook(() => {
-    const snapshot = useCommGraphSnapshot(EPIC, ["origin-a"], null);
-    return useCommGraphTransport(EPIC, snapshot);
+    const held = useCommGraphHeldFeed(EPIC, ["origin-a"], null);
+    const { asOfEvents } = useCommGraphPictureRows(held);
+    useCommGraphPlayback(EPIC, held);
+    const transport = useCommGraphTransport(EPIC, held);
+    return {
+      ...transport,
+      position: held.position,
+      shown: held.position === null ? undefined : asOfEvents.at(-1),
+    };
   });
   await waitFor(() => expect(requests).toHaveLength(1));
   const { handlers } = requests[0];
@@ -299,7 +306,7 @@ describe("a held position without a message at or before it", () => {
     hold(gone(1_500));
 
     expect(held()).toEqual({ cursor: gone(1_500), playing: true });
-    expect(view.result.current.position?.eventId).toBe("row-1");
+    expect(view.result.current.shown?.eventId).toBe("row-1");
   });
 
   it.each([
@@ -322,7 +329,7 @@ describe("a held position without a message at or before it", () => {
       act(() => view.result.current.returnToReplay());
 
       await waitFor(() => expect(held()).toEqual({ cursor, playing: false }));
-      expect(view.result.current.position?.eventId).toBe(shown);
+      expect(view.result.current.shown?.eventId).toBe(shown);
     },
   );
 
@@ -425,12 +432,12 @@ describe("a held position without a message at or before it", () => {
       );
       finish();
       holdOnRow2(playing);
-      expect(view.result.current.position?.eventId).toBe("row-2");
+      expect(view.result.current.shown?.eventId).toBe("row-2");
 
       deleteBefore(3);
 
       expect(held()).toEqual({ cursor: ON_ROW_2, playing });
-      expect(view.result.current.position?.eventId).toBe("row-1");
+      expect(view.result.current.shown?.eventId).toBe("row-1");
     },
   );
 
@@ -444,7 +451,7 @@ describe("a held position without a message at or before it", () => {
       deleteBefore(2);
 
       expect(held()).toEqual({ cursor: ON_ROW_2, playing });
-      expect(view.result.current.position?.eventId).toBe("row-2");
+      expect(view.result.current.shown?.eventId).toBe("row-2");
     },
   );
 

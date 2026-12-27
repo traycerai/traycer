@@ -1059,7 +1059,6 @@ const DESK_STATE: OfficeDeskState = {
 function sceneInputFor(input: OfficePlanInput): OfficeSceneInput {
   return {
     agents: input.agents,
-    recordedAgents: input.agents,
     partition: input.partition,
     activityById: input.activityById,
     viewport: input.viewport,
@@ -1070,7 +1069,6 @@ function sceneInputFor(input: OfficePlanInput): OfficeSceneInput {
     pulseKey: null,
     stepMs: 800,
     cursorMs: null,
-    cursorEventId: null,
     clockMs: 0,
     playing: false,
     reducedMotion: false,

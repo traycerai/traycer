@@ -597,7 +597,7 @@ function envelopeRect(visibleIds: ReadonlySet<string>): OfficeRect {
   const statusById = new Map<string, OfficeAgentStatus>();
   const base: OfficeSceneInput = {
     agents,
-    recordedAgents: agents,
+
     visibleAgentIds: visibleIds,
     statusById,
     partition: shownOfficePopulation({
@@ -651,7 +651,7 @@ function sceneWhereabouts(
   const ids = new Set(agents.map((agent) => agent.id));
   scene.sync({
     agents,
-    recordedAgents: agents,
+
     visibleAgentIds: ids,
     statusById,
     partition: shownOfficePopulation({
@@ -958,6 +958,109 @@ describe("CommGraphOfficeCanvas", () => {
     // stale data.
     expect(screen.queryByTestId("comm-graph-agent-panel")).toBeNull();
     expect(screen.queryByText("Reviewer")).toBeNull();
+  });
+
+  it("does not run the clock of a floor held at a position", () => {
+    const { step } = installCanvas();
+    const now = vi.spyOn(Date, "now").mockReturnValue(60_000);
+    const syncSpy = vi.spyOn(OfficeScene.prototype, "sync");
+    render(
+      withQueryClient(
+        officeElement(new Set([ORCHESTRATOR.id]), STATIC_OFFICE, {
+          position: { timestamp: 5_000, hostId: "host-1", id: 1 },
+        }),
+      ),
+    );
+    setIntersecting(true);
+
+    now.mockReturnValue(120_000);
+    step();
+    step();
+
+    expect(syncSpy.mock.lastCall?.[0].clockMs).toBe(5_000);
+  });
+
+  describe("a tile that is resized with nothing else changing", () => {
+    const SMALL = { width: 800, height: 600 };
+    const LARGE = { width: 1200, height: 700 };
+    const HELD = { timestamp: 5_000, hostId: "host-1", id: 1 };
+
+    /** An office at a paused position, drawn at {@link SMALL}. */
+    function pausedOffice() {
+      const { step } = installCanvas();
+      vi.spyOn(Date, "now").mockReturnValue(60_000);
+      render(
+        withQueryClient(
+          officeElement(new Set([ORCHESTRATOR.id]), STATIC_OFFICE, {
+            position: HELD,
+          }),
+        ),
+      );
+      setIntersecting(true);
+      setCanvasSize(SMALL);
+      step();
+      step();
+      const sync = vi.spyOn(OfficeScene.prototype, "sync");
+      const frames = vi.spyOn(OfficeScene.prototype, "frame");
+      const synced = () =>
+        sync.mock.calls.map(([input]) => ({
+          viewport: input.viewport,
+          clockMs: input.clockMs,
+        }));
+      return { step, synced, frames };
+    }
+
+    it("syncs the scene once with the new size on the next frame and draws it, at the cursor's clock", () => {
+      const { step, synced, frames } = pausedOffice();
+
+      setCanvasSize(LARGE);
+      step();
+
+      expect(synced()).toEqual([{ viewport: LARGE, clockMs: 5_000 }]);
+      expect(frames).toHaveBeenCalled();
+
+      step();
+      step();
+
+      expect(synced()).toHaveLength(1);
+    });
+
+    it("syncs nothing for a hidden tile's 0x0, and the size it comes back with", () => {
+      const { step, synced } = pausedOffice();
+
+      setCanvasSize({ width: 0, height: 0 });
+      step();
+      setCanvasSize({ width: 800, height: 0 });
+      step();
+      setCanvasSize({ width: 0, height: 600 });
+      step();
+
+      expect(synced()).toEqual([]);
+
+      setCanvasSize(LARGE);
+      step();
+
+      expect(synced()).toEqual([{ viewport: LARGE, clockMs: 5_000 }]);
+    });
+
+    it("draws again once synced where the frame that read the new size had been drawn", () => {
+      const { step, synced, frames } = pausedOffice();
+      const container = screen.getByTestId("comm-graph-office-canvas");
+      vi.spyOn(container, "getBoundingClientRect").mockReturnValue(
+        DOMRect.fromRect(LARGE),
+      );
+      // A new pixel ratio sends no resize event: a frame reads the box itself,
+      // after it has synced.
+      vi.stubGlobal("devicePixelRatio", 2);
+
+      step();
+      expect(synced()).toEqual([]);
+      frames.mockClear();
+      step();
+
+      expect(synced()).toEqual([{ viewport: LARGE, clockMs: 5_000 }]);
+      expect(frames).toHaveBeenCalled();
+    });
   });
 
   it("lists a panel's messages from the position, drawn or not, and opens whoever they name", () => {
@@ -2554,7 +2657,7 @@ describe("CommGraphOfficeCanvas", () => {
     ]);
     scene.sync({
       agents,
-      recordedAgents: agents,
+
       visibleAgentIds: ids,
       statusById,
       partition: shownOfficePopulation({
@@ -3160,7 +3263,6 @@ describe("CommGraphOfficeCanvas", () => {
     const input = syncSpy.mock.lastCall?.[0];
     expect(input?.partition.members.get(ORCHESTRATOR.id)?.named).toBe(false);
     expect(input?.partition.members.get(REVIEWER.id)?.named).toBe(true);
-    expect(input?.recordedAgents).toEqual([ORCHESTRATOR, REVIEWER]);
     expect(input?.cursorMs).toBe(5_000);
     expect(input?.cursorEventId).toBe("row-1");
     expect(input?.clockMs).toBe(5_000);
@@ -5676,7 +5778,7 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
     }): OfficeSceneInput {
       return {
         agents: args.agents,
-        recordedAgents: args.agents,
+
         visibleAgentIds: args.ids,
         statusById: new Map(),
         partition: shownOfficePopulation({
@@ -7012,7 +7114,7 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
       const probeStatusById = new Map<string, OfficeAgentStatus>();
       probe.sync({
         agents,
-        recordedAgents: agents,
+
         visibleAgentIds: ids,
         statusById: probeStatusById,
         partition: shownOfficePopulation({
@@ -7713,7 +7815,7 @@ describe("CommGraphOfficeCanvas fixup 2 - real Towers semantic zoom", () => {
     const scene = new OfficeScene(OFFICE_VIEWS.towers, null);
     scene.sync({
       agents,
-      recordedAgents: agents,
+
       visibleAgentIds: new Set(agents.map((person) => person.id)),
       statusById,
       partition: shownOfficePopulation({
@@ -7972,7 +8074,7 @@ describe("CommGraphOfficeCanvas fixup 2 - real Towers semantic zoom", () => {
       const scene = new OfficeScene(OFFICE_VIEWS.towers, null);
       scene.sync({
         agents,
-        recordedAgents: agents,
+
         visibleAgentIds: new Set(agents.map((person) => person.id)),
         statusById,
         partition: shownOfficePopulation({

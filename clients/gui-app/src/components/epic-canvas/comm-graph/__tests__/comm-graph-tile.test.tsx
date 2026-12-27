@@ -93,7 +93,9 @@ vi.mock("@/hooks/host/use-listed-hosts", async () => {
   const { useSyncExternalStore } = await import("react");
   const subscribe = (listener: () => void) => {
     listedDirectory.listeners.add(listener);
-    return () => { listedDirectory.listeners.delete(listener); };
+    return () => {
+      listedDirectory.listeners.delete(listener);
+    };
   };
   const getSnapshot = () =>
     listedDirectory.rows === undefined ? listed : listedDirectory.rows;
@@ -3439,7 +3441,9 @@ describe("CommGraphTile where nobody has a place", () => {
   const LOADING_NOTICE = "Loading messages";
 
   /** What the directory of computers answers. */
-  function answerDirectory(computers: ReadonlyArray<HostDirectoryEntry> | null): void {
+  function answerDirectory(
+    computers: ReadonlyArray<HostDirectoryEntry> | null,
+  ): void {
     act(() => {
       listedDirectory.rows = computers;
       for (const listener of listedDirectory.listeners) listener();

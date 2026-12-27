@@ -1,8 +1,6 @@
 import { useMemo } from "react";
-import {
-  useCommGraphComposition,
-  type CommGraphHistoryState,
-} from "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot";
+import { useCommGraphComposition } from "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot";
+import type { CommGraphHistoryState } from "@/lib/comm-graph/comm-graph-feed-plan";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import {
   COMM_GRAPH_FIRST_POSITION,
@@ -19,7 +17,7 @@ export function useCommGraphHeldFeed(
   hostIds: ReadonlyArray<string>,
   tabHostId: string | null,
 ): CommGraphHeldFeed {
-  const { history, snapshot } = useCommGraphComposition(
+  const { history, isComplete, isWhole, snapshot } = useCommGraphComposition(
     epicId,
     hostIds,
     tabHostId,
@@ -39,6 +37,7 @@ export function useCommGraphHeldFeed(
       events: snapshot.events,
       older: "end",
       newer: "end",
+      wholeSnapshot: { isComplete, isWhole },
       state: heldState(snapshot.initialHistoryCaughtUp, history),
       opened: snapshot.initialHistoryCaughtUp,
       lastArrival: snapshot.lastArrival,
@@ -47,7 +46,7 @@ export function useCommGraphHeldFeed(
       endOf,
       chatOf,
     }),
-    [history, position, snapshot],
+    [history, isComplete, isWhole, position, snapshot],
   );
 }
 

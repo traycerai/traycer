@@ -67,6 +67,8 @@ export interface OfficePlate {
   readonly group: OfficeGroupId;
   /** The whole team, and of the solos the ones in this room. */
   readonly agentIds: ReadonlyArray<string>;
+  /** Whoever of the group sits in this room. */
+  readonly seatedAgentIds: ReadonlyArray<string>;
 }
 
 /**
@@ -100,30 +102,45 @@ export function officeRoomPlates(
     for (const group of others) named.add(group);
     plates.set(
       room.roomId,
-      [title, ...others].map((group) => ({
-        group,
-        agentIds: rosterOf(partition, group, room.agentIds),
-      })),
+      [title, ...others].map((group) => {
+        const seatedAgentIds = room.agentIds.filter(
+          (agentId) => officeShownGroupOf(partition, agentId) === group,
+        );
+        return {
+          group,
+          agentIds:
+            group === null ? seatedAgentIds : teamShown(partition, group),
+          seatedAgentIds,
+        };
+      }),
     );
   }
   return plates;
 }
 
-function rosterOf(
+function teamShown(
   partition: OfficePopulation,
-  group: OfficeGroupId,
-  seated: ReadonlyArray<string>,
+  group: string,
 ): ReadonlyArray<string> {
-  if (group === null) {
-    return seated.filter(
-      (agentId) => officeShownGroupOf(partition, agentId) === null,
-    );
-  }
   const team = partition.teamOf(group);
   if (team === null) return [group];
   return team.memberAgentIds.filter((agentId) =>
     officeAgentIsShown(partition, agentId),
   );
+}
+
+/**
+ * Whether somebody of this group may take a desk in this room. The room of a team
+ * that is there is for its own people, and every other desk is for anybody.
+ */
+export function officeRoomAdmits(
+  plates: ReadonlyMap<string, ReadonlyArray<OfficePlate>>,
+  roomId: string | null,
+  group: OfficeGroupId | undefined,
+): boolean {
+  const title = roomId === null ? undefined : plates.get(roomId)?.at(0);
+  const team = title?.group ?? null;
+  return team === null || team === group;
 }
 
 /** One plate and the desks it hangs over, from `from` up to `until`. */
@@ -212,13 +229,22 @@ function sameTile(left: OfficeTilePos, right: OfficeTilePos): boolean {
   return left.col === right.col && left.row === right.row;
 }
 
+function sameIds(
+  left: ReadonlyArray<string>,
+  right: ReadonlyArray<string>,
+): boolean {
+  return sameList(left, right, (a, b) => a === b);
+}
+
 function sameSign(left: OfficeSign, right: OfficeSign): boolean {
   return (
     left.kind === right.kind &&
     left.text === right.text &&
     left.ownerAgentId === right.ownerAgentId &&
     left.widthTiles === right.widthTiles &&
+    left.boardTiles === right.boardTiles &&
     sameTile(left.tile, right.tile) &&
-    sameList(left.agentIds, right.agentIds, (a, b) => a === b)
+    sameIds(left.agentIds, right.agentIds) &&
+    sameIds(left.seatedAgentIds ?? [], right.seatedAgentIds ?? [])
   );
 }

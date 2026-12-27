@@ -101,6 +101,7 @@ interface PanelHandles {
 interface PanelCapabilities {
   readonly senderJump: boolean;
   readonly createdJump: boolean;
+  readonly plainOpen?: boolean;
 }
 
 const NO_EXTRA_JUMPS: PanelCapabilities = {
@@ -174,7 +175,11 @@ function renderPanelWithCapabilities(
           capabilities.createdJump && event.kind === "agent_created"
         }
         onJumpToCreated={onJumpToCreated}
-        openerOf={openerTo(onOpenAgentId)}
+        openerOf={
+          capabilities.plainOpen === false
+            ? () => null
+            : openerTo(onOpenAgentId)
+        }
         onClose={onClose}
       />
     </TooltipProvider>,
@@ -662,6 +667,19 @@ describe("CommGraphThreadPanel heading links", () => {
     // anchor, and scrolling somewhere approximate would be a fiction.
     expect(handles.onOpenAgentId).toHaveBeenCalledWith("a");
     expect(handles.onJump).not.toHaveBeenCalled();
+  });
+
+  it("does not render host-local endpoints when plain opening is unavailable", async () => {
+    const handles = renderPanelWithCapabilities(
+      [event({ id: 1, timestamp: 100 })],
+      false,
+      { ...NO_EXTRA_JUMPS, plainOpen: false },
+    );
+
+    await screen.findByTestId("comm-graph-detail-row-host-a-1");
+    expect(screen.queryByTestId(`${ROW}-sender`)).toBeNull();
+    expect(screen.queryByTestId(`${ROW}-receiver`)).toBeNull();
+    expect(handles.onOpenAgentId).not.toHaveBeenCalled();
   });
 
   it("names both endpoints accessibly, and says which one scrolls", async () => {
@@ -1628,14 +1646,15 @@ describe("the focus as the panel opens", () => {
               epicId="epic-1"
               agentNames={AGENT_NAMES}
               initialHistoryCaughtUp
-              canOpenAgentForEvent={() => true}
+              foreignEndOf={FOREIGN_END_OF}
+              held={heldFeedOf({})}
               canJump={() => false}
               onJump={() => undefined}
               canJumpToSender={() => false}
               onJumpToSender={() => undefined}
               canJumpToCreated={() => false}
               onJumpToCreated={() => undefined}
-              onOpenAgentId={() => undefined}
+              openerOf={openerTo(() => undefined)}
               onClose={() => undefined}
             />
           ) : null}

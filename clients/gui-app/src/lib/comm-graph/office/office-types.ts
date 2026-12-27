@@ -923,6 +923,17 @@ export interface OfficeSign {
    * declares how it comes down rather than overflowing into the pod beside it.
    */
   readonly rungs?: OfficeSignRungs;
+  /**
+   * A plate with its group's board at its end: how many tiles that board has.
+   * A count that needs more takes it from the plate.
+   */
+  readonly boardTiles?: number;
+  /**
+   * A plate over a single desk, which has no tile to spare for the board its
+   * group is due: whoever of the group sits in this room. The plate counts them
+   * beside the name, and the whole group too where some sit elsewhere.
+   */
+  readonly seatedAgentIds?: ReadonlyArray<string>;
 }
 
 /**
@@ -1004,12 +1015,6 @@ export interface OfficeAgentInput {
   readonly appearance: OfficeAppearance;
 }
 
-/** What an agent's place in the office depends on. */
-export type OfficePlaceFacts = Pick<
-  OfficeAgentInput,
-  "id" | "parentId" | "createdAt" | "hostId"
->;
-
 /**
  * What the character is doing, in precedence order (highest first):
  *
@@ -1035,8 +1040,6 @@ export type OfficeAgentStatus =
 export interface OfficeSceneInput {
   /** Every agent with a place; the layout runs over the full set. */
   readonly agents: ReadonlyArray<OfficeAgentInput>;
-  /** Every agent the task has, also the ones without a place. */
-  readonly recordedAgents: ReadonlyArray<OfficePlaceFacts>;
   /** The ones shown as of the cursor; only these have a character. */
   readonly visibleAgentIds: ReadonlySet<string>;
   readonly statusById: ReadonlyMap<string, OfficeAgentStatus>;
@@ -1067,11 +1070,8 @@ export interface OfficeSceneInput {
    * count as archived AS OF the floor being shown; live compares against now.
    */
   readonly cursorMs: number | null;
-  /**
-   * The cursor row's event id, which tells the rows of one millisecond apart in
-   * the order they are played. `null` while live, and for a row without one.
-   */
-  readonly cursorEventId: string | null;
+  /** Orders held cloud rows that have the same timestamp. */
+  readonly cursorEventId?: string | null;
   /** What the wall clock shows: the cursor time during replay, local time while live. */
   readonly clockMs: number;
   /**
@@ -1091,8 +1091,8 @@ export interface OfficeSceneInput {
    * An explicit view draws before this is true, because an office is a drawing
    * of the agent list and the events only say who among them talks. What it
    * draws meanwhile is provisional: few messages name anybody yet, so teams are
-   * planned into the quiet cubbies. The scene watches this go true and re-plans
-   * once, from scratch, from the settled partition (`adoptLayout`).
+   * planned into the quiet cubbies. The scene watches this go true and seats
+   * everybody anew, once, from the settled partition (`adoptLayout`).
    *
    * An INPUT and not a method: a transition the scene reads for itself, beside
    * the cursor rewind and the motion change, cannot be called in the wrong

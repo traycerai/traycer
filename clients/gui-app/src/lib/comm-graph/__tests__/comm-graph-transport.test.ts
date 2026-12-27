@@ -439,7 +439,7 @@ describe("commGraphPlaybackPace", () => {
 /** `events` held with nothing beyond either end, unless `ends` says so. */
 function held(
   events: ReadonlyArray<CommGraphEvent>,
-  ends: Partial<Pick<CommGraphHeldRows, "older" | "newer" | "opened">>,
+  ends: Omit<Partial<CommGraphHeldRows>, "events">,
 ): CommGraphHeldRows {
   return { events, older: "end", newer: "end", opened: true, ...ends };
 }
@@ -518,6 +518,43 @@ describe("commGraphStep", () => {
     });
     expect(commGraphStep(rows, at(EVENTS[2]), 1)).toEqual({ to: null });
     expect(commGraphStep(rows, null, 1)).toEqual({ to: null });
+  });
+
+  it("waits for a missing position until the whole snapshot catches up", () => {
+    const kept = [EVENTS[0], EVENTS[2]];
+    const from = at(EVENTS[1]);
+    expect(
+      commGraphStep(
+        held(kept, { wholeSnapshot: { isWhole: true, isComplete: false } }),
+        from,
+        1,
+      ),
+    ).toBe("unheld");
+    expect(
+      commGraphStep(
+        held(kept, { wholeSnapshot: { isWhole: true, isComplete: true } }),
+        from,
+        1,
+      ),
+    ).toEqual({ to: at(EVENTS[2]) });
+  });
+
+  it("waits at the last message until the snapshot reaches the end", () => {
+    const from = at(EVENTS[2]);
+    expect(
+      commGraphStep(
+        held(EVENTS, { wholeSnapshot: { isWhole: false, isComplete: false } }),
+        from,
+        1,
+      ),
+    ).toBe("unheld");
+    expect(
+      commGraphStep(
+        held(EVENTS, { wholeSnapshot: { isWhole: true, isComplete: false } }),
+        from,
+        1,
+      ),
+    ).toEqual({ to: null });
   });
 
   it("does not move past an end with more messages", () => {

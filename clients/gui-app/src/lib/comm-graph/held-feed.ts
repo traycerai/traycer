@@ -52,6 +52,11 @@ export interface CommGraphHeldFeed {
   readonly older: "end" | "more";
   /** Whether `events` ends at the newest message, or newer ones exist. */
   readonly newer: "end" | "more";
+  /** Arrival-order reads may still be filling a gap in the capture-time list. */
+  readonly wholeSnapshot?: {
+    readonly isComplete: boolean;
+    readonly isWhole: boolean;
+  };
   readonly state: CommGraphHeldState;
   /** Whether a position was ever `ready`. Before that nothing here is complete. */
   readonly opened: boolean;

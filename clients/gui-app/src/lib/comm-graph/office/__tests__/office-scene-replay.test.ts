@@ -79,7 +79,6 @@ function sceneInput(
   const agents = overrides.agents;
   const statusById =
     overrides.statusById ?? new Map<string, OfficeAgentStatus>();
-  const recordedAgents = overrides.recordedAgents ?? agents;
   return {
     statusById,
     partition: shownOfficePopulation({
@@ -93,13 +92,11 @@ function sceneInput(
     pulseKey: null,
     stepMs: 800,
     cursorMs: null,
-    cursorEventId: null,
     clockMs: 0,
     playing: false,
     reducedMotion: false,
     feedSettled: false,
     ...overrides,
-    recordedAgents,
   };
 }
 

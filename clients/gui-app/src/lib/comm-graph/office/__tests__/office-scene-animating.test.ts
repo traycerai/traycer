@@ -67,7 +67,6 @@ function input(overrides: Partial<OfficeSceneInput>): OfficeSceneInput {
   // nobody working in it.
   const statusById =
     overrides.statusById ?? new Map<string, OfficeAgentStatus>();
-  const recordedAgents = overrides.recordedAgents ?? agents;
   return {
     agents,
     visibleAgentIds: BOTH,
@@ -82,14 +81,12 @@ function input(overrides: Partial<OfficeSceneInput>): OfficeSceneInput {
     pulseKey: null,
     stepMs: 800,
     cursorMs: null,
-    cursorEventId: null,
     clockMs: 0,
     openRequestsByReceiver: new Map(),
     playing: false,
     reducedMotion: false,
     feedSettled: false,
     ...overrides,
-    recordedAgents,
   };
 }
 

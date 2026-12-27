@@ -6,6 +6,7 @@ import {
   missionControlOwesPlan,
   planMissionControl,
   redressMissionControl,
+  spareConsoles,
 } from "@/lib/comm-graph/office/views/mission-control/mission-control-plan";
 import { MISSION_CONTROL_PAINTER } from "@/lib/comm-graph/office/views/mission-control/mission-control-painter";
 import type { OfficeView } from "@/lib/comm-graph/office/views/office-view";
@@ -18,6 +19,7 @@ export const MISSION_CONTROL_VIEW: OfficeView = {
   plan: planMissionControl,
   owesPlan: missionControlOwesPlan,
   redress: redressMissionControl,
+  spareDesks: spareConsoles,
   measure: measureMissionControl,
   painter: MISSION_CONTROL_PAINTER,
 };

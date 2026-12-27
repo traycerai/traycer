@@ -16,9 +16,9 @@
  *   pods, which `layoutOffice` reads off `parentId` directly. The partition is
  *   what the views that BUILD from teams need. The names on the doors read who
  *   is shown from it.
- * - `viewport` and `previous`, because the packing is a pure function of the
- *   agent set: the Floor re-packs from scratch every time, which is exactly
- *   what `stable: false` says about it.
+ * - `viewport`, because the packing goes by the agent set. Of the floor before
+ *   it, it keeps only the size: the Floor seats everybody anew every time,
+ *   which is exactly what `stable: false` says about it.
  */
 import {
   layoutOffice,
@@ -38,4 +38,7 @@ export const redressFloor: OfficeView["redress"] = (layout, facts) =>
   );
 
 export const planFloor: OfficePlanFn = (input) =>
-  redressFloor(layoutOffice(input.agents), input);
+  redressFloor(
+    layoutOffice(input.agents, input.previous ?? input.draft),
+    input,
+  );

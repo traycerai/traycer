@@ -33,9 +33,12 @@ describe("floorPainter.seatProps: a desk with nobody at it", () => {
         }),
         occupancy: new Map(),
         needsCapacity: [],
+        placesHad: new Map(),
+        atWork: new Set(),
         activityById: new Map(),
         viewport: { width: 1280, height: 700 },
         previous: null,
+        draft: null,
       });
       const desk = layout.desks.get("a");
       if (desk === undefined) throw new Error("expected a desk");

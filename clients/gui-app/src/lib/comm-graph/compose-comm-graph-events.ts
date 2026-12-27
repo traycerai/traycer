@@ -61,11 +61,6 @@ export interface EnvironmentArmGraph {
    * True with no arm to read.
    */
   readonly historySettled: boolean;
-  /**
-   * Which arms the task reads is not known yet, or no longer: a new connection
-   * to the pool and a sign-in that lapsed take their events away until it is.
-   */
-  readonly pending: boolean;
 }
 
 /**

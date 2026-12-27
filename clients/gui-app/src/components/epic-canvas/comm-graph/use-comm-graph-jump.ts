@@ -155,7 +155,8 @@ export function useCommGraphJump(
       place: ChatTranscriptJumpTarget | null,
     ): void => {
       const state = session?.store.getState();
-      const ownerUserId = chatRow(state?.chats.byId ?? {}, agent.id)?.userId ?? null;
+      const ownerUserId =
+        chatRow(state?.chats.byId ?? {}, agent.id)?.userId ?? null;
       const address = {
         taskId: epicId,
         chatId: agent.id,

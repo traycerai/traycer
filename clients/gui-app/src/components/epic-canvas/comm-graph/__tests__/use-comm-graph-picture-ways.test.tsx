@@ -85,7 +85,10 @@ import {
   type CommGraphCloudSubscriptionHandlers,
 } from "@/lib/comm-graph/comm-graph-cloud-subscription";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
-import { personComputer, relaysThrough } from "@/lib/comm-graph/__tests__/listed-computers";
+import {
+  personComputer,
+  relaysThrough,
+} from "@/lib/comm-graph/__tests__/listed-computers";
 import {
   aggregateCommGraphNodeEdges,
   commGraphForeignEndAmong,

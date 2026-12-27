@@ -19,6 +19,10 @@
  */
 import type { GuiHarnessId } from "@traycer/protocol/persistence/epic/foundation";
 import type { OfficePopulation } from "@/lib/comm-graph/office/office-population";
+import type {
+  OfficeDeskLoans,
+  OfficeSpareDesks,
+} from "@/lib/comm-graph/office/office-spare-desks";
 import {
   TOWERS_VIEW,
   BUILDING_VIEW,
@@ -62,6 +66,12 @@ export interface OfficeFacts {
   readonly partition: OfficePopulation;
   /** Edge counts over the displayed graph. Only City's heights read it. */
   readonly activityById: ReadonlyMap<string, number>;
+  /**
+   * The canvas in CSS pixels. A shape decision reads the aspect ONCE and
+   * freezes it, because a plan that re-read it would re-shape the office every
+   * time the window changed size. How many desks stand empty follows the window.
+   */
+  readonly viewport: OfficeSize;
 }
 
 /**
@@ -75,16 +85,26 @@ export interface OfficePlanInput extends OfficeFacts {
    * FOR - the plan may move it, but it may not give it to somebody else.
    */
   readonly occupancy: ReadonlyMap<string, string>;
+  /**
+   * `seatId` to those whose last desk or cubby it was, the best claim first. It is
+   * the first one's again who has a use for it: before anybody who is new, and
+   * before anybody who was only given it to come to. Whoever is not there yields
+   * to somebody who is, and stays there.
+   */
+  readonly placesHad: ReadonlyMap<string, ReadonlyArray<string>>;
+  /** Whoever is there and at work, whom the desk they had is left free for. */
+  readonly atWork: ReadonlySet<string>;
   /** Agents the book could not seat; this plan has to make room for them. */
   readonly needsCapacity: ReadonlyArray<string>;
-  /**
-   * The canvas in CSS pixels at plan time. A shape decision reads the aspect
-   * ONCE and freezes it; a plan that re-read it would re-shape the office
-   * every time the window changed size.
-   */
-  readonly viewport: OfficeSize;
   /** Exactly one layout back, never a chain. */
   readonly previous: OfficeLayout | null;
+  /**
+   * What was drawn while the first messages were still on their way, for the
+   * plan that replaces it. Nobody keeps a seat from it, but the office is as
+   * wide, has as many desks, beds and chairs, and stands on every computer that
+   * it did. `null` for every other plan.
+   */
+  readonly draft: OfficeLayout | null;
 }
 
 export type OfficePlanFn = (input: OfficePlanInput) => OfficeLayout;
@@ -144,6 +164,11 @@ export interface OfficeDeskState {
    * Floor, whose rooms ARE the teams, does not.
    */
   readonly accentId: string | null;
+  /**
+   * An empty desk that says so in words, for the others of its row as well;
+   * absent means it does not.
+   */
+  readonly saysReserve?: boolean;
 }
 
 /**
@@ -244,17 +269,35 @@ export interface OfficeView {
   readonly plan: OfficePlanFn;
   /**
    * Whether this layout still has somebody where the facts no longer put them,
-   * so that a plan is owed although nobody arrived. `null` for a view that
-   * waits for an arrival, because its plan moves everybody.
+   * so that a plan is owed although nobody arrived. `comingTo` is the seat of
+   * each who is there and has not been at it yet: one that a team who is there has
+   * by now is not theirs. `null` for a view that waits for an arrival, because its
+   * plan moves everybody.
    */
   readonly owesPlan:
-    | ((layout: OfficeLayout, facts: OfficeFacts) => boolean)
+    | ((
+        layout: OfficeLayout,
+        facts: OfficeFacts,
+        comingTo: ReadonlyMap<string, OfficeSeat>,
+      ) => boolean)
     | null;
   /**
    * The same layout brought up to date with the facts, moving nobody and no
    * tile; the very layout it was given when it already says them.
    */
   readonly redress: (layout: OfficeLayout, facts: OfficeFacts) => OfficeLayout;
+  /**
+   * The desks to draw with nobody at them: as many as an office opened now would
+   * have to spare for whoever is here, however large this one has grown.
+   * `null` for a view whose plan gives every desk to somebody.
+   */
+  readonly spareDesks:
+    | ((
+        layout: OfficeLayout,
+        facts: OfficeFacts,
+        loans: OfficeDeskLoans,
+      ) => OfficeSpareDesks)
+    | null;
   readonly measure: OfficeMeasureFn;
   readonly painter: OfficePainter;
 }
@@ -280,6 +323,7 @@ export const OFFICE_VIEWS: Readonly<Record<OfficeViewId, OfficeView>> = {
     plan: planFloor,
     owesPlan: null,
     redress: redressFloor,
+    spareDesks: null,
     measure: measureFloor,
     painter: floorPainter,
   },

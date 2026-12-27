@@ -69,7 +69,10 @@ export function CommGraphNotice(props: CommGraphNoticeProps) {
   const asked = useCommGraphCursor(epicId);
   // A feed that is `ready` for another position has yet to load this one.
   const isBehind = held.state === "ready" && !commGraphIsShown(held, asked);
-  const text = noticeText(isBehind ? "loading" : held.state, asked);
+  const text = noticeText(
+    isBehind ? "loading" : held.state,
+    held.wholeSnapshot === undefined ? asked : null,
+  );
   return (
     // The region stays mounted, so a screen reader hears the line change.
     <div

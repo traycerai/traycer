@@ -10,7 +10,8 @@ import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostCommunicationGraphCloudFeedEvent } from "@traycer/protocol/host/epic/communication-graph";
 import { useCommGraphComposition } from "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot";
-import { useCommGraphTransport } from "@/components/epic-canvas/comm-graph/use-comm-graph-transport";
+import { useCommGraphHeldFeed } from "@/components/epic-canvas/comm-graph/use-comm-graph-held-feed";
+import { useCommGraphPictureRows } from "@/components/epic-canvas/comm-graph/use-comm-graph-timeline";
 import {
   PoolArmClient,
   armEvent,
@@ -228,21 +229,14 @@ function openApp(mountFirst: boolean) {
   const publish = (rendered: Partial<typeof latest>) =>
     Object.assign(latest, rendered);
   function Graph() {
-    const { snapshot, isComplete, isWhole } = useCommGraphComposition(
-      EPIC,
-      ["origin-a"],
-      null,
-    );
-    const { events } = snapshot;
-    const { position } = useCommGraphTransport(EPIC, {
-      events,
-      isComplete,
-      isWhole,
-    });
+    const { isWhole } = useCommGraphComposition(EPIC, ["origin-a"], null);
+    const held = useCommGraphHeldFeed(EPIC, ["origin-a"], null);
+    const { asOfEvents } = useCommGraphPictureRows(held);
     const { arms, pending, unread } = useEnvironmentArmGraphFeeds(EPIC);
     publish({
-      positionId: position?.eventId,
-      eventIds: events.map((event) => event.eventId),
+      positionId:
+        held.position === null ? undefined : asOfEvents.at(-1)?.eventId,
+      eventIds: held.events.map((event) => event.eventId),
       pending,
       unread,
       isWhole,

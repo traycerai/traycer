@@ -53,6 +53,7 @@ import {
   commGraphRowsAround,
   commGraphUpperBoundIndex,
   type CommGraphTimeCursor,
+  type CommGraphRowsAround,
 } from "@/lib/comm-graph/comm-graph-timeline";
 import {
   compareCommGraphSortKeys,
@@ -344,7 +345,7 @@ export function commGraphEventAtFraction(
  */
 export type CommGraphHeldRows = Pick<
   CommGraphHeldFeed,
-  "events" | "older" | "newer" | "opened"
+  "events" | "older" | "newer" | "opened" | "wholeSnapshot"
 >;
 
 /** A move of the play position to a message's place, or to live. */
@@ -371,7 +372,10 @@ export function commGraphMoveToFraction(
 ): CommGraphMove | null {
   const event = commGraphEventAtFraction(rows.events, track, fraction);
   if (event === null) return null;
-  return rows.opened && rows.newer === "end" && fraction >= 1
+  return rows.opened &&
+    rows.newer === "end" &&
+    rows.wholeSnapshot?.isWhole !== false &&
+    fraction >= 1
     ? TO_LIVE
     : { to: commGraphCursorForEvent(event) };
 }
@@ -392,11 +396,15 @@ export function commGraphKnownPlace(
 
 /** Whether the task is known to have no message at all. */
 export function commGraphIsLogEmpty(
-  held: Pick<CommGraphHeldFeed, "events" | "newer" | "older" | "state">,
+  held: Pick<
+    CommGraphHeldFeed,
+    "events" | "newer" | "older" | "state" | "wholeSnapshot"
+  >,
 ): boolean {
   return (
     held.state === "ready" &&
     held.events.length === 0 &&
+    held.wholeSnapshot?.isWhole !== false &&
     held.older === "end" &&
     held.newer === "end"
   );
@@ -442,7 +450,7 @@ export function commGraphStep(
   from: CommGraphTimeCursor | null,
   step: 1 | -1,
 ): CommGraphStep {
-  const { events, newer, older, opened } = rows;
+  const { events, opened, wholeSnapshot } = rows;
   if (from === null && step === 1) return TO_LIVE;
   const place = commGraphKnownPlace(rows, from);
   if (place === COMM_GRAPH_FIRST_POSITION) return step === 1 ? "unheld" : "end";
@@ -451,6 +459,23 @@ export function commGraphStep(
     place === null
       ? { after: events.length, before: events.length }
       : commGraphRowsAround(events, place);
+  // A whole-feed stream can fill an internal gap before it catches up.
+  if (
+    wholeSnapshot?.isComplete === false &&
+    place !== null &&
+    before === after
+  ) {
+    return "unheld";
+  }
+  return stepWithinHistory(rows, { before, after }, step);
+}
+
+/** Steps once the snapshot has settled whether the asked position is present. */
+function stepWithinHistory(
+  { events, older, newer, wholeSnapshot }: CommGraphHeldRows,
+  { before, after }: CommGraphRowsAround,
+  step: 1 | -1,
+): CommGraphStep {
   // Between the held messages and a place beyond them, others can be missing.
   if (newer === "more" && before === events.length) return "unheld";
   if (older === "more" && after === 0) return "unheld";
@@ -459,7 +484,9 @@ export function commGraphStep(
   if (index < events.length) {
     return { to: commGraphCursorForEvent(events[index]) };
   }
-  return newer === "end" ? TO_LIVE : "unheld";
+  return newer === "end" && wholeSnapshot?.isWhole !== false
+    ? TO_LIVE
+    : "unheld";
 }
 
 /**

@@ -40,7 +40,13 @@ import {
   type OfficeTilePos,
   type OfficeTileRect,
 } from "@/lib/comm-graph/office/office-types";
-import type { OfficeHostPopulation } from "@/lib/comm-graph/office/office-population";
+import { officeSeatClaims } from "@/lib/comm-graph/office/views/seat-claims";
+import { officeGroupOf } from "@/lib/comm-graph/office/office-room-plates";
+import {
+  officeHostsNow,
+  type OfficeHostPopulation,
+  type OfficePopulation,
+} from "@/lib/comm-graph/office/office-population";
 import {
   ARCHIVE_SIGN_WIDTH_TILES,
   civicCapacityFor,
@@ -99,6 +105,14 @@ import type {
   OfficePlanInput,
   OfficeView,
 } from "@/lib/comm-graph/office/views/office-view";
+import {
+  chooseSpareDesks,
+  desksToHave,
+  type OfficeDeskLoans,
+  type OfficeDeskNeed,
+  type OfficeDeskNeeds,
+  type OfficeSpareDesks,
+} from "@/lib/comm-graph/office/office-spare-desks";
 
 /** A lot: the building's tile, and the doorway under it. */
 const LOT_ROWS = 2;
@@ -357,7 +371,7 @@ function cityCivicCapacity(district: PlacedDistrict): {
   readonly beds: number;
   readonly chairs: number;
 } {
-  return civicCapacityFor(cityDistrictAgents(district.work));
+  return civicCapacityFor(district.frozen.residents);
 }
 
 /**
@@ -544,13 +558,26 @@ function needsFor(host: OfficeHostPopulation): ReadonlyArray<CityBlockNeed> {
   return needs;
 }
 
-function districtWork(input: OfficePlanInput): ReadonlyArray<CityDistrictWork> {
-  const work: CityDistrictWork[] = input.partition.hosts.map((host) => ({
+function workFor(host: OfficeHostPopulation): CityDistrictWork {
+  return {
     hostKey: isoHostKey(host.hostId),
     hostId: host.hostId,
     hqAgentId: host.hqAgentId,
     needs: needsFor(host),
-  }));
+  };
+}
+
+/** The districts to build: one for each computer, and any that already stands. */
+function districtWork(
+  hosts: ReadonlyArray<OfficeHostPopulation>,
+  standing: ReadonlyArray<CityFrozenDistrict>,
+): ReadonlyArray<CityDistrictWork> {
+  const work = hosts.map(workFor);
+  const peopled = new Set(work.map((district) => district.hostKey));
+  for (const { hostId, hostKey } of standing) {
+    if (peopled.has(hostKey)) continue;
+    work.push({ hostKey, hostId, hqAgentId: null, needs: [] });
+  }
   if (work.length === 0) {
     work.push({
       hostKey: isoHostKey(null),
@@ -635,6 +662,8 @@ interface PlaceDistrictArgs {
   readonly work: CityDistrictWork;
   /** What the last plan froze about this district, or `null` for a new one. */
   readonly known: CityFrozenDistrict | null;
+  /** The district it had in the draft, which it is at least as wide as. */
+  readonly drafted: CityFrozenDistrict | null;
   readonly knownBlocks: ReadonlyArray<CityFrozenBlock>;
   readonly districtIndex: number;
   /** Where a district with nothing frozen starts: right of the last one. */
@@ -642,8 +671,10 @@ interface PlaceDistrictArgs {
 }
 
 function placeDistrict(args: PlaceDistrictArgs): PlacedDistrict {
-  const { work, known, knownBlocks, districtIndex } = args;
-  const widthBudget = known?.widthBudget ?? widthBudgetFor(work);
+  const { work, drafted, known, knownBlocks, districtIndex } = args;
+  const widthBudget =
+    known?.widthBudget ??
+    Math.max(widthBudgetFor(work), drafted?.widthBudget ?? 0);
   const col = known?.col ?? args.fallbackCol;
   const originCol = col + ISO_DISTRICT_RING;
   const placed = new Map<string, CityPlacedBlock>();
@@ -731,6 +762,10 @@ function placeDistrict(args: PlaceDistrictArgs): PlacedDistrict {
       col,
       widthBudget,
       cursor: packed.cursor,
+      residents: Math.max(
+        (known ?? drafted)?.residents ?? 0,
+        cityDistrictAgents(work),
+      ),
     },
     blocks: [...placed.values()],
     work,
@@ -738,14 +773,14 @@ function placeDistrict(args: PlaceDistrictArgs): PlacedDistrict {
   };
 }
 
-/** Where an arrival goes when every block in its district is full. */
+/** A block of more lots, for a district that has too few. */
 function annexFor(
   district: PlacedDistrict,
-  count: number,
+  lots: number,
   index: number,
 ): { readonly block: CityPlacedBlock; readonly cursor: IsoShelfCursor } {
   const widthBudget = district.frozen.widthBudget;
-  const grid = lotGridFor(count, TEAM_RESERVE_LOTS, widthBudget);
+  const grid = lotGridFor(lots, 0, widthBudget);
   const packed = isoShelfPack(
     [
       {
@@ -885,6 +920,24 @@ function skylineOf(
   return { storeysBySeatId, spireSeatIds };
 }
 
+function districtsByHost(
+  districts: ReadonlyArray<CityFrozenDistrict>,
+): ReadonlyMap<string, CityFrozenDistrict> {
+  return new Map(districts.map((district) => [district.hostKey, district]));
+}
+
+function blocksByHost(
+  blocks: ReadonlyArray<CityFrozenBlock>,
+): ReadonlyMap<string, ReadonlyArray<CityFrozenBlock>> {
+  const byHost = new Map<string, CityFrozenBlock[]>();
+  for (const block of blocks) {
+    const bucket = byHost.get(block.hostKey);
+    if (bucket === undefined) byHost.set(block.hostKey, [block]);
+    else bucket.push(block);
+  }
+  return byHost;
+}
+
 /**
  * The whole packing: districts, lots, who is in which, and how tall each
  * building stands. `plan` dresses this; `measure` reads its size and stops.
@@ -897,28 +950,27 @@ function skylineOf(
 function placeAllDistricts(
   input: OfficePlanInput,
   previous: CityFrozen | null,
+  draft: CityFrozen | null,
 ): ReadonlyArray<PlacedDistrict> {
-  const knownByHost = new Map<string, CityFrozenDistrict>(
-    (previous?.districts ?? []).map((district) => [district.hostKey, district]),
-  );
-  const knownBlocks = new Map<string, CityFrozenBlock[]>();
-  for (const block of previous?.blocks ?? []) {
-    const bucket = knownBlocks.get(block.hostKey);
-    if (bucket === undefined) knownBlocks.set(block.hostKey, [block]);
-    else bucket.push(block);
-  }
+  const before = previous?.districts ?? [];
+  const drafted = (draft?.districts ?? []).filter((one) => one.residents > 0);
+  const knownByHost = districtsByHost(before);
+  const draftedByHost = districtsByHost(drafted);
+  const knownBlocks = blocksByHost(previous?.blocks ?? []);
   // A district whose band is not frozen yet opens to the right of every band
   // that is, which is what lets a NEW host appear without moving an old one.
-  let fallbackCol = 0;
-  for (const district of previous?.districts ?? []) {
-    fallbackCol = Math.max(fallbackCol, rightEdgeOf(district));
-  }
+  let fallbackCol = Math.max(0, ...before.map(rightEdgeOf));
   const districts: PlacedDistrict[] = [];
-  for (const [districtIndex, work] of districtWork(input).entries()) {
+  const works = districtWork(
+    input.partition.hosts,
+    previous === null ? drafted : before,
+  );
+  for (const [districtIndex, work] of works.entries()) {
     const known = knownByHost.get(work.hostKey) ?? null;
     const district = placeDistrict({
       work,
       known,
+      drafted: draftedByHost.get(work.hostKey) ?? null,
       knownBlocks: knownBlocks.get(work.hostKey) ?? [],
       districtIndex,
       fallbackCol,
@@ -940,10 +992,26 @@ function rightEdgeOf(district: CityFrozenDistrict): number {
 }
 
 /**
- * Seats the book has already spoken for, and the lots the last plan froze.
+ * The team a block is for while it is there, or `null` for a block that is
+ * anybody's: one of no team, or one whose team is not there now.
+ */
+function teamHolding(
+  partition: OfficePopulation,
+  { hostKey, kind, ownerAgentId }: CityFrozenBlock,
+): string | null {
+  if (kind !== "team" || ownerAgentId === null) return null;
+  const team = partition.teamOf(ownerAgentId);
+  if (team?.teamId !== ownerAgentId) return null;
+  return isoHostKey(team.hostId) === hostKey ? ownerAgentId : null;
+}
+
+/**
+ * The lots people were last at, the ones the book has already spoken for, and the
+ * ones the last plan froze, each as long as its agent is on that computer.
  *
- * The one move is the corner office: an HQ block's lot is for its HQ alone, and
- * an HQ takes no other.
+ * An HQ block's lot is for its HQ alone, and an HQ takes no other. Nobody comes to
+ * a lot in the block of another team that is there: only whoever has been at one and
+ * still has it stays.
  */
 function honourExistingSeats(
   input: OfficePlanInput,
@@ -951,33 +1019,43 @@ function honourExistingSeats(
   previous: CityFrozen | null,
   ledger: LotLedger,
 ): void {
-  const present = new Set(input.agents.map((agent) => agent.id));
-  /** Every lot there is, with the HQ it is the corner office of. */
-  const cornerOf = new Map<string, string | null>();
-  for (const block of districts.flatMap((district) => district.blocks)) {
-    for (const seatId of lotSeatIds(block)) {
-      cornerOf.set(seatId, block.kind === "hq" ? block.ownerAgentId : null);
-    }
-  }
+  const { partition } = input;
+  const blockOf = new Map(
+    districts
+      .flatMap((district) => district.blocks)
+      .flatMap((block) =>
+        lotSeatIds(block).map((seatId) => [seatId, block] as const),
+      ),
+  );
   const claim = (agentId: string, seatId: string): void => {
-    if (!present.has(agentId) || !cornerOf.has(seatId)) return;
-    const isHq = input.partition.classOf(agentId) === "hq";
-    if (cornerOf.get(seatId) !== (isHq ? agentId : null)) return;
-    ledger.take(agentId, seatId);
+    const member = partition.members.get(agentId);
+    const block = blockOf.get(seatId);
+    if (member === undefined || block?.hostId !== member.hostId) return;
+    const hqOfLot = block.kind === "hq" ? block.ownerAgentId : null;
+    const hq = member.agentClass === "hq" ? agentId : null;
+    if (hqOfLot !== hq) return;
+    const team = teamHolding(partition, block);
+    const stays =
+      previous?.seatIdByAgentId.get(agentId) === seatId &&
+      input.placesHad.get(seatId)?.includes(agentId) === true;
+    if (team === null || team === officeGroupOf(partition, agentId) || stays) {
+      ledger.take(agentId, seatId);
+    }
   };
-  for (const [seatId, agentId] of input.occupancy) claim(agentId, seatId);
+  for (const [seatId, agentId] of officeSeatClaims(input)) {
+    claim(agentId, seatId);
+  }
   for (const [agentId, seatId] of previous?.seatIdByAgentId ?? []) {
     claim(agentId, seatId);
   }
 }
 
-/** The first free lot anywhere in this district, in block order. */
-function anyFreeLotIn(
-  district: PlacedDistrict,
+/** The first free lot in any of these blocks, in their order. */
+function firstFreeLotIn(
+  blocks: ReadonlyArray<CityPlacedBlock>,
   ledger: LotLedger,
 ): string | null {
-  for (const block of district.blocks) {
-    if (block.capacity === 0 || block.kind === "hq") continue;
+  for (const block of blocks) {
     const spare = ledger.firstFree(block);
     if (spare !== null) return spare;
   }
@@ -987,14 +1065,15 @@ function anyFreeLotIn(
 /**
  * Everyone still standing, after the frozen lots have been handed back.
  *
- * An arrival tries its own team's block first, then anywhere in its district,
- * and is only reported as unseated when the district is genuinely full.
+ * An arrival tries its own block first, then the blocks of no team, and then those
+ * of the teams that are away. Who finds none is reported as unseated.
  */
 function seatArrivals(
   input: OfficePlanInput,
   districts: ReadonlyArray<PlacedDistrict>,
   ledger: LotLedger,
 ): ReadonlyMap<string, ReadonlyArray<string>> {
+  const { partition } = input;
   const unseatedByHost = new Map<string, string[]>();
   const noted = new Set<string>();
   const noteUnseated = (hostKey: string, agentId: string): void => {
@@ -1009,13 +1088,20 @@ function seatArrivals(
     const byBlockId = new Map(
       district.blocks.map((block) => [block.blockId, block]),
     );
+    const ofNoTeam = district.blocks.filter((block) => block.kind === "solos");
+    const ofTeamsAway = district.blocks.filter(
+      (block) =>
+        block.kind === "team" && teamHolding(partition, block) === null,
+    );
     for (const need of district.work.needs) {
       const own = byBlockId.get(`${district.frozen.hostKey}/${need.localId}`);
       for (const agentId of need.memberAgentIds) {
         if (!present.has(agentId) || ledger.hasSeat(agentId)) continue;
         const mine = own === undefined ? null : ledger.firstFree(own);
         if (mine !== null && ledger.take(agentId, mine)) continue;
-        const spare = anyFreeLotIn(district, ledger);
+        const spare =
+          firstFreeLotIn(ofNoTeam, ledger) ??
+          firstFreeLotIn(ofTeamsAway, ledger);
         if (spare !== null && ledger.take(agentId, spare)) continue;
         noteUnseated(district.frozen.hostKey, agentId);
       }
@@ -1030,20 +1116,70 @@ function seatArrivals(
   return unseatedByHost;
 }
 
-/** An annex per district that still has people standing, appended at the end. */
-function growForOverflow(
+/** What each district of a city opened now for these people has, HQs aside. */
+function lotNeeds(hosts: ReadonlyArray<OfficeHostPopulation>): OfficeDeskNeeds {
+  return new Map(
+    hosts.map((host): [string | null, OfficeDeskNeed] => {
+      const work = workFor(host);
+      const widthBudget = widthBudgetFor(work);
+      const lots = work.needs
+        .filter((need) => need.kind !== "hq")
+        .map((need) => {
+          const members = need.memberAgentIds.length;
+          const grid = lotGridFor(members, need.reserve, widthBudget);
+          return grid.perRow * grid.lotRows;
+        });
+      const desks = lots.reduce((sum, count) => sum + count, 0);
+      // A lot to spare is a dark building, and says nothing in words.
+      return [host.hostId, { desks, spareRows: 0 }];
+    }),
+  );
+}
+
+function lotsIn(blocks: ReadonlyArray<CityFrozenBlock>): number {
+  return blocks.reduce((sum, block) => sum + block.capacity, 0);
+}
+
+/**
+ * How many lots a district is short of: of the ones for anybody, and of all it
+ * had in the draft. The corner office of a head who has gone since is one of
+ * those, and becomes a lot for anybody.
+ */
+function lotsMissing(
+  { blocks, frozen }: PlacedDistrict,
+  toHave: ReadonlyMap<string | null, number>,
+  draft: CityFrozen | null,
+): number {
+  const forAnybody = lotsIn(blocks.filter((block) => block.kind !== "hq"));
+  const drafted = lotsIn(
+    (draft?.blocks ?? []).filter((block) => block.hostKey === frozen.hostKey),
+  );
+  return Math.max(
+    (toHave.get(frozen.hostId) ?? 0) - forAnybody,
+    drafted - lotsIn(blocks),
+  );
+}
+
+/**
+ * An annex, appended at the end, for each district with fewer lots than it has to
+ * have, or with none that whoever is still standing may take. They get theirs in
+ * it, and it has as many to spare as any block of solos.
+ */
+function growDistricts(
   districts: ReadonlyArray<PlacedDistrict>,
   unseatedByHost: ReadonlyMap<string, ReadonlyArray<string>>,
+  missingFrom: (district: PlacedDistrict) => number,
   ledger: LotLedger,
 ): ReadonlyArray<PlacedDistrict> {
-  if (unseatedByHost.size === 0) return districts;
   return districts.map((district) => {
     const mine = unseatedByHost.get(district.frozen.hostKey) ?? [];
-    if (mine.length === 0) return district;
+    const standing = mine.length > 0 ? mine.length + SOLO_CHUNK_RESERVE : 0;
+    const missing = Math.max(missingFrom(district), standing);
+    if (missing <= 0) return district;
     const annexIndex = district.blocks.filter((block) =>
       block.blockId.includes("/annex/"),
     ).length;
-    const annex = annexFor(district, mine.length, annexIndex);
+    const annex = annexFor(district, missing, annexIndex);
     for (const agentId of mine) {
       const seatId = ledger.firstFree(annex.block);
       if (seatId === null) break;
@@ -1078,12 +1214,15 @@ function extentOf(districts: ReadonlyArray<PlacedDistrict>): {
 
 function packCity(input: OfficePlanInput): CityPack {
   const previous = readCityFrozen(input.previous);
-  const placed = placeAllDistricts(input, previous);
+  const draft = readCityFrozen(input.draft);
+  const placed = placeAllDistricts(input, previous, draft);
   const ledger = new LotLedger();
   honourExistingSeats(input, placed, previous, ledger);
-  const districts = growForOverflow(
+  const toHave = desksToHave(input.partition, lotNeeds);
+  const districts = growDistricts(
     placed,
     seatArrivals(input, placed, ledger),
+    (district) => lotsMissing(district, toHave, draft),
     ledger,
   );
   const skyline = skylineOf(
@@ -1557,16 +1696,34 @@ function letterCity(
       frozen.blocks.map((block) => [block.blockId, block.ownerAgentId]),
     ),
     soloRoomName: () => "Solo lots",
-    platesSolos: false,
+    soloPlate: null,
   });
 }
 
-/** Whether a district's HQ now belongs in its corner office. */
-function cityOwesPlan(layout: OfficeLayout, facts: OfficeFacts): boolean {
-  return facts.partition.hosts.some(
+/**
+ * Whether a district's HQ now belongs in its corner office, or somebody would come
+ * to a lot in the block of another team.
+ */
+function cityOwesPlan(
+  layout: OfficeLayout,
+  { partition }: OfficeFacts,
+  comingTo: ReadonlyMap<string, OfficeSeat>,
+): boolean {
+  const hqStandsElsewhere = partition.hosts.some(
     ({ hqAgentId }) =>
       hqAgentId !== null && layout.desks.get(hqAgentId)?.manager !== true,
   );
+  if (hqStandsElsewhere) return true;
+  const teamAt = new Map(
+    readCityFrozen(layout)?.blocks.map((block) => [
+      block.blockId,
+      teamHolding(partition, block),
+    ]),
+  );
+  return [...comingTo].some(([agentId, { roomId }]) => {
+    const team = teamAt.get(roomId ?? "") ?? null;
+    return team !== null && team !== officeGroupOf(partition, agentId);
+  });
 }
 
 /**
@@ -1610,6 +1767,25 @@ function redressCity(layout: OfficeLayout, facts: OfficeFacts): OfficeLayout {
   return { ...lettered, seats, desks, frozen: { ...frozen, ...skyline } };
 }
 
+/** The lots to spare. An HQ's lot is for its HQ alone and never stands empty. */
+function spareLots(
+  layout: OfficeLayout,
+  facts: OfficeFacts,
+  loans: OfficeDeskLoans,
+): OfficeSpareDesks {
+  const { partition } = facts;
+  return chooseSpareDesks(layout, partition, {
+    desks: [...layout.seats.values()].filter(
+      (seat) => seat.civicRoomId === null && !seat.manager,
+    ),
+    loans,
+    needs: lotNeeds(officeHostsNow(partition)),
+    buildingOf: (desk) => desk.hostId,
+    isBeside: (desk, peopled) => peopled.has(desk.roomId),
+    middleOf: (desk) => desk.deskTile.col,
+  });
+}
+
 export function measureCity(input: OfficePlanInput): OfficeSize {
   const pack = packCity(input);
   return {
@@ -1629,6 +1805,7 @@ export const CITY_VIEW: OfficeView = {
   plan: planCity,
   owesPlan: cityOwesPlan,
   redress: redressCity,
+  spareDesks: spareLots,
   measure: measureCity,
   painter: ISO_PAINTER,
 };
