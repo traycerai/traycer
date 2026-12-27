@@ -5401,7 +5401,7 @@ min`): "The judge didn't finish in time, so it's asking you instead."
   is for, and the editor is headed "Agent selection guide". The native-subagent distinction
   stays in the shared guide output and the host prompt; it is not a second page
   description. The host prompt also describes the existing
-  `traycer_list_harness_models` → `traycer_create_agent` (explicit `harnessId`
+  `traycer_list_harness_models` → `traycer_create_worker` (explicit `harnessId`
   and `model`) → `traycer_send_message` path for routing to a Traycer child.
   A full-height CodeMirror Markdown source editor provides syntax
   highlighting and line numbers, including for Mermaid and wireframe fences.
