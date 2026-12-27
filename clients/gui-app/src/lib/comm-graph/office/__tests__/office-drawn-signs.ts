@@ -65,7 +65,14 @@ interface PlateReading {
   readonly rest: string;
 }
 
-/** A plate taken apart. The canvas cuts a plate's text to its longest length. */
+/** The canvas cuts a plate's text to its longest length. */
+function cutToPlate(text: string): string {
+  return text.length <= OFFICE_SIGN_PLATE_MAX_CHARS
+    ? text
+    : `${text.slice(0, OFFICE_SIGN_PLATE_MAX_CHARS - 1)}…`;
+}
+
+/** A plate taken apart: only what follows a separator is no part of the name. */
 export function readPlate(
   office: DrawnOffice,
   { sign, text }: OfficeSignToDraw,
@@ -74,15 +81,15 @@ export function readPlate(
   const names =
     owner === null
       ? SOLO_NAMES
-      : [nameOf(office, owner), ...officePlateRungs(nameOf(office, owner))];
-  const said =
-    text.length <= OFFICE_SIGN_PLATE_MAX_CHARS
-      ? text
-      : `${text.slice(0, OFFICE_SIGN_PLATE_MAX_CHARS - 1)}…`;
+      : [
+          cutToPlate(nameOf(office, owner)),
+          ...officePlateRungs(nameOf(office, owner)),
+        ];
+  const said = cutToPlate(text);
   const name =
-    names.find((one) => said === one || said.startsWith(`${one} `)) ?? null;
+    names.find((one) => said === one || said.startsWith(`${one} · `)) ?? null;
   const rest = name === null ? said : said.slice(name.length);
-  return { name, rest: rest.replace(/^ (?:· )?/, "") };
+  return { name, rest: rest.replace(/^ · /, "") };
 }
 
 /** The number on a sign, or `null` for one that only names. */

@@ -2994,15 +2994,11 @@ describe("officeSignsToDraw - a plate over one desk counts who sits there", () =
   it.each([
     { zoom: 0.5, reads: undefined },
     { zoom: 0.7, reads: "2" },
-    { zoom: deskFits("AK 2") - 0.01, reads: "2" },
-    { zoom: deskFits("AK 2"), reads: "AK 2" },
-    { zoom: deskFits("AK · 2") - 0.01, reads: "AK 2" },
+    { zoom: deskFits("AK · 2") - 0.01, reads: "2" },
     { zoom: deskFits("AK · 2"), reads: "AK · 2" },
-    { zoom: deskFits("A King 2") - 0.01, reads: "AK · 2" },
-    { zoom: deskFits("A King 2"), reads: "A King 2" },
-    { zoom: deskFits("Ada King 2") - 0.01, reads: "A King 2" },
-    { zoom: deskFits("Ada King 2"), reads: "Ada King 2" },
-    { zoom: deskFits("Ada King · 2") - 0.01, reads: "Ada King 2" },
+    { zoom: deskFits("A King · 2") - 0.01, reads: "AK · 2" },
+    { zoom: deskFits("A King · 2"), reads: "A King · 2" },
+    { zoom: deskFits("Ada King · 2") - 0.01, reads: "A King · 2" },
     { zoom: deskFits("Ada King · 2"), reads: "Ada King · 2" },
   ])(
     "reads $reads for a team of two at zoom $zoom: the count beside the longest name that fits",
@@ -3013,9 +3009,7 @@ describe("officeSignsToDraw - a plate over one desk counts who sits there", () =
 
   it.each([
     { zoom: 0.7, reads: "2" },
-    { zoom: deskFits("BP 2"), reads: "BP 2" },
     { zoom: deskFits("BP · 2"), reads: "BP · 2" },
-    { zoom: deskFits("Bullpen 2"), reads: "Bullpen 2" },
     { zoom: deskFits("Bullpen · 2"), reads: "Bullpen · 2" },
   ])(
     "reads $reads for two solos at zoom $zoom, from the office band on",
@@ -3052,7 +3046,6 @@ describe("officeSignsToDraw - a plate over one desk counts who sits there", () =
 
   it.each([
     { zoom: 0.7, seated: ["a"], reads: "1/2" },
-    { zoom: 1.4, seated: ["a"], reads: "A 1/2" },
     { zoom: 2, seated: ["a"], reads: "A · 1/2" },
     { zoom: 2, seated: ["a", "a1"], reads: "A · 2" },
   ])(
@@ -3063,7 +3056,7 @@ describe("officeSignsToDraw - a plate over one desk counts who sits there", () =
   );
 
   it.each([
-    { seated: ["m0", "m1"], shown: ["m0", "m2"], reads: "Ada King 1/2" },
+    { seated: ["m0", "m1"], shown: ["m0", "m2"], reads: "A King · 1/2" },
     { seated: ["m0", "m1"], shown: ["m0", "m1"], reads: "Ada King · 2" },
   ])(
     "counts $reads of four people, two of them at the desk, when only $shown are shown",

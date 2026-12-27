@@ -1160,6 +1160,12 @@ describe.each(OFFICE_VIEW_IDS)(
     const [one, other] = [1, 2].map((index) =>
       agent(`member-${index}`, lead.id, 300 + index),
     );
+    const beforeTheirHead = [
+      { ...agent("squad", HQ.id, 20), name: "Wide Team 2 Squad" },
+      agent("alone-1", HQ.id, 21),
+      agent("squad-1", "squad", 22),
+      agent("alone-2", HQ.id, 23),
+    ];
 
     it.each([
       {
@@ -1175,6 +1181,10 @@ describe.each(OFFICE_VIEW_IDS)(
           [first, lead, one, other],
           [first, onHost("second", lead), one, other],
         ],
+      },
+      {
+        title: "over a team with a number in its name",
+        steps: [beforeTheirHead, [HQ, ...beforeTheirHead]],
       },
     ])("are all lettered $title", ({ steps }) => {
       const { office } = travel(

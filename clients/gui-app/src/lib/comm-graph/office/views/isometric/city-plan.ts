@@ -1696,7 +1696,7 @@ function letterCity(
       frozen.blocks.map((block) => [block.blockId, block.ownerAgentId]),
     ),
     soloRoomName: () => "Solo lots",
-    platesSolos: false,
+    soloPlate: null,
   });
 }
 

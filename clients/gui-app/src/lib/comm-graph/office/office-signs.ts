@@ -306,13 +306,14 @@ function plateCount(seated: number, total: number): string {
 
 /**
  * The readings of a plate that counts: the count goes with the longest name
- * there is room for, and stands alone where there is none.
+ * there is room for, and stands alone where there is none. The separator never
+ * goes: a name can have a number of its own, and "Team 2" would name a team.
  */
 function countedRungs(
   names: ReadonlyArray<string>,
   count: string,
 ): ReadonlyArray<string> {
-  return names.flatMap((name) => [`${name} · ${count}`, `${name} ${count}`]);
+  return names.map((name) => `${name} · ${count}`);
 }
 
 interface FitRequest {

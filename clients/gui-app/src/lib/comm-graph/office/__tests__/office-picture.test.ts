@@ -1427,30 +1427,38 @@ describe("Campus view: two groups in one room", () => {
       // At the solo's own desk, clear of the room's title.
       ["plate", "Bullpen · 1", null, 16, 15, 2],
     ]);
+    // The hover card tells whose room somebody is in.
+    expect(scene.whereabouts("z")).toBe("a");
+    expect(scene.whereabouts("c")).toBe("a");
   });
 });
 
 describe("Campus view: a cabin of solos", () => {
-  function cabinNames(
-    steps: ReadonlyArray<ReadonlyArray<OfficeAgentInput>>,
-  ): ReadonlyArray<string> {
-    const { scene } = shownInTurn("campus", steps);
-    return layoutOf(scene).rooms.map((room) => room.name);
+  /** The names of the rooms, and what the plates of the solos say. */
+  function cabins(steps: ReadonlyArray<ReadonlyArray<OfficeAgentInput>>) {
+    const { rooms, signs } = layoutOf(shownInTurn("campus", steps).scene);
+    return {
+      names: rooms.map((room) => room.name),
+      plates: signs.flatMap(({ kind, ownerAgentId, text }) =>
+        kind === "plate" && ownerAgentId === null ? [text] : [],
+      ),
+    };
   }
 
   it.each([
-    { count: 1, name: "Bullpen · 1" },
-    { count: 10, name: "Bullpen · 10" },
-    { count: 120, name: "Bullpen 120" },
-  ])("is named with all of its $count solos", ({ count, name }) => {
-    const names = cabinNames([[HQ, ...solos("s", count, 100)]]);
+    { count: 1, name: "Bullpen · 1", plate: "Bullpen · 1" },
+    { count: 10, name: "Bullpen · 10", plate: "Bullpen · 10" },
+    { count: 120, name: "Bullpen · 120", plate: "BP · 120" },
+  ])("is named with all of its $count solos", ({ count, name, plate }) => {
+    const { names, plates } = cabins([[HQ, ...solos("s", count, 100)]]);
 
     expect(names).toContain(name);
-    expect(name.length).toBeLessThanOrEqual(OFFICE_SIGN_PLATE_MAX_CHARS);
+    expect(plates).toEqual([plate]);
+    expect(plate.length).toBeLessThanOrEqual(OFFICE_SIGN_PLATE_MAX_CHARS);
   });
 
   it("is named for no number once its solos have gone", () => {
-    expect(cabinNames([[HQ, ...solos("s", 2, 100)], [HQ]])).toContain(
+    expect(cabins([[HQ, ...solos("s", 2, 100)], [HQ]]).names).toContain(
       "Bullpen",
     );
   });

@@ -1142,14 +1142,17 @@ function shellsOf(before: OfficeLayout | null): CampusFrozen["shells"] {
   return isCampusFrozen(before?.frozen) ? before.frozen.shells : new Map();
 }
 
-/**
- * A bullpen and how many are in it, within the length a plate is cut to: cut, a
- * number reads as another one.
- */
 function bullpenName(solos: number): string {
-  if (solos === 0) return "Bullpen";
-  const full = `Bullpen · ${solos}`;
-  return full.length <= OFFICE_SIGN_PLATE_MAX_CHARS ? full : `Bullpen ${solos}`;
+  return solos === 0 ? "Bullpen" : `Bullpen · ${solos}`;
+}
+
+/**
+ * A bullpen's name within the length a plate is cut to: cut, a number reads as
+ * another one.
+ */
+function bullpenPlate(solos: number): string {
+  const name = bullpenName(solos);
+  return name.length <= OFFICE_SIGN_PLATE_MAX_CHARS ? name : `BP · ${solos}`;
 }
 
 /** Names every cabin after whoever is in it now. */
@@ -1159,7 +1162,7 @@ function letterCampus(layout: OfficeLayout, facts: OfficeFacts): OfficeLayout {
   return isoLetterRooms(layout, facts, {
     plannedFor: frozen.plannedFor,
     soloRoomName: bullpenName,
-    platesSolos: true,
+    soloPlate: bullpenPlate,
   });
 }
 

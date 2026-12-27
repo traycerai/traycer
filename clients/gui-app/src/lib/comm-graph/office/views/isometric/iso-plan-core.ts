@@ -123,8 +123,8 @@ export interface IsoRoomNaming {
   readonly plannedFor: ReadonlyMap<string, OfficeGroupId>;
   /** A room of this many solos, or of nobody. */
   readonly soloRoomName: (solos: number) => string;
-  /** Whether the solos have a plate, as a team has. */
-  readonly platesSolos: boolean;
+  /** The plate of this many solos, or `null` where they have none. */
+  readonly soloPlate: ((solos: number) => string) | null;
 }
 
 /**
@@ -152,21 +152,23 @@ export function isoLetterRooms(
     })),
     facts.partition,
   );
-  const textOf = ({ agentIds, group }: OfficePlate): string =>
-    group === null
-      ? naming.soloRoomName(agentIds.length)
-      : (names.get(group) ?? "Team");
+  const teamName = (group: string): string => names.get(group) ?? "Team";
+  const roomName = (title: OfficePlate | undefined): string =>
+    title === undefined || title.group === null
+      ? naming.soloRoomName(title?.agentIds.length ?? 0)
+      : teamName(title.group);
   const rooms: OfficeRoom[] = [];
   const signs: OfficeSign[] = [];
   for (const room of layout.rooms) {
     const roomPlates = plates.get(room.rootAgentId) ?? [];
     const title = roomPlates.at(0);
-    rooms.push({
-      ...room,
-      name: title === undefined ? naming.soloRoomName(0) : textOf(title),
-    });
+    rooms.push({ ...room, name: roomName(title) });
     for (const plate of roomPlates) {
-      if (plate.group === null && !naming.platesSolos) continue;
+      const text =
+        plate.group === null
+          ? naming.soloPlate?.(plate.agentIds.length)
+          : teamName(plate.group);
+      if (text === undefined) continue;
       const own = (desksByRoom.get(room.rootAgentId) ?? []).filter(
         ({ agentId }) =>
           officeShownGroupOf(facts.partition, agentId) === plate.group,
@@ -175,7 +177,7 @@ export function isoLetterRooms(
         kind: "plate",
         tile: plate === title ? room.signTile : own[0].chairTile,
         widthTiles: ISO_SIGN_WIDTH_TILES,
-        text: textOf(plate),
+        text,
         ownerAgentId: plate.group,
         hostId: own[0].hostId,
         // A plate names a group. `agentIds` belongs to the BOARDS that summarise

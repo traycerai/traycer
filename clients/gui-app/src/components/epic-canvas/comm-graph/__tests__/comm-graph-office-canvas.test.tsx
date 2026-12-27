@@ -6379,9 +6379,9 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
     });
 
     it("paints a count that fits as wide as its text", () => {
-      const [plate] = platesSaying("A 2");
+      const [plate] = platesSaying("2");
 
-      expect(plate.boxWidth).toBeCloseTo(widthOf("A 2"));
+      expect(plate.boxWidth).toBeCloseTo(widthOf("2"));
     });
 
     it("sets no limit on the letters of a plate that only names", () => {
