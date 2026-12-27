@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { GitBranch } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -35,6 +35,7 @@ import {
   Fields,
   GivenLine,
   ModeField,
+  RefusalLine,
 } from "./add-skill-parts";
 import { ChoiceSelect } from "./choice-select";
 import { headerCheckboxState } from "./header-checkbox-state";
@@ -325,10 +326,17 @@ export function FollowedRepositoryView(props: {
   readonly environment: SkillsPickEnvironment;
   /** The same as the environment follows it. */
   readonly followed: SkillRepository;
+  /** What came of the press on Follow that leads here; null where none did. */
+  readonly refusal: AddRefusal | null;
   readonly onChangeSource: () => void;
   readonly onClose: () => void;
 }): ReactNode {
-  const { found, environment, followed } = props;
+  const { found, environment, followed, refusal } = props;
+  const close = useRef<HTMLButtonElement>(null);
+  // Follow, which had the keyboard, is gone.
+  useEffect(() => {
+    if (refusal !== null) close.current?.focus();
+  }, [refusal]);
   const described = new Map(
     foundSkills(found, []).map(({ name, description }) => [name, description]),
   );
@@ -361,8 +369,10 @@ export function FollowedRepositoryView(props: {
           </ul>
         </SkillsList>
       </div>
+      <RefusalLine words={refusal?.words ?? null} />
       <DialogFooter ref={keepNoticesAbove}>
         <Button
+          ref={close}
           type="button"
           variant="outline"
           size="default-touch"

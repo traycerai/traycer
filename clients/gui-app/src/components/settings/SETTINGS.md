@@ -1547,10 +1547,10 @@ on while it saves, so that it keeps the keyboard.
 Every write of the page goes through `lib/skill-store/skill-write.ts`. One whose
 answer is lost can be made all the same, or be made yet, so it is never told as a
 failure. The list is read once: what it shows without doubt to be so is told as a
-success, and anything else as a change that may have been made. Adding, editing,
-approving, declining and going back to an older version are always the second,
-since the list tells neither whose text a skill has nor which change was decided
-on.
+success, and anything else as a change that may have been made. That is on and
+off, the mode, who gets it, a deleted skill's restore and the settings. All other
+writes are always the second: what the list shows of them can be somebody else's
+doing at the same time.
 
 Each provider keeps its MCP tab. On Personal or a team it switches the
 configuration's servers for that provider (an MCP server's `offFor`) and lists,

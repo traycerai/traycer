@@ -288,58 +288,123 @@ describe("AD13: a member importing", () => {
   );
 });
 
-describe("AD13: an import from a tag or a commit, where new skills start Self-evolving", () => {
-  it.each([
+describe("AD13: what a member's import from a tag or a commit asks", () => {
+  it.each<{
+    readonly who: string;
+    readonly reviewer: boolean;
+    readonly what: string;
+    readonly source: typeof PINNED_SCAN_SOURCE | typeof BRANCH_SCAN_SOURCE;
+    readonly newSkillsMode: "self_evolving" | "supervised";
+    readonly everyone: boolean;
+    readonly words: RegExp;
+    readonly line: string | null;
+    readonly status: "waiting" | "live";
+    readonly notice: string;
+  }>([
     {
       who: "a member",
       reviewer: false,
-      from: "a tag or a commit",
+      what: "from a tag, for the team",
       source: PINNED_SCAN_SOURCE,
-      words: /^Ask to add 1$/,
-      line: onceApproved("them"),
+      newSkillsMode: "self_evolving",
+      everyone: false,
+      words: /^Import 1$/,
+      line: null,
+      status: "live",
+      notice: "Added 1 skill.",
     },
     {
       who: "a member",
       reviewer: false,
-      from: "a branch",
+      what: "from a tag, for everyone's Personal too",
+      source: PINNED_SCAN_SOURCE,
+      newSkillsMode: "self_evolving",
+      everyone: true,
+      words: /^Ask to add 1$/,
+      line: onceApproved("them"),
+      status: "waiting",
+      notice: "Sent for approval",
+    },
+    {
+      who: "a member",
+      reviewer: false,
+      what: "from a tag, for the team, where new skills start Supervised",
+      source: PINNED_SCAN_SOURCE,
+      newSkillsMode: "supervised",
+      everyone: false,
+      words: /^Ask to add 1$/,
+      line: onceApproved("them"),
+      status: "waiting",
+      notice: "Sent for approval",
+    },
+    {
+      who: "a member",
+      reviewer: false,
+      what: "from a branch, for the team",
       source: BRANCH_SCAN_SOURCE,
+      newSkillsMode: "self_evolving",
+      everyone: false,
       words: /^Import 1$/,
       line: null,
+      status: "live",
+      notice: "Added 1 skill.",
     },
     {
       who: "an admin",
       reviewer: true,
-      from: "a tag or a commit",
+      what: "from a tag, for the team",
       source: PINNED_SCAN_SOURCE,
+      newSkillsMode: "self_evolving",
+      everyone: false,
       words: /^Import 1$/,
       line: null,
+      status: "live",
+      notice: "Added 1 skill.",
     },
-  ])(
-    "has $who importing from $from press $words",
-    async ({ reviewer, source, words, line }) => {
-      const shell = new SkillStoreShell();
-      shell.reviewer = reviewer;
-      shell.newSkillsMode = "self_evolving";
-      shell.onRepositoryScan = () =>
-        answered({
-          outcome: "ok",
-          source,
-          truncated: false,
-          mayPropose: true,
-          skills: [scanned("deploy", {})],
-        });
-      mountSkillsPage(shell, "team", reviewer ? "admin" : "editor");
-      const user = userEvent.setup();
-      const dialog = await openAddSkillDialog(user);
-      await submitRepoInput(user, dialog, "acme/skills");
-      await user.click(
-        await within(dialog).findByRole("checkbox", { name: "deploy" }),
-      );
+  ])("has $who importing $what press $words, and sends it", async (row) => {
+    const shell = new SkillStoreShell();
+    shell.reviewer = row.reviewer;
+    shell.newSkillsMode = row.newSkillsMode;
+    shell.places = PLACES;
+    shell.onRepositoryScan = () =>
+      answered({
+        outcome: "ok",
+        source: row.source,
+        truncated: false,
+        mayPropose: true,
+        skills: [scanned("deploy", {})],
+      });
+    shell.onRepositoryImport = () =>
+      answered({
+        outcome: "imported",
+        skills: [
+          {
+            skillId: "deploy",
+            name: "deploy",
+            version: "deploy-v1",
+            status: row.status,
+          },
+        ],
+        skipped: [],
+      });
+    mountSkillsPage(shell, "team", row.reviewer ? "admin" : "editor");
+    const user = userEvent.setup();
+    const dialog = await openAddSkillDialog(user);
+    await submitRepoInput(user, dialog, "acme/skills");
+    await user.click(
+      await within(dialog).findByRole("checkbox", { name: "deploy" }),
+    );
+    if (row.everyone) await pickEveryone(user, dialog, "Who gets them");
 
-      expect(within(dialog).queryByText(/approve/)?.textContent ?? null).toBe(
-        line,
-      );
-      expect(within(dialog).getByRole("button", { name: words })).toBeTruthy();
-    },
-  );
+    expect(within(dialog).queryByText(/approve/)?.textContent ?? null).toBe(
+      row.line,
+    );
+    expect(
+      within(dialog).getByRole("button", { name: row.words }),
+    ).toBeTruthy();
+    await user.click(importButton(dialog));
+
+    expect(await findNotice(row.notice)).toBeTruthy();
+    expect(shell.callsTo("repository/import")).toHaveLength(1);
+  });
 });
