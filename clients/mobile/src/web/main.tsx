@@ -18,6 +18,7 @@ import {
   NativeSettings,
 } from "capacitor-native-settings";
 import {
+  APP_FONT_WAIT_LIMIT_MS,
   DESKTOP_RETENTION_PROFILE,
   MOBILE_RETENTION_PROFILE,
   TraycerApp,
@@ -29,6 +30,7 @@ import {
   setMobileAppPlatform,
   setPhoneLayoutOnly,
   setRetentionProfile,
+  waitForAppFonts,
 } from "@traycer-clients/gui-app";
 import {
   type RemoteHostFetcher,
@@ -527,6 +529,8 @@ async function mount(input: {
           memory: devHostRegistryMemory,
         });
   await stylesheet;
+  // After the stylesheet: it is what declares the font's faces.
+  await waitForAppFonts(document.fonts, APP_FONT_WAIT_LIMIT_MS);
   const container = document.getElementById("root");
   if (container === null) {
     throw new Error("#root element not found in index.html");
