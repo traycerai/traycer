@@ -254,6 +254,81 @@ async function pressWhereDrawn(page: Page, control: Locator): Promise<void> {
   await page.mouse.click(at.x, at.y);
 }
 
+test("is on the skill's row once its window closes, though a save put the row far above", async ({
+  page,
+}) => {
+  await page.goto(`${fixture("skill-review-keyboard")}?many`);
+  const pane = page.locator("[data-settings-panel-pane]");
+  await expect(
+    page.getByRole("button", { name: "alpha", exact: true }),
+  ).toBeVisible();
+  await pane.evaluate((element) => {
+    element.scrollTop = 5000;
+  });
+  await nextFrames(page, 10);
+  const name = await pane.evaluate((element) => {
+    const onScreen = [...element.querySelectorAll("[data-row-key]")].filter(
+      (row) => {
+        const { top, bottom } = row.getBoundingClientRect();
+        return top >= 0 && bottom <= window.innerHeight;
+      },
+    );
+    return onScreen[Math.floor(onScreen.length / 2)]?.textContent ?? "";
+  });
+  expect(name).toMatch(/^filler-\d+$/);
+  const opener = page.getByRole("button", { name, exact: true });
+  await press(page, opener);
+  const dialog = page.getByRole("dialog", { name });
+  const mode = dialog.getByRole("combobox", { name: "Mode" });
+
+  await mode.click();
+  await page.getByRole("option", { name: /^Frozen/ }).click();
+  await expect(mode).toContainText("Frozen");
+  // The list is read again, with the row first.
+  await nextFrames(page, 20);
+  await page.keyboard.press("Escape");
+
+  await expect(dialog).toHaveCount(0);
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          `${document.activeElement?.getAttribute("role") ?? ""} ${document.activeElement?.textContent ?? ""}`,
+      ),
+    )
+    .toContain(name);
+  await expect(opener).toBeFocused();
+});
+
+test('goes round to Apply, or to Cancel while Apply is off, on Shift+Tab from the choices of "Who gets it", which stays open', async ({
+  page,
+}) => {
+  await press(page, await openAppliesTo(page));
+  const panel = page.getByRole("dialog", { name: PICKER_NAME });
+  const apply = panel.getByRole("button", { name: "Apply" });
+  await choiceOf(panel, "environment").focus();
+
+  await page.keyboard.press("Shift+Tab");
+
+  await expect(apply).toBeFocused();
+  // Only some, with nothing ticked yet, leaves nothing to apply.
+  await tick(page, choiceOf(panel, "only"));
+  await expect(apply).toBeDisabled();
+  await choiceOf(panel, "only").focus();
+
+  await page.keyboard.press("Shift+Tab");
+
+  await expect(panel.getByRole("button", { name: "Cancel" })).toBeFocused();
+  const bot = panel.getByRole("checkbox", { name: "Release bot" });
+  await tick(page, bot);
+  await choiceOf(panel, "only").focus();
+
+  await page.keyboard.press("Shift+Tab");
+
+  await expect(apply).toBeFocused();
+  await expect(bot).toBeChecked();
+});
+
 test("goes from the search to Cancel while its answer is on its way, past the rows of the search before", async ({
   page,
 }) => {

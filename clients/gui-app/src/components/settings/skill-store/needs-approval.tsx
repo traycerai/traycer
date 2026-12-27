@@ -458,9 +458,9 @@ function useSettling(input: {
   };
   const onDecline = (): void => {
     if (busy) return;
-    if (partitionWaitingRows(chosen).competing.length === 0)
-      send(declineTargetsFor(chosen));
-    else setConfirmState({ kind: "decline", snapshotRows: chosen });
+    if (confirmWarranted("decline", chosen))
+      setConfirmState({ kind: "decline", snapshotRows: chosen });
+    else send(declineTargetsFor(chosen));
   };
   return {
     chosen,

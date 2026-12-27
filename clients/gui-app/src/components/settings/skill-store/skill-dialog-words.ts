@@ -716,6 +716,19 @@ function madeWhere({ kind, name }: WaitingChange["environment"]): string {
   return kind === "team" ? `in ${name}` : `in ${possessive(name)} Personal`;
 }
 
+/** Of several to decline, those that count already where they were made: a line for each place. */
+export function takenBackLines(
+  counting: readonly WaitingChange[],
+): readonly string[] {
+  const places = counting.map(({ environment }) => madeWhere(environment));
+  return [...new Set(places)].map((where) => {
+    const count = places.filter((place) => place === where).length;
+    return count === 1
+      ? `1 of these already counts ${where}. Declining takes it back there.`
+      : `${String(count)} of these already count ${where}. Declining takes them back there.`;
+  });
+}
+
 /** Of a change that counts already where it was made, and waits for the other places: what declining takes back there. */
 export function declinedWhereMade(
   skill: ListedSkill,

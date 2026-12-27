@@ -728,9 +728,7 @@ describe("the stepper in a review's header", () => {
   it("steps across the double-digit boundary from 9 of 10 to 10 of 10 and back while keeping focus on Next change at the end", async () => {
     const ten = Array.from({ length: 10 }, (_, index) => {
       const id = `skill-${String(index + 1).padStart(2, "0")}`;
-      return skillWaiting(id, [
-        changeOn(id, `${id}-w`, minutesAgo(index + 1)),
-      ]);
+      return skillWaiting(id, [changeOn(id, `${id}-w`, minutesAgo(index + 1))]);
     });
     mountSkillsPage(shellOf(...ten), "team", "admin");
     const user = userEvent.setup();
