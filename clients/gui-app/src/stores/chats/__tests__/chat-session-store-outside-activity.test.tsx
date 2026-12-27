@@ -1,0 +1,1188 @@
+import {
+  outsideRow,
+  priya,
+  turn,
+  posted,
+  reply,
+  drawWorker,
+} from "@/components/courier/__tests__/courier-outside-folds-support";
+import {
+  createActivityProjection,
+  foldOutsideActivity,
+} from "@/components/courier/courier-outside-folds";
+import { evictTranscriptWindowToBudget } from "@/stores/chats/transcript-window";
+import { TRANSCRIPT_RANGE_MAX_BYTES } from "@traycer/protocol/persistence/chat-transcript/read-range";
+import { activityReplyReads } from "@/stores/chats/activity-reply-reads";
+import { MAX_HISTORY_READ_ROWS } from "@/stores/chats/transcript-window";
+import { act, cleanup, renderHook } from "@testing-library/react";
+import { useStore } from "zustand";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
+import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
+import {
+  createChatSessionStore,
+  HYDRATION_REQUEST_TIMEOUT_MS,
+  type ChatSessionStoreHandle,
+} from "@/stores/chats/chat-session-store";
+import { jumpLandingPlace } from "@/components/chat/chat-messages-scroll-helpers";
+import type { ViewOpening } from "@/stores/chats/opening-screen";
+import type {
+  TranscriptIndex,
+  TranscriptWindow,
+} from "@/stores/chats/transcript-window";
+import {
+  holdsFirstScreen,
+  useFirstScreenLoaded,
+} from "@/stores/chats/use-first-screen-loaded";
+import { AT_THE_NEWEST } from "./background-transcript-fixtures";
+import {
+  connect,
+  fakeStreams,
+  inIndex,
+  storeOptions,
+  streamAt,
+} from "./chat-transcript-views-harness";
+import {
+  answerLastAsk,
+  answerAsk,
+  askAt,
+  chatOf,
+  hostChat,
+  snapshotOf,
+} from "./focused-exchange-chat-fixtures";
+import {
+  CHAT_ID,
+  hostAnswer,
+  hostSkeleton,
+  userMessage,
+} from "./held-records-host-fixture";
+import { emitOpeningText } from "./opening-text-frames";
+
+const handles: ChatSessionStoreHandle[] = [];
+const current = CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+
+afterEach(() => {
+  cleanup();
+  for (const handle of handles.splice(0)) handle.dispose();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+function postedPair() {
+  return [
+    outsideRow(priya("u-0", 0)),
+    outsideRow(priya("u-1", 1)),
+    ...[2, 3].map((i) =>
+      turn("t-" + String(i), i, [
+        posted("post", i, "u-" + String(i - 2)),
+        reply("send", i, null),
+      ]),
+    ),
+  ];
+}
+
+function coldChat(
+  index: TranscriptIndex,
+  kind: "agent" | "bot",
+  minor: number,
+  mixed: readonly number[] | number | "posts" | null,
+) {
+  const session = fakeStreams(true, minor);
+  const handle = createChatSessionStore({
+    ...storeOptions(session),
+    transcriptViews: {
+      opensIn: index,
+      streamClientFactory: fakeStreams(true, minor).factory,
+    },
+  });
+  handles.push(handle);
+  const stream = streamAt(session, 0);
+  connect(stream);
+  const size = typeof mixed === "number" ? mixed + 21 : 80;
+  const base =
+    mixed === "posts"
+      ? hostChat(
+          [
+            ...postedPair(),
+            ...Array.from({ length: size - 4 }, (_, i) =>
+              userMessage("u-" + String(i + 4), i + 4),
+            ),
+          ],
+          () => false,
+        )
+      : chatOf(size, () => false);
+  const entries = base.entries.map((entry, ordinal): RowSkeletonEntry => {
+    if (minor < current || mixed === null || mixed === "posts") return entry;
+    if (
+      typeof mixed === "number"
+        ? ordinal > 0 && ordinal <= mixed
+        : mixed.includes(ordinal)
+    )
+      return { ...entry, outside: { kind: "mixed", outsideOnly: true } };
+    if (ordinal % 2 === 1)
+      return { ...entry, outside: { kind: "work", outsideOnly: true } };
+    return {
+      ...entry,
+      outside: {
+        kind: "arrival",
+        provider: "slack",
+        placeId: "eng",
+        name: "#eng",
+        conversation: entry.rowId,
+        messageId: entry.rowId,
+        category: "message",
+        count: 1,
+        replyable: true,
+        activity: "ended",
+      },
+    };
+  });
+  const chat = { ...base, entries };
+  const frame = snapshotOf(chat, entries.length);
+  const full = {
+    ...frame,
+    snapshot: { ...frame.snapshot, chatKind: kind, chatRole: { kind } },
+  };
+  const snapshot = inIndex(index, full);
+  const { callbacks } = stream;
+  const chunk = (fromOrdinal: number, toOrdinal: number) =>
+    callbacks.onSkeletonChunk(
+      hostSkeleton(chat, 1, { fromOrdinal, toOrdinal }),
+    );
+  const draw = (opening: ViewOpening) =>
+    renderHook(() =>
+      useFirstScreenLoaded(handle.store, {
+        index,
+        opening,
+        standing: "current",
+        replaces: false,
+        firstPresentation: true,
+      }),
+    ).result;
+  return {
+    draw,
+    openingTail: () =>
+      emitOpeningText(
+        callbacks,
+        inIndex(index, snapshotOf(chat, size - 20)),
+        [],
+      ),
+    ordinaryPrefix: (count: number) => {
+      entries.splice(0, count, ...base.entries.slice(0, count));
+    },
+    reviseBody: (ordinal: number) => {
+      entries[ordinal] = { ...entries[ordinal], bodyDigest: "different" };
+    },
+    append: () => {
+      const longer = chatOf(81, () => false);
+      const tail = snapshotOf(longer, 60);
+      callbacks.onWindowedSnapshot(
+        inIndex(index, {
+          ...tail,
+          snapshot: {
+            ...tail.snapshot,
+            chatKind: kind,
+            chatRole: { kind },
+            transcriptEpoch: 2,
+            indexRevision: 2,
+            indexSuffix: {
+              base: { epoch: 1, indexRevision: 1 },
+              indexRevision: 2,
+              fromOrdinal: 80,
+              entries: longer.entries.slice(80),
+            },
+          },
+        }),
+      );
+    },
+    prime: (
+      fromOrdinal: number,
+      served: "inline" | "full" | "mismatch" | "partial" | undefined,
+    ) => {
+      const openingRows =
+        served &&
+        [29, 51].map((at) => ({
+          fromOrdinal: at,
+          rowIds: [
+            served === "mismatch" && at === 29 ? "stale" : entries[at].rowId,
+          ],
+          messages: snapshotOf(chat, at).snapshot.tail.messages.slice(0, 1),
+          events: [],
+        }));
+      const tail = snapshotOf(chat, size - 20);
+      callbacks.onWindowedSnapshot(
+        inIndex(served === "full" ? "detailed" : index, {
+          ...full,
+          snapshot: {
+            ...full.snapshot,
+            ...tail.snapshot,
+            chatKind: kind,
+            chatRole: { kind },
+            openingRows:
+              served === "partial" ? openingRows?.slice(1) : openingRows,
+            indexRevision: null,
+            indexSuffix: {
+              base: null,
+              indexRevision: 1,
+              fromOrdinal,
+              entries: entries.slice(fromOrdinal),
+            },
+          },
+        }),
+      );
+    },
+    refused: () => {
+      const request = askAt(stream, -1);
+      callbacks.onRange(
+        hostAnswer(
+          chatOf(size, () => false),
+          request,
+          request.epoch - 1,
+        ),
+      );
+    },
+    shortAnswer: () => {
+      const request = askAt(stream, -1);
+      const reply = hostAnswer(
+        chat,
+        { ...request, maxBytes: 1 },
+        request.epoch,
+      );
+      expect(reply.range.truncatedAtOrdinal).toBe(request.fromOrdinal + 1);
+      callbacks.onRange(reply);
+    },
+    unavailable: () => {
+      const request = askAt(stream, -1);
+      const reply = hostAnswer(chat, request, request.epoch);
+      callbacks.onRange({
+        ...reply,
+        range: {
+          ...reply.range,
+          messages: [],
+          incompleteRowIds: reply.range.rowIds,
+        },
+      });
+    },
+    answer: (at: number) => answerAsk(stream, chat, askAt(stream, at)),
+    disconnect: (status: "closed" | "reconnecting") =>
+      callbacks.onConnectionStatus(status, null, null, null),
+    chunk,
+    live: () => callbacks.onWindowedSnapshot(snapshot),
+    full: () => callbacks.onWindowedSnapshot(full),
+    reconnect: () => {
+      callbacks.onConnectionStatus("reconnecting", null, null, null);
+      connect(stream);
+      callbacks.onWindowedSnapshot(snapshot);
+    },
+    open: () => emitOpeningText(callbacks, snapshot, []),
+    store: handle.store,
+    state: handle.store.getState,
+    serve: () => answerLastAsk(stream, chat),
+    asked: () =>
+      stream.ranges.map(({ fromOrdinal, toOrdinal }) => [
+        fromOrdinal,
+        toOrdinal,
+      ]),
+  };
+}
+
+it.each([
+  { index: "focused", kind: "bot" },
+  { index: "detailed", kind: "agent" },
+] satisfies { index: TranscriptIndex; kind: "bot" | "agent" }[])(
+  "opens a bodyless $kind tail in $index without reading through the line",
+  ({ index, kind }) => {
+    const chat = coldChat(index, kind, current, []);
+    chat.live();
+    const loaded = chat.draw(AT_THE_NEWEST);
+    act(() => chat.chunk(0, 40));
+    expect(loaded.current).toBe(false);
+    expect(chat.asked()).toEqual([]);
+    act(() => chat.chunk(40, 80));
+    expect(loaded.current).toBe(true);
+    expect(chat.asked()).toEqual([]);
+    expect(chat.state().readOlderFocusedRows(1024 * 1024, false)).toBe("done");
+
+    const release = chat.state().holdTranscriptOrdinal(55);
+    expect(chat.asked()).toEqual([[55, 55]]);
+    release();
+  },
+);
+
+it("reads just the mixed rows before showing a worker's first screen", () => {
+  const chat = coldChat("detailed", "agent", current, [22, 75]);
+  chat.live();
+  chat.chunk(0, 80);
+  const loaded = chat.draw(AT_THE_NEWEST);
+  expect(loaded.current).toBe(false);
+  expect(chat.asked()).toEqual([[22, 22]]);
+  act(chat.serve);
+  expect(chat.asked()).toEqual([
+    [22, 22],
+    [75, 75],
+  ]);
+  act(chat.serve);
+  expect(loaded.current).toBe(true);
+});
+
+it("reads a mixed opening row before paint and adopts it through a live restream", () => {
+  const chat = coldChat("focused", "bot", current, [51]);
+  chat.open();
+  const loaded = chat.draw(AT_THE_NEWEST);
+  act(() => chat.chunk(0, 40));
+  expect(chat.asked()).toEqual([]);
+  act(() => chat.chunk(40, 80));
+  expect(chat.asked()).toEqual([[51, 51]]);
+  act(chat.serve);
+  expect(loaded.current).toBe(false);
+  const opening = chat.state().openingTranscript;
+  if (!opening) throw new Error("Expected the opening transcript");
+  expect(
+    holdsFirstScreen(
+      { snapshotLoaded: true, transcriptWindow: opening.transcriptWindow },
+      "focused",
+      AT_THE_NEWEST,
+    ),
+  ).toBe(true);
+  act(chat.live);
+  act(() => chat.chunk(0, 80));
+  expect(loaded.current).toBe(true);
+  expect(chat.state().openingTranscript).toBeNull();
+  expect(chat.state().messages.map((message) => message.messageId)).toEqual([
+    "u-51",
+  ]);
+  expect(chat.asked()).toEqual([[51, 51]]);
+});
+
+it("lets the live index finish a snapshot that overtakes the opening chunks", () => {
+  const chat = coldChat("focused", "bot", current, []);
+  chat.open();
+  chat.chunk(0, 40);
+  chat.live();
+  chat.chunk(0, 80);
+  expect(chat.state().snapshotLoaded).toBe(true);
+  expect(chat.state().transcriptWindow.skeletonComplete).toBe(true);
+  expect(chat.asked()).toEqual([]);
+});
+
+it("keeps the immediate tail read for the previous protocol and a bot's Detailed view", () => {
+  const legacy = coldChat("focused", "bot", current - 1, []);
+  legacy.live();
+  expect(legacy.asked()).toEqual([[60, 79]]);
+  const chat = coldChat("detailed", "bot", current, []);
+  chat.live();
+  expect(chat.asked()).toEqual([[60, 79]]);
+});
+
+it("keeps the full index readable in Detailed after a folded Focused opening", () => {
+  const chat = coldChat("focused", "bot", current, []);
+  chat.full();
+  chat.chunk(0, 80);
+  expect(holdsFirstScreen(chat.state(), "focused", AT_THE_NEWEST)).toBe(true);
+  expect(chat.asked()).toEqual([]);
+  expect(holdsFirstScreen(chat.state(), "detailed", AT_THE_NEWEST)).toBe(false);
+  chat.state().reportVisibleTranscriptRange({ fromOrdinal: 4, toOrdinal: 7 });
+  expect(chat.asked()).toEqual([[4, 6]]);
+  chat.serve();
+  const release = chat.state().holdTranscriptOrdinals([11, 12]);
+  expect(chat.asked()).toEqual([
+    [4, 6],
+    [11, 12],
+  ]);
+  release();
+});
+
+it("opens at a link to an indexed arrival without asking for its neighbours", () => {
+  const chat = coldChat("focused", "bot", current, []);
+  chat.live();
+  chat.chunk(0, 80);
+  const loaded = chat.draw({
+    ...AT_THE_NEWEST,
+    savedPlace: jumpLandingPlace("u-8", "u-8"),
+  });
+  expect(chat.asked()).toEqual([[8, 8]]);
+  act(chat.serve);
+  expect(loaded.current).toBe(true);
+});
+
+it("keeps a closed tail cold through reconnect, then reads the opened conversation", () => {
+  const chat = coldChat("focused", "bot", current, []);
+  chat.live();
+  chat.chunk(0, 80);
+  chat.reconnect();
+  chat.chunk(0, 40);
+  chat.chunk(40, 80);
+  expect(chat.asked()).toEqual([]);
+  chat.state().reportVisibleTranscriptRange({
+    fromOrdinal: 38,
+    toOrdinal: 76,
+    runs: [
+      { fromOrdinal: 38, toOrdinal: 39 },
+      { fromOrdinal: 75, toOrdinal: 76 },
+    ],
+  });
+  chat.serve();
+  expect(chat.asked()).toEqual([
+    [38, 38],
+    [75, 75],
+  ]);
+});
+
+it("finishes a mixed tail even when a carried viewport only names an older conversation", () => {
+  const chat = coldChat("focused", "bot", current, [79]);
+  chat.open();
+  chat.state().reportVisibleTranscriptRange({
+    fromOrdinal: 38,
+    toOrdinal: 39,
+    runs: [{ fromOrdinal: 38, toOrdinal: 39 }],
+  });
+  chat.live();
+  chat.chunk(0, 80);
+  expect(chat.asked()).toEqual([[79, 79]]);
+  chat.serve();
+  expect(chat.state().snapshotLoaded).toBe(true);
+  expect(chat.asked()).toEqual([
+    [79, 79],
+    [38, 38],
+  ]);
+});
+
+it.each([51, 79])(
+  "adopts the outstanding mixed row %i through a live restream",
+  (ordinal) => {
+    const chat = coldChat("focused", "bot", current, [ordinal]);
+    chat.open();
+    const loaded = chat.draw(AT_THE_NEWEST);
+    act(() => chat.chunk(0, 80));
+    expect(chat.asked()).toEqual([[ordinal, ordinal]]);
+    act(chat.live);
+    act(() => chat.chunk(0, 80));
+    expect(chat.asked()).toEqual([[ordinal, ordinal]]);
+    act(chat.serve);
+    expect(loaded.current).toBe(true);
+    expect(chat.state().messages.map((message) => message.messageId)).toEqual([
+      `u-${ordinal}`,
+    ]);
+    expect(chat.asked()).toEqual([[ordinal, ordinal]]);
+  },
+);
+
+it("retries an unanswered mixed opening read after its original deadline", () => {
+  const chat = coldChat("focused", "bot", current, [51]);
+  chat.open();
+  const loaded = chat.draw(AT_THE_NEWEST);
+  act(() => chat.chunk(0, 80));
+  act(() => {
+    vi.advanceTimersByTime(100);
+  });
+  act(chat.live);
+  act(() => chat.chunk(0, 80));
+  act(() => {
+    vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS - 101);
+  });
+  expect(chat.asked()).toEqual([[51, 51]]);
+  act(() => {
+    vi.advanceTimersByTime(1);
+  });
+  expect(chat.asked()).toEqual([
+    [51, 51],
+    [51, 51],
+  ]);
+  act(chat.serve);
+  expect(loaded.current).toBe(true);
+});
+
+it.each([
+  { index: "focused", kind: "bot" },
+  { index: "detailed", kind: "agent" },
+] satisfies { index: TranscriptIndex; kind: "bot" | "agent" }[])(
+  "repeats the ordinary $kind tail read on adoption in $index",
+  ({ index, kind }) => {
+    const chat = coldChat(index, kind, current, null);
+    chat.open();
+    const loaded = chat.draw(AT_THE_NEWEST);
+    act(() => chat.chunk(0, 80));
+    expect(chat.asked()).toEqual([[60, 79]]);
+    act(chat.live);
+    act(() => chat.chunk(0, 80));
+    expect(chat.asked()).toEqual([
+      [60, 79],
+      [60, 79],
+    ]);
+    act(chat.serve);
+    expect(loaded.current).toBe(true);
+    expect(chat.asked()).toEqual([
+      [60, 79],
+      [60, 79],
+    ]);
+  },
+);
+
+it.each([
+  { index: "focused", kind: "bot" },
+  { index: "detailed", kind: "agent" },
+] satisfies { index: TranscriptIndex; kind: "bot" | "agent" }[])(
+  "publishes each ordinary $kind index chunk once without redrawing before the tail reply",
+  ({ index, kind }) => {
+    const chat = coldChat(index, kind, current, null);
+    chat.live();
+    const windowRender = vi.fn();
+    const screenRender = vi.fn();
+    renderHook(() => {
+      windowRender();
+      return useStore(chat.store, (state) => state.transcriptWindow);
+    });
+    const loaded = renderHook(() => {
+      screenRender();
+      return useFirstScreenLoaded(chat.store, {
+        index,
+        opening: AT_THE_NEWEST,
+        standing: "current",
+        replaces: false,
+        firstPresentation: true,
+      });
+    }).result;
+    for (let from = 0; from < 80; from += 10) {
+      windowRender.mockClear();
+      screenRender.mockClear();
+      act(() => chat.chunk(from, from + 10));
+      expect(windowRender).toHaveBeenCalledTimes(1);
+      expect(screenRender).not.toHaveBeenCalled();
+    }
+    expect(chat.asked()).toEqual([[60, 79]]);
+    act(chat.serve);
+    expect(loaded.current).toBe(true);
+  },
+);
+
+it("asks together for the screen above a primed line and accepts reversed answers", () => {
+  const chat = coldChat("focused", "bot", current, [29, 51]);
+  chat.prime(0, undefined);
+  const ready = chat.draw(AT_THE_NEWEST);
+  expect(chat.asked()).toEqual([
+    [51, 51],
+    [29, 29],
+  ]);
+  act(() => chat.answer(1));
+  expect(ready.current).toBe(false);
+  act(() => chat.answer(0));
+  expect(ready.current).toBe(true);
+  expect(chat.state().transcriptWindow.skeletonComplete).toBe(false);
+  act(() => chat.chunk(0, 80));
+  expect(ready.current).toBe(true);
+  expect(chat.asked()).toHaveLength(2);
+});
+it("leaves unconfirmed carried history out of a short priming suffix", () => {
+  const chat = coldChat("focused", "bot", current, [29, 51]);
+  chat.prime(50, undefined);
+  const ready = chat.draw(AT_THE_NEWEST);
+  expect(ready.current).toBe(false);
+  expect(chat.asked()).toEqual([]);
+  act(() => chat.chunk(0, 50));
+  expect(chat.asked()).toEqual([
+    [51, 51],
+    [29, 29],
+  ]);
+});
+it.each(["closed", "reconnecting", "unavailable"] as const)(
+  "ends the folded opening wait on %s",
+  (reason) => {
+    const chat = coldChat("focused", "bot", current, [51]);
+    chat.prime(0, undefined);
+    const ready = chat.draw(AT_THE_NEWEST);
+    expect(ready.current).toBe(false);
+    expect(chat.asked()).toEqual([[51, 51]]);
+    act(() => {
+      if (reason === "unavailable") chat.unavailable();
+      else chat.disconnect(reason);
+    });
+    expect(ready.current).toBe(true);
+    expect(chat.asked()).toHaveLength(1);
+  },
+);
+
+it("seats served rows on a Focused opening backed by a full index", () => {
+  const chat = coldChat("focused", "bot", current, [29, 51]);
+  chat.prime(0, "full");
+  expect(chat.state().transcriptWindow.focused).toBeNull();
+  expect(chat.draw(AT_THE_NEWEST).current).toBe(true);
+  expect(chat.asked()).toEqual([]);
+});
+
+it("reveals the served tail when the first screen read expires", () => {
+  const chat = coldChat("focused", "bot", current, [51]);
+  chat.prime(0, undefined);
+  const ready = chat.draw(AT_THE_NEWEST);
+  expect(ready.current).toBe(false);
+  act(() => {
+    vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS);
+  });
+  expect(ready.current).toBe(true);
+  expect(chat.asked()).toEqual([
+    [51, 51],
+    [51, 51],
+  ]);
+  act(() => chat.answer(1));
+  expect(chat.state().messages.some((m) => m.messageId === "u-51")).toBe(true);
+});
+
+it("asks for every isolated gap in a folded opening together", () => {
+  const chat = coldChat(
+    "focused",
+    "bot",
+    current,
+    [1, 3, 5, 7, 9, 11, 13, 15, 17],
+  );
+  chat.prime(0, undefined);
+  const ready = chat.draw(AT_THE_NEWEST);
+  expect(chat.asked()).toHaveLength(9);
+  for (let at = 8; at >= 0; at--) act(() => chat.answer(at));
+  expect(ready.current).toBe(true);
+  expect(chat.asked()).toHaveLength(9);
+  for (const [from, to] of chat.asked()) expect(from).toBe(to);
+});
+
+it("ignores superseded classes before and inside the priming suffix", () => {
+  const chat = coldChat("focused", "bot", current, [51]);
+  chat.prime(50, undefined);
+  const window = chat.state().transcriptWindow;
+  const first = window.carriedSkeleton[50];
+  const skipped = window.carriedSkeleton[51];
+  if (!first || !skipped) throw new Error("Expected the priming suffix");
+  chat.store.setState({
+    transcriptWindow: {
+      ...window,
+      skeleton: Array.from({ length: 80 }, (_, at) =>
+        at === 51
+          ? { ...skipped, focusedClass: "none" as const }
+          : { ...first, rowId: "u-" + String(at) },
+      ),
+    },
+  });
+  const ready = chat.draw(AT_THE_NEWEST);
+  expect(ready.current).toBe(false);
+  expect(chat.asked()).toEqual([]);
+  act(() => chat.chunk(0, 50));
+  expect(chat.asked()).toEqual([[51, 51]]);
+});
+
+it.each(["same", "changed", "append", "split"])(
+  "keeps matching first-screen reads when the index arrives (%s)",
+  (change) => {
+    const chat = coldChat("focused", "bot", current, [40, 51]);
+    chat.ordinaryPrefix(30);
+    chat.prime(0, undefined);
+    const ready = chat.draw(AT_THE_NEWEST);
+    const original = [
+      [51, 51],
+      [40, 40],
+      [14, 29],
+    ];
+    expect(chat.asked()).toEqual(original);
+    if (change === "changed") chat.reviseBody(40);
+    if (change === "split") act(() => chat.chunk(0, 45));
+    act(() => chat.chunk(change === "split" ? 45 : 0, 80));
+    if (change === "append") act(chat.append);
+    expect(chat.asked()).toEqual(
+      change === "changed" ? [...original, [40, 40]] : original,
+    );
+    act(() => chat.answer(2));
+    act(() => chat.answer(0));
+    act(() => chat.answer(1));
+    if (change === "changed") {
+      expect(ready.current).toBe(false);
+      act(() => chat.answer(3));
+    }
+    expect(ready.current).toBe(true);
+  },
+);
+it.each(["before", "after"])(
+  "starts both reads on opening text and answers %s adoption",
+  (order) => {
+    const chat = coldChat("focused", "bot", current, [29, 51]);
+    chat.openingTail();
+    const ready = chat.draw(AT_THE_NEWEST);
+    act(() => chat.chunk(0, 80));
+    expect(chat.asked()).toEqual([
+      [51, 51],
+      [29, 29],
+    ]);
+    if (order === "after") act(() => chat.prime(0, undefined));
+    act(() => chat.answer(1));
+    act(() => chat.answer(0));
+    if (order === "before") act(() => chat.prime(0, undefined));
+    expect(ready.current).toBe(true);
+    expect(chat.asked()).toHaveLength(2);
+  },
+);
+
+it.each(["inline", "partial", "mismatch"] as const)(
+  "seats %s first-screen bodies in a priming snapshot",
+  (served) => {
+    const chat = coldChat("focused", "bot", current, [29, 51]);
+    chat.prime(0, served);
+    const ready = chat.draw(AT_THE_NEWEST);
+    expect(chat.asked()).toEqual(served === "inline" ? [] : [[29, 29]]);
+    if (served !== "inline") {
+      expect(ready.current).toBe(false);
+      act(chat.serve);
+    }
+    expect(ready.current).toBe(true);
+    expect(chat.state().messages.map((m) => m.messageId)).toEqual(
+      expect.arrayContaining(["u-29", "u-51"]),
+    );
+    act(() => chat.chunk(0, 80));
+    expect(ready.current).toBe(true);
+    expect(chat.asked()).toHaveLength(served === "inline" ? 0 : 1);
+  },
+);
+
+it("does not carry an opening read across a new digest in the live primer", () => {
+  const chat = coldChat("focused", "bot", current, [29, 51]);
+  chat.openingTail();
+  const ready = chat.draw(AT_THE_NEWEST);
+  act(() => chat.chunk(0, 80));
+  chat.reviseBody(29);
+  act(() => chat.prime(0, undefined));
+  act(() => chat.chunk(0, 80));
+  expect(chat.asked()).toEqual([
+    [51, 51],
+    [29, 29],
+    [29, 29],
+  ]);
+  act(() => chat.answer(0));
+  act(() => chat.answer(1));
+  expect(ready.current).toBe(false);
+  act(() => chat.answer(2));
+  expect(ready.current).toBe(true);
+});
+
+it("fills a tall Focused view above a collapsed tail, leaving older rows alone", () => {
+  vi.stubGlobal("innerHeight", 1440);
+  const chat = coldChat("focused", "bot", current, []);
+  chat.ordinaryPrefix(50);
+  chat.prime(0, undefined);
+  const ready = chat.draw(AT_THE_NEWEST);
+  expect(chat.asked()).toEqual([[17, 49]]);
+  act(chat.serve);
+  expect(ready.current).toBe(true);
+});
+
+it("releases a folded opening when only the last requested body answers", () => {
+  const chat = coldChat("focused", "bot", current, [29, 51]);
+  chat.prime(0, undefined);
+  const ready = chat.draw(AT_THE_NEWEST);
+  act(() => chat.answer(1));
+  expect(ready.current).toBe(false);
+  act(() => {
+    vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS);
+  });
+  expect(ready.current).toBe(true);
+});
+
+it.each([true, false])(
+  "retires a pre-snapshot folded wait when all answered is %s",
+  (all) => {
+    const chat = coldChat("focused", "bot", current, [29, 51]);
+    chat.openingTail();
+    chat.draw(AT_THE_NEWEST);
+    act(() => chat.chunk(0, 80));
+    act(() => chat.answer(1));
+    if (all) act(() => chat.answer(0));
+    act(() => {
+      vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS);
+    });
+    const opening = chat.state().openingTranscript;
+    if (!opening) throw new Error("Expected the opening transcript");
+    expect(Boolean(opening.transcriptWindow.openingReadExpired)).toBe(!all);
+    expect(
+      holdsFirstScreen(
+        { snapshotLoaded: true, transcriptWindow: opening.transcriptWindow },
+        "focused",
+        AT_THE_NEWEST,
+      ),
+    ).toBe(true);
+  },
+);
+
+it("gives scroll reads priority and stops searching after unmount", () => {
+  const chat = coldChat("focused", "bot", current, [3, 16, 23, 31, 42, 71]);
+  chat.prime(0, undefined);
+  chat.chunk(0, 80);
+  const release = chat.state().watchActivityReplies(10, ["u-10"]);
+  expect(chat.asked()).toEqual([]);
+  vi.advanceTimersByTime(100);
+  expect(chat.asked()).toEqual([[16, 16]]);
+  expect(chat.state().transcriptReadsSettled).toBe(true);
+  const drop = chat.state().holdTranscriptOrdinal(7);
+  expect(chat.asked().at(-1)).toEqual([7, 7]);
+  release();
+  chat.answer(1);
+  drop();
+  chat.answer(0);
+  vi.advanceTimersByTime(100);
+  expect(chat.asked()).toHaveLength(2);
+  const detach = chat.state().watchActivityReplies(10, ["u-10"]);
+  vi.advanceTimersByTime(100);
+  expect(chat.asked().slice(2)).toEqual([[23, 23]]);
+  const earlier = chat.state().watchActivityReplies(0, ["u-0"]);
+  chat.answer(2);
+  vi.advanceTimersByTime(100);
+  expect(chat.asked().at(-1)).toEqual([3, 3]);
+  earlier();
+  detach();
+});
+
+it.each([2, 3])(
+  "promotes an in-flight search containing row %i on demand",
+  (at) => {
+    const chat = coldChat("focused", "bot", current, [2, 3]);
+    chat.prime(0, undefined);
+    chat.chunk(0, 80);
+    const unwatch = chat.state().watchActivityReplies(0, ["u-0"]);
+    vi.advanceTimersByTime(100);
+    const release = chat.state().holdTranscriptOrdinal(at);
+    expect(chat.asked()).toEqual([[2, 3]]);
+    expect(chat.state().transcriptReadsSettled).toBe(false);
+    chat.answer(0);
+    expect(
+      chat.state().messages.some((m) => m.messageId === "u-" + String(at)),
+    ).toBe(true);
+    expect(chat.state().transcriptReadsSettled).toBe(true);
+    expect(chat.asked()).toHaveLength(1);
+    release();
+    unwatch();
+  },
+);
+
+it("retries a lost answer search only on a fresh connection", () => {
+  const chat = coldChat("focused", "bot", current, [2, 4, 7, 11]);
+  chat.prime(0, undefined);
+  chat.chunk(0, 80);
+  const unwatch = chat.state().watchActivityReplies(0, ["u-0"]);
+  vi.advanceTimersByTime(100);
+  chat.answer(0);
+  vi.advanceTimersByTime(100);
+  expect(chat.asked()).toEqual([
+    [2, 2],
+    [4, 4],
+  ]);
+  chat.reconnect();
+  chat.chunk(0, 80);
+  vi.advanceTimersByTime(100);
+  expect(chat.asked().slice(2)).toEqual([[4, 4]]);
+  unwatch();
+});
+
+it("reads 2,048 consecutive mixed rows by page without retaining their bodies", () => {
+  const chat = coldChat("focused", "bot", current, 2048);
+  chat.prime(2048, undefined);
+  chat.chunk(0, 2069);
+  const unwatch = chat.state().watchActivityReplies(0, ["u-0"]);
+  let peak = 0;
+  for (let from = 1; from <= 2048; from += MAX_HISTORY_READ_ROWS) {
+    vi.advanceTimersByTime(100);
+    expect(chat.asked().at(-1)).toEqual([
+      from,
+      Math.min(2048, from + MAX_HISTORY_READ_ROWS - 1),
+    ]);
+    chat.serve();
+    peak = Math.max(peak, chat.state().transcriptWindow.records.messages.size);
+  }
+  vi.advanceTimersByTime(100);
+  expect(chat.asked()).toHaveLength(Math.ceil(2048 / MAX_HISTORY_READ_ROWS));
+  expect(peak).toBe(20);
+  unwatch();
+});
+
+it("checks each digest a bounded number of times across 10,000 scattered gaps", () => {
+  const chat = coldChat("focused", "bot", current, [2]);
+  chat.prime(0, undefined);
+  chat.chunk(0, 80);
+  const window = chat.state().transcriptWindow;
+  const entry = window.skeleton[2];
+  if (!entry) throw new Error("Missing mixed entry");
+  let reads = 0;
+  const skeleton = Array.from({ length: 20001 }, (_, at) =>
+    at % 2
+      ? {
+          ...entry,
+          rowId: String(at),
+          get bodyDigest() {
+            reads++;
+            return entry.bodyDigest;
+          },
+        }
+      : undefined,
+  );
+  const large = { ...window, skeleton, rowCount: skeleton.length, spans: [] };
+  const search = activityReplyReads(() => undefined);
+  const release = search.watch(0, ["arrival"]);
+  for (let i = 1; i < skeleton.length; i += 2) {
+    expect(search.next(large, 1)).toEqual({ fromOrdinal: i, toOrdinal: i + 1 });
+  }
+  expect(search.next(large, 1)).toBeNull();
+  expect(reads).toBe(10000);
+  release();
+});
+
+it("splits consecutive answer rows at the wire byte limit", () => {
+  const chat = coldChat("focused", "bot", current, [2, 3, 4]);
+  chat.prime(0, undefined);
+  chat.chunk(0, 80);
+  const window = chat.state().transcriptWindow;
+  const skeleton = window.skeleton.map(
+    (entry) =>
+      entry && { ...entry, byteLength: TRANSCRIPT_RANGE_MAX_BYTES / 2 },
+  );
+  const search = activityReplyReads(() => undefined);
+  const release = search.watch(0, ["arrival"]);
+  const large = { ...window, skeleton };
+  expect(search.next(large, 1)).toEqual({ fromOrdinal: 2, toOrdinal: 4 });
+  expect(search.next(large, 1)).toEqual({ fromOrdinal: 4, toOrdinal: 5 });
+  release();
+});
+
+it("does not retry unavailable or timed-out rows on remount", () => {
+  const chat = coldChat("focused", "bot", current, [2, 4, 7]);
+  chat.prime(0, undefined);
+  chat.chunk(0, 80);
+  const release = chat.state().watchActivityReplies(0, ["u-0"]);
+  vi.advanceTimersByTime(100);
+  chat.unavailable();
+  vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS + 200);
+  expect(chat.asked()).toEqual([
+    [2, 2],
+    [4, 4],
+    [7, 7],
+  ]);
+  chat.serve();
+  release();
+  const remount = chat.state().watchActivityReplies(0, ["u-0"]);
+  vi.advanceTimersByTime(100);
+  expect(chat.asked()).toHaveLength(3);
+  remount();
+});
+
+function indexRows(skeleton: TranscriptWindow["skeleton"]) {
+  return skeleton.flatMap((entry, ordinal) =>
+    entry
+      ? [
+          {
+            kind: "placeholder" as const,
+            entry,
+            key: entry.rowId,
+            ordinal,
+            provenance: "index" as const,
+          },
+        ]
+      : [],
+  );
+}
+
+const answerCases = [false, true].flatMap((raised) =>
+  ["complete", "cut", "lost", "refused", "unavailable"].flatMap((outcome) =>
+    ["mounted", "unmounted", "evicted", "kept"].flatMap((mount) =>
+      (raised && outcome === "cut" ? [2, 3] : [3]).map((held) => ({
+        held,
+        raised,
+        outcome,
+        mount,
+      })),
+    ),
+  ),
+);
+it.each(answerCases)(
+  "keeps delivery credit on $outcome when $mount (raised $raised, held $held)",
+  ({ raised, outcome, mount, held }) => {
+    const chat = coldChat("focused", "bot", current, "posts");
+    chat.prime(0, undefined);
+    chat.chunk(0, 80);
+    const watch = () => chat.state().watchActivityReplies(0, ["u-0", "u-1"]);
+    let release = watch();
+    vi.advanceTimersByTime(100);
+    expect(chat.asked()).toEqual([[2, 3]]);
+    const drop = raised ? chat.state().holdTranscriptOrdinal(held) : null;
+    if (mount === "unmounted") release();
+    const firstPage = () => {
+      if (outcome === "complete") chat.serve();
+      if (outcome === "cut") chat.shortAnswer();
+      else drop?.();
+      if (outcome === "refused") chat.refused();
+      if (outcome === "unavailable") chat.unavailable();
+      if (outcome !== "complete" && outcome !== "cut") {
+        chat.reconnect();
+        chat.chunk(0, 80);
+      }
+    };
+    firstPage();
+    if (mount === "unmounted") release = watch();
+    vi.advanceTimersByTime(100);
+    if (outcome !== "complete") {
+      expect(chat.asked().slice(1)).toEqual([
+        outcome === "cut" ? [3, 3] : [2, 3],
+      ]);
+      chat.serve();
+    }
+    if (outcome === "cut") drop?.();
+    const project = createActivityProjection();
+    const { skeleton } = chat.state().transcriptWindow;
+    const input = {
+      skeleton,
+      rows: indexRows(skeleton),
+      turnEvents: new Map(),
+      opened: new Set<string>(),
+    };
+    const answered = () => {
+      const [line] = project({
+        ...input,
+        activityReplies: chat.state().transcriptWindow.activityReplies,
+      }).lines.values();
+      return line.answered;
+    };
+    const [fresh] = drawWorker(postedPair(), []).lines.values();
+    expect(fresh.answered).toBe(2);
+    const evict = () =>
+      chat.store.setState(({ transcriptWindow }) => ({
+        transcriptWindow: evictTranscriptWindowToBudget(
+          transcriptWindow,
+          0,
+          null,
+          [],
+        ),
+      }));
+    if (mount === "evicted" || mount === "kept") {
+      expect(answered()).toBe(fresh.answered);
+      if (mount === "evicted") release();
+      evict();
+      expect(chat.state().transcriptWindow.records.messages.size).toBe(20);
+      if (mount === "evicted") release = watch();
+      vi.advanceTimersByTime(100);
+    }
+    expect(answered()).toBe(fresh.answered);
+    expect(chat.asked()).toHaveLength(outcome === "complete" ? 1 : 2);
+    release();
+  },
+);
+
+it("reveals an offscreen credit when the reader reaches its line without another read", () => {
+  const chat = coldChat("focused", "bot", current, "posts");
+  chat.prime(0, undefined);
+  chat.chunk(0, 80);
+  const release = chat.state().watchActivityReplies(0, ["u-0"]);
+  vi.advanceTimersByTime(100);
+  chat.shortAnswer();
+  const before = chat.state().transcriptWindow;
+  vi.advanceTimersByTime(100);
+  chat.serve();
+  expect(chat.state().transcriptWindow).toBe(before);
+  release();
+  const stop = chat.state().watchActivityReplies(1, ["u-1"]);
+  vi.advanceTimersByTime(100);
+  const { skeleton, activityReplies } = chat.state().transcriptWindow;
+  expect(activityReplies).not.toBe(before.activityReplies);
+  const [line] = foldOutsideActivity({
+    skeleton,
+    activityReplies,
+    rows: indexRows(skeleton),
+    turnEvents: new Map(),
+    opened: new Set(),
+  }).lines.values();
+  expect(line.answered).toBe(2);
+  expect(chat.asked()).toEqual([
+    [2, 3],
+    [3, 3],
+  ]);
+  stop();
+});
+
+it.each(
+  [64, 128, 256].flatMap((count) =>
+    ["unrelated", "offscreen", "repeated", "watched"].map((target) => ({
+      count,
+      target,
+    })),
+  ),
+)(
+  "only revisits gaps for watched deliveries across $count pages ($target)",
+  ({ count, target }) => {
+    function answerTarget(i: number): string {
+      if (i === count - 1 || target === "watched") return "arrival";
+      if (i === 0 || target === "unrelated") return "unrelated-" + String(i);
+      return target === "repeated" ? "event-1" : "event-" + String(i);
+    }
+    const chat = coldChat("focused", "bot", current, []);
+    chat.prime(0, undefined);
+    chat.chunk(0, 80);
+    const host = hostChat(
+      [
+        outsideRow(priya("arrival", 0)),
+        ...Array.from({ length: count }, (_, i) => [
+          i === 0
+            ? userMessage("person-0", 1)
+            : outsideRow(priya("event-" + String(i), 2 * i + 1)),
+          turn("t-" + String(i), 2 * i + 2, [
+            posted("post", 2 * i + 2, answerTarget(i)),
+            reply("send", 2 * i + 2, null),
+          ]),
+        ]).flat(),
+      ],
+      () => false,
+    );
+    const skeleton = host.entries;
+    let window: TranscriptWindow = {
+      ...chat.state().transcriptWindow,
+      skeleton,
+      rowCount: skeleton.length,
+      spans: [],
+    };
+    const search = activityReplyReads(() => undefined);
+    const release = search.watch(0, ["arrival"]);
+    const project = createActivityProjection();
+    const input = {
+      skeleton,
+      rows: indexRows(skeleton),
+      turnEvents: new Map(),
+      opened: new Set<string>(),
+    };
+    let currentDraw = project(input);
+    let reads = 0;
+    let publications = 0;
+    for (let i = 0; i < count; i++) {
+      const gap = search.next(window, 1);
+      if (!gap) throw new Error("Expected another gap");
+      const request = {
+        requestId: String(i),
+        epoch: window.epoch,
+        fromOrdinal: gap.fromOrdinal,
+        toOrdinal: gap.toOrdinal - 1,
+        maxBytes: TRANSCRIPT_RANGE_MAX_BYTES,
+      };
+      const answer = hostAnswer(host, request, window.epoch);
+      const next = search.accept(window, answer.range, CHAT_ID, gap.toOrdinal);
+      if (
+        next.activityReplies !== window.activityReplies &&
+        next.activityReplies
+      ) {
+        publications++;
+        const spy = vi.spyOn(next.activityReplies, "get");
+        currentDraw = project({
+          ...input,
+          activityReplies: next.activityReplies,
+        });
+        reads += spy.mock.calls.length;
+        spy.mockRestore();
+      }
+      window = next;
+    }
+    const [line] = currentDraw.lines.values();
+    expect(line.answered).toBe(1);
+    expect(reads).toBe(count);
+    expect(publications).toBe(1);
+    release();
+  },
+);

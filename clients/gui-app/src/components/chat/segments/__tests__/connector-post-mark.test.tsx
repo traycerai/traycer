@@ -24,6 +24,7 @@ import {
   ConnectorPostFiles,
   ConnectorPostMark,
 } from "@/components/chat/segments/connector-post-mark";
+import { ActivityTabContentContext } from "@/components/courier/outside-activity-context";
 import { ProposalEditContext } from "@/components/chat/segments/trigger-proposal-context";
 import { coolAllEpics } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -80,6 +81,8 @@ describe("ConnectorPostMark", () => {
     render(<ConnectorPostMark blockId="block-1" post={POSTED} />);
     const button = screen.getByRole("button");
     expect(button.textContent).toBe("Sent to #eng");
+    expect(button.dataset.chatFindUnit).toBe("segment:block-1:delivery");
+    expect(button.dataset.findInclude).toBe("true");
 
     fireEvent.click(button);
 
@@ -336,6 +339,22 @@ describe("ConnectorPostMark", () => {
     },
   );
 
+  it.each(["The comment wasn’t sent", "It wasn’t sent to GitHub"])(
+    "shows only Not sent in activity when GitHub delivery failed with %s",
+    (reason) => {
+      renderInBotChat(
+        <ActivityTabContentContext value>
+          <ConnectorPostMark
+            blockId="block-1"
+            post={{ ...FAILED, ...PULL_POST, reason }}
+          />
+        </ActivityTabContentContext>,
+      );
+
+      expect(screen.getByRole("alert").textContent).toBe("Not sent");
+    },
+  );
+
   it.each<{
     readonly line: string;
     readonly place: ConnectorPostStamp["place"];
@@ -426,10 +445,16 @@ describe("ConnectorPostMark", () => {
 describe("ConnectorPostFiles", () => {
   it("names the files a post carried", () => {
     const { container } = render(
-      <ConnectorPostFiles files={["report.pdf", "trace.log"]} />,
+      <ConnectorPostFiles
+        blockId="upload"
+        files={["report.pdf", "trace.log"]}
+      />,
     );
 
-    expect(container.textContent).toBe("report.pdf, trace.log");
+    expect(
+      container.querySelector('[data-chat-find-unit="segment:upload:files"]')
+        ?.textContent,
+    ).toBe("report.pdf, trace.log");
   });
 });
 
@@ -485,6 +510,35 @@ describe("ConnectorPostMark, on a post that did not go out", () => {
     renderInBotChat(mark(cause, true));
 
     expect(buttonNames()).toEqual(buttons);
+  });
+
+  it("uses the activity failure wording and keeps retry available in a tab", () => {
+    computer({});
+    takesPresses();
+
+    renderInBotChat(
+      <ActivityTabContentContext value>
+        {mark("no_answer", true)}
+      </ActivityTabContentContext>,
+    );
+
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Not sent · Slack didn’t respond",
+    );
+    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+  });
+
+  it("does not add a reason for an unclassified failed post in a tab", () => {
+    renderInBotChat(
+      <ActivityTabContentContext value>
+        <ConnectorPostMark
+          blockId="block-1"
+          post={{ ...FAILED, cause: null, reason: null }}
+        />
+      </ActivityTabContentContext>,
+    );
+
+    expect(screen.getByRole("alert").textContent).toBe("Not sent");
   });
 
   it.each([

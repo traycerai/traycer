@@ -7,13 +7,18 @@ import { shallow } from "zustand/shallow";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import {
-  openingScreenOrdinals,
+  openingScreenPlan,
   foldEnd,
   type ViewOpening,
 } from "@/stores/chats/opening-screen";
-import { heldOrdinalLookup } from "@/stores/chats/transcript-list-rows";
+import { outsideActivityView } from "@/stores/chats/outside-activity-view";
+import {
+  heldOrdinalLookup,
+  sparseOrdinalRange,
+} from "@/stores/chats/transcript-list-rows";
 import {
   isOrdinalSeated,
+  isTailHydrated,
   MAX_HISTORY_READ_ROWS,
   transcriptHydrationGaps,
   type OrdinalRange,
@@ -51,6 +56,7 @@ export interface FirstScreenView {
 
 interface FirstScreen {
   readonly readAheadFrom?: number | undefined;
+  readonly foldedTail?: boolean;
   readonly chatLoaded: boolean;
   readonly loaded: boolean;
   /** The rows to load, or two `null`s while the index does not name them. */
@@ -99,6 +105,33 @@ export function holdsFirstScreen(
   return firstScreenOf(state, view, null).loaded;
 }
 
+function openingActivityScreen(
+  state: ChatSessionState,
+  view: FirstScreenView,
+): FirstScreen | null {
+  const ahead = state.openingTranscript;
+  // A mixed row can be the only body needed to draw the opening
+  // transcript. The list cannot hold it until this screen is ready.
+  if (
+    !state.snapshotLoaded &&
+    ahead !== null &&
+    !ahead.frozen &&
+    ahead.transcriptWindow.outsideView !== undefined &&
+    ahead.transcriptWindow.skeletonComplete
+  ) {
+    // The store already asks for the tail. Reporting it as a moving
+    // viewport would also fetch an older page before the list appears.
+    if (!isTailHydrated(ahead.transcriptWindow)) return notHereYet(false);
+    const screen = firstScreenOf(
+      { snapshotLoaded: true, transcriptWindow: ahead.transcriptWindow },
+      view,
+      null,
+    );
+    return screen.loaded ? notHereYet(false) : { ...screen, chatLoaded: false };
+  }
+  return null;
+}
+
 /**
  * Whether the first screen of a view has its rows, so that the view can be
  * drawn without a grey one. Until then it loads them, as the list would once it
@@ -140,7 +173,10 @@ export function useFirstScreenLoaded(
       if (holdsDrawnScreen(state.transcriptWindow, opening))
         return NOTHING_TO_LOAD;
       if (standing === "unknown") return notHereYet(false);
+      const ahead = openingActivityScreen(state, view);
+      if (ahead !== null) return ahead;
       const screen = firstScreenOf(state, view, held);
+
       // A hidden tile can still land a jump on a complete page. Defer only
       // the read for replies missing from its borrowed full window.
       if (
@@ -159,7 +195,7 @@ export function useFirstScreenLoaded(
         (view.replaces || state.connectionStatus === "open")
       )
         return { ...screen, chatLoaded: false };
-      return screen;
+      return screen.foldedTail ? NOTHING_TO_LOAD : screen;
     },
     sameFirstScreen,
   );
@@ -184,7 +220,16 @@ export function useFirstScreenLoaded(
       .reportVisibleTranscriptRange({ fromOrdinal, toOrdinal, readAheadFrom });
     return () => store.getState().reportVisibleTranscriptRange(null);
   }, [fromOrdinal, loaded, readAheadFrom, store, toOrdinal]);
-  useHeldRows(store, heldOrdinals);
+  useLayoutEffect(() => {
+    if (!screen.foldedTail) return;
+    const range = sparseOrdinalRange(heldOrdinals);
+    if (!range) return;
+    store
+      .getState()
+      .reportVisibleTranscriptRange({ ...range, openingEpoch: screen.epoch });
+    return () => store.getState().reportVisibleTranscriptRange(null);
+  }, [store, heldOrdinals, screen.foldedTail, screen.epoch]);
+  useHeldRows(store, screen.foldedTail ? NO_ORDINALS : heldOrdinals);
   useEffect(() => {
     // A slow first page is still loading. A timeout can retire a view
     // switch, but cannot stand in for the first visible message bodies.
@@ -343,7 +388,10 @@ function firstScreenOf(
   const { snapshotLoaded: chatLoaded, transcriptWindow: transcript } = state;
   const unknown = notHereYet(chatLoaded);
   if (transcript.rowCount === 0) return chatLoaded ? NOTHING_TO_LOAD : unknown;
-  const ordinals = openingScreenOrdinals({
+  // A deferred snapshot is waiting for the store's own tail read. The
+  // final index chunk alone cannot give its viewport anything to draw.
+  if (!chatLoaded && transcript.outsideView !== undefined) return unknown;
+  const plan = openingScreenPlan({
     window: transcript,
     index,
     opening,
@@ -351,10 +399,27 @@ function firstScreenOf(
     screenHeightPx: window.innerHeight,
     exchangePeers: transcript.exchangePeers,
   });
-  if (ordinals === null) return unknown;
+  if (plan === null) return unknown;
+  if (plan.unresolved) return { ...unknown, foldedTail: true };
+  const { ordinals } = plan;
+  if (plan.folded && chatLoaded) {
+    if (transcript.openingReadExpired) return NOTHING_TO_LOAD;
+    if (ordinals.some((ordinal) => lacksBody(transcript, ordinal))) {
+      return {
+        ...unknown,
+        foldedTail: true,
+        heldOrdinals: ordinals,
+        epoch: transcript.epoch,
+      };
+    }
+  }
   const last = ordinals.at(-1);
   if (last === undefined) return { ...unknown, loaded: chatLoaded };
-  if (index === "detailed")
+  const outsideView = outsideActivityView(
+    transcript.outsideView === "worker",
+    index === "focused",
+  );
+  if (outsideView === undefined)
     return detailedScreenOf(state, opening, {
       from: Math.min(
         ordinals[0],
@@ -362,9 +427,34 @@ function firstScreenOf(
       ),
       last,
     });
+  return foldedScreenOf(state, opening, ordinals, last);
+}
+
+function foldedScreenOf(
+  { snapshotLoaded: chatLoaded, transcriptWindow: transcript }: HeldTranscript,
+  opening: ViewOpening,
+  ordinals: readonly number[],
+  last: number,
+): FirstScreen {
+  const unknown = notHereYet(chatLoaded);
   const lastGap = ordinals.findLastIndex((ordinal) =>
     lacksBody(transcript, ordinal),
   );
+  if (
+    lastGap >= 0 &&
+    transcript.outsideView !== undefined &&
+    !transcript.skeletonComplete
+  )
+    return unknown;
+  if (
+    lastGap >= 0 &&
+    (transcript.outsideView === "worker" ||
+      (transcript.outsideView === "focused" &&
+        opening.savedPlace?.mode === "free-scrolling") ||
+      last - ordinals[0] + 1 > ordinals.length)
+  ) {
+    return { ...unknown, heldOrdinals: ordinals, epoch: transcript.epoch };
+  }
   return {
     ...unknown,
     loaded: chatLoaded && lastGap < 0,
@@ -437,7 +527,10 @@ function oldestHeldOf(
 /** Whether no range serves the row a body, nor did one it was rewritten from. */
 function lacksBody(transcript: TranscriptWindow, ordinal: number): boolean {
   const row: OrdinalRange = { fromOrdinal: ordinal, toOrdinal: ordinal + 1 };
-  if (transcriptHydrationGaps(transcript, row).length === 0) return false;
+  // The opening view has already chosen this row. Detailed can share a
+  // full index with Focused, which did not need the same row's body.
+  if (transcriptHydrationGaps(transcript, { ...row, runs: [row] }).length === 0)
+    return false;
   const rowId = transcript.skeleton[ordinal]?.rowId;
   return (
     rowId === undefined ||

@@ -20,6 +20,12 @@ import {
   type SavedChatReaderAnchorReading,
   type SavedChatTabScrollState,
 } from "@/stores/chats/chat-tab-state-cache";
+import type { FoldedOutsideRows } from "@/components/courier/courier-outside-folds";
+import {
+  activityPartKey,
+  activitySourceId,
+  activityLineForRow,
+} from "@/components/courier/outside-fold-open";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
 import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
 import { isPersonReactionEntry } from "@/lib/chat/person-reaction-rows";
@@ -83,19 +89,35 @@ export function placeChatReaderAnchor(
   {
     rows,
     listIndex,
+    activityTargets,
   }: {
+    readonly activityTargets?: FoldedOutsideRows["targets"];
     readonly rows: readonly TranscriptListRow[];
     readonly listIndex: ReadonlyMap<string, number>;
   },
   messages: ReadonlyArray<ChatMessageModel>,
   splitLongTurns: boolean,
 ): ReadonlyArray<ReaderAnchorPlacement> {
-  const candidates = capture.rows.map(({ rowId, segmentId, screenTop }) => {
+  const activityChoices = (
+    row: ChatTimelineReaderAnchorCapture["rows"][number],
+  ): string[] => {
+    const target = activityTargets?.get(row.activity?.key ?? row.rowId);
+    if (!target) return [];
+    return row.activity?.suffix
+      ? [target.line + row.activity.suffix, target.line]
+      : [target.line];
+  };
+  const candidates = capture.rows.map((row) => {
+    const { rowId, segmentId, screenTop } = row;
     const savedKey = segmentId === null ? rowId : `${rowId}#${segmentId}`;
     const turnKey = assistantRowTurnKey(rowId);
     const firstSlice =
       turnKey === null ? rowId : assistantSliceRowId(turnKey, 0, true);
-    return { savedKey, choices: [savedKey, rowId, firstSlice], screenTop };
+    return {
+      savedKey,
+      choices: [savedKey, rowId, firstSlice, ...activityChoices(row)],
+      screenTop,
+    };
   });
   const reading = capture.reading;
   let preferred: { savedKey: string; choices: string[] } | null = null;
@@ -118,6 +140,7 @@ export function placeChatReaderAnchor(
           ? [savedKey, mappedKey]
           : [mappedKey, savedKey],
     };
+    preferred.choices.push(...activityChoices(reading.row));
   }
 
   // A preferred key outside the height-capped slice can still trigger a
@@ -147,7 +170,10 @@ export function placeChatReaderAnchor(
       placements.set(key, {
         key,
         captureKey: preferred.savedKey,
-        offsetInRow: key === preferred.savedKey ? reading.offsetInRow : 0,
+        offsetInRow:
+          key === preferred.savedKey || reading.row.activity !== undefined
+            ? reading.offsetInRow
+            : 0,
         screenOffset: reading.screenOffset,
         reading,
       });
@@ -486,6 +512,59 @@ function captureChatReaderFallbacks(
     .sort((left, right) => Math.abs(left.offset) - Math.abs(right.offset));
 }
 
+function activityAnchorFor(row: TranscriptListRow | null) {
+  if (row?.kind !== "hydrated") return undefined;
+  const activity = row.activity;
+  if (!activity || activity.content.kind === "thread") return undefined;
+  const source = activity.line.conversations[0].parts[0];
+  return {
+    rowId: activitySourceId(source.row),
+    part: activityPartKey(source),
+    cards: activity.content.kind === "preview",
+  };
+}
+
+/** A handoff may name a real event that this view draws inside a closed line.
+ * Keep the event itself when its conversation is already open. */
+function handedActivityLine(
+  saved: SavedChatTabScrollState,
+  targets: FoldedOutsideRows["targets"],
+  keys: readonly string[],
+): string | undefined {
+  const key = saved.anchorMessageId;
+  if (saved.standIns === undefined || !key || keys.includes(key))
+    return undefined;
+  const owner = saved.anchorRowKey ?? key;
+  const part = key.startsWith(owner + "#")
+    ? key.slice(owner.length + 1)
+    : undefined;
+  return activityLineForRow(targets, owner, part);
+}
+
+export function placeInActivityLine(
+  saved: SavedChatTabScrollState | null,
+  targets: FoldedOutsideRows["targets"],
+  keys: readonly string[],
+): SavedChatTabScrollState | null {
+  if (saved?.mode !== "free-scrolling" || !targets.size) return null;
+  const anchor = saved.activityAnchor;
+  const line = anchor
+    ? activityLineForRow(targets, anchor.rowId, anchor.part)
+    : handedActivityLine(saved, targets, keys);
+  if (!line) return null;
+  const cards = line + ":cards";
+  const key = anchor?.cards && keys.includes(cards) ? cards : line;
+  const index = keys.indexOf(key);
+  if (index < 0) return null;
+  return {
+    ...saved,
+    anchorMessageId: key,
+    anchorIndex: index,
+    anchorRowKey: undefined,
+    readerAnchorReading: anchor ? saved.readerAnchorReading : undefined,
+  };
+}
+
 export function savedReaderAnchorFields(input: {
   readonly mode: ChatTabScrollMode;
   readonly row: TranscriptListRow | null;
@@ -495,7 +574,10 @@ export function savedReaderAnchorFields(input: {
   readonly key: string | null;
 }): Pick<
   SavedChatTabScrollState,
-  "anchorRowKey" | "readerAnchorFallbacks" | "readerAnchorReading"
+  | "anchorRowKey"
+  | "activityAnchor"
+  | "readerAnchorFallbacks"
+  | "readerAnchorReading"
 > {
   const { mode, row, list, node, capture, key } = input;
   const owner =
@@ -503,6 +585,7 @@ export function savedReaderAnchorFields(input: {
       ? { anchorRowKey: row.model.id }
       : {};
   if (mode !== "free-scrolling") return owner;
+  const activityAnchor = activityAnchorFor(row);
   const readerAnchorFallbacks = captureChatReaderFallbacks(
     list,
     node,
@@ -517,6 +600,7 @@ export function savedReaderAnchorFields(input: {
   );
   return {
     ...owner,
+    ...(activityAnchor && { activityAnchor }),
     ...(readerAnchorFallbacks.length > 0 ? { readerAnchorFallbacks } : {}),
     ...(readerAnchorReading === null ? {} : { readerAnchorReading }),
   };
@@ -585,8 +669,9 @@ function isAcrossUnheldRows(
  */
 function rowsStandingInAt(
   index: ChatViewRows["index"],
-  at: number,
-): readonly string[] {
+  at: number | undefined,
+): readonly string[] | null {
+  if (at === undefined) return null;
   const nearest = [
     ...index.slice(0, at).reverse(),
     ...index.slice(at + 1),
@@ -615,6 +700,24 @@ function placeInOwnRow(
   };
 }
 
+/** A header and its cards exist only in Focused. Hand Detailed their
+ * source even if its body or its position in the index is still loading. */
+function activitySourcePlace(
+  place: SavedChatTabScrollState,
+  { rowId, part }: NonNullable<SavedChatTabScrollState["activityAnchor"]>,
+  index: ChatViewRows["index"],
+): SavedChatTabScrollState {
+  const ordinal = skeletonOrdinalByRowId(index).get(rowId);
+  return {
+    mode: place.mode,
+    anchorMessageId: part === rowId ? rowId : `${rowId}#${part}`,
+    anchorRowKey: rowId,
+    anchorIndex: ordinal ?? null,
+    offset: place.offset,
+    standIns: rowsStandingInAt(index, ordinal) ?? [],
+  };
+}
+
 /**
  * A place in the view that draws `shown` of its `rows`, for the view that draws
  * `others`: at the block being read or the nearest there. `null` if it names no
@@ -634,12 +737,14 @@ export function placeInOtherView(
   const { anchorMessageId, readerAnchorReading: reading } = place;
   if (anchorMessageId === null)
     return place.mode === "following-end" ? place : null;
+  if (place.activityAnchor)
+    return activitySourcePlace(place, place.activityAnchor, rows.index);
   const owner = place.anchorRowKey ?? anchorMessageId;
   const at = shown.findIndex(({ id }) => id === owner);
   const message = nearestIn(others, shown, at);
   const ordinalOf = skeletonOrdinalByRowId(rows.index);
   const row = ordinalOf.get(owner);
-  const standIns = row === undefined ? null : rowsStandingInAt(rows.index, row);
+  const standIns = rowsStandingInAt(rows.index, row);
   // A message that is not loaded has one name in both views.
   if (
     at === -1 ||

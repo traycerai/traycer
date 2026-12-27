@@ -1,3 +1,11 @@
+import {
+  outsideRow,
+  posted,
+  priya,
+  reply,
+  turn as outsideTurn,
+} from "@/components/courier/__tests__/courier-outside-folds-support";
+import { CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import { createResetHost, runningTurn } from "./chat-tile-reindex-host";
@@ -29,6 +37,10 @@ import {
   DropdownMenuContent,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { OutsideActivityTile } from "@/components/courier/outside-activity-tile";
+import { courierLocalDay } from "@/components/courier/courier-transcript-projection";
+import { activityId } from "@/components/courier/outside-fold-open";
+import { makeOutsideActivityTileRef } from "@/stores/epics/canvas/tile-schema/outside-activity-tile";
 import { ChatTile } from "@/components/epic-canvas/renderers/chat-tile";
 import { TileFindScope } from "@/components/epic-canvas/tile-find/tile-find-scope";
 import { SAMPLE_QUEUE } from "@/components/sample-workspace/sample-workspace-scene";
@@ -114,6 +126,11 @@ import { TaskShell } from "./task-shell";
 
 interface EyeProbe {
   readonly ready: boolean;
+  readonly finishIndex: () => void;
+  readonly sendGap: () => void;
+  readonly reads: readonly number[][];
+  readonly indexPending: () => boolean;
+  readonly gapPending: () => boolean;
   /** The host's answer, kept back by `?held`: the chat's rows arrive. */
   readonly answer: () => void;
   /** The chat ahead of that answer, with `?ahead`. */
@@ -521,6 +538,63 @@ let transcript: Chat["messages"] = EMPTY
       ...(PARAMS.has("outside") ? [outsideMessage()] : []),
     ];
 
+const activity = PARAMS.get("activity");
+const reads: number[][] = [];
+let finishIndex: (() => void) | null = null;
+let sendGap: (() => void) | null = null;
+const prefix = PARAMS.has("prefix") ? 12 : 0;
+if (activity === "inline") {
+  // An older mixed turn, well above the served screen, still needs a
+  // body when the reader scrolls to it.
+  transcript.unshift(
+    ...Array.from({ length: prefix }, (_, i) =>
+      outsideRow(priya("earlier-" + String(i), 0)),
+    ),
+    outsideTurn("old-mixed", 1, [
+      posted("post", 2, null),
+      reply("send", 3, null),
+    ]),
+    ...Array.from({ length: 24 }, (_, i) =>
+      userMessage("older-" + String(i), "Earlier question " + String(i), 4 + i),
+    ),
+  );
+}
+const distance = Number(PARAMS.get("distance"));
+if (distance) {
+  const arrival = priya("event", NEW_AT);
+  transcript = [
+    outsideRow({
+      ...arrival,
+      place: {
+        ...arrival.place,
+        name: "#customer-support-archive-for-the-quarter",
+      },
+    }),
+    ...Array.from({ length: distance }, (_, i) =>
+      userMessage(
+        "person-" + String(i),
+        "Question " + String(i),
+        NEW_AT + 1 + i,
+      ),
+    ),
+    outsideTurn("post", NEW_AT + 200, [
+      posted("confirm", NEW_AT + 201, "event"),
+      reply("send", NEW_AT + 202, null),
+    ]),
+    ...Array.from({ length: 100 }, (_, i) =>
+      userMessage("later-" + String(i), "Later " + String(i), NEW_AT + 300 + i),
+    ),
+  ];
+} else if (activity) {
+  for (let i = 0; i < 11; i++)
+    transcript.push(outsideRow(priya("prior-" + String(i), NEW_AT + 1000 + i)));
+  transcript.push(
+    userMessage("between", "Did we finish the review?", NEW_AT + 2000),
+  );
+  for (let i = 0; i < 598; i++)
+    transcript.push(outsideRow(priya("last-" + String(i), NEW_AT + 3000 + i)));
+}
+
 let liveCallbacks: ChatStreamCallbacks | null = null;
 /** `__eyeProbe.answer()` was called. */
 let answered = false;
@@ -601,8 +675,75 @@ function sendSnapshot(
     return;
   }
   const chat = pagedChat(callbacks);
-  callbacks.onWindowedSnapshot(pagedAnswer(chat));
-  callbacks.onSkeletonChunk(indexOf(ADDRESS, chat));
+  const answer = pagedAnswer(chat);
+  if (activity === "suffix" || activity === "inline") {
+    const { snapshot } = answer;
+    callbacks.onWindowedSnapshot({
+      ...answer,
+      snapshot: {
+        ...snapshot,
+        openingRows:
+          activity === "inline"
+            ? [
+                [prefix + 1, prefix + 42],
+                [prefix + 54, prefix + 54],
+              ].map(([fromOrdinal, toOrdinal]) => {
+                const { rowIds, messages, events } = rangeOf(ADDRESS, chat, {
+                  fromOrdinal,
+                  toOrdinal,
+                  epoch: chat.epoch,
+                  requestId: "inline",
+                  maxBytes: 524288,
+                }).range;
+                return { fromOrdinal, rowIds, messages, events };
+              })
+            : undefined,
+        indexRevision: null,
+        indexSuffix: {
+          base: null,
+          indexRevision: 1,
+          fromOrdinal: prefix,
+          entries: chat.skeleton.slice(prefix),
+        },
+      },
+    });
+  } else callbacks.onWindowedSnapshot(answer);
+  const index = indexOf(ADDRESS, chat);
+  if (activity === "resumed") {
+    callbacks.onSkeletonChunk(index);
+    const claim = callbacks.readSkeletonResume();
+    if (!claim?.blockDigests.length)
+      throw new Error("Expected a retained index");
+    const retainedRows = claim.blockSize * claim.blockDigests.length;
+    callbacks.onWindowedSnapshot(answer);
+    callbacks.onSkeletonChunk({
+      ...index,
+      retainedRows,
+      chunk: {
+        ...index.chunk,
+        fromOrdinal: retainedRows,
+        entries: index.chunk.entries.slice(retainedRows),
+      },
+    });
+    return;
+  }
+  if (activity === "split" || activity === "suffix" || activity === "inline") {
+    const { chunk } = index;
+    const cut = 8;
+    callbacks.onSkeletonChunk({
+      ...index,
+      chunk: { ...chunk, entries: chunk.entries.slice(0, cut), isFinal: false },
+    });
+    finishIndex = () =>
+      callbacks.onSkeletonChunk({
+        ...index,
+        chunk: {
+          ...chunk,
+          fromOrdinal: cut,
+          entries: chunk.entries.slice(cut),
+        },
+      });
+  } else callbacks.onSkeletonChunk(index);
 }
 
 function wholeAnswer(
@@ -770,14 +911,21 @@ __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
         resetHost.range(callbacks, request);
         return;
       }
-      setTimeout(
-        () =>
-          callbacks.onRange(rangeOf(ADDRESS, pagedChat(callbacks), request)),
-        0,
-      );
+      const reply = () =>
+        callbacks.onRange(rangeOf(ADDRESS, pagedChat(callbacks), request));
+      if (activity) {
+        reads.push([request.fromOrdinal, request.toOrdinal]);
+        const gap = distance ? distance + 1 : transcript.length - 599;
+        if (request.fromOrdinal <= gap && request.toOrdinal >= gap) {
+          sendGap = reply;
+          return;
+        }
+      }
+      setTimeout(reply, 0);
     },
     requestResnapshot: () => resetHost?.resnapshot(),
-    heldRecordsLine: () => null,
+    heldRecordsLine: () =>
+      activity ? CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR : null,
     close: () => resetHost?.detach(callbacks),
   };
 });
@@ -1069,11 +1217,29 @@ function RemountableTile() {
   );
 }
 
-const chatTileElement = resetHost ? (
-  <RemountableTile />
-) : (
-  tile(TILE_INSTANCE_ID)
-);
+function chatTile() {
+  if (activity === "restored")
+    return (
+      <OutsideActivityTile
+        epicId={EPIC_ID}
+        viewTabId={TASK.tabId}
+        node={makeOutsideActivityTileRef({
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          hostId: HOST_ID,
+          ownerUserId: undefined,
+          courier: true,
+          filter: "all",
+          name: "Activity",
+          lineId: activityId(courierLocalDay(NEW_AT), ""),
+          day: courierLocalDay(NEW_AT),
+          place: null,
+        })}
+      />
+    );
+  return resetHost ? <RemountableTile /> : tile(TILE_INSTANCE_ID);
+}
+const chatTileElement = chatTile();
 
 let setTileHiddenState: ((hidden: boolean) => void) | null = null;
 
@@ -1194,6 +1360,11 @@ createRoot(container).render(<RouterProvider router={router} />);
 
 window.__eyeProbe = {
   ready: true,
+  reads,
+  indexPending: () => finishIndex !== null,
+  gapPending: () => sendGap !== null,
+  finishIndex: () => finishIndex?.(),
+  sendGap: () => sendGap?.(),
   sendText: () => {
     if (liveCallbacks === null) throw new Error("the chat asked nothing yet");
     const chat = pagedChat(liveCallbacks);

@@ -1,6 +1,22 @@
-import type { ReactNode } from "react";
-import { ArrowUpRight, CircleAlert, Paperclip, X } from "lucide-react";
+import { use, type ReactNode } from "react";
+import { ActivityTabContentContext } from "@/components/courier/outside-activity-context";
+import {
+  ArrowUpRight,
+  ChevronDown,
+  ChevronRight,
+  CircleAlert,
+  Paperclip,
+  X,
+} from "lucide-react";
 import type { ConnectorPostStamp } from "@traycer/protocol/persistence/epic/outside-conversation";
+import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
+import { firstLineOf } from "./tool-row-display";
+import { useCourierDisclosure } from "@/components/courier/use-courier-disclosure";
+import {
+  useCardFind,
+  useOpenedByFind,
+} from "@/stores/chats/chat-find-force-store-context";
+import { cn } from "@/lib/utils";
 import { ConversationWords } from "@/components/chat/conversation-words";
 import { outsideBotName, useOutsideBot } from "@/components/chat/outside-bot";
 import {
@@ -8,8 +24,10 @@ import {
   type ChatTileSessionValue,
 } from "@/components/chat/chat-tile-session-context";
 import {
+  activityFailureText,
   canRetryPost,
-  postFailureText,
+  postDeliveryText,
+  postFindUnitId,
   postPlaceName,
   postPlaceNumber,
 } from "@/components/chat/segments/connector-post-words";
@@ -22,13 +40,92 @@ import { Button } from "@/components/ui/button";
 import { useOpenLink } from "@/lib/links/open-link";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
 
+function deliveryLabel(post: ConnectorPostStamp): string {
+  switch (post.status) {
+    case "posted":
+      return "Sent to";
+    case "checking":
+      return "Checking";
+    case "failed":
+      return post.dismissed ? "Dismissed" : "Not sent to";
+  }
+}
+
+export function ConnectorPostDisclosure(props: {
+  readonly blockId: string;
+  readonly post: ConnectorPostStamp;
+  readonly findUnitId: string;
+  readonly children: ReactNode;
+}): ReactNode {
+  const { post, findUnitId, children } = props;
+  const [open, setOpen] = useOpenedByFind(
+    useCardFind(findUnitId),
+    useCourierDisclosure(findUnitId),
+  );
+  const openLink = useOpenLink();
+  const posted = post.status === "posted";
+  const url = posted ? post.url : null;
+  const Chevron = open ? ChevronDown : ChevronRight;
+  const preview =
+    firstLineOf(post.text)?.slice(0, 160) ?? post.files.join(", ");
+  return (
+    <div className="flex min-w-0 flex-col items-start gap-1">
+      <Button
+        type="button"
+        variant="muted"
+        size="activity-row"
+        className="w-full"
+        aria-expanded={open}
+        data-find-include={posted ? "true" : undefined}
+        data-chat-find-unit={
+          posted ? postFindUnitId(props.blockId, "delivery") : undefined
+        }
+        onClick={() => setOpen(!open)}
+      >
+        <ExternalProviderMark provider={post.provider} />
+        <span
+          className={cn(
+            "flex min-w-0 truncate",
+            !open && preview && "max-w-[65%] shrink-0",
+            post.status === "failed" && !post.dismissed && "text-destructive",
+          )}
+        >
+          <NumberedPlace number={postPlaceNumber(post)}>
+            {deliveryLabel(post)} {postPlaceName(post)}
+          </NumberedPlace>
+        </span>
+        <span data-find-skip="" className="min-w-0 flex-1 truncate">
+          {open ? null : preview}
+        </span>
+        <Chevron aria-hidden className="size-3.5" />
+      </Button>
+      {open ? children : null}
+      {open && url ? (
+        <Button
+          type="button"
+          variant="muted"
+          size="activity-row"
+          onClick={(event) => void openLink(url, "app", event)}
+        >
+          Open in {connectorProviderLabel(post.provider)}
+          <ArrowUpRight className="size-3.5" aria-hidden />
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
 /** The names of the files a post carried, under its text. */
 export function ConnectorPostFiles(props: {
+  readonly blockId: string;
   readonly files: ReadonlyArray<string>;
 }): ReactNode {
   if (props.files.length === 0) return null;
   return (
-    <p className="m-0 flex min-w-0 items-start gap-1.5 text-ui-sm text-muted-foreground">
+    <p
+      data-chat-find-unit={postFindUnitId(props.blockId, "files")}
+      className="m-0 flex min-w-0 items-start gap-1.5 text-ui-sm text-muted-foreground"
+    >
       <Paperclip className="mt-0.5 size-3.5 shrink-0" aria-hidden />
       <span className="min-w-0 wrap-anywhere">{props.files.join(", ")}</span>
     </p>
@@ -45,14 +142,15 @@ export function ConnectorPostMark(props: {
   readonly post: ConnectorPostStamp;
 }): ReactNode {
   const { blockId, post } = props;
-  const number = postPlaceNumber(post);
+  const unitId = postFindUnitId(blockId, "delivery");
   switch (post.status) {
     case "posted":
-      return <PostedMark post={post} />;
+      return <PostedMark post={post} unitId={unitId} />;
     case "checking":
       return (
         <p
           role="status"
+          data-chat-find-unit={unitId}
           className="m-0 flex min-w-0 items-center gap-2 px-1 py-1 text-ui-sm text-muted-foreground"
         >
           <AgentSpinningDots
@@ -63,7 +161,7 @@ export function ConnectorPostMark(props: {
           <span className="min-w-0 truncate">
             <ConversationWords
               lead={null}
-              text={`Checking that ${postPlaceName(post)}${number === null ? "" : ` ${number}`} got this`}
+              text={postDeliveryText(post, "")}
               tail={null}
             />
           </span>
@@ -76,7 +174,10 @@ export function ConnectorPostMark(props: {
   }
 }
 
-function PostedMark(props: { readonly post: ConnectorPostStamp }): ReactNode {
+function PostedMark(props: {
+  readonly post: ConnectorPostStamp;
+  readonly unitId: string;
+}): ReactNode {
   const { provider, url } = props.post;
   const openLink = useOpenLink();
   const words = (
@@ -99,7 +200,10 @@ function PostedMark(props: { readonly post: ConnectorPostStamp }): ReactNode {
   );
   if (url === null) {
     return (
-      <p className="m-0 flex min-w-0 items-center gap-2 px-1 py-1 text-ui-sm text-muted-foreground">
+      <p
+        data-chat-find-unit={props.unitId}
+        className="m-0 flex min-w-0 items-center gap-2 px-1 py-1 text-ui-sm text-muted-foreground"
+      >
         {words}
       </p>
     );
@@ -109,6 +213,8 @@ function PostedMark(props: { readonly post: ConnectorPostStamp }): ReactNode {
       <Button
         type="button"
         variant="muted"
+        data-chat-find-unit={props.unitId}
+        data-find-include="true"
         size="activity-row"
         onClick={(event) => {
           void openLink(url, "app", event);
@@ -127,8 +233,7 @@ function FailedMark(props: {
 }): ReactNode {
   const { blockId, post } = props;
   const bot = useOutsideBot();
-  const session = useChatTileSession();
-  const canEdit = useCanEditProposals();
+  const inTab = use(ActivityTabContentContext);
   return (
     <div
       role="alert"
@@ -139,15 +244,29 @@ function FailedMark(props: {
     >
       <span className="flex min-w-0 items-start gap-2">
         <CircleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-        <span className="min-w-0 wrap-anywhere">
-          {postFailureText(post, outsideBotName(bot))}
+        <span
+          data-chat-find-unit={postFindUnitId(blockId, "delivery")}
+          className="min-w-0 wrap-anywhere"
+        >
+          {inTab
+            ? activityFailureText(post, outsideBotName(bot))
+            : postDeliveryText(post, outsideBotName(bot))}
         </span>
       </span>
-      {session === null || !canEdit ? null : (
-        <FailedActions session={session} blockId={blockId} post={post} />
-      )}
+      <FailedPostActions blockId={blockId} post={post} />
     </div>
   );
+}
+
+export function FailedPostActions(props: {
+  readonly blockId: string;
+  readonly post: ConnectorPostStamp;
+}): ReactNode {
+  const session = useChatTileSession();
+  const canEdit = useCanEditProposals();
+  return session && canEdit ? (
+    <FailedActions session={session} {...props} />
+  ) : null;
 }
 
 function FailedActions(props: {

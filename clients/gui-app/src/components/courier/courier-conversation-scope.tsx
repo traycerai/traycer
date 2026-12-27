@@ -11,6 +11,7 @@ import { CourierThreadStart } from "@/components/courier/courier-thread-start";
 import { threadOpenerOf } from "@/components/courier/thread-starter";
 import { courierHasMessages } from "@/components/courier/use-courier-chat";
 import { useCourierChatScopeValue } from "@/components/courier/use-courier-chat-scope";
+import { chatRowUntold } from "@/lib/chats/chat-row-untold";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
@@ -39,6 +40,13 @@ export function CourierConversationScope(props: {
     chatId,
     sessionHostId,
     props.messageInput,
+  );
+  const awaitingBot = useEpicStore(
+    (s) =>
+      props.messageInput &&
+      scope === null &&
+      s.chatRecordListReaders > 0 &&
+      chatRowUntold(s, chatId),
   );
   const isThread = scope !== null && scope.botChatId !== chatId;
   const ownerHostId = useEpicStore((s) =>
@@ -99,7 +107,7 @@ export function CourierConversationScope(props: {
     messages: props.messages,
   });
   return (
-    <CourierChatScopeContext value={scope}>
+    <CourierChatScopeContext value={awaitingBot ? undefined : scope}>
       <CourierSiblingThreadsContext value={siblingThreads}>
         <ChatTimelineHeaderContext value={threadStart}>
           {props.children}

@@ -56,17 +56,17 @@ export function acceptedLocalSend(input: LocalSendInput): ChatMessage {
   return localSend(input, true);
 }
 
-function localSend(
+export function pendingLocalSend(
   input: LocalSendInput,
   hostAcknowledged: boolean,
-): ChatMessage {
+): PendingUserMessage {
   const content: JsonContent = {
     type: "doc",
     content: [
       { type: "paragraph", content: [{ type: "text", text: input.text }] },
     ],
   };
-  const pending: PendingUserMessage = {
+  return {
     clientActionId: `action-${input.messageId}`,
     messageId: input.messageId,
     content,
@@ -80,6 +80,13 @@ function localSend(
     restoreWorktreeIntent: null,
     hostAcknowledged,
   };
+}
+
+function localSend(
+  input: LocalSendInput,
+  hostAcknowledged: boolean,
+): ChatMessage {
+  const pending = pendingLocalSend(input, hostAcknowledged);
   const value: RenderedMessagesInput = {
     messages: [],
     events: [],
