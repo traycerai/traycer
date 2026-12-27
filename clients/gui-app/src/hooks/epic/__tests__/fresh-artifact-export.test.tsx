@@ -1,3 +1,4 @@
+import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { unzipSync } from "fflate";
@@ -103,6 +104,12 @@ async function exportRig(mode: ListMode, nested: boolean) {
     handle.dispose();
     worker.destroy();
   });
+  lane.upsert([
+    entryOf(ROOT, { kind: "spec", title: "Plan" }),
+    ...(nested
+      ? [entryOf(CHILD, { kind: "spec", title: "Detail", parentId: ROOT })]
+      : []),
+  ]);
   lane.setIndexConfirmed(true);
   handle.store.setState({
     artifactRecordMode: WHOLE_LIST_MODE,

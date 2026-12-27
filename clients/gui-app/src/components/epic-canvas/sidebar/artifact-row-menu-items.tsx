@@ -1,3 +1,4 @@
+import { useConfirmedArtifactRow } from "@/hooks/epic/use-confirmed-artifact-row";
 import type { LaneArtifactIdentity } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { projectionDisplaysArtifactRecords } from "@/lib/registries/artifact-index-seam";
@@ -259,6 +260,7 @@ function LaneArtifactRowMenuItems(
   const { epicId, nodeId, markdown } = items.input;
   const open = useContext(RowMenuOpenContext);
   const artifactId = open && markdown ? nodeId : null;
+  useConfirmedArtifactRow(session, open ? nodeId : null);
   const refused = useArtifactRenameRefused(session, nodeId, renameIdentity);
   const descendants = useEpicIndexSubtreeDescendants({
     session: active ? session : null,

@@ -655,23 +655,19 @@ describe("an artifact row's nested export across a change of its row", () => {
     );
   }
 
-  it("stays disabled until the row is confirmed again, and names the archive after a rename made during the hold", async () => {
+  it("takes an export press during a hold and names the archive from the current plan", async () => {
     const nested = await openNestedEntry();
 
     loseStanding(rig);
-    expect(isDisabled(nested)).toBe(true);
+    expect(isDisabled(nested)).toBe(false);
+    fireEvent.click(nested);
+    expect(exportStream.plans).toHaveLength(0);
+
     act(() =>
       rig.lane.upsert([entryOf("a-1", { kind: "spec", title: "Renamed one" })]),
     );
     standWithoutAnswers();
-    await waitFor(() => expect(rig.queryClient.isFetching()).toBe(0));
-    expect(isDisabled(nested)).toBe(true);
-    fireEvent.click(nested);
-    expect(exportStream.plans).toHaveLength(0);
-
     await answerRows();
-    await waitFor(() => expect(isDisabled(nested)).toBe(false));
-    fireEvent.click(nested);
     await waitFor(() => expect(exportStream.plans).toHaveLength(1));
     playPlan("Renamed one");
 

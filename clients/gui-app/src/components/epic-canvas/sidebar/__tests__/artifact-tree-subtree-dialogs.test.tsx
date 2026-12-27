@@ -1113,7 +1113,7 @@ describe("the nested export entries of an artifact row on the index lane", () =>
       nestedIds: [CONTEXT_NESTED_MARKDOWN, CONTEXT_NESTED_PDF],
     },
   ])(
-    "are present and disabled while the answer is awaited, and enabled for a markdown descendant ($menu)",
+    "are available during the nested summary read and stay available for a Markdown descendant ($menu)",
     async ({ open, nestedIds }) => {
       const held = rig?.questions.holdNext("summarizeSubtrees");
       renderOnLane();
@@ -1124,7 +1124,7 @@ describe("the nested export entries of an artifact row on the index lane", () =>
       open();
 
       for (const id of nestedIds) {
-        expect(isDisabled(await screen.findByTestId(id))).toBe(true);
+        expect(isDisabled(await screen.findByTestId(id))).toBe(false);
       }
 
       held?.release(answerOf({ ...NONE, spec: 1 }, TARGET));
@@ -1232,7 +1232,7 @@ describe("the nested export entries of an artifact row on the index lane", () =>
       prefix: "epic-sidebar-context",
     },
   ])(
-    "keeps the $menu actions visible and fenced until the index answers again",
+    "accepts $menu export during a hold and waits to request the plan until reconnect",
     async ({ open, nested, prefix }) => {
       if (rig === null) throw new Error("expected a paged task");
       const { lane, questions } = rig;
@@ -1249,7 +1249,7 @@ describe("the nested export entries of an artifact row on the index lane", () =>
       act(() => lane.setIndexConfirmed(false));
 
       expect(screen.getByTestId(nested)).toBe(item);
-      expect(isDisabled(item)).toBe(true);
+      expect(isDisabled(item)).toBe(false);
       expect(isDisabled(screen.getByTestId(`${prefix}-rename-${TARGET}`))).toBe(
         true,
       );
@@ -1259,12 +1259,8 @@ describe("the nested export entries of an artifact row on the index lane", () =>
       fireEvent.click(item);
       expect(exportStream?.plans).toEqual([]);
 
-      const next = questions.holdNext("summarizeSubtrees");
       act(() => lane.setIndexConfirmed(true));
-      expect(await next.requested).toEqual(requestFor(TARGET));
-      expect(isDisabled(item)).toBe(true);
-      act(() => next.release(answer));
-      await waitFor(() => expect(isDisabled(item)).toBe(false));
+      await waitFor(() => expect(exportStream?.plans).toHaveLength(1));
     },
   );
 
@@ -1318,7 +1314,7 @@ describe("the nested export entries of an artifact row on the index lane", () =>
     expect(summaryRequests()).toBe(1);
   });
 
-  it("does not let a stale cached answer decide a reopened “…” menu: the nested entries wait for the read that asks again", async () => {
+  it("does not let a stale cached answer decide a reopened “…” menu: the nested entries are available while a new read runs", async () => {
     rig?.questions.answer("summarizeSubtrees", answerOf(NONE, TARGET));
     renderOnLane();
     await screen.findByRole("button", {
@@ -1348,8 +1344,9 @@ describe("the nested export entries of an artifact row on the index lane", () =>
     openMoreMenu();
 
     expect(await screen.findByTestId(NESTED_MARKDOWN)).toBeTruthy();
-    expect(isDisabled(screen.getByTestId(NESTED_MARKDOWN))).toBe(true);
+    expect(isDisabled(screen.getByTestId(NESTED_MARKDOWN))).toBe(false);
 
+    expect(await held?.requested).toEqual(requestFor(TARGET));
     held?.release(answerOf({ ...NONE, spec: 1 }, TARGET));
 
     await waitFor(() =>

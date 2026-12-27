@@ -57,6 +57,7 @@ export function IndexedBulkExportActions({
       archive: true,
       archiveTitle: meta?.epicLight?.title ?? "Traycer",
       minimumPlanned: 2,
+      rowId: null,
     });
   };
 
