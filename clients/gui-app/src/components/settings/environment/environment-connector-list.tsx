@@ -45,6 +45,7 @@ import {
   connectorApprovalEnded,
   connectorApprovalWait,
 } from "./connector-approval";
+import { RecentConnection } from "./recent-connection";
 import { ConnectorApprovalRow } from "./connector-approval-row";
 import { ConnectorAttempt, ConnectorAttemptFailed } from "./connector-attempt";
 import { attemptPhase } from "./connector-attempt-status";
@@ -876,7 +877,15 @@ function settledRow(
     connected: now.connected,
     onLit: null,
     content: (
-      <SettledConnector listing={listing} page={page} usage={now.usage} />
+      <>
+        <SettledConnector listing={listing} page={page} usage={now.usage} />
+        {now.connected && listing.service && page.environmentId ? (
+          <RecentConnection
+            service={listing.service}
+            environmentId={page.environmentId}
+          />
+        ) : null}
+      </>
     ),
   };
 }
@@ -1111,12 +1120,20 @@ function githubEntry(
             connected: false,
             onLit: githubLitUp(github),
             content: (
-              <GithubListRow
-                page={page}
-                connection={connection}
-                managed={managed}
-                legacy={legacy}
-              />
+              <>
+                <GithubListRow
+                  page={page}
+                  connection={connection}
+                  managed={managed}
+                  legacy={legacy}
+                />
+                {row && connection.scope ? (
+                  <RecentConnection
+                    service={row}
+                    environmentId={connection.scope.environmentId}
+                  />
+                ) : null}
+              </>
             ),
           }
         : null,

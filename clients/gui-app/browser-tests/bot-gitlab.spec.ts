@@ -423,9 +423,12 @@ for (const form of FORMS) {
         await addToGitlab(settings);
         const row = gitlabRow(settings);
         await expectRow(page, form, settings, {
-          says: "Waiting for GitLab",
-          control: "Cancel",
+          says: "Finish connecting in your browser",
+          control: "Open the page again",
         });
+        await expect(
+          row.getByRole("button", { name: "Cancel", exact: true }),
+        ).toBeVisible();
         await expect(
           row.getByRole("button", { name: "Having trouble?" }),
         ).toBeVisible();

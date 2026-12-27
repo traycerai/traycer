@@ -601,7 +601,9 @@ export function sentryRow(): HTMLElement {
 
 export async function waitForSentryPage(): Promise<void> {
   await waitFor(() =>
-    expect(sentryRow().textContent).toContain("Waiting for Sentry"),
+    expect(sentryRow().textContent).toContain(
+      "Finish connecting in your browser",
+    ),
   );
 }
 
