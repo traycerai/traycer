@@ -16,23 +16,22 @@
  * here: its offsets must be comparable with the level revisions that
  * connection reads.
  *
- * ## Answered from the whole index, or not at all
+ * ## Sources and availability
  *
- * The serving computer answers from the index it holds in memory, never from
- * the disk mirror, so the questions work for every role and from Traycer
- * cloud. Every response is a union with `unavailable` when the serving
- * computer cannot answer from the task's whole confirmed index. The questions
- * require an open index lane for the caller, except `canExportSelection`,
- * which can use an already-held publication as specified below. Absence in
- * a partial index proves nothing. The shared reasons describe which recovery
- * can let the caller ask again ({@link epicIndexUnavailableReasonSchema}).
+ * Index questions use a whole, confirmed publication on the caller's index
+ * lane. `canExportSelection` can use an already-held publication as specified
+ * below. For `summarizeSubtrees` with explicit IDs and no positions, a
+ * Records-backed task answers from its confirmed Records view, whether its
+ * app shows a full list or pages. A selection with level positions needs the
+ * publication that defines those positions. Absence in a partial view
+ * proves nothing. The shared reasons describe which recovery can let the
+ * caller ask again ({@link epicIndexUnavailableReasonSchema}).
  * A subtree summary can also refuse an entry that cannot fit in a page.
  *
  * ## Degrade story
  *
- * New methods, off the released floor. A host without them answers
- * `E_HOST_UNSUPPORTED`, and such a host still serves the whole index on
- * `epic.state.subscribe@1`.
+ * A peer without these methods answers `E_HOST_UNSUPPORTED`. Older peers
+ * can serve the whole list on `epic.state.subscribe@1`.
  */
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
@@ -86,7 +85,9 @@ const epicArtifactKindSchema = getRecordSchema(
  *
  * For `canExportSelection`, these reasons describe the held publication
  * instead of the caller's lane. See
- * {@link epicIndexCanExportSelectionResponseSchema}.
+ * {@link epicIndexCanExportSelectionResponseSchema}. An explicit-ID Records
+ * summary can answer `loading` while its confirmed view is unavailable. The
+ * app can ask again with the same cursor when that view becomes current.
  */
 export const epicIndexUnavailableReasonSchema = lazySchema(() =>
   z.enum(["notOpen", "loading"]),
@@ -714,9 +715,11 @@ function refineSummaryPage(
  *
  * A page:
  *
- * - is read at one published revision, so its counts and tokens agree. A
- *   serving computer whose view moves while it reads a page reads the page
- *   again, or answers `unavailable` (`loading`), and the app asks again with
+ * - reads counts and tokens from one confirmed Records view for explicit IDs
+ *   or one publication for positions. Outermost membership considers the
+ *   entire selection on every page. If the view moves while reading a page,
+ *   the serving computer retries or answers `unavailable` (`loading`).
+ *   The app can ask again with
  *   the same cursor. Nothing holds a revision across pages, so a total over
  *   pages is not one moment's: a row that joins the selection after the
  *   first page may be on no page, whatever its id, and so may a row that
@@ -752,9 +755,10 @@ function refineSummaryPage(
  * longer be resolved. The app starts again from the first page. Only a
  * cursor malformed on the wire is refused with `E_INVALID_ARGUMENT`.
  *
- * A token is minted only from a whole, confirmed view. While the index is
- * first loading, being restored or replaced, or without authority, a page is
- * `unavailable` (`loading`).
+ * A token is minted only from a whole, confirmed view. An explicit-ID
+ * Records summary waits for that view. A positional summary waits for its
+ * matching publication. While the source is loading, being restored or
+ * replaced, the page is `unavailable` (`loading`).
  */
 export const epicIndexSummarizeSubtreesResponseSchema = lazySchema(() =>
   withEncodedFrameTarget(

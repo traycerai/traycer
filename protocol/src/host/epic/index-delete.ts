@@ -41,13 +41,11 @@
  * - The writer keeps a receipt while its action is pending and at least
  *   {@link EPIC_INDEX_DELETE_RECEIPT_RETENTION_MS} after settlement.
  *
- * Both the app and a serving computer that sends on its behalf limit
- * mutation retries to one day from their first send. The computer persists
- * its first-send time with the request, so a restart keeps the deadline.
- * After the deadline, it may read an existing receipt. With no receipt the
- * outcome stays unknown and sending another delete requires a new summary,
- * confirmation and `actionId`. Membership could have changed and returned
- * to its original shape since the first attempt.
+ * A Records writer keeps terminal answers for the lifetime of the scope,
+ * including refusals such as `changed` and `notLive`. A replay still returns
+ * that refusal if the subtree later returns to its former shape. The app may
+ * stop asking after one day and report an unconfirmed outcome. A new action
+ * needs a new summary, confirmation and `actionId`.
  *
  * ## An unknown outcome is not `changed`
  *
@@ -75,8 +73,8 @@ import { commonRecordRegistry } from "@traycer/protocol/common/registry";
 import { epicIndexSubtreeTokenSchema } from "@traycer/protocol/host/epic/index-questions";
 
 /**
- * The minimum retention after settlement and the maximum time from the
- * first send during which a sender can retry a checked delete.
+ * The minimum retention after settlement and the app's waiting budget
+ * measured from first send. Records receipts remain for the life of the scope.
  */
 export const EPIC_INDEX_DELETE_RECEIPT_RETENTION_MS = 24 * 60 * 60 * 1000;
 
