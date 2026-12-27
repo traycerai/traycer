@@ -77,6 +77,9 @@ function rowsOf(account: Account): HostCommunicationGraphCloudFeedEvent[] {
 /** Every stream's handlers in the order opened, also once it is closed. */
 let streams: CommGraphCloudSubscriptionHandlers[] = [];
 
+/** The version each stream was opened after, `null` for the start. */
+let openedAfter: (number | null)[] = [];
+
 /** The feed is that of whoever is signed in as the stream is opened. */
 const openCloudFeed: CommGraphCloudSubscriptionOpener = (request) => {
   const userId = useAuthStore.getState().contextMetadata?.userId;
@@ -88,6 +91,7 @@ const openCloudFeed: CommGraphCloudSubscriptionOpener = (request) => {
   );
   const last = rows.at(-1);
   streams.push(request.handlers);
+  openedAfter.push(since?.ingestVersion ?? null);
   request.handlers.onStatus("live");
   request.handlers.onAvailability("available");
   request.handlers.onSnapshot(rows, account.messages, null);
@@ -133,6 +137,7 @@ describe("useCommGraphSnapshot across a change of account", () => {
     __setCommGraphDataCommitWindowMsForTests(0);
     directoryEntries.current = [];
     streams = [];
+    openedAfter = [];
     signIn(A);
     useCommGraphTimelineStore.setState({ stateByEpicId: {} });
     __resetCommGraphCloudRegistryForTests();
@@ -191,6 +196,20 @@ describe("useCommGraphSnapshot across a change of account", () => {
     });
 
     expect(shown(graph)).toEqual(messagesOf(B));
+  });
+
+  it("reads A's feed again from the start when A signs out and in under an open graph", () => {
+    const graph = openGraph();
+
+    act(() => {
+      useAuthStore.getState().setSignedOut();
+      signIn(A);
+    });
+
+    expect({ openedAfter, shown: shown(graph) }).toEqual({
+      openedAfter: [null, null],
+      shown: messagesOf(A),
+    });
   });
 
   it("shows A all of their messages after signing out and in again", () => {

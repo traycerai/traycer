@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { renderHook } from "@testing-library/react";
 import {
   DETACHED_MANAGER_LIMIT,
   __commGraphSubscriptionRefCountForTests,
@@ -14,6 +15,7 @@ import {
   __resetCommGraphCloudRegistryForTests,
   observeCommGraphCloudSubscription,
   releaseCommGraphCloudObserver,
+  useCommGraphCloudTask,
 } from "@/lib/comm-graph/comm-graph-cloud-registry";
 import { __setCommGraphDataCommitWindowMsForTests } from "@/lib/comm-graph/comm-graph-data-commit-window";
 import type {
@@ -626,7 +628,7 @@ describe("comm-graph registry claim-free observers", () => {
     const epicId = "epic-cloud-observed-only";
     const observer = {};
 
-    const task = { accountId: null, epicId };
+    const task = renderHook(() => useCommGraphCloudTask(epicId)).result.current;
     const first = observeCommGraphCloudSubscription(task, observer);
     releaseCommGraphCloudObserver(task, observer);
 

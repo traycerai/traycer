@@ -101,6 +101,7 @@ import {
   render,
   screen,
   waitFor,
+  renderHook,
 } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -114,6 +115,7 @@ import { __setCommGraphCloudSubscriptionOpenerForTests } from "@/lib/comm-graph/
 import {
   __resetCommGraphCloudRegistryForTests,
   getCommGraphCloudSubscriptionManager,
+  useCommGraphCloudTask,
 } from "@/lib/comm-graph/comm-graph-cloud-registry";
 import { __setCommGraphDataCommitWindowMsForTests } from "@/lib/comm-graph/comm-graph-data-commit-window";
 import {
@@ -1090,10 +1092,9 @@ describe("comm-graph subscription sharing", () => {
 
     // One claim, one manager, one relay - not one dial per origin host.
     expect(
-      getCommGraphCloudSubscriptionManager({
-        accountId: PROFILE.userId,
-        epicId: EPIC_ID,
-      }).isAttached(),
+      getCommGraphCloudSubscriptionManager(
+        renderHook(() => useCommGraphCloudTask(EPIC_ID)).result.current,
+      ).isAttached(),
     ).toBe(true);
     expect(openRequests).toHaveLength(1);
   });
@@ -1121,10 +1122,9 @@ describe("comm-graph subscription sharing", () => {
     // (keeping its events and cursor) rather than being disposed.
     cleanup();
     expect(
-      getCommGraphCloudSubscriptionManager({
-        accountId: PROFILE.userId,
-        epicId: EPIC_ID,
-      }).isAttached(),
+      getCommGraphCloudSubscriptionManager(
+        renderHook(() => useCommGraphCloudTask(EPIC_ID)).result.current,
+      ).isAttached(),
     ).toBe(false);
 
     await renderTile();

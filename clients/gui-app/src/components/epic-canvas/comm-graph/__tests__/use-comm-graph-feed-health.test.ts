@@ -5,7 +5,7 @@
  * status instead of captioning it onto every agent node.
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { act, renderHook } from "@testing-library/react";
+import { act, cleanup, renderHook } from "@testing-library/react";
 import {
   deriveCommGraphFeedHealth,
   useCommGraphFeedHealth,
@@ -19,6 +19,7 @@ import {
   acquireCommGraphCloudSubscription,
   getCommGraphCloudSubscriptionManager,
   releaseCommGraphCloudSubscription,
+  useCommGraphCloudTask,
   type CommGraphCloudTask,
 } from "@/lib/comm-graph/comm-graph-cloud-registry";
 import type {
@@ -28,9 +29,9 @@ import type {
 import { __setCommGraphDataCommitWindowMsForTests } from "@/lib/comm-graph/comm-graph-data-commit-window";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
-/** A task as it is read with nobody signed in. */
+/** The task as whoever is signed in now reads it. */
 function taskOf(epicId: string): CommGraphCloudTask {
-  return { accountId: null, epicId };
+  return renderHook(() => useCommGraphCloudTask(epicId)).result.current;
 }
 
 function signIn(userId: string): void {
@@ -125,6 +126,7 @@ describe("useCommGraphFeedHealth", () => {
   });
 
   afterEach(() => {
+    cleanup();
     useAuthStore.getState().setSignedOut();
     __resetCommGraphCloudRegistryForTests();
     __setCommGraphDataCommitWindowMsForTests(null);
@@ -138,6 +140,7 @@ describe("useCommGraphFeedHealth", () => {
       return { close: () => undefined };
     };
     const claim = {};
+    const task = taskOf(epicId);
 
     const { result } = renderHook(() => useCommGraphFeedHealth(epicId));
 
@@ -145,9 +148,7 @@ describe("useCommGraphFeedHealth", () => {
     expect(result.current).toBeNull();
 
     act(() => {
-      acquireCommGraphCloudSubscription(taskOf(epicId), claim, opener, [
-        "host-a",
-      ]);
+      acquireCommGraphCloudSubscription(task, claim, opener, ["host-a"]);
     });
     // Freshly attached and still dialing ("connecting") - nothing to report.
     expect(result.current).toBeNull();
@@ -174,16 +175,16 @@ describe("useCommGraphFeedHealth", () => {
     expect(result.current).not.toBeNull();
 
     act(() => {
-      releaseCommGraphCloudSubscription(taskOf(epicId), claim);
+      releaseCommGraphCloudSubscription(task, claim);
     });
     expect(result.current).toBeNull();
   });
 
-  it("drops the warning about A's feed once B signs in", () => {
+  it("drops the warning about A's feed once B signs in, and warns about B's own", () => {
     const epicId = "epic-feed-health-account";
-    const task: CommGraphCloudTask = { accountId: "user-a", epicId };
     let handlers: CommGraphCloudSubscriptionHandlers | null = null;
     signIn("user-a");
+    const task = taskOf(epicId);
     const { result } = renderHook(() => useCommGraphFeedHealth(epicId));
     act(() => {
       acquireCommGraphCloudSubscription(
@@ -204,6 +205,23 @@ describe("useCommGraphFeedHealth", () => {
     act(() => signIn("user-b"));
 
     expect(result.current).toBeNull();
+
+    const taskOfB = taskOf(epicId);
+    act(() => {
+      acquireCommGraphCloudSubscription(
+        taskOfB,
+        {},
+        (request) => {
+          handlers = request.handlers;
+          return { close: () => undefined };
+        },
+        ["host-b"],
+      );
+    });
+    act(() => {
+      handlers?.onStatus("reconnecting");
+    });
+    expect(result.current).not.toBeNull();
   });
 
   it("leaves no registry entry for an epic whose graph was never opened, once the hook unmounts", () => {

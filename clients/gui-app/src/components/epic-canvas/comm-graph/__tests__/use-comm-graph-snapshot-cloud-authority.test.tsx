@@ -17,6 +17,7 @@ import { __setCommGraphCloudSubscriptionOpenerForTests } from "@/lib/comm-graph/
 import {
   __resetCommGraphCloudRegistryForTests,
   getCommGraphCloudSubscriptionManager,
+  useCommGraphCloudTask,
 } from "@/lib/comm-graph/comm-graph-cloud-registry";
 import {
   acquireCommGraphSubscription,
@@ -150,10 +151,9 @@ describe("useCommGraphSnapshot cloud authority", () => {
     act(() => cloudRequests[0].handlers.onStatus("unsupported"));
 
     expect(
-      getCommGraphCloudSubscriptionManager({
-        accountId: PROFILE.userId,
-        epicId: "epic-1",
-      }).getAvailability(),
+      getCommGraphCloudSubscriptionManager(
+        renderHook(() => useCommGraphCloudTask("epic-1")).result.current,
+      ).getAvailability(),
     ).toBe("unsupported");
     expect(localManager.isAttached()).toBe(false);
   });
