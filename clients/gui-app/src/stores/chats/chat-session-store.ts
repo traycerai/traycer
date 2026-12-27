@@ -8610,9 +8610,9 @@ function buildChatSessionStore(
       const { mayReplay, status } = computerSnapshotAccess(proof, extra, get());
       set((state) => {
         const previousTurnId = snapshotPreviousTurnId(
-          state.activeTurn,
-          state.liveAssistantMessage,
-          frame.snapshot.activeTurn,
+          state,
+          extra?.transcriptWindow,
+          frame.snapshot,
         );
         const messages = messagesForTurnStateChange(
           frame.snapshot.chat.messages,
@@ -13910,8 +13910,8 @@ function buildChatSessionStore(
     const seatWindowedSnapshot = (
       before: TranscriptWindow,
       snapshot: ChatWindowedSnapshotFrame["snapshot"],
-      activeTurnId: string | null,
     ): TranscriptWindow => {
+      const state = get();
       const {
         transcriptEpoch: epoch,
         rowCount,
@@ -13931,7 +13931,9 @@ function buildChatSessionStore(
           tail,
           interviewAuthority: evidence?.authority,
         },
-        activeTurnId,
+        focusedTurnEndedWhileAway(state, before, snapshot)
+          ? null
+          : (state.activeTurn?.turnId ?? null),
         imageWitnesses,
       );
       if (evidence === undefined) {
@@ -16263,12 +16265,6 @@ function buildChatSessionStore(
         const seated = seatWindowedSnapshot(
           windowBeforeSnapshot,
           frame.snapshot,
-          // The STORE's active turn, not the frame's: the held-copy
-          // preference is about the client's current delta-rewrite state,
-          // and a completion snapshot whose frame already settled the turn
-          // must still not displace a fresher held copy while the store is
-          // mid-handoff.
-          get().activeTurn?.turnId ?? null,
         );
         // The fold returns its input BY IDENTITY when it refuses the frame (a
         // stale-epoch snapshot with a concrete revision, a same-epoch
@@ -25516,12 +25512,48 @@ function findAssistantMessageIndex(
   return -1;
 }
 
+/**
+ * A live body can be ahead of a snapshot on its own connection. Across a
+ * reconnect it can have missed the last writes, and a reduced Focused body
+ * has no blocksVersion to prove it. Take the saved turn as it stands, without
+ * substituting the live copy or renaming its rows to the next turn.
+ */
+function focusedTurnEndedWhileAway(
+  state: ChatSessionState,
+  window: TranscriptWindow | undefined,
+  snapshot: Pick<
+    OpenChatSnapshot,
+    "activeTurn" | "turnInProgress" | "runStatus"
+  >,
+): boolean {
+  const { activeTurn, transcriptBaselineEpoch } = state;
+  if (
+    activeTurn === null ||
+    window === undefined ||
+    window.focused === null ||
+    transcriptBaselineEpoch === NO_TRANSCRIPT_BASELINE ||
+    transcriptBaselineEpoch === state.connectionEpoch
+  )
+    return false;
+  const next = snapshot.activeTurn;
+  if (next === null)
+    return turnSettledFromStatus(snapshot.turnInProgress, snapshot.runStatus);
+  // The provider can rename the launch turn without a new opening message.
+  return (
+    next.turnId !== activeTurn.turnId &&
+    (next.userMessageId === null ||
+      next.userMessageId !== activeTurn.userMessageId)
+  );
+}
+
 function snapshotPreviousTurnId(
-  activeTurn: ChatActiveTurn | null,
-  liveAssistant: LiveAssistantMessage | null,
-  snapshotActiveTurn: ChatActiveTurn | null,
+  state: ChatSessionState,
+  window: TranscriptWindow | undefined,
+  snapshot: OpenChatSnapshot,
 ): string | null {
-  const nextTurnId = snapshotActiveTurn?.turnId ?? null;
+  if (focusedTurnEndedWhileAway(state, window, snapshot)) return null;
+  const { activeTurn, liveAssistantMessage: liveAssistant } = state;
+  const nextTurnId = snapshot.activeTurn?.turnId ?? null;
   if (activeTurn !== null && activeTurn.turnId !== nextTurnId) {
     return activeTurn.turnId;
   }
