@@ -863,7 +863,6 @@ function TaskHistoryRow(props: {
         </Button>
         <SidebarTaskRowMenu
           item={item}
-          isOpen={tab !== undefined}
           actions={props.actions}
           pressHandle={menuRef}
         />
