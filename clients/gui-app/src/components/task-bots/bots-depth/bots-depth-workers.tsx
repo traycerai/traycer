@@ -309,6 +309,9 @@ function WorkerRow(props: {
       data-testid="bots-depth-worker"
       className="flex min-h-7 w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-2 py-0.5 text-start text-ui-xs outline-none hover:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:min-h-11"
       onClick={props.onOpen}
+      onAuxClick={(event) => {
+        if (event.button === 1) props.onOpen(event);
+      }}
     >
       <WorkerMark className="size-3.5" />
       <span className="min-w-0 flex-1 truncate">{worker.title}</span>

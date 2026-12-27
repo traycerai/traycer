@@ -383,6 +383,10 @@ function RowLane(props: {
               )}
               style={{ width: depths.worker }}
               onClick={(event) => props.onOpenWorker(worker, event)}
+              // A middle press is no click: it reaches the placement as one.
+              onAuxClick={(event) => {
+                if (event.button === 1) props.onOpenWorker(worker, event);
+              }}
             >
               <WorkerMark className="size-3.5" />
               <span className="min-w-0 truncate text-ui-xs text-foreground">
