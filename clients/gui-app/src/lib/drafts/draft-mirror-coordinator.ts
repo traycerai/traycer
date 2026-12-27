@@ -18,7 +18,7 @@ import {
 } from "@/lib/persist/phone-draft-commits";
 import type { WritePress } from "@/hooks/use-write-press";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { composerDraftTakeSource } from "@/stores/composer/composer-draft-store";
+import { composerDraftTakeSourceForContent } from "@/stores/composer/composer-draft-store";
 import {
   guardHostDispatch,
   hostDispatchIsCurrent,
@@ -149,6 +149,7 @@ import {
   applyComposerHostDocumentsForOwner,
   pendingComposerInstall,
   collectComposerDirtyWrites,
+  noteUnansweredComposerSave,
   composerDraftIsDirty,
   composerDraftRememberSynced,
   composerDraftsRememberSynced,
@@ -160,6 +161,7 @@ import {
   pendingSubmittedDraftDelete,
   pendingSubmittedDraftDeleteHostId,
   submittedDraftReceiptsForHost,
+  admittedComposerDraftId,
   readComposerDraftSnapshot,
   reconcileComposerDraft,
   renumberComposerDraft,
@@ -882,7 +884,7 @@ const sink: DraftMirrorSink = {
     draftId,
     document,
     hostId,
-    { stillCurrent, settled },
+    { stillCurrent, settled, deletedRevision },
   ) {
     const address = findComposerDraftAddressByDraftId(draftId);
     if (!address) return "rejected";
@@ -901,7 +903,14 @@ const sink: DraftMirrorSink = {
       return "rejected";
     const install = () => {
       if (stillCurrent() && composerBoundHostId(address) === hostId)
-        reconcileComposerDraft(address, draftId, document);
+        reconcileComposerDraft(
+          address,
+          draftId,
+          document ??
+            (deletedRevision === undefined
+              ? null
+              : { deletedRevision, hostId }),
+        );
     };
     const holder = document && holdDocumentBlobs(document);
     const release = () => {
@@ -2266,18 +2275,21 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
       supersedesRevision: draft.supersedesRevision,
       notOpenHere: boundTo === undefined,
       composerEditId: draft.draftEditId,
-      claimComposerSave: () => {
-        if (!desktopLandingSends() || !draft.draftEditId || !draft.draftId)
-          return undefined;
+      claimComposerSave: (revision, cloud) => {
+        if (!desktopLandingSends() || !draft.draftId) return undefined;
         const owner = currentDraftBlobOwnerId();
-        return owner === null
-          ? "stale"
-          : claimDesktopComposerSave(
-              owner,
-              chatDraftKey(address),
-              draft.draftId,
-              draft.draftEditId,
-            );
+        if (owner === null) return "stale";
+        try {
+          return claimDesktopComposerSave(
+            owner,
+            chatDraftKey(address),
+            { draftId: draft.draftId, editId: draft.draftEditId ?? null },
+            { hostId, revision, cloud },
+          );
+        } catch (error) {
+          noteUnansweredComposerSave(draft);
+          throw error;
+        }
       },
       composerGeneration: () => {
         const live = readComposerDraftSnapshot(address);
@@ -2616,12 +2628,35 @@ export function captureMirroredDraftDelivery(
 }
 
 export function captureComposerDraftDeliveries(
-  address: ChatDraftAddress,
+  target:
+    | ChatDraftAddress
+    | {
+        readonly address: ChatDraftAddress;
+        readonly submittedContent: JsonContent;
+        readonly displayedDraftId?: string | null | undefined;
+      },
   hostId: string | null,
 ): { readonly draftDeliveries?: readonly DesktopDraftDelivery[] } {
+  const address = "address" in target ? target.address : target;
+  const submittedContent =
+    "submittedContent" in target ? target.submittedContent : undefined;
   const row = readComposerDraftSnapshot(address);
+  const displayed =
+    "displayedDraftId" in target ? target.displayedDraftId : undefined;
+  // A send in the same turn as the edit can precede the editor's layout effect.
+  const displayedDraftId =
+    displayed &&
+    displayed !== row.draftId &&
+    hostId === composerBoundHostId(address)
+      ? (admittedComposerDraftId(row, displayed, hostId, submittedContent) ??
+        displayed)
+      : displayed;
+  const effectiveDraftId =
+    displayedDraftId !== undefined && displayedDraftId !== null
+      ? displayedDraftId
+      : row.draftId;
   const delivery = captureMirroredDraftDelivery(
-    row.draftId,
+    effectiveDraftId,
     row.ownerHostId ?? hostId,
   );
   const ancestor = captureMirroredDraftDelivery(row.supersedes, hostId);
@@ -2633,7 +2668,11 @@ export function captureComposerDraftDeliveries(
           {
             ...delivery,
             sourceChatId: address.chatId,
-            source: composerDraftTakeSource(address),
+            source: composerDraftTakeSourceForContent(
+              address,
+              submittedContent,
+              displayedDraftId,
+            ),
           },
         ]),
     ...(ancestor === null

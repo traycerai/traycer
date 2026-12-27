@@ -12,6 +12,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { hexHashesIn } from "../draft-images/draft-image-store";
 import {
+  UNSENT_EDIT_PREFIX,
   chatDraftRestoreClaimSchema,
   chatDraftSendSchema,
   chatRecoveryDraftId,
@@ -33,6 +34,7 @@ import type {
   LandingDelivery,
   LandingDraftDeleteTarget,
   LandingDraftRetirementSnapshot,
+  PendingComposerSave,
   LandingSendsRequest,
   LandingSendsResponse,
   LandingSendsView,
@@ -259,7 +261,7 @@ type StoreStatus =
 export interface LandingSendsLedger {
   admitDraftAuthorEdit?(
     edit: AuthoredDraftEdit,
-  ): { readonly draftId: string } | null;
+  ): { readonly draftId: string; readonly joined?: string | undefined } | null;
   prepareDraftRestore?(
     edit: AuthoredDraftEdit,
     expected: DraftRestoreExpectation,
@@ -269,11 +271,20 @@ export interface LandingSendsLedger {
     | null;
   installDraftRestore?(edit: AuthoredDraftEdit, slot: DraftTakeSlot): void;
   currentDraftSlotId?(address: DraftTakeAddress): string | null;
-  pendingComposerEdit?(
+  composerSlotRow?(address: DraftTakeAddress, draftId: string): string | null;
+  acceptComposerSave?(
     address: DraftTakeAddress,
     draftId: string,
-    editId: string,
-  ): boolean;
+    editId: string | null,
+    save: PendingComposerSave,
+    revision: number,
+  ): void;
+  matchingComposerEdit?(
+    address: DraftTakeAddress,
+    draftId: string,
+    editId: string | null,
+    acknowledgedRevision: number | undefined,
+  ): Readonly<Record<string, unknown>> | null;
   sealRetiredDraftSlot?(address: DraftTakeAddress, draftId: string): void;
   reinstallDraftRestore?(
     restored: {
@@ -451,7 +462,14 @@ export class LandingSendStore {
   private readonly takeAcks = new Map<string, Map<string, number>>();
   private readonly composerWriters = new Map<
     string,
-    { editId: string; windowId: string; attempt: string; expiresAt: number }
+    {
+      key: string;
+      draftId: string;
+      editId: string | null;
+      windowId: string;
+      expiresAt: number;
+      save: PendingComposerSave;
+    }
   >();
   private readonly publishingDrafts = new Map<
     string,
@@ -1230,10 +1248,11 @@ export class LandingSendStore {
       !this.isCurrentDraftAccount(request.accountId) ||
       this.isRetiredAccount(request.accountId) ||
       (request.expectedEditId &&
-        !this.options.ledger.pendingComposerEdit?.(
+        !this.options.ledger.matchingComposerEdit?.(
           address,
           request.draftId,
           request.expectedEditId,
+          request.expectedHostRevision,
         ))
     )
       return unchanged({ kind: "unavailable", reason: "draft slot changed" });
@@ -1260,27 +1279,86 @@ export class LandingSendStore {
     const { accountId, draftId, editId, attempt } = request;
     const address = requestDraftAddress(accountId, request.address);
     if (!windowId || address?.kind !== "chat-composer") return "stale";
-    const owner = this.composerWriters.get(address.key);
     if (request.release) {
-      if (owner?.windowId === windowId && owner.attempt === attempt)
-        this.composerWriters.delete(address.key);
+      const owner = this.composerWriters.get(attempt);
+      if (
+        owner?.windowId === windowId &&
+        owner.key === address.key &&
+        owner.draftId === draftId
+      ) {
+        this.composerWriters.delete(attempt);
+        if (
+          request.acceptedRevision !== null &&
+          this.isCurrentDraftAccount(accountId)
+        )
+          this.options.ledger.acceptComposerSave?.(
+            address,
+            draftId,
+            owner.editId,
+            owner.save,
+            request.acceptedRevision,
+          );
+      }
       return "stale";
     }
+    if (!this.isCurrentDraftAccount(accountId)) return "stale";
+    const row = this.options.ledger.matchingComposerEdit?.(
+      address,
+      draftId,
+      editId,
+      undefined,
+    );
+    if (!row) return "stale";
     if (
-      !this.isCurrentDraftAccount(accountId) ||
-      !this.options.ledger.pendingComposerEdit?.(address, draftId, editId)
+      this.pendingSaves(address, draftId).some(
+        (owner) => owner.editId === editId,
+      )
     )
-      return "stale";
-    // A lost IPC reply must not leave a save reserved indefinitely.
-    const now = this.options.clock.now();
-    if (owner?.editId === editId && owner.expiresAt > now) return "busy";
-    this.composerWriters.set(address.key, {
+      return "busy";
+    const { revision, hostId, cloud } = request;
+    this.composerWriters.set(attempt, {
+      key: address.key,
+      draftId,
       editId,
       windowId,
-      attempt,
-      expiresAt: now + UNARY_RESPONSE_TIMEOUT_MS,
+      save: { revision, hostId, cloud, content: row.content },
+      expiresAt: this.options.clock.now() + UNARY_RESPONSE_TIMEOUT_MS,
     });
     return "claimed";
+  }
+
+  private pendingSaves(address: DraftTakeAddress, draftId: string) {
+    const now = this.options.clock.now();
+    const pending = [];
+    for (const [attempt, writer] of this.composerWriters) {
+      if (writer.expiresAt <= now) this.composerWriters.delete(attempt);
+      else if (writer.key === address.key && writer.draftId === draftId)
+        pending.push(writer);
+    }
+    return pending;
+  }
+
+  // The writer may be a background window. Keep the next possible echo
+  // with the edited row so it remains recognizable after a restart.
+  private continuingSave(
+    address: DraftTakeAddress | null,
+    edit: AuthoredDraftEdit,
+  ) {
+    if (address?.kind !== "chat-composer" || !this.composerWriters.size) return;
+    const row = parseMirroredDraftRow(edit.row);
+    if (!row) return;
+    const writer = this.pendingSaves(address, edit.draftId).findLast(
+      ({ save }) =>
+        save.revision === row.hostRevision &&
+        save.cloud === (row.numberedBy === "cloud") &&
+        (!row.ownerHostId || save.hostId === row.ownerHostId),
+    );
+    if (!writer) return;
+    const { content } = writer.save;
+    return {
+      content,
+      row: JSON.stringify({ ...row, desktopEditStart: content }),
+    };
   }
 
   call(
@@ -1288,6 +1366,23 @@ export class LandingSendStore {
     windowId: string | null,
     copies: LandingDraftCopies,
   ): LandingSendsAnswer {
+    if (request.kind === "pending-composer-saves") {
+      const address = requestDraftAddress(request.accountId, request.address);
+      if (
+        address?.kind !== "chat-composer" ||
+        !this.isCurrentDraftAccount(request.accountId)
+      )
+        return unchanged({
+          kind: "unavailable",
+          reason: "draft owner changed",
+        });
+      const saves = this.pendingSaves(address, request.draftId).map(
+        (writer) => writer.save,
+      );
+      const row =
+        this.options.ledger.composerSlotRow?.(address, request.draftId) ?? null;
+      return unchanged({ kind: "pending-composer-saves", saves, row });
+    }
     if (request.kind === "claim-composer-save")
       return unchanged({
         kind: "composer-save",
@@ -1296,7 +1391,11 @@ export class LandingSendStore {
     if (request.kind === "author-draft") {
       const { edit, accountId } = request;
       const address = requestDraftAddress(accountId, edit.address);
-      const normalizedEdit = address === null ? null : { ...edit, address };
+      const saving = this.continuingSave(address, edit);
+      const normalizedEdit =
+        address === null
+          ? null
+          : { ...edit, address, row: saving?.row ?? edit.row };
       const authored =
         normalizedEdit === null ||
         !this.isCurrentDraftAccount(accountId) ||
@@ -1326,7 +1425,12 @@ export class LandingSendStore {
         response:
           authored == null
             ? { kind: "unavailable", reason: "draft edit refused" }
-            : { kind: "draft-authored", draftId: authored.draftId },
+            : {
+                kind: "draft-authored",
+                draftId: authored.draftId,
+                joined: authored.joined,
+                ...(saving && { saving: saving.content }),
+              },
         changed,
         delivered: null,
       };
@@ -1480,6 +1584,57 @@ export class LandingSendStore {
     }
   }
 
+  // A renderer can disappear after restore-draft, before it confirms the take.
+  // Retire the source with the receipt or leave both untouched on refusal.
+  private retireEditedTake(
+    state: LandingSendsState,
+    claim: ChatDraftRestoreClaim | undefined,
+  ): LandingSendsState | null {
+    if (
+      claim?.kind !== "refused-send" ||
+      !claim.id.startsWith(UNSENT_EDIT_PREFIX)
+    )
+      return state;
+    const messageId = claim.id.slice(UNSENT_EDIT_PREFIX.length);
+    const receipts = new Map<string, TakenDraftReceipt>();
+    let revision = Math.max(
+      state.deliveryRevision,
+      this.inMemoryDeliveryRevision,
+    );
+    // A failed tracking write still owns the draft. Its later replay skips
+    // takes retired by this same receipt, even after the renderer exits.
+    for (const send of this.chatSendsWithHeldChanges()) {
+      if (
+        send.queueEdit ||
+        send.messageId !== messageId ||
+        !sameChatDraftScope(send, claim)
+      )
+        continue;
+      for (const { take, draftId, target } of send.drafts) {
+        if (
+          !take ||
+          state.retirements.entries.has(draftId) ||
+          receipts.has(draftId)
+        )
+          continue;
+        if (
+          take.kept !== null &&
+          this.options.ledger.keptChatDraftIsSafe?.(
+            stampedDraftTake(send.accountId, take),
+          ) === false
+        )
+          return null;
+        receipts.set(
+          draftId,
+          takenDraftReceipt(draftId, target, 0, ++revision),
+        );
+      }
+    }
+    return receipts.size === 0
+      ? state
+      : withTakenDraftReceipts(state, receipts, revision);
+  }
+
   /**
    * A prompt put back into a draft slot from outside its editor: admitted by
    * the ledger only over the slot the restore observed. A claimed restore is
@@ -1528,6 +1683,8 @@ export class LandingSendStore {
         editId: prepared.editId,
         row: prepared.row,
       });
+    const next = this.retireEditedTake(state, claim);
+    if (next === null) return refused;
     const { slot } = prepared;
     const editId = authoredDraftEditId(edit);
     const clearGeneration = this.options.ledger.clearFence()?.generation;
@@ -1537,7 +1694,7 @@ export class LandingSendStore {
         clearGeneration === undefined ||
         !this.commit(
           {
-            ...state,
+            ...next,
             restoreReceipts: boundRestoreReceipts([
               ...state.restoreReceipts,
               {
@@ -1557,6 +1714,7 @@ export class LandingSendStore {
       return refused;
     this.options.ledger.installDraftRestore?.(edit, slot);
     this.admittedComposerIds.add(slot.draftId);
+    if (next !== state) this.scheduleRetirementRetry();
     return unchanged({
       kind: "draft-restored",
       draftId: slot.draftId,
@@ -2999,19 +3157,10 @@ export class LandingSendStore {
         this.readyState().deliveryRevision,
       ) + 1;
     this.inMemoryDeliveryRevision = revision;
-    this.takenDraftReceipts.set(draftId, {
-      fence: {
-        scopeHash: takenDraftScopeHash(draftId, target),
-        observedRevision,
-        ...(target.retract === true ? { retract: true } : {}),
-      },
-      delivery: {
-        ...takenDelivery(draftId, target),
-        deleteTarget: target,
-        revision,
-      },
-      confirmedAt: null,
-    });
+    this.takenDraftReceipts.set(
+      draftId,
+      takenDraftReceipt(draftId, target, observedRevision, revision),
+    );
     this.flushTakenDraftReceipts();
     this.emitRetirementChange();
     this.scheduleRetirementRetry();
@@ -3086,37 +3235,13 @@ export class LandingSendStore {
 
   private flushTakenDraftReceipts(): void {
     if (!this.retirementReady() || this.takenDraftReceipts.size === 0) return;
-    const state = this.readyState();
-    let retirements = state.retirements;
-    const deliveries = state.deliveries.filter(
-      ({ draftId }) => !this.takenDraftReceipts.has(draftId),
-    );
-    for (const [draftId, { fence, delivery, confirmedAt }] of this
-      .takenDraftReceipts) {
-      retirements = updateTakenDraftHostFence(retirements, draftId, fence);
-      if (confirmedAt === null) deliveries.push(delivery);
-      else
-        retirements = confirmLandingDraftHostDelete(
-          retirements,
-          draftId,
-          confirmedAt,
-        );
-    }
-    const chatSends = state.chatSends.filter(({ drafts }) =>
-      drafts.some(({ draftId }) => !retirements.entries.has(draftId)),
-    );
     if (
       this.commit(
-        {
-          ...state,
-          chatSends,
-          retirements,
-          deliveries,
-          deliveryRevision: Math.max(
-            state.deliveryRevision,
-            this.inMemoryDeliveryRevision,
-          ),
-        },
+        withTakenDraftReceipts(
+          this.readyState(),
+          this.takenDraftReceipts,
+          this.inMemoryDeliveryRevision,
+        ),
         "retire-draft",
       )
     )
@@ -4382,6 +4507,58 @@ function parseList(parsed: unknown, now: number): ParsedList {
       deliveryRevision,
       retirements,
     },
+  };
+}
+
+function takenDraftReceipt(
+  draftId: string,
+  target: LandingDraftDeleteTarget,
+  observedRevision: number,
+  revision: number,
+): TakenDraftReceipt {
+  return {
+    fence: {
+      scopeHash: takenDraftScopeHash(draftId, target),
+      observedRevision,
+      ...(target.retract === true ? { retract: true } : {}),
+    },
+    delivery: {
+      ...takenDelivery(draftId, target),
+      deleteTarget: target,
+      revision,
+    },
+    confirmedAt: null,
+  };
+}
+
+function withTakenDraftReceipts(
+  state: LandingSendsState,
+  receipts: ReadonlyMap<string, TakenDraftReceipt>,
+  revision: number,
+): LandingSendsState {
+  let retirements = state.retirements;
+  const deliveries = state.deliveries.filter(
+    ({ draftId }) => !receipts.has(draftId),
+  );
+  for (const [draftId, { fence, delivery, confirmedAt }] of receipts) {
+    retirements = updateTakenDraftHostFence(retirements, draftId, fence);
+    if (confirmedAt === null) deliveries.push(delivery);
+    else
+      retirements = confirmLandingDraftHostDelete(
+        retirements,
+        draftId,
+        confirmedAt,
+      );
+  }
+  const chatSends = state.chatSends.filter(({ drafts }) =>
+    drafts.some(({ draftId }) => !retirements.entries.has(draftId)),
+  );
+  return {
+    ...state,
+    chatSends,
+    retirements,
+    deliveries,
+    deliveryRevision: Math.max(state.deliveryRevision, revision),
   };
 }
 

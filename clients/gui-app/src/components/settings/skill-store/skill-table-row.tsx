@@ -1,6 +1,4 @@
 import { useEffect, useRef, type ReactNode } from "react";
-import { Lock } from "lucide-react";
-import type { TaskKind } from "@traycer/protocol/host/epic/task-kind";
 import { DiffersOnLink } from "@/components/settings/environment/environment-host-controls";
 import {
   diffingHostIdsForKeySuffix,
@@ -9,13 +7,12 @@ import {
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
   skillName,
-  skillSourceOf,
   type ListedSkill,
-  type SkillPlace,
+  type SkillWithCopy,
+  type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
 import {
-  A_CHANGE_IS_WAITING,
-  frozenLockTooltip,
+  needsApproval,
   skillModeLabel,
   sourceUpdateName,
 } from "@/lib/skill-store/skill-store-words";
@@ -24,17 +21,25 @@ import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { cn } from "@/lib/utils";
 import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
 import type { HostOverrideSummaryHostRead } from "@traycer-clients/shared/environment/host-overrides";
-import { LastChanged } from "./changed-by";
+import { PlaceName, PlacesCell } from "./places-cell";
+import { UPDATES_WITH_THE_APP } from "./skill-dialog-words";
 import { placeKey, whoKeys, type ListRow } from "./skill-list-model";
 import type { ValueColumn } from "./skill-list-view";
+import { SkillSettingPicker } from "./skill-setting-picker";
 import {
-  fromValue,
-  placeValue,
-  sourceValue,
-  type PlaceValue,
-} from "./skill-table-model";
-import { TableRowButton, type TableColumns } from "./skill-table-parts";
-import { SkillValueMark } from "./skill-value-mark";
+  SkillSwitchAndBin,
+  TraycerSkillSwitchAndBin,
+} from "./skill-switch-and-bin";
+import { fromValue, sourceValue, type PlaceValue } from "./skill-table-model";
+import {
+  RowControls,
+  RowControlsPart,
+  RowOpener,
+  RowTick,
+  TableRow,
+  type TableColumns,
+} from "./skill-table-parts";
+import { SkillValueMark, SkillValueName } from "./skill-value-mark";
 import { SkillWaitingDot } from "./skill-waiting-dot";
 
 /** What the environment's computers set differently, for the "Differs on …" beside a skill. */
@@ -44,10 +49,9 @@ export interface SkillRowOverrides {
 }
 
 /**
- * One skill. Its row opens it; "Differs on …" is a link of its own under the
- * row, so every row's columns line up. Under 36rem the name keeps the row's
- * width beside when it changed, and who gets it, or where a bot has it from,
- * stands with its source on a line under them.
+ * One skill: a press on its row opens it, and its box, mode, switch and bin
+ * stand in cells of their own. Under 36rem the name keeps the row's width
+ * beside the switch and the bin, and the rest stands on a line under it.
  */
 export function SkillTableRow(props: {
   readonly columns: TableColumns;
@@ -62,68 +66,115 @@ export function SkillTableRow(props: {
   /** It was just added, first of those that were, so it comes into view. */
   readonly added: boolean;
   readonly overrides: SkillRowOverrides;
+  /** Null for one the person can do nothing with but read. */
+  readonly tick: { readonly on: boolean; readonly toggle: () => void } | null;
   readonly onOpen: () => void;
+  readonly onReview: (skill: SkillWithCopy, change: WaitingChange) => void;
 }): ReactNode {
-  const { row, bot, under, added } = props;
+  const { environment, row, bot, under, added, tick } = props;
+  const { skill } = row;
   const element = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (added) element.current?.scrollIntoView({ block: "nearest" });
   }, [added]);
   const tinted = useJustAddedSkillStore(
-    (state) => row.skill !== null && state.skillIds.has(row.skill.skillId),
+    (state) => skill !== null && state.skillIds.has(skill.skillId),
   );
   return (
-    <div
+    <TableRow
       ref={element}
-      role="row"
-      aria-rowindex={props.rowIndex}
-      className="scroll-my-12 border-t border-border/60"
+      columns={props.columns}
+      rowIndex={props.rowIndex}
+      onOpen={props.onOpen}
+      ticked={tick !== null && tick.on}
+      className={cn(
+        "scroll-my-12 grid-cols-[1rem_minmax(0,1fr)] @3xs/skills:grid-cols-[1rem_minmax(0,1fr)_auto]",
+        tinted && "skill-row-added",
+      )}
     >
-      <div role="cell" aria-colspan={props.columns.count}>
-        <TableRowButton
-          columns={props.columns}
-          onOpen={props.onOpen}
-          className={cn(
-            "grid-cols-[minmax(0,1fr)_auto]",
-            tinted && "skill-row-added",
-          )}
-        >
-          <NameCell row={row} />
-          <span className="col-span-2 row-start-2 flex min-w-0 items-center justify-between gap-4 @xl/skills:contents">
-            {bot === null ? (
-              <WhoCell
-                environment={props.environment}
-                places={row.places}
-                // The heading says it all only where it is the row's one place.
-                said={
-                  under?.column === "who" &&
-                  whoKeys(row).every((key) => key === under.key)
-                }
-              />
-            ) : (
-              <FromCell
-                bot={bot}
-                from={fromValue(props.environment, bot, row)}
-                said={under?.column === "from"}
-              />
-            )}
-            <SourceCell
-              environment={props.environment}
-              row={row}
-              blank={under?.column === "source"}
+      <RowControls className="flex self-start pt-1 @xl/skills:self-center @xl/skills:pt-0">
+        {tick === null ? null : (
+          <RowTick
+            label={`Select ${row.name}`}
+            ticked={tick.on}
+            disabled={false}
+            onTick={tick.toggle}
+          />
+        )}
+      </RowControls>
+      <NameCell row={row} />
+      <span className="col-span-2 row-start-2 @3xs/skills:col-start-2 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 @xl/skills:contents">
+        {bot === null ? (
+          <PlacesCell
+            environment={environment}
+            places={row.places}
+            className="@xl/skills:col-start-3"
+            // The heading says it all only where it is the row's one place.
+            said={
+              under?.column === "who" &&
+              whoKeys(row).every((key) => key === under.key)
+            }
+          />
+        ) : (
+          <FromCell
+            bot={bot}
+            from={fromValue(environment, bot, row)}
+            said={under?.column === "from"}
+          />
+        )}
+        <SourceCell
+          environment={environment}
+          row={row}
+          blank={under?.column === "source"}
+        />
+        {skill === null ? (
+          <TooltipWrapper
+            label={UPDATES_WITH_THE_APP}
+            side="top"
+            sideOffset={undefined}
+            align="start"
+          >
+            <span
+              role="cell"
+              className="ms-auto shrink-0 ps-2.5 text-ui-xs text-muted-foreground @xl/skills:col-start-5 @xl/skills:row-start-1 @xl/skills:ms-0 @xl/skills:justify-self-start"
+            >
+              {skillModeLabel(row.setting)}
+            </span>
+          </TooltipWrapper>
+        ) : (
+          <RowControls className="ms-auto flex min-w-0 @3xs/skills:shrink-0 @xl/skills:col-start-5 @xl/skills:row-start-1 @xl/skills:ms-0 @xl/skills:shrink">
+            <SkillSettingPicker
+              environmentId={environment.environmentId}
+              skill={skill}
+              look="quiet"
+              onReview={(change) => props.onReview(skill, change)}
             />
-          </span>
-          <span className="col-start-2 row-start-1 flex min-w-0 self-start pt-0.5 @xl/skills:col-start-4 @xl/skills:self-center @xl/skills:pt-0">
-            {row.lastChange === null ? (
-              <span className="text-ui-xs text-muted-foreground">Traycer</span>
-            ) : (
-              <LastChanged {...row.lastChange} />
-            )}
-          </span>
-        </TableRowButton>
+          </RowControls>
+        )}
+      </span>
+      <span role="cell" className="contents">
+        <RowControlsPart className="flex justify-end @max-3xs/skills:col-span-full @3xs/skills:col-start-3 @3xs/skills:row-start-1 @xl/skills:col-start-6">
+          {skill === null ? (
+            <TraycerSkillSwitchAndBin
+              place="row"
+              environment={environment}
+              bot={bot}
+              name={row.name}
+              off={row.off}
+            />
+          ) : (
+            <SkillSwitchAndBin
+              place="row"
+              environment={environment}
+              bot={bot}
+              skill={skill}
+              onDeleted={() => undefined}
+            />
+          )}
+        </RowControlsPart>
         <DiffersOn row={row} overrides={props.overrides} />
-      </div>
-    </div>
+      </span>
+    </TableRow>
   );
 }
 
@@ -133,39 +184,26 @@ function NameCell(props: { readonly row: ListRow }): ReactNode {
     .map(sourceUpdateName)
     .find((publisher): publisher is string => publisher !== null);
   return (
-    <span className="col-start-1 row-start-1 flex min-w-0 flex-col">
-      <span className="flex min-w-0 items-center gap-1.5 font-medium">
+    <span role="cell" className="col-start-2 row-start-1 flex min-w-0 flex-col">
+      <span className="flex min-w-0 items-center gap-1.5 font-medium @max-3xs/skills:flex-wrap">
         {row.waiting.length === 0 ? null : (
           <SkillWaitingDot
             words={
               sourceUpdate === undefined
-                ? A_CHANGE_IS_WAITING
+                ? needsApproval(row.waiting.length)
                 : `${sourceUpdate} has an update.`
             }
           />
         )}
-        <span
+        <RowOpener
+          rowKey={row.key}
           className={cn(
-            "truncate",
-            row.notInUse !== null && "text-muted-foreground",
+            (row.notInUse !== null || row.off !== null) &&
+              "text-muted-foreground",
           )}
         >
           {row.name}
-        </span>
-        {row.skill !== null && row.mode === "frozen" ? (
-          <TooltipWrapper
-            label={frozenLockTooltip(skillSourceOf(row.skill))}
-            side="top"
-            sideOffset={undefined}
-            align="center"
-          >
-            <Lock
-              role="img"
-              aria-label={skillModeLabel("frozen")}
-              className="size-3 shrink-0 text-muted-foreground"
-            />
-          </TooltipWrapper>
-        ) : null}
+        </RowOpener>
         {row.notInUse === null ? null : (
           <NotInUse row={row} usedInstead={row.notInUse.usedInstead} />
         )}
@@ -173,85 +211,6 @@ function NameCell(props: { readonly row: ListRow }): ReactNode {
       <span className="truncate text-ui-xs text-muted-foreground">
         {row.descriptionLine}
       </span>
-    </span>
-  );
-}
-
-/** The cell has room for two names, cut where they are long; the rest are on hover. */
-const PLACES_NAMED = 2;
-
-/**
- * Who gets the skill: each place with its mark. All of them, with their kind,
- * are in the tooltip and the accessible text, since a cell in a button takes
- * no focus. The names stand in a grid, which cuts the longer one first where a
- * flex row would cut both.
- */
-function WhoCell(props: {
-  readonly environment: SkillsPickEnvironment;
-  readonly places: readonly SkillPlace[];
-  /** The heading over the row says it already. */
-  readonly said: boolean;
-}): ReactNode {
-  const { environment, places } = props;
-  const titles = places.map((place) => placeValue(environment, place).title);
-  return (
-    <span className="flex min-w-0 text-ui-xs text-muted-foreground @xl/skills:col-start-2 @xl/skills:row-start-1">
-      {props.said ? (
-        <span aria-hidden>{wholeTask(places)}</span>
-      ) : (
-        <TooltipWrapper
-          label={
-            <span className="whitespace-pre-line">{titles.join("\n")}</span>
-          }
-          side="top"
-          sideOffset={undefined}
-          align="start"
-        >
-          <span
-            aria-hidden
-            className="grid min-w-0 grid-flow-col items-center justify-start gap-2"
-          >
-            {places.slice(0, PLACES_NAMED).map((place) => (
-              <PlaceName
-                key={placeId(place)}
-                place={placeValue(environment, place)}
-              />
-            ))}
-            {places.length > PLACES_NAMED ? <span>…</span> : null}
-          </span>
-        </TooltipWrapper>
-      )}
-      <span className="sr-only">{titles.join(", ")}</span>
-    </span>
-  );
-}
-
-const WHOLE_TASK_LABEL: Readonly<Record<TaskKind, string>> = {
-  task: "Whole task",
-  factory: "Whole factory",
-  assistant: "All of Tracy",
-};
-
-/** Under a task's heading an empty cell would look as if nobody gets the skill. */
-function wholeTask(places: readonly SkillPlace[]): string | null {
-  const [place] = places;
-  if (place.kind !== "factory") return null;
-  return WHOLE_TASK_LABEL[place.taskKind];
-}
-
-/** Told apart even where this person cannot open the places, which look the same. */
-function placeId(place: SkillPlace): string {
-  if (place.kind === "factory") return place.taskId;
-  return place.kind === "bot"
-    ? `${place.taskId ?? ""}:${place.chatId}`
-    : place.kind;
-}
-
-function PlaceName({ place }: { readonly place: PlaceValue }): ReactNode {
-  return (
-    <span className="flex min-w-0 items-center gap-1">
-      {place.mark === null ? null : <SkillValueMark mark={place.mark} />}
-      <span className="min-w-0 truncate">{place.label}</span>
     </span>
   );
 }
@@ -265,7 +224,10 @@ function FromCell(props: {
 }): ReactNode {
   const { from } = props;
   return (
-    <span className="flex min-w-0 text-ui-xs text-muted-foreground @xl/skills:col-start-2 @xl/skills:row-start-1">
+    <span
+      role="cell"
+      className="flex min-w-0 text-ui-xs text-muted-foreground @xl/skills:col-start-3 @xl/skills:row-start-1"
+    >
       {props.said || from.key === placeKey(props.bot) ? null : (
         <TooltipWrapper
           label={from.title}
@@ -290,12 +252,22 @@ function SourceCell(props: {
 }): ReactNode {
   const { mark, label } = sourceValue(props.environment, props.row);
   return (
-    <span className="flex min-w-0 items-center gap-1 text-ui-xs text-muted-foreground @xl/skills:col-start-3 @xl/skills:row-start-1">
+    <span
+      role="cell"
+      className="flex min-w-0 text-ui-xs text-muted-foreground @xl/skills:col-start-4 @xl/skills:row-start-1"
+    >
       {props.blank ? null : (
-        <>
-          {mark === null ? null : <SkillValueMark mark={mark} />}
-          <span className="min-w-0 truncate">{label}</span>
-        </>
+        <TooltipWrapper
+          label={mark?.kind === "repository" ? label : null}
+          side="top"
+          sideOffset={undefined}
+          align="start"
+        >
+          <span className="flex min-w-0 items-center gap-1">
+            {mark === null ? null : <SkillValueMark mark={mark} />}
+            <SkillValueName mark={mark} name={label} />
+          </span>
+        </TooltipWrapper>
       )}
     </span>
   );
@@ -313,7 +285,7 @@ function DiffersOn(props: {
   );
   if (diffingIds.length === 0) return null;
   return (
-    <div className="flex px-3 pb-1.5">
+    <RowControlsPart className="col-span-full flex @3xs/skills:col-start-2 @3xs/skills:row-start-3 @xl/skills:row-start-2">
       <DiffersOnLink
         hosts={overrides.hosts}
         diffingHostIds={diffingIds}
@@ -328,7 +300,7 @@ function DiffersOn(props: {
         hostFilterLabel={row.name}
         className={undefined}
       />
-    </div>
+    </RowControlsPart>
   );
 }
 

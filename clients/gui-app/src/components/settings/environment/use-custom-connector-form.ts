@@ -10,6 +10,8 @@ import {
   BOX_SETTLE_MS,
   addressChecked,
   addressToCheck,
+  commandNotStarted,
+  connectorChanged,
   firstProblem,
   openNextServer,
   pasteIntoBox,
@@ -36,6 +38,7 @@ import {
 } from "@traycer/protocol/environment/custom-connector-form-body";
 import {
   busyLabel,
+  signInBlocked,
   submitOpensBrowser,
 } from "@traycer/protocol/environment/custom-connector-form-words";
 import {
@@ -74,6 +77,7 @@ import {
 } from "./configuration-source";
 import type { ReturnView } from "./connector-return-broker";
 import { useKnownConfigurationName } from "./mcp-servers-model";
+import { startsCommand, useCommandTrial } from "./use-command-trial";
 import { useConnectorReturn } from "./use-connector-return";
 
 /** What the form asks the page to connect. */
@@ -110,10 +114,31 @@ export type ConnectorFormScreen =
   | { readonly kind: "browser"; readonly serverId: string }
   | { readonly kind: "done"; readonly outcome: CustomConnectorOutcome };
 
-/** The connector this form added, whose browser sign-in did not finish. */
+/**
+ * The connector as this form last saved it, for the next press: its browser
+ * sign-in did not finish, or its command is still in the person's hands.
+ */
 interface AddedConnector {
   readonly serverId: string;
   readonly form: CustomConnectorForm;
+  /** Already on the computers. */
+  readonly on: boolean;
+}
+
+type PastedChoice = Pick<CustomConnectorForm, "servers" | "serverIndex">;
+
+const NOTHING_PASTED: PastedChoice = { servers: [], serverIndex: 0 };
+
+/** The pasted servers the last screen can go on with: an edit has no next one. */
+function pastedAfter(
+  form: CustomConnectorForm,
+  saved: ConfigurationConnectorServer | null,
+  aside: PastedChoice | null,
+): PastedChoice {
+  if (saved !== null) return NOTHING_PASTED;
+  const { servers, serverIndex } =
+    form.servers.length === 0 && aside !== null ? aside : form;
+  return { servers, serverIndex };
 }
 
 const FORM: ConnectorFormScreen = { kind: "form" };
@@ -127,6 +152,7 @@ export type FormControl =
   | "addHeader";
 
 export interface CustomConnectorFormWork {
+  readonly blocked: boolean;
   readonly form: CustomConnectorForm;
   readonly screen: ConnectorFormScreen;
   /** Where the cursor was last sent. Each request is a new object. */
@@ -158,7 +184,10 @@ export interface CustomConnectorFormWork {
   readonly pasteBox: (text: string, replacesAll: boolean) => boolean;
   /** `anyway`: a key that was not accepted is saved without another try. */
   readonly submit: (anyway: boolean) => void;
+  /** Also takes back a command that was saved and could not be started. */
   readonly close: () => void;
+  /** From the last screen back to the form. */
+  readonly editAgain: () => void;
   readonly addNext: () => void;
 }
 
@@ -178,7 +207,7 @@ function switchesOn(
   added: AddedConnector | null,
 ): boolean {
   const browser = browserSignsIn(form);
-  if (added !== null) return !browser;
+  if (added !== null) return !browser && !added.on;
   if (saved === null || saved.item !== null) return false;
   if (form.mode.kind === "key-only") return true;
   // Nobody switched it off: it still waited for its browser sign-in.
@@ -190,12 +219,20 @@ function switchesOn(
   );
 }
 
+function listedAs(
+  added: AddedConnector | null,
+  listed: readonly ConfigurationConnectorServer[] | undefined,
+): ConfigurationConnectorServer | null {
+  return listed?.find(({ serverId }) => serverId === added?.serverId) ?? null;
+}
+
 /** What a press sends: the connector, and what changes in how it signs in. */
 function submissionOf(
   form: CustomConnectorForm,
   saved: ConfigurationConnectorServer | null,
   added: AddedConnector | null,
-  listed: readonly ConfigurationConnectorServer[] | undefined,
+  /** The connector as `added` left it. */
+  seen: ConfigurationConnectorServer | null,
 ): CustomConnectorSubmission {
   const definition = customConnectorDefinition(form);
   const switchOn = switchesOn(form, saved, added);
@@ -206,7 +243,7 @@ function submissionOf(
     );
   if (added !== null)
     return {
-      seen: listed?.find(({ serverId }) => serverId === added.serverId) ?? null,
+      seen,
       definition,
       credential: patchAddedCredential(form, added.form),
       awaitsSignIn,
@@ -219,6 +256,18 @@ function submissionOf(
     awaitsSignIn,
     switchOn,
   };
+}
+
+/** The form after a save that was refused, or that got no answer. */
+function refusedForm(
+  form: CustomConnectorForm,
+  added: AddedConnector | null,
+  code: string | null,
+  secretName: string | null,
+): CustomConnectorForm {
+  return added !== null && code === "revision_conflict"
+    ? connectorChanged(form)
+    : saveRefused(form, code, secretName);
 }
 
 /** The name of the saved secret the form's key points at, null without one. */
@@ -353,6 +402,9 @@ export function useCustomConnectorForm(
     latest.current = next;
     setForm(next);
   }, []);
+  const command = useCommandTrial(environmentId, saved);
+  /** The other pasted servers, while the form is back on an added one. */
+  const aside = useRef<PastedChoice | null>(null);
   const change = (
     update: (current: CustomConnectorForm) => CustomConnectorForm,
     at: FormControl | null,
@@ -387,6 +439,11 @@ export function useCustomConnectorForm(
     return true;
   };
 
+  const close = (): void => {
+    command.cancel();
+    onClose();
+  };
+
   const ownId = added?.serverId ?? saved?.serverId ?? null;
   const taken =
     form.mode.kind === "key-only"
@@ -409,6 +466,7 @@ export function useCustomConnectorForm(
       readonly untried: CustomConnectorTrial | null;
     },
   ): Promise<() => void> => {
+    const pressedAt = Date.now();
     let trial = press.untried;
     const body = trial === null ? trialBody(next) : null;
     if (body !== null) {
@@ -422,7 +480,8 @@ export function useCustomConnectorForm(
       const tried = trialAnswered(next, trial.accepted);
       if (tried.step === "stopped") return () => stop(tried.form);
     }
-    submission.set(submissionOf(next, saved, added, listed.data));
+    const seen = command.version() ?? listedAs(added, listed.data);
+    submission.set(submissionOf(next, saved, added, seen));
     const answer = await save
       .mutateAsync({
         environmentId,
@@ -432,13 +491,15 @@ export function useCustomConnectorForm(
       })
       .catch(() => null);
     if (answer?.outcome !== "saved" || answer.server === null) {
+      const code = refusalCode(next, answer);
       const secret = pickedSecretName(next, secrets.data);
-      return () => stop(saveRefused(next, refusalCode(next, answer), secret));
+      return () => stop(refusedForm(next, added, code, secret));
     }
     const { id, updatedAt } = answer.server;
+    command.replaced();
     if (submitOpensBrowser(next))
       return () => {
-        setAdded({ serverId: id, form: next });
+        setAdded({ serverId: id, form: next, on: false });
         if (updatedAt === undefined) {
           stop(signInNotFinished(next));
           return;
@@ -453,10 +514,22 @@ export function useCustomConnectorForm(
       };
     const { switchedOn } = answer;
     const stillOff = switchedOn === "refused" || switchedOn === "unknown";
-    const outcome = customConnectorOutcome(next, trial);
-    const address = connectorAddress(customConnectorDefinition(next));
+    const definition = customConnectorDefinition(next);
+    const address = connectorAddress(definition);
+    let outcome = customConnectorOutcome(next, trial);
+    if (!stillOff && startsCommand(definition, saved, added !== null)) {
+      const start = await command.start(
+        { serverId: id, definition },
+        pressedAt,
+      );
+      if (start.kind === "cancelled") return () => undefined;
+      setAdded({ serverId: id, form: next, on: true });
+      if (start.kind === "failed") return () => stop(commandNotStarted(next));
+      outcome = { kind: "command", start, edited: saved !== null };
+    }
     return () => {
       setup.onSaved(switchedOn, next.name, id, address);
+      commit({ ...latest.current, ...pastedAfter(next, saved, aside.current) });
       // The page says that what was saved is still off.
       if (stillOff) onClose();
       else setScreen({ kind: "done", outcome });
@@ -467,13 +540,13 @@ export function useCustomConnectorForm(
     pressOn(anyway, pressNow(null));
   };
   const pressOn = (anyway: boolean, pressed: PressedCloudSave): void => {
-    if (fence === "pending") return;
+    if (fence === "pending" || signInBlocked(latest.current, !personal)) return;
     const release = slot.take("save");
     if (release === null) return;
     window.clearTimeout(settling.current);
     const untried = anyway ? lastTrial(latest.current) : null;
     const { form: next, step } = submitCustomConnector(latest.current, taken);
-    if (step === "save") {
+    if (step === "save" && !signInBlocked(next, !personal)) {
       commit(next);
       setCursor({ at: "submit" });
       void attempt(next, { pressed, fence, untried }).then((end) => {
@@ -553,6 +626,7 @@ export function useCustomConnectorForm(
     busy: slot.holder === null ? null : busyLabel(form, testing),
     held: fence === "pending",
     team: !personal,
+    blocked: signInBlocked(form, !personal),
     secrets: {
       choices: savedSecretsFor(form, secrets.data ?? []),
       state: secretsState(secrets),
@@ -566,13 +640,22 @@ export function useCustomConnectorForm(
     typeBox,
     pasteBox,
     submit,
-    close: onClose,
+    close,
+    editAgain: () => {
+      const { servers, serverIndex } = latest.current;
+      aside.current = { servers, serverIndex };
+      commit({ ...latest.current, ...NOTHING_PASTED });
+      setScreen(FORM);
+      setCursor({ at: "box" });
+    },
     addNext: () => {
       const { name } = latest.current;
       const next = openNextServer(latest.current);
       if (next === null) return;
       setAddedNames((names) => [...names, name]);
       setAdded(null);
+      command.startOver();
+      aside.current = null;
       commit(next);
       setScreen(FORM);
       setCursor({ at: "box" });

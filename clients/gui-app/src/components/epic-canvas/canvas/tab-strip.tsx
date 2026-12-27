@@ -39,7 +39,7 @@ import {
   Smartphone,
   SplitSquareHorizontal,
   SplitSquareVertical,
-  Layers,
+  BotMessageSquare,
   LayoutDashboard,
   Trash2,
   ArrowLeftRight,
@@ -91,7 +91,10 @@ import {
 } from "@/stores/courier/courier-detailed-view-store";
 import { revealedPanelRowOf } from "@/components/task-bots/task-panel/task-panel-reveal";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { ChatsAheadScope } from "@/components/epic-canvas/chats-ahead-scope";
+import { useChatsDrawnAhead } from "@/providers/open-chat-rows-context";
 import { useThreadTabTitle } from "./use-thread-tab-title";
+import { useTabRenameEditor } from "./use-rename-canvas-tab";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { DropLine } from "@/components/ui/drop-line";
@@ -421,40 +424,43 @@ export function TabStrip(props: TabStripProps) {
             className="no-scrollbar flex min-w-0 flex-1 touch-pan-x items-stretch overflow-x-auto overscroll-x-contain"
           >
             <LayoutGroup id={`epic-tab-strip-${groupId}`}>
-              {tabs.map((tab, index) => {
-                const owningGroupId =
-                  merged?.paneIdByInstanceId.get(tab.instanceId) ?? groupId;
-                const dropIndex =
-                  merged?.indexInPaneByInstanceId.get(tab.instanceId) ?? index;
-                const mergedSelected =
-                  merged === undefined
-                    ? null
-                    : merged.activeTabId === tab.instanceId;
-                return (
-                  <TabItem
-                    key={tab.instanceId}
-                    setTabRef={setTabRef}
-                    tab={tab}
-                    epicId={epicId}
-                    tabId={tabId}
-                    groupId={owningGroupId}
-                    dropIndex={dropIndex}
-                    mergedSelected={mergedSelected}
-                    offsetX={tileOffsets.get(tab.instanceId) ?? 0}
-                    showDropIndicatorBefore={
-                      merged === undefined && dndDropIndicator === index
-                    }
-                    index={index}
-                    onSelect={onSelectTab}
-                    onClose={onCloseTab}
-                    onPromotePreview={onPromotePreview}
-                    canRenameTabs={canRenameTabs}
-                    taskPane={taskPane}
-                    menuHandlers={menuHandlers}
-                    canCloseRight={index < tabs.length - 1}
-                  />
-                );
-              })}
+              <ChatsAheadScope>
+                {tabs.map((tab, index) => {
+                  const owningGroupId =
+                    merged?.paneIdByInstanceId.get(tab.instanceId) ?? groupId;
+                  const dropIndex =
+                    merged?.indexInPaneByInstanceId.get(tab.instanceId) ??
+                    index;
+                  const mergedSelected =
+                    merged === undefined
+                      ? null
+                      : merged.activeTabId === tab.instanceId;
+                  return (
+                    <TabItem
+                      key={tab.instanceId}
+                      setTabRef={setTabRef}
+                      tab={tab}
+                      epicId={epicId}
+                      tabId={tabId}
+                      groupId={owningGroupId}
+                      dropIndex={dropIndex}
+                      mergedSelected={mergedSelected}
+                      offsetX={tileOffsets.get(tab.instanceId) ?? 0}
+                      showDropIndicatorBefore={
+                        merged === undefined && dndDropIndicator === index
+                      }
+                      index={index}
+                      onSelect={onSelectTab}
+                      onClose={onCloseTab}
+                      onPromotePreview={onPromotePreview}
+                      canRenameTabs={canRenameTabs}
+                      taskPane={taskPane}
+                      menuHandlers={menuHandlers}
+                      canCloseRight={index < tabs.length - 1}
+                    />
+                  );
+                })}
+              </ChatsAheadScope>
               <TabStripEndDropIndicator
                 visible={
                   merged === undefined &&
@@ -948,13 +954,19 @@ function useTabRenameAvailability(tab: EpicCanvasTileRef) {
   const handle = useMaybeOpenEpicHandle();
   const artifactId =
     isOpenableEpicNodeKind(tab.type) && tab.type !== "chat" ? tab.id : null;
+  const { editor, startBlocked, isBlocked, send } =
+    useTabRenameEditor(artifactId);
   const titleBusy = useWriteFieldBusy(handle, "rename", artifactId);
   // A chat tab's rename is sent to the tab's host: while that computer cannot
   // take it, the title opens no editor, as the row's Rename is disabled.
   const hostCannotTake = useHostCannotTakeWrite(tabHostId(tab));
   return {
-    renameBlocked: titleBusy || (tab.type === "chat" && hostCannotTake),
-    isBusyNow: () => readWriteFieldBusy(handle, "rename", artifactId),
+    editor,
+    send,
+    renameBlocked:
+      startBlocked || titleBusy || (tab.type === "chat" && hostCannotTake),
+    isBlocked: () =>
+      isBlocked() || readWriteFieldBusy(handle, "rename", artifactId),
   };
 }
 
@@ -1015,7 +1027,8 @@ function useTabRenameControl(args: {
       ? terminalControl.displayTitle
       : liveTitle);
   const canRename = canRenameCanvasTab(tab, canRenameTabs, terminalControl);
-  const { renameBlocked, isBusyNow } = useTabRenameAvailability(tab);
+  const { editor, renameBlocked, isBlocked, send } =
+    useTabRenameAvailability(tab);
   const renameTerminal = useTerminalRenameFor(terminalHostClient);
   const { mutate: renameTerminalMutate } = renameTerminal;
   const handleRename = (next: string) => {
@@ -1030,13 +1043,14 @@ function useTabRenameControl(args: {
       renameTerminalMutate({ sessionId: tab.id, title: trimmed });
       return;
     }
-    onRename(tab, next);
+    onRename(tab, next, send(next));
   };
   const rename = useInlineRename({
     value: displayTitle,
     canEdit: canRename && !renameBlocked,
-    isBlocked: isBusyNow,
+    isBlocked,
     onCommit: handleRename,
+    editor,
   });
   return {
     displayTitle,
@@ -1063,7 +1077,8 @@ function useTabRenameControl(args: {
  * live title is then the OPTIMISTIC overlay, and a snapshot has no rollback
  * path, so writing it would let a title the host refused resurface from a
  * cold render. The store clears the mark only once the outcome is in the
- * projection, so the first write after it reads the settled title.
+ * projection, so the first write after it reads the settled title. A chat's
+ * title is held too while it is drawn ahead of the task's own list.
  */
 function useRecordTitleWriteThrough(
   tab: EpicCanvasTileRef,
@@ -1073,9 +1088,11 @@ function useRecordTitleWriteThrough(
 ): void {
   const renameArtifactInTab = useEpicCanvasStore((s) => s.renameArtifactInTab);
   const renameInFlight = useRenameInFlight(epicId, tab.id);
+  const chatAhead = useChatsDrawnAhead() && tab.type === "chat";
   const trimmed = liveTitle.trim();
   const nextName =
     !renameInFlight &&
+    !chatAhead &&
     isEpicNodeTileRef(tab) &&
     isRecordBackedEpicNodeKind(tab.type) &&
     trimmed.length > 0 &&
@@ -1942,7 +1959,9 @@ function renderFixedTabIcon(
     case "comm-graph":
       return <CommGraphTileIcon className="size-3.5" />;
     case "bots-depth":
-      return <Layers className="size-3.5 shrink-0 text-muted-foreground" />;
+      return (
+        <BotMessageSquare className="size-3.5 shrink-0 text-muted-foreground" />
+      );
     case "published-chat":
       return <Lock className="size-3.5 shrink-0 text-muted-foreground" />;
     case "dashboard":

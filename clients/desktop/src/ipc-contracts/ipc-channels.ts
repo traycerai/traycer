@@ -68,6 +68,7 @@ export const RunnerHostInvoke = {
   listUserSessions: "runnerHost:auth:sessions:list",
   revokeUserSession: "runnerHost:auth:sessions:revoke",
   revokeAllSessions: "runnerHost:auth:sessions:revokeAll",
+  claimWhatsNew: "runnerHost:auth:whatsNew:claim",
   // Delegated host-credential mint. Same main-process placement as the revoke
   // calls, with the added reason that the retained step-up bearer must never
   // reach the renderer.
@@ -126,8 +127,6 @@ export const RunnerHostInvoke = {
   getSandboxCatalogue: "runnerHost:sandboxes:catalogue",
   // traycer-server's Traycer model catalog, for a sandbox's model picker.
   getTraycerModels: "runnerHost:traycer:models",
-  getTeamChatAutoArchive: "runnerHost:traycer:teamChatAutoArchive:get",
-  setTeamChatAutoArchive: "runnerHost:traycer:teamChatAutoArchive:set",
   // The voice session routes (traycer-server `/api/voice/sessions`): the SDP
   // exchange that opens a session, the match of a person's words to a card,
   // and the session's end. Same CORS reason as above.
@@ -519,6 +518,7 @@ export const RunnerHostInvoke = {
   // host's slice: this half empties the local jars and records the forget in
   // the ledger, which is what reaches the hosts that were not connected
   // (universal-sign-in decision 6).
+  browserViewDirectRemoval: "runnerHost:browserView:directRemoval",
   browserViewForgetLogins: "runnerHost:browserView:forgetLogins",
   // A task stopped being editable in this window: main closes that task's
   // real tabs in the sending window, and acts on nothing else in the message.
@@ -710,6 +710,7 @@ export const RunnerHostEvent = {
   // UX frame projection, the stream's lifecycle, and the identity-only tab
   // bindings. No cookie array, storage state or key material can appear here -
   // the payload's frame type is the protocol's `BrowserSessionsUxServerFrame`.
+  browserViewDirectRemoval: "runnerHost:event:browserView:directRemoval",
   browserViewSessionsEvent: "runnerHost:event:browserView:sessions:event",
   // Native-tab PiP capture frames (`started` / `frame` / `stalled`).
   pipCaptureFrame: "runnerHost:event:pipCapture:frame",
@@ -779,7 +780,7 @@ export const RunnerHostSync = {
   // Whether this build can read the team's soundtrack set: the toggle is drawn
   // at render, before anything asynchronous could answer.
   soundtrackSourceAvailable: "runnerHost:sync:soundtrackSourceAvailable",
-  // Whether this build can save a recording of the music: true only in dev and
+  // Whether this build can save a recording of the music: true only in
   // staging. Elsewhere the recording channels are not registered at all.
   soundtrackRecordingAvailable: "runnerHost:sync:soundtrackRecordingAvailable",
   // The desktop's only copy of a message sent before it was delivered

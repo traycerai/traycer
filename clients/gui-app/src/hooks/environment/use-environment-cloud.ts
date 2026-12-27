@@ -649,6 +649,11 @@ interface UseEnvironmentCloudMutationArgs<
     | ((variables: RequestOfMethod<HostRpcRegistry, Method>) => Captured)
     | undefined;
   readonly silentCodes?: readonly HostRpcError["code"][];
+  /** A caller may hold its own progress until the computers answer. */
+  readonly handOver?:
+    | EnvironmentHandOver
+    | AwaitedEnvironmentHandOver
+    | undefined;
   /** Taken once by the write it armed: sent on that operation instead of one begun now. */
   readonly takeOrigin?: (() => EnvironmentCloud | null) | undefined;
 }
@@ -680,7 +685,7 @@ export function useEnvironmentCloudMutation<
       onPressedSignIn(pressed, method, args.errorMessage, (cloud) =>
         beginEnvironmentCloudOperation(
           cloud === null ? null : () => cloud,
-          handOver,
+          args.handOver ?? handOver,
         )(method, request),
       ),
     onMutate: (variables) => ({

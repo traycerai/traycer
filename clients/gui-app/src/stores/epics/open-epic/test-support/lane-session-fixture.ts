@@ -23,6 +23,7 @@
 import {
   epicArtifactRecordSchema,
   epicStateSubscribeServerFrameSchemaV18,
+  epicStateSubscribeServerFrameSchemaV20,
   type EpicArtifactRecord,
   type EpicCommentThreadRecord,
   type EpicDeletedArtifactRecord,
@@ -47,6 +48,7 @@ import type {
   ChatRecordSummaryV17,
   CompatibleChatRecordSummary,
 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRowsAhead } from "../chats-ahead";
 import type { OpenEpicStoreHandle } from "../store";
 import type {
   EpicLaneSelectionSources,
@@ -273,6 +275,20 @@ export function listedChatRecord(
   };
 }
 
+/** `record` as a bot's row that comes ahead of the task's own list, with `patch`. */
+export function chatRowAhead(
+  record: CompatibleChatRecordSummary,
+  patch: Partial<ChatRowsAhead[number]>,
+): ChatRowsAhead[number] {
+  return {
+    ...record,
+    chatKind: "bot",
+    parentKind: "none",
+    publicId: null,
+    ...patch,
+  };
+}
+
 /**
  * Lists `rows` to the session through the store entry an `epic.listChatRecords`
  * snapshot reaches (`applyChatRecords`), and marks the list authoritative.
@@ -385,6 +401,55 @@ export interface LaneSessionDriver {
   stateCallbacks(): EpicStateStreamCallbacks;
 }
 
+/** An editor's paged task as its status lane states it, at `authorityEpoch`. */
+export function announcePagedTask(
+  lanes: LaneSessionDriver,
+  authorityEpoch: string,
+): void {
+  const status = lanes.statusCallbacks();
+  status.onPairSupport?.(true);
+  status.onConnectionStatus("open", null, null, null);
+  status.onSnapshot(
+    {
+      ...laneStatusSnapshot({
+        authorityEpoch,
+        permissionRole: "editor",
+        deletion: LIVE_TASK,
+        chatMigrationGeneration: null,
+      }),
+      artifactPair: "state2Index1",
+    },
+    true,
+  );
+}
+
+/** Serves the status and metadata lanes of an editor's paged task. */
+export function servePagedTask(
+  lanes: LaneSessionDriver,
+  authorityEpoch: string,
+): void {
+  announcePagedTask(lanes, authorityEpoch);
+
+  const state = lanes.stateCallbacks();
+  state.onNegotiatedMajor?.(2);
+  state.onConnectionStatus("open", null, null, null);
+  const snapshot = epicStateSubscribeServerFrameSchemaV20.parse({
+    kind: "snapshot",
+    hasBinaryPayload: false,
+    authorityEpoch,
+    basis: "cold",
+    position: 0,
+    reconciledWithCloud: true,
+    epicMeta: { revision: 0, meta: { title: "Paged task", updatedAt: 1000 } },
+    commentThreads: [],
+  });
+  if (snapshot.kind !== "snapshot")
+    throw new Error("expected a state snapshot");
+  if (state.onV2Frame === undefined)
+    throw new Error("expected a state@2 receiver");
+  state.onV2Frame(snapshot);
+}
+
 /** A session opened over a {@link LaneSessionDriver}, with the driver. */
 export interface LaneServedSession {
   readonly handle: OpenedStoreForTest;
@@ -431,20 +496,24 @@ export function createLaneSessionDriver(options: {
     },
     serve(task) {
       const statusLane = statusCallbacks();
-      const stateLane = stateCallbacks();
       authorityEpoch = task.authorityEpoch;
       position = 0;
       statusLane.onConnectionStatus("open", null, null, null);
-      stateLane.onConnectionStatus("open", null, null, null);
+      statusLane.onPairSupport?.(true);
       statusLane.onSnapshot(
-        laneStatusSnapshot({
-          authorityEpoch: task.authorityEpoch,
-          permissionRole: task.permissionRole,
-          deletion: LIVE_TASK,
-          chatMigrationGeneration: null,
-        }),
+        {
+          ...laneStatusSnapshot({
+            authorityEpoch: task.authorityEpoch,
+            permissionRole: task.permissionRole,
+            deletion: LIVE_TASK,
+            chatMigrationGeneration: null,
+          }),
+          artifactPair: "state1",
+        },
         true,
       );
+      const stateLane = stateCallbacks();
+      stateLane.onConnectionStatus("open", null, null, null);
       stateLane.onSnapshot(
         laneStateSnapshot({
           authorityEpoch: task.authorityEpoch,

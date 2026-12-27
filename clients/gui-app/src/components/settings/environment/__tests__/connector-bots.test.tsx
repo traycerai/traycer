@@ -71,7 +71,6 @@ function ConnectorBots(props: {
     <>
       <ConnectorBotsButton
         usedBy={usedBy}
-        whenNone={null}
         expanded={open}
         onToggle={() => setOpen(!open)}
       />
@@ -163,6 +162,133 @@ afterEach(() => {
 });
 
 describe("a connector's bots", () => {
+  const named = (i: number) => ({
+    ...BOT,
+    botChatId: String(i),
+    title: `Helper ${i}`,
+    github: {
+      mentions: [{ name: `Alias ${i}`, repositories: [] }],
+      triggers: [],
+    },
+  });
+
+  it("keeps a legacy GitHub trigger without inventing a name", async () => {
+    await openBots("github", [
+      { ...BOT, triggers: [{ bindingId: "old", line: "Old trigger" }] },
+    ]);
+    expect(screen.getByText("Old trigger")).toBeDefined();
+    expect(screen.queryByText(/@traycerai/u)).toBeNull();
+  });
+  it("shows five names directly after configured bots, with only the paused trigger marked", async () => {
+    const rule = {
+      repository: "acme/web",
+      events: ["New issues"],
+      bindingId: "a",
+      paused: false,
+    };
+    await openBots("github", [
+      ...Array.from({ length: 5 }, (_, i) => named(i)),
+      {
+        ...BOT,
+        github: {
+          mentions: [{ name: "QA GitHub Web", repositories: ["acme/web"] }],
+          triggers: [
+            rule,
+            { ...rule, bindingId: "b", events: ["Reviews"], paused: true },
+          ],
+        },
+      },
+    ]);
+    expect(screen.getAllByRole("listitem")[0]?.textContent).toContain(
+      "Build bot",
+    );
+    expect(
+      screen.getByText(/@traycerai QA GitHub Web · only in web/),
+    ).toBeDefined();
+    expect(screen.getByText("web · New issues")).toBeDefined();
+    expect(screen.getByText("web · Reviews · Paused")).toBeDefined();
+    expect(screen.queryByRole("searchbox")).toBeNull();
+  });
+  it("counts only the bots set up for GitHub while the others are folded", async () => {
+    await renderBots(
+      "github",
+      [
+        {
+          ...BOT,
+          github: {
+            mentions: [{ name: "QA GitHub Web", repositories: ["acme/web"] }],
+            triggers: [],
+          },
+        },
+        ...Array.from({ length: 6 }, (_, i) => named(i)),
+      ],
+      0,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "1 bot" }));
+    expect(
+      screen.getByRole("button", { name: "Edit Build bot" }),
+    ).toBeDefined();
+    expect(
+      screen.getByRole("button", { name: "6 more bots answer when named" }),
+    ).toBeDefined();
+  });
+
+  it("folds six names, searches aliases and copies the exact address", async () => {
+    const user = userEvent.setup();
+    await renderBots(
+      "github",
+      Array.from({ length: 6 }, (_, i) => named(i)),
+      0,
+    );
+    await user.click(screen.getByRole("button", { name: "Bots" }));
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    expect(screen.queryByText("Helper 2")).toBeNull();
+    await user.click(
+      screen.getByRole("button", { name: "6 more bots answer when named" }),
+    );
+    await user.type(screen.getByRole("searchbox"), "alias 2");
+    expect(screen.queryByText("Helper 1")).toBeNull();
+    expect(screen.getByRole("button", { name: "Edit Helper 2" })).toBeDefined();
+    await user.clear(screen.getByRole("searchbox"));
+    await user.type(screen.getByRole("searchbox"), "no matching bot");
+    expect(screen.getByRole("status").textContent).toBe("No matches");
+    await user.clear(screen.getByRole("searchbox"));
+    await user.type(screen.getByRole("searchbox"), "alias 2");
+    await user.click(
+      screen.getByRole("button", { name: "Copy @traycerai Alias 2" }),
+    );
+    expect(await navigator.clipboard.readText()).toBe("@traycerai Alias 2");
+  });
+
+  it("pages 51 expanded names while search reaches the last without paging", async () => {
+    const user = userEvent.setup();
+    await renderBots(
+      "github",
+      Array.from({ length: 51 }, (_, i) => named(i)),
+      0,
+    );
+    await user.click(screen.getByRole("button", { name: "Bots" }));
+    await user.click(
+      screen.getByRole("button", { name: "51 more bots answer when named" }),
+    );
+
+    expect(
+      screen.getByRole("button", { name: "Edit Helper 49" }),
+    ).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Edit Helper 50" })).toBeNull();
+    await user.type(screen.getByRole("searchbox"), "alias 50");
+    expect(
+      screen.getByRole("button", { name: "Edit Helper 50" }),
+    ).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+
+    await user.clear(screen.getByRole("searchbox"));
+    expect(screen.queryByRole("button", { name: "Edit Helper 50" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Show more" }));
+    expect(
+      screen.getByRole("button", { name: "Edit Helper 50" }),
+    ).toBeDefined();
+  });
   it("opens the pressed bot over the page on its Channels tab, and holds the other buttons", async () => {
     const [edit, other] = await openBots("discord", [BOT, OTHER_BOT]);
     await userEvent.click(edit);

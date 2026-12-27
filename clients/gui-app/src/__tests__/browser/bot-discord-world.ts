@@ -358,6 +358,28 @@ export class BotDiscordWorld {
           serverName,
         });
       },
+      "name-taken-live": () => {
+        this.#join(acme.name, {
+          refusal: {
+            kind: "name_taken",
+            name: this.#title,
+            suggestion: `Acme ${this.#title}`,
+            serverName,
+          },
+        });
+      },
+      "name-taken-live-and-lost": () => {
+        this.#servers = [acme, community];
+        this.#join(acme.name, {
+          refusal: {
+            kind: "name_taken",
+            name: this.#title,
+            suggestion: `Acme ${this.#title}`,
+            serverName,
+          },
+        });
+        this.#join(community.name, { state: "lost" });
+      },
       full: () => {
         refuse({ kind: "no_room", serverName });
       },

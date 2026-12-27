@@ -25,7 +25,10 @@ import {
   SwitcherRowMenuPress,
   type SwitcherRowMenuHandle,
 } from "@/components/epic-canvas/mobile/switcher-row-menu-press";
-import { SidebarTaskRowMenu } from "@/components/layout/shell/sidebar-task-row-menu";
+import {
+  SidebarTaskRowMenu,
+  type SidebarTaskRowActions,
+} from "@/components/layout/shell/sidebar-task-row-menu";
 import { SideTabMeter } from "@/components/layout/tabs/side-strip/agent-meter";
 import { TaskCountPings } from "@/components/layout/tabs/side-strip/count-ping";
 import { UNREAD_NAME_CLASS } from "@/components/layout/tabs/side-strip/side-strip-tokens";
@@ -63,7 +66,12 @@ import {
   PullIndicator,
   SETTLE_CLASS,
 } from "@/components/epics/mobile/mobile-history-list";
+import { MobileHistoryDeleteSheet } from "@/components/epics/mobile/mobile-history-delete-sheet";
 import { usePullToRefresh } from "@/components/epics/mobile/use-pull-to-refresh";
+import { canSweepHistoryRow } from "@/components/epics/history-row-facts";
+import { HistoryTitleRenameContext } from "@/components/epics/history-title-rename";
+import { SweepWorktreesFlow } from "@/components/epics/sweep-worktrees-flow";
+import { useHistoryRowActions } from "@/components/epics/use-history-row-actions";
 import {
   historyRowProvenance,
   historyRowProvenanceLabel,
@@ -84,6 +92,7 @@ import {
   hasActiveHistoryFilters,
   historyFilterActiveCount,
   type HistorySearchPatch,
+  type HistorySearchState,
 } from "@/lib/history-search";
 import { formatRelativeTimestamp, useSampledNow } from "@/lib/relative-time";
 import {
@@ -92,7 +101,11 @@ import {
   type HistorySortOption,
   type HistoryWorkspaceRef,
 } from "@/components/home/data/home-page.data";
-import { useHistoryQuery } from "@/hooks/home/use-history-query";
+import {
+  useHistoryQuery,
+  type HistoryFetchResult,
+  type UseHistoryQueryResult,
+} from "@/hooks/home/use-history-query";
 import { useOnScreen } from "@/hooks/ui/use-on-screen";
 import { useEpicDeleteInFlightReader } from "@/hooks/epic/use-epic-batch-delete-mutation";
 import { useFirstTaskGuideStore } from "@/stores/onboarding/first-task-guide-store";
@@ -114,6 +127,7 @@ const LIST_FADE_CLASS =
 
 const NO_REPOS: ReadonlyArray<string> = [];
 const NO_WORKSPACES: ReadonlyArray<HistoryWorkspaceRef> = [];
+const NO_WORKTREES: HistoryFetchResult["worktreesByEpicId"] = new Map();
 
 // Single source of a row's display label; raw epic titles can be empty, so
 // apply the source-aware "Untitled task" fallback (phases carry their own
@@ -248,6 +262,49 @@ function DrawerTaskIndicatorsScope(props: {
 }
 
 /**
+ * What the rows' menus do, wired as History's own list wires its rows, with
+ * the props of the questions Delete and Sweep ask.
+ */
+function useTaskRowActions(
+  history: UseHistoryQueryResult,
+  items: ReadonlyArray<HistoryItem>,
+  search: HistorySearchState,
+) {
+  const { data, hostId } = history;
+  const worktreesByEpicId = data?.worktreesByEpicId ?? NO_WORKTREES;
+  const actions = useHistoryRowActions({
+    selectionEnabled: true,
+    // The drawer stays mounted over History, whose answer it would take.
+    answersDeleteRetries: false,
+    items,
+    worktreesByEpicId,
+    search,
+    filterUnsupported: data?.filterUnsupported ?? null,
+    rowsWithheld: false,
+    cloudPageUnavailable: data?.completeness?.cloudPage === "unavailable",
+    history,
+  });
+  const menu: SidebarTaskRowActions = {
+    canSweep: (item) =>
+      canSweepHistoryRow({
+        item,
+        worktrees: worktreesByEpicId.get(item.epicId),
+        surfaceHostId: hostId,
+      }),
+    requestSweep: actions.requestSweep,
+    requestDelete: actions.requestDelete,
+    setPinned: actions.setPinned,
+    pendingSetPinnedEpicIds: actions.pendingSetPinnedEpicIds,
+  };
+  return {
+    menu,
+    renameRoute: actions.renameRoute,
+    deleteDialog: actions.deleteDialog,
+    sweepFlow: actions.sweepFlow,
+  };
+}
+
+/**
  * The phone shell's task list, in the upright phone's menu and in the sidebar
  * of every wider screen: History's own tasks (`useHistoryQuery`), with its
  * search, sort and filters pinned above the rows. The search is History's
@@ -308,6 +365,7 @@ export function SidebarTaskHistory(props: SidebarTaskHistoryProps): ReactNode {
     refreshScope: activityRefreshScope,
     refetch: refetchTasks,
   });
+  const rowActions = useTaskRowActions(history, items, search);
   const openTabs = useOpenTaskTabs();
   const openTaskId = useOpenTaskId();
   const botsUnderTasks = useBotsUnderTasks();
@@ -415,6 +473,7 @@ export function SidebarTaskHistory(props: SidebarTaskHistoryProps): ReactNode {
       sort={sort}
       now={now}
       onOpen={openItem}
+      actions={rowActions.menu}
     />
   );
 
@@ -500,7 +559,9 @@ export function SidebarTaskHistory(props: SidebarTaskHistoryProps): ReactNode {
             onClick={closeOnAgentPick}
           >
             <TaskHistoryScopes epicIds={indicatorEpicIds}>
-              {body}
+              <HistoryTitleRenameContext value={rowActions.renameRoute}>
+                {body}
+              </HistoryTitleRenameContext>
             </TaskHistoryScopes>
           </div>
         </div>
@@ -553,6 +614,8 @@ export function SidebarTaskHistory(props: SidebarTaskHistoryProps): ReactNode {
           </div>
         </DrawerContent>
       </Drawer>
+      <MobileHistoryDeleteSheet {...rowActions.deleteDialog} />
+      <SweepWorktreesFlow {...rowActions.sweepFlow} />
     </div>
   );
 }
@@ -576,6 +639,7 @@ interface TaskHistoryBodyProps {
   readonly sort: HistorySortOption;
   readonly now: number;
   readonly onOpen: (item: HistoryItem) => void;
+  readonly actions: SidebarTaskRowActions;
 }
 
 /** The list's rows, or what stands in for them: an error, loading, nothing. */
@@ -674,6 +738,7 @@ function TaskHistoryBody(props: TaskHistoryBodyProps): ReactNode {
             sort={props.sort}
             now={props.now}
             onOpen={props.onOpen}
+            actions={props.actions}
           />
         ))}
         {hasNextPage ? (
@@ -717,6 +782,7 @@ function TaskHistoryRow(props: {
   readonly sort: HistorySortOption;
   readonly now: number;
   readonly onOpen: (item: HistoryItem) => void;
+  readonly actions: SidebarTaskRowActions;
 }): ReactNode {
   const { item, tab, isOpenTask } = props;
   const menuRef = useRef<SwitcherRowMenuHandle>(null);
@@ -797,7 +863,7 @@ function TaskHistoryRow(props: {
         </Button>
         <SidebarTaskRowMenu
           item={item}
-          isOpen={tab !== undefined}
+          actions={props.actions}
           pressHandle={menuRef}
         />
       </SwitcherRowMenuPress>

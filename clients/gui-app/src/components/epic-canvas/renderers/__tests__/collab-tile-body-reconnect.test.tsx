@@ -1,3 +1,4 @@
+import { localHostCredential } from "@/lib/host/test-support/local-host-credential";
 /**
  * A mounted CollabTileBody owns a document lease. These tests deliver host
  * frames through the real store and worker so that the rendered status,
@@ -123,6 +124,11 @@ import { buildArtifactExtensions, deriveCollabUser } from "@/editor-core";
 import { CLOUD_LINK_GRACE_MS } from "../../panels/use-cloud-link-grace";
 import { CollabTileBody } from "../collab-tile-body";
 import type { EditorHandoff } from "../use-collab-tile-editor";
+
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useAuthService: () => ({ signIn: vi.fn() }),
+}));
 
 const TEST_ID = "collab-tile";
 const EPOCH = "epoch-1";
@@ -1863,6 +1869,31 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     await args.rig.seedDoc(NODE_A.id, "bound-draft-seed", true);
     expect(useCommentThreadsStore.getState().draftByEpicId[EPIC_ID]).toBeNull();
     expect(composerEditors()).toHaveLength(0);
+  });
+
+  it("offers sign-in before the text arrives and leaves a bound editor intact", async () => {
+    const computer = localHostCredential("host-1");
+    const rig = rigUnderTest();
+    await rig.announceEpoch("editor");
+    const queryClient = createAppQueryClient();
+    onTestFinished(() => queryClient.clear());
+    render(
+      <QueryClientProvider client={queryClient}>
+        {tileElement(rig.handle, COMMENT_NODE_A, null)}
+      </QueryClientProvider>,
+    );
+    await settleLeaseAttach(rig.handle);
+    computer.report("needs-reauth", false);
+    expect(
+      screen.getByText("Sign in again to open this document."),
+    ).toBeTruthy();
+    await rig.seedDoc(COMMENT_NODE_A.id, "text", true);
+    expect(screen.queryByText("Sign in again")).toBeNull();
+    const editor = latestBodyEditor();
+    expect(editor).toBeDefined();
+    computer.report("active", false);
+    computer.report("needs-reauth", false);
+    expect(latestBodyEditor()).toBe(editor);
   });
 
   it("a cold first open reported retrying keeps the skeleton, never a reconnect sentence", async () => {

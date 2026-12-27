@@ -4,7 +4,7 @@ import { QueryClientContext } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { OpenTaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { useEpicChatTitleQuery } from "@/hooks/chats/use-epic-chat-title-query";
-import { useRegisteredEpicLiveAgents } from "@/lib/epic-selectors";
+import { useRegisteredEpicDrawnAgents } from "@/lib/epic-selectors";
 import { useOptionalHostClient, type HostRpcRegistry } from "@/lib/host";
 import { chatChipLabel, UNNAMED_AGENT_LABEL } from "./agent-chip-label";
 import { extractText } from "./extract-react-node-text";
@@ -88,7 +88,7 @@ function ChatReferenceLabel(props: {
     () => [{ epicId: taskId, agentId: chatId }],
     [taskId, chatId],
   );
-  const [live] = useRegisteredEpicLiveAgents(refs);
+  const [live] = useRegisteredEpicDrawnAgents(refs);
   const queryClient = useContext(QueryClientContext);
   const hostClient = useOptionalHostClient();
   if (live !== null) {

@@ -88,6 +88,7 @@ import type {
   ChatProjection,
 } from "@/stores/epics/open-epic/types";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
+import { attachFixtureTab } from "./attach-fixture-tab";
 import {
   createFixtureMessengerFactory,
   createFixtureRunnerHost,
@@ -536,6 +537,7 @@ const BROWSER_CATALOG = {
 const VIEW_TAB_ID = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
 // The header's chip and title read the task's tab from the strip's own store.
 useTabsStore.getState().ensurePresent({ kind: "epic", id: VIEW_TAB_ID });
+attachFixtureTab(EPIC_ID, VIEW_TAB_ID, HOST_ID, SESSION_HOST_CLIENT);
 
 const PANE_ID = "task-drag-pane";
 const RELEASE_TILE_ID = "task-drag-tile-release";
@@ -1054,6 +1056,7 @@ export function ChatPane(props: { readonly chatId: string }): ReactNode {
             coldRewrittenMessageIds={EMPTY_SET}
             backgroundItems={state.backgroundItems}
             scrollRequest={null}
+            onEndRequestTaken={sampleNoop}
             onScrollRequestSettled={sampleNoop}
             systemOverlayActive={false}
             getMessageActions={() => null}

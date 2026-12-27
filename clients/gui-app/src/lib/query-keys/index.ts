@@ -33,7 +33,6 @@ export {
   isDiscordServersRead,
   isGitlabProjectCount,
   isGitlabProjectRead,
-  isUnnamedBotRead,
   type BotConnectorReadScope,
 } from "@/lib/query-keys/bot-connector-query-keys";
 export { environmentMutationKeys } from "@/lib/query-keys/environment-mutation-keys";
@@ -43,11 +42,6 @@ export {
   taskMoveQueryKeys,
 } from "@/lib/query-keys/task-move-query-keys";
 export { autoModeMutationKeys } from "@/lib/query-keys/auto-mode-mutation-keys";
-export {
-  chatAutoArchiveMutationKeys,
-  chatAutoArchiveWriteScope,
-  teamChatAutoArchiveWriteScope,
-} from "@/lib/query-keys/chat-auto-archive-keys";
 export { hostMaintenanceMutationKeys } from "@/lib/query-keys/host-maintenance-mutation-keys";
 export { epicMutationKeys } from "@/lib/query-keys/epic-mutation-keys";
 export { sessionImportQueryKeys } from "@/lib/query-keys/session-import-query-keys";
@@ -144,7 +138,7 @@ export {
   sandboxQueryKeys,
 } from "@/lib/query-keys/sandbox-query-keys";
 export {
-  isSkillActivityOf,
+  isSkillLogOf,
   isSkillListOf,
   skillStoreMutationKeys,
   skillStoreQueryKeys,

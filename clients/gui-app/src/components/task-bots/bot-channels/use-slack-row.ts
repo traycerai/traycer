@@ -59,14 +59,16 @@ export interface SlackRow {
 function pageOf(
   pressed: SlackRowPress,
   app: SlackAppState | undefined,
-): string | null {
+): { url: string; kind: "auth" | "service" } | null {
   switch (pressed) {
     case "manage_apps":
-      return MANAGE_APPS_URL;
+      return { url: MANAGE_APPS_URL, kind: "auth" };
     case "install":
-      return app?.state === "install" ? app.url : null;
+      return app?.state === "install" ? { url: app.url, kind: "auth" } : null;
     case "open":
-      return app?.state === "connected" ? app.openUrl : null;
+      return app?.state === "connected"
+        ? { url: app.openUrl, kind: "service" }
+        : null;
     default:
       return null;
   }
@@ -140,6 +142,20 @@ function tripOfBot(
   return { attempt, finishFailed: waits && failed };
 }
 
+function canRemoveSlack(
+  canEdit: boolean,
+  services: BotSlackApp["status"],
+  service: ChatService | null,
+): boolean {
+  return (
+    canEdit &&
+    services.isSuccess &&
+    !services.isFetching &&
+    !serviceUnread(services.data, "slack") &&
+    service?.canEdit !== false
+  );
+}
+
 /** One bot in Slack, wherever its row is drawn: Edit bot, or a bubble in chat. */
 export function useSlackRow(args: {
   readonly bot: ConnectorBotKey;
@@ -183,6 +199,7 @@ export function useSlackRow(args: {
     refusal: slackApp.refusal,
     failed: slackApp.failed,
     statusUnread,
+    canRemove: canRemoveSlack(canEdit, services, service),
     service,
   };
   const latest = useRef(facts);
@@ -346,9 +363,9 @@ export function useSlackRow(args: {
       pressed !== "rename"
     )
       return;
-    const url = pageOf(pressed, app);
-    if (url !== null) {
-      void openLink(url, "auth", null);
+    const page = pageOf(pressed, app);
+    if (page !== null) {
+      void openLink(page.url, page.kind, null);
       return;
     }
     switch (pressed) {
@@ -464,7 +481,12 @@ export function useSlackRow(args: {
         chat.mutate({ provider: "slack", action: "turned_down" });
     },
     remove: async () => {
-      if (!latest.current.statusUnread && app?.state === "connected")
+      if (
+        latest.current.canRemove &&
+        app?.state === "connected" &&
+        latest.current.app?.state === "connected" &&
+        app.installKey === latest.current.app.installKey
+      )
         await slackApp.disconnect(app.installKey);
     },
   };

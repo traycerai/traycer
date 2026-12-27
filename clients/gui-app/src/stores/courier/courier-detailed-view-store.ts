@@ -1,4 +1,4 @@
-import { use } from "react";
+import { use, useState } from "react";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import type { ChatHistoryFact } from "@traycer/protocol/host/epic/chat-records";
@@ -32,6 +32,8 @@ import {
  * until a later write lands (`unsavedPicks`).
  */
 interface CourierDetailedViewState {
+  /** Local intent only. Storage rehydration must not animate another window. */
+  readonly pick?: { readonly chatId: string; readonly choice: ViewChoice };
   readonly detailedChatIds: Readonly<Record<string, true>>;
   readonly conversationChatIds: Readonly<Record<string, true>>;
 }
@@ -233,7 +235,10 @@ export function setCourierDetailedView(
     storedThen:
       stored === null ? null : viewChoiceOf(storedChoices(stored), chatId),
   });
-  useCourierDetailedViewStore.setState(withChoice(fresh, chatId, choice));
+  useCourierDetailedViewStore.setState({
+    ...withChoice(fresh, chatId, choice),
+    pick: { chatId, choice },
+  });
 }
 
 /**
@@ -331,6 +336,41 @@ export function useCourierViewChoice(
   chatId: string,
 ): "detailed" | "conversation" | null {
   return useCourierDetailedViewStore((state) => viewChoiceOf(state, chatId));
+}
+
+/**
+ * Only replace the list when a local pick reaches the screen. A second pick
+ * can withdraw the first while its rows are still on the way. A history or
+ * role arriving late changes the presentation inside the existing list.
+ */
+export function useLandedViewPick(chatId: string, focused: boolean): number {
+  const pick = useCourierDetailedViewStore((s) =>
+    s.pick?.chatId === chatId ? s.pick : null,
+  );
+  const choice = useCourierViewChoice(chatId);
+  const [prior, remember] = useState({
+    chatId,
+    pick,
+    focused,
+    pending: null as ViewChoice | null,
+    key: 0,
+  });
+  const shown = focused ? "conversation" : "detailed";
+  const requested =
+    pick !== null && prior.pick !== pick ? pick.choice : prior.pending;
+  const target =
+    prior.chatId === chatId && requested === choice ? requested : null;
+  const pending = shown === target ? null : target;
+  const key = prior.key + Number(prior.focused !== focused && shown === target);
+  if (
+    pick !== prior.pick ||
+    pending !== prior.pending ||
+    focused !== prior.focused ||
+    chatId !== prior.chatId
+  ) {
+    remember({ chatId, pick, focused, pending, key });
+  }
+  return key;
 }
 
 /** Whether this device's default view is the Detailed view. */

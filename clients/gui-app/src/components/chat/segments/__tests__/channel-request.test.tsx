@@ -10,6 +10,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { connectorPlacesResponseReaderSchema } from "@traycer/protocol/environment/connector-places";
 import type { TeamsAppState } from "@traycer/protocol/environment/connector-teams-app";
 import type { SlackAppState } from "@traycer/protocol/environment/connector-slack-app";
 import type { CloudChatSummaryV14 } from "@traycer/protocol/host/epic/cloud-chat-kind";
@@ -31,7 +32,9 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { jiraAppOf } from "@/__tests__/browser/jira-app-world";
 import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
+import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
 import { AssistantMessageBody } from "@/components/chat/chat-message-assistant-body";
+import { OpenRequestsReader } from "@/components/chat/open-requests-reader";
 import { ChatTileSessionContext } from "@/components/chat/chat-tile-session-context";
 import {
   ChatOwnerContext,
@@ -59,6 +62,10 @@ import {
   signOut,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import {
+  placeRow,
+  placesPage,
+} from "@/components/task-bots/bot-channels/__tests__/bot-places-fixtures";
+import {
   discordPage,
   resetDiscordPage,
 } from "@/components/task-bots/bot-channels/__tests__/discord-page-mock";
@@ -75,11 +82,22 @@ import type { UseCloudChatListArgs } from "@/hooks/chats/use-cloud-chat-queries"
 import { cloudRowOwnedBy } from "@/lib/chats/__tests__/cloud-row-fixtures";
 import { buildEnvironmentClient } from "@/lib/environment/__tests__/environment-test-support";
 import { createAppQueryClient } from "@/lib/query-client";
+import { botConnectorQueryKeys } from "@/lib/query-keys";
+import {
+  disposeAllChatSessions,
+  getChatSessionRegistry,
+} from "@/lib/registries/chat-session-registry";
 import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
 } from "@/lib/registries/epic-session-registry";
 import { RunnerHostContext } from "@/providers/runner-host-context";
+import {
+  openRequestSession,
+  OWNER_ACCESS,
+  permissionRequest,
+  seatRequests,
+} from "@/stores/chats/__tests__/request-test-support";
 import type { ToolSegment } from "@/stores/composer/chat-store";
 
 const openLink = vi.hoisted(() => vi.fn());
@@ -159,6 +177,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
+  disposeAllChatSessions();
   queryClient.clear();
   signOut();
   resetSlackPage();
@@ -206,7 +226,8 @@ function mount(
   server: SlackChatServer,
   segment: ToolSegment,
   view: View,
-): void {
+): { updateSegment(next: ToolSegment): void } {
+  let shownSegment = segment;
   const bot = { title: "Reviewer", chatKind: "bot" } as const;
   if (view.own) {
     warmEpic(EPIC_ID, [chatProjection(BOT_ID, { ...bot, userId: VIEWER })]);
@@ -236,7 +257,7 @@ function mount(
     hasLocalHost: false,
     traycerCli: null,
   });
-  render(
+  const tree = () => (
     <QueryClientProvider client={queryClient}>
       <RunnerHostContext.Provider value={runnerHost}>
         <BotConnectorSettingsClientContext value={server}>
@@ -262,7 +283,7 @@ function mount(
                         <ChatExpansionTestProviders tileInstanceId="request-test">
                           <AssistantMessageBody
                             turnId={null}
-                            segments={[segment]}
+                            segments={[shownSegment]}
                             backgroundToolBlockIds={new Set<string>()}
                             runState={null}
                             messageId="assistant:request"
@@ -292,8 +313,15 @@ function mount(
           </EpicSessionContext>
         </BotConnectorSettingsClientContext>
       </RunnerHostContext.Provider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  const rendered = render(tree());
+  return {
+    updateSegment(next: ToolSegment): void {
+      shownSegment = next;
+      rendered.rerender(tree());
+    },
+  };
 }
 
 /** The whole of a sentence that marks a part of itself. */
@@ -321,7 +349,7 @@ function expectFoundOnce(segment: ToolSegment): void {
     `[data-chat-find-unit="${proposalFindUnitId(BLOCK_ID)}"]`,
   );
   expect([...marked].map((unit) => unit.textContent)).toEqual([
-    proposalFindText(segment, true, () => null),
+    proposalFindText(segment, () => null),
   ]);
 }
 
@@ -341,7 +369,7 @@ describe("a request to add the bot to Slack", () => {
     mount(server, segment, CONVERSATION);
 
     expect(screen.getByText("Needs you")).not.toBeNull();
-    expect(sentence("Add @Reviewer to Slack")).not.toBeNull();
+    expect(screen.getByText("@Reviewer")).not.toBeNull();
     expect(button("Add to Slack").disabled).toBe(true);
     act(() => gate.resolve());
 
@@ -831,22 +859,19 @@ describe("a request to add the bot to Slack", () => {
       name: "@Triage Bot",
     },
   ])(
-    "closes as added by $from, with a link that does not open the card",
+    "shows the connection by $from, with only the link to Slack",
     async ({ channel, slackApp, name }) => {
       const segment = proposal("slack", channel, false);
       mount(new SlackChatServer(slackApp), segment, CONVERSATION);
 
-      await screen.findByText("Added to Slack");
+      await screen.findByText("Connected");
       expect(screen.getByText(name)).not.toBeNull();
-      const toggles = () =>
-        screen
-          .queryAllByRole("button")
-          .map((each) => each.getAttribute("aria-expanded"));
-      const before = toggles();
+      expect(screen.getAllByRole("button")).toEqual([button("Open in Slack")]);
       fireEvent.click(button("Open in Slack"));
 
-      expect(openLink.mock.calls).toEqual([[PAGE, "auth", expect.anything()]]);
-      expect(toggles()).toEqual(before);
+      expect(openLink.mock.calls).toEqual([
+        [PAGE, "service", expect.anything()],
+      ]);
       expectFoundOnce(segment);
     },
   );
@@ -858,7 +883,7 @@ describe("a request to add the bot to Slack", () => {
       CONVERSATION,
     );
 
-    expect(screen.getByText("Added to Slack")).not.toBeNull();
+    expect(screen.getByText("Connected")).not.toBeNull();
     expect(screen.queryByRole("button", { name: "Open in Slack" })).toBeNull();
   });
 
@@ -871,14 +896,36 @@ describe("a request to add the bot to Slack", () => {
     expectFoundOnce(segment);
   });
 
-  it("draws nothing for a dismissed request in the Detailed view", () => {
+  it("keeps a dismissed request's closed card in the Detailed view", () => {
     mount(new SlackChatServer(NONE), proposal("slack", ASKED, true), {
       ...CONVERSATION,
       courierSkin: false,
     });
 
-    expect(screen.queryByText("Dismissed")).toBeNull();
-    expect(sentence("Add @Reviewer to Slack")).toBeNull();
+    expect(screen.getByText("Dismissed")).not.toBeNull();
+    expect(sentence("Add @Reviewer to Slack")).not.toBeNull();
+  });
+
+  it("enables Dismiss again when a newer open snapshot follows a settled dismissal", async () => {
+    const server = new SlackChatServer(NONE);
+    const mounted = mount(
+      server,
+      proposal("slack", ASKED, false),
+      CONVERSATION,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Dismiss" }));
+    await waitFor(() => expect(dismissals).toHaveLength(1));
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    mounted.updateSegment(proposal("slack", ASKED, false));
+
+    const dismiss = await screen.findByRole<HTMLButtonElement>("button", {
+      name: "Dismiss",
+    });
+    expect(dismiss.disabled).toBe(false);
+    fireEvent.click(dismiss);
+    await waitFor(() => expect(dismissals).toHaveLength(2));
+    expect(dismissals).toEqual([DISMISSAL, DISMISSAL]);
   });
 
   it("shows somebody who may not edit the sentence alone where the server names nobody", async () => {
@@ -968,7 +1015,7 @@ describe("a request to add the bot to Slack", () => {
   it("opens the bot's Channels for a service with no row of its own", () => {
     const segment = proposal("telegram", ASKED, false);
     mount(new SlackChatServer(NONE), segment, CONVERSATION);
-    expect(sentence("Add @Reviewer to Telegram")).not.toBeNull();
+    expect(screen.getByText("@Reviewer")).not.toBeNull();
 
     fireEvent.click(button("Add to Telegram"));
 
@@ -998,7 +1045,7 @@ describe("a request to add the bot to Jira", () => {
     };
     mount(server, proposal("atlassian", ASKED, false), CONVERSATION);
 
-    expect(sentence("Add @Reviewer to Jira")).not.toBeNull();
+    expect(screen.getByText("@Reviewer")).not.toBeNull();
     await waitFor(() => expect(button("Add to Jira").disabled).toBe(false));
     fireEvent.click(button("Add to Jira"));
 
@@ -1075,6 +1122,248 @@ describe("a request to add the bot to a Discord server", () => {
   const asksFor = (server: typeof ACME): ToolSegment =>
     proposal("discord", { ...ASKED, server }, false);
 
+  const general = placeRow({ place: "1", name: "general" });
+  const saved = { state: "added", name: "@QA Pebble", url: null } as const;
+  const fallback = "In a channel it's in, write @QA Pebble and your question.";
+
+  it("shows how to ask on the connected card as soon as the bot joins", async () => {
+    const server = discordServer("known");
+    const gate = Promise.withResolvers<void>();
+    server.base.state.placesGate = gate.promise;
+    server.base.state.places = placesPage({ places: [general] });
+    const segment = asksFor(ACME);
+    mount(server, segment, CONVERSATION);
+    await waitFor(() => expect(button("Allow").disabled).toBe(false));
+    fireEvent.click(button("Allow"));
+
+    await screen.findByText("Connected");
+    expect(
+      screen.getByText(
+        "In a channel it's in, write @Reviewer and your question.",
+      ),
+    ).not.toBeNull();
+    act(() => gate.resolve());
+    const notice = await screen.findByText(
+      "In #general, write @Reviewer and your question.",
+    );
+    expect(notice.closest("[inert]")).toBeNull();
+    expect(notice.closest("[data-settled]")).not.toBeNull();
+    expectFoundOnce(segment);
+  });
+
+  it("uses the first named channel on the saved card's server, even after scrolling back", async () => {
+    const server = discordServer("on-two");
+    server.base.state.places = placesPage({
+      places: [
+        placeRow({ place: "2", name: "#support", level: "everything" }),
+        general,
+      ],
+    });
+    const segment = proposal("discord", { ...saved, server: COMMUNITY }, false);
+    mount(server, segment, CONVERSATION);
+    const words = "In #support, write @QA Pebble and your question.";
+    await screen.findByText(words);
+    cleanup();
+    coolAllEpics();
+    mount(server, segment, CONVERSATION);
+
+    expect(screen.getByText("@QA Pebble · Acme Community")).not.toBeNull();
+    expect(screen.getByText(words)).not.toBeNull();
+    expect(opsOf(server.base, "places.list")).toMatchObject([
+      {
+        query: {
+          provider: "discord",
+          view: "set",
+          installKey: "55555555-0000-4000-8000-00000000000b",
+        },
+      },
+    ]);
+    expectFoundOnce(segment);
+  });
+
+  it.each([
+    { only: "no places", places: [] },
+    { only: "an Off channel", places: [{ ...general, level: "off" }] },
+    { only: "a thread", places: [{ ...general, thread: "2" }] },
+    { only: "a direct message", places: [{ ...general, kind: "direct" }] },
+  ])("keeps the generic instruction with $only", async ({ places }) => {
+    const server = discordServer("on");
+    server.base.state.places = connectorPlacesResponseReaderSchema.parse({
+      ...placesPage({}),
+      places,
+    });
+    server.base.state.allPlaces = { root: server.base.state.places };
+    mount(server, proposal("discord", saved, false), CONVERSATION);
+
+    await waitFor(() =>
+      expect(
+        opsOf(server.base, "places.list").map(({ query }) => query.view),
+      ).toEqual(["set", "all"]),
+    );
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(screen.getByText(fallback)).not.toBeNull();
+  });
+
+  it("never suggests a channel from another server", async () => {
+    const server = discordServer("on");
+    server.base.state.places = placesPage({ places: [general] });
+    mount(
+      server,
+      proposal("discord", { ...saved, server: COMMUNITY }, false),
+      CONVERSATION,
+    );
+
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(screen.getByText(fallback)).not.toBeNull();
+    expect(opsOf(server.base, "places.list")).toEqual([]);
+  });
+
+  it("uses the saved Discord link when the person picked the server on Discord", async () => {
+    const server = discordServer("on-two");
+    server.base.state.places = placesPage({ places: [general] });
+    const url = "https://discord.com/channels/1002";
+    mount(server, proposal("discord", { ...saved, url }, false), CONVERSATION);
+    await screen.findByText("In #general, write @QA Pebble and your question.");
+    expect(opsOf(server.base, "places.list")).toMatchObject([
+      { query: { installKey: "55555555-0000-4000-8000-00000000000b" } },
+    ]);
+  });
+
+  it.each([null, "https://discord.com/channels/9999"])(
+    "does not guess between servers for an unresolved link %s",
+    async (url) => {
+      const server = discordServer("on-two");
+      server.base.state.places = placesPage({ places: [general] });
+      mount(
+        server,
+        proposal("discord", { ...saved, url }, false),
+        CONVERSATION,
+      );
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      expect(screen.getByText(fallback)).not.toBeNull();
+      expect(opsOf(server.base, "places.list")).toEqual([]);
+    },
+  );
+
+  it("does not name a channel while Discord is paused", async () => {
+    const server = discordServer("on");
+    server.base.state.places = placesPage({
+      places: [general],
+      paused: { at: "2026-12-27T00:00:00Z", byName: null },
+    });
+    mount(server, proposal("discord", saved, false), CONVERSATION);
+    await waitFor(() =>
+      expect(opsOf(server.base, "places.list")).toHaveLength(1),
+    );
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(screen.getByText(fallback)).not.toBeNull();
+  });
+
+  it("uses only the first page of default channels after no configured channel qualifies", async () => {
+    const server = discordServer("on-two");
+    server.base.state.places = placesPage({
+      places: [{ ...general, kind: "direct" }],
+    });
+    server.base.state.allPlaces = {
+      root: connectorPlacesResponseReaderSchema.parse({
+        ...placesPage({ nextCursor: "more" }),
+        places: [
+          { ...general, place: "2", name: "quiet", level: "off" },
+          { ...general, updatedAt: null },
+          { ...general, place: "3", name: "news" },
+        ],
+      }),
+    };
+    const segment = proposal("discord", { ...saved, server: COMMUNITY }, false);
+    mount(server, segment, CONVERSATION);
+    const words = "In #general, write @QA Pebble and your question.";
+    await screen.findByText(words);
+    cleanup();
+    coolAllEpics();
+    mount(server, segment, CONVERSATION);
+
+    expect(screen.getByText(words)).not.toBeNull();
+    const reads = opsOf(server.base, "places.list").map(({ query }) => query);
+    expect(reads).toMatchObject([
+      { view: "set", installKey: "55555555-0000-4000-8000-00000000000b" },
+      { view: "all", installKey: "55555555-0000-4000-8000-00000000000b" },
+    ]);
+    expect(reads[1].cursor).toBeUndefined();
+  });
+
+  it.each([
+    { other: "none", extra: [], expected: fallback },
+    {
+      other: "news",
+      extra: [placeRow({ place: "2", name: "news" })],
+      expected: "In #news, write @QA Pebble and your question.",
+    },
+  ])(
+    "skips a cached default after a newer Off setting (other channel: $other)",
+    async ({ extra, expected }) => {
+      const server = discordServer("on");
+      server.base.state.places = placesPage({});
+      server.base.state.allPlaces = {
+        root: placesPage({
+          places: [{ ...general, updatedAt: null }, ...extra],
+        }),
+      };
+      mount(server, proposal("discord", saved, false), CONVERSATION);
+      await screen.findByText(
+        "In #general, write @QA Pebble and your question.",
+      );
+
+      // Opening Channels refreshes only "set". The cached "all" still has #general.
+      const key = botConnectorQueryKeys.places(
+        { client: server, signIn: server.signIn() },
+        { taskId: EPIC_ID, botOwnerKey: VIEWER, botChatId: BOT_ID },
+        {
+          provider: "discord",
+          installKey: "55555555-0000-4000-8000-00000000000a",
+        },
+        "set",
+      );
+      act(() => {
+        queryClient.setQueryData(key, {
+          ...placesPage({}),
+          places: [{ ...general, name: "renamed", level: "off" }],
+        });
+      });
+      await screen.findByText(expected);
+      expect(
+        opsOf(server.base, "places.list").map(({ query }) => query.view),
+      ).toEqual(["set", "all"]);
+    },
+  );
+
+  it("drops the channel after a refused refresh", async () => {
+    const server = discordServer("on");
+    server.base.state.places = placesPage({ places: [general] });
+    mount(
+      server,
+      proposal("discord", { ...saved, name: "QA Pebble" }, false),
+      CONVERSATION,
+    );
+    await screen.findByText("In #general, write @QA Pebble and your question.");
+
+    server.base.state.placesFailure = { kind: "forbidden" };
+    await act(() => queryClient.invalidateQueries());
+    await screen.findByText(fallback);
+  });
+
+  it("shows how to ask only for Discord and reads nothing for a teammate's saved cards", () => {
+    const server = discordServer("on");
+    mount(server, proposal("discord", saved, false), READER);
+    expect(screen.getByText(fallback)).not.toBeNull();
+    cleanup();
+    coolAllEpics();
+    mount(server, proposal("slack", saved, false), READER);
+
+    expect(screen.getByText("Connected")).not.toBeNull();
+    expect(screen.queryByText(/and your question/)).toBeNull();
+    expect(server.base.requests).toEqual([]);
+  });
+
   it("asks with the server's name, and Allow adds the bot there", async () => {
     const server = discordServer("known");
     const segment = asksFor(ACME);
@@ -1086,7 +1375,8 @@ describe("a request to add the bot to a Discord server", () => {
     await waitFor(() => expect(button("Allow").disabled).toBe(false));
     fireEvent.click(button("Allow"));
 
-    await screen.findByText("Added to Discord");
+    await screen.findByText("Connected");
+    expect(screen.getByText("@Reviewer · Acme HQ")).not.toBeNull();
     expect(adds(server)).toEqual([
       expect.objectContaining({ botChatId: BOT_ID, serverId: ACME.id }),
     ]);
@@ -1126,7 +1416,7 @@ describe("a request to add the bot to a Discord server", () => {
     expect(adds(server)).toEqual([]);
     act(() => gate.resolve());
 
-    await screen.findByText("Added to Discord");
+    await screen.findByText("Connected");
     expect(adds(server)).toHaveLength(1);
   });
 
@@ -1134,16 +1424,16 @@ describe("a request to add the bot to a Discord server", () => {
     mount(discordServer("on"), asksFor(COMMUNITY), CONVERSATION);
 
     await waitFor(() => expect(button("Allow").disabled).toBe(false));
-    expect(screen.queryByText("Added to Discord")).toBeNull();
+    expect(screen.queryByText("Connected")).toBeNull();
   });
 
   it("closes as added once the bot is in the server it asks for", async () => {
     mount(discordServer("on"), asksFor(ACME), CONVERSATION);
 
-    await screen.findByText("Added to Discord");
+    await screen.findByText("Connected");
     fireEvent.click(button("Open in Discord"));
     expect(openLink.mock.calls).toEqual([
-      ["https://discord.com/channels/1001", "auth", expect.anything()],
+      ["https://discord.com/channels/1001", "service", expect.anything()],
     ]);
   });
 
@@ -1173,20 +1463,22 @@ describe("a request to add the bot to a Discord server", () => {
     });
   });
 
-  it("adds the bot and lets it join without asking on Always allow", async () => {
+  it("adds the bot and lets it join without asking on its Discord standing permission", async () => {
     const server = discordServer("known");
     mount(server, asksFor(ACME), CONVERSATION);
-    await waitFor(() => expect(button("Always allow").disabled).toBe(false));
+    await waitFor(() =>
+      expect(button(DISCORD_STANDING_LABEL).disabled).toBe(false),
+    );
     expect(
       screen
         .getAllByRole("button")
         .map(({ textContent }) => textContent)
         .slice(-3),
-    ).toEqual(["Allow", "Always allow", "Not now"]);
+    ).toEqual(["Not now", "Allow", DISCORD_STANDING_LABEL]);
 
-    fireEvent.click(button("Always allow"));
+    fireEvent.click(button(DISCORD_STANDING_LABEL));
 
-    await screen.findByText("Added to Discord");
+    await screen.findByText("Connected");
     expect(server.saves).toEqual([
       {
         taskId: EPIC_ID,
@@ -1202,17 +1494,21 @@ describe("a request to add the bot to a Discord server", () => {
     expect(toastError).not.toHaveBeenCalled();
   });
 
-  it("adds the bot all the same when Always allow can't be saved", async () => {
+  it("adds the bot all the same when its Discord standing permission can't be saved", async () => {
     const server = discordServer("known");
     server.refuses = true;
     mount(server, asksFor(ACME), CONVERSATION);
-    await waitFor(() => expect(button("Always allow").disabled).toBe(false));
-
-    fireEvent.click(button("Always allow"));
-
-    await screen.findByText("Added to Discord");
     await waitFor(() =>
-      expect(toastError.mock.calls).toEqual([["Couldn’t save Always allow"]]),
+      expect(button(DISCORD_STANDING_LABEL).disabled).toBe(false),
+    );
+
+    fireEvent.click(button(DISCORD_STANDING_LABEL));
+
+    await screen.findByText("Connected");
+    await waitFor(() =>
+      expect(toastError.mock.calls).toEqual([
+        [`Couldn’t save “${DISCORD_STANDING_LABEL}”`],
+      ]),
     );
     expect(adds(server)).toHaveLength(1);
   });
@@ -1224,28 +1520,40 @@ describe("a request to add the bot to a Discord server", () => {
 
     fireEvent.click(button("Allow"));
 
-    await screen.findByText("Added to Discord");
+    await screen.findByText("Connected");
     expect(server.saves).toEqual([]);
   });
 
-  it("has no Always allow for a bot that may join already", async () => {
+  it("has no Discord standing permission for a bot that may join already", async () => {
     const server = discordServer("known");
     server.allowed = [MAY_JOIN];
     mount(server, asksFor(ACME), CONVERSATION);
 
     await waitFor(() => expect(server.answered).toBe(1));
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-    expect(screen.queryByRole("button", { name: "Always allow" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: DISCORD_STANDING_LABEL }),
+    ).toBeNull();
     expect(button("Allow")).toBeDefined();
+    const reserved = screen.getByText(DISCORD_STANDING_LABEL).closest("button");
+    expect(reserved?.disabled).toBe(true);
+    expect(reserved?.getAttribute("aria-hidden")).toBe("true");
+    expect(reserved?.classList.contains("invisible")).toBe(true);
   });
 
-  it("draws no Always allow before it knows whether the bot may join", async () => {
+  it("draws no Discord standing permission before it knows whether the bot may join", async () => {
     const server = discordServer("known");
     server.unread = true;
     mount(server, asksFor(ACME), CONVERSATION);
 
     await waitFor(() => expect(button("Allow").disabled).toBe(false));
-    expect(screen.queryByRole("button", { name: "Always allow" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: DISCORD_STANDING_LABEL }),
+    ).toBeNull();
+    const reserved = screen.getByText(DISCORD_STANDING_LABEL).closest("button");
+    expect(reserved?.disabled).toBe(true);
+    expect(reserved?.getAttribute("aria-hidden")).toBe("true");
+    expect(reserved?.classList.contains("invisible")).toBe(true);
   });
 
   it("tells two servers of one name apart", async () => {
@@ -1293,6 +1601,133 @@ describe("a request to add the bot to a Discord server", () => {
 });
 
 describe("a request to add the bot to Teams", () => {
+  async function waitingCard() {
+    const server = new SlackChatServer(NONE);
+    server.base.state.teamsApp = TEAMS_PAGE_STATES["first-add"].app;
+    mount(server, proposal("teams", ASKED, false), CONVERSATION);
+    await screen.findByText("Adding @Reviewer");
+    return server.base;
+  }
+
+  it("shows setup as progress until Teams needs a person again", async () => {
+    const server = await waitingCard();
+    expect(
+      screen.getByText(
+        "Teams is still setting up this bot. This can take a few hours. Traycer tells you when it's ready.",
+      ),
+    ).not.toBeNull();
+    expect(screen.queryByText("Needs you")).toBeNull();
+
+    server.state.teamsApp = TEAMS_PAGE_STATES.submitted.app;
+    await act(() => queryClient.invalidateQueries());
+    await screen.findByText("Waiting for a Teams admin");
+    expect(screen.getByText("Needs you")).not.toBeNull();
+    expect(button("Cancel").disabled).toBe(false);
+  });
+
+  it("offers neither a disconnect nor a dismissal on the setup card", async () => {
+    await waitingCard();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("only announces the unrelated open permission as needing attention", async () => {
+    const session = openRequestSession(true);
+    const chat = { epicId: EPIC_ID, chatId: BOT_ID, hostId: HOST_ID };
+    getChatSessionRegistry().acquire(
+      { ...chat, scopeKey: "requests" },
+      () => session.handle,
+    );
+    seatRequests(session, OWNER_ACCESS, [permissionRequest("other", {})]);
+    render(
+      <ChatAttachmentScopeContext
+        value={{
+          ...chat,
+          servingHostId: HOST_ID,
+          computerOutOfReach: false,
+          imageWaitsFor: null,
+          hostVersion: null,
+          client: null,
+        }}
+      >
+        <OpenRequestsReader />
+      </ChatAttachmentScopeContext>,
+    );
+    await waitingCard();
+    expect(screen.getByText("1 needs you")).not.toBeNull();
+    act(() => session.handle.store.setState({ pendingRequests: [] }));
+    expect(screen.queryByText(/needs you/i)).toBeNull();
+  });
+
+  it("asks again if every team fails and closes as added after retry", async () => {
+    const server = await waitingCard();
+    const app = server.state.teamsApp;
+    if (app.state !== "connected") throw new Error("expected a connected app");
+    expect(screen.queryByText("Needs you")).toBeNull();
+    server.state.teamsApp = {
+      ...app,
+      teams: app.teams.map((team) => ({ ...team, state: "failed" })),
+    };
+    await act(() => queryClient.invalidateQueries());
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    expect(screen.getByText("Needs you")).not.toBeNull();
+    server.state.onTeamsWrite = () => TEAMS_PAGE_STATES.on.app;
+    fireEvent.click(retry);
+    await screen.findByText("Connected");
+    expect(screen.queryByText("Needs you")).toBeNull();
+  });
+
+  it("offers a retry when the next poll says the second team failed", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    const server = new SlackChatServer(NONE);
+    const app = TEAMS_PAGE_STATES["partial-add"].app;
+    if (app.state !== "connected") throw new Error("expected a connected app");
+    server.base.state.teamsApp = app;
+    mount(server, proposal("teams", ASKED, false), CONVERSATION);
+    await screen.findByText("Still adding @Reviewer to Marketing.");
+    expect(screen.queryByText("Needs you")).toBeNull();
+
+    const [engineering, marketing] = app.teams;
+    server.base.state.teamsApp = {
+      ...app,
+      teams: [engineering, { ...marketing, state: "failed" }],
+    };
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    await screen.findByText("@Reviewer can't answer in Marketing yet");
+    expect(screen.getByText("Needs you")).not.toBeNull();
+    expect(button("Dismiss").disabled).toBe(false);
+    expect(screen.queryByText("Connected")).toBeNull();
+    fireEvent.click(button("Try again"));
+    await waitFor(() =>
+      expect(opsOf(server.base, "teams-app.teams")).toMatchObject([
+        { write: { add: [marketing.teamId], remove: [] } },
+      ]),
+    );
+  });
+
+  it("opens the ready team while another team is still adding the bot", async () => {
+    const server = new SlackChatServer(NONE);
+    const app = TEAMS_PAGE_STATES["partial-add"].app;
+    if (app.state !== "connected") throw new Error("expected a connected app");
+    server.base.state.teamsApp = app;
+    mount(server, proposal("teams", ASKED, false), CONVERSATION);
+
+    await screen.findByText("Still adding @Reviewer to Marketing.");
+    expect(
+      screen.getByText(
+        "Teams is still setting up this bot. This can take a few hours.",
+      ),
+    ).not.toBeNull();
+    expect(screen.queryByText(/Traycer tells you when it's ready/)).toBeNull();
+    expect(screen.queryByText("Connected")).toBeNull();
+    expect(screen.queryByText("Needs you")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+    fireEvent.click(button("Open in Teams"));
+    expect(openLink.mock.calls).toEqual([[app.openUrl, "service", null]]);
+  });
+
   it.each<{ readonly page: string; readonly openUrl: string | null }>([
     { page: "with its link", openUrl: "https://teams.microsoft.com/l/a" },
     { page: "with no link where the app has no page", openUrl: null },
@@ -1303,7 +1738,7 @@ describe("a request to add the bot to Teams", () => {
     server.base.state.teamsApp = { ...app, openUrl };
     mount(server, proposal("teams", ASKED, false), CONVERSATION);
 
-    await screen.findByText("Added to Teams");
+    await screen.findByText("Connected");
     expect(screen.getByText("@Reviewer")).not.toBeNull();
     const open = screen.queryByRole("button", { name: "Open in Teams" });
     if (openUrl === null) {
@@ -1311,7 +1746,7 @@ describe("a request to add the bot to Teams", () => {
     } else {
       fireEvent.click(button("Open in Teams"));
       expect(openLink.mock.calls).toEqual([
-        [openUrl, "auth", expect.anything()],
+        [openUrl, "service", expect.anything()],
       ]);
     }
   });
@@ -1401,3 +1836,5 @@ describe("a request for somebody the server lets change nothing", () => {
     ).toEqual([]);
   });
 });
+const DISCORD_STANDING_LABEL =
+  "Allow this bot to join other Discord servers without asking";

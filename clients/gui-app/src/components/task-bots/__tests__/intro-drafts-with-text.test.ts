@@ -1,4 +1,8 @@
 import {
+  setDesktopLandingAdmission,
+  clearDesktopLandingAdmission,
+} from "@/stores/tabs/desktop-landing-admission";
+import {
   afterEach,
   beforeEach,
   describe,
@@ -26,6 +30,10 @@ import { draftTabIntent } from "@/lib/tab-navigation/intents";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selection-store";
+import {
+  registerNewTaskTarget,
+  startNewTask,
+} from "../new-conversation-actions";
 import { isIntroDraft, openIntroDraftWithText } from "../intro-drafts";
 
 const activateTabIntent = vi.hoisted(() => vi.fn(() => true));
@@ -41,16 +49,6 @@ const TYPED: JsonContent = {
   type: "doc",
   content: [
     { type: "paragraph", content: [{ type: "text", text: "Typed before" }] },
-  ],
-};
-
-const ASKED: JsonContent = {
-  type: "doc",
-  content: [
-    {
-      type: "paragraph",
-      content: [{ type: "text", text: "Add a webhook: " }],
-    },
   ],
 };
 
@@ -86,33 +84,67 @@ afterEach(() => {
 });
 
 describe("a new task opened with text", () => {
-  it("is a fresh draft holding the text, beside a new task that keeps its own", () => {
-    pickComposerHost("host-a");
-    const typed = useLandingDraftStore.getState().createDraft(null);
-    useLandingDraftStore.getState().setDraftContent(typed, TYPED, null);
-    useLandingDraftStore.getState().setDraftIntro(typed, {
-      kind: "task",
-      badgeColor: null,
-      openedAt: 1,
-      accountId: "user-1",
-      hostId: "host-a",
-    });
-
-    openIntroDraftWithText(navigate, "Add a webhook: ", ["host-a"]);
-
-    const fresh = draftBeside(typed);
-    expect(fresh.content).toEqual(ASKED);
-    expect(isIntroDraft(fresh.id)).toBe(true);
-    expect(
-      useLandingDraftStore.getState().drafts.find((draft) => draft.id === typed)
-        ?.content,
-    ).toEqual(TYPED);
-    expect(activateTabIntent).toHaveBeenCalledExactlyOnceWith(
-      navigate,
-      draftTabIntent(fresh.id),
-      undefined,
-    );
+  it("keeps a service prompt and its computers only for the requesting account", () => {
+    onTestFinished(clearDesktopLandingAdmission);
+    setDesktopLandingAdmission({ accountScoped: true, applied: null });
+    startNewTask({ replace: false, text: "Before the shell mounted" });
+    openIntroDraftWithText(navigate, "Private request", ["host-a"]);
+    useAuthStore
+      .getState()
+      .setSignedIn(
+        { userId: "user-2", userName: "V", email: "v@example.com" },
+        { userId: "user-2", username: "V" },
+        [],
+      );
+    onTestFinished(registerNewTaskTarget({ navigate }));
+    openIntroDraftWithText(navigate, "Add a webhook", ["host-b"]);
+    expect(useLandingDraftStore.getState().drafts).toEqual([]);
+    setDesktopLandingAdmission({ accountScoped: true, applied: 2 });
+    setDesktopLandingAdmission({ accountScoped: true, applied: 2 });
+    expect(activateTabIntent).toHaveBeenCalledTimes(1);
+    expect(useLandingDraftStore.getState().drafts).toMatchObject([
+      {
+        intro: { accountId: "user-2", hostId: "host-b" },
+        content: { content: [{ content: [{ text: "Add a webhook" }] }] },
+      },
+    ]);
   });
+
+  it.each(["Add yourself to Discord, in Acme HQ.", "Add yourself to Discord."])(
+    "opens a fresh Start page Discord wish: %s",
+    (text) => {
+      pickComposerHost("host-a");
+      const typed = useLandingDraftStore.getState().createDraft(null);
+      useLandingDraftStore.getState().setDraftContent(typed, TYPED, null);
+      useLandingDraftStore.getState().setDraftIntro(typed, {
+        kind: "task",
+        badgeColor: null,
+        openedAt: 1,
+        accountId: "user-1",
+        hostId: "host-a",
+      });
+
+      openIntroDraftWithText(navigate, text, null);
+
+      const fresh = draftBeside(typed);
+      expect(fresh.content).toEqual({
+        type: "doc",
+        content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+      });
+      expect(fresh.selection).toEqual({ from: 1, to: text.length + 1 });
+      expect(isIntroDraft(fresh.id)).toBe(true);
+      expect(
+        useLandingDraftStore
+          .getState()
+          .drafts.find((draft) => draft.id === typed)?.content,
+      ).toEqual(TYPED);
+      expect(activateTabIntent).toHaveBeenCalledExactlyOnceWith(
+        navigate,
+        draftTabIntent(fresh.id),
+        undefined,
+      );
+    },
+  );
 
   it("leaves the composer's computer when it is in the list", () => {
     pickComposerHost("host-b");

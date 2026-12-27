@@ -13,7 +13,6 @@ import { menuOf, waitForOffer } from "./connector-list-test-support";
 import {
   OPEN_TASK,
   ADD,
-  ADD_ENTRY,
   usageBot,
   openTaskBot,
   waitingBot,
@@ -25,7 +24,6 @@ import {
   lineOf,
   button,
   openPick,
-  openPickFromMenu,
   leavePage,
   REVIEWER,
 } from "./environment-connectors-slack-page-support";
@@ -87,9 +85,10 @@ describe("Add a bot to Slack", () => {
       server.slackBots = [{ ...REVIEWER, taskId: OPEN_TASK }];
       openTask("editor", [openTaskBot("chat-new", "Newcomer", {}), out]);
       await mountPage(server, CONNECTED);
-      await waitForOffer(() => expect(menuOf(slack())).toContain(ADD_ENTRY));
+      await waitForOffer(() => expect(button(slack(), ADD)).not.toBeNull());
 
-      expect(await openPickFromMenu()).toEqual(["Newcomer"]);
+      expect(menuOf(slack())).not.toContain("Add a bot to Slack");
+      expect(await openPick()).toEqual(["Newcomer"]);
       expect(screen.getByText("Launch")).toBeTruthy();
     },
   );

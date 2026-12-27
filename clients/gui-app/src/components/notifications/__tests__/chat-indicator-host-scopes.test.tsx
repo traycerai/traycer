@@ -107,7 +107,19 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", async () => {
 
 vi.mock("@/hooks/host/use-notifications-serving-host-entry", async () => {
   const state = await import("./chat-indicator-host-scopes-state");
-  return { useNotificationsServingHostId: () => state.servingHost.value };
+  return {
+    useNotificationsServingHostId: () => state.servingHost.value,
+    useNotificationsServingHost: () => {
+      const hostId = state.servingHost.value;
+      const entry = hostId === null ? null : state.entryForHostId(hostId);
+      return {
+        computer: entry,
+        entry,
+        cloudOnly: false,
+        local: hostId === state.HOST_A,
+      };
+    },
+  };
 });
 
 vi.mock("@/lib/notifications/notification-feed-mode", async (importActual) => {

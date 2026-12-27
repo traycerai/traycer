@@ -1,3 +1,4 @@
+import { ATTEMPT_TONES } from "./attempt-tones";
 import type { ReactNode } from "react";
 import { ArrowUpRight } from "lucide-react";
 import { CONNECTOR_LIST_COPY } from "@traycer/protocol/environment/connector-list";
@@ -112,7 +113,7 @@ export function tripParts(
   );
   const status: ServiceRowStatus = {
     text: line,
-    tone: tone === "failed" ? "failed" : "waiting",
+    tone: ATTEMPT_TONES[tone],
   };
   const cancel = attemptCancel(view);
   const end: TeamsRowEnd | null =
@@ -161,6 +162,15 @@ export function tripParts(
   };
 }
 
+/** When a team is already live, adding another won't trigger a notification. */
+export function pendingTeamWait(row: TeamsRow): string | null {
+  return row.note !== null &&
+    row.tone === "plain" &&
+    row.inTeams?.change !== "asked"
+    ? COPY.setupTime
+    : null;
+}
+
 /** A bot that is in Teams, or on its way there. */
 export function standingParts(args: {
   readonly teams: TeamsRowControl;
@@ -173,6 +183,7 @@ export function standingParts(args: {
 }): TeamsRowParts {
   const { teams, row, openUrl, disabled } = args;
   const { action, detail, end, request } = row;
+  const wait = pendingTeamWait(row);
   return {
     status: {
       text: row.line,
@@ -218,7 +229,15 @@ export function standingParts(args: {
               disabled || (end.step.kind === "cancel-connection" && teams.busy),
             run: () => teams.run(end.step),
           },
-    below: null,
+    below:
+      row.note === null ? null : (
+        <p
+          role="status"
+          className="order-last basis-full text-ui-xs wrap-anywhere text-muted-foreground"
+        >
+          {wait === null ? row.note : `${row.note} ${wait}`}
+        </p>
+      ),
   };
 }
 

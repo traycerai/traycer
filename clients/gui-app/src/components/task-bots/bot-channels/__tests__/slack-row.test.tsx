@@ -1,3 +1,4 @@
+import { removeFromConnectors } from "@/components/task-bots/bot-channels/__tests__/remove-from-connectors";
 import {
   setupUser,
   BOT_B,
@@ -32,7 +33,15 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { SlackAppState } from "@traycer/protocol/environment/connector-slack-app";
 import type { ChatService } from "@traycer/protocol/environment/connector-chat-services";
 import type { BotChannel } from "@traycer/protocol/environment/connector-bot-settings";
@@ -57,12 +66,90 @@ import {
 import { useBotRenameStore } from "@/stores/task-bots/bot-rename-store";
 import { slackPage } from "./slack-page-mock";
 
+it.each([true, false])(
+  "waits for Slack's channel count and permission from Connectors (canEdit %s)",
+  async (canEdit) => {
+    await removeFromConnectors("slack", null);
+    const gate = Promise.withResolvers<void>();
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      slackApp: CONNECTED,
+      chatServices: [slackService({ channels: 5, canEdit })],
+      chatServicesGate: gate.promise,
+    });
+    const { queryClient } = mount(server, EDITABLE);
+    await screen.findByText("@Triage Bot");
+    await waitFor(() =>
+      expect(opsOf(server, "chat-services.list")).toHaveLength(1),
+    );
+    await waitFor(() => expect(queryClient.isFetching()).toBe(1));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await act(() => {
+      gate.resolve();
+      return gate.promise;
+    });
+    if (canEdit) {
+      const question = await screen.findByRole("dialog", {
+        name: "Remove @Triage Bot from Slack?",
+      });
+      expect(question.textContent).toContain("It leaves 5 channels");
+    } else {
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      await waitFor(() =>
+        expect(
+          screen.queryByRole("button", { name: "More for Slack" }),
+        ).toBeNull(),
+      );
+      expect(screen.queryByRole("dialog")).toBeNull();
+    }
+    expect(opsOf(server, "slack-app.disconnect")).toEqual([]);
+  },
+);
+
+it("opens Slack's question from Connectors once, leaving Channels open on Cancel", async () => {
+  await removeFromConnectors("slack", null);
+  const server = createServer({
+    channels: [DISABLED_SLACK],
+    slackApp: CONNECTED,
+  });
+  mount(server, EDITABLE);
+  const question = await screen.findByRole("dialog", {
+    name: "Remove @Triage Bot from Slack?",
+  });
+  await userEvent.click(
+    within(question).getByRole("button", { name: "Cancel" }),
+  );
+  await waitFor(() =>
+    expect(document.activeElement).toBe(buttonNamed("More for Slack")),
+  );
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(opsOf(server, "slack-app.disconnect")).toEqual([]);
+});
+
+it("leaves Channels in view without a question when it refuses removal from Connectors", async () => {
+  await removeFromConnectors("slack", null);
+  const server = createServer({
+    channels: [DISABLED_SLACK],
+    slackApp: CONNECTED,
+    mayChange: false,
+  });
+  const view = mount(server, EDITABLE);
+  await sectionLoaded();
+  await waitFor(() => expect(view.queryClient.isFetching()).toBe(0));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(opsOf(server, "slack-app.disconnect")).toEqual([]);
+});
+
 describe("a bot renamed while it is in Slack", () => {
   const renamedOptions = { ...EDITABLE, botName: "Release Bot" };
 
   beforeEach(() => {
     useBotRenameStore.setState({ renames: new Map() });
     vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    useBotRenameStore.setState({ renames: new Map() });
   });
 
   /** The row under the old name, then the rename noted. */
@@ -108,6 +195,72 @@ describe("a bot renamed while it is in Slack", () => {
     const stopped = reads(server);
     await advance(20_000);
     expect(reads(server)).toBe(stopped);
+  });
+
+  it("keeps a saved Slack name when the bot title changes", async () => {
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      slackApp: CONNECTED,
+      serviceNameByInstall: {
+        [`slack:${INSTALL_KEY}`]: {
+          name: "Triage Bot",
+          followsDisplayName: false,
+          version: "service-name-v1",
+          workspaceLabel: "",
+          maxLength: 100,
+          username: null,
+        },
+      },
+    });
+    mount(server, renamedOptions);
+    await advance(100);
+
+    expect(opsOf(server, "service-name.get")).toEqual([
+      {
+        op: "service-name.get",
+        query: { ...BOT, provider: "slack", installKey: INSTALL_KEY },
+      },
+    ]);
+    act(() => {
+      useBotRenameStore
+        .getState()
+        .note(BOT.taskId, BOT.botChatId, renamedOptions.botName);
+    });
+
+    expect(screen.getByText("@Triage Bot")).not.toBeNull();
+    expect(screen.queryByText("@Release Bot")).toBeNull();
+  });
+});
+
+describe("a Slack service-name refusal", () => {
+  it("keeps the handle, shows the refusal and leaves Change name available", async () => {
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      slackApp: CONNECTED,
+      serviceNameByInstall: {
+        [`slack:${INSTALL_KEY}`]: {
+          name: "Triage Bot",
+          followsDisplayName: false,
+          version: "service-name-v1",
+          workspaceLabel: "",
+          maxLength: 35,
+          username: null,
+          refusal: "INVALID",
+        },
+      },
+    });
+    const user = setupUser();
+    mount(server, EDITABLE);
+
+    await screen.findByText("@Triage Bot");
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Slack doesn't allow this name.",
+    );
+    await user.click(buttonNamed("More for Slack"));
+
+    expect(
+      screen.getAllByRole("menuitem").map((item) => item.textContent.trim()),
+    ).toEqual(["Copy @Triage Bot", "Change name", "Remove from Slack"]);
   });
 });
 

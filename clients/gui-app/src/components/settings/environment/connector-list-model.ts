@@ -1,8 +1,7 @@
-import type { UseQueryResult } from "@tanstack/react-query";
-import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
 import {
   CONNECTOR_CATALOGUE,
+  connectorOffered,
   connectorCatalogueProvider,
   isGithubMcpUrl,
   type ConnectorCatalogueEntry,
@@ -36,7 +35,10 @@ import {
 import type { ConfigurationConnectorServer } from "@traycer-clients/shared/environment/configuration-settings";
 import type { ConnectorUsageRead } from "@/hooks/bot-connectors/use-connector-usage-query";
 import type { JiraAppBot } from "@/hooks/bot-connectors/use-jira-app-bots-query";
-import type { ConnectorServicesFencedRead } from "@/hooks/environment/use-connector-services";
+import type {
+  ConnectorServicesFencedRead,
+  ConnectorServicesResult,
+} from "@/hooks/environment/use-connector-services";
 import type { GithubConnection } from "@/hooks/environment/use-github-connect";
 import type {
   EnvironmentMcpServer,
@@ -268,7 +270,9 @@ function foldedConnectorEntry(
   if (
     environmentId === null ||
     server.oauthConnected ||
-    !isOAuthCatalogueServer(server, entry)
+    !isOAuthCatalogueServer(server, entry) ||
+    // Its tile is not offered, so an unfinished one keeps a row of its own.
+    !connectorOffered(entry.id)
   ) {
     return null;
   }
@@ -293,11 +297,42 @@ function foldedConnectorEntry(
   return sameKind.length === 1 ? entry : null;
 }
 
+/** The names and keys behind both the Connectors page and Settings search. */
+export function connectorPageListings(
+  environmentId: string | null,
+  services: ConnectorServicesResult,
+  listed: readonly ConfigurationConnectorServer[],
+  disconnecting: EnvironmentConnectorSummary | null,
+) {
+  let rows = services.data?.connectors ?? [];
+  if (
+    services.isSuccess &&
+    services.isViewAllowed() &&
+    !services.accessRefused &&
+    disconnecting
+  ) {
+    const index = rows.findIndex(
+      (row) => row.catalogueId === disconnecting.catalogueId,
+    );
+    rows =
+      index < 0 ? [...rows, disconnecting] : rows.with(index, disconnecting);
+  }
+  const { genericServers, githubServers } = githubServerRows(rows, listed);
+  const listings = connectorListings({
+    servers: genericServers,
+    listed,
+    rows,
+    readAt: services.readAt,
+    environmentId,
+    combinedUnavailable: environmentId !== null && services.data === undefined,
+  });
+  return { rows, genericServers, githubServers, listings };
+}
+
 export function githubServerRows(
   rows: RenderedConnectorRows["rows"],
-  query: UseQueryResult<readonly ConfigurationConnectorServer[], HostRpcError>,
+  listed: readonly ConfigurationConnectorServer[],
 ) {
-  const listed = query.isSuccess ? query.data : [];
   const githubService = rows.find((row) => row.catalogueId === "github");
   const githubIds = new Set(
     githubService && "github" in githubService
@@ -729,6 +764,7 @@ export function connectorListings(input: {
         serviceStanding(service, need),
         service,
       );
+      if (standing === "absent" && !connectorOffered(id)) return [];
       return [
         {
           key: id,
@@ -918,7 +954,10 @@ export function botCount(count: number, more: boolean): string {
 
 /** What the usage read says of a connected service. */
 export interface ConnectorUse {
+  readonly configuredOnly?: boolean;
   readonly environmentId: string;
+  /** The connected account shown on the service row, when known. */
+  readonly place?: string | null;
   /** Null for several GitHub accounts, which are an install each. */
   readonly installKey: string | null;
   /** The account ID of who connected it, where that is known. */
@@ -1014,7 +1053,11 @@ function connectorUse(
   const only = installs.length === 1 ? installs[0] : undefined;
   return {
     environmentId: usage.environmentId,
+    place: connectorShownAccount(service),
     installKey: only?.installKey ?? null,
+    ...(installs.some(
+      (row) => row.complete && row.githubNamedBots === null,
+    ) && { configuredOnly: true }),
     connectedBy: only?.connectedBy ?? null,
     connected: service.events?.status === "connected",
     bots,
@@ -1042,6 +1085,7 @@ export function withJiraBots(
   if (inChannels.size === 0) return shared;
   return {
     environmentId,
+    place: shared?.place ?? null,
     installKey: shared?.installKey ?? null,
     connectedBy: shared?.connectedBy ?? null,
     connected: shared?.connected ?? false,
@@ -1053,11 +1097,7 @@ export function withJiraBots(
 
 /** The bots to list under a row. */
 export function listedBots(usedBy: ConnectorBots): ConnectorUse | null {
-  return usedBy === null ||
-    usedBy === "unread" ||
-    usedBy.bots.length + usedBy.more === 0
-    ? null
-    : usedBy;
+  return usedBy === "unread" ? null : usedBy;
 }
 
 const ADD_TO_BOT_TITLES: ReadonlyMap<string | null, string> = new Map([
@@ -1068,18 +1108,6 @@ const ADD_TO_BOT_TITLES: ReadonlyMap<string | null, string> = new Map([
 /** What the picker is called for a connector that its row adds to a bot. */
 export function addToBotTitle(catalogueId: string | null): string | null {
   return ADD_TO_BOT_TITLES.get(catalogueId) ?? null;
-}
-
-const NEW_BOT_MESSAGES: ReadonlyMap<string | null, string> = new Map([
-  ["sentry", "Look into every new Sentry issue"],
-  ["pagerduty", "Look into every new PagerDuty incident"],
-  ["teams", "Answer questions in Microsoft Teams"],
-  ["telegram", "Add yourself to Telegram"],
-]);
-
-/** The first message written for the person when making a bot for a connector. */
-export function newBotMessage(catalogueId: string | null): string {
-  return NEW_BOT_MESSAGES.get(catalogueId) ?? "";
 }
 
 /** Every bot that stops with a service. Null where the read can't tell. */

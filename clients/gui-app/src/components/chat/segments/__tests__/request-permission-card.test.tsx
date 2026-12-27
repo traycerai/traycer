@@ -10,6 +10,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import type { ChatRequestStamp } from "@traycer/protocol/persistence/epic/content-blocks";
+import { chatApprovalStateSchema } from "@traycer/protocol/host/agent/gui/subscribe";
 import type {
   ChatRequestListening,
   ExternalMessageNote,
@@ -172,7 +173,208 @@ function open(
   return request;
 }
 
+function openBrowserActionCard(options: {
+  readonly id: string;
+  readonly allowScopes: readonly ("once" | "chat" | "always")[];
+  readonly hasHostFact?: boolean;
+  readonly rule?: string;
+  readonly reasonText?: string;
+}) {
+  const request = permissionRequest(options.id, {
+    allowScopes: [...options.allowScopes],
+  });
+  if (request.payload.approval.kind !== "tool")
+    throw new Error("expected a browser tool request");
+  const browserCard = chatApprovalStateSchema.parse({
+    ...request.payload.approval.card,
+    toolName: "request_action_confirmation",
+    description: "Bot text: open example.com and use the saved session.",
+    input: {
+      title: "Open example.com",
+      message: "Use the signed-in session in the current browser.",
+      artifact: null,
+    },
+    ...(options.hasHostFact === false
+      ? {}
+      : {
+          displayFacts: [
+            {
+              label: options.rule
+                ? "Browser action"
+                : "Browser action (default rule)",
+              value: "Allow this action in the browser?",
+            },
+          ],
+        }),
+    reason: {
+      rule: options.rule ?? "Blocked",
+      text:
+        options.reasonText ??
+        "The judge blocked this action and gave no reason.",
+      tier: options.rule ? "hard" : null,
+    },
+  });
+  const seated = {
+    ...request,
+    payload: {
+      ...request.payload,
+      approval: { kind: "tool" as const, card: browserCard },
+    },
+  };
+  seatRequests(session, OWNER_ACCESS, [seated]);
+  const stamp = stampOf(request.id, null, null);
+  render(
+    cardOf(stamp, {
+      id: `block-${options.id}`,
+      kind: "approval",
+      toolName: browserCard.toolName,
+      description: browserCard.description,
+      inputSummary: null,
+      inputDetail: null,
+      decision: null,
+      request: stamp,
+    }),
+  );
+  return screen.getByRole("region", {
+    name: "Permission request from the agent",
+  });
+}
+
 describe("RequestPermissionCard open", () => {
+  it("uses the host browser question and keeps bot-written details beneath it", () => {
+    const shell = openBrowserActionCard({
+      id: "browser-action-once",
+      allowScopes: ["once"],
+    });
+    const question = within(shell).getByText(
+      "Allow this action in the browser?",
+    );
+    const title = within(shell).getByText("Open example.com");
+    expect(question).toBeTruthy();
+    expect(title).toBeTruthy();
+    expect(within(shell).getByText("From the bot")).toBeTruthy();
+    expect(within(shell).queryByText("Blocked")).toBeNull();
+    expect(
+      within(shell).getByText(
+        "Use the signed-in session in the current browser.",
+      ),
+    ).toBeTruthy();
+    expect(
+      question.compareDocumentPosition(title) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).not.toBe(0);
+    expect(
+      within(shell)
+        .getAllByRole("button", { name: /^(Allow|Always|Deny)/u })
+        .map((button) => button.textContent),
+    ).toEqual(["Allow", "Deny…"]);
+    expect(
+      within(shell).queryByText(
+        "The judge blocked this action and gave no reason.",
+      ),
+    ).toBeNull();
+  });
+
+  it("keeps Allow once when the browser action request offers wider scopes", () => {
+    const shell = openBrowserActionCard({
+      id: "browser-action-scoped",
+      allowScopes: ["once", "chat", "always"],
+    });
+    expect(
+      within(shell).getByText("Allow this action in the browser?"),
+    ).toBeTruthy();
+    expect(
+      within(shell)
+        .getAllByRole("button", { name: /^(Allow|Always|Deny)/u })
+        .map((button) => button.textContent),
+    ).toEqual(["Allow once", "Allow in this chat", "Always allow", "Deny…"]);
+  });
+
+  it("does not treat a custom browser-tool namesake as a host browser action", () => {
+    const shell = openBrowserActionCard({
+      id: "browser-namesake",
+      allowScopes: ["once"],
+      hasHostFact: false,
+    });
+    expect(
+      within(shell).queryByText("Allow this action in the browser?"),
+    ).toBeNull();
+    expect(within(shell).getByText("request_action_confirmation")).toBeTruthy();
+  });
+
+  it("keeps an actual Blocked rule and its reason on a browser action", () => {
+    const shell = openBrowserActionCard({
+      id: "browser-action-blocked",
+      allowScopes: ["once"],
+      rule: "Blocked",
+      reasonText: "This browser action was blocked by policy.",
+    });
+    expect(within(shell).getByText("Blocked")).toBeTruthy();
+    expect(
+      within(shell).getByText("This browser action was blocked by policy."),
+    ).toBeTruthy();
+  });
+
+  it("shows a connected Slack post as a plain-language ask with its full message", () => {
+    const id = "slack-post";
+    const base = permissionRequest(id, {});
+    if (base.payload.approval.kind !== "tool") throw new Error("not a tool");
+    const request = {
+      ...base,
+      payload: {
+        ...base.payload,
+        approval: {
+          kind: "tool" as const,
+          card: chatApprovalStateSchema.parse({
+            ...base.payload.approval.card,
+            toolName: "mcp__slack__post_message",
+            description: "Allow tool mcp__slack__post_message?",
+            input: { channel: "#general", text: "Deployment is complete." },
+            displayFacts: [{ label: "Connected service", value: "Slack" }],
+            reason: {
+              rule: "",
+              text: "The judge blocked this action and gave no reason.",
+              tier: null,
+            },
+          }),
+        },
+      },
+    };
+    seatRequests(session, OWNER_ACCESS, [request]);
+    const stamp = stampOf(id, null, null);
+    render(
+      cardOf(stamp, {
+        id: `block-${id}`,
+        kind: "approval",
+        toolName: "mcp__slack__post_message",
+        description: "Allow tool mcp__slack__post_message?",
+        inputSummary: null,
+        inputDetail: null,
+        decision: null,
+        request: stamp,
+      }),
+    );
+
+    const shell = screen.getByRole("region", {
+      name: "Permission request from the agent",
+    });
+    expect(
+      within(shell).getByText("Post this message in #general?"),
+    ).toBeTruthy();
+    expect(within(shell).getByText("Deployment is complete.")).toBeTruthy();
+    expect(within(shell).getByText("Slack")).toBeTruthy();
+    expect(
+      within(shell).queryByText(
+        "The judge blocked this action and gave no reason.",
+      ),
+    ).toBeNull();
+    expect(
+      within(shell)
+        .getByRole("button", { name: "Details" })
+        .getAttribute("aria-expanded"),
+    ).toBe("false");
+  });
+
   it("draws the request in a shell with its footer actions and sends Allow once", () => {
     const request = open("allow-once", OWNER_ACCESS, {});
 

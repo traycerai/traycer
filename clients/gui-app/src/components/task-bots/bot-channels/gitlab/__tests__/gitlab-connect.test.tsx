@@ -10,6 +10,7 @@ import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bo
 import type { GitlabBotResponse } from "@traycer/protocol/environment/gitlab-bots";
 import {
   CONNECTED as CONNECTED_SERVICE,
+  GITLAB_CONNECTED,
   gitlabService,
 } from "@/components/settings/environment/__tests__/environment-connectors-gitlab-projects-support";
 import { CONNECTOR_SERVICES_PATH } from "@/components/settings/environment/__tests__/environment-connectors-support";
@@ -29,6 +30,7 @@ import {
   BOT,
   connectRequests,
   createServer,
+  type HarnessOptions,
   type Server,
   EDITABLE,
   GITLAB_CONNECTION,
@@ -69,7 +71,7 @@ const OTHER_BOT: ConnectorBotKey = {
 };
 const NOT_CONNECTED: GitlabBotResponse = { connection: null, bot: null };
 const CONNECTED: GitlabBotResponse = {
-  connection: GITLAB_CONNECTION,
+  connection: GITLAB_CONNECTED,
   bot: null,
 };
 
@@ -77,10 +79,12 @@ interface Setup {
   /** What the return capability read says about putting a bot on by itself. */
   readonly startsForBot: boolean;
   readonly role: "editor" | "viewer";
+  readonly afterApproval?: GitlabBotResponse;
+  readonly onConnect?: HarnessOptions["onConnect"];
 }
 
 /** A bot's settings over a GitLab nobody has connected, under the real returns. */
-async function setup({ startsForBot, role }: Setup) {
+async function setup({ startsForBot, role, onConnect, afterApproval }: Setup) {
   const harness = mountSignedInTeamPage(poolSource(role), {
     "environment.list": () => {
       if (environmentList.fails) throw new Error("down");
@@ -130,7 +134,7 @@ async function setup({ startsForBot, role }: Setup) {
         tools: null,
       };
       services = [connected];
-      bots.state.gitlab = CONNECTED;
+      bots.state.gitlab = afterApproval ?? CONNECTED;
       return wireEnvelope(
         call,
         {
@@ -154,7 +158,7 @@ async function setup({ startsForBot, role }: Setup) {
       <HarnessTree
         queryClient={harness.queryClient}
         server={bots}
-        options={{ ...EDITABLE, bot, hostId }}
+        options={{ ...EDITABLE, bot, hostId, ...(onConnect && { onConnect }) }}
         runnerHost={harness.runnerHost}
       />,
       { wrapper: harness.Wrapper },
@@ -183,7 +187,7 @@ function added(bots: Server) {
 }
 
 function addOf(bot: ConnectorBotKey) {
-  return { ...bot, installKey: GITLAB_CONNECTION.installKey };
+  return { ...bot, installKey: GITLAB_CONNECTED.installKey };
 }
 
 describe("connecting GitLab from a bot's settings", () => {
@@ -199,7 +203,9 @@ describe("connecting GitLab from a bot's settings", () => {
 
     await waitFor(() => expect(runtime.opened).toHaveLength(1));
     expect(wire.starts().map(({ body }) => body.forBot)).toEqual([BOT]);
-    expect(await screen.findByText("Waiting for GitLab")).toBeTruthy();
+    expect(
+      await screen.findByText("Finish connecting in your browser"),
+    ).toBeTruthy();
     expect(
       screen.getByRole("button", { name: "Having trouble?" }),
     ).toBeTruthy();
@@ -238,6 +244,53 @@ describe("connecting GitLab from a bot's settings", () => {
     await waitFor(() => expect(added(bots)).toEqual([addOf(BOT)]));
   });
 
+  it("only refreshes when a teammate connects before the Settings visit returns", async () => {
+    computer.placed = false;
+    let settingsConnected: (() => void) | undefined;
+    const { bots, open } = await setup({
+      startsForBot: false,
+      role: "editor",
+      onConnect: (_provider, connected) => {
+        settingsConnected = connected;
+      },
+    });
+    open(BOT);
+    await pressAdd(userEvent.setup());
+    expect(connectRequests).toEqual(["gitlab"]);
+
+    const reads = opsOf(bots, "gitlab.get").length;
+    bots.state.gitlab = CONNECTED;
+    if (!settingsConnected) throw new Error("missing Settings visit");
+    act(settingsConnected);
+
+    await waitFor(() =>
+      expect(opsOf(bots, "gitlab.get").length).toBeGreaterThan(reads),
+    );
+    expect(added(bots)).toEqual([]);
+  });
+
+  it("refuses to add the bot if the account changes after the approval was verified", async () => {
+    const { bots, runtime, open, approve } = await setup({
+      startsForBot: false,
+      role: "editor",
+      afterApproval: {
+        connection: {
+          ...GITLAB_CONNECTION,
+          account: "teammate",
+        },
+        bot: null,
+      },
+    });
+    open(BOT);
+    await pressAdd(userEvent.setup());
+    await waitFor(() => expect(runtime.opened).toHaveLength(1));
+
+    approve();
+
+    await screen.findByText("Couldn't add to GitLab");
+    expect(added(bots)).toEqual([]);
+  });
+
   it("adds nothing when the approval is cancelled", async () => {
     const { bots, wire, runtime, open } = await setup({
       startsForBot: false,
@@ -270,7 +323,7 @@ describe("connecting GitLab from a bot's settings", () => {
     open(OTHER_BOT);
 
     await pressAdd(user);
-    await screen.findByText("Waiting for GitLab");
+    await screen.findByText("Finish connecting in your browser");
     approve();
 
     await waitFor(() =>

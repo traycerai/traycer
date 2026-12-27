@@ -7,10 +7,17 @@ import type {
   ConnectorProviderId,
 } from "@traycer/protocol/environment/connector-bindings";
 import { GITHUB_BOT_COPY } from "@traycer/protocol/environment/connector-github-bot";
+import { TRAYCER_TRIGGER_KIND } from "@traycer/protocol/environment/traycer-trigger";
+import { HOST_NOTIFICATION_CATEGORIES } from "@traycer/protocol/host/notifications/notification-category";
 import {
   ALL_SCOPE,
   type TriggerDraft,
 } from "@/hooks/bot-triggers/bot-trigger-model";
+import { NOTIFICATION_CATEGORY_LABELS } from "@/lib/notifications/notification-category";
+import {
+  NOTIFICATION_SEVERITIES,
+  NOTIFICATION_SEVERITY_LABELS,
+} from "@/lib/notifications/notification-severity";
 
 /** One choice of a filter: what a trigger stores, and what a person reads. */
 export type TriggerChoice = { readonly value: string; readonly label: string };
@@ -140,8 +147,6 @@ export type TriggerServiceForm = {
   /** Said of a place the service no longer lists. Null says nothing. */
   readonly placeGone: ((place: string) => string) | null;
   readonly shared?: SharedTriggerFilters;
-  /** Add makes the trigger it starts with, which a person can edit after. */
-  readonly addsAtOnce?: boolean;
 };
 
 const URGENCIES: readonly TriggerChoice[] = [
@@ -335,7 +340,7 @@ const SERVICE_FORMS: Partial<Record<ConnectorProviderId, TriggerServiceForm>> =
     },
     pagerduty: {
       ...PLAIN_FORM,
-      start: [{ kind: "incident.triggered", parameters: {} }],
+      start: pagerDutyTriggers(null),
       shared: {
         places: { parameter: "serviceIds", most: 64 },
         groups: [
@@ -353,9 +358,44 @@ const SERVICE_FORMS: Partial<Record<ConnectorProviderId, TriggerServiceForm>> =
         },
         summary: pagerDutySummary,
       },
-      addsAtOnce: true,
+    },
+    // Its form is never drawn. A row and a card say these filters.
+    traycer: {
+      ...PLAIN_FORM,
+      choices: {
+        kinds: {
+          source: "fixed",
+          events: [TRAYCER_TRIGGER_KIND],
+          all: "All kinds",
+          items: NOTIFICATION_SEVERITIES.map((value) => ({
+            value,
+            label: NOTIFICATION_SEVERITY_LABELS[value],
+          })),
+        },
+        categories: {
+          source: "fixed",
+          events: [TRAYCER_TRIGGER_KIND],
+          all: "All categories",
+          items: HOST_NOTIFICATION_CATEGORIES.map((value) => ({
+            value,
+            label: NOTIFICATION_CATEGORY_LABELS[value],
+          })),
+        },
+      },
     },
   };
+
+/** New incidents, at either urgency, on the service that was pressed. */
+export function pagerDutyTriggers(
+  serviceId: string | null,
+): readonly TriggerDraft[] {
+  return [
+    {
+      kind: "incident.triggered",
+      parameters: serviceId === null ? {} : { serviceIds: [serviceId] },
+    },
+  ];
+}
 
 /** The kind a service's places are listed by. */
 export function placeKind(descriptor: ConnectorBindingSchema): string {

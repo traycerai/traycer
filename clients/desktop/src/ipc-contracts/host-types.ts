@@ -113,6 +113,8 @@ export type {
   MintHostCredentialFetchResult,
   RetainedStepUpVerifyFetchResult,
   RevokeAllSessionsFetchResult,
+  WhatsNewClaimFetchResult,
+  WhatsNewRelease,
   RevokeUserSessionFetchResult,
   StepUpChallengeFetchResult,
 } from "@traycer-clients/shared/auth/devices-sessions-fetcher";

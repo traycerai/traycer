@@ -16,6 +16,12 @@ import { CONNECTOR_LIST_COPY } from "@traycer/protocol/environment/connector-lis
 import type { GithubAccountAction } from "@traycer/protocol/environment/github-account-view";
 import { normalizeConnectorMentionName } from "@traycer/protocol/environment/connector-mention-text";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import {
+  useBotServiceName,
+  type BotServiceName,
+} from "@/hooks/bot-connectors/use-bot-service-name";
 import {
   GithubNameTakenError,
   useGithubBotRemove,
@@ -28,6 +34,7 @@ import { useWriteSlot } from "@/hooks/use-write-slot";
 import type { GithubDirectConnect } from "@/stores/settings/github-accounts-store";
 import type { ChannelRowMenu } from "../channel-row";
 import { ServiceRowButton } from "../service-row";
+import { ServiceNameDialog } from "../service-name-window";
 import { GithubBotRow, GithubRowExit, GithubStatusRow } from "./github-bot-row";
 import {
   githubBotAddresses,
@@ -88,6 +95,7 @@ export function GithubChannel(props: {
   readonly onConnect: (linkId: string, action: GithubAccountAction) => void;
   /** Connects an account, as the tile does. Null while it can't be done here. */
   readonly onAdd: (() => void) | null;
+  readonly onReconnect: () => void;
   /** Takes an account that couldn't be connected further. */
   readonly onGoOn: (
     connect: GithubDirectConnect,
@@ -97,7 +105,6 @@ export function GithubChannel(props: {
   const { bot, standing, locked, canEdit, removalsOnly, trip, trips } = props;
   const [listening, setListening] = useState(false);
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
-  const [renaming, setRenaming] = useState<Renaming | null>(null);
   const [removing, setRemoving] = useState<{
     readonly opener: HTMLElement | null;
   } | null>(null);
@@ -106,10 +113,17 @@ export function GithubChannel(props: {
   const removeSlot = useWriteSlot<"remove">();
   const removingNow = removeSlot.holder !== null;
   const copy = useCopy();
-  const { botName, triggers, names } = standing;
-  const addresses = githubBotAddresses(standing);
-  const first = names.at(0);
+  const { botName, triggers } = standing;
   const edits = canEdit && !removalsOnly;
+  const busy = removingNow || locked;
+  const rename = useGithubNameChoice({
+    bot,
+    standing,
+    edits,
+    disabled: busy,
+    onConnect: props.onReconnect,
+  });
+  const { addresses } = rename;
   const closePanel = (): void => {
     setListening(false);
     props.onPanelClosed();
@@ -130,27 +144,30 @@ export function GithubChannel(props: {
     <>
       {trip === null ? (
         <GithubBotRow
-          view={props.view}
+          view={
+            rename.pending
+              ? {
+                  ...props.view,
+                  status: {
+                    tone: "waiting",
+                    renaming: true,
+                    text: "Renaming in GitHub…",
+                  },
+                }
+              : props.view
+          }
           addresses={addresses}
+          bot={bot}
           menu={menu}
           canEdit={canEdit}
           canConnect={props.canConnect}
           removalsOnly={removalsOnly}
-          busy={removingNow || locked}
+          busy={busy}
           connecting={trips.busy}
           failure={trips.failure}
           acts={{
             copy,
-            changeName:
-              edits && addresses.length === 1 && first !== undefined
-                ? (opener) =>
-                    setRenaming({
-                      name: first.name,
-                      targets: names,
-                      account: null,
-                      opener,
-                    })
-                : null,
+            changeName: rename.shared,
             remove: (opener) => setRemoving({ opener }),
             retry: props.onRetry,
             connect: props.onConnect,
@@ -183,7 +200,7 @@ export function GithubChannel(props: {
           onReach={props.onReach}
           onRename={(name) => {
             closePanel();
-            setRenaming({
+            rename.open({
               name: name.name,
               targets: [name],
               account: name.account,
@@ -193,16 +210,7 @@ export function GithubChannel(props: {
           onClose={closePanel}
         />
       ) : null}
-      {renaming === null ? null : (
-        <GithubRename
-          key={renaming.targets.map(({ installKey }) => installKey).join(",")}
-          bot={bot}
-          {...renaming}
-          onClose={() =>
-            setRenaming((current) => (current === renaming ? null : current))
-          }
-        />
-      )}
+      {rename.dialog}
       <ConfirmDestructiveDialog
         open={removing !== null}
         returnFocusTo={removing?.opener}
@@ -250,12 +258,122 @@ function useCopy(): (text: string) => void {
   }).copy;
 }
 
-function GithubRename(
-  props: Renaming & {
-    readonly bot: ConnectorBotKey;
-    readonly onClose: () => void;
+function useGithubNameChoice(args: {
+  readonly bot: ConnectorBotKey;
+  readonly standing: GithubBotStanding;
+  readonly edits: boolean;
+  readonly disabled: boolean;
+  readonly onConnect: () => void;
+}) {
+  const { bot, standing, edits, disabled, onConnect } = args;
+  const [renaming, setRenaming] = useState<Renaming | null>(null);
+  const edit = useBotServiceName(
+    bot,
+    "github",
+    edits && renaming
+      ? renaming.targets.map(({ installKey }) => installKey)
+      : [],
+    disabled,
+  );
+  if (!edits && renaming !== null) setRenaming(null);
+
+  const { names } = standing;
+  const first = names.at(0);
+  const addresses = githubBotAddresses(standing);
+  return {
+    addresses,
+    shared:
+      edits && addresses.length === 1 && first !== undefined
+        ? (opener: HTMLElement | null) =>
+            setRenaming({
+              name: first.name,
+              targets: names,
+              account: null,
+              opener,
+            })
+        : null,
+    pending: edit.save.isPending,
+    open: setRenaming,
+    dialog:
+      renaming === null || !edits ? null : (
+        <GithubNameChoice
+          key={edit.key}
+          edit={edit}
+          disabled={disabled}
+          onConnect={onConnect}
+          bot={bot}
+          {...renaming}
+          onClose={() =>
+            setRenaming((current) => (current === renaming ? null : current))
+          }
+        />
+      ),
+  };
+}
+
+interface RenameProps extends Renaming {
+  readonly bot: ConnectorBotKey;
+  readonly onClose: () => void;
+}
+
+/** Only a server that explicitly lacks the route uses the old mention editor. */
+function GithubNameChoice(
+  props: RenameProps & {
+    readonly edit: BotServiceName;
+    readonly disabled: boolean;
+    readonly onConnect: () => void;
   },
 ): ReactNode {
+  const { query } = props.edit;
+  if (
+    !query.isFetchedAfterMount ||
+    query.data === undefined ||
+    (query.isError && query.data === null)
+  )
+    return (
+      <Dialog
+        open
+        onOpenChange={(open) => {
+          if (!open) props.onClose();
+        }}
+      >
+        <DialogContent
+          returnFocusTo={props.opener}
+          aria-describedby={undefined}
+        >
+          <DialogTitle>Name in GitHub</DialogTitle>
+          {query.isError ? (
+            <>
+              <p role="alert">Couldn't load the name.</p>
+              <Button
+                type="button"
+                disabled={query.isFetching}
+                onClick={() => void query.refetch()}
+              >
+                Retry
+              </Button>
+            </>
+          ) : (
+            <p role="status">Loading…</p>
+          )}
+        </DialogContent>
+      </Dialog>
+    );
+  if (query.data === null) return <GithubRename {...props} />;
+  return (
+    <ServiceNameDialog
+      provider="github"
+      edit={props.edit}
+      initial={query.data}
+      opener={props.opener}
+      disabled={props.disabled}
+      onClose={props.onClose}
+      onConnect={props.onConnect}
+    />
+  );
+}
+
+function GithubRename(props: RenameProps): ReactNode {
   const { onClose, targets } = props;
   const rename = useGithubBotRename(props.bot);
   const unread = useGithubUnread(props.bot);

@@ -3,6 +3,7 @@
  * current task's artifact suggestions are the serving computer's title-search
  * hits, in its order, in place of the cloud's copies of that task's artifacts.
  */
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
@@ -23,6 +24,7 @@ import {
   disposeIndexLaneRig,
   type IndexLaneRig,
 } from "@/lib/host/test-support/index-lane-session-rig";
+import { serveWholeList } from "@/lib/host/test-support/serve-whole-list";
 import {
   createComposerPickerStore,
   type ComposerPickerStore,
@@ -273,6 +275,25 @@ describe("useMentionItems on the index lane", () => {
     vi.useRealTimers();
   });
 
+  it("updates the task name beside an unchanged title-search hit", async () => {
+    answerWith(["Zeta"]);
+    openArtifactsStep("");
+    mount();
+    await settle(1_000);
+    expect(offeredIds()).toEqual([`spec:${EPIC_ID}:id-Zeta`]);
+    const handle = getOpenEpicRegistry().peek(EPIC_ID);
+    if (!handle) throw new Error("Missing open task");
+    act(() =>
+      handle.store.setState((state) => ({
+        epic: { ...state.epic, title: "Renamed" },
+      })),
+    );
+    const hit = pickerStore
+      .getState()
+      .items.find((item) => item.id === `spec:${EPIC_ID}:id-Zeta`);
+    expect(hit).toMatchObject({ entry: { detail: "Renamed" } });
+  });
+
   it("offers this task's hits first in the server's order in place of the cloud's copies, then other tasks' by recency", async () => {
     mocks.cloudEntries = [
       cloudArtifact("other", "b2", "Other B2", 200),
@@ -367,13 +388,7 @@ describe("useMentionItems on the index lane", () => {
     expect(pickerStore.getState().loading).toBe(true);
   });
 
-  it("does not load on the Artifacts step for a search the sleeping sandbox will not answer, and offers the cloud's entries", async () => {
-    mocks.cloudEntries = [cloudArtifact("other", "b1", "Other B1", 500)];
-    rig.questions.answer("searchTitles", {
-      kind: "unavailable",
-      reason: "loading",
-    });
-    openArtifactsStep("");
+  function mountSleepingSandbox(hostId: string): void {
     const params: UseMentionItemsParams = {
       pickerStore,
       hostClient: null,
@@ -385,7 +400,7 @@ describe("useMentionItems on the index lane", () => {
       wrapper: (props) => (
         <AsleepSandboxContext
           value={{
-            hostId: rig.questions.hostClient.getActiveHostId() ?? "",
+            hostId,
             name: "test-box",
             listsFromIt: true,
             start: () => undefined,
@@ -395,8 +410,34 @@ describe("useMentionItems on the index lane", () => {
         </AsleepSandboxContext>
       ),
     });
+  }
+
+  it("does not load on the Artifacts step for a search the sleeping sandbox will not answer, and offers the cloud's entries", async () => {
+    mocks.cloudEntries = [cloudArtifact("other", "b1", "Other B1", 500)];
+    rig.questions.answer("searchTitles", {
+      kind: "unavailable",
+      reason: "loading",
+    });
+    openArtifactsStep("");
+    mountSleepingSandbox(rig.questions.hostClient.getActiveHostId() ?? "");
     await settle(1_000);
 
+    expect(offeredIds()).toEqual(["spec:other:b1"]);
+    expect(pickerStore.getState().loading).toBe(false);
+  });
+
+  it("stops loading when a sleeping sandbox's directory row arrives while Artifacts is open", async () => {
+    mocks.cloudEntries = [cloudArtifact("other", "b1", "Other B1", 500)];
+    const hostId = rig.questions.hostClient.getActiveHostId();
+    if (hostId === null) throw new Error("Expected a sandbox computer");
+    rig.questions.setEndpoint("missing");
+    rig.lane.setIndexConfirmed(false);
+    openArtifactsStep("");
+    mountSleepingSandbox(hostId);
+    await settle(100);
+    expect(pickerStore.getState().loading).toBe(true);
+    act(() => rig.questions.setEndpoint(false));
+    await settle(1_000);
     expect(offeredIds()).toEqual(["spec:other:b1"]);
     expect(pickerStore.getState().loading).toBe(false);
   });
@@ -585,6 +626,7 @@ describe("useMentionItems on the index lane", () => {
       setTestEpicSessionHostClientResolver(() => null);
       openArtifactsStep("");
       mount();
+      serveWholeList(EPIC_ID);
       await settle(1_000);
       let settled = false;
       act(() => {

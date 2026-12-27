@@ -66,7 +66,6 @@ function botParts(bot: ConnectorBotKey): readonly string[] {
 
 const bindingsPrefix = ["bot-connector-settings", "bindings"] as const;
 const usagePrefix = ["bot-connector-settings", "usage"] as const;
-const UNNAMED_BOT = "unnamed-bot";
 const jiraAppBotsPrefix = ["bot-connector-settings", "jira-apps"] as const;
 const discordPrefix = ["bot-connector-settings", "discord"] as const;
 const discordServersPrefix = [
@@ -90,12 +89,6 @@ export const botConnectorQueryKeys = {
   usagePrefix,
   usage: (scope: BotConnectorReadScope, environmentId: string | null) =>
     [...usagePrefix, ...scopeParts(scope), environmentId] as const,
-  /**
-   * The bot that gets a message naming none. It lies under the environment's
-   * usage: whatever moves the bots there can move which one it is.
-   */
-  unnamedBot: (scope: BotConnectorReadScope, environmentId: string | null) =>
-    [...usagePrefix, ...scopeParts(scope), environmentId, UNNAMED_BOT] as const,
   jiraAppBotsPrefix,
   jiraAppBots: (scope: BotConnectorReadScope, environmentId: string | null) =>
     [...jiraAppBotsPrefix, ...scopeParts(scope), environmentId] as const,
@@ -168,6 +161,7 @@ export const botConnectorQueryKeys = {
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
     options: BotConnectorOptionsScope,
+    opening: string | undefined,
   ): readonly unknown[] => [
     "bot-connector-settings",
     "options",
@@ -177,6 +171,7 @@ export const botConnectorQueryKeys = {
     options.provider,
     options.installKey,
     options.scopeKind,
+    ...(opening === undefined ? [] : [opening]),
   ],
   counts: (
     scope: BotConnectorReadScope,
@@ -231,6 +226,19 @@ export const botConnectorQueryKeys = {
     "renamed",
     rename,
     naming,
+  ],
+  serviceName: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+    provider: string,
+    installs: readonly string[],
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "service-name",
+    ...scopeParts(scope),
+    ...botParts(bot),
+    provider,
+    ...installs,
   ],
   mentionName: (
     scope: BotConnectorReadScope,
@@ -305,6 +313,15 @@ export const botConnectorQueryKeys = {
     ...scopeParts(scope),
     ...botParts(bot),
   ],
+  linearApp: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "linear-app",
+    ...scopeParts(scope),
+    ...botParts(bot),
+  ],
   jiraApp: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
@@ -360,6 +377,17 @@ export const botConnectorQueryKeys = {
     ...scopeParts(scope),
     ...botParts(bot),
   ],
+  servicePlaces: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+    provider: string,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "places",
+    ...scopeParts(scope),
+    ...botParts(bot),
+    provider,
+  ],
   /**
    * `set`: what somebody set or asked for. `all`: every place and thread.
    * `installKey` names one of several connections, null all of the service.
@@ -370,11 +398,7 @@ export const botConnectorQueryKeys = {
     source: { readonly provider: string; readonly installKey: string | null },
     view: "set" | "all",
   ): readonly unknown[] => [
-    "bot-connector-settings",
-    "places",
-    ...scopeParts(scope),
-    ...botParts(bot),
-    source.provider,
+    ...botConnectorQueryKeys.servicePlaces(scope, bot, source.provider),
     source.installKey,
     view,
   ],
@@ -473,14 +497,6 @@ export function isBotConnectorRead(
   );
 }
 
-/** Which bot gets a message that names none, in any environment. */
-export function isUnnamedBotRead(queryKey: readonly unknown[]): boolean {
-  return (
-    usagePrefix.every((part, index) => queryKey[index] === part) &&
-    queryKey.at(-1) === UNNAMED_BOT
-  );
-}
-
 /** The places and numbers a service itself has, which no trigger moves. */
 export function isConnectorServiceRead(queryKey: readonly unknown[]): boolean {
   return (
@@ -553,6 +569,18 @@ export const botConnectorMutationKeys = {
       hashAppQueryKey(botConnectorQueryKeys.proposal(scope, bot, blockId)),
     ] as const,
   updateChannel: channelWrites,
+  serviceName: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+    provider: string,
+    installs: readonly string[],
+  ) =>
+    [
+      "bot-connector-settings.serviceName",
+      hashAppQueryKey(
+        botConnectorQueryKeys.serviceName(scope, bot, provider, installs),
+      ),
+    ] as const,
   /** Everything that is written about one bot on GitHub. */
   githubWrites: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
     [
@@ -651,6 +679,11 @@ export const botConnectorMutationKeys = {
       hashAppQueryKey(botConnectorQueryKeys.people(scope, bot, provider)),
       person,
     ] as const,
+  writeLinearApp: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [
+      "bot-connector-settings.linearApp",
+      hashAppQueryKey(botConnectorQueryKeys.linearApp(scope, bot)),
+    ] as const,
   writeJiraApp: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
     [
       "bot-connector-settings.jiraApp",
@@ -695,6 +728,17 @@ export const botConnectorMutationKeys = {
     [
       "bot-connector-settings.removeInUse",
       hashAppQueryKey(botConnectorQueryKeys.inUse(scope, bot)),
+    ] as const,
+  pauseService: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+    provider: string,
+  ) =>
+    [
+      "bot-connector-settings.pauseService",
+      hashAppQueryKey(
+        botConnectorQueryKeys.servicePlaces(scope, bot, provider),
+      ),
     ] as const,
   savePlaceLevel: (
     scope: BotConnectorReadScope,

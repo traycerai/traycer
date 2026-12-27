@@ -36,11 +36,6 @@ import type {
   SkillsRoute,
 } from "@traycer-clients/shared/host-client/skills-request";
 import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
-import type {
-  TeamChatAutoArchiveReadResult,
-  TeamChatAutoArchiveSetRequest,
-  TeamChatAutoArchiveWriteResult,
-} from "@traycer-clients/shared/host-client/team-chat-auto-archive";
 import type { SandboxCatalogueReadinessRequest } from "@traycer/protocol/host/sandbox-control";
 import type { HostListResponse } from "@traycer/protocol/host/host-status";
 import type { WindowCaptureRect } from "../ipc-contracts/window-capture-types";
@@ -179,6 +174,8 @@ import type {
   ListUserSessionsFetchResult,
   MintHostCredentialFetchResult,
   RevokeAllSessionsFetchResult,
+  WhatsNewClaimFetchResult,
+  WhatsNewRelease,
   RevokeUserSessionFetchResult,
   StepUpChallengeFetchResult,
   RetainedStepUpVerifyFetchResult,
@@ -463,6 +460,10 @@ export interface DesktopPreloadBridge {
     useStepUpCredential: boolean,
   ): Promise<RevokeUserSessionFetchResult>;
   revokeAllSessions(bearerToken: string): Promise<RevokeAllSessionsFetchResult>;
+  claimWhatsNew(
+    bearerToken: string,
+    release: WhatsNewRelease,
+  ): Promise<WhatsNewClaimFetchResult>;
   mintHostCredential(
     bearerToken: string,
     request: MintHostCredentialRequest,
@@ -588,17 +589,6 @@ export interface DesktopPreloadBridge {
    */
   selectionAuthority: SelectionAuthorityClient;
   refreshSelectionFleet: () => Promise<FleetRefreshOutcome>;
-
-  getTeamChatAutoArchive(
-    bearerToken: string,
-    teamId: string,
-  ): Promise<TeamChatAutoArchiveReadResult>;
-
-  setTeamChatAutoArchive(
-    bearerToken: string,
-    teamId: string,
-    request: TeamChatAutoArchiveSetRequest,
-  ): Promise<TeamChatAutoArchiveWriteResult>;
 }
 
 export interface DesktopFileDropsBridge {
@@ -1432,6 +1422,13 @@ export class DesktopRunnerHost implements IRunnerHost {
     return this.bridge.revokeAllSessions(bearerToken);
   }
 
+  claimWhatsNew(
+    bearerToken: string,
+    release: WhatsNewRelease,
+  ): Promise<WhatsNewClaimFetchResult> {
+    return this.bridge.claimWhatsNew(bearerToken, release);
+  }
+
   // No camera on the desktop shell; sign-in by link code is a phone surface.
   readonly linkCodeScanner = null;
   readonly deviceDescriber = null;
@@ -1930,21 +1927,6 @@ export class DesktopRunnerHost implements IRunnerHost {
     }
     this.localHostHandlers.clear();
     this.systemResumedHandlers.clear();
-  }
-
-  getTeamChatAutoArchive(
-    bearerToken: string,
-    teamId: string,
-  ): Promise<TeamChatAutoArchiveReadResult> {
-    return this.bridge.getTeamChatAutoArchive(bearerToken, teamId);
-  }
-
-  setTeamChatAutoArchive(
-    bearerToken: string,
-    teamId: string,
-    request: TeamChatAutoArchiveSetRequest,
-  ): Promise<TeamChatAutoArchiveWriteResult> {
-    return this.bridge.setTeamChatAutoArchive(bearerToken, teamId, request);
   }
 }
 

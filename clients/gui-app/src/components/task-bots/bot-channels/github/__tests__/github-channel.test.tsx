@@ -1,3 +1,4 @@
+import { removeFromConnectors } from "@/components/task-bots/bot-channels/__tests__/remove-from-connectors";
 import {
   act,
   fireEvent,
@@ -11,7 +12,10 @@ import {
   githubFinishMessage,
   githubOwnerMessage,
 } from "@traycer/protocol/environment/connector-list";
-import { opsOf } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
+import {
+  BOT,
+  opsOf,
+} from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import {
   ACME,
   ADDRESS,
@@ -256,6 +260,84 @@ describe("the menu of the row", () => {
     expect(await navigator.clipboard.readText()).toBe(ADDRESS);
   });
 
+  it("uses one service-name write for all connected GitHub accounts", async () => {
+    world.state.accounts = [ACME, LABS];
+    const server = githubServer([ACME, LABS], {
+      serviceNameByInstall: {
+        [`github:${installKeyOf(ACME)}`]: {
+          name: "Reviewer",
+          followsDisplayName: false,
+          version: "acme-name-v1",
+          workspaceLabel: "acme",
+          maxLength: 500,
+          username: "traycerai",
+        },
+        [`github:${installKeyOf(LABS)}`]: {
+          name: "Reviewer",
+          followsDisplayName: false,
+          version: "labs-name-v1",
+          workspaceLabel: "acme-labs",
+          maxLength: 500,
+          username: "traycerai",
+        },
+      },
+    });
+    const user = userEvent.setup();
+    world.mount(server, {});
+    await rowSaying(ADDRESS);
+    await choose(user, "Change name");
+    const dialog = await screen.findByRole("dialog", {
+      name: "Name in GitHub",
+    });
+    const field = within(dialog).getByRole("textbox", {
+      name: "Name in GitHub",
+    });
+    await user.clear(field);
+    await user.type(field, "Release");
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+
+    await waitFor(() =>
+      expect(opsOf(server, "service-name.update")).toEqual([
+        {
+          op: "service-name.update",
+          write: {
+            ...BOT,
+            provider: "github",
+            name: "Release",
+            targets: [
+              { installKey: installKeyOf(ACME), version: "acme-name-v1" },
+              { installKey: installKeyOf(LABS), version: "labs-name-v1" },
+            ],
+          },
+        },
+      ]),
+    );
+    expect(opsOf(server, "mention-name.update")).toEqual([]);
+  });
+
+  it("does not use the legacy editor when a cached unsupported read later fails", async () => {
+    const server = githubServer([ACME], {});
+    const user = userEvent.setup();
+    world.mount(server, {});
+    await rowSaying(ADDRESS);
+
+    await choose(user, "Change name");
+    const legacy = await screen.findByRole("dialog", {
+      name: "Name on GitHub",
+    });
+    await user.click(within(legacy).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    server.state.serviceNameReadFailure = { kind: "unavailable" };
+    await choose(user, "Change name");
+
+    const retry = await screen.findByRole("dialog", { name: "Name in GitHub" });
+    expect(
+      await within(retry).findByRole("button", { name: "Retry" }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "Name on GitHub" })).toBeNull();
+  });
+
   it("saves a new name in both accounts that share it, once for two quick presses", async () => {
     const gate = Promise.withResolvers<void>();
     world.state.accounts = [ACME, LABS];
@@ -361,6 +443,32 @@ describe("the menu of the row", () => {
     expect(
       (await screen.findAllByRole("menuitem")).map((item) => item.textContent),
     ).toEqual([`Copy ${ADDRESS}`, `Copy ${ADDRESS} 2`, "Remove from GitHub"]);
+  });
+
+  it("opens GitHub's question from Connectors on the first visit to Channels", async () => {
+    await removeFromConnectors("github", null);
+    const gate = Promise.withResolvers<void>();
+    const server = githubServer([ACME], {
+      bindings: [binding("b1"), binding("b2")],
+      bindingsGate: gate.promise,
+    });
+    world.mount(server, {});
+    await screen.findByRole("button", { name: "More for GitHub" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await act(() => {
+      gate.resolve();
+      return gate.promise;
+    });
+    const dialog = await screen.findByRole("dialog", {
+      name: "Remove Reviewer from GitHub?",
+    });
+    expect(dialog.textContent).toContain("Its 2 triggers are removed");
+    expect(opsOf(server, "github.remove")).toEqual([]);
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Remove" }),
+    );
+    await waitFor(() => expect(opsOf(server, "github.remove")).toHaveLength(1));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
   it("asks, removes once for two quick presses, and leaves the press that adds it back", async () => {

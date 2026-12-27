@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { z } from "zod";
+import { toast } from "sonner";
 import { CONNECTOR_LIST_SERVICES } from "@traycer/protocol/environment/connector-list";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
@@ -26,6 +27,7 @@ import type { TeamsConnection } from "@traycer/protocol/environment/connector-te
 import type { ConfigurationSource } from "@/components/settings/environment/configuration-source";
 import { providerState } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { UnifiedConnectorConnectMount } from "@/components/settings/environment/unified-connector-connect-mount";
 import type { HostRpcRegistry, MessengerFactory } from "@/lib/host";
 import { ORDERED_PROVIDERS } from "@/lib/provider-ordering";
@@ -40,8 +42,18 @@ import {
   githubAccount,
   type AttemptAnswer,
 } from "./connector-list-world";
+import {
+  answerPlaces,
+  isPlacesRequest,
+  NO_PLACES,
+  placesPage,
+} from "@/components/task-bots/bot-channels/__tests__/bot-places-fixtures";
 import { ConnectorListDiscord } from "./connector-list-discord";
-import { ConnectorPageHarness } from "./connector-page-harness";
+import {
+  ConnectorPageHarness,
+  ConnectorSettingsSearchFixture,
+  ConnectorSettingsDialogFixture,
+} from "./connector-page-harness";
 import { gitlabScenes } from "./gitlab-scenes";
 import { ConnectorPageRunner } from "./connector-page-runner";
 import { JiraAppWorld } from "./jira-app-world";
@@ -65,6 +77,8 @@ import { createPageQueryClient } from "./page-query-client";
 interface ConnectorListProbe {
   readonly answer: (operation: string, answer: AttemptAnswer) => void;
   readonly requests: () => readonly string[];
+  readonly prepares: () => readonly { provider: string; selection: unknown }[];
+  readonly toastCount: () => number;
   /** The addresses given to the browser, in order. */
   readonly opened: () => readonly string[];
   readonly breakBrowser: () => void;
@@ -81,6 +95,7 @@ interface ConnectorListProbe {
     bots: number,
   ) => void;
   /** What was asked of Discord's servers, without the reads. */
+  readonly placesReads: () => number;
   readonly discordCalls: () => readonly string[];
   /** Fails every later call of this kind, until told otherwise. */
   readonly failDiscord: (op: string | null) => void;
@@ -89,6 +104,14 @@ interface ConnectorListProbe {
   readonly rereadPage: () => Promise<void>;
   readonly hold: (request: string) => void;
   readonly release: () => void;
+  readonly heldCount: () => number;
+  readonly createdTrigger: () => unknown;
+  readonly failBindingCreate: () => void;
+  readonly loseBindingCreateAnswer: () => void;
+  readonly pagerDutyServices: (
+    first: readonly { readonly key: string; readonly label: string }[],
+    later: readonly { readonly key: string; readonly label: string }[],
+  ) => void;
 }
 
 declare global {
@@ -103,6 +126,8 @@ const environmentName = query.get("environment");
 const personal = environmentName === "Personal";
 const world = new ConnectorListWorld();
 const discord = new ConnectorListDiscord();
+let placesReads = 0;
+const discordPlaces = { ...NO_PLACES, places: placesPage({ paused: null }) };
 
 /** Linear and GitLab, which every Discord scene stands above. */
 function besideDiscord(): void {
@@ -230,6 +255,7 @@ const SCENES: Readonly<Record<string, () => void>> = {
       signIn: { reason: "ended", name: "Sam Lee", request: TEAMS_REQUEST },
     }),
   empty: () => undefined,
+  linearTools: () => world.change("linear", { events: null }),
   one: () => {
     world.connect("notion", null, 0);
   },
@@ -411,6 +437,10 @@ const SCENES: Readonly<Record<string, () => void>> = {
     discord.served = true;
     discord.bots = [];
   },
+  discordPause: () => {
+    besideDiscord();
+    discord.join("Acme HQ", 1, {});
+  },
   discordOne: () => {
     besideDiscord();
     discord.join("Acme HQ", 1, {});
@@ -559,6 +589,10 @@ const SCENES: Readonly<Record<string, () => void>> = {
       },
     ];
   },
+  narrowRows: () => {
+    world.connect("slack", "one-atlas-z8n1l-production", 1);
+    world.countsBots = false;
+  },
   unreadBots: () => {
     world.connect("slack", "Acme", 3);
     world.countsBots = false;
@@ -620,6 +654,12 @@ const base = new ConnectorPageRunner({
   ],
   onRequest: (request) => discord.respond(request) ?? world.respond(request),
   answerBots: (request) => {
+    if (query.get("scene") === "discordPause" && isPlacesRequest(request)) {
+      if (request.op === "places.list") placesReads++;
+      return Promise.resolve(answerPlaces(discordPlaces, request));
+    }
+    if (request.op === "jira-apps.list" && query.has("failJiraList"))
+      return Promise.resolve({ kind: "unavailable" });
     const jira = world.jira?.answer(request) ?? null;
     if (jira !== null) return jira;
     const answered = discord.answer(request, ENVIRONMENT_ID);
@@ -721,6 +761,8 @@ const queryClient = createPageQueryClient();
 window.__connectorList = {
   answer: (operation, answer) => world.answer(operation, answer),
   requests: () => [...world.requests],
+  prepares: () => world.prepares,
+  toastCount: () => toast.getHistory().length,
   opened: connectorReturn.opened,
   breakBrowser: connectorReturn.breakBrowser,
   finish: (id, account, bots) => {
@@ -728,6 +770,7 @@ window.__connectorList = {
     world.finish(id, account, bots);
   },
   connect: (id) => world.connect(id, null, 0),
+  placesReads: () => placesReads,
   discordCalls: () => [...discord.calls],
   failDiscord: (op) => discord.fail(op),
   finishTools: (id) => world.finishTools(id),
@@ -741,6 +784,12 @@ window.__connectorList = {
   rereadPage: () => queryClient.invalidateQueries(),
   hold: (request) => world.hold(request),
   release: () => world.release(),
+  heldCount: () => world.heldCount(),
+  createdTrigger: () => world.createdTrigger(),
+  failBindingCreate: () => world.failNextBindingCreate(),
+  loseBindingCreateAnswer: () => world.loseNextBindingCreateAnswer(),
+  pagerDutyServices: (first, later) =>
+    world.setPagerDutyServicePages(first, later),
 };
 
 const card = query.get("card");
@@ -791,6 +840,29 @@ function shownPage(): ReactNode {
 
 const root = document.getElementById("root");
 if (root === null) throw new Error("fixture root missing");
+
+const settingsDialog = window.location.pathname.endsWith(
+  "/connector-settings-dialog.html",
+);
+const settingsSearch = window.location.pathname.endsWith(
+  "/connector-settings-search.html",
+);
+if (settingsSearch && query.has("holdMcpServers"))
+  world.hold("GET mcp-servers");
+if (settingsSearch && query.has("localPick"))
+  useSettingsEnvironmentPickStore.getState().setPick({
+    kind: "local",
+    hostId: HOST_ID,
+    hostName: "Sam's Mac",
+  });
+else if (settingsDialog || settingsSearch)
+  useSettingsEnvironmentPickStore
+    .getState()
+    .setPick({ kind: "team", environmentId: ENVIRONMENT_ID });
+let settingsPage: ReactNode;
+if (settingsSearch) settingsPage = <ConnectorSettingsSearchFixture />;
+else if (settingsDialog) settingsPage = <ConnectorSettingsDialogFixture />;
+else settingsPage = shownPage();
 createRoot(root).render(
   <ConnectorPageHarness
     queryClient={queryClient}
@@ -799,6 +871,6 @@ createRoot(root).render(
     messengerFactory={messengerFactory}
     source={SOURCE}
     beside={<UnifiedConnectorConnectMount />}
-    page={shownPage()}
+    page={settingsPage}
   />,
 );

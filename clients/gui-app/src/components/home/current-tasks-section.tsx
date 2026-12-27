@@ -314,13 +314,14 @@ function CurrentTaskGroup(props: {
           />
         ))}
       </ul>
-      {!expanded && remaining > 0 ? (
+      {remaining > 0 ? (
         <button
           type="button"
           className={MORE_CLASS_NAME}
-          onClick={() => setExpanded(true)}
+          aria-expanded={expanded}
+          onClick={() => setExpanded(!expanded)}
         >
-          Show {remaining} more
+          {expanded ? "Show less" : `Show ${remaining} more`}
         </button>
       ) : null}
       {props.notice === null ? null : (
@@ -415,11 +416,7 @@ function CurrentTaskRow(props: {
               canEdit={canEdit}
               dropdown={false}
             />
-            <HistoryOpenInBackgroundMenuItem
-              item={item}
-              isOpen={isOpen}
-              dropdown={false}
-            />
+            <HistoryOpenInBackgroundMenuItem item={item} isOpen={isOpen} />
           </>
         )
       }

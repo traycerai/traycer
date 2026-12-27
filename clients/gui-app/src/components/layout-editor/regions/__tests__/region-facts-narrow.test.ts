@@ -53,7 +53,6 @@ function contextFor(shell: Shell): LayoutFormContext {
       featureSettings: null,
       soundtrackOffered: false,
       soundtrackRecordingOffered: false,
-      soundtrackSetPiecesOffered: false,
       soundtrackOn: false,
       tracyOn: false,
       ...shell,

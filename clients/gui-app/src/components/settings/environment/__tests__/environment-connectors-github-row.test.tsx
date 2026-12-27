@@ -4,6 +4,7 @@ import type { EnvironmentTransportAnswer } from "@traycer-clients/shared/environ
 import type { GithubConnectorAccount } from "@traycer/protocol/environment/connector-installs";
 import {
   choose,
+  menuOf,
   offeredBy,
   standingOf,
   waitForOffer,
@@ -49,37 +50,37 @@ const STATES: readonly LineState[] = [
   {
     account: {},
     line: "Connected · 3 repositories",
-    offers: ["Change repositories", "Disconnect from Acme"],
+    offers: ["Change repositories", "Disconnect for Acme"],
   },
   {
     account: { reason: "new_permissions" },
     line: "Connected · New permissions to approve",
-    offers: ["Review on GitHub", "Change repositories", "Disconnect from Acme"],
+    offers: ["Review on GitHub", "Change repositories", "Disconnect for Acme"],
   },
   {
     account: { ...OFF, reason: "suspended" },
     line: "Suspended on GitHub",
-    offers: ["Unsuspend on GitHub", "Disconnect from Acme"],
+    offers: ["Unsuspend on GitHub", "Disconnect for Acme"],
   },
   {
     account: { ...OFF, reason: "suspended_by_traycer" },
     line: "Suspended on GitHub",
-    offers: ["Disconnect from Acme"],
+    offers: ["Disconnect for Acme"],
   },
   {
     account: { ...OFF, reason: "removed" },
     line: "Removed on GitHub",
-    offers: ["Reconnect", "Disconnect from Acme"],
+    offers: ["Reconnect", "Disconnect for Acme"],
   },
   {
     account: { ...OFF, reason: "sign_in_ended" },
     line: "Not connected · 3 repositories",
-    offers: ["Reconnect", "Disconnect from Acme"],
+    offers: ["Reconnect", "Disconnect for Acme"],
   },
   {
     account: { ...OFF, reason: "person_left", personName: "Dana" },
     line: "Dana left Acme",
-    offers: ["Reconnect", "Disconnect from Acme"],
+    offers: ["Reconnect", "Disconnect for Acme"],
   },
   {
     account: { ...OFF, reason: "declined" },
@@ -175,14 +176,45 @@ describe("an account's repository count", () => {
       const world = newWorld([account]);
       world.signIn = signedInAs(status, "octocat", false);
 
-      const line = accountItem(await row(world, "editor"), "octo-1");
+      const github = await row(world, "editor");
 
-      expect(line.textContent).toContain("3 repositories");
+      expect(github.textContent).toContain("3 repositories");
       expect(
-        within(line).queryByRole("button", { name: "3 repositories" }),
+        within(github).queryByRole("button", { name: "3 repositories" }),
       ).toBeNull();
+      expect(github.querySelector('[data-connector^="github/"]')).toBeNull();
     },
   );
+
+  it("folds one healthy account into GitHub's header and keeps its actions in More", async () => {
+    const world = newWorld([account]);
+    world.signIn = signedInAs("linked", "octocat", false);
+    const github = await row(world, "editor");
+
+    expect(
+      github.querySelector('[data-connector-status="GitHub"]')?.textContent,
+    ).toBe("Connected");
+    expect(github.textContent).toContain("octo-1 · 3 repositories");
+    expect(
+      within(github).getByRole("button", { name: "3 repositories" }),
+    ).toBeTruthy();
+    expect(github.querySelector('[data-connector^="github/"]')).toBeNull();
+    expect(menuOf(github)).toEqual(
+      expect.arrayContaining(["Change repositories", "Disconnect for Acme"]),
+    );
+  });
+
+  it("keeps one unhealthy account on its own line", async () => {
+    const world = newWorld([githubAccount(1, { ...OFF, reason: "suspended" })]);
+
+    const github = await row(world, "editor");
+    const line = accountItem(github, "octo-1");
+
+    expect(line).not.toBe(github);
+    expect(within(line).getByRole("status").textContent).toBe(
+      "Suspended on GitHub",
+    );
+  });
 });
 
 describe("GitHub's own row", () => {
@@ -218,7 +250,7 @@ describe("GitHub's own row", () => {
         within(github).queryByRole("button", { name: "Add account" }),
       ).toBeNull();
       expect(offeredBy(accountItem(github, "octo-1"))).toEqual([
-        "Disconnect from Acme",
+        "Disconnect for Acme",
       ]);
     },
   );
@@ -301,7 +333,7 @@ describe("an account connected without a browser", () => {
     },
     {
       code: "revision_conflict",
-      line: "The connector changed while you were connecting",
+      line: "Couldn't connect GitHub.",
       offers: ["Try again", "Dismiss"],
     },
   ])(

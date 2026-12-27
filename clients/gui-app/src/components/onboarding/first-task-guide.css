@@ -1,20 +1,12 @@
-/* The first-task coachmark: act 1 stepping out of the tour and into the real
-   app. It keeps the acts' typography, spotlight (`--diorama-ring`) and easing,
-   but NOT their glass - over the real app a translucent fill let the surface
-   underneath (a drafts list, a toolbar) read straight through the copy, so the
-   card sits on `PopoverContent`'s opaque plate instead. The easing tokens are
-   restated here with the shell's values as fallbacks, because this renders far
-   outside `.onboarding-shell` - the same shape `onboarding-diorama.css` uses. */
+/* The first-task coachmark, over the real app. Its card sits on
+   `PopoverContent`'s opaque plate: through a translucent one the surface
+   underneath (a drafts list, a toolbar) would read straight through the copy. */
 
 .first-task-coachmark-floater,
 .first-task-coachmark-halo,
 .first-task-coachmark-dim {
-  --coachmark-ease: var(--onboarding-ease, cubic-bezier(0.23, 1, 0.32, 1));
-  --coachmark-ease-in-out: var(
-    --onboarding-ease-in-out,
-    cubic-bezier(0.77, 0, 0.175, 1)
-  );
-  /* One spotlight recipe, shared with the diorama's ringed regions. */
+  --coachmark-ease: cubic-bezier(0.23, 1, 0.32, 1);
+  --coachmark-ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
   --coachmark-ring:
     0 0 0 1px color-mix(in srgb, var(--primary) 60%, transparent),
     0 0 0 5px color-mix(in srgb, var(--primary) 14%, transparent);

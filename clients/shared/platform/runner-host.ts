@@ -22,11 +22,6 @@ import type {
 } from "../host-client/skills-request";
 import type { EnvironmentDirectoryResult } from "../host-client/environment-directory";
 import type { HostTokenSource } from "../auth/host-token-source";
-import type {
-  TeamChatAutoArchiveReadResult,
-  TeamChatAutoArchiveSetRequest,
-  TeamChatAutoArchiveWriteResult,
-} from "../host-client/team-chat-auto-archive";
 import type { DiskPressure } from "@traycer/protocol/config/credentials-mutation";
 import type { TeamComputersResult } from "../host-client/team-computers";
 import type { TeamComputerInstallTokenResult } from "../host-client/team-computer-install";
@@ -50,6 +45,8 @@ import type {
   ListUserSessionsFetchResult,
   MintHostCredentialFetchResult,
   RevokeAllSessionsFetchResult,
+  WhatsNewClaimFetchResult,
+  WhatsNewRelease,
   RevokeUserSessionFetchResult,
   StepUpChallengeFetchResult,
   RetainedStepUpVerifyFetchResult,
@@ -428,6 +425,12 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    * credential internally.
    */
   revokeAllSessions(bearerToken: string): Promise<RevokeAllSessionsFetchResult>;
+
+  /** Whether this sign-in may show the release's What's new tour. */
+  claimWhatsNew(
+    bearerToken: string,
+    release: WhatsNewRelease,
+  ): Promise<WhatsNewClaimFetchResult>;
 
   /**
    * Mints a device credential for a connected host, so the host can keep
@@ -1274,18 +1277,6 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    * `null` on desktop and in the browser, which have none to give.
    */
   readonly haptics: IHapticsHost | null;
-
-  /** Follows no redirect. Never throws. */
-  getTeamChatAutoArchive(
-    bearerToken: string,
-    teamId: string,
-  ): Promise<TeamChatAutoArchiveReadResult>;
-
-  setTeamChatAutoArchive(
-    bearerToken: string,
-    teamId: string,
-    request: TeamChatAutoArchiveSetRequest,
-  ): Promise<TeamChatAutoArchiveWriteResult>;
 }
 
 /**

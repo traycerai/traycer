@@ -28,6 +28,8 @@ import {
   type Place,
   type SkillMode,
   type SkillStoreShell,
+  PICKER_NAME,
+  whoChoice,
 } from "./skill-store-test-support";
 import {
   CHANGE,
@@ -79,7 +81,7 @@ function isModeOff(dialog: HTMLElement): boolean {
   return modeSelectOf(dialog).getAttribute("aria-disabled") === "true";
 }
 
-/** "Applies to" is off by `aria-disabled` alone: natively disabled, it could not take the keyboard back. */
+/** "Who gets it" is off by `aria-disabled` alone: natively disabled, it could not take the keyboard back. */
 function isAppliesToOff(dialog: HTMLElement, reach: string): boolean {
   const button = appliesToButton(dialog, reach);
   expect(button.hasAttribute("disabled")).toBe(false);
@@ -110,24 +112,29 @@ function shellAppliedTo(places: readonly Place[]): SkillStoreShell {
   return shell;
 }
 
-/** Opens "Applies to" where it says `reach`, ticks `box` and applies, answering the question a narrowing asks. */
+/** A wide choice of who gets a skill, or a task or bot to tick under the third. */
+type Pick = "environment" | "all_users" | { readonly box: string };
+
+/** Opens "Who gets it" where it says `reach`, picks `pick` and applies. */
 async function applyTo(
   user: UserEvent,
   dialog: HTMLElement,
   change: {
     readonly reach: string;
-    readonly box: string;
-    readonly narrows: boolean;
+    readonly pick: Pick;
   },
 ): Promise<void> {
   await user.click(appliesToButton(dialog, change.reach));
-  const panel = await screen.findByRole("dialog", { name: "Applies to" });
-  await user.click(
-    await within(panel).findByRole("checkbox", { name: change.box }),
-  );
+  const panel = await screen.findByRole("dialog", { name: PICKER_NAME });
+  if (typeof change.pick === "string") {
+    await user.click(whoChoice(panel, change.pick));
+  } else {
+    await user.click(whoChoice(panel, "only"));
+    await user.click(
+      await within(panel).findByRole("checkbox", { name: change.pick.box }),
+    );
+  }
   await user.click(within(panel).getByRole("button", { name: "Apply" }));
-  if (change.narrows)
-    await user.click(await screen.findByRole("button", { name: "Narrow" }));
 }
 
 describe("a mode change whose answer says what it left", () => {
@@ -238,7 +245,7 @@ describe("a mode change whose answer says what it left", () => {
   );
 });
 
-describe("an Applies to change whose answer says what it left", () => {
+describe("a change of who gets a skill whose answer says what it left", () => {
   it("says the new places at once, and sends the next change on the version the answer made", async () => {
     const shell = shellAppliedTo([WHOLE_ENVIRONMENT]);
     shell.onWrite = () =>
@@ -254,8 +261,7 @@ describe("an Applies to change whose answer says what it left", () => {
 
     await applyTo(user, dialog, {
       reach: "All of Acme",
-      box: "Release bot",
-      narrows: true,
+      pick: { box: "Release bot" },
     });
     await findNotice("Applied");
     await rereadAsked(harness, ENVIRONMENT_ID);
@@ -263,8 +269,7 @@ describe("an Applies to change whose answer says what it left", () => {
     expect(isAppliesToOff(dialog, "Only Release bot")).toBe(false);
     await applyTo(user, dialog, {
       reach: "Only Release bot",
-      box: "All of Acme",
-      narrows: false,
+      pick: "environment",
     });
     await waitFor(() => expect(shell.writes()).toHaveLength(2));
     expect(shell.writes().map((write) => write.base)).toEqual(["v1", "v2"]);
@@ -302,8 +307,7 @@ describe("an Applies to change whose answer says what it left", () => {
 
     await applyTo(user, dialog, {
       reach: "All of Acme",
-      box: "Release bot",
-      narrows: true,
+      pick: { box: "Release bot" },
     });
     await findNotice("Applied");
     await rereadAsked(harness, ENVIRONMENT_ID);
@@ -319,24 +323,21 @@ describe("an Applies to change whose answer says what it left", () => {
     readonly where: string;
     readonly before: Place;
     readonly reach: string;
-    readonly box: string;
-    readonly narrows: boolean;
+    readonly pick: Pick;
     readonly reachAfter: string;
   }>([
     {
       where: "it goes to everyone",
       before: WHOLE_ENVIRONMENT,
       reach: "All of Acme",
-      box: "Everywhere",
-      narrows: false,
-      reachAfter: "Everywhere",
+      pick: "all_users",
+      reachAfter: "Acme and everyone's Personal",
     },
     {
       where: "it was on everyone",
       before: { kind: "all_users" },
-      reach: "Everywhere",
-      box: "All of Acme",
-      narrows: true,
+      reach: "Acme and everyone's Personal",
+      pick: "environment",
       reachAfter: "All of Acme",
     },
   ])("says the new places at once where $where", async (change) => {
@@ -355,7 +356,7 @@ describe("an Applies to change whose answer says what it left", () => {
     expect(isAppliesToOff(dialog, change.reachAfter)).toBe(false);
   });
 
-  it("keeps Applies to off until Personal's list is read, for a team's skill changed from the Personal page", async () => {
+  it("keeps Who gets it off until Personal's list is read, for a team's skill changed from the Personal page", async () => {
     const teamNotes = (places: readonly Place[], version: string) => ({
       ...notesAt(places, version),
       owner: {
@@ -380,8 +381,7 @@ describe("an Applies to change whose answer says what it left", () => {
 
     await applyTo(user, dialog, {
       reach: "All of Acme",
-      box: "Release bot",
-      narrows: true,
+      pick: { box: "Release bot" },
     });
     await findNotice("Applied");
     await rereadAsked(harness, PERSONAL_ENVIRONMENT_ID);
@@ -397,8 +397,7 @@ describe("an Applies to change whose answer says what it left", () => {
     readonly where: string;
     readonly before: Place;
     readonly reach: string;
-    readonly box: string;
-    readonly narrows: boolean;
+    readonly pick: Pick;
     readonly answer: object;
     readonly notice: string;
     readonly after: Place;
@@ -408,8 +407,7 @@ describe("an Applies to change whose answer says what it left", () => {
       where: "no version is named",
       before: RELEASE_BOT,
       reach: "Only Release bot",
-      box: "All of Acme",
-      narrows: false,
+      pick: "environment",
       answer: { outcome: "live" },
       notice: "Applied",
       after: WHOLE_ENVIRONMENT,
@@ -419,15 +417,14 @@ describe("an Applies to change whose answer says what it left", () => {
       where: "it was only sent in",
       before: RELEASE_BOT,
       reach: "Only Release bot",
-      box: "All of Acme",
-      narrows: false,
+      pick: "environment",
       answer: { outcome: "waiting" },
       notice: "Sent for approval",
       after: RELEASE_BOT,
       reachAfter: "Only Release bot",
     },
   ])(
-    "keeps Applies to off until the list is read where $where",
+    "keeps Who gets it off until the list is read where $where",
     async (change) => {
       const shell = shellAppliedTo([change.before]);
       shell.onWrite = () => {

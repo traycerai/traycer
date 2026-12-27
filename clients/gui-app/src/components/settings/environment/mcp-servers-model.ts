@@ -41,9 +41,12 @@ export function useConfigurationName(): string {
 
 /**
  * The providers on the viewing host that take MCP servers, in rail order;
- * every provider when no host answers.
+ * every provider when no host answers, and then none in `known`.
  */
-export function useMcpProviders(): readonly ProviderId[] {
+export function useMcpProviders(): {
+  readonly providers: readonly ProviderId[];
+  readonly known: readonly ProviderId[];
+} {
   const scope = useTeamViewingHost();
   const catalog = useProvidersListForClient(scope.client, {
     enabled: scope.client !== null,
@@ -52,9 +55,10 @@ export function useMcpProviders(): readonly ProviderId[] {
   const capable = catalog.data?.providers
     .filter((state) => state.nativeCapabilities.mcp !== null)
     .map((state) => state.providerId);
-  return ORDERED_PROVIDERS.map((provider) => provider.providerId).filter(
-    (id) => capable === undefined || capable.includes(id),
-  );
+  const providers = ORDERED_PROVIDERS.map(
+    (provider) => provider.providerId,
+  ).filter((id) => capable === undefined || capable.includes(id));
+  return { providers, known: capable === undefined ? [] : providers };
 }
 
 /** The providers a server reaches: none while it is disabled. */

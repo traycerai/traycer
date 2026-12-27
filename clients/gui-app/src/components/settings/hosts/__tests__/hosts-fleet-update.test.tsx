@@ -22,6 +22,7 @@ import {
   resolveHostPolicyWriteRoute,
 } from "@/hooks/auth/use-host-policy-write-route";
 import { HostsBatchUpdateDialog } from "@/components/settings/hosts/hosts-batch-update-dialog";
+import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import {
   buildHostsPageRows,
   computeHostUpdateEligibility,
@@ -232,6 +233,67 @@ describe("Update N hosts", () => {
         qualified: false,
       }),
     ).toBe("1 updating");
+  });
+
+  it("shows the batch target's platform label, not the viewer's", () => {
+    for (const [platform, label] of [
+      ["darwin-arm64", "This Mac"],
+      ["win32-x64", "This computer"],
+      ["linux-x64", "This computer"],
+      [null, "This computer"],
+    ] as const) {
+      cleanup();
+      const built = buildHostsPageRows({
+        isTeamEnvironment: false,
+        envRecords: [
+          record({
+            hostId: "target-local",
+            kind: "personal",
+            appVersion: "1.0.0",
+            latestAvailableVersion: "2.0.0",
+            reachable: true,
+            sandboxState: null,
+            updatesExternallyManaged: false,
+          }),
+        ],
+        fallbackMembers: [],
+        stillLocalRows: [],
+        scopeHosts: [
+          hostScopeOptionFixture({
+            hostId: "target-local",
+            name: "Target computer",
+            platform,
+            isLocalMachine: true,
+          }),
+          hostScopeOptionFixture({
+            hostId: "viewer-mac",
+            name: "Viewer Mac",
+            platform: "darwin-arm64",
+            isLocalMachine: false,
+          }),
+        ],
+        listedSandboxes: [],
+        summaryByHostId: new Map(),
+      });
+      const target = built.envHosts.find(
+        (host) => host.hostId === "target-local",
+      );
+      if (target === undefined) throw new Error("expected the local batch row");
+      expect(target.statusWord).toBe(label);
+
+      render(
+        <HostsBatchUpdateDialog
+          open
+          targets={[target]}
+          targetVersion="2.0.0"
+          canEdit
+          onOpenChange={() => undefined}
+          onConfirm={() => Promise.resolve()}
+        />,
+      );
+
+      expect(screen.getByRole("listitem").textContent).toContain(label);
+    }
   });
 
   it("confirms only the writable hosts and versions shown at open, including the fallback", async () => {

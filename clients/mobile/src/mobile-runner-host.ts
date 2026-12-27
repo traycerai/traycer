@@ -98,6 +98,7 @@ import {
   mintHostCredentialViaHttp,
   requestStepUpChallengeViaHttp,
   revokeAllSessionsViaHttp,
+  claimWhatsNewViaHttp,
   revokeUserSessionViaHttp,
   toRetainedStepUpVerifyResult,
   verifyStepUpChallengeViaHttp,
@@ -105,6 +106,8 @@ import {
   type MintHostCredentialFetchResult,
   type RetainedStepUpVerifyFetchResult,
   type RevokeAllSessionsFetchResult,
+  type WhatsNewClaimFetchResult,
+  type WhatsNewRelease,
   type RevokeUserSessionFetchResult,
   type StepUpChallengeFetchResult,
 } from "@traycer-clients/shared/auth/devices-sessions-fetcher";
@@ -241,13 +244,6 @@ import {
   fetchNotificationEntryStatesViaHttp,
   type NotificationEntryStatesFetchResult,
 } from "@traycer-clients/shared/host-client/notification-entry-states";
-import {
-  fetchTeamChatAutoArchiveViaHttp,
-  putTeamChatAutoArchiveViaHttp,
-  type TeamChatAutoArchiveReadResult,
-  type TeamChatAutoArchiveSetRequest,
-  type TeamChatAutoArchiveWriteResult,
-} from "@traycer-clients/shared/host-client/team-chat-auto-archive";
 import {
   voiceSessionsAnswerViaHttp,
   voiceSessionsAvailabilityViaHttp,
@@ -1226,6 +1222,13 @@ export class MobileRunnerHost implements IRunnerHost {
     return result;
   }
 
+  claimWhatsNew(
+    bearerToken: string,
+    release: WhatsNewRelease,
+  ): Promise<WhatsNewClaimFetchResult> {
+    return claimWhatsNewViaHttp(this.authnBaseUrl, bearerToken, release);
+  }
+
   mintHostCredential(
     bearerToken: string,
     request: MintHostCredentialRequest,
@@ -1999,35 +2002,6 @@ export class MobileRunnerHost implements IRunnerHost {
   async forceRestartUnresponsiveHost(): Promise<HostRestartRequestResult> {
     // The phone runs no local host, so it never offers this restart.
     return this.requestHostRespawn();
-  }
-
-  // The same native request, for the same reason.
-  async getTeamChatAutoArchive(
-    bearerToken: string,
-    teamId: string,
-  ): Promise<TeamChatAutoArchiveReadResult> {
-    return fetchTeamChatAutoArchiveViaHttp(
-      this.serverBaseUrl,
-      bearerToken,
-      await this.iapProxyToken(),
-      nativeEnvironmentTransport,
-      teamId,
-    );
-  }
-
-  async setTeamChatAutoArchive(
-    bearerToken: string,
-    teamId: string,
-    request: TeamChatAutoArchiveSetRequest,
-  ): Promise<TeamChatAutoArchiveWriteResult> {
-    return putTeamChatAutoArchiveViaHttp(
-      this.serverBaseUrl,
-      bearerToken,
-      await this.iapProxyToken(),
-      nativeEnvironmentTransport,
-      teamId,
-      request,
-    );
   }
 }
 

@@ -5,7 +5,7 @@ import {
   type EpicCreateIntentStep,
   type EpicCreateIntentSummary,
 } from "@traycer/protocol/host/epic/unary-schemas";
-import { jsonValuesEqual } from "@/lib/json-values-equal";
+import { jsonValuesEqual, storedJsonEquals } from "@/lib/json-values-equal";
 import { plainTextParagraphs } from "@/lib/composer/plain-text-paragraphs";
 import { appendBlocks } from "@/components/chat/quote/append-quote-to-draft";
 import type { LandingDraftIntro } from "@/stores/home/landing-draft-intro";
@@ -59,6 +59,8 @@ export type InitialChatHandoffStatus =
   | "failed";
 
 export interface InitialChatHandoffScope {
+  /** A New bot / New thread queue belongs to one draft, not the task's first chat. */
+  readonly sentDraftId?: string;
   readonly hostId: string | null;
   readonly userId: string | null;
   readonly epicId: string;
@@ -105,6 +107,7 @@ export interface TaskOpening {
 export type OpeningFollowUpDeliveryPolicy = "after_turn" | "after_safe_point";
 
 export interface TaskFollowUp {
+  readonly settings?: ChatRunSettings;
   readonly content?: JsonContent;
   /** Older queues used the opening message's billing choice. */
   readonly accountContext?: AccountContext;
@@ -122,13 +125,10 @@ export interface TaskFollowUp {
   readonly clientActionId: string;
 }
 
-export interface InitialChatHandoff {
+export interface InitialChatHandoff extends InitialChatHandoffScope {
   readonly opening?: TaskOpening;
   readonly followUps?: readonly TaskFollowUp[];
   readonly key: string;
-  readonly hostId: string | null;
-  readonly userId: string | null;
-  readonly epicId: string;
   readonly chatId: string | null;
   readonly status: InitialChatHandoffStatus;
   readonly content: JsonContent;
@@ -726,7 +726,8 @@ const handoffState: StateCreator<
         const persistCommitted = (): boolean => {
           updateHandoff(set, scope, (row) => (row === previous ? next : null));
           if (previous.unsent === true) return true;
-          const stored = readStoredHandoff(scope);
+          const first = readStoredHandoff(scope);
+          const stored = first === undefined ? readStoredHandoff(scope) : first;
           return (
             stored?.chatId === chatId &&
             stored.messageId === messageId &&
@@ -1048,7 +1049,10 @@ export const useInitialChatHandoffStore =
  * key only created a way for the two to disagree.
  */
 export function initialChatHandoffKey(scope: InitialChatHandoffScope): string {
-  return [scope.userId ?? "user:none", scope.epicId].join(KEY_SEPARATOR);
+  const task = [scope.userId ?? "user:none", scope.epicId].join(KEY_SEPARATOR);
+  return scope.sentDraftId === undefined
+    ? task
+    : [task, "draft", scope.sentDraftId].join(KEY_SEPARATOR);
 }
 
 function browserSlotRetired(scope: InitialChatHandoffScope): boolean {
@@ -1631,7 +1635,11 @@ export type SentDraftInput = Pick<
   readonly clientActionId: string;
 };
 
-/** Shows a draft's first message as sent, from its Send's press. */
+/** Stamp the preview at the press. A redirect preserves that timestamp. */
+export function showSentDraft(input: Omit<SentDraftInput, "createdAt">) {
+  openSentDraft({ ...input, createdAt: Date.now() });
+}
+
 export function openSentDraft(input: SentDraftInput): void {
   const { draftId, ...fields } = input;
   putSentDraft(draftId, {
@@ -1643,6 +1651,65 @@ export function openSentDraft(input: SentDraftInput): void {
     failureReason: null,
     updatedAt: input.createdAt,
   });
+}
+
+/** A queue survives the window-local preview and the deletion of its draft.
+ * Only the first message's create may send that first message. This row starts
+ * at "sending", so the driver waits for the matching delivery or transcript. */
+export function selectSentDraftQueue(
+  state: Pick<InitialChatHandoffStore, "handoffs">,
+  scope: InitialChatHandoffScope,
+  chatId: string,
+): InitialChatHandoff | null {
+  return (
+    Object.values(state.handoffs).find(
+      (row) =>
+        row.sentDraftId !== undefined &&
+        row.chatId === chatId &&
+        row.hostId === scope.hostId &&
+        row.epicId === scope.epicId &&
+        row.userId === scope.userId,
+    ) ?? null
+  );
+}
+
+export function sentDraftScope(
+  handoff: InitialChatHandoff,
+): InitialChatHandoff | null {
+  if (handoff.sentDraftId !== undefined) return handoff;
+  const state = useInitialChatHandoffStore.getState();
+  if (state.sentDrafts.get(handoff.key) !== handoff) return null;
+  const scope = { ...handoff, sentDraftId: handoff.key };
+  return { ...scope, key: initialChatHandoffKey(scope), status: "sending" };
+}
+
+/** Write through the existing record map. A failed write never takes the box. */
+export function saveSentDraftQueue(row: InitialChatHandoff): boolean {
+  const before = useInitialChatHandoffStore.getState().handoffs;
+  try {
+    useInitialChatHandoffStore.setState({
+      handoffs: { ...before, [row.key]: row },
+    });
+    // A transient read error must not turn a committed send into a second press.
+    const first = readStoredHandoff(row);
+    const stored = first === undefined ? readStoredHandoff(row) : first;
+    if (
+      stored?.messageId === row.messageId &&
+      stored.chatId === row.chatId &&
+      storedJsonEquals(JSON.stringify(stored.followUps), row.followUps)
+    )
+      return true;
+  } catch {
+    // The editor still owns its text.
+  }
+  setHandoffMemory((state) => {
+    if (state.handoffs[row.key] !== row) return state;
+    const handoffs = { ...state.handoffs };
+    if (Object.hasOwn(before, row.key)) handoffs[row.key] = before[row.key];
+    else delete handoffs[row.key];
+    return { handoffs };
+  });
+  return false;
 }
 
 /** The host has created the chat with its first message. */
@@ -1743,13 +1810,20 @@ export function selectOpeningHandoff(
     InitialChatHandoffStore,
     "handoffs" | "newTaskOpenings" | "sentDrafts"
   >,
-  chat: {
-    readonly userId: string | null;
-    readonly hostId: string;
-    readonly epicId: string;
+  chat: InitialChatHandoffScope & {
     readonly chatId: string;
+    readonly hostId: string;
   },
 ): InitialChatHandoff | null {
+  if (chat.sentDraftId !== undefined) {
+    const row =
+      selectInitialChatHandoff(state, chat) ??
+      state.sentDrafts.get(chat.sentDraftId) ??
+      null;
+    return opensChat(row, chat) ? row : null;
+  }
+  const draft = selectSentDraftQueue(state, chat, chat.chatId);
+  if (draft !== null) return draft;
   const saved = selectInitialChatHandoff(state, chat);
   const handoff =
     saved?.opening?.committed && saved.status === "sending"

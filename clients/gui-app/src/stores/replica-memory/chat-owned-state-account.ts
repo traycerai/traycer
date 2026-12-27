@@ -125,6 +125,7 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
   preSnapshotReloadStartedAt: "timestamp included in the fixed store charge",
   transcriptBaselineEpoch: "counter included in the fixed store charge",
   connectionEpoch: "counter included in the fixed store charge",
+  pendingResume: "one request callback included in the fixed store charge",
   transcriptHydrationSequence: "counter included in the fixed store charge",
   transcriptRowContext:
     "derived span context; span contextBytes and per-record transcript overhead cover it",
@@ -178,6 +179,9 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
   accumulatedFileChanges: true,
   transcriptWindow: "charged by the transcript window budget",
   transcriptDerived: true,
+  openingTranscript: true,
+  openingTaskChats: true,
+  openingTakenBack: "word included in the fixed store charge",
   accumulatedFileChangeCount: "counter included in the fixed store charge",
   coldRewrittenMessageIds: true,
   jumpTargetOrdinal: "ordinal included in the fixed store charge",

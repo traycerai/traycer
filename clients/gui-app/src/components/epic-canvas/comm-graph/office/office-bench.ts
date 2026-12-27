@@ -25,7 +25,9 @@
  * none of which a synthetic agent set has an entry in - so the canvas takes the
  * bench's statuses from `officeBenchStatuses` instead, the FIXTURE's own map:
  * about 9 % of the population hot, and the same 9 % on every run, because a
- * bench whose busy agents were a dice roll would not be a bench.
+ * bench whose busy agents were a dice roll would not be a bench. The office
+ * plans rooms by which agents messages NAME, and those are the same agents
+ * ({@link officeBenchNamedAgentIds}).
  *
  * WHAT IT STILL DOES NOT CARRY is the event feed: no envelopes fly, nobody is
  * summoned to reception and no desk collects an open request, since all three
@@ -43,6 +45,7 @@
 import { useEffect, useState } from "react";
 import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
 import { civicCapacityFor } from "@/lib/comm-graph/office/office-layout";
+import { isOfficeHotStatus } from "@/lib/comm-graph/office/office-status";
 import {
   makeTestEpic,
   outbreakScript,
@@ -232,6 +235,8 @@ interface BuiltBench {
    * TRANSITION.
    */
   readonly steps: ReadonlyArray<ReadonlyMap<string, OfficeAgentStatus>>;
+  /** Who is busy in the fixture's resting state, so who has a room there. */
+  readonly namedAgentIds: ReadonlySet<string>;
 }
 
 /**
@@ -248,6 +253,7 @@ let built: BuiltBench = {
   agents: [],
   statusById: new Map(),
   steps: [new Map()],
+  namedAgentIds: new Set(),
 };
 
 /**
@@ -353,6 +359,11 @@ export function officeBench(request: OfficeBenchRequest): BuiltBench {
     })),
     statusById: steps[0],
     steps,
+    namedAgentIds: new Set(
+      epic.agents
+        .map((agent) => agent.id)
+        .filter((id) => isOfficeHotStatus(steps[0].get(id))),
+    ),
   };
   builtKey = key;
   return built;
@@ -402,6 +413,15 @@ export function officeBenchStatuses(
   // the clamp always lands on a real entry.
   const last = bench.steps.length - 1;
   return bench.steps[Math.max(0, Math.min(step, last))];
+}
+
+/**
+ * The agents a bench office is planned as if messages named, or `null` for no
+ * bench. The same for the life of the page whatever its script does: a status
+ * never moves anybody between a room and the quiet stack.
+ */
+export function officeBenchNamedAgentIds(): ReadonlySet<string> | null {
+  return requestedBench()?.namedAgentIds ?? null;
 }
 
 /** How many status maps this window's bench walks; 0 where there is no bench. */

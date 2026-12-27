@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, type ReactNode } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   ChevronDown,
+  ChevronUp,
   CircleArrowUp,
   Laptop,
   Monitor,
@@ -20,7 +21,10 @@ import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
-import type { HostsListSegment } from "@/stores/settings/hosts-page-store";
+import type {
+  HostsListFold,
+  HostsListSegment,
+} from "@/stores/settings/hosts-page-store";
 
 const ROW_HEIGHT_ESTIMATE_PX = 36;
 const VIRTUAL_OVERSCAN = 10;
@@ -40,6 +44,7 @@ export interface HostsListPaneProps {
   readonly onExpandSuspended: () => void;
   readonly onShowMoreOffline: () => void;
   readonly onShowLocalOffline: () => void;
+  readonly onFoldGroup: (group: HostsListFold) => void;
   readonly onOpenRemoveOffline: () => void;
 }
 
@@ -79,6 +84,7 @@ export function HostsListPane(props: HostsListPaneProps): ReactNode {
                 type="text"
                 value={props.query}
                 onChange={(event) => props.onQueryChange(event.target.value)}
+                inputMode="search"
                 placeholder="Search hosts"
                 aria-label="Search hosts"
                 autoComplete="off"
@@ -242,6 +248,7 @@ function HostsVirtualList(props: HostsListPaneProps): ReactNode {
                 onExpandSuspended={props.onExpandSuspended}
                 onShowMoreOffline={props.onShowMoreOffline}
                 onShowLocalOffline={props.onShowLocalOffline}
+                onFoldGroup={props.onFoldGroup}
                 onOpenRemoveOffline={props.onOpenRemoveOffline}
               />
             </div>
@@ -252,6 +259,13 @@ function HostsVirtualList(props: HostsListPaneProps): ReactNode {
   );
 }
 
+function focusShowOfflineSandboxes(from: HTMLElement): void {
+  from
+    .closest("[data-testid=hosts-virtual-scroll]")
+    ?.querySelector<HTMLElement>("[data-testid=hosts-more-offline-sandboxes]")
+    ?.focus();
+}
+
 function HostsVirtualRowView(props: {
   readonly item: HostsVirtualItem;
   readonly selectedHostId: string | null;
@@ -260,6 +274,7 @@ function HostsVirtualRowView(props: {
   readonly onExpandSuspended: () => void;
   readonly onShowMoreOffline: () => void;
   readonly onShowLocalOffline: () => void;
+  readonly onFoldGroup: (group: HostsListFold) => void;
   readonly onOpenRemoveOffline: () => void;
 }): ReactNode {
   const { item } = props;
@@ -347,6 +362,24 @@ function HostsVirtualRowView(props: {
           <span>{`${item.hiddenCount} offline`}</span>
         </button>
       );
+    case "fold-group":
+      return (
+        <button
+          type="button"
+          data-testid={`hosts-fold-${item.group}`}
+          onClick={(event) => {
+            // Folded, this row is gone; the others keep theirs under one key.
+            if (item.group === "offline-sandboxes") {
+              focusShowOfflineSandboxes(event.currentTarget);
+            }
+            props.onFoldGroup(item.group);
+          }}
+          className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-ui-xs text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground"
+        >
+          <ChevronUp className="size-3.5 shrink-0" aria-hidden />
+          <span>{item.label}</span>
+        </button>
+      );
     case "empty":
       return (
         <div
@@ -363,7 +396,7 @@ function HostListRowIcon(props: { readonly host: HostListRowItem }): ReactNode {
   if (props.host.kind === "sandbox") {
     return <Server className="size-4 shrink-0" aria-hidden />;
   }
-  if (props.host.isThisMac) {
+  if (props.host.localLabel !== null) {
     return <Laptop className="size-4 shrink-0" aria-hidden />;
   }
   return <Monitor className="size-4 shrink-0" aria-hidden />;
@@ -406,7 +439,7 @@ function HostRowButton(props: {
       aria-current={props.selected ? "true" : undefined}
       onClick={props.onSelect}
       className={cn(
-        "flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-ui-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+        "@container/host-row flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-ui-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
         props.selected
           ? "bg-accent font-semibold text-accent-foreground"
           : "font-medium text-foreground/80 hover:bg-accent/60 hover:text-accent-foreground",
@@ -439,7 +472,15 @@ function HostRowButton(props: {
         )}
       </span>
       <span className="ml-auto inline-flex shrink-0 items-center gap-1.5 text-ui-xs font-medium text-muted-foreground">
-        {statusText === null ? null : <span>{statusText}</span>}
+        {statusText === null ? null : (
+          <span
+            className={cn(
+              statusText === host.localLabel && "@max-[14rem]/host-row:sr-only",
+            )}
+          >
+            {statusText}
+          </span>
+        )}
         {props.rightStatusOverride === null && host.canUpdate ? (
           <TooltipWrapper
             label={updateTip}

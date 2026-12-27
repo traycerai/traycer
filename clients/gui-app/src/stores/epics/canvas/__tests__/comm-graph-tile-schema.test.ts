@@ -503,7 +503,7 @@ describe("comm-graph tile schema", () => {
     expect(parsed.view.mode).toBe("graph");
   });
 
-  it.each(["Communication graph", "Agent office"])(
+  it.each(["Communication graph", "Agent office", "Worker office"])(
     "renames a tile saved as %s on load, by kind not by name, keeping its view",
     (savedName) => {
       const parsed = parseTileRef({
@@ -519,7 +519,7 @@ describe("comm-graph tile schema", () => {
       if (parsed === null || parsed.type !== "comm-graph") return;
       // Matched on tile kind, not on the persisted name - a comm-graph tile
       // saved under any prior name always renders under the current one.
-      expect(parsed.name).toBe("Worker office");
+      expect(parsed.name).toBe("Office");
       // The saved office/graph view mode is untouched by the rename.
       expect(parsed.view.mode).toBe("office");
     },

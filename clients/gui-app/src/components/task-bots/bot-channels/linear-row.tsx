@@ -1,18 +1,22 @@
 import type { ReactNode } from "react";
+import { toast } from "sonner";
 import { ArrowUpRight, Copy, Trash2, X } from "lucide-react";
-import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
-import type { ChatService } from "@traycer/protocol/environment/connector-chat-services";
-import { Button } from "@/components/ui/button";
-import { useLinearWorkspaceUrl } from "@/hooks/bot-connectors/use-linear-workspace-url";
-import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
+import type {
+  Action,
+  Key,
+  Row,
+} from "@traycer/protocol/environment/connector-linear-app";
+import { CONNECTOR_LIST_COPY as COPY } from "@traycer/protocol/environment/connector-list";
+import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
+import type { BotLinearApp } from "@/hooks/bot-connectors/use-bot-linear-app";
+import { serviceUnread } from "@/hooks/bot-connectors/service-unread";
+import { useBotChatServicesQuery } from "@/hooks/bot-connectors/use-bot-chat-services";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { useOpenLink } from "@/lib/links/open-link";
-import { CopyRequestButton } from "./copy-request-button";
 import { linearHandle, linearStatus } from "./linear-row-model";
 import { LinearTeams } from "./linear-teams";
 import { BotListeningPanel } from "./listening/bot-listening-panel";
 import { useBotListening } from "./listening/use-bot-listening";
-import type { MentionService } from "./mention-model";
 import {
   ServiceRow,
   ServiceRowActions,
@@ -22,154 +26,188 @@ import {
 import type { BotMentionsForm } from "./use-bot-mentions";
 
 export interface LinearChannelArgs {
-  readonly bot: ConnectorBotKey;
+  readonly bot: Key;
+  readonly app: BotLinearApp;
   readonly botName: string;
-  /** The bot's own computer, whose environment Linear is connected in. */
-  readonly hostId: string;
   readonly mentions: BotMentionsForm;
-  /** The window holds every control. */
   readonly disabled: boolean;
-  /** Linear can't be asked for here, not even to learn who can connect it. */
-  readonly connectLocked: boolean;
-  /** Nothing here can be changed. */
-  readonly locked: boolean;
-  /** Not even the bot's place in Linear can be taken away. */
-  readonly removeLocked: boolean;
   readonly sandboxRemoved: boolean;
-  /** Closes the editor's other panels, then runs `then`. */
   readonly leaveOthers: (then: () => void) => void;
   readonly onConnect: () => void;
 }
 
-/** Somebody who can't add the bot to Linear asked for it: who can, and what to send them. */
-export function LinearRequestRow(props: {
-  readonly line: string;
-  readonly text: string | null;
-  readonly onDismiss: () => void;
-}): ReactNode {
-  const phone = useBotEditorSheet();
-  const copy =
-    props.text === null ? null : (
-      <CopyRequestButton text={props.text} next size={phone ? "touch" : "sm"} />
-    );
-  return (
-    <ServiceRow
-      provider="linear"
-      status={{ text: props.line, tone: "plain" }}
-      menu={null}
-      below={phone ? copy : null}
-    >
-      {phone ? null : copy}
-      <div className="-mr-1.5 -ml-1 flex items-center">
-        <Button
-          type="button"
-          variant="muted"
-          size={phone ? "icon-sm-touch" : "icon"}
-          aria-label="Dismiss"
-          onClick={props.onDismiss}
+type RowProps = LinearChannelArgs & { readonly row: Row };
+
+function useLinearHearing({ bot, mentions }: RowProps, live: boolean) {
+  const services = useBotChatServicesQuery(bot, live);
+  const unread = services.isError || serviceUnread(services.data, "linear");
+  const retry = () => {
+    if (unread) void services.refetch();
+    if (mentions.unread("linear")) mentions.retryService("linear");
+  };
+  const service = unread
+    ? null
+    : services.data?.services.find((entry) => entry.provider === "linear");
+  return {
+    teams: service?.everything,
+    offersRemoval: !unread && service?.canEdit !== false,
+    retry:
+      live && (unread || mentions.unread("linear")) ? (
+        <ServiceRowButton
+          quiet={false}
+          disabled={mentions.pending || services.isFetching}
+          onClick={retry}
         >
-          <X aria-hidden />
-        </Button>
-      </div>
-    </ServiceRow>
-  );
+          Retry
+        </ServiceRowButton>
+      ) : null,
+  };
 }
 
-export function LinearChannelRow(
-  props: LinearChannelArgs & {
-    readonly linear: MentionService;
-    /** What the server says of Linear beyond the bot's name there. */
-    readonly service: ChatService | null;
-    readonly retry: (() => void) | null;
-    readonly fetching: boolean;
-  },
-): ReactNode {
-  const { bot, linear, mentions, locked } = props;
-  const { names, pending } = mentions;
-  const url = useLinearWorkspaceUrl(props.hostId);
-  const openLink = useOpenLink();
-  const clipboard = useClipboardCopy({
-    resetMs: 2_000,
-    onSuccess: null,
-    onError: null,
-  });
+export function LinearChannelRow(props: RowProps): ReactNode {
+  const { bot, row, mentions, disabled, sandboxRemoved } = props;
+  const { name } = row;
+  const handle = linearHandle(row);
+  const live = handle !== null;
+  const hearing = useLinearHearing(props, live);
+  const linear = mentions.services.find((entry) => entry.provider === "linear");
+  const locked = disabled || sandboxRemoved || !mentions.canEdit;
   const listening = useBotListening({
     bot,
     provider: "linear",
     installKey: null,
     mentionsOnly: false,
     first: true,
-    connected: true,
+    connected: live,
     teams: null,
-    disabled: props.disabled,
+    disabled,
     locked,
-    settings: (
+    settings: linear ? (
       <LinearTeams
         bot={bot}
         form={mentions}
         service={linear}
-        profile={props.botName}
-        locked={locked || pending || names.pending}
+        profile={name ?? props.botName}
+        locked={locked || mentions.pending || mentions.names.pending}
       />
-    ),
+    ) : undefined,
     leaveOthers: props.leaveOthers,
   });
-  const handle = linearHandle(linear, names);
-  const remove: ServiceRowAction = {
-    icon: Trash2,
-    label: "Remove from Linear",
-    external: false,
-    destructive: true,
-    disabled: props.removeLocked || pending || names.opening,
-    onSelect: () => mentions.toggle(linear, false),
-  };
-  const actions: readonly ServiceRowAction[] =
-    handle === null
-      ? [remove]
-      : [
-          {
-            icon: Copy,
-            label: `Copy ${handle}`,
-            external: false,
-            destructive: false,
-            disabled: false,
-            onSelect: () => clipboard.copy(handle),
-          },
-          remove,
-        ];
   return (
     <>
       <ServiceRow
         provider="linear"
-        status={linearStatus(handle, pending || linear.naming, props.service)}
+        status={linearStatus(row, hearing.teams ?? listening.everythingIn)}
         menu={listening.menu}
       >
-        {props.retry === null ? null : (
-          <ServiceRowButton
-            quiet={false}
-            disabled={props.fetching}
-            onClick={props.retry}
-          >
-            Retry
-          </ServiceRowButton>
-        )}
+        {hearing.retry}
+        <LinearControls
+          {...props}
+          handle={handle}
+          offersRemoval={hearing.offersRemoval}
+        />
+      </ServiceRow>
+      {listening.panel === null ? null : (
+        <BotListeningPanel {...listening.panel} />
+      )}
+    </>
+  );
+}
+
+function nextPress({ app, row, onConnect, sandboxRemoved }: RowProps) {
+  const { allowed, press } = app;
+  const button = (action: Action, label: string) => ({
+    label,
+    pending: app.pending(action),
+    run: () => press(action),
+  });
+  if (row.state === "waiting" && allowed("cancel"))
+    return button("cancel", COPY.cancel);
+  if (sandboxRemoved) return null;
+  if (allowed("copy")) {
+    const label =
+      row.state === "waiting_admin" ? "Copy link again" : COPY.copyAdminLink;
+    return button("copy", app.copied ? COPY.copied : label);
+  }
+  if (allowed("approve")) return button("approve", "Approve");
+  if (allowed("reconnect")) return button("reconnect", COPY.reconnect);
+  if (!allowed("connect")) return null;
+  return row.state === "service"
+    ? { label: COPY.reconnect, run: onConnect, pending: false }
+    : button("connect", "Add");
+}
+
+function LinearControls(
+  props: RowProps & {
+    readonly handle: string | null;
+    readonly offersRemoval: boolean;
+  },
+): ReactNode {
+  const { handle, disabled, row, app } = props;
+  const { state, workspaceUrl } = row;
+  const { allowed, press, busy } = app;
+  const next = nextPress(props);
+  const held = disabled || busy;
+  const openLink = useOpenLink();
+  const clipboard = useClipboardCopy({
+    resetMs: 2_000,
+    onSuccess: () => toast.success(COPY.copied),
+    onError: () => toast.error("Couldn’t copy. Try again."),
+  });
+  const actions: ServiceRowAction[] = [];
+  if (handle !== null)
+    actions.push({
+      icon: Copy,
+      label: `Copy ${handle}`,
+      external: false,
+      destructive: false,
+      disabled: false,
+      onSelect: () => clipboard.copy(handle),
+    });
+  if (allowed("cancel") && state !== "waiting")
+    actions.push({
+      icon: X,
+      label: COPY.cancel,
+      external: false,
+      destructive: false,
+      disabled: held,
+      onSelect: () => press("cancel"),
+    });
+  if (allowed("disconnect"))
+    actions.push({
+      icon: Trash2,
+      label: "Remove from Linear",
+      external: false,
+      destructive: true,
+      offersRemoval: props.offersRemoval,
+      disabled: held,
+      onSelect: () => press("disconnect"),
+    });
+  return (
+    <>
+      {next !== null ? (
+        <ServiceRowButton quiet={false} disabled={held} onClick={next.run}>
+          {next.label}
+          {next.pending ? <MutedAgentSpinner /> : null}
+        </ServiceRowButton>
+      ) : null}
+      {workspaceUrl && handle && next === null && state !== "waiting" ? (
         <ServiceRowButton
           quiet={false}
-          onClick={(event) => void openLink(url, "app", event)}
+          onClick={(event) => void openLink(workspaceUrl, "service", event)}
         >
           Open in Linear
           <ArrowUpRight aria-hidden />
         </ServiceRowButton>
+      ) : null}
+      {actions.length > 0 ? (
         <ServiceRowActions
           provider="linear"
           handle={handle ?? props.botName}
           actions={actions}
           setButton={undefined}
         />
-      </ServiceRow>
-      {listening.panel === null ? null : (
-        <BotListeningPanel {...listening.panel} />
-      )}
+      ) : null}
     </>
   );
 }

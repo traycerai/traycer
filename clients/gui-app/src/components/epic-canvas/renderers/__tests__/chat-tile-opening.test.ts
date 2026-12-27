@@ -6,11 +6,21 @@ import type { ChatComposerSubmitInput } from "@/components/chat/composer/chat-co
 import type { FatalErrorDetails } from "@traycer/protocol/framework/index";
 import type { ChatMessageDeliveryV142 } from "@traycer/protocol/host/agent/gui/message-delivery";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
+import { captureComposerDraftDeliveries } from "@/lib/drafts/draft-mirror-coordinator";
 import { resetUndeliveredSendsForTests } from "@/lib/persist/undelivered-sends-port";
 import type { DesktopDraftDelivery } from "@/lib/persist/landing-sends-port";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
+  readComposerDraftSnapshot,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
+import {
+  closeSentDraft,
+  initialChatHandoffKey,
+  openSentDraft,
   registerInitialChatHandoff,
   selectInitialChatHandoff,
+  selectSentDraftQueue,
   useInitialChatHandoffStore,
   type InitialChatHandoffScope,
 } from "@/stores/epics/initial-chat-handoff-store";
@@ -30,7 +40,7 @@ import {
   waitsForOpeningSend,
   type ChatTileOpening,
   type OpeningChat,
-} from "../chat-tile-opening";
+} from "@/components/epic-canvas/renderers/chat-tile-opening";
 
 const tracking = vi.hoisted(() => ({
   track:
@@ -41,6 +51,7 @@ const tracking = vi.hoisted(() => ({
 
 vi.mock("@/lib/persist/landing-sends-port", async (importActual) => ({
   ...(await importActual<typeof import("@/lib/persist/landing-sends-port")>()),
+  desktopLandingSends: () => true,
   trackDesktopChatDraftSend: tracking.track,
 }));
 
@@ -152,6 +163,29 @@ function withDeliveries(text: string) {
   });
 }
 
+function withCapturedDeliveries(
+  text: string,
+  draftDeliveries: ReadonlyArray<DesktopDraftDelivery>,
+) {
+  const content = doc(text);
+  return submit(content, {
+    restore: { content, browserAnnotations: [], draftDeliveries },
+  });
+}
+
+function captureDisplayedDraft(
+  address: { readonly epicId: string; readonly chatId: string },
+  content: JsonContent,
+  displayedDraftId: string,
+): ReadonlyArray<DesktopDraftDelivery> {
+  return (
+    captureComposerDraftDeliveries(
+      { address, submittedContent: content, displayedDraftId },
+      CHAT.hostId,
+    ).draftDeliveries ?? []
+  );
+}
+
 function registerOpening(
   opensNewTask: boolean,
   worktreeIntent: WorktreeIntent | null,
@@ -186,6 +220,11 @@ describe("queueOpeningFollowUp", () => {
     useInitialChatHandoffStore.getState().resetForTests();
     useWorktreeIntentStagingStore.getState().resetForTests();
     useAccountContextStore.setState({ accountContext: PERSONAL });
+    useComposerDraftStore.setState({ drafts: {} });
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: CHAT.userId ?? "", username: "user-1" },
+    });
   });
 
   it("appends the text as typed, with ids the driver sends it under, behind the ones already queued", () => {
@@ -218,6 +257,110 @@ describe("queueOpeningFollowUp", () => {
     const ids = queued.flatMap((item) => [item.messageId, item.clientActionId]);
     expect(ids.every((id) => id.length > 0)).toBe(true);
     expect(new Set(ids).size).toBe(4);
+  });
+
+  it("keeps two new-bot previews distinct and their follow-ups through reload and tab close", async () => {
+    useAuthStore
+      .getState()
+      .setSignedIn(
+        { userId: "user-1", userName: "One", email: "one@example.com" },
+        { userId: "user-1", username: "One" },
+        [],
+      );
+    const draftId = "draft-sent-1";
+    const sentScope = { ...SCOPE, sentDraftId: draftId };
+    openSentDraft({
+      ...CHAT,
+      userId: "user-1",
+      draftId,
+      chatId: CHAT.chatId,
+      content: doc("Fix the build"),
+      browserAnnotations: [],
+      settings: SETTINGS,
+      worktreeIntent: null,
+      messageId: "message-first",
+      clientActionId: "action-first",
+      createdAt: 1,
+    });
+    const rowKey = initialChatHandoffKey(sentScope);
+    const changedSettings = { ...SETTINGS, model: "gpt-5.2-codex" };
+    expect(
+      await queueOpeningFollowUp(
+        CHAT,
+        submit(doc("Follow up with the changed model"), {
+          settings: changedSettings,
+        }),
+        false,
+      ),
+    ).toBe(true);
+
+    const beforeReload = selectSentDraftQueue(
+      useInitialChatHandoffStore.getState(),
+      SCOPE,
+      CHAT.chatId,
+    );
+    expect(beforeReload).toMatchObject({
+      key: rowKey,
+      sentDraftId: draftId,
+      status: "sending",
+      followUps: [
+        {
+          text: "Follow up with the changed model",
+          settings: changedSettings,
+        },
+      ],
+    });
+
+    const secondDraftId = "draft-sent-2";
+    const secondChat = { ...CHAT, chatId: "chat-2" };
+    const secondScope = { ...SCOPE, sentDraftId: secondDraftId };
+    openSentDraft({
+      ...secondChat,
+      userId: "user-1",
+      draftId: secondDraftId,
+      chatId: secondChat.chatId,
+      content: doc("Also fix the build"),
+      browserAnnotations: [],
+      settings: SETTINGS,
+      worktreeIntent: null,
+      messageId: "message-first-2",
+      clientActionId: "action-first-2",
+      createdAt: 2,
+    });
+    const secondKey = initialChatHandoffKey(secondScope);
+    const secondQueued = await queueOpeningFollowUp(
+      secondChat,
+      submit(doc("Follow up on the second bot"), undefined),
+      false,
+    );
+    expect(secondQueued).toBe(true);
+    expect(
+      selectSentDraftQueue(
+        useInitialChatHandoffStore.getState(),
+        SCOPE,
+        secondChat.chatId,
+      ),
+    ).toMatchObject({
+      key: secondKey,
+      sentDraftId: secondDraftId,
+      followUps: [{ text: "Follow up on the second bot" }],
+    });
+
+    await useInitialChatHandoffStore.persist.rehydrate();
+    closeSentDraft(draftId);
+    closeSentDraft(secondDraftId);
+    expect(
+      selectSentDraftQueue(
+        useInitialChatHandoffStore.getState(),
+        SCOPE,
+        CHAT.chatId,
+      ),
+    ).toMatchObject({
+      key: rowKey,
+      sentDraftId: draftId,
+      status: "sending",
+      followUps: beforeReload?.followUps,
+    });
   });
 
   it("queues what was typed: an indented line, a blank one, and the next, each in the row the opening draws", () => {
@@ -561,6 +704,104 @@ describe("queueOpeningFollowUp", () => {
 
       expect(followUps()).toEqual(before);
     });
+
+    it("re-reads a stale displayed draft id once, and reuses the queued action ids for the successful take", async () => {
+      registerOpening(true, null);
+      const address = { epicId: CHAT.epicId, chatId: CHAT.chatId };
+      const content = doc("And close the stale ones");
+      useComposerDraftStore
+        .getState()
+        .setSnapshot(address, content, { from: 1, to: 1 });
+      const currentDraftId = readComposerDraftSnapshot(address).draftId;
+      expect(currentDraftId).toEqual(expect.any(String));
+      const staleDisplayedId = "draft-displayed-before-refresh";
+      const staleDeliveries = captureDisplayedDraft(
+        address,
+        content,
+        staleDisplayedId,
+      );
+      expect(staleDeliveries[0]?.draftId).toBe(staleDisplayedId);
+      tracking.track.mockReturnValueOnce(false).mockReturnValueOnce(true);
+
+      const accepted = await queueOpeningFollowUp(
+        CHAT,
+        withCapturedDeliveries("And close the stale ones", staleDeliveries),
+        false,
+      );
+
+      expect(accepted).toBe(true);
+      expect(followUps().map((item) => item.text)).toEqual([
+        "And close the stale ones",
+      ]);
+      const [first, second] = tracking.track.mock.calls;
+      expect(first).toBeDefined();
+      expect(second).toBeDefined();
+      expect(first[0]).toEqual(second[0]);
+      expect(first[0]).toEqual({
+        hostId: CHAT.hostId,
+        accountId: CHAT.userId,
+        epicId: CHAT.epicId,
+        chatId: CHAT.chatId,
+      });
+      expect(first[1]).toBe(second[1]);
+      expect(first[3].clientActionId).toBe(second[3].clientActionId);
+      expect(first[2]?.[0]?.draftId).toBe(staleDisplayedId);
+      expect(second[2]?.[0]?.draftId).toBe(currentDraftId);
+      expect(first[2]?.[0]?.sourceChatId).toBe(CHAT.chatId);
+      expect(second[2]?.[0]?.sourceChatId).toBe(CHAT.chatId);
+      expect(second[2]?.[0]?.target).toEqual({
+        hostId: CHAT.hostId,
+        accountId: CHAT.userId,
+      });
+    });
+
+    it.each(["changed text", "wrong account"] as const)(
+      "does not retry a refused stale-id take for %s and leaves the composer draft intact",
+      async (mismatch) => {
+        registerOpening(true, null);
+        const address = { epicId: CHAT.epicId, chatId: CHAT.chatId };
+        const submitted = doc("Then list PRs");
+        useComposerDraftStore
+          .getState()
+          .setSnapshot(address, submitted, { from: 1, to: 1 });
+        const staleDeliveries = captureDisplayedDraft(
+          address,
+          submitted,
+          "draft-displayed-before-refresh",
+        );
+        const current =
+          mismatch === "changed text"
+            ? doc("Newer text stays in the box")
+            : submitted;
+        if (mismatch === "changed text")
+          useComposerDraftStore
+            .getState()
+            .setSnapshot(address, current, { from: 1, to: 1 });
+        else
+          useAuthStore.setState({
+            contextMetadata: { userId: "other-account", username: "other" },
+          });
+        const before = followUps();
+        // Switching accounts clears the old account's drafts. The new account
+        // can have the exact same text. It must not be offered to the old chat.
+        if (mismatch === "wrong account")
+          useComposerDraftStore
+            .getState()
+            .setSnapshot(address, current, { from: 1, to: 1 });
+        tracking.track.mockReturnValue(false);
+
+        const accepted = await queueOpeningFollowUp(
+          CHAT,
+          withCapturedDeliveries("Then list PRs", staleDeliveries),
+          false,
+        );
+
+        expect(accepted).toBe(false);
+        expect(tracking.track).toHaveBeenCalledTimes(1);
+        expect(followUps()).toEqual(before);
+        expect(readComposerDraftSnapshot(address).content).toEqual(current);
+      },
+    );
   });
 });
 

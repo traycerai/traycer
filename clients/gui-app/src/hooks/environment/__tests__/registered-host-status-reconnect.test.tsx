@@ -29,16 +29,17 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { queryKeys } from "@/lib/query-keys";
 
 const binding = vi.hoisted(
-  (): { client: HostClient<HostRpcRegistry> | null } => ({ client: null }),
+  (): { hostClient: HostClient<HostRpcRegistry> | null } => ({
+    hostClient: null,
+  }),
 );
 vi.mock("@/lib/host", async (original) => ({
   ...(await original<typeof import("@/lib/host")>()),
-  useHostBinding: () =>
-    binding.client === null ? null : { hostClient: binding.client },
+  useHostBinding: () => (binding.hostClient === null ? null : binding),
 }));
 afterEach(() => {
   cleanup();
-  binding.client = null;
+  binding.hostClient = null;
   resetNegotiatedManifests();
 });
 
@@ -46,7 +47,7 @@ it("re-enables a failed status observer when the route returns", async () => {
   const hostId = "reconnected-host";
   let reads = 0;
   const answer = environmentStatusFixture({});
-  binding.client = buildEnvironmentClient({
+  binding.hostClient = buildEnvironmentClient({
     hostId,
     handlers: {
       "environment.status": () => {
@@ -100,7 +101,7 @@ it("keeps the answers reader still while a failed computer is asked again", asyn
   let reads = 0;
   let failSecondRead: () => void = () => undefined;
   const answer = environmentStatusFixture({});
-  binding.client = buildEnvironmentClient({
+  binding.hostClient = buildEnvironmentClient({
     hostId,
     handlers: {
       "environment.status": () => {
@@ -227,7 +228,7 @@ describe("status polling while a computer's move runs", () => {
         "environment.status": { major: 1, minor: 3 },
       });
     }
-    binding.client = fixture.client;
+    binding.hostClient = fixture.client;
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });

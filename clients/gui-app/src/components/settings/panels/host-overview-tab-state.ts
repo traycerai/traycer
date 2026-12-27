@@ -46,6 +46,7 @@ export type HostOverviewTabBadges = Readonly<
 
 export const NO_HOST_OVERVIEW_TAB_BADGES: HostOverviewTabBadges = {
   overview: null,
+  running: null,
   updates: null,
   providers: null,
   variables: null,

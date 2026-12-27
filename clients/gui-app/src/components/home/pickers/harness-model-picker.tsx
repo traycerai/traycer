@@ -1,9 +1,11 @@
+import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import {
   useSavedModelLook,
   type ModelLookInput,
   type SavedModelLook,
 } from "@/components/chat/chat-model-label";
 import { useStore } from "zustand";
+import { AsksAccessContext } from "@/components/chat/asks-access-context";
 import { QueryClientContext } from "@tanstack/react-query";
 import { useChatOpencodeLine } from "@/hooks/harnesses/chat-opencode-line-context";
 import {
@@ -822,12 +824,15 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   // selection edge fires.
   const selectedModelsQueryRef = useRef(selectedModelsQuery);
   const selectedCommandsQueryRef = useRef(selectedCommandsQuery);
+  const asksAccess = use(AsksAccessContext);
   const selectedHarnessRefetchGateRef = useRef(selectedHarnessRefetchGate);
   const presenceRef = useRef(presence);
   useEffect(() => {
     selectedModelsQueryRef.current = selectedModelsQuery;
     selectedCommandsQueryRef.current = selectedCommandsQuery;
-    selectedHarnessRefetchGateRef.current = selectedHarnessRefetchGate;
+    // Reading a harness's commands starts it, which waits for the chat's host.
+    selectedHarnessRefetchGateRef.current =
+      selectedHarnessRefetchGate && !asksAccess;
     presenceRef.current = presence;
   });
   // Shared by both intent effects below - a stable identity (empty deps) so
@@ -894,6 +899,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     }
     runSelectedHarnessIntentRefetch();
   }, [
+    asksAccess,
     runSelectedHarnessIntentRefetch,
     selection.harnessId,
     selection.profileId,
@@ -1950,7 +1956,7 @@ function HarnessModelPickerListReads(props: HarnessModelPickerProps) {
     selected?.available === true &&
     (listsHarness === null || listsHarness(selected));
   const readsTarget = useUnlessAsleep(
-    runTargetClient?.getActiveHostId() ??
+    useRequesterHostId(runTargetClient) ??
       runTargetHostId ??
       UNKNOWN_HOST_PLACEHOLDER,
     active,

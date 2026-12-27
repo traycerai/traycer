@@ -1,3 +1,4 @@
+import { chatViewTabKeys } from "@/stores/chats/chat-tab-persistence-key";
 import { saveStartupKeysBeforeMove } from "@/lib/composer/startup-keys";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate, useRouter } from "@tanstack/react-router";
@@ -199,7 +200,7 @@ export function useEpicOpenInNewWindowFlow(): EpicNewWindowFlow {
           request.tabId,
         );
         if (result.result !== "moved") return;
-        preserveReadingPositionViewsForMove(movingViewKeys);
+        preserveReadingPositionViewsForMove(chatViewTabKeys(movingViewKeys));
         // Step 6: post-move removal routed through the coordinator (which
         // applies its own echo suppression around the same underlying
         // `discardTabState` source mutation) instead of calling the source

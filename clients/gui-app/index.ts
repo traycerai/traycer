@@ -1,4 +1,5 @@
 export { TraycerApp, type TraycerAppProps } from "@/traycer-app";
+export { installLaunchGroundMemory } from "@/lib/launch/launch-ground";
 export { initializeWindowLineage } from "@/lib/host/window-lineage";
 export {
   isMobileApp,

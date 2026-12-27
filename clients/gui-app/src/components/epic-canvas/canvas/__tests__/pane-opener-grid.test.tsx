@@ -93,8 +93,7 @@ describe("PaneOpener categorized root", () => {
     "Bots",
     "Threads",
     "Workers",
-    "Worker office",
-    "Bots in 3D",
+    "Office",
     "Files",
     "Diff",
     "Artifacts",
@@ -205,12 +204,11 @@ describe("PaneOpener categorized root", () => {
     });
 
     await press("ArrowRight", "Threads");
-    await press("ArrowDown", "Worker office");
+    await press("ArrowDown", "Office");
     await press("ArrowDown", "Diff");
     await press("ArrowDown", "Deleted artifacts");
     await press("ArrowLeft", "Artifacts");
     await press("ArrowUp", "Files");
-    await press("ArrowUp", "Bots in 3D");
     await press("ArrowUp", "Workers");
     await press("ArrowUp", "Bots");
     // Up from the first row of a column wraps to the last row of that column.
@@ -230,7 +228,7 @@ describe("PaneOpener categorized root", () => {
     });
 
     await press("ArrowRight", "Threads");
-    await press("ArrowDown", "Worker office");
+    await press("ArrowDown", "Office");
     await press("ArrowDown", "Diff");
     await press("ArrowDown", "Browser");
     await press("ArrowDown", "Mobile simulators");
@@ -258,7 +256,7 @@ describe("PaneOpener categorized root", () => {
       expect(selectedName()).toBe("Bots");
     });
     await press("ArrowRight", "Threads");
-    await press("ArrowDown", "Worker office");
+    await press("ArrowDown", "Office");
     await press("ArrowDown", "Diff");
     await press("ArrowDown", "Deleted artifacts");
 
@@ -289,9 +287,6 @@ describe("PaneOpener categorized root", () => {
     ).not.toBeNull();
     expect(
       screen.getByRole("option", { name: "Threads → Gamma thread" }),
-    ).not.toBeNull();
-    expect(
-      screen.getByRole("option", { name: "Workers → Delta worker" }),
     ).not.toBeNull();
     expect(
       screen.queryByRole("option", { name: "Files → Files leaf" }),

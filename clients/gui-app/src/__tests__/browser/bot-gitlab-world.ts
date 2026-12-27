@@ -392,6 +392,10 @@ export class BotGitlabWorld {
     request: BotConnectorSettingsRequest,
   ): BotConnectorSettingsResult | null {
     switch (request.op) {
+      case "service-name.get":
+        return request.query.provider === "gitlab"
+          ? { kind: "ok", answer: { op: request.op, name: null } }
+          : null;
       case "gitlab.get":
         return this.gitlab(request.op);
       case "gitlab.add":

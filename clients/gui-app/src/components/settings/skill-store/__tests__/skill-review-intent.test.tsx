@@ -28,7 +28,6 @@ import {
   needsApprovalRowButtons,
   noticeIsShown,
   openNeedsApproval,
-  rowUnderDeleted,
   SkillStoreShell,
   unmountSkillsPage,
   waitingChange,
@@ -192,9 +191,11 @@ async function expectNoChangedNotice(): Promise<void> {
   expect(noticeIsShown(CHANGED)).toBe(false);
 }
 
-async function openDeleted(user: UserEvent): Promise<void> {
-  await user.click(screen.getByRole("tab", { name: "Deleted" }));
-  expect(await screen.findByText("Nothing removed.")).toBeTruthy();
+async function openHistoryTab(user: UserEvent): Promise<void> {
+  await user.click(screen.getByRole("tab", { name: "History" }));
+  expect(
+    await screen.findByText("No changes in the last 30 days."),
+  ).toBeTruthy();
 }
 
 /** The tab is behind the dialog that opened over it, so hidden from roles. */
@@ -220,7 +221,7 @@ describe("what the bell or a chat's card asks the Skills page to open", () => {
   it("opens a review the page's list holds before any list answer arrives, on one list request", async () => {
     const user = userEvent.setup();
     const mounted = await mountRead(shellWith([CHANGE]));
-    await openDeleted(user);
+    await openHistoryTab(user);
     const lists = holdReads(mounted, "list");
 
     askNotesReview();
@@ -240,9 +241,9 @@ describe("what the bell or a chat's card asks the Skills page to open", () => {
     mounted.harness.queryClient.setQueryDefaults(LIST_KEY, {
       gcTime: Number.POSITIVE_INFINITY,
     });
-    await openDeleted(user);
+    await openHistoryTab(user);
     act(() => useSettingsEnvironmentPickStore.setState({ pick: null }));
-    expect(screen.queryByRole("tab", { name: "Deleted" })).toBeNull();
+    expect(screen.queryByRole("tab", { name: "History" })).toBeNull();
     const lists = holdReads(mounted, "list");
 
     act(() => {
@@ -365,7 +366,7 @@ describe("what the bell or a chat's card asks the Skills page to open", () => {
     await lists[0]();
 
     expect(screen.getByText(REFUSED)).toBeTruthy();
-    expect(screen.queryByRole("region", { name: "Needs approval" })).toBeNull();
+    expect(screen.queryByRole("table", { name: "Needs approval" })).toBeNull();
     expect(screen.queryByRole("dialog")).toBeNull();
     await expectNoChangedNotice();
     shell.failing.delete("list");
@@ -376,7 +377,7 @@ describe("what the bell or a chat's card asks the Skills page to open", () => {
     });
     await sentAfter(lists, refused);
     await answerAll(lists.slice(refused));
-    expect(screen.getByRole("region", { name: "Needs approval" })).toBeTruthy();
+    expect(screen.getByRole("table", { name: "Needs approval" })).toBeTruthy();
     expect(screen.queryByRole("dialog")).toBeNull();
     await expectNoChangedNotice();
   });
@@ -390,7 +391,7 @@ describe("what the bell or a chat's card asks the Skills page to open", () => {
     await user.click(needsApprovalRowButton(strip, "draft", false));
     const review = await screen.findByRole("dialog", { name: "draft" });
     await within(review).findByText("Proposed");
-    await user.click(within(review).getByRole("button", { name: "Accept" }));
+    await user.click(within(review).getByRole("button", { name: "Approve" }));
     await waitFor(() => expect(shell.writes()).toHaveLength(1));
     await user.click(within(review).getByRole("button", { name: "Close" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -498,9 +499,9 @@ describe("what the bell or a chat's card asks the Skills page to open", () => {
 
     askNotesReview();
     await sentAfter(lists, 0);
-    await user.click(screen.getByRole("tab", { name: /^Deleted/ }));
+    await user.click(screen.getByRole("tab", { name: "History" }));
     await answerAll(lists);
-    await user.click(screen.getByRole("tab", { name: /^Skills/ }));
+    await user.click(screen.getByRole("tab", { name: /^Shared/ }));
 
     expect(screen.queryByRole("dialog")).toBeNull();
     await expectNoChangedNotice();
@@ -589,24 +590,27 @@ describe("a skill opened from a chat's skill card onto the Skills page", () => {
     await expectNoChangedNotice();
   });
 
-  it("says it changed, and opens nothing, when the skill is not in the list", async () => {
+  it("opens the page's History, with no notice, when the skill is not in the list", async () => {
     await mountRead(shellWith([]));
 
     ask("never-listed", { kind: "skill" });
 
-    expect(await screen.findByText(CHANGED)).toBeTruthy();
+    expect(
+      await screen.findByRole("tab", { name: /^History/, selected: true }),
+    ).toBeTruthy();
+    await expectNoChangedNotice();
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 });
 
 describe("a skill's History opened from a chat's skill card onto the Skills page", () => {
-  const REMOVED_BY_DANA = "Removed by Dana · 3h. Agents no longer use it.";
+  const REMOVED_BY_DANA = "Deleted by Dana · 3h. Agents no longer use it.";
 
   /**
-   * `notes` was removed by Dana (`notes-gone`) and sits under Deleted; v1 is
+   * `notes` was deleted by Dana (`notes-gone`) and can be restored; v1 is
    * what Restore brings back. Another skill keeps the list from being empty.
    */
-  function shellWithNotesRemoved(
+  function shellWithNotesDeleted(
     skillsListed: readonly ListedSkill[],
     restore: string | null,
   ): SkillStoreShell {
@@ -651,11 +655,11 @@ describe("a skill's History opened from a chat's skill card onto the Skills page
 
   it.each([
     { asked: "v1", chosen: /First draft/ },
-    { asked: "notes-gone", chosen: /Removed/ },
+    { asked: "notes-gone", chosen: /Deleted/ },
   ])(
-    "opens a skill under Deleted as the removed skill on its History, with the entry for $asked chosen",
+    "opens a deleted skill on its History, with the entry for $asked chosen",
     async ({ asked, chosen }) => {
-      await mountRead(shellWithNotesRemoved([], "v1"));
+      await mountRead(shellWithNotesDeleted([], "v1"));
 
       askHistoryOf("notes", asked);
 
@@ -677,14 +681,14 @@ describe("a skill's History opened from a chat's skill card onto the Skills page
     },
   );
 
-  it("opens a skill under Deleted that the list still holds for a change waiting on its restore", async () => {
+  it("opens a deleted skill that the list still holds for a change waiting on its restore", async () => {
     const restoreWaits = listedSkill({
       skillId: "notes",
       shared: "notes-gone",
       inUse: null,
       waiting: [waitingChange({ version: "restore-w1", name: "notes" })],
     });
-    await mountRead(shellWithNotesRemoved([restoreWaits], null));
+    await mountRead(shellWithNotesDeleted([restoreWaits], null));
 
     askHistoryOf("notes", "notes-gone");
 
@@ -694,7 +698,7 @@ describe("a skill's History opened from a chat's skill card onto the Skills page
   });
 
   it("opens a skill removed since from the list the page holds, then shows it as removed", async () => {
-    const shell = shellWithNotesRemoved([skillWith([])], "v1");
+    const shell = shellWithNotesDeleted([skillWith([])], "v1");
     const removed = shell.deleted;
     shell.deleted = [];
     const mounted = await mountRead(shell);
@@ -711,20 +715,16 @@ describe("a skill's History opened from a chat's skill card onto the Skills page
     await expectNoChangedNotice();
   });
 
-  it("opens a skill restored since the page read it as removed, though Deleted answers before the list", async () => {
-    const user = userEvent.setup();
-    const shell = shellWithNotesRemoved([], "v1");
+  it("opens a skill restored since the page read it as removed, though the deleted skills answer before the list", async () => {
+    const shell = shellWithNotesDeleted([], "v1");
     const mounted = await mountRead(shell);
-    await user.click(screen.getByRole("tab", { name: "Deleted" }));
-    await screen.findByLabelText("Deleted skills");
-    expect(rowUnderDeleted("notes")).toBeTruthy();
     shell.skills = [draftWith([]), skillWith([])];
     shell.deleted = [];
     const lists = holdReads(mounted, "list");
 
     askHistoryOf("notes", "v1");
     await sentAfter(lists, 0);
-    // Deleted has answered with nothing by now; the list has not.
+    // The deleted skills have answered with nothing by now; the list has not.
     await expectNoChangedNotice();
     expect(screen.queryByRole("dialog")).toBeNull();
     await answerAll(lists);
@@ -734,14 +734,14 @@ describe("a skill's History opened from a chat's skill card onto the Skills page
     await expectNoChangedNotice();
   });
 
-  it("waits for the Deleted read before saying it changed, then opens the skill it holds", async () => {
-    const shell = shellWithNotesRemoved([], "v1");
+  it("waits for the deleted skills before saying it changed, then opens the skill it holds", async () => {
+    const shell = shellWithNotesDeleted([], "v1");
     const releaseDeleted = shell.hold("deleted");
     const mounted = mountSkillsPage(shell, "team", "admin");
     const lists = holdReads(mounted, "list");
 
     askHistoryOf("notes", "notes-gone");
-    // The list has no such skill; Deleted may.
+    // The list has no such skill; the deleted ones may.
     await sentAfter(lists, 0);
     await answerAll(lists);
 
@@ -752,19 +752,22 @@ describe("a skill's History opened from a chat's skill card onto the Skills page
     await expectNoChangedNotice();
   });
 
-  it("says it changed, and opens nothing, once Deleted is read and holds no such skill either", async () => {
-    const shell = shellWithNotesRemoved([], "v1");
+  it("opens the page's History, with no notice, once the deleted skills are read and hold no such skill either", async () => {
+    const shell = shellWithNotesDeleted([], "v1");
     shell.deleted = [];
     await mountRead(shell);
 
     askHistoryOf("notes", "notes-gone");
 
-    expect(await screen.findByText(CHANGED)).toBeTruthy();
+    expect(
+      await screen.findByRole("tab", { name: /^History/, selected: true }),
+    ).toBeTruthy();
+    await expectNoChangedNotice();
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("reads Deleted again for the ask, not joining a read from before the removal", async () => {
-    const shell = shellWithNotesRemoved([], "v1");
+  it("reads the deleted skills again for the ask, not joining a read from before the removal", async () => {
+    const shell = shellWithNotesDeleted([], "v1");
     const removed = shell.deleted;
     shell.deleted = [];
     const mounted = await mountRead(shell);

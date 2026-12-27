@@ -18,6 +18,7 @@ import {
   TriggerProposalContext,
   type TriggerProposalSession,
 } from "@/components/chat/segments/trigger-proposal-context";
+import { useThreadBot } from "@/components/chat/segments/webhook/use-thread-bot";
 import { useChatSandboxState } from "@/hooks/sandboxes/use-chat-sandbox-state";
 import {
   useChatSandboxStart,
@@ -48,6 +49,7 @@ import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useServingPeerHostId } from "@/lib/host/serving-decision";
+import type { CopyOwnerRead } from "@/lib/registries/chat-session-registry";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import {
@@ -59,6 +61,7 @@ import { forgetChatTileLoadEpisode } from "@/stores/chats/chat-tile-load-waits";
 import { CHAT_LOAD_DEADLINE_MS } from "./chat-pre-content";
 import {
   SubstitutedChatOccurrenceContext,
+  useBoundedOwnerRead,
   useChatLoadDeadline,
   useChatTileLoadWait,
 } from "./use-chat-tile-load-wait";
@@ -298,6 +301,7 @@ interface PublishedCopyOwnerFacts {
   readonly ownerIsReachable: boolean;
   readonly ownerRefusesStore: boolean;
   readonly ownerIsThisHost: boolean;
+  readonly ownerRead: CopyOwnerRead;
   readonly ownedByViewer: boolean;
   readonly environmentOwned: boolean;
   readonly ownerName: string | null;
@@ -401,6 +405,10 @@ function usePublishedChatOwner(
       ownerIsReachable: reachability.status === "reachable",
       ownerRefusesStore,
       ownerIsThisHost: ownerHostIsServingHost(node.ownerHostId, node.hostId),
+      ownerRead: useBoundedOwnerRead(
+        use(SubstitutedChatOccurrenceContext)?.ownerRead ?? "unknown",
+        node.instanceId,
+      ),
       ownerLabel: copyOwnerLabel(sandboxState, node.ownerHostId, hostName),
       unlabelled:
         listed !== null && isUnlabelledCloudChat(listed) && copyKind === "chat",
@@ -465,13 +473,19 @@ function useCopyTriggerSession(
     cloudChat === null
       ? node.ownerUserId === viewerUserId
       : cloudChatBelongsToViewer(cloudChat, viewerUserId);
+  const bot = useMemo(
+    () => ({
+      taskId: node.taskId,
+      botOwnerKey: node.ownerUserId,
+      botChatId: node.chatId,
+    }),
+    [node.taskId, node.ownerUserId, node.chatId],
+  );
+  const threadBot = useThreadBot(bot, node.ownerUserId);
   return useMemo(
     () => ({
-      bot: {
-        taskId: node.taskId,
-        botOwnerKey: node.ownerUserId,
-        botChatId: node.chatId,
-      },
+      bot,
+      threadBot,
       hostId: node.ownerHostId,
       canEdit: ownedByViewer && canEditTask,
       publishedCopy: true,
@@ -479,14 +493,7 @@ function useCopyTriggerSession(
       connect: () => undefined,
       confirmation: () => null,
     }),
-    [
-      node.taskId,
-      node.ownerUserId,
-      node.chatId,
-      node.ownerHostId,
-      ownedByViewer,
-      canEditTask,
-    ],
+    [bot, threadBot, node.ownerHostId, ownedByViewer, canEditTask],
   );
 }
 
@@ -818,7 +825,7 @@ function usePublishedCopyLoad(
   const servingReachability = useHostReachability(servingHostId);
   const occurrence = use(SubstitutedChatOccurrenceContext);
   const identity = {
-    instanceId: occurrence ?? node.instanceId,
+    instanceId: occurrence?.instanceId ?? node.instanceId,
     epicId: props.epicId,
     chatId: node.chatId,
     hostId: node.ownerHostId,

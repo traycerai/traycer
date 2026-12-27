@@ -36,7 +36,7 @@ interface HostBindingMock {
     };
     readonly getLocalEntry: () => null;
     readonly getLocalHostId: () => string | null;
-    readonly findById: (hostId: string) => null;
+    readonly findById: (hostId: string) => HostDirectoryEntry | null;
   };
 }
 const hostBindingMock = vi.hoisted((): { current: HostBindingMock | null } => ({
@@ -56,6 +56,8 @@ vi.mock("sonner", () => ({
   },
 }));
 
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import { remoteEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import { Profiler, type ReactNode } from "react";
 import {
   act,
@@ -93,6 +95,7 @@ import { HostSettingsPanel } from "@/components/settings/panels/host-settings-pa
 import {
   buildOverviewHostFixture,
   buildOverviewManagement,
+  openHostHeaderMenu,
   openHostOverviewMenu,
   type OverviewHostFixture,
 } from "@/components/settings/panels/__tests__/host-overview-test-support";
@@ -341,6 +344,61 @@ afterEach(() => {
 });
 
 describe("HostOverviewPanel — lifecycle gate matrix (G1)", () => {
+  it("shows Update required without the offline notice on a 1.x computer", async () => {
+    const fixture = buildOverviewHostFixture({
+      hostId: "host-x",
+      isLocalMachine: false,
+      overrideHandlers: {},
+    });
+    const base = remoteEntry("host-x", null);
+    const entry = {
+      ...base,
+      remoteStatus: {
+        ...base.remoteStatus,
+        appVersion: "1.5.5-staging.345.gecc5e7f",
+      },
+    };
+    const binding = bindingWith(fixture.client);
+    hostBindingMock.current = {
+      ...binding,
+      directory: {
+        ...binding.directory,
+        findById: (id) => (id === entry.hostId ? entry : null),
+      },
+    };
+    const retryEntryStatus = vi.fn<() => void>();
+    scopeOverrides.current = {
+      ...scopeFrom("host-x", fixture),
+      status: "unreachable",
+      client: null,
+      retryEntryStatus,
+      host: hostScopeOptionFixture({
+        hostId: "host-x",
+        name: "Host X",
+        isLocalMachine: false,
+        entry,
+        version: entry.remoteStatus.appVersion,
+        connectable: false,
+        health: {
+          state: "update-required",
+          label: "Update required",
+          detail: null,
+          tone: "warn",
+        },
+      }),
+    };
+    renderPanel(undefined);
+
+    expect(
+      (await screen.findByTestId("host-identity-health")).textContent,
+    ).toContain("Update required");
+    expect(screen.getByTestId("host-scope-update-host").textContent).toBe(
+      "Update now",
+    );
+    expect(screen.queryByTestId("host-overview-offline-retry")).toBeNull();
+    expect(screen.queryByTestId("host-overview-offline-notice")).toBeNull();
+  });
+
   it("keeps the status retry while a restarting host withholds the offline line", async () => {
     const fixture = buildOverviewHostFixture({
       hostId: "host-x",
@@ -753,7 +811,9 @@ describe("HostOverviewPanel — lifecycle gate matrix (G1)", () => {
     // And the orthogonal rule holds too: an unusable scope withdraws the
     // controls rather than merely disabling them.
     expect(screen.queryByTestId("host-overview-edit-name")).toBeNull();
-    expect(screen.queryByTestId("host-overview-menu")).toBeNull();
+    await openHostHeaderMenu();
+    expect(screen.queryByTestId("host-overview-restart")).toBeNull();
+    expect(screen.queryByTestId("host-overview-run-doctor")).toBeNull();
 
     // `describeLastSeenUpdateClause` (the offline notice's clause) reads the
     // live kind OR a retained `lastKnownKind` through the identical phrase

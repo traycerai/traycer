@@ -17,6 +17,7 @@ declare global {
       readonly openSession: () => void;
       readonly failSnapshot: () => void;
       readonly answerSnapshot: (populated: boolean) => void;
+      readonly teamDiscovery: (state: "pending" | "ready" | "failed") => void;
       readonly answerBots: (
         answer: "rows" | "empty" | "failed" | "archived-pending",
       ) => void;
@@ -733,7 +734,7 @@ test("a terminal row's actions wait for hover", async ({ page }) => {
 });
 
 test.describe("column header menu and status dot", () => {
-  test("at default width shows only the task name and More, and reaches Usage, Worker office and Clean up worktrees through the menu", async ({
+  test("at default width shows only the task name and More, and reaches Usage, Office and Clean up worktrees through the menu", async ({
     page,
   }) => {
     await openColumn(page);
@@ -749,7 +750,7 @@ test.describe("column header menu and status dot", () => {
       page.getByRole("button", { name: "Usage", exact: true }),
     ).toHaveCount(0);
     await expect(
-      page.getByRole("button", { name: "Worker office", exact: true }),
+      page.getByRole("button", { name: "Office", exact: true }),
     ).toHaveCount(0);
     await expect(
       page.getByRole("button", { name: "Clean up worktrees", exact: true }),
@@ -774,7 +775,7 @@ test.describe("column header menu and status dot", () => {
     await expect(page.getByRole("menu")).toHaveCount(0);
     await expect(more).toBeFocused();
 
-    // Worker office opens its tile from the menu.
+    // Office opens its tile from the menu.
     await more.click();
     await expect(page.getByRole("menu")).toBeVisible();
     await expect(
@@ -1036,7 +1037,7 @@ test.describe("the buttons beside the task's title", () => {
       );
 
   const DASHBOARD = "Dashboard";
-  const OFFICE = "Worker office";
+  const OFFICE = "Office";
   const CLEAN_UP = "Clean up worktrees";
 
   test("go one by one from the menu's side as the column narrows, and leave the title about eight letters", async ({
@@ -1310,6 +1311,44 @@ test("one waiting picture until the task and bot list answer separately", async 
   await pictures.dispose();
   await expect(bots.getByRole("button", { name: /^Bots/ })).toContainText("1");
 });
+
+for (const phone of [false, true]) {
+  test(`known bots stand alone during team discovery in the ${phone ? "drawer" : "column"}`, async ({
+    page,
+  }) => {
+    if (phone) await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(
+      fixture("task-column") + "?teamPending" + (phone ? "&drawer" : ""),
+    );
+    await page.waitForFunction(() => window.__taskColumnProbe !== undefined);
+    await page.evaluate(() => window.__taskColumnProbe?.setActivePanel("bots"));
+    const panel = page.getByTestId(
+      phone ? "task-panel-view-bots" : "epic-left-panel-section-bots",
+    );
+    const heading = phone
+      ? panel
+      : panel.getByRole("button", { name: /^Bots/ });
+    const notice = panel.getByText("Loading bots…");
+    await expect(panel.getByTestId("task-panel-bot-row")).toHaveCount(2);
+    await expect(heading).not.toHaveText(/Bots\s*\d/);
+    await expect(notice).toHaveCount(0);
+    await expect(panel.getByText("Loading", { exact: true })).toHaveCount(0);
+    await page.evaluate(() => window.__taskColumnProbe?.teamDiscovery("ready"));
+    await expect(heading).toHaveText(/Bots\s*2/);
+    await page.evaluate(() =>
+      window.__taskColumnProbe?.teamDiscovery("pending"),
+    );
+    await nextFrames(page, 3);
+    await expect(heading).toHaveText(/Bots\s*2/);
+    await expect(notice).toHaveCount(0);
+    await expect(panel.getByText("Loading", { exact: true })).toHaveCount(0);
+    await page.evaluate(() =>
+      window.__taskColumnProbe?.teamDiscovery("failed"),
+    );
+    await expect(panel.getByText("Couldn’t load all bots.")).toBeVisible();
+    await expect(heading).not.toHaveText(/Bots\s*\d/);
+  });
+}
 
 test("an empty answer permits zero, a failed answer does not", async ({
   page,
@@ -1831,17 +1870,55 @@ test("search finds a known archived bot before the bot list answers", async ({
   await search.fill("Release helper");
   const result = bots.getByTestId("task-panel-bots-search-result");
   await expect(result).toContainText("Release helper");
+  await expect(bots.getByText("Loading bots…")).toHaveCount(0);
+  await expect(bots.getByText("Loading", { exact: true })).toHaveCount(0);
   await expect(bots.getByRole("button", { name: /^Bots/ })).not.toHaveText(
     /\d/,
   );
   await search.fill("No such title");
   await expect(result).toHaveCount(0);
-  await expect(bots.getByText("Loading bots…")).toBeVisible();
+  await expect(
+    bots.locator('[aria-busy="true"]').getByText("Loading", { exact: true }),
+  ).toBeVisible();
+  await expect(bots.getByText("Loading bots…")).toHaveCount(0);
   const empty = bots.getByTestId("task-panel-bots-search-empty");
   await expect(empty).toHaveCount(0);
   await page.evaluate(() => window.__taskColumnProbe?.answerBots("empty"));
   await expect(empty).toBeVisible();
 });
+
+for (const phone of [false, true]) {
+  test(`a search without hits waits only for the first list in the ${phone ? "drawer" : "column"}`, async ({
+    page,
+  }) => {
+    if (phone) await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(
+      fixture("task-column") + "?teamPending" + (phone ? "&drawer" : ""),
+    );
+    await page.waitForFunction(() => window.__taskColumnProbe !== undefined);
+    await page.evaluate(() => window.__taskColumnProbe?.setActivePanel("bots"));
+    const bots = page.getByTestId(
+      phone ? "task-panel-view-bots" : "epic-left-panel-section-bots",
+    );
+    await bots
+      .getByTestId("task-panel-bots-search-input")
+      .fill("No such title");
+    const empty = bots.getByTestId("task-panel-bots-search-empty");
+    const loading = bots.getByText("Loading", { exact: true });
+    await expect(loading).toHaveCount(1);
+    await expect(empty).toHaveCount(0);
+    await expect(bots.getByText("Loading bots…")).toHaveCount(0);
+    await page.evaluate(() => window.__taskColumnProbe?.teamDiscovery("ready"));
+    await expect(empty).toBeVisible();
+    await page.evaluate(() =>
+      window.__taskColumnProbe?.teamDiscovery("pending"),
+    );
+    await nextFrames(page, 3);
+    await expect(empty).toBeVisible();
+    await expect(loading).toHaveCount(0);
+    await expect(bots.getByText("Loading bots…")).toHaveCount(0);
+  });
+}
 
 test("a message from a hidden archived bot is searchable before inventory answers", async ({
   page,
@@ -1862,7 +1939,8 @@ test("a message from a hidden archived bot is searchable before inventory answer
   await expect(
     bots.getByText("Other bots and threads in this task"),
   ).toBeVisible();
-  await expect(bots.getByText("Loading bots…")).toBeVisible();
+  await expect(bots.getByText("Loading bots…")).toHaveCount(0);
+  await expect(bots.getByText("Loading", { exact: true })).toHaveCount(0);
   await expect(bots.getByRole("button", { name: /^Bots/ })).not.toHaveText(
     /\d/,
   );

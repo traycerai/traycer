@@ -414,6 +414,45 @@
   }
 }
 
+/* Line up the counts even where there's no bot to add or no menu.
+   Repair buttons keep their own widths and wrapping. */
+.connected-services:has([data-connector-add])
+  .connector-actions:has(
+    > [data-connector-count]:only-child,
+    > [data-connector-count]:first-child
+      + :is([data-connector-menu], [data-connector-add])
+  ) {
+  display: grid;
+  grid-template-columns: max-content 5.5rem 2rem;
+
+  > [data-connector-add] {
+    width: 100%;
+  }
+
+  > [data-connector-menu] {
+    grid-column: 3;
+  }
+
+  @container (width < 560px) {
+    column-gap: 0.25rem;
+    grid-template-columns: max-content 5.25rem 1.75rem;
+    > [data-connector-count] {
+      padding-inline: 0;
+    }
+    &::after {
+      content: none;
+    }
+  }
+
+  /* A split Settings pane may have no room for even the empty menu column. */
+  @container (width < 210px) {
+    display: flex;
+    > [data-connector-add] {
+      width: auto;
+    }
+  }
+}
+
 /* A connector row that has just connected: a success tint that holds, then
    fades. With no motion there is none, because the row says it connected. */
 @keyframes connector-row-connected {
@@ -1266,8 +1305,9 @@
     background-color: var(--color-zinc-950);
   }
 
-  /* The menu covers the screen's edge, and a toast is about what is under it. */
-  html[data-mobile-menu-open] [data-sonner-toaster] {
+  /* The menu covers the screen's edge, and a notice is about what is under it,
+     unless it answers the menu itself (`overMenu`). */
+  html[data-mobile-menu-open] [data-sonner-toast]:not(.over-menu) {
     visibility: hidden;
   }
 
@@ -2119,6 +2159,17 @@ html[data-chips-as-twins]
 @utility press-scrim {
   background-image: linear-gradient(var(--press-scrim), var(--press-scrim));
   transition-duration: 0s;
+}
+
+/* A press that is carried out once its chat may be opened (`HeldPresses`). */
+[data-press-held] {
+  @apply press-scrim;
+}
+
+/* It takes the hover label away as any press does, and says what it waits for
+   in that place. */
+[data-holds-press] [data-slot="tooltip-content"]:not([data-press-notice]) {
+  display: none;
 }
 
 /* The task surface fills the space beside the strip and under the header

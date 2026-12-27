@@ -1,10 +1,14 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { ArrowUpRight, Check, Copy, X } from "lucide-react";
+import { use, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { ArrowUpRight, Check, Copy, Ellipsis, X } from "lucide-react";
 import {
   CONNECTOR_LIST_COPY as COPY,
   connectorShortName,
   type ConnectorFailureLine,
 } from "@traycer/protocol/environment/connector-list";
+import {
+  CONNECTOR_ACTION,
+  InConnectorCard,
+} from "@/components/chat/segments/request-look";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
@@ -84,13 +88,16 @@ function CancelAttempt(props: {
   readonly look: AttemptLook;
 }): ReactNode {
   const { view, look } = props;
+  const card = use(InConnectorCard);
   const cancel = attemptCancel(view);
   if (cancel === null) return null;
   return (
     <Button
       type="button"
       variant="ghost"
-      {...ATTEMPT_LOOKS[look]}
+      {...(card
+        ? { size: "sm", className: "@max-md:min-h-11 pointer-coarse:min-h-11" }
+        : ATTEMPT_LOOKS[look])}
       disabled={cancel === "waits"}
       onClick={returnActions(view).cancel}
     >
@@ -100,7 +107,7 @@ function CancelAttempt(props: {
   );
 }
 
-/** The other ways on, for somebody whose browser trip didn't work out. */
+/** Reopen the approval page directly, with other recovery options in the menu. */
 export function TroubleMenu(props: {
   readonly view: ReturnView;
   readonly look: AttemptLook;
@@ -113,44 +120,64 @@ export function TroubleMenu(props: {
   const { view, locked, onCopyRequest } = props;
   const actions = returnActions(view);
   const limited = view.busy || view.copyLimit;
+  const card = use(InConnectorCard);
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button
-          type="button"
-          variant="outline"
-          {...ATTEMPT_LOOKS[props.look]}
-          disabled={locked}
-        >
-          {COPY.havingTrouble}
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-max min-w-48">
-        <DropdownMenuItem
-          disabled={locked || limited}
-          onSelect={actions.openAgain}
-        >
-          {COPY.openAgain}
-        </DropdownMenuItem>
-        <DropdownMenuItem
-          disabled={locked || limited}
-          onSelect={() => actions.submit({ kind: "copy" })}
-        >
-          {COPY.copyLink}
-        </DropdownMenuItem>
-        {onCopyRequest === null ? null : (
-          <DropdownMenuItem onSelect={onCopyRequest}>
-            {COPY.copyRequest}
-          </DropdownMenuItem>
+    <>
+      <Button
+        type="button"
+        variant={card ? "outline" : "default"}
+        {...(card
+          ? { size: "sm", className: CONNECTOR_ACTION }
+          : ATTEMPT_LOOKS[props.look])}
+        disabled={locked || limited}
+        onClick={actions.openAgain}
+      >
+        {card ? (
+          <>
+            Reopen <ArrowUpRight aria-hidden />
+          </>
+        ) : (
+          "Open the page again"
         )}
-        <DropdownMenuItem
-          disabled={locked || view.busy}
-          onSelect={props.onEnterCode}
-        >
-          {COPY.enterCode}
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
+      </Button>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button
+            type="button"
+            variant="outline"
+            {...(card
+              ? {
+                  size: "icon-sm",
+                  className: "@max-md:size-11 pointer-coarse:size-11",
+                  "aria-label": COPY.havingTrouble,
+                }
+              : ATTEMPT_LOOKS[props.look])}
+            disabled={locked}
+          >
+            {card ? <Ellipsis aria-hidden /> : COPY.havingTrouble}
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="w-max min-w-48">
+          <DropdownMenuItem
+            disabled={locked || limited}
+            onSelect={() => actions.submit({ kind: "copy" })}
+          >
+            {COPY.copyLink}
+          </DropdownMenuItem>
+          {onCopyRequest === null ? null : (
+            <DropdownMenuItem onSelect={onCopyRequest}>
+              {COPY.copyRequest}
+            </DropdownMenuItem>
+          )}
+          <DropdownMenuItem
+            disabled={locked || view.busy}
+            onSelect={props.onEnterCode}
+          >
+            {COPY.enterCode}
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </>
   );
 }
 
@@ -394,8 +421,13 @@ export function AttemptStatus(props: {
   readonly title: string;
 }): ReactNode {
   const { status } = props.attempt;
+  const waiting = use(InConnectorCard) && props.attempt.phase === "waiting";
   return (
-    <ConnectorStatus name={props.title} tone={status.tone} line={status.line}>
+    <ConnectorStatus
+      name={props.title}
+      tone={waiting ? "busy" : status.tone}
+      line={status.line}
+    >
       {null}
     </ConnectorStatus>
   );
@@ -454,7 +486,6 @@ function useAttemptBots({ bots, catalogueId }: AttemptProps): {
     button: (
       <ConnectorBotsButton
         usedBy={bots}
-        whenNone={null}
         expanded={open === "bots"}
         onToggle={() => setOpen(open === "bots" ? null : "bots")}
       />

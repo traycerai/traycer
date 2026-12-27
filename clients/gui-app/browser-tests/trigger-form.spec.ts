@@ -834,14 +834,24 @@ for (const size of [WIDE, PHONE]) {
     test("Add makes the trigger at once", async ({ page }, info) => {
       const dialog = await openTriggers(page, size, "pagerduty");
       await dialog.getByRole("button", { name: "Add by hand" }).click();
-      const add = dialog.getByRole("button", { name: "Add PagerDuty" });
-      await expect(add).toBeVisible();
+      const pagerDuty = dialog.getByRole("button", { name: /^PagerDuty/u });
+      await expect(pagerDuty).toBeVisible();
       await shoot(page, info, `${prefix}-add`);
-      if (size.touch) await expectTouchHeights(add);
-      await add.click();
+      if (size.touch) await expectTouchHeights(pagerDuty);
+      await pagerDuty.click();
+      const picker = dialog.getByRole("listbox");
+      await expect(dialog.getByText("Which service?")).toBeVisible();
+      await expect(picker.getByRole("option").last()).toHaveText(
+        "All services",
+      );
+      const checkout = picker.getByRole("option", { name: "checkout-api" });
+      await shoot(page, info, `${prefix}-which-service`);
+      if (size.touch) await expectTouchHeights(picker.getByRole("option"));
+      await checkout.click();
       const row = dialog
         .getByRole("list", { name: "Event triggers" })
         .getByRole("listitem");
+      await expect(row).toContainText("checkout-api");
       await expect(row.getByText("High and low urgency")).toBeVisible();
       if (!size.touch)
         await expect(
@@ -854,12 +864,21 @@ for (const size of [WIDE, PHONE]) {
     test("the list stays while Add is saved", async ({ page }, info) => {
       const dialog = await openTriggers(page, size, "pagerduty-adding");
       await dialog.getByRole("button", { name: "Add by hand" }).click();
-      const add = dialog.getByRole("button", { name: "Add PagerDuty" });
-      await add.click();
+      await dialog.getByRole("button", { name: /^PagerDuty/u }).click();
+      const checkout = dialog.getByRole("option", { name: "checkout-api" });
+      await shoot(page, info, `${prefix}-which-service-pending`);
+      await checkout.click();
       await expect(dialog.getByTestId("bot-trigger-adding")).toBeVisible();
-      await expect(add).toBeDisabled();
+      await expect(dialog.getByRole("option").first()).toHaveAttribute(
+        "aria-disabled",
+        "true",
+      );
+      await expect(dialog.getByRole("option").last()).toHaveAttribute(
+        "aria-disabled",
+        "true",
+      );
       await shoot(page, info, `${prefix}-adding`);
-      await expectInside(dialog.getByRole("list", { name: "Services" }));
+      await expectInside(dialog.getByRole("listbox"));
     });
 
     for (const [scene, line] of [

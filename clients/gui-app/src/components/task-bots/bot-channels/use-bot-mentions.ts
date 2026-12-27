@@ -67,6 +67,8 @@ export interface BotMentionsForm {
   readonly active: MentionService | null;
   readonly names: MentionNames;
   readonly failed: boolean;
+  /** Even a service with no mention rows needs the full answer for edit rights. */
+  readonly readFailed: boolean;
   readonly unread: (provider: string) => boolean;
   readonly retryService: (provider: string) => void;
   /** How the server turned the read down. Null where it did not. */
@@ -156,11 +158,22 @@ function readServices(
 
 /** What the answer says for the whole tab. Until it is here, nothing is refused. */
 function factsOf(
-  listing: MentionListing | undefined,
-): Pick<BotMentionsForm, "answersChats" | "canEdit"> {
+  descriptors: UseQueryResult<ConnectorTriggerDescriptors>,
+  mentions: UseQueryResult<MentionListing>,
+  failed: boolean,
+) {
   return {
-    answersChats: Boolean(listing?.chatMentions),
-    canEdit: listing?.canEdit !== false,
+    answersChats: Boolean(mentions.data?.chatMentions),
+    canEdit: mentions.data?.canEdit !== false,
+    // The mentions read follows the services', so both are waited for.
+    canEditUnread:
+      descriptors.isPending || (descriptors.isSuccess && mentions.isPending),
+    readFailed:
+      failed ||
+      mentions.isError ||
+      Boolean(
+        descriptors.data?.failed?.length || mentions.data?.failed?.length,
+      ),
   };
 }
 
@@ -191,12 +204,12 @@ export function botMentionsQueryOptions(
 type BotConnectorRight = "unread" | "may" | "may_not";
 
 /** A read that failed refuses nothing: the server still does, on the write. */
-function connectorRight(
-  unread: boolean,
-  listing: MentionListing | undefined,
-): BotConnectorRight {
-  if (unread) return "unread";
-  return factsOf(listing).canEdit ? "may" : "may_not";
+function connectorRight({
+  canEditUnread,
+  canEdit,
+}: Pick<BotMentionsForm, "canEditUnread" | "canEdit">): BotConnectorRight {
+  if (canEditUnread) return "unread";
+  return canEdit ? "may" : "may_not";
 }
 
 /**
@@ -205,14 +218,6 @@ function connectorRight(
  */
 export function useBotConnectorRight(bot: ConnectorBotKey): BotConnectorRight {
   return useMentionReads(bot, false).right;
-}
-
-/** The mentions read follows the services', so both are waited for. */
-function rightUnread(
-  services: { readonly isPending: boolean; readonly isSuccess: boolean },
-  mentions: { readonly isPending: boolean },
-): boolean {
-  return services.isPending || (services.isSuccess && mentions.isPending);
 }
 
 /** Not found offers no Retry, so coming back is what makes the read again. */
@@ -268,7 +273,6 @@ export function useMentionReads(
     mentions.data,
     descriptors.isSuccess && mentions.isSuccess,
   );
-  const canEditUnread = rightUnread(descriptors, mentions);
   const rename = useRecentBotRename(bot.taskId, bot.botChatId);
   const pending =
     descriptors.isFetching ||
@@ -278,6 +282,7 @@ export function useMentionReads(
     descriptors.isError ||
     (supported && mentions.isError) ||
     (rows === null && !pending);
+  const facts = factsOf(descriptors, mentions, failed);
   return {
     viewer,
     client,
@@ -290,8 +295,8 @@ export function useMentionReads(
       if (serviceUnread(descriptors.data, provider)) void descriptors.refetch();
       if (serviceUnread(mentions.data, provider)) void mentions.refetch();
     },
-    right: connectorRight(canEditUnread, mentions.data),
-    facts: { ...factsOf(mentions.data), canEditUnread },
+    right: connectorRight(facts),
+    facts,
     refusal: botConnectorRefusal(descriptors.error ?? mentions.error),
     pending,
     live: withoutRetiredNames(rows ?? [], rename, mentions.dataUpdatedAt),

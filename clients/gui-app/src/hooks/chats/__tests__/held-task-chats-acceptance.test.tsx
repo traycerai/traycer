@@ -98,6 +98,12 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
 }));
 vi.mock("@/hooks/host/use-notifications-serving-host-entry", () => ({
   useNotificationsServingHostId: () => null,
+  useNotificationsServingHost: () => ({
+    computer: null,
+    entry: null,
+    cloudOnly: false,
+    local: false,
+  }),
 }));
 vi.mock("@/lib/notifications/notification-feed-mode", async (importActual) => ({
   ...(await importActual<

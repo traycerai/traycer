@@ -45,7 +45,6 @@ function makeChatItem(args: {
   readonly id: string;
   readonly chatId: string;
   readonly label: string;
-  readonly kind: "thread" | "worker";
   readonly archived: boolean;
   readonly ownerLabel: string | null;
   readonly parentBotLabel: string | null;
@@ -58,7 +57,6 @@ function makeChatItem(args: {
     id,
     chatId,
     label,
-    kind,
     archived,
     ownerLabel,
     parentBotLabel,
@@ -84,7 +82,7 @@ function makeChatItem(args: {
       });
     },
     openerChatRow: {
-      kind,
+      kind: "thread",
       chatId,
       taskId: null,
       appearance: null,
@@ -100,17 +98,6 @@ function makeChatItem(args: {
               label: parentBotLabel,
             },
     },
-    ...(kind === "worker"
-      ? {
-          agentTreeRow: {
-            nodeId: chatId,
-            depth: 0,
-            ancestorIds: [],
-            hasChildren: false,
-            activity,
-          },
-        }
-      : {}),
   };
 }
 
@@ -180,7 +167,6 @@ vi.mock("@/lib/commands/registry", async () => {
               id: "open:chats:cloud:viewer-1:post-1",
               chatId: "post-1",
               label: "Incumbent",
-              kind: "thread",
               archived: false,
               ownerLabel: null,
               parentBotLabel: scenario.incumbentParentLabel,
@@ -199,7 +185,6 @@ vi.mock("@/lib/commands/registry", async () => {
               id: "open:chats:cloud:teammate-1:cloud-question",
               chatId: "cloud-question",
               label: "Which quarter first?",
-              kind: "thread",
               archived: false,
               ownerLabel: "Teammate",
               parentBotLabel: "Roadmap helper",
@@ -218,7 +203,6 @@ vi.mock("@/lib/commands/registry", async () => {
               id: "open:chats:thread-closed",
               chatId: "thread-closed",
               label: "Closed thread",
-              kind: "thread",
               archived: true,
               ownerLabel: null,
               parentBotLabel: "Release helper",
@@ -242,7 +226,6 @@ vi.mock("@/lib/commands/registry", async () => {
               id: "open:chats:thread-rollout",
               chatId: "thread-rollout",
               label: "Staging rollout",
-              kind: "thread",
               archived: false,
               ownerLabel: null,
               parentBotLabel: "Docs writer",
@@ -255,19 +238,16 @@ vi.mock("@/lib/commands/registry", async () => {
               ],
               activity: "idle",
             }),
-          ],
-          "open:agents": (subCtx) => [
             makeChatItem({
               ctx: subCtx,
-              id: "open:chats:worker-running",
-              chatId: "worker-running",
-              label: "Running worker",
-              kind: "worker",
+              id: "open:chats:thread-running",
+              chatId: "thread-running",
+              label: "Running thread",
               archived: false,
               ownerLabel: null,
-              parentBotLabel: null,
-              parentBotId: null,
-              keywords: ["Running worker", "worker"],
+              parentBotLabel: "Docs writer",
+              parentBotId: "bot-docs",
+              keywords: ["Running thread", "Docs writer", "thread"],
               activity: "turn",
             }),
           ],
@@ -445,7 +425,7 @@ describe("PaneOpener recovery from zero hits re-ranks before selecting", () => {
     expect(spies.openedChat).toHaveBeenCalledExactlyOnceWith("Closed thread");
   });
 
-  it("selects the top-ranked worker at root after backspacing from zero hits", async () => {
+  it("selects the top-ranked thread at root after backspacing from zero hits", async () => {
     scenario.kind = "backspace-root";
     render(
       <PaneOpener
@@ -463,13 +443,13 @@ describe("PaneOpener recovery from zero hits re-ranks before selecting", () => {
     await waitFor(() => {
       const options = screen.getAllByRole("option");
       expect(options[0]?.getAttribute("aria-label")).toMatch(
-        /^Workers → Running worker/,
+        /^Threads → Running thread/,
       );
       expect(options[0]?.getAttribute("aria-selected")).toBe("true");
     });
 
     fireEvent.keyDown(searchInput(), { key: "Enter" });
-    expect(spies.openedChat).toHaveBeenCalledExactlyOnceWith("Running worker");
+    expect(spies.openedChat).toHaveBeenCalledExactlyOnceWith("Running thread");
   });
 });
 
@@ -494,9 +474,7 @@ describe("PaneOpener inactive split hover isolation", () => {
     await user.keyboard("fil");
     expect(document.activeElement).toBe(inputA);
 
-    await user.hover(
-      within(paneB).getByRole("option", { name: "Worker office" }),
-    );
+    await user.hover(within(paneB).getByRole("option", { name: "Office" }));
     await user.keyboard("e");
 
     expect(document.activeElement).toBe(inputA);
@@ -602,8 +580,7 @@ describe("PaneOpener whitespace-only root query", () => {
       "Bots",
       "Threads",
       "Workers",
-      "Worker office",
-      "Bots in 3D",
+      "Office",
       "Files",
       "Diff",
       "Artifacts",

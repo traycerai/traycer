@@ -106,6 +106,7 @@ startMainThreadBlockProbe();
 markStartupFirstPaint();
 installNewTaskHostReader(readNewTaskHost);
 import { QueryClientProvider } from "@tanstack/react-query";
+import { LaunchCoverExit } from "@/lib/launch/launch-cover";
 import { LaunchRouter } from "@/components/host/launch-router";
 import type { RemoteHostFetcher } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
@@ -242,6 +243,7 @@ export function TraycerApp(props: TraycerAppProps): ReactNode {
 
   return (
     <RunnerHostProvider runnerHost={props.runnerHost}>
+      <LaunchCoverExit />
       <PersistentBrowserGuestHost />
       <LazyMotion features={domMax}>
         <WindowsBridgeProvider>
@@ -385,9 +387,9 @@ function TraycerAuthenticatedRuntime(props: TraycerAuthenticatedRuntimeProps) {
                               another computer listens on that computer's
                               own provider changes. */}
                     <ProvidersChangedStreamMount />
-                    {/* Above the shell split on purpose: the onboarding tour
+                    {/* Above the shell split on purpose: the setup
                               renders through `StandaloneShell`, not `AppShell`, so a
-                              mount inside the app shell left the tour's Import button
+                              mount inside the app shell left the setup's Import button
                               with no run handle to call. This is the lowest node both
                               shells share that still has the host stream. */}
                     <SessionImportRunController />

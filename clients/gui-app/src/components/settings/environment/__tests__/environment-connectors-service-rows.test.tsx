@@ -9,6 +9,7 @@ import {
 } from "./environment-mcp-servers-test-support";
 import {
   connectedOAuthAuthnServer,
+  holdNext,
   press,
   sentryServiceRow,
   settled,
@@ -22,13 +23,21 @@ import {
   paste,
   press as pressInForm,
 } from "./custom-connector-form-test-support";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import {
   CONNECTOR_CATALOGUE,
+  connectorOffered,
   CONNECTOR_SERVICE_ONLY_CATALOGUE,
 } from "@traycer/protocol/environment/connector-catalogue";
 import ConnectorSettingsVisit from "@/components/settings/environment/connector-settings-visit";
@@ -100,10 +109,10 @@ function linearActionSnapshot(eventsConnected: boolean) {
   };
 }
 
-/** Linear's row: a tools server and an events install, each connected or not. */
+/** A null events part means Linear offers tools alone. */
 function combinedConnectorAnswer(
   toolsStatus: "connected" | "disconnected",
-  eventsStatus: "connected" | "disconnected",
+  eventsStatus: "connected" | "disconnected" | null,
 ) {
   const eventsConnected = eventsStatus === "connected";
   return {
@@ -114,23 +123,26 @@ function combinedConnectorAnswer(
           status: toolsStatus,
           serverId: SELECTED_TOOLS_SERVER_ID,
         },
-        events: {
-          status: eventsStatus,
-          installs: eventsConnected
-            ? [
-                {
-                  id: LINEAR_INSTALL_ID,
-                  environmentId: "env-a",
-                  provider: "linear",
-                  vendorAccountId: null,
-                  vendorAccountLabel: null,
-                  botAddress: null,
-                  status: "connected",
-                  statusReason: null,
-                },
-              ]
-            : [],
-        },
+        events:
+          eventsStatus === null
+            ? null
+            : {
+                status: eventsStatus,
+                installs: eventsConnected
+                  ? [
+                      {
+                        id: LINEAR_INSTALL_ID,
+                        environmentId: "env-a",
+                        provider: "linear",
+                        vendorAccountId: null,
+                        vendorAccountLabel: null,
+                        botAddress: null,
+                        status: "connected",
+                        statusReason: null,
+                      },
+                    ]
+                  : [],
+              },
         actionSnapshot: linearActionSnapshot(eventsConnected),
       },
     ],
@@ -249,20 +261,29 @@ describe("Unified catalogue service rows", () => {
       toolsStatus: "connected" as const,
       eventsStatus: "connected" as const,
       connected: true,
+      actions: ["New bot"],
     },
     {
       toolsStatus: "disconnected" as const,
       eventsStatus: "connected" as const,
       connected: false,
+      actions: ["Reconnect"],
     },
     {
       toolsStatus: "connected" as const,
       eventsStatus: "disconnected" as const,
       connected: false,
+      actions: ["Reconnect"],
+    },
+    {
+      toolsStatus: "connected" as const,
+      eventsStatus: null,
+      connected: true,
+      actions: [],
     },
   ])(
     "selects the UUID tools server and keeps a same-URL custom row intact ($toolsStatus/$eventsStatus)",
-    async ({ toolsStatus, eventsStatus, connected }) => {
+    async ({ toolsStatus, eventsStatus, connected, actions }) => {
       negotiateMethods(ALL_METHODS);
       const entry = CONNECTOR_CATALOGUE.find(
         (candidate) => candidate.id === "linear",
@@ -331,11 +352,11 @@ describe("Unified catalogue service rows", () => {
         throw new Error("The selected catalogue server row was not rendered.");
       const customRow = connectorNamed("Work Linear custom");
 
-      expect(offeredBy(selectedListItem)).toEqual(
-        connected
-          ? ["Tools", "Disconnect for Acme"]
-          : ["Reconnect", "Tools", "Disconnect for Acme"],
-      );
+      expect(offeredBy(selectedListItem)).toEqual([
+        ...actions,
+        "Tools",
+        "Disconnect for Acme",
+      ]);
       expect(standingOf(selectedListItem)).toBe(
         connected ? "Connected" : "Setup not finished",
       );
@@ -639,7 +660,7 @@ async function listItemFor(label: string): Promise<HTMLElement> {
 }
 
 describe("a service row whose tools server changes", () => {
-  it("starts the open Tools panel afresh, with nothing to save", async () => {
+  it("holds Disconnect while saving and keeps presses on the original server", async () => {
     negotiateMethods(ALL_METHODS);
     const otherServerId = "55555555-5555-4555-8555-555555555555";
     let toolsServerId: string = SELECTED_TOOLS_SERVER_ID;
@@ -679,11 +700,29 @@ describe("a service row whose tools server changes", () => {
         }),
       };
     });
+    const put = "PUT /api/v3/environments/env-a/items/mcp_server";
+    harness.cloudResponses.set(put, () => ({
+      status: 200,
+      text: JSON.stringify({ item: null, replayed: false, revision: 5 }),
+    }));
+    const heldToolsWrite = holdNext(harness, put);
     render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
     await press("linear", "Tools");
     await setupConnectorUser().click(
-      await screen.findByRole("switch", { name: "linear search" }),
+      await screen.findByRole("switch", { name: "linear Search" }),
     );
+    await heldToolsWrite.asked();
+    fireEvent.keyDown(
+      within(connectorNamed("linear")).getByRole("button", {
+        name: "More for linear",
+      }),
+      { key: "Enter" },
+    );
+    const disconnect = screen.getByRole("menuitem", {
+      name: "Disconnect for Acme",
+    });
+    expect(disconnect.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.keyDown(disconnect, { key: "Escape" });
 
     toolsServerId = otherServerId;
     await act(() => harness.queryClient.invalidateQueries());
@@ -691,19 +730,17 @@ describe("a service row whose tools server changes", () => {
     await waitFor(() =>
       expect(
         screen
-          .getByRole("switch", { name: "linear-two search" })
+          .getByRole("switch", { name: "linear-two Search" })
           .getAttribute("aria-checked"),
       ).toBe("true"),
     );
-    expect(screen.getByRole("button", { name: "Save changes" })).toHaveProperty(
-      "disabled",
-      true,
-    );
+    heldToolsWrite.release(null);
+    await settled(harness);
   });
 });
 
 describe("connector marks", () => {
-  it("shows every catalogue entry's own mark in the light and the dark theme", async () => {
+  it("shows every offered catalogue entry's own mark in the light and the dark theme", async () => {
     negotiateMethods(ALL_METHODS);
     const harness = mountSignedInTeamPage(
       poolSource("editor"),
@@ -728,6 +765,7 @@ describe("connector marks", () => {
     render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
 
     for (const entry of CONNECTOR_CATALOGUE) {
+      if (!connectorOffered(entry.id)) continue;
       const { light, dark } = themedMarks(await listItemFor(entry.name));
       expectBundledMark(light);
       expectBundledMark(dark);
@@ -1065,7 +1103,7 @@ describe("a Connect visit over the return runtime", () => {
 
   /** Ends the open trip from the window, once it can be ended. */
   async function cancelTrip(): Promise<void> {
-    await screen.findByText("Waiting for Slack");
+    await screen.findByText("Finish connecting in your browser");
     await setupConnectorUser().click(
       screen.getByRole("button", { name: "Cancel" }),
     );
@@ -1242,7 +1280,7 @@ describe("a Connect visit over the return runtime", () => {
     const steps = connectorReturnSteps(harness, 0);
 
     renderVisitWindow(harness, "slack");
-    await screen.findByText("Waiting for Slack");
+    await screen.findByText("Finish connecting in your browser");
     await settled(harness);
     expect(connectorReturnSteps(harness, 0)).toEqual(steps);
     expect(runtime.opened).toHaveLength(1);
@@ -1250,8 +1288,14 @@ describe("a Connect visit over the return runtime", () => {
     await setupConnectorUser().click(
       screen.getByRole("button", { name: "Having trouble?" }),
     );
+    expect(screen.queryByRole("menuitem", { name: "Open again" })).toBeNull();
+    expect(screen.getByRole("menuitem", { name: "Copy link" })).toBeTruthy();
+    expect(
+      screen.getByRole("menuitem", { name: "Enter return code" }),
+    ).toBeTruthy();
+    await setupConnectorUser().keyboard("{Escape}");
     await setupConnectorUser().click(
-      screen.getByRole("menuitem", { name: "Open again" }),
+      screen.getByRole("button", { name: "Open the page again" }),
     );
     await waitFor(() => expect(runtime.opened).toHaveLength(2));
   });
@@ -1495,7 +1539,7 @@ describe("a Connect visit for Sentry", () => {
     renderVisitWindow(harness, "sentry");
 
     if (state.opens === 0) await continueButton();
-    else await screen.findByText("Waiting for Sentry");
+    else await screen.findByText("Finish connecting in your browser");
     await settled(harness);
     expect(runtime.opened).toHaveLength(state.opens);
   });

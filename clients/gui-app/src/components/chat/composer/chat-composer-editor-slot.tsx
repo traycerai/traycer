@@ -1,3 +1,5 @@
+import { use } from "react";
+import { QueuedMessageStagesContext } from "@/components/chat/queued-message-stages";
 import {
   ComposerCompositionContext,
   useChatDraftComposition,
@@ -55,7 +57,9 @@ interface ChatComposerEditorSlotProps {
   readonly isActive: boolean;
   readonly disabled: boolean;
   readonly onUserInput?: (wasEmpty: boolean) => void;
-  readonly onAuthoredDocumentChange?: (() => void) | undefined;
+  readonly onAuthoredDocumentChange?:
+    | ((before: () => JsonContent | undefined) => void)
+    | undefined;
   readonly onDocumentChange: (
     content: JsonContent,
     selection: { from: number; to: number },
@@ -139,6 +143,7 @@ export function ChatComposerEditorSlot(props: ChatComposerEditorSlotProps) {
   }
 
   const report = useChatDraftComposition({ epicId, chatId });
+  const lostAccess = use(QueuedMessageStagesContext).accessDenial === "lost";
   const prompt = (
     <ComposerPromptEditor
       ref={ref}
@@ -149,7 +154,7 @@ export function ChatComposerEditorSlot(props: ChatComposerEditorSlotProps) {
       hasPastedImageBytes={hasPastedImageBytes}
       ingestPastedComposerImages={ingestPastedComposerImages}
       isActive={isActive}
-      disabled={disabled}
+      disabled={disabled || lostAccess}
       placeholder={placeholder}
       editorClassName={CHAT_EDITOR_CLASS}
       stabilizeImageAttachmentCaret

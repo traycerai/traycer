@@ -6,6 +6,7 @@ import {
 } from "./environment-mcp-servers-test-support";
 import {
   answerEnvironmentB,
+  environmentARead,
   newWorld,
 } from "./environment-connectors-github-test-support";
 import { Fragment, createElement } from "react";
@@ -167,9 +168,14 @@ export function slackServiceRow(
 
 /** Asserts that a rendered row shows active return wait controls for `name`. */
 export function expectWaitingRow(row: HTMLElement, name: string): void {
-  expect(standingOf(row)).toBe(`Waiting for ${name}`);
+  expect(row.textContent).toContain(name);
+  expect(standingOf(row)).toBe("Finish connecting in your browser");
+  expect(row.querySelector('[data-testid="muted-agent-spinner"]')).toBeNull();
+  expect(
+    within(row).getByRole("button", { name: "Open the page again" }),
+  ).toBeTruthy();
   // "Having trouble?" only opens a menu, so `offeredBy` leaves it out.
-  expect(offeredBy(row)).toEqual(["Cancel"]);
+  expect(offeredBy(row)).toEqual(["Open the page again", "Cancel"]);
   expect(
     within(row).getByRole("button", { name: "Having trouble?" }),
   ).toBeTruthy();
@@ -219,8 +225,7 @@ export function defaultSlackDisconnectedService(): EnvironmentConnectorSummary {
 
 export const REFUSED_LINE = "This connector changed. Try again.";
 /** What a row of the list says for a Connect refused as changed. */
-export const LIST_CHANGED_LINE =
-  "The connector changed while you were connecting";
+export const LIST_CHANGED_LINE = /^Couldn't connect .+\.$/u;
 export const SERVICES_READ = `GET ${CONNECTOR_SERVICES_PATH}`;
 export const CUSTOM_NAME = "my-tools";
 const CUSTOM_SERVER_ID = "33333333-3333-4333-8333-333333333333";
@@ -352,6 +357,16 @@ export function holdNext(harness: TeamPageHarness, route: string): HeldAnswer {
   };
 }
 
+/** Releases a held list reread and waits until its answer replaced the one on screen. */
+export async function landReread(harness: TeamPageHarness, reread: HeldAnswer) {
+  const read = environmentARead(harness);
+  const before = read.state.dataUpdateCount;
+  reread.release(null);
+  await waitFor(() =>
+    expect(read.state.dataUpdateCount).toBeGreaterThan(before),
+  );
+}
+
 /** Every press and every refresh it started has finished. */
 export async function settled(harness: TeamPageHarness): Promise<void> {
   await waitFor(() => {
@@ -456,6 +471,8 @@ export function mountHeldServiceRow(options: {
   readonly status: "connected" | "awaiting_approval";
   readonly teamsAddUrl: string | null;
   readonly role: "editor" | "viewer";
+  /** Starts as a disconnected service tile, before an external install lands. */
+  readonly initiallyHeld?: boolean;
 }): {
   readonly harness: TeamPageHarness;
   readonly connect: () => void;
@@ -463,7 +480,7 @@ export function mountHeldServiceRow(options: {
 } {
   const { provider, teamsAddUrl } = options;
   let status = options.status;
-  let held = true;
+  let held = options.initiallyHeld ?? true;
   const heldRow = (): EnvironmentConnectorSummary => ({
     catalogueId: provider,
     tools: null,
@@ -506,6 +523,7 @@ export function mountHeldServiceRow(options: {
     harness,
     leave: view.unmount,
     connect: () => {
+      held = true;
       status = "connected";
     },
   };

@@ -26,7 +26,10 @@ import {
   isChecked,
   type Server,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
-import { BLUE_SAVED } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-looks";
+import {
+  BLUE_LOOK,
+  BLUE_SAVED,
+} from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-looks";
 import { mascotPng } from "@/lib/task-bots/mascot-png";
 import { setupBotChannelsHooks } from "./bot-channels-support";
 
@@ -643,7 +646,7 @@ describe("the picture a channel activation sends on Save", () => {
         op: "picture.stage",
         upload: {
           ...BOT,
-          pngBase64: encodeBase64(mascotPng(BLUE_SAVED.look)),
+          pngBase64: encodeBase64(mascotPng(BLUE_LOOK)),
           expectedUpdatedAt: STAMP,
           source: await botPictureSourceOf(BLUE_SAVED.appearance),
         },
@@ -712,7 +715,7 @@ describe("the picture a channel activation sends on Save", () => {
           op: "picture.stage",
           upload: {
             ...BOT,
-            pngBase64: encodeBase64(mascotPng(BLUE_SAVED.look)),
+            pngBase64: encodeBase64(mascotPng(BLUE_LOOK)),
             expectedUpdatedAt: STAMP,
             source: await botPictureSourceOf(BLUE_SAVED.appearance),
           },

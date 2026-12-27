@@ -14,6 +14,7 @@ import type { ChatPrestartRuntimeRequest } from "@traycer/protocol/host/agent/gu
 import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state";
 import { KeptSurface } from "@/components/epic-tabs/__tests__/kept-surface-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import type { ChatAccessWait } from "@/stores/chats/chat-access-wait";
 import type { OpeningChatDraft } from "@/lib/composer/opening-chat-draft";
 import type {
   ChatBoxSandbox,
@@ -63,6 +64,8 @@ const captured = vi.hoisted(() => ({
   stagedWorktree: false,
   /** The sandbox this chat's next message wakes, while it rests. */
   resting: null as ChatBoxSandbox | null,
+  /** Whether the chat's host still asks if the reader may open it. */
+  awaitsAccess: undefined as ChatAccessWait | undefined,
   toolbarStore: null as {
     readonly setState: (next: { readonly pickDownloading: boolean }) => void;
     readonly getState: () => {
@@ -304,18 +307,23 @@ vi.mock("../use-task-profile-rate-limit-switch", () => ({
     switchOtherTaskChats: () => undefined,
   }),
 }));
-vi.mock("../use-chat-composer-submit", () => ({
-  useChatComposerSubmit: () => ({
-    submitDraft: () => undefined,
-    steerConflict: {
-      open: false,
-      onOpenChange: () => undefined,
-      onRestart: () => undefined,
-      changed: null,
-    },
-    annotationPreparationPending: false,
-  }),
-}));
+vi.mock("../use-chat-composer-submit", async () => {
+  const { IDLE_HANDOVER } =
+    await import("./chat-composer-submit-mock-fixtures");
+  return {
+    useChatComposerSubmit: () => ({
+      handover: IDLE_HANDOVER,
+      submitDraft: () => undefined,
+      steerConflict: {
+        open: false,
+        onOpenChange: () => undefined,
+        onRestart: () => undefined,
+        changed: null,
+      },
+      annotationPreparationPending: false,
+    }),
+  };
+});
 
 vi.mock("@/components/chat/fallback/chat-composer-fallback-banners", () => ({
   ChatComposerFallbackBanners: () => null,
@@ -382,6 +390,7 @@ beforeEach(async () => {
   captured.draftHasText = false;
   captured.stagedWorktree = false;
   captured.resting = null;
+  captured.awaitsAccess = undefined;
   captured.agentNotice = null;
   captured.packHint = null;
 });
@@ -443,6 +452,7 @@ function composerElementWith(openingDraft: OpeningChatDraft | undefined) {
         topSpacing="normal"
         topSlot={null}
         restingSandbox={captured.resting}
+        awaitsAccess={captured.awaitsAccess}
         onStartSandbox={captured.onStartSandbox}
         openingDraft={openingDraft}
       />
@@ -618,6 +628,23 @@ describe("ChatComposer fires chat.prestartRuntime", () => {
 
     view.rerender(task(false));
     view.rerender(task(true));
+    expect(captured.mutate).toHaveBeenCalledTimes(1);
+  });
+
+  it("not while the chat's host still asks whether it may be opened, then once for the text that is there", () => {
+    captured.awaitsAccess = { onConfirmation: () => () => undefined };
+    const view = mountComposer();
+
+    userInput(true);
+    captured.draftHasText = true;
+    view.rerender(composerElement());
+    pickModel("claude-opus");
+    expect(captured.mutate).not.toHaveBeenCalled();
+
+    captured.awaitsAccess = undefined;
+    view.rerender(composerElement());
+    view.rerender(composerElement());
+
     expect(captured.mutate).toHaveBeenCalledTimes(1);
   });
 
