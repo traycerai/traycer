@@ -13,8 +13,6 @@ export interface CodexTraycerCommand {
   readonly command: string;
   /** Every argument of the call. */
   readonly detail: ToolInputDetail | null;
-  /** The call names a computer to run on, which the command does not say. */
-  readonly namesHost: boolean;
 }
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -58,6 +56,5 @@ export function codexTraycerCommand(
     toolName: tool,
     command,
     detail: deriveToolInputFields(args),
-    namesHost: typeof args["host"] === "string",
   };
 }

@@ -71,7 +71,8 @@ function threeRows(): ChatApprovalState[] {
 
 describe("approval display facts", () => {
   it("shows the command a Codex agent runs with Traycer's shell tool, and its other arguments under Full input", () => {
-    const command = "ls /etc | wc -l >> /home/someone/proof/count-of-files.txt";
+    // Two paragraphs, the first a question: all of it must stand on the card.
+    const command = "echo ready?\n\nls /etc | wc -l >> /home/someone/count.txt";
     const asked =
       'Allow the traycer_a2a MCP server to run tool "traycer_run_shell"?';
     renderQueue(
@@ -84,7 +85,7 @@ describe("approval display facts", () => {
             message: asked,
             _meta: {
               codex_approval_kind: "mcp_tool_call",
-              tool_params: { command, cwd: "/work/app", monitor: false },
+              tool_params: { command, cwd: "/work/app", host: "host-b" },
             },
           },
         }),
@@ -97,6 +98,7 @@ describe("approval display facts", () => {
     expect(row.textContent).not.toContain("MCP server");
     fireEvent.click(within(row).getByTestId("approval-input-toggle"));
     expect(row.textContent).toContain("/work/app");
+    expect(row.textContent).toContain("host-b");
     expect(row.textContent).not.toContain("codex_approval_kind");
   });
 

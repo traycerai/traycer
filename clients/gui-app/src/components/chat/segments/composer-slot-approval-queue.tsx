@@ -314,7 +314,9 @@ function approvalContext(
 }
 
 /**
- * The call as its card shows it. `derivedSummary` is the action a rule draft
+ * The call as its card shows it. Codex's own question about a Traycer tool
+ * reads like one the host asks (`askedPost`), so a command in it goes first:
+ * the card shows what will run. `derivedSummary` is the action a rule draft
  * narrows to; what the card SHOWS is a display choice (`approvalCardText` drops
  * the cut summary when the headline is the whole command), so the two are kept
  * apart.
@@ -333,6 +335,7 @@ function shownCall(approval: ChatApprovalState, input: ToolInputDetail | null) {
         headline: null,
         inputDetail: traycer.detail,
       },
+      post: null,
     };
   }
   const derivedSummary = deriveToolInputSummary(toolName, approval.input);
@@ -340,6 +343,7 @@ function shownCall(approval: ChatApprovalState, input: ToolInputDetail | null) {
     toolName,
     derivedSummary,
     text: approvalCardText(toolName, derivedSummary, description, input),
+    post: askedPost(toolName, description),
   };
 }
 
@@ -353,7 +357,7 @@ function ApprovalRow(props: ApprovalRowProps) {
   );
   const input = deriveToolInputDetail(approval.toolName, approval.input);
   const call = shownCall(approval, input);
-  const post = askedPost(approval.toolName, approval.description);
+  const { post } = call;
   const connector = connectorApproval(approval);
   const reviewing = approval.reviewing;
   const askedIn = useRunningTurnMessage(approval.approvalId);
