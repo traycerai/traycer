@@ -1,3 +1,11 @@
+import { isOpencodeFamilyHarness } from "@/lib/chat/opencode-line";
+import type {
+  ListGuiHarnessesResponse,
+  GuiHarnessOption,
+} from "@traycer/protocol/host/index";
+import type { NewBotPack } from "@/components/providers/provider-pack-readiness";
+import type { ListGuiAgentModelsResponse } from "@traycer/protocol/host/index";
+import { useNewBotVerification } from "./use-new-bot-verification";
 import { boundAccountPreferences } from "@/lib/persist/preference-storage";
 import {
   use,
@@ -51,6 +59,7 @@ import { accountOnList } from "@/lib/composer/resolve-seeded-profile-id";
 import { providerCliIdForHarness } from "@/lib/provider-ordering";
 import { removedProfilesForProvider } from "@/components/providers/provider-profile-model";
 import {
+  newBotPack,
   providerPackBlocksExecution,
   providerPackPreparingByHarnessId,
 } from "@/components/providers/provider-pack-readiness";
@@ -85,6 +94,7 @@ const EMPTY_MODELS: ReadonlyArray<ModelOption> = [];
  * host's harnesses/models.
  */
 export interface ComposerToolbarCatalogScope {
+  readonly newBot?: boolean;
   /**
    * The host this composer runs turns on - a chat tab's bound host, a fork
    * dialog's fixed host, the new-conversation modal's pinned host, the
@@ -212,23 +222,20 @@ export function useComposerToolbarStore(
   const defaultServiceTier = useSettingsStore((s) => s.defaultServiceTier);
   const settingsSeed = seedSource.kind === "none" ? null : seedSource.settings;
   const seedIsAuthoritative = seedSource.kind === "authoritative";
-  const seedClient = seedSource.kind === "fallback" ? seedSource.client : null;
-  const rawSeedProfileId = settingsSeed?.profileId ?? null;
-  const resolvedSeedProfileId = useResolvedSeededProfileId(
-    settingsSeed?.harnessId ?? "traycer",
-    rawSeedProfileId,
-    activityEnabled && !seedIsAuthoritative,
-    seedClient,
+  const providers = useProvidersListForClient(hostClient, lists);
+  const { data: list, dataUpdatedAt: providerUpdatedAt } = providers;
+  const staged = useStagedSandboxStore(
+    (s) =>
+      stagedSurfaceKey !== null && s.bySurface[stagedSurfaceKey] !== undefined,
   );
-  const effectiveSeedProfileId = seedIsAuthoritative
-    ? rawSeedProfileId
-    : resolvedSeedProfileId;
-  const resolvedSettingsSeed = useMemo(() => {
-    if (settingsSeed === null) return null;
-    return effectiveSeedProfileId === settingsSeed.profileId
-      ? settingsSeed
-      : { ...settingsSeed, profileId: effectiveSeedProfileId };
-  }, [settingsSeed, effectiveSeedProfileId]);
+  const sandboxRunTarget = sandboxRunTargetOf(staged, sendsToRestingSandbox);
+  const newBot = catalog.newBot === true && sandboxRunTarget === null;
+  const resolvedSettingsSeed = useNewConversationSeed(
+    seedSource,
+    activityEnabled,
+    newBot,
+    list,
+  );
   // The seed's identity is the seed as given. The list's correction of its
   // account is not a new seed: it reaches the store through
   // `followSeedProfile`, never by replacing what the person picked since.
@@ -324,8 +331,6 @@ export function useComposerToolbarStore(
   // no-op on an unchanged account and host keep this synchronous timing
   // side-effect-free for every other render.
   const seeded = settingsSeed !== null;
-  const { data: list, dataUpdatedAt: providerUpdatedAt } =
-    useProvidersListForClient(hostClient, lists);
   const selectionOnList = useSelectionOnList(store, list);
   useLayoutEffect(() => {
     const state = store.getState();
@@ -344,17 +349,19 @@ export function useComposerToolbarStore(
   // stale response can never resolve a slug for the wrong harness.
   const harnessId = useStore(store, (s) => s.selection.harnessId);
   const profileId = useStore(store, (s) => s.selection.profileId);
-  const staged = useStagedSandboxStore(
-    (s) =>
-      stagedSurfaceKey !== null && s.bySurface[stagedSurfaceKey] !== undefined,
-  );
-  const sandboxRunTarget = sandboxRunTargetOf(staged, sendsToRestingSandbox);
+  const newBotRetry = useNewBotRetry(hostId, newBot);
+  const { pick, pack } = useNewBotPick(store, newBot, list);
   const harnessesQuery = useGuiHarnessesQueryForClient(hostClient, lists);
-  const { models: modelsData, failed: modelsFailed } = useToolbarModelsData({
+  const {
+    models: modelsData,
+    failed: modelsFailed,
+    modelsQuery,
+  } = useToolbarModelsData({
     hostClient,
     harnessId,
     profileId,
     activityEnabled,
+    pack,
     cloudTraycer: sandboxRunTarget !== null && harnessId === "traycer",
   });
   // Read the cache regardless of `activityEnabled`. The gate above already does
@@ -376,14 +383,23 @@ export function useComposerToolbarStore(
     activityEnabled,
     seedIsAuthoritative,
   });
-  const pickInstall = usePickedAgentInstall({
-    store,
-    hostId,
-    list,
-    harnessesQuery,
-    active: activityEnabled,
-  });
-  const keepsUnavailablePick = sandboxRunTarget !== null || pickInstall.held;
+  const { currentPack, held, keep, pickDownloading, loaded, failed } =
+    useInstallation({
+      store,
+      hostId,
+      hostClient,
+      activityEnabled,
+      pick,
+      pack,
+      providers,
+      harnessId,
+      harnessesQuery,
+      modelsQuery,
+      models,
+      modelsLoaded,
+      modelsFailed,
+    });
+  const keepsUnavailablePick = sandboxRunTarget !== null || keep;
   // Before the catalog push below: a stage's push reads these to keep the pick
   // on screen. Read here, not in render: a restore marks its stage after
   // writing it, and the mark lives outside React. Only a composer on screen
@@ -393,28 +409,25 @@ export function useComposerToolbarStore(
   useEffect(() => {
     store.setState({
       sandboxRunTarget,
-      pickDownloading: pickInstall.downloading,
+      pickDownloading,
       stageKeepsShownPick:
         paneVisible &&
         sandboxRunTarget === "staged" &&
         !returnedSandboxRestoredOn(stagedSurfaceKey),
     });
-  }, [
-    paneVisible,
-    pickInstall.downloading,
-    store,
-    sandboxRunTarget,
-    stagedSurfaceKey,
-  ]);
+  }, [paneVisible, pickDownloading, store, sandboxRunTarget, stagedSurfaceKey]);
   useEffect(() => {
     store.getState().setCatalog({
       hostId,
       harnesses,
       modelsHarnessId: harnessId,
       modelsProfileId: profileId,
+      newBotPack: currentPack,
+      newBotRetry,
+      waitingForPack: held,
       models,
-      modelsLoaded,
-      modelsFailed,
+      modelsLoaded: loaded,
+      modelsFailed: failed,
       chatLineCarriesAutoMode,
       ultracodeCarried,
       keepsUnavailablePick,
@@ -425,8 +438,11 @@ export function useComposerToolbarStore(
     hostId,
     harnesses,
     models,
-    modelsLoaded,
-    modelsFailed,
+    loaded,
+    failed,
+    currentPack,
+    newBotRetry,
+    held,
     harnessId,
     profileId,
     chatLineCarriesAutoMode,
@@ -488,6 +504,159 @@ export function useComposerToolbarStore(
   );
 
   return store;
+}
+
+function useNewConversationSeed(
+  seedSource: ComposerSeedSource,
+  activityEnabled: boolean,
+  newBot: boolean,
+  list: ProvidersListResponse | undefined,
+) {
+  const seedClient = seedSource.kind === "fallback" ? seedSource.client : null;
+  const settingsSeed = seedSource.kind === "none" ? null : seedSource.settings;
+  const seedIsAuthoritative = seedSource.kind === "authoritative";
+  const rawSeedProfileId = settingsSeed?.profileId ?? null;
+  const resolvedSeedProfileId = useResolvedSeededProfileId(
+    settingsSeed?.harnessId ?? "traycer",
+    rawSeedProfileId,
+    activityEnabled && !seedIsAuthoritative,
+    seedClient,
+  );
+  const effectiveSeedProfileId =
+    seedIsAuthoritative ||
+    (newBot &&
+      settingsSeed !== null &&
+      newBotPack(settingsSeed.harnessId, list?.providers)?.pending === true)
+      ? rawSeedProfileId
+      : resolvedSeedProfileId;
+  return useMemo(() => {
+    if (settingsSeed === null) return null;
+    return effectiveSeedProfileId === settingsSeed.profileId
+      ? settingsSeed
+      : { ...settingsSeed, profileId: effectiveSeedProfileId };
+  }, [settingsSeed, effectiveSeedProfileId]);
+}
+function useNewBotPick(
+  store: ComposerToolbarStore,
+  newBot: boolean,
+  list: ProvidersListResponse | undefined,
+) {
+  const pick = useStore(store, (state) =>
+    newBot ? state.values.selection : null,
+  );
+  const pack = useMemo(
+    () => (pick === null ? null : newBotPack(pick.harnessId, list?.providers)),
+    [pick, list],
+  );
+
+  return { pick, pack };
+}
+interface Installation {
+  hostClient: HostClient<HostRpcRegistry> | null;
+  hostId: string | null;
+  activityEnabled: boolean;
+  store: ComposerToolbarStore;
+  harnessId: ProviderId;
+  pick: HarnessModelSelection | null;
+  pack: NewBotPack | null;
+  providers: SingleHostQueryResult<ProvidersListResponse>;
+  harnessesQuery: SingleHostQueryResult<ListGuiHarnessesResponse>;
+  modelsQuery: SingleHostQueryResult<ListGuiAgentModelsResponse>;
+  models: ReadonlyArray<ModelOption>;
+  modelsLoaded: boolean;
+  modelsFailed: boolean;
+}
+function confirmed(
+  input: Installation,
+  harness: GuiHarnessOption | null | undefined,
+) {
+  const {
+    pick,
+    providers,
+    harnessesQuery,
+    modelsQuery,
+    modelsLoaded,
+    models,
+    harnessId,
+  } = input;
+  return !(
+    providers.isError ||
+    harnessesQuery.isError ||
+    !harness?.available ||
+    harness.availabilityPending ||
+    harness.error !== null ||
+    modelsQuery.isError ||
+    !modelsLoaded ||
+    models.length === 0 ||
+    harnessId !== pick?.harnessId ||
+    (pick.modelSlug.length > 0 && findSelectedModel(models, pick) === null)
+  );
+}
+function useNewBotRetry(hostId: string | null, newBot: boolean) {
+  const version = useHostMethodSchemaVersion(hostId, "providers.ensurePack");
+  if (!newBot) return undefined;
+  return (
+    version !== null &&
+    (version.major > 1 || (version.major === 1 && version.minor >= 1))
+  );
+}
+function needsFreshCatalog({ providers, modelsQuery }: Installation) {
+  return (
+    !providers.isFetchedAfterMount ||
+    (modelsQuery.data !== undefined && !modelsQuery.isFetchedAfterMount)
+  );
+}
+
+function selectedHarness({ pick, harnessesQuery }: Installation) {
+  const harnesses = harnessesQuery.data?.harnesses;
+  return pick && harnesses?.find((row) => row.id === pick.harnessId);
+}
+
+function useInstallation(input: Installation) {
+  const {
+    hostClient,
+    hostId,
+    activityEnabled,
+    store,
+    pack,
+    providers,
+    harnessesQuery,
+    modelsQuery,
+    modelsLoaded,
+  } = input;
+  const list = providers.data;
+  const harness = selectedHarness(input);
+  const managed = pack !== null && harness?.enabled !== false;
+  const verifying = useNewBotVerification({
+    store,
+    client: hostClient,
+    hostId,
+    active: activityEnabled,
+    managed,
+    installing: managed && pack.pending,
+    cached: managed && needsFreshCatalog(input),
+    providers,
+    harnesses: harnessesQuery,
+    models: modelsQuery,
+  });
+
+  const held =
+    managed && (pack.pending || verifying || !confirmed(input, harness));
+  const legacy = usePickedAgentInstall({
+    store,
+    hostId,
+    list: managed ? undefined : list,
+    harnessesQuery,
+    active: activityEnabled,
+  });
+  return {
+    currentPack: managed ? pack : null,
+    held,
+    pickDownloading: !managed && legacy.downloading,
+    keep: managed ? held : legacy.held,
+    loaded: !held && modelsLoaded,
+    failed: !held && input.modelsFailed,
+  };
 }
 
 /** What a composer has seen of the installs on one host. */
@@ -658,23 +827,32 @@ function useToolbarModelsData(input: {
   readonly profileId: string | null;
   readonly activityEnabled: boolean;
   readonly cloudTraycer: boolean;
+  readonly pack: NewBotPack | null;
 }): {
   readonly models: ReadonlyArray<ModelOption> | undefined;
   readonly failed: boolean;
+  readonly modelsQuery: SingleHostQueryResult<ListGuiAgentModelsResponse>;
 } {
   const { hostClient, harnessId, profileId, activityEnabled, cloudTraycer } =
     input;
-  const hostLists = useListActivity(activityEnabled && !cloudTraycer);
+  // The default line is not a cache key. Avoid a second, unscoped
+  // list request while the host is still identifying the engine.
+  const discovering =
+    input.pack?.line === null && isOpencodeFamilyHarness(harnessId);
+  const hostLists = useListActivity(
+    activityEnabled && !cloudTraycer && !discovering,
+  );
   const cloudLists = useListActivity(activityEnabled && cloudTraycer);
   const modelsQuery = useGuiHarnessModelsQueryForClient(
     hostClient,
     harnessId,
     null,
-    { profileId, ...hostLists },
+    { profileId, ...hostLists, line: input.pack?.line ?? null },
   );
   const cloudModelsQuery = useSandboxTraycerModels(cloudLists.enabled);
   const selectedQuery = cloudTraycer ? cloudModelsQuery : modelsQuery;
   return {
+    modelsQuery,
     models: cloudTraycer ? cloudModelsQuery.data : modelsQuery.data?.models,
     failed: selectedQuery.isError && selectedQuery.data === undefined,
   };

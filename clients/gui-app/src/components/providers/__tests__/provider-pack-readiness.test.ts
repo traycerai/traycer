@@ -1,3 +1,4 @@
+import { opencodeProviderRow } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { describe, expect, it } from "vitest";
 import type {
   ProviderCliCandidate,
@@ -7,6 +8,8 @@ import type {
 } from "@traycer/protocol/host/provider-schemas";
 import { providerManagedInstallErrorReasonSchema } from "@traycer/protocol/host/provider-schemas";
 import {
+  newBotPack,
+  newBotRail,
   providerPackBlocksExecution,
   providerPackPreparingByHarnessId,
   providerPackPreparingForProvider,
@@ -838,5 +841,89 @@ describe("what a held send says", () => {
 
     expect(reason).toMatch(/You can also pick another agent\.$/);
     expect(reason).not.toContain("to retry");
+  });
+});
+
+describe("New bot pack", () => {
+  const product = {
+    ...providerState("openrouter", { status: "installed" }),
+    candidates: [candidate("path", true)],
+  };
+  const engine = opencodeProviderRow(
+    { status: "error", reason: "network", message: "offline", retryAtMs: null },
+    { enabled: false },
+  );
+  it("uses the shared line even when OpenCode is off and the sibling has a runnable line 1", () => {
+    expect(newBotPack("openrouter", [engine, product])).toMatchObject({
+      pending: true,
+      line: 2,
+      pack: engine.managedLines?.[1].packId,
+      preparing: { kind: "error" },
+    });
+    expect(
+      newBotPack("openrouter", [engine, { ...product, enabled: false }]),
+    ).toBeNull();
+  });
+  it("waits without guessing a retry target and leaves a legacy host to its existing gate", () => {
+    expect(
+      newBotPack("openrouter", [
+        { ...engine, availabilityPending: true },
+        product,
+      ]),
+    ).toMatchObject({ pending: true, line: null, pack: null });
+    expect(
+      newBotPack("openrouter", [providerState("opencode", null), product]),
+    ).toBeNull();
+  });
+  it("scopes the unselected OpenRouter rail too, including the Retry method floor", () => {
+    const providers = [
+      providerState("pi", { status: "installed" }),
+      engine,
+      product,
+    ];
+    const { rows, targets } = newBotRail(providers, true);
+    expect(rows.get("openrouter")?.kind).toBe("error");
+    expect(targets.get("openrouter")).toBe(engine.managedLines?.[1].packId);
+    const unsupported = newBotRail(providers, false);
+    expect(unsupported.targets.get("openrouter")).toBeNull();
+    expect(unsupported.rows.get("openrouter")?.retryUnavailable).toBe(true);
+    const ready = newBotRail(
+      [
+        opencodeProviderRow({ status: "installed" }, { enabled: false }),
+        {
+          ...product,
+          managedInstallState:
+            engine.managedLines?.[1].managedInstallState ?? null,
+        },
+      ],
+      true,
+    );
+    expect(ready.rows.has("openrouter")).toBe(false);
+  });
+  it.each([null, { status: "absent" } as const])(
+    "never offers a line 1 failure when the current line has no install (%s)",
+    (state) => {
+      const failed = {
+        ...product,
+        managedInstallState:
+          engine.managedLines?.[1].managedInstallState ?? null,
+      };
+      const { rows, targets } = newBotRail(
+        [opencodeProviderRow(state, { enabled: false }), failed],
+        true,
+      );
+      expect(rows.has("openrouter")).toBe(false);
+      expect(targets.get("openrouter")).toBeNull();
+    },
+  );
+  it("keeps a proven fallback runnable", () => {
+    expect(
+      newBotPack("pi", [
+        {
+          ...providerState("pi", { status: "downloading", percent: null }),
+          candidates: [candidate("path", true)],
+        },
+      ]),
+    ).toMatchObject({ pending: false });
   });
 });

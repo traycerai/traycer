@@ -3,7 +3,7 @@ import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/ho
 import { useHostClient, type HostRpcRegistry } from "@/lib/host";
 import {
   useHostQuery,
-  type HostQueryResult,
+  type SingleHostQueryResult,
 } from "@/hooks/host/use-host-query";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import { useProvidersChangedHost } from "@/hooks/providers/use-providers-changed-host";
@@ -16,7 +16,7 @@ type ProvidersListResponse = ResponseOfMethod<
   "providers.list"
 >;
 
-type ProvidersListQueryResult = HostQueryResult<ProvidersListResponse>;
+type ProvidersListQueryResult = SingleHostQueryResult<ProvidersListResponse>;
 
 export function useProvidersList(
   activity: QueryActivityOptions,
