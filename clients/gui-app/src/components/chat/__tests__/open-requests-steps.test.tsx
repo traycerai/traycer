@@ -8,13 +8,14 @@ import {
   type RenderResult,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ReactNode } from "react";
+import { useLayoutEffect, type ReactNode } from "react";
 import { useStore } from "zustand";
 import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
 import { ChatDockLineSegment } from "@/components/chat/chat-dock-compact-strip";
 import { ChatBlockNavigationAnchor } from "@/components/chat/chat-navigation-highlight";
 import { coolAllEpics } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { ThemeProvider } from "@/providers/theme-provider";
 import { disposeAllChatSessions } from "@/lib/registries/chat-session-registry";
 import { useChatDockOpenStore } from "@/stores/chats/chat-dock-open-store";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
@@ -41,6 +42,7 @@ import {
   holdSession,
   PARENT,
   requestRow,
+  acceptLastAction,
   setRequests,
   seedRows,
   warmTree,
@@ -98,13 +100,18 @@ vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
   useSystemTabModalActions: () => ({ openSettings: () => undefined }),
 }));
 
-import { ChildRequestSlot } from "@/components/chat/open-requests-bar";
+import {
+  ChildRequestSlot,
+  OpenRequestsSheetChip,
+} from "@/components/chat/open-requests-bar";
 import { OpenRequestsReader } from "@/components/chat/open-requests-reader";
+import { noteReaderMoved } from "@/components/chat/open-requests-shown";
 import {
   OpenRequestsShownContext,
   useOpenRequestsShown,
   useOpenRequestsShownSlot,
   useStandingChild,
+  type OpenRequestsShownSlot,
 } from "@/components/chat/open-requests-shown";
 
 function question(id: string, title: string): InputRequest {
@@ -123,6 +130,8 @@ const SIGNOFF = question("signoff", "Signoff");
 const QUESTIONS = [CURRENCY, REGION, ACCOUNT, DEPLOY, SIGNOFF] as const;
 
 let session: RequestSession;
+let shownSlot: OpenRequestsShownSlot | null = null;
+const hiddenRequests = new Set<string>();
 
 function resetStores(): void {
   useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
@@ -137,6 +146,8 @@ beforeEach(() => {
   session = openRequestSession(true);
   mocks.own = session.handle;
   mocks.phone = false;
+  shownSlot = null;
+  hiddenRequests.clear();
   mocks.childHandles.clear();
   resetStores();
 });
@@ -162,6 +173,7 @@ function SurfaceProbe(): ReactNode {
     <>
       {child === null ? null : <ChildRequestSlot entry={child} />}
       <ChatDockLineSegment section={shown.line.section} wordsShown />
+      <OpenRequestsSheetChip entries={shown.entries} />
       {shown.line.list}
     </>
   );
@@ -172,6 +184,7 @@ function QuestionBlock(props: { readonly request: InputRequest }): ReactNode {
     session.handle.store,
     (state) => state.pendingRequests,
   );
+  if (hiddenRequests.has(props.request.id)) return null;
   const open = pending.some((request) => request.id === props.request.id);
   return (
     <ChatBlockNavigationAnchor blockId={props.request.blockId}>
@@ -194,6 +207,12 @@ function Surface(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const slot = useOpenRequestsShownSlot(props.epicId, props.chatId);
+  useLayoutEffect(() => {
+    shownSlot = slot;
+    return () => {
+      if (shownSlot === slot) shownSlot = null;
+    };
+  }, [slot]);
   return (
     <OpenRequestsShownContext value={slot}>
       <OpenRequestsReader />
@@ -209,26 +228,28 @@ function Surface(props: {
 function scoped(epicId: string, chatId: string): ReactNode {
   return (
     <TooltipProvider>
-      <ChatAttachmentScopeContext.Provider
-        value={{
-          epicId,
-          chatId,
-          hostId: "host-a",
-          servingHostId: "host-a",
-          computerOutOfReach: false,
-          imageWaitsFor: null,
-          hostVersion: null,
-          client: null,
-        }}
-      >
-        <div data-chat-pane>
-          <Surface epicId={epicId} chatId={chatId}>
-            {QUESTIONS.map((request) => (
-              <QuestionBlock key={request.id} request={request} />
-            ))}
-          </Surface>
-        </div>
-      </ChatAttachmentScopeContext.Provider>
+      <ThemeProvider>
+        <ChatAttachmentScopeContext.Provider
+          value={{
+            epicId,
+            chatId,
+            hostId: "host-a",
+            servingHostId: "host-a",
+            computerOutOfReach: false,
+            imageWaitsFor: null,
+            hostVersion: null,
+            client: null,
+          }}
+        >
+          <div data-chat-pane>
+            <Surface epicId={epicId} chatId={chatId}>
+              {QUESTIONS.map((request) => (
+                <QuestionBlock key={request.id} request={request} />
+              ))}
+            </Surface>
+          </div>
+        </ChatAttachmentScopeContext.Provider>
+      </ThemeProvider>
     </TooltipProvider>
   );
 }
@@ -262,6 +283,15 @@ function answerHere(request: InputRequest): void {
   });
 }
 
+function answerByKeyboard(request: InputRequest): void {
+  const answer = screen.getByRole("button", {
+    name: `Answer ${request.id}`,
+  });
+  answer.focus();
+  fireEvent.keyDown(answer, { key: "Enter" });
+  answerAndSettle(request);
+}
+
 /** The host turns our answer down: somebody else was first. */
 function refuseAnswer(request: InputRequest): void {
   const action = session.sent
@@ -275,7 +305,8 @@ function refuseAnswer(request: InputRequest): void {
     session.callbacks().onActionAck({
       kind: "actionAck",
       hasBinaryPayload: false,
-      ...REQUEST_IDS,
+      epicId: action.epicId,
+      chatId: action.chatId,
       clientActionId: action.clientActionId,
       action: "requestAnswer",
       status: "rejected",
@@ -287,8 +318,44 @@ function refuseAnswer(request: InputRequest): void {
   });
 }
 
+function acceptAnswer(request: InputRequest): void {
+  const action = session.sent
+    .filter(
+      (frame) =>
+        frame.kind === "requestAnswer" && frame.requestId === request.id,
+    )
+    .at(-1);
+  if (action?.kind !== "requestAnswer") throw new Error("answer was not sent");
+  act(() => {
+    session.callbacks().onActionAck({
+      kind: "actionAck",
+      hasBinaryPayload: false,
+      epicId: action.epicId,
+      chatId: action.chatId,
+      clientActionId: action.clientActionId,
+      action: "requestAnswer",
+      status: "accepted",
+      reason: null,
+      code: null,
+      backgroundStopTaskIds: [],
+      token: null,
+    });
+  });
+}
+
+function readerMoved(): void {
+  if (shownSlot !== null) act(() => noteReaderMoved(currentShownSlot()));
+}
+
+function currentShownSlot(): OpenRequestsShownSlot {
+  if (shownSlot === null)
+    throw new Error("The open requests slot is not mounted");
+  return shownSlot;
+}
+
 function answerAndSettle(request: InputRequest): void {
   answerHere(request);
+  acceptAnswer(request);
   seat(
     session.handle.store
       .getState()
@@ -337,6 +404,20 @@ function rect(top: number, bottom: number): DOMRect {
     height: bottom - top,
     toJSON: () => ({}),
   };
+}
+
+function placeCurrentCardInView(blockId: string): HTMLElement {
+  const pane = document.querySelector<HTMLElement>("[data-chat-pane]");
+  if (pane === null) throw new Error("chat pane is missing");
+  const overlay = pane.querySelector<HTMLElement>(
+    "[data-chat-lower-surfaces-overlay]",
+  );
+  if (overlay === null) throw new Error("lower surfaces are missing");
+  pane.getBoundingClientRect = () => rect(0, 600);
+  overlay.getBoundingClientRect = () => rect(500, 600);
+  const current = block(blockId);
+  current.getBoundingClientRect = () => rect(100, 300);
+  return pane;
 }
 
 describe("stepping through open requests", () => {
@@ -452,6 +533,178 @@ describe("stepping through open requests", () => {
     expect(words()).toBe("4 need you");
   });
 
+  it("stays when our answer is refused after the answer window", () => {
+    renderOwn(QUESTIONS.slice(0, 3));
+    press("Next request");
+    answerHere(CURRENCY);
+    seat([REGION, ACCOUNT]);
+    wait(1_200);
+    refuseAnswer(CURRENCY);
+    wait(100);
+
+    expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
+      blockId: CURRENCY.blockId,
+    });
+    expect(words()).toBe("2 need you");
+  });
+
+  it("stays when our answer never receives a host acknowledgement", () => {
+    renderOwn(QUESTIONS.slice(0, 3));
+    press("Next request");
+    answerHere(CURRENCY);
+    seat([REGION, ACCOUNT]);
+    wait(1_200);
+
+    expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
+      blockId: CURRENCY.blockId,
+    });
+    expect(words()).toBe("2 need you");
+  });
+
+  it("chooses the next request by identity when an earlier request settles during the pause", () => {
+    renderOwn(QUESTIONS);
+    press("Next request");
+    press("Next request");
+    answerAndSettle(REGION);
+    seat([ACCOUNT, DEPLOY, SIGNOFF]);
+    wait(1_200);
+
+    expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
+      blockId: ACCOUNT.blockId,
+    });
+  });
+
+  it("skips a request settled during the pause and goes to the next still open one", () => {
+    renderOwn(QUESTIONS);
+    press("Next request");
+    press("Next request");
+    answerAndSettle(REGION);
+    seat([CURRENCY, DEPLOY, SIGNOFF]);
+    wait(1_200);
+
+    expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
+      blockId: DEPLOY.blockId,
+    });
+  });
+
+  it("does not include a request that opens after the answer was sent", () => {
+    renderOwn([CURRENCY, REGION, ACCOUNT]);
+    press("Next request");
+    press("Next request");
+    answerHere(REGION);
+    seat([CURRENCY, REGION, ACCOUNT, DEPLOY]);
+    acceptAnswer(REGION);
+    seat([CURRENCY, ACCOUNT, DEPLOY]);
+    wait(1_200);
+
+    expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
+      blockId: ACCOUNT.blockId,
+    });
+  });
+
+  it("uses the new list for Next after a stay when C settled", () => {
+    renderOwn(QUESTIONS);
+    press("Next request");
+    press("Next request");
+    answerAndSettle(REGION);
+    placeCurrentCardInView(REGION.blockId);
+    readerMoved();
+    seat([CURRENCY, DEPLOY, SIGNOFF]);
+    wait(1_200);
+
+    press("Next request");
+    expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
+      blockId: DEPLOY.blockId,
+    });
+  });
+
+  it("steps to C after B settles and A settles during its stay", () => {
+    renderOwn(QUESTIONS);
+    press("Next request");
+    press("Next request");
+    answerAndSettle(REGION);
+    placeCurrentCardInView(REGION.blockId);
+    readerMoved();
+    seat([ACCOUNT, DEPLOY, SIGNOFF]);
+    wait(1_200);
+    press("Next request");
+
+    expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
+      blockId: ACCOUNT.blockId,
+    });
+  });
+
+  it("steps back to A after B settles before C", () => {
+    renderOwn(QUESTIONS.slice(0, 4));
+    press("Next request");
+    press("Next request");
+    press("Next request");
+    placeCurrentCardInView(ACCOUNT.blockId);
+    answerHere(ACCOUNT);
+    acceptAnswer(ACCOUNT);
+    seat([CURRENCY, REGION, DEPLOY]);
+    readerMoved();
+    seat([CURRENCY, DEPLOY]);
+    wait(1_200);
+    press("Previous request");
+
+    expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
+      blockId: CURRENCY.blockId,
+    });
+  });
+
+  it("stays after a wheel that begins before settlement and ends after it", () => {
+    renderOwn(QUESTIONS.slice(0, 3));
+    press("Next request");
+    const pane = placeCurrentCardInView(CURRENCY.blockId);
+    answerHere(CURRENCY);
+    fireEvent.wheel(pane);
+    readerMoved();
+    expect(words()).toBe("1 of 3");
+    acceptAnswer(CURRENCY);
+    seat([REGION, ACCOUNT]);
+    fireEvent.wheel(pane);
+    readerMoved();
+    expect(words()).toBe("1 of 3");
+    wait(1_200);
+
+    expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
+      blockId: CURRENCY.blockId,
+    });
+    expect(words()).toBe("2 need you");
+  });
+
+  it("stays at the count when the last request gains a new request during the pause", () => {
+    renderOwn([CURRENCY, REGION]);
+    press("Next request");
+    press("Next request");
+    answerAndSettle(REGION);
+    wait(600);
+    seat([CURRENCY, ACCOUNT]);
+    wait(600);
+
+    expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
+      blockId: REGION.blockId,
+    });
+    expect(words()).toBe("2 need you");
+  });
+
+  it("stays when a new request opens between sending and settling the last answer", () => {
+    renderOwn([CURRENCY, REGION]);
+    press("Next request");
+    press("Next request");
+    answerHere(REGION);
+    seat([CURRENCY, REGION, ACCOUNT]);
+    acceptAnswer(REGION);
+    seat([CURRENCY, ACCOUNT]);
+    wait(1_200);
+
+    expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
+      blockId: REGION.blockId,
+    });
+    expect(words()).toBe("2 need you");
+  });
+
   it("does not move while the message field has focus", () => {
     renderOwn(QUESTIONS.slice(0, 3));
     press("Next request");
@@ -505,6 +758,68 @@ describe("stepping through open requests", () => {
     });
   });
 
+  it("leaves the answer in place when the request list was already open", () => {
+    renderOwn(QUESTIONS.slice(0, 3));
+    press("Next request");
+    press("Next request");
+    fireEvent.click(chip());
+    answerHere(REGION);
+    acceptAnswer(REGION);
+    seat([CURRENCY, ACCOUNT]);
+    wait(1_200);
+
+    expect(screen.getByTestId("open-requests-list")).toBeDefined();
+    expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
+      blockId: REGION.blockId,
+    });
+    expect(words()).toBe("2 need you");
+  });
+
+  it("shows a worker card again after an own request ends and the worker asks", () => {
+    warmTree();
+    seedRows([
+      requestRow({
+        chatId: "child",
+        requestKind: "permission",
+        epicId: EPIC,
+        resolvedAt: null,
+      }),
+    ]);
+    const own = holdSession(PARENT, "host-a", [CURRENCY, REGION]);
+    const worker = holdSession("child", "host-b", []);
+    mocks.own = own;
+    mocks.childHandles.set("child", worker);
+    render(<EpicSession>{scoped(EPIC, PARENT)}</EpicSession>);
+    press("Next request");
+    setRequests(own, [REGION]);
+    const request = permissionRequest("child-late-request", {});
+    setRequests(worker, [request]);
+
+    expect(screen.getByTestId("child-request-slot")).toBeDefined();
+    expect(
+      screen
+        .getByTestId("child-request-slot")
+        .querySelector('[data-block-id="block-child-late-request"]'),
+    ).not.toBeNull();
+  });
+
+  it("leaves the answer in place when the phone sheet was already open", () => {
+    mocks.phone = true;
+    renderOwn(QUESTIONS.slice(0, 3));
+    press("Next request");
+    press("Next request");
+    fireEvent.click(screen.getByTestId("open-requests-chip"));
+    answerHere(REGION);
+    acceptAnswer(REGION);
+    seat([CURRENCY, ACCOUNT]);
+    wait(1_200);
+
+    expect(screen.getByTestId("open-requests-sheet")).toBeDefined();
+    expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
+      blockId: REGION.blockId,
+    });
+  });
+
   it("stays put when another dock list opens and remains put after it closes", () => {
     renderOwn(QUESTIONS.slice(0, 3));
     press("Next request");
@@ -532,21 +847,172 @@ describe("stepping through open requests", () => {
     });
   });
 
+  it("keeps the answer in place when the phone sheet opens before it settles", () => {
+    mocks.phone = true;
+    renderOwn(QUESTIONS.slice(0, 3));
+    press("Next request");
+    answerHere(CURRENCY);
+    fireEvent.click(screen.getByTestId("open-requests-chip"));
+    acceptAnswer(CURRENCY);
+    seat([REGION, ACCOUNT]);
+    wait(1_200);
+
+    expect(screen.getByTestId("open-requests-sheet")).toBeDefined();
+    expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
+      blockId: CURRENCY.blockId,
+    });
+    expect(words()).toBe("2 need you");
+  });
+
+  it("keeps the answer in place when the phone sheet opens during its pause", () => {
+    mocks.phone = true;
+    renderOwn(QUESTIONS.slice(0, 3));
+    press("Next request");
+    answerAndSettle(CURRENCY);
+    fireEvent.click(screen.getByTestId("open-requests-chip"));
+    wait(1_200);
+
+    expect(screen.getByTestId("open-requests-sheet")).toBeDefined();
+    expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
+      blockId: CURRENCY.blockId,
+    });
+  });
+
+  it("keeps the answer in place when the phone sheet opens and closes before settlement", () => {
+    mocks.phone = true;
+    renderOwn(QUESTIONS.slice(0, 3));
+    press("Next request");
+    answerHere(CURRENCY);
+    fireEvent.click(screen.getByTestId("open-requests-chip"));
+    fireEvent.keyDown(screen.getByTestId("open-requests-sheet"), {
+      key: "Escape",
+    });
+    acceptAnswer(CURRENCY);
+    seat([REGION, ACCOUNT]);
+    wait(1_200);
+
+    expect(screen.queryByTestId("open-requests-sheet")).toBeNull();
+    expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
+      blockId: CURRENCY.blockId,
+    });
+  });
+
+  it("keeps the answer in place when a dock list opens before settlement", () => {
+    renderOwn(QUESTIONS.slice(0, 3));
+    press("Next request");
+    answerHere(CURRENCY);
+    fireEvent.click(chip());
+    acceptAnswer(CURRENCY);
+    seat([REGION, ACCOUNT]);
+    wait(1_200);
+
+    expect(screen.getByTestId("open-requests-list")).toBeDefined();
+    expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
+      blockId: CURRENCY.blockId,
+    });
+  });
+
+  it("keeps the answer in place when a dock list opens and closes before settlement", () => {
+    renderOwn(QUESTIONS.slice(0, 3));
+    press("Next request");
+    answerHere(CURRENCY);
+    fireEvent.click(chip());
+    fireEvent.click(chip());
+    acceptAnswer(CURRENCY);
+    seat([REGION, ACCOUNT]);
+    wait(1_200);
+
+    expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
+      blockId: CURRENCY.blockId,
+    });
+    expect(words()).toBe("2 need you");
+  });
+
+  it("stays after a wheel while the answer is waiting to settle", () => {
+    renderOwn(QUESTIONS.slice(0, 3));
+    press("Next request");
+    const pane = placeCurrentCardInView(CURRENCY.blockId);
+    answerHere(CURRENCY);
+    fireEvent.wheel(pane);
+    readerMoved();
+    expect(words()).toBe("1 of 3");
+    acceptAnswer(CURRENCY);
+    seat([REGION, ACCOUNT]);
+    wait(1_200);
+
+    expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
+      blockId: CURRENCY.blockId,
+    });
+    expect(words()).toBe("2 need you");
+  });
+
+  it("stays after a press elsewhere while the answer is waiting to settle", () => {
+    renderOwn(QUESTIONS.slice(0, 3));
+    press("Next request");
+    answerHere(CURRENCY);
+    fireEvent.pointerDown(document.body);
+    acceptAnswer(CURRENCY);
+    seat([REGION, ACCOUNT]);
+    wait(1_200);
+
+    expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
+      blockId: CURRENCY.blockId,
+    });
+  });
+
+  it("stays after a key press while the answer is waiting to settle", () => {
+    renderOwn(QUESTIONS.slice(0, 3));
+    press("Next request");
+    answerHere(CURRENCY);
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    acceptAnswer(CURRENCY);
+    seat([REGION, ACCOUNT]);
+    wait(1_200);
+
+    expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
+      blockId: CURRENCY.blockId,
+    });
+  });
+
+  it("continues after a held key repeats while the answer is waiting to settle", () => {
+    renderOwn(QUESTIONS.slice(0, 3));
+    press("Next request");
+    answerHere(CURRENCY);
+    fireEvent.keyDown(window, { key: "ArrowDown", repeat: true });
+    acceptAnswer(CURRENCY);
+    seat([REGION, ACCOUNT]);
+    wait(1_200);
+
+    expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
+      blockId: REGION.blockId,
+    });
+  });
+
+  it("stays after the transcript reports a reader move while the answer is waiting to settle", () => {
+    renderOwn(QUESTIONS.slice(0, 3));
+    press("Next request");
+    placeCurrentCardInView(CURRENCY.blockId);
+    answerHere(CURRENCY);
+    readerMoved();
+    expect(words()).toBe("1 of 3");
+    acceptAnswer(CURRENCY);
+    seat([REGION, ACCOUNT]);
+    wait(1_200);
+
+    expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
+      blockId: CURRENCY.blockId,
+    });
+  });
+
   it("stops when a person scrolls after answering, with the answered card still in view", () => {
     renderOwn(QUESTIONS.slice(0, 3));
     press("Next request");
     press("Answer currency");
-    const pane = document.querySelector<HTMLElement>("[data-chat-pane]");
-    if (pane === null) throw new Error("chat pane is missing");
-    const overlay = pane.querySelector<HTMLElement>(
-      "[data-chat-lower-surfaces-overlay]",
-    );
-    if (overlay === null) throw new Error("lower surfaces are missing");
-    pane.getBoundingClientRect = () => rect(0, 600);
-    overlay.getBoundingClientRect = () => rect(500, 600);
-    block(CURRENCY.blockId).getBoundingClientRect = () => rect(100, 300);
+    const pane = placeCurrentCardInView(CURRENCY.blockId);
 
     fireEvent.wheel(pane);
+    readerMoved();
+    expect(words()).toBe("1 of 3");
     fireEvent.scroll(pane);
     wait(1_200);
 
@@ -593,37 +1059,53 @@ describe("stepping through open requests", () => {
   });
 
   it("keeps a worker's answered card for 1200 ms, then steps to the next request", () => {
-    warmTree();
+    warmTreeWithWorkers();
     seedRows([
       requestRow({
-        chatId: "child",
+        chatId: "worker-a",
+        requestKind: "permission",
+        epicId: EPIC,
+        resolvedAt: null,
+      }),
+      requestRow({
+        chatId: "worker-b",
         requestKind: "permission",
         epicId: EPIC,
         resolvedAt: null,
       }),
     ]);
-    holdSession(PARENT, "host-a", [CURRENCY]);
-    const child = holdSession("child", "host-b", [
-      permissionRequest("child-permission", {}),
-    ]);
+    holdSession(PARENT, "host-a", []);
+    const firstRequest = permissionRequest("worker-a-permission", {});
+    const secondRequest = permissionRequest("worker-b-permission", {});
+    const firstWorker = holdSession("worker-a", "host-a", [firstRequest]);
+    const secondWorker = holdSession("worker-b", "host-b", [secondRequest]);
+    mocks.childHandles.set("worker-a", firstWorker);
+    mocks.childHandles.set("worker-b", secondWorker);
     render(<EpicSession>{scoped(EPIC, PARENT)}</EpicSession>);
     press("Next request");
     press("Next request");
-    expect(
-      block("block-child-permission").getAttribute("data-current-request"),
-    ).toBe("");
+    const currentBlock = document
+      .querySelector("[data-current-request]")
+      ?.closest<HTMLElement>("[data-block-id]")
+      ?.getAttribute("data-block-id");
+    expect(currentBlock).toBe("block-worker-a-permission");
     fireEvent.click(screen.getByRole("button", { name: "Allow once" }));
-    setRequests(child, []);
+    acceptLastAction(firstWorker);
+    setRequests(firstWorker, []);
 
     expect(screen.getByTestId("child-request-slot")).toBeDefined();
     expect(
-      block("block-child-permission").getAttribute("data-current-request"),
+      block("block-worker-a-permission").getAttribute("data-current-request"),
     ).toBe("");
     wait(1_199);
     expect(screen.getByTestId("child-request-slot")).toBeDefined();
     wait(1);
-    expect(screen.queryByTestId("child-request-slot")).toBeNull();
-    expect(jumpedTo(PARENT)).toMatchObject({ blockId: CURRENCY.blockId });
+    expect(
+      document
+        .querySelector("[data-current-request]")
+        ?.closest<HTMLElement>("[data-block-id]")
+        ?.getAttribute("data-block-id"),
+    ).toBe("block-worker-b-permission");
   });
 
   it("keeps the standing worker's denial field when an earlier worker asks again", () => {
@@ -689,12 +1171,174 @@ describe("stepping through open requests", () => {
     );
 
     view.unmount();
-    seat([CURRENCY, REGION]);
+    session.handle.dispose();
+    session = openRequestSession(true);
+    mocks.own = session.handle;
+    seat([REGION, ACCOUNT]);
     render(scoped(REQUEST_IDS.epicId, REQUEST_IDS.chatId));
     press("Next request");
-    fireEvent.click(screen.getByRole("button", { name: "Answer currency" }));
+    fireEvent.click(screen.getByRole("button", { name: "Answer region" }));
     wait(1_200);
-    expect(document.activeElement).toBe(document.body);
+    expect(jumpedTo(REQUEST_IDS.chatId)).toMatchObject({
+      blockId: ACCOUNT.blockId,
+    });
+    expect(document.activeElement).not.toBe(currentCard(ACCOUNT.blockId));
+  });
+
+  it("keeps message focus when the next card mounts after its focus wait", () => {
+    hiddenRequests.add(REGION.id);
+    const view = renderOwn([CURRENCY, REGION]);
+    press("Next request");
+    const answer = screen.getByRole("button", { name: "Answer currency" });
+    fireEvent.keyDown(answer, { key: "Enter" });
+    answerAndSettle(CURRENCY);
+    wait(1_200);
+    const message = screen.getByRole("textbox", { name: "Message" });
+    message.focus();
+    hiddenRequests.delete(REGION.id);
+    view.rerender(scoped(REQUEST_IDS.epicId, REQUEST_IDS.chatId));
+    wait(48);
+
+    expect(document.activeElement).toBe(message);
+  });
+
+  it("focuses the late next card when nothing else happens", () => {
+    hiddenRequests.add(REGION.id);
+    const view = renderOwn([CURRENCY, REGION]);
+    press("Next request");
+    answerByKeyboard(CURRENCY);
+    wait(1_200);
+    hiddenRequests.delete(REGION.id);
+    view.rerender(scoped(REQUEST_IDS.epicId, REQUEST_IDS.chatId));
+    wait(16);
+
+    expect(document.activeElement).toBe(currentCard(REGION.blockId));
+  });
+
+  it("does not focus the late card after a new landing", () => {
+    hiddenRequests.add(REGION.id);
+    const view = renderOwn([CURRENCY, REGION, ACCOUNT]);
+    press("Next request");
+    answerByKeyboard(CURRENCY);
+    wait(1_200);
+    press("Next request");
+    const focusBeforeLateMount = document.activeElement;
+    hiddenRequests.delete(REGION.id);
+    view.rerender(scoped(REQUEST_IDS.epicId, REQUEST_IDS.chatId));
+    wait(16);
+
+    expect(document.activeElement).toBe(focusBeforeLateMount);
+  });
+
+  it("does not focus the late card when a request list is open", () => {
+    hiddenRequests.add(REGION.id);
+    const view = renderOwn([CURRENCY, REGION]);
+    press("Next request");
+    answerByKeyboard(CURRENCY);
+    wait(1_200);
+    fireEvent.click(chip());
+    hiddenRequests.delete(REGION.id);
+    view.rerender(scoped(REQUEST_IDS.epicId, REQUEST_IDS.chatId));
+    wait(16);
+
+    expect(document.activeElement).not.toBe(currentCard(REGION.blockId));
+  });
+
+  it("does not focus the late card after Escape leaves the requests", () => {
+    hiddenRequests.add(REGION.id);
+    const view = renderOwn([CURRENCY, REGION]);
+    press("Next request");
+    answerByKeyboard(CURRENCY);
+    wait(1_200);
+    fireEvent.keyDown(screen.getByRole("button", { name: "Go to request" }), {
+      key: "Escape",
+    });
+    hiddenRequests.delete(REGION.id);
+    view.rerender(scoped(REQUEST_IDS.epicId, REQUEST_IDS.chatId));
+    wait(16);
+
+    expect(document.activeElement).not.toBe(currentCard(REGION.blockId));
+  });
+
+  it("keeps message focus when a keyboard-picked list row mounts late", () => {
+    hiddenRequests.add(REGION.id);
+    const view = renderOwn([CURRENCY, REGION]);
+    press("Next request");
+    fireEvent.click(chip());
+    const row = within(screen.getByTestId("open-requests-list")).getByRole(
+      "button",
+      { name: /Region/ },
+    );
+    fireEvent.click(row, { detail: 0 });
+    const message = screen.getByRole("textbox", { name: "Message" });
+    message.focus();
+    hiddenRequests.delete(REGION.id);
+    view.rerender(scoped(REQUEST_IDS.epicId, REQUEST_IDS.chatId));
+    wait(16);
+
+    expect(document.activeElement).toBe(message);
+  });
+
+  it("keeps message focus when Go to card is waiting for the late card", () => {
+    hiddenRequests.add(CURRENCY.id);
+    const view = renderOwn([CURRENCY, REGION]);
+    press("Next request");
+    fireEvent.click(screen.getByRole("button", { name: "Go to card" }));
+    const message = screen.getByRole("textbox", { name: "Message" });
+    message.focus();
+    hiddenRequests.delete(CURRENCY.id);
+    view.rerender(scoped(REQUEST_IDS.epicId, REQUEST_IDS.chatId));
+    wait(16);
+
+    expect(document.activeElement).toBe(message);
+  });
+
+  it("moves focus from a keyboard-picked phone sheet row to its card", () => {
+    mocks.phone = true;
+    renderOwn(QUESTIONS.slice(0, 3));
+    press("Next request");
+    fireEvent.click(screen.getByTestId("open-requests-chip"));
+    const sheet = screen.getByTestId("open-requests-sheet");
+    const row = within(sheet).getByRole("button", { name: /Region/ });
+    row.focus();
+    fireEvent.keyDown(row, { key: "Enter" });
+    fireEvent.click(row, { detail: 0 });
+
+    expect(screen.queryByTestId("open-requests-sheet")).toBeNull();
+    wait(0);
+    expect(document.activeElement).toBe(currentCard(REGION.blockId));
+  });
+
+  it("opens the phone sheet scrolled to the current row", () => {
+    mocks.phone = true;
+    renderOwn(QUESTIONS.slice(0, 3));
+    press("Next request");
+    press("Next request");
+    const geometry = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement) {
+        if (
+          this.querySelector('[aria-current="true"]') !== null &&
+          this.closest('[data-testid="open-requests-sheet"]') !== null
+        )
+          return rect(0, 100);
+        if (this.getAttribute("data-request-row") !== null)
+          return rect(120, 150);
+        return rect(0, 0);
+      });
+    try {
+      fireEvent.click(screen.getByTestId("open-requests-chip"));
+      const row = within(screen.getByTestId("open-requests-sheet")).getByRole(
+        "button",
+        { name: /Region/ },
+      );
+      const list = row.parentElement?.parentElement;
+      if (!(list instanceof HTMLElement))
+        throw new Error("phone request list is missing");
+      expect(list.scrollTop).toBeGreaterThan(0);
+    } finally {
+      geometry.mockRestore();
+    }
   });
 
   it("does not jump after answering a request that was never stepped to", () => {
@@ -785,7 +1429,9 @@ describe("stepping through open requests", () => {
     overlay.getBoundingClientRect = () => rect(500, 600);
     block(CURRENCY.blockId).getBoundingClientRect = () => rect(470, 760);
     fireEvent.wheel(pane);
+    readerMoved();
     fireEvent.scroll(pane);
+    readerMoved();
     expect(words()).toBe("3 need you");
   });
 
@@ -802,7 +1448,9 @@ describe("stepping through open requests", () => {
     overlay.getBoundingClientRect = () => rect(500, 600);
     block(CURRENCY.blockId).getBoundingClientRect = () => rect(440, 730);
     fireEvent.wheel(pane);
+    readerMoved();
     fireEvent.scroll(pane);
+    readerMoved();
     expect(words()).toBe("1 of 3");
   });
 
@@ -820,7 +1468,9 @@ describe("stepping through open requests", () => {
     const current = block(CURRENCY.blockId);
     current.getBoundingClientRect = () => rect(440, 730);
     fireEvent.wheel(pane);
+    readerMoved();
     fireEvent.scroll(pane);
+    readerMoved();
     expect(words()).toBe("1 of 3");
 
     current.getBoundingClientRect = () => rect(470, 760);

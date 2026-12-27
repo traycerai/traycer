@@ -16,6 +16,11 @@ declare global {
       askFromWorker: (chatId: string, requestId: string) => void;
       reply: (text: string) => void;
       settleElsewhere: (requestId: string) => void;
+      settleSent: () => void;
+    };
+    __needYouHistory: {
+      values: string[];
+      observer: MutationObserver;
     };
   }
 }
@@ -24,10 +29,41 @@ const CHIP = '[data-testid="chat-dock-requests-chip"]';
 const PANE = "[data-chat-pane]";
 const LIST = '[data-testid="open-requests-list"]';
 const CURRENT = "[data-current-request]";
+const LINE_CHIP = '[data-testid="open-requests-chip"]:visible';
+const SHEET = '[data-testid="open-requests-sheet"]';
+const SHEET_ROW = `${SHEET} [data-request-row]`;
 
-async function openWindow(page: Page, count: 1 | 5 | 23): Promise<void> {
-  await page.goto(`${fixture("need-you-window")}?open=${String(count)}`);
+async function openWindow(
+  page: Page,
+  count: 1 | 5 | 23,
+  answers: "held" | "timed",
+): Promise<void> {
+  await page.goto(
+    `${fixture("need-you-window")}?open=${String(count)}&answers=${answers}`,
+  );
   await expect(page.locator(CHIP)).toBeVisible();
+  await expect(page.locator(PANE)).toBeVisible();
+  await nextFrames(page, 3);
+}
+
+async function openWindowWithPhoneKeyboard(page: Page): Promise<void> {
+  await page.setViewportSize({ width: 700, height: 360 });
+  await page.addInitScript(() => {
+    const viewport = Object.assign(new EventTarget(), {
+      height: 200,
+      width: 700,
+      scale: 1,
+      offsetTop: 0,
+      offsetLeft: 0,
+      pageTop: 0,
+      pageLeft: 0,
+    });
+    Object.defineProperty(window, "visualViewport", {
+      value: viewport,
+      configurable: true,
+    });
+  });
+  await page.goto(`${fixture("need-you-window")}?open=5&answers=held`);
   await expect(page.locator(PANE)).toBeVisible();
   await nextFrames(page, 3);
 }
@@ -46,23 +82,68 @@ async function next(page: Page): Promise<void> {
   expect(inChat).toBe(true);
 }
 
-async function waitForElapsed(page: Page, milliseconds: number): Promise<void> {
-  const started = await page.evaluate(() => performance.now());
-  await page.waitForFunction(
-    ({ at, elapsed }) => performance.now() - at >= elapsed,
-    { at: started, elapsed: milliseconds },
-  );
-}
-
-async function waitPastAnswerDelay(page: Page): Promise<void> {
-  await waitForElapsed(page, 1_250);
-}
-
 async function wheelConversation(page: Page, deltaY: number): Promise<void> {
   const pane = await page.locator(PANE).boundingBox();
   if (pane === null) throw new Error("chat pane has no box");
   await page.mouse.move(pane.x + pane.width / 2, pane.y + 100);
   await page.mouse.wheel(0, deltaY);
+}
+
+async function observeCurrent(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const current = (): string =>
+      document
+        .querySelector("[data-current-request]")
+        ?.getAttribute("data-block-id") ?? "none";
+    const values = [current()];
+    const observer = new MutationObserver(() => values.push(current()));
+    observer.observe(document.body, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ["data-current-request"],
+    });
+    Reflect.set(window, "__needYouHistory", { values, observer });
+  });
+}
+
+async function expectAnswerEnded(page: Page, count: string): Promise<void> {
+  await expect(page.locator(CHIP).locator("[data-segment-words]")).toHaveText(
+    count,
+  );
+  await expect(page.locator(CURRENT)).toHaveCount(0);
+}
+
+async function expectOnlyCurrentRequest(
+  page: Page,
+  requestId: string,
+): Promise<void> {
+  const values = await page.evaluate(() => {
+    window.__needYouHistory.observer.disconnect();
+    return window.__needYouHistory.values;
+  });
+  expect(values.at(-1)).toBe("none");
+  expect(values.every((id) => id === requestId || id === "none")).toBe(true);
+}
+
+async function outsideArrowHitPoint(
+  arrow: Locator,
+): Promise<readonly [number, number]> {
+  const point = await arrow.evaluate((node) => {
+    const box = node.getBoundingClientRect();
+    const x = box.left + box.width / 2;
+    for (let distance = 1; distance <= 44; distance += 1) {
+      for (const y of [box.top - distance, box.bottom + distance]) {
+        const hit = document.elementFromPoint(x, y);
+        if (hit === node || (hit !== null && node.contains(hit))) {
+          return [x, y] as const;
+        }
+      }
+    }
+    return null;
+  });
+  if (point === null) throw new Error("arrow has no outside touch target");
+  return point;
 }
 
 async function answerQuestion(page: Page, question: number): Promise<void> {
@@ -109,7 +190,7 @@ async function expectDenialProbeToStay(probe: DenialProbe): Promise<void> {
 }
 
 async function checkReplyStreaming(page: Page, other: boolean): Promise<void> {
-  await openWindow(page, 5);
+  await openWindow(page, 5, "timed");
   for (let index = 1; index <= 4; index += 1) await next(page);
   const chip = page.locator(CHIP);
   const card = page.locator('[data-block-id="block-question-4"]');
@@ -129,7 +210,17 @@ async function checkReplyStreaming(page: Page, other: boolean): Promise<void> {
       `A new note arrived while question four was current. ${String(reply)} ` +
         "The project remains on track and the next check is already underway.",
     );
-    await expect(card).toBeInViewport();
+    const geometry = await card.evaluate((node) => {
+      const overlay = document
+        .querySelector("[data-chat-lower-surfaces-overlay]")
+        ?.getBoundingClientRect();
+      if (overlay === undefined) throw new Error("composer overlay is missing");
+      return {
+        cardBottom: node.getBoundingClientRect().bottom,
+        overlayTop: overlay.top,
+      };
+    });
+    expect(geometry.cardBottom).toBeLessThanOrEqual(geometry.overlayTop);
     await expect(chip.locator("[data-segment-words]")).toHaveText("4 of 5");
   }
 
@@ -149,7 +240,7 @@ test.describe("open request stepping on desktop", () => {
   test("steps through five requests, shows each answer before going on, and opens the current row from the words", async ({
     page,
   }) => {
-    await openWindow(page, 5);
+    await openWindow(page, 5, "held");
     const chip = page.locator(CHIP);
     for (let index = 1; index <= 5; index += 1) {
       await next(page);
@@ -161,23 +252,20 @@ test.describe("open request stepping on desktop", () => {
     const worker = page.locator('[data-block-id="block-worker-restore"]');
     await expect(worker).toHaveAttribute("data-current-request", "");
     await worker.getByRole("button", { name: "Allow once" }).click();
+    await page.evaluate(() => window.__needYou.settleSent());
     await expect(worker).toHaveAttribute("data-current-request", "");
     await expect(worker).toContainText("Allowed once");
-    await waitForElapsed(page, 3_000);
-    await expect(page.locator(CURRENT)).toHaveCount(0);
-    await expect(chip.locator("[data-segment-words]")).toHaveText("4 need you");
+    await expectAnswerEnded(page, "4 need you");
 
     await next(page);
     await answerQuestion(page, 1);
+    await page.evaluate(() => window.__needYou.settleSent());
     await expect(
       page.locator('[data-block-id="block-question-1"][data-current-request]'),
     ).toHaveCount(1);
     await expect(page.locator(CURRENT)).toHaveAttribute(
       "data-block-id",
       "block-question-2",
-      {
-        timeout: 2_500,
-      },
     );
 
     await page.locator(CHIP).click();
@@ -196,65 +284,166 @@ test.describe("open request stepping on desktop", () => {
   test("does not go on while the person types after an answer", async ({
     page,
   }) => {
-    await openWindow(page, 5);
+    await openWindow(page, 5, "held");
     await next(page);
     const message = page
       .locator('[data-composer-shell] [contenteditable="true"]')
       .first();
+    await observeCurrent(page);
     await answerQuestion(page, 1);
     await message.focus();
-    await waitPastAnswerDelay(page);
-    await expect(page.locator(CURRENT)).toHaveCount(0);
-    await expect(page.locator(CHIP).locator("[data-segment-words]")).toHaveText(
-      "4 need you",
-    );
+    await page.evaluate(() => window.__needYou.settleSent());
+    await expectAnswerEnded(page, "4 need you");
+    await expectOnlyCurrentRequest(page, "block-question-1");
   });
 
   test("does not go on while the list is open after an answer", async ({
     page,
   }) => {
-    await openWindow(page, 5);
+    await openWindow(page, 5, "held");
     await next(page);
     await next(page);
+    await observeCurrent(page);
     await answerQuestion(page, 2);
     await page.locator(CHIP).click();
-    await waitPastAnswerDelay(page);
+    await page.evaluate(() => window.__needYou.settleSent());
     await expect(page.locator(LIST)).toBeVisible();
-    await expect(page.locator(CURRENT)).toHaveCount(0);
-    await expect(page.locator(CHIP).locator("[data-segment-words]")).toHaveText(
-      "4 need you",
-    );
+    await expectAnswerEnded(page, "4 need you");
+    await expectOnlyCurrentRequest(page, "block-question-2");
+  });
+
+  test.describe("phone sheet with keyboard", () => {
+    test.use({
+      viewport: { width: 700, height: 360 },
+      deviceScaleFactor: 1,
+      isMobile: true,
+      hasTouch: true,
+    });
+
+    test("keeps the phone sheet open when an answer settles while the message box is focused", async ({
+      page,
+    }) => {
+      await openWindowWithPhoneKeyboard(page);
+      const message = page
+        .locator('[data-composer-shell] [contenteditable="true"]')
+        .first();
+      await message.tap();
+      await expect(page.locator(LINE_CHIP)).toBeVisible();
+      await page.locator('[aria-label="Next request"]:visible').click();
+      await expect(page.locator(CURRENT)).toHaveAttribute(
+        "data-block-id",
+        "block-question-1",
+      );
+      await message.tap();
+      await expect(page.locator(LINE_CHIP)).toBeVisible();
+      await observeCurrent(page);
+
+      const firstQuestion = page.locator('[data-block-id="block-question-1"]');
+      await firstQuestion
+        .locator("button[aria-label]")
+        .first()
+        .evaluate((button) => (button as HTMLElement).click());
+      const send = firstQuestion.getByRole("button", { name: "Send answer" });
+      await expect(send).toBeVisible();
+      await send.evaluate((button) => (button as HTMLElement).click());
+      await expect(message).toBeFocused();
+
+      await page.locator(LINE_CHIP).tap();
+      await expect(page.locator(SHEET)).toBeVisible();
+      await page.locator(SHEET_ROW).nth(1).focus();
+      await page.evaluate(() => window.__needYou.settleSent());
+      await expect(page.locator(SHEET)).toBeVisible();
+      await expectAnswerEnded(page, "4 need you");
+      await expectOnlyCurrentRequest(page, "block-question-1");
+    });
+
+    test("the phone sheet picks and marks a row, then hands it to the list when the keyboard goes", async ({
+      page,
+    }) => {
+      await openWindowWithPhoneKeyboard(page);
+      const message = page
+        .locator('[data-composer-shell] [contenteditable="true"]')
+        .first();
+      await message.tap();
+      await expect(page.locator(LINE_CHIP)).toBeVisible();
+      await page.locator(LINE_CHIP).tap();
+      await expect(page.locator(SHEET)).toBeVisible();
+
+      const row = page.locator(SHEET_ROW).nth(2);
+      await row.focus();
+      await page.keyboard.press("Enter");
+      await expect(page.locator(SHEET)).toHaveCount(0);
+      await expect(page.locator(CURRENT)).toHaveAttribute(
+        "data-block-id",
+        "block-question-3",
+      );
+
+      await message.tap();
+      await expect(page.locator(LINE_CHIP)).toBeVisible();
+      await page.locator(LINE_CHIP).tap();
+      await expect(page.locator(SHEET)).toBeVisible();
+      await expect(
+        page.locator(`${SHEET_ROW}[aria-current="true"]`),
+      ).toHaveAttribute("data-request-row", "question-3");
+
+      await page.evaluate(() => {
+        const focused = document.activeElement;
+        if (focused instanceof HTMLElement) focused.blur();
+        const viewport = window.visualViewport;
+        if (viewport === null) throw new Error("visual viewport is missing");
+        Object.assign(viewport, { height: window.innerHeight });
+        viewport.dispatchEvent(new Event("resize"));
+      });
+      await expect(page.locator(SHEET)).toHaveCount(0);
+      await expect(page.locator(LIST)).toBeVisible();
+      await expect(
+        page.locator(`${LIST} [data-request-row][aria-current="true"]`),
+      ).toHaveAttribute("data-request-row", "question-3");
+    });
   });
 
   test("a small real scroll after an answer stops the automatic jump", async ({
     page,
   }) => {
-    await openWindow(page, 5);
+    await openWindow(page, 5, "held");
     await next(page);
+    await observeCurrent(page);
+    const card = page.locator('[data-block-id="block-question-1"]');
+    const beforeWheel = await card.evaluate(
+      (node) => node.getBoundingClientRect().top,
+    );
     await answerQuestion(page, 1);
     await wheelConversation(page, 40);
-    await waitPastAnswerDelay(page);
-    await expect(page.locator(CURRENT)).toHaveCount(0);
-    await expect(page.locator(CHIP).locator("[data-segment-words]")).toHaveText(
-      "4 need you",
+    await expect
+      .poll(() => card.evaluate((node) => node.getBoundingClientRect().top))
+      .not.toBe(beforeWheel);
+    const afterWheel = await card.evaluate(
+      (node) => node.getBoundingClientRect().top,
     );
+    await page.evaluate(() => window.__needYou.settleSent());
+    await expectAnswerEnded(page, "4 need you");
+    const afterPause = await card.evaluate(
+      (node) => node.getBoundingClientRect().top,
+    );
+    expect(afterPause).toBe(afterWheel);
+    await expectOnlyCurrentRequest(page, "block-question-1");
   });
 
   test("does not go on after somebody else answers the current request", async ({
     page,
   }) => {
-    await openWindow(page, 5);
+    await openWindow(page, 5, "timed");
     await next(page);
+    await observeCurrent(page);
     await page.evaluate(() => window.__needYou.settleElsewhere("question-1"));
     await expect(page.locator(CHIP).locator("[data-segment-words]")).toHaveText(
       "4 need you",
     );
-    await waitPastAnswerDelay(page);
-    await expect(page.locator(CURRENT)).toHaveCount(0);
+    await expectOnlyCurrentRequest(page, "block-question-1");
   });
 
   test("Escape returns to the count", async ({ page }) => {
-    await openWindow(page, 5);
+    await openWindow(page, 5, "timed");
     await next(page);
     await page.keyboard.press("Escape");
     await expect(page.locator(CHIP).locator("[data-segment-words]")).toHaveText(
@@ -266,7 +455,7 @@ test.describe("open request stepping on desktop", () => {
   test("scrolling the current card out of view returns to the count", async ({
     page,
   }) => {
-    await openWindow(page, 5);
+    await openWindow(page, 5, "timed");
     await next(page);
     const card = page.locator('[data-block-id="block-question-1"]');
     for (let turn = 0; turn < 16; turn += 1) {
@@ -285,7 +474,7 @@ test.describe("open request stepping on desktop", () => {
   });
 
   test("sending a normal message returns to the count", async ({ page }) => {
-    await openWindow(page, 5);
+    await openWindow(page, 5, "timed");
     await next(page);
     const message = page
       .locator('[data-composer-shell] [contenteditable="true"]')
@@ -308,7 +497,7 @@ test.describe("open request stepping on desktop", () => {
   test("a jump to the newest reply clears the current request and follows later replies", async ({
     page,
   }) => {
-    await openWindow(page, 5);
+    await openWindow(page, 5, "timed");
     for (let index = 1; index <= 4; index += 1) await next(page);
     for (let reply = 0; reply < 9; reply += 1) {
       await page.evaluate(
@@ -337,10 +526,29 @@ test.describe("open request stepping on desktop", () => {
     await expect(message).toBeInViewport();
   });
 
+  test("the newest reply arrow clears a worker request while its card is still in view", async ({
+    page,
+  }) => {
+    await openWindow(page, 5, "timed");
+    for (let index = 1; index <= 5; index += 1) await next(page);
+    const worker = page.locator('[data-block-id="block-worker-restore"]');
+    await expect(worker).toBeInViewport();
+    await page.evaluate(() =>
+      window.__needYou.reply("The worker's short update arrived."),
+    );
+    const endArrow = page.getByTestId("scroll-to-end-pill-arrow");
+    await expect(endArrow).toBeVisible();
+    await endArrow.click();
+    await expect(page.locator(CURRENT)).toHaveCount(0);
+    await expect(page.locator(CHIP).locator("[data-segment-words]")).toHaveText(
+      "5 need you",
+    );
+  });
+
   test("a worker card at rest stays in place when an earlier worker asks again", async ({
     page,
   }) => {
-    await openWindow(page, 23);
+    await openWindow(page, 23, "timed");
     await page.evaluate(() =>
       window.__needYou.settleElsewhere("worker-restore"),
     );
@@ -349,7 +557,7 @@ test.describe("open request stepping on desktop", () => {
     );
     const probe = await beginWorkerDenial(page, "block-worker-pictures");
     await page.evaluate(() =>
-      window.__needYou.askFromWorker("test-runner", "worker-late"),
+      window.__needYou.askFromWorker("test-runner", "worker-earlier"),
     );
     await expect(page.locator(CHIP).locator("[data-segment-words]")).toHaveText(
       "23 need you",
@@ -360,16 +568,16 @@ test.describe("open request stepping on desktop", () => {
   test("a worker card being answered stays in place when another worker asks", async ({
     page,
   }) => {
-    await openWindow(page, 5);
-    for (let index = 1; index <= 5; index += 1) await next(page);
-    const probe = await beginWorkerDenial(page, "block-worker-restore");
+    await openWindow(page, 23, "timed");
+    for (let index = 1; index <= 23; index += 1) await next(page);
+    const probe = await beginWorkerDenial(page, "block-worker-preview");
     await page.evaluate(() =>
       window.__needYou.reply(
         "The bot has another update while the worker request is open.",
       ),
     );
     await page.evaluate(() =>
-      window.__needYou.askFromWorker("test-runner", "worker-late"),
+      window.__needYou.askFromWorker("test-runner", "worker-earlier"),
     );
     await expectDenialProbeToStay(probe);
   });
@@ -386,7 +594,7 @@ test.describe("open request stepping on a phone", () => {
   test("steps to the worker, keeps phone arrow hit targets clear of the message box, and a chat tap resets", async ({
     page,
   }) => {
-    await openWindow(page, 5);
+    await openWindow(page, 5, "timed");
     for (let index = 1; index <= 5; index += 1) await next(page);
     const arrows = page.locator(
       '[aria-label="Previous request"], [aria-label="Next request"]',
@@ -443,13 +651,64 @@ test.describe("open request stepping on a phone", () => {
   test("a worker denial field stays focused when an earlier worker asks on phone", async ({
     page,
   }) => {
-    await openWindow(page, 5);
-    for (let index = 1; index <= 5; index += 1) await next(page);
-    const probe = await beginWorkerDenial(page, "block-worker-restore");
+    await openWindow(page, 23, "timed");
+    for (let index = 1; index <= 23; index += 1) await next(page);
+    const probe = await beginWorkerDenial(page, "block-worker-preview");
     await page.evaluate(() =>
-      window.__needYou.askFromWorker("test-runner", "worker-late"),
+      window.__needYou.askFromWorker("test-runner", "worker-earlier"),
     );
     await expectDenialProbeToStay(probe);
+  });
+
+  test("sideways phone arrows respond at the edge of their 44 px target", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 700, height: 360 });
+    await openWindow(page, 5, "timed");
+    for (let index = 1; index <= 3; index += 1) {
+      await page.getByRole("button", { name: "Next request" }).click();
+      await expect(page.locator(CURRENT)).toHaveCount(1);
+    }
+    const previous = page.getByRole("button", { name: "Previous request" });
+    const button = await previous.boundingBox();
+    if (button === null) throw new Error("previous arrow has no box");
+    const [x, y] = await outsideArrowHitPoint(previous);
+    expect(y).toBeLessThan(button.y);
+    await page.touchscreen.tap(x, y);
+    await expect(page.locator(CHIP).locator("[data-segment-words]")).toHaveText(
+      "2 of 5",
+    );
+  });
+
+  test("upright phone arrows respond above the drawn button inside the touch target", async ({
+    page,
+  }) => {
+    await openWindow(page, 5, "timed");
+    await next(page);
+    const nextArrow = page.getByRole("button", { name: "Next request" });
+    const [x, y] = await outsideArrowHitPoint(nextArrow);
+    await page.mouse.click(x, y);
+    await expect(page.locator(CHIP).locator("[data-segment-words]")).toHaveText(
+      "2 of 5",
+    );
+  });
+
+  test("Page Down scrolling the current card out of view returns to the count", async ({
+    page,
+  }) => {
+    await openWindow(page, 5, "timed");
+    await next(page);
+    for (
+      let turn = 0;
+      turn < 8 && (await page.locator(CURRENT).count()) > 0;
+      turn += 1
+    ) {
+      await page.keyboard.press("PageDown");
+    }
+    await expect(page.locator(CURRENT)).toHaveCount(0);
+    await expect(page.locator(CHIP).locator("[data-segment-words]")).toHaveText(
+      "5 need you",
+    );
   });
 });
 
@@ -457,7 +716,7 @@ test.describe("single and large request counts", () => {
   test.use({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
 
   test("one request steps and stops after its answer", async ({ page }) => {
-    await openWindow(page, 1);
+    await openWindow(page, 1, "timed");
     await page.getByRole("button", { name: "Go to request" }).click();
     await expect(page.locator(CURRENT)).toHaveAttribute(
       "data-block-id",
@@ -472,19 +731,25 @@ test.describe("single and large request counts", () => {
   test("twenty-three requests step to the end and stop without wrapping", async ({
     page,
   }) => {
-    await openWindow(page, 23);
+    await openWindow(page, 23, "held");
     for (let index = 1; index <= 23; index += 1) await next(page);
     await expect(page.locator(CURRENT)).toHaveAttribute(
       "data-block-id",
       "block-worker-preview",
     );
-    await page.getByRole("button", { name: "Next request" }).click();
-    await expect(page.locator(CURRENT)).toHaveAttribute(
-      "data-block-id",
-      "block-question-1",
-    );
-    await expect(page.locator(CHIP).locator("[data-segment-words]")).toHaveText(
-      "1 of 23",
-    );
+    await observeCurrent(page);
+    await page
+      .locator('[data-block-id="block-worker-preview"]')
+      .getByRole("button", { name: "Allow once" })
+      .click();
+    await page.evaluate(() => window.__needYou.settleSent());
+    await expectAnswerEnded(page, "22 need you");
+    const seen = await page.evaluate(() => {
+      window.__needYouHistory.observer.disconnect();
+      return window.__needYouHistory.values;
+    });
+    expect(
+      seen.every((id) => id === "block-worker-preview" || id === "none"),
+    ).toBe(true);
   });
 });

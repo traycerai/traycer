@@ -1,7 +1,11 @@
 import { act } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { vi } from "vitest";
-import type { ChatRequest } from "@traycer/protocol/host/agent/gui/subscribe";
+import type {
+  ChatRequest,
+  ChatSubscribeClientFrame,
+} from "@traycer/protocol/host/agent/gui/subscribe";
+import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
 import {
   __getOpenEpicRegistryForTests,
@@ -26,6 +30,21 @@ import {
 export const EPIC = "epic-kids";
 export const PARENT = "chat-parent";
 
+type DecisionFrame = Extract<
+  ChatSubscribeClientFrame,
+  { readonly kind: "requestAnswer" | "requestDecide" }
+>;
+
+interface HeldSessionActions {
+  callbacks: ChatStreamCallbacks | null;
+  lastAction: DecisionFrame | null;
+}
+
+const actionsByHandle = new WeakMap<
+  ChatSessionStoreHandle,
+  HeldSessionActions
+>();
+
 /** A live chat session in the registry, as an open tile holds it. */
 export function holdSession(
   chatId: string,
@@ -42,6 +61,7 @@ export function holdSessionOfTask(
   hostId: string,
   requests: ReadonlyArray<ChatRequest>,
 ): ChatSessionStoreHandle {
+  const actions: HeldSessionActions = { callbacks: null, lastAction: null };
   const handle = __getChatSessionRegistryForTests().acquire(
     { epicId: taskId, chatId, hostId, scopeKey: "child-request-support" },
     (epicId, id) =>
@@ -55,17 +75,27 @@ export function holdSessionOfTask(
         onProviderAuthError: null,
         wakeTransport: null,
         streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
-        streamClientFactory: () => ({
-          sendAction: () => undefined,
-          sameTurnSteeringProtocolSupported: () => true,
-          draftBlobBridgeSupported: () => true,
-          requestTranscriptRange: () => undefined,
-          requestResnapshot: () => undefined,
-          heldRecordsLine: () => null,
-          close: () => undefined,
-        }),
+        streamClientFactory: (_task, _chat, callbacks) => {
+          actions.callbacks = callbacks;
+          return {
+            sendAction: (frame) => {
+              if (
+                frame.kind === "requestAnswer" ||
+                frame.kind === "requestDecide"
+              )
+                actions.lastAction = frame;
+            },
+            sameTurnSteeringProtocolSupported: () => true,
+            draftBlobBridgeSupported: () => true,
+            requestTranscriptRange: () => undefined,
+            requestResnapshot: () => undefined,
+            heldRecordsLine: () => null,
+            close: () => undefined,
+          };
+        },
       }),
   );
+  actionsByHandle.set(handle, actions);
   const decideRequest = vi.fn(handle.store.getState().decideRequest);
   act(() => {
     handle.store.setState({
@@ -78,6 +108,34 @@ export function holdSessionOfTask(
     });
   });
   return handle;
+}
+
+export function acceptLastAction(handle: ChatSessionStoreHandle): void {
+  const actions = actionsByHandle.get(handle);
+  const action = actions?.lastAction;
+  const callbacks = actions?.callbacks;
+  if (
+    action === null ||
+    action === undefined ||
+    callbacks === null ||
+    callbacks === undefined
+  )
+    throw new Error("session has no action to accept");
+  act(() => {
+    callbacks.onActionAck({
+      kind: "actionAck",
+      hasBinaryPayload: false,
+      epicId: action.epicId,
+      chatId: action.chatId,
+      clientActionId: action.clientActionId,
+      action: action.kind,
+      status: "accepted",
+      reason: null,
+      code: null,
+      backgroundStopTaskIds: [],
+      token: null,
+    });
+  });
 }
 
 export function setRequests(

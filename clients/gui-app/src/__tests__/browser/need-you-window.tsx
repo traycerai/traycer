@@ -330,7 +330,18 @@ function settle(input: {
   callbacks.onRequestFrame({ kind: "requestClosed", ...ids, requestId });
 }
 
+const HOST_ANSWERS_MS = 250;
+const heldAnswers: Array<() => void> = [];
+
+function deliverAnswer(settle: () => void): void {
+  if (PARAMS.get("answers") === "held") heldAnswers.push(settle);
+  else setTimeout(settle, HOST_ANSWERS_MS);
+}
+
 Reflect.set(window, "__needYou", {
+  settleSent: (): void => {
+    for (const settle of heldAnswers.splice(0)) settle();
+  },
   reply: (text: string): void => {
     const callbacks = callbacksByChat.get(BOT_ID);
     if (callbacks === undefined) throw new Error("the bot's chat is not open");
@@ -368,8 +379,6 @@ Reflect.set(window, "__needYou", {
   },
 });
 
-const HOST_ANSWERS_MS = 250;
-
 __setChatStreamClientFactoryForTests((_epicId, chatId, callbacks) => {
   callbacksByChat.set(chatId, callbacks);
   setTimeout(() => {
@@ -379,7 +388,7 @@ __setChatStreamClientFactoryForTests((_epicId, chatId, callbacks) => {
   return {
     sendAction: (frame) => {
       if (frame.kind === "requestAnswer") {
-        setTimeout(() => {
+        deliverAnswer(() => {
           accept({
             chatId,
             callbacks,
@@ -392,10 +401,10 @@ __setChatStreamClientFactoryForTests((_epicId, chatId, callbacks) => {
               answers: frame.answers ?? [],
             }),
           });
-        }, HOST_ANSWERS_MS);
+        });
       }
       if (frame.kind === "requestDecide") {
-        setTimeout(() => {
+        deliverAnswer(() => {
           accept({
             chatId,
             callbacks,
@@ -408,7 +417,7 @@ __setChatStreamClientFactoryForTests((_epicId, chatId, callbacks) => {
               note: frame.note,
             }),
           });
-        }, HOST_ANSWERS_MS);
+        });
       }
     },
     sameTurnSteeringProtocolSupported: () => true,

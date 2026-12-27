@@ -509,13 +509,16 @@ describe("OpenRequestsReader", () => {
       seatRequests(session, OWNER_ACCESS, [OTHER_WITH_PICK, NO_PICK]);
     });
 
+    fireEvent.click(screen.getByTestId("chat-dock-requests-chip"));
+    const liveList = screen.getByTestId("open-requests-list");
+
     expect(
-      within(list)
+      within(liveList)
         .getByRole("button", { name: /Region/ })
         .getAttribute("aria-current"),
     ).toBe("true");
     expect(
-      within(list)
+      within(liveList)
         .getByRole("button", { name: /Account/ })
         .getAttribute("aria-current"),
     ).toBeNull();
