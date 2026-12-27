@@ -12702,8 +12702,15 @@ function buildChatSessionStore(
       // seated here cannot replay covered writes, and unrelated deferred writes
       // never spill into another published turn.
       drainBufferedDeltasBeforeSeat(response.messages);
-      const before = get().transcriptWindow;
-      const activeTurnId = get().activeTurn?.turnId ?? null;
+      const state = get();
+      const before = state.transcriptWindow;
+      // The first tail may arrive entirely by range. While it loads, the
+      // published active turn still belongs to the previous stream.
+      const activeTurnId =
+        deferredWindowedSnapshotAux !== null &&
+        isFocusedReconnect(state, before, deferredWindowedSnapshotAux)
+          ? writingTurnId()
+          : (state.activeTurn?.turnId ?? null);
       const servedInterviewProgress = interviewProgressForServe(
         before,
         response.messages,
@@ -13931,8 +13938,8 @@ function buildChatSessionStore(
           tail,
           interviewAuthority: evidence?.authority,
         },
-        focusedTurnEndedWhileAway(state, before, snapshot)
-          ? null
+        isFocusedReconnect(state, before, snapshot)
+          ? (snapshot.activeTurn?.turnId ?? null)
           : (state.activeTurn?.turnId ?? null),
         imageWitnesses,
       );
@@ -25513,12 +25520,12 @@ function findAssistantMessageIndex(
 }
 
 /**
- * A live body can be ahead of a snapshot on its own connection. Across a
- * reconnect it can have missed the last writes, and a reduced Focused body
- * has no blocksVersion to prove it. Take the saved turn as it stands, without
- * substituting the live copy or renaming its rows to the next turn.
+ * A replacement stream can have missed the last writes to the old turn.
+ * Only its own active turn has live authority over a reduced Focused copy.
+ * The same prompt can have several attempts, so let the window match each
+ * assistant by message ID instead of remapping every row to the new turn.
  */
-function focusedTurnEndedWhileAway(
+function isFocusedReconnect(
   state: ChatSessionState,
   window: TranscriptWindow | undefined,
   snapshot: Pick<
@@ -25526,23 +25533,14 @@ function focusedTurnEndedWhileAway(
     "activeTurn" | "turnInProgress" | "runStatus"
   >,
 ): boolean {
-  const { activeTurn, transcriptBaselineEpoch } = state;
-  if (
-    activeTurn === null ||
-    window === undefined ||
-    window.focused === null ||
-    transcriptBaselineEpoch === NO_TRANSCRIPT_BASELINE ||
-    transcriptBaselineEpoch === state.connectionEpoch
-  )
-    return false;
-  const next = snapshot.activeTurn;
-  if (next === null)
-    return turnSettledFromStatus(snapshot.turnInProgress, snapshot.runStatus);
-  // The provider can rename the launch turn without a new opening message.
   return (
-    next.turnId !== activeTurn.turnId &&
-    (next.userMessageId === null ||
-      next.userMessageId !== activeTurn.userMessageId)
+    state.activeTurn !== null &&
+    window !== undefined &&
+    window.focused !== null &&
+    state.transcriptBaselineEpoch !== NO_TRANSCRIPT_BASELINE &&
+    state.transcriptBaselineEpoch !== state.connectionEpoch &&
+    (snapshot.activeTurn !== null ||
+      turnSettledFromStatus(snapshot.turnInProgress, snapshot.runStatus))
   );
 }
 
@@ -25551,7 +25549,7 @@ function snapshotPreviousTurnId(
   window: TranscriptWindow | undefined,
   snapshot: OpenChatSnapshot,
 ): string | null {
-  if (focusedTurnEndedWhileAway(state, window, snapshot)) return null;
+  if (isFocusedReconnect(state, window, snapshot)) return null;
   const { activeTurn, liveAssistantMessage: liveAssistant } = state;
   const nextTurnId = snapshot.activeTurn?.turnId ?? null;
   if (activeTurn !== null && activeTurn.turnId !== nextTurnId) {
