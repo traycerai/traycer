@@ -374,7 +374,16 @@ it.each(["older", "equal", "next"] as const)(
     ))
       emit();
     const status = () => port.handle.store.getState().queue.status;
-    expect(status()).toBe(order === "next" ? "idle" : "running");
+    // An older or equal replacement conflicts with the first admitted
+    // representation. It cannot finish on behalf of the queue update.
+    expect(status()).toBe("idle");
+    if (order !== "next") {
+      expect(fake.sessions).toHaveLength(2);
+      expect(controlsOf(session)).not.toContainEqual(
+        expect.objectContaining({ type: "finished", transfer: 3 }),
+      );
+      return;
+    }
     for (const emit of replacement.slice(1)) emit();
     expect(status()).toBe("running");
     expect(session.framesOfKind("turnControl").at(-1)).toMatchObject({
@@ -1157,7 +1166,7 @@ it.each(["passive", "catch-up"] as const)(
         send = vi.fn();
       const a = new ChatRead(availableMoves(2, 1, 1), released, send, expire);
       const fallback = vi.fn();
-      const budget = new ChatMoveBudget();
+      const budget = new ChatMoveBudget((_, i) => String(i));
       const charge = (limit: number) =>
         budget.charge(1, { fromOrdinal: 7, toOrdinal: 9 }, limit);
       expect(a.move(charge, fallback)).toBe(true);
@@ -1189,7 +1198,7 @@ it.each(["passive", "catch-up"] as const)(
 );
 
 it("keeps move counters shared after splitting and merging the unfinished ranges", () => {
-  const credits = new ChatMoveBudget();
+  const credits = new ChatMoveBudget((_, i) => String(i));
   const ask = (fromOrdinal: number, toOrdinal: number) =>
     credits.charge(1, { fromOrdinal, toOrdinal }, 2);
   expect(ask(0, 6)).toBe(true);
@@ -1964,7 +1973,7 @@ it("recovers a 20 MiB row after the first capacity signal is lost, without resen
         generation: 3,
         attempt: 1,
         hasBinaryPayload: false,
-        packet: { type: "capacityExceeded", bootstrap: 1 },
+        packet: { type: "capacityExceeded", bootstrap: 1, cut: 3, through: 2 },
       },
       null,
     );
@@ -1976,7 +1985,35 @@ it("recovers a 20 MiB row after the first capacity signal is lost, without resen
   const ordinary = fake.sessions[1];
   ordinary.negotiatedSchemaVersion = { major: 1, minor: 76 };
   ordinary.emitStatus("open");
+  ordinary.emit(
+    {
+      kind: "turnData",
+      generation: 3,
+      attempt: 1,
+      hasBinaryPayload: false,
+      packet: {
+        type: "barrierConfirmed",
+        bootstrap: 1,
+        cut: 3,
+        through: 2,
+        watermark: 1,
+      },
+    },
+    null,
+  );
   ordinary.emit(hostSnapshot(h, 2), null);
+  ordinary.emit(
+    {
+      ...runningQueue,
+      kind: "actionAck",
+      clientActionId: stop,
+      action: "stop",
+      status: "accepted",
+      code: null,
+      reason: null,
+    },
+    null,
+  );
   ordinary.emit(
     hostSkeleton(h, 2, { fromOrdinal: 0, toOrdinal: h.rows.length }),
     null,
@@ -2183,3 +2220,231 @@ for (const rtt of [150, 1000])
       }
     },
   );
+
+it.each([false, true])(
+  "hands Find its lane back when only warming remains, admitted %s",
+  (admitted) => {
+    const { port, store, session, fragments, h } = openForPassiveProof();
+    store.getState().requestFindReadOrdinal(7);
+    const first = port.requests()[0];
+    const packets = fragments(
+      { type: "range", at: 1, requestId: first.requestId },
+      hostAnswer(h, first, 1),
+    );
+    if (admitted) packets[0]();
+    const release = store.getState().warmTranscriptOrdinals([7]);
+    store.getState().requestFindReadOrdinal(8);
+    expect(
+      session.framesOfKind("loadRange").map((f) => f.request),
+    ).toMatchObject([
+      { fromOrdinal: 7, lane: { kind: "foreground", order: 1 } },
+      { fromOrdinal: 8, lane: { kind: "foreground", order: 2 } },
+    ]);
+    for (const emit of packets) emit();
+    expect(controlsOf(session)).not.toContainEqual({
+      generation: 3,
+      type: "finished",
+      transfer: 3,
+    });
+    release();
+  },
+);
+it("serves a parked restore past an ineligible passive reader", () => {
+  const { port, store, ask } = openForPassiveProof();
+  ask(1);
+  ask(2);
+  store.getState().requestPassiveFollowBodyProof(7, "view:parked-restore");
+  expect(port.requests().map((r) => r.fromOrdinal)).toEqual([1, 7]);
+});
+it("charges the same row when an index revision exchanges ordinals", () => {
+  const rows = new Map([
+    [7, "A"],
+    [9, "B"],
+  ]);
+  const credits = new ChatMoveBudget((_, i) => rows.get(i));
+  const charge = (i: number) =>
+    credits.charge(1, { fromOrdinal: i, toOrdinal: i + 1 }, 2);
+  expect(charge(7)).toBe(true);
+  expect(charge(7)).toBe(true);
+  rows.set(7, "B");
+  rows.set(9, "A");
+  expect(charge(9)).toBe(false);
+  expect(charge(7)).toBe(true);
+});
+
+function submitSteer(store: HeldRecordsPort["handle"]["store"]) {
+  const id = store.getState().queueSteerNow("queue-1", null, false, {
+    initiatorId: "tile",
+    editSettings: null,
+  });
+  if (!id) throw Error("no steer");
+  return id;
+}
+const refusalOf = (clientActionId: string) => ({
+  epicId: EPIC_ID,
+  chatId: CHAT_ID,
+  hasBinaryPayload: false,
+  kind: "actionAck",
+  action: "queueSteerNow",
+  status: "rejected",
+  clientActionId,
+  reason: "declined",
+  code: "QUEUE_STEER_RESTART_UNCONFIRMED",
+  steerRestartReasons: ["images"],
+});
+function controlSignal(session: FakeStreamSession, packet: object) {
+  session.emit(
+    {
+      kind: "turnData",
+      attempt: 1,
+      generation: 3,
+      hasBinaryPayload: false,
+      packet,
+    },
+    null,
+  );
+}
+it.each(["late", "before snapshot", "lost acceptance"] as const)(
+  "preserves steer across a live terminal with decision %s",
+  (mode) => {
+    vi.useFakeTimers();
+    try {
+      const { store, session, h, fake } = openForPassiveProof();
+      const steer = submitSteer(store);
+      const first = store.getState().activeTurn?.turnId;
+      const terminal = {
+        type: "capacityExceeded",
+        bootstrap: 1,
+        cut: 2,
+        through: 1,
+      };
+      controlSignal(session, terminal);
+      const ordinary = fake.sessions[1];
+      ordinary.negotiatedSchemaVersion = { major: 1, minor: 76 };
+      ordinary.emitStatus("open");
+      const stop = store.getState().stopTurn();
+      if (!stop) throw Error("missing Stop");
+      expect(ordinary.framesOfKind("stop")).toHaveLength(1);
+      // The old client still owns the barrier even if its first copy and
+      // the confirmation are lost. The new Stop never joins its watermark.
+      controlSignal(session, terminal);
+      vi.advanceTimersByTime(30001);
+      const barriers = controlsOf(session).filter(
+        (c) => c.type === "submissionBarrier",
+      );
+      expect(barriers.length).toBeGreaterThanOrEqual(3);
+      expect(new Set(barriers.map((c) => JSON.stringify(c))).size).toBe(1);
+      expect(barriers[0]).toMatchObject({ watermark: 1, cut: 2 });
+      const confirm = { ...terminal, type: "barrierConfirmed", watermark: 1 };
+      controlSignal(ordinary, confirm);
+      const refusal = refusalOf(steer);
+      if (mode !== "late") ordinary.emit(refusal, null);
+      expect(store.getState().steerRestartRefusals.length).toBe(
+        mode === "late" ? 0 : 1,
+      );
+      ordinary.emit(hostSnapshot(h, 2), null);
+      if (mode === "late")
+        expect(Object.hasOwn(store.getState().pendingActions, steer)).toBe(
+          true,
+        );
+      ordinary.emit(refusal, null);
+      ordinary.emit(refusal, null);
+      if (mode === "lost acceptance") vi.advanceTimersByTime(30001);
+      expect(
+        controlsOf(ordinary).filter((c) => c.type === "handoffAccepted").length,
+      ).toBe(mode === "lost acceptance" ? 2 : 1);
+      controlSignal(ordinary, { ...confirm, type: "handoffComplete" });
+      expect(store.getState().steerRestartRefusals).toEqual([
+        expect.objectContaining({
+          clientActionId: steer,
+          turnId: first,
+          initiatorId: "tile",
+        }),
+      ]);
+      expect(session.framesOfKind("queueSteerNow")).toHaveLength(1);
+      expect(ordinary.framesOfKind("queueSteerNow")).toHaveLength(0);
+      expect(ordinary.framesOfKind("stop")).toHaveLength(1);
+      expect(fake.sessions).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+it("follows a charged read through a same-epoch replacement index", () => {
+  const { store, session, port, h, fake } = openForPassiveProof();
+  const release = store.getState().holdTranscriptOrdinal(7);
+  moved(session, port.requests()[0].requestId);
+  moved(session, port.requests()[1].requestId);
+  port.deliverIndexChanged(
+    indexChanged({
+      epoch: 1,
+      indexRevision: 2,
+      rowCount: h.rows.length,
+      changes: [
+        {
+          type: "updated",
+          entries: [
+            { ordinal: 7, entry: h.entries[9] },
+            { ordinal: 9, entry: h.entries[7] },
+          ],
+        },
+      ],
+    }),
+  );
+  expect(store.getState().transcriptWindow.skeleton[9]?.rowId).toBe(
+    h.entries[7].rowId,
+  );
+  const end = store.getState().holdTranscriptOrdinal(9);
+  release();
+  const last = port.requests().at(-1);
+  if (!last || last.fromOrdinal !== 9)
+    throw Error("missing relocated read " + JSON.stringify(port.requests()));
+  moved(session, last.requestId);
+  expect(fake.sessions).toHaveLength(2);
+  end();
+});
+
+it("repairs a last missing refusal on the old owner before minting a barrier", () => {
+  const { store, session, fake } = openForPassiveProof();
+  const id = submitSteer(store);
+  const terminal = {
+    type: "capacityExceeded",
+    bootstrap: 1,
+    through: 2,
+    cut: 3,
+  };
+  controlSignal(session, terminal);
+  expect(controlsOf(session).at(-1)).toMatchObject({
+    type: "repeatState",
+    next: 2,
+  });
+  controlSignal(session, { ...terminal, through: 1 });
+  expect(fake.sessions).toHaveLength(1);
+  const data = encoder.encode(JSON.stringify(refusalOf(id)));
+  session.emit(
+    {
+      kind: "turnData",
+      generation: 3,
+      attempt: 1,
+      hasBinaryPayload: true,
+      packet: {
+        type: "effect",
+        through: 2,
+        length: data.length,
+        settlement: true,
+      },
+    },
+    data,
+  );
+  expect(store.getState().steerRestartRefusals).toHaveLength(1);
+  expect(fake.sessions).toHaveLength(2);
+  expect(controlsOf(session).at(-1)).toMatchObject({
+    type: "submissionBarrier",
+    through: 2,
+    watermark: 1,
+    cut: 3,
+  });
+  controlSignal(session, terminal);
+  expect(session.framesOfKind("queueSteerNow")).toHaveLength(1);
+  expect(store.getState().steerRestartRefusals).toHaveLength(1);
+});

@@ -160,6 +160,21 @@ const fragment = lazySchema(() =>
     }),
 );
 
+const barrierFields = {
+  bootstrap: id,
+  cut: count,
+  through: count,
+  watermark: count,
+};
+export const chatHandoffSchema = lazySchema(() =>
+  z.strictObject({ ...barrierFields, attempt: id, generation: id }),
+);
+export type ChatHandoff = z.infer<typeof chatHandoffSchema>;
+const readFence = {
+  lane: z.enum(["foreground", "background"]),
+  order: id,
+  transfer: id,
+};
 const signal = lazySchema(() =>
   z.discriminatedUnion("type", [
     z.strictObject({ type: z.literal("probe"), bootstrap: id, through: count }),
@@ -187,7 +202,17 @@ const signal = lazySchema(() =>
       reason: z.enum(["moved", "refused"]),
     }),
     // Repeated until stream disposal. Access denial is never a downgrade.
-    z.strictObject({ type: z.literal("capacityExceeded"), bootstrap: id }),
+    z.strictObject({
+      type: z.literal("capacityExceeded"),
+      bootstrap: id,
+      cut: count,
+      through: count,
+    }),
+    z.strictObject({ type: z.literal("fenceRead"), ...readFence }),
+    z.strictObject({
+      type: z.enum(["barrierConfirmed", "handoffComplete"]),
+      ...barrierFields,
+    }),
     z.strictObject({ type: z.literal("cancelled"), transfer: id }),
   ]),
 );
@@ -228,6 +253,22 @@ const control = lazySchema(() =>
   z.discriminatedUnion("type", [
     z.strictObject({ type: z.literal("repeatBegin") }),
     z.strictObject({
+      type: z.enum(["submissionBarrier", "handoffAccepted"]),
+      generation: id,
+      ...barrierFields,
+    }),
+    z.strictObject({
+      type: z.literal("readFenced"),
+      generation: id,
+      ...readFence,
+      installed: z.enum(["installed", "absent", "unknown"]),
+    }),
+    z.strictObject({
+      type: z.literal("unknownTransfer"),
+      generation: id,
+      transfer: id,
+    }),
+    z.strictObject({
       type: z.literal("repeatState"),
       generation: id,
       bootstrap: id,
@@ -255,8 +296,7 @@ const control = lazySchema(() =>
       bootstrap: id,
       through: count,
     }),
-    // Either cancel or its repeated cancelAck retires an obsolete range.
-    // Discard pending definitions without waiting for a finished receipt.
+    // A cancelAck alone proves neither installation nor noninstallation.
     z.strictObject({
       type: z.enum(["cancel", "cancelAck", "repeatTransfer", "finished"]),
       generation: id,

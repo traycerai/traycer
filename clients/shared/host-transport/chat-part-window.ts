@@ -10,6 +10,7 @@ type Fragment = Extract<ChatPartServerFrame["packet"], { type: "fragment" }>;
 interface Pending {
   readonly bytes: number;
   readonly read: boolean;
+  readonly requestId: string | null;
   readonly objects: number;
   readonly begin: string;
   readonly generation: number;
@@ -48,6 +49,19 @@ export class ChatPartWindow {
       : (this.outcomes.get(transfer) ?? "forgotten");
   }
 
+  fenceRead(generation: number, transfer: number, requestId: string) {
+    const prior = this.terminal(transfer);
+    if (prior === "finished") return "installed";
+    if (prior === "forgotten") return "unknown";
+    const active = this.pending.get(transfer);
+    if (
+      active &&
+      (active.generation !== generation || active.requestId !== requestId)
+    )
+      return null;
+    if (!this.complete(transfer, "cancelAck")) return null;
+    return "absent";
+  }
   private complete(
     transfer: number,
     outcome: "finished" | "cancel" | "cancelAck",
@@ -162,6 +176,10 @@ export class ChatPartWindow {
       }
       this.pending.set(f.transfer, {
         read,
+        requestId:
+          f.begin && "requestId" in f.begin.purpose
+            ? f.begin.purpose.requestId
+            : null,
         bytes: size.bytes,
         objects: size.objects,
         generation,

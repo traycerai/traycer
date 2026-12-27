@@ -28,6 +28,7 @@ interface Owner {
   readonly opened: (lease: ChatPartLease) => void;
   readonly closed: (lease: ChatPartLease) => void;
   readonly outcome: (id: string, reason: "moved" | "refused") => void;
+  readonly bound: (generation: number) => void;
   readonly lane: (id: string) => boolean | undefined;
   readonly bind: (id: string, transfer: number, cancel: () => void) => boolean;
   readonly read: (id: string) => ChatRead | undefined;
@@ -92,6 +93,7 @@ export function bindChatPartDelivery(owner: Owner): ChatPartReader {
       afterCommit: owner.afterCommit,
       cancelled: (id) => owner.outcome(id, "moved"),
       outcome: owner.outcome,
+      bound: owner.bound,
       lane: owner.lane,
       bind: owner.bind,
       obsolete: owner.obsolete,
@@ -197,56 +199,42 @@ export function availableMoves(
   return Math.min(previous, passiveRemaining, catchUpRemaining);
 }
 
-// A move spends the same allowance for every descendant of a read. Keep
-// only intervals and counters for unresolved work. Bodies and request IDs
-// never survive retirement here. A new authority starts with an empty set.
-interface MoveSpan extends OrdinalRange {
-  readonly epoch: number;
-  readonly credit: { remaining: number };
-}
+// A row keeps its allowance when a revision moves it. A split retains one
+// shared balance. Merging links all descendants to the strictest balance.
 export class ChatMoveBudget {
-  private spans: MoveSpan[] = [];
+  private readonly rows = new Map<string, { remaining: number }>();
+  constructor(
+    private readonly identity: (
+      epoch: number,
+      ordinal: number,
+    ) => string | undefined,
+  ) {}
   clear(): void {
-    this.spans = [];
+    this.rows.clear();
+  }
+  private keys(epoch: number, range: OrdinalRange) {
+    const ids = new Set<string>();
+    for (let i = range.fromOrdinal; i < range.toOrdinal; i++) {
+      const row = this.identity(epoch, i);
+      if (row !== undefined) ids.add(epoch + "/" + row);
+    }
+    return ids;
   }
   charge(epoch: number, range: OrdinalRange, limit: number): boolean {
-    this.spans = this.spans.filter((span) => span.epoch === epoch);
-    const credits = new Set(
-      this.spans
-        .filter(
-          (span) =>
-            span.fromOrdinal < range.toOrdinal &&
-            range.fromOrdinal < span.toOrdinal,
-        )
-        .map((span) => span.credit),
-    );
-    const left = Math.min(
-      limit,
-      ...Array.from(credits, (credit) => credit.remaining),
-    );
-    if (left <= 0 || this.spans.length >= 32) return false;
-    for (const credit of credits) credit.remaining = left - 1;
-    this.spans.push({ ...range, epoch, credit: { remaining: left - 1 } });
-    return true;
+    const ids = this.keys(epoch, range);
+    const credits = new Set(Array.from(ids, (id) => this.rows.get(id)));
+    let left = limit;
+    for (const credit of credits)
+      if (credit) left = Math.min(left, credit.remaining);
+    if (left <= 0) return false;
+    const merged = { remaining: left - 1 };
+    for (const [key, value] of this.rows)
+      if (credits.has(value)) this.rows.set(key, merged);
+    for (const id of ids) this.rows.set(id, merged);
+    return this.rows.size <= 4096;
   }
   served(epoch: number, range: OrdinalRange): void {
-    const kept: MoveSpan[] = [];
-    for (const span of this.spans) {
-      if (
-        span.epoch !== epoch ||
-        span.toOrdinal <= range.fromOrdinal ||
-        span.fromOrdinal >= range.toOrdinal
-      )
-        kept.push(span);
-      else {
-        if (span.fromOrdinal < range.fromOrdinal)
-          kept.push({ ...span, toOrdinal: range.fromOrdinal });
-        if (span.toOrdinal > range.toOrdinal)
-          kept.push({ ...span, fromOrdinal: range.toOrdinal });
-      }
-    }
-    // Conservatively retain debt rather than dropping a counter on overflow.
-    if (kept.length <= 32) this.spans = kept;
+    for (const key of this.keys(epoch, range)) this.rows.delete(key);
   }
 }
 type BootstrapSnapshot = Parameters<

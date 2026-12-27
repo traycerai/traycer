@@ -32,6 +32,7 @@ export interface ChatPartDestination {
   // and schema copies for the full projected size, including held pieces.
   readonly reserveDecode: (projectedBytes: number) => (() => void) | null;
   readonly afterCommit?: (ack: () => void) => void;
+  readonly bound?: (generation: number) => void;
   readonly lane?: (id: string) => boolean | undefined;
   readonly obsolete?: (requestId: string) => boolean;
   readonly cancelled?: (requestId: string) => void;
@@ -171,10 +172,12 @@ class ChatPartReceiver implements ChatPartReservation {
       case "fragment":
         if (bytes) this.fragment(generation, packet, bytes);
         break;
+      case "fenceRead":
+        this.transfers.delete(packet.transfer);
+        break;
       case "capacityExceeded":
-        if (packet.bootstrap === this.bootstrap)
-          throw new Error("Chat transfer exceeded grant");
-        return;
+      // The frozen intent probes even a lost final effect. The decoder
+      // acts only on the matching committed prefix, including after repair.
       case "probe":
         if (packet.bootstrap === this.bootstrap) {
           this.issued = Math.max(this.issued, packet.through);
@@ -276,7 +279,12 @@ class ChatPartReceiver implements ChatPartReservation {
       count++;
       bytes += extentOf(t.assembly.begin);
     }
-    return { count, room: LANE - bytes, ownsNext };
+    // A settlement already in the queue occupies its own reservation.
+    const stop = Array.from(this.small.values()).find(
+      (item) => item.settlement,
+    );
+    const reserved = SETTLEMENT - (stop?.size ?? 0);
+    return { count, room: LANE - bytes, ownsNext, reserved };
   }
   // Admission happens before the decoder starts a byte lease. Rejected
   // successors still establish an issued watermark, never a receipt.
@@ -311,8 +319,10 @@ class ChatPartReceiver implements ChatPartReservation {
     }
     if (!("through" in p)) return false;
     if (
+      (p.type === "state" && p.first !== p.through) ||
+      (this.staged !== null && p.through <= this.staged) ||
       this.small.has(p.through) ||
-      (this.seen.has(p.through) && this.seen.get(p.through) !== "fragment")
+      this.hasFragment(p.through)
     ) {
       this.restart();
       return false;
@@ -320,14 +330,19 @@ class ChatPartReceiver implements ChatPartReservation {
     this.issued = Math.max(this.issued, p.through);
     const usage = this.orderedUsage();
     const head = this.staged !== null && p.through === this.staged + 1;
-    if (head && usage.room < extent + SETTLEMENT) {
-      this.small.clear();
-      this.heldSmall = 0;
+    if (head && usage.room < extent + usage.reserved) {
+      // Drop only successors which compete with the missing head.
+      for (const [seq, item] of Array.from(this.small).reverse()) {
+        if (item.settlement) continue;
+        this.small.delete(seq);
+        this.heldSmall -= item.size;
+        if (this.orderedUsage().room >= extent + usage.reserved) break;
+      }
     }
     const protect = !head && !usage.ownsNext;
     if (
       usage.count >= (protect ? 5 : 6) ||
-      extent + SETTLEMENT + (protect ? 65536 : 0) > this.orderedUsage().room
+      extent + usage.reserved + (protect ? 65536 : 0) > this.orderedUsage().room
     ) {
       this.checkGap();
       this.probe();
@@ -352,7 +367,7 @@ class ChatPartReceiver implements ChatPartReservation {
     this.issued = Math.max(this.issued, seq);
     const prior = this.seen.get(seq);
     if (this.staged !== null && seq <= this.staged) {
-      if (prior && prior !== smallWitness(bytes, settlement))
+      if (prior !== smallWitness(bytes, settlement))
         throw new Error("Changed chat replay");
       this.acknowledge(generation);
       return;
@@ -371,7 +386,7 @@ class ChatPartReceiver implements ChatPartReservation {
     }
     const head = this.staged !== null && seq === this.staged + 1;
     const usage = this.orderedUsage();
-    const reserve = settlement || !usage.count ? 0 : SETTLEMENT;
+    const reserve = settlement || !usage.count ? 0 : usage.reserved;
     if (
       !head &&
       (this.small.size >= (reserve ? 63 : 64) ||
@@ -411,7 +426,7 @@ class ChatPartReceiver implements ChatPartReservation {
     this.remember(seq, smallWitness(item.bytes, item.settlement));
     this.small.delete(seq);
     this.heldSmall -= item.size;
-    this.confirm(generation, false);
+    this.confirm(generation);
     return true;
   }
   private fragment(
@@ -435,6 +450,7 @@ class ChatPartReceiver implements ChatPartReservation {
       if (begin.purpose.type === "snapshot") {
         this.bootstrap = transfer;
         this.generation = generation;
+        this.destination.bound?.(generation);
       }
       const p = begin.purpose;
       if (
@@ -451,7 +467,6 @@ class ChatPartReceiver implements ChatPartReservation {
         this.send({ type: "cancel", generation, transfer });
         return;
       }
-      if ("through" in p) this.verifyOwner(p);
       if (p.type === "snapshot") this.issued = p.through;
       else if (p.type !== "opening")
         this.issued = Math.max(this.issued, "through" in p ? p.through : p.at);
@@ -526,22 +541,6 @@ class ChatPartReceiver implements ChatPartReservation {
     }
     this.drain(generation);
   }
-  private verifyOwner(p: Extract<ChatPartPurpose, { through: number }>): void {
-    for (const t of this.transfers.values()) {
-      const active = t.assembly.begin.purpose;
-      if (!("through" in active) || active.through !== p.through) continue;
-      // An admitted rebuild or continuation owns a channel until consumed.
-      // A different effect cannot make its sequence disappear.
-      if (
-        (active.type === "resnapshot" && active.rebuild) ||
-        (p.type === "resnapshot" && p.rebuild) ||
-        (active.type === "state" && active.continuation) ||
-        (p.type === "state" && p.continuation)
-      )
-        throw new Error("Conflicting chat sequence");
-    }
-  }
-
   private retireObsolete(generation: number): void {
     for (const [transfer, t] of this.transfers) {
       const p = t.assembly.begin.purpose;
@@ -585,27 +584,22 @@ class ChatPartReceiver implements ChatPartReservation {
     if (!t.sealed) throw new Error("Incomplete chat");
     const { definitions } = t.sealed;
     const p = t.assembly.begin.purpose;
-    const duplicate =
-      "through" in p && this.staged !== null && p.through <= this.staged;
-    if (!duplicate) {
-      // A single projected frame cannot witness intervening state changes.
-      if (p.type === "state" && p.first !== p.through)
-        throw new Error("Unproved interval");
-      const install = this.holdings.prepare(definitions);
-      if (!this.commit(t.sealed, p)) throw new Error("Chat admission refused");
-      if (this.dead) return;
-      install();
-      if ("through" in p) {
-        this.staged = p.through;
-        this.remember(p.through, "fragment");
-      }
+    if ("through" in p && this.staged !== null && p.through <= this.staged)
+      throw new Error("Conflicting chat sequence");
+    const install = this.holdings.prepare(definitions);
+    if (!this.commit(t.sealed, p)) throw new Error("Chat admission refused");
+    if (this.dead) return;
+    install();
+    if ("through" in p) {
+      this.staged = p.through;
+      this.remember(p.through, "fragment");
     }
     this.transfers.delete(transfer);
     this.send({ type: "finished", generation, transfer });
-    if ("through" in p) this.confirm(generation, duplicate);
+    if ("through" in p) this.confirm(generation);
     this.holdings.trim(generation, Math.floor(this.poolLimit / 2));
   }
-  private confirm(generation: number, duplicate: boolean) {
+  private confirm(generation: number) {
     const through = this.staged;
     const confirm = () => {
       if (
@@ -618,9 +612,7 @@ class ChatPartReceiver implements ChatPartReservation {
       this.acknowledge(generation);
       this.holdings.advance(generation, through, this.terminal);
     };
-    if (duplicate) this.acknowledge(generation);
-    else if (this.destination.afterCommit)
-      this.destination.afterCommit(confirm);
+    if (this.destination.afterCommit) this.destination.afterCommit(confirm);
     else confirm();
   }
   // One entry to the same guarded reducer as an ordinary windowed frame.

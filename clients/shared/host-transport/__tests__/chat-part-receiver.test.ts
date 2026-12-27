@@ -819,7 +819,7 @@ it.each([150, 1000])(
       vi.advanceTimersByTime(rtt / 2);
       ordinary.receive(body, null);
       ordinary.receive(stopFrame, null);
-      c.signal({ type: "capacityExceeded", bootstrap: 1 });
+      c.signal({ type: "capacityExceeded", bootstrap: 1, cut: 4, through: 3 });
       expect(c.restart).toHaveBeenCalledOnce();
       const reopened = client(true);
       vi.advanceTimersByTime(rtt);
@@ -891,7 +891,12 @@ it.each([false, true])(
     });
     if (committed) c.deliver({ frames: [small(53, ack), small(53, ack)] });
     expect(c.controls().at(-1)).toEqual({ ...applied, through });
-    const terminal = { type: "capacityExceeded", bootstrap: 1 };
+    const terminal = {
+      type: "capacityExceeded",
+      bootstrap: 1,
+      cut: 54,
+      through,
+    };
     c.signal(terminal);
     c.signal(terminal);
     expect(c.restart).toHaveBeenCalledOnce();
@@ -912,3 +917,76 @@ it.each([false, true])(
     fresh.chat.close();
   },
 );
+
+it("keeps the settlement already waiting for a missing maximum head", () => {
+  const c = client(true);
+  c.bootstrap();
+  stallReads(c);
+  const stop = small(2, stopFrame);
+  c.deliver({ frames: [stop, stop] });
+  expect(c.onActionAck).not.toHaveBeenCalled();
+  c.deliver(sizedHead(MAX_HEAD));
+  expect(c.onActionAck).toHaveBeenCalledOnce();
+  expect(c.controls().at(-1)).toEqual({ ...applied, through: 2 });
+  expect(c.restart).not.toHaveBeenCalled();
+  c.chat.close();
+});
+it.each([false, true])(
+  "refuses a second fragmented owner before receipt, committed %s",
+  (committed) => {
+    const c = client(true);
+    c.bootstrap();
+    const first = parts(2, { type: "state", first: 1, through: 1 }, [
+      { slot: 2, bytes: encoder.encode(JSON.stringify(delta(1))), held: false },
+    ]);
+    c.deliver({ frames: committed ? first.frames : first.frames.slice(0, 1) });
+    const before = c.controls().length;
+    c.send(3, { type: "state", first: 1, through: 1 }, delta(2));
+    expect(c.restart).toHaveBeenCalledOnce();
+    expect(c.controls().slice(before)).not.toContainEqual(
+      expect.objectContaining({ transfer: 3 }),
+    );
+    expect(c.onBlockDelta).toHaveBeenCalledTimes(committed ? 1 : 0);
+    c.chat.close();
+  },
+);
+
+it("fences a lost read begin and distinguishes an installed predecessor on cancel", () => {
+  const c = client(true);
+  c.bootstrap();
+  const fence = {
+    type: "fenceRead",
+    lane: "foreground",
+    order: 1,
+    transfer: 2,
+  };
+  c.signal(fence);
+  c.signal(fence);
+  expect(c.controls().at(-1)).toMatchObject({
+    type: "readFenced",
+    transfer: 2,
+    installed: "absent",
+  });
+  function answer(order: number) {
+    const requestId = "3-foreground-" + order;
+    const body = range(requestId);
+    c.send(
+      order + 1,
+      { ...tail, requestId },
+      { ...body, range: { ...body.range, requestId } },
+    );
+  }
+  answer(1);
+  expect(c.committed).toEqual(["snapshot"]);
+  answer(2);
+  c.signal({ ...fence, transfer: 3, order: 2 });
+  expect(c.controls().at(-1)).toMatchObject({
+    type: "readFenced",
+    transfer: 3,
+    installed: "installed",
+  });
+  c.signal({ type: "cancelled", transfer: 3 });
+  expect(c.controls().at(-1)).toMatchObject({ type: "finished", transfer: 3 });
+  expect(c.committed).toEqual(["snapshot", "range"]);
+  c.chat.close();
+});

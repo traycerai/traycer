@@ -1,3 +1,4 @@
+import { ChatLiveHandoff } from "./chat-live-handoff";
 import { ChatPartDecoder, type ChatPartReader } from "./chat-part-decoder";
 import {
   chatSubscribeFullSnapshotSchemaVersion,
@@ -64,6 +65,8 @@ import type { IStreamClient, StreamParamsProvider } from "./i-stream-client";
  */
 export interface ChatStreamCallbacks {
   readonly parts?: ChatPartReader;
+  readonly handoff?: ChatLiveHandoff;
+  readonly replaceParts?: (handoff: ChatLiveHandoff) => void;
   /** Called for each wire subscribe, including retries without a status change. */
   readonly onSubscribeAttempt?: () => void;
   /** Local observation only. The store decides which snapshot was accepted. */
@@ -556,6 +559,9 @@ export class PoolChatHandshakeChanged extends Error {}
  */
 export class ChatStreamClient {
   private readonly session: IStreamSession;
+  private outgoing: ChatLiveHandoff | null = null;
+  private commands = 0;
+  private readonly claims = new Set<string>();
   private readonly parts = new ChatPartDecoder(
     (frame) => this.session.sendClientFrame(frame, null),
     () => {
@@ -564,6 +570,21 @@ export class ChatStreamClient {
       if (this.closed) return;
       this.close();
       this.callbacks.parts?.restart();
+    },
+    (attempt, generation, bootstrap, cut, through) => {
+      const replace = this.callbacks.replaceParts;
+      if (!replace) return false;
+      const key = {
+        attempt,
+        generation,
+        bootstrap,
+        cut,
+        through,
+        watermark: this.commands,
+      };
+      this.outgoing = new ChatLiveHandoff(key, this.session, this.claims);
+      replace(this.outgoing);
+      return true;
     },
   );
   private readonly callbacks: ChatStreamCallbacks;
@@ -610,6 +631,9 @@ export class ChatStreamClient {
           ? this.callbacks.readSkeletonResume()
           : null,
         ...focusedIndexAsk(onWireVersion, this.callbacks),
+        ...(this.callbacks.handoff?.active && onWireVersion?.minor === 76
+          ? { handoff: this.callbacks.handoff.key }
+          : {}),
         ...this.parts.open(
           onWireVersion,
           this.callbacks.parts,
@@ -632,6 +656,7 @@ export class ChatStreamClient {
       throw error;
     }
     options.callbacks.onOpenStream?.(this.session);
+    this.callbacks.handoff?.attach(this.session);
     // The serving peer checks the expectation before it sends anything, so a
     // pinned session's first frame is the acceptance.
     let acceptanceReported = !pinned;
@@ -642,7 +667,11 @@ export class ChatStreamClient {
       }
     };
     this.session.onServerFrame((envelope, binaryPayload) => {
-      if (this.closed) return;
+      if (this.closed) {
+        this.outgoing?.duplicate(envelope);
+        return;
+      }
+      if (this.callbacks.handoff?.consume(envelope)) return;
       const route = this.parts.route(
         envelope,
         binaryPayload,
@@ -660,8 +689,12 @@ export class ChatStreamClient {
       if (
         status === "closed" ||
         (status === "reconnecting" && continuity !== "held")
-      )
+      ) {
         this.parts.disconnect();
+        this.callbacks.handoff?.close();
+        this.claims.clear();
+        this.commands = 0;
+      }
       const handshake = this.session.getPoolStreamHandshake?.();
       if (handshake !== null && handshake !== undefined) {
         this.callbacks.onPoolStreamHandshake?.(handshake);
@@ -698,6 +731,7 @@ export class ChatStreamClient {
     } catch {
       return;
     }
+    if ("clientActionId" in projected) this.commands++;
     this.session.sendClientFrame(
       projected === frame
         ? projected
@@ -980,7 +1014,8 @@ export class ChatStreamClient {
     if (this.closed) return;
     this.closed = true;
     this.parts.reset();
-    this.session.close();
+    this.callbacks.handoff?.close();
+    if (!this.outgoing) this.session.close();
   }
 
   /**
@@ -1038,9 +1073,27 @@ export class ChatStreamClient {
     this.dispatchWindowedFrame(parsed.data);
   }
 
+  private claim(id: string) {
+    const claims = this.callbacks.handoff?.active
+      ? this.callbacks.handoff.claims
+      : this.claims;
+    if (claims.has(id)) return false;
+    claims.add(id);
+    if (claims.size > 4096) {
+      const oldest = claims.values().next();
+      if (!oldest.done) claims.delete(oldest.value);
+    }
+    return true;
+  }
   private dispatchWindowedFrame(
     frame: OpenChatSubscribeWindowedServerFrame,
   ): void {
+    if (
+      frame.kind === "actionAck" &&
+      (this.parts.bound || this.callbacks.handoff?.active) &&
+      !this.claim(frame.clientActionId)
+    )
+      return;
     switch (frame.kind) {
       case "snapshot": {
         this.callbacks.onWindowedSnapshot(frame);

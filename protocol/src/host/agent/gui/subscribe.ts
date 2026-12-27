@@ -1,5 +1,6 @@
 import {
   CHAT_SUBSCRIBE_PARTS_MINOR,
+  chatHandoffSchema,
   chatPartOfferSchema,
   chatPartServerFrameSchema,
   chatPartClientFrameSchema,
@@ -12017,6 +12018,7 @@ export const chatSubscribeV176 = defineStreamRpcContract({
   openRequestSchema: lazySchema(() =>
     chatSubscribeOpenRequestSchemaV175.extend({
       parts: chatPartOfferSchema.optional(),
+      handoff: chatHandoffSchema.optional(),
     }),
   ),
   serverFrameSchema: lazySchema(() =>

@@ -69,6 +69,7 @@ interface Attachment {
   allowOpening: boolean;
   ordinaryPreview: boolean;
   committed: boolean;
+  intent: { cut: number; through: number } | null;
   producerSeen: boolean;
   retired: { readonly generation: number; readonly transfer: number } | null;
   opening: { readonly generation: number; readonly transfer: number } | null;
@@ -117,6 +118,13 @@ export class ChatPartDecoder {
   constructor(
     private readonly send: (frame: StreamFrameEnvelope) => void,
     private readonly reconnect: () => void,
+    private readonly handoff: (
+      attempt: number,
+      generation: number,
+      bootstrap: number,
+      cut: number,
+      through: number,
+    ) => boolean,
   ) {}
   disconnect(): void {
     if (this.active) this.fenced = true;
@@ -175,6 +183,7 @@ export class ChatPartDecoder {
       allowOpening,
       ordinaryPreview: false,
       committed: false,
+      intent: null,
       producerSeen: false,
       opening: null,
       bootstrap: null,
@@ -233,6 +242,28 @@ export class ChatPartDecoder {
           (control.type !== "repeatBegin" || !current.bootstrap),
       ),
     );
+    if (
+      control.type === "applied" &&
+      this.active === current &&
+      current.intent?.through === control.through
+    ) {
+      if (
+        !this.handoff(
+          attempt,
+          control.generation,
+          control.bootstrap,
+          current.intent.cut,
+          control.through,
+        )
+      ) {
+        this.disconnect();
+        this.reconnect();
+      }
+    }
+  }
+
+  get bound() {
+    return !!this.active?.bootstrap;
   }
 
   /** A normal snapshot declines the offer. A provisional opening retains
@@ -335,6 +366,41 @@ export class ChatPartDecoder {
       packet.transfer === current.retired.transfer
     )
       return;
+    if (packet.type === "capacityExceeded") {
+      if (
+        !bound ||
+        packet.bootstrap !== bound.transfer ||
+        packet.through > packet.cut
+      )
+        return;
+      const prior = current.intent;
+      if (
+        prior &&
+        (prior.through !== packet.through || prior.cut !== packet.cut)
+      )
+        return;
+      current.intent ??= packet;
+    }
+    if (packet.type === "fenceRead") {
+      if (!bound || packet.transfer === bound.transfer) return;
+      const { lane, order, transfer } = packet;
+      const installed = current.budget.fenceRead(
+        generation,
+        transfer,
+        [generation, lane, order].join("-"),
+      );
+      if (!installed || this.active !== current) return;
+      current.reader.receive(frame, null);
+      this.control(attempt, {
+        type: "readFenced",
+        generation,
+        lane,
+        order,
+        transfer,
+        installed,
+      });
+      return;
+    }
     // A bootstrap begin must match its immutable identity before either
     // receipt can be repeated. A suffix needs only the bound generation
     // and transfer. Neither replay carries a reducer acknowledgement.
@@ -369,9 +435,11 @@ export class ChatPartDecoder {
           generation,
           transfer: packet.transfer,
           type:
-            packet.type === "cancelled" || terminal === "forgotten"
-              ? "cancelAck"
-              : terminal,
+            terminal === "forgotten"
+              ? "unknownTransfer"
+              : terminal === "cancel" && packet.type === "cancelled"
+                ? "cancelAck"
+                : terminal,
         });
         return;
       }

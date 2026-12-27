@@ -6533,6 +6533,7 @@ function buildChatSessionStore(
     acknowledgeDeliveryRestoreClaim(marker.messageId);
   };
 
+  let replacingParts: ChatStreamCallbacks["handoff"];
   const closeStreamClient = (): void => {
     awaitingRetryAfterRefusal = false;
     if (streamClient === null) return;
@@ -6544,7 +6545,7 @@ function buildChatSessionStore(
     streamGuard.next();
     // A replaced client is a new connection - the old one's `closed` status
     // event is suppressed by the generation guard, so bump here too.
-    bumpConnectionEpoch();
+    if (!replacingParts) bumpConnectionEpoch();
     client.close();
   };
 
@@ -9188,7 +9189,18 @@ function buildChatSessionStore(
     let windowedLine = false;
     let partLease: ChatPartLease | null = null;
     let acceptedParts = 0;
-    const moveBudget = new ChatMoveBudget();
+    const moveBudget = new ChatMoveBudget((epoch, ordinal) => {
+      const window = get().transcriptWindow;
+      return window.epoch === epoch
+        ? window.skeleton[ordinal]?.rowId
+        : undefined;
+    });
+    let readGeneration = 0;
+    const nextReadId = (background: boolean) => {
+      if (!partLease) return uuidv4();
+      const kind = background ? "background" : "foreground";
+      return [readGeneration, kind, laneNumbers[kind] + 1].join("-");
+    };
     const laneNumbers = { background: 0, foreground: 0 };
     const readLane = (mark: HydrationRequestMark | undefined) => {
       if (!partLease || !mark) return {};
@@ -11194,6 +11206,7 @@ function buildChatSessionStore(
       window: TranscriptWindow,
     ): PlannedPassiveRead | null => {
       for (const [readerId, demand] of passiveFollowDemands) {
+        if (!partCapacity(!isParked(readerId))) continue;
         const pending = demand.pending;
         if (pending === null) continue;
         const { fromOrdinal } = pending;
@@ -11685,14 +11698,12 @@ function buildChatSessionStore(
       entry: RecoveryRangeEntry,
       mark: HydrationRequestMark,
     ) => {
-      if (mark.repairTurn || !mark.background) return false;
+      if (mark.repairTurn) return false;
+      if (warmingOnly(entry.range)) return true;
+      if (!mark.background) return false;
       // The previous owner is gone. A waiting foreground request may be
       // borrowing this read. Reclassify without displacing another click.
-      return (
-        !readerNeeds(entry.range) ||
-        warmingOnly(entry.range) ||
-        !partCapacity(false)
-      );
+      return !readerNeeds(entry.range) || !partCapacity(false);
     };
     const moveRead = (id: string, reason: "moved" | "refused") => {
       const entry = recovery.range(id);
@@ -11722,15 +11733,21 @@ function buildChatSessionStore(
         )
       )
         return;
+      const background = movedBackground(entry, mark);
+      if (!partCapacity(background)) {
+        reconsiderPassiveRead(entry);
+        requestPlannedHydration();
+        return;
+      }
       const request: HydrationRequest = {
         epoch: entry.epoch,
-        requestId: uuidv4(),
+        requestId: nextReadId(background),
         range: entry.range,
         deadline: performance.now() + readWait(),
         speculative: older !== null,
         movedFrom: id,
         movedTurn: mark.repairTurn,
-        background: movedBackground(entry, mark),
+        background,
         remaining: read.remaining - 1,
         requiredByReader,
       };
@@ -11915,7 +11932,7 @@ function buildChatSessionStore(
       if (page === null) return "done";
       if (!partCapacity(true)) return "waiting";
       const request: HydrationRequest = {
-        requestId: uuidv4(),
+        requestId: nextReadId(true),
         epoch: transcriptWindow.epoch,
         range: page.range,
         deadline: performance.now() + readWait(),
@@ -12026,17 +12043,30 @@ function buildChatSessionStore(
         ? passive
         : null;
     };
+    const stillNeedsLane = (
+      entry: RecoveryRangeEntry,
+      mark: HydrationRequestMark,
+    ) => {
+      const proof = ownsProof(entry);
+      if (proof && (mark.background || isParked(proof.readerId))) return true;
+      if (!entry.passiveRead && !mark.requiredByReader && !mark.viewportRead)
+        return true;
+      return (
+        readerNeeds(entry.range) &&
+        (mark.background || !warmingOnly(entry.range))
+      );
+    };
     const releaseUnusedHolds = () => {
       if (!partLease) return;
       for (const [id, mark] of hydrationRequestMarks) {
         const entry = recovery.range(id);
         if (!entry || !mark.read || mark.repairTurn) continue;
-        const passive = entry.passiveRead;
-        const proof = ownsProof(entry);
-        if (proof && (mark.background || isParked(proof.readerId))) continue;
-        if (!passive && !mark.requiredByReader && !mark.viewportRead) continue;
-        if (readerNeeds(entry.range)) continue;
-        if (!proof && !passiveNeeds(entry.range))
+        if (stillNeedsLane(entry, mark)) continue;
+        if (
+          !readerNeeds(entry.range) &&
+          !ownsProof(entry) &&
+          !passiveNeeds(entry.range)
+        )
           moveBudget.served(entry.epoch, entry.range);
         mark.read.transition({ kind: "superseded" });
       }
@@ -12199,6 +12229,8 @@ function buildChatSessionStore(
       if (viewportSettleTimer === null || writingTurnId() !== null)
         clearUpcomingRead();
     };
+    const eligibleOrdinary = (candidate: OrdinalRange | null) =>
+      candidate && partCapacity(warmingOnly(candidate)) ? candidate : null;
     const sendPlannedHydration = (tryCache: boolean): void => {
       const client = hydrationClient();
       if (client === null) return;
@@ -12213,7 +12245,7 @@ function buildChatSessionStore(
         return;
       }
       const required = unownedOrdinals(state);
-      const ordinary = nextHydrationRange(state, required);
+      const ordinary = eligibleOrdinary(nextHydrationRange(state, required));
       const passive =
         ordinary === null ? nextPassiveFollowRange(transcriptWindow) : null;
       const planned =
@@ -12230,7 +12262,7 @@ function buildChatSessionStore(
       });
       if (next === null) return;
 
-      const requestId = uuidv4();
+      const requestId = nextReadId(background);
       const now = performance.now();
       const isTail = next.toOrdinal === transcriptTailEnd(transcriptWindow);
       const request: HydrationRequest = {
@@ -19107,6 +19139,7 @@ function buildChatSessionStore(
       };
       // A failed transfer must not loop on another parts offer. Give this
       // one replacement the ordinary path.
+      const handoff = replacingParts;
       const reserve = ordinaryRetry ? undefined : options.reserveChatParts;
       ordinaryRetry = false;
 
@@ -19149,6 +19182,9 @@ function buildChatSessionStore(
                     restartDeadline: true,
                   });
               },
+              bound: (generation) => {
+                readGeneration = generation;
+              },
               lane: (id) => hydrationRequestMarks.get(id)?.background,
               bind: (id, transfer, cancel) =>
                 hydrationRequestMarks
@@ -19185,7 +19221,27 @@ function buildChatSessionStore(
             })
           : null;
       return {
-        ...(parts ? { parts } : {}),
+        ...(handoff ? { handoff } : {}),
+        ...(parts
+          ? {
+              parts,
+              replaceParts: guarded(
+                (next: NonNullable<ChatStreamCallbacks["handoff"]>) => {
+                  replacingParts = next;
+                  ordinaryRetry = true;
+                  try {
+                    get().retryKeepingTranscript();
+                  } catch (error) {
+                    next.close();
+                    bumpConnectionEpoch();
+                    throw error;
+                  } finally {
+                    replacingParts = undefined;
+                  }
+                },
+              ),
+            }
+          : {}),
         onOpenStream: openTiming?.bind,
         // Mux can send SUBSCRIBE again while still reporting reconnecting.
         onSubscribeAttempt: guarded(() => {
@@ -19231,7 +19287,14 @@ function buildChatSessionStore(
         // Guarded like every frame above rather than passed through: whatever
         // binds these must not apply a hydration response from a stream
         // generation this store has already replaced.
-        onWindowedSnapshot: guarded(callbacks.onWindowedSnapshot),
+        onWindowedSnapshot: guarded((frame) => {
+          const before = acceptedParts;
+          callbacks.onWindowedSnapshot(frame);
+          if (handoff && acceptedParts !== before) {
+            confirmParts = () => handoff.accepted();
+            confirmSeatedParts();
+          }
+        }),
         onSkeletonChunk: guarded(callbacks.onSkeletonChunk),
         onIndexChanged: guarded(callbacks.onIndexChanged),
         onRange: guarded(callbacks.onRange),
