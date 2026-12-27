@@ -1,5 +1,5 @@
 import "../../../../../__tests__/test-browser-apis";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
@@ -10,7 +10,6 @@ import {
   WHOLE_ENVIRONMENT,
   answered,
   byBot,
-  bySource,
   chooseMode,
   findListRow,
   findNotice,
@@ -76,138 +75,53 @@ function shellWithNewSkillWaiting(reviewer: boolean): SkillStoreShell {
   return shell;
 }
 
-describe("the Needs approval explanation for new skills", () => {
-  const WHY_NEW_ONES_WAIT = "New skills in Acme wait for approval.";
+describe("Needs approval with nothing in it", () => {
+  const NEW_ONES_WAIT = /So do their new skills\.$/;
 
-  it("shows an admin why new skills wait, opens the Settings tab on Change, hides the line on Self-evolving, and brings it back on Supervised", async () => {
-    const shell = shellWithNewSkillWaiting(true);
-    shell.newSkillsMode = "supervised";
-    mountSkillsPage(shell, "team", "admin");
-    const user = userEvent.setup();
-    const strip = await openNeedsApproval();
-    expect(within(strip).getByText(WHY_NEW_ONES_WAIT)).toBeTruthy();
-
-    await user.click(within(strip).getByRole("button", { name: "Change" }));
-
-    expect(
-      screen
-        .getByRole("tab", { name: "Settings" })
-        .getAttribute("aria-selected"),
-    ).toBe("true");
-    expect(screen.queryByRole("menu")).toBeNull();
-
-    shell.newSkillsMode = "self_evolving";
-    fireEvent.focus(window);
-    const reread = await openNeedsApproval();
-    await waitFor(() => {
-      expect(within(reread).queryByText(WHY_NEW_ONES_WAIT)).toBeNull();
-    });
-    expect(within(reread).queryByRole("button", { name: "Change" })).toBeNull();
-
-    shell.newSkillsMode = "supervised";
-    fireEvent.focus(window);
-    expect(await within(reread).findByText(WHY_NEW_ONES_WAIT)).toBeTruthy();
-    expect(within(reread).getByRole("button", { name: "Change" })).toBeTruthy();
-  });
-
-  it("leaves a keyboard press on Change at the Settings tab's button", async () => {
-    const shell = shellWithNewSkillWaiting(true);
-    shell.newSkillsMode = "supervised";
-    mountSkillsPage(shell, "team", "admin");
-    const user = userEvent.setup();
-    const strip = await openNeedsApproval();
-
-    within(strip).getByRole("button", { name: "Change" }).focus();
-    await user.keyboard("{Enter}");
-
-    const settings = screen.getByRole("tab", { name: "Settings" });
-    expect(settings.getAttribute("aria-selected")).toBe("true");
-    expect(document.activeElement).toBe(settings);
-  });
-
-  it("shows a member why new skills wait without a Change button", async () => {
-    const shell = shellWithNewSkillWaiting(false);
-    shell.newSkillsMode = "supervised";
-    mountSkillsPage(shell, "team", "editor");
-
-    const strip = await openNeedsApproval();
-
-    expect(within(strip).getByText(WHY_NEW_ONES_WAIT)).toBeTruthy();
-    expect(within(strip).queryByRole("button", { name: "Change" })).toBeNull();
-  });
-
-  it("does not say new skills wait while they become pull requests in a repository", async () => {
-    const shell = shellWithNewSkillWaiting(true);
-    shell.newSkillsMode = "supervised";
-    shell.newSkillsIn = { sourceId: "source-1" };
-    mountSkillsPage(shell, "team", "admin");
-
-    const strip = await openNeedsApproval();
-
-    expect(needsApprovalRowButtons(strip, false)).toHaveLength(1);
-    expect(within(strip).queryByText(WHY_NEW_ONES_WAIT)).toBeNull();
-    expect(within(strip).queryByRole("button", { name: "Change" })).toBeNull();
-  });
-
-  it("hides the new-skills explanation when new skills start Supervised and Needs approval holds only edits, removals, restores, or updates", async () => {
+  function mountEmpty(
+    set: Pick<SkillStoreShell, "newSkillsMode" | "newSkillsIn">,
+  ): void {
     const shell = new SkillStoreShell();
-    shell.newSkillsMode = "supervised";
-    shell.skills = [
-      listedSkill({
-        skillId: "edited",
-        waiting: [
-          waitingChange({
-            version: "w-edit",
-            name: "edited",
-            at: minutesAgo(40),
-          }),
-        ],
-      }),
-      listedSkill({
-        skillId: "removing",
-        waiting: [
-          waitingChange({
-            version: "w-remove",
-            name: "removing",
-            gone: true,
-            at: minutesAgo(30),
-          }),
-        ],
-      }),
-      listedSkill({
-        skillId: "restoring",
-        shared: "restoring-v1",
-        inUse: null,
-        waiting: [
-          waitingChange({
-            version: "w-restore",
-            name: "restoring",
-            places: [WHOLE_ENVIRONMENT],
-            at: minutesAgo(20),
-          }),
-        ],
-      }),
-      listedSkill({
-        skillId: "imported-one",
-        source: { kind: "repo", label: "acme/skills" },
-        waiting: [
-          waitingChange({
-            version: "w-update",
-            name: "imported-one",
-            by: bySource("acme/skills"),
-            places: [WHOLE_ENVIRONMENT],
-            at: minutesAgo(10),
-          }),
-        ],
-      }),
-    ];
+    shell.newSkillsMode = set.newSkillsMode;
+    shell.newSkillsIn = set.newSkillsIn;
     mountSkillsPage(shell, "team", "admin");
+  }
 
-    const strip = await openNeedsApproval();
-    expect(needsApprovalRowButtons(strip, false)).toHaveLength(4);
-    expect(within(strip).queryByText(WHY_NEW_ONES_WAIT)).toBeNull();
-    expect(within(strip).queryByRole("button", { name: "Change" })).toBeNull();
+  it("says what waits here, new skills too while they start Supervised, and takes the keyboard to Sources, where that is set", async () => {
+    mountEmpty({ newSkillsMode: "supervised", newSkillsIn: null });
+    await openPageTab("Needs approval");
+    expect(await screen.findByText(NEW_ONES_WAIT)).toBeTruthy();
+
+    screen.getByRole("button", { name: "How new skills start" }).focus();
+    await userEvent.setup().keyboard("{Enter}");
+
+    const sources = screen.getByRole("tab", { name: "Sources" });
+    expect(sources.getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(sources);
   });
+
+  it.each([
+    {
+      how: "start Self-evolving",
+      set: { newSkillsMode: "self_evolving", newSkillsIn: null },
+    },
+    {
+      how: "become pull requests",
+      set: {
+        newSkillsMode: "supervised",
+        newSkillsIn: { sourceId: "source-1" },
+      },
+    },
+  ] as const)(
+    "does not say that new skills wait while they $how",
+    async ({ set }) => {
+      mountEmpty(set);
+      await openPageTab("Needs approval");
+
+      expect(await screen.findByText("Nothing to approve.")).toBeTruthy();
+      expect(screen.queryByText(NEW_ONES_WAIT)).toBeNull();
+    },
+  );
 });
 
 async function openReview(user: UserEvent): Promise<HTMLElement> {
@@ -217,7 +131,7 @@ async function openReview(user: UserEvent): Promise<HTMLElement> {
 }
 
 async function accept(user: UserEvent, review: HTMLElement): Promise<void> {
-  const button = within(review).getByRole("button", { name: "Accept" });
+  const button = within(review).getByRole("button", { name: "Approve" });
   // Nobody settles a proposal they have not been shown.
   await waitFor(() => {
     expect(button.hasAttribute("disabled")).toBe(false);
@@ -251,8 +165,8 @@ describe("the review of a new skill waiting for approval", () => {
       "Review a pull request before it merges.",
     );
     const whyAt = text.indexOf("Why: Tightened the steps.");
-    const appliesAt = text.indexOf("Applies to");
-    const onceAt = text.indexOf("Once accepted");
+    const appliesAt = text.indexOf("Who gets it");
+    const onceAt = text.indexOf("Mode");
     const matterAt = text.indexOf("name: pr-review");
     const bodyAt = text.indexOf("Read the whole diff first.");
     expect(descriptionAt).toBeGreaterThanOrEqual(0);
@@ -267,14 +181,18 @@ describe("the review of a new skill waiting for approval", () => {
     expect(matter.textContent).toBe(
       "---\nname: pr-review\ndescription: Review a pull request before it merges.\n---",
     );
-    const choice = labeledModeSelectOf(review, "Once accepted");
+    const choice = labeledModeSelectOf(review, "Mode");
     expect(modeValue(choice)).toBe("Supervised");
     expect(choice.hasAttribute("disabled")).toBe(false);
     expect(
       within(review).getByRole("button", { name: "Decline" }),
     ).toBeTruthy();
-    expect(within(review).getByRole("button", { name: "Accept" })).toBeTruthy();
-    expect(within(review).queryByText("Waiting for an admin")).toBeNull();
+    expect(
+      within(review).getByRole("button", { name: "Approve" }),
+    ).toBeTruthy();
+    expect(
+      within(review).queryByText("Waiting for an admin of Acme."),
+    ).toBeNull();
   });
 
   it.each([
@@ -301,7 +219,7 @@ describe("the review of a new skill waiting for approval", () => {
       const review = await openReview(user);
 
       const choice = await within(review).findByRole("combobox", {
-        name: "Once accepted",
+        name: "Mode",
       });
       expect(modeValue(choice)).toBe(preset);
       await user.click(choice);
@@ -315,7 +233,7 @@ describe("the review of a new skill waiting for approval", () => {
     },
   );
 
-  it("says agents can use the skill now when an admin accepts it Frozen, and the page then lists it with the lock", async () => {
+  it("says agents can use the skill now when an admin accepts it Frozen, and the page then lists it so", async () => {
     const shell = shellWithNewSkillWaiting(true);
     shell.onWrite = () => {
       shell.skills = [
@@ -342,11 +260,11 @@ describe("the review of a new skill waiting for approval", () => {
     const user = userEvent.setup();
     const review = await openReview(user);
 
-    await within(review).findByRole("combobox", { name: "Once accepted" });
-    await chooseMode(user, review, "Once accepted", "Frozen");
+    await within(review).findByRole("combobox", { name: "Mode" });
+    await chooseMode(user, review, "Mode", "Frozen");
     await accept(user, review);
 
-    await findNotice("Accepted. Agents can use pr-review now.");
+    await findNotice("Approved. Agents can use pr-review now.");
     expect(shell.writes()).toEqual([
       {
         kind: "reconcile",
@@ -358,9 +276,12 @@ describe("the review of a new skill waiting for approval", () => {
         mode: "frozen",
       },
     ]);
-    await openPageTab("Skills");
+    await openPageTab("Shared");
     const row = await findListRow("pr-review");
-    expect(within(row).getByLabelText("Frozen")).toBeTruthy();
+    expect(
+      within(row).getByRole("combobox", { name: "Mode of pr-review" })
+        .textContent,
+    ).toBe("Frozen");
   });
 
   it("sends Self-evolving when the reviewer chooses it before Accept", async () => {
@@ -368,10 +289,10 @@ describe("the review of a new skill waiting for approval", () => {
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const review = await openReview(user);
-    await within(review).findByRole("combobox", { name: "Once accepted" });
-    await chooseMode(user, review, "Once accepted", "Self-evolving");
+    await within(review).findByRole("combobox", { name: "Mode" });
+    await chooseMode(user, review, "Mode", "Self-evolving");
 
-    expect(modeValue(labeledModeSelectOf(review, "Once accepted"))).toBe(
+    expect(modeValue(labeledModeSelectOf(review, "Mode"))).toBe(
       "Self-evolving",
     );
     await accept(user, review);
@@ -400,8 +321,8 @@ describe("the review of a new skill waiting for approval", () => {
       expect(shell.callsTo("files")).toHaveLength(1);
     });
 
-    const status = within(review).getByRole("status");
-    expect(status.textContent).toBe("Loading skill change");
+    const status = within(review).getByText("Loading skill change");
+    expect(status.getAttribute("role")).toBe("status");
     const body = review.querySelector('[aria-busy="true"]');
     expect(body).toBeInstanceOf(HTMLElement);
     if (!(body instanceof HTMLElement)) {
@@ -411,11 +332,9 @@ describe("the review of a new skill waiting for approval", () => {
       within(review).queryByText("Review a pull request before it merges."),
     ).toBeNull();
     expect(within(review).queryByText("Why: Tightened the steps.")).toBeNull();
-    expect(within(review).queryByText("Applies to")).toBeNull();
+    expect(within(review).queryByText("Who gets it")).toBeNull();
     expect(within(review).queryByText("All of Acme")).toBeNull();
-    expect(
-      within(review).queryByRole("combobox", { name: "Once accepted" }),
-    ).toBeNull();
+    expect(within(review).queryByRole("combobox", { name: "Mode" })).toBeNull();
     expect(
       within(review).queryByRole("button", { name: "SKILL.md" }),
     ).toBeNull();
@@ -425,9 +344,9 @@ describe("the review of a new skill waiting for approval", () => {
     if (!(footer instanceof HTMLElement)) {
       throw new Error("expected the review footer to remain mounted");
     }
-    const decision = (name: "Accept" | "Decline") =>
+    const decision = (name: "Approve" | "Decline") =>
       within(footer).getByRole("button", { name });
-    expect(decision("Accept").hasAttribute("disabled")).toBe(true);
+    expect(decision("Approve").hasAttribute("disabled")).toBe(true);
     expect(decision("Decline").hasAttribute("disabled")).toBe(true);
 
     release();
@@ -436,23 +355,22 @@ describe("the review of a new skill waiting for approval", () => {
       await within(review).findByText(/Read the whole diff first/),
     ).toBeTruthy();
     expect(body.getAttribute("aria-busy")).toBe("false");
-    expect(within(review).getByRole("status")).toBe(status);
+    // The same line, said empty once read.
+    expect(status.isConnected).toBe(true);
     expect(status.textContent).toBe("");
     expect(
       within(review).getByText("Review a pull request before it merges."),
     ).toBeTruthy();
     expect(within(review).getByText("Why: Tightened the steps.")).toBeTruthy();
-    expect(within(review).getByText("Applies to")).toBeTruthy();
+    expect(within(review).getByText("Who gets it")).toBeTruthy();
     expect(within(review).getByText("All of Acme")).toBeTruthy();
-    expect(
-      within(review).getByRole("combobox", { name: "Once accepted" }),
-    ).toBeTruthy();
+    expect(within(review).getByRole("combobox", { name: "Mode" })).toBeTruthy();
     expect(
       within(review).getByRole("button", { name: "SKILL.md" }),
     ).toBeTruthy();
     expect(footer.isConnected).toBe(true);
     await waitFor(() => {
-      expect(decision("Accept").hasAttribute("disabled")).toBe(false);
+      expect(decision("Approve").hasAttribute("disabled")).toBe(false);
     });
     expect(decision("Decline").hasAttribute("disabled")).toBe(false);
   });
@@ -480,7 +398,7 @@ describe("the review of a new skill waiting for approval", () => {
     await waitFor(() => {
       expect(
         within(review)
-          .getByRole("button", { name: "Accept" })
+          .getByRole("button", { name: "Approve" })
           .hasAttribute("disabled"),
       ).toBe(false);
     });
@@ -500,7 +418,7 @@ describe("the review of a new skill waiting for approval", () => {
     expect(within(again).getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(
       within(again)
-        .getByRole("button", { name: "Accept" })
+        .getByRole("button", { name: "Approve" })
         .hasAttribute("disabled"),
     ).toBe(true);
     expect(
@@ -520,7 +438,7 @@ describe("the review of a new skill waiting for approval", () => {
     const review = await openReview(user);
 
     const choice = await within(review).findByRole("combobox", {
-      name: "Once accepted",
+      name: "Mode",
     });
     expect(choice.hasAttribute("disabled")).toBe(true);
     expect(modeValue(choice)).toBe("Supervised");
@@ -529,42 +447,54 @@ describe("the review of a new skill waiting for approval", () => {
       throw new Error("Expected member-only tooltip trigger on Once accepted.");
     }
     expect(await tooltipOf(tooltipTrigger)).toBe("Only admins change this.");
-    const waiting = within(review).getByText("Waiting for an admin");
+    const waiting = within(review).getByText("Waiting for an admin of Acme.");
     const footer = waiting.parentElement;
     if (footer === null) throw new Error("The waiting line has no footer.");
     expect(within(footer).getByRole("button", { name: "Close" })).toBeTruthy();
-    expect(within(review).queryByRole("button", { name: "Accept" })).toBeNull();
+    expect(
+      within(review).queryByRole("button", { name: "Approve" }),
+    ).toBeNull();
     expect(
       within(review).queryByRole("button", { name: "Decline" }),
     ).toBeNull();
   });
 
-  it("keeps 'Change from' and the plain notice for a change to a skill in use here that is not shared yet", async () => {
-    const shell = new SkillStoreShell();
+  it("reads as new also when the team's agents use it already, on its own mode, and says what declining takes away", async () => {
+    const shell = shellWithNewSkillWaiting(true);
+    const [waits] = shell.skills;
+    shell.newSkillsMode = "supervised";
     shell.skills = [
-      listedSkill({
-        skillId: "notes",
-        shared: null,
-        waiting: [
-          waitingChange({
-            version: "w1",
-            name: "notes",
-            by: byBot("Scribe"),
-            at: minutesAgo(45),
-          }),
-        ],
-      }),
+      {
+        ...waits,
+        mode: "self_evolving",
+        inUse: {
+          version: "w-new",
+          name: "pr-review",
+          description: null,
+          places: [{ kind: "all_users" }],
+          changedAt: minutesAgo(45),
+        },
+      },
     ];
-    shell.addVersion("w1", { "SKILL.md": "new line\n" }, { name: "notes" });
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
 
     const review = await openReview(user);
 
-    expect(within(review).getByText("Change from Scribe")).toBeTruthy();
-    expect(within(review).getByText(/·\s*45m/)).toBeTruthy();
-    expect(within(review).queryByText(/^New skill from/)).toBeNull();
+    expect(within(review).getByText("New skill from Scribe")).toBeTruthy();
+    expect(
+      await within(review).findByText(
+        "Agents in Acme already use it. Declining takes it away from them.",
+      ),
+    ).toBeTruthy();
+    expect(within(review).queryByText("Now")).toBeNull();
+    expect(
+      within(review).getByRole("combobox", { name: "Mode" }).textContent,
+    ).toBe("Self-evolving");
     await accept(user, review);
-    await findNotice("Accepted");
+    await findNotice("Approved");
+    expect(shell.writes()).toMatchObject([
+      { kind: "reconcile", mode: "self_evolving" },
+    ]);
   });
 });

@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import type {
+  EditorRecovery,
   HostLeaseSnapshot,
   NoPeerPresentation,
   SelectionFleetMembership,
@@ -60,6 +61,7 @@ export interface SelectionAuthorityStoreState {
    * this machine's own host).
    */
   readonly returnWatchHostIds: readonly string[];
+  readonly editorRecoveries: readonly EditorRecovery[];
   readonly applyKernelSnapshot: (snapshot: SelectionKernelSnapshot) => void;
   readonly noteOwnTargetHost: (
     hostId: string,
@@ -88,6 +90,7 @@ const DETACHED = {
   ownTargetHostId: null as string | null,
   registeredTargetHostId: null as string | null,
   returnWatchHostIds: [] as readonly string[],
+  editorRecoveries: [] as readonly EditorRecovery[],
 };
 
 function resolveRegisteredTargetHostId(
@@ -187,6 +190,7 @@ export const useSelectionAuthorityStore =
               ? state.registeredTargetHostId
               : null,
           returnWatchHostIds: snapshot.returnWatchHostIds ?? [],
+          editorRecoveries: snapshot.editorRecoveries ?? [],
         };
       });
     },

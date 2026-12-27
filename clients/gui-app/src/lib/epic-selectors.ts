@@ -106,6 +106,7 @@ import {
 import {
   isOpenableEpicNodeKind,
   type ArtifactTileRef,
+  type EpicArtifactRef,
   type EpicNodeRef,
 } from "@/stores/epics/canvas/types";
 import type {
@@ -1366,6 +1367,22 @@ export function epicNodeRefForNodeId(
   fallbackHostId: string,
   sessionHostId: string | null,
 ): EpicNodeRef | null {
+  const target = epicNodeTargetForNodeId(
+    state,
+    nodeId,
+    fallbackHostId,
+    sessionHostId,
+  );
+  return target === null ? null : { ...target, instanceId: uuidv4() };
+}
+
+/** Stable fields for a subscribed reference. Allocate a tile id only after selection. */
+export function epicNodeTargetForNodeId(
+  state: OpenEpicState,
+  nodeId: string,
+  fallbackHostId: string,
+  sessionHostId: string | null,
+): Omit<EpicArtifactRef, "instanceId"> | null {
   const record = epicTreeRecordForNodeId(state, nodeId, fallbackHostId);
   if (record === null || !isOpenableEpicNodeKind(record.type)) return null;
   const chat = record.type === "chat" ? state.chats.byId[nodeId] : null;
@@ -1379,7 +1396,6 @@ export function epicNodeRefForNodeId(
         });
   return {
     id: record.id,
-    instanceId: uuidv4(),
     type: record.type,
     name: record.name,
     hostId: record.hostId,

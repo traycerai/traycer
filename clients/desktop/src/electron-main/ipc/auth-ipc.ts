@@ -58,6 +58,7 @@ import {
   listUserSessionsViaHttp,
   mintHostCredentialViaHttp,
   requestStepUpChallengeViaHttp,
+  claimWhatsNewViaHttp,
   revokeAllSessionsViaHttp,
   revokeUserSessionViaHttp,
   toRetainedStepUpVerifyResult,
@@ -1594,6 +1595,21 @@ export function registerAuthIpc(
       );
       retainedStepUpCredential = null;
       return result;
+    },
+  );
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.claimWhatsNew,
+    async (_event, bearerToken: unknown, release: unknown) => {
+      assertString(bearerToken, "claimWhatsNew.bearerToken");
+      if (release !== "2.0") {
+        throw new Error("claimWhatsNew.release must be a known release");
+      }
+      return claimWhatsNewViaHttp(
+        bridge.options.authnBaseUrl,
+        bearerToken,
+        release,
+      );
     },
   );
 

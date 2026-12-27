@@ -3,6 +3,7 @@ import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifac
 import {
   readArtifactPin,
   useArtifactPinOn,
+  usePinAnswerConfirmed,
   type ArtifactPinView,
 } from "@/stores/epics/artifact-index/use-artifact-pin";
 import {
@@ -19,6 +20,7 @@ export function useConfirmedArtifactRow(
   readonly confirmed: boolean;
 } {
   const pin = useArtifactPinOn(session, artifactId, "row");
+  const confirmed = usePinAnswerConfirmed(session, artifactId);
   const confirmation = useEpicIndexConfirmation(session);
   useEffect(() => {
     if (
@@ -34,11 +36,5 @@ export function useConfirmedArtifactRow(
     session.reanswerPin(artifactId);
   }, [artifactId, confirmation, session]);
 
-  return {
-    pin,
-    confirmed:
-      session !== null &&
-      artifactId !== null &&
-      session.pinAnswerConfirmed(artifactId),
-  };
+  return { pin, confirmed };
 }

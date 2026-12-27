@@ -207,6 +207,33 @@ describe("buildApplicationMenu", () => {
     ]);
   });
 
+  it("offers What's New in Help to somebody signed in", () => {
+    const commands: MenuCommandId[] = [];
+    const signedOut: MenuState["authSession"] = {
+      status: "signed-out",
+      token: null,
+      profile: null,
+      credentialVersion: 0,
+    };
+    const whatsNew = (signedIn: boolean) => {
+      const state = buildState("darwin");
+      const items = template(
+        buildApplicationMenu(
+          signedIn ? state : { ...state, authSession: signedOut },
+          { ...NO_ACTIONS, command: (command) => commands.push(command) },
+        ),
+      );
+      return menuByLabel(
+        menuByLabel(items, "Help").submenu ?? [],
+        "What's New",
+      );
+    };
+    whatsNew(true).click?.(null, null, MENU_CLICK);
+    expect(commands).toEqual(["app.whatsNew"]);
+    expect(whatsNew(true).enabled).toBe(true);
+    expect(whatsNew(false).enabled).toBe(false);
+  });
+
   it("maps Windows and Linux Help About to the rich details command", () => {
     for (const platform of ["win32", "linux"] as const) {
       const commands: MenuCommandId[] = [];

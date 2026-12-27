@@ -2156,10 +2156,12 @@ function wireAppLifecycle(
   );
 
   const teardownShellObservers = (): void => {
+    if (services.bridge.isDisposed()) return;
     authorizeWindowTeardown();
     log.info("[desktop] before-quit - disposing bridge and tray");
     services.menu.dispose();
-    services.bridge.dispose();
+    const stopAnswering = services.bridge.disposeForQuit();
+    app.on("will-quit", stopAnswering);
     services.tray?.dispose();
   };
 

@@ -30,6 +30,10 @@ vi.mock("@/lib/epic-selectors", () => ({
   useEpicRetryMigration: () => epicSelectorsMockState.retryMigration,
 }));
 
+vi.mock("@/components/migration-lesson/use-migration-lesson-window", () => ({
+  useMigrationLessonWindow: () => null,
+}));
+
 describe("<EpicMigrationModal />", () => {
   afterEach(() => {
     cleanup();

@@ -1,3 +1,4 @@
+import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import {
   useSavedModelLook,
   type ModelLookInput,
@@ -1955,7 +1956,7 @@ function HarnessModelPickerListReads(props: HarnessModelPickerProps) {
     selected?.available === true &&
     (listsHarness === null || listsHarness(selected));
   const readsTarget = useUnlessAsleep(
-    runTargetClient?.getActiveHostId() ??
+    useRequesterHostId(runTargetClient) ??
       runTargetHostId ??
       UNKNOWN_HOST_PLACEHOLDER,
     active,

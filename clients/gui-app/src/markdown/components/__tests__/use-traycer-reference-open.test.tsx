@@ -37,6 +37,7 @@ const testState = vi.hoisted(() => ({
     epicId: "epic-1",
     store: {
       getState: () => ({}),
+      subscribe: () => () => undefined,
     },
   },
 }));
@@ -59,7 +60,7 @@ vi.mock("@/providers/use-open-epic-handle", () => ({
 }));
 
 vi.mock("@/lib/epic-selectors", () => ({
-  epicNodeRefForNodeId: () => testRefState.testRef,
+  epicNodeTargetForNodeId: () => testRefState.testRef,
 }));
 
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
@@ -117,7 +118,10 @@ describe("useTraycerReferenceOpenHandler", () => {
     // resolver's call, not this hook's.
     expect(testState.openTile).toHaveBeenCalledWith(
       {
-        node: testRefState.testRef,
+        node: {
+          ...testRefState.testRef,
+          instanceId: expect.any(String) as string,
+        },
         chatOwnerUserId: null,
         target: { epicId: "epic-1" },
         gesture: "single",

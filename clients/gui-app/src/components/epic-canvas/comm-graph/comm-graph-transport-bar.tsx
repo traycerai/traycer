@@ -98,6 +98,9 @@ export interface CommGraphTransportBarProps {
    * would shrink the track every time the user scrubbed back.
    */
   readonly events: ReadonlyArray<CommGraphEvent>;
+  /** What is known about the rows after these: `CommGraphHeldRows`. */
+  readonly isWhole: boolean;
+  readonly isComplete: boolean;
 }
 
 function markerTitle(event: CommGraphEvent): string {
@@ -121,8 +124,12 @@ function buildMarkerTitle(event: CommGraphEvent): string {
 }
 
 export function CommGraphTransportBar(props: CommGraphTransportBarProps) {
-  const { epicId, events } = props;
-  const transport = useCommGraphTransport(epicId, events);
+  const { epicId, events, isComplete, isWhole } = props;
+  const transport = useCommGraphTransport(epicId, {
+    events,
+    isComplete,
+    isWhole,
+  });
 
   // ONE MEMO FOR BOTH, from the same array: the markers index into the track's
   // own offsets, so a track built from a different log than the markers were
@@ -132,7 +139,7 @@ export function CommGraphTransportBar(props: CommGraphTransportBarProps) {
     () => (track === null ? [] : commGraphTransportMarkers(events, track)),
     [events, track],
   );
-  const playhead = commGraphPlayheadFraction(events, transport.cursor, track);
+  const playhead = commGraphPlayheadFraction(events, transport.position, track);
 
   const seekToFraction = useCallback(
     (fraction: number) => {
@@ -623,7 +630,7 @@ function CommGraphCursorTime(props: {
   // Nothing captured: no reading to hold room for, and the Live badge beside
   // this is hidden for the same reason.
   if (events.length === 0) return null;
-  const cursor = transport.cursor;
+  const { position } = transport;
   return (
     <span
       // `shrink-0` against a track that is `flex-1 min-w-0`: the readout is a
@@ -637,12 +644,12 @@ function CommGraphCursorTime(props: {
       >
         {RESERVED_TIME_TEXT}
       </span>
-      {cursor === null ? null : (
+      {position === null ? null : (
         <span
           data-testid="comm-graph-transport-cursor-time"
           className="absolute inset-0 whitespace-nowrap"
         >
-          {cursorTimeText(cursor.timestamp)}
+          {cursorTimeText(position.timestamp)}
         </span>
       )}
     </span>

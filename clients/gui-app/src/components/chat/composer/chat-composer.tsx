@@ -1254,6 +1254,7 @@ function ChatComposerImpl(
     attachImageFiles,
     attachFiles,
     dragOverlayVariant,
+    imageJobs,
     isIngestingImages,
     isResolvingFilePaths,
     isAttachingFiles,
@@ -1328,9 +1329,14 @@ function ChatComposerImpl(
     },
     [awaitsAccess, draftAddress, openingDraft, startAsleepSandbox],
   );
+  // A pending task doesn't have a stored draft revision yet. Count document
+  // edits in this editor too, including a clear followed by the same words.
+  const boxEdits = useRef(0);
+  const readBoxRevision = useCallback(() => boxEdits.current, []);
   const handleDocumentChangeNotingEdit = useCallback(
     (content: JsonContent, selection: { from: number; to: number }): void => {
       if (openingDraft?.mayEdit() === false) return;
+      boxEdits.current += 1;
       if (openingDraft?.unsent !== undefined) {
         // This window's slot is all the box has: nothing is stored.
         noteUnsentEdit(content, selection);
@@ -1390,6 +1396,9 @@ function ChatComposerImpl(
   const { submitDraft, steerConflict, annotationPreparationPending } =
     useChatComposerSubmit({
       taskId,
+      editorReadyTick,
+      activeBox: focused,
+      readBoxRevision,
       draftAddress,
       draftStored: openingDraft === undefined,
       textOnly: textOnlyBox.textOnly,
@@ -1409,6 +1418,8 @@ function ChatComposerImpl(
       sendNoticeRef: sendNotice,
       workspaceBlocked,
       imagesUnsupported,
+      imageJobs,
+      isIngestingImages,
       attachmentPreparationPending: pastePending,
       getDraftBlobBridgeSupported,
       supplyFiles,

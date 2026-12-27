@@ -5,6 +5,7 @@ import type {
   EpicIndexSummarizeSubtreesResponse,
 } from "@traycer/protocol/host/epic/index-questions";
 import type { HostRpcRegistry } from "@/lib/host";
+import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import type { ArtifactDescendantCounts } from "@/lib/epic-tree-cascade";
 import {
   useEpicIndexConfirmation,
@@ -84,7 +85,7 @@ export function useEpicIndexSubtreeRead(
 ): EpicIndexSubtreeRead {
   const { epicId, artifactId } = args;
   const confirmation = useEpicIndexConfirmation(args.session);
-  const hostId = args.client?.getActiveHostId() ?? null;
+  const hostId = useRequesterHostId(args.client);
   const params = useMemo(
     () => ({
       epicId,

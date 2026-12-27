@@ -1,4 +1,4 @@
-import type { SkillActivitySince } from "@/lib/skill-store/skill-activity";
+import type { SkillLogView } from "@/lib/skill-store/skill-store-answers";
 import type { SkillPlacesSearch } from "@/lib/skill-store/skills-pick";
 
 /**
@@ -27,16 +27,12 @@ export const skillStoreQueryKeys = {
       "history",
       skillId,
     ] as const,
-  /** What changed after the person's seen moment, or over one of Activity's periods. */
-  activity: (
-    userId: string | null,
-    environmentId: string,
-    since: SkillActivitySince,
-  ) =>
+  /** What happened in the environment's skills, for History, or what of it the person's bell tells. */
+  log: (userId: string | null, environmentId: string, view: SkillLogView) =>
     [
       ...skillStoreQueryKeys.changing(userId, environmentId),
-      "activity",
-      since.kind === "seen" ? "seen" : since.hours,
+      "log",
+      view,
     ] as const,
   /**
    * A version's text changes only while it waits, when a request about where
@@ -110,8 +106,8 @@ export function isSkillListOf(
   );
 }
 
-/** Whether `queryKey` is one of the person's activity reads, in any environment. */
-export function isSkillActivityOf(
+/** Whether `queryKey` is one of the person's reads of what happened, in any environment. */
+export function isSkillLogOf(
   userId: string | null,
   queryKey: readonly unknown[],
 ): boolean {
@@ -119,7 +115,7 @@ export function isSkillActivityOf(
     queryKey[0] === "skillStore" &&
     queryKey[1] === userId &&
     queryKey[3] === "changing" &&
-    queryKey[4] === "activity"
+    queryKey[4] === "log"
   );
 }
 
@@ -131,11 +127,11 @@ export const skillStoreMutationKeys = {
     [...skillStoreMutationKeys.anyWrite(), skillId] as const,
   write: (skillId: string, action: string) =>
     [...skillStoreMutationKeys.onSkill(skillId), action] as const,
-  /** Prefix matching any in-flight bulk Accept/Decline across environments. */
-  anyBulkSettle: () => ["skillStore.bulkSettle"] as const,
-  /** Bulk Accept or Decline across selected waiting skills in one environment. */
-  bulkSettle: (environmentId: string) =>
-    [...skillStoreMutationKeys.anyBulkSettle(), environmentId] as const,
+  /** Prefix matching any write on several skills at once that is on its way, across environments. */
+  anyBulkWrite: () => ["skillStore.bulkWrite"] as const,
+  /** One press on the skills ticked in one environment. */
+  bulkWrite: (environmentId: string) =>
+    [...skillStoreMutationKeys.anyBulkWrite(), environmentId] as const,
   /** Every move of this person's seen moment, in any environment, whichever control sent it. */
   seenBy: (userId: string | null) => ["skillStore.seen", userId] as const,
   /** A move of this person's seen moment by one control, which shows its own as on their way, across a close and reopen. */

@@ -173,6 +173,8 @@ const NEUTRAL_TOOL_NAME = "tool";
  */
 const STRUCTURAL_TOOL_NAMES = new Set([
   "image_generation",
+  "traycer_finish_skill_review",
+  // What older chats, and computers from before the new name, call the same.
   "traycer_reconcile_skill",
 ]);
 

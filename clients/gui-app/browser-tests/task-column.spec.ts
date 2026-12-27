@@ -734,7 +734,7 @@ test("a terminal row's actions wait for hover", async ({ page }) => {
 });
 
 test.describe("column header menu and status dot", () => {
-  test("at default width shows only the task name and More, and reaches Usage, Worker office and Clean up worktrees through the menu", async ({
+  test("at default width shows only the task name and More, and reaches Usage, Office and Clean up worktrees through the menu", async ({
     page,
   }) => {
     await openColumn(page);
@@ -750,7 +750,7 @@ test.describe("column header menu and status dot", () => {
       page.getByRole("button", { name: "Usage", exact: true }),
     ).toHaveCount(0);
     await expect(
-      page.getByRole("button", { name: "Worker office", exact: true }),
+      page.getByRole("button", { name: "Office", exact: true }),
     ).toHaveCount(0);
     await expect(
       page.getByRole("button", { name: "Clean up worktrees", exact: true }),
@@ -775,7 +775,7 @@ test.describe("column header menu and status dot", () => {
     await expect(page.getByRole("menu")).toHaveCount(0);
     await expect(more).toBeFocused();
 
-    // Worker office opens its tile from the menu.
+    // Office opens its tile from the menu.
     await more.click();
     await expect(page.getByRole("menu")).toBeVisible();
     await expect(
@@ -1037,7 +1037,7 @@ test.describe("the buttons beside the task's title", () => {
       );
 
   const DASHBOARD = "Dashboard";
-  const OFFICE = "Worker office";
+  const OFFICE = "Office";
   const CLEAN_UP = "Clean up worktrees";
 
   test("go one by one from the menu's side as the column narrows, and leave the title about eight letters", async ({

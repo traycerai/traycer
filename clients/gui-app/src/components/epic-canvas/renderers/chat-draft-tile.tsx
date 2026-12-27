@@ -1,3 +1,6 @@
+import { sessionObjectUrl } from "@/lib/composer/landing-image-store";
+import { toast } from "sonner";
+import { useCourierChatSkin } from "@/components/courier/use-courier-chat";
 import { withChatLock } from "./chat-operation-lock";
 import { useChatTargetAttachment } from "@/hooks/epic/use-chat-target-attachment";
 import {
@@ -43,7 +46,11 @@ import {
   NARROW_THREAD_PLACEHOLDER,
 } from "@/components/courier/use-courier-chat";
 import { ChatDraftFrame } from "@/components/epic-canvas/renderers/chat-draft-frame";
-import type { OpeningChat } from "@/components/epic-canvas/renderers/chat-tile-opening";
+import {
+  enqueueFollowUp,
+  useOpeningPress,
+  type OpeningChat,
+} from "@/components/epic-canvas/renderers/chat-tile-opening";
 import { OpeningWorkspaceControls } from "@/components/epic-canvas/renderers/chat-tile-opening-body";
 import { NewBotTabHostNotice } from "@/components/epic-canvas/renderers/new-bot-tab-host-notice";
 import { useChatDraftPrestart } from "@/components/epic-canvas/renderers/use-chat-draft-prestart";
@@ -74,6 +81,8 @@ import { useChatRunSettings } from "@/hooks/chats/use-chat-run-settings-query";
 import { invalidateEpicChatRecords } from "@/hooks/chats/use-epic-chat-records";
 import {
   useComposerHashPaste,
+  useComposerFileRoute,
+  type ComposerFileRoute,
   composerAttachmentsHoldSend,
 } from "@/hooks/composer/use-composer-paste";
 import { useComposerPendingImageIngest } from "@/hooks/composer/use-composer-pending-image-ingest";
@@ -97,10 +106,7 @@ import { reinlineRefusedSendContent } from "@/lib/drafts/draft-image-retry-conte
 import { openLocalStoreRepair } from "@/stores/local-store/local-store-repair-store";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
 import { NO_LOCAL_SLASH_COMMANDS } from "@/hooks/composer/use-slash-commands";
-import {
-  useDraftsPutFileBlob,
-  usePutFileBlob,
-} from "@/hooks/drafts/use-drafts-put-file-blob-mutation";
+import { useDraftsPutFileBlob } from "@/hooks/drafts/use-drafts-put-file-blob-mutation";
 import { useEpicSendChatDraft } from "@/hooks/epic/use-epic-chat-mutations";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
@@ -168,6 +174,7 @@ import {
   takeSentText,
   withUnsentLaterText,
   writeLaterText,
+  EMPTY_BOX,
 } from "@/lib/bots-in-tasks/sent-draft-box";
 import { retireSentDraftAfterTurn } from "@/lib/bots-in-tasks/retire-sent-draft";
 import { placesThreads } from "@/lib/bots-in-tasks/start-thread";
@@ -240,7 +247,8 @@ import type { ChatDraftTileRef } from "@/stores/epics/canvas/types";
 import {
   closeSentDraft,
   markSentDraftDelivered,
-  openSentDraft,
+  showSentDraft,
+  selectInitialChatHandoff,
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
 import {
@@ -342,26 +350,15 @@ export function ChatDraftTile(props: TileProps) {
   // The first message this window just sent stays drawn until the tab turns
   // into the chat that has it.
   if (destination === null || (showsSent && destination === draft.chatId)) {
-    return (
-      <>
-        {draft.thread === null && draft.fork === null ? (
-          <NewBotDraftEditor
-            key={draft.id}
-            draft={draft}
-            active={props.isActive}
-          />
-        ) : (
-          <DraftEditor
-            key={draft.id}
-            draft={draft}
-            active={props.isActive}
-            rule={null}
-          />
-        )}
-        {destination === null ? null : (
-          <SentDraftAdoption draft={draft} chatId={destination} />
-        )}
-      </>
+    return draft.thread === null && draft.fork === null ? (
+      <NewBotDraftEditor key={draft.id} draft={draft} active={props.isActive} />
+    ) : (
+      <DraftEditor
+        key={draft.id}
+        draft={draft}
+        active={props.isActive}
+        rule={null}
+      />
     );
   }
   return <ConfirmedDraft draft={draft} chatId={destination} />;
@@ -383,6 +380,18 @@ function UnopenedDraft({
       </>
     );
   return "Opening draft…";
+}
+
+/** Replacing this editor aborts its paste. Let the picture land and the
+ * opening queue take any waiting Enter before moving the box's text. */
+function sentDraftAdoption(
+  draft: ChatDraft,
+  preparingPicture: boolean,
+  sendingFollowUps: number,
+): ReactNode {
+  if (draft.destination === null || preparingPicture || sendingFollowUps > 0)
+    return null;
+  return <SentDraftAdoption draft={draft} chatId={draft.destination} />;
 }
 
 /** Turns a sent draft's tab into its chat, or stops drawing it as sent when it cannot. */
@@ -407,6 +416,14 @@ function useDraftAdoption({
   readonly draft: ChatDraft;
   readonly chatId: string;
 }) {
+  // An image paste may start while adoption reads the saved draft.
+  const mounted = useRef(true);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const queryClient = useQueryClient();
   const sessionHostId = useEpicSessionHostId();
   const row = useEpicStore((s) =>
@@ -456,6 +473,7 @@ function useDraftAdoption({
     )
       return;
     void adoptChat({
+      stillMounted: () => mounted.current,
       draft,
       chatId,
       title: row.title,
@@ -666,6 +684,7 @@ function hasDraftTile(draft: ChatDraft): boolean {
 }
 
 interface AdoptChatInput {
+  readonly stillMounted: () => boolean;
   readonly draft: ChatDraft;
   readonly chatId: string;
   readonly title: string;
@@ -683,6 +702,7 @@ async function adoptChat(input: AdoptChatInput): Promise<void> {
   if (!hasDraftTile(draft)) return;
   const remaining = await changeChatDraft(draft, (current) => {
     if (
+      !input.stillMounted() ||
       current.destination !== chatId ||
       useAuthStore.getState().profile?.userId !== draft.userId
     )
@@ -2194,6 +2214,46 @@ function NewBotDraftEditor(props: {
   return <DraftEditor {...props} rule={useNewBotTabHost(props.draft.epicId)} />;
 }
 
+/** The opening draft owns its files until create. Messages after that
+ * use the chat's upload route and stay readable after the draft is gone. */
+function draftFileRoute(
+  sent: boolean,
+  route: ComposerFileRoute,
+  initial: ChatDraft,
+): ComposerFileRoute {
+  if (sent) return route;
+  return {
+    target: null,
+    awaitsUpload: false,
+    put: route.put,
+    settleDraft: () => undefined,
+    saveLocal: async (file) => {
+      await changeChatDraft(initial, (current) => ({
+        ...current,
+        files: [
+          ...current.files.filter(
+            (f) => f.hash !== file.hash || f.fileName !== file.fileName,
+          ),
+          file,
+        ],
+      }));
+    },
+  };
+}
+
+function useDraftSteering(sentTo: OpeningChat | null, chatId: string) {
+  return useCourierChatSkin(sentTo?.chatId ?? chatId);
+}
+
+function canSendFromBox(
+  sent: boolean,
+  held: boolean,
+  content: JsonContent,
+  canSendOpening: boolean,
+) {
+  return sent ? !held && contentIsSubmittable(content) : canSendOpening;
+}
+
 function DraftEditor(props: {
   readonly draft: ChatDraft;
   readonly active: boolean;
@@ -2230,6 +2290,8 @@ function DraftEditor(props: {
   const local = useLocalDocument(initial, saveFailed);
   const sentTo = useSentTo(draft, activeHostId);
   const sent = sentTo !== null;
+  const captureOpeningPress = useOpeningPress(sentTo, active);
+  const steerFollowUps = useDraftSteering(sentTo, draft.chatId);
   const slot = useWriteSlot<"send">();
   const pending = slot.holder !== null;
   useFollowNewBotHost({
@@ -2313,35 +2375,29 @@ function DraftEditor(props: {
     isActive: active,
     localSlashCommands: NO_LOCAL_SLASH_COMMANDS,
   });
-  const put = usePutFileBlob(useDraftsPutFileBlob());
+  const putFileBlob = useDraftsPutFileBlob();
+  const followUpRoute = useComposerFileRoute({
+    hostId: activeHostId,
+    client: hostClient,
+    runsElsewhere: false,
+    putFileBlob,
+    settleDraft: () => {
+      void local.flush().catch(saveFailed);
+    },
+  });
+
   const paste = useComposerHashPaste(editorRef, {
     fileDrops: useRunnerHost().fileDrops,
     mentionRoots,
     pathsReachTarget: useTypedPathsReach(activeHostId),
-    memoryOnlyImages: true,
-    fileRoute: {
-      target: null,
-      awaitsUpload: false,
-      put,
-      settleDraft: () => undefined,
-      saveLocal: async (file) => {
-        await changeChatDraft(initial, (current) => ({
-          ...current,
-          files: [
-            ...current.files.filter(
-              (f) => f.hash !== file.hash || f.fileName !== file.fileName,
-            ),
-            file,
-          ],
-        }));
-      },
-    },
+    memoryOnlyImages: !sent,
+    fileRoute: draftFileRoute(sent, followUpRoute, initial),
   });
   const images = useComposerPendingImageIngest({
     editorRef,
     runPendingImageJob: paste.runPendingImageJob,
     draftId: null,
-    memoryOnly: true,
+    memoryOnly: !sent,
   });
   const supplyMessageFiles = useSupplyMessageFiles();
   const create = useEpicSendChatDraft(hostClient, userId);
@@ -2396,7 +2452,7 @@ function DraftEditor(props: {
   const showAsSent = (chatId: string) => {
     const typed = local.read();
     const next = takeSentText(draft, typed);
-    openSentDraft({
+    showSentDraft({
       draftId: draft.id,
       userId,
       hostId: activeHostId,
@@ -2430,7 +2486,6 @@ function DraftEditor(props: {
             ),
           }
         : { worktreeIntent: null }),
-      createdAt: Date.now(),
     });
     editorRef.current?.resetContent(next, null);
     local.show(next);
@@ -2471,10 +2526,13 @@ function DraftEditor(props: {
       noteSavedText(current);
       if (
         !current ||
-        writePressEnded(press) ||
-        current.attempt !== draft.attempt
-      )
+        [writePressEnded(press), current.attempt !== draft.attempt].some(
+          Boolean,
+        )
+      ) {
+        setProblem("Couldn't confirm the send. Try again.");
         return;
+      }
       const submitHostId = current.hostId;
       const toolbarState = toolbarStore.getState();
       const settings = buildChatRunSettings(toolbarState);
@@ -2549,6 +2607,7 @@ function DraftEditor(props: {
         });
       }
       preparing = null;
+      const dispatch = { started: false };
       await sendChatDraft(current, {
         content: written,
         settings,
@@ -2564,6 +2623,7 @@ function DraftEditor(props: {
         readLaterText: laterTextReader(current.id),
         onFlushError: saveFailed,
         dispatch: async (request) => {
+          dispatch.started = true;
           const targetHostId = request.hostId;
           if (!hostClient || !currentTarget(targetHostId))
             throw new Error("Reconnect to this computer and retry.");
@@ -2597,6 +2657,8 @@ function DraftEditor(props: {
           });
         }
       });
+      if (!dispatch.started)
+        setProblem("Couldn't confirm the send. Try again.");
     };
     const sendFailed = (error: unknown) =>
       setProblem(
@@ -2630,6 +2692,48 @@ function DraftEditor(props: {
     dictating: hasPendingDictation(dictation),
     send: submit,
   });
+  const [sendingFollowUps, setSendingFollowUps] = useState(0);
+  const sendFromBox = async () => {
+    if (sentTo === null) return;
+    const typed = local.read();
+    if (!contentIsSubmittable(typed)) return;
+    const content = buildSubmittedChatJSONContent(
+      typed,
+      pickerStore.getState().knownSlashCommands,
+    );
+    const current = captureOpeningPress(null);
+    const accepted =
+      !held &&
+      sendsAsQueueOwner(hostClient, userId) &&
+      (await enqueueFollowUp(
+        sentTo,
+        {
+          content,
+          attachments: [],
+          settings: buildChatRunSettings(toolbarStore.getState()),
+          deliveryPolicy: "after_turn",
+          restore: { content: typed, browserAnnotations: [] },
+          restartConfirmed: false,
+        },
+        steerFollowUps,
+        () =>
+          current() &&
+          sentBoxText(draft.id) === typed &&
+          local.read() === typed,
+      ));
+    if (!accepted) {
+      if (!current()) return;
+      toast.info("You can send once your first message is delivered");
+      return;
+    }
+    if (local.read() !== typed) return;
+    writeLaterText(draft.id, EMPTY_BOX);
+    editorRef.current?.resetContent(EMPTY_BOX, null);
+    local.show(EMPTY_BOX);
+    void saveChatDraftLater(draft, () => laterTextToSave(draft.id)).catch(
+      saveFailed,
+    );
+  };
   const banner = (
     <DraftNotice
       draft={draft}
@@ -2663,6 +2767,7 @@ function DraftEditor(props: {
     >
       {prestart.connection}
       <ComposerBody
+        draftId={draft.id}
         pickerStore={pickerStore}
         editorRef={editorRef}
         toolbarStore={toolbarStore}
@@ -2670,7 +2775,7 @@ function DraftEditor(props: {
         editorClassName={CHAT_EDITOR_CLASS}
         initialContent={start.content}
         initialSelection={start.selection}
-        canSubmit={canSendOpening}
+        canSubmit={canSendFromBox(sent, held, local.content, canSendOpening)}
         isSubmitting={false}
         settingsPending={settingsPending}
         editorReadOnly={false}
@@ -2737,7 +2842,14 @@ function DraftEditor(props: {
         hostId={activeHostId}
         terminalLoginSurface={null}
         onSubmit={() => {
-          if (canSendOpening) submit();
+          if (!sent) {
+            if (canSendOpening) submit();
+            return;
+          }
+          setSendingFollowUps((count) => count + 1);
+          void sendFromBox().finally(() =>
+            setSendingFollowUps((count) => count - 1),
+          );
         }}
         onDocumentChange={local.onDocumentChange}
         onAuthoredDocumentChange={() => {
@@ -2751,6 +2863,7 @@ function DraftEditor(props: {
   return (
     <DraftBoxScope hostId={activeHostId} newBot={rule !== null}>
       {frame}
+      {sentDraftAdoption(draft, paste.isIngestingImages, sendingFollowUps)}
     </DraftBoxScope>
   );
 }
@@ -2791,8 +2904,11 @@ function useSentTo(draft: ChatDraft, hostId: string): OpeningChat | null {
     (s) => s.sentDrafts.get(draft.id)?.chatId ?? null,
   );
   return useMemo(
-    () => (chatId === null ? null : { userId, hostId, epicId, chatId }),
-    [chatId, epicId, hostId, userId],
+    () =>
+      chatId === null
+        ? null
+        : { userId, hostId, epicId, chatId, sentDraftId: draft.id },
+    [chatId, epicId, hostId, userId, draft.id],
   );
 }
 
@@ -3045,14 +3161,14 @@ function DraftAttachments({
       record={record}
       onRemove={removeCapture}
       imageFetcher={fetcher}
-      sessionObjectUrl={() => null}
+      sessionObjectUrl={sessionObjectUrl}
     />
   ));
   return (
     <AttachmentStrip
       content={content}
       fetcher={fetcher}
-      sessionObjectUrl={() => null}
+      sessionObjectUrl={sessionObjectUrl}
       onRemoveImage={remove}
       leadingAttachments={cards.length ? cards : undefined}
     />
@@ -3078,6 +3194,11 @@ function DraftNotice({
   retryMove: (() => void) | null;
   moving: boolean;
 }) {
+  const waiting = useInitialChatHandoffStore(
+    (state) =>
+      selectInitialChatHandoff(state, { ...draft, sentDraftId: draft.id })
+        ?.followUps,
+  );
   if (problem)
     return (
       <div role="alert">
@@ -3109,6 +3230,11 @@ function DraftNotice({
   }
   return (
     <div role="alert">
+      {waiting?.map((item) => (
+        <div key={item.messageId} className="whitespace-pre-wrap wrap-anywhere">
+          {item.text}
+        </div>
+      ))}
       {issue ? <>{issue.message} </> : null}
       {issue?.code === "local-store-unavailable" ? (
         <Button

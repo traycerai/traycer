@@ -237,13 +237,19 @@ function SettingsSidebarItem(props: SettingsSidebarItemProps) {
       </AnimatePresence>
     </span>
   );
-  const label = (
-    <>
-      <span className="min-w-0 flex-1 truncate">{displayLabel}</span>
-      {section.id === "host" ? <HostsSidebarMeta /> : null}
-      {section.id === "skills" ? <SkillsSidebarCount /> : null}
-    </>
-  );
+  const label =
+    section.id === "host" && environmentPick.kind === "local" ? (
+      <span className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-1">
+        <span>{displayLabel}</span>
+        <HostsSidebarMeta />
+      </span>
+    ) : (
+      <>
+        <span className="min-w-0 flex-1 truncate">{displayLabel}</span>
+        {section.id === "host" ? <HostsSidebarMeta /> : null}
+        {section.id === "skills" ? <SkillsSidebarCount /> : null}
+      </>
+    );
   const active = mode.activeSection === section.id;
   if (mode.kind === "modal") {
     return (

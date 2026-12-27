@@ -187,6 +187,7 @@ interface PreloadBridge {
   revokeAllSessions(bearerToken: string): Promise<unknown>;
   requestStepUpChallenge(bearerToken: string): Promise<unknown>;
   verifyStepUpChallenge(bearerToken: string, code: string): Promise<unknown>;
+  claimWhatsNew(bearerToken: string, release: "2.0"): Promise<unknown>;
   onAuthCallback(handler: () => void): {
     dispose: () => void;
   };
@@ -668,6 +669,7 @@ describe("preload new-capability wiring", () => {
     await bridge.revokeAllSessions("jwt");
     await bridge.requestStepUpChallenge("jwt");
     await bridge.verifyStepUpChallenge("jwt", "123456");
+    await bridge.claimWhatsNew("jwt", "2.0");
 
     expect(invokeFn).toHaveBeenCalledWith(
       RunnerHostInvoke.listUserSessions,
@@ -691,6 +693,11 @@ describe("preload new-capability wiring", () => {
       RunnerHostInvoke.verifyStepUpChallenge,
       "jwt",
       "123456",
+    );
+    expect(invokeFn).toHaveBeenCalledWith(
+      RunnerHostInvoke.claimWhatsNew,
+      "jwt",
+      "2.0",
     );
   });
 

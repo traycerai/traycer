@@ -89,6 +89,7 @@ function knowTeamEnvironment(): void {
       supported: new Set(),
     },
     "ready",
+    false,
   );
 }
 
@@ -144,7 +145,7 @@ beforeEach(() => {
 
 afterEach(() => {
   for (const unmount of unmounts.splice(0)) unmount();
-  publishEnvironmentArmScope(null, "ready");
+  publishEnvironmentArmScope(null, "ready", false);
   resetHostConnectionRegistryForTest();
   resetHostOlderThanDataRefusalsForTests();
   coolAllEpics();

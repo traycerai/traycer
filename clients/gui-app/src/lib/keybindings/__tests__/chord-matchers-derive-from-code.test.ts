@@ -276,6 +276,9 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // Enter repeats are ignored in the open form and Escape dismisses it;
   // both are named non-printable keys, not registered shortcut identity.
   "gui-app/src/components/settings/secrets/use-secret-value-draft.ts": 2,
+  // Shift+Tab from the first choice goes round to the last button: a named
+  // key, not a registered chord.
+  "gui-app/src/components/settings/skill-store/applies-to-panel.tsx": 1,
   // A closed list that saves what is picked swallows a typed letter: any
   // printable key and Space, not registered shortcut identity.
   "gui-app/src/components/task-bots/ignore-typed-letter.ts": 2,
@@ -283,6 +286,9 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // named key, not a registered chord.
   "gui-app/src/components/ui/dialog.tsx": 1,
   "gui-app/src/components/ui/select.tsx": 1,
+  // Escape leaves the What's new tour and the arrows move through it: named
+  // keys, not registered shortcut identity.
+  "gui-app/src/components/whats-new/whats-new-page.tsx": 3,
   "gui-app/src/components/worktree/worktree-pr-state-icons.tsx": 2,
   "gui-app/src/editor-core/links/artifact-link-popover.tsx": 3,
   // Escape is left to the list that holds focus instead of the overlay around
@@ -317,6 +323,9 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // the keeper reads the character to recognize typing, append the text and
   // notify the editor when the first character arrives.
   "gui-app/src/lib/composer/startup-keys.ts": 7,
+  // Whether a key typed a character: only the length of its `key` is read,
+  // and no character is matched.
+  "gui-app/src/lib/epics/writing-in-task.ts": 1,
   "gui-app/src/lib/keybindings/bare-key-owner.ts": 1,
   "gui-app/src/lib/keybindings/chord.ts": 4,
   // Cmd+Fn+Delete deletes to the end of the line in every text box: the named

@@ -64,6 +64,8 @@ export function waitingSkillRequest(
       owner: { kind: "team", name: "Acme", environmentId: null },
       mode: "self_evolving",
       agentsPropose: false,
+      agentsStoppedBy: null,
+      moreWaits: false,
       pullRequests: [],
       source: null,
       reviewer: true,
@@ -74,6 +76,8 @@ export function waitingSkillRequest(
         name,
         description: null,
         places: [{ kind: "environment" }],
+        on: true,
+        mayTurn: true,
         changedAt: 1_000,
         by: null,
       },
@@ -94,6 +98,8 @@ export function changedWithoutApprovalLine(
     environmentName: `Team ${index}`,
     text: `Skill ${index} changed`,
     at,
+    // As a line about several skills has it: pressed, it opens History.
+    skill: null,
   };
 }
 

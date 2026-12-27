@@ -316,20 +316,33 @@ async function readIntoUnloadedMessages(
 async function switchWhileUnloaded(
   page: Page,
   latency: number,
-  ordinal: number | "older-first" | null,
+  order: number | { olderFirst: string; previous: number } | null,
 ): Promise<void> {
   const detailed = await page.locator(SCROLL).elementHandle();
   await page.evaluate(() => window.__burstProbe.setView("bots"));
   await page.waitForFunction((oldView) => !oldView.isConnected, detailed);
   await page.evaluate(
-    ({ latency, ordinal }) => {
+    ({ latency, order }) => {
       const probe = window.__chatScrollProbe;
       probe.setHydrationLatency(latency);
-      if (ordinal === null) probe.releaseRanges();
-      else if (ordinal === "older-first") probe.releaseRangeBatch();
-      else probe.resumeRangesFrom(ordinal);
+      if (order === null) probe.releaseRanges();
+      else if (typeof order === "number") probe.resumeRangesFrom(order);
+      else {
+        // The request covering the reading line can arrive after the switch.
+        // Answer through that batch, then hold the next one for the adjustment.
+        const deliver = (): void => {
+          if (probe.isPlaceholder(order.olderFirst) === false) return;
+          probe.releaseRangeBatch();
+          requestAnimationFrame(deliver);
+        };
+        // The viewport request can start at the reading line. Include the
+        // preceding question in this batch so it takes the day heading.
+        probe.holdOrdinal(order.previous);
+        deliver();
+        probe.holdOrdinal(null);
+      }
     },
-    { latency, ordinal },
+    { latency, order },
   );
   await restHydrated(page);
 }
@@ -466,7 +479,9 @@ for (const { latency, olderPageFirst } of [
     await switchWhileUnloaded(
       page,
       latency,
-      olderPageFirst ? "older-first" : next.ordinal,
+      olderPageFirst
+        ? { olderFirst: key, previous: next.ordinal - 2 }
+        : next.ordinal,
     );
     // Wait for both earlier messages, including the one that takes the
     // heading from the first predecessor.

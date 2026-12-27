@@ -106,41 +106,31 @@ export function ObjectArtifactTile(props: {
 }) {
   const { node, epicId } = props;
   const indexed = useArtifactIndexDisplaySession() !== null;
-  if (node.type === "file")
-    // Outside the viewer, which starts over with each version of the file.
-    return (
-      <ArtifactShareAction
-        epicId={epicId}
-        artifactId={node.id}
-        appearance="text"
-      >
-        {(shareButton) =>
-          indexed ? (
-            <IndexedFileTile
-              node={node}
-              epicId={epicId}
-              shareButton={shareButton}
-            />
-          ) : (
-            <ProjectedObjectArtifactTile
-              node={node}
-              epicId={epicId}
-              shareButton={shareButton}
-            />
-          )
-        }
-      </ArtifactShareAction>
-    );
-  if (indexed && node.type === "html")
-    return <IndexedHtmlTile node={node} epicId={epicId} />;
-  if (indexed && node.type === "canvas")
+  const phone = useIsMobileViewport();
+  if (node.type === "canvas" && indexed)
     return <IndexedCanvasTile node={node} epicId={epicId} />;
+  if (node.type !== "file" && node.type !== "html")
+    return (
+      <ProjectedObjectArtifactTile
+        node={node}
+        epicId={epicId}
+        shareButton={null}
+      />
+    );
+  const IndexedTile = node.type === "file" ? IndexedFileTile : IndexedHtmlTile;
+  const Tile = indexed ? IndexedTile : ProjectedObjectArtifactTile;
+  // Outside the viewer, which starts over with each version of a file.
   return (
-    <ProjectedObjectArtifactTile
-      node={node}
+    <ArtifactShareAction
       epicId={epicId}
-      shareButton={null}
-    />
+      artifactId={node.id}
+      // An HTML artifact's controls sit in the phone's own bar.
+      appearance={phone && node.type === "html" ? "icon" : "text"}
+    >
+      {(shareButton) => (
+        <Tile node={node} epicId={epicId} shareButton={shareButton} />
+      )}
+    </ArtifactShareAction>
   );
 }
 
@@ -286,6 +276,7 @@ function ProjectedObjectArtifactTile(props: {
         title={artifact.title}
         version={version}
         pagePlacement={null}
+        shareButton={props.shareButton}
       />
     );
   return <ArtifactMetadata artifact={artifact} />;
@@ -306,6 +297,7 @@ function HtmlTileBody(props: {
   readonly version: HtmlArtifactVersionState;
   /** Where the page is held to be; see `HtmlArtifactLinks`. */
   readonly pagePlacement: PagePlacement | null;
+  readonly shareButton: ReactNode;
 }) {
   const { node, epicId, source, title, version, pagePlacement } = props;
   const hostId = useTabHostId();
@@ -321,6 +313,7 @@ function HtmlTileBody(props: {
       {phone && version.selectedVersion === null ? null : (
         <HtmlArtifactVersionPicker version={version} />
       )}
+      {props.shareButton}
     </>
   );
   const versionItem = <HtmlArtifactVersionMenuItem version={version} />;
@@ -422,6 +415,7 @@ function useCapturedVersion(
 function IndexedHtmlTile(props: {
   readonly node: EpicArtifactRef;
   readonly epicId: string;
+  readonly shareButton: ReactNode;
 }) {
   const { node, epicId } = props;
   useEpicArtifactBodyLease(node.id);
@@ -500,6 +494,7 @@ function IndexedHtmlTile(props: {
       title={row.artifact.title}
       version={version}
       pagePlacement={pagePlacement}
+      shareButton={props.shareButton}
     />
   );
 }

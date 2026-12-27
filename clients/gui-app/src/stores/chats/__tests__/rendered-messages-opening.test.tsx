@@ -163,14 +163,14 @@ function render(initial: RenderedMessagesInput) {
 }
 
 describe("a new task's opening rows", () => {
-  it("draws the first message as a sent user row, then the follow-ups waiting in the order they were queued", () => {
+  it("draws the first message as a sent user row, then the local follow-ups as Sending in queue order", () => {
     const { result } = render(inputWith({}));
 
     const userRows = result.current.filter((row) => row.role === "user");
     expect(userRows.map((row) => [row.id, row.statusLabel ?? null])).toEqual([
       ["message-first", null],
-      ["message-follow-1", "Sent"],
-      ["message-follow-2", "Sent"],
+      ["message-follow-1", "Sending"],
+      ["message-follow-2", "Sending"],
     ]);
     expect(userRows[0]?.content).toBe("Fix the build");
   });
@@ -242,9 +242,9 @@ describe("a new task's opening rows", () => {
     };
 
     it.each<[string, PendingUserMessage[], string]>([
-      ["waiting", [], "Sent"],
+      ["before either follow-up has reached the host", [], "Sending"],
       [
-        "with the second still sending",
+        "with the first follow-up pending in the session",
         [
           {
             ...pendingCopy("message-follow-1", "Then list open PRs"),
@@ -270,7 +270,7 @@ describe("a new task's opening rows", () => {
         ).toEqual([
           ["message-first", 2000, null],
           ["message-follow-1", 2001, secondStatus],
-          ["message-follow-2", 2002, "Sent"],
+          ["message-follow-2", 2002, "Sending"],
         ]);
       },
     );

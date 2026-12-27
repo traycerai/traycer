@@ -340,6 +340,8 @@ function qosForStreamMethod(method: string): QosClassValue {
  *    was rejected, a known host-leg peer loss arrived, or a phase deadline
  *    elapsed with the host silent. The host's own transport plane answered (or
  *    failed to), so this is `confirmed-refusal` evidence.
+ *  - `relay-before-open` - a live grant failed to upgrade. Only the shared
+ *    authority knows whether this is first contact or a returning computer.
  *  - `not-host-evidence` - we tore the connection down ourselves (a caller's
  *    reconnect nudge), could not present a credential (no bearer), or the
  *    relay killed only its client leg for a policy/future reason. The host
@@ -349,7 +351,10 @@ function qosForStreamMethod(method: string): QosClassValue {
  * it was written: `confirmed-refusal` requires evidence from the HOST's
  * transport plane, and a client's own teardown request is self-evidence.
  */
-type ConnectionLossProvenance = "host-transport-plane" | "not-host-evidence";
+type ConnectionLossProvenance =
+  | "host-transport-plane"
+  | "not-host-evidence"
+  | "relay-before-open";
 
 /**
  * What armed a backoff wait: the loss of a connection the host's door had
@@ -472,6 +477,7 @@ export interface RemoteSessionEvidence<
     hostId: string,
     attemptId: string,
     transportKind: Kind,
+    beforeRelayOpen: boolean,
   ): void;
   /**
    * A refusal the relay gave by answering that it holds no leg for the host
@@ -809,7 +815,11 @@ interface BoundSessionEvidence {
     attemptId: string,
     hostInstanceId: string | undefined,
   ): void;
-  dialRefusal(hostId: string, attemptId: string): void;
+  dialRefusal(
+    hostId: string,
+    attemptId: string,
+    beforeRelayOpen: boolean,
+  ): void;
   dialHostAbsent(hostId: string, attemptId: string, parkId: string): void;
   hostAbsenceEnded(hostId: string, parkId: string): void;
   dialIndeterminate(hostId: string, attemptId: string): void;
@@ -834,8 +844,8 @@ function bindSessionEvidence<Kind extends RemoteSessionTransportKind>(
     lost: (hostId, sessionId) => evidence.sessionLost(hostId, sessionId, kind),
     dialSuccess: (hostId, attemptId, hostInstanceId) =>
       evidence.reportDialSuccess(hostId, attemptId, kind, hostInstanceId),
-    dialRefusal: (hostId, attemptId) =>
-      evidence.reportDialRefusal(hostId, attemptId, kind),
+    dialRefusal: (hostId, attemptId, beforeRelayOpen) =>
+      evidence.reportDialRefusal(hostId, attemptId, kind, beforeRelayOpen),
     dialHostAbsent: (hostId, attemptId, parkId) =>
       evidence.reportDialHostAbsent(hostId, attemptId, parkId, kind),
     hostAbsenceEnded: (hostId, parkId) =>
@@ -1844,6 +1854,12 @@ export class RemoteSession<
    * arrive during it.
    */
   private backoffCollapsed = false;
+  /**
+   * A local credential write failure can hurry one fresh relay dial per
+   * outage. A replacement timer cancels a pending wake. Only sustained
+   * health earns another one, even across a successful claim or fresh open.
+   */
+  private credentialWake: "available" | "waiting" | "spent" = "available";
   /**
    * Whether the pending `backoffTimer` was armed by the loss of an admitted
    * connection: the one wait a parked read's retryable rejection may still
@@ -3054,6 +3070,10 @@ export class RemoteSession<
 
   /** Pushes a rotated bearer in place if the host advertised the capability. */
   notifyBearerRotated(): void {
+    if (this.phase === "reconnecting") {
+      this.wakeCredentialRebuild();
+      return;
+    }
     const connection = this.connection;
     if (
       this.phase !== "ready" ||
@@ -4152,7 +4172,7 @@ export class RemoteSession<
           }
           const provenance = this.legEndProvenance(socket());
           const cause =
-            provenance === "host-transport-plane"
+            provenance !== "not-host-evidence"
               ? describeSocketClose(this.phase, info)
               : `${describeSocketClose(this.phase, info)} after its attach grant expired`;
           if (immediateRedialEarned) {
@@ -4265,8 +4285,10 @@ export class RemoteSession<
    */
   private legEndProvenance(socket: RelaySocket): ConnectionLossProvenance {
     const expiresAt = this.connection?.attachGrantExpiresAt ?? null;
-    if (!socket.hasOpened() && expiresAt !== null && Date.now() >= expiresAt) {
-      return "not-host-evidence";
+    if (!socket.hasOpened() && this.dial.kind === "relay") {
+      return expiresAt !== null && Date.now() >= expiresAt
+        ? "not-host-evidence"
+        : "relay-before-open";
     }
     return "host-transport-plane";
   }
@@ -7364,7 +7386,11 @@ export class RemoteSession<
     // faithful one-attempt-one-outcome report.
     this.reportEvidenceOutcome(
       lostAttempt,
-      provenance === "host-transport-plane" ? "refusal" : "indeterminate",
+      provenance === "not-host-evidence"
+        ? "indeterminate"
+        : provenance === "relay-before-open"
+          ? provenance
+          : "refusal",
     );
   }
 
@@ -8282,6 +8308,7 @@ export class RemoteSession<
     this.stableResetTimer = setTimeout(() => {
       this.stableResetTimer = null;
       this.reconnectAttempt = 0;
+      this.credentialWake = "available";
       // The dial-failure log's recovery line waits for the same proof: a
       // flapping connection that never survives the dwell never logs
       // "recovered", so the log cannot claim a recovery the ladder does not
@@ -8470,6 +8497,7 @@ export class RemoteSession<
    */
   private armBackoffTimer(armedAt: number, delayMs: number, now: number): void {
     this.finishDial();
+    if (this.credentialWake === "waiting") this.credentialWake = "available";
     this.backoffArmedAt = armedAt;
     this.backoffDelayMs = delayMs;
     this.backoffTimer = setTimeout(
@@ -9114,11 +9142,50 @@ export class RemoteSession<
    * and the next one starts a fresh ledger, with no resume.
    */
   private dropUnwritableCredential(generation: number): void {
+    if (!this.isCurrent(generation)) return;
+    const admittedRelay =
+      this.dial.kind === "relay" && this.connection?.admitted === true;
     this.handleConnectionLost(
       generation,
       "the session's credential can no longer be written",
       "not-host-evidence",
     );
+    // Arm the ordinary rung first. A rotation during teardown may already
+    // have supplied the credential. Otherwise its announcement can wake us.
+    if (
+      admittedRelay &&
+      generation === this.connectGeneration &&
+      this.backoffTimer !== null &&
+      this.credentialWake === "available"
+    ) {
+      this.credentialWake = "waiting";
+      this.wakeCredentialRebuild();
+    }
+  }
+
+  private wakeCredentialRebuild(): void {
+    const timer = this.backoffTimer;
+    if (
+      this.credentialWake !== "waiting" ||
+      timer === null ||
+      this.backoffCollapsed ||
+      this.dial.kind !== "relay"
+    )
+      return;
+
+    // Availability only. The fresh dial obtains its own grant and checks
+    // authority again at open and send, even if it changed during jitter.
+    this.credentialWake = "spent";
+    if (
+      !this.dial.identityAdmitted() ||
+      this.dial.auth.currentFingerprint() === null
+    ) {
+      this.credentialWake =
+        this.backoffTimer === timer ? "waiting" : "available";
+      return;
+    }
+    if (this.backoffTimer === timer)
+      this.collapseBackoff("credential available");
   }
 
   private pruneStateDeclarationWrites(connection: ActiveConnection): void {
@@ -9768,7 +9835,7 @@ export class RemoteSession<
   /** The caller classifies a failed dial from its own transport evidence. */
   private reportEvidenceOutcome(
     attemptId: string,
-    outcome: "refusal" | "indeterminate",
+    outcome: "refusal" | "indeterminate" | "relay-before-open",
   ): void {
     const hostId = this.options.hostId;
     const evidence = this.evidence;
@@ -9779,7 +9846,7 @@ export class RemoteSession<
       evidence.dialIndeterminate(hostId, attemptId);
       return;
     }
-    evidence.dialRefusal(hostId, attemptId);
+    evidence.dialRefusal(hostId, attemptId, outcome === "relay-before-open");
   }
 
   /**

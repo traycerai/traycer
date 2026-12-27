@@ -101,8 +101,10 @@ import {
 import { __setChatStreamClientFactoryForTests } from "@/lib/registries/chat-session-registry";
 import {
   EpicSessionContext,
+  EpicSessionPresentationContext,
   getOpenEpicRegistry,
   handleHostIds,
+  type EpicSessionPresentationState,
 } from "@/lib/registries/epic-session-registry";
 import { registerHostPickerDirectory } from "@/hooks/host/use-host-picker-list";
 import { hostQueryKeys, uiQueryKeys } from "@/lib/query-keys";
@@ -185,6 +187,15 @@ declare global {
       actions: () => string;
     };
     __unlabelledClosed?: UnlabelledClosedDriver;
+    __chatReturn?: {
+      change: (kind: "establishing" | "ready", targetHostId: string) => void;
+      blurToBody: () => void;
+      openDialog: () => void;
+      closeDialog: () => void;
+      blurWindow: () => void;
+      switchAway: () => void;
+      switchBack: () => void;
+    };
   }
 }
 
@@ -197,6 +208,7 @@ const CHAT_ID = "chat-unlabelled-closed";
 const OTHER_ID = "chat-other-bot";
 
 const HOST_ID = "host-unlabelled-closed";
+const returnFocus = options.has("returnFocus");
 
 const holdReads = new URLSearchParams(location.search).has("holdReads");
 const directory = Promise.withResolvers<void>();
@@ -911,6 +923,12 @@ const node = {
     ? { modelLabel: MODEL_LABEL }
     : {}),
 };
+const returnOtherNode = {
+  ...node,
+  id: OTHER_ID,
+  instanceId: "return-other-tile",
+  name: "Other conversation",
+};
 // A second bot is selected for the first time after the task has already
 // received its messages. Only the selected chat has ever had a tile.
 function SiblingSwitch() {
@@ -955,6 +973,7 @@ const tabs = [
       : "Earlier conversation " + String(n),
   })),
   { ...node, chatMark: { kind: "bot" as const, appearance: null } },
+  ...(returnFocus ? [returnOtherNode] : []),
 ];
 if (options.has("shell")) {
   window.__allowSave = () => claim();
@@ -1190,6 +1209,12 @@ function LandingShell({
 }
 
 function FirstTask() {
+  const [presentation, setPresentation] =
+    useState<EpicSessionPresentationState>({
+      kind: "ready",
+      targetHostId: HOST_ID,
+      originalHostId: HOST_ID,
+    });
   const [client] = useState(() =>
     createFixtureSessionHostClient({
       queryClient,
@@ -1206,6 +1231,36 @@ function FirstTask() {
   const [ready, giveHandle] = useState(!options.has("arm"));
   const [active, activate] = useState(!options.has("history"));
   useLayoutEffect(() => {
+    window.__chatReturn = returnFocus
+      ? {
+          change: (kind, targetHostId) =>
+            setPresentation({ kind, targetHostId, originalHostId: HOST_ID }),
+          blurToBody: () => {
+            document.activeElement instanceof HTMLElement &&
+              document.activeElement.blur();
+            document.body.focus();
+          },
+          openDialog: () => {
+            document
+              .querySelector<HTMLDialogElement>("[data-chat-return-dialog]")
+              ?.showModal();
+          },
+          closeDialog: () => {
+            document
+              .querySelector<HTMLDialogElement>("[data-chat-return-dialog]")
+              ?.close();
+          },
+          blurWindow: () => window.dispatchEvent(new Event("blur")),
+          switchAway: () =>
+            useEpicCanvasStore
+              .getState()
+              .setActiveTileTab(tabId, "pane", returnOtherNode.instanceId),
+          switchBack: () =>
+            useEpicCanvasStore
+              .getState()
+              .setActiveTileTab(tabId, "pane", node.instanceId),
+        }
+      : undefined;
     window.__mountTask = () => setOpen(true);
     window.__activateHistoryTask = options.has("warm")
       ? (ownRoute) => {
@@ -1243,48 +1298,93 @@ function FirstTask() {
       </button>
     );
   return (
-    <EpicSessionContext value={ready ? SESSION : null}>
-      <EpicSessionHostClientContext value={client}>
-        <EpicViewTabContext value={tabId}>
-          <RootDndProvider>
-            <div className="task-ground-scope canvas-token-scope flex h-safe-dvh w-full">
-              {options.has("panel") ? (
-                <BrowserSessionsProvider epicId={EPIC_ID}>
-                  <EpicSidebarColumn
-                    epicId={EPIC_ID}
-                    tabId={tabId}
-                    side="left"
-                  />
-                </BrowserSessionsProvider>
-              ) : null}
-              {landing ? (
-                <LandingShell active={active} ready={ready} />
-              ) : (
-                !cancelled && <EpicShell epicId={EPIC_ID} tabId={tabId} />
-              )}
-              <StableTileSurfaceHost
-                renderRecordBody={({ identity }) =>
-                  !landing && identity.instanceId !== node.instanceId ? (
-                    <div>Other pane</div>
-                  ) : (
-                    <ChatTile
-                      node={
-                        landing
-                          ? { ...node, instanceId: identity.instanceId }
-                          : node
-                      }
-                      viewTabId={tabId}
-                      tileId="pane"
-                      isActive
+    <EpicSessionPresentationContext
+      value={
+        returnFocus
+          ? {
+              ...presentation,
+              retry: () => undefined,
+              openOnOriginalHost: () => undefined,
+            }
+          : null
+      }
+    >
+      <EpicSessionContext value={ready ? SESSION : null}>
+        <EpicSessionHostClientContext value={client}>
+          <EpicViewTabContext value={tabId}>
+            <RootDndProvider>
+              <div className="task-ground-scope canvas-token-scope flex h-safe-dvh w-full">
+                {returnFocus ? (
+                  <>
+                    <button
+                      type="button"
+                      data-chat-return-interrupt
+                      className="absolute left-0 top-0 z-50"
+                    >
+                      Interrupt chat focus
+                    </button>
+                    <dialog data-chat-return-dialog>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          document
+                            .querySelector<HTMLDialogElement>(
+                              "[data-chat-return-dialog]",
+                            )
+                            ?.close()
+                        }
+                      >
+                        Close interrupt dialog
+                      </button>
+                    </dialog>
+                  </>
+                ) : null}
+                {options.has("panel") ? (
+                  <BrowserSessionsProvider epicId={EPIC_ID}>
+                    <EpicSidebarColumn
+                      epicId={EPIC_ID}
+                      tabId={tabId}
+                      side="left"
                     />
-                  )
-                }
-              />
-            </div>
-          </RootDndProvider>
-        </EpicViewTabContext>
-      </EpicSessionHostClientContext>
-    </EpicSessionContext>
+                  </BrowserSessionsProvider>
+                ) : null}
+                {landing ? (
+                  <LandingShell active={active} ready={ready} />
+                ) : (
+                  !cancelled && <EpicShell epicId={EPIC_ID} tabId={tabId} />
+                )}
+                <StableTileSurfaceHost
+                  renderRecordBody={({ identity }) => {
+                    if (
+                      !landing &&
+                      identity.instanceId !== node.instanceId &&
+                      !(
+                        returnFocus &&
+                        identity.instanceId === returnOtherNode.instanceId
+                      )
+                    )
+                      return <div>Other pane</div>;
+                    let tileNode = node;
+                    if (landing)
+                      tileNode = { ...node, instanceId: identity.instanceId };
+                    else if (identity.instanceId === returnOtherNode.instanceId)
+                      tileNode = returnOtherNode;
+                    return (
+                      <ChatTile
+                        node={tileNode}
+                        viewTabId={tabId}
+                        tileId="pane"
+                        isActive
+                      />
+                    );
+                  }}
+                />
+              </div>
+            </RootDndProvider>
+          </EpicViewTabContext>
+        </EpicSessionHostClientContext>
+      </EpicSessionContext>
+    </EpicSessionPresentationContext>
   );
 }
 const container = document.querySelector("#root");

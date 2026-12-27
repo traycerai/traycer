@@ -1105,7 +1105,7 @@ export function resetEvictedSendFixture(): void {
   // `chat-tile-evicted-send-bubble.test.tsx`, and drawn in Chrome by
   // `browser-tests/chat-send-courier-pending.spec.ts`.
   setCourierDetailedView(CHAT_ARTIFACT.id, true);
-  publishEnvironmentArmScope(null, "ready");
+  publishEnvironmentArmScope(null, "ready", false);
   window.localStorage.clear();
   useAuthStore.setState({
     status: "signed-in",
@@ -1152,7 +1152,7 @@ export function resetEvictedSendFixture(): void {
 export function teardownEvictedSendFixture(): void {
   for (const unsubscribe of sentMessageUnsubscribers.splice(0)) unsubscribe();
   cleanup();
-  publishEnvironmentArmScope(null, "ready");
+  publishEnvironmentArmScope(null, "ready", false);
   toast.dismiss();
   __setChatStreamClientFactoryForTests(null);
   __getChatSessionRegistryForTests().disposeAll();
