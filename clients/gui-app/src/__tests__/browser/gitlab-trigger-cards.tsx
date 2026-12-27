@@ -191,12 +191,7 @@ const SERVICE: OutsideService = {
 };
 const messages = conversation(scene);
 mountFixturePage(() => (
-  <OutsideEventBot
-    service={SERVICE}
-    bindingId={TRIGGER_ID}
-    paused={false}
-    added={added}
-  >
+  <OutsideEventBot service={SERVICE} bindingId={TRIGGER_ID} added={added}>
     <SavedConversation
       botName={BOT_NAME}
       kind="bot"

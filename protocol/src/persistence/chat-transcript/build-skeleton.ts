@@ -1,3 +1,4 @@
+import { outsideRows } from "./outside-activity";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import {
@@ -837,6 +838,7 @@ export function buildRowSkeleton(
   const rows = projectTranscriptRows(input);
   const lookup = buildTranscriptRecordLookup(input.messages, input.events);
   const blocksById = blocksByIdFrom(input.messages);
+  const outside = outsideRows(lookup, blocksById);
   const lastRowIndexByTurn = lastRowIndexByTurnKey(rows);
 
   return rows.map((row, index) =>
@@ -848,6 +850,7 @@ export function buildRowSkeleton(
       blocksById,
       previewText,
       memo,
+      outside,
     ),
   );
 }
@@ -870,6 +873,7 @@ export function transcriptFoldUnitSkeleton(
 ): readonly RowSkeletonEntry[] {
   const lookup = buildTranscriptRecordLookup(unit.messages, unit.events);
   const blocksById = blocksByIdFrom(unit.messages);
+  const outside = outsideRows(lookup, blocksById);
   const ordered = [...unit.rows].sort((a, b) =>
     compareTranscriptRowOrder(a.order, b.order),
   );
@@ -884,6 +888,7 @@ export function transcriptFoldUnitSkeleton(
       blocksById,
       previewText,
       memo,
+      outside,
     ),
   );
 }
@@ -895,8 +900,13 @@ function skeletonEntryOf(
   blocksById: ReadonlyMap<string, OpenContentBlock>,
   previewText: TranscriptPreviewProjection,
   memo: RecordFingerprintMemo | null,
+  describeOutside: (
+    row: TranscriptRowDescriptor,
+    last: boolean,
+  ) => RowSkeletonEntry["outside"],
 ): RowSkeletonEntry {
   const { source } = row;
+  const outside = describeOutside(row, isLastOfTurn);
   const human = isHumanUserRecord(source, lookup, blocksById);
   const preview =
     human.message === undefined || human.sentByAgent
@@ -921,6 +931,7 @@ function skeletonEntryOf(
     byteLength: body.byteLength,
     bodyDigest: body.bodyDigest,
     ...(preview === undefined ? {} : { preview }),
+    ...(outside === undefined ? {} : { outside }),
     ...(human.sentByAgent ? { sentByAgent: true } : {}),
     ...(reaction ? { personReaction: true } : {}),
     ...(usage === undefined ? {} : { usage }),

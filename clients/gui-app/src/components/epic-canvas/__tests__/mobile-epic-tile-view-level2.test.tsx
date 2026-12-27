@@ -102,8 +102,8 @@ vi.mock("@/components/epic-canvas/canvas/tab-strip", () => ({
   TabStrip: () => null,
   DetailedViewMenuItem: () => null,
 }));
-vi.mock("@/components/epic-canvas/canvas/use-thread-tab-title", () => ({
-  useThreadTabTitle: () => null,
+vi.mock("@/components/epic-canvas/canvas/use-conversation-tab-title", () => ({
+  useConversationTabTitle: () => null,
 }));
 vi.mock("@/components/epic-canvas/canvas/browser-tab-presentation", () => ({
   useBrowserTabPresentation: () => null,

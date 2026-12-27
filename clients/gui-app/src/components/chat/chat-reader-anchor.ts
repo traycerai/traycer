@@ -20,6 +20,7 @@ import {
   type SavedChatReaderAnchorReading,
   type SavedChatTabScrollState,
 } from "@/stores/chats/chat-tab-state-cache";
+import type { FoldedOutsideRows } from "@/components/courier/courier-outside-folds";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
 import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
 import { isPersonReactionEntry } from "@/lib/chat/person-reaction-rows";
@@ -80,19 +81,35 @@ export function placeChatReaderAnchor(
   {
     rows,
     listIndex,
+    activityTargets,
   }: {
+    readonly activityTargets?: FoldedOutsideRows["targets"];
     readonly rows: readonly TranscriptListRow[];
     readonly listIndex: ReadonlyMap<string, number>;
   },
   messages: ReadonlyArray<ChatMessageModel>,
   splitLongTurns: boolean,
 ): ReadonlyArray<ReaderAnchorPlacement> {
-  const candidates = capture.rows.map(({ rowId, segmentId, screenTop }) => {
+  const activityChoices = (
+    row: ChatTimelineReaderAnchorCapture["rows"][number],
+  ): string[] => {
+    const target = activityTargets?.get(row.activity?.key ?? row.rowId);
+    if (!target) return [];
+    return row.activity?.suffix
+      ? [target.line + row.activity.suffix, target.line]
+      : [target.line];
+  };
+  const candidates = capture.rows.map((row) => {
+    const { rowId, segmentId, screenTop } = row;
     const savedKey = segmentId === null ? rowId : `${rowId}#${segmentId}`;
     const turnKey = assistantRowTurnKey(rowId);
     const firstSlice =
       turnKey === null ? rowId : assistantSliceRowId(turnKey, 0, true);
-    return { savedKey, choices: [savedKey, rowId, firstSlice], screenTop };
+    return {
+      savedKey,
+      choices: [savedKey, rowId, firstSlice, ...activityChoices(row)],
+      screenTop,
+    };
   });
   const reading = capture.reading;
   let preferred: { savedKey: string; choices: string[] } | null = null;
@@ -115,6 +132,7 @@ export function placeChatReaderAnchor(
           ? [savedKey, mappedKey]
           : [mappedKey, savedKey],
     };
+    preferred.choices.push(...activityChoices(reading.row));
   }
 
   // A preferred key outside the height-capped slice can still trigger a
@@ -144,7 +162,10 @@ export function placeChatReaderAnchor(
       placements.set(key, {
         key,
         captureKey: preferred.savedKey,
-        offsetInRow: key === preferred.savedKey ? reading.offsetInRow : 0,
+        offsetInRow:
+          key === preferred.savedKey || reading.row.activity !== undefined
+            ? reading.offsetInRow
+            : 0,
         screenOffset: reading.screenOffset,
         reading,
       });
