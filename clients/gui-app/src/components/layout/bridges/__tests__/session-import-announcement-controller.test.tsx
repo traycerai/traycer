@@ -137,7 +137,7 @@ function renderWithReadiness(
 
 function resetStores(): void {
   useAuthStore.setState({ status: "signed-in" });
-  useOnboardingStore.setState({ completedAt: Date.now(), step: 0 });
+  useOnboardingStore.setState({ completedAt: Date.now() });
   useOnboardingTourOpenStore.getState().setOpen(false);
   useFirstTaskGuideStore.getState().prepare();
   useFeatureAnnouncementsStore.setState({ consumed: {} });
@@ -197,7 +197,7 @@ describe("<SessionImportAnnouncementController />", () => {
   });
 
   it("does not show before onboarding is complete", () => {
-    useOnboardingStore.setState({ completedAt: null, step: 0 });
+    useOnboardingStore.setState({ completedAt: null });
     render(<SessionImportAnnouncementController />);
 
     expect(toastMock).not.toHaveBeenCalled();
@@ -206,7 +206,7 @@ describe("<SessionImportAnnouncementController />", () => {
   it("shows for a user who finished onboarding before the feature existed", async () => {
     // The whole point of the toast: an older install has a completion
     // stamp and no `session-import` record, since the id did not exist.
-    useOnboardingStore.setState({ completedAt: 1, step: 0 });
+    useOnboardingStore.setState({ completedAt: 1 });
     render(<SessionImportAnnouncementController />);
 
     await waitFor(() => {

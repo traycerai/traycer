@@ -1,3 +1,5 @@
+import { ran } from "@/components/courier/__tests__/courier-webhook-folds-support";
+import { PendingInterviewCard } from "@/components/chat/segments/pending-interview/pending-interview-card";
 import { issueRow } from "@/components/courier/__tests__/courier-outside-folds-support";
 import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
@@ -55,7 +57,10 @@ import {
 import { requestAnswerMessageId } from "@/components/chat/segments/use-request-session";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import type { Message } from "@traycer/protocol/persistence/epic/schemas";
+import type {
+  ChatEvent,
+  Message,
+} from "@traycer/protocol/persistence/epic/schemas";
 import type {
   ChatActiveTurn,
   ChatRequest,
@@ -730,6 +735,12 @@ function botSendBlocks(
   ];
 }
 
+const foldFirstUnread = params.get("foldFirstUnread");
+const unreadIssues =
+  foldFirstUnread === null || UNSEEN_SENDS === null
+    ? []
+    : [BOT_SENDS - UNSEEN_SENDS - 1, BOT_SENDS - UNSEEN_SENDS];
+
 function botSendRecords(): Message[] {
   const sends = Array.from({ length: BOT_SENDS }, (_unused, index) => {
     const messageId = `bot-send-${String(index)}`;
@@ -747,19 +758,23 @@ function botSendRecords(): Message[] {
       ).flat(),
     };
   });
-  if (!params.has("foldFirstUnread") || UNSEEN_SENDS === null) return sends;
-  const first = BOT_SENDS - UNSEEN_SENDS;
+  if (!unreadIssues.length) return sends;
   return sends.flatMap((send, index): Message[] => {
-    if (index !== first && index !== first - 1) return [send];
+    if (!unreadIssues.includes(index)) return [send];
     const id = `issue-${String(index)}`;
     return [
       issueRow(id, botSendAt(index) - 1, "CHECKOUT-1"),
       {
         ...send,
-        blocks: send.blocks.map((block) => ({
-          ...block,
-          answersEvent: { messageId: id },
-        })),
+        blocks: send.blocks.map((block): AssistantRecord["blocks"][number] => {
+          if (block.type !== "tool_call" || !block.agentMessageSend)
+            return block;
+          return {
+            ...block,
+            answersEvent: { messageId: id },
+            ...(foldFirstUnread === "1" ? { reading: "skippable" } : {}),
+          };
+        }),
       },
     ];
   });
@@ -804,6 +819,13 @@ interface PendingSend {
  */
 class WindowedHostDouble {
   private records: Message[] = [...initialRecords(), ...botSendRecords()];
+  private readonly events: ChatEvent[] = unreadIssues.flatMap((index) =>
+    ran(
+      `turn-bot-send-${String(index)}`,
+      `issue-${String(index)}`,
+      botSendAt(index),
+    ),
+  );
   private digestReviewChanged = false;
   private unavailableTailActive = false;
   private callbacks: ChatStreamCallbacks | null = null;
@@ -967,6 +989,7 @@ class WindowedHostDouble {
     requestId: string,
     answers: ChatRequestSettlement["answers"],
   ): void {
+    this.note(`requestAnswer ${requestId}`);
     const at = this.questions.findIndex(({ id }) => id === requestId);
     if (at === -1) throw new Error(`no open question ${requestId}`);
     const [request] = this.questions.splice(at, 1);
@@ -1009,7 +1032,7 @@ class WindowedHostDouble {
   private rows(): readonly TranscriptRowDescriptor[] {
     return projectTranscriptRows({
       messages: this.records,
-      events: [],
+      events: this.events,
       activeTurnId: this.activeTurnId,
       chatId: TASK_ID,
     });
@@ -1019,7 +1042,7 @@ class WindowedHostDouble {
     const skeleton = buildRowSkeleton(
       {
         messages: this.records,
-        events: [],
+        events: this.events,
         activeTurnId: this.activeTurnId,
         chatId: TASK_ID,
       },
@@ -1030,7 +1053,7 @@ class WindowedHostDouble {
     const { classes, exchangeAgentIds } = focusedRowClasses(
       this.rows(),
       this.records,
-      [],
+      this.events,
       null,
     );
     return skeleton.map((row, index) => ({
@@ -1063,7 +1086,7 @@ class WindowedHostDouble {
   /** The bounded snapshot, at the subscriber's CURRENT revision. */
   private sendSnapshot(): void {
     const rows = this.rows();
-    const lookup = buildTranscriptRecordLookup(this.records, []);
+    const lookup = buildTranscriptRecordLookup(this.records, this.events);
     const tail = sliceTranscriptTail(
       rows,
       lookup,
@@ -1315,7 +1338,7 @@ class WindowedHostDouble {
         this.records.filter(
           (record) => record.messageId !== params.get("missingRecordId"),
         ),
-        [],
+        this.events,
       ),
       {
         fromOrdinal: request.fromOrdinal,
@@ -2218,6 +2241,7 @@ function noMessageActions(): null {
 
 function editLastMessage(
   message: ChatMessage,
+  isActive: boolean,
   closeEditor: () => void,
 ): ChatMessageActions | null {
   if (message.persistentMessageId !== `message-${String(TURNS * 2 - 2)}`) {
@@ -2230,7 +2254,7 @@ function editLastMessage(
     enabled: true,
     confirmingDelete: false,
     editing: {
-      isActive: false,
+      isActive,
       initialContent: content,
       currentContent: content,
       pending: false,
@@ -2727,10 +2751,40 @@ function fixtureRenderedRowIsCurrent(
   );
 }
 
+/** A waiting question with a text field below the transcript (`?interview`). */
+function FixtureInterviewCard(): ReactElement | null {
+  if (!params.has("interview")) return null;
+  return (
+    <PendingInterviewCard
+      chatId={TASK_ID}
+      epicId={EPIC_ID}
+      blockId="interview"
+      questions={[
+        {
+          questionId: "notes",
+          question: "What else should we include?",
+          header: null,
+          options: [],
+          multiSelect: false,
+          allowsCustomAnswer: null,
+        },
+      ]}
+      isActive
+      isBusy={false}
+      onSubmit={null}
+      onSkip={null}
+      onFork={null}
+      navigationHighlighted={false}
+    />
+  );
+}
+
 function WindowedFixtureBody(): ReactElement {
   const state = useStore(handle.store);
   const [hideKind, setHideKind] = useState<HideKind>("none");
-  const [editLastOpen, setEditLastOpen] = useState(EDIT_LAST);
+  const [editLast, setEditLast] = useState<"active" | "inactive" | null>(
+    EDIT_LAST ? "inactive" : null,
+  );
   const [instance, setInstance] = useState({ id: "tile-1", mount: 1 });
   const [blank, setBlank] = useState(MOUNT_LATER);
   const [draftLines, setDraftLines] = useState(1);
@@ -3251,8 +3305,10 @@ function WindowedFixtureBody(): ReactElement {
         });
       },
       mountNow: (): void => setBlank(false),
+      openLastEditor: (): void => flushSync(() => setEditLast("active")),
       askQuestion: (requestId: string): void => host.askQuestion(requestId),
       sendToPerson: (text: string): void => host.appendToolTurn(text),
+      reportVisibleRange,
       // Ranges requested from now on wait; `releaseRangesIn` answers them all
       // on the page's own clock, so a caller outside the page can time input
       // against the commit they cause.
@@ -3340,10 +3396,12 @@ function WindowedFixtureBody(): ReactElement {
                     coldRewrittenMessageIds={state.coldRewrittenMessageIds}
                     backgroundItems={state.backgroundItems}
                     getMessageActions={
-                      editLastOpen
+                      editLast !== null
                         ? (message) =>
-                            editLastMessage(message, () =>
-                              setEditLastOpen(false),
+                            editLastMessage(
+                              message,
+                              editLast === "active",
+                              () => setEditLast(null),
                             )
                         : noMessageActions
                     }
@@ -3376,6 +3434,7 @@ function WindowedFixtureBody(): ReactElement {
             </ElementHeightCapOverrideContext>
           </TileMinimapScope>
         )}
+        <FixtureInterviewCard />
       </div>
     </div>
   );

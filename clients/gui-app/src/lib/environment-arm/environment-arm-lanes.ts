@@ -54,6 +54,7 @@ export interface EnvironmentArmLaneSpec<State, Frame> {
   /** `null` for a frame the contract does not declare. */
   readonly parse: (
     envelope: StreamFrameEnvelope,
+    session: IStreamSession,
   ) => EnvironmentArmFrame<Frame> | null;
   readonly reduce: (state: State, frame: Frame) => State;
 }
@@ -137,7 +138,8 @@ function openLane<State, Frame>(
     newestGeneration = -1;
     current.onServerFrame((envelope, binaryPayload) => {
       if (session !== current) return;
-      const parsed = binaryPayload === null ? spec.parse(envelope) : null;
+      const parsed =
+        binaryPayload === null ? spec.parse(envelope, current) : null;
       if (parsed === null) {
         current.requestReconnect();
         return;

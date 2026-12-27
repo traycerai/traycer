@@ -10,6 +10,8 @@ import {
   RouterProvider,
 } from "@tanstack/react-router";
 import { LazyMotion, domAnimation } from "motion/react";
+import { credentialsIdentityFromAuthenticatedUser } from "@traycer-clients/shared/auth/auth-validation";
+import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
   buildConnectionManifest,
@@ -19,7 +21,10 @@ import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock
 import { mockRemoteHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-host";
-import { providersListResponseSchema } from "@traycer/protocol/host/provider-schemas";
+import {
+  providersListResponseSchema,
+  type ProviderId,
+} from "@traycer/protocol/host/provider-schemas";
 import { SystemTabModalSurface } from "@/components/layout/dialogs/system-tab-modal-host";
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import { hostQueryKeys } from "@/lib/query-keys";
@@ -66,6 +71,11 @@ import { createPageQueryClient } from "./page-query-client";
  * `phone=1&path=/settings` for the phone page. `window.__settingsModalOnly`
  * appears once the surface has mounted. On the Skills section there is a second
  * computer for Installed's picker, and this one has a provider with a few skills.
+ * With `installed=failing` it has Codex too, whose skills can't be read, and with
+ * `installed=nothing` it has Codex alone. A Retry waits there for an
+ * `answer-codex` event, whose `detail` says whether it works.
+ * Only then is somebody signed in, with a token this runner host accepts: the
+ * computer is asked nothing before.
  */
 declare global {
   interface Window {
@@ -79,12 +89,17 @@ interface Variant {
   readonly active: SystemModalActive;
   readonly theme: "dark" | "light";
   readonly finishMoving: boolean;
+  readonly installed: "failing" | "nothing" | null;
 }
 
 function readSection(value: string | null): SettingsSectionId | null {
   return (
     SETTINGS_SECTIONS.find((candidate) => candidate.id === value)?.id ?? null
   );
+}
+
+function readInstalled(value: string | null): Variant["installed"] {
+  return value === "failing" || value === "nothing" ? value : null;
 }
 
 function readVariant(): Variant {
@@ -98,6 +113,7 @@ function readVariant(): Variant {
     },
     theme: params.get("theme") === "light" ? "light" : "dark",
     finishMoving: params.get("finishMoving") === "1",
+    installed: readInstalled(params.get("installed")),
   };
 }
 
@@ -114,7 +130,22 @@ const FIXTURE_LOCAL_HOST: LocalHostSnapshot = {
   availability: "available",
 };
 
-const runnerHost = new MockRunnerHost({
+const SIGN_IN_TOKEN = "settings-modal-only-token";
+const baseUser = createAuthenticatedUserFixture(undefined);
+const fixtureUser = createAuthenticatedUserFixture({
+  // As `openSkillsSettings` names who is signed in.
+  user: { ...baseUser.user, id: "skills-viewer" },
+});
+
+class FixtureRunnerHost extends MockRunnerHost {
+  override validateAuthTokenIdentity(bearer: string) {
+    return bearer === SIGN_IN_TOKEN
+      ? Promise.resolve({ kind: "valid" as const, user: fixtureUser })
+      : super.validateAuthTokenIdentity(bearer);
+  }
+}
+
+const runnerHost = new FixtureRunnerHost({
   signInUrl: "http://127.0.0.1:9/sign-in",
   authnBaseUrl: "http://127.0.0.1:9",
   localHost: FIXTURE_LOCAL_HOST,
@@ -123,6 +154,12 @@ const runnerHost = new MockRunnerHost({
   hasLocalHost: undefined,
   traycerCli: undefined,
 });
+
+if (VARIANT.installed !== null)
+  await runnerHost.tokenStore.signIn(
+    { token: SIGN_IN_TOKEN, refreshToken: "settings-modal-only-refresh" },
+    credentialsIdentityFromAuthenticatedUser(fixtureUser),
+  );
 
 const queryClient = createPageQueryClient();
 
@@ -186,25 +223,32 @@ const SECTION_PROVIDERS = {
       },
     },
   ],
-  // One that lists the skills in folders, as Installed asks for them.
+  // Installed asks those that list the skills in folders.
   skills: [
-    {
-      ...claude,
-      nativeCapabilities: {
-        ...claude.nativeCapabilities,
-        skills: {
-          actionScopes: {
-            list: ["global"],
-            add: [],
-            create: [],
-            import: [],
-            remove: [],
-          },
+    ...(VARIANT.installed === "nothing" ? [] : [listsSkills(claude)]),
+    ...(VARIANT.installed === null
+      ? []
+      : [listsSkills(providerState("codex", null))]),
+  ],
+};
+
+function listsSkills(state: typeof claude) {
+  return {
+    ...state,
+    nativeCapabilities: {
+      ...state.nativeCapabilities,
+      skills: {
+        actionScopes: {
+          list: ["global"],
+          add: [],
+          create: [],
+          import: [],
+          remove: [],
         },
       },
     },
-  ],
-};
+  };
+}
 const FIXTURE_PROVIDERS = providersListResponseSchema.parse({
   providers:
     VARIANT.active.section === "providers" ||
@@ -245,8 +289,23 @@ if (
   );
 }
 
-// Nobody is signed in to the computer, so Installed is given what its one
-// provider would read in its folders.
+/** Skills in the folder `home` of Ada, as a provider lists them. */
+function skillsIn(home: string, names: readonly string[]) {
+  return names.map((name) => ({
+    name,
+    description: null,
+    path: `/Users/ada/${home}/skills/${name}`,
+    source: "provider" as const,
+  }));
+}
+const CLAUDE_SKILLS = skillsIn(".claude", [
+  "changelog",
+  "deploy",
+  "release-notes",
+]);
+
+// While nobody is signed in, the computer is asked nothing, so Installed is
+// given what Claude Code would read in its folders.
 if (VARIANT.active.section === "skills") {
   queryClient.setQueryData(
     [
@@ -262,15 +321,32 @@ if (VARIANT.active.section === "skills") {
       ),
       "global-skills",
     ],
-    {
-      skills: ["changelog", "deploy", "release-notes"].map((name) => ({
-        name,
-        description: null,
-        path: `/Users/ada/.claude/skills/${name}`,
-        source: "provider",
-      })),
-    },
+    { skills: CLAUDE_SKILLS },
   );
+}
+
+let codexAsked = 0;
+let codexWorks = Promise.withResolvers<boolean>();
+window.addEventListener("answer-codex", (event) => {
+  codexWorks.resolve(event instanceof CustomEvent && event.detail === true);
+});
+
+/** Codex's skills: refused at first, then as the next `answer-codex` says. */
+async function codexSkills() {
+  codexAsked += 1;
+  const works = codexAsked > 1 && (await codexWorks.promise);
+  codexWorks = Promise.withResolvers<boolean>();
+  if (!works) throw new Error("the folder can't be read");
+  return skillsIn(".codex", ["lint"]);
+}
+
+async function readSkills(providerId: ProviderId) {
+  const skills =
+    providerId === "codex" ? await codexSkills() : [...CLAUDE_SKILLS];
+  return {
+    providers: [],
+    native: { ok: true as const, kind: "skills" as const, skills },
+  };
 }
 
 let requestCounter = 0;
@@ -309,7 +385,10 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
         copyDelta: null,
       }),
       "epic.getTaskContexts": () => ({ tasks: {} }),
-      "providers.list": () => FIXTURE_PROVIDERS,
+      "providers.list": ({ native }) =>
+        native?.kind === "skills"
+          ? readSkills(native.providerId)
+          : FIXTURE_PROVIDERS,
     },
   });
 

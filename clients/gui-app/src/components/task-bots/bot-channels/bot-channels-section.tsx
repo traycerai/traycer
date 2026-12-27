@@ -1,3 +1,4 @@
+import { ChannelDestination, useChannelOpening } from "./channel-destination";
 import {
   Fragment,
   useEffect,
@@ -76,7 +77,11 @@ import {
 } from "./channel-row";
 import { MentionDetails, MentionPanel } from "./mention-panel";
 import type { BotMentionsForm } from "./use-bot-mentions";
-import { useLinearChannel } from "./use-linear-channel";
+import {
+  useBotLinearApp,
+  type BotLinearApp,
+} from "@/hooks/bot-connectors/use-bot-linear-app";
+import { linearChannel } from "./use-linear-channel";
 import type { MentionProvider, MentionService } from "./mention-model";
 import { GitlabRow } from "./gitlab/gitlab-channel";
 import { hasGitlabRow, isGitlabUnsettled } from "./gitlab/gitlab-channel-model";
@@ -98,7 +103,12 @@ import type { GithubInChannels } from "./github/use-github-channel";
 import { useKeyboardStays } from "./use-keyboard-stays";
 import { useAskedSlackAdd } from "./use-asked-slack-add";
 import type { SlackRow } from "./use-slack-row";
-import { teamsRowShown, useTeamsAppReach, useTeamsRow } from "./use-teams-row";
+import {
+  teamsRowShown,
+  useTeamsAppReach,
+  useTeamsRow,
+  type TeamsAppReach,
+} from "./use-teams-row";
 import {
   settleBotTeamsList,
   useBotSettingsDialogStore,
@@ -360,6 +370,24 @@ function slackChannelMention(
   return slackChannelName(form, row) ?? "a Slack channel";
 }
 
+function SlackGuidance({
+  form,
+}: {
+  readonly form: BotChannelsForm;
+}): ReactNode {
+  const { slackRefusal, slackFallback } = form;
+  if (slackRefusal === null || slackRefusal === "handle_taken") return null;
+  if (slackFallback !== null)
+    return (
+      <p className="text-ui-xs text-muted-foreground">{slackFallback.reason}</p>
+    );
+  return (
+    <p role="alert" className="text-ui-xs text-destructive">
+      {SLACK_REFUSAL_COPY[slackRefusal]}
+    </p>
+  );
+}
+
 function SlackPicker(props: {
   readonly form: BotChannelsForm;
   readonly locked: boolean;
@@ -381,14 +409,13 @@ function SlackPicker(props: {
       onChange={form.setHandleText}
     />
   );
+  const handleControl = (
+    <SlackHandle form={form} locked={locked} field={handleField} />
+  );
   return (
     <>
-      {onRules !== null ? handleField : null}
-      {refusal !== null && refusal !== "handle_taken" ? (
-        <p role="alert" className="text-ui-xs text-destructive">
-          {SLACK_REFUSAL_COPY[refusal]}
-        </p>
-      ) : null}
+      {onRules !== null ? handleControl : null}
+      <SlackGuidance form={form} />
       {form.channelList === "outage" ? (
         <LoadFailed
           fetching={form.channelListFetching}
@@ -416,9 +443,7 @@ function SlackPicker(props: {
           removeLocked={props.removeLocked}
         />
       ) : null}
-      {onRules === null ? (
-        <SlackHandle form={form} locked={locked} field={handleField} />
-      ) : null}
+      {onRules === null ? handleControl : null}
       {form.channelList === "ready" && onRules !== null ? (
         <>
           {form.rows.length > 0 ? (
@@ -639,9 +664,13 @@ function jiraUnreadRow(
 function drawsOtherChats(
   { form, discord, gitlab, mentions, localMove }: ChannelSectionProps,
   mentionsUnread: boolean,
+  linear: BotLinearApp,
+  telegram: TelegramChannel,
 ): boolean {
   return (
     Boolean(localMove) ||
+    telegramDraws(telegram) ||
+    offersLinear(linear) ||
     discord.read.kind === "answered" ||
     discord.read.kind === "failed" ||
     gitlab.view.kind !== "none" ||
@@ -655,6 +684,13 @@ function drawsOtherChats(
   );
 }
 
+function offersLinear({ query }: BotLinearApp): boolean {
+  return (
+    query.isError ||
+    (query.data !== undefined && query.data.state !== "unavailable")
+  );
+}
+
 export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
   const { form, mentions } = props;
   const { channels } = form;
@@ -664,6 +700,7 @@ export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
     !props.disabled && mentions.installed.length > 0 && !mentions.pending,
   );
   const { sandboxRemoved } = channelLocks(props);
+  const linearApp = useBotLinearApp(form.bot, form.editsBot);
   const telegram = useTelegramChannel({
     bot: form.bot,
     botName: props.profile ?? "",
@@ -677,6 +714,8 @@ export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
         then();
       }),
   });
+  const reach = useTeamsAppReach(form.teamsApp);
+  const opening = useChannelOpening({ ...props, linearApp, reach }, telegram);
   // Slack draws from the channels read, and the rest from reads of their own:
   // none hides another by failing.
   const chats = channels.isSuccess
@@ -692,8 +731,7 @@ export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
   // server said of this person still stands.
   const keepsTeams = form.teamsApp.own && channels.data !== undefined;
   if (
-    !drawsOtherChats(props, mentionsUnread) &&
-    !telegramDraws(telegram) &&
+    !drawsOtherChats(props, mentionsUnread, linearApp, telegram) &&
     !keepsTeams &&
     (chats === null || offersNoChatService(form))
   )
@@ -708,13 +746,17 @@ export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
       </div>
     );
   return (
-    <ChannelList
-      {...props}
-      telegram={telegram}
-      mentionsUnread={mentionsUnread}
-      channels={chats ?? []}
-      chatsRead={chats !== null}
-    />
+    <ChannelDestination value={opening}>
+      <ChannelList
+        {...props}
+        linearApp={linearApp}
+        telegram={telegram}
+        reach={reach}
+        mentionsUnread={mentionsUnread}
+        channels={chats ?? []}
+        chatsRead={chats !== null}
+      />
+    </ChannelDestination>
   );
 }
 
@@ -905,6 +947,8 @@ function useChatListening(args: {
 }
 
 type ChannelListProps = ChannelSectionProps & {
+  readonly linearApp: BotLinearApp;
+  readonly reach: TeamsAppReach;
   readonly telegram: TelegramChannel;
   /** The mentions read failed, and may answer when it is tried again. */
   readonly mentionsUnread: boolean;
@@ -976,7 +1020,7 @@ function ChannelList(props: ChannelListProps): ReactNode {
     locked: mentionRowLocked || mentions.names.pending,
     form: mentions,
   };
-  const reach = useTeamsAppReach(form.teamsApp);
+  const { reach } = props;
   const chatListening = useChatListening({
     makerMissing: reach.makerMissing,
     form,
@@ -1009,15 +1053,12 @@ function ChannelList(props: ChannelListProps): ReactNode {
     onPick: null,
     onRename: props.onRename,
   });
-  const linear = useLinearChannel({
+  const linear = linearChannel({
+    app: props.linearApp,
     bot: form.bot,
     botName,
-    hostId: props.hostId,
     mentions,
     disabled: props.disabled,
-    connectLocked,
-    locked,
-    removeLocked,
     sandboxRemoved,
     leaveOthers: (then) =>
       mentions.leave(() => {
@@ -1026,7 +1067,8 @@ function ChannelList(props: ChannelListProps): ReactNode {
         teams.closePanel();
         then();
       }),
-    onConnect: () => props.onConnect("linear", mentions.retry),
+    onConnect: () =>
+      props.onConnect("linear", () => void props.linearApp.query.refetch()),
   });
   function setPanel(next: BotChannelProvider | null) {
     mentions.leave(() => {
@@ -1133,7 +1175,7 @@ function ChannelList(props: ChannelListProps): ReactNode {
     offer: ReactNode,
   ): ListedService | AddableService | null {
     const { provider, choice } = service;
-    if (provider === "linear") return linear;
+    if (provider === "linear") return null;
     if (provider === "github") return githubEntry();
     // A bot that answers through the app all bots share keeps this row. The
     // shared app isn't offered to any other bot.
@@ -1305,7 +1347,7 @@ function ChannelList(props: ChannelListProps): ReactNode {
           botName={botName}
           disabled={props.disabled}
           locked={locked}
-          removeLocked={removeLocked}
+          removeLocked={removeLocked || discord.reading}
           leaveOthers={leaveOthers}
         />
       )),
@@ -1347,7 +1389,6 @@ function ChannelList(props: ChannelListProps): ReactNode {
         ? unreadRow("teams")
         : null,
       mentions.unread("github") ? unreadRow("github") : null,
-      mentions.unread("linear") ? linear : null,
     ];
   }
   const others = [
@@ -1365,6 +1406,7 @@ function ChannelList(props: ChannelListProps): ReactNode {
       .map((service) =>
         service.provider === "jira" ? null : mentionRow(service, null),
       ),
+    linear,
     jiraRow(),
     onGitlab(),
   ].filter((service) => service !== null);
@@ -1460,14 +1502,6 @@ function placeOf(provider: ListedService["provider"]): number {
   return SERVICE_ORDER.indexOf(provider);
 }
 
-function handleTextOf(handle: string): {
-  readonly text: string;
-  readonly copy: string;
-} {
-  const text = `@${handle.replace(/^@/u, "")}`;
-  return { text, copy: text };
-}
-
 /** A bot on a Slack handle: the handle, its channels and the switch. */
 function SlackRowControls(props: {
   readonly entry: SlackConnectedChannel;
@@ -1487,7 +1521,9 @@ function SlackRowControls(props: {
     <>
       {on ? (
         <ChannelRowDetails>
-          {shown === "" ? null : <TypedText {...handleTextOf(shown)} />}
+          {shown === "" ? null : (
+            <TypedText text={form.slackFallback?.address ?? `@${shown}`} />
+          )}
           {form.rows.map((row) => (
             <span
               key={row.id}
@@ -1785,11 +1821,16 @@ function SlackHandle({
     onError: null,
   });
   const handle = handleOfInput(form.handleText);
-  const text = `@${handle}`;
-  if (editing || !isValidHandle(handle) || form.slackRefusal !== null)
+  const phone = useBotEditorSheet();
+  const fallback =
+    form.slackRefusal === "handle_taken" ? null : form.slackFallback;
+  if (phone && fallback === null) return field;
+  const text = fallback?.address ?? `@${handle}`;
+  const needsField = form.slackRefusal !== null && fallback === null;
+  if (editing || !isValidHandle(handle) || needsField)
     return (
       <div
-        ref={editing || form.slackRefusal !== null ? focusHandle : undefined}
+        ref={editing || needsField ? focusHandle : undefined}
         onFocusCapture={() => setEditing(true)}
       >
         {field}
@@ -1810,7 +1851,7 @@ function SlackHandle({
         </button>
         <Button
           type="button"
-          size="icon-xs"
+          size={phone ? "icon-sm-touch" : "icon-xs"}
           variant="ghost"
           aria-label={clipboard.copied ? "Copied" : "Copy text"}
           onClick={() => clipboard.copy(text)}

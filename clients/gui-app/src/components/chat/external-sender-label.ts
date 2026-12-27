@@ -28,6 +28,7 @@ import { BOT_CONNECTION_COPY } from "@/components/task-bots/bot-connections-copy
 import {
   connectorHeaderLabel,
   connectorProviderLabel,
+  savedWriterName,
 } from "@traycer/protocol/environment/connector-provider-labels";
 import { triedEventOf } from "@traycer/protocol/host/courier/tried-event";
 
@@ -37,8 +38,7 @@ export type ExternalEvent = NonNullable<ExternalMessage["event"]>;
 
 /** The name a Slack message's row shows. */
 export function slackSenderName({ author }: SlackMessage): string {
-  const displayName = author.displayName?.trim() ?? "";
-  return displayName.length > 0 ? displayName : "Slack user";
+  return savedWriterName(author) ?? "Slack user";
 }
 
 /** The files a Slack message's row says were left behind. */
@@ -50,8 +50,7 @@ export function omittedSlackFileNames({ omitted }: SlackMessage): string {
 export function externalSenderOwnName(
   sender: ExternalMessage["sender"],
 ): string | null {
-  const displayName = connectorHeaderLabel(sender.displayName ?? "");
-  return displayName.length > 0 ? displayName : null;
+  return savedWriterName(sender);
 }
 
 /** Whether a person wrote it: an app did not, nor did anyone an event names no one for. */
@@ -259,7 +258,9 @@ export function outsidePlaceLabel(place: NamedPlace, provider: string): string {
 }
 
 /** A thread's short name where its service has one, "KAN-9"; "" otherwise. */
-function threadReferenceLabel(place: ExternalMessagePlace): string {
+function threadReferenceLabel(
+  place: Pick<ExternalMessagePlace, "threadReference" | "threadKey">,
+): string {
   return connectorHeaderLabel(place.threadReference ?? place.threadKey ?? "");
 }
 
@@ -299,7 +300,14 @@ interface ExternalHead {
   readonly number: string | null;
 }
 
-export function externalHead({ sender, place }: ExternalMessage): ExternalHead {
+export function externalHead({
+  sender,
+  place,
+}: {
+  sender: { provider: string };
+  place?: HeardPlace &
+    Pick<ExternalMessagePlace, "threadReference" | "threadKey">;
+}): ExternalHead {
   const reference = place === undefined ? "" : threadReferenceLabel(place);
   const name =
     place === undefined

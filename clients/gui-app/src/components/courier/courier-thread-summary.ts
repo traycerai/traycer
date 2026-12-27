@@ -1,3 +1,4 @@
+import { isReplyBubble } from "@traycer/protocol/persistence/chat-transcript/reply-bubble";
 import { useEffect } from "react";
 import {
   externalSenderName,
@@ -9,7 +10,11 @@ import {
   projectCourierTranscript,
 } from "@/components/courier/courier-transcript-projection";
 import { NO_EXCHANGE_PEERS } from "@/components/courier/courier-bot-exchanges";
-import type { ChatMessage } from "@/stores/composer/chat-store";
+import type {
+  ChatMessage,
+  MessageSegment,
+  TextSegment,
+} from "@/stores/composer/chat-store";
 import {
   isTailHydrated,
   unhydratedRowCount,
@@ -32,6 +37,14 @@ function externalLine(
   }
   const { name, title } = webhookRequestParts(external.webhook);
   return { name, text: title };
+}
+
+function isThreadReply(segment: MessageSegment): segment is TextSegment {
+  return (
+    segment.kind === "text" &&
+    isReplyBubble(segment) &&
+    segment.markdown.trim().length > 0
+  );
 }
 
 /**
@@ -87,9 +100,7 @@ export function courierThreadSummary(
       continue;
     }
     for (const segment of row.segments) {
-      if (segment.kind !== "text" || segment.markdown.trim().length === 0) {
-        continue;
-      }
+      if (!isThreadReply(segment)) continue;
       count += 1;
       newest = {
         author: "bot",

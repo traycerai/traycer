@@ -87,6 +87,10 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostClient: () => ({ getActiveHostId: () => null }),
 }));
+// The closed task's hover card has no computer to fetch chat records from.
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => null,
+}));
 
 /**
  * The tab strip's own answer about its task tabs, as the strip's indicator

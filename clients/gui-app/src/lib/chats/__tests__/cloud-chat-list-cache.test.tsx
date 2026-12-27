@@ -8,7 +8,7 @@ import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
-import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
+import type { CloudChatSummaryV17 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type {
   ChatKind,
   ChatRecordSummaryStreamV112,
@@ -42,7 +42,7 @@ const OTHER_TASK_ID = "task-2";
 const LOCAL_HOST = mockLocalHostEntry.hostId;
 const OTHER_HOST = "host-elsewhere";
 
-type ListedCloudChatSummary = CloudChatSummary &
+type ListedCloudChatSummary = CloudChatSummaryV17 &
   Pick<ChatRecordSummaryStreamV112, "chatKind">;
 
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
@@ -51,7 +51,7 @@ function row(
   chatId: string,
   isOwnedByViewer: boolean,
   ownerHostId: string,
-): CloudChatSummary {
+): CloudChatSummaryV17 {
   return {
     identity: {
       taskId: TASK_ID,
@@ -71,6 +71,7 @@ function row(
     publishedAt: null,
     throughRecordSeq: null,
     isOwnedByViewer,
+    publicId: null,
   };
 }
 

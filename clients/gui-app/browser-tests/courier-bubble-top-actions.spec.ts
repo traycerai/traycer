@@ -442,7 +442,17 @@ test.describe("focused message widths and top actions", () => {
     test(`${message.name} pill starts 20px in from its far corner and extends outward`, async ({
       page,
     }) => {
+      // Show each message 20 seconds after it was sent so its label stays short.
+      await page.clock.setFixedTime(
+        new Date(Date.UTC(2026, 5, 10, 12, message.bot ? 1 : 7, 20)),
+      );
       await openWidths(page, 390);
+      // Edit makes the action bar wide enough to extend past the short reply.
+      if (!message.bot) {
+        await page.evaluate(() =>
+          window.__courierBubbleLineRoom?.setEditable(true),
+        );
+      }
       const subject = await bubbleOf(page, message.text);
       await subject.bubble.hover({ position: { x: 18, y: 10 } });
       await expectActionsShown(subject.line);

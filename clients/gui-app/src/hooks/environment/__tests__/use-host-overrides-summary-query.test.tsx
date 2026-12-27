@@ -6,7 +6,6 @@ import {
   hostOverrideSummaryOf,
   useHostOverridesSummaryQuery,
 } from "@/hooks/environment/use-host-overrides-summary-query";
-import type { SkillList } from "@/lib/skill-store/skill-store-answers";
 import { jsonEnvironmentAnswer } from "../../../../__tests__/create-fake-runner-host";
 import { teamEnvironments } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
 import {
@@ -46,43 +45,6 @@ afterEach(() => {
   resetTeamPageHarness();
 });
 
-function skillListFixture(): SkillList {
-  return {
-    reviewer: false,
-    newSkillsMode: "self_evolving",
-    newSkillsIn: null,
-    agentsChangeSkills: true,
-    laterTraycerSkillsOn: true,
-    traycerSkills: [],
-    skills: [
-      {
-        skillId: "skill-1",
-        owner: { kind: "team", name: "Acme", environmentId: "env-a" },
-        mode: "self_evolving",
-        agentsPropose: false,
-        agentsStoppedBy: null,
-        moreWaits: false,
-        pullRequests: [],
-        source: null,
-        reviewer: false,
-        shared: null,
-        usedInstead: null,
-        inUse: {
-          version: "v1",
-          name: "Release Guide",
-          description: "Release steps",
-          places: [{ kind: "environment" }],
-          changedAt: 1,
-          by: null,
-          on: true,
-          mayTurn: false,
-        },
-        waiting: [],
-      },
-    ],
-  };
-}
-
 describe("hostOverrideSummaryOf and useHostOverridesSummaryQuery", () => {
   it("maps every HostOverrideKind to compact summary fields in provider and kind order", () => {
     const raw: readonly HostOverrideSummaryHostRead[] = [
@@ -93,21 +55,6 @@ describe("hostOverrideSummaryOf and useHostOverridesSummaryQuery", () => {
           { kind: "shell", key: "shell", effectiveEnvOs: "linux" },
           { kind: "host_variable", key: "LOCAL_PORT", effectiveEnvOs: null },
           { kind: "variable", key: "API_URL", effectiveEnvOs: "any" },
-          {
-            kind: "host_skill",
-            key: "codex:docs-search",
-            effectiveEnvOs: null,
-          },
-          {
-            kind: "skill_provider_toggle",
-            key: "claude:store:skill-1",
-            effectiveEnvOs: null,
-          },
-          {
-            kind: "skill_provider_toggle",
-            key: "claude:builtin:code-review",
-            effectiveEnvOs: null,
-          },
           {
             kind: "mcp_server_toggle",
             key: "codex:srv-1",
@@ -151,17 +98,6 @@ describe("hostOverrideSummaryOf and useHostOverridesSummaryQuery", () => {
       { kind: "shell", key: "shell", harnessId: null },
       { kind: "host_variable", key: "LOCAL_PORT", harnessId: null },
       { kind: "variable", key: "API_URL", harnessId: null },
-      { kind: "host_skill", key: "docs-search", harnessId: "codex" },
-      {
-        kind: "skill_provider_toggle",
-        key: "store:skill-1",
-        harnessId: "claude",
-      },
-      {
-        kind: "skill_provider_toggle",
-        key: "builtin:code-review",
-        harnessId: "claude",
-      },
       { kind: "mcp_server_toggle", key: "srv-1", harnessId: "codex" },
       { kind: "host_mcp_server", key: "local-db", harnessId: "opencode" },
       { kind: "model_provider_config", key: "openai", harnessId: "opencode" },
@@ -172,7 +108,7 @@ describe("hostOverrideSummaryOf and useHostOverridesSummaryQuery", () => {
       { kind: "cli_path", key: "claude", harnessId: "claude" },
     ]);
 
-    // Falls back to raw id/key when connector/skill names are unknown.
+    // Falls back to the raw id when a connector's name is unknown.
     const fallback = hostOverrideSummaryOf([
       {
         hostId: "host-b",
@@ -183,25 +119,15 @@ describe("hostOverrideSummaryOf and useHostOverridesSummaryQuery", () => {
             key: "codex:srv-missing",
             effectiveEnvOs: null,
           },
-          {
-            kind: "skill_provider_toggle",
-            key: "claude:store:skill-missing",
-            effectiveEnvOs: null,
-          },
         ],
       },
     ]);
     expect(fallback[0]?.entries).toEqual([
       { kind: "mcp_server_toggle", key: "srv-missing", harnessId: "codex" },
-      {
-        kind: "skill_provider_toggle",
-        key: "store:skill-missing",
-        harnessId: "claude",
-      },
     ]);
   });
 
-  it("useHostOverridesSummaryQuery skips connector and skill name reads", async () => {
+  it("useHostOverridesSummaryQuery skips connector name reads, and leaves out what is still stored of a skill", async () => {
     const harness = mountSignedInTeamPage(poolSource("editor"), {
       "environment.list": () => teamEnvironments,
     });
@@ -259,16 +185,6 @@ describe("hostOverrideSummaryOf and useHostOverridesSummaryQuery", () => {
     await teamPageSignedIn();
     admitCurrentUserToTeamWindow();
 
-    vi.spyOn(withRefs.auth, "skillsRequest").mockImplementation((route) =>
-      Promise.resolve({
-        kind: "answered",
-        status: 200,
-        text: JSON.stringify(
-          route === "list" ? skillListFixture() : { skills: [] },
-        ),
-      }),
-    );
-
     withRefs.cloudResponses.set(
       "GET /api/v3/environments/env-a/host-overrides/summary",
       () =>
@@ -286,6 +202,11 @@ describe("hostOverrideSummaryOf and useHostOverridesSummaryQuery", () => {
                 {
                   kind: "skill_provider_toggle",
                   key: "claude:store:skill-1",
+                  effectiveEnvOs: null,
+                },
+                {
+                  kind: "host_skill",
+                  key: "claude:docs-search",
                   effectiveEnvOs: null,
                 },
               ],
@@ -307,16 +228,11 @@ describe("hostOverrideSummaryOf and useHostOverridesSummaryQuery", () => {
           key: "srv-1",
           harnessId: "codex",
         },
-        {
-          kind: "skill_provider_toggle",
-          key: "store:skill-1",
-          harnessId: "claude",
-        },
       ]);
     });
     expect(
       withRefs.cloudRequests.filter((req) =>
-        /\/(mcp-servers|skills)(?:\?|$)/.test(req.url),
+        /\/mcp-servers(?:\?|$)/.test(req.url),
       ),
     ).toHaveLength(0);
   });

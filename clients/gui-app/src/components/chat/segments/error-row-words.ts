@@ -9,6 +9,7 @@ import {
   FROZEN_ENDED_TURN,
   isSandboxFrozenRefusal,
   sandboxRefusalCopyFor,
+  type SandboxRefusalCopy,
 } from "@traycer/protocol/host/agent/gui/sandbox-refusal-copy";
 import { unknownPayerFrozenRefusalCopy } from "@/components/chat/segments/sandbox-refusal-copy";
 import { visibleErrorMessage } from "@/stores/chats/hidden-transcript-notices";
@@ -49,7 +50,7 @@ type ErrorMessageSegment = Extract<MessageSegment, { kind: "error" }>;
  */
 export function transcriptErrorText(segment: ErrorMessageSegment): string {
   const { code, message } = segment;
-  const refusal = sandboxRefusalText(segment);
+  const refusal = turnRefusalText(segment);
   if (refusal !== null) return refusal;
   const { presentation, headline } = errorRowPresentation(
     segment.failure?.reason ?? null,
@@ -61,12 +62,42 @@ export function transcriptErrorText(segment: ErrorMessageSegment): string {
   ].join("\n");
 }
 
-/** The words of an error a sandbox's refusal caused, `null` for any other. */
-function sandboxRefusalText({
+const MENTION_FAILURE = "ARTIFACT_MENTION_RESOLUTION_FAILED";
+
+// Older hosts saved these two diagnostics on the error row. Match the whole
+// host template, including its bounded ID alphabet, before replacing it.
+const UNRESOLVED_MENTION =
+  /^Unable to resolve mentioned artifact before sending\. Artifact mention could not be resolved: epicId=([A-Za-z0-9_.-]{1,128}|<none>|<overlong>|<unprintable>) artifactType=(spec|ticket|story|review|html|canvas|file) artifactId=([A-Za-z0-9_.-]{1,128}|<none>|<overlong>|<unprintable>)$/;
+const INCOMPLETE_MENTION =
+  /^Unable to resolve mentioned artifact before sending\. Artifact mention is missing epicId or artifactId: contextType=(spec|ticket|story|review|html|canvas|file)$/;
+
+/** A refused turn shows its remedy up front. For mentions the host supplies it. */
+export function turnRefusalCopyFor(
+  code: string | null,
+  message: string,
+): SandboxRefusalCopy | null {
+  if (code !== MENTION_FAILURE) return sandboxRefusalCopyFor(code, message);
+  return {
+    code,
+    headline: "Couldn't open the mentioned document",
+    description:
+      UNRESOLVED_MENTION.test(message) || INCOMPLETE_MENTION.test(message)
+        ? "Remove the mention or pick the document again, then send the message."
+        : message,
+    hostDetail: null,
+  };
+}
+
+export function isSandboxRefusal(copy: SandboxRefusalCopy | null): boolean {
+  return copy !== null && copy.code !== MENTION_FAILURE;
+}
+
+/** The same words for Find in both chat views. */
+function turnRefusalText({
   code,
   message,
 }: ErrorMessageSegment): string | null {
-  const refusal = sandboxRefusalCopyFor(code, message);
+  const refusal = turnRefusalCopyFor(code, message);
   if (refusal === null) return null;
   // Its heading and remedy are worded for whoever pays, which only the drawn
   // row knows. This sentence opens every wording.
@@ -77,7 +108,7 @@ function sandboxRefusalText({
 /** An error's words in a bot's conversation: its heading, then what it folds. */
 export function conversationErrorText(segment: ErrorMessageSegment): string {
   const { code, message } = segment;
-  const refusal = sandboxRefusalText(segment);
+  const refusal = turnRefusalText(segment);
   if (refusal !== null) return refusal;
   const { presentation, headline } = errorRowPresentation(
     segment.failure?.reason ?? null,
@@ -108,7 +139,7 @@ export function failureWords({
   message,
   failure,
 }: ErrorMessageSegment): FailureWords {
-  const refusal = sandboxRefusalCopyFor(code, message);
+  const refusal = turnRefusalCopyFor(code, message);
   if (refusal !== null) {
     const { headline, description, hostDetail } = isSandboxFrozenRefusal(
       code,

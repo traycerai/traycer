@@ -13,6 +13,7 @@ import {
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
 } from "@testing-library/react";
@@ -31,6 +32,12 @@ import {
   quotedSelection,
   textSelection,
 } from "./canvas-edit-test-support";
+import type { CanvasNote } from "@traycer/protocol/persistence/epic/canvas-layout";
+import {
+  setTitleLineWidth,
+  titleWords,
+  useTitleWidths,
+} from "../canvas-title-fit";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import {
@@ -342,6 +349,97 @@ describe("<CanvasCommentPointPins />", () => {
       </QueryClientProvider>
     );
   }
+
+  it("visits no pinned titles on a pan after the first measurements", () => {
+    let visits = 0;
+    const titles: CanvasNote[] = [];
+    for (let index = 0; index < 20; index++) {
+      const note: CanvasNote = { type: "title", text: String(index) };
+      Object.defineProperty(titles, index, {
+        get() {
+          visits++;
+          return note;
+        },
+      });
+    }
+    const { result, rerender } = renderHook(() => useTitleWidths(titles));
+    // Both the drawn title and the offscreen fallback fill the cache
+    // without notifying. The next snapshot must still pick up each fill.
+    const first = titles[0];
+    setTitleLineWidth(first, 40);
+    rerender();
+    expect(result.current.get(first)).toBe(40);
+    const second = titles[1];
+    const words = titleWords(second, 200, undefined);
+    rerender();
+    expect(result.current.get(second)).toBe(words.width);
+    const warm = result.current;
+    expect(visits).toBeGreaterThan(0);
+    visits = 0;
+    setTitleLineWidth(first, 40);
+    for (let frame = 0; frame < 16; frame++) rerender();
+    expect(visits).toBe(0);
+    expect(result.current).toBe(warm);
+
+    act(() => setTitleLineWidth(first, 85));
+    expect(result.current.get(first)).toBe(85);
+    expect(warm.get(first)).toBe(40);
+    expect(visits).toBeGreaterThan(0);
+    visits = 0;
+    rerender();
+    expect(visits).toBe(0);
+  });
+
+  it("moves only the pin whose font or text changed", () => {
+    const first: CanvasNote = { type: "title", text: "One" };
+    const second: CanvasNote = { type: "title", text: "Two" };
+    const edited: CanvasNote = { type: "title", text: "Second title" };
+    const client = createAppQueryClient();
+    mocks.threads = ["first", "second"].map((noteId): CommentThreadWire => ({
+      ...POINT_THREAD,
+      threadId: noteId,
+      data: {
+        createdByUserId: "user-1",
+        anchorKind: "canvas-point",
+        page: "flow",
+        x: 0,
+        y: 0,
+        noteId,
+      },
+    }));
+    function pins(right: CanvasNote) {
+      const frame = { x: 0, y: 0, w: 200, h: 40 };
+      return (
+        <QueryClientProvider client={client}>
+          <CanvasCommentPointPins
+            scope={scope}
+            page="flow"
+            viewport={{ x: 0, y: 0, zoom: 1 }}
+            notes={
+              new Map([
+                ["first", { note: first, frame }],
+                ["second", { note: right, frame: { ...frame, y: 100 } }],
+              ])
+            }
+          />
+        </QueryClientProvider>
+      );
+    }
+    const positions = () =>
+      Array.from(
+        document.querySelectorAll<HTMLElement>("[data-comment-pin]"),
+        (pin) => pin.style.left,
+      );
+    setTitleLineWidth(first, 40);
+    setTitleLineWidth(second, 50);
+    const view = render(pins(second));
+    expect(positions()).toEqual(["44px", "54px"]);
+    act(() => setTitleLineWidth(first, 65));
+    expect(positions()).toEqual(["69px", "54px"]);
+    setTitleLineWidth(edited, 100);
+    view.rerender(pins(edited));
+    expect(positions()).toEqual(["69px", "104px"]);
+  });
 
   it("pins only this page's canvas-point threads, at their viewport position, whatever the mode", () => {
     mocks.threads = [

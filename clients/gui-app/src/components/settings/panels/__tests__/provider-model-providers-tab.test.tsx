@@ -1822,7 +1822,7 @@ describe("ProviderModelProvidersTab layout", () => {
     // `bg-card/40` composited over the settings background - a pinned child
     // cannot reproduce that composite across bounds it does not own, so the
     // repainted fill stops at the padded container's edges and leaves a visible
-    // band beside the input. The Skills tab's plain placement is the
+    // band beside the input. The Plugins tab's plain placement is the
     // convention; scrolling up to search a long catalog is the accepted trade.
     //
     // Structural, because jsdom has no layout engine: what can be asserted is

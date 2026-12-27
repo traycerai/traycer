@@ -163,7 +163,9 @@ describe("validateVersionedStreamRpcRegistry", () => {
     // @1.73 a bounded index suffix on the snapshot.
     // @1.74 a tool call's post, quiet line, answered message and webhook card.
     // @1.75 the text before the first snapshot.
-    expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(75);
+    // @1.76 outside activity in the index and reading on replies.
+    // @1.77 opening rows from the owner’s other computers.
+    expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(77);
     // @1.6 added the `viewer` intent on the open request; @1.7 added the
     // `viewer` client frame; @1.8 added the `viewers` server frame.
     expect(hostStreamRpcRegistry["terminal.subscribe"][1].latestMinor).toBe(8);
@@ -179,10 +181,11 @@ describe("validateVersionedStreamRpcRegistry", () => {
     expect(
       hostStreamRpcRegistry["host.chatRecords.subscribe"][1].latestMinor,
     ).toBe(16);
-    // @1.1 adds optional creator attribution to environment-owned chat rows.
+    // @1.1 adds optional creator attribution to environment-owned chat rows,
+    // @1.2 each row's `publicId`.
     expect(
       hostStreamRpcRegistry["environment.chats.subscribe"][1].latestMinor,
-    ).toBe(1);
+    ).toBe(2);
     // @1.3 carries `chatTier` on failed-frame chat-turn holders.
     expect(hostStreamRpcRegistry["worktree.deleteByPath"][1].latestMinor).toBe(
       3,

@@ -1,7 +1,9 @@
+import { useState } from "react";
 import type { BotConnectorSettingsAnswer } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import {
   queryOptions,
   useQuery,
+  useQueryClient,
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
@@ -83,4 +85,46 @@ export function useBindingsReadFor(
     }),
   );
   return read.data === true;
+}
+
+/**
+ * Reads the bot's list again for a line in the chat about a trigger the bot
+ * set or gave to another chat. A list that nobody had asked for before the
+ * line was drawn is left alone, since its first read comes after the change.
+ */
+export function useBindingsReadAfterLine(
+  bot: ConnectorBotKey | null,
+  lineId: string,
+): void {
+  const viewer = useBotConnectorViewer();
+  const queryClient = useQueryClient();
+  const keyed = bot ?? UNKEYED_BOT;
+  const [askedBefore] = useState(() => {
+    const state = queryClient.getQueryState(
+      botConnectorQueryKeys.bindings(viewer, keyed),
+    );
+    return state?.data !== undefined || state?.fetchStatus === "fetching";
+  });
+  useQuery(
+    queryOptions({
+      queryKey: botConnectorQueryKeys.bindingsReadFor(viewer, keyed, lineId),
+      meta: signInReadMeta(viewer.userId, null),
+      queryFn: async () => {
+        const list = {
+          queryKey: botConnectorQueryKeys.bindings(viewer, keyed),
+          exact: true,
+        };
+        // A save can be waiting for a read under way, so that one goes on. It
+        // can have begun before the change, so the list is read after it too.
+        await queryClient
+          .getQueryCache()
+          .find(list)
+          ?.promise?.catch(() => undefined);
+        await queryClient.invalidateQueries(list, { cancelRefetch: false });
+        return true;
+      },
+      enabled: askedBefore && bot !== null && isBotKey(bot) && viewer.ready,
+      staleTime: Number.POSITIVE_INFINITY,
+    }),
+  );
 }

@@ -88,7 +88,8 @@ Generated — don't hand-edit: `src/routeTree.gen.ts`, `dist/`, `.tanstack/`.
   with the legacy Layout page.)
 
 - **Safe area** — never write `env(safe-area-inset-*)`; `index.css` owns the
-  only reads. `#root` reserves the top and both horizontal insets app-wide
+  only reads, bar `vite/launch-cover.css`, which is drawn before it loads.
+  `#root` reserves the top and both horizontal insets app-wide
   (landscape is supported, so the sensor housing can be on either side), which
   makes every in-flow surface safe with no code of its own. Those edges have no
   opt-out, for content and surface backgrounds alike. What is left to a

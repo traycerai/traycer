@@ -256,8 +256,8 @@ export const FORK_ON_SOURCE_HOST: ForkDialogOpening = {
 };
 
 /**
- * A sandbox refusal's "Choose another host": the whole chat, its host picked
- * in the dialog, and the refused message copied to the clone's composer unsent.
+ * Whole-chat clones keep the unsent composer draft, including when a
+ * sandbox refused a send and the person chose another host.
  */
 const CLONE_CARRYING_DRAFT: ForkDialogOpening = {
   ...FORK_ON_SOURCE_HOST,
@@ -674,7 +674,7 @@ function useChatForkActions(
   );
 
   const cloneChat = useCallback(() => {
-    forkAtAssistantMessage(null, "plain", null, FORK_ON_SOURCE_HOST);
+    forkAtAssistantMessage(null, "plain", null, CLONE_CARRYING_DRAFT);
   }, [forkAtAssistantMessage]);
 
   // A chat on a host no team owns, in a team's task, continues on that team's

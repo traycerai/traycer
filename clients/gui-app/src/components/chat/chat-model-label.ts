@@ -1,4 +1,22 @@
-import { createContext, use, useLayoutEffect, useMemo } from "react";
+import {
+  useComputerLook,
+  rememberComputerLook,
+  type LastSignIn,
+} from "./computer-model-look";
+import { computerModelLookKey } from "@/lib/persist/keys";
+import {
+  catalogOpencodeLineParam,
+  useChatOpencodeLine,
+} from "@/hooks/harnesses/chat-opencode-line-context";
+import {
+  createContext,
+  use,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useState,
+} from "react";
 import {
   findSelectedModel,
   modelDisplayLabel,
@@ -22,6 +40,10 @@ interface PickSeed {
   readonly profileId: string | null;
 }
 interface Scope {
+  readonly personalComputer: boolean;
+  readonly online: boolean;
+  readonly dismissed: boolean;
+  readonly dismissLastSignIn: () => void;
   readonly current: PickSeed | null;
   readonly stillAuthorized: () => boolean;
   readonly tabId: string;
@@ -51,6 +73,8 @@ export function useChatModelScope(input: {
   readonly viewer: string | null;
   readonly owner: string | null;
   readonly authorized: boolean;
+  readonly personalComputer: boolean;
+  readonly online: boolean;
   readonly stillAuthorized: () => boolean;
   readonly settings: PickSeed | null;
   readonly current?: PickSeed | null;
@@ -65,8 +89,13 @@ export function useChatModelScope(input: {
     authorized,
     stillAuthorized,
     settings,
+    personalComputer,
+    online,
     current = null,
   } = input;
+  // The tile outlives both the picker and the transition to the live snapshot.
+  const [dismissed, setDismissed] = useState(false);
+  const dismissLastSignIn = useCallback(() => setDismissed(true), []);
   return useMemo(() => {
     if (
       !authorized ||
@@ -96,6 +125,10 @@ export function useChatModelScope(input: {
     ]);
     return {
       key,
+      personalComputer,
+      online,
+      dismissed,
+      dismissLastSignIn,
       viewer,
       owner,
       hostId,
@@ -120,6 +153,10 @@ export function useChatModelScope(input: {
     stillAuthorized,
     settings,
     current,
+    personalComputer,
+    online,
+    dismissed,
+    dismissLastSignIn,
   ]);
 }
 
@@ -138,10 +175,16 @@ export interface ModelLookInput {
   /** The shown pick's account, and whether the providers have answered for it. */
   readonly account: ProfileAccentDotInput | null;
   readonly accountAnswered: boolean;
+  readonly accountPending: boolean;
+  readonly accountFailed: boolean;
+  readonly accountAt: number;
+  readonly catalogAt: number;
+  readonly requester: string | null;
 }
 
 /** How the chip draws a chat's own pick before the lists have it. */
 export interface SavedModelLook {
+  readonly lastSignIn?: LastSignIn | null;
   readonly name: string;
   readonly model: ModelOption | null;
   /** The model's list is still to answer for the chat's own pick. */
@@ -149,12 +192,108 @@ export interface SavedModelLook {
   readonly account: ProfileAccentDotInput | null;
 }
 
+function useComputerKey(own: Scope | null, input: ModelLookInput) {
+  const line = useChatOpencodeLine();
+  return own?.personalComputer &&
+    own.viewer === own.owner &&
+    own.viewer === input.requester &&
+    showsAccount(input)
+    ? computerModelLookKey(
+        own.viewer,
+        own.hostId,
+        JSON.stringify([
+          own.harnessId,
+          own.profileId,
+          catalogOpencodeLineParam(input.raw.harnessId, line),
+        ]),
+      )
+    : null;
+}
+
+function usePreviousLook(
+  own: Scope | null,
+  input: ModelLookInput,
+  answer: {
+    readonly row: ModelOption | null;
+    readonly answered: boolean;
+    readonly heard: boolean;
+    readonly saved: ChatModelLook | undefined;
+  },
+  account: ProfileAccentDotInput | null,
+) {
+  const { answered, row, heard } = answer;
+  const key = useComputerKey(own, input);
+  const {
+    accountPending,
+    accountFailed,
+    accountAnswered,
+    accountAt,
+    catalogAt,
+  } = input;
+  const showLastSignIn =
+    own?.profileId === null &&
+    own.online &&
+    !own.dismissed &&
+    !accountFailed &&
+    accountPending &&
+    !accountAnswered &&
+    !input.edited;
+  const previous = useComputerLook(
+    showLastSignIn || (!answered && !answer.saved?.label) ? key : null,
+  );
+  const lastSignIn = showLastSignIn ? (previous?.mark ?? null) : null;
+  useEffect(() => {
+    if (
+      !own ||
+      key === null ||
+      useAuthStore.getState().profile?.userId !== own.viewer ||
+      !own.stillAuthorized()
+    )
+      return;
+    const nameTime = heard ? catalogAt : 0;
+    const markTime =
+      own.profileId === null && accountAnswered && !accountFailed
+        ? accountAt
+        : 0;
+    if (nameTime || markTime)
+      rememberComputerLook(key, {
+        slug: own.slug,
+        label: row && modelDisplayLabel(row),
+        catalogAt: nameTime,
+        account,
+        accountAt: markTime,
+      });
+  }, [
+    own,
+    key,
+    account,
+    row,
+    heard,
+    catalogAt,
+    accountAnswered,
+    accountFailed,
+    accountAt,
+  ]);
+  useLayoutEffect(() => {
+    if (accountFailed && own?.profileId === null && !own.dismissed)
+      own.dismissLastSignIn();
+  }, [own, accountFailed]);
+  return { lastSignIn, previous };
+}
+
 export function useSavedModelLook(input: ModelLookInput): SavedModelLook {
   const scope = use(ChatModelContext);
   const own = holdsOwnPick(scope, input) ? scope : null;
   const saved = useMemo(() => savedLookOf(own), [own]);
-  const { answered, row, heard } = modelAnswer(own, input);
+  const answer = modelAnswer(own, input);
+  const { answered, row, heard } = answer;
   const { shown: account, kept: keptAccount } = accountOf(own, input, saved);
+  const { lastSignIn, previous } = usePreviousLook(
+    own,
+    input,
+    { ...answer, saved },
+    account,
+  );
   useLayoutEffect(() => {
     if (own === null) return;
     const look = lookToKeep(own, {
@@ -182,7 +321,11 @@ export function useSavedModelLook(input: ModelLookInput): SavedModelLook {
     };
   if (!answered)
     return {
-      name: saved?.label ?? own.slug,
+      lastSignIn,
+      name:
+        saved?.label ??
+        previous?.names.find((entry) => entry.slug === own.slug)?.label ??
+        own.slug,
       model: saved?.model ?? null,
       waiting: true,
       account,
@@ -190,6 +333,7 @@ export function useSavedModelLook(input: ModelLookInput): SavedModelLook {
   // Once the selected harness has answered, let the picker handle a
   // missing model just as it does for an ordinary chat.
   return {
+    lastSignIn,
     name: row === null ? "" : modelDisplayLabel(row),
     model: row,
     waiting: false,

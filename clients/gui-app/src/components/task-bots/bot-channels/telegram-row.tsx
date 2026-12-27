@@ -138,9 +138,16 @@ function groupsText(groups: readonly string[]): string | null {
   return `${groups.slice(0, 2).join(", ")} and ${groups.length - 2} more`;
 }
 
-function removalText({ username, groups }: Connected): string {
+function removalText(
+  { username, groups, enabled }: Connected,
+  showSwitch: boolean,
+): string {
   const left = groupsText(groups);
-  return `@${username} stops answering${left === null ? "" : ` and leaves ${left}`}. It stays in your Telegram until you delete it there.`;
+  const keep =
+    showSwitch && enabled
+      ? ` To keep @${username}, switch it off instead.`
+      : "";
+  return `@${username} stops answering${left === null ? "" : ` and leaves ${left}`}. It stays in your Telegram until you delete it there. If you add the bot to Telegram again, it gets a new @name.${keep}`;
 }
 
 interface RowProps {
@@ -401,9 +408,11 @@ function EditorControls(
   const handle = `@${connected.username}`;
   const open = rowAction(ArrowUpRight, "Open in Telegram", inTelegram.open);
   const add = rowAction(Plus, "Add to a group", inTelegram.addToGroup);
+  const showSwitch =
+    props.switched && (connected.enabled || !props.removalsOnly);
   return (
     <>
-      {props.switched && (connected.enabled || !props.removalsOnly) ? (
+      {showSwitch ? (
         <ChannelSwitch
           provider="telegram"
           checked={connected.enabled}
@@ -426,6 +435,7 @@ function EditorControls(
             {
               ...rowAction(Trash2, "Remove", () => setQuestion("asked")),
               destructive: true,
+              asksRemoval: true,
               disabled: locked || telegram.removing,
             },
           ]}
@@ -435,6 +445,7 @@ function EditorControls(
       <TelegramRemoveQuestion
         botName={props.botName}
         connected={connected}
+        showSwitch={showSwitch}
         telegram={telegram}
         opener={moreButton}
         question={question}
@@ -444,15 +455,20 @@ function EditorControls(
   );
 }
 
-export function TelegramRemoveQuestion(props: {
+function TelegramRemoveQuestion(props: {
   readonly botName: string;
   readonly connected: Connected;
+  readonly showSwitch: boolean;
   readonly telegram: BotTelegram;
   readonly opener: HTMLElement | null;
   readonly question: "closed" | "asked" | "confirmed";
   readonly setQuestion: (next: "closed" | "asked" | "confirmed") => void;
 }): ReactNode {
   const { connected, telegram, question, setQuestion } = props;
+  // A queued Remove can outlast a switch change or a refresh of the row.
+  const [confirmedText, setConfirmedText] = useState<string | null>(null);
+  if (question === "asked" && confirmedText !== null) setConfirmedText(null);
+  const description = confirmedText ?? removalText(connected, props.showSwitch);
   return (
     <ConfirmDestructiveDialog
       open={
@@ -460,7 +476,7 @@ export function TelegramRemoveQuestion(props: {
       }
       onOpenChange={(open) => setQuestion(open ? "asked" : "closed")}
       title={`Remove Telegram from ${props.botName}?`}
-      description={removalText(connected)}
+      description={description}
       cascadeSummary={null}
       actionLabel="Remove"
       isPending={telegram.removing}
@@ -468,6 +484,7 @@ export function TelegramRemoveQuestion(props: {
       blockedReason={null}
       returnFocusTo={props.opener}
       onConfirm={() => {
+        setConfirmedText(description);
         setQuestion("confirmed");
         telegram.remove();
       }}

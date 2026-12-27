@@ -8,9 +8,21 @@ import type {
 } from "@traycer/protocol/environment/connector-bindings";
 import { GITHUB_BOT_COPY } from "@traycer/protocol/environment/connector-github-bot";
 import {
+  TRAYCER_TRIGGER_KIND,
+  TRAYCER_WORK_CHANGES,
+  TRAYCER_WORK_TRIGGER_KIND,
+  type TraycerWorkChange,
+} from "@traycer/protocol/environment/traycer-trigger";
+import { HOST_NOTIFICATION_CATEGORIES } from "@traycer/protocol/host/notifications/notification-category";
+import {
   ALL_SCOPE,
   type TriggerDraft,
 } from "@/hooks/bot-triggers/bot-trigger-model";
+import { NOTIFICATION_CATEGORY_LABELS } from "@/lib/notifications/notification-category";
+import {
+  NOTIFICATION_SEVERITIES,
+  NOTIFICATION_SEVERITY_LABELS,
+} from "@/lib/notifications/notification-severity";
 
 /** One choice of a filter: what a trigger stores, and what a person reads. */
 export type TriggerChoice = { readonly value: string; readonly label: string };
@@ -198,6 +210,12 @@ function inWords(items: readonly string[]): string {
     : `${rest.join(", ")} and ${last.join("")}`;
 }
 
+const WORK_CHANGE_LABELS: Readonly<Record<TraycerWorkChange, string>> = {
+  delivered: "Delivered",
+  revised: "Revised",
+  reported: "Reported",
+};
+
 const PLAIN_FORM: TriggerServiceForm = {
   start: [],
   choices: {},
@@ -350,6 +368,39 @@ const SERVICE_FORMS: Partial<Record<ConnectorProviderId, TriggerServiceForm>> =
           both: "Services, urgency and priority now apply to every event",
         },
         summary: pagerDutySummary,
+      },
+    },
+    // Its form is never drawn. A row and a card say these filters.
+    traycer: {
+      ...PLAIN_FORM,
+      choices: {
+        kinds: {
+          source: "fixed",
+          events: [TRAYCER_TRIGGER_KIND],
+          all: "All kinds",
+          items: NOTIFICATION_SEVERITIES.map((value) => ({
+            value,
+            label: NOTIFICATION_SEVERITY_LABELS[value],
+          })),
+        },
+        categories: {
+          source: "fixed",
+          events: [TRAYCER_TRIGGER_KIND],
+          all: "All categories",
+          items: HOST_NOTIFICATION_CATEGORIES.map((value) => ({
+            value,
+            label: NOTIFICATION_CATEGORY_LABELS[value],
+          })),
+        },
+        changes: {
+          source: "fixed",
+          events: [TRAYCER_WORK_TRIGGER_KIND],
+          all: "All changes",
+          items: TRAYCER_WORK_CHANGES.map((value) => ({
+            value,
+            label: WORK_CHANGE_LABELS[value],
+          })),
+        },
       },
     },
   };

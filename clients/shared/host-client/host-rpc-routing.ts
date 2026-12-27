@@ -63,8 +63,8 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  * - `pool-only` - what no host serves: the environment arm
  *   (`environment.chats.subscribe`, `.plainTerminals.subscribe`,
  *   `.communicationGraph.subscribe` with its pages,
- *   `environment.communicationGraph.readPage`, and the text and origin of
- *   their rows, `.readDetails`) and the chat serving witness
+ *   `environment.communicationGraph.readPage` and `.readPairPage`, and the
+ *   text and origin of their rows, `.readDetails`) and the chat serving witness
  *   (`chat.serving.subscribe`), the server's published fact. Also a team's
  *   agent guide (`environment.configuration.guide.*`), a person's drafts
  *   for a team's computer (`drafts.*ForHost`, `drafts.subscribeChanges`) and
@@ -599,6 +599,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "agent.getProviderProfileRateLimits": "target-host",
   "agent.getTranscript": "target-host",
   "agent.gui.getPlan": "target-host",
+  "agent.gui.listAgentSkills": "target-host",
   "agent.gui.listCommands": "target-host",
   "agent.gui.listHarnesses": "target-host",
   "agent.gui.listModels": "target-host",
@@ -706,6 +707,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   // (`environment.communicationGraph.subscribe`).
   "environment.communicationGraph.readDetails": "pool-only",
   "environment.communicationGraph.readPage": "pool-only",
+  "environment.communicationGraph.readPairPage": "pool-only",
   // The team's guide from its record: read and written with no computer of
   // the team running.
   "environment.configuration.guide.get": "pool-only",
@@ -794,6 +796,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.batchUpdateRoles": "addressed-peer",
   "epic.changeChatRole": "target-host",
   "epic.chatBackupStatus": "target-host",
+  "epic.chatChoices": "target-host",
   "epic.chatPublicationState": "target-host",
   "epic.chatReplicaRead": "target-host",
   "epic.continueSubagent": "target-host",

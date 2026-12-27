@@ -7,7 +7,7 @@ import {
 } from "@/stores/comments/anchored-draft-store";
 import { cn } from "@/lib/utils";
 import { noteName } from "./canvas-model";
-import { titleWords, useTitleWidthVersion } from "./canvas-title-fit";
+import { titleWords, useTitleWidth } from "./canvas-title-fit";
 
 /** What a press would pick, by name: an element of a board, or a drawn item. */
 export function HoverOutline({
@@ -96,11 +96,13 @@ export function CanvasNoteOutline({
   });
   // The outline of a Text goes around its words, which are measured again
   // when their font arrives.
-  useTitleWidthVersion();
+  const width = useTitleWidth(
+    note.type === "title" && (commentedOn || hovered) ? note : null,
+  );
   if (!commentedOn && !hovered) return null;
   const box =
     note.type === "title"
-      ? titleWords(note, size.width)
+      ? titleWords(note, size.width, width)
       : { x: 0, y: 0, ...size };
   return (
     <div className="pointer-events-none absolute inset-0 z-10">

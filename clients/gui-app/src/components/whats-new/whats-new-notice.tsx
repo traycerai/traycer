@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { openingOnThisDevice } from "@/hooks/whats-new/use-whats-new-claim";
 import { accountUserId, useAuthStore } from "@/stores/auth/auth-store";
 import {
   hideWhatsNewOnStartPage,
@@ -46,9 +47,9 @@ export function WhatsNewNotice(props: { readonly shown: boolean }): ReactNode {
 
 function lineOf(progress: WhatsNewProgress): string {
   if (progress.botWaits) {
-    return `${progress.bot.name} is ready. Your next task starts with it.`;
+    return "Your bot is ready. Your next task starts with it.";
   }
-  return progress.opening === "from-v1"
+  return (progress.opening ?? openingOnThisDevice()) === "from-v1"
     ? "See what's new in 2.0."
     : "See what Traycer can do.";
 }

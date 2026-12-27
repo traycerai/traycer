@@ -82,9 +82,17 @@ import {
   canvasDraftKey,
   readWindowCanvasRecords,
 } from "@/stores/composer/composer-canvas-persistence";
-import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import { writeTransferDraft } from "@/lib/drafts/__tests__/chat-transfer-draft.fixture";
+import {
+  readComposerDraftSnapshot,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
 import { providerProfile } from "@/components/chat/fallback/__tests__/fallback-fixtures";
-import { pinProfile } from "@/components/providers/__tests__/profile-pin-fixtures";
+import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
+import {
+  pinProfile,
+  removedEntry,
+} from "@/components/providers/__tests__/profile-pin-fixtures";
 
 import {
   createMessageSessionHarness,
@@ -301,17 +309,17 @@ import {
 import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 import { NO_FILES } from "@/lib/composer/message-files";
 
-async function mountWithCodexCatalog(
-  send: Partial<PendingSandboxSend>,
+import { useFirstMessageDefaultProfileId } from "@/hooks/providers/use-first-message-default-profile-id";
+import { DEFAULT_ACCOUNT_SETTLE_WAIT_MS } from "@/hooks/providers/use-signed-out-terminal-default-account";
+
+function codexCatalogClient(
   listHarnesses: () =>
     | Promise<ListGuiHarnessesResponse>
     | ListGuiHarnessesResponse,
   listProviders: (
     params: RequestOfMethod<HostRpcRegistry, "providers.list">,
   ) => Promise<ProvidersListResponse> | ProvidersListResponse,
-): Promise<MockHostMessenger<HostRpcRegistry>> {
-  seed({ ...SEEDED, send });
-  answerHost(SANDBOX_HOST, CODEX_READY);
+) {
   const invalidationClient = new QueryClient();
   onTestFinished(() => invalidationClient.clear());
   let requestId = 0;
@@ -342,6 +350,24 @@ async function mountWithCodexCatalog(
     }),
   );
   const client = spine.createRequester(endpoint);
+  return { client, messenger };
+}
+
+async function mountWithCodexCatalog(
+  send: Partial<PendingSandboxSend>,
+  listHarnesses: () =>
+    | Promise<ListGuiHarnessesResponse>
+    | ListGuiHarnessesResponse,
+  listProviders: (
+    params: RequestOfMethod<HostRpcRegistry, "providers.list">,
+  ) => Promise<ProvidersListResponse> | ProvidersListResponse,
+): Promise<MockHostMessenger<HostRpcRegistry>> {
+  seed({ ...SEEDED, send });
+  answerHost(SANDBOX_HOST, CODEX_READY);
+  const { client, messenger } = codexCatalogClient(
+    listHarnesses,
+    listProviders,
+  );
   const resolveClient = hostClients.useHostClientForHostId;
   const byHost = vi
     .spyOn(hostClients, "useHostClientForHostId")
@@ -1414,6 +1440,269 @@ describe("a send waiting for the requested agent on its sandbox", () => {
       vi.useRealTimers();
     }
   });
+
+  it("stops refreshing the named account on provider changes after the message wait expires", async () => {
+    vi.useFakeTimers();
+    const queries = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    try {
+      recordNegotiatedHostManifest(SANDBOX_HOST, {
+        "providers.list": { major: 10, minor: 24 },
+      });
+      const pending = codexOnlyAccounts(false, true);
+      const read = vi.fn(() => pending);
+      const { client } = codexCatalogClient(() => codexCatalog(true), read);
+      const { result, unmount } = renderHook(
+        () =>
+          useFirstMessageDefaultProfileId({
+            requestId: SEND_ID,
+            active: true,
+            client,
+            hostId: SANDBOX_HOST,
+            harnessId: "codex",
+            profileId: "work",
+            accountFollowsDefault: true,
+            providers: pending,
+            providerUpdatedAt: Date.now(),
+            harnesses: CODEX_READY.harnesses,
+            catalogUpdatedAt: 0,
+          }),
+        {
+          wrapper: ({ children }) => (
+            <QueryClientProvider client={queries}>
+              {children}
+            </QueryClientProvider>
+          ),
+        },
+      );
+      await advanceReadinessClock(100);
+      expect(result.current.waiting).toBe(true);
+      await act(async () => {
+        await queries.invalidateQueries();
+      });
+      expect(read).toHaveBeenCalledTimes(2);
+      await advanceReadinessClock(DEFAULT_ACCOUNT_SETTLE_WAIT_MS - 100);
+      expect(result.current.waiting).toBe(false);
+      await act(async () => {
+        await queries.invalidateQueries();
+      });
+      expect(read).toHaveBeenCalledTimes(2);
+      unmount();
+    } finally {
+      queries.clear();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    "same account",
+    "checking sign-in",
+    "signed out",
+    "later choice",
+    "disabled",
+    "removed",
+  ] as const)(
+    "checks the named folder beside a held full list (%s)",
+    async (choice) => {
+      vi.useFakeTimers();
+      const memory = useComposerHarnessMemoryStore.getState();
+      try {
+        recordNegotiatedHostManifest(SANDBOX_HOST, {
+          "epic.createChat": { major: 1, minor: 2 },
+          "providers.list": { major: 10, minor: 24 },
+        });
+        const full = deferred<ProvidersListResponse>();
+        const named = deferred<ProvidersListResponse>();
+        const checking = choice === "checking sign-in";
+        const pending = codexOnlyAccounts(checking, true);
+        const admitted = { kind: "admitted", bindingVersion: 1 } as const;
+        const first = checking
+          ? {
+              ...pending,
+              providers: pending.providers.map((row) => ({
+                ...row,
+                profiles: row.profiles.map((profile) => ({
+                  ...profile,
+                  presence: admitted,
+                })),
+              })),
+            }
+          : pending;
+        let fullReads = 0;
+        let namedReads = 0;
+        await mountWithCodexCatalog(
+          {
+            accountFollowsDefault: true,
+            settings: { ...PICKED_SETTINGS, profileId: "work" },
+          },
+          () => ({
+            harnesses: [
+              ...CODEX_READY.harnesses,
+              harnessRow("traycer", { enabled: true, available: true }),
+            ],
+          }),
+          (params) => {
+            if ("onlyProvider" in params && params.onlyProvider === "codex") {
+              namedReads += 1;
+              return namedReads === 1 ? first : named.promise;
+            }
+            fullReads += 1;
+            return fullReads === 1 ? first : full.promise;
+          },
+        );
+        await advanceReadinessClock(100);
+        expect(createChatCalls()).toEqual([]);
+        await advanceReadinessClock(2_000);
+        expect(fullReads).toBe(2);
+        if (choice === "later choice")
+          act(() => memory.recordExplicitProfilePick("codex", "other"));
+        const ready: ProvidersListResponse = {
+          ...first,
+          providers: first.providers.map((row) => ({
+            ...row,
+            authPending: false,
+            profiles: [{ ...WORK_PROFILE, presence: admitted }],
+          })),
+        };
+        const other = { ...WORK_PROFILE, profileId: "other" };
+        const alternate = {
+          ...ready,
+          providers: ready.providers.map((row) => ({
+            ...row,
+            profiles: [other],
+          })),
+        };
+        if (choice === "signed out") {
+          named.resolve({
+            ...ready,
+            providers: ready.providers.map((row) => ({
+              ...row,
+              profiles: row.profiles.map((profile) => ({
+                ...profile,
+                auth: { ...profile.auth, status: "unauthenticated" as const },
+              })),
+            })),
+          });
+        } else if (choice === "removed") {
+          named.resolve({
+            ...alternate,
+            removedProfiles: [
+              removedEntry({
+                providerId: "codex",
+                profileId: "work",
+                aliases: [],
+              }),
+            ],
+          });
+        } else if (choice === "disabled") {
+          named.resolve({
+            ...ready,
+            providers: ready.providers.map((row) => ({
+              ...row,
+              profiles: [{ ...WORK_PROFILE, enabled: false }, other],
+            })),
+          });
+        } else {
+          named.resolve(ready);
+        }
+        await advanceReadinessClock(10);
+        if (choice === "same account" || checking) {
+          expect(createChatCalls()).toMatchObject([
+            {
+              issueGuarded: true,
+              input: {
+                settings: { profileId: "work" },
+                initialMessage: { settings: { profileId: "work" } },
+              },
+            },
+          ]);
+        } else {
+          expect(createChatCalls()).toEqual([]);
+        }
+        expect(namedReads).toBe(2);
+        full.resolve(
+          choice === "disabled" || choice === "removed"
+            ? alternate
+            : {
+                ...ready,
+                providers: ready.providers.map((row) => ({
+                  ...row,
+                  profiles: [WORK_PROFILE, other],
+                })),
+              },
+        );
+        await advanceReadinessClock(10);
+        const expected =
+          choice === "same account" || checking || choice === "signed out"
+            ? "work"
+            : "other";
+        expect(createChatCalls()).toMatchObject([
+          {
+            input: {
+              settings: { profileId: expected },
+              initialMessage: { settings: { profileId: expected } },
+            },
+          },
+        ]);
+      } finally {
+        act(() => {
+          useComposerHarnessMemoryStore.setState({
+            lastExplicitProfileByHarness: memory.lastExplicitProfileByHarness,
+          });
+        });
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each([0, 100])(
+    "keeps the full list when it answers %i ms after the ready scoped row",
+    async (lag) => {
+      vi.useFakeTimers();
+      try {
+        recordNegotiatedHostManifest(SANDBOX_HOST, {
+          "epic.createChat": { major: 1, minor: 2 },
+          "providers.list": { major: 10, minor: 24 },
+        });
+        const catalog = deferred<ListGuiHarnessesResponse>();
+        const full = deferred<ProvidersListResponse>();
+        const nextFull = deferred<ProvidersListResponse>();
+        let reads = 0;
+        await mountWithCodexCatalog(
+          {
+            accountFollowsDefault: true,
+            settings: { ...PICKED_SETTINGS, profileId: "work" },
+          },
+          () => catalog.promise,
+          (params) => {
+            if ("onlyProvider" in params && params.onlyProvider === "codex")
+              return codexOnlyAccounts(false, false);
+            reads += 1;
+            return reads === 1 ? full.promise : nextFull.promise;
+          },
+        );
+        await advanceReadinessClock(lag);
+        full.resolve(codexOnlyAccounts(false, true));
+        await advanceReadinessClock(100);
+        catalog.resolve({
+          harnesses: [
+            ...CODEX_READY.harnesses,
+            harnessRow("traycer", { enabled: true, available: true }),
+          ],
+        });
+        await advanceReadinessClock(100);
+        expect(createChatCalls()).toEqual([]);
+        await advanceReadinessClock(2_100);
+        expect(createChatCalls()).toMatchObject([
+          { input: { settings: { profileId: "work" } } },
+        ]);
+        nextFull.resolve(codexOnlyAccounts(false, false));
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("uses Codex's filtered provider row without waiting for the full list", async () => {
     vi.useFakeTimers();
@@ -6033,6 +6322,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
       await waitFor(() => {
         expect(sendFrames()).toHaveLength(1);
       });
+      const first = sendFrames()[0];
       const actionId = onlyPendingActionId();
 
       act(() => session.dropConnection());
@@ -6045,10 +6335,9 @@ describe("a message for an existing chat whose sandbox rests", () => {
         ]);
       });
 
-      act(() => {
-        session.emitConnectionOpen();
-        session.acknowledgeSend(actionId);
-      });
+      act(() => session.emitConnectionOpen());
+      expect(sendFrames()).toEqual([first]);
+      act(() => session.acknowledgeSend(actionId));
       await waitFor(() => {
         const { sends } = usePendingSandboxSendStore.getState();
         expect(
@@ -6058,6 +6347,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
       });
       await settleAsyncWork();
       expect(lines()).toHaveLength(1);
+      expect(sendFrames()).toEqual([first]);
     });
 
     it("sends the one message through the chat's own session and keeps the record until the host accepts it", async () => {
@@ -6083,6 +6373,46 @@ describe("a message for an existing chat whose sandbox rests", () => {
         ).toBe(false);
       });
       expect(sendFrames()).toHaveLength(1);
+    });
+
+    it("orders a direct store send after the seeded sandbox send (does not exercise the message box's parked row)", async () => {
+      const seededId = "seeded-store-order";
+      seedAwakeMessage(seededId);
+      session.openAsOwner();
+      mount();
+
+      await waitFor(() => expect(sendFrames()).toHaveLength(1));
+      const seeded = sendFrames()[0];
+      const seededActionId = onlyPendingActionId();
+      const seededMessage =
+        usePendingSandboxSendStore.getState().sends[seededId]?.dispatch?.input
+          .initialMessage;
+      if (seededMessage === undefined || seededMessage === null)
+        throw new Error("expected the seeded dispatch message");
+      expect(seeded.messageId).toBe(seededMessage.messageId);
+      expect(seeded.clientActionId).toBe(seededActionId);
+
+      const later = session.handle.store.getState().sendMessage({
+        content: sendable(MESSAGE_CONTENT),
+        sender: { type: "user", userId: "user-1" },
+        settings: PICKED_SETTINGS,
+        attachments: [],
+        deliveryPolicy: "auto",
+        restore: { content: MESSAGE_CONTENT, browserAnnotations: [] },
+      });
+      if (later === null) throw new Error("expected the direct store send");
+      await waitFor(() => expect(sendFrames()).toHaveLength(2));
+
+      const [first, second] = sendFrames();
+      expect(first).toBe(seeded);
+      expect(second.messageId).toBe(later.messageId);
+      expect(second.clientActionId).toBe(later.clientActionId);
+      expect(second.content).toEqual(sendable(MESSAGE_CONTENT));
+      expect(
+        sendFrames().filter(
+          (frame) => frame.messageId === seededMessage.messageId,
+        ),
+      ).toHaveLength(1);
     });
 
     it("sends nothing while the dispatch host's context is another account's, and sends once it is the owner's", async () => {
@@ -6368,6 +6698,10 @@ describe("a message for an existing chat whose sandbox rests", () => {
       await waitFor(() => {
         expect(sendFrames()).toHaveLength(2);
       });
+      const framesBeforeRefusal = sendFrames();
+      const [ordinaryFrame, boundFrame] = framesBeforeRefusal;
+      expect(ordinaryFrame.clientActionId).toBe(ordinary.clientActionId);
+      expect(boundFrame.messageId).toEqual(expect.any(String));
       const boundActionId = onlyPendingActionId();
       session.rejectSend(boundActionId, "the bound one was refused", null);
 
@@ -6381,7 +6715,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
       });
       const state = session.handle.store.getState();
       // The durable record keeps the bound message; nothing retried it.
-      expect(sendFrames()).toHaveLength(2);
+      expect(sendFrames()).toEqual(framesBeforeRefusal);
       expect(Object.keys(usePendingSandboxSendStore.getState().sends)).toEqual([
         SEND_ID,
       ]);
@@ -8266,6 +8600,42 @@ describe("a new agent's message its chat's host refuses because the chat is clos
 });
 
 describe("a fork waiting on its sandbox", () => {
+  it.each(["clone", "message fork"] as const)(
+    "keeps draft ownership when a staged sandbox completes a %s",
+    async (kind) => {
+      const source = { epicId: "epic-1", chatId: "source-chat" };
+      writeTransferDraft(source, "a draft for the sandbox");
+      const request =
+        kind === "clone"
+          ? {
+              ...FORK_REQUEST,
+              carriesComposerDraft: true,
+              forkSource: {
+                boundary: "latest" as const,
+                sourceChatId: source.chatId,
+                sourceOwnerUserId: "user-1",
+              },
+            }
+          : FORK_REQUEST;
+      seed({ ...SEEDED, send: { request } });
+      answerHost(SANDBOX_HOST, CODEX_READY);
+      mount();
+      await waitForCreateChats(1);
+      await waitFor(() => expect(readStagedSandbox(SURFACE)).toBeNull());
+      const chatId = createChatCalls()[0]?.input.chatId;
+      if (!chatId) throw new Error("expected a created chat");
+      const copy = readComposerDraftSnapshot({ epicId: source.epicId, chatId });
+      const draft = readComposerDraftSnapshot(source);
+      expect(JSON.stringify(draft.content)).toContain(
+        "a draft for the sandbox",
+      );
+      if (kind === "clone") {
+        expect(copy.content).toEqual(draft.content);
+        expect(copy.browserAnnotations).toEqual(draft.browserAnnotations);
+      } else expect(copy.draftId).toBeNull();
+    },
+  );
+
   it("does not reopen a model picker when a pending fork's sandbox lacks its agent", async () => {
     seed({ ...SEEDED, send: { request: FORK_REQUEST } });
     answerHost(SANDBOX_HOST, CODEX_MISSING_FROM_HOST);

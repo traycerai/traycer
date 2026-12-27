@@ -145,7 +145,6 @@ function notificationsHost(options: {
     phoneLayout: false,
     soundtrackOffered: false,
     soundtrackRecordingOffered: false,
-    soundtrackSetPiecesOffered: false,
     soundtrackOn: false,
     tracyOn: true,
   };
@@ -158,7 +157,6 @@ const NO_BRIDGES: SettingsAvailabilityContext = {
   phoneLayout: false,
   soundtrackOffered: false,
   soundtrackRecordingOffered: false,
-  soundtrackSetPiecesOffered: false,
   soundtrackOn: false,
   tracyOn: true,
 };
@@ -313,14 +311,6 @@ export const SETTINGS_SEARCH_FIXTURES = [
           ...NO_BRIDGES,
           soundtrackOffered: true,
           soundtrackRecordingOffered: true,
-        },
-      },
-      {
-        name: "a staging desktop with the set pieces bridge",
-        context: {
-          ...NO_BRIDGES,
-          soundtrackOffered: true,
-          soundtrackSetPiecesOffered: true,
         },
       },
       {

@@ -9,12 +9,14 @@ import {
   json,
   newWorld,
   servicesReads,
+  environmentARead,
   posts,
   githubServicesAnswer,
   mountGithub,
   mountGithubReturns,
   renderPage,
   answerEnvironmentB,
+  settleServicesReads,
   githubItem,
   accountItem,
 } from "./environment-connectors-github-test-support";
@@ -330,13 +332,13 @@ describe("GitHub's per-account actions", () => {
     it("leaves every environment's read alone when the sign-in changed mid-Disconnect", async () => {
       const { harness, environmentB, signIn, answer } = await holdDisconnect();
       signIn.switchTo("another-user");
-      await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+      await settleServicesReads(harness);
       const reads = environmentB.reads();
 
       answer();
 
       await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
-      await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+      await settleServicesReads(harness);
       expect(environmentB.reads()).toBe(reads);
       expect(
         harness.queryClient
@@ -516,7 +518,7 @@ describe("a GitHub account's Disconnect asks before it sends", () => {
       wrapper: harness.Wrapper,
     });
     const github = await githubItem();
-    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+    await environmentARead(harness).promise;
     return {
       world,
       harness,
@@ -528,10 +530,8 @@ describe("a GitHub account's Disconnect asks before it sends", () => {
   }
 
   async function idle(harness: TeamPageHarness): Promise<void> {
-    await waitFor(() => {
-      expect(harness.queryClient.isMutating()).toBe(0);
-      expect(harness.queryClient.isFetching()).toBe(0);
-    });
+    await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
+    await environmentARead(harness).promise;
   }
 
   it("asks about the pressed account alone, in the team's words, and sends nothing before the answer", async () => {

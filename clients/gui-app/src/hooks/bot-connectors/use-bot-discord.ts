@@ -137,6 +137,24 @@ export function useBotDiscordQuery(
   return query;
 }
 
+/** Check the current membership even if the answer changed between render and Confirm. */
+export function useMayRemoveDiscordBot(
+  bot: ConnectorBotKey,
+): (id: string) => boolean {
+  const client = useQueryClient();
+  const key = botConnectorQueryKeys.discord(useBotConnectorViewer(), bot);
+  return (id) => {
+    const read = client.getQueryState<DiscordRead>(key);
+    return (
+      read?.status === "success" &&
+      read.fetchStatus === "idle" &&
+      read.data?.servers.some((server) =>
+        server.bots.some((member) => member.id === id && member.canEdit),
+      ) === true
+    );
+  };
+}
+
 /** An environment's Discord servers, with every bot the person may see. */
 export function useDiscordServersQuery(
   environmentId: string | null,

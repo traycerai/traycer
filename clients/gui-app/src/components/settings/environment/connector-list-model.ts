@@ -14,6 +14,7 @@ import {
   type GithubConnectorAccount,
 } from "@traycer/protocol/environment/connector-installs";
 import {
+  connectorUnnamedBots,
   connectorUsageBots,
   usageBotKey,
   type ConnectorUsageBot,
@@ -1061,7 +1062,7 @@ function connectorUse(
     connectedBy: only?.connectedBy ?? null,
     connected: service.events?.status === "connected",
     bots,
-    more: 0,
+    more: connectorUnnamedBots(service, usage),
   };
 }
 
@@ -1101,6 +1102,7 @@ export function listedBots(usedBy: ConnectorBots): ConnectorUse | null {
 }
 
 const ADD_TO_BOT_TITLES: ReadonlyMap<string | null, string> = new Map([
+  ["github", "Add GitHub to a bot"],
   ["sentry", "Add Sentry to a bot"],
   ["pagerduty", "Add PagerDuty to a bot"],
 ]);

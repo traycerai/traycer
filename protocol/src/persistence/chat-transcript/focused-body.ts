@@ -12,12 +12,13 @@ import {
   isOutsideRecord,
   lastWords,
   lastWordsCopy,
-  leavesOpenFacts,
+  leavesRequestOpen,
 } from "@traycer/protocol/persistence/chat-transcript/focused-outside";
 import {
   anchorErrorCopy,
   artifactOperationCopy,
   assistantEnvelopeCopy,
+  browserSessionCopy,
   autonomousResumeCopy,
   decidedApprovalCopy,
   fileEditCopy,
@@ -325,7 +326,7 @@ function keepOutsideFacts(
   parts: Map<string, OpenContentBlock>,
 ): void {
   for (const block of blocks) {
-    if (parts.has(block.blockId) || !leavesOpenFacts(block)) continue;
+    if (parts.has(block.blockId) || !leavesRequestOpen(block, null)) continue;
     parts.set(block.blockId, openWorkStub(block));
   }
   for (const slice of slices) {
@@ -613,6 +614,9 @@ export function partCopy(
       // the turn's settled notice is on the same row.
       return anchorErrorCopy(block, model.routingSettledNoticeId !== null);
     case "text":
+      if (block.providerNotice === null && block.browserSession !== undefined) {
+        return browserSessionCopy(block, block.browserSession);
+      }
       if (block.providerNotice === null && block.answersEvent !== undefined) {
         return outsideAnswerCopy(block);
       }

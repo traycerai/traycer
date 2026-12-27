@@ -9,7 +9,6 @@ import type {
   ProviderPlugin,
   ProviderPluginIcon,
   ProviderSkill,
-  ProviderSkillInspectCandidate,
 } from "@traycer/protocol/host/provider-native-schemas";
 import { providerNativeMutateErrorCodeSchema } from "@traycer/protocol/host/provider-native-schemas";
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -38,30 +37,13 @@ export type McpListData = {
   readonly answeredSince?: readonly string[];
 };
 export type PluginsListData = { readonly plugins: readonly ProviderPlugin[] };
-export type SkillsListData = {
-  readonly skills: readonly ProviderSkill[];
-  readonly readOnly?: boolean;
-};
+export type SkillsListData = { readonly skills: readonly ProviderSkill[] };
 export type McpDiscoverData = { readonly server: ProviderMcpServer };
 export type PluginIconData = { readonly icon: ProviderPluginIcon };
 
 /** External mutate success shapes (response-equals-state). */
 export type McpMutateData = McpListData;
 export type PluginsMutateData = PluginsListData;
-
-export type SkillsInspectData = {
-  readonly kind: "inspect";
-  readonly token: string;
-  readonly candidates: readonly ProviderSkillInspectCandidate[];
-};
-
-export type SkillsListMutateData = {
-  readonly kind: "skills";
-  readonly skills: readonly ProviderSkill[];
-};
-
-/** Inspect does not rewrite the listed set; create/import/remove do. */
-export type SkillsMutateData = SkillsInspectData | SkillsListMutateData;
 
 export class ProviderNativeRpcError extends HostRpcError {
   readonly nativeCode: ProviderNativeMutateErrorCode;
@@ -171,9 +153,7 @@ export function mapProvidersListToSkills(args: {
   if (native === null || native.kind !== "skills") {
     return { skills: [] };
   }
-  return native.readOnly === true
-    ? { skills: native.skills, readOnly: true }
-    : { skills: native.skills };
+  return { skills: native.skills };
 }
 
 export function mapProvidersListToMcpDiscover(args: {
@@ -245,46 +225,4 @@ export function mapNativeMutateToPluginsMutate(args: {
     });
   }
   return { plugins: result.plugins };
-}
-
-export function mapNativeMutateToSkillsMutate(args: {
-  readonly response: ProvidersNativeMutateWireResponse;
-}): SkillsMutateData {
-  const result = args.response.result;
-  throwIfNativeError(result, "providers.nativeMutate");
-  if (result.kind === "skillsInspect") {
-    return {
-      kind: "inspect",
-      token: result.token,
-      candidates: result.candidates,
-    };
-  }
-  if (result.kind !== "skills") {
-    throw new ProviderNativeRpcError({
-      code: "unsupported_action",
-      detail: "Skills mutation returned no skills payload.",
-      method: "providers.nativeMutate",
-    });
-  }
-  return { kind: "skills", skills: result.skills };
-}
-
-/**
- * Feature detection for native tabs: `nativeCapabilities.mcp|plugins|skills`
- * is null when the host/provider does not support the surface (old hosts get
- * DEFAULT via `.catch`, which sets all three to null).
- */
-export function isNativeSurfaceSupported(
-  caps:
-    | {
-        readonly mcp: unknown;
-        readonly plugins: unknown;
-        readonly skills: unknown;
-      }
-    | null
-    | undefined,
-  surface: "mcp" | "plugins" | "skills",
-): boolean {
-  if (caps === null || caps === undefined) return false;
-  return caps[surface] !== null;
 }

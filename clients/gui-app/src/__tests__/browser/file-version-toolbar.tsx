@@ -68,6 +68,7 @@ function FileActions(): ReactElement {
     selectedVersion: PINNED,
     selectedVersionNumber: PINNED.versionNumber,
     currentVersionNumber: 15,
+    undecided: false,
     selectionAvailable: true,
     selectVersion: noop,
     availability: "available",

@@ -9,22 +9,27 @@ import { scanThreadAnchorsFromDoc } from "@/lib/comments/comment-filter-utils";
 import { AUTOMATIC_BODY_EDIT_META } from "@/editor-core/automatic-body-edit";
 
 const STARTS_LETTER_OR_NUMBER = /^[\p{L}\p{N}]/u;
-const ENDS_LETTER_OR_NUMBER = /[\p{L}\p{N}]$/u;
+
+function letterOrNumberBefore(text: string, end: number): boolean {
+  if (end === 0) return false;
+  // V8 can start a $-anchored Unicode match on the second surrogate.
+  // Test from the start of the preceding code point instead.
+  const width = (text.codePointAt(end - 2) ?? 0) > 0xffff ? 2 : 1;
+  return STARTS_LETTER_OR_NUMBER.test(text.slice(end - width, end));
+}
 
 function nextQuoteOffset(text: string, quote: string, from: number): number {
   const needsLeftBoundary = STARTS_LETTER_OR_NUMBER.test(quote);
-  const needsRightBoundary = ENDS_LETTER_OR_NUMBER.test(quote);
+  const needsRightBoundary = letterOrNumberBefore(quote, quote.length);
   for (
     let at = text.indexOf(quote, from);
     at !== -1;
     at = text.indexOf(quote, at + 1)
   ) {
     const end = at + quote.length;
-    // A neighboring Unicode code point can take two UTF-16 positions.
-    const before = text.slice(Math.max(0, at - 2), at);
     const after = text.slice(end, end + 2);
     if (
-      !(needsLeftBoundary && ENDS_LETTER_OR_NUMBER.test(before)) &&
+      !(needsLeftBoundary && letterOrNumberBefore(text, at)) &&
       !(needsRightBoundary && STARTS_LETTER_OR_NUMBER.test(after))
     ) {
       return at;

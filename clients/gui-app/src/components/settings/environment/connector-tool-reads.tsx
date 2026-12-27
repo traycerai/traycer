@@ -1,20 +1,53 @@
 import type { ReactNode } from "react";
+import { ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION } from "@traycer/protocol/host";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
+import { negotiatedVersionMeetsRequirement } from "@traycer/protocol/host-transport/remote/rpc-types";
+import { useHostNegotiatedMethodVersion } from "@/hooks/host/use-host-negotiated-method-version";
 import { useProvidersMcpList } from "@/hooks/providers/use-providers-mcp-list-query";
+import { useHostClient } from "@/lib/host";
 import type { ToolListQuery } from "./connector-reach";
 import { TeamViewingHostBinding } from "./team-viewing-host-binding";
 
-function useToolList(
-  providerId: ProviderId | undefined,
-  polls: boolean,
-): ToolListQuery {
-  return useProvidersMcpList({
-    providerId: providerId ?? "claude-code",
+interface ToolReadProps {
+  readonly providerId: ProviderId;
+  readonly polls: boolean;
+  readonly children?: (list: ToolListQuery | null) => ReactNode;
+}
+
+function AntigravityToolRead(props: ToolReadProps): ReactNode {
+  const version = useHostNegotiatedMethodVersion(
+    useHostClient(),
+    "providers.list",
+  );
+  const supported =
+    version !== null &&
+    version !== false &&
+    negotiatedVersionMeetsRequirement(
+      version,
+      ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
+    );
+  // A disabled query can still expose data cached before a host change.
+  return supported ? <ProviderToolRead {...props} /> : props.children?.(null);
+}
+
+function ProviderToolRead(props: ToolReadProps): ReactNode {
+  const list = useProvidersMcpList({
+    providerId: props.providerId,
     scope: "global",
     workspaceRoot: null,
-    enabled: providerId !== undefined && providerId !== "antigravity",
-    polls,
+    account: props.providerId === "antigravity" ? "environment" : null,
+    enabled: true,
+    polls: props.polls,
   });
+  return props.children?.(list) ?? null;
+}
+
+function ToolRead(props: ToolReadProps): ReactNode {
+  return props.providerId === "antigravity" ? (
+    <AntigravityToolRead {...props} />
+  ) : (
+    <ProviderToolRead {...props} />
+  );
 }
 
 /** Each provider retains its own cached read. */
@@ -26,16 +59,19 @@ export function McpToolReads(props: {
   readonly children: (lists: readonly ToolListQuery[]) => ReactNode;
 }): ReactNode {
   const providerId = props.providers.at(0);
-  const list = useToolList(providerId, props.polls);
   if (providerId === undefined) return props.children(props.lists);
   return (
-    <McpToolReads
-      providers={props.providers.slice(1)}
-      lists={[...props.lists, list]}
-      polls={props.polls}
-    >
-      {props.children}
-    </McpToolReads>
+    <ToolRead providerId={providerId} polls={props.polls}>
+      {(list) => (
+        <McpToolReads
+          providers={props.providers.slice(1)}
+          lists={list === null ? props.lists : [...props.lists, list]}
+          polls={props.polls}
+        >
+          {props.children}
+        </McpToolReads>
+      )}
+    </ToolRead>
   );
 }
 
@@ -46,13 +82,8 @@ export function McpToolPolling(props: {
   return (
     <TeamViewingHostBinding unavailable={null}>
       {props.providers.map((providerId) => (
-        <ToolListPoll key={providerId} providerId={providerId} />
+        <ToolRead key={providerId} providerId={providerId} polls />
       ))}
     </TeamViewingHostBinding>
   );
-}
-
-function ToolListPoll(props: { readonly providerId: ProviderId }): ReactNode {
-  useToolList(props.providerId, true);
-  return null;
 }

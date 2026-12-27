@@ -1,8 +1,14 @@
 export const CONNECT_FAILED_LINE = "Couldn't connect.";
+const SETUP_TIME =
+  "Teams is still setting up this bot. This can take a few hours.";
 
 /** Visible words of a bot's Teams row, its list of teams and its Remove. */
 export const TEAMS_ROW_COPY = {
   adding: (name: string) => `Adding @${name}`,
+  setupTime: SETUP_TIME,
+  setupWait: `${SETUP_TIME} Traycer tells you when it's ready.`,
+  stillAdding: (name: string, teams: readonly string[]) =>
+    `Still adding @${name} to ${teams.length === 1 ? teams[0] : `${teams.length.toLocaleString()} teams`}.`,
   noTeamYet: "Not in a team yet",
   approvedForTeams: "Approved for Teams",
   approvedNoTeamYet: "Approved for Teams · not in a team yet",
@@ -37,7 +43,8 @@ export const TEAMS_ROW_COPY = {
   canTakeHours: "Teams can take hours to show it",
   changeAsked: (name: string) => `@${name} · new name waits for a Teams admin`,
   stillShows: (name: string) => `Teams still shows @${name}`,
-  notIn: (name: string, teams: string) => `@${name} · not in ${teams}`,
+  notIn: (name: string, teams: string) =>
+    `@${name} can't answer in ${teams} yet`,
   everythingInOne: (place: string) => `everything in ${place}`,
   everythingInMany: (count: number) =>
     `everything in ${count.toLocaleString()} channels`,

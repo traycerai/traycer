@@ -293,7 +293,7 @@ const ROWS: ReadonlyArray<readonly [string, Drawn]> = [
   [
     "not-in",
     {
-      line: "@Reviewer · not in Support",
+      line: "@Reviewer can't answer in Support yet",
       tone: "attention",
       button: [
         "Try again",
@@ -587,7 +587,27 @@ describe("a bot's Teams row", () => {
     if (on.state !== "connected") throw new Error("not connected");
     const [engineering, marketing, sales] = TEAMS_PAGE_CHOICES.choices;
 
+    it.each([
+      { reached: false, line: "@Reviewer · Teams can take hours to show it" },
+      { reached: true, line: "@Reviewer · mentions only" },
+    ])(
+      "keeps the pending team visible with reached=$reached",
+      ({ reached, line }) => {
+        const page = TEAMS_PAGE_STATES["partial-add"];
+        if (page.app.state !== "connected") throw new Error("not connected");
+        const row = rowOf(page, { app: { ...page.app, reached } });
+        expect(drawn(row).line).toBe(line);
+        expect(row?.note).toBe("Still adding @Reviewer to Marketing.");
+      },
+    );
+
     it.each<readonly [string, OwnTeamsAppState, readonly string[], string]>([
+      [
+        "an added team before the bot's first message",
+        { ...on, reached: false },
+        ["Engineering › Alerts"],
+        "@Reviewer · Teams can take hours to show it",
+      ],
       [
         "one channel at everything",
         on,

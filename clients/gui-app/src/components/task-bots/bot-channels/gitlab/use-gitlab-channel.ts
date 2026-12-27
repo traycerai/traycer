@@ -40,6 +40,7 @@ export interface GitlabChannel {
   /** The connection's environment by name, once it is known. */
   readonly environment: string | null;
   readonly reading: boolean;
+  readonly readFailed: boolean;
   readonly retryRead: () => void;
 }
 
@@ -185,6 +186,7 @@ export function useGitlabChannel(args: {
     openConnectors: visit,
     environment: connect.environment,
     reading,
+    readFailed: query.isError,
     retryRead,
   };
 }

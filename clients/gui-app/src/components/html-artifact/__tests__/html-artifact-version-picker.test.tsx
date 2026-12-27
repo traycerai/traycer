@@ -87,6 +87,7 @@ function PickerHarness(props: {
     selectedVersion: props.scenario.selected,
     selectedVersionNumber: props.scenario.selectedVersionNumber,
     currentVersionNumber: props.scenario.currentVersionNumber,
+    undecided: false,
     selectionAvailable: props.scenario.selectionAvailable,
     selectVersion: props.selectVersion,
     availability: "available",

@@ -952,11 +952,6 @@ describe("RunnerIpcBridge", () => {
       expect(channels).toEqual(
         [
           RunnerHostInvoke.readSoundtrackSet,
-          // A build that is not production records the music to disk.
-          RunnerHostInvoke.openSoundtrackRecording,
-          RunnerHostInvoke.appendSoundtrackRecording,
-          RunnerHostInvoke.closeSoundtrackRecording,
-          RunnerHostInvoke.revealSoundtrackRecording,
           RunnerHostInvoke.listSandboxSetupBuilds,
           RunnerHostInvoke.readSandboxSetupBuildLog,
           RunnerHostInvoke.rebuildSandboxSetup,
@@ -1234,6 +1229,7 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.browserViewSessionsOpen,
           RunnerHostInvoke.browserViewSessionsClose,
           RunnerHostInvoke.browserViewSessionsSend,
+          RunnerHostInvoke.browserViewDirectRemoval,
           RunnerHostInvoke.browserViewGuestViewportResult,
           RunnerHostInvoke.browserViewGuestDrawHoldApplied,
           RunnerHostInvoke.browserViewGuestFrameRehideResult,

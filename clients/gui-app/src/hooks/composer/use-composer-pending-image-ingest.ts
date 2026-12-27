@@ -50,6 +50,7 @@
  * differ by one argument is a fact with a shelf life - re-derive it, do not
  * carry it forward.
  */
+import type { ApplyImage, ImageJob } from "@/lib/composer/composer-image-jobs";
 import { useCallback, useMemo, useRef } from "react";
 import { v4 as uuidv4 } from "uuid";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -65,6 +66,7 @@ import {
   showImageTooLargeToast,
   type ImagePreparationSession,
 } from "@/lib/composer/composer-image-preparation";
+import { ImagePreparationStopped } from "@/lib/composer/composer-image-preparation-session";
 import { decodeValidatedPastedImage } from "@/hooks/composer/use-landing-composer-paste";
 import { isHostStorableImageMimeType } from "@/lib/composer/host-storable-image-formats";
 import {
@@ -211,6 +213,7 @@ function canCommitPendingImageRewrite(
 }
 
 async function runPendingImageIngestJob(args: {
+  readonly apply: ApplyImage;
   readonly signal: AbortSignal;
   readonly id: string;
   readonly bytes: Uint8Array<ArrayBuffer>;
@@ -237,6 +240,9 @@ async function runPendingImageIngestJob(args: {
     ownerEpoch,
     releaseNode,
   } = args;
+  const jobIsCurrent = () =>
+    !signal.aborted &&
+    isPendingImageIngestOwnerCurrent(ownerLifetime, ownerEpoch);
   // The job's lifetime: a clear adopted while it prepares refuses its write.
   const write = startImageWrite();
   let postStoreReservation: LandingImageBudgetReservation | null = null;
@@ -265,12 +271,12 @@ async function runPendingImageIngestJob(args: {
     // over a draft holding several - decode one at a time instead of holding
     // one bitmap each.
     const preparation = await prepareComposerImageBytesOrRefuse(
-      preparationSession,
+      { prepare: (input) => preparationSession.prepare({ ...input, signal }) },
       bytes,
       options.fileName,
       options.mimeType,
     );
-    if (!isPendingImageIngestOwnerCurrent(ownerLifetime, ownerEpoch)) {
+    if (!jobIsCurrent()) {
       releaseNode();
       scheduleLandingImageReconcile();
       return;
@@ -281,7 +287,7 @@ async function runPendingImageIngestJob(args: {
       // toast) is honest; a MIGRATION's inline bytes are the draft's durable
       // copy and are sendable as they are, so it leaves the node alone and
       // stays quiet - the user did not just act.
-      if (!options.reserveAfterStore && !signal.aborted) {
+      if (!options.reserveAfterStore) {
         showImageTooLargeToast(options.fileName);
         editorRef.current?.removeImageAttachmentById(id);
       }
@@ -353,27 +359,31 @@ async function runPendingImageIngestJob(args: {
       }
     }
     if (
-      !handle.rewriteImageAttachmentHashById(id, {
-        hash,
-        fileName: prepared.fileName,
-        mimeType: prepared.mimeType,
-        size: prepared.byteLength > 0 ? prepared.byteLength : null,
-        byHashEligible: prepared.byHashEligible,
-      })
+      !args.apply(() =>
+        handle.rewriteImageAttachmentHashById(id, {
+          hash,
+          fileName: prepared.fileName,
+          mimeType: prepared.mimeType,
+          size: prepared.byteLength > 0 ? prepared.byteLength : null,
+          byHashEligible: prepared.byHashEligible,
+        }),
+      )
     ) {
       // The user deleted the pending node before the write settled, so
       // the stored bytes are unrooted - reclaim them.
       scheduleLandingImageReconcile();
     }
-  } catch {
-    if (
-      signal.aborted ||
-      !isPendingImageIngestOwnerCurrent(ownerLifetime, ownerEpoch)
-    ) {
-      releaseNodeAfterOwnerChange(ownerLifetime, ownerEpoch, releaseNode);
+  } catch (error) {
+    if (!jobIsCurrent()) {
+      releaseNode();
       // The surface was left mid-job; a successor mount re-ingests. No
       // toast for a composer the user has already navigated away from.
       scheduleLandingImageReconcile();
+      return;
+    }
+    // A timed-out migration has not written anything. The inline node
+    // still holds the saved picture and can be retried on the next mount.
+    if (options.reserveAfterStore && error instanceof ImagePreparationStopped) {
       return;
     }
     editorRef.current?.removeImageAttachmentById(id);
@@ -392,9 +402,7 @@ export function useComposerPendingImageIngest(args: {
   readonly editorRef: {
     readonly current: PendingImageIngestEditorHandle | null;
   };
-  readonly runPendingImageJob: (
-    job: (signal: AbortSignal) => Promise<void>,
-  ) => void;
+  readonly runPendingImageJob: (job: ImageJob, nodeId: string) => void;
   /**
    * Names the budget toast's wording only. `null` on every chat surface -
    * none of them is a landing draft the user could close to free capacity.
@@ -409,9 +417,8 @@ export function useComposerPendingImageIngest(args: {
    *
    * Recorded at job START, synchronously and before any await, because two
    * content changes in one tick would otherwise both see the node unstarted.
-   * Never cleared while the mount lives, except for a node whose job an
-   * account change ended: if this mount meets that node again it is free to
-   * ingest it. Never consulted across mounts:
+   * Aborting on removal or switching accounts frees that node for re-entry
+   * if the editor encounters it again (for instance after Undo). Never consulted across mounts:
    * that scoping is deliberate, because upstream's budget-refusal branch
    * leaves the node inline on the stated grounds that a full budget is
    * recoverable and "every mount retries". A mount-scoped guard keeps exactly
@@ -424,9 +431,7 @@ export function useComposerPendingImageIngest(args: {
   // One session per MOUNT, not per job: `prepare` calls on a session are
   // serialized, and these jobs are launched synchronously one per image and
   // never await each other, so the session is the only thing that can order
-  // them. Deliberately not process-wide - neither `createImageBitmap` nor
-  // `toBlob` takes a timeout, so a wedged decode would otherwise block image
-  // paste in every composer in the window instead of the one it wedged.
+  // them. A slow decode only delays this composer, up to its deadline.
   const preparationSession = useMemo(
     () => createComposerImagePreparationSession(),
     [],
@@ -440,21 +445,24 @@ export function useComposerPendingImageIngest(args: {
     ) => {
       const ownerLifetime = captureDraftOwnerLifetime();
       const ownerEpoch = currentDraftOwnerEpoch();
-      runPendingImageJob((signal) =>
-        runPendingImageIngestJob({
-          signal,
-          id,
-          bytes,
-          options,
-          editorRef,
-          draftId,
-          preparationSession,
-          ownerLifetime,
-          ownerEpoch,
-          releaseNode: () => {
-            startedNodeIdsRef.current.delete(id);
-          },
-        }),
+      runPendingImageJob(
+        (signal, apply) =>
+          runPendingImageIngestJob({
+            apply,
+            signal,
+            id,
+            bytes,
+            options,
+            editorRef,
+            draftId,
+            preparationSession,
+            ownerLifetime,
+            ownerEpoch,
+            releaseNode: () => {
+              startedNodeIdsRef.current.delete(id);
+            },
+          }),
+        id,
       );
     },
     [draftId, editorRef, preparationSession, runPendingImageJob],

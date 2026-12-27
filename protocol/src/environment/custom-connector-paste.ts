@@ -80,6 +80,7 @@ const PROVIDER_PREFIX =
 const TOKEN_START = /^(?:eyJ|AKIA|AIza)/;
 const LAUNCHER =
   /^(?:npx|uvx|bunx|pnpx|node|python3?|docker|podman|deno|uv|pnpm|yarn|npm|bun|go|cargo|dotnet|java|pipx|sh|bash|zsh)$/;
+const WINDOWS_SHELL = /^(?:cmd|powershell|pwsh)(?:\.exe)?$/i;
 const SITE_ENDING =
   "com|net|org|io|ai|dev|app|co|so|sh|xyz|cloud|tech|me|us|uk|de|in|eu|ca|fr|jp|au|nl|run|tools|info|biz|gg|to|ly|example|internal|local|corp|lan";
 const SITE = new RegExp(
@@ -246,6 +247,14 @@ function valueAt(text: string, label: number, at: number): string {
   const before = text.charAt(label - 1);
   const first = text.charAt(at);
   if (/["'`]/.test(first)) return quotedAt(text, at + 1, first);
+  // `sh -c "acme --token \"value\""`: the quote of a script inside a quote.
+  const [, inner] = /^\\(["'`])/.exec(text.slice(at, at + 2)) ?? [];
+  if (inner !== undefined)
+    return readAt(
+      text,
+      at + 2,
+      new RegExp(`(?:[^${inner}\\\\\\n]|\\\\(?!${inner}))+`),
+    );
   if (
     /["'`]/.test(before) &&
     !text.slice(label, at).includes(before) &&
@@ -317,7 +326,7 @@ function secretsAndPlaces(text: string): {
     }
   };
   addLabelled(
-    /(?<![\w-])([\w-]+)["']?\s*(?:=|:(?!\/\/))\s*(?:(?:bearer|basic|token)\s+)?/gi,
+    /(?<![\w-])([\w-]+)\\?["']?\s*(?:=|:(?!\/\/))\s*(?:(?:bearer|basic|token)\s+)?/gi,
     (value) => value.replace(AUTH_SCHEME, ""),
   );
   addLabelled(/(?<![\w-])([\w-]+)\s+is\s+/gi, (value) =>
@@ -726,12 +735,23 @@ function withoutAssignments(words: readonly string[]): readonly string[] {
   return first < 0 ? [] : words.slice(first);
 }
 
+/** `cmd /c …` or `powershell -File …`, and not a sentence about them. */
+function startsWindowsShell(words: readonly string[]): boolean {
+  const [program = "", ...rest] = words;
+  if (!WINDOWS_SHELL.test(program)) return false;
+  if (!/^cmd/i.test(program)) return /^-[a-z]+$|\.ps1$/i.test(rest[0] ?? "");
+  // `/c` or `/k`, after nothing but other switches: `/d`, `/v:on`.
+  const first = rest.find((word) => !/^\/(?![ck]$)[a-z](?::\w+)?$/i.test(word));
+  return /^\/[ck]$/i.test(first ?? "");
+}
+
 /** Whether a line starts a program this form knows, or names one by its path. */
 export function isCommandLine(line: string): boolean {
   const words = withoutAssignments(commandWords(line.trim()));
   const [program = ""] = words;
   return (
     (LAUNCHER.test(program) && words.length > 1) ||
+    startsWindowsShell(words) ||
     /^(?:\/|~\/|\.\.?\/|[A-Za-z]:[\\/])\S/.test(program)
   );
 }
@@ -757,6 +777,13 @@ const PLAIN_OPTION =
 /** The package, image, file or program that a command runs. */
 function packageWord(words: readonly string[]): string {
   const [program = "", ...rest] = words;
+  if (WINDOWS_SHELL.test(program)) {
+    // `cmd /c npx acme-mcp` and `powershell -File acme.ps1` run what follows.
+    const runOption = rest.findIndex((word) =>
+      /^(?:\/[ck]|-(?:c|command|f|file))$/i.test(word),
+    );
+    return runOption < 0 ? "" : packageWord(rest.slice(runOption + 1));
+  }
   if (!LAUNCHER.test(program)) return program;
   const container = /^(?:docker|podman)$/.test(program);
   return (
@@ -791,7 +818,7 @@ function commandName(words: readonly string[]): string {
     .split(/[/\\]/)
     .filter((part) => part !== "");
   let name = (parts.pop() ?? "").replace(
-    /\.(?:[mc]?js|[mc]?ts|py|sh|exe|cmd|jar|git|tgz)$/,
+    /\.(?:[mc]?js|[mc]?ts|py|sh|exe|cmd|bat|ps1|jar|git|tgz)$/,
     "",
   );
   if (/^(?:mcp|server|mcp-server|index|main|cli)$/.test(name))

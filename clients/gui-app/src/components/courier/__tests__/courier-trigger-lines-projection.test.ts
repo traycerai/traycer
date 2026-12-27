@@ -3,7 +3,7 @@ import type { ConnectorLine } from "@traycer/protocol/persistence/epic/outside-c
 import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
 import { personSend } from "@/components/courier/__tests__/courier-person-send-fixture";
 import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
-import type { ToolSegment } from "@/stores/composer/chat-store";
+import type { MessageSegment, ToolSegment } from "@/stores/composer/chat-store";
 
 const WATCHING: ConnectorLine = {
   kind: "watching",
@@ -42,7 +42,7 @@ function call(
 
 /** The ids of one turn's drawn segments, in the order the bot view draws them. */
 function drawnOrder(
-  segments: ReadonlyArray<ToolSegment>,
+  segments: ReadonlyArray<MessageSegment>,
 ): ReadonlyArray<string> {
   return projectCourierTranscript({
     messages: [{ ...makeMessage(1, "assistant"), segments }],
@@ -52,6 +52,36 @@ function drawnOrder(
 }
 
 describe("where the bot view puts the line about a trigger", () => {
+  const card: MessageSegment = {
+    id: "browser",
+    kind: "text",
+    markdown: "Browser · Primary",
+    isStreaming: false,
+    browserSession: {
+      hostId: "studio",
+      sessionId: "trail",
+      tabId: "map",
+      profile: "primary",
+    },
+  };
+
+  it("keeps a trigger in place when only a browser card follows", () => {
+    expect(drawnOrder([call("watching", WATCHING, 10), card])).toEqual([
+      "watching",
+      "browser",
+    ]);
+  });
+
+  it("waits past a browser card for the next reply", () => {
+    expect(
+      drawnOrder([
+        call("watching", WATCHING, 10),
+        card,
+        personSend("reply", "Done", 20),
+      ]),
+    ).toEqual(["browser", "reply", "watching"]);
+  });
+
   it.each([
     ["what the bot listens to", WATCHING],
     ["who gets a service's events", RECEIVER],

@@ -183,13 +183,15 @@ describe("the bots that use Slack", () => {
     expect(button(slack(), ADD)).toBeNull();
   });
 
-  it("says they are unknown when they can't be read", async () => {
+  it("says the bot count is unavailable when bots can't be read", async () => {
     const server = new SlackServer();
     server.slackBots = null;
     openTask("editor", [openTaskBot("chat-new", "Newcomer", {})]);
     await mountPage(server, CONNECTED);
 
-    expect(await within(slack()).findByText("Unknown")).not.toBeNull();
+    expect(
+      await within(slack()).findByText("Bot count unavailable"),
+    ).not.toBeNull();
     expect(lineOf(slack())).toBe("Connected · Acme");
     expect(
       within(slack()).queryByRole("button", { name: /bots?/iu }),
@@ -305,7 +307,7 @@ describe("Disconnect", () => {
     const server = new SlackServer();
     server.slackBots = null;
     await mountPage(server, CONNECTED);
-    await within(slack()).findByText("Unknown");
+    await within(slack()).findByText("Bot count unavailable");
 
     const text = await question("Slack", "Disconnect for Acme");
 

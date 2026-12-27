@@ -24,6 +24,7 @@ import { ZoomableImageDialogBody } from "../zoomable-image-dialog-body";
 import { ImageActions } from "./image-actions";
 
 interface ImageLightboxProps {
+  readonly renderTrigger?: (thumbnail: ReactNode) => ReactNode;
   readonly src: string;
   readonly alt: string;
   readonly mediaType: string | null;
@@ -99,21 +100,25 @@ export function ImageLightbox(props: ImageLightboxProps): ReactNode {
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <div className={cn("group relative", props.className)}>
-        {/* A mouse press leaves focus where it was, and the viewer, opened
+        {props.renderTrigger !== undefined ? (
+          props.renderTrigger(props.children)
+        ) : (
+          /* A mouse press leaves focus where it was, and the viewer, opened
             without a Radix trigger, hands focus back there when it closes.
             Focus left on the image drew its ring after the closing Escape and
             kept its action bar on. Tab still reaches the image, and focus
-            comes back to it. */}
-        <button
-          type="button"
-          className="block max-h-full max-w-full cursor-zoom-in outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          aria-label={`Open ${alt}`}
-          aria-haspopup="dialog"
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={() => setOpen(true)}
-        >
-          {props.children}
-        </button>
+            comes back to it. */
+          <button
+            type="button"
+            className="block max-h-full max-w-full cursor-zoom-in outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            aria-label={`Open ${alt}`}
+            aria-haspopup="dialog"
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => setOpen(true)}
+          >
+            {props.children}
+          </button>
+        )}
         {/* Hover is the disclosure on a fine pointer; a coarse pointer has no
             hover state to reach it with, so the same bar is simply present
             there - the app's standing answer for hover-gated chrome. */}

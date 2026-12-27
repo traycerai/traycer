@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useBoundedOwnerRead } from "./use-chat-tile-load-wait";
 import { fleetConfirmsHostAbsent } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { chatEditorRecovery, type EditorWait } from "./chat-editor-recovery";
 import { doorStateRefusesForGood } from "@traycer-clients/shared/host-transport/host-door-state";
@@ -18,13 +19,11 @@ import { isStartedHostEntry } from "@/lib/chats/chat-owner-pool-state";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useHostLease } from "@/hooks/host/use-host-lease";
 import {
+  type CopyOwnerRead,
   useAccessCheckAvailable,
   useComputerReturnPossible,
   useExistingChatSessionHandle,
 } from "@/lib/registries/chat-session-registry";
-
-export const CHAT_COMPUTER_RETURN =
-  "Reconnecting to your computer. Sending is paused.";
 
 /** An open chat that lost its computer, as distinct from opening an offline copy. */
 export function useChatComputerReturn(
@@ -32,11 +31,12 @@ export function useChatComputerReturn(
     readonly epicId: string;
     readonly chatId: string;
     readonly ownerHostId: string;
+    readonly ownerRead: CopyOwnerRead;
     readonly ownerUserId: string | undefined;
     readonly handle: { readonly userId: string | null } | null;
   },
   ownerRefusesStore: boolean,
-): boolean {
+) {
   const { epicId, chatId, ownerUserId, handle } = chat;
   const hostId =
     !ownerRefusesStore &&
@@ -47,12 +47,16 @@ export function useChatComputerReturn(
   const previous = useExistingChatSessionHandle(epicId, chatId, hostId);
   const possible = useComputerReturnPossible(previous);
   const canReturn = useComputerLeaseAllowsReturn(hostId, "copy");
-  return (
+  const warm =
     possible &&
     canReturn &&
     previous?.servingHostId === hostId &&
-    previous.userId === ownerUserId
+    previous.userId === ownerUserId;
+  const ownerRead = useBoundedOwnerRead(
+    warm ? "pending" : chat.ownerRead,
+    JSON.stringify([epicId, chatId, chat.ownerHostId, ownerUserId]),
   );
+  return { returning: warm && ownerRead === "pending", ownerRead };
 }
 
 /** Only a session already shown in this tile can bridge a loss. */

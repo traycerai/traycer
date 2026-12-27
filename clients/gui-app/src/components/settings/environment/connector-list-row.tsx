@@ -1,6 +1,5 @@
 import {
   Fragment,
-  useLayoutEffect,
   useRef,
   useState,
   type ComponentProps,
@@ -25,11 +24,11 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { useIsTextTruncated } from "@/hooks/ui/use-is-text-truncated";
 import { cn } from "@/lib/utils";
 import { connectorAnchor } from "@/stores/settings/connectors-page-store";
 import { ConnectorListMark } from "./connector-mark";
@@ -82,7 +81,7 @@ export function ConnectorRow(props: {
  * has the row's width. It stays where it is in the document, so the keyboard
  * reaches it after the buttons. It is level with the name, and small enough
  * that its box and focus ring end above the letters of a long line under it.
- * Its hit area is larger. Plain text like "Unknown" leaves ⋯ beside the name.
+ * Its hit area is larger. A count that is unavailable leaves ⋯ beside the name.
  * Only a button or link beside it calls for centering ⋯ on the whole row.
  * Once those controls wrap, the taller row brings it back up to the name.
  */
@@ -128,12 +127,12 @@ export function ConnectorRowHead(props: {
       >
         <ConnectorListMark name={name} catalogueId={props.catalogueId} />
         <span className="flex min-w-0 flex-col">
-          <span
+          <ConnectorText
             data-connector-name=""
-            className="text-ui-sm font-semibold wrap-break-word"
+            className="text-ui-sm font-semibold"
           >
             {name}
-          </span>
+          </ConnectorText>
           {props.status}
         </span>
       </div>
@@ -237,6 +236,59 @@ export function ConnectorLine(props: {
   );
 }
 
+/** Wrap at spaces, keeping a site such as "my-team" together even at its hyphen.
+ * On touch screens wrap even long words so the full label needs no hover. */
+export function ConnectorText({
+  children: text,
+  className,
+  ...attributes
+}: {
+  readonly children: string;
+  readonly id?: string | undefined;
+  readonly className?: string;
+}): ReactNode {
+  const { ref, isTruncated } = useIsTextTruncated<HTMLSpanElement>(text);
+  const Text = isTruncated ? ClippedLabel : "span";
+  return (
+    <TooltipWrapper
+      label={isTruncated ? text : null}
+      side="top"
+      sideOffset={undefined}
+      align={undefined}
+    >
+      <Text
+        {...attributes}
+        className={cn(
+          "inline-block max-w-full cursor-default overflow-hidden text-left align-bottom text-ellipsis wrap-normal pointer-coarse:wrap-anywhere focus-visible:ring-1 focus-visible:ring-ring",
+          className,
+        )}
+        ref={ref}
+      >
+        {!/[-/]/u.test(text)
+          ? text
+          : Array.from(text.matchAll(/\S+|\s+/gu), (part) =>
+              /[-/]/u.test(part[0]) ? (
+                <span
+                  key={part.index}
+                  className="whitespace-nowrap pointer-coarse:whitespace-normal"
+                >
+                  {part[0]}
+                </span>
+              ) : (
+                part[0]
+              ),
+            )}
+      </Text>
+    </TooltipWrapper>
+  );
+}
+
+/** The tooltip repeats the button's name. Omit the description Radix adds
+ * to the trigger so a screen reader gets the full text just once. */
+function ClippedLabel(props: ComponentProps<"button">): ReactNode {
+  return <button {...props} type="button" aria-describedby={undefined} />;
+}
+
 /** A connector's standing, spoken with its name whenever it changes. */
 export function ConnectorStatus(props: {
   readonly name: string;
@@ -246,7 +298,9 @@ export function ConnectorStatus(props: {
 }): ReactNode {
   return (
     <ConnectorLine tone={props.tone}>
-      <span data-connector-status={props.name}>{props.line}</span>
+      <ConnectorText data-connector-status={props.name}>
+        {props.line}
+      </ConnectorText>
       {props.children}
     </ConnectorLine>
   );
@@ -266,31 +320,6 @@ export interface ConnectorMenuItem {
   readonly apart?: boolean;
   /** Its "⋯", where a dialog gives focus back. */
   readonly onSelect: (menu: HTMLButtonElement) => void;
-}
-
-/** A setting in the menu, whose choices take the menu's place. */
-export interface ConnectorMenuSetting {
-  readonly label: string;
-  readonly value: string;
-  readonly saving: boolean;
-  /** Null where nothing can be chosen. */
-  readonly choices: ConnectorMenuChoices | null;
-}
-
-interface ConnectorMenuChoices {
-  readonly chosen: string;
-  readonly options: readonly {
-    readonly id: string;
-    readonly name: string;
-    readonly mark: ReactNode;
-  }[];
-  readonly onChoose: (id: string) => void;
-}
-
-export type ConnectorMenuEntry = ConnectorMenuItem | ConnectorMenuSetting;
-
-function isSetting(entry: ConnectorMenuEntry): entry is ConnectorMenuSetting {
-  return "choices" in entry;
 }
 
 /** A row's "⋯" itself, for whichever menu it opens. */
@@ -326,7 +355,7 @@ export function ConnectorMenuButton({
 /** A row's "⋯", absent where it would hold nothing. */
 export function ConnectorMenu(props: {
   readonly name: string;
-  readonly items: readonly ConnectorMenuEntry[];
+  readonly items: readonly ConnectorMenuItem[];
   /** A write of this row's own is on its way. */
   readonly pending: boolean;
   /** Something else holds the row's actions for now. */
@@ -334,27 +363,13 @@ export function ConnectorMenu(props: {
 }): ReactNode {
   const trigger = useRef<HTMLButtonElement>(null);
   const openedPanel = useRef(false);
-  /** The setting last opened in this menu, and whether its choices show. */
-  const [visited, setVisited] = useState<{
-    readonly label: string;
-    readonly open: boolean;
-  } | null>(null);
   if (props.items.length === 0) return null;
   const inert = props.pending || props.held;
-  const choices =
-    visited?.open === true
-      ? (props.items
-          .filter(isSetting)
-          .find(({ label }) => label === visited.label)?.choices ?? null)
-      : null;
-  const back = (): void =>
-    setVisited((last) => (last === null ? null : { ...last, open: false }));
   return (
     <DropdownMenu
       onOpenChange={(open) => {
         if (!open) return;
         openedPanel.current = false;
-        setVisited(null);
       }}
     >
       <DropdownMenuTrigger ref={trigger} asChild disabled={inert}>
@@ -367,11 +382,6 @@ export function ConnectorMenu(props: {
       <DropdownMenuContent
         align="end"
         className="w-max min-w-48"
-        onEscapeKeyDown={(event) => {
-          if (choices === null) return;
-          event.preventDefault();
-          back();
-        }}
         onCloseAutoFocus={(event) => {
           if (!openedPanel.current) return;
           const panel = trigger.current
@@ -382,129 +392,34 @@ export function ConnectorMenu(props: {
           panel.focus();
         }}
       >
-        {visited !== null && choices !== null ? (
-          <SettingChoices
-            label={visited.label}
-            choices={choices}
-            onBack={back}
-          />
-        ) : (
-          props.items.map((item, index) => {
-            if (isSetting(item))
-              return (
-                <SettingEntry
-                  key={item.label}
-                  setting={item}
-                  returned={item.label === visited?.label}
-                  onOpen={() => setVisited({ label: item.label, open: true })}
-                />
-              );
-            return (
-              <Fragment key={item.label}>
-                {item.apart === true && index > 0 ? (
-                  <DropdownMenuSeparator />
-                ) : null}
-                <DropdownMenuItem
-                  variant={item.destructive ? "destructive" : "default"}
-                  disabled={inert || item.disabled === true}
-                  onSelect={() => {
-                    openedPanel.current = item.opensPanel;
-                    if (trigger.current !== null)
-                      item.onSelect(trigger.current);
-                  }}
-                >
-                  <span className="flex min-w-0 flex-1 flex-col">
-                    {/* A person's name can be longer than a phone is wide. */}
-                    <span className="min-w-0 wrap-anywhere">{item.label}</span>
-                    {item.detail ? (
-                      <span className="text-ui-xs text-muted-foreground">
-                        {item.detail}
-                      </span>
-                    ) : null}
+        {props.items.map((item, index) => (
+          <Fragment key={item.label}>
+            {item.apart === true && index > 0 ? (
+              <DropdownMenuSeparator />
+            ) : null}
+            <DropdownMenuItem
+              variant={item.destructive ? "destructive" : "default"}
+              disabled={inert || item.disabled === true}
+              onSelect={() => {
+                openedPanel.current = item.opensPanel;
+                if (trigger.current !== null) item.onSelect(trigger.current);
+              }}
+            >
+              <span className="flex min-w-0 flex-1 flex-col">
+                {/* A person's name can be longer than a phone is wide. */}
+                <span className="min-w-0 wrap-anywhere">{item.label}</span>
+                {item.detail ? (
+                  <span className="text-ui-xs text-muted-foreground">
+                    {item.detail}
                   </span>
-                  {item.external === true ? <ArrowUpRight aria-hidden /> : null}
-                </DropdownMenuItem>
-              </Fragment>
-            );
-          })
-        )}
+                ) : null}
+              </span>
+              {item.external === true ? <ArrowUpRight aria-hidden /> : null}
+            </DropdownMenuItem>
+          </Fragment>
+        ))}
       </DropdownMenuContent>
     </DropdownMenu>
-  );
-}
-
-function SettingEntry(props: {
-  readonly setting: ConnectorMenuSetting;
-  /** The person comes back to it from its choices, and focus with them. */
-  readonly returned: boolean;
-  readonly onOpen: () => void;
-}): ReactNode {
-  const { setting, returned } = props;
-  const entry = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    if (returned) entry.current?.focus();
-  }, [returned]);
-  const inert = setting.choices === null || setting.saving;
-  return (
-    <DropdownMenuItem
-      ref={entry}
-      aria-disabled={inert || undefined}
-      onSelect={(event) => {
-        event.preventDefault();
-        if (!inert) props.onOpen();
-      }}
-    >
-      <span className="min-w-0 wrap-break-word">
-        {setting.label} · {setting.value}
-      </span>
-      {setting.saving ? <MutedAgentSpinner /> : null}
-    </DropdownMenuItem>
-  );
-}
-
-/** A setting's choices. A press takes one at once and goes back. */
-function SettingChoices(props: {
-  readonly label: string;
-  readonly choices: ConnectorMenuChoices;
-  readonly onBack: () => void;
-}): ReactNode {
-  const { label, choices, onBack } = props;
-  const list = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const items =
-      list.current?.querySelectorAll<HTMLElement>("[role^=menuitem]");
-    const chosen = list.current?.querySelector<HTMLElement>(
-      "[aria-checked=true]",
-    );
-    (chosen ?? items?.[0])?.focus();
-  }, []);
-  return (
-    <div ref={list}>
-      <DropdownMenuItem
-        onSelect={(event) => {
-          event.preventDefault();
-          onBack();
-        }}
-      >
-        {label}
-      </DropdownMenuItem>
-      <DropdownMenuRadioGroup value={choices.chosen} aria-label={label}>
-        {choices.options.map(({ id, name, mark }) => (
-          <DropdownMenuRadioItem
-            key={id}
-            value={id}
-            onSelect={(event) => {
-              event.preventDefault();
-              onBack();
-              if (id !== choices.chosen) choices.onChoose(id);
-            }}
-          >
-            {mark}
-            <span className="min-w-0 truncate">{name}</span>
-          </DropdownMenuRadioItem>
-        ))}
-      </DropdownMenuRadioGroup>
-    </div>
   );
 }
 

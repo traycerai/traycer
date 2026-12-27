@@ -1,6 +1,6 @@
 import type { ReactNode, Ref } from "react";
 import { useCourierTouchLine } from "@/components/courier/use-courier-touch-line";
-import { useOutsideFoldBox } from "@/components/courier/outside-fold-box";
+import { useOutsideConversation } from "@/components/courier/outside-conversation-context";
 import { cn } from "@/lib/utils";
 import {
   COURIER_TAP_RING,
@@ -67,8 +67,8 @@ export function CourierBotBubble(props: {
 }) {
   const { ref, focusable, pointerBubbles, fills, children } = props;
   const touch = useCourierTouchLine();
-  // An open fold's box is the outline its answer stands in.
-  const boxed = useOutsideFoldBox() !== null;
+  // A conversation already groups its replies with a rule.
+  const inConversation = useOutsideConversation();
   return (
     <div
       ref={ref}
@@ -80,11 +80,12 @@ export function CourierBotBubble(props: {
         "relative min-w-0 outline-none [--md-block-measure:none] [overflow-wrap:anywhere] [&_.prose]:leading-normal [&_.prose_:is(p,ul,ol)]:my-2",
         fills ? "w-full" : "w-fit",
         pointerBubbles ? COURIER_BOT_BUBBLE_WIDTH : "max-w-full",
-        !boxed && COURIER_BOT_BUBBLE,
+        "@max-xs/thread:max-w-full",
+        !inConversation && COURIER_BOT_BUBBLE,
         // The outline brightens while the bubble's actions show, as
         // `SHOWN_WHILE_POINTED` in courier-bubble-actions.tsx decides.
         focusable &&
-          !boxed &&
+          !inConversation &&
           cn(
             "transition-colors pointer-fine:not-in-[[data-courier-menu-open]]:hover:border-foreground/25 pointer-fine:focus-visible:border-foreground/25",
             "pointer-fine:group-has-[[data-courier-line]_:focus-visible]/courier-bubble:border-foreground/25 pointer-fine:group-has-[[data-courier-line]_[data-state=open]]/courier-bubble:border-foreground/25",

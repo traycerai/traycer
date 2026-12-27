@@ -72,7 +72,7 @@ import {
   type CanvasFrameRegistry,
 } from "./canvas-frame-registry";
 import { notePinSpot } from "./canvas-geometry";
-import { useTitleWidthVersion } from "./canvas-title-fit";
+import { useTitleWidths, type TitleWidths } from "./canvas-title-fit";
 import type { CanvasPoint, PlacedNote } from "./canvas-model";
 import { useCanvasBoardDocument } from "./use-canvas-board-document";
 import { readCanvasBoardDocument } from "./canvas-board-document";
@@ -356,11 +356,14 @@ function canvasPinSpot(
   { data }: CommentThreadWire,
   page: string,
   notes: ReadonlyMap<string, PlacedNote>,
+  widths: TitleWidths | undefined,
 ): CanvasPoint | null {
   if (data.anchorKind !== "canvas-point") return null;
   if (data.noteId !== undefined) {
     const placed = notes.get(data.noteId);
-    return placed === undefined ? null : notePinSpot(placed);
+    return placed === undefined
+      ? null
+      : notePinSpot(placed, widths?.get(placed.note));
   }
   return data.page === page && data.x !== undefined && data.y !== undefined
     ? { x: data.x, y: data.y }
@@ -374,14 +377,21 @@ function canvasPinSpot(
 function canvasPins(
   ordered: readonly OrderedFrameThread[],
   openThreadId: string | null,
-  page: string,
-  notes: ReadonlyMap<string, PlacedNote>,
+  {
+    page,
+    notes,
+    widths,
+  }: {
+    readonly page: string;
+    readonly notes: ReadonlyMap<string, PlacedNote>;
+    readonly widths: TitleWidths | undefined;
+  },
 ) {
   return stackPinsOnOneSpot(
     ordered.flatMap(({ thread, number }) => {
       const { threadId, resolved, data } = thread;
       if (resolved && threadId !== openThreadId) return [];
-      const spot = canvasPinSpot(thread, page, notes);
+      const spot = canvasPinSpot(thread, page, notes, widths);
       if (spot === null) return [];
       // A pin hangs left from its spot, over what it is on. Over a Text that
       // would hide the last letters, so there it stands after them.
@@ -424,12 +434,26 @@ export function CanvasCommentPointPins(props: {
     scope.artifactId,
   );
   const commented = use(CanvasCommentedSpotContext)?.anchor;
-  const titleWidthVersion = useTitleWidthVersion();
-  const pins = useMemo(() => {
-    // A Text's pin goes by the width of its words, which is not in `notes`.
-    void titleWidthVersion;
-    return canvasPins(ordered ?? [], activeThreadId, page, notes);
-  }, [ordered, activeThreadId, page, notes, titleWidthVersion]);
+  const titles = useMemo(
+    () =>
+      (ordered ?? []).flatMap(({ thread }) => {
+        const { data, resolved, threadId } = thread;
+        if (
+          (resolved && threadId !== activeThreadId) ||
+          data.anchorKind !== "canvas-point" ||
+          data.noteId === undefined
+        )
+          return [];
+        const note = notes.get(data.noteId)?.note;
+        return note?.type === "title" ? [note] : [];
+      }),
+    [ordered, activeThreadId, notes],
+  );
+  const widths = useTitleWidths(titles);
+  const pins = useMemo(
+    () => canvasPins(ordered ?? [], activeThreadId, { page, notes, widths }),
+    [ordered, activeThreadId, page, notes, widths],
+  );
   return (
     <div
       // The stage clips the pins. Clipping here too would cut off a pin by
@@ -617,12 +641,11 @@ export function CanvasCommentIndex(props: {
               ? thread.data.page
               : view.notePages.get(noteId);
           if (page === undefined) return false;
-          const pin = canvasPins(
-            orderFrameThreads(threads),
-            threadId,
+          const pin = canvasPins(orderFrameThreads(threads), threadId, {
             page,
-            view.placedNotesOn(page),
-          ).find((candidate) => candidate.threadId === threadId);
+            notes: view.placedNotesOn(page),
+            widths: undefined,
+          }).find((candidate) => candidate.threadId === threadId);
           return pin !== undefined && view.revealCanvasPin(page, pin);
         }
         if (thread.data.artboard === undefined) {

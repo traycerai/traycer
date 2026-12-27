@@ -123,7 +123,7 @@ function renderWithReadiness(
 
 function resetStores(): void {
   useAuthStore.setState({ status: "signed-in" });
-  useOnboardingStore.setState({ completedAt: Date.now(), step: 0 });
+  useOnboardingStore.setState({ completedAt: Date.now() });
   useOnboardingTourOpenStore.getState().setOpen(false);
   useBrowserFocusStore.setState({ openImportLogins: false });
   useFeatureAnnouncementsStore.setState({ consumed: {} });
@@ -195,7 +195,7 @@ describe("<LoginImportAnnouncementController />", () => {
   });
 
   it("does not show before onboarding is complete", () => {
-    useOnboardingStore.setState({ completedAt: null, step: 0 });
+    useOnboardingStore.setState({ completedAt: null });
     render(<LoginImportAnnouncementController />);
 
     expect(toastMock).not.toHaveBeenCalled();

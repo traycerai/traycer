@@ -19,6 +19,8 @@ export interface ServiceRowServer {
 
 /** How a bot stands with a chat service, for a card or a line in its chat. */
 export interface ServiceRowView {
+  /** The person has already answered. Show progress without asking again. */
+  readonly readOnly?: boolean;
   /**
    * The bot is in the service: the name people see there, and its page, null
    * where the service gave none.

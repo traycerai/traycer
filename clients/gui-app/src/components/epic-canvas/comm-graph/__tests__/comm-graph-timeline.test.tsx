@@ -51,6 +51,19 @@ vi.mock("@/lib/host/use-durable-stream-transport", async () => {
   };
 });
 
+// Nobody listed is known to be there to dial, so the feed is asked of the
+// computers the task's agents run on.
+vi.mock("@/hooks/host/use-listed-hosts", async () => {
+  const { personComputer } =
+    await import("@/lib/comm-graph/__tests__/listed-computers");
+  const listed = ["host-a", "host-b"].map((hostId) => ({
+    ...personComputer(hostId),
+    websocketUrl: null,
+    transportDialability: "not-dialable" as const,
+  }));
+  return { useListedHosts: () => listed };
+});
+
 vi.mock("@/providers/use-resolved-theme", () => ({
   useResolvedTheme: () => ({
     resolvedTheme: "light" as const,
@@ -101,6 +114,7 @@ import {
   render,
   screen,
   waitFor,
+  renderHook,
 } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -114,6 +128,7 @@ import { __setCommGraphCloudSubscriptionOpenerForTests } from "@/lib/comm-graph/
 import {
   __resetCommGraphCloudRegistryForTests,
   getCommGraphCloudSubscriptionManager,
+  useCommGraphCloudTask,
 } from "@/lib/comm-graph/comm-graph-cloud-registry";
 import { __setCommGraphDataCommitWindowMsForTests } from "@/lib/comm-graph/comm-graph-data-commit-window";
 import {
@@ -1089,9 +1104,11 @@ describe("comm-graph subscription sharing", () => {
     await renderTile();
 
     // One claim, one manager, one relay - not one dial per origin host.
-    expect(getCommGraphCloudSubscriptionManager(EPIC_ID).isAttached()).toBe(
-      true,
-    );
+    expect(
+      getCommGraphCloudSubscriptionManager(
+        renderHook(() => useCommGraphCloudTask(EPIC_ID)).result.current,
+      ).isAttached(),
+    ).toBe(true);
     expect(openRequests).toHaveLength(1);
   });
 
@@ -1117,9 +1134,11 @@ describe("comm-graph subscription sharing", () => {
     // The surface goes away: the claim releases and the manager DETACHES
     // (keeping its events and cursor) rather than being disposed.
     cleanup();
-    expect(getCommGraphCloudSubscriptionManager(EPIC_ID).isAttached()).toBe(
-      false,
-    );
+    expect(
+      getCommGraphCloudSubscriptionManager(
+        renderHook(() => useCommGraphCloudTask(EPIC_ID)).result.current,
+      ).isAttached(),
+    ).toBe(false);
 
     await renderTile();
 

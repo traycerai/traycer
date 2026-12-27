@@ -149,6 +149,7 @@ import {
   applyComposerHostDocumentsForOwner,
   pendingComposerInstall,
   collectComposerDirtyWrites,
+  noteUnansweredComposerSave,
   composerDraftIsDirty,
   composerDraftRememberSynced,
   composerDraftsRememberSynced,
@@ -160,6 +161,7 @@ import {
   pendingSubmittedDraftDelete,
   pendingSubmittedDraftDeleteHostId,
   submittedDraftReceiptsForHost,
+  admittedComposerDraftId,
   readComposerDraftSnapshot,
   reconcileComposerDraft,
   renumberComposerDraft,
@@ -2276,14 +2278,18 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
       claimComposerSave: (revision, cloud) => {
         if (!desktopLandingSends() || !draft.draftId) return undefined;
         const owner = currentDraftBlobOwnerId();
-        return owner === null
-          ? "stale"
-          : claimDesktopComposerSave(
-              owner,
-              chatDraftKey(address),
-              { draftId: draft.draftId, editId: draft.draftEditId ?? null },
-              { hostId, revision, cloud },
-            );
+        if (owner === null) return "stale";
+        try {
+          return claimDesktopComposerSave(
+            owner,
+            chatDraftKey(address),
+            { draftId: draft.draftId, editId: draft.draftEditId ?? null },
+            { hostId, revision, cloud },
+          );
+        } catch (error) {
+          noteUnansweredComposerSave(draft);
+          throw error;
+        }
       },
       composerGeneration: () => {
         const live = readComposerDraftSnapshot(address);
@@ -2634,9 +2640,17 @@ export function captureComposerDraftDeliveries(
   const address = "address" in target ? target.address : target;
   const submittedContent =
     "submittedContent" in target ? target.submittedContent : undefined;
-  const displayedDraftId =
-    "displayedDraftId" in target ? target.displayedDraftId : undefined;
   const row = readComposerDraftSnapshot(address);
+  const displayed =
+    "displayedDraftId" in target ? target.displayedDraftId : undefined;
+  // A send in the same turn as the edit can precede the editor's layout effect.
+  const displayedDraftId =
+    displayed &&
+    displayed !== row.draftId &&
+    hostId === composerBoundHostId(address)
+      ? (admittedComposerDraftId(row, displayed, hostId, submittedContent) ??
+        displayed)
+      : displayed;
   const effectiveDraftId =
     displayedDraftId !== undefined && displayedDraftId !== null
       ? displayedDraftId

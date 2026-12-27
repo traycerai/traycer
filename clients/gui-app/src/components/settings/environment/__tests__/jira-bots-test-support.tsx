@@ -1,3 +1,4 @@
+import { emptyConnectorUsage } from "@/__tests__/empty-connector-usage";
 import type { ReactNode } from "react";
 import { withRouter } from "@/__tests__/connector-router";
 import { render, waitFor } from "@testing-library/react";
@@ -86,10 +87,16 @@ class JiraClient implements BotConnectorSettingsClient {
   /** Those on the shared connection's triggers; null fails that read. */
   onShared: readonly ConnectorUsageBot[] | null = null;
 
+  /** The shared connection's bots that its read only counts. */
+  onSharedUnnamed: number | undefined = undefined;
+
   jiraUsage: Pick<ConnectorUsageResponse, "jiraDisconnectTriggers"> | null =
     null;
 
-  constructor(readonly world: JiraAppWorld) {}
+  constructor(
+    readonly world: JiraAppWorld,
+    readonly usageAfter: Promise<void> | undefined,
+  ) {}
 
   subscribe(): () => void {
     return () => undefined;
@@ -107,8 +114,18 @@ class JiraClient implements BotConnectorSettingsClient {
     _origin: BotConnectorSignIn,
   ): Promise<BotConnectorSettingsResult> {
     this.requests.push(request);
+    if (request.op === "usage.list" && this.usageAfter !== undefined)
+      return this.usageAfter.then(() => ({
+        kind: "ok",
+        answer: {
+          op: "usage.list",
+          usage: { environmentId: request.environmentId, installs: [] },
+        },
+      }));
     if (this.botsFail && request.op === "jira-apps.list")
       return Promise.resolve({ kind: "unavailable" });
+    if (request.op === "usage.list" && request.part === "github")
+      return emptyConnectorUsage(request.environmentId);
     if (this.jiraUsage !== null && request.op === "usage.list")
       return Promise.resolve({
         kind: "ok",
@@ -126,7 +143,12 @@ class JiraClient implements BotConnectorSettingsClient {
         kind: "ok",
         answer: {
           op: "usage.list",
-          usage: sharedUsage(request.environmentId, this.onShared),
+          usage: {
+            ...sharedUsage(request.environmentId, this.onShared),
+            ...(this.onSharedUnnamed !== undefined && {
+              unnamedBots: { jira: this.onSharedUnnamed },
+            }),
+          },
         },
       });
     const answer =
@@ -233,6 +255,13 @@ export async function mountAtlassian(options: {
   readonly row: Atlassian;
   readonly world: JiraAppWorld;
   readonly role: "editor" | "viewer";
+  /** Makes the Jira app list answer unavailable before its first read. */
+  readonly botsFail?: boolean;
+  readonly usageAfter?: Promise<void> | undefined;
+  /** The shared Jira connection's bots, before the first usage read. */
+  readonly sharedBots?: readonly ConnectorUsageBot[];
+  /** How many more bots that read counts without naming them. */
+  readonly sharedUnnamed?: number;
 }): Promise<{
   readonly harness: TeamPageHarness;
   readonly client: JiraClient;
@@ -272,7 +301,10 @@ export async function mountAtlassian(options: {
   harness.queryClient.setQueryDefaults(["bot-connector-settings"], {
     retryDelay: 0,
   });
-  const client = new JiraClient(options.world);
+  const client = new JiraClient(options.world, options.usageAfter);
+  client.botsFail = options.botsFail ?? false;
+  client.onShared = options.sharedBots ?? null;
+  client.onSharedUnnamed = options.sharedUnnamed;
   const source: ConfigurationSource = poolSource(options.role);
   render(
     <BotConnectorSettingsClientContext value={client}>
@@ -283,7 +315,7 @@ export async function mountAtlassian(options: {
     { wrapper: withRouter(harness) },
   );
   await waitFor(() => expect(() => connectorNamed(ROW)).not.toThrow());
-  await settled(harness);
+  if (options.usageAfter === undefined) await settled(harness);
   return { harness, client, prepares: wire.prepares };
 }
 

@@ -39,6 +39,22 @@ function focusLost(root: HTMLElement, active: Element | null): boolean {
   return root.contains(active) && outOfSight(active);
 }
 
+/** When a GitHub account disappears, return to its service menu even
+ * when Add a bot now precedes that menu. */
+function rowControl(row: HTMLElement): HTMLElement {
+  const first = row.querySelector<HTMLElement>(CONTROL);
+  if (
+    row.dataset.connector === "github" &&
+    first?.hasAttribute("data-connector-add")
+  )
+    return (
+      first.parentElement?.querySelector<HTMLElement>(
+        "[data-connector-menu]",
+      ) ?? first
+    );
+  return first ?? row;
+}
+
 /** Where focus goes on in the nearest of these connectors still in sight. */
 function nextInSight(
   root: ParentNode,
@@ -51,9 +67,7 @@ function nextInSight(
       ),
     ].find((item) => !outOfSight(item));
     if (row !== undefined)
-      return row.querySelector(AWAITS_BOTS) !== null
-        ? row
-        : (row.querySelector<HTMLElement>(CONTROL) ?? row);
+      return row.querySelector(AWAITS_BOTS) !== null ? row : rowControl(row);
   }
   return null;
 }

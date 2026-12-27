@@ -122,15 +122,14 @@ export function useCourierNarrowPlaceholder(chatId: string): string | null {
  * conversation folds one, and only when its history fact is `unfolded` or
  * `folded`.
  */
-export function useDrawnOldHistory(
-  chatId: string,
-  courierSkin: boolean,
-): ChatOldHistory | null {
+export function useDrawnOldHistory(chatId: string, courierSkin: boolean) {
   const history = useResolvedChatHistoryFact(chatId);
-  if (!courierSkin || history === null) return null;
-  return history.state === "unfolded" || history.state === "folded"
-    ? history
-    : null;
+  const oldHistory: ChatOldHistory | null =
+    courierSkin &&
+    (history?.state === "unfolded" || history?.state === "folded")
+      ? history
+      : null;
+  return { oldHistory, historyState: history?.state };
 }
 
 /**

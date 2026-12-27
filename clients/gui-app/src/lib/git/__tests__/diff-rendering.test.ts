@@ -38,10 +38,10 @@ describe("buildPatchCacheKey", () => {
 
 describe("resolveDiffThemeName", () => {
   it('returns "pierre-dark" for dark theme', () => {
-    expect(resolveDiffThemeName("dark")).toBe("pierre-dark");
+    expect(resolveDiffThemeName("dark", null)).toBe("pierre-dark");
   });
 
   it('returns "pierre-light" for light theme', () => {
-    expect(resolveDiffThemeName("light")).toBe("pierre-light");
+    expect(resolveDiffThemeName("light", null)).toBe("pierre-light");
   });
 });

@@ -1,3 +1,5 @@
+import type { ChatDraftRestoreClaim } from "@traycer-clients/shared/landing-send-operations";
+import { desktopLandingSends } from "@/lib/persist/landing-sends-port";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { UnsentSend } from "@/components/chat/waiting-send-context";
@@ -13,24 +15,22 @@ import {
 import { buildAttachmentsFromJSONContent } from "@/lib/composer/tiptap-json-content";
 import { reinlineRefusedSendContent } from "@/lib/drafts/draft-image-retry-content";
 import {
-  accountWriteLifetimeCurrent,
-  captureAccountWriteLifetime,
-} from "@/lib/persist/preference-storage";
-import type {
-  ChatSessionState,
-  ChatSessionStoreHandle,
-  PendingUserMessage,
+  chatSendSettled,
+  type ChatSessionState,
+  type ChatSessionStoreHandle,
+  type PendingUserMessage,
 } from "@/stores/chats/chat-session-store";
 import {
-  dropUnsentMessages,
-  readUnsentMessage,
   unsentFolders,
   useUnsentMessageStore,
   type UnsentMessage,
 } from "@/stores/chats/unsent-message-store";
 import {
   readComposerDraftSnapshot,
+  restoreBrowserComposerDraft,
+  type ComposerDraftRestore,
   restoreComposerDraft,
+  trackRecoveredPrompt,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
 import {
@@ -66,6 +66,7 @@ interface UnsentSendsInput {
   readonly send: (
     message: UnsentMessage,
     content: SendableContent,
+    dispatch: (content: SendableContent) => boolean,
   ) => boolean | Promise<boolean>;
 }
 
@@ -149,82 +150,128 @@ export function useUnsentSends(
       if (pressed.current.has(messageId)) return;
       pressed.current.add(messageId);
       setRetrying(new Set(pressed.current));
-      const lifetime = captureAccountWriteLifetime();
-      const prepareAndSend = async (): Promise<void> => {
-        const files = suppliedOrTold(
-          await supplyFiles(message.content),
-          "message",
-        );
-        if (files === null) return;
-        const inlined = await reinlineRefusedSendContent({
-          content: message.content,
-          hostId,
+      void handle.store
+        .getState()
+        .recoverUnsentMessage(messageId, {
+          kind: "retry",
+          prepare: async (dispatch, offer) => {
+            const files = suppliedOrTold(
+              await supplyFiles(offer.content),
+              "message",
+            );
+            if (files === null) return false;
+            const inlined = await reinlineRefusedSendContent({
+              content: offer.content,
+              hostId,
+            });
+            const content = sendableContent(inlined.content, files);
+            const sent =
+              content !== null && sendNow.current(offer, content, dispatch);
+            if (sent === false) toast("Message not sent. Try again.");
+            return sent;
+          },
+        })
+        .then(async (sent) => {
+          if (sent && !message.spoken)
+            await chatSendSettled(handle.store, messageId, "retry");
+        })
+        .catch(() => {
+          toast(
+            "Couldn't retry this message. Check the chat before trying again.",
+          );
+        })
+        .finally(() => {
+          pressed.current.delete(messageId);
+          setRetrying(new Set(pressed.current));
         });
-        const content = sendableContent(inlined.content, files);
-        if (!accountWriteLifetimeCurrent(lifetime)) return;
-        const sent = content !== null && sendNow.current(message, content);
-        if (sent === false) toast("Message not sent. Try again.");
-        // Waits on the folder question; the person who dismisses it knows.
-        await sent;
-      };
-      void prepareAndSend().finally(() => {
-        pressed.current.delete(messageId);
-        setRetrying(new Set(pressed.current));
-      });
     },
-    [hostId, supplyFiles],
+    [handle.store, hostId, supplyFiles],
   );
 
-  const edit = useCallback(
-    (messageId: string): void => {
-      const message = readUnsentMessage(messageId);
+  const prepareRestore = useCallback(
+    (message: UnsentMessage) => {
+      const { messageId } = message;
       const address = draftTarget.resolve();
-      if (message === null || address === null) return;
+      if (address === null) return null;
       if (isQueueEditOpen()) {
         toast("Finish editing the queued message first.");
-        return;
+        return null;
       }
-      const wasEmpty = !contentIsSubmittable(
-        readComposerDraftSnapshot(address).content,
-      );
-      const restored = restoreComposerDraft(
-        address,
-        () => {
-          const drafts = useComposerDraftStore.getState();
-          drafts.replaceDraft(
-            address,
-            mergedIntoDraft(
-              message.restoreContent,
-              readComposerDraftSnapshot(address).content,
-            ),
-            null,
-          );
-          drafts.restoreBrowserAnnotations(address, message.browserAnnotations);
-        },
-        null,
-      );
-      if (restored !== "restored") return;
-      // A draft already there keeps the model it was being written for.
-      if (wasEmpty)
-        handle.store.getState().setCurrentComposerSettings(message.settings);
-      const folders = unsentFolders(message, hostId);
-      if (folders !== null) {
-        const key: WorktreeStagingKey = {
-          surface: "owner",
-          hostId,
-          epicId,
-          ownerKind: "chat",
-          ownerId: chatId,
+      return (claim: ChatDraftRestoreClaim | null, current: () => boolean) => {
+        const wasEmpty = !contentIsSubmittable(
+          readComposerDraftSnapshot(address).content,
+        );
+        const finish = (restored: ComposerDraftRestore) => {
+          if (restored !== "restored") return restored !== "refused";
+          // A draft already there keeps the model it was being written for.
+          if (wasEmpty)
+            handle.store
+              .getState()
+              .setCurrentComposerSettings(message.settings);
+          const folders = unsentFolders(message, hostId);
+          if (folders !== null) {
+            const key: WorktreeStagingKey = {
+              surface: "owner",
+              hostId,
+              epicId,
+              ownerKind: "chat",
+              ownerId: chatId,
+            };
+            const { survivors } = partitionSweptIntent(key, folders);
+            if (survivors !== null)
+              useWorktreeIntentStagingStore
+                .getState()
+                .adoptReturnedWorktreeIntent(key, survivors, messageId);
+          }
+          return true;
         };
-        const { survivors } = partitionSweptIntent(key, folders);
-        if (survivors !== null)
-          useWorktreeIntentStagingStore
-            .getState()
-            .adoptReturnedWorktreeIntent(key, survivors, messageId);
-      }
-      dropUnsentMessages([messageId]);
+        if (claim && !desktopLandingSends())
+          return restoreBrowserComposerDraft(
+            address,
+            (content) => mergedIntoDraft(message.restoreContent, content),
+            claim,
+            { current, unsent: message },
+          ).then(finish);
+        const restored = restoreComposerDraft(
+          address,
+          () => {
+            const drafts = useComposerDraftStore.getState();
+            const before = readComposerDraftSnapshot(address);
+            drafts.replaceDraft(
+              address,
+              mergedIntoDraft(message.restoreContent, before.content),
+              null,
+            );
+            drafts.restoreBrowserAnnotations(
+              address,
+              message.browserAnnotations,
+            );
+            if (message.unconfirmedActionId !== undefined)
+              trackRecoveredPrompt(address, before, {
+                messageId,
+                actionId: message.unconfirmedActionId,
+              });
+          },
+          claim,
+        );
+        return finish(restored);
+      };
     },
     [chatId, draftTarget, epicId, handle.store, hostId, isQueueEditOpen],
+  );
+
+  const withdraw = useCallback(
+    (messageId: string, kind: "edit" | "remove") => {
+      if (pressed.current.has(messageId)) return;
+      void handle.store
+        .getState()
+        .recoverUnsentMessage(
+          messageId,
+          kind === "edit" ? { kind, prepareRestore } : { kind },
+        )
+        .catch(() => toast("Couldn't change this message. Try again."));
+    },
+    [handle.store, prepareRestore],
   );
 
   return useMemo(() => {
@@ -233,13 +280,14 @@ export function useUnsentSends(
       messages.map((message): [string, UnsentSend] => [
         message.messageId,
         {
+          deliveryUnknown: message.reason === null && !message.spoken,
           reason: message.reason,
-          retry: canAct ? () => retry(message) : null,
+          retry: canAct && !message.editing ? () => retry(message) : null,
           retrying: retrying.has(message.messageId),
-          edit: () => edit(message.messageId),
-          remove: () => dropUnsentMessages([message.messageId]),
+          edit: () => withdraw(message.messageId, "edit"),
+          remove: () => withdraw(message.messageId, "remove"),
         },
       ]),
     );
-  }, [canAct, edit, messages, retry, retrying]);
+  }, [canAct, messages, retry, retrying, withdraw]);
 }

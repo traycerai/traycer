@@ -99,8 +99,17 @@ vi.mock("@/components/home/composer/composer-body", async (importOriginal) => {
   };
 });
 
+const picker = vi.hoisted(() => ({
+  agentSkills: undefined as object | null | undefined,
+}));
+
+/** Whose skills the stubbed picker was last asked to list. */
+export const pickerSeam = picker;
+
 vi.mock("@/components/chat/composer/picker/use-composer-picker-items", () => ({
-  useComposerPickerItems: () => undefined,
+  useComposerPickerItems: (params: { readonly agentSkills: object | null }) => {
+    picker.agentSkills = params.agentSkills;
+  },
 }));
 
 vi.mock("@/hooks/composer/use-composer-dictation", () => ({
@@ -493,6 +502,7 @@ export function startDraftTileCase(): void {
 
 export function endDraftTileCase(): void {
   cleanup();
+  picker.agentSkills = undefined;
   vi.useRealTimers();
   vi.unstubAllGlobals();
   if (mountedRig !== null) {

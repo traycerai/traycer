@@ -89,7 +89,9 @@ function createFixture(cloudChats: readonly CloudChatSummary[]): Fixture {
       requestId: () => "title-kind-1",
       handlers: {
         "epic.listCloudChats": () =>
-          Promise.resolve({ chats: [...cloudChats] }),
+          Promise.resolve({
+            chats: cloudChats.map((row) => ({ ...row, publicId: null })),
+          }),
       },
     }),
   });

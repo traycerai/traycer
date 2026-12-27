@@ -5,6 +5,10 @@ import type {
   GuiHarnessId,
 } from "@traycer/protocol/host/index";
 import {
+  useAgentSkillsQuery,
+  type AgentSkillsScope,
+} from "@/hooks/harnesses/use-agent-skills-query";
+import {
   useGuiHarnessCommandsQuery,
   type QueryActivityOptions,
 } from "@/hooks/harnesses/use-gui-harness-catalog";
@@ -29,6 +33,8 @@ export interface UseSlashCommandsParams {
   readonly harnessId: GuiHarnessId;
   readonly profileId: string | null;
   readonly workingDirectories: ReadonlyArray<string>;
+  /** The chat whose own skills join the list, `null` outside a task. */
+  readonly agentSkills: AgentSkillsScope | null;
   readonly enabled: boolean;
   /**
    * Renderer-handled commands listed AHEAD of the provider catalog and winning
@@ -71,11 +77,23 @@ export function useSlashCommandsRead(
     params.workingDirectories,
     { profileId: params.profileId, ...activity },
   );
+  const agentSkillsQuery = useAgentSkillsQuery(
+    params.hostClient,
+    params.harnessId,
+    params.agentSkills,
+    activity,
+  );
+  const sharedCommands = commandsQuery.data?.commands;
+  const agentSkills = agentSkillsQuery.data?.skills;
   const trimmed = query.trim();
   const localCommands = params.localCommands;
   const allCommands = useMemo<ReadonlyArray<SlashCommand>>(() => {
+    // The agent's own skills wait for the shared list: alone they would read
+    // as all there is while it loads, and would hide that it failed.
     const providerCommands: ReadonlyArray<ProviderSlashCommand> = (
-      commandsQuery.data?.commands ?? []
+      sharedCommands === undefined
+        ? []
+        : [...(agentSkills ?? []), ...sharedCommands]
     ).map((command): ProviderSlashCommand => ({
       ...command,
       source: "provider",
@@ -85,7 +103,7 @@ export function useSlashCommandsRead(
       ...localCommands,
       ...providerCommands,
     ]).toSorted(compareCommandNames);
-  }, [commandsQuery.data?.commands, localCommands]);
+  }, [agentSkills, sharedCommands, localCommands]);
   const data = useMemo<ReadonlyArray<SlashCommand>>(
     () => rankSlashCommands(allCommands, trimmed),
     [allCommands, trimmed],

@@ -35,8 +35,6 @@ export interface SidebarTaskRowActions extends Pick<
 
 interface SidebarTaskRowMenuProps {
   readonly item: HistoryItem;
-  /** One of the window's tabs shows the task. */
-  readonly isOpen: boolean;
   readonly actions: SidebarTaskRowActions;
   /** How the held row opens the menu (`SwitcherRowMenuPress`). */
   readonly pressHandle: Ref<SwitcherRowMenuHandle>;
@@ -44,8 +42,8 @@ interface SidebarTaskRowMenuProps {
 
 /**
  * The menu a held task row opens in the phone's task list: History's row menu,
- * without Select, which needs History's selection. A task being deleted offers
- * nothing.
+ * without Select, which needs History's selection, or Open in Background. A
+ * task being deleted offers nothing.
  */
 export function SidebarTaskRowMenu(props: SidebarTaskRowMenuProps): ReactNode {
   const { item } = props;
@@ -58,12 +56,7 @@ export function SidebarTaskRowMenu(props: SidebarTaskRowMenuProps): ReactNode {
       pressHandle={props.pressHandle}
     >
       {(menu) => (
-        <SidebarTaskRowMenuBody
-          item={item}
-          isOpen={props.isOpen}
-          actions={props.actions}
-          {...menu}
-        />
+        <SidebarTaskRowMenuBody item={item} actions={props.actions} {...menu} />
       )}
     </SwitcherRowMenuGate>
   );
@@ -90,7 +83,7 @@ function SidebarTaskRowMenuBody(
           <HistoryRowMenuItems
             item={item}
             rights={rights}
-            isOpen={props.isOpen}
+            isOpen={null}
             isRenameBlocked={titleBusy}
             isPinPending={actions.pendingSetPinnedEpicIds.has(item.epicId)}
             dropdown

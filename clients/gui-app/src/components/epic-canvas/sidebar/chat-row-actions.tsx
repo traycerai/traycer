@@ -67,7 +67,6 @@ import {
   type KeyboardEvent,
   type RefObject,
 } from "react";
-import { useShallow } from "zustand/react/shallow";
 import {
   useMaybeOpenEpicHandle,
   useOpenEpicHandle,
@@ -78,13 +77,6 @@ import {
   useEpicRenameChat,
 } from "@/hooks/epic/use-epic-chat-mutations";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { useEpicStore } from "@/hooks/use-epic-store";
-import type { OpenEpicState } from "@/stores/epics/open-epic/store";
-import {
-  describeTreeDeleteDisclosure,
-  selectNestedAgentsKnown,
-  type TreeDeleteDisclosure,
-} from "@/lib/epic-tree-cascade";
 import { useEpicNodeArchived, useEpicNodeHostId } from "@/lib/epic-selectors";
 import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
@@ -885,7 +877,6 @@ export interface ChatRowManage {
     readonly perform: () => void;
     readonly confirm: () => void;
     readonly pending: boolean;
-    readonly disclosure: TreeDeleteDisclosure;
   };
 }
 
@@ -919,41 +910,11 @@ export function useChatRowManage(args: {
   const renameChat = useEpicRenameChat();
   const renameArtifactInTab = useEpicCanvasStore((s) => s.renameArtifactInTab);
 
-  // What this row's default delete dialog says about agents nested under it (they
-  // are kept and move to the top level), subscribed to its ANSWER rather than
-  // to the record list it is computed from.
-  //
-  // `useEpicArtifactRecords()` hands back an array whose identity moves whenever
-  // ANY record in the epic changes - a body write, a chat token, a timestamp
-  // stamp - so every one of these rows re-rendered on every one of those, for a
-  // sentence that almost never moves. Measured on the field's shape (40 rows, 12
-  // bursted): 40 of 40 re-rendered per burst, bystanders included. `memo` is no
-  // defence, because this is the row's OWN subscription rather than a prop.
-  //
-  // `childrenByParent` and `nodeById` are the normalised structure this sidebar
-  // already renders, so the sentence agrees with what the user sees.
-  //
-  // `useShallow` is required, not decorative: the selector mints a fresh
-  // object each call, so without it `useSyncExternalStore` sees a change on
-  // every notification and loops. Its fields are a string, a string-or-null
-  // and a string, so a shallow compare settles.
-  const deleteDisclosure = useEpicStore(
-    useShallow((state: OpenEpicState) =>
-      describeTreeDeleteDisclosure({
-        tree: state.tree,
-        kind: "agent",
-        includeNestedAgents: false,
-        nodeIds: [nodeId],
-        nestedAgentsKnown: selectNestedAgentsKnown(state),
-      }),
-    ),
-  );
-
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [isRenaming, setIsRenaming] = useState(false);
   const [renameValue, setRenameValue] = useState("");
   const renameInputRef = useRef<HTMLInputElement>(null);
 
-  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   // The confirmation is this row's own state. A list that virtualizes its
   // rows pins the row while it is open (`deletion.open`). One that loses the
   // right to delete while it is open (a demotion, a lost connection) closes.
@@ -1224,7 +1185,6 @@ export function useChatRowManage(args: {
       perform: performDelete,
       confirm: confirmDelete,
       pending: deletePending,
-      disclosure: deleteDisclosure,
     },
   };
 }

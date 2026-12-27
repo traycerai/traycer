@@ -896,6 +896,31 @@ test("a missing page stays on its stand-in when Comments turns on", async ({
   await expect(page.getByText(MISSING)).toHaveCount(0);
 });
 
+test("Retry stays available from the first failed read through an automatic retry", async ({
+  page,
+}) => {
+  await open(page);
+  const held = Promise.withResolvers<void>();
+  let attempts = 0;
+  await page.route("**/broken.html", async (route) => {
+    attempts += 1;
+    if (attempts === 2) await held.promise;
+    await route.fallback();
+  });
+  await clickInPage(page, "#broken");
+  const notice = page.getByText(UNREACHABLE);
+  const retry = page.getByRole("button", { name: "Retry" });
+  try {
+    await expect(notice).toBeVisible();
+    await retry.focus();
+    await expect.poll(() => attempts).toBe(2);
+    await expect(notice).toBeVisible();
+    await expect(retry).toBeFocused();
+  } finally {
+    held.resolve();
+  }
+});
+
 test("an unreachable page stays on its stand-in when Comments turns on", async ({
   page,
 }) => {

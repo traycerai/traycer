@@ -7,7 +7,6 @@ import {
   SquarePen,
 } from "lucide-react";
 import { useAuthUser } from "@/hooks/auth/use-auth-user-query";
-import { useEpicMigrationLessonSettings } from "@/hooks/epic/use-epic-migration-lesson-settings";
 import { useCloudEpicTasksQuery } from "@/hooks/epics/use-cloud-epic-tasks-query";
 import { useLiveSecretsQuery } from "@/hooks/environment/use-live-secrets-query";
 import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-environment";
@@ -152,19 +151,6 @@ export function gettingStartedVisibleCards(
   return CARDS.filter((card) => cardApplies(card, facts));
 }
 
-/**
- * True when every step the Guide group currently shows is done. Credits is in
- * the count only while a sandbox is staged in this window, and the move only
- * while this computer can answer it.
- */
-export function gettingStartedGuideIsComplete(
-  facts: GettingStartedFacts,
-): boolean {
-  return gettingStartedVisibleCards(facts).every((card) =>
-    stepIsDone(card.id, facts),
-  );
-}
-
 function cardPresentation(
   card: GettingStartedCard,
   facts: GettingStartedFacts,
@@ -247,16 +233,6 @@ export function useGettingStartedFacts(): GettingStartedFacts {
 }
 
 /**
- * Whether the Guide group has nothing left to show (E4): no step is open, and
- * the page has no card about old tasks, which is not a step.
- */
-export function useGettingStartedGuideIsComplete(): boolean {
-  const { savedTick } = useEpicMigrationLessonSettings();
-  const stepsDone = gettingStartedGuideIsComplete(useGettingStartedFacts());
-  return stepsDone && savedTick === null;
-}
-
-/**
  * The checklist as every surface reads it: one entry per visible card, plus
  * the "n of m" over those cards.
  */
@@ -264,7 +240,6 @@ export function useGettingStartedChecklist(): {
   readonly entries: readonly GettingStartedEntry[];
   readonly complete: number;
   readonly guideCount: number;
-  readonly allDone: boolean;
 } {
   const facts = useGettingStartedFacts();
   const entries = gettingStartedEntries(facts);
@@ -273,6 +248,5 @@ export function useGettingStartedChecklist(): {
     entries,
     complete,
     guideCount: entries.length,
-    allDone: gettingStartedGuideIsComplete(facts),
   };
 }

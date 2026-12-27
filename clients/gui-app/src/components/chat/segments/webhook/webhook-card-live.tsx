@@ -478,13 +478,8 @@ function EditedCard(
         section={section}
         menu={
           <WebhookCardMenu
-            name={webhook.name}
-            onPause={
-              // A write of its own is on; another would be held and do nothing.
-              webhook.state === "paused" || actions.writing !== null
-                ? null
-                : () => actions.setReceiving(false)
-            }
+            webhook={webhook}
+            actions={actions}
             onRequests={openTriggers("requests")}
             onKey={openDialog("key")}
             onEdit={openTriggers("edit")}

@@ -103,6 +103,8 @@ export interface ChatScrollProbe {
   /** Host frames and client requests, timestamped; empty on the legacy line. */
   readonly frameLog: () => string[];
 
+  /** Open and focus the last sent message before the next frame (windowed). */
+  readonly openLastEditor: () => void;
   // Windowed line only: each throws on the legacy line.
   /** How long the host takes to answer a range (default 120ms). */
   readonly setHydrationLatency: (ms: number) => void;
@@ -127,6 +129,11 @@ export interface ChatScrollProbe {
   readonly finishTurn: () => void;
   /** The host voids the index under a new epoch; the client resnapshots. */
   readonly reindex: () => void;
+  /** Report a visible range through the tile's viewport bridge. */
+  readonly reportVisibleRange: (range: {
+    readonly fromOrdinal: number;
+    readonly toOrdinal: number;
+  }) => void;
   /** Ranges requested from now on wait for `releaseRanges`. */
   readonly holdRanges: () => void;
   /** Resume replies starting at or below this row, keeping earlier pages back. */

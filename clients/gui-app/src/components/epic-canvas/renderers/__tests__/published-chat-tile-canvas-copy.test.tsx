@@ -254,6 +254,22 @@ describe("TabGroupView with the live and published chat renderers", () => {
     act(() => setChatProjectionsForTest([thread, parent]));
   }
 
+  it("keeps Clone on a standalone published copy served by its own computer", async () => {
+    createCanvasAuthority("ready");
+    openCanvasChat(publishedCanvasChat(OWNER_NODE.hostId));
+    renderCanvas();
+    await advanceLegendListTime(0);
+    expect(
+      await screen.findByText(/Showing the last published copy of this/),
+    ).toBeTruthy();
+    expect(
+      screen.queryByText(
+        /Reconnecting to your computer|no longer on this host/,
+      ),
+    ).toBeNull();
+    expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
+  });
+
   it("keeps a published copy from borrowing same-id thread facts from another host or owner", async () => {
     const publishedNode = {
       ...publishedCanvasChat(POOL_ID),

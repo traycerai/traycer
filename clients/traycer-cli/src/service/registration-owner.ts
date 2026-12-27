@@ -6,6 +6,7 @@ import {
   serviceTaskNotOwnedError,
   serviceTaskNotOwnedMessage,
   type WindowsTaskNotOwnedReason,
+  type WindowsTaskOwnershipProbe,
 } from "./platforms/windows-task-gate";
 import { SERVICE_REGISTRATION_DISABLED_MESSAGE } from "./registration-disabled";
 
@@ -23,6 +24,7 @@ export type ServiceRegistrationOwnership =
   | {
       readonly kind: "not-owned";
       readonly reason: WindowsTaskNotOwnedReason;
+      readonly probe: WindowsTaskOwnershipProbe;
     };
 
 export async function readServiceRegistrationOwnership(
@@ -32,7 +34,7 @@ export async function readServiceRegistrationOwnership(
   if (platform !== "win32") return { kind: "own-or-none" };
   const ownership = await readWindowsServiceTaskOwnership(label);
   return ownership.kind === "not-owned"
-    ? { kind: "not-owned", reason: ownership.reason }
+    ? { kind: "not-owned", reason: ownership.reason, probe: ownership.probe }
     : { kind: "own-or-none" };
 }
 

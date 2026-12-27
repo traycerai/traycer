@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { BeforeNowShapes } from "@/components/migration-lesson/before-now-view";
+import { MigrationFooter } from "@/components/migration-lesson/lesson-bottom-line";
 import {
   STEP_LABELS,
   type WaitProgress,
@@ -7,7 +8,6 @@ import {
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import {
   DialogDescription,
-  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
@@ -33,14 +33,14 @@ export function MigrationWaitContent(props: {
         <DialogDescription>{props.description}</DialogDescription>
       </DialogHeader>
       <BeforeNowShapes spoken={props.spoken} />
-      <DialogFooter className="flex-row flex-wrap items-center justify-end">
+      <MigrationFooter>
         {props.line === null ? null : (
           <p className="mr-auto text-muted-foreground max-sm:basis-full">
             {props.line}
           </p>
         )}
         {props.children}
-      </DialogFooter>
+      </MigrationFooter>
     </>
   );
 }

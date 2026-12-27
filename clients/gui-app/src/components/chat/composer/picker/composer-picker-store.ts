@@ -195,6 +195,18 @@ export interface ComposerPickerState {
    */
   readonly clientRect: ComposerPickerClientRect | null;
   /**
+   * Live viewport rect of the selection head (`coordsAtPos(selection.head)`),
+   * used for scroll-clipping dismissal so a wrapped multi-line query dismisses
+   * as soon as the caret itself scrolls out of its container.
+   */
+  readonly caretRect: ComposerPickerClientRect | null;
+  /**
+   * DOM element anchoring the suggestion (typically the editor root), passed
+   * as Floating UI's `contextElement` so nested scroll containers reposition
+   * the menu with the caret.
+   */
+  readonly anchorElement: Element | null;
+  /**
    * Known slash commands for this composer's harness as a map of lowercased
    * name → the catalog option, or null until the command catalog has loaded.
    * Populated eagerly by `useComposerPickerItems` so the raw-text converters can
@@ -256,6 +268,8 @@ export interface ComposerPickerActions {
     readonly dismiss: (() => void) | null;
     readonly focusEditor: ((resumeText: string | null) => void) | null;
     readonly clientRect: ComposerPickerClientRect | null;
+    readonly caretRect?: ComposerPickerClientRect | null;
+    readonly anchorElement?: Element | null;
   }) => void;
   readonly updateRange: (input: {
     readonly sessionId: number;
@@ -342,6 +356,8 @@ const INITIAL_STATE: ComposerPickerState = {
   retryLoad: null,
   stepChrome: null,
   clientRect: null,
+  caretRect: null,
+  anchorElement: null,
   knownSlashCommands: null,
   onMentionPick: null,
   textOnly: false,
@@ -465,6 +481,43 @@ function findEnabledIndex(
   return null;
 }
 
+const menuElements = new WeakMap<ComposerPickerStore, HTMLElement>();
+let activeMenuStore: ComposerPickerStore | null = null;
+
+/**
+ * Registers the DOM root of `store`'s mounted menu for scoped chrome lookup,
+ * dismissing any other currently mounted menu so only one composer menu is on
+ * screen at a time. Cleanup on unmount clears the entry so no store is held
+ * past its mounted menu's lifetime.
+ */
+export function registerComposerMenuElement(
+  store: ComposerPickerStore,
+  element: HTMLElement | null,
+): void {
+  if (element === null) {
+    menuElements.delete(store);
+    if (activeMenuStore === store) activeMenuStore = null;
+    return;
+  }
+  const previous = activeMenuStore;
+  activeMenuStore = store;
+  menuElements.set(store, element);
+  if (previous !== null && previous !== store) {
+    const previousState = previous.getState();
+    if (previousState.open) {
+      if (previousState.dismiss !== null) previousState.dismiss();
+      else previousState.close();
+    }
+  }
+}
+
+/** The DOM root of `store`'s mounted menu, or `null` when none is mounted. */
+export function getComposerMenuElement(
+  store: ComposerPickerStore,
+): HTMLElement | null {
+  return menuElements.get(store) ?? null;
+}
+
 export function createComposerPickerStore(): ComposerPickerStore {
   return createStore<ComposerPickerStoreState>((set, get) => ({
     ...INITIAL_STATE,
@@ -480,6 +533,8 @@ export function createComposerPickerStore(): ComposerPickerStore {
       dismiss,
       focusEditor,
       clientRect,
+      caretRect,
+      anchorElement,
     }) => {
       set({
         open: true,
@@ -505,6 +560,8 @@ export function createComposerPickerStore(): ComposerPickerStore {
         retryLoad: null,
         stepChrome: null,
         clientRect,
+        caretRect: caretRect ?? null,
+        anchorElement: anchorElement ?? null,
       });
     },
 

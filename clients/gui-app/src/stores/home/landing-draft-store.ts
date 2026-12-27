@@ -2301,6 +2301,20 @@ export function isLandingDraftEmpty(draft: LandingDraftTab): boolean {
   return isEmptyLandingDraftContent(draft.content);
 }
 
+/** Only a deliberate computer pick drops the previous computer's
+ * automatic account. A transient placement during startup must not. */
+export function releaseAutomaticDraftProfile(id: string): void {
+  if (!accountPreferencesServedByMainProcess()) return;
+  const row = useLandingDraftStore
+    .getState()
+    .drafts.find((draft) => draft.id === id);
+  if (!row || row.closed) return;
+  if (boundAccountPreferences() === null) return;
+  useComposerRunSettingsStore
+    .getState()
+    .releaseLandingDraftProfile(row.runSettingsKey ?? row.id);
+}
+
 function writeDesktopDraftRunSelection(
   id: string,
   settings: ChatRunSettings | null,

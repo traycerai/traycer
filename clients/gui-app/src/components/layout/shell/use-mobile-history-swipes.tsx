@@ -20,7 +20,12 @@ import {
   readNavDrawerOpenDrag,
   type NavDrawerOpenDrag,
 } from "@/components/layout/shell/nav-drawer-open-drag";
-import { useMobileStripForm } from "@/components/layout/tabs/mobile-strip-form-context";
+import {
+  useMobileSidebarButton,
+  useMobileStripForm,
+  useSetMobileSidebarDocked,
+} from "@/components/layout/tabs/mobile-strip-form-context";
+import { useStatusColumn } from "@/lib/layout/status-column";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
 
 /**
@@ -49,6 +54,12 @@ export function useMobileHistorySwipes(): ReactElement | null {
   const drawerDrag = useRef<NavDrawerOpenDrag | null>(null);
   // Docked, the sidebar is already on screen and only its button moves it.
   const sidebarDocked = useMobileStripForm() === "expanded";
+  // The open Duo's swipe does what its button does: slid over the content, the
+  // sidebar would blur the rail's buttons beside it.
+  const docks = useMobileSidebarButton() === "dock";
+  const statusColumn = useStatusColumn();
+  const swipeDocks = statusColumn && docks;
+  const setSidebarDocked = useSetMobileSidebarDocked();
   const navigate = useCallback(
     (direction: EdgeNavDirection): void => {
       if (direction === "back") {
@@ -96,6 +107,7 @@ export function useMobileHistorySwipes(): ReactElement | null {
         return transition.beginDrag(direction);
       }
       if (direction === "back") {
+        if (swipeDocks) return "instant";
         drawerDrag.current = readNavDrawerOpenDrag();
         if (drawerDrag.current === null) return "instant";
         drawerDrag.current.begin();
@@ -117,7 +129,8 @@ export function useMobileHistorySwipes(): ReactElement | null {
       if (useSettingsStore.getState().mobileSwipeHistory) {
         navigate(direction);
       } else if (direction === "back") {
-        useMobileNavStore.getState().setOpen(true);
+        if (swipeDocks) setSidebarDocked(true);
+        else useMobileNavStore.getState().setOpen(true);
       } else {
         swipeTarget.current?.();
       }

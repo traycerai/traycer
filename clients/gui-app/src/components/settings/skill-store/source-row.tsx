@@ -66,12 +66,12 @@ export function SourceRow(props: {
     >
       <span
         role="cell"
-        className="grid min-w-0 grid-cols-[1rem_minmax(0,1fr)] items-center gap-x-1.5"
+        className="grid min-w-0 grid-cols-[1rem_minmax(0,1fr)] items-center gap-x-1.5 @max-3xs/skills:col-span-full"
       >
         <SkillValueMark mark={props.mark} />
         <TruncatedTextWithTooltip
           text={props.name}
-          className="block min-w-0 truncate font-medium"
+          className="block min-w-0 wrap-anywhere font-medium @3xs/skills:truncate"
         />
         {/* Cuts off the dot of a fact that begins a line, with room for a focus ring. */}
         <span className="col-start-2 min-w-0 text-ui-xs text-muted-foreground [clip-path:inset(-4px)]">
@@ -86,7 +86,7 @@ export function SourceRow(props: {
       </span>
       <span
         role="cell"
-        className="col-start-2 row-start-1 flex justify-end @xl/skills:col-start-3"
+        className="flex justify-end @max-3xs/skills:col-span-full @3xs/skills:col-start-2 @3xs/skills:row-start-1 @xl/skills:col-start-3"
       >
         {props.end}
       </span>

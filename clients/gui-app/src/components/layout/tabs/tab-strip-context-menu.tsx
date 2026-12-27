@@ -2,12 +2,14 @@ import { TabAppearanceMenu } from "./tab-appearance-menu";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
   accountWideAnswerer,
+  isTeamComputer,
   readProcessHostRpcTierPlan,
 } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import {
   getEpicSessionHostId,
   useEpicSessionHostIdForEpic,
 } from "@/lib/registries/epic-session-registry";
+import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useOptionalHostClient } from "@/lib/host";
 import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useServingPeerHostId } from "@/lib/host/serving-decision";
@@ -66,9 +68,8 @@ import {
   DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu";
 import type { HeaderTab } from "@/stores/tabs/types";
-import { readTabStripLayout } from "@/stores/tabs/store";
 import {
-  tabsDrawnAfter,
+  useHasTabsAfter,
   useCloseTabsAfter,
 } from "@/components/layout/dialogs/use-close-tab-flow";
 import { useTabStripPlacement } from "./use-tab-strip-placement";
@@ -251,15 +252,6 @@ function resolveTaskListPinState(
   };
 }
 
-/**
- * The epic-only head of the menu: Edit Title and the History pin.
- *
- * Split out of `TabContextMenuContent` purely to keep that function under the
- * complexity ceiling - this block carries most of the menu's branching. It
- * takes `preservedOrphan` as a PROP rather than calling
- * `usePreservedOrphanSession` itself, so the hook keeps running for every tab
- * kind exactly as it did before the split.
- */
 interface EpicTabMenuItemsProps {
   readonly tab: Extract<HeaderTab, { kind: "epic" }>;
   readonly canEditTitle: boolean;
@@ -269,10 +261,33 @@ interface EpicTabMenuItemsProps {
   readonly onEditTitle: (() => void) | null;
 }
 
+function EpicTabMenuHeader(
+  props: EpicTabMenuItemsProps & { readonly children?: ReactNode },
+): ReactNode {
+  if (!props.canEditTitle && props.children === undefined) return null;
+  return (
+    <>
+      {props.canEditTitle ? (
+        <ContextMenuItem
+          disabled={props.onEditTitle === null}
+          onSelect={props.onEditTitle ?? undefined}
+          data-testid={`tab-edit-title-epic-${props.tab.id}`}
+        >
+          <Pencil />
+          Edit Title
+        </ContextMenuItem>
+      ) : null}
+      {props.children}
+      <ContextMenuSeparator />
+    </>
+  );
+}
+
 function EpicTabMenuItems(
   props: EpicTabMenuItemsProps & {
     readonly taskPinnedState: TaskPinnedState | null;
     readonly fallbackHostId: string | null;
+    readonly teamComputer: boolean;
     readonly onSetTaskPinned: (
       pinned: boolean,
       reading: TaskPinnedState | null,
@@ -295,6 +310,9 @@ function EpicTabMenuItems(
   const localHomePinSupported = useEpicPinLocalHomeSupported(
     effectiveReading?.hostId,
   );
+  // A team computer accepts the caller's local pins only. Even a known
+  // personal pin from the window or the Pinned list cannot be changed there.
+  if (props.teamComputer && !localOnly) return <EpicTabMenuHeader {...props} />;
   const pinUnavailableReason = tabPinUnavailableReason({
     localOnly,
     preservedOrphan: props.preservedOrphan,
@@ -308,31 +326,10 @@ function EpicTabMenuItems(
   });
   const pinUnavailable = pinUnavailableReason !== null;
   return (
-    <>
-      {props.canEditTitle ? (
-        <ContextMenuItem
-          disabled={props.onEditTitle === null}
-          onSelect={props.onEditTitle ?? undefined}
-          data-testid={`tab-edit-title-epic-${tabId}`}
-        >
-          <Pencil />
-          Edit Title
-        </ContextMenuItem>
-      ) : null}
+    <EpicTabMenuHeader {...props}>
       <ContextMenuItem
-        // Pin is a cloud-only personal preference. The get-task-contexts
-        // cache cannot carry list preservation and is intentionally
-        // infinitely fresh, so a live session's orphan-pause state is the
-        // authority for an open cloud-deleted-but-locally-preserved epic.
-        //
-        // `disabled` only for the TRANSIENT states (state unknown, mutation
-        // pending). A permanently unavailable item - local home, preserved
-        // orphan - is `aria-disabled` instead: Radix drops `disabled` items
-        // from roving keyboard navigation, so a keyboard user could never
-        // reach the label that explains WHY the pin is unavailable. The
-        // `onSelect` guard below is what keeps it inert either way, and
-        // `preventDefault` keeps the menu open on that inert select, exactly
-        // as a disabled item would have.
+        // Keep explanations keyboard-reachable. Radix skips disabled items
+        // during navigation, so only pending reads and writes use disabled.
         disabled={taskPinned === null || props.isTaskPinPending}
         aria-disabled={pinUnavailable || undefined}
         // The REASON, not the raw row fact. `localOnly` no longer implies the
@@ -366,8 +363,7 @@ function EpicTabMenuItems(
           />
         ) : null}
       </ContextMenuItem>
-      <ContextMenuSeparator />
-    </>
+    </EpicTabMenuHeader>
   );
 }
 
@@ -376,11 +372,38 @@ interface AddressedEpicTabMenuProps extends EpicTabMenuItemsProps {
   readonly onSetAddressedTaskPinned: AddressedTaskPin | undefined;
 }
 
+function WindowEpicTabMenuItems(
+  props: AddressedEpicTabMenuProps & {
+    readonly onSetTaskPinned: (pinned: boolean) => void;
+  },
+): ReactNode {
+  // Without a pool, cloud writes follow the window, even for a task opened elsewhere.
+  const windowHostId = useServingPeerHostId();
+  const windowHost = useHostDirectoryEntry(windowHostId);
+  return (
+    <EpicTabMenuItems
+      {...props}
+      taskPinnedState={props.existingReading}
+      fallbackHostId={null}
+      teamComputer={windowHost !== null && isTeamComputer(windowHost)}
+      onSetTaskPinned={(pinned, reading) => {
+        if (reading !== null && props.onSetAddressedTaskPinned !== undefined) {
+          props.onSetAddressedTaskPinned(pinned, reading);
+        } else {
+          props.onSetTaskPinned(pinned);
+        }
+      }}
+    />
+  );
+}
+
 function AddressedEpicTabMenuItems(
   props: AddressedEpicTabMenuProps,
 ): ReactNode {
   const sessionHostId = useEpicSessionHostIdForEpic(props.tab.epicId);
   const windowHostId = useServingPeerHostId();
+  const sessionHost = useHostDirectoryEntry(sessionHostId);
+  const teamComputer = sessionHost !== null && isTeamComputer(sessionHost);
   const poolAnswersList =
     accountWideAnswerer(
       "epic.listTasks",
@@ -397,13 +420,14 @@ function AddressedEpicTabMenuItems(
   if (
     sessionHostId !== null &&
     sessionHostId !== POOL_HOST_ID &&
-    poolAnswersList
+    (poolAnswersList || teamComputer)
   ) {
     return (
       <ComputerEpicTabMenuItems
         key={sessionHostId}
         {...props}
         hostId={sessionHostId}
+        teamComputer={teamComputer}
       />
     );
   }
@@ -412,6 +436,7 @@ function AddressedEpicTabMenuItems(
     <AddressedPinItems
       {...props}
       sessionHostId={sessionHostId}
+      teamComputer={false}
       reading={
         sessionHostId !== null &&
         windowHostId !== null &&
@@ -430,12 +455,15 @@ function PoolEpicTabMenuItems(
   },
 ): ReactNode {
   const reading = usePoolTaskPinReading(props.tab.epicId);
-  return <AddressedPinItems {...props} reading={reading} />;
+  return (
+    <AddressedPinItems {...props} teamComputer={false} reading={reading} />
+  );
 }
 
 function ComputerEpicTabMenuItems(
   props: AddressedEpicTabMenuProps & {
     readonly hostId: string;
+    readonly teamComputer: boolean;
   },
 ): ReactNode {
   const reading = useComputerTaskPinReading(
@@ -455,6 +483,7 @@ function ComputerEpicTabMenuItems(
 function AddressedPinItems(
   props: AddressedEpicTabMenuProps & {
     readonly reading: TaskPinnedState | null;
+    readonly teamComputer: boolean;
     readonly sessionHostId: string | null;
   },
 ): ReactNode {
@@ -549,34 +578,24 @@ export function TabContextMenuContent(
   const showOpenInNewWindow = tab.canOpenInNewWindow && !messageSent;
   let epicMenu: ReactNode = null;
   if (tab.kind === "epic") {
-    const epicMenuProps = {
+    const pinProps = {
       tab,
       canEditTitle,
       isTaskPinPending,
       preservedOrphan,
       taskListPin,
       onEditTitle,
+      existingReading: existingPinReading,
+      onSetAddressedTaskPinned,
     };
     epicMenu =
       readProcessHostRpcTierPlan().pool === null ? (
-        <EpicTabMenuItems
-          {...epicMenuProps}
-          taskPinnedState={existingPinReading}
-          fallbackHostId={null}
-          onSetTaskPinned={(pinned, reading) => {
-            if (reading !== null && onSetAddressedTaskPinned !== undefined) {
-              onSetAddressedTaskPinned(pinned, reading);
-            } else {
-              onSetTaskPinned(pinned);
-            }
-          }}
+        <WindowEpicTabMenuItems
+          {...pinProps}
+          onSetTaskPinned={onSetTaskPinned}
         />
       ) : (
-        <AddressedEpicTabMenuItems
-          {...epicMenuProps}
-          existingReading={existingPinReading}
-          onSetAddressedTaskPinned={onSetAddressedTaskPinned}
-        />
+        <AddressedEpicTabMenuItems {...pinProps} />
       );
   }
 
@@ -680,7 +699,7 @@ function CloseTabsAfterMenuItem(props: { readonly tab: HeaderTab }): ReactNode {
   const { tab } = props;
   const closeTabsAfter = useCloseTabsAfter();
   const placement = useTabStripPlacement();
-  const hasTabsAfter = tabsDrawnAfter(tab, readTabStripLayout()).length > 0;
+  const hasTabsAfter = useHasTabsAfter(tab);
   return (
     <ContextMenuItem
       disabled={!hasTabsAfter}

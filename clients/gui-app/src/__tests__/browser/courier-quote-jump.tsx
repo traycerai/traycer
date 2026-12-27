@@ -629,23 +629,21 @@ function ViewScope(props: {
   readonly messages: ReadonlyArray<ChatMessage>;
   readonly children: ReactNode;
 }): ReactNode {
-  if (!props.courierSkin) {
-    return (
-      <DetailedBotScope chatId={CHAT_ID}>{props.children}</DetailedBotScope>
-    );
-  }
   return (
-    <CourierConversationScope
-      taskId={EPIC_ID}
-      chatId={CHAT_ID}
-      sessionHostId={HOST_ID}
-      messageInput
-      loaded
-      messages={props.messages}
-      transcriptWindow={null}
-    >
-      {props.children}
-    </CourierConversationScope>
+    <DetailedBotScope chatId={CHAT_ID}>
+      <CourierConversationScope
+        enabled={props.courierSkin}
+        taskId={EPIC_ID}
+        chatId={CHAT_ID}
+        sessionHostId={HOST_ID}
+        messageInput
+        loaded
+        messages={props.messages}
+        transcriptWindow={null}
+      >
+        {props.children}
+      </CourierConversationScope>
+    </DetailedBotScope>
   );
 }
 
@@ -914,7 +912,6 @@ function Conversation(): ReactNode {
               <TileMinimapScope tileInstanceId={INSTANCE_ID}>
                 <ViewScope courierSkin={courierSkin} messages={messages}>
                   <ChatMessages
-                    key={courierSkin ? "courier" : "transcript"}
                     taskTitle={BOT_NAME}
                     taskId={CHAT_ID}
                     epicId={EPIC_ID}

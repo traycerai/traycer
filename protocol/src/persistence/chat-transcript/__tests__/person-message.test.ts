@@ -22,7 +22,7 @@ const send = {
 describe("personMessageOf", () => {
   it.each([
     [
-      "today's stamped harness block",
+      "a legacy stamped harness block",
       tool({
         toolName: "mcp__traycer_a2a__traycer_reply",
         agentMessageSend: send,
@@ -31,6 +31,7 @@ describe("personMessageOf", () => {
         text: "The saved message",
         quote: undefined,
         nextSteps: undefined,
+        reading: undefined,
         externalReply: undefined,
         reached: true,
       },
@@ -46,6 +47,7 @@ describe("personMessageOf", () => {
         text: "The saved message",
         quote: undefined,
         nextSteps: undefined,
+        reading: undefined,
         externalReply: undefined,
         reached: true,
       },
@@ -62,6 +64,7 @@ describe("personMessageOf", () => {
           senderUserId: "user-1",
         },
         nextSteps: ["Review the patch", "Send the result"],
+        reading: "must_read",
         externalReply: { sendId: "external-1", status: "posted" },
       }),
       {
@@ -72,6 +75,7 @@ describe("personMessageOf", () => {
           senderUserId: "user-1",
         },
         nextSteps: ["Review the patch", "Send the result"],
+        reading: "must_read",
         externalReply: { sendId: "external-1", status: "posted" },
         reached: true,
       },
@@ -83,6 +87,7 @@ describe("personMessageOf", () => {
         text: "The saved message",
         quote: undefined,
         nextSteps: undefined,
+        reading: undefined,
         externalReply: undefined,
         reached: false,
       },
@@ -94,17 +99,24 @@ describe("personMessageOf", () => {
         text: "The saved message",
         quote: undefined,
         nextSteps: undefined,
+        reading: undefined,
         externalReply: undefined,
         reached: false,
       },
     ],
     [
       "errored with null error",
-      tool({ agentMessageSend: send, status: "errored", error: null }),
+      tool({
+        agentMessageSend: send,
+        status: "errored",
+        error: null,
+        reading: "skippable",
+      }),
       {
         text: "The saved message",
         quote: undefined,
         nextSteps: undefined,
+        reading: undefined,
         externalReply: undefined,
         reached: false,
       },
@@ -116,6 +128,7 @@ describe("personMessageOf", () => {
         text: "The saved message",
         quote: undefined,
         nextSteps: undefined,
+        reading: undefined,
         externalReply: undefined,
         reached: false,
       },
@@ -133,6 +146,24 @@ describe("personMessageOf", () => {
     ["absent send stamp", { status: "completed", error: null }, null],
   ] as const)("reads %s", (_name, block, expected) => {
     expect(personMessageOf(block)).toEqual(expected);
+  });
+
+  it("keeps the person's message visible when its outside copy was refused", () => {
+    expect(
+      personMessageOf(
+        tool({
+          agentMessageSend: send,
+          reading: "skippable",
+          externalReply: { sendId: "external-1", status: "refused" },
+        }),
+      ),
+    ).toMatchObject({ reached: true, reading: undefined });
+  });
+
+  it("reads an unknown persisted mark as absent", () => {
+    expect(
+      personMessageOf(tool({ agentMessageSend: send, reading: "later" })),
+    ).toMatchObject({ reached: true, reading: undefined });
   });
 });
 

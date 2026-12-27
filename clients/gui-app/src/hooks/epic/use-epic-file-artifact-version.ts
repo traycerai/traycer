@@ -105,6 +105,8 @@ export function useEpicFileArtifactVersion(props: {
     selectedVersion,
     selectedVersionNumber: selectedVersion?.versionNumber ?? null,
     currentVersionNumber,
+    // A file pin is always picked from the list, so it names its version.
+    undecided: false,
     selectionAvailable: viewTabId !== null,
     selectVersion,
     availability,

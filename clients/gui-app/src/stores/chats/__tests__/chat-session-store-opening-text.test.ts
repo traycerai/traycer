@@ -33,6 +33,7 @@ import {
   userMessage,
 } from "./held-records-host-fixture";
 import { emitOpeningState, emitOpeningText } from "./opening-text-frames";
+import * as epicSessions from "@/lib/registries/epic-session-registry";
 import {
   indexOf,
   rangeOf,
@@ -90,7 +91,13 @@ const OWN_ROW = {
 };
 const TASK_CHATS = [
   OWN_ROW,
-  { ...OWN_ROW, chatId: "another", title: "Another bot" },
+  {
+    ...OWN_ROW,
+    chatId: "another",
+    title: "Another bot",
+    origin: "foreign" as const,
+    originHostId: "away",
+  },
 ];
 
 let harness: Harness;
@@ -153,12 +160,16 @@ beforeEach(() => {
   vi.useFakeTimers({
     toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
   });
+  vi.spyOn(epicSessions, "getEpicSessionHostId").mockReturnValue(
+    "host-viewport",
+  );
   harness = createHarness("detailed", true);
   stream = streamAt(harness.session, 0);
   connect(stream);
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   harness.handle.dispose();
   useInterviewDraftStore.setState({ draftsByAddress: {} });
   vi.useRealTimers();
@@ -172,6 +183,21 @@ function paint(): void {
 }
 
 describe("a chat's text ahead of its first snapshot", () => {
+  it("asks for and accepts early text only while this computer serves the task", () => {
+    const taskHost = vi.mocked(epicSessions.getEpicSessionHostId);
+
+    expect(stream.callbacks.openingTranscript?.wanted()).toBe(true);
+    taskHost.mockReturnValue("another-computer");
+    expect(stream.callbacks.openingTranscript?.wanted()).toBe(false);
+
+    emitOpeningText(stream.callbacks, firstSnapshot({}), TASK_CHATS);
+
+    expect(openingText()).toBeNull();
+    expect(session().openingTaskChats).toBeNull();
+    taskHost.mockReturnValue(null);
+    expect(stream.callbacks.openingTranscript?.wanted()).toBe(false);
+  });
+
   it("leaves a half-typed answer to an open question as it is, also after the yes", () => {
     halfAnswer("question-1");
     const asked = firstSnapshot({
@@ -462,6 +488,29 @@ describe("rows further up, before the first snapshot", () => {
   beforeEach(() => {
     emitOpeningText(stream.callbacks, YES, TASK_CHATS);
     stream.callbacks.onSkeletonChunk(indexOf(ADDRESS, ROWS));
+  });
+
+  it("reads held rows without a viewport and drops a released hold before the next read", () => {
+    const release = session().holdTranscriptOrdinal(4);
+    const cancel = session().holdTranscriptOrdinal(20);
+    const end = session().holdTranscriptOrdinal(30);
+    cancel();
+    expect(asked()).toEqual([[4, 4]]);
+    serve();
+    expect(asked()).toEqual([
+      [4, 4],
+      [30, 30],
+    ]);
+    serve();
+    expect(drawn()).toEqual(["message-4", "message-30", ...TEXT]);
+    release();
+    end();
+    stream.callbacks.onWindowedSnapshot(YES);
+    expect(session().messages.map((m) => m.messageId)).toEqual([
+      "message-4",
+      "message-30",
+      ...TEXT,
+    ]);
   });
 
   it("are read where the reader looks, one read at a time", () => {

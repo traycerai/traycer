@@ -1,3 +1,4 @@
+import { linearApp } from "@/components/task-bots/bot-channels/__tests__/linear-test-fixtures";
 import {
   afterEach,
   beforeEach,
@@ -32,6 +33,7 @@ import {
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import { onGitlab } from "@/components/task-bots/bot-channels/gitlab/__tests__/gitlab-test-support";
 import {
+  deferred,
   GITHUB_ROW,
   PUSH_WITH_MENTION_DESCRIPTOR,
   signIn,
@@ -53,6 +55,7 @@ import {
   IN_USE_REMOVE,
   mountBotTask,
   nameOnly,
+  linearChannelRule,
   ownJiraApp,
   removedItems,
   REVIEWER_ROWS,
@@ -694,35 +697,52 @@ describe("<ArchiveBotDialog /> the words of each removed item", () => {
     expect(removedRows("Triggers")).toEqual(["SentrySentry issues"]);
   });
 
-  it("draws a Linear name chosen for two places once, and removes both", async () => {
-    const places: ConnectorInUseItem[] = ["c1", "c2"].map((bindingId) => ({
-      botChatId: BOT_ID,
-      provider: "linear",
-      bindingId,
-      name: "Release helper",
-      kind: "channel",
+  it("can archive while the Linear app name loads and then lists its applied name", async () => {
+    const server = createRulesServer([linearChannelRule(BOT_ID)]);
+    const gate = deferred();
+    server.linearApp = gate.promise.then(() => ({
+      kind: "ok",
+      answer: { op: "linear-app.get", ...linearApp("Reviewer") },
     }));
-    const server = createRulesServer(places);
-    server.mentions = [
-      {
-        provider: "linear",
-        state: "everywhere",
-        scopes: [],
-        names: [
-          { installKey: "G1", scopeKey: null, mentionName: "release helper" },
-        ],
-      },
-    ];
     const { onArchived } = mountDialog(server, []);
-    await screen.findByText("@traycerai release helper");
-    expect(removedRows("Channels")).toEqual([
-      "Linear@traycerai release helper",
-    ]);
+    await waitFor(() => expect(server.count("linear-app.get")).toBe(1));
+    expect(removedRows("Channels")).toEqual(["Linear"]);
+    expect(confirmButton().disabled).toBe(false);
+    gate.resolve();
+    await waitFor(() =>
+      expect(removedRows("Channels")).toEqual(["LinearReviewer"]),
+    );
+    expect(server.count("mentions.list")).toBe(0);
     await confirm();
     await waitFor(() => expect(onArchived).toHaveBeenCalled());
     await waitFor(() =>
-      expect(server.removals()).toEqual([botWrite(BOT_ID, places)]),
+      expect(server.removals()).toEqual([botWrite(BOT_ID, server.rules)]),
     );
+  });
+
+  it("keeps Archive available if the Linear app cannot be read", async () => {
+    const server = createRulesServer([linearChannelRule(BOT_ID)]);
+    server.linearApp = Promise.resolve({ kind: "not_found" });
+    const { onArchived } = mountDialog(server, []);
+    await waitFor(() => expect(server.count("linear-app.get")).toBe(1));
+    expect(removedRows("Channels")).toEqual(["Linear"]);
+    expect(server.count("mentions.list")).toBe(0);
+    await confirm();
+    await waitFor(() => expect(onArchived).toHaveBeenCalled());
+  });
+
+  it("shows just Linear for an older shared channel without reading either name", async () => {
+    const server = createRulesServer([
+      {
+        ...linearChannelRule(BOT_ID),
+        bindingId: "22222222-2222-4222-8222-222222222222",
+      },
+    ]);
+    mountDialog(server, []);
+    await screen.findByRole("list", { name: "Channels" });
+    expect(removedRows("Channels")).toEqual(["Linear"]);
+    expect(server.count("linear-app.get")).toBe(0);
+    expect(server.count("mentions.list")).toBe(0);
   });
 
   it("puts a shared Slack handle under Channels and a webhook under Triggers", async () => {

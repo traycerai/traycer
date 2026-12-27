@@ -14,6 +14,8 @@ import {
   poolSource,
   teamPageSignedIn,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import { ENVIRONMENT_CLOUD_QUERY_SCOPE } from "@/hooks/environment/use-environment-cloud";
+import { hostQueryKeys } from "@/lib/query-keys";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import {
@@ -123,6 +125,34 @@ async function listening(
   return { links, view };
 }
 
+/** Wait for the first link to unmount before invalidating or opening it again. */
+async function openTeamLink(list: () => EnvironmentList) {
+  const opened = watchSettings();
+  const { links, view } = await listening(list);
+  const link = { environmentId: "env-team" };
+  const cache = view.queryClient.getQueryCache();
+  const queryKey = hostQueryKeys.methodScope(
+    ENVIRONMENT_CLOUD_QUERY_SCOPE,
+    "environment.list",
+  );
+  const active = () => cache.findAll({ queryKey, type: "active" });
+  const released = Promise.withResolvers<void>();
+  // The list can switch keys during sign-in. Only its release after Settings
+  // opens tells us the bridge has finished handling the link.
+  opened.mockImplementationOnce(() => {
+    expect(active()).toHaveLength(1);
+    const stop = cache.subscribe(({ type }) => {
+      if (type !== "observerRemoved" || active().length > 0) return;
+      stop();
+      released.resolve();
+    });
+  });
+  links.open(link);
+  await released.promise;
+  expect(opened).toHaveBeenCalledTimes(1);
+  return { links, link, opened, view };
+}
+
 afterEach(() => {
   cleanup();
   setSystemModalsAvailable(false);
@@ -171,12 +201,8 @@ describe("<WebhookLinkBridge />", () => {
   );
 
   it("stops reading the environments once it has opened Settings", async () => {
-    const opened = watchSettings();
     const read = vi.fn(() => LIST);
-    const { links, view } = await listening(read);
-
-    links.open({ environmentId: "env-team" });
-    await waitFor(() => expect(opened).toHaveBeenCalled());
+    const { view } = await openTeamLink(read);
     const reads = read.mock.calls.length;
 
     await act(() => view.queryClient.invalidateQueries());
@@ -185,12 +211,8 @@ describe("<WebhookLinkBridge />", () => {
   });
 
   it("opens Settings again for the same link a second time", async () => {
-    const opened = watchSettings();
-    const { links } = await listening(() => LIST);
-    const link = { environmentId: "env-team" };
+    const { links, link, opened } = await openTeamLink(() => LIST);
 
-    links.open(link);
-    await waitFor(() => expect(opened).toHaveBeenCalledTimes(1));
     links.open(link);
 
     await waitFor(() => expect(opened).toHaveBeenCalledTimes(2));

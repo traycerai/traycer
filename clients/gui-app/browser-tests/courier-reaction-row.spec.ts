@@ -459,7 +459,8 @@ test.describe("reaction row keyboard and dismissal", () => {
       { steps: 8 },
     );
     await expectActionsShown(targetCapsule);
-    await other.getByText("All green.").hover();
+    // The paragraph's center can fall on the timestamp. Aim at the words.
+    await other.getByText("All green.").hover({ position: { x: 8, y: 10 } });
     await expect(page.getByTestId("courier-reaction-row")).toBeVisible();
     await expect(otherCapsule).not.toHaveCSS("opacity", "1");
 

@@ -590,6 +590,7 @@ function createDirtyEpicHandle(
     ordinaryTeamCensusHostId: null,
     chatRecordListReaders: 0,
     chatRecordListFailed: false,
+    poolChatList: null,
     chatPublicationRedirectRevision: null,
     chatPublicationRedirectRevisionSupported: false,
     chatPublicationTargetCoverage: [],

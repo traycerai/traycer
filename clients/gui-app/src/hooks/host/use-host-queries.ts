@@ -64,6 +64,8 @@ export interface HostRequestSpec<
   readonly copyReadRetryId?: string;
   /** Guards the transport's dispatch and any resend after query preflight. */
   readonly dispatchSignal?: AbortSignal;
+  /** Optional caller deadline covering handshake and transport as well as the response. */
+  readonly budgetMs?: number;
 }
 
 export interface UseHostQueriesOptions<
@@ -353,7 +355,7 @@ export function hostQueryOptions<
   // `HostRpcError`, while coordinator control flow is cancellation.
   const fetcher = ({
     client: queryClient,
-    signal,
+    signal: querySignal,
   }: QueryFunctionContext): Promise<TData> =>
     withHostQueryErrorBoundary(request.method, async () => {
       // Refused here as dispatch would refuse it, so nothing is sent.
@@ -366,6 +368,13 @@ export function hostQueryOptions<
         );
       }
       args.preflight?.();
+      const signal =
+        request.budgetMs === undefined
+          ? querySignal
+          : AbortSignal.any([
+              querySignal,
+              AbortSignal.timeout(request.budgetMs),
+            ]);
       const requirement = args.requiredHostMethodVersion?.(request) ?? null;
       const responseTimeoutMs = args.responseTimeoutMs;
       const acceptModelCatalog = beginModelCatalogRead({

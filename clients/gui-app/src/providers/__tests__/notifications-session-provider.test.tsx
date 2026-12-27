@@ -386,8 +386,8 @@ vi.mock("@/hooks/host/use-host-client-for", () => ({
 }));
 
 vi.mock("@/hooks/host/use-host-directory-entry", () => ({
-  useHostDirectoryEntry: (hostId: string) => {
-    if (hostId.length === 0) return null;
+  useHostDirectoryEntry: (hostId: string | null) => {
+    if (hostId === null || hostId.length === 0) return null;
     return { ...mockLocalHostEntry, hostId };
   },
 }));

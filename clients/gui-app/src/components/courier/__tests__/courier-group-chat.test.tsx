@@ -1,7 +1,9 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   cleanup,
   fireEvent,
+  render,
   renderHook,
   screen,
   within,
@@ -17,6 +19,17 @@ import type {
   ExternalMessageEvent,
   ExternalMessagePlace,
 } from "@traycer/protocol/persistence/epic/outside-conversation";
+import { OutsideActivityView } from "@/components/courier/outside-activity-view";
+import { CourierSkinContext } from "@/components/courier/courier-skin-context";
+import { ActivityGroupOpenStoreProvider } from "@/stores/chats/activity-group-open-store";
+import { makeOutsideActivityTileRef } from "@/stores/epics/canvas/tile-schema/outside-activity-tile";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  asListed,
+  drawRun,
+  outsideRow,
+  priya,
+} from "./courier-outside-folds-support";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import {
   useChatMessageActions,
@@ -658,6 +671,76 @@ function displayColumnOf(id: string): HTMLElement {
   return column;
 }
 
+async function openOutsideMessages(): Promise<void> {
+  const line = within(screen.getByTestId("outside-fold")).getByRole("button");
+  if (line.getAttribute("aria-expanded") === "false") {
+    fireEvent.click(line);
+    await settle();
+  }
+  const cards = within(screen.getByTestId("outside-activity-cards"));
+  for (const button of cards.getAllByRole("button")) {
+    if (button.getAttribute("aria-expanded") !== "true")
+      fireEvent.click(button);
+  }
+  await settle();
+}
+
+it("shows the outside writer's face, name and place on the left in the activity tab", async () => {
+  const drawn = drawRun(
+    [outsideRow(priya("message", 1))],
+    { events: [], activeTurn: null },
+    [],
+    asListed,
+  );
+  const [line] = drawn.lines.values();
+  const node = makeOutsideActivityTileRef({
+    epicId: EPIC_ID,
+    chatId: BOT,
+    hostId: HOST,
+    ownerUserId: VIEWER_ID,
+    courier: true,
+    lineId: line.id,
+    day: line.day,
+    place: null,
+    name: line.name,
+    filter: "all",
+  });
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <TabHostProvider hostId={HOST}>
+        <TooltipProvider>
+          <CourierSkinContext value>
+            <ActivityGroupOpenStoreProvider store={null}>
+              <OutsideActivityView
+                node={node}
+                line={line}
+                onFilter={vi.fn()}
+                onDemand={vi.fn()}
+              />
+            </ActivityGroupOpenStoreProvider>
+          </CourierSkinContext>
+        </TooltipProvider>
+      </TabHostProvider>
+    </QueryClientProvider>,
+  );
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: /Priya Shah/ }));
+  await settle();
+  expect(screen.getByTestId("person-avatar").textContent).toBe("PS");
+  expect(
+    screen.getByText(
+      (_, element) =>
+        element?.hasAttribute("data-chat-find-unit") === true &&
+        element.textContent === "Priya Shah · #eng",
+    ),
+  ).toBeTruthy();
+  expect(
+    document
+      .querySelector("[data-user-message-display]")
+      ?.classList.contains("items-start"),
+  ).toBe(true);
+});
+
 describe("messages from outside, in a bot's thread", () => {
   it("gives a connection's note the bot's face", async () => {
     const id = connectionNoteId("install-1", "delivery-1");
@@ -689,6 +772,7 @@ describe("messages from outside, in a bot's thread", () => {
       ),
     );
     await settle();
+    await openOutsideMessages();
 
     const dan = within(rowOfMessage("Dan Kim"));
     expect(dan.getByTestId("person-avatar").textContent).toBe("DK");
@@ -713,6 +797,7 @@ describe("messages from outside, in a bot's thread", () => {
     );
     ownChatBy(VIEWER_ID);
     await settle();
+    await openOutsideMessages();
 
     for (const [id, initials] of [
       ["Dan Kim", "DK"],
@@ -745,6 +830,7 @@ describe("messages from outside, in a bot's thread", () => {
   it("starts the line naming a writer and their place on their side", async () => {
     mount(scene(null, rowsOf([sentFromOutside(VIEWER_ID, "Dan Kim", 1)])));
     await settle();
+    await openOutsideMessages();
 
     const head = within(rowOfMessage("Dan Kim")).getByText(
       (_, element) =>
@@ -757,6 +843,7 @@ describe("messages from outside, in a bot's thread", () => {
   it("starts a line saying what happened there on that side too", async () => {
     mount(scene(null, rowsOf([reactedOutside("Dan Kim", 1)])));
     await settle();
+    await openOutsideMessages();
 
     const words = within(rowOfMessage("Dan Kim")).getByText(/^reacted 👍/);
     expect(words.closest(".justify-end")).toBeNull();
@@ -771,6 +858,7 @@ describe("messages from outside, in a bot's thread", () => {
       ]),
     );
     await settle();
+    await openOutsideMessages();
 
     expect(rowOfMessage("Dan Kim").textContent).toContain("Dan Kim reacted 👍");
     expect(document.querySelector("[data-courier-author]")).toBeNull();
@@ -791,6 +879,7 @@ describe("messages from outside, in a bot's thread", () => {
       ]),
     );
     await settle();
+    await openOutsideMessages();
 
     expect(rowOfMessage("brought").textContent).toContain(
       batch === null ? "TypeError in checkout" : "2 issues",
@@ -821,6 +910,7 @@ describe("messages from outside, in a bot's thread", () => {
       ]),
     );
     await settle();
+    await openOutsideMessages();
 
     expect(rowOfMessage("older-event").textContent).toContain("Sentry · Event");
     expect(document.querySelector("[data-courier-author]")).toBeNull();
@@ -835,6 +925,7 @@ describe("messages from outside, in a bot's thread", () => {
       const rows = rowsOf([sentToWebhook(ownerUserId, 1)]);
       mount(scene(null, rows));
       await settle();
+      await openOutsideMessages();
 
       expect(rowOfMessage("request").textContent).toContain("Disk is full");
       expect(document.querySelector("[data-courier-author]")).toBeNull();
@@ -929,6 +1020,8 @@ describe.each([
       }));
     });
     await settle();
+    if (record.chatKind === "agent") await openOutsideMessages();
+    else expect(screen.queryByTestId("outside-fold")).toBeNull();
     return mounted;
   }
 
@@ -1033,6 +1126,7 @@ describe.each([
     ]);
     mounted.update({ courierSkin: true });
     await settle();
+    await openOutsideMessages();
 
     expect(
       within(rowOfMessage("Dan Kim")).getAllByTestId("person-avatar"),
@@ -1058,6 +1152,7 @@ describe("messages from outside, read by somebody other than the bot's owner", (
     );
     ownChatBy(OWNER.userId);
     await settle();
+    await openOutsideMessages();
   }
 
   it("shows a webhook's request with no name and no picture beside what the owner wrote", async () => {

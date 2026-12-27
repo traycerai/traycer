@@ -48,6 +48,7 @@ import {
 } from "@/components/epic-canvas/dnd/dnd";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import { queryKeys } from "@/lib/query-keys";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { stubHostQueryResult } from "@/lib/host/test-support/stub-host-query-result";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
@@ -74,6 +75,7 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import type { EpicRouteFocus } from "@/lib/tab-navigation/intents";
+import { TraycerEpicReference } from "@/markdown/components/traycer-epic-reference";
 import { MarkdownLinkContext } from "@/markdown/links/markdown-link-context";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
@@ -1162,6 +1164,51 @@ describe("a mention chosen during a markdown file lookup", () => {
       ]);
     },
   );
+});
+
+describe.each(RENDERERS)("a task mention's icon, %s", (_name, draw) => {
+  it.each([
+    ["a factory", { [OTHER_TASK]: { kind: "factory" } }, "lucide-factory"],
+    ["no kind", {}, "lucide-layers"],
+  ] as const)("is drawn for %s", (_case, taskKindByTaskId, icon) => {
+    const params = { taskIds: [OTHER_TASK] };
+    queryClient.setQueryData(
+      queryKeys.hostEpicTaskContexts(HOST_A, "user-1", params.taskIds),
+      {
+        ...lookupAnswer({ [OTHER_TASK]: OTHER_TITLE }, params),
+        taskKindByTaskId,
+      },
+    );
+    drawn(draw, { contextType: "epic", epicId: OTHER_TASK, label: "A" }, true);
+
+    const svgs = chip().querySelectorAll("svg");
+    expect(Array.from(svgs, (svg) => svg.getAttribute("class"))).toEqual([
+      expect.stringContaining(icon),
+    ]);
+  });
+});
+
+it("renders the factory icon in an epic reference", () => {
+  const params = { taskIds: [OTHER_TASK] };
+  queryClient.setQueryData(
+    queryKeys.hostEpicTaskContexts(HOST_A, "user-1", params.taskIds),
+    {
+      ...lookupAnswer({ [OTHER_TASK]: OTHER_TITLE }, params),
+      taskKindByTaskId: { [OTHER_TASK]: { kind: "factory" } },
+    },
+  );
+  render(
+    <Surroundings links={false}>
+      <TraycerEpicReference data-epic-id={OTHER_TASK}>
+        Factory
+      </TraycerEpicReference>
+    </Surroundings>,
+  );
+  expect(
+    screen
+      .getByRole("button", { name: "Factory" })
+      .querySelector("svg.lucide-factory"),
+  ).not.toBeNull();
 });
 
 /** Points at the chip and drags it away, as a mouse does. */
