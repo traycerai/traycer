@@ -10,10 +10,7 @@ import {
 } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, Sparkles, XIcon } from "lucide-react";
-import {
-  SKILL_ENTRY_FILE,
-  parseSkillMarkdown,
-} from "@/components/settings/panels/provider-skill-markdown";
+import { parseSkillMarkdown } from "@/components/settings/panels/provider-skill-markdown";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
@@ -27,10 +24,6 @@ import { keepNoticesAbove } from "@/components/ui/notice-clearance";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useSkillAgentReview } from "@/hooks/skill-store/use-skill-agent-review";
-import {
-  useSkillFileTextQuery,
-  useSkillVersionQuery,
-} from "@/hooks/skill-store/use-skill-store-reads";
 import {
   useSkillWriteOnItsWay,
   type SkillSettlement,
@@ -89,6 +82,7 @@ import { unavailableAria } from "./unavailable-aria";
 import { useFocusAfterClose } from "./use-focus-after-close";
 import { useReportSettled } from "./use-report-settled";
 import { useReviewDecision } from "./use-review-decision";
+import { useWholeSkill } from "./use-whole-skill";
 
 /**
  * Closes the review for the chat its request was written into. Closing it any
@@ -1063,31 +1057,20 @@ function useNewSkillReview(input: {
     readonly version: string;
     readonly appliesTo: AppliesTo;
   } | null>(null);
-  const version = useSkillVersionQuery(
+  const { version, entryText, loading, shown } = useWholeSkill(
     environmentId,
     skill.skillId,
     change.version,
   );
   const { data } = version;
-  const entry =
-    data?.files.find((file) => file.path === SKILL_ENTRY_FILE) ?? null;
-  const entryText = useSkillFileTextQuery(
-    environmentId,
-    skill.skillId,
-    entry === null ? null : { version: change.version, sha256: entry.sha256 },
-  );
   const picked = chosen?.version === change.version ? chosen.appliesTo : null;
   return {
     version,
-    loading:
-      version.isPending ||
-      (version.isSuccess && entry !== null && entryText.isPending),
-    // A failed re-read keeps the data read before it, but the files tab shows
-    // the failure in its place. Every version holds a SKILL.md.
-    shown: version.isSuccess && entryText.isSuccess,
+    loading,
+    shown,
     description:
-      typeof entryText.data === "string"
-        ? parseSkillMarkdown(entryText.data).description
+      typeof entryText === "string"
+        ? parseSkillMarkdown(entryText).description
         : null,
     appliesTo: picked ?? askedPlaces(data),
     onAppliesTo: (appliesTo) =>
@@ -1249,10 +1232,12 @@ function ReviewerFooter(props: {
   const { replacedBy } = props;
   const approve = props.change.gone ? "Delete it" : "Approve";
   const approveLabel = replacedBy === null ? approve : "Take theirs";
+  const asked = [{ skill: props.skill, changes: [props.change] }] as const;
   const singleReviewPrompt = reviewSelectedWaitingPrompt(
     props.environmentName,
-    [{ skill: props.skill, changes: [props.change] }],
+    asked,
   );
+  const attached = skillsToReview(props.environmentName, asked);
 
   return (
     <DecisionFooter failure={failure}>
@@ -1260,7 +1245,7 @@ function ReviewerFooter(props: {
         <AgentReviewAction
           label="Review with an agent"
           request={singleReviewPrompt}
-          attached={null}
+          attached={attached}
           variant="muted"
           quiet
           disabled={writing}
@@ -1284,9 +1269,7 @@ function ReviewerFooter(props: {
         <AgentReviewAction
           label="Merge with an agent"
           request={mergeRequest(props.change.name, replacedBy)}
-          attached={skillsToReview(props.environmentName, [
-            { skill: props.skill, changes: [props.change] },
-          ])}
+          attached={attached}
           variant="outline"
           quiet={false}
           disabled={unavailable}
@@ -1324,8 +1307,8 @@ function mergeRequest(name: string, publisher: string): string {
 function AgentReviewAction(props: {
   readonly label: string;
   readonly request: string;
-  /** The skill as a card over the request, which says whose it is; null where the request is enough. */
-  readonly attached: SkillReview | null;
+  /** The skill as a card over the request, which says whose it is. */
+  readonly attached: SkillReview;
   readonly variant: "outline" | "muted";
   readonly quiet: boolean;
   readonly disabled: boolean;

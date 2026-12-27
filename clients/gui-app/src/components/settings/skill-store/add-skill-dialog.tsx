@@ -55,7 +55,6 @@ import {
   type SkillFolderFile,
 } from "@/lib/skill-store/skill-drop";
 import {
-  skillName,
   type NewSkillsMode,
   type SkillList,
   type SkillMode,
@@ -65,10 +64,7 @@ import {
   type SkillRepositoryScanAnswer,
 } from "@/lib/skill-store/skill-store-answers";
 import { SkillRepositoryUnreadableError } from "@/lib/skill-store/skill-store-call";
-import {
-  NAME_ALREADY_HERE,
-  type BotPlace,
-} from "@/lib/skill-store/skill-store-words";
+import { type BotPlace } from "@/lib/skill-store/skill-store-words";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { cn } from "@/lib/utils";
 import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
@@ -86,7 +82,7 @@ import {
   type AddRefusal,
 } from "./found-repository-form";
 import {
-  NAME_IS_TRAYCERS,
+  whyNameRefused,
   notASkillLine,
   skillModeOptions,
 } from "./skill-dialog-words";
@@ -525,14 +521,6 @@ function settingsOf(
       newSkillsMode: "self_evolving",
     }
   );
-}
-
-/** Why a skill cannot be added under `name`; null when it can. `list` is null until read. */
-function whyNameRefused(name: string, list: SkillList | null): string | null {
-  if (name.startsWith("traycer-")) return NAME_IS_TRAYCERS;
-  return list?.skills.some((skill) => skillName(skill) === name) === true
-    ? NAME_ALREADY_HERE
-    : null;
 }
 
 function DropArea(props: {

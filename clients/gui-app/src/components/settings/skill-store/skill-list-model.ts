@@ -335,14 +335,12 @@ export interface WaitingRow {
   readonly descriptionLine: string;
   /** Where the skill or waiting change applies here, for the reach chip. */
   readonly places: readonly ListPlace[];
-  /** Earliest waiting timestamp across `changes`, used for longest-waiting-first order. */
-  readonly oldestAt: number;
-  /** Newest waiting timestamp across `changes`, shown as the row's age. */
+  /** Newest waiting timestamp across `changes`: the row's age, and its place. */
   readonly latestAt: number;
 }
 
 /**
- * Needs approval, one row per skill, longest waiting first: every skill of the
+ * Needs approval, one row per skill, the newest change first: every skill of the
  * environment with a change waiting, also a new one and a removed one whose
  * restore waits. A team's skill in Personal is that team's to decide.
  */
@@ -365,7 +363,6 @@ export function waitingRows(
             waitingRowPlaces(skill, changes),
             environmentOwner(environment),
           ),
-          oldestAt: Math.min(...changes.map((change) => change.at)),
           latestAt: first.at,
         },
       ];
@@ -406,14 +403,14 @@ function waitingRowPlaces(
 }
 
 /**
- * Needs approval's order: the longest waiting skill first, tie-broken by skill
- * id, so each skill has one place a review steps from, also once it leaves.
+ * Needs approval's order: the skill with the newest change first, tie-broken by
+ * skill id, so each has one place a review steps from, also once it leaves.
  */
 export function waitingRowOrder(
-  a: Pick<WaitingRow, "skill" | "oldestAt">,
-  b: Pick<WaitingRow, "skill" | "oldestAt">,
+  a: Pick<WaitingRow, "skill" | "latestAt">,
+  b: Pick<WaitingRow, "skill" | "latestAt">,
 ): number {
-  if (a.oldestAt !== b.oldestAt) return a.oldestAt - b.oldestAt;
+  if (a.latestAt !== b.latestAt) return b.latestAt - a.latestAt;
   if (a.skill.skillId !== b.skill.skillId)
     return a.skill.skillId < b.skill.skillId ? -1 : 1;
   return 0;

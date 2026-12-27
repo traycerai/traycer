@@ -118,7 +118,7 @@ export interface ReviewSteps {
 /** A review's place in Needs approval's skill-row order. */
 export interface ReviewPosition {
   readonly skill: ListedSkill;
-  readonly oldestAt: number;
+  readonly latestAt: number;
 }
 
 /** Builds a {@link ReviewPosition} from the skill's waiting changes, falling back to `fallbackAt` if already settled. */
@@ -126,11 +126,11 @@ export function reviewPositionOf(
   skill: ListedSkill,
   fallbackAt: number,
 ): ReviewPosition {
-  const oldestAt =
+  const latestAt =
     skill.waiting.length === 0
       ? fallbackAt
-      : Math.min(...skill.waiting.map((change) => change.at));
-  return { skill, oldestAt };
+      : Math.max(...skill.waiting.map((change) => change.at));
+  return { skill, latestAt };
 }
 
 /**
@@ -148,7 +148,7 @@ export function reviewSteps(
     (row) => row.skill.skillId === review.skill.skillId,
   );
   const place =
-    current === undefined ? review : { ...review, oldestAt: current.oldestAt };
+    current === undefined ? review : { ...review, latestAt: current.latestAt };
   const inOrder =
     through === null
       ? rows

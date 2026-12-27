@@ -9,17 +9,12 @@ import { cn } from "@/lib/utils";
 import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
 import { RowsNearScreen } from "./rows-near-screen";
 import type { ListRow } from "./skill-list-model";
-import type {
-  ChangeSkillListView,
-  SkillListView,
-  ValueColumn,
-} from "./skill-list-view";
+import type { ChangeSkillListView, SkillListView } from "./skill-list-view";
 import { SkillSelectionActions } from "./skill-selection-actions";
 import {
   COLUMN_NAMES,
   SORT_WORDS,
   groupedRows,
-  isFolded,
   openingSort,
   secondColumn,
   sortedRows,
@@ -39,7 +34,7 @@ import { SkillWaitingDot } from "./skill-waiting-dot";
 import { sortAfterPress } from "./table-sort";
 import { TableSortHead } from "./table-sort-head";
 import { NothingMatches } from "./table-tools";
-import { withFold } from "./table-values";
+import { isFolded, withFold, type Folding } from "./table-values";
 import { useSkillTicks } from "./use-skill-ticks";
 
 const COLUMNS: TableColumns = {
@@ -80,7 +75,7 @@ export function SkillTable(props: {
   const groups =
     groupBy === null
       ? null
-      : listedGroups(groupedRows(table, rows, groupBy, ticks), groupBy, view);
+      : listedGroups(groupedRows(table, rows, groupBy, ticks), view.folding);
   const change = useSkillBulkChange(environment.environmentId);
   const under = (some: readonly ListedGroup[]) =>
     new Set(some.flatMap(({ group }) => group.rows));
@@ -217,12 +212,12 @@ interface ListedGroup {
 
 function listedGroups(
   groups: readonly RowGroup[],
-  column: ValueColumn,
-  view: SkillListView,
+  folding: Folding,
 ): readonly ListedGroup[] {
   let rowIndex = FIRST_INDEX;
   return groups.map((group) => {
-    const listed = { group, folded: isFolded(group, column, view), rowIndex };
+    const folded = isFolded(folding, group.value.key);
+    const listed = { group, folded, rowIndex };
     rowIndex = lastIndexOf(listed) + 1;
     return listed;
   });

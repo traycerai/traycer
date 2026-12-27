@@ -23,7 +23,6 @@ import {
   fromValue,
   groupedRows,
   filterColumns,
-  isFolded,
   matchingRows,
   openingSort,
   placeValue,
@@ -34,13 +33,9 @@ import {
 } from "../skill-table-model";
 import { sortAfterPress } from "../table-sort";
 import {
-  ALL_FOLDED,
-  ALL_OPEN,
-  AS_GROUPED,
   tickState,
   tickedValues,
   withToggled,
-  type Folding,
   type TableValue,
 } from "../table-values";
 import {
@@ -215,9 +210,17 @@ describe("ticking", () => {
       "release-bot-steps",
       "release-own",
     ]);
-    expect(tickedNames(table.values.who, oneBotOff)).toEqual([
-      "Release 2.1",
-      "Release bot",
+    // One chip, which says what is missing from the task and takes off the rest of it.
+    const [rest, ...others] = tickedValues(table.values.who, oneBotOff);
+    expect(others).toEqual([]);
+    expect(rest.label).toBe("Release 2.1 without Docs bot");
+    expect(withToggled(rest, oneBotOff).size).toBe(0);
+    const bothOff = withToggled(
+      valueOf(table, "who", "Release bot"),
+      oneBotOff,
+    );
+    expect(tickedNames(table.values.who, bothOff)).toEqual([
+      "Release 2.1 without 2 bots",
     ]);
     expect(tickState(release, withToggled(release, oneBotOff))).toBe(true);
     expect(withToggled(release, whole).size).toBe(0);
@@ -615,37 +618,6 @@ describe("headings", () => {
       ]),
     ).toEqual([["acme/skills", "Followed"]]);
   });
-
-  it("starts a repository's heading folded unless it is ticked, and keeps what Fold all, Open all or a press set", () => {
-    const table = bySourceWorld();
-    const groups = groupedRows(table, table.rows, "source", NO_TICKS);
-    const folded = (folding: Folding, ticks: SkillTicks) =>
-      groups
-        .filter((group) => isFolded(group, "source", { folding, ticks }))
-        .map((group) => group.value.label);
-
-    expect(folded(AS_GROUPED, NO_TICKS)).toEqual([
-      "acme/skills",
-      "zeta/skills",
-    ]);
-    expect(
-      folded(AS_GROUPED, {
-        ...NO_TICKS,
-        source: ticking(table, "source", "acme/skills"),
-      }),
-    ).toEqual(["zeta/skills"]);
-    expect(folded(ALL_OPEN, NO_TICKS)).toEqual([]);
-    expect(folded(ALL_FOLDED, NO_TICKS)).toHaveLength(groups.length);
-    const onePressed: Folding = {
-      every: "folded",
-      pressed: new Map([[valueOf(table, "source", "zeta/skills").key, "open"]]),
-    };
-    expect(folded(onePressed, NO_TICKS)).toEqual([
-      "Made here",
-      "acme/skills",
-      "Traycer built-in",
-    ]);
-  });
 });
 
 describe("Personal", () => {
@@ -915,27 +887,5 @@ describe("one bot's table", () => {
     ]);
     const byName = press(OPENING_BOT_VIEW.sort, "name");
     expect(press(press(byName, "name"), "name")).toEqual(NEAREST_FIRST);
-  });
-
-  it("starts the environment's and everyone's headings folded, unless ticked, and its own and its task's open", () => {
-    const table = botTable(levels(), []);
-    const groups = groupedRows(table, table.rows, "from", NO_TICKS);
-    const folded = (ticks: SkillTicks) =>
-      groups
-        .filter((group) =>
-          isFolded(group, "from", { folding: AS_GROUPED, ticks }),
-        )
-        .map((group) => group.value.label);
-
-    expect(folded(NO_TICKS)).toEqual([
-      "traycerai",
-      "traycerai and everyone's Personal",
-    ]);
-    expect(
-      folded({
-        ...NO_TICKS,
-        from: ticking(table, "from", "traycerai and everyone's Personal"),
-      }),
-    ).toEqual(["traycerai"]);
   });
 });

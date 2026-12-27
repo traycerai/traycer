@@ -94,7 +94,12 @@ function FileEditor(props: {
   const { path, draft, editing } = props;
   const { unsavable, saving } = editing;
   const others = editing.drafts.size - 1;
-  const overtakenId = useId();
+  const lineId = useId();
+  const line =
+    unsavable ??
+    (editing.overtaken
+      ? "This skill was edited meanwhile. Saving replaces that."
+      : null);
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
       <div className="flex flex-wrap items-center gap-1.5">
@@ -131,18 +136,18 @@ function FileEditor(props: {
           </Button>
         </TooltipWrapper>
       </div>
-      {editing.overtaken ? (
+      {line === null ? null : (
         <p
-          id={overtakenId}
+          id={lineId}
           role="status"
           className="text-ui-xs text-warning-foreground"
         >
-          This skill was edited meanwhile. Saving replaces that.
+          {line}
         </p>
-      ) : null}
+      )}
       <Textarea
         aria-label={`Text of ${path}`}
-        aria-describedby={editing.overtaken ? overtakenId : undefined}
+        aria-describedby={line === null ? undefined : lineId}
         size="code"
         font="mono"
         readOnly={saving}

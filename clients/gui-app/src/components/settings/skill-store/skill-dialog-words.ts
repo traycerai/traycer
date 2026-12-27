@@ -1,6 +1,7 @@
 import {
   isNewSkill,
   isRestore,
+  skillName,
   skillSettingOf,
   type ListedSkill,
   type ListedSkillSource,
@@ -19,6 +20,7 @@ import {
   authorNames,
   DECIDE_FIRST,
   formatNaturalList,
+  NAME_ALREADY_HERE,
   needsApproval,
   ownerEnvironmentName,
   whereShown,
@@ -89,8 +91,19 @@ export function notASkillLine(label: string): string {
 }
 
 /** Beside the name Add skill read, for a name only Traycer's skills may have. */
-export const NAME_IS_TRAYCERS =
+const NAME_IS_TRAYCERS =
   "Names that start with traycer- are Traycer's. Rename it in the file.";
+
+/** Why a skill cannot have `name` beside those of `list`, null until read; null when it can. */
+export function whyNameRefused(
+  name: string,
+  list: { readonly skills: readonly ListedSkill[] } | null,
+): string | null {
+  if (name.startsWith("traycer-")) return NAME_IS_TRAYCERS;
+  return list?.skills.some((skill) => skillName(skill) === name) === true
+    ? NAME_ALREADY_HERE
+    : null;
+}
 
 /** The tooltip on what a member sees and only an admin changes. */
 export const LOCK_TOOLTIP_MEMBER = "Only admins change this.";

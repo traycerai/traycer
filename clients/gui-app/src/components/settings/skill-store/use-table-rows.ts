@@ -1,7 +1,9 @@
 import { useRef, useState, type RefObject } from "react";
 import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import {
-  AS_GROUPED,
+  ALL_OPEN,
+  foldingOnSearch,
+  isFolded,
   plainValue,
   withFold,
   type ColumnValue,
@@ -81,7 +83,7 @@ export function useTableRows<Row>(input: {
     search: "",
     ticks: NOTHING_TICKED,
     groupBy: input.opensGroupedBy,
-    folding: AS_GROUPED,
+    folding: ALL_OPEN,
   });
   const rows =
     typeof input.rows === "function" ? input.rows(view.groupBy) : input.rows;
@@ -123,7 +125,12 @@ export function useTableRows<Row>(input: {
   const lastGroup = groups?.at(-1);
   return {
     search: view.search,
-    onSearch: (search) => setView((set) => ({ ...set, search })),
+    onSearch: (search) =>
+      setView((set) => ({
+        ...set,
+        search,
+        folding: foldingOnSearch(set.folding, search),
+      })),
     filters: columns.map(({ column, values, ticked }) => ({
       id: column.id,
       label: column.label,
@@ -143,7 +150,7 @@ export function useTableRows<Row>(input: {
     groupings,
     groupBy: grouping?.id ?? null,
     onGroupBy: (groupBy) =>
-      setView((set) => ({ ...set, groupBy, folding: AS_GROUPED })),
+      setView((set) => ({ ...set, groupBy, folding: ALL_OPEN })),
     onFold: (folding) => setView((set) => ({ ...set, folding })),
     onToggleGroup: ({ value, folded }) =>
       setView((set) => ({
@@ -211,7 +218,7 @@ function groupsUnder<Row>(
     const group = {
       value,
       rows: rows.filter((row) => hasValue(column, row, value.key)),
-      folded: (folding.pressed.get(value.key) ?? folding.every) === "folded",
+      folded: isFolded(folding, value.key),
       rowIndex,
     };
     rowIndex = lastIndexOf(group) + 1;

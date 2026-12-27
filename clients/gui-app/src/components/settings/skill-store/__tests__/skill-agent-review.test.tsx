@@ -812,7 +812,7 @@ describe("Review with an agent and Merge with an agent", () => {
     expectFolderlessDraft(
       "personal-active",
       "Go through these skill changes in Acme with me: triage (change). Tell me what each one would change and what you would do with it. Wait for my go-ahead before you approve or decline any of them.",
-      null,
+      attachment("Skills to review in Acme: triage (change).", [TRIAGE]),
     );
   });
 

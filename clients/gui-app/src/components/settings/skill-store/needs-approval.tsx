@@ -74,10 +74,10 @@ const COLUMNS: TableColumns = {
   count: 6,
 };
 
-/** "waiting", the longest waiting first, is how the table opens and a review steps through it. */
-type WaitingSort = "waiting" | "name" | "what" | "from" | "who" | "when";
-const LONGEST_WAITING: TableSort<WaitingSort> = {
-  column: "waiting",
+type WaitingSort = "name" | "what" | "from" | "who" | "when";
+/** How the table opens and a review steps through it, which is how its rows come. */
+const NEWEST_FIRST: TableSort<WaitingSort> = {
+  column: "when",
   reversed: false,
 };
 
@@ -93,7 +93,7 @@ export function NeedsApproval(props: {
   readonly newSkillsMode: NewSkillsMode;
   readonly newSkillsIn: SkillList["newSkillsIn"];
   readonly onSources: () => void;
-  /** `through`: the skills as the table shows them, by their ids; null where that is all of them, the longest waiting first. */
+  /** `through`: the skills as the table shows them, by their ids; null where that is all of them, the newest first. */
   readonly onOpenReview: (
     row: WaitingRow,
     through: readonly string[] | null,
@@ -194,10 +194,8 @@ function sortedWaiting(
   rows: readonly WaitingRow[],
   { column, reversed }: TableSort<WaitingSort>,
 ): readonly WaitingRow[] {
-  if (column === "waiting") return rows;
+  if (column === "when") return reversed ? rows.toReversed() : rows;
   const direction = reversed ? -1 : 1;
-  if (column === "when")
-    return [...rows].sort((a, b) => direction * (b.latestAt - a.latestAt));
   const word = (row: WaitingRow): string => {
     switch (column) {
       case "name":
@@ -241,7 +239,7 @@ function WaitingTable(props: {
   ) => void;
 }): ReactNode {
   const { environment, rows } = props;
-  const [sort, setSort] = useState(LONGEST_WAITING);
+  const [sort, setSort] = useState(NEWEST_FIRST);
   const columns = columnsIn(environment);
   const table = useTableRows({
     rows: sortedWaiting(environment, rows, sort),
@@ -284,10 +282,7 @@ function WaitingTable(props: {
       busy={busy}
     />
   );
-  const head = (
-    column: Exclude<WaitingSort, "waiting">,
-    label: string,
-  ): ReactNode => (
+  const head = (column: WaitingSort, label: string): ReactNode => (
     <TableSortHead
       column={column}
       label={label}
@@ -297,7 +292,7 @@ function WaitingTable(props: {
       align={column === "when" ? "end" : "start"}
       className=""
       onSort={(pressed) =>
-        setSort((set) => sortAfterPress(set, pressed, LONGEST_WAITING))
+        setSort((set) => sortAfterPress(set, pressed, NEWEST_FIRST))
       }
     />
   );

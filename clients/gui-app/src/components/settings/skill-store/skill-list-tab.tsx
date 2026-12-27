@@ -39,7 +39,7 @@ import { TableFilter, TableFilterChips } from "./table-filter";
 import { TableChoice } from "./table-choice";
 import { TableGroupBy } from "./table-group-by";
 import { TableSearch, TableTally, TableToolbar } from "./table-tools";
-import { AS_GROUPED } from "./table-values";
+import { ALL_OPEN, foldingOnSearch } from "./table-values";
 import { useHeldRows } from "./use-held-rows";
 
 /** A bot whose table shows. */
@@ -180,14 +180,20 @@ function SkillList(
           field={searchField}
           label="Search skills"
           value={view.search}
-          onChange={(search) => onView((set) => ({ ...set, search }))}
+          onChange={(search) =>
+            onView((set) => ({
+              ...set,
+              search,
+              folding: foldingOnSearch(set.folding, search),
+            }))
+          }
         />
         <TableFilter columns={filters} />
         <TableGroupBy
           columns={filters.map(({ id, label }) => ({ id, label }))}
           groupBy={view.groupBy}
           onGroupBy={(groupBy) =>
-            onView((set) => ({ ...set, groupBy, folding: AS_GROUPED }))
+            onView((set) => ({ ...set, groupBy, folding: ALL_OPEN }))
           }
           onFold={(folding) => onView((set) => ({ ...set, folding }))}
         />
