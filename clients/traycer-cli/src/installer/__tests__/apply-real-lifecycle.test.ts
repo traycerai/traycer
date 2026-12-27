@@ -96,6 +96,12 @@ vi.mock("../../host/busy-check", () => ({
   },
 }));
 
+// The host is stopped. Keep runHostUpdate's activation check off the real pid.json.
+vi.mock("../../host/pid-metadata", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../host/pid-metadata")>()),
+  readHostPidMetadata: async () => null,
+}));
+
 // The one function that would refuse a test-authored capability. Everything
 // else in the contender module stays real - see `apply.test.ts` for the same
 // narrow stub and why the capability itself cannot be forged.
