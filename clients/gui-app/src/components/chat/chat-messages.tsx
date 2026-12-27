@@ -103,6 +103,7 @@ import {
 } from "@/stores/chats/transcript-list-rows";
 import { TRANSCRIPT_RANGE_MAX_BYTES } from "@traycer/protocol/persistence/chat-transcript/read-range";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
+import { PLACEHOLDER_MIN_HEIGHT_PX } from "./chat-transcript-placeholder-height";
 import {
   createChatTranscriptRowHeightMemory,
   type ChatTranscriptRowHeightMemory,
@@ -119,6 +120,8 @@ import {
 } from "@/stores/chats/transcript-window";
 import {
   constrainTranscriptRowSliceForPinnedRows,
+  fillFoldedSlice,
+  foldedSliceEdges,
   hasPinnedRowInTranscriptRowSlice,
   planTranscriptRowSlice,
   resolveTranscriptRowSlice,
@@ -4133,15 +4136,52 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const resolvedRowSlice = useMemo(() => {
     // A live list with saved lines still needs the browser height cap.
     // Only a saved viewport has already been cut to size.
-    if (!heldScreen?.viewportOnly)
-      return resolveTranscriptRowSlice(chatRows, rowSlice);
+    if (!heldScreen?.viewportOnly) {
+      if (!activityLines.size || (!rowSlice.first && !rowSlice.last))
+        return resolveTranscriptRowSlice(chatRows, rowSlice);
+      const edges = foldedSliceEdges(
+        chatRows,
+        rowSlice,
+        rowSkeleton,
+        activityTargets,
+      );
+      const resolved = resolveTranscriptRowSlice(chatRows, edges);
+      if (resolved.touchesHead && resolved.touchesTail) return resolved;
+      const budget = transcriptRowSliceBudget(
+        heightCapOverride ?? elementHeightCap(),
+      );
+      if (!budget) return resolved;
+      return fillFoldedSlice({
+        rows: chatRows,
+        resolved,
+        budget,
+        minimumRows: Math.ceil(
+          (2 * window.innerHeight) / PLACEHOLDER_MIN_HEIGHT_PX,
+        ),
+        heightOf: (i) =>
+          estimatedTranscriptRowHeight(
+            chatRows[i],
+            rowSkeleton,
+            rowHeightMemory,
+          ),
+      });
+    }
     return {
       start: 0,
       end: chatRows.length,
       touchesHead: heldScreen.atStart,
       touchesTail: heldScreen.atEnd,
     };
-  }, [chatRows, rowSlice, heldScreen]);
+  }, [
+    chatRows,
+    rowSlice,
+    heldScreen,
+    activityLines.size,
+    activityTargets,
+    heightCapOverride,
+    rowSkeleton,
+    rowHeightMemory,
+  ]);
   // The rows the list renders. Every list index below is an index into this.
   const listRows = useMemo(
     () => transcriptRowSliceRows(chatRows, resolvedRowSlice),

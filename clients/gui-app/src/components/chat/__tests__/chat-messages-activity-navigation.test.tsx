@@ -21,6 +21,9 @@ import {
   advanceLegendListFrames,
   advanceLegendListTime,
   setLegendListMessageRowHeightOverrides,
+  setLegendListViewportSize,
+  setLegendListScrollContainerScrollHeightOverride,
+  ITEM_HEIGHT_PX,
 } from "./legend-list-test-environment";
 import {
   activityArrival,
@@ -73,6 +76,98 @@ describe("revealing activity inside the chat", () => {
 
   const beforeActivity = Array.from({ length: 22 }, (_, index) =>
     userRow(index, "Before", index),
+  );
+
+  it.each(
+    [
+      { width: 390, height: 844 },
+      { width: 1440, height: 900 },
+    ].flatMap((size) => [1, 2, 598].map((count) => ({ ...size, count }))),
+  )(
+    "fills a $width x $height screen and scrolls both ways after the index folds the tail ($count last)",
+    async ({ width, height, count }) => {
+      setLegendListViewportSize(width, height);
+      const earlier = Array.from({ length: 598 }, (_, i) =>
+        activityArrival(i + 30),
+      );
+      const events = Array.from({ length: count }, (_, i) =>
+        activityArrival(i + 700),
+      );
+      const question = userRow(650, "What changed?", 750);
+      const all = [...beforeActivity, ...earlier, question, ...events];
+      const skeleton = all.map((row): RowSkeletonEntry => ({
+        ...(row.externalMessage ? indexedIssue(row) : skeletonEntry(row.id)),
+        role: "user",
+        createdAt: row.createdAt,
+        focusedClass: "drawn",
+      }));
+      const tail = all.slice(-20);
+      const tailSpan = span(
+        all.length - tail.length,
+        tail.map((row) => row.id),
+      );
+      const base = { rowCount: all.length, invalidated: false };
+      const focused = { ruleVersion: 1 };
+      const view = mount({
+        ...scene(null, tail),
+        heightCap: 16777216,
+        transcriptWindow: {
+          ...windowOf({
+            ...base,
+            spans: [tailSpan],
+            skeleton: [],
+            skeletonComplete: false,
+          }),
+          focused,
+        },
+      });
+      await settle();
+      setLegendListScrollContainerScrollHeightOverride(
+        (beforeActivity.length + 3) * ITEM_HEIGHT_PX,
+      );
+      view.update({
+        messages: [
+          ...beforeActivity,
+          ...(tail.includes(question) ? [] : [question]),
+          ...tail,
+        ],
+        transcriptWindow: {
+          ...windowOf({
+            ...base,
+            spans: [
+              span(
+                0,
+                beforeActivity.map((row) => row.id),
+              ),
+              ...(tail.includes(question)
+                ? []
+                : [
+                    span(beforeActivity.length + earlier.length, [question.id]),
+                  ]),
+              tailSpan,
+            ],
+            skeleton,
+            skeletonComplete: true,
+          }),
+          focused,
+        },
+      });
+      await settle();
+      expect(rowOf("message-21")).not.toBeNull();
+      expect(rowOf(question.id)).not.toBeNull();
+      fireEvent.wheel(screen.getByTestId("chat-messages-scroll"), {
+        deltaY: -2000,
+      });
+      await scrollAwayFromEnd();
+      await settle();
+      expect(rowOf("message-0")).not.toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Jump to latest" }));
+      await settle();
+      expect(rowOf(question.id)).not.toBeNull();
+      expect(
+        screen.getAllByTestId("outside-fold").at(-1)?.textContent,
+      ).toContain(String(count));
+    },
   );
 
   it("marks one arrival, clears at the end, then marks ten joining the same closed line", async () => {

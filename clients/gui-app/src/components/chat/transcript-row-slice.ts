@@ -1,4 +1,10 @@
-import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
+import { activityPartTargetKey } from "@/components/courier/outside-fold-open";
+import type { FoldedOutsideRows } from "@/components/courier/courier-outside-folds";
+import type { TranscriptWindow } from "@/stores/chats/transcript-window";
+import {
+  isUnplacedRowKey,
+  type TranscriptListRow,
+} from "@/stores/chats/transcript-list-rows";
 
 /**
  * # The run of transcript rows the list is given
@@ -43,6 +49,7 @@ interface TranscriptRowSliceEdge {
    * almost always still right and spares a scan per streaming token.
    */
   readonly indexHint: number;
+  readonly activitySource?: string;
 }
 
 export interface TranscriptRowSlice {
@@ -112,7 +119,15 @@ function edgeAt(
   index: number,
 ): TranscriptRowSliceEdge {
   const row = rows[index];
-  return { key: row.key, ordinal: row.ordinal, indexHint: index };
+  const activity = row.kind === "hydrated" ? row.activity : undefined;
+  const edge = { key: row.key, ordinal: row.ordinal, indexHint: index };
+  if (!activity || activity.content.kind === "thread") return edge;
+  return {
+    ...edge,
+    activitySource: activityPartTargetKey(
+      activity.line.conversations[0].parts[0],
+    ),
+  };
 }
 
 function locateFirst(
@@ -362,6 +377,57 @@ export function hasPinnedRowInTranscriptRowSlice(
   pinnedKeys: readonly string[],
 ): boolean {
   return pinnedIndicesInSlice(rows, resolved, pinnedKeys) !== null;
+}
+
+/** The row an edge named can now be inside a closed line. Even a placeholder
+ * that had only an ordinal at mount has an identity once its index arrives. */
+export function foldedSliceEdges(
+  rows: readonly TranscriptListRow[],
+  slice: TranscriptRowSlice,
+  skeleton: TranscriptWindow["skeleton"],
+  targets: FoldedOutsideRows["targets"],
+): TranscriptRowSlice {
+  const replace = (edge: TranscriptRowSliceEdge | null) => {
+    if (!edge) return null;
+    const key =
+      edge.ordinal !== null && isUnplacedRowKey(edge.key)
+        ? skeleton[edge.ordinal]?.rowId
+        : (edge.activitySource ?? edge.key);
+    const target = key && targets.get(key);
+    if (!target || locateKey(rows, edge) !== -1) return edge;
+    return { ...edge, key: target.line };
+  };
+  return { first: replace(slice.first), last: replace(slice.last) };
+}
+
+// A slice can have an edge inside hundreds of unnamed slots which later
+// become one activity line. A list shorter than its viewport cannot scroll
+// to trigger a slide, so include neighbours before giving it to the list.
+export function fillFoldedSlice(input: {
+  rows: readonly TranscriptListRow[];
+  resolved: ResolvedTranscriptRowSlice;
+  heightOf: (index: number) => number;
+  budget: TranscriptRowSliceBudget;
+  minimumRows: number;
+}): ResolvedTranscriptRowSlice {
+  const { rows, resolved, heightOf, budget, minimumRows } = input;
+  let { start, end } = resolved;
+  if (end - start >= minimumRows) return resolved;
+  let height = rangeHeight(start, end, heightOf);
+  while (
+    end - start < minimumRows &&
+    height < budget.span &&
+    (start > 0 || end < rows.length)
+  ) {
+    if (start > 0) height += heightOf(--start);
+    if (end < rows.length && height < budget.span) height += heightOf(end++);
+  }
+  return {
+    start,
+    end,
+    touchesHead: start === 0,
+    touchesTail: end === rows.length,
+  };
 }
 
 function rangeHeight(
