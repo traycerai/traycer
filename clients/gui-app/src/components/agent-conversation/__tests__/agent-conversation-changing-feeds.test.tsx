@@ -14,7 +14,6 @@ import {
   openedFeed,
   wholeFeed,
   deliver,
-  moveReadiness,
   onlyPage,
   expectNotice,
   expectUnavailable,
@@ -99,28 +98,17 @@ describe("a tab whose own computer cannot be asked, with a team's in the list", 
     return rendered;
   }
 
-  it("asks A alone for a page that A fails once, and again once A is back", async () => {
-    const { handle, view } = await readThroughA([
+  it("asks A alone for a page that A fails, and goes to the whole feed although a team's computer is listed", async () => {
+    await readThroughA([
       { ...pageAt([sent(101, "Page row")], 101), next: pairPosition(100) },
       "fail",
-      pageAt([sent(60, "Older row")], 101),
     ]);
     await reads(2);
-    const whole = await wholeFeed(1);
-    await deliver(whole, [sent(120, "Whole row")]);
+    await deliver(await wholeFeed(1), [sent(120, "Whole row")]);
+
     expect(pairReadFixture.askedHosts).toEqual(["host-a", "host-a"]);
-    expect(screen.getByText("Page row")).toBeTruthy();
     expect(screen.getByText("Whole row")).toBeTruthy();
-
-    moveReadiness(handle, view, "host-a");
-    await settleLegendList();
-    await reads(3);
-
-    expect(pairReadFixture.askedHosts).toEqual(["host-a", "host-a", "host-a"]);
-    expect(pairReadFixture.requests[2]).toEqual(pairReadFixture.requests[1]);
-    expect(screen.getByText("Older row")).toBeTruthy();
-    expect(screen.getByText("Page row")).toBeTruthy();
-    expectAbsent("Whole row");
+    expectAbsent("Page row");
   });
 
   it("starts again in the team's feed once A is offline, and stays there when A is back", async () => {

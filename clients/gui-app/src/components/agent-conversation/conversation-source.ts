@@ -1,13 +1,13 @@
 /**
  * Where a conversation tab reads its messages from, and what it has read.
  *
- * A paged read is of one set of chats in one feed. When either becomes another
- * the read starts again, from the newest messages, and nothing that the one
- * before knew counts in it.
+ * A read is of one set of chats in one feed, from the newest messages on, and
+ * nothing that the one before knew counts in it. `ConversationSource` holds the
+ * rules.
  *
  * It is one state with one reducer, so an answer cannot be undone by another
  * that was on its way: the tab leaves the pages in the step that says it cannot
- * go on, taking their messages along, and nothing leaves `denied`.
+ * go on, and nothing leaves `denied`.
  */
 import type {
   HostCommunicationGraphCloudFeedCursor,
@@ -69,14 +69,18 @@ export interface DrawnMessages {
   readonly events: ReadonlyArray<CommGraphEvent>;
 }
 
-/** One paged read: what it is of, and what it has brought. */
-export interface PairState {
+/** What one read is of. */
+export interface ConversationRead {
   /** Another number for every read the tab starts. */
   readonly readId: number;
   readonly sidesKey: string;
   readonly sides: AgentConversationSides;
   /** The feed it reads (`commGraphFeedsOf`), `null` before one is known. */
   readonly feed: string | null;
+}
+
+/** One paged read: what it is of, and what it has brought. */
+export interface PairState extends ConversationRead {
   /**
    * What was on screen as it started, `null` with nothing there. It stays as it
    * is until the newest pages are in, and is then replaced as a whole.
@@ -338,32 +342,41 @@ function withStep(read: PairState, step: PairStep): PairState {
   }
 }
 
-/** Whom the tab can ask for the pair's pages. */
-export type PairReach =
-  /** A host, or one that is still to be found. */
-  | "some"
-  /** Nobody, until the session or the hosts change. */
-  | "none"
-  /** Every host was asked and failed. One that comes back is asked again. */
-  | "failed";
-
 /** The pair's own pages. */
 export interface PairSource {
   readonly kind: "pair";
   readonly read: PairState;
-  /** Whom it could ask when it was last drawn. */
-  readonly reach: PairReach;
+  /** It has read nothing yet and has nobody to ask. */
+  readonly waits: boolean;
   /** The teams' feeds the cloud has refused the task in. None is read again. */
   readonly refused: ReadonlySet<string>;
 }
 
+/** The task's whole feed. */
+interface FeedSource {
+  readonly kind: "feed";
+  readonly read: ConversationRead;
+  readonly refused: ReadonlySet<string>;
+}
+
+/**
+ * What the tab draws the conversation from: its own pages or the task's whole
+ * feed, never both in one list.
+ *
+ * - From its pages it draws what this read has brought, also with nobody to ask,
+ *   and until the first of them is in, the list of the read before.
+ * - From the whole feed it draws what the task's shared feed holds, and nothing
+ *   of the pages.
+ * - It goes from the pages to the whole feed for good once they cannot be had:
+ *   the chats are too many, the cloud or a host does not serve them, or every
+ *   computer of the feed has failed. Only a tab that has read nothing yet, with
+ *   nobody to ask and no team refused, draws the shared feed until it can ask.
+ * - Another feed starts a new read, and so do other chats while it is on its
+ *   pages. Another account, or the tab opened again, starts from nothing.
+ */
 export type ConversationSource =
   | PairSource
-  /**
-   * The task's whole feed, for the rest of the tab's life, and what was drawn
-   * when the tab left the pages.
-   */
-  | { readonly kind: "feed"; readonly held: DrawnMessages | null }
+  | FeedSource
   /** The cloud has said that this person may not read the task. */
   | { readonly kind: "denied" };
 
@@ -377,37 +390,31 @@ export type ConversationAction =
     }
   /** What one read brought. For any other it says nothing. */
   | { readonly type: "read"; readonly readId: number; readonly step: PairStep }
-  | { readonly type: "reach"; readonly reach: PairReach }
-  /** The cloud or a host does not serve the pages. */
-  | { readonly type: "leave" }
+  | { readonly type: "wait"; readonly waits: boolean }
+  /** The pages of one read cannot be had. For any other it says nothing. */
+  | { readonly type: "leave"; readonly readId: number }
   /** The cloud has refused what was asked of `feed`. */
   | { readonly type: "denied"; readonly feed: string };
 
 /**
- * A read of `sides` in `feed`, over what is on screen, or the whole feed when
- * they are too many chats.
+ * `read` from its pages, over what is on screen of those before, or from the
+ * whole feed when it is of too many chats.
  */
 export function openedConversation(input: {
-  readonly readId: number;
-  readonly sidesKey: string;
-  readonly sides: AgentConversationSides;
-  readonly feed: string | null;
+  readonly read: ConversationRead;
   readonly onScreen: DrawnMessages | null;
-  readonly reach: PairReach;
+  readonly waits: boolean;
   readonly refused: ReadonlySet<string>;
 }): ConversationSource {
-  const { readId, sidesKey, sides, feed, onScreen, reach, refused } = input;
-  const reads = pairReads(sides);
-  if (reads === null) return { kind: "feed", held: onScreen };
+  const { read, onScreen, waits, refused } = input;
+  const reads = pairReads(read.sides);
+  if (reads === null) return { kind: "feed", read, refused };
   return {
     kind: "pair",
-    reach,
+    waits,
     refused,
     read: {
-      readId,
-      sidesKey,
-      sides,
-      feed,
+      ...read,
       previous: onScreen?.events.length === 0 ? null : onScreen,
       reads,
       opening: null,
@@ -442,32 +449,30 @@ export function feedToRead(input: {
   return listed.at(0) ?? current;
 }
 
+/** What the tab draws of its pages, `null` when it is on none. */
+function drawnOf(source: PairSource | FeedSource): DrawnMessages | null {
+  return source.kind === "pair" ? drawnMessages(source.read) : null;
+}
+
 /**
  * A refusal takes the messages of its feed off the screen. The person's ends the
  * reading: no other computer is asked. A team's says only that no computer of
  * that team can help.
  */
 function withRefusal(
-  source: ConversationSource,
+  source: PairSource | FeedSource,
   feed: string,
 ): ConversationSource {
-  if (source.kind === "denied") return source;
   if (isPersonCommGraphFeed(feed)) return { kind: "denied" };
-  // A read and the live feed can both be told of the one refusal, the second
-  // after the tab has left the pages.
-  if (source.kind === "feed") {
-    return source.held?.feed === feed ? { kind: "feed", held: null } : source;
-  }
-  if (source.refused.has(feed)) return source;
-  const { read, reach, refused } = source;
-  const drawn = drawnMessages(read);
+  const { read, refused } = source;
+  // A read and the live feed can both be told of the one refusal.
+  if (refused.has(feed)) return source;
+  const { readId, sidesKey, sides } = read;
+  const drawn = drawnOf(source);
   return openedConversation({
-    readId: read.readId + 1,
-    sidesKey: read.sidesKey,
-    sides: read.sides,
-    feed: null,
-    onScreen: drawn.feed === feed ? null : drawn,
-    reach,
+    read: { readId: readId + 1, sidesKey, sides, feed: null },
+    onScreen: drawn?.feed === feed ? null : drawn,
+    waits: false,
     refused: new Set(refused).add(feed),
   });
 }
@@ -476,30 +481,31 @@ export function conversationSource(
   source: ConversationSource,
   action: ConversationAction,
 ): ConversationSource {
+  if (source.kind === "denied") return source;
   if (action.type === "denied") return withRefusal(source, action.feed);
+  if (action.type === "start") {
+    const { sidesKey, sides, feed } = action;
+    return openedConversation({
+      read: { readId: source.read.readId + 1, sidesKey, sides, feed },
+      onScreen: drawnOf(source),
+      waits: source.kind === "pair" && source.waits,
+      refused: source.refused,
+    });
+  }
   if (source.kind !== "pair") return source;
-  const { read, reach, refused } = source;
+  const { read, refused } = source;
   switch (action.type) {
-    case "start": {
-      const { sidesKey, sides, feed } = action;
-      return openedConversation({
-        readId: read.readId + 1,
-        sidesKey,
-        sides,
-        feed,
-        onScreen: drawnMessages(read),
-        reach,
-        refused,
-      });
-    }
     case "read": {
       if (action.readId !== read.readId) return source;
       const next = withStep(read, action.step);
       return next === read ? source : { ...source, read: next };
     }
-    case "reach":
-      return { ...source, reach: action.reach };
-    case "leave":
-      return { kind: "feed", held: drawnMessages(read) };
+    case "wait":
+      return { ...source, waits: action.waits };
+    case "leave": {
+      const { readId, sidesKey, sides, feed } = read;
+      if (action.readId !== readId) return source;
+      return { kind: "feed", read: { readId, sidesKey, sides, feed }, refused };
+    }
   }
 }

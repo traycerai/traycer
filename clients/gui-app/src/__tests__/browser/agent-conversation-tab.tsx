@@ -371,12 +371,14 @@ const PAIR_FEED = () => ({ close: () => undefined });
 function PairConversationBrowserFixture(): ReactNode {
   const [source, dispatch] = useReducer(conversationSource, null, () =>
     openedConversation({
-      readId: 0,
-      sidesKey: "browser-sides",
-      sides: SIDES,
-      feed: PAIR_RELAY.turn.feed,
+      read: {
+        readId: 0,
+        sidesKey: "browser-sides",
+        sides: SIDES,
+        feed: PAIR_RELAY.turn.feed,
+      },
       onScreen: null,
-      reach: "some",
+      waits: false,
       refused: new Set(),
     }),
   );
@@ -390,7 +392,7 @@ function pairReaders(dispatch: Dispatch<ConversationAction>): PairReaders {
       dispatch({ type: "read", readId: 0, step });
     },
     onUnserved: () => {
-      dispatch({ type: "leave" });
+      dispatch({ type: "leave", readId: 0 });
     },
     onDenied: (feed) => {
       dispatch({ type: "denied", feed });

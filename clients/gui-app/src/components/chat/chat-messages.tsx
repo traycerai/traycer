@@ -6541,6 +6541,14 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     };
   }, [holdsSavedCoordinate]);
 
+  // Whose reading this is. A place saved once another account has signed in
+  // would be saved as that one's; signed out, it is still the last one's.
+  const accountId = useAuthStore(accountUserId);
+  const anotherSignedIn = useCallback((): boolean => {
+    const signedIn = accountUserId(useAuthStore.getState());
+    return signedIn !== null && signedIn !== accountId;
+  }, [accountId]);
+
   // Persist the reading position on unmount and synchronously on transcript
   // pointerdown. This tile can still be unmounted without warning (evicted past
   // its pane's chat retention cap or with its top-level surface, closed, or its
@@ -6568,6 +6576,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // storage at all).
   useLayoutEffect(() => {
     const persistCurrentScroll = (): void => {
+      if (anotherSignedIn()) return;
       // On an in-place handoff the live DOM already belongs to the next view.
       if (committedIdentity.current !== identity) return;
       const isLive = isEpicCanvasTileInstanceLive(instanceId);
@@ -6619,16 +6628,14 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         );
     };
     persistCurrentScrollRef.current = persistCurrentScroll;
-    const account = accountUserId(useAuthStore.getState());
     return (): void => {
       if (persistCurrentScrollRef.current === persistCurrentScroll) {
         persistCurrentScrollRef.current = () => undefined;
       }
-      // It would be saved as the place of the account signed in since.
-      if (accountUserId(useAuthStore.getState()) !== account) return;
       persistCurrentScroll();
     };
   }, [
+    anotherSignedIn,
     captureLiveChatTabScrollSnapshot,
     identity,
     instanceId,
@@ -6644,6 +6651,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       registerChatTabViewportCapture(
         instanceId,
         () => {
+          if (anotherSignedIn()) return;
           const snapshot = captureLiveChatTabScrollSnapshot();
           if (snapshot === null) return;
           const mirror = lastVisibleScrollSnapshotRef.current;
@@ -6670,7 +6678,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         },
         readingPositionIdentityForChat(identity),
       ),
-    [captureLiveChatTabScrollSnapshot, identity, instanceId],
+    [anotherSignedIn, captureLiveChatTabScrollSnapshot, identity, instanceId],
   );
 
   // The chat's other view opens where the reader is in this one.

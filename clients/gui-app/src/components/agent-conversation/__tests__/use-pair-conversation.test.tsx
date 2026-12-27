@@ -270,7 +270,7 @@ function PairBody(props: {
         dispatch({ type: "read", readId, step });
       },
       onUnserved: () => {
-        dispatch({ type: "leave" });
+        dispatch({ type: "leave", readId });
       },
       onDenied: (feed) => {
         dispatch({ type: "denied", feed });
@@ -311,7 +311,6 @@ function LeftPair(props: {
     shownRef.current = {
       ...NOTHING_SHOWN,
       status: source.kind,
-      events: source.kind === "feed" ? (source.held?.events ?? []) : [],
     };
   });
   return null;
@@ -325,12 +324,14 @@ function Tab(props: {
   const { current, shownRef } = props;
   const [source, dispatch] = useReducer(conversationSource, null, () =>
     openedConversation({
-      readId: 0,
-      sidesKey: "sides",
-      sides: current.sides,
-      feed: PERSON,
+      read: {
+        readId: 0,
+        sidesKey: "sides",
+        sides: current.sides,
+        feed: PERSON,
+      },
       onScreen: null,
-      reach: "some",
+      waits: false,
       refused: new Set(),
     }),
   );

@@ -86,7 +86,7 @@ describe("a conversation read through changing computers", () => {
     expect(pairReadFixture.askedHosts).toEqual(["host-a", "host-b"]);
   });
 
-  it("keeps the drawn rows while the whole feed loads after every host's feed has failed", async () => {
+  it("draws the whole feed alone after every host's feed has failed", async () => {
     configureFeed(["host-a", "host-b"], ["host-a", "host-b"], "host-a", false);
     pairReadFixture.pages = [onlyPage("Drawn row")];
     setup(true, true);
@@ -95,22 +95,19 @@ describe("a conversation read through changing computers", () => {
     act(() => first.handlers.onStatus("unreachable"));
     const second = await openedFeed(1);
     expect(second.hostId).toBe("host-b");
+    expectBubble("Drawn row");
 
     act(() => second.handlers.onStatus("unreachable"));
     const whole = await wholeFeed(2);
     await publish();
     expectNotice("Loading this task's messages…");
-    expectBubble("Drawn row");
+    expect(screen.queryByText("Drawn row")).toBeNull();
 
-    act(() => {
-      whole.handlers.onSnapshot([liveMessage("Whole feed row")], 110, null);
-      whole.handlers.onCaughtUp(null, 110);
-    });
-    await publish();
+    await deliver(whole, [liveMessage("Whole feed row")]);
 
     expectNotice("");
     expect(screen.getByText("Whole feed row")).toBeTruthy();
-    expect(screen.getByText("Drawn row")).toBeTruthy();
+    expect(screen.queryByText("Drawn row")).toBeNull();
   });
 
   it("asks no other host and opens no feed once the cloud forbids the read", async () => {
@@ -196,13 +193,13 @@ describe("a conversation read through changing computers", () => {
       older.resolve(REFUSED_PAIRS);
       await older.promise;
     });
-    await openedFeed(1);
-    expect(screen.getByText("Page row")).toBeTruthy();
+    await deliver(await wholeFeed(1), [sent(120, "Whole row")]);
+    expect(screen.queryByText("Page row")).toBeNull();
 
     act(() => feed.handlers.onStatus("denied"));
     await settleLegendList();
 
-    expect(screen.getByText("Page row")).toBeTruthy();
+    expect(screen.getByText("Whole row")).toBeTruthy();
   });
 
   it("says the messages can't be loaded while the only computer's feed reconnects, however long, and keeps its relay", async () => {
@@ -293,9 +290,13 @@ describe("a conversation read through changing computers", () => {
       expect(pairReadFixture.askedHosts).toEqual(["host-a"]);
     }
 
-    /** Nobody listed can be dialled, and the task's chats name no computer. */
-    function restartAll(handle: OpenEpicStoreHandle, view: RenderResult): void {
-      feedConfiguration.hostIds = [];
+    /** Nobody listed can be dialled, and the task's chats name `taskHostIds`. */
+    function restartAll(
+      handle: OpenEpicStoreHandle,
+      view: RenderResult,
+      taskHostIds: ReadonlyArray<string>,
+    ): void {
+      feedConfiguration.hostIds = taskHostIds;
       feedConfiguration.offlineHostIds = ["host-a", "host-b"];
       view.rerender(tile(handle));
     }
@@ -313,7 +314,7 @@ describe("a conversation read through changing computers", () => {
     it("keeps to A while it restarts, without the whole feed when that ends A's own, and goes on once A is back", async () => {
       const { handle, view } = await readThroughA([onlyPage("Row from A")]);
 
-      restartAll(handle, view);
+      restartAll(handle, view, []);
       await settleLegendList();
       expectReadThroughAOnly();
       expectNotice("");
@@ -332,6 +333,26 @@ describe("a conversation read through changing computers", () => {
       expect(pairReadFixture.askedHosts).toEqual(["host-a"]);
     });
 
+    it("keeps A's row and waits when A, which the task's chats name, does not answer while it restarts either, and goes on once A is back", async () => {
+      const { handle, view } = await readThroughA([onlyPage("Row from A")]);
+      restartAll(handle, view, ["host-a"]);
+
+      endStreams();
+      // Named by the task's chats, it is asked once more.
+      const again = await openedFeed(1);
+      act(() => again.handlers.onStatus("unreachable"));
+      await settleLegendList();
+      expectUnavailable();
+      expect(screen.getByText("Row from A")).toBeTruthy();
+      expect(openerCalls.calls).toHaveLength(2);
+
+      feedConfiguration.offlineHostIds = ["host-b"];
+      view.rerender(tile(handle));
+      const back = await openedFeed(2);
+      expect(back.hostId).toBe("host-a");
+      expect(back.readSinceCursor()).toEqual(pairCursor(101));
+    });
+
     it("lets A finish an older read while it restarts", async () => {
       const older = deferred<PairReadPageFixture>();
       const { handle, view } = await readThroughA([
@@ -339,7 +360,7 @@ describe("a conversation read through changing computers", () => {
         older.promise,
       ]);
 
-      restartAll(handle, view);
+      restartAll(handle, view, []);
       await settleLegendList();
       expect(pairReadFixture.signals[1]?.aborted).toBe(false);
       await act(async () => {
@@ -357,7 +378,7 @@ describe("a conversation read through changing computers", () => {
       pairReadFixture.pages = [pageAt([sent(80, "Team row")], 80)];
 
       feedConfiguration.teamHostIds = ["host-a"];
-      restartAll(handle, view);
+      restartAll(handle, view, []);
       await settleLegendList();
       expect(openerCalls.closes[0]).toHaveBeenCalledOnce();
       expectUnavailable();
@@ -392,7 +413,7 @@ describe("a conversation read through changing computers", () => {
 
     it("goes on through B, from where A left off, once it is listed without A", async () => {
       const { handle, view } = await readThroughA([onlyPage("Row from A")]);
-      restartAll(handle, view);
+      restartAll(handle, view, []);
 
       configureFeed(["host-b"], ["host-b"], "host-a", false);
       view.rerender(tile(handle));
@@ -402,21 +423,6 @@ describe("a conversation read through changing computers", () => {
       expect(feed.readSinceCursor()).toEqual(pairCursor(101));
       expect(screen.getByText("Row from A")).toBeTruthy();
       expect(pairReadFixture.askedHosts).toEqual(["host-a"]);
-    });
-
-    it("asks a computer that failed again once it has been offline and is back", async () => {
-      pairReadFixture.pages = ["fail", "fail", onlyPage("Row once back")];
-      const { handle, view } = setup(true, true);
-      await reads(1);
-
-      feedConfiguration.offlineHostIds = ["host-a"];
-      view.rerender(tile(handle));
-      await reads(2);
-      feedConfiguration.offlineHostIds = [];
-      view.rerender(tile(handle));
-      await reads(3);
-
-      expect(screen.getByText("Row once back")).toBeTruthy();
     });
   });
 

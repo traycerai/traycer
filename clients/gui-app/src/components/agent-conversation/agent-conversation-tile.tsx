@@ -27,6 +27,7 @@ import {
   useCommGraphRelays,
   useHeldCommGraphEvents,
   type CommGraphHistoryState,
+  type CommGraphRelays,
 } from "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot";
 import { useEnvironmentArmGraphEvents } from "@/hooks/environment/use-environment-arms";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
@@ -51,8 +52,8 @@ import {
   openedConversation,
   sentAfter,
   type ConversationAction,
+  type ConversationSource,
   type PairPosition,
-  type PairReach,
   type PairSource,
   type PairState,
 } from "@/components/agent-conversation/conversation-source";
@@ -135,28 +136,11 @@ function AccountConversationTile(props: AgentConversationTileProps): ReactNode {
   const tabSelected = useTabBodySelected();
   const shown = paneVisible && tabSelected;
   const active = isActive && shown;
-  const [source, dispatch] = useReducer(conversationSource, null, () =>
-    openedConversation({
-      readId: 0,
-      sidesKey,
-      sides,
-      feed: null,
-      onScreen: null,
-      reach: "some",
-      refused: NO_IDS,
-    }),
-  );
-  // Each way of reading the conversation draws a list of its own, which looks
-  // up the reader's saved place as it is made, before the list that goes would
-  // save it on its way out. So the list there is saves it first.
-  const { instanceId } = node;
-  const changeSource = useCallback(
-    (action: ConversationAction) => {
-      flushChatTabViewportHandoff([instanceId]);
-      dispatch(action);
-    },
-    [instanceId],
-  );
+  const { source, computers, dispatch, changeSource } = useConversationSource({
+    instanceId: node.instanceId,
+    sides,
+    sidesKey,
+  });
   const view = { node, sides, active, visible: shown };
   // One tree whether or not a side has gone, so the list underneath keeps its
   // place when the notice appears: the messages stay, since the log still
@@ -174,28 +158,91 @@ function AccountConversationTile(props: AgentConversationTileProps): ReactNode {
         {source.kind === "pair" ? (
           <PairConversationBody
             {...view}
-            sidesKey={sidesKey}
             source={source}
+            computers={computers}
             dispatch={dispatch}
             changeSource={changeSource}
           />
         ) : null}
-        {source.kind === "feed" ? (
-          <FeedConversationBody
-            {...view}
-            held={source.held?.events ?? NO_EVENTS}
-          />
-        ) : null}
+        {source.kind === "feed" ? <FeedConversationBody {...view} /> : null}
         {source.kind === "denied" ? (
-          <HeldConversationBody
-            {...view}
-            held={NO_EVENTS}
-            history="unavailable"
-          />
+          <UndeliveredConversationBody {...view} held={NO_EVENTS} />
         ) : null}
       </div>
     </div>
   );
+}
+
+/**
+ * What the tab reads the conversation from, by the rules `ConversationSource`
+ * holds, and the computers that read the feed it is in.
+ */
+function useConversationSource(args: {
+  readonly instanceId: string;
+  readonly sides: AgentConversationSides;
+  readonly sidesKey: string;
+}): {
+  readonly source: ConversationSource;
+  readonly computers: CommGraphRelays;
+  /** For what is read. */
+  readonly dispatch: Dispatch<ConversationAction>;
+  /** For what draws another list, with the reader's place kept. */
+  readonly changeSource: Dispatch<ConversationAction>;
+} {
+  const { instanceId, sides, sidesKey } = args;
+  const { hostIds } = useCommGraphAgents(false);
+  const { relays, awaitsList, noneDialable } = useCommGraphRelays(
+    hostIds,
+    useEpicSessionHostId(),
+  );
+  const [source, dispatch] = useReducer(conversationSource, null, () =>
+    openedConversation({
+      read: { readId: 0, sidesKey, sides, feed: null },
+      onScreen: null,
+      waits: false,
+      refused: NO_IDS,
+    }),
+  );
+  // Each way of reading the conversation draws a list of its own, which looks
+  // up the reader's saved place as it is made, before the list that goes would
+  // save it on its way out. So the list there is saves it first.
+  const changeSource = useCallback(
+    (action: ConversationAction) => {
+      flushChatTabViewportHandoff([instanceId]);
+      dispatch(action);
+    },
+    [instanceId],
+  );
+  const feed =
+    source.kind === "denied"
+      ? null
+      : feedToRead({
+          current: source.read.feed,
+          relays,
+          noneDialable,
+          refused: source.refused,
+        });
+  const outdated =
+    source.kind !== "denied" &&
+    (source.read.feed !== feed ||
+      (source.kind === "pair" && source.read.sidesKey !== sidesKey));
+  useLayoutEffect(() => {
+    if (outdated) changeSource({ type: "start", sidesKey, sides, feed });
+  }, [changeSource, feed, outdated, sides, sidesKey]);
+  const computers = useMemo(
+    (): CommGraphRelays => ({
+      relays: {
+        ...relays,
+        hostIds: relays.hostIds.filter(
+          (hostId) => relays.feeds.get(hostId) === feed,
+        ),
+      },
+      awaitsList,
+      noneDialable,
+    }),
+    [awaitsList, feed, noneDialable, relays],
+  );
+  return { source, computers, dispatch, changeSource };
 }
 
 /** What every way of reading the conversation is given to draw it. */
@@ -207,55 +254,45 @@ interface ConversationBodyProps {
 }
 
 /**
- * The conversation from its own pages (`usePairConversation`). It leaves them
- * for good only when the cloud or a host does not serve them. With nobody to ask
- * it shows what it has read over whatever the task's shared feed already holds,
- * and once every host has failed, the whole feed. Both end when a host can be
- * asked again, and the pages go on from where they were.
+ * The conversation from its own pages (`usePairConversation`), or, while it has
+ * read none and has nobody to ask, what the task's shared feed holds.
  */
 function PairConversationBody(
   props: ConversationBodyProps & {
-    readonly sidesKey: string;
     readonly source: PairSource;
-    /** For what is read. */
+    /** The computers that read its feed. */
+    readonly computers: CommGraphRelays;
     readonly dispatch: Dispatch<ConversationAction>;
-    /** For what draws another list, with the reader's place kept. */
     readonly changeSource: Dispatch<ConversationAction>;
   },
 ): ReactNode {
-  const { sidesKey, source, dispatch, changeSource, ...view } = props;
-  const { node, sides, visible } = view;
-  const { read, reach: shownReach, refused } = source;
+  const { source, computers, dispatch, changeSource, ...view } = props;
+  const { node, visible } = view;
+  const { read, refused } = source;
   const { readId } = read;
+  const leave = useCallback(() => {
+    changeSource({ type: "leave", readId });
+  }, [changeSource, readId]);
   const readers = useMemo(
     (): PairReaders => ({
       onStep: (step) => {
         const send = step.type === "newest" ? changeSource : dispatch;
         send({ type: "read", readId, step });
       },
-      onUnserved: () => {
-        changeSource({ type: "leave" });
-      },
+      onUnserved: leave,
       onDenied: (feed) => {
         changeSource({ type: "denied", feed });
       },
     }),
-    [changeSource, dispatch, readId],
+    [changeSource, dispatch, leave, readId],
   );
-  const relay = useConversationRelay({
+  const { relay, undeliverable, nobodyToAsk } = useConversationRelay({
     epicId: node.epicId,
     wanted: visible || read.opening === null,
     read,
-    refused,
+    computers,
+    onExhausted: leave,
   });
-  const { feed, reach } = relay;
-  const outdated = read.sidesKey !== sidesKey || read.feed !== feed;
-  useLayoutEffect(() => {
-    if (outdated) changeSource({ type: "start", sidesKey, sides, feed });
-  }, [changeSource, feed, outdated, sides, sidesKey]);
-  useLayoutEffect(() => {
-    if (shownReach !== reach) changeSource({ type: "reach", reach });
-  }, [changeSource, reach, shownReach]);
   const openTransport = useDurableStreamTransportFactory();
   const openerOverride = getCommGraphCloudSubscriptionOpenerOverride();
   const opener = useMemo(
@@ -266,28 +303,26 @@ function PairConversationBody(
   const pair = usePairConversation({
     epicId: node.epicId,
     read,
-    relay: relay.relay,
+    relay,
     opener,
     visible,
     readers,
   });
-  switch (shownReach) {
-    case "none":
-      return <WaitingConversationBody {...view} held={pair.drawn.events} />;
-    case "failed":
-      return <FeedConversationBody {...view} held={pair.drawn.events} />;
-    case "some":
-      return (
-        <PairConversationView
-          // Another read's messages are another list.
-          key={pair.drawn.readId}
-          {...view}
-          sides={pair.drawn.sides}
-          pair={pair}
-          undeliverable={relay.undeliverable}
-        />
-      );
-  }
+  const waits = nobodyToAsk && !pair.opened && refused.size === 0;
+  useLayoutEffect(() => {
+    if (source.waits !== waits) changeSource({ type: "wait", waits });
+  }, [changeSource, source.waits, waits]);
+  if (source.waits) return <WaitingConversationBody {...view} />;
+  return (
+    <PairConversationView
+      // Another read's messages are another list.
+      key={pair.drawn.readId}
+      {...view}
+      sides={pair.drawn.sides}
+      pair={pair}
+      undeliverable={undeliverable || nobodyToAsk}
+    />
+  );
 }
 
 /**
@@ -299,7 +334,7 @@ function PairConversationBody(
 export function PairConversationView(
   props: ConversationBodyProps & {
     readonly pair: PairConversation;
-    /** The relay cannot deliver, whatever is in already. */
+    /** Nothing can be delivered for now, whatever is in already. */
     readonly undeliverable: boolean;
   },
 ): ReactNode {
@@ -405,103 +440,85 @@ function useOlderPages(args: {
 
 /** The host this conversation is read through. */
 interface ConversationRelay {
-  /** The feed to read it from, `null` while none is known. */
-  readonly feed: string | null;
   /** `null` while no host has its turn. */
   readonly relay: PairRelay | null;
-  readonly reach: PairReach;
   /** The host whose turn it is cannot deliver for now. */
   readonly undeliverable: boolean;
+  /** No host has its turn, and none is there to be given one. */
+  readonly nobodyToAsk: boolean;
 }
 
 interface RelayTurnState {
+  /** The read whose relay says so. */
+  readonly readId: number;
   readonly turn: ConversationTurn | null;
   readonly status: CommGraphHostStatus;
   /** Every host has been asked, and none is left to ask. */
   readonly exhausted: boolean;
 }
 
-const NO_TURN: RelayTurnState = {
-  turn: null,
-  status: "connecting",
-  exhausted: false,
-};
+function noTurn(readId: number): RelayTurnState {
+  return { readId, turn: null, status: "connecting", exhausted: false };
+}
 
 /**
- * This conversation's own relay, by the rules the task's shared feed changes
- * its by (`CommGraphCloudRelay`), among the hosts of one feed (`feedToRead`). It
- * has none while not `wanted`, except that the one an older page is out with
- * (`olderAsked`) is kept until the page is back. Once every host has failed it
- * stays attached, wanted or not, so that only a host that comes back is asked
- * again.
+ * The relay of `read` alone, by the rules the task's shared feed changes its by
+ * (`CommGraphCloudRelay`), among the `computers` of its feed. Which of them have
+ * failed is forgotten with the read. It has none while not `wanted`, except that
+ * the one an older page is out with (`olderAsked`) is kept until the page is
+ * back. Once every host has failed it says so (`onExhausted`), unless nobody is
+ * known to be there: one that is only away is asked again when it is back.
  */
 function useConversationRelay(args: {
   readonly epicId: string;
   readonly wanted: boolean;
   readonly read: PairState;
-  readonly refused: ReadonlySet<string>;
+  readonly computers: CommGraphRelays;
+  readonly onExhausted: () => void;
 }): ConversationRelay {
-  const { epicId, wanted, read, refused } = args;
-  const { olderAsked } = read;
-  const { hostIds } = useCommGraphAgents(false);
-  const {
-    relays: listed,
-    awaitsList,
-    noneDialable,
-  } = useCommGraphRelays(hostIds, useEpicSessionHostId());
-  const feed = feedToRead({
-    current: read.feed,
-    relays: listed,
-    noneDialable,
-    refused,
-  });
-  const relays = useMemo(
-    () => ({
-      ...listed,
-      hostIds: listed.hostIds.filter(
-        (hostId) => listed.feeds.get(hostId) === feed,
-      ),
-    }),
-    [feed, listed],
-  );
+  const { epicId, wanted, read, computers, onExhausted } = args;
+  const { readId, olderAsked } = read;
+  const { relays, awaitsList, noneDialable } = computers;
   // The cloud answers only a session it still vouches for, and the host that
   // relays the read does not know the app's verdict.
   const authorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
   );
-  const [{ turn, status, exhausted }, setState] = useState(NO_TURN);
-  const [relay] = useState(() => {
+  const [state, setState] = useState(() => noTurn(readId));
+  const relay = useMemo(() => {
     const made = new CommGraphCloudRelay(
       epicId,
       (opened) => {
         const over = new AbortController();
-        setState({ ...NO_TURN, turn: { ...opened, ended: over.signal } });
+        const turn = { ...opened, ended: over.signal };
+        setState({ ...noTurn(readId), turn });
         return {
           close: () => {
             over.abort();
-            setState(NO_TURN);
+            setState(noTurn(readId));
           },
         };
       },
       () => {
-        const next = {
-          status: made.getRelayStatus(),
-          exhausted: made.isExhausted(),
-        };
-        setState((current) =>
-          current.status === next.status && current.exhausted === next.exhausted
-            ? current
-            : { ...current, ...next },
-        );
+        const status = made.getRelayStatus();
+        const exhausted = made.isExhausted();
+        setState((said) => {
+          const current = said.readId === readId ? said : noTurn(readId);
+          return current.status === status && current.exhausted === exhausted
+            ? said
+            : { ...current, status, exhausted };
+        });
       },
     );
     return made;
-  });
+  }, [epicId, readId]);
+  const { turn, status, exhausted } =
+    state.readId === readId ? state : noTurn(readId);
   const client = useHostClientForHostId(turn?.hostId ?? null);
   // With nobody known to be there to take over, the host in use goes on until
   // its own read or feed ends its turn: it can be restarting. The list is then
   // taken as it is, so a host that comes back is not one of those that failed.
-  const keepsHost = noneDialable && turn !== null && turn.feed === feed;
+  const keepsHost = noneDialable && turn !== null;
   useEffect(() => {
     if (keepsHost) relay.reconcileSuccessors(relays);
     else relay.reconcileRelays(relays);
@@ -510,35 +527,29 @@ function useConversationRelay(args: {
     () => (turn === null ? null : { turn, client }),
     [client, turn],
   );
-  const needed =
-    wanted || exhausted || (olderAsked !== null && olderAsked === current);
+  const needed = wanted || (olderAsked !== null && olderAsked === current);
   useEffect(() => {
     if (!authorized || !needed) return;
     relay.attach();
     return () => {
       relay.detach();
-      setState(NO_TURN);
+      setState(noTurn(readId));
     };
-  }, [authorized, needed, relay]);
+  }, [authorized, needed, readId, relay]);
+  // Asked of the relay itself, which has just been told of `relays`: a host
+  // that is back in them is about to be asked.
+  useEffect(() => {
+    if (exhausted && !noneDialable && relay.isExhausted()) onExhausted();
+  }, [exhausted, noneDialable, onExhausted, relay, relays]);
   return {
-    feed,
     relay: current,
-    reach: pairReach({
-      unavailable:
-        !authorized ||
-        (turn === null && !awaitsList && relays.hostIds.length === 0),
-      exhausted,
-    }),
     undeliverable: turn !== null && UNDELIVERABLE_STATUSES.has(status),
+    nobodyToAsk:
+      !authorized ||
+      (turn === null &&
+        !awaitsList &&
+        (relays.hostIds.length === 0 || (exhausted && noneDialable))),
   };
-}
-
-function pairReach(input: {
-  readonly unavailable: boolean;
-  readonly exhausted: boolean;
-}): PairReach {
-  if (input.unavailable) return "none";
-  return input.exhausted ? "failed" : "some";
 }
 
 function pairHistoryState(input: {
@@ -589,51 +600,36 @@ function savedReadingAnchor(node: AgentConversationTileRef): string | null {
   return saved.anchorRowKey ?? saved.anchorMessageId;
 }
 
-/** What draws the pages' messages with those of the task's shared feed. */
-interface HeldPagesProps extends ConversationBodyProps {
-  /** What was drawn of the pages. */
-  readonly held: ReadonlyArray<CommGraphEvent>;
-}
-
 /**
  * The conversation from the task's whole feed, through the subscription the task
- * already shares: the way to read it that is left when no page can be had. It is
- * no second feed under the pages. It draws every message the shared feed has read
- * so far, from whichever hosts relayed it, and the pages' own, so none goes from
- * the screen while the feed is still on its way. When the pages can be read
- * again, the tab draws their list alone and goes on from where they were.
+ * already shares.
  */
-function FeedConversationBody(props: HeldPagesProps): ReactNode {
-  const { held, ...view } = props;
-  const { node } = view;
+function FeedConversationBody(props: ConversationBodyProps): ReactNode {
   const { hostIds } = useCommGraphAgents(false);
   const { history, snapshot } = useCommGraphComposition(
-    node.epicId,
+    props.node.epicId,
     hostIds,
     useEpicSessionHostId(),
   );
-  const events = useMemo(
-    () => mergedEvents(snapshot.events, held),
-    [held, snapshot.events],
+  return (
+    <ReadConversation {...props} events={snapshot.events} history={history} />
   );
-  return <ReadConversation {...view} events={events} history={history} />;
 }
 
 /**
- * The conversation while there is nobody to ask: what the pages have brought, and
- * the messages the task's shared feed already holds, brought for the graph. Those
- * are only shown. The pages bring their own once they can.
+ * The conversation from what the task's shared feed already holds, brought for
+ * the graph, while there is nobody to ask. It opens nothing.
  */
-function WaitingConversationBody(props: HeldPagesProps): ReactNode {
-  const { held, ...view } = props;
-  const shared = useHeldCommGraphEvents(view.node.epicId);
-  const events = useMemo(() => mergedEvents(shared, held), [held, shared]);
-  return <HeldConversationBody {...view} held={events} history="unavailable" />;
+function WaitingConversationBody(props: ConversationBodyProps): ReactNode {
+  const held = useHeldCommGraphEvents(props.node.epicId);
+  return <UndeliveredConversationBody {...props} held={held} />;
 }
 
-/** The conversation from `held` and the arms. */
-function HeldConversationBody(
-  props: HeldPagesProps & { readonly history: CommGraphHistoryState },
+/** The conversation from `held` and the arms, with nothing on its way. */
+function UndeliveredConversationBody(
+  props: ConversationBodyProps & {
+    readonly held: ReadonlyArray<CommGraphEvent>;
+  },
 ): ReactNode {
   const { held, ...view } = props;
   const { node, sides } = view;
@@ -642,7 +638,7 @@ function HeldConversationBody(
     () => mergedEvents(held, arm.messages),
     [arm.messages, held],
   );
-  return <ReadConversation {...view} events={events} />;
+  return <ReadConversation {...view} events={events} history="unavailable" />;
 }
 
 /** The conversation among `events`, with no older ones to ask for. */

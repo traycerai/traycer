@@ -35,12 +35,9 @@ function opened(
   feed: string | null,
 ): ConversationSource {
   return openedConversation({
-    readId: 0,
-    sidesKey: "sides",
-    sides,
-    feed,
+    read: { readId: 0, sidesKey: "sides", sides, feed },
     onScreen: null,
-    reach: "some",
+    waits: false,
     refused: new Set(),
   });
 }
@@ -105,15 +102,21 @@ function startAgain(
 
 const PAIR = opened(SIDES, PERSON);
 const READ = reading(PAIR, newest([8, 9]));
-const FEED = after(PAIR, { type: "leave" });
+const FEED = after(PAIR, { type: "leave", readId: 0 });
 const DENIED = after(PAIR, { type: "denied", feed: PERSON });
 
-const ACTIONS: ReadonlyArray<ConversationAction> = [
-  startAgain(OTHER_SIDES, TEAM),
+/** What is said of a read, which the whole feed has none of. */
+const OF_THE_PAGES: ReadonlyArray<ConversationAction> = [
   { type: "read", readId: 0, step: newest([9]) },
-  { type: "leave" },
-  { type: "reach", reach: "none" },
+  { type: "leave", readId: 0 },
+  { type: "wait", waits: true },
+];
+
+const ACTIONS: ReadonlyArray<ConversationAction> = [
+  ...OF_THE_PAGES,
+  startAgain(OTHER_SIDES, TEAM),
   { type: "denied", feed: TEAM },
+  { type: "denied", feed: PERSON },
 ];
 
 describe("conversationSource", () => {
@@ -165,48 +168,63 @@ describe("conversationSource", () => {
     );
   });
 
-  it.each(ACTIONS)("does not leave the whole feed on $type", (action) => {
+  it("goes to the whole feed with which read and feed it was on", () => {
+    expect(FEED).toEqual({
+      kind: "feed",
+      read: { readId: 0, sidesKey: "sides", sides: SIDES, feed: PERSON },
+      refused: new Set(),
+    });
+  });
+
+  it("does not leave the pages for a read that is over", () => {
+    const started = after(READ, startAgain(SIDES, TEAM));
+    const { readId } = pairOf(READ).read;
+
+    expect(after(started, { type: "leave", readId })).toBe(started);
+  });
+
+  it.each(OF_THE_PAGES)("does not leave the whole feed on $type", (action) => {
     expect(conversationSource(FEED, action)).toBe(FEED);
+  });
+
+  it("opens the pages with nothing on screen for a start from the whole feed", () => {
+    const { read } = pairOf(after(FEED, startAgain(SIDES, TEAM)));
+
+    expect(read.readId).toBe(1);
+    expect(drawnMessages(read).events).toEqual([]);
+    expect(read.previous).toBeNull();
+  });
+
+  it("starts a read without the team's feed when it refuses on the whole feed", () => {
+    const team = after(opened(SIDES, TEAM), { type: "leave", readId: 0 });
+
+    const refused = pairOf(after(team, { type: "denied", feed: TEAM }));
+
+    expect(refused.read.readId).toBe(1);
+    expect(refused.read.feed).toBeNull();
+    expect(refused.refused).toEqual(new Set([TEAM]));
   });
 
   it("leaves the whole feed once the person is refused", () => {
     expect(after(FEED, { type: "denied", feed: PERSON })).toEqual(DENIED);
   });
 
-  it.each([...ACTIONS, { type: "denied", feed: PERSON } as const])(
-    "does not leave a denial on $type",
-    (action) => {
-      expect(DENIED).toEqual({ kind: "denied" });
-      expect(conversationSource(DENIED, action)).toBe(DENIED);
-    },
-  );
+  it.each(ACTIONS)("does not leave a denial on $type", (action) => {
+    expect(DENIED).toEqual({ kind: "denied" });
+    expect(conversationSource(DENIED, action)).toBe(DENIED);
+  });
 
-  it("takes what is drawn along to the whole feed", () => {
-    const left = after(READ, { type: "leave" });
+  it("goes to the whole feed when the chats become too many", () => {
+    const many = Array.from({ length: 11 }, (_, index) => String(index));
+    const sides = { a: new Set(many), b: new Set(many) };
+
+    const left = after(READ, startAgain(sides, PERSON));
 
     expect(left).toEqual({
       kind: "feed",
-      held: drawnMessages(pairOf(READ).read),
+      read: { readId: 1, sidesKey: "others", sides, feed: PERSON },
+      refused: new Set(),
     });
-  });
-
-  it("drops what it took along to the whole feed when the refusal is of that feed", () => {
-    const team = reading(opened(SIDES, TEAM), newest([9]));
-
-    const left = after(team, { type: "leave" }, { type: "denied", feed: TEAM });
-
-    expect(left).toEqual({ kind: "feed", held: null });
-  });
-
-  it("goes to the whole feed with what is drawn when the chats become too many", () => {
-    const many = Array.from({ length: 11 }, (_, index) => String(index));
-
-    const left = after(
-      READ,
-      startAgain({ a: new Set(many), b: new Set(many) }, PERSON),
-    );
-
-    expect(left).toEqual(after(READ, { type: "leave" }));
   });
 
   it("starts again without the refused team's messages, and never reads its feed again", () => {

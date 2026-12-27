@@ -7,10 +7,8 @@ import {
   claimSharedFeed,
   configureFeed,
   deliver,
-  failRead,
   feedConfiguration,
   holdInSharedFeed,
-  moveReadiness,
   openedFeed,
   openerCalls,
   openTask,
@@ -126,37 +124,6 @@ describe("a tab that stays open while the account changes", () => {
     await holdInSharedFeed([sent(5, "Second 5")]);
     await sayLate(graph.request);
 
-    expect(screen.getByText("Second 5")).toBeTruthy();
-    expect(screen.queryByText(/^First/)).toBeNull();
-  });
-
-  it("keeps the new account's message, numbered below what a graph had read for the one before, while its page read fails and once it recovers", async () => {
-    const graph = await claimSharedFeed([sent(120, "First 120")]);
-    const older = deferred<PairReadPageFixture>();
-    pairReadFixture.pages = [
-      newestPage(81, "First"),
-      { ...pageAt([sent(5, "Second 5")], 5), next: pairPosition(5) },
-      older.promise,
-    ];
-    const handle = openTask(true);
-    const view = render(tile(handle));
-    await reads(1);
-    await openedFeed(0);
-
-    await signInAnother();
-    await reads(3);
-    await openedFeed(1);
-    await failRead(older);
-    await wholeFeed(2);
-    await sayLate(graph.request);
-    expect(screen.getByText("Second 5")).toBeTruthy();
-
-    pairReadFixture.pages = [pageAt([sent(3, "Second 3")], 5)];
-    moveReadiness(handle, view, "host-a");
-    await settleLegendList();
-    await reads(4);
-
-    expect(screen.getByText("Second 3")).toBeTruthy();
     expect(screen.getByText("Second 5")).toBeTruthy();
     expect(screen.queryByText(/^First/)).toBeNull();
   });

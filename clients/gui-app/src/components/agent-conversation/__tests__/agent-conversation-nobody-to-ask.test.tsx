@@ -27,7 +27,7 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
-import { deferred, pairCursor, pairPosition } from "./pair-read-fixtures";
+import { deferred, pairCursor } from "./pair-read-fixtures";
 
 describe("a conversation with nobody to ask", () => {
   describe.each([
@@ -81,38 +81,17 @@ describe("a conversation with nobody to ask", () => {
       expect(pairReadFixture.requests).toHaveLength(0);
     });
 
-    it("draws the shared feed's older message beside the newest page", async () => {
+    it("draws its page row and nothing of the shared feed once it has read", async () => {
       await holdInSharedFeed([sent(50, "Shared row")]);
-      // The page stops short of the shared row, so it says nothing of it.
-      pairReadFixture.pages = [
-        { ...onlyPage("Page row"), next: pairPosition(100) },
-        deferred<PairReadPageFixture>().promise,
-      ];
+      pairReadFixture.pages = [onlyPage("Page row")];
       const { handle, view } = setup(true, true);
       await reads(1);
+
+      lose(handle, view);
+      await settleLegendList();
+
+      expect(screen.getByText("Page row")).toBeTruthy();
       expect(screen.queryByText("Shared row")).toBeNull();
-
-      lose(handle, view);
-      await settleLegendList();
-
-      expect(screen.getByText("Shared row")).toBeTruthy();
-      expect(screen.getByText("Page row")).toBeTruthy();
-    });
-
-    it("keeps a page row the shared feed has stood past while nobody can be asked", async () => {
-      await holdInSharedFeed([sent(101, "Page row")]);
-      pairReadFixture.pages = [
-        pageAt([sent(60, "Older page row"), sent(101, "Page row")], 101),
-      ];
-      const { handle, view } = setup(true, true);
-      await reads(1);
-      expect(screen.getByText("Older page row")).toBeTruthy();
-
-      lose(handle, view);
-      await settleLegendList();
-
-      expect(screen.getByText("Older page row")).toBeTruthy();
-      expect(screen.getByText("Page row")).toBeTruthy();
     });
 
     it("reads the pages once it returns, over a shared feed that is reconnecting", async () => {
@@ -179,20 +158,23 @@ describe("a conversation with nobody to ask", () => {
     });
   });
 
-  it("draws a message the shared feed brings after the session is lost", async () => {
-    await holdInSharedFeed([sent(101, "Page row")]);
+  it("draws nothing the shared feed brings after it has read", async () => {
     pairReadFixture.pages = [onlyPage("Page row")];
-    setup(true, true);
+    const { handle, view } = setup(true, true);
     await reads(1);
     act(() =>
       useAuthStore.getState().setUnverifiedSession(PROFILE, AUTH_CONTEXT),
     );
     await settleLegendList();
-    expect(screen.queryByText("Later row")).toBeNull();
 
     await holdInSharedFeed([sent(150, "Later row")]);
     await settleLegendList();
 
+    expect(screen.queryByText("Later row")).toBeNull();
+    // A tab that has read nothing draws it: the shared feed does hold the row.
+    view.unmount();
+    render(tile(handle));
+    await settleLegendList();
     expect(screen.getByText("Later row")).toBeTruthy();
   });
 
