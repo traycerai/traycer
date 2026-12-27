@@ -92,6 +92,7 @@ export function TeamsConnectionRow(props: TeamsRowProps): ReactNode {
           <>
             {addsInstead === null ? null : (
               <AddTeamsToBot
+                connection={connection}
                 environmentId={addsInstead}
                 held={page.held}
                 variant="outline"
@@ -103,6 +104,7 @@ export function TeamsConnectionRow(props: TeamsRowProps): ReactNode {
               whenNone={
                 addsIn === null ? null : (
                   <AddTeamsToBot
+                    connection={connection}
                     environmentId={addsIn}
                     held={page.held}
                     variant="default"
@@ -135,6 +137,7 @@ export function TeamsConnectionRow(props: TeamsRowProps): ReactNode {
           {addsIn === null ? null : (
             <div className="flex min-w-0 justify-end border-t py-2">
               <AddTeamsToBot
+                connection={connection}
                 environmentId={addsIn}
                 held={page.held}
                 variant="outline"
@@ -149,6 +152,7 @@ export function TeamsConnectionRow(props: TeamsRowProps): ReactNode {
 }
 
 function AddTeamsToBot(props: {
+  readonly connection: TeamsRowConnection;
   readonly environmentId: string;
   readonly held: boolean;
   readonly variant: "default" | "outline";
@@ -157,6 +161,11 @@ function AddTeamsToBot(props: {
   return (
     <AddToBotButton
       title={ADD_TO_BOT}
+      place={
+        props.connection.state === "connected"
+          ? props.connection.organization
+          : null
+      }
       environmentId={props.environmentId}
       catalogueId={TEAMS}
       triggersOn={null}

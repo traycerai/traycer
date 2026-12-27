@@ -78,6 +78,16 @@ vi.mock(
   () =>
     import("@/components/task-bots/bot-channels/__tests__/discord-page-mock"),
 );
+const newTask = vi.hoisted(() => ({ start: vi.fn() }));
+vi.mock(
+  "@/components/task-bots/new-conversation-actions",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/components/task-bots/new-conversation-actions")
+    >()),
+    startNewTask: newTask.start,
+  }),
+);
 
 const ACME = "Acme HQ";
 const WAITING = "Checkout Reviewer · Waiting for a server admin";
@@ -163,6 +173,7 @@ beforeEach(() => {
   unlinks = [];
   unlinkAnswer = null;
   useBotSettingsDialogStore.setState({ target: null, pendingUsage: null });
+  newTask.start.mockReset();
   discord = new ConnectorListDiscord();
   discord.served = true;
   client = new DiscordClient(discord);
@@ -867,6 +878,33 @@ describe("Discord while its servers aren't read", () => {
 });
 
 describe("the bots to add to Discord", () => {
+  it.each([null, ACME])(
+    "opens a fresh Discord wish from New bot for server %s",
+    async (serverName) => {
+      if (serverName !== null) discord.join(serverName, 0, {});
+      await mountPage("editor");
+
+      if (serverName === null) {
+        choose(connectorsNamed("Discord")[0], "Connect");
+      } else {
+        choose(await rowSaying(`Connected · ${serverName}`), "Add a bot");
+      }
+      const dialog = await opened("Add a bot to Discord");
+      await userEvent.click(
+        within(dialog).getByRole("button", { name: "New bot" }),
+      );
+
+      expect(newTask.start).toHaveBeenCalledExactlyOnceWith({
+        replace: false,
+        text:
+          serverName === null
+            ? "Add yourself to Discord."
+            : `Add yourself to Discord, in ${serverName}.`,
+      });
+      expect(client.writes).toEqual([]);
+    },
+  );
+
   it("can be read again where that failed, from the question itself", async () => {
     discord.fail("bots.list");
     await mountPage("editor");
