@@ -8,7 +8,11 @@ import {
   within,
 } from "@testing-library/react";
 import { toast } from "sonner";
-import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
+import { CHAT_LOAD_DEADLINE_MS } from "../renderers/chat-pre-content";
+import {
+  advanceLegendListTime,
+  settleLegendList,
+} from "@/components/chat/__tests__/legend-list-test-environment";
 import { composerDraftIsEmpty } from "@/hooks/chats/use-initial-chat-handoff-driver";
 import type { ChatServing } from "@traycer/protocol/host/chat-serving/index";
 import type { SentChatMessage } from "@/components/share-on-x/sent-messages";
@@ -29,6 +33,7 @@ import {
   TEAM_CREATOR_CHAT_SOURCE,
   acceptMessage,
   answerHydrate,
+  chatArchivedAt,
   clickSend,
   draftOf,
   hydrates,
@@ -40,6 +45,7 @@ import {
   openStreamInTurn,
   pendingRows,
   putInComposer,
+  refuseForNow,
   resetEvictedSendFixture,
   rowsWithText,
   sendFramesOf,
@@ -80,6 +86,57 @@ beforeAll(settleEvictedSendHostTier);
 beforeEach(resetEvictedSendFixture);
 
 afterEach(teardownEvictedSendFixture);
+
+describe("an archived chat its running computer dropped", () => {
+  async function openArchive() {
+    chatArchivedAt.current = 1;
+    const mounted = await mountTaggedOnThePool(
+      POOL_VIEWER_ACCESS,
+      TEAM_CREATOR_CHAT_SOURCE,
+    );
+    expect(screen.getByText("An earlier message")).not.toBeNull();
+    return mounted;
+  }
+
+  const retry = () => screen.queryByRole("button", { name: "Retry" });
+
+  it("does not offer Retry for a readable copy, even when left open", async () => {
+    await openArchive();
+    expect(retry()).toBeNull();
+    await advanceLegendListTime(CHAT_LOAD_DEADLINE_MS + 1);
+    expect(retry()).toBeNull();
+  });
+
+  it("offers Retry when the computer goes offline", async () => {
+    const mounted = await openArchive();
+    act(() => {
+      mounted.authority.goCold(HOST_ID);
+    });
+    expect(retry()).not.toBeNull();
+  });
+
+  it("offers Retry when the computer cannot open the chat", async () => {
+    const mounted = await openArchive();
+    serverSays(mounted, HOST_HAS_IT);
+    await waitFor(() => expect(streams).toHaveLength(2));
+    refuseForNow(streams[1], "CHAT_OPEN_FAILED");
+    expect(retry()).not.toBeNull();
+  });
+
+  it("lets a person restart a silent return only after the load deadline", async () => {
+    const mounted = await openArchive();
+    serverSays(mounted, HOST_HAS_IT);
+    await waitFor(() => expect(streams).toHaveLength(2));
+    act(() => {
+      streams[1].callbacks.onConnectionStatus("open", null, null, null);
+    });
+    expect(retry()).toBeNull();
+    await advanceLegendListTime(CHAT_LOAD_DEADLINE_MS + 1);
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(streams).toHaveLength(3));
+    expect(screen.getByText("An earlier message")).not.toBeNull();
+  });
+});
 
 describe("a message sent to a chat the pool serves because its host dropped the records", () => {
   it("is drawn as pending, sent once by the host after it answers, and read back as sent", async () => {

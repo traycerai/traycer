@@ -46,6 +46,11 @@ vi.mock("@/lib/links/open-link", () => ({
   useOpenLink: () => () => undefined,
 }));
 
+const openTile = vi.fn();
+vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
+  useEpicTileNavigation: () => ({ openTile }),
+}));
+
 const NODE = makeOutsideActivityTileRef({
   epicId: "activity-epic",
   chatId: "reviewer",
@@ -265,6 +270,62 @@ describe("OutsideActivityView", () => {
     );
     expect(onFilter).toHaveBeenLastCalledWith("all");
     expect(screen.queryByRole("button", { name: /Not sent/ })).toBeNull();
+  });
+
+  it("shows the answering worker only if the task can open that chat", async () => {
+    const epicId = "worker-answer";
+    warmEpic(epicId, [
+      chatProjection("jo", {
+        chatKind: "agent",
+        title: "Jo",
+        hostId: "host-b",
+      }),
+    ]);
+    const handle = __getOpenEpicRegistryForTests().peek(epicId);
+    if (!handle) throw new Error("task did not warm");
+    const part = ANSWERED.parts[0];
+    const arrival: OutsideArrival = {
+      kind: "arrival",
+      provider: "slack",
+      placeId: "C",
+      name: "Alex",
+      conversation: "thread",
+      messageId: "answered-row",
+      category: "message",
+      count: 1,
+      replyable: false,
+      activity: "ended",
+      at: 4,
+      workerAnswer: { chatId: "jo", sendId: "send" },
+    };
+    const view = (incoming: OutsideArrival) => (
+      <EpicSessionContext value={handle}>
+        <TabChoices>
+          <OutsideActivityView
+            node={{ ...NODE, epicId }}
+            line={line([
+              { ...ANSWERED, parts: [{ ...part, arrival: incoming }] },
+            ])}
+            onFilter={vi.fn()}
+            onDemand={vi.fn()}
+          />
+        </TabChoices>
+      </EpicSessionContext>
+    );
+    const rendered = render(view(arrival));
+    await settleLegendList();
+    fireEvent.click(screen.getByRole("button", { name: /Alex/ }));
+    await settleLegendList();
+    fireEvent.click(screen.getByRole("button", { name: "Jo" }));
+    expect(openTile.mock.calls).toMatchObject([
+      [{ node: { id: "jo", hostId: "host-b" } }, "user"],
+    ]);
+    rendered.rerender(
+      view({ ...arrival, workerAnswer: { chatId: "hidden", sendId: "send" } }),
+    );
+    await settleLegendList();
+    expect(screen.queryByRole("button", { name: "Jo" })).toBeNull();
+    expect(screen.getByText("Answered")).toBeTruthy();
   });
 
   it("renames a restored activity title from the live Epic bot record", () => {

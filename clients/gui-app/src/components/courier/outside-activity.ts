@@ -268,7 +268,8 @@ function countMessage(
   index: Delivery,
 ): void {
   const { messageId, activity, replyable, count } = arrival;
-  const answered = index.posted.has(messageId);
+  const answered =
+    arrival.workerAnswer !== undefined || index.posted.has(messageId);
   // Older indexes marked every trigger delivery active, even after its turn.
   const active =
     (activity === "active" &&

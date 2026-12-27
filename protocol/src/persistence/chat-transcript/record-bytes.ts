@@ -92,8 +92,8 @@ export function fingerprintRecord(
 ): RecordFingerprint {
   const encoded = encodeRecord(record);
   const state = startContentFingerprint();
-  // A 1.75 client re-proves cached rows after the host strips the reading
-  // hint. Charge the complete block but hash the body both peers can see.
+  // Older clients re-prove cached rows after projection. Charge the full
+  // record, but hash the shared body. The outside index tracks worker credits.
   if (
     "type" in record &&
     record.type === "tool_call" &&
@@ -101,6 +101,14 @@ export function fingerprintRecord(
   ) {
     const { reading: _reading, ...body } = record;
     pushContentFingerprint(state, JSON.stringify(body));
+  } else if (
+    "role" in record &&
+    record.role === "user" &&
+    record.message.kind === "external" &&
+    record.message.workerAnswer !== undefined
+  ) {
+    const { workerAnswer: _workerAnswer, ...message } = record.message;
+    pushContentFingerprint(state, JSON.stringify({ ...record, message }));
   } else {
     pushContentFingerprint(state, encoded);
   }

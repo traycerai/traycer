@@ -622,3 +622,18 @@ test("web addresses read left to right in outside messages and replies", async (
     expect.soft(positions[0], url).toBeLessThan(positions[1]);
   }
 });
+
+test("a long answering worker name fits the activity tab at 390px", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(fixture("bot-chat-outside") + "?view=activity&long=1");
+  await page.getByRole("button", { name: /Omar Farouk/ }).click();
+  const worker = page.getByRole("button", { name: /CheckoutReliability/ });
+  await expect(worker).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  await expect(worker).toBeInViewport({ ratio: 1 });
+  expect(
+    await worker.evaluate((node) => node.scrollWidth <= node.clientWidth),
+  ).toBe(true);
+});
