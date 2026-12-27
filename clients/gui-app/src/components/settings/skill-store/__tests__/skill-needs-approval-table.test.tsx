@@ -69,19 +69,29 @@ async function listsInOrder(
 }
 
 describe("the table over Needs approval", () => {
-  it("opens with the longest waiting first, marked on no head, and sorts by a head that is pressed", async () => {
+  it("opens with the newest first, which When says, and sorts by a head that is pressed", async () => {
     const { user, table } = await mountWaiting();
     const head = (name: string) => within(table).getByRole("button", { name });
-    await listsInOrder(table, "beta", "gamma", "delta", "alpha");
-    for (const column of within(table).getAllByRole("columnheader"))
-      expect(column.getAttribute("aria-sort") ?? "none").toBe("none");
+    const sorted = () =>
+      within(table)
+        .getAllByRole("columnheader")
+        .flatMap((column) => {
+          const order = column.getAttribute("aria-sort") ?? "none";
+          return order === "none" ? [] : [`${column.textContent} ${order}`];
+        });
+    await listsInOrder(table, "alpha", "delta", "gamma", "beta");
+    expect(sorted()).toEqual(["When descending"]);
 
-    await user.click(head("Skill"));
-    await listsInOrder(table, "alpha", "beta", "delta", "gamma");
+    await user.click(head("When"));
+    await listsInOrder(table, "beta", "gamma", "delta", "alpha");
+    expect(sorted()).toEqual(["When ascending"]);
     await user.click(head("When"));
     await listsInOrder(table, "alpha", "delta", "gamma", "beta");
+    await user.click(head("Skill"));
+    await listsInOrder(table, "alpha", "beta", "delta", "gamma");
+    expect(sorted()).toEqual(["Skill ascending"]);
     await user.click(head("When"));
-    await listsInOrder(table, "beta", "gamma", "delta", "alpha");
+    await listsInOrder(table, "alpha", "delta", "gamma", "beta");
   });
 
   it("filters by what, whose and who gets it, and keeps the ticks of rows that the filter leaves", async () => {
@@ -92,7 +102,7 @@ describe("the table over Needs approval", () => {
     expect(box(filter, "Change").textContent).toBe("Change2");
 
     await user.click(box(filter, "Change"));
-    await listsInOrder(table, "beta", "alpha");
+    await listsInOrder(table, "alpha", "beta");
     expect(within(selectionBar()).getByText("1 selected")).toBeTruthy();
     await user.click(box(filter, "Dana"));
     await listsInOrder(table, "beta");
@@ -100,7 +110,7 @@ describe("the table over Needs approval", () => {
     expect(chips()).toEqual(["Change", "Dana"]);
 
     await user.click(screen.getByRole("button", { name: "Clear filters" }));
-    await listsInOrder(table, "beta", "gamma", "delta", "alpha");
+    await listsInOrder(table, "alpha", "delta", "gamma", "beta");
     expect(within(selectionBar()).getByText("2 selected")).toBeTruthy();
   });
 
@@ -114,7 +124,7 @@ describe("the table over Needs approval", () => {
     expect(await within(table).findByText("Nothing matches.")).toBeTruthy();
 
     await user.click(within(table).getByRole("button", { name: "Clear" }));
-    await listsInOrder(table, "beta", "gamma", "delta", "alpha");
+    await listsInOrder(table, "alpha", "delta", "gamma", "beta");
     expect(document.activeElement).toBe(search);
   });
 
@@ -140,7 +150,7 @@ describe("the table over Needs approval", () => {
       await screen.findByRole("menuitemradio", { name: "Who gets it" }),
     );
 
-    await listsInOrder(table, "legacy", "alpha");
+    await listsInOrder(table, "alpha", "legacy");
     expect(
       within(table)
         .getAllByRole("button", { expanded: true })
@@ -180,7 +190,7 @@ describe("the table over Needs approval", () => {
         within(table)
           .getAllByRole("button", { expanded: true })
           .map((heading) => heading.textContent),
-      ).toEqual(["Change2", "Update1", "New skill1"]);
+      ).toEqual(["Change2", "New skill1", "Update1"]);
     });
   });
 });

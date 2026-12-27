@@ -77,7 +77,7 @@ function changeOn(skillId: string, version: string, at: number): WaitingChange {
   return waitingChange({ version, name: skillId, reason: version, at });
 }
 
-/** Three skills with one change each, in Needs approval's order: alpha's has waited longest. */
+/** Three skills with one change each, in Needs approval's order: alpha's is the newest. */
 function threeSkills(): {
   readonly alpha: ListedSkill;
   readonly beta: ListedSkill;
@@ -85,11 +85,11 @@ function threeSkills(): {
 } {
   return {
     alpha: skillWaiting("alpha", [
-      changeOn("alpha", "alpha-w", minutesAgo(90)),
+      changeOn("alpha", "alpha-w", minutesAgo(30)),
     ]),
     beta: skillWaiting("beta", [changeOn("beta", "beta-w", minutesAgo(60))]),
     gamma: skillWaiting("gamma", [
-      changeOn("gamma", "gamma-w", minutesAgo(30)),
+      changeOn("gamma", "gamma-w", minutesAgo(90)),
     ]),
   };
 }
@@ -163,7 +163,7 @@ function shellOf(...skills: ListedSkill[]): SkillStoreShell {
   return shell;
 }
 
-/** Opens the review of one row of Needs approval, counted from the longest waiting. */
+/** Opens the review of one row of Needs approval, counted from the newest. */
 async function openReviewAt(
   user: UserEvent,
   index: number,
@@ -303,11 +303,11 @@ describe("a review that steps through the changes waiting", () => {
 
   it("passes over the decided skill's competing changes, which the decision settled with it", async () => {
     const alpha = skillWaiting("alpha", [
-      changeOn("alpha", "alpha-w1", minutesAgo(90)),
-      changeOn("alpha", "alpha-w2", minutesAgo(60)),
+      changeOn("alpha", "alpha-w1", minutesAgo(60)),
+      changeOn("alpha", "alpha-w2", minutesAgo(30)),
     ]);
     const beta = skillWaiting("beta", [
-      changeOn("beta", "beta-w", minutesAgo(30)),
+      changeOn("beta", "beta-w", minutesAgo(90)),
     ]);
     const shell = shellOf(alpha, beta);
     mountSkillsPage(shell, "team", "admin");
@@ -706,7 +706,7 @@ describe("the stepper in a review's header", () => {
   it("follows the list as read again: a change that arrives is counted, and Previous goes to it", async () => {
     const { alpha, beta, gamma } = threeSkills();
     const zeta = skillWaiting("zeta", [
-      changeOn("zeta", "zeta-w", minutesAgo(120)),
+      changeOn("zeta", "zeta-w", minutesAgo(5)),
     ]);
     const shell = shellOf(alpha, beta, gamma, zeta);
     shell.skills = [alpha, beta, gamma];
@@ -729,7 +729,7 @@ describe("the stepper in a review's header", () => {
     const ten = Array.from({ length: 10 }, (_, index) => {
       const id = `skill-${String(index + 1).padStart(2, "0")}`;
       return skillWaiting(id, [
-        changeOn(id, `${id}-w`, minutesAgo(100 - index)),
+        changeOn(id, `${id}-w`, minutesAgo(index + 1)),
       ]);
     });
     mountSkillsPage(shellOf(...ten), "team", "admin");
@@ -888,9 +888,9 @@ describe("the order a review steps through", () => {
     const other = waitingSince("other", 60);
     if (other.inUse === null) throw new Error("other is in use");
     return shellOf(
-      waitingSince("note-a", 90),
+      waitingSince("note-a", 30),
       { ...other, inUse: { ...other.inUse, places: [RELEASE_TASK] } },
-      waitingSince("note-b", 30),
+      waitingSince("note-b", 90),
     );
   }
 
@@ -1003,15 +1003,15 @@ describe("the order a review steps through", () => {
     ];
     refocus();
 
-    expect(await within(review).findByText("1 of 4")).toBeTruthy();
+    expect(await within(review).findByText("2 of 4")).toBeTruthy();
   });
 });
 
 describe("a review of a new skill", () => {
   it("starts each new skill on how new skills start here, and Accept carries the choice made on that skill", async () => {
     const shell = shellOf(
-      newSkillWaiting("new-a", 90),
-      newSkillWaiting("new-b", 60),
+      newSkillWaiting("new-a", 60),
+      newSkillWaiting("new-b", 90),
     );
     shell.newSkillsMode = "supervised";
     mountSkillsPage(shell, "team", "admin");
@@ -1054,8 +1054,8 @@ describe("a review of a new skill", () => {
 
   it("starts a new skill on how new skills start here again when the arrows step away from it and back, without deciding", async () => {
     const shell = shellOf(
-      newSkillWaiting("new-a", 90),
-      newSkillWaiting("new-b", 60),
+      newSkillWaiting("new-a", 60),
+      newSkillWaiting("new-b", 90),
     );
     shell.newSkillsMode = "supervised";
     mountSkillsPage(shell, "team", "admin");
