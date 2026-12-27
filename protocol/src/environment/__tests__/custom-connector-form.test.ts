@@ -717,6 +717,14 @@ describe("what is in the box", () => {
     }
   });
 
+  it.each(["PowerShell is a useful tool", "cmd is the command prompt"])(
+    "takes no sentence for a Windows command: %s",
+    (text) => {
+      for (const form of [pasted(text), typed(openAddForm(SERVICES), text)])
+        expect(submit(form).step).toBe("stopped");
+    },
+  );
+
   it("allows an operator inside quotes", () => {
     expect(submit(pasted('npx -y acme-mcp --filter "a|b"')).step).toBe("save");
   });
@@ -1248,6 +1256,23 @@ describe("a command's password, in the list and in Edit", () => {
   ])("is hidden in the script of npx %j", (args, line) => {
     expect(shownIn("npx", args)).toEqual([line, line]);
   });
+
+  it("is hidden in the script of PowerShell -C", () => {
+    const line = 'PowerShell -C "acme -p ••••"';
+    expect(shownIn("PowerShell", ["-C", "acme -p hunter2"])).toEqual([
+      line,
+      line,
+    ]);
+  });
+
+  it.each(["sh -c", "pwsh -Command", "cmd /c"])(
+    "is hidden between a script's own quotes, typed after %s",
+    (shell) => {
+      const line = `${shell} "acme --token \\"hunter2 x\\" --stdio"`;
+      const { box } = typed(openAddForm(SERVICES), line);
+      expect(box).toBe(`${shell} "acme --token \\"••••\\" --stdio"`);
+    },
+  );
 
   it("is hidden in the script of cmd /c", () => {
     const line = 'cmd /c "npx acme -p ••••"';

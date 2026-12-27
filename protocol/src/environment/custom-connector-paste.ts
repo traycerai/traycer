@@ -247,6 +247,9 @@ function valueAt(text: string, label: number, at: number): string {
   const before = text.charAt(label - 1);
   const first = text.charAt(at);
   if (/["'`]/.test(first)) return quotedAt(text, at + 1, first);
+  // `sh -c "acme --token \"value\""`: the quote of a script inside a quote.
+  if (/^\\["'`]/.test(text.slice(at, at + 2)))
+    return readAt(text, at + 2, /(?:[^"'`\\\n]|\\(?!["'`]))+/);
   if (
     /["'`]/.test(before) &&
     !text.slice(label, at).includes(before) &&
@@ -727,13 +730,22 @@ function withoutAssignments(words: readonly string[]): readonly string[] {
   return first < 0 ? [] : words.slice(first);
 }
 
+/** `cmd /c …` or `powershell -File …`, and not a sentence about them. */
+function startsWindowsShell(words: readonly string[]): boolean {
+  const [program = "", ...rest] = words;
+  return (
+    WINDOWS_SHELL.test(program) &&
+    rest.some((word) => /^(?:\/[ck]|-[a-z]+)$|\.ps1$/i.test(word))
+  );
+}
+
 /** Whether a line starts a program this form knows, or names one by its path. */
 export function isCommandLine(line: string): boolean {
   const words = withoutAssignments(commandWords(line.trim()));
   const [program = ""] = words;
   return (
-    ((LAUNCHER.test(program) || WINDOWS_SHELL.test(program)) &&
-      words.length > 1) ||
+    (LAUNCHER.test(program) && words.length > 1) ||
+    startsWindowsShell(words) ||
     /^(?:\/|~\/|\.\.?\/|[A-Za-z]:[\\/])\S/.test(program)
   );
 }
