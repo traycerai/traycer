@@ -235,6 +235,7 @@ export function moveChatTimelineScroller(
 }
 
 interface LeavingQuestion {
+  readonly gap: number;
   readonly blockId: string;
   readonly height: number;
   readonly generation: number;
@@ -253,7 +254,14 @@ function questionAtEndShrank(
   const card = held.node.querySelector(
     `[data-block-id="${CSS.escape(previous.blockId)}"] [data-request-card]`,
   );
-  return card !== null && card.getBoundingClientRect().height < previous.height;
+  if (!card) return false;
+  // Another row can shrink in the same layout pass. The card alone must
+  // account for the gap the reader left before either change.
+  const shrink = previous.height - card.getBoundingClientRect().height;
+  return (
+    shrink > 0 &&
+    previous.gap - shrink <= CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX
+  );
 }
 
 const QUESTION_PAGE_LEAVING = "chat-question-page-leaving";
@@ -5347,12 +5355,18 @@ export function useChatTimelineFollowLatch(
       const viewport = node.getBoundingClientRect();
       if (rect.top >= viewport.bottom || rect.bottom <= viewport.top) return;
       const generation = ownerGenerationRef.current;
-      const height =
-        leavingQuestion?.blockId === blockId &&
-        leavingQuestion.generation === generation
-          ? Math.max(leavingQuestion.height, rect.height)
-          : rect.height;
-      leavingQuestion = { blockId, height, generation };
+      if (
+        leavingQuestion?.blockId !== blockId ||
+        leavingQuestion.generation !== generation ||
+        leavingQuestion.height < rect.height
+      ) {
+        leavingQuestion = {
+          blockId,
+          height: rect.height,
+          gap: distanceFromEnd(readScrollGeometry(node)),
+          generation,
+        };
+      }
 
       // Away from the end a quiet hold may never be reported again. Allow
       // the row measurement, content resize and held-reader check to run,

@@ -142,43 +142,71 @@ for (const question of ["choice", "two"] as const) {
   });
 }
 
-test("Focused view follows again when a later shrink brings the end to a reader who answered further up", async ({
-  page,
-}) => {
-  await openQuestion(page, "choice");
-  // Replies under the card keep it in view from further up.
-  for (let index = 0; index < 4; index += 1) {
-    await reply(page, `intermediate ${String(index)}`);
-  }
-  await page.mouse.move(310, 220);
-  await page.mouse.wheel(0, -260);
-  await expect(page.locator(SCROLL)).toHaveAttribute(
-    "data-scroll-mode",
-    "free-scrolling",
-  );
-  const gap = (await settle(page, STILL_FRAMES)).fromEnd;
-  const openHeight = await cardHeight(page);
-  const choice = await centreOf(page.locator(`${CARD} li button`).first());
-  await page.mouse.click(choice.x, choice.y);
-  await expect(page.locator(`${CARD}[data-settled]`)).toBeVisible();
-  const answered = await settle(page, STILL_FRAMES);
-  expect(openHeight - (await cardHeight(page))).toBeLessThan(gap);
-  expect(answered.fromEnd).toBeGreaterThan(STRICT_BOTTOM_PX);
-  expect(answered.mode).toBe("free-scrolling");
+async function shrinkReplies(
+  page: Page,
+  timing: "on answer" | "later",
+): Promise<void> {
+  await page.locator(SCROLL).evaluate((node, when) => {
+    const collapse = (): void => {
+      for (const row of node.querySelectorAll<HTMLElement>("[data-row-key]")) {
+        if (!row.textContent.includes("intermediate ")) continue;
+        row.style.height = "0px";
+        row.style.overflow = "hidden";
+      }
+    };
+    if (when === "later") return collapse();
+    // Collapse the other rows before the list measures the settled card.
+    const observer = new MutationObserver(() => {
+      if (!node.querySelector("[data-request-card][data-settled]")) return;
+      observer.disconnect();
+      collapse();
+    });
+    observer.observe(node, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["data-settled"],
+    });
+  }, timing);
+}
 
-  // Ordinary rows below the reader get shorter than what is left of the gap.
-  await page.locator(SCROLL).evaluate((node) => {
-    for (const row of node.querySelectorAll<HTMLElement>("[data-row-key]")) {
-      if (!row.textContent.includes("intermediate ")) continue;
-      row.style.height = "0px";
-      row.style.overflow = "hidden";
+for (const timing of ["on answer", "later"] as const) {
+  test(`Focused view follows when ordinary rows shrink ${timing} and the question alone leaves a gap`, async ({
+    page,
+  }) => {
+    await openQuestion(page, "choice");
+    // Replies under the card keep it in view from further up.
+    for (let index = 0; index < 4; index += 1) {
+      await reply(page, `intermediate ${String(index)}`);
     }
+    await page.mouse.move(310, 220);
+    await page.mouse.wheel(0, -260);
+    await expect(page.locator(SCROLL)).toHaveAttribute(
+      "data-scroll-mode",
+      "free-scrolling",
+    );
+    const scrolled = await settle(page, STILL_FRAMES);
+    const openHeight = await cardHeight(page);
+    if (timing === "on answer") await shrinkReplies(page, timing);
+    const choice = await centreOf(page.locator(`${CARD} li button`).first());
+    await page.mouse.click(choice.x, choice.y);
+    await expect(page.locator(`${CARD}[data-settled]`)).toBeVisible();
+    const shrink = openHeight - (await cardHeight(page));
+    expect(shrink).toBeGreaterThan(0);
+    expect(scrolled.fromEnd - shrink).toBeGreaterThan(STRICT_BOTTOM_PX);
+    let beforeCollapse = scrolled;
+    if (timing === "later") {
+      beforeCollapse = await settle(page, STILL_FRAMES);
+      expect(beforeCollapse.fromEnd).toBeGreaterThan(STRICT_BOTTOM_PX);
+      expect(beforeCollapse.mode).toBe("free-scrolling");
+      await shrinkReplies(page, timing);
+    }
+    await expect(page.locator(SCROLL)).toHaveAttribute(
+      "data-scroll-mode",
+      "following-end",
+    );
+    const returned = await settle(page, STILL_FRAMES);
+    expect(returned.scrollTop).toBeLessThan(beforeCollapse.scrollTop);
+    expect(returned.fromEnd).toBeLessThanOrEqual(STRICT_BOTTOM_PX);
   });
-  await expect(page.locator(SCROLL)).toHaveAttribute(
-    "data-scroll-mode",
-    "following-end",
-  );
-  const returned = await settle(page, STILL_FRAMES);
-  expect(returned.scrollTop).toBeLessThan(answered.scrollTop);
-  expect(returned.fromEnd).toBeLessThanOrEqual(STRICT_BOTTOM_PX);
-});
+}
