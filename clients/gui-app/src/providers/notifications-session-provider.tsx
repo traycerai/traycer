@@ -18,6 +18,7 @@ import { subscribeNegotiatedManifests } from "@traycer-clients/shared/host-trans
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import { useHostStreamClientBindingFor } from "@/hooks/host/use-host-stream-client-for";
 import { useHostClientFor } from "@/hooks/host/use-host-client-for";
+import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import { useRequestContextUserId } from "@/hooks/host/use-request-context-user-id";
 import { remoteAwareOwnerIdentityKey } from "@/lib/host/transport-key";
 import { signInRecoveryForStream } from "@/lib/host/stream-presents-sign-in";
@@ -263,14 +264,26 @@ function useNotificationsBellComputer() {
     computer?.hostId === appServingHostId
       ? computer
       : null;
-  const bellHostId = teamComputer ? null : (servingHostEntry?.hostId ?? null);
+  const hostId = servingHostEntry?.hostId ?? null;
+  // A local restart drops the entry but retains the computer's identity.
+  // Hold only that id, never the old transport or a previous owner's entry.
+  const localHostId = useReactiveLocalHostId();
+  const currentTeamId = teamComputer ? hostId : null;
+  const [heldTeamId, setHeldTeamId] = useState(currentTeamId);
+  const restartingTeam =
+    computer === null && localHostId !== null && localHostId === heldTeamId;
+  const teamActivityHostId = restartingTeam ? localHostId : currentTeamId;
+  if (heldTeamId !== teamActivityHostId) setHeldTeamId(teamActivityHostId);
+  const bellHostId = teamComputer ? null : hostId;
   const cloudOnly =
-    teamComputer || (appServingHostId === POOL_HOST_ID && bellHostId === null);
-  return { servingHostEntry, bellHostId, cloudOnly };
+    teamComputer ||
+    restartingTeam ||
+    (appServingHostId === POOL_HOST_ID && bellHostId === null);
+  return { servingHostEntry, bellHostId, cloudOnly, teamActivityHostId };
 }
 
 function useNotificationsFeedComposition(requestContextUserId: string | null) {
-  const { servingHostEntry, bellHostId, cloudOnly } =
+  const { servingHostEntry, bellHostId, cloudOnly, teamActivityHostId } =
     useNotificationsBellComputer();
   const streamAuth = useStreamAuthRevalidator();
   const streamBinding = useHostStreamClientBindingFor(
@@ -341,6 +354,7 @@ function useNotificationsFeedComposition(requestContextUserId: string | null) {
     useHeldNotificationFeedMode(negotiatedFeedMode, bellHostId);
   return {
     servingHostEntry,
+    teamActivityHostId,
     servingStreamClient,
     cloudFeed,
     cloudOnly,
@@ -394,6 +408,7 @@ export function NotificationsSessionProvider(
   const requestContextUserId = useRequestContextUserId(hostClient);
   const {
     servingHostEntry,
+    teamActivityHostId,
     servingStreamClient,
     cloudFeed,
     cloudOnly,
@@ -417,6 +432,7 @@ export function NotificationsSessionProvider(
           <NotificationsSessionBody
             navigate={props.navigate}
             servingHostEntry={servingHostEntry}
+            teamActivityHostId={teamActivityHostId}
             servingStreamClient={servingStreamClient}
             cloudFeed={cloudFeed}
             cloudOnly={cloudOnly}
@@ -433,6 +449,7 @@ export function NotificationsSessionProvider(
 
 interface NotificationsSessionBodyProps extends NotificationsSessionProviderProps {
   readonly servingHostEntry: HostDirectoryEntry | null;
+  readonly teamActivityHostId: string | null;
   readonly servingStreamClient: IHostStreamClient<HostStreamRpcRegistry> | null;
   /** See `useNotificationFeedModeFor`'s `cloudFeedClient`. */
   readonly cloudFeed: RoutedStreamClient;
@@ -452,9 +469,7 @@ function NotificationsSessionBody(
   const servingStreamClient = props.cloudOnly
     ? null
     : props.servingStreamClient;
-  const teamActivityHostId = props.cloudOnly
-    ? (props.servingHostEntry?.hostId ?? null)
-    : null;
+  const { teamActivityHostId } = props;
   const activityClient = props.servingStreamClient;
   const { client: cloudFeedStreamClient, peerHostId: cloudFeedPeerHostId } =
     props.cloudFeed;

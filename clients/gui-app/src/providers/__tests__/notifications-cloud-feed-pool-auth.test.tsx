@@ -83,6 +83,8 @@ const toastMock = vi.hoisted(() => {
   Object.assign(toast, { error: vi.fn(), success: vi.fn() });
   return toast;
 });
+let restarting = false;
+let localHostId = mockLocalHostEntry.hostId;
 const directoryListeners = new Set<() => void>();
 const directory = {
   list: () =>
@@ -92,7 +94,11 @@ const directory = {
         : [computerEntry(), remotePersonalEntry],
     ),
   awaitsFirstListing: () => false,
-  getLocalEntry: () => (harness.noComputer ? null : computerEntry()),
+  getLocalHostId: () => (harness.noComputer ? null : localHostId),
+  getLocalEntry: () => {
+    if (harness.noComputer || restarting) return null;
+    return { ...computerEntry(), hostId: localHostId };
+  },
   findById: (id: string) => harness.client?.resolveHostById(id) ?? null,
   onChange: (listener: () => void) => {
     directoryListeners.add(listener);
@@ -529,7 +535,7 @@ function sessionFor(
   client: FakeStreamClient,
   method: string,
 ): FakeStreamClient["sessions"][number] {
-  const index = client.subscribes.findIndex(
+  const index = client.subscribes.findLastIndex(
     (subscription) => subscription.method === method,
   );
   if (index < 0) {
@@ -688,6 +694,8 @@ describe("NotificationsSessionProvider pool sign-in recovery", () => {
     resetNegotiatedStreamVersions();
     useSelectionAuthorityStore.getState().reset();
     useNotificationsPopoverStore.getState().setOpen(false);
+    restarting = false;
+    localHostId = mockLocalHostEntry.hostId;
     harness.noComputer = false;
     harness.addressableHostId = null;
     harness.teamServing = false;
@@ -1144,6 +1152,57 @@ describe("NotificationsSessionProvider pool sign-in recovery", () => {
     );
   });
 
+  it.each(["same", "different"])(
+    "keeps the pool bell across a restart with the %s computer id",
+    async (computer) => {
+      const { serving, pool } = await renderPoolNotificationsProvider({
+        noComputer: false,
+        teamServing: true,
+        servingPeer: "computer",
+        child: <BellAndDots />,
+      });
+      const bell = sessionFor(pool, "host.notifications.cloudFeed.subscribe");
+      act(() => emitCloudSnapshot(bell, 1, [cloudRow("answer", 1)]));
+      emitWorking(serving, "first");
+      act(() => {
+        restarting = true;
+        for (const listener of directoryListeners) listener();
+      });
+      expect(openMethods(serving)).toEqual([]);
+      expect(bell.closed).toBe(false);
+      expect(
+        screen.getByTestId("notifications-bell").getAttribute("aria-label"),
+      ).toBe("Notifications, unread activity");
+      expect([...getEpicAgentActivity("epic-cloud").working]).toEqual([
+        "first",
+      ]);
+      expect(
+        useAgentActivityStore.getState().byHost.get(localHostId)
+          ?.connectionStatus,
+      ).toBe("reconnecting");
+      const replacement = new FakeStreamClient(true);
+      act(() => {
+        if (computer === "different") localHostId = "another-computer";
+        harness.streams.set(localHostId, replacement);
+        restarting = false;
+        for (const listener of directoryListeners) listener();
+      });
+      expect([...getEpicAgentActivity("epic-cloud").working]).toEqual(
+        computer === "same" ? ["first"] : [],
+      );
+      expect(serving.subscribes.map(({ method }) => method)).toEqual([
+        "agent.activity.subscribe",
+      ]);
+      expect(replacement.subscribes.map(({ method }) => method)).toEqual([
+        "agent.activity.subscribe",
+      ]);
+      if (computer === "same") emitWorking(replacement, "second");
+      expect(pool.subscribes).toHaveLength(1);
+      expect(bell.closed).toBe(false);
+      expect(screen.getByLabelText("Unread").textContent).toBe("1");
+    },
+  );
+
   it("keeps the pool bell live while the team activity connection is replaced", async () => {
     const { serving, pool } = await renderPoolNotificationsProvider({
       noComputer: false,
@@ -1375,10 +1434,12 @@ describe("NotificationsSessionProvider pool sign-in recovery", () => {
     expect(Object.keys(useCloudNotificationsStore.getState().rows)).toEqual([
       cloudNotificationFeedId("second"),
     ]);
+    emitWorking(serving, "team-chat");
     act(() => {
       harness.teamServing = false;
       for (const listener of directoryListeners) listener();
     });
+    expect(getEpicAgentActivity("epic-cloud").working.size).toBe(0);
     expect(pooled.closed).toBe(true);
     expect(
       openMethods(serving).filter(
