@@ -147,7 +147,7 @@ function AgentsSwitch(props: {
 }): ReactNode {
   const { on, isPending } = props;
   return (
-    <div className="flex items-center justify-between gap-4 text-ui-sm">
+    <div className="flex items-center justify-between text-ui-sm">
       {/* Both take the same place, so what is under them stays where it is also where the longer one wraps. */}
       <p role="status" className="grid min-w-0 items-center *:[grid-area:1/1]">
         <span
@@ -168,7 +168,10 @@ function AgentsSwitch(props: {
         </span>
       </p>
       <span className="inline-flex shrink-0 items-center gap-2">
-        {isPending ? <MutedAgentSpinner /> : null}
+        {/* Its room is always there, or the longer one would wrap anew as it comes. */}
+        <span className="flex w-4 justify-end">
+          {isPending ? <MutedAgentSpinner /> : null}
+        </span>
         <AdminOnly reviewer={props.reviewer}>
           <Switch
             aria-label={AGENTS_CHANGE}
