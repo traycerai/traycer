@@ -82,6 +82,26 @@ test("is on the row that opened a review closed without a decision", async ({
   await expect(openerOf(waiting, "bravo")).toBeFocused();
 });
 
+test("stays in the table after Approve of the only one that a search leaves, with nothing left to tick", async ({
+  page,
+}) => {
+  const waiting = await openNeedsApproval(page);
+  await page.getByRole("searchbox", { name: "Search changes" }).fill("alpha");
+  await waiting.getByRole("checkbox", { name: "Select alpha" }).click();
+
+  await press(
+    page,
+    page
+      .getByRole("group", { name: "Selected" })
+      .getByRole("button", { name: "Approve", exact: true }),
+  );
+
+  await expect(waiting.getByText("Nothing matches.")).toBeVisible();
+  await expect(
+    waiting.getByRole("button", { name: "Skill", exact: true }),
+  ).toBeFocused();
+});
+
 test("is on the review itself once it steps to the next change, and on the Needs approval tab when it closes after its first row is gone", async ({
   page,
 }) => {

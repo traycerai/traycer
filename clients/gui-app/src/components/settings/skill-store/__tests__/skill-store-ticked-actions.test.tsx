@@ -100,6 +100,68 @@ describe("what is done to several ticked skills", () => {
     },
   );
 
+  /** The first control of the table that is left, which sorts by the skills' names. */
+  function sortsByName(table: string): HTMLElement {
+    return within(screen.getByRole("table", { name: table })).getByRole(
+      "button",
+      { name: "Skill" },
+    );
+  }
+
+  it("leaves the keyboard in the table after the only one that a search shows is deleted, when no box is left to go back to", async () => {
+    const shell = new SkillStoreShell();
+    shell.skills = [
+      listedSkill({ skillId: "alpha" }),
+      listedSkill({ skillId: "beta" }),
+    ];
+    const { onWrite } = shell;
+    shell.onWrite = (operation) => {
+      shell.skills = shell.skills.slice(1);
+      return onWrite(operation);
+    };
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    await findListRow("alpha");
+    await user.type(searchBox(), "alpha");
+    await tick(user, "alpha");
+
+    await press(user, "Delete");
+
+    await screen.findByText("No skills match.");
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    await waitFor(() =>
+      expect(document.activeElement).toBe(sortsByName("Skills")),
+    );
+  });
+
+  it("leaves the keyboard in Needs approval after the only one that a search shows is approved", async () => {
+    const shell = new SkillStoreShell();
+    shell.skills = [
+      ordinaryChangeSkill("alpha", "alpha-w1", "Alpha.", minutesAgo(5)),
+      ordinaryChangeSkill("beta", "beta-w1", "Beta.", minutesAgo(10)),
+    ];
+    const { onWrite } = shell;
+    shell.onWrite = (operation) => {
+      shell.skills = [{ ...shell.skills[0], waiting: [] }, shell.skills[1]];
+      return onWrite(operation);
+    };
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    await openNeedsApproval();
+    await user.type(
+      screen.getByRole("searchbox", { name: "Search changes" }),
+      "alpha",
+    );
+    await tick(user, "alpha");
+
+    await press(user, "Approve");
+
+    await screen.findByText("Nothing matches.");
+    await waitFor(() =>
+      expect(document.activeElement).toBe(sortsByName("Needs approval")),
+    );
+  });
+
   it("are deleted with the versions that were there when the question was asked", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [
