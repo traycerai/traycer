@@ -1,4 +1,4 @@
-import { Fragment, useId, type ReactNode } from "react";
+import { Fragment, useId, useState, type ReactNode } from "react";
 import {
   ContextMenuItem,
   ContextMenuSeparator,
@@ -9,6 +9,8 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
+import { useChatsDrawnAhead } from "@/providers/open-chat-rows-context";
+import { CHECKING_ACCESS_COPY } from "@/stores/chats/chat-access-wait";
 
 interface SidebarRowMenuTestIds {
   readonly dropdown: string;
@@ -58,16 +60,27 @@ interface SidebarRowMenuItemEntry {
  * tooltip - reappearing in the accessibility tree and breaking the
  * `menu` -> `menuitem` ownership it existed to preserve. With the trigger on
  * the item, the item stays a direct child of the menu in every state.
+ *
+ * An item whose reason goes while its menu is open keeps the trigger, with
+ * nothing to open: without it React would make the item anew, and the focus
+ * on it would be lost.
  */
 function SidebarRowMenuItemTooltip(props: {
   readonly tooltip: string | null;
   readonly children: ReactNode;
 }) {
+  const { tooltip } = props;
   const placement = useColumnOverlayPlacement("row");
-  if (props.tooltip === null) return props.children;
+  const [shown, setShown] = useState(false);
+  const [reason, setReason] = useState(tooltip);
+  if (tooltip !== null && tooltip !== reason) setReason(tooltip);
+  if (reason === null) return props.children;
+  const open = shown && tooltip !== null;
   return (
     <TooltipWrapper
-      label={props.tooltip}
+      open={open}
+      onOpenChange={setShown}
+      label={reason}
       side={placement?.side ?? "right"}
       sideOffset={undefined}
       align={placement?.align}
@@ -192,11 +205,52 @@ export type SidebarRowMenuEntry =
   | SidebarRowMenuItemEntry
   | SidebarRowMenuSeparatorEntry;
 
+function closed(
+  entry: SidebarRowMenuEntry,
+  reason: string | null,
+): SidebarRowMenuEntry {
+  return entry.kind === "item"
+    ? { ...entry, disabled: true, disabledTooltip: reason }
+    : entry;
+}
+
+/** `opened` as the task offers it now, closed where it no longer does. */
+function asOffered(
+  opened: SidebarRowMenuEntry,
+  entries: ReadonlyArray<SidebarRowMenuEntry>,
+): SidebarRowMenuEntry {
+  const now = entries.find((entry) => entry.id === opened.id);
+  if (opened.kind !== "item") return now ?? opened;
+  return now?.kind === "item" && now.label === opened.label
+    ? now
+    : closed(opened, null);
+}
+
+/**
+ * The items of a menu that can be opened while its task's chats are drawn ahead
+ * of the task's own list of them. Every item is closed until that list is in.
+ * Such a menu then keeps its items and their order until it is closed, so none
+ * moves under the pointer: each opens in its place, and anything more the task
+ * offers is there the next time.
+ */
+function useItemsInPlace(
+  entries: ReadonlyArray<SidebarRowMenuEntry>,
+): ReadonlyArray<SidebarRowMenuEntry> {
+  const ahead = useChatsDrawnAhead();
+  const [opened] = useState(ahead ? entries : null);
+  if (ahead) {
+    return (opened ?? entries).map((entry) =>
+      closed(entry, CHECKING_ACCESS_COPY),
+    );
+  }
+  return opened?.map((entry) => asOffered(entry, entries)) ?? entries;
+}
+
 export function SidebarDropdownMenuItems(props: {
   readonly entries: ReadonlyArray<SidebarRowMenuEntry>;
 }) {
   const reasonIdPrefix = useId();
-  return props.entries.map((entry) => {
+  return useItemsInPlace(props.entries).map((entry) => {
     if (entry.kind === "separator") {
       return <DropdownMenuSeparator key={entry.id} />;
     }
@@ -228,7 +282,7 @@ export function SidebarContextMenuItems(props: {
   readonly entries: ReadonlyArray<SidebarRowMenuEntry>;
 }) {
   const reasonIdPrefix = useId();
-  return props.entries.map((entry) => {
+  return useItemsInPlace(props.entries).map((entry) => {
     if (entry.kind === "separator") {
       return <ContextMenuSeparator key={entry.id} />;
     }

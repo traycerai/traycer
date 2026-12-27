@@ -74,7 +74,7 @@ export function ComposerAttachImageTrigger(
   },
 ) {
   return (
-    <ToolbarIconButton aria-label="Attach" {...props}>
+    <ToolbarIconButton aria-label="Attach" data-before-access="" {...props}>
       <Paperclip className="size-4" />
     </ToolbarIconButton>
   );
