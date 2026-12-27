@@ -20,13 +20,15 @@ export function activityNote(index: number): ChatMessage {
     ...row,
     outsideInputs: {
       origins: undefined,
-      byRow: new Map([[row.id, {outsideOnly: true, target: "message-0"}]]),
+      byRow: new Map([[row.id, { outsideOnly: true, target: "message-0" }]]),
     },
-    segments: [{
-      ...sendTool("diagnosis", "A note for you"),
-      startedAt: 110,
-      reading: "skippable",
-      answersEvent: { messageId: "message-0" },
-    }],
+    segments: [
+      {
+        ...sendTool("diagnosis", "A note for you"),
+        startedAt: 110,
+        reading: "skippable",
+        answersEvent: { messageId: "message-0" },
+      },
+    ],
   };
 }

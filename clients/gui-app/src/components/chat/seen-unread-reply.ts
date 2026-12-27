@@ -32,8 +32,7 @@ export function isUnreadLineSeen(
 ): boolean {
   const seen = seenUnreadReplies.get(line.showing);
   if (seen === undefined) return false;
-  if (line.target !== null)
-    return seen.blockId === line.target.firstBlockId;
+  if (line.target !== null) return seen.blockId === line.target.firstBlockId;
   if (seen.loaded === null) return true;
   if (line.loadedReply === null) return false;
   return (

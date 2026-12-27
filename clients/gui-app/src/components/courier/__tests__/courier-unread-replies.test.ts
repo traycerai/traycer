@@ -6,6 +6,7 @@ import {
   DAY_TWO,
   asListed,
   drawRun,
+  type Drawn,
   issueRow,
   marksSince,
   outsideRow,
@@ -100,34 +101,65 @@ describe("unread replies in the loaded conversation and chat.unreadReplies", () 
       firstBlockId: count === 1 ? "send" : null,
     });
     if (result === null) throw new Error("Expected a complete turn");
-    for (const open of outside ? [[], ["ask"]] : [[]]) {
-      const drawn = drawRun(
-        earlier ? [...earlier, ...messages] : messages,
-        { events, activeTurn: null },
-        open,
-        asListed,
+    const drawn = drawRun(
+      earlier ? [...earlier, ...messages] : messages,
+      { events, activeTurn: null },
+      [],
+      asListed,
+    );
+    expect(unreadSince(drawn.rows, DAY_ONE)).toEqual({
+      count: result.count,
+      from: result.firstRowId,
+    });
+    expect(marksSince(drawn.rows, DAY_ONE).unreadReply?.blockId ?? null).toBe(
+      result.firstBlockId,
+    );
+    expect(unreadMarks(result, drawn.rows, drawn.closedOver)).toEqual({
+      unreadCount: result.count,
+      unreadFrom: result.firstRowId,
+      unreadMore: false,
+    });
+  });
+
+  it("places New at the second hidden note across an important reply, then at the revealed piece", () => {
+    const messages = [
+      issueRow("ask", DAY_ONE, "CHECKOUT-1"),
+      turn("t1", DAY_ONE + 1, [
+        { ...reply("first", DAY_ONE + 2, "ask"), reading: "skippable" },
+        reply("important", DAY_ONE + 3, "ask"),
+        { ...reply("second", DAY_ONE + 4, "ask"), reading: "skippable" },
+      ]),
+    ];
+    const run = {
+      events: [
+        event("turn.started", "t1", "ask", DAY_ONE + 1),
+        event("turn.completed", "t1", null, DAY_ONE + 10),
+      ],
+      activeTurn: null,
+    };
+    const closed = drawRun(messages, run, [], asListed);
+    const second = closed.targets.get("second");
+    if (!second) throw new Error("Expected a second hidden note");
+    expect(second.line).not.toBe(closed.targets.get("first")?.line);
+    const answer = {
+      count: 1,
+      firstRowId: "assistant:t1",
+      firstBlockId: "second",
+    };
+    const check = (drawn: Drawn, expected: string): void => {
+      expect(unreadMarks(answer, drawn.rows, drawn.closedOver).unreadFrom).toBe(
+        expected,
       );
-      const first = result.firstRowId;
-      const header = earlier ? "earlier" : "ask";
-      const from =
-        first !== null && outside && open.length === 0 ? header : first;
-      expect(unreadSince(drawn.rows, DAY_ONE)).toEqual({
-        count: result.count,
-        from,
+      expect(unreadSince(drawn.rows, DAY_ONE + 3)).toEqual({
+        count: 1,
+        from: expected,
       });
-      expect(marksSince(drawn.rows, DAY_ONE).unreadReply?.blockId ?? null).toBe(
-        result.firstBlockId,
-      );
-      expect(unreadMarks(result, drawn.rows, drawn.closedOver)).toEqual({
-        unreadCount: result.count,
-        unreadFrom: from,
-        unreadMore: false,
-      });
-      if (!outside || open.length > 0) {
-        expect(drawn.rows.some((row) => row.key === "assistant:t1")).toBe(true);
-      } else {
-        expect(drawn.closedOver.get("assistant:t1")).toBe("ask");
-      }
-    }
+    };
+    check(closed, second.line);
+    check(drawRun(messages, run, [second.line], asListed), second.line);
+    check(
+      drawRun(messages, run, [second.line, second.conversation], asListed),
+      second.key,
+    );
   });
 });

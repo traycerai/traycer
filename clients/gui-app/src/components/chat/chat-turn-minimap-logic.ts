@@ -456,13 +456,16 @@ function deriveChatTurnMinimapItems(
 
   // A turn's span ends where the next one starts.
   const source = activity?.source ?? rows;
-  const positions = activity && new Map(rows.map((row, index) => [row.key, index]));
+  const positions = activity && {
+    targets: activity.targets,
+    byKey: new Map(rows.map((row, index) => [row.key, index])),
+  };
   const position = (at: number): number => {
     if (at === -1) return rows.length;
-    if (!positions || !activity) return at;
+    if (!positions) return at;
     const key = source[at].key;
-    const line = activity.targets.get(key)?.line;
-    return positions.get(key) ?? positions.get(line ?? key) ?? at;
+    const line = positions.targets.get(key)?.line;
+    return positions.byKey.get(key) ?? positions.byKey.get(line ?? key) ?? at;
   };
   let at = nextHumanRowIndex(source, 0);
   while (at !== -1) {
@@ -642,7 +645,11 @@ function unplacedRowKeys(rows: ReadonlyArray<TranscriptListRow>): string {
 interface ChatTurnMinimapDeriveCaches {
   readonly byWindow: WeakMap<
     object,
-    { readonly key: string; readonly opened: readonly string[] | undefined; readonly derive: ChatTurnMinimapDerive }
+    {
+      readonly key: string;
+      readonly opened: readonly string[] | undefined;
+      readonly derive: ChatTurnMinimapDerive;
+    }
   >;
   readonly byRows: WeakMap<object, ReadonlyArray<ChatTurnMinimapItem>>;
   /** What a miss derives against, so it rebuilds only the turns that moved. */

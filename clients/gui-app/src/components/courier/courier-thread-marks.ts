@@ -191,11 +191,7 @@ export interface CourierBubbleTime {
  * an empty id.
  */
 type Side =
-  | "you"
-  | "bot"
-  | `bot:${string}`
-  | `member:${string}`
-  | `slack:${string}`;
+  "you" | "bot" | `bot:${string}` | `member:${string}` | `slack:${string}`;
 
 function isBotSide(side: Side): boolean {
   return side === "bot" || side.startsWith("bot:");
@@ -457,6 +453,8 @@ function rowSettlements(
   return settlements;
 }
 
+const activityWriters = new WeakMap<object, boolean>();
+
 /**
  * Whether a row the list holds is another person's message, or the divider of
  * a fold that holds one. A line saying what happened in a place outside is
@@ -467,7 +465,21 @@ function holdsOtherPersonMessage(
   authorship: Authorship,
   teamChat: boolean,
 ): boolean {
-  if (row.kind !== "hydrated" || row.model.role !== "user") return false;
+  if (row.kind !== "hydrated") return false;
+  if (row.activity?.content.kind === "head") {
+    const { line } = row.activity;
+    const known = activityWriters.get(line);
+    if (known !== undefined) return known;
+    const written = line.conversations.some((group) =>
+      group.parts.some(
+        ({ arrival }) =>
+          arrival?.category === "message" || arrival?.category === "comment",
+      ),
+    );
+    activityWriters.set(line, written);
+    return written;
+  }
+  if (row.model.role !== "user") return false;
   // A fork can carry its source's members. A message from a connected service
   // still has an outside author, even on a personal computer.
   if (!teamChat && row.model.externalMessage === undefined) return false;
@@ -621,11 +633,17 @@ function endRun(walk: Walk, marks: MutableMarks): void {
   walk.run = null;
 }
 
-function atActivityLine(walk:Walk,row:HydratedRow,marks:MutableMarks):boolean {
-  const item=row.activity;
-  if(!item || item.content.kind==="thread") return false;
-  endRun(walk,marks);
-  if(item.content.kind==="head") for(const send of item.content.sends) markUnread(walk.unseen,{rowKey:row.key,send},marks);
+function atActivityLine(
+  walk: Walk,
+  row: HydratedRow,
+  marks: MutableMarks,
+): boolean {
+  const item = row.activity;
+  if (!item || item.content.kind === "thread") return false;
+  endRun(walk, marks);
+  if (item.content.kind === "head")
+    for (const send of item.content.sends)
+      markUnread(walk.unseen, { rowKey: row.key, send }, marks);
   return true;
 }
 
@@ -747,28 +765,32 @@ export function courierThreadMarks(
     authors: context.authors,
   };
   const now = context.now;
-  let previousMessageId: string | null = null;
+  let previousMessage: ChatMessage | null = null;
   let afterFold = false;
 
   for (const [index, row] of rows.entries()) {
     if (afterFold) {
       endRun(walk, marks);
-      previousMessageId = null;
+      previousMessage = null;
     }
     afterFold = row.kind === "hydrated" && row.activity?.last === true;
     if (row.kind !== "hydrated") {
       endRun(walk, marks);
-      previousMessageId = null;
+      previousMessage = null;
       marks.unreadMore = true;
       continue;
     }
     const message = row.model;
-    if (message.id === previousMessageId) {
-      // A later part of the message the previous item started.
+    if (
+      message === previousMessage ||
+      (message.id === previousMessage?.id && row.part !== null)
+    ) {
+      // Long-turn parts share their full model. Activity pieces instead
+      // carry only the segments they draw, even with the same message id.
       if (walk.run?.messageId === message.id) walk.run.anchor = row.key;
       continue;
     }
-    previousMessageId = message.id;
+    previousMessage = message;
     const floor = walk.days.floor;
     const opened = dayAbove(walk.days, row, index);
     if (opened !== null) {

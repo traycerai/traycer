@@ -90,22 +90,26 @@ export function placeChatReaderAnchor(
   messages: ReadonlyArray<ChatMessageModel>,
   splitLongTurns: boolean,
 ): ReadonlyArray<ReaderAnchorPlacement> {
-  const activityChoices = (row: ChatTimelineReaderAnchorCapture["rows"][number]): string[] => {
+  const activityChoices = (
+    row: ChatTimelineReaderAnchorCapture["rows"][number],
+  ): string[] => {
     const target = activityTargets?.get(row.activity?.key ?? row.rowId);
     if (!target) return [];
-    switch (row.activity?.kind) {
-      case "preview": return [target.conversation, target.line];
-      case "more": return [target.line + ":more", target.line];
-      default: return [target.line];
-    }
+    return row.activity?.suffix
+      ? [target.line + row.activity.suffix, target.line]
+      : [target.line];
   };
-  const candidates = capture.rows.map(row => {
+  const candidates = capture.rows.map((row) => {
     const { rowId, segmentId, screenTop } = row;
     const savedKey = segmentId === null ? rowId : `${rowId}#${segmentId}`;
     const turnKey = assistantRowTurnKey(rowId);
     const firstSlice =
       turnKey === null ? rowId : assistantSliceRowId(turnKey, 0, true);
-    return { savedKey, choices: [savedKey, rowId, firstSlice, ...activityChoices(row)], screenTop };
+    return {
+      savedKey,
+      choices: [savedKey, rowId, firstSlice, ...activityChoices(row)],
+      screenTop,
+    };
   });
   const reading = capture.reading;
   let preferred: { savedKey: string; choices: string[] } | null = null;

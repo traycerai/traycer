@@ -36,11 +36,16 @@ function mountRows(initialProps: readonly ChatMessage[]) {
   );
   function placements(capture: ChatTimelineReaderAnchorCapture) {
     const { rows, targets } = hook.result.current;
-    return placeChatReaderAnchor(capture, {
-      rows,
-      listIndex: new Map(rows.map((row, index) => [row.key, index])),
-      activityTargets: targets,
-    }, [], false);
+    return placeChatReaderAnchor(
+      capture,
+      {
+        rows,
+        listIndex: new Map(rows.map((row, index) => [row.key, index])),
+        activityTargets: targets,
+      },
+      [],
+      false,
+    );
   }
   return { ...hook, placements, setOpen: openStore.getState().setOpen };
 }
@@ -52,11 +57,11 @@ describe("keeping an activity line open and the reader in place", () => {
     const view = mountRows([middle, below]);
     const capture = {
       generation: 1,
-      rows: [{rowId: below.id, segmentId: null, screenTop: -17}],
+      rows: [{ rowId: below.id, segmentId: null, screenTop: -17 }],
       reading: null,
     };
     const before = view.placements(capture);
-    expect(before[0]).toMatchObject({key: below.id, screenOffset: -17});
+    expect(before[0]).toMatchObject({ key: below.id, screenOffset: -17 });
     const target = view.result.current.targets.get(middle.id);
     if (!target) throw new Error("Missing the middle conversation");
     act(() => view.setOpen(target.line, true));
@@ -76,31 +81,48 @@ describe("keeping an activity line open and the reader in place", () => {
       view.setOpen(target.line, true);
       view.setOpen(target.conversation, true);
     });
+    const preview = view.result.current.rows[1].key;
+    const suffix = preview.slice(target.line.length);
     view.rerender([
       userRow(0, "Older question", 80),
-      activityArrival(1), middle,
-      ...[3,4,5,6,7].map(activityArrival),
+      activityArrival(1),
+      middle,
+      ...[3, 4, 5, 6, 7].map(activityArrival),
     ]);
     const after = view.result.current.targets.get(middle.id);
-    expect(after?.line).not.toBe(target.line);
-    expect(view.result.current.rows.map(row => row.key)).toContain(middle.id);
-    expect(view.placements({
-      generation: 2, reading: null,
-      rows: [{
-        rowId: target.conversation, segmentId: null, screenTop: 32,
-        activity: {key: middle.id, kind: "preview"},
-      }],
-    })).toMatchObject([{key: after?.conversation, screenOffset: 32}]);
     if (!after) throw new Error("Missing the rekeyed conversation");
+    expect(after.line).not.toBe(target.line);
+    expect(view.result.current.rows.map((row) => row.key)).toContain(middle.id);
+    expect(
+      view.placements({
+        generation: 2,
+        reading: null,
+        rows: [
+          {
+            rowId: preview,
+            segmentId: null,
+            screenTop: 32,
+            activity: { key: middle.id, suffix },
+          },
+        ],
+      }),
+    ).toMatchObject([{ key: after.line + suffix, screenOffset: 32 }]);
     act(() => view.setOpen(after.line, false));
-    expect(view.result.current.rows.map(row => row.key)).not.toContain(middle.id);
+    expect(view.result.current.rows.map((row) => row.key)).not.toContain(
+      middle.id,
+    );
   });
 
   it("replaces a hydrated placeholder with its line at the captured position", () => {
     const view = mountRows([middle]);
-    expect(view.placements({
-      generation: 3, reading: null,
-      rows: [{rowId: middle.id, segmentId: null, screenTop: 19}],
-    })).toMatchObject([{key: view.result.current.rows[0].key, screenOffset: 19}]);
+    expect(
+      view.placements({
+        generation: 3,
+        reading: null,
+        rows: [{ rowId: middle.id, segmentId: null, screenTop: 19 }],
+      }),
+    ).toMatchObject([
+      { key: view.result.current.rows[0].key, screenOffset: 19 },
+    ]);
   });
 });
