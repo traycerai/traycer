@@ -87,17 +87,42 @@ async function giveDeployNotes(
 }
 
 describe("a write the list can't show, though the store made it", () => {
-  it("Add says it may have been made, and not Added", async () => {
+  it("Add says it may have been made, and not Added, in a window that stays with Add off and asks for no new name", async () => {
     const shell = new SkillStoreShell();
+    shell.skills = [listedSkill({ skillId: "taken" })];
     shell.onWrite = () => {
-      shell.skills = [listedSkill({ skillId: "deploy-notes" })];
+      shell.skills = [
+        ...shell.skills,
+        listedSkill({ skillId: "deploy-notes" }),
+      ];
       return answered({ outcome: "live", skillId: "deploy-notes" });
     };
     const { user, dialog } = await giveDeployNotes(shell);
+    const add = () => within(dialog).getByRole("button", { name: "Add" });
 
-    await toldAsUnknown(shell, "write", "Added", () =>
-      user.click(within(dialog).getByRole("button", { name: "Add" })),
+    await toldAsUnknown(shell, "write", "Added", () => user.click(add()));
+
+    expect(screen.getByRole("dialog", { name: "Add skill" })).toBe(dialog);
+    // Why Add is off, without asking to rename a file that may be the one added.
+    expect(
+      await within(dialog).findByText("This name is in use."),
+    ).toBeTruthy();
+    expect(within(dialog).queryByText(/Rename it in the file/)).toBeNull();
+    expect(add().hasAttribute("disabled")).toBe(true);
+    expect(within(dialog).getAllByRole("alert").at(-1)?.textContent).toContain(
+      MAY_BE_MADE,
     );
+
+    // Another file of a name in use was not added by this press.
+    await user.click(within(dialog).getByRole("button", { name: "Replace" }));
+    dropFiles(dialog, [
+      makeFile("SKILL.md", encoder.encode(skillMarkdown("taken", "Other."))),
+    ]);
+    await shownSkill(dialog, "taken");
+
+    expect(
+      within(dialog).getByText("This name is in use. Rename it in the file."),
+    ).toBeTruthy();
   });
 
   it("Add as a pull request says it may have been made, and not that one opened", async () => {

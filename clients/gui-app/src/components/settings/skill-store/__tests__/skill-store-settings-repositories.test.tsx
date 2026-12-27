@@ -20,7 +20,6 @@ import {
   NEW_FROM_AGENTS,
   NO_NEW_ARRIVE,
   TRAYCER_SOURCE,
-  UNREACHABLE,
   followedSkill,
   isSpinning,
   moreFor,
@@ -436,14 +435,6 @@ describe("SO5: Check now", () => {
       },
       cause: GITHUB_LIMITS,
       mark: "Couldn't check",
-    },
-    {
-      failure: "Traycer does not answer",
-      arrange: (shell: SkillStoreShell) => {
-        shell.failing.set("repository/check", { kind: "no_response" });
-      },
-      cause: UNREACHABLE,
-      mark: null,
     },
   ])(
     "says what went wrong, and not what came, when $failure",

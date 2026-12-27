@@ -9,6 +9,7 @@ import {
   newFrom,
   openSources,
   pick,
+  pickMore,
   picker,
   pressesSent,
   settingsSent,
@@ -43,6 +44,32 @@ import {
 afterEach(unmountSkillsPage);
 
 describe("a change in Sources whose answer is lost", () => {
+  it("Check now says the check may have run where the answer is lost, and that it couldn't check where the store refuses it", async () => {
+    const shell = shellWith([writableRepository()]);
+    shell.onRepositoryCheck = () => ({
+      status: 403,
+      body: { code: "skill_reviewer_only" },
+    });
+    shell.failing.set("repository/check", { kind: "no_response" });
+    await openSources(shell, "admin");
+    const user = userEvent.setup();
+    const couldNot = "Couldn't check acme/skills.";
+
+    await pickMore(user, "acme/skills", "Check now");
+
+    const lost = await findNotice(NO_REACH);
+    expect(within(lost).getByText("The check may have run.")).toBeTruthy();
+    expect(noticeIsShown(couldNot)).toBe(false);
+    expect(screen.queryByText("Couldn't check")).toBeNull();
+    expect(screen.queryByText("Nothing new")).toBeNull();
+    await dismissNotices();
+    shell.failing.delete("repository/check");
+    await pickMore(user, "acme/skills", "Check now");
+
+    expect(await findNotice(couldNot)).toBeTruthy();
+    expect(noticeIsShown(NO_REACH)).toBe(false);
+  });
+
   it("a setting says it may have been made where it never arrived, and stands as set where only the answer was lost", async () => {
     const shell = shellWith([writableRepository()]);
     await openSources(shell, "admin");
