@@ -14,6 +14,7 @@ import { ChatPartWindow } from "./chat-part-window";
 import {
   chatSubscribeV175,
   type ChatOpeningTranscriptState,
+  type OpenChatSubscribeWindowedServerFrame,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import {
@@ -27,6 +28,9 @@ import {
 } from "@traycer/protocol/host-transport/mux";
 import type { StreamFrameEnvelope } from "./i-stream-session";
 
+export type DeliverChatFrame = (
+  frame: OpenChatSubscribeWindowedServerFrame,
+) => void;
 type SendControl = (control: ChatPartControl) => void;
 
 /** One reservation per attach. The assembler owns the contents and their
@@ -49,6 +53,8 @@ export interface ChatPartReader {
   readonly reserve: (
     attempt: number,
     send: SendControl,
+    terminal: (transfer: number) => boolean,
+    deliver: DeliverChatFrame,
   ) => ChatPartReservation | null;
 }
 
@@ -108,6 +114,7 @@ export class ChatPartDecoder {
     version: SchemaVersion | null,
     reader: ChatPartReader | undefined,
     allowOpening: boolean,
+    deliver: DeliverChatFrame,
   ): { parts?: ChatPartOffer } {
     this.reset();
     this.fenced = false;
@@ -118,8 +125,17 @@ export class ChatPartDecoder {
     )
       return {};
     const attempt = this.nextAttempt++;
-    const reservation = reader.reserve(attempt, (control) =>
-      this.control(attempt, control),
+    const reservation = reader.reserve(
+      attempt,
+      (control) => this.control(attempt, control),
+      (transfer) =>
+        this.active?.offer.attempt === attempt &&
+        this.active.budget.terminal(transfer) !== null,
+      (frame) => {
+        if (this.active?.offer.attempt !== attempt)
+          throw new Error("Inactive chat generation");
+        deliver(frame);
+      },
     );
     if (!reservation) return {};
     const { credit, maxFrameBytes } = reservation;

@@ -1,0 +1,252 @@
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
+import {
+  CHAT_PART_DESCRIPTOR_BYTES,
+  chatPartManifestSchema,
+  type ChatPartDefinition,
+  type ChatPartFragment,
+  type ChatPartManifest,
+} from "@traycer/protocol/host/agent/gui/chat-subscribe-parts";
+import {
+  openChatSubscribeWindowedServerFrameSchema,
+  type OpenChatSubscribeWindowedServerFrame,
+} from "@traycer/protocol/host/agent/gui/subscribe";
+
+type Begin = NonNullable<ChatPartFragment["begin"]>;
+interface Slice {
+  readonly packet: ChatPartFragment;
+  readonly bytes: Uint8Array;
+}
+export interface PartValue {
+  readonly definition: ChatPartDefinition;
+  readonly bytes: Uint8Array;
+}
+export interface AssemblyScope {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly limit: number;
+  readonly held: (definition: ChatPartDefinition) => PartValue | null;
+}
+export interface SealedChatFrame {
+  readonly frame: OpenChatSubscribeWindowedServerFrame;
+  readonly definitions: readonly PartValue[];
+}
+
+function requireProof(proven: boolean): asserts proven {
+  if (!proven) throw new Error("Invalid chat transfer");
+}
+
+export function sameDefinition(
+  a: ChatPartDefinition,
+  b: ChatPartDefinition,
+): boolean {
+  return (
+    a.handle.slot === b.handle.slot &&
+    a.handle.incarnation === b.handle.incarnation &&
+    a.kind === b.kind &&
+    a.revision === b.revision &&
+    a.bytes === b.bytes &&
+    a.witness === b.witness
+  );
+}
+
+function readManifest(
+  bytes: Uint8Array,
+  scope: AssemblyScope,
+  begin: Begin,
+): ChatPartManifest {
+  const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  const parsed = chatPartManifestSchema.parse(JSON.parse(text));
+  requireProof(
+    parsed.chatId === scope.chatId && parsed.epicId === scope.epicId,
+  );
+  let supplied = bytes.length,
+    count = 1,
+    projected = 0;
+  for (const { object, definition } of parsed.pieces) {
+    projected += definition.bytes;
+    requireProof(projected <= scope.limit);
+    if (object !== null) {
+      supplied += definition.bytes;
+      count++;
+    }
+  }
+  requireProof(supplied === begin.bytes && count === begin.objects);
+  return parsed;
+}
+
+// These pages are bytes of the canonical projected frame. A physical
+// continuation never becomes another message in the application's ledger.
+function seal(
+  scope: AssemblyScope,
+  begin: Begin,
+  plan: ChatPartManifest,
+  definitions: readonly PartValue[],
+): SealedChatFrame {
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  const chunks: string[] = [];
+  for (const piece of plan.pieces) {
+    const value =
+      piece.object === null
+        ? scope.held(piece.definition)
+        : definitions[piece.object - 1];
+    if (!value || !sameDefinition(value.definition, piece.definition))
+      throw new Error("Missing chat definition");
+    chunks.push(decoder.decode(value.bytes, { stream: true }));
+  }
+  chunks.push(decoder.decode());
+  const frame = openChatSubscribeWindowedServerFrameSchema.parse(
+    JSON.parse(chunks.join("")),
+  );
+  requireProof(
+    !frame.hasBinaryPayload &&
+      (!("chatId" in frame) || frame.chatId === scope.chatId) &&
+      (!("epicId" in frame) || frame.epicId === scope.epicId),
+  );
+  switch (begin.purpose.type) {
+    case "snapshot":
+    case "resnapshot":
+      requireProof(
+        frame.kind === "snapshot" && frame.snapshot.chat.id === scope.chatId,
+      );
+      break;
+    case "opening":
+      requireProof(
+        frame.kind === "openingTranscript" && frame.chat.id === scope.chatId,
+      );
+      break;
+    case "range":
+    case "repair":
+      requireProof(frame.kind === "range");
+      break;
+    case "state":
+      requireProof(
+        frame.kind !== "snapshot" &&
+          frame.kind !== "openingTranscript" &&
+          frame.kind !== "openingTranscriptState" &&
+          frame.kind !== "range",
+      );
+      break;
+  }
+  return { frame, definitions };
+}
+
+export class ChatPartAssembly {
+  private readonly gaps = new Map<number, Slice>();
+  private readonly definitions: PartValue[] = [];
+  private manifest: ChatPartManifest | null = null;
+  private expected: ChatPartDefinition[] = [];
+  private index = 0;
+  private start = 0;
+  private cursor = 0;
+  private buffer: Uint8Array | null = null;
+  private descriptor = new Uint8Array(0);
+  private ended = false;
+  constructor(
+    private readonly scope: AssemblyScope,
+    readonly begin: Begin,
+  ) {
+    requireProof(begin.bytes <= scope.limit + CHAT_PART_DESCRIPTOR_BYTES);
+  }
+  get contiguous(): number {
+    return this.cursor;
+  }
+  get hole(): { start: number; end: number }[] {
+    if (!this.gaps.size) return [];
+    return [{ start: this.cursor, end: Math.min(...this.gaps.keys()) }];
+  }
+
+  // Never allocate a body from an unverified definition. The transport
+  // bounds the high-water distance across all transfers, including holes.
+  accept(packet: ChatPartFragment, bytes: Uint8Array): SealedChatFrame | null {
+    const end = packet.offset + packet.length;
+    requireProof(
+      !this.ended && end <= this.begin.bytes && bytes.length === packet.length,
+    );
+    if (end <= this.cursor) return null;
+    requireProof(packet.offset >= this.cursor);
+    if (packet.offset > this.cursor) {
+      const previous = this.gaps.get(packet.offset);
+      if (previous) {
+        requireProof(
+          JSON.stringify(packet) === JSON.stringify(previous.packet) &&
+            bytes.every((b, i) => previous.bytes[i] === b),
+        );
+        return null;
+      }
+      if (this.gaps.size >= 64) return null;
+      for (const { packet: p } of this.gaps.values())
+        requireProof(end <= p.offset || packet.offset >= p.offset + p.length);
+      this.gaps.set(packet.offset, { packet, bytes: bytes.slice() });
+      return null;
+    }
+    this.append(packet, bytes);
+    while (this.gaps.size) {
+      const next = this.gaps.get(this.cursor);
+      if (!next) {
+        requireProof(this.hole[0].end > this.cursor);
+        break;
+      }
+      this.gaps.delete(this.cursor);
+      this.append(next.packet, next.bytes);
+    }
+    if (!this.ended) return null;
+    if (!this.manifest || this.gaps.size || this.index !== this.begin.objects)
+      throw new Error("Incomplete chat transfer");
+    return seal(this.scope, this.begin, this.manifest, this.definitions);
+  }
+
+  private append(p: ChatPartFragment, bytes: Uint8Array): void {
+    requireProof(
+      p.object === this.index && p.objectOffset === this.cursor - this.start,
+    );
+    this.cursor += bytes.length;
+    requireProof(p.end === (this.cursor === this.begin.bytes));
+    if (!this.index) {
+      requireProof(this.cursor <= CHAT_PART_DESCRIPTOR_BYTES);
+      if (this.descriptor.length < this.cursor) {
+        const page = new Uint8Array(
+          Math.min(
+            this.begin.bytes,
+            CHAT_PART_DESCRIPTOR_BYTES,
+            Math.max(1024, this.cursor, 2 * this.descriptor.length),
+          ),
+        );
+        page.set(this.descriptor);
+        this.descriptor = page;
+      }
+      this.descriptor.set(bytes, p.offset);
+      if (!p.objectEnd) return;
+      this.manifest = readManifest(
+        this.descriptor.subarray(0, this.cursor),
+        this.scope,
+        this.begin,
+      );
+      this.descriptor = new Uint8Array(0);
+      this.expected = this.manifest.pieces
+        .filter((piece) => piece.object !== null)
+        .map((piece) => piece.definition);
+    } else {
+      const def = this.expected[this.index - 1];
+      requireProof(
+        !!def &&
+          p.objectOffset + bytes.length <= def.bytes &&
+          p.objectEnd === (p.objectOffset + bytes.length === def.bytes),
+      );
+      if (!this.buffer) {
+        requireProof(
+          p.definition !== null && sameDefinition(def, p.definition),
+        );
+        this.buffer = new Uint8Array(def.bytes);
+      }
+      this.buffer.set(bytes, p.objectOffset);
+      if (!p.objectEnd) return;
+      requireProof(bytesToHex(sha256(this.buffer)) === def.witness);
+      this.definitions.push({ definition: def, bytes: this.buffer });
+      this.buffer = null;
+    }
+    this.start = this.cursor;
+    this.index++;
+    this.ended = p.end;
+  }
+}

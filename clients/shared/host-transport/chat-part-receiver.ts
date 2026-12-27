@@ -1,0 +1,279 @@
+import {
+  CHAT_PART_FRAME_BYTES,
+  CHAT_PART_MAX_CREDIT,
+  CHAT_PART_TRANSFER_LIMIT,
+  type ChatPartControl,
+  type ChatPartFragment,
+  type ChatPartPurpose,
+  type ChatPartServerFrame,
+} from "@traycer/protocol/host/agent/gui/chat-subscribe-parts";
+import type { OpenChatSubscribeWindowedServerFrame } from "@traycer/protocol/host/agent/gui/subscribe";
+import { ChatPartAssembly, type SealedChatFrame } from "./chat-part-assembly";
+import { ChatPartHoldings } from "./chat-part-holdings";
+import type {
+  ChatPartReader,
+  ChatPartReservation,
+  DeliverChatFrame,
+} from "./chat-part-decoder";
+import type { TimerHandle } from "./timer-handle";
+
+export interface ChatPartDestination {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly capacity: number;
+  // Returning true acknowledges the store transaction, not just byte receipt.
+  readonly commit: (
+    frame: OpenChatSubscribeWindowedServerFrame,
+    purpose: ChatPartPurpose,
+    apply: () => void,
+  ) => boolean;
+  readonly close: () => void;
+}
+interface Transfer {
+  readonly assembly: ChatPartAssembly;
+  sealed: SealedChatFrame | null;
+}
+type Send = (control: ChatPartControl) => void;
+const PROBE_MS = 30000;
+
+// reserve() is called anew on every actual subscription, never on continued.
+export function chatPartReader(
+  reserve: () => ChatPartDestination | null,
+  restart: () => void,
+): ChatPartReader {
+  return {
+    restart,
+    reserve: (attempt, send, terminal, deliver) => {
+      const store = reserve();
+      if (!store) return null;
+      return new ChatPartReceiver(
+        attempt,
+        store,
+        send,
+        terminal,
+        restart,
+        deliver,
+      );
+    },
+  };
+}
+
+class ChatPartReceiver implements ChatPartReservation {
+  readonly maxFrameBytes = CHAT_PART_FRAME_BYTES;
+  readonly credit = CHAT_PART_MAX_CREDIT;
+  private readonly transfers = new Map<number, Transfer>();
+  private readonly holdings: ChatPartHoldings;
+  private bootstrap: number | null = null;
+  private generation: number | null = null;
+  private applied: number | null = null;
+  private openingDone = false;
+  private dead = false;
+  private draining = false;
+  private timer: TimerHandle | null = null;
+  constructor(
+    private readonly attempt: number,
+    private readonly destination: ChatPartDestination,
+    private readonly send: Send,
+    private readonly terminal: (id: number) => boolean,
+    private readonly restart: () => void,
+    private readonly deliver: DeliverChatFrame,
+  ) {
+    this.holdings = new ChatPartHoldings(destination.capacity, send);
+  }
+  dispose(): void {
+    if (this.dead) return;
+    this.dead = true;
+    if (this.timer !== null) clearTimeout(this.timer);
+    this.transfers.clear();
+    this.holdings.dispose();
+    this.destination.close();
+  }
+  withdraw(): void {
+    for (const [id, t] of this.transfers)
+      if (t.assembly.begin.purpose.type === "opening")
+        this.transfers.delete(id);
+  }
+  receive(frame: ChatPartServerFrame, bytes: Uint8Array | null): void {
+    if (this.dead || frame.attempt !== this.attempt) return;
+    try {
+      this.route(frame, bytes);
+    } catch {
+      this.dispose();
+      this.restart();
+    }
+  }
+  private route(frame: ChatPartServerFrame, bytes: Uint8Array | null): void {
+    const { generation, packet } = frame;
+    if (this.generation !== null && generation !== this.generation) return;
+    switch (packet.type) {
+      case "fragment":
+        if (bytes) this.fragment(generation, packet, bytes);
+        break;
+      case "probe":
+        if (packet.bootstrap === this.bootstrap) this.acknowledge(generation);
+        break;
+      case "retired":
+        this.holdings.fence(generation, packet);
+        break;
+      case "cancelled": {
+        const pending = this.transfers.get(packet.transfer);
+        const kind = pending?.assembly.begin.purpose.type;
+        if (kind === "state" || kind === "snapshot")
+          throw new Error("Missing chat state");
+        this.transfers.delete(packet.transfer);
+        this.send({ type: "cancelAck", generation, transfer: packet.transfer });
+        break;
+      }
+    }
+    this.holdings.advance(generation, this.applied, this.terminal);
+    this.probe();
+  }
+  private probe(): void {
+    if (this.dead || this.timer !== null || !this.transfers.size) return;
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      if (this.dead || this.generation === null) return;
+      for (const [transfer, t] of this.transfers) {
+        if (!t.sealed)
+          this.send({
+            type: "repeatTransfer",
+            generation: this.generation,
+            transfer,
+          });
+      }
+      this.probe();
+    }, PROBE_MS);
+  }
+  private fragment(
+    generation: number,
+    p: ChatPartFragment,
+    bytes: Uint8Array,
+  ): void {
+    const { transfer, begin } = p;
+    let t = this.transfers.get(transfer);
+    if (!t) {
+      if (
+        this.openingDone &&
+        this.bootstrap === null &&
+        begin?.purpose.type !== "snapshot"
+      )
+        return;
+      if (!begin || this.transfers.size >= CHAT_PART_TRANSFER_LIMIT)
+        throw new Error("Missing transfer admission");
+      if (begin.purpose.type === "snapshot") {
+        this.withdraw();
+        this.bootstrap = transfer;
+        this.generation = generation;
+      }
+      let free = this.destination.capacity - this.holdings.bytes;
+      for (const active of this.transfers.values())
+        free -= active.assembly.begin.bytes;
+      if (begin.bytes > free) throw new Error("Chat destination full");
+      t = {
+        assembly: new ChatPartAssembly(
+          {
+            epicId: this.destination.epicId,
+            chatId: this.destination.chatId,
+            limit: this.destination.capacity,
+            held: (def) => this.holdings.lookup(def),
+          },
+          begin,
+        ),
+        sealed: null,
+      };
+      this.transfers.set(transfer, t);
+    }
+    if (!t.sealed) t.sealed = t.assembly.accept(p, bytes);
+    this.send({
+      type: "receipt",
+      generation,
+      transfer,
+      contiguous: t.assembly.contiguous,
+      credit: this.credit,
+      holes: t.assembly.hole,
+    });
+    if (this.dead || !t.sealed) return;
+    if (t.assembly.begin.purpose.type === "opening") {
+      this.openingDone = true;
+      // Provisional definitions never populate the live table.
+      if (!this.commit(t.sealed.frame, t.assembly.begin.purpose))
+        throw new Error("Opening refused");
+      this.transfers.delete(transfer);
+      return;
+    }
+    this.drain(generation);
+  }
+  private drain(generation: number): void {
+    if (this.draining) return;
+    this.draining = true;
+    try {
+      for (;;) {
+        const next = Array.from(this.transfers.entries()).find(
+          ([, t]) => t.sealed && this.ready(t.assembly.begin.purpose),
+        );
+        if (!next || this.dead) break;
+        this.publish(generation, next[0], next[1]);
+      }
+    } finally {
+      this.draining = false;
+    }
+  }
+  private ready(p: ChatPartPurpose): boolean {
+    if (p.type === "snapshot") return this.applied === null;
+    if (this.applied === null) return false;
+    return p.type === "state"
+      ? p.first <= this.applied + 1
+      : p.at <= this.applied;
+  }
+  private publish(generation: number, transfer: number, t: Transfer): void {
+    if (!t.sealed) throw new Error("Incomplete chat");
+    const { frame, definitions } = t.sealed;
+    const p = t.assembly.begin.purpose;
+    const duplicate =
+      p.type === "state" && this.applied !== null && p.through <= this.applied;
+    if (!duplicate) {
+      // A single projected frame cannot witness intervening state changes.
+      if (p.type === "state" && p.first !== p.through)
+        throw new Error("Unproved interval");
+      this.holdings.install(definitions);
+      if (!this.commit(frame, p)) throw new Error("Chat admission refused");
+      if (this.dead) return;
+      if (p.type === "snapshot" || p.type === "state") this.applied = p.through;
+    }
+    this.transfers.delete(transfer);
+    this.send({ type: "finished", generation, transfer });
+    if (p.type === "state" || p.type === "snapshot")
+      this.acknowledge(generation);
+    this.holdings.trim(generation, Math.floor(this.destination.capacity / 2));
+  }
+  // One entry to the same guarded reducer as an ordinary windowed frame.
+  // Every independent action result, including a refusal with no further
+  // effect, occupies its own state sequence and traverses this boundary.
+  private commit(
+    frame: OpenChatSubscribeWindowedServerFrame,
+    purpose: ChatPartPurpose,
+  ): boolean {
+    let called = false,
+      open = true;
+    try {
+      const accepted = this.destination.commit(frame, purpose, () => {
+        if (!open || called || this.dead)
+          throw new Error("Expired chat commit");
+        called = true;
+        this.deliver(frame);
+      });
+      return called && accepted;
+    } finally {
+      open = false;
+    }
+  }
+  private acknowledge(generation: number): void {
+    if (this.bootstrap !== null && this.applied !== null)
+      this.send({
+        type: "applied",
+        generation,
+        bootstrap: this.bootstrap,
+        through: this.applied,
+      });
+  }
+}

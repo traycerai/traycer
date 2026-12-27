@@ -25,6 +25,9 @@ export type ChatPartOffer = z.infer<typeof chatPartOfferSchema>;
 // A transfer can observe a cut without advancing Applied. Only bootstrap
 // and a contiguous interval of state effects can advance it. Existing
 // state frames are the UTF-8 body of an effect, never an unsequenced push.
+// Each action result consumes a state sequence of its own, including a
+// refusal with no other changes. Queue it behind the bootstrap commit.
+// Never also send the ordinary actionAck on an accepted parts stream.
 const purpose = lazySchema(() =>
   z.discriminatedUnion("type", [
     z.strictObject({ type: z.literal("snapshot"), through: count }),
@@ -208,3 +211,41 @@ export const chatPartClientFrameSchema = lazySchema(() =>
   }),
 );
 export type ChatPartControl = z.infer<typeof control>;
+
+// A manifest is object zero. Each entry names an exact byte contribution
+// to one projected frame, in wire order. null requires a proved resident
+// definition. Positive ordinals are consecutive definitions in this transfer.
+// No optional property means "reuse whatever the previous response carried".
+export const CHAT_PART_SLOTS = 4096;
+export const CHAT_PART_DESCRIPTOR_BYTES = 1024 * 1024;
+export const chatPartManifestSchema = lazySchema(() =>
+  z
+    .strictObject({
+      epicId: z.string().min(1),
+      chatId: z.string().min(1),
+      pieces: z
+        .array(z.strictObject({ object: id.nullable(), definition }))
+        .min(1)
+        .max(CHAT_PART_SLOTS),
+    })
+    .refine(({ pieces }) => {
+      let next = 1;
+      const slots = new Set<number>();
+      for (const piece of pieces) {
+        const { slot } = piece.definition.handle;
+        if (
+          slot > CHAT_PART_SLOTS ||
+          slots.has(slot) ||
+          (piece.object !== null && piece.object !== next++)
+        )
+          return false;
+        slots.add(slot);
+      }
+      return true;
+    }),
+);
+export type ChatPartManifest = z.infer<typeof chatPartManifestSchema>;
+export type ChatPartDefinition = z.infer<typeof definition>;
+export type ChatPartHandle = z.infer<typeof handle>;
+export type ChatPartFragment = z.infer<typeof fragment>;
+export type ChatPartPurpose = z.infer<typeof purpose>;

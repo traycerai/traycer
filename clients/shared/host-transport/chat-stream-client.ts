@@ -614,6 +614,7 @@ export class ChatStreamClient {
           onWireVersion,
           this.callbacks.parts,
           opening.openingTranscript === true,
+          (frame) => this.dispatchWindowedFrame(frame),
         ),
         ...opening,
         expected: expectation.expected,
@@ -1034,7 +1035,12 @@ export class ChatStreamClient {
       warnDroppedFrame("windowed frame", parsed.error.issues);
       return;
     }
-    const frame: OpenChatSubscribeWindowedServerFrame = parsed.data;
+    this.dispatchWindowedFrame(parsed.data);
+  }
+
+  private dispatchWindowedFrame(
+    frame: OpenChatSubscribeWindowedServerFrame,
+  ): void {
     switch (frame.kind) {
       case "snapshot": {
         this.callbacks.onWindowedSnapshot(frame);
