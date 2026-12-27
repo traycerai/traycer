@@ -8,6 +8,7 @@ import {
   within,
 } from "@testing-library/react";
 import { QueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import type { ChatRecordSummaryV116 } from "@traycer/protocol/host/epic/chat-records";
 import type { EpicMigrationLesson } from "@traycer/protocol/host/epic/migration-lesson";
 import type { StreamFrameEnvelope } from "@traycer/protocol/host-transport/stream-session";
@@ -576,6 +577,7 @@ describe("the migration lesson window", () => {
 
   it("sends off after a refused save when the box is turned off", async () => {
     const task = await dueTask(FIRST_MIGRATED_AT + 36, "unset");
+    const toastError = vi.spyOn(toast, "error");
     const refused = deferred<CloseResponse>();
     task.setCloseAnswer(() => refused.promise);
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
@@ -598,7 +600,31 @@ describe("the migration lesson window", () => {
       hideForOtherTasks: "off",
     });
     await waitFor(() => expect(task.windowNode()).toBeNull());
+    expect(toastError).not.toHaveBeenCalled();
   });
+
+  it.each(["rejected", "refused"] as const)(
+    "says once when Escape cannot save that the lesson was seen (%s)",
+    async (outcome) => {
+      const migratedAt = FIRST_MIGRATED_AT + (outcome === "rejected" ? 64 : 65);
+      const task = await dueTask(migratedAt, "off");
+      const toastError = vi.spyOn(toast, "error");
+      task.setCloseAnswer(() =>
+        outcome === "rejected"
+          ? Promise.reject(new Error("plain host failure"))
+          : Promise.resolve({ outcome: "refused", reason: "not-saved" }),
+      );
+
+      const lesson = task.windowNode();
+      if (lesson === null) throw new Error("migration lesson did not open");
+      fireEvent.keyDown(lesson, { key: "Escape", code: "Escape" });
+      expect(task.windowNode()).toBeNull();
+      await waitFor(() => expect(toastError).toHaveBeenCalledTimes(1));
+      expect(toastError).toHaveBeenCalledWith(
+        `Couldn't save that you've seen "What changed in this task". It will show once more.`,
+      );
+    },
+  );
 
   it("aborts a pending save when the task is deleted", async () => {
     const task = await dueTask(FIRST_MIGRATED_AT + 37, "off");
@@ -1052,6 +1078,91 @@ describe("the migration lesson window", () => {
     expect(task.windowNode()).toBe(original);
     expect(boxState()).toBe("unchecked");
     expect(task.closeCalls()).toHaveLength(0);
+  });
+
+  it("drops counts until the task reloads its chat records", async () => {
+    const bot = {
+      ...unknownChat("shown-chat", HOST_ID, 1),
+      title: "original",
+      chatKind: "bot" as const,
+      oldHistory: { version: 1 as const, state: "unfolded" as const },
+    };
+    const task = await openTask(taskWithChats([bot]));
+    await task.waitForWholeList();
+    await task.say(dueLesson(FIRST_MIGRATED_AT + 42, "off"), EPOCH_ONE);
+    await waitFor(() => expect(task.windowNode()).not.toBeNull());
+    const original = task.windowNode();
+    expect(screen.getAllByText("original")).toHaveLength(2);
+    expect(screen.getByText("1 chat")).not.toBeNull();
+    expect(screen.getByText("1 bot")).not.toBeNull();
+
+    await act(async () => {
+      task.rig.handle.requestFreshSnapshot();
+      await task.rig.handle.flush();
+    });
+    expect(task.windowNode()).toBe(original);
+    expect(screen.getAllByText("original")).toHaveLength(2);
+    expect(screen.queryByText("1 chat")).toBeNull();
+    expect(screen.queryByText("1 bot")).toBeNull();
+    expect(task.listCalls()).toBe(1);
+
+    await act(async () => {
+      task.rig.openStateLaneSocket();
+      task.transport.open();
+      await task.rig.handle.flush();
+    });
+    await act(async () => {
+      task.transport.send(
+        lessonSnapshot(
+          dueLesson(FIRST_MIGRATED_AT + 42, "off"),
+          EPOCH_ONE,
+          null,
+        ),
+      );
+      task.rig.deliverStateSnapshot(EPOCH_ONE, "cold", 1);
+      await task.rig.handle.flush();
+    });
+    await waitFor(() => expect(task.listCalls()).toBe(2));
+    await task.waitForWholeList();
+    expect(task.windowNode()).toBe(original);
+    expect(screen.getByText("1 chat")).not.toBeNull();
+    expect(screen.getByText("1 bot")).not.toBeNull();
+  });
+
+  it("opens on the list read after the connection came back, though records of a new epoch came first", async () => {
+    const first = {
+      ...unknownChat("shown-chat", HOST_ID, 1),
+      title: "first",
+      chatKind: "bot" as const,
+      oldHistory: { version: 1 as const, state: "unfolded" as const },
+    };
+    const second = { ...first, title: "second", revision: 2 };
+    const task = await openTask({
+      ...taskWithChats([first]),
+      firstFrameIsMigration: true,
+    });
+    await task.say(undefined, EPOCH_ONE);
+    await task.waitForWholeList();
+    expect(task.listCalls()).toBe(1);
+    await task.drop();
+
+    await act(async () => {
+      task.rig.openStateLaneSocket();
+      task.rig.deliverStateSnapshot(EPOCH_TWO, "cold", 2);
+      await task.rig.handle.flush();
+    });
+    task.setListAnswer(() => Promise.resolve(listOf([second])));
+    await act(async () => {
+      task.transport.reopen();
+      await task.rig.handle.flush();
+    });
+    await waitFor(() => expect(task.listCalls()).toBe(2));
+    await task.waitForWholeList();
+    await task.say(dueLesson(FIRST_MIGRATED_AT + 43, "off"), EPOCH_TWO);
+    await waitFor(() => expect(task.windowNode()).not.toBeNull());
+    expect(screen.getAllByText("second")).toHaveLength(2);
+    expect(screen.queryByText("first")).toBeNull();
+    expect(task.listCalls()).toBe(2);
   });
 
   it("opens after `pending` was interrupted and a new connection says `due`", async () => {

@@ -118,6 +118,11 @@ function streamHarness(minor: number) {
       if (stream === null) throw new Error("status stream was not created");
       stream.notifyStatus("open", null, null);
     },
+    reopen: () => {
+      if (stream === null) throw new Error("status stream was not created");
+      stream.updateSchemaVersion({ major: 1, minor: 6 });
+      stream.notifyStatus("open", null, null);
+    },
     reconnect: (nextMinor: number, frame: StreamFrameEnvelope) => {
       if (stream === null) throw new Error("status stream was not created");
       stream.notifyStatus("reconnecting", null, null);

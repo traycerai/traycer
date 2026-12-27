@@ -97,6 +97,7 @@ export interface OpenedTask {
   readonly queryClient: QueryClient;
   readonly transport: {
     readonly open: () => void;
+    readonly reopen: () => void;
     readonly send: (frame: StreamFrameEnvelope) => void;
   };
   readonly closeCalls: () => readonly {
@@ -510,6 +511,7 @@ export async function openTask(
     queryClient,
     transport: {
       open: () => transport.open(),
+      reopen: () => transport.reopen(),
       send: (frame) => {
         transport.send(frame);
       },
