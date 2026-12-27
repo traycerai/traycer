@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  traycerTaskTriggerParametersSchema,
   traycerTriggerParametersSchema,
   traycerWorkTriggerParametersSchema,
 } from "@traycer/protocol/environment/traycer-trigger";
@@ -69,6 +70,26 @@ describe("traycerWorkTriggerParametersSchema", () => {
     ["both ways at once", { startedByMe: true, taskIds: ["task-1"] }],
   ])("refuses %s", (_name, value) => {
     expect(traycerWorkTriggerParametersSchema.safeParse(value).success).toBe(
+      false,
+    );
+  });
+});
+
+describe("traycerTaskTriggerParametersSchema", () => {
+  it.each([
+    ["no parameters", {}],
+    ["the times", { debounceMs: 0, maxWaitMs: 1, throttleMs: 2 }],
+  ])("accepts %s", (_name, value) => {
+    expect(traycerTaskTriggerParametersSchema.parse(value)).toEqual(value);
+  });
+
+  it.each([
+    ["the tasks it started", { startedByMe: true }],
+    ["chosen tasks", { taskIds: ["task-1"] }],
+    ["a filter of work", { changes: ["delivered"] }],
+    ["a negative time", { debounceMs: -1 }],
+  ])("refuses %s", (_name, value) => {
+    expect(traycerTaskTriggerParametersSchema.safeParse(value).success).toBe(
       false,
     );
   });

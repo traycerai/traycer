@@ -5,12 +5,14 @@ import { HOST_NOTIFICATION_CATEGORIES } from "@traycer/protocol/host/notificatio
 
 /**
  * The triggers of the service `traycer`: a person's own Traycer notifications,
- * and the work that their tasks deliver. The server offers them to the bot of
- * that person's assistant task and to no other bot, and never sends anything
- * about the assistant task itself.
+ * the work that their tasks deliver, and the tasks that they or their other
+ * bots create. The server offers them to the bot of that person's assistant
+ * task and to no other bot, and never sends anything about the assistant task
+ * itself. Work and new tasks count only where the person owns the task.
  */
 export const TRAYCER_TRIGGER_KIND = "notification";
 export const TRAYCER_WORK_TRIGGER_KIND = "work";
+export const TRAYCER_TASK_TRIGGER_KIND = "task.created";
 
 /**
  * What can happen to a piece of work: it is delivered, a revision of it is
@@ -96,3 +98,11 @@ export const traycerWorkTriggerParametersSchema = lazySchema(() =>
 export type TraycerWorkTriggerParameters = z.infer<
   typeof traycerWorkTriggerParametersSchema
 >;
+
+/**
+ * No filters: every new task counts, except one that this bot or its workers
+ * start.
+ */
+export const traycerTaskTriggerParametersSchema = lazySchema(() =>
+  tasksAndTimes.omit({ startedByMe: true, taskIds: true }),
+);
