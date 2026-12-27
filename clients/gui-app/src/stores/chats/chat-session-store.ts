@@ -10230,10 +10230,11 @@ function buildChatSessionStore(
           takesNoPlace(transcript, toOrdinal))
       )
         toOrdinal += 1;
-      const run = transcriptHydrationGaps(transcript, {
-        fromOrdinal: planned.fromOrdinal,
-        toOrdinal,
-      }).at(0);
+      const held = { fromOrdinal: planned.fromOrdinal, toOrdinal };
+      const run = transcriptHydrationGaps(
+        transcript,
+        transcript.focused === null ? { ...held, runs: [held] } : held,
+      ).at(0);
       return run?.fromOrdinal === planned.fromOrdinal ? run : planned;
     };
 

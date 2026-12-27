@@ -6,6 +6,8 @@ import {
   createChatSessionStore,
   type ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
+import { jumpLandingPlace } from "@/components/chat/chat-messages-scroll-helpers";
+import type { ViewOpening } from "@/stores/chats/opening-screen";
 import type { TranscriptIndex } from "@/stores/chats/transcript-window";
 import {
   holdsFirstScreen,
@@ -81,19 +83,20 @@ function coldChat(
     };
   });
   const chat = { ...base, entries };
-  const frame = inIndex(index, snapshotOf(chat, entries.length));
-  const snapshot = {
+  const frame = snapshotOf(chat, entries.length);
+  const full = {
     ...frame,
     snapshot: { ...frame.snapshot, chatKind: kind, chatRole: { kind } },
   };
+  const snapshot = inIndex(index, full);
   const { callbacks } = stream;
   const chunk = (fromOrdinal: number, toOrdinal: number) =>
     callbacks.onSkeletonChunk(hostSkeleton(chat, 1, { fromOrdinal, toOrdinal }));
-  const draw = () =>
+  const draw = (opening: ViewOpening) =>
     renderHook(() =>
       useFirstScreenLoaded(handle.store, {
         index,
-        opening: AT_THE_NEWEST,
+        opening,
         standing: "current",
         replaces: false,
         firstPresentation: true,
@@ -103,6 +106,12 @@ function coldChat(
     draw,
     chunk,
     live: () => callbacks.onWindowedSnapshot(snapshot),
+    full: () => callbacks.onWindowedSnapshot(full),
+    reconnect: () => {
+      callbacks.onConnectionStatus("reconnecting", null, null, null);
+      connect(stream);
+      callbacks.onWindowedSnapshot(snapshot);
+    },
     open: () => emitOpeningText(callbacks, snapshot, []),
     state: handle.store.getState,
     serve: () => answerLastAsk(stream, chat),
@@ -122,7 +131,7 @@ it.each([
   ({ index, kind }) => {
     const chat = coldChat(index, kind, current, []);
     chat.live();
-    const loaded = chat.draw();
+    const loaded = chat.draw(AT_THE_NEWEST);
     act(() => chat.chunk(0, 40));
     expect(loaded.current).toBe(false);
     expect(chat.asked()).toEqual([]);
@@ -141,7 +150,7 @@ it("reads just the mixed rows before showing a worker's first screen", () => {
   const chat = coldChat("detailed", "agent", current, [22, 75]);
   chat.live();
   chat.chunk(0, 80);
-  const loaded = chat.draw();
+  const loaded = chat.draw(AT_THE_NEWEST);
   expect(loaded.current).toBe(false);
   expect(chat.asked()).toEqual([[22, 22]]);
   act(chat.serve);
@@ -153,7 +162,7 @@ it("reads just the mixed rows before showing a worker's first screen", () => {
 it("reads a mixed opening row before paint and adopts it through a live restream", () => {
   const chat = coldChat("focused", "bot", current, [51]);
   chat.open();
-  const loaded = chat.draw();
+  const loaded = chat.draw(AT_THE_NEWEST);
   act(() => chat.chunk(0, 40));
   expect(chat.asked()).toEqual([]);
   act(() => chat.chunk(40, 80));
@@ -197,4 +206,52 @@ it("keeps the immediate tail read for the previous protocol and a bot's Detailed
   const chat = coldChat("detailed", "bot", current, []);
   chat.live();
   expect(chat.asked()).toEqual([[60, 79]]);
+});
+
+it("keeps the full index readable in Detailed after a folded Focused opening", () => {
+  const chat = coldChat("focused", "bot", current, []);
+  chat.full();
+  chat.chunk(0, 80);
+  expect(holdsFirstScreen(chat.state(), "focused", AT_THE_NEWEST)).toBe(true);
+  expect(chat.asked()).toEqual([]);
+  expect(holdsFirstScreen(chat.state(), "detailed", AT_THE_NEWEST)).toBe(false);
+  chat.state().reportVisibleTranscriptRange({ fromOrdinal: 4, toOrdinal: 7 });
+  expect(chat.asked()).toEqual([[4, 6]]);
+  chat.serve();
+  const release = chat.state().holdTranscriptOrdinals([11, 12]);
+  expect(chat.asked()).toEqual([[4, 6], [11, 12]]);
+  release();
+});
+
+it("opens at a link to an indexed arrival without asking for its neighbours", () => {
+  const chat = coldChat("focused", "bot", current, []);
+  chat.live();
+  chat.chunk(0, 80);
+  const loaded = chat.draw({
+    ...AT_THE_NEWEST,
+    savedPlace: jumpLandingPlace("u-8", "u-8"),
+  });
+  expect(chat.asked()).toEqual([[8, 8]]);
+  act(chat.serve);
+  expect(loaded.current).toBe(true);
+});
+
+it("keeps a closed tail cold through reconnect, then reads the opened conversation", () => {
+  const chat = coldChat("focused", "bot", current, []);
+  chat.live();
+  chat.chunk(0, 80);
+  chat.reconnect();
+  chat.chunk(0, 40);
+  chat.chunk(40, 80);
+  expect(chat.asked()).toEqual([]);
+  chat.state().reportVisibleTranscriptRange({
+    fromOrdinal: 38,
+    toOrdinal: 76,
+    runs: [
+      { fromOrdinal: 38, toOrdinal: 39 },
+      { fromOrdinal: 75, toOrdinal: 76 },
+    ],
+  });
+  chat.serve();
+  expect(chat.asked()).toEqual([[38, 38], [75, 75]]);
 });

@@ -381,6 +381,8 @@ function firstScreenOf(
   if (
     lastGap >= 0 &&
     (transcript.outsideView === "worker" ||
+      (transcript.outsideView === "focused" &&
+        opening.savedPlace?.mode === "free-scrolling") ||
       last - ordinals[0] + 1 > ordinals.length)
   ) {
     return { ...unknown, heldOrdinals: ordinals, epoch: transcript.epoch };
@@ -457,7 +459,10 @@ function oldestHeldOf(
 /** Whether no range serves the row a body, nor did one it was rewritten from. */
 function lacksBody(transcript: TranscriptWindow, ordinal: number): boolean {
   const row: OrdinalRange = { fromOrdinal: ordinal, toOrdinal: ordinal + 1 };
-  if (transcriptHydrationGaps(transcript, row).length === 0) return false;
+  // The opening view has already chosen this row. Detailed can share a
+  // full index with Focused, which did not need the same row's body.
+  if (transcriptHydrationGaps(transcript, { ...row, runs: [row] }).length === 0)
+    return false;
   const rowId = transcript.skeleton[ordinal]?.rowId;
   return (
     rowId === undefined ||

@@ -11547,9 +11547,15 @@ export function planTranscriptHydration(
   const requiredGap = firstRequiredGap(window, required);
   if (requiredGap !== null) return requiredGap;
   if (visible === null) return null;
+  // The full index can serve Detailed after opening in Focused. Its
+  // visible rows then ask for bodies that Focused left under a line.
+  const shared = window.focused === null && window.outsideView === "focused";
   return (
     firstUnresolvedSetupRange(window, visible) ??
-    transcriptHydrationGaps(window, visible).at(0) ??
+    (shared
+      ? availableHydrationGaps(window, visible, takesNoPlace)
+      : transcriptHydrationGaps(window, visible)
+    ).at(0) ??
     null
   );
 }
