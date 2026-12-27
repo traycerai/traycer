@@ -4,6 +4,7 @@ import type { MobileTileSlot } from "@/lib/canvas/tile-open/intent";
 import { useMemo, use, useLayoutEffect, useState, type ReactNode } from "react";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { DelayedPending } from "@/components/loading/route-pending-screen";
+import { cn } from "@/lib/utils";
 import { useTileBodyVisible } from "./hooks/use-tile-body-visible";
 import { WorkingShimmerText } from "@/components/ui/working-shimmer-text";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -162,7 +163,10 @@ export function ChatPreparation({
   );
   return (
     <div
-      className="pointer-events-none absolute inset-0 grid place-items-center"
+      className={cn(
+        "absolute inset-0 grid place-items-center",
+        delay && "pointer-events-none",
+      )}
       data-testid="chat-tile-preparing"
       role="status"
     >
