@@ -1,4 +1,5 @@
 import { useState } from "react";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { doorStateRefusesForGood } from "@traycer-clients/shared/host-transport/host-door-state";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useStore } from "zustand";
@@ -84,6 +85,48 @@ export function useRecoveringComputer(hostId: string | null): boolean {
   )
     setHeld({ hostId, deadline: recovery });
   return allowed && recovery !== null;
+}
+
+function computerTeam(entry: HostDirectoryEntry | null): string | null {
+  return entry?.owner?.kind === "team" ? entry.owner.id : null;
+}
+
+function sameComputerOnRelay(
+  entry: HostDirectoryEntry,
+  teamId: string,
+): boolean {
+  return (
+    entry.kind === "remote" &&
+    computerTeam(entry) === teamId &&
+    !isStartedHostEntry(entry)
+  );
+}
+
+// Discovery may briefly advertise the same team computer over the relay
+// while its local process restarts. Do not acquire a different transport
+// for that row or treat it as a replacement for the editor's local session.
+export function useTransientRelayEntry(
+  hostId: string,
+  handle: ChatSessionStoreHandle | null,
+  waiting: boolean,
+): boolean {
+  const entry = useHostDirectoryEntry(hostId);
+  const [local, setLocal] = useState<{
+    handle: ChatSessionStoreHandle;
+    teamId: string;
+  } | null>(null);
+  const teamId = computerTeam(entry);
+  const same = local !== null && local.handle === handle;
+  if (entry?.kind === "local" && handle !== null && teamId !== null) {
+    if (!same || local.teamId !== teamId) setLocal({ handle, teamId });
+    return false;
+  }
+  const hold =
+    waiting &&
+    same &&
+    (entry === null || sameComputerOnRelay(entry, local.teamId));
+  if (!hold && local !== null) setLocal(null);
+  return hold && entry !== null;
 }
 
 /** A resting sandbox must keep its Start action, even with a retained lease. */

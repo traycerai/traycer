@@ -3774,7 +3774,15 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       )
         return [];
       const deadline = evidence.sessionDeadline;
-      if (deadline === null && lease.status !== "ready") return [];
+      // A replacement session clears the loss deadline before the local
+      // outage signal necessarily clears. Keep the other windows' original
+      // cutoffs while that live session still reads restarting-expected.
+      if (
+        deadline === null &&
+        lease.status !== "ready" &&
+        !this.hasLiveSession(hostId)
+      )
+        return [];
       const active = previous.filter(
         (entry) => entry.hostId === hostId && entry.deadline > now,
       );

@@ -18403,6 +18403,13 @@ describe("<ChatTile />", () => {
   });
 
   it("keeps the live editor when a local team computer is briefly listed as remote during restart", async () => {
+    const team = { kind: "team", id: "team-1", name: "Team" } as const;
+    const listComputer = (kind: "local" | "remote") => {
+      const entry =
+        kind === "local" ? MOCK_HOST_ENTRY : remoteEntry(HOST_ID, null);
+      directoryListTestState.entries = [{ ...entry, owner: team }];
+    };
+    listComputer("local");
     const { authority, content } = await openChatOnComputer(true, "local");
     const editor = screen.getByTestId("composer-editor");
     const expectEditor = async () => {
@@ -18417,11 +18424,17 @@ describe("<ChatTile />", () => {
       ).toBe(false);
     };
     const publish = (kind: "local" | "remote") => {
+      listComputer(kind);
       authority.publishFleet(
         [{ ...fleetHost(HOST_ID, kind), teamOwned: true }],
         kind === "local" ? HOST_ID : null,
       );
       publishPoolDirectoryChange();
+      expect(MOCK_HOST_DIRECTORY.findById(HOST_ID)).toMatchObject({
+        hostId: HOST_ID,
+        kind,
+        owner: team,
+      });
     };
     // The desktop recorded a brief expected restart, then a live session
     // and a new loss. Discovery changed 11 ms after that loss.

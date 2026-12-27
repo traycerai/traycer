@@ -884,6 +884,7 @@ import {
   useChatComputerReturn,
   useComputerLeaseAllowsReturn,
   useRecoveringComputer,
+  useTransientRelayEntry,
 } from "./use-chat-computer-return";
 import { useHostReportsCurrentTraycer } from "@/lib/bots-in-tasks/older-computer-version";
 import { useEpicChatRecordHead } from "@/hooks/chats/use-epic-chat-record-head";
@@ -1292,6 +1293,11 @@ function useReturningChatOwner(
     sameChatOwner(previous, servingKey, viewer) &&
     ownerPoolState !== "dropped";
   const keepOwner = liveOwner && recovering && ownerPoolState !== "ready";
+  const deferRelay = useTransientRelayEntry(
+    hostId,
+    liveOwner ? previous : null,
+    keepOwner,
+  );
   const route = useReturningRoute(
     liveOwner ? hostId : null,
     keepOwner,
@@ -1300,7 +1306,9 @@ function useReturningChatOwner(
   return {
     keepOwner,
     route,
-    canAcquire: !keepOwner || listed || ownerPoolState !== "offline",
+    deferRelay,
+    canAcquire:
+      !deferRelay && (!keepOwner || listed || ownerPoolState !== "offline"),
     // Acquisition happens in an effect after the directory row returns.
     keepShown: liveOwner && recovering,
   };
@@ -1345,12 +1353,8 @@ function useChatTileTranscript(
     sessionOwnerUserId,
   } = useChatTileOwnerScope(node, servingKey);
   const [previous, setPrevious] = useState<ChatSessionStoreHandle | null>(null);
-  const { keepOwner, route, canAcquire, keepShown } = useReturningChatOwner(
-    servingKey,
-    previous,
-    ownerPoolState,
-    tile.parked,
-  );
+  const { keepOwner, route, canAcquire, keepShown, deferRelay } =
+    useReturningChatOwner(servingKey, previous, ownerPoolState, tile.parked);
   const routedPoolState = useRoutingHeldWhileComposing(route, tile.composing);
   const { epicId } = servingKey;
   const enabled = useChatAcquisitionEnabled(
@@ -1383,6 +1387,7 @@ function useChatTileTranscript(
     chat: servingKey,
     next: { binding: next, servingHostId },
     keepOwner: keepShown && enabled,
+    deferRelay,
     composing: tile.composing,
     onSandbox: sandboxRow !== undefined,
     hostArrives:

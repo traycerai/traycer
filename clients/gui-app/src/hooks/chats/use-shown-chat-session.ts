@@ -38,6 +38,7 @@ interface ShownChatSessionInput {
   readonly chat: TileChat;
   readonly next: NextChatSession;
   readonly keepOwner: boolean;
+  readonly deferRelay: boolean;
   /** A word is being composed in the message box. */
   readonly composing: boolean;
   /** Whether the chat's own host is a sandbox. */
@@ -106,7 +107,12 @@ function useHoldsShown(
   shown: AcquiredChatSessionBinding | null,
 ): boolean {
   const { chat, next } = input;
-  const stands = useSessionStands(chat, shown, input.keepOwner);
+  const stands = useSessionStands(
+    chat,
+    shown,
+    input.keepOwner,
+    input.deferRelay,
+  );
   // A session lost with no other peer to ask: only a sandbox has a copy
   // elsewhere that comes for sure.
   const comesElsewhere =
@@ -235,10 +241,11 @@ function useSessionStands(
   chat: TileChat,
   shown: AcquiredChatSessionBinding | null,
   keepOwner: boolean,
+  deferRelay: boolean,
 ): boolean {
   const { epicId, hostId } = chat;
   const viewer = useAuthStore((state) => state.profile?.userId ?? null);
-  const newIdentity = useHostChangedIdentity(hostId);
+  const newIdentity = useHostChangedIdentity(deferRelay ? null : hostId);
   const registered = useSyncExternalStore(
     subscribeChatSessionRegistry,
     () =>
@@ -280,7 +287,7 @@ function useSessionFact(
 }
 
 /** Whether the chat's host came back under another identity in this render. */
-function useHostChangedIdentity(hostId: string): boolean {
+function useHostChangedIdentity(hostId: string | null): boolean {
   const entry = useHostDirectoryEntry(hostId);
   const userId = useAuthStore((state) => state.profile?.userId ?? null);
   const identity = remoteAwareOwnerIdentityKey(entry, userId);
