@@ -1,3 +1,4 @@
+import { useSetActivityGroupOpen } from "@/stores/chats/activity-group-open-store-context";
 import { useHoldChatPaint } from "./chat-first-paint";
 import { courierExchangeOf } from "@/components/courier/courier-bot-exchanges";
 import { CourierBotExchangeLine } from "@/components/courier/courier-bot-exchange-line";
@@ -72,6 +73,7 @@ import {
   CourierThreadContext,
   useCourierThreadMarks,
   DetailedUnreadRowContext,
+  NewActivityLineContext,
   RevealUnreadReplyContext,
 } from "@/components/courier/courier-thread-context";
 import type { CourierThreadMarks } from "@/components/courier/courier-thread-marks";
@@ -1477,14 +1479,23 @@ function ChatTimelineWithoutRows(props: {
   );
 }
 
+function NewActivityDivider({ lineId }: { readonly lineId: string }) {
+  const setOpen = useSetActivityGroupOpen();
+  return <NewDivider reveal={() => setOpen(lineId, true)} />;
+}
+
 /** Above the first message the person had not seen when the chat came on screen. */
 function CourierNewDivider({ hidden }: { readonly hidden: boolean }) {
   const reveal = use(RevealUnreadReplyContext);
-  const Divider = hidden && reveal ? "button" : "div";
+  return <NewDivider reveal={hidden ? reveal : null} />;
+}
+
+function NewDivider({ reveal }: { readonly reveal: (() => void) | null }) {
+  const Divider = reveal ? "button" : "div";
   return (
     <Divider
       type={Divider === "button" ? "button" : undefined}
-      onClick={hidden ? (reveal ?? undefined) : undefined}
+      onClick={reveal ?? undefined}
       data-unread-divider
       data-legend-list-anchor-skip=""
       className="flex items-center gap-2.5 pb-3 text-ui-xs font-semibold text-info-foreground before:h-px before:flex-1 before:bg-info-foreground/45 after:h-px after:flex-1 after:bg-info-foreground/45"
@@ -1529,6 +1540,7 @@ function CourierTimelineRow({
   const readingWidth = useReadingWidthStyle();
   // A phone's runs stand closer.
   const phone = useIsMobileViewport();
+  const newLine = use(NewActivityLineContext);
   const day = marks.dayBefore.get(rowKey);
   // Follows the Timestamps setting, as every bubble's own time does.
   const timesShown = useTimestampsShown();
@@ -1569,6 +1581,9 @@ function CourierTimelineRow({
       )}
       {activity !== null && marks.unreadFrom === rowKey ? (
         <CourierNewDivider hidden={activity.content.kind === "head"} />
+      ) : null}
+      {activity?.content.kind === "head" && newLine === rowKey ? (
+        <NewActivityDivider lineId={activity.line.id} />
       ) : null}
       <CourierRowContent
         rowKey={rowKey}

@@ -178,13 +178,18 @@ export function CommGraphTransportBar(props: CommGraphTransportBarProps) {
 
   // ONE MEMO, from the same array: the markers index into the track's own
   // offsets, so a track built from a different log than the markers were would
-  // place them by somebody else's arithmetic.
-  const current = useMemo((): CommGraphBar => {
+  // place them by somebody else's arithmetic. OF THE ARRAY ALONE: it can be the
+  // task's whole history, and what is known of its ends changes on its own.
+  const drawn = useMemo(() => {
     const track = commGraphTransportTrack(events);
     const markers =
       track === null ? [] : commGraphTransportMarkers(events, track);
-    return { events, older, newer, opened, wholeSnapshot, track, markers };
-  }, [events, newer, older, opened, wholeSnapshot]);
+    return { events, track, markers };
+  }, [events]);
+  const current = useMemo(
+    (): CommGraphBar => ({ ...drawn, older, newer, opened, wholeSnapshot }),
+    [drawn, newer, older, opened, wholeSnapshot],
+  );
 
   // A DRAG KEEPS THE BAR IT BEGAN ON. Reaching for a message can bring a page
   // in and let another go, and marks that moved under the pointer would make

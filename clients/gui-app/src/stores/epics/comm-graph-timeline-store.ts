@@ -238,6 +238,12 @@ export function useCommGraphCursor(epicId: string): CommGraphTimeCursor | null {
   return useCommGraphTimelineStore((s) => readEpicState(s, epicId).cursor);
 }
 
+export function useCommGraphHasPendingSteps(epicId: string): boolean {
+  return useCommGraphTimelineStore(
+    (s) => readEpicState(s, epicId).pendingSteps.length > 0,
+  );
+}
+
 export function useCommGraphPlaying(epicId: string): boolean {
   return useCommGraphTimelineStore((s) => readEpicState(s, epicId).playing);
 }

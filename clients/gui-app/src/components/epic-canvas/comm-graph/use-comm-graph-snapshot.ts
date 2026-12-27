@@ -63,33 +63,12 @@ import {
   reconcileCommGraphCloudAuthorityCursor,
   returnCommGraphToLive,
   useCommGraphCursor,
+  useCommGraphHasPendingSteps,
 } from "@/stores/epics/comm-graph-timeline-store";
 import { commGraphRowsAround } from "@/lib/comm-graph/comm-graph-timeline";
 import { COMM_GRAPH_FIRST_POSITION } from "@/lib/comm-graph/held-feed";
 import { withEnvironmentArmGraphEvents } from "@/lib/comm-graph/compose-comm-graph-events";
 import { useEnvironmentArmGraphEvents } from "@/hooks/environment/use-environment-arms";
-
-/** With the two facts of {@link useCommGraphComposition}. */
-export interface CommGraphTaskSnapshot extends CommGraphSnapshot {
-  readonly isWhole: boolean;
-  readonly isComplete: boolean;
-}
-
-export function useCommGraphSnapshot(
-  epicId: string,
-  hostIds: ReadonlyArray<string>,
-  tabHostId: string | null,
-): CommGraphTaskSnapshot {
-  const { isComplete, isWhole, snapshot } = useCommGraphComposition(
-    epicId,
-    hostIds,
-    tabHostId,
-  );
-  return useMemo(
-    () => ({ ...snapshot, isComplete, isWhole }),
-    [isComplete, isWhole, snapshot],
-  );
-}
 
 /**
  * Where the task's history stands for a reader that must not draw from part
@@ -293,9 +272,9 @@ function useNewestArrival(
 }
 
 /**
- * The task's graph as `useCommGraphSnapshot` reads it, and where its history
- * stands (`CommGraphHistoryState`). The graph's own readiness is the viewer
- * feed's alone, so an arm that never answers cannot hold it.
+ * The task's graph, and where its history stands (`CommGraphHistoryState`).
+ * The graph's own readiness is the viewer feed's alone, so an arm that never
+ * answers cannot hold it.
  */
 export function useCommGraphComposition(
   epicId: string,
@@ -438,7 +417,7 @@ export function useCommGraphComposition(
   );
   const caughtUp = snapshot.initialHistoryCaughtUp && arm.historySettled;
   const isComplete = caughtUp && !arm.pending;
-  const isWhole = historyRead && arm.historySettled && !arm.pending;
+  const isWhole = historyRead && arm.historyRead && !arm.pending;
   useEffect(() => {
     // Old persisted local cursors may still exist after upgrading. Reconcile
     // them only after the cloud relay has accounted for its initial history;
@@ -454,10 +433,12 @@ export function useCommGraphComposition(
     snapshot.initialHistoryCaughtUp,
   ]);
   const cursor = useCommGraphCursor(epicId);
+  const hasPendingSteps = useCommGraphHasPendingSteps(epicId);
   // Its row is gone and so is every one before it. Until the whole history is
-  // in, one may still come.
+  // in, one may still come. Steps that waited for it are taken from it first.
   const lost =
     isComplete &&
+    !hasPendingSteps &&
     cursor !== null &&
     cursor !== COMM_GRAPH_FIRST_POSITION &&
     commGraphRowsAround(snapshot.events, cursor).after === 0;

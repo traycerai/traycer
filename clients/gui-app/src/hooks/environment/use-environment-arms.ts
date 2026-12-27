@@ -534,9 +534,10 @@ export function useEnvironmentArmGraphEvents(
                       },
                     };
               },
-              reduce: (state, frame, startsStream) => {
-                const wasLive = state.live && !startsStream;
-                const live = wasLive || frame.caughtUp;
+              dropped: (state) =>
+                state.live ? { ...state, live: false } : state,
+              reduce: (state, frame) => {
+                const live = state.live || frame.caughtUp;
                 const seen = new Set(
                   state.events.map((event) => event.eventId),
                 );
@@ -558,7 +559,7 @@ export function useEnvironmentArmGraphEvents(
                 ) {
                   return state;
                 }
-                const arrived = wasLive
+                const arrived = state.live
                   ? fresh.findLast((event) => !event.historicalUpload)
                   : undefined;
                 return {
@@ -576,11 +577,23 @@ export function useEnvironmentArmGraphEvents(
           ),
     [scope, epicId],
   );
+  // While the pool's connection is made anew, an arm that was refused is let go:
+  // it holds nothing to go on from, and the task can be the team's by the next.
+  useEffect(() => {
+    if (!pending) return;
+    for (const { key } of specs) {
+      if (graphLanes.read(key, NO_GRAPH) === ENDED_GRAPH)
+        graphLanes.reopen(key);
+    }
+  }, [pending, specs]);
   const states = useEnvironmentArmStates(graphLanes, specs, NO_GRAPH);
   return useMemo(
     () => ({
       events: states.flatMap((state) => state.events),
-      historySettled: states.every((state) => state.history !== "pending"),
+      historySettled: states.every(
+        (state) => state.live || state.history === "ended",
+      ),
+      historyRead: states.every((state) => state.history !== "pending"),
       pending,
       arrivals: states.flatMap((state) => state.lastArrival ?? []),
     }),

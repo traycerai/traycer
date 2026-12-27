@@ -33,7 +33,10 @@ import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { taskChatTileRef } from "@/lib/bots-in-tasks/open-task-pane";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
 import { readChatOpenExpectation } from "@/lib/chats/chat-open-expectations";
-import { publicIdOfHeldChat } from "@/lib/chats/held-chat-public-id";
+import {
+  knownChatPublicId,
+  publicIdOfHeldChat,
+} from "@/lib/chats/held-chat-public-id";
 import { readChatTileSurfaceOwner } from "@/lib/chats/chat-tile-surface-owner";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
@@ -165,7 +168,10 @@ export function useCommGraphJump(
       };
       const node = taskChatTileRef({
         ...address,
-        publicId: publicIdOfHeldChat(address, state?.chatRecordRefs),
+        // Before a tab is looked for: without one, a copy of the chat matches.
+        publicId:
+          publicIdOfHeldChat(address, state?.chatRecordRefs) ??
+          knownChatPublicId(address),
         name: agent.name,
         sessionHostId,
       });

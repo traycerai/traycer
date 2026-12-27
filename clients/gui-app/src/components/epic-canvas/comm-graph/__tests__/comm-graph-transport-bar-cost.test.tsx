@@ -41,13 +41,16 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   compareCommGraphEvents,
+  EMPTY_COMM_GRAPH_SNAPSHOT,
   type CommGraphEvent,
+  type CommGraphSnapshot,
 } from "@/lib/comm-graph/comm-graph-events";
 import {
   commGraphCursorForEvent,
   commGraphEventKey,
 } from "@/lib/comm-graph/comm-graph-timeline";
 import { CommGraphTransportBar } from "@/components/epic-canvas/comm-graph/comm-graph-transport-bar";
+import { useCommGraphHeldFeed } from "@/components/epic-canvas/comm-graph/use-comm-graph-held-feed";
 import { heldFeedOf } from "@/lib/comm-graph/__tests__/held-feed-fixture";
 import { useCommGraphTimelineStore } from "@/stores/epics/comm-graph-timeline-store";
 
@@ -67,8 +70,27 @@ vi.mock("@/lib/markdown/markdown-to-plain-text", async (importOriginal) => {
   };
 });
 
+const history = vi.hoisted((): { snapshot: CommGraphSnapshot | null } => ({
+  snapshot: null,
+}));
+vi.mock(
+  "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/components/epic-canvas/comm-graph/use-comm-graph-snapshot")
+    >()),
+    useCommGraphComposition: () => ({
+      snapshot: history.snapshot,
+      history: "complete",
+      isComplete: true,
+      isWhole: true,
+    }),
+  }),
+);
+
 const EPIC = "epic-bar-cost";
 const ROWS = 40;
+const NO_HOSTS: ReadonlyArray<string> = [];
 
 function event(id: number): CommGraphEvent {
   return {
@@ -229,6 +251,37 @@ describe("what a playback step costs the transport bar", () => {
     }
 
     expect(plainTextCalls).toHaveBeenCalledTimes(1);
+  });
+
+  it("walks the task's history once, however far playback goes through it", () => {
+    let reads = 0;
+    const events = new Proxy(rows(), {
+      get: (target, key, receiver) => {
+        reads += 1;
+        const value: unknown = Reflect.get(target, key, receiver);
+        return value;
+      },
+    });
+    history.snapshot = { ...EMPTY_COMM_GRAPH_SNAPSHOT, events };
+    const LiveBar = () => (
+      <CommGraphTransportBar
+        epicId={EPIC}
+        held={useCommGraphHeldFeed(EPIC, NO_HOSTS, null)}
+      />
+    );
+    render(<LiveBar />);
+    expect(reads).toBeGreaterThan(ROWS);
+
+    for (const row of rows().slice(0, 10)) {
+      reads = 0;
+      act(() => {
+        useCommGraphTimelineStore
+          .getState()
+          .setCursor(EPIC, commGraphCursorForEvent(row));
+      });
+      // What finds the position in it, by halves.
+      expect(reads).toBeLessThan(ROWS);
+    }
   });
 
   it("never re-parses a row hovered twice, but does parse a different one - the WeakMap cache", () => {

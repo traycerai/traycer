@@ -40,3 +40,6 @@ export const DetailedUnreadRowContext = createContext<string | null>(null);
 export const RevealUnreadReplyContext = createContext<(() => void) | null>(
   null,
 );
+
+/** The first new activity line is separate from personal reply navigation. */
+export const NewActivityLineContext = createContext<string | null>(null);

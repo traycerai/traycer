@@ -81,6 +81,8 @@ export const EMPTY_PRE_ACK_LIST: ReadonlyArray<{
  * `disabled:opacity-0` restores hidden-at-rest (`cn` keeps it over
  * the base rule), and `disabled:group-hover/tree-item:opacity-50` keeps the
  * control dimmed once the row reveals it, signalling it is non-interactive.
+ * An index hold or disconnect uses aria-disabled instead. Keep that button
+ * hidden at rest too, with its usual dim hover and focus and visible open menu.
  *
  * While a child create is pending the control instead stays pinned visible (at
  * the base 50% dim) so its inline spinner reads as progress regardless of hover.
@@ -93,7 +95,7 @@ export function rowAddControlRevealClass(
   if (addChildIsPending || revealed) {
     return "transition-opacity disabled:opacity-50";
   }
-  return "opacity-0 transition-opacity disabled:opacity-0 focus-visible:opacity-100 group-hover/tree-item:opacity-100 aria-expanded:opacity-100 disabled:group-hover/tree-item:opacity-50";
+  return "opacity-0 transition-opacity disabled:opacity-0 focus-visible:opacity-100 group-hover/tree-item:opacity-100 aria-expanded:opacity-100 disabled:group-hover/tree-item:opacity-50 aria-disabled:opacity-0 aria-disabled:group-hover/tree-item:opacity-50 aria-disabled:focus-visible:opacity-50 aria-disabled:aria-expanded:opacity-100";
 }
 
 const TICKET_STATUS_DOT_CLASSES: Record<TicketStatus, string> = {

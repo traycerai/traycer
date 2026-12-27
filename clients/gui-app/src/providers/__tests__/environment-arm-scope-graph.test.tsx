@@ -3,7 +3,7 @@
  * held on a team environment's message outlasts every moment at which the app
  * does not know which arms there are.
  */
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
 import type { HostCommunicationGraphCloudFeedEvent } from "@traycer/protocol/host/epic/communication-graph";
@@ -12,6 +12,7 @@ import {
   type CommGraphHistoryState,
 } from "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot";
 import { useCommGraphPlayback } from "@/components/epic-canvas/comm-graph/use-comm-graph-playback";
+import { CommGraphNotice } from "@/components/epic-canvas/comm-graph/comm-graph-notice";
 import { useCommGraphHeldFeed } from "@/components/epic-canvas/comm-graph/use-comm-graph-held-feed";
 import { useCommGraphPictureRows } from "@/components/epic-canvas/comm-graph/use-comm-graph-timeline";
 import {
@@ -179,18 +180,20 @@ function openApp(mountFirst: boolean) {
     positionId: string | undefined;
     pending: boolean | null;
     isWhole: boolean | null;
+    isComplete: boolean | null;
     history: CommGraphHistoryState | null;
     eventIds: ReadonlyArray<string | undefined>;
   } = {
     positionId: undefined,
     pending: null,
     isWhole: null,
+    isComplete: null,
     history: null,
     eventIds: [],
   };
   const publish = (rendered: typeof latest) => Object.assign(latest, rendered);
   function Graph() {
-    const { history, isWhole } = useCommGraphComposition(
+    const { history, isComplete, isWhole } = useCommGraphComposition(
       EPIC,
       ["origin-a"],
       null,
@@ -205,9 +208,10 @@ function openApp(mountFirst: boolean) {
       eventIds: held.events.map((event) => event.eventId),
       pending,
       isWhole,
+      isComplete,
       history,
     });
-    return null;
+    return <CommGraphNotice epicId={EPIC} held={held} />;
   }
   const mount = <EnvironmentArmScopeMount key="mount" />;
   const graph = <Graph key="graph" />;
@@ -240,6 +244,14 @@ function bringTeamRows(
   client: PoolArmClient,
   events: ReadonlyArray<HostCommunicationGraphCloudFeedEvent>,
 ): void {
+  bringTeamPage(client, events, true);
+}
+
+function bringTeamPage(
+  client: PoolArmClient,
+  events: ReadonlyArray<HostCommunicationGraphCloudFeedEvent>,
+  caughtUp: boolean,
+): void {
   const session = client.armSessions[client.armSessions.length - 1];
   act(() => {
     session.emit(
@@ -247,7 +259,7 @@ function bringTeamRows(
         epicId: EPIC,
         generation: 0,
         events: [...events],
-        caughtUp: true,
+        caughtUp,
       }),
       null,
     );
@@ -580,19 +592,45 @@ describe("a position held on a team environment's message", () => {
   describe("a team's messages, once they are in", () => {
     const BOTH = [TEAM_ROW.eventId, CLOUD_ROW.eventId];
 
-    it("stay on the same stream while the pool's connection is made anew", async () => {
+    it("stay while the pool's connection is made anew, complete only once what was missed is in", async () => {
       const { app, client } = await holdOnTeamRow(true);
-      expect(app.eventIds).toEqual(BOTH);
+      const [arm] = client.armSessions;
+      expect(app).toMatchObject({ eventIds: BOTH, history: "complete" });
 
       change({ support: "unknown" });
-      expect(app.eventIds).toEqual(BOTH);
-      expect(app.history).toBe("loading");
+      act(() => arm.emitStatus("reconnecting"));
+      expect(app).toMatchObject({ eventIds: BOTH, history: "loading" });
+
+      // The pool answers for its methods before the arm's first frame.
+      act(() => arm.emitStatus("open"));
+      change({ support: "supported" });
+      expect(app).toMatchObject({
+        eventIds: BOTH,
+        history: "loading",
+        isComplete: false,
+        isWhole: true,
+      });
+
+      bringTeamPage(client, [armEvent("missed-1", 2)], false);
+      expect(app).toMatchObject({ history: "loading", isComplete: false });
+
+      bringTeamPage(client, [armEvent("missed-2", 3)], true);
+      expect(app).toMatchObject({
+        eventIds: [TEAM_ROW.eventId, "missed-1", "missed-2", CLOUD_ROW.eventId],
+        history: "complete",
+        isComplete: true,
+      });
+      expect(client.armSessions).toHaveLength(1);
+    });
+
+    it("are complete again at once when another stream's connection was made anew", async () => {
+      const { app } = await holdOnTeamRow(true);
+
+      change({ support: "unknown" });
+      expect(app).toMatchObject({ eventIds: BOTH, history: "loading" });
 
       change({ support: "supported" });
-      expect(app.eventIds).toEqual(BOTH);
-      expect(app.history).toBe("complete");
-      expect(client.armSessions).toHaveLength(1);
-      expect(client.armSessions[0].closed).toBe(false);
+      expect(app).toMatchObject({ eventIds: BOTH, history: "complete" });
     });
 
     it.each([
@@ -631,18 +669,50 @@ describe("a position held on a team environment's message", () => {
     });
 
     it.each(["FORBIDDEN", "TEAM_MEMBER_REMOVED"])(
-      "go for good on the refusal %s",
+      "go on the refusal %s, and are asked for once more on the pool's next connection",
       async (code) => {
         const { app, client } = await holdOnTeamRow(true);
 
         act(() => client.armSessions[0].refuse(code));
+        expect(app).toMatchObject({
+          eventIds: [CLOUD_ROW.eventId],
+          history: "complete",
+        });
+        expect(client.armSessions).toHaveLength(1);
+
         change({ support: "unknown" });
         change({ support: "supported" });
 
-        expect(app.eventIds).toEqual([CLOUD_ROW.eventId]);
-        expect(client.armSessions).toHaveLength(1);
+        // The task can have become the team's since.
+        expect(client.armSessions).toHaveLength(2);
+        expect(client.subscribes[1].params).toMatchObject({
+          sinceCursor: null,
+        });
+        expect(app.history).toBe("loading");
+        bringTeamRow(client);
+        expect(app).toMatchObject({ eventIds: BOTH, history: "complete" });
       },
     );
+
+    it("are said to be loading until then, over what is drawn already", async () => {
+      const client = new PoolArmClient();
+      change({
+        client,
+        support: "supported",
+        environments: TEAM_ENVIRONMENTS,
+      });
+      const app = openApp(true);
+      await catchUpCloud();
+      const notice = () => screen.getByRole("status").textContent;
+
+      expect(app.eventIds).toEqual([CLOUD_ROW.eventId]);
+      expect(notice()).toBe("Loading messages");
+
+      bringTeamRow(client);
+
+      expect(app.eventIds).toEqual(BOTH);
+      expect(notice()).toBe("");
+    });
 
     it("are said to be loading while the list of environments fails", async () => {
       change({ client: new PoolArmClient(), listFailed: true });

@@ -34,6 +34,7 @@ import {
   updateWarmEpicChat,
   warmEpic,
   warmEpicAhead,
+  warmEpicBeforeList,
 } from "./warm-epic-fixture";
 
 const NO_FLAGS = {
@@ -590,6 +591,34 @@ describe("while the task's chats are drawn ahead of its own list of them", () =>
     }),
     rowAhead("gone", { archived: true, archivedAt: 1 }),
   ];
+
+  it("puts a late failure above a working bot from another computer", () => {
+    const away = { originHostId: "other-host", origin: "foreign" } as const;
+    const rows = [
+      rowAhead("here", {}),
+      rowAhead("working", { ...away, updatedAt: 30 }),
+    ];
+    const { listed } = warmEpicBeforeList(EPIC, rows, [
+      ...rows,
+      rowAhead("failed", { ...away, updatedAt: 20 }),
+    ]);
+    __setAgentActivityStateForTests(
+      { [EPIC]: { working: ["working"], turn: ["working"] } },
+      "local",
+      "connected",
+    );
+    const { result } = renderGroup(EPIC, [], {
+      failed: { ...NO_FLAGS, unreadFailure: true },
+    });
+    const agents = () => result.current.group?.rows.map(({ agent }) => agent);
+    const before = agents();
+    expect(before?.map(({ id }) => id)).toEqual(["working"]);
+    listed();
+    expect(agents()).toEqual([
+      expect.objectContaining({ id: "failed", status: "failed" }),
+      ...(before ?? []),
+    ]);
+  });
 
   it("nests, names and counts them as the list will leave them", () => {
     const { listed } = warmEpicAhead(EPIC, ROWS);

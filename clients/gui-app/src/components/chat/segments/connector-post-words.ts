@@ -1,4 +1,8 @@
-import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
+import {
+  connectorProviderLabel,
+  savedPlaceName,
+  savedWriterName,
+} from "@traycer/protocol/environment/connector-provider-labels";
 import type { ConnectorPostStamp } from "@traycer/protocol/persistence/epic/outside-conversation";
 import {
   capitalized,
@@ -15,16 +19,15 @@ import {
  * else the place, else the service, for a place it gave no name and for a
  * private chat in Telegram.
  */
-export function postPlaceName({
-  place,
-  provider,
-  thread,
-  threadReference,
-}: ConnectorPostStamp): string {
+export function postPlaceName(post: ConnectorPostStamp): string {
+  const { place, provider, thread, threadReference } = post;
   const name =
     provider === "telegram" && place.kind === "direct"
       ? ""
-      : conversationName(place.name, provider === "github" ? thread : null);
+      : conversationName(
+          savedPlaceName(post, place),
+          provider === "github" ? thread : null,
+        );
   return (
     threadReference ??
     place.threadKey ??
@@ -51,12 +54,17 @@ const PLACE_NOUNS: ReadonlyMap<string, string> = new Map([
 ]);
 
 function notInPlace(
-  { provider, place }: ConnectorPostStamp,
+  post: ConnectorPostStamp,
   botName: string,
   service: string,
 ): string {
+  const { provider, place } = post;
   if (provider === "linear") return notInLinear(place, botName);
-  const { name, kind } = place;
+  const { kind } = place;
+  const name =
+    kind === "direct"
+      ? (savedWriterName({ provider, displayName: place.name }) ?? "")
+      : place.name;
   if (name !== "" || kind === "private" || kind === "direct")
     return `Not in ${placeName(name, kind)}. Add ${botName} there in ${service}.`;
 
@@ -108,12 +116,12 @@ export function activityFailureText(
 /** Why a post did not go out, as its line says it. */
 function postFailureText(post: ConnectorPostStamp, botName: string): string {
   const service = connectorProviderLabel(post.provider);
-  const { name, kind } = post.place;
+  const name = savedPlaceName(post, post.place);
   switch (post.cause) {
     case "not_in_place":
       return notInPlace(post, botName, service);
     case "place_archived":
-      return `${name || capitalized(placeName(name, kind))} is archived`;
+      return `${name || capitalized(placeName(name, post.place.kind))} is archived`;
     case "refused": {
       const reason = post.reason ?? `${service} refused it`;
       return post.provider !== "github" ||

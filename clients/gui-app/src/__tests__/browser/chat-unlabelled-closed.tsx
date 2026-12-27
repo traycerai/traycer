@@ -114,7 +114,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { parseChatModelLook } from "@/stores/epics/canvas/tile-schema/chat-model-look";
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
-import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { openStoreForTestAtHost } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import "@/lib/theme-applier";
 import "@/index.css";
 import {
@@ -557,12 +557,15 @@ __setChatStreamClientFactoryForTests((_epicId, chatId, callbacks) => {
   };
 });
 
-const SESSION = openStoreForTest({
-  epicId: EPIC_ID,
-  userId: OWNER_ID,
-  factories: silentLaneFactories(),
-  writeCommand: null,
-});
+const SESSION = openStoreForTestAtHost(
+  {
+    epicId: EPIC_ID,
+    userId: OWNER_ID,
+    factories: silentLaneFactories(),
+    writeCommand: null,
+  },
+  HOST_ID,
+);
 handleHostIds.set(SESSION, HOST_ID);
 if (!options.has("arm")) getOpenEpicRegistry().acquire(EPIC_ID, () => SESSION);
 

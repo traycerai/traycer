@@ -169,7 +169,12 @@ vi.mock("@/lib/host/use-durable-stream-transport", () => ({
   useDurableStreamTransportFactory: () => vi.fn(),
 }));
 vi.mock("@/hooks/environment/use-environment-arms", () => {
-  const arm = { events: [], historySettled: true, arrivals: [] };
+  const arm = {
+    events: [],
+    historySettled: true,
+    historyRead: true,
+    arrivals: [],
+  };
   return {
     useEnvironmentArmGraphEvents: () => arm,
     useEnvironmentArmChats: () => [],

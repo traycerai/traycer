@@ -413,7 +413,7 @@ export function commGraphIsLogEmpty(
 /** What tells the position a feed draws from the one asked for. */
 export type CommGraphShownFeed = Pick<
   CommGraphHeldFeed,
-  "events" | "older" | "opened" | "position" | "state"
+  "events" | "older" | "opened" | "position" | "state" | "wholeSnapshot"
 >;
 
 /**
@@ -424,7 +424,8 @@ export function commGraphIsShown(
   held: CommGraphShownFeed,
   asked: CommGraphTimeCursor | null,
 ): boolean {
-  if (held.state !== "ready") return false;
+  // A whole feed is drawn there at once, from the messages it has so far.
+  if (held.state !== "ready" && held.wholeSnapshot === undefined) return false;
   const place = commGraphKnownPlace(held, asked);
   if (place === null || held.position === null) return place === held.position;
   return compareCommGraphSortKeys(place, held.position) === 0;
@@ -453,7 +454,15 @@ export function commGraphStep(
   const { events, opened, wholeSnapshot } = rows;
   if (from === null && step === 1) return TO_LIVE;
   const place = commGraphKnownPlace(rows, from);
-  if (place === COMM_GRAPH_FIRST_POSITION) return step === 1 ? "unheld" : "end";
+  if (place === COMM_GRAPH_FIRST_POSITION) {
+    if (step === -1) return "end";
+    // A whole feed is drawn at its first held message meanwhile, also while
+    // nobody can bring the ones before it.
+    const first = wholeSnapshot === undefined ? undefined : events.at(0);
+    return first === undefined
+      ? "unheld"
+      : commGraphStep(rows, commGraphCursorForEvent(first), step);
+  }
   if (!opened && wholeSnapshot === undefined) return "unheld";
   const { after, before } =
     place === null

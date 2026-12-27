@@ -5,6 +5,7 @@ import {
   BASE_STEP_MS,
   commGraphCursorIndex,
   commGraphEventAtFraction,
+  commGraphIsShown,
   commGraphMarkerIndexNearFraction,
   commGraphMoveToFraction,
   commGraphPlaybackPace,
@@ -21,6 +22,7 @@ import {
   type CommGraphTransportTrack,
 } from "@/lib/comm-graph/comm-graph-transport";
 import { COMM_GRAPH_FIRST_POSITION } from "@/lib/comm-graph/held-feed";
+import { heldFeedOf } from "@/lib/comm-graph/__tests__/held-feed-fixture";
 
 function event(
   overrides: Partial<CommGraphEvent> & {
@@ -618,6 +620,28 @@ describe("commGraphStep", () => {
         1,
       ),
     ).toBe("unheld");
+    expect(
+      commGraphStep(
+        held(EVENTS, { opened: false }),
+        COMM_GRAPH_FIRST_POSITION,
+        1,
+      ),
+    ).toBe("unheld");
+  });
+});
+
+describe("commGraphIsShown", () => {
+  it("has a whole feed at the position asked for while messages are loading, and no other feed", () => {
+    const position = commGraphCursorForEvent(EVENTS[1]);
+    const loading = heldFeedOf({ events: EVENTS, position, state: "loading" });
+    expect(commGraphIsShown(loading, position)).toBe(false);
+
+    const whole = {
+      ...loading,
+      wholeSnapshot: { isComplete: false, isWhole: false },
+    };
+    expect(commGraphIsShown(whole, position)).toBe(true);
+    expect(commGraphIsShown(whole, null)).toBe(false);
   });
 });
 
