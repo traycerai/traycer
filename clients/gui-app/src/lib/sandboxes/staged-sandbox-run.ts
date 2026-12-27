@@ -66,6 +66,8 @@ import {
   sandboxListReadSequence,
   sandboxListReadSentAt,
   sandboxRowQueryOptions,
+  probeSandboxRow,
+  type SandboxSingleRowAnswer,
   selectNewestSandboxRowAnswer,
 } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { teamEnvironmentQueryOptions } from "@/hooks/sandboxes/use-team-environment-query";
@@ -1726,18 +1728,12 @@ function wokeWithin(
 type PollReason = "host" | "waiting" | "settings";
 
 /** Shorten the pause near activation and while a newly awake guest settles. */
-function roundPause(
-  surfaceKey: string,
-  deps: StagedSandboxRunDeps,
-): (
-  round: PollReason,
-  row: SandboxSummary | null | undefined,
-) => Promise<void> {
+function roundPause(surfaceKey: string, deps: StagedSandboxRunDeps) {
   let awakeRounds = 0;
   let activationDeadline: number | null = null;
   let activationPolls = 0;
   // The writer records proxy reachability before activation. Fit two
-  // probes inside the first ordinary pause. Keep its deadline even when
+  // probes inside the first ordinary pause. Keep its deadline unless throttled, even when
   // a probe sees an awake guest still waiting to report ready.
   function activationPause(
     now: number,
@@ -1750,8 +1746,13 @@ function roundPause(
     )
       activationDeadline = now + POLL_INTERVAL_MS;
     if (activationDeadline === null) return null;
-    const remaining = activationDeadline - now;
-    if (activationPolls < ACTIVATION_POLLS && remaining > ACTIVATION_POLL_MS) {
+    const remaining = Math.min(POLL_INTERVAL_MS, activationDeadline - now);
+    if (
+      row &&
+      activationPolls < ACTIVATION_POLLS &&
+      remaining > ACTIVATION_POLL_MS &&
+      awakeRounds < AWAKE_POLL_ROUNDS
+    ) {
       activationPolls += 1;
       awakeRounds += 1;
       return ACTIVATION_POLL_MS;
@@ -1759,7 +1760,12 @@ function roundPause(
     activationDeadline = null;
     return Math.max(0, remaining);
   }
-  return (round, row) => {
+  function pause(
+    round: PollReason,
+    answer: SandboxSingleRowAnswer | undefined,
+  ) {
+    // A list fallback can follow a refused GET, including HTTP 429.
+    const row = answer?.kind === "row" ? answer.row : undefined;
     const now = deps.now();
     if (round === "host" && row?.rateLimit === undefined) {
       const delay = activationPause(now, row);
@@ -1779,7 +1785,15 @@ function roundPause(
     )
       return awakePause(deps, SETTINGS_POLL_INTERVAL_MS);
     return deps.sleep(POLL_INTERVAL_MS);
-  };
+  }
+  function probeBudget(): number | null {
+    if (activationDeadline === null) return null;
+    const left = activationDeadline - deps.now();
+    if (left > 0) return Math.min(left, POLL_INTERVAL_MS);
+    activationDeadline = null;
+    return null;
+  }
+  return { pause, probeBudget };
 }
 
 /**
@@ -1858,12 +1872,14 @@ async function settle(
   const resumingWake = typeof savedWake === "string" && renew !== null;
   // Read on each turn: a late catalogue answer can raise the budget.
   let from = resumingWake ? deps.now() : budgetFrom;
-  const pause = roundPause(surfaceKey, deps);
+  const { pause, probeBudget } = roundPause(surfaceKey, deps);
   setup.observeHostDirectory(deps.directory);
   while (deps.now() < from + budget.ms) {
     if (!stillCurrent(surfaceKey, clientRequestId)) return;
     const returned = watchForReturn(input);
-    const row = await readRow(deps, started, surfaceKey);
+    const before = readStagedSandbox(surfaceKey);
+    const answer = await readRow(deps, started.sandboxId, probeBudget());
+    const row = currentRow(input, before, answer);
     if (!stillCurrent(surfaceKey, clientRequestId)) return;
     if (renew?.(row)) {
       from = deps.now();
@@ -1871,7 +1887,7 @@ async function settle(
     const settled = await settleRow(input, row, savedWake);
     if (settled === "finished") return;
     if (returned(settled)) continue;
-    await waitForProgress(input, pause(settled, row));
+    await waitForProgress(input, pause(settled, answer));
   }
   if (!stillCurrent(surfaceKey, clientRequestId)) return;
   fail(surfaceKey, {
@@ -2055,33 +2071,48 @@ function handOffReadySandbox(
   return "finished";
 }
 
-/**
- * Reads the sandbox's row, `null` when current evidence proves it absent,
- * or `undefined` when the evidence does not establish its state.
- */
+/** A current answer can prove absence with a null row. Missing evidence cannot. */
 async function readRow(
   deps: StagedSandboxRunDeps,
-  started: StartedSandbox,
-  surfaceKey: string,
-): Promise<SandboxSummary | null | undefined> {
-  const before = readStagedSandbox(surfaceKey);
-  const { sandboxId } = started;
-  const answer = await deps.queryClient
-    .fetchQuery({
-      ...sandboxRowQueryOptions(deps.auth, deps.userId, sandboxId, true),
-      staleTime: 0,
-    })
-    .catch(() => undefined);
+  sandboxId: string,
+  probeMs: number | null,
+): Promise<SandboxSingleRowAnswer | undefined> {
+  const answer = await (
+    probeMs === null
+      ? deps.queryClient.fetchQuery({
+          ...sandboxRowQueryOptions(deps.auth, deps.userId, sandboxId, true),
+          staleTime: 0,
+        })
+      : probeSandboxRow(
+          {
+            client: deps.queryClient,
+            auth: deps.auth,
+            userId: deps.userId,
+            sandboxId,
+          },
+          probeMs,
+        )
+  ).catch(() => undefined);
   if (answer === undefined || answer === null) return undefined;
-  const selected = selectNewestSandboxRowAnswer(
-    sandboxId,
-    answer,
-    deps.queryClient.getQueryData(
-      sandboxListQueryOptions(deps.auth, deps.userId, true).queryKey,
-    ),
-    sandboxListReadSentAt,
+  return (
+    selectNewestSandboxRowAnswer(
+      sandboxId,
+      answer,
+      deps.queryClient.getQueryData(
+        sandboxListQueryOptions(deps.auth, deps.userId, true).queryKey,
+      ),
+      sandboxListReadSentAt,
+    ) ?? undefined
   );
-  if (selected === null) return undefined;
+}
+
+function currentRow(
+  { deps, started, surfaceKey, clientRequestId }: SandboxSettlement,
+  before: StagedSandbox | null,
+  selected: SandboxSingleRowAnswer | undefined,
+): SandboxSummary | null | undefined {
+  if (!selected || !stillCurrent(surfaceKey, clientRequestId)) return undefined;
+  const { sandboxId } = started;
   const { row, sentAt, sequence } = selected;
   if (!rowAnswerIsCurrent(selected.kind, sequence, started, row)) {
     driveBeforeAdmission(surfaceKey, before, row, deps);

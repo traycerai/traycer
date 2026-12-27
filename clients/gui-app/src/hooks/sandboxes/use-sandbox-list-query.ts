@@ -709,6 +709,36 @@ async function tryReadSingleSandboxRow(
   };
 }
 
+/**
+ * A speculative GET must not occupy the ordinary query key or start a list
+ * fallback. The transport may outlive the wait. Invalidate its answer before
+ * returning so it cannot update setup after the deadline.
+ */
+export async function probeSandboxRow(
+  input: Omit<SingleSandboxRowFetchInput, "signal">,
+  budgetMs: number,
+): Promise<SandboxSingleRowAnswer | null> {
+  if (input.userId !== null && input.userId !== signedInUserId()) return null;
+  const controller = new AbortController();
+  const expired = Promise.withResolvers<null>();
+  const timer = setTimeout(() => {
+    controller.abort();
+    expired.resolve(null);
+  }, budgetMs);
+  try {
+    const answer = await Promise.race([
+      tryReadSingleSandboxRow(
+        { ...input, signal: controller.signal },
+        setup.captureSandboxSetupLifetime(),
+      ),
+      expired.promise,
+    ]);
+    return answer === "fallback" ? null : answer;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function fallbackSandboxRowFromList(
   input: SingleSandboxRowFetchInput,
   listBoundaryBefore: number,

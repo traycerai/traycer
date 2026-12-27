@@ -126,6 +126,126 @@ describe("a start's wait reads only its own row", () => {
     expect(run.auth.listReads).toBe(0);
   });
 
+  const reachable = { state: "creating", phase: "proxy-reachable" } as const;
+  const throttled: SandboxFetchResult = {
+    kind: "refused",
+    status: 429,
+    code: "rate_limited",
+    reason: null,
+    shortfallMc: null,
+    newRateMcPerHour: null,
+    currentAwakeBurnMcPerHour: null,
+    message: null,
+  };
+
+  it("bounds the remaining pause if the wall clock goes back between probes", async () => {
+    const run = start({});
+    answerRows(run, [reachable, reachable, reachable, READY]);
+    const sleep = run.deps.sleep;
+    const pauses: number[] = [];
+    vi.spyOn(run.deps, "sleep").mockImplementation((ms) => {
+      pauses.push(ms);
+      if (pauses.length === 2) run.clock.now -= 60_000;
+      return sleep(ms);
+    });
+    await send(surfaceKey, PERSONAL_NEW, run, false);
+    expect(pauses).toEqual([500, 500, 2_000]);
+    expect(stageOf(surfaceKey)?.phase).toBe("handoff");
+  });
+
+  it("keeps the regular read independent of a probe still waiting for the network", async () => {
+    vi.useFakeTimers();
+    const run = start({});
+    const blocked = Promise.withResolvers<SandboxFetchResult>();
+    const entered = Promise.withResolvers<void>();
+    const reads: number[] = [];
+    vi.spyOn(run.auth, "getSandbox").mockImplementation(() => {
+      reads.push(run.clock.now - START);
+      if (reads.length === 2) {
+        entered.resolve();
+        return blocked.promise;
+      }
+      return Promise.resolve({
+        kind: "ok",
+        sandbox: row(reads.length === 1 ? reachable : READY),
+      });
+    });
+    const running = send(surfaceKey, PERSONAL_NEW, run, false);
+    try {
+      await entered.promise;
+      run.clock.now += 1_500;
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(reads).toEqual([0, 500, 2_000]);
+    } finally {
+      blocked.resolve({ kind: "ok", sandbox: row(reachable) });
+      vi.useRealTimers();
+      await running;
+    }
+    expect(stageOf(surfaceKey)?.phase).toBe("handoff");
+  });
+
+  it("cannot arm activation from the fallback list after a 429", async () => {
+    const run = start({ lists: [listOf(row(reachable)), listOf(row(READY))] });
+    answerRows(run, [READY]).mockResolvedValueOnce(throttled);
+    await send(surfaceKey, PERSONAL_NEW, run, false);
+    expect(run.clock.now - START).toBe(2_000);
+    expect(stageOf(surfaceKey)?.phase).toBe("handoff");
+  });
+
+  it("stops probing on a 429 during activation", async () => {
+    const run = start({ lists: [listOf(row(reachable)), listOf(row(READY))] });
+    answerRows(run, [READY])
+      .mockResolvedValueOnce({ kind: "ok", sandbox: row(reachable) })
+      .mockResolvedValueOnce(throttled);
+    await send(surfaceKey, PERSONAL_NEW, run, false);
+    expect(run.auth.listReads).toBe(0);
+    expect(run.clock.now - START).toBeGreaterThanOrEqual(2_000);
+    expect(stageOf(surfaceKey)?.phase).toBe("handoff");
+  });
+
+  it("does not check settings or hand off when cancelled during a probe", async () => {
+    const run = start({});
+    const entered = Promise.withResolvers<void>();
+    const blocked = Promise.withResolvers<SandboxFetchResult>();
+    const single = answerRows(run, [READY])
+      .mockResolvedValueOnce({ kind: "ok", sandbox: row(reachable) })
+      .mockImplementationOnce(() => {
+        entered.resolve();
+        return blocked.promise;
+      });
+    const settings = vi.spyOn(run.deps, "readSettings");
+    const running = send(surfaceKey, PERSONAL_NEW, run, false);
+    await entered.promise;
+    useStagedSandboxStore.getState().cancel(surfaceKey);
+    blocked.resolve({ kind: "ok", sandbox: row(READY) });
+    await running;
+    expect(single).toHaveBeenCalledTimes(2);
+    expect(settings).not.toHaveBeenCalled();
+    expect(stageOf(surfaceKey)?.phase).not.toBe("handoff");
+  });
+
+  it("charges both activation probes to the sixteen short rounds", async () => {
+    const run = start({});
+    const pending = { ...READY, phase: "proxy-reachable" } as const;
+    answerRows(run, [
+      reachable,
+      reachable,
+      reachable,
+      ...Array.from({ length: 15 }, () => pending),
+      READY,
+    ]);
+    const sleeps = vi.spyOn(run.deps, "sleep");
+    await send(surfaceKey, PERSONAL_NEW, run, false);
+    expect(sleeps.mock.calls.map(([ms]) => ms)).toEqual([
+      500,
+      500,
+      1_000,
+      ...Array.from({ length: 14 }, () => 250),
+      2_000,
+    ]);
+    expect(stageOf(surfaceKey)?.phase).toBe("handoff");
+  });
+
   it("sees activation before the ordinary poll but still needs the ready report", async () => {
     const run = start({});
     const single = answerRows(run, [
