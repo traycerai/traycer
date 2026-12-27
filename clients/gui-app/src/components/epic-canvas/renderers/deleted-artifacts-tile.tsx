@@ -52,7 +52,7 @@ import { Button } from "@/components/ui/button";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { useDeletedArtifactKindSupport } from "@/hooks/epic/use-deleted-artifact-kind-support";
 import { useDeletedArtifactsAvailable } from "@/hooks/epic/use-deleted-artifacts-available";
-import { useComputerNeededFor } from "@/hooks/host/use-computer-needed";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { useHostMutation, useHostQuery } from "@/hooks/host/use-host-query";
 import { keepPreviousDataForSameHost } from "@/hooks/host/keep-previous-data-same-host";
@@ -296,12 +296,7 @@ export function DeletedArtifactsTile(props: {
 }): ReactNode {
   const hostId = useTabHostId();
   const available = useDeletedArtifactsAvailable(hostId);
-  // Deleted artifacts live on a computer: while Traycer cloud holds the task,
-  // the tile asks nothing and offers to connect one.
-  const computerNeeded = useComputerNeededFor(
-    hostId,
-    "epic.deletedArtifacts.list",
-  );
+  const computerNeeded = hostId === POOL_HOST_ID && !available;
 
   if (computerNeeded) {
     return (
@@ -832,10 +827,16 @@ function useDeletedListPages(
   const { hostId } = useReactiveHostReadiness(client);
   const [listed, setListed] = useState<{
     readonly generation: string | undefined;
+    readonly hostId: string | null;
+    readonly epicId: string;
     readonly cursors: readonly string[];
-  }>({ generation, cursors: NO_CURSORS });
+  }>({ generation, hostId, epicId, cursors: NO_CURSORS });
   const cursors =
-    listed.generation === generation ? listed.cursors : NO_CURSORS;
+    listed.generation === generation &&
+    listed.hostId === hostId &&
+    listed.epicId === epicId
+      ? listed.cursors
+      : NO_CURSORS;
   const listAgain = useCallback((): void => {
     const method = "epic.deletedArtifacts.list";
     const matchesPage = (query: {
@@ -849,21 +850,29 @@ function useDeletedListPages(
       predicate: matchesPage,
       refetchType: "none",
     });
-    setListed({ generation, cursors: NO_CURSORS });
+    setListed({ generation, hostId, epicId, cursors: NO_CURSORS });
     refetchFirst();
   }, [refetchFirst, epicId, queryClient, hostId, generation]);
   const loadMore = useCallback(
     (cursor: string): void => {
       setListed((prior) => {
         const kept =
-          prior.generation === generation ? prior.cursors : NO_CURSORS;
-        return {
-          generation,
-          cursors: kept.includes(cursor) ? kept : [...kept, cursor],
-        };
+          prior.generation === generation &&
+          prior.hostId === hostId &&
+          prior.epicId === epicId
+            ? prior.cursors
+            : NO_CURSORS;
+        return kept.includes(cursor)
+          ? prior
+          : {
+              generation,
+              hostId,
+              epicId,
+              cursors: [...kept, cursor],
+            };
       });
     },
-    [generation],
+    [generation, hostId, epicId],
   );
   return { cursors, loadMore, listAgain };
 }
@@ -941,6 +950,7 @@ function RecordsDeletedArtifactsTile(props: {
   );
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [requested, setRequested] = useState<ReadonlySet<string>>(new Set());
+  const visible = useTileBodyVisible();
   const pageDispatch = useMemo(
     () =>
       paged
@@ -956,7 +966,7 @@ function RecordsDeletedArtifactsTile(props: {
       ...(pageDispatch === undefined ? {} : { dispatchSignal: pageDispatch }),
     })),
     cacheKeyIdentity: props.generation,
-    options: { enabled: props.canRead },
+    options: { enabled: props.canRead && visible },
   });
   // Off the lane, the projection's deleted set says the list changed; on
   // it nothing is read here: the generation of deletions keys the pages.
@@ -983,7 +993,6 @@ function RecordsDeletedArtifactsTile(props: {
   const entries = [props.firstPage, ...recordsPages].flatMap(
     (page) => page.entries,
   );
-  const visible = useTileBodyVisible();
   const active = useRef(new Map<string, RestorePress>());
   // A partial listing cannot disprove the deletion a paged press named.
   const listing = useRef<{
@@ -1206,15 +1215,6 @@ function RecordsDeletedArtifactsTile(props: {
     ) ??
     entries.at(0) ??
     null;
-  const loadingNext = pages.some((page) => page.isFetching);
-  // A later page continues the first page it was read after: none starts
-  // from a first page being read again, or one that failed to be.
-  const firstPageSettled =
-    props.canRead &&
-    props.firstPageCurrent &&
-    !props.firstPageFetching &&
-    !props.firstPageFailed;
-  const failedPage = pages.find((page) => page.isError);
   return (
     <section
       aria-label="Deleted artifacts"
@@ -1224,7 +1224,6 @@ function RecordsDeletedArtifactsTile(props: {
       <DeletedArtifactsHeader />
       <div className="grid min-h-0 flex-1 grid-rows-[minmax(0,2fr)_minmax(0,3fr)] lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] lg:grid-rows-1">
         <div className="min-h-0 overflow-y-auto border-b p-5 lg:border-r lg:border-b-0">
-          {entries.length === 0 ? <p>No deleted artifacts</p> : null}
           <div className="space-y-2">
             {entries.map((entry) => (
               <div
@@ -1287,43 +1286,22 @@ function RecordsDeletedArtifactsTile(props: {
               </div>
             ))}
           </div>
-          {props.firstPageFailed ? (
-            <DeletedListRetry
-              description="Couldn't refresh deleted artifacts."
-              canRead={props.canRead}
-              fetching={props.firstPageFetching}
-              retry={onRefresh}
-            />
-          ) : null}
-          {failedPage !== undefined ? (
-            <DeletedListRetry
-              description="Couldn't load more deleted artifacts."
-              canRead={props.canRead}
-              fetching={failedPage.isFetching}
-              retry={() => {
-                if (props.canReadNow()) void failedPage.refetch();
-              }}
-            />
-          ) : null}
-          {failedPage === undefined && nextCursor !== null ? (
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={loadingNext || !firstPageSettled}
-              onClick={() => {
-                if (props.canReadNow()) props.onLoadMore(nextCursor);
-              }}
-            >
-              {loadingNext ? (
-                <AgentSpinningDots
-                  className={undefined}
-                  testId={undefined}
-                  variant={undefined}
-                />
-              ) : null}
-              Load more
-            </Button>
-          ) : null}
+          <DeletedListPaging
+            firstPageFailed={props.firstPageFailed}
+            firstPageFetching={props.firstPageFetching}
+            firstPageCurrent={firstPageCurrent}
+            canRead={props.canRead}
+            canReadNow={canReadNow}
+            visible={visible}
+            onRefresh={onRefresh}
+            onListAgain={onListAgain}
+            onLoadMore={props.onLoadMore}
+            pages={pages}
+            resolvedPages={recordsPages.length}
+            cursors={props.cursors}
+            lastPage={lastPage}
+            hasEntries={entries.length > 0}
+          />
         </div>
         <RecordsDeletedPreview
           epicId={props.epicId}
@@ -1334,6 +1312,131 @@ function RecordsDeletedArtifactsTile(props: {
         />
       </div>
     </section>
+  );
+}
+
+type DeletedListPagingProps = {
+  readonly firstPageFailed: boolean;
+  readonly firstPageFetching: boolean;
+  readonly firstPageCurrent: boolean;
+  readonly canRead: boolean;
+  readonly canReadNow: () => boolean;
+  readonly visible: boolean;
+  readonly onRefresh: () => void;
+  readonly onListAgain: () => void;
+  readonly onLoadMore: (cursor: string) => void;
+  readonly pages: readonly {
+    readonly isFetching: boolean;
+    readonly isError: boolean;
+    readonly refetch: () => Promise<unknown>;
+  }[];
+  readonly resolvedPages: number;
+  readonly cursors: readonly string[];
+  readonly lastPage: RecordsDeletedPage;
+  readonly hasEntries: boolean;
+};
+
+function deletedListContinuation(props: DeletedListPagingProps) {
+  const { nextCursor, entries: lastEntries } = props.lastPage;
+  const loadingNext = props.pages.some((page) => page.isFetching);
+  const failedPage = props.pages.find((page) => page.isError);
+  // A later page continues the first page it was read after.
+  const firstPageSettled =
+    props.canRead &&
+    props.firstPageCurrent &&
+    !props.firstPageFetching &&
+    !props.firstPageFailed;
+  const allPagesSettled =
+    props.pages.length === props.resolvedPages && !loadingNext;
+  const cursorRequested =
+    nextCursor !== null && props.cursors.includes(nextCursor);
+  const cursorRepeated = allPagesSettled && cursorRequested;
+  const autoCursor =
+    firstPageSettled &&
+    failedPage === undefined &&
+    !cursorRequested &&
+    lastEntries.length === 0 &&
+    allPagesSettled
+      ? nextCursor
+      : null;
+  return {
+    autoCursor,
+    failedPage,
+    cursorRepeated,
+    nextCursor,
+    loading: loadingNext || autoCursor !== null,
+    canLoadMore: firstPageSettled && !cursorRequested,
+    exhausted: firstPageSettled && allPagesSettled && nextCursor === null,
+  };
+}
+
+function DeletedListPaging(props: DeletedListPagingProps): ReactNode {
+  const {
+    autoCursor,
+    failedPage,
+    cursorRepeated,
+    nextCursor,
+    loading,
+    canLoadMore,
+    exhausted,
+  } = deletedListContinuation(props);
+  const pageError = failedPage !== undefined || cursorRepeated;
+  const { visible, canReadNow, onLoadMore } = props;
+  useEffect(() => {
+    if (visible && autoCursor !== null && canReadNow()) onLoadMore(autoCursor);
+  }, [visible, autoCursor, canReadNow, onLoadMore]);
+
+  let emptyState: ReactNode = null;
+  if (!props.hasEntries && !props.firstPageFailed && !pageError) {
+    emptyState = exhausted ? (
+      <p>No deleted artifacts</p>
+    ) : (
+      <PreviewNote copy="Loading deleted artifacts…" />
+    );
+  }
+  return (
+    <>
+      {emptyState}
+      {props.firstPageFailed ? (
+        <DeletedListRetry
+          description="Couldn't refresh deleted artifacts."
+          canRead={props.canRead}
+          fetching={props.firstPageFetching}
+          retry={props.onRefresh}
+        />
+      ) : null}
+      {pageError ? (
+        <DeletedListRetry
+          description="Couldn't load more deleted artifacts."
+          canRead={props.canRead}
+          fetching={failedPage?.isFetching ?? false}
+          retry={() => {
+            if (!canReadNow()) return;
+            if (failedPage === undefined) props.onListAgain();
+            else void failedPage.refetch();
+          }}
+        />
+      ) : null}
+      {props.hasEntries && !pageError && nextCursor !== null ? (
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={loading || !canLoadMore}
+          onClick={() => {
+            if (canReadNow()) onLoadMore(nextCursor);
+          }}
+        >
+          {loading ? (
+            <AgentSpinningDots
+              className={undefined}
+              testId={undefined}
+              variant={undefined}
+            />
+          ) : null}
+          Load more
+        </Button>
+      ) : null}
+    </>
   );
 }
 

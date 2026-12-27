@@ -202,8 +202,22 @@ vi.mock("@/components/html-artifact/html-artifact-comment-surface", () => ({
   }) => <div data-testid="html-artifact">{props.toolbarControls}</div>,
 }));
 
+// The panel's diff is drawn by a worker-backed renderer jsdom cannot run.
+vi.mock("@/components/diff/diff-content-primitive", async (importActual) => ({
+  ...(await importActual<
+    typeof import("@/components/diff/diff-content-primitive")
+  >()),
+  DiffContentFrame: (props: { readonly children: ReactNode }) => props.children,
+  DiffContentPrimitive: () => <div />,
+}));
+
 let queryClient: QueryClient;
 let peers: TwoPeerHostClient;
+/** Every restore request each peer was sent, in order. */
+let restoreRequests: {
+  readonly computer: unknown[];
+  readonly pool: unknown[];
+};
 const sessions: OpenedStoreForTest[] = [];
 
 const FILE_ARTIFACT = {
@@ -317,10 +331,57 @@ const COMPUTER_HOLDS = {
   "epic.listHtmlArtifactVersions": { major: 1, minor: 0 },
   "epic.artifactVersions.list": { major: 1, minor: 0 },
   "epic.artifactVersions.getBlob": { major: 1, minor: 0 },
+  "epic.artifactVersions.restore": { major: 1, minor: 0 },
   "epic.deletedArtifacts.list": { major: 2, minor: 0 },
   "epic.deletedArtifacts.read": { major: 2, minor: 0 },
   "epic.deletedArtifacts.revive": { major: 2, minor: 0 },
 };
+
+const CLOUD_TOKEN = "c".repeat(64);
+const COMPUTER_TOKEN = "d".repeat(64);
+const VERSION = {
+  observationId: "version-1",
+  contentHash: "e".repeat(64),
+  serializerVersion: 1,
+  parentContentHash: null,
+  provenance: { kind: "user_session", userId: "user-1" },
+  captureStreamId: "stream-1",
+  localSeq: 1,
+  capturedAt: 1_700_000_000_000,
+  available: true,
+  degraded: false,
+} as const;
+const VERSION_PAGE = { entries: [VERSION], nextCursor: null };
+const VERSION_BODY = {
+  contentHash: VERSION.contentHash,
+  markdown: "Saved version",
+};
+const preflightWith = (currentHash: string) => ({
+  kind: "preflight" as const,
+  imagesMissing: [],
+  threadCount: 0,
+  currentHash,
+});
+const RESTORED = {
+  kind: "outcome",
+  status: "clean",
+  newObservationId: "version-2",
+} as const;
+const DELETED = {
+  artifactId: "gone-1",
+  deleteId: "delete-1",
+  deletedAt: 1_700_000_000_000,
+  title: "Plan",
+  kind: "spec",
+} as const;
+
+/** A pool that advertises the history and recovery methods a computer does. */
+function updatePool(): void {
+  recordNegotiatedHostManifest(POOL_HOST_ID, {
+    ...COMPUTER_HOLDS,
+    "epic.deletedArtifacts.revive": { major: 2, minor: 1 },
+  });
+}
 
 /** A computer "A" that answers in its own words, and the pool in its own. */
 function startPeers(): void {
@@ -336,10 +397,38 @@ function startPeers(): void {
         entries: [],
         nextCursor: null,
       }),
+      "epic.artifactVersions.list": () => VERSION_PAGE,
+      "epic.artifactVersions.getBlob": () => VERSION_BODY,
+      // The token another server issued is stale here; its own is not.
+      "epic.artifactVersions.restore": (params) => {
+        restoreRequests.computer.push(params);
+        if (params.mode === "preflight") return preflightWith(COMPUTER_TOKEN);
+        return params.expectedCurrentHash === COMPUTER_TOKEN
+          ? RESTORED
+          : { kind: "conflict", currentHash: COMPUTER_TOKEN };
+      },
     },
     poolHandlers: {
       "epic.readArtifactObject": () =>
         bytesOf(FROM_CLOUD.padEnd(FROM_COMPUTER.length)),
+      "epic.deletedArtifacts.list": () => ({
+        source: "records",
+        entries: [DELETED],
+        nextCursor: null,
+      }),
+      "epic.deletedArtifacts.read": () => ({
+        source: "records",
+        kind: "markdown",
+        markdown: "Saved plan",
+      }),
+      "epic.artifactVersions.list": () => VERSION_PAGE,
+      "epic.artifactVersions.getBlob": () => VERSION_BODY,
+      "epic.artifactVersions.restore": (params) => {
+        restoreRequests.pool.push(params);
+        return params.mode === "preflight"
+          ? preflightWith(CLOUD_TOKEN)
+          : RESTORED;
+      },
     },
   });
   taskHostState.spine = peers.spine;
@@ -434,6 +523,7 @@ beforeEach(() => {
   wrapperHosts.people = [];
   wrapperHosts.chat = [];
   wrapperHosts.terminal = [];
+  restoreRequests = { computer: [], pool: [] };
   startPeers();
 });
 
@@ -626,5 +716,130 @@ describe("the task menu's Deleted artifacts on a computer that predates it", () 
     expect(
       screen.queryByTestId("epic-sidebar-more-open-deleted-artifacts"),
     ).toBeNull();
+  });
+});
+
+/** The restore dialog's confirm, once its preflight has answered. */
+async function confirmRestore(): Promise<void> {
+  const confirm = await screen.findByRole("button", {
+    name: "Restore as new version",
+  });
+  await waitFor(() => {
+    expect(confirm.hasAttribute("disabled")).toBe(false);
+  });
+  fireEvent.click(confirm);
+}
+
+/** Opens the Markdown tile's history and asks to restore its one version. */
+async function askToRestore(): Promise<void> {
+  const entry = await screen.findByTestId("artifact-version-history-entry");
+  expect(entry.hasAttribute("disabled")).toBe(false);
+  fireEvent.click(entry);
+  const restore = await screen.findByRole("button", {
+    name: "Restore this version",
+  });
+  await waitFor(() => {
+    expect(restore.hasAttribute("disabled")).toBe(false);
+  });
+  fireEvent.click(restore);
+}
+
+const preflightRequest: unknown = expect.objectContaining({
+  mode: "preflight",
+});
+const executeRequest = (expectedCurrentHash: string): unknown =>
+  expect.objectContaining({
+    mode: "execute",
+    targetObservationId: VERSION.observationId,
+    expectedCurrentHash,
+  });
+
+describe("history and recovery on a Traycer cloud that offers them", () => {
+  it("opens the Deleted artifacts tile from the task menu", async () => {
+    updatePool();
+    const onPool = handleOn(await openTaskSession(), POOL_HOST_ID);
+    useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
+    render(
+      <EpicSessionContext.Provider value={onPool}>
+        <QueryClientProvider client={queryClient}>
+          <TabHostContext.Provider value={POOL_HOST_ID}>
+            <DropdownMenu open>
+              <DropdownMenuTrigger>Task</DropdownMenuTrigger>
+              <DropdownMenuContent>
+                <DeletedArtifactsOpenMenuItem epicId={EPIC_ID} />
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </TabHostContext.Provider>
+        </QueryClientProvider>
+      </EpicSessionContext.Provider>,
+    );
+
+    const item = await screen.findByTestId(
+      "epic-sidebar-more-open-deleted-artifacts",
+    );
+    expect(item.getAttribute("aria-disabled")).not.toBe("true");
+    fireEvent.click(item);
+
+    expect(deletedArtifactsTiles()).toHaveLength(1);
+  });
+
+  it("lists and previews deleted artifacts from the cloud", async () => {
+    updatePool();
+    const onPool = handleOn(await openTaskSession(), POOL_HOST_ID);
+    mount(onPool, makeDeletedArtifactsTileRef(EPIC_ID, POOL_HOST_ID));
+
+    await screen.findByRole("button", {
+      name: "Preview deleted artifact Plan",
+    });
+    await screen.findByText("Saved plan");
+    expect(
+      screen.queryByTestId("deleted-artifacts-computer-needed"),
+    ).toBeNull();
+    expect(readsTo("pool", "epic.deletedArtifacts.list")).toBeGreaterThan(0);
+    expect(readsTo("computer", "epic.deletedArtifacts.list")).toBe(0);
+  });
+
+  it("restores a Markdown version with the token the cloud's preflight gave", async () => {
+    updatePool();
+    const onPool = handleOn(await openTaskSession(), POOL_HOST_ID);
+    mount(onPool, artifactRef("spec", "spec-1", POOL_HOST_ID));
+
+    await askToRestore();
+    await confirmRestore();
+
+    await waitFor(() => {
+      expect(restoreRequests.pool).toEqual([
+        preflightRequest,
+        executeRequest(CLOUD_TOKEN),
+      ]);
+    });
+    expect(restoreRequests.computer).toEqual([]);
+  });
+
+  it("asks a computer the task moved to for a new token when it refuses the cloud's", async () => {
+    updatePool();
+    const session = await openTaskSession();
+    const onA = handleOn(session, A);
+    const onPool = handleOn(session, POOL_HOST_ID);
+    const tile = mount(onPool, artifactRef("spec", "spec-1", POOL_HOST_ID));
+    await askToRestore();
+    await screen.findByRole("button", { name: "Restore as new version" });
+
+    tile.repointTo(onA);
+    await confirmRestore();
+
+    await waitFor(() => {
+      expect(restoreRequests.computer).toEqual([
+        executeRequest(CLOUD_TOKEN),
+        preflightRequest,
+      ]);
+    });
+    await confirmRestore();
+    await waitFor(() => {
+      expect(restoreRequests.computer.at(-1)).toEqual(
+        executeRequest(COMPUTER_TOKEN),
+      );
+    });
+    expect(restoreRequests.pool).toEqual([preflightRequest]);
   });
 });

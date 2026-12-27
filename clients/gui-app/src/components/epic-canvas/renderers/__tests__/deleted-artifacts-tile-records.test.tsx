@@ -1235,6 +1235,127 @@ describe("the Deleted tile on records", () => {
   });
 });
 
+/*
+ * A records page can hold nothing to show and still name a next cursor. The
+ * tile follows it, one read at a time, until it has a row or the list ends.
+ */
+describe("the Deleted tile on records, past empty pages", () => {
+  const emptyPage = (nextCursor: string | null) => ({
+    entries: [],
+    nextCursor,
+  });
+  const loading = (): HTMLElement | null =>
+    screen.queryByText("Loading deleted artifacts…");
+
+  it("reads empty pages one at a time until one has an entry, for the first page and for Load more", async () => {
+    state.pages.set(null, emptyPage("c1"));
+    state.pages.set("c1", emptyPage("c2"));
+    state.pages.set("c2", {
+      entries: [entry("Found", 1, "spec")],
+      nextCursor: "c3",
+    });
+    state.pages.set("c3", emptyPage("c4"));
+    state.pages.set("c4", {
+      entries: [entry("Older", 2, "spec")],
+      nextCursor: null,
+    });
+    const release = Promise.withResolvers<void>();
+    state.holdPage = release.promise;
+    await renderTile([]);
+    await waitFor(() => expect(state.listCursors).toEqual([null, "c1"]));
+    await idle();
+    // The second empty page's cursor waits for that page.
+    expect(state.listCursors).toEqual([null, "c1"]);
+    expect(loading()).not.toBeNull();
+    expect(screen.queryByText("No deleted artifacts")).toBeNull();
+
+    release.resolve();
+
+    await find("Found");
+    await idle();
+    expect(loading()).toBeNull();
+    // A page with a row ends the run, though it names a next cursor.
+    expect(state.listCursors).toEqual([null, "c1", "c2"]);
+
+    fireEvent.click(loadMoreButton());
+
+    await find("Older");
+    expect(listedTitles()).toEqual(["Found", "Older"]);
+    expect(state.listCursors).toEqual([null, "c1", "c2", "c3", "c4"]);
+    expect(loadMore()).toBeNull();
+  });
+
+  it("says there are no deleted artifacts only once the empty pages run out", async () => {
+    state.pages.set(null, emptyPage("c1"));
+    state.pages.set("c1", emptyPage("c2"));
+    state.pages.set("c2", emptyPage(null));
+    const release = Promise.withResolvers<void>();
+    state.holdPage = release.promise;
+    await renderTile([]);
+    await waitFor(() => expect(state.listCursors).toEqual([null, "c1"]));
+    expect(loading()).not.toBeNull();
+    expect(screen.queryByText("No deleted artifacts")).toBeNull();
+
+    release.resolve();
+
+    await screen.findByText("No deleted artifacts");
+    expect(loading()).toBeNull();
+    expect(loadMore()).toBeNull();
+    expect(state.listCursors).toEqual([null, "c1", "c2"]);
+  });
+
+  it("stops at an empty page that fails, and goes on from it on Retry", async () => {
+    state.pages.set(null, emptyPage("c1"));
+    state.pages.set("c1", emptyPage("c2"));
+    state.pages.set("c2", {
+      entries: [entry("Found", 1, "spec")],
+      nextCursor: null,
+    });
+    state.failingCursors.add("c1");
+    await renderTile([]);
+
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    await idle();
+    expect(loading()).toBeNull();
+    expect(screen.queryByText("No deleted artifacts")).toBeNull();
+    // The app's own retry asks the same cursor again, and nothing past it.
+    expect(new Set(state.listCursors)).toEqual(new Set([null, "c1"]));
+
+    state.failingCursors.clear();
+    fireEvent.click(retry);
+
+    await find("Found");
+    expect(state.listCursors.at(-1)).toBe("c2");
+  });
+
+  it.each(["closed", "hidden", "without access"] as const)(
+    "asks for no further page once the tile is %s",
+    async (stop) => {
+      state.pages.set(null, emptyPage("c1"));
+      state.pages.set("c1", emptyPage("c2"));
+      state.pages.set("c2", emptyPage(null));
+      const release = Promise.withResolvers<void>();
+      state.holdPage = release.promise;
+      const view = await renderTile([]);
+      await waitFor(() => expect(state.listCursors).toEqual([null, "c1"]));
+
+      if (stop === "closed") view.unmount();
+      else if (stop === "hidden") {
+        state.selected = false;
+        view.rerender(tileElement());
+      } else act(() => task.handle.store.setState({ accessLost: true }));
+      await act(async () => {
+        release.resolve();
+        await release.promise;
+      });
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      await idle();
+
+      expect(state.listCursors).toEqual([null, "c1"]);
+    },
+  );
+});
+
 describe("the Deleted tile on records, off the index lane", () => {
   it("reads a later page again after a projection change, though its first read resolves between the invalidation and the cursor reset", async () => {
     const [newest, gone, stale, fresh] = [
