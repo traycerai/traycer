@@ -98,6 +98,84 @@
             ]
           },
           {
+            "group": "Connectors",
+            "pages": [
+              "connectors/overview",
+              "connectors/slack",
+              "connectors/teams",
+              "connectors/discord",
+              "connectors/telegram",
+              "connectors/github",
+              "connectors/gitlab",
+              "connectors/linear",
+              "connectors/jira",
+              "connectors/pagerduty",
+              "connectors/sentry",
+              "connectors/webhook",
+              "connectors/custom",
+              {
+                "group": "Development Tools",
+                "pages": [
+                  "connectors/buildkite",
+                  "connectors/cloudflare",
+                  "connectors/context7",
+                  "connectors/expo",
+                  "connectors/hugging-face",
+                  "connectors/netlify",
+                  "connectors/render"
+                ]
+              },
+              {
+                "group": "Productivity Tools",
+                "pages": [
+                  "connectors/airtable",
+                  "connectors/asana",
+                  "connectors/box",
+                  "connectors/canva",
+                  "connectors/clickup",
+                  "connectors/granola",
+                  "connectors/monday",
+                  "connectors/notion",
+                  "connectors/plain"
+                ]
+              },
+              {
+                "group": "Observability Tools",
+                "pages": [
+                  "connectors/datadog",
+                  "connectors/grafana-cloud",
+                  "connectors/honeycomb",
+                  "connectors/jam"
+                ]
+              },
+              {
+                "group": "Data Tools",
+                "pages": [
+                  "connectors/amplitude",
+                  "connectors/mixpanel",
+                  "connectors/neon",
+                  "connectors/planetscale",
+                  "connectors/posthog",
+                  "connectors/prisma-postgres",
+                  "connectors/statsig",
+                  "connectors/supabase"
+                ]
+              },
+              {
+                "group": "Business Tools",
+                "pages": [
+                  "connectors/hubspot",
+                  "connectors/launchdarkly",
+                  "connectors/paypal",
+                  "connectors/square",
+                  "connectors/stripe",
+                  "connectors/webflow",
+                  "connectors/zapier"
+                ]
+              }
+            ]
+          },
+          {
             "group": "Agents & Models",
             "pages": [
               "agents-and-models/coding-agents",

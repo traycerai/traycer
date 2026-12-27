@@ -1,0 +1,17 @@
+---
+title: "GitLab"
+description: "Choose GitLab.com projects, mention a bot, and run it on merge requests or failed pipelines."
+---
+
+Connect one project first if you want to try a bot before making it available across a group.
+
+1. In **Settings › Connectors**, choose **GitLab** and sign in to GitLab.com.
+2. Open **Projects**. Choose **Only these** and select your test project, or choose **All projects you maintain, including new ones**. If a project is missing, check that you maintain it with the account you connected.
+3. In **Edit bot › Channels**, choose **GitLab**. Check where the bot listens and copy the username shown for the project or group.
+4. Mention that username in a comment on an issue or merge request. Ask the bot to explain the proposed change.
+
+## Watch a Pipeline
+
+In **Edit bot › Triggers › Add by hand**, choose **GitLab**, select a project and choose **Failed pipelines**. Click **Save**. You can also choose **New merge requests**, **New commits on a merge request**, or **New issues**.
+
+To change which projects Traycer can use, return to **Projects** in Connectors. Removing a bot from GitLab stops its answers. Its account can remain in GitLab so earlier replies keep their author.

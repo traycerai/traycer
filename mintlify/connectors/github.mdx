@@ -1,0 +1,26 @@
+---
+title: "GitHub"
+description: "Choose repositories, call a bot from an issue or pull request, and start reviews automatically."
+---
+
+For a one-off review, start a pull request comment with the bot's GitHub address. For a review on every new pull request, set up a trigger.
+
+## Connect Repositories
+
+1. Open **Settings › Connectors** and choose **GitHub**. Sign in to the GitHub account you want to use.
+2. Choose the account or organization where the repositories live. Review the access request on GitHub. If the organization requires approval, an owner needs to finish connecting.
+3. Return to Traycer. Check the connected account and use **Manage repositories** to review which repositories it can access.
+
+## Mention a Bot
+
+Open **Edit bot › Channels › GitHub**. Check the account, the repositories where the bot listens, and its name. Copy the address from this panel.
+
+In an issue or pull request, start a comment with the address, including the bot's name. For a bot named Scout, try this comment.
+
+> @traycerai Scout, which tests cover this change?
+
+If the bot doesn't answer, check both the repositories connected to Traycer and the ones selected for that bot. Choosing **All repositories** for a bot doesn't give Traycer access to a private repository it can't already see.
+
+## Start a Review Automatically
+
+Choose **Edit bot › Triggers › Add by hand**, then **GitHub**. Pick a repository and **New pull requests**, then click **Save**. Choose **New commits on a pull request** if you also want the bot to run when more commits arrive.

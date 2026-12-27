@@ -1,0 +1,30 @@
+---
+title: "Slack"
+description: "Add a bot to Slack, mention it in a channel, and answer approval requests in Slack."
+---
+
+Mention a bot in a Slack channel to give it work without leaving the conversation.
+
+<Steps>
+  <Step title="Connect the workspace">
+    In **Settings › Connectors**, choose **Slack**. Check the workspace in the browser and approve the installation. If Slack requires an admin, use **Copy request** when offered. If Traycer shows **Finish in Slack**, follow that link to complete setup.
+  </Step>
+  <Step title="Add the bot">
+    Choose **Add a bot** or open **Edit bot › Channels** and choose **Slack**. Check the name shown for the bot. Make sure the app is in the channel where you want to use it.
+  </Step>
+  <Step title="Try a mention">
+    Pick the bot's mention in Slack and ask a short question. For a bot with the handle `scout`, try `@scout, summarize this thread`. Check the reply in Slack and the message in Traycer.
+  </Step>
+</Steps>
+
+## If Slack Won't Create the Mention
+
+If the workspace plan or user group permissions prevent a bot from getting its own mention, check the address shown in **Channels**. When it shows `@Traycer scout`, pick **@Traycer** in Slack and type the bot's name after it. For example, `@Traycer scout, summarize this thread`. If the name is already taken, choose a different name.
+
+## Approve a Request
+
+When a bot asks you for approval in Slack, review the proposed action. Choose **Allow** or **Deny** in Slack. Only the person the bot asked can answer, even if others can see the buttons.
+
+## Disconnect
+
+Disconnecting Slack removes the affected bots from Slack. If you add a bot again, it starts with no channels. To stop just one bot, open its **Channels** tab and choose **Remove from Slack**.

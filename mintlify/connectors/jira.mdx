@@ -1,0 +1,28 @@
+---
+title: "Atlassian (Jira, Confluence)"
+description: "Install a named bot in Jira, choose issue triggers, or give chats access to Jira and Confluence tools."
+---
+
+Open **Settings › Connectors** and choose **Atlassian (Jira, Confluence)**. Once connected, look for **Jira** in the list. You can add a bot to Jira or use the tools in a Traycer chat.
+
+## Add a Bot to Jira
+
+<Steps>
+  <Step title="Pick a bot">
+    Under **Which bot should be in Jira?**, choose the bot. Traycer prepares a separate Atlassian app for each bot. Use that bot's installation page when adding it to your site.
+  </Step>
+  <Step title="Install on the right site">
+    Choose **Open Atlassian's page**, then **Get app** and **Install**. If a Jira admin needs to do this, choose **Copy link for a Jira admin** and send them the link.
+  </Step>
+  <Step title="Check the connection">
+    Return to Traycer. If asked, choose **Continue**, check the site, and click **Yes, connect**. In **Edit bot › Channels › Jira**, check the bot's name and projects. Mention it in an issue comment to try it.
+  </Step>
+</Steps>
+
+To run the bot when an issue moves to a particular status, open **Edit bot › Triggers › Add by hand**. Choose **Jira**, the project, **Issues moved to**, and the status. Click **Save**.
+
+**Remove from Jira** stops the bot and its triggers. The name can still appear in Jira's mention list until a Jira admin uninstalls the app.
+
+## Use Tools Without Adding a Bot
+
+Choose **No bot, just let chats use Jira and Confluence** and follow the sign-in prompts. Check **Tools** in the connector's menu. If your account can read the relevant pages, ask the bot to compare a Jira issue with its Confluence specification.

@@ -1,0 +1,15 @@
+---
+title: "PagerDuty"
+description: "Send incidents to a bot, filter by service, urgency and priority, and ask for an incident note."
+---
+
+Send incidents to a bot, choose which ones start an investigation and ask the bot to add a note. The bot cannot acknowledge, reassign or resolve incidents for you.
+
+**Before you start.** Ask a PagerDuty administrator or account owner to install Traycer for your account from the PagerDuty listing. The person connecting needs permission to create an account-wide webhook. Leave room for a new webhook. Use a non-paging test service for your first check.
+
+1. In Traycer, open **Settings → Connectors → PagerDuty → Connect**. Check the PagerDuty account in the browser, review the requested permissions and approve. Return to Traycer.
+2. Add PagerDuty to a bot. Open **Edit** to choose services, urgency and priority. Start with just your test service.
+3. Create a test incident in PagerDuty. Find the incident in the bot's chat and ask what it can determine. Review the response before asking it to add a note. Notes appear as the person who connected PagerDuty.
+4. To stop one trigger, pause or remove it in the bot's settings. To stop delivery for the connected environment, choose **Disconnect** under PagerDuty in Connectors. Traycer removes its subscription. An administrator can also uninstall Traycer in PagerDuty under **Settings → OAuth Apps**.
+
+If Connect fails, first confirm the administrator installed Traycer for this account and you have webhook permissions. If no incident arrives, check the service and filters. Contact [Traycer support](mailto:support@traycer.ai) with the time and the failed step. Leave confidential incident information out of the message.

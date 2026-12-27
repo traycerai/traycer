@@ -1,0 +1,24 @@
+---
+title: "Webhook"
+description: "Give a bot a webhook address, test a POST request, and check whether a delivery reached the bot."
+---
+
+Use a webhook when another service can send an HTTP POST request. For example, a build service can tell a bot that a build failed. Give each webhook a name so you can tell the senders apart.
+
+<Steps>
+  <Step title="Create the webhook">
+    Open **Edit bot › Triggers › Add by hand** and choose **Webhook**. This creates the webhook immediately. Open it, give it a name, and fill in **What to do**. For example, “Summarize the failed build and suggest the first thing to check.” Save your changes.
+  </Step>
+  <Step title="Set up the sender">
+    Copy **Address** to the sending service. Check **Key** in the webhook's menu. If you use **Traycer’s key**, choose **Copy as header** and paste the result into the sender's header settings. If you choose **No key**, anyone with the address can send requests. Keep the address private.
+  </Step>
+  <Step title="Check a delivery">
+    Use **Test** when available, then send a sample event from the service. Open **… › Recent requests** to check the result. **Copy example request** gives you a sample POST when available. If it contains a key placeholder, replace it privately before use.
+  </Step>
+</Steps>
+
+## If a Request Doesn't Arrive
+
+Check that the sender uses POST, that the request fits within 1 MB, and that the key matches. If the webhook uses **The tool’s own secret**, test from the sending service. Check for **Paused** or **Refused** under **Recent requests**.
+
+Switch the webhook off to pause it. **Replace address** invalidates the old address, so update the sender before testing again. **Remove** stops requests to that address.
