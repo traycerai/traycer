@@ -43,20 +43,38 @@ const answer = {
   mark: "mark-1",
   open: true,
   choices: [
-    { ...choice("waiting", bot), parentChatId: null, status: "waiting" },
+    { ...choice("bot-1", bot), parentChatId: null, status: "waiting" },
     {
-      ...choice("changed", worker),
+      ...choice("worker-1", worker),
       parentChatId: "worker-parent",
+      status: "waiting",
+    },
+    {
+      ...choice("thread-1", thread),
+      parentChatId: "bot-1",
+      status: "waiting",
+    },
+  ],
+  refused: [refused("refused-chat")],
+};
+const closedAnswer = {
+  ...answer,
+  open: false,
+  choices: [
+    waiting("bot-1"),
+    {
+      ...choice("closed-worker", worker),
+      parentChatId: "bot-1",
       status: "changed",
     },
     {
-      ...choice("refused-choice", thread),
+      ...choice("closed-thread", thread),
       parentChatId: "bot-1",
       status: "refused",
       ...refusal,
     },
   ],
-  refused: [refused("refused-chat")],
+  refused: [],
 };
 const roundTrip = (
   schema: { parse: (input: unknown) => unknown },
@@ -77,7 +95,8 @@ describe("epic.chatChoices@1.0 registered contract", () => {
   );
 
   it.each([
-    ["all choice places and statuses with unknown refusal text", answer],
+    ["open choices wait at their chosen places", answer],
+    ["closed choices show each status", closedAnswer],
     [
       "empty open list when nobody chooses",
       { ...answer, choices: [], refused: [] },
@@ -155,6 +174,77 @@ describe("epic.chatChoices@1.0 registered contract", () => {
     [
       "refused choice without parentChatId",
       withChoices([{ chatId: "x", place: bot, status: "refused", ...refusal }]),
+    ],
+    [
+      "bot with a parent",
+      withChoices([
+        { ...choice("bot-1", bot), parentChatId: "parent", status: "waiting" },
+      ]),
+    ],
+    [
+      "thread whose parent is not its bot",
+      withChoices([
+        {
+          ...choice("thread-1", thread),
+          parentChatId: "other-parent",
+          status: "waiting",
+        },
+      ]),
+    ],
+    [
+      "worker with no parent",
+      withChoices([
+        {
+          ...choice("worker-1", worker),
+          parentChatId: null,
+          status: "waiting",
+        },
+      ]),
+    ],
+    [
+      "chosen workers standing under each other",
+      withChoices([
+        {
+          ...choice("worker-1", worker),
+          parentChatId: "worker-2",
+          status: "waiting",
+        },
+        {
+          ...choice("worker-2", worker),
+          parentChatId: "worker-1",
+          status: "waiting",
+        },
+      ]),
+    ],
+    [
+      "worker under a chosen worker that stands under its bot",
+      withChoices([
+        {
+          ...choice("worker-1", worker),
+          parentChatId: "worker-parent",
+          status: "waiting",
+        },
+        {
+          ...choice("worker-parent", worker),
+          parentChatId: "bot-1",
+          status: "waiting",
+        },
+      ]),
+    ],
+    [
+      "thread naming a chosen worker as its bot",
+      withChoices([
+        {
+          ...choice("thread-1", { kind: "thread", botChatId: "worker-bot" }),
+          parentChatId: "worker-bot",
+          status: "waiting",
+        },
+        {
+          ...choice("worker-bot", { kind: "agent", botChatId: "outside-bot" }),
+          parentChatId: "outside-parent",
+          status: "waiting",
+        },
+      ]),
     ],
     [
       "unknown connection",

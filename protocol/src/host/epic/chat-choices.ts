@@ -20,9 +20,10 @@
  *    certain, or because the same list makes it one. A thread stands right
  *    under its bot. A worker stays where it stands if that already leads to
  *    this bot, over chats without a choice of their own in the list. Else it
- *    stands right under the bot. Since one choice can depend on another, the
- *    whole list is looked at each time: a save can also be refused for a choice
- *    that an earlier one had.
+ *    stands right under the bot. Whether a chat whose role is not certain yet
+ *    counts on that way is up to the computer. Since one choice can depend on
+ *    another, the whole list is looked at each time: a save can also be refused
+ *    for a choice that an earlier one had.
  * 4. `open` ends for good when this computer starts to give the task's chats
  *    their roles. It never waits for a choice. A chat with a choice gets that
  *    role, every other chat the one the computer works out. A choice that
@@ -132,6 +133,23 @@ const chatChoiceSchema = lazySchema(() =>
 );
 export type ChatChoice = z.infer<typeof chatChoiceSchema>;
 
+/** Rule 3, as far as the list alone can show it. */
+function standWhereTheyWereChosen(choices: readonly ChatChoice[]): boolean {
+  const chosen = new Map(
+    choices.map((choice) => [choice.chatId, choice.place.kind]),
+  );
+  return choices.every(({ place, parentChatId }) => {
+    if (place.kind === "bot") return parentChatId === null;
+    if ((chosen.get(place.botChatId) ?? "bot") !== "bot") return false;
+    if (parentChatId === place.botChatId) return true;
+    return (
+      place.kind === "agent" &&
+      parentChatId !== null &&
+      !chosen.has(parentChatId)
+    );
+  });
+}
+
 /** The transport hands on an answer of the same version without a check. */
 export const chatChoicesResponseSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
@@ -143,7 +161,10 @@ export const chatChoicesResponseSchema = lazySchema(() =>
       choices: z
         .array(chatChoiceSchema)
         .max(CHAT_CHOICES_MAX)
-        .refine(namesEachChatOnce, REPEATED_CHAT),
+        .refine(namesEachChatOnce, REPEATED_CHAT)
+        .refine(standWhereTheyWereChosen, {
+          message: "Each choice stands where its place puts it.",
+        }),
       /**
        * Why this `save` was not kept, chat by chat. Empty for a `read`, for one
        * that was kept, and for one that came too late or with an old `mark`.
