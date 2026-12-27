@@ -500,3 +500,47 @@ it.each([
     vi.useRealTimers();
   }
 });
+
+it("seats a live arrival before later history until its index position arrives", () => {
+  const session = fakeStreams(true, CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR);
+  const handle = createChatSessionStore({
+    ...storeOptions(session),
+    transcriptViews: {
+      opensIn: "focused",
+      streamClientFactory: session.factory,
+    },
+  });
+  const stream = streamAt(session, 0);
+  const cb = stream.callbacks;
+  const read = reader();
+  const picture = () => read(handle.store.getState());
+  const first = outsideRow(priya("earlier", 1));
+  const later = [ownerRow("owner", 30), outsideRow(priya("later", 40)), ownerRow("last", 50)];
+  const accepted = outsideRow({ ...priya("accepted", 20), ended: false });
+  const prior = history([first, ...later], null);
+  const next = history([first, accepted, ...later], null);
+  try {
+    connect(stream);
+    cb.onWindowedSnapshot(prior.frame(1, 0, null));
+    cb.onSkeletonChunk(prior.chunk(1, 0, 4));
+    const [head, ...rest] = picture();
+    if (typeof head !== "object") throw new Error("Missing first line");
+    cb.onMessageAccepted({
+      kind: "messageAccepted",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      message: accepted,
+    });
+    const expected = [{ ...head, count: 2 }, ...rest];
+    expect(picture()).toEqual(expected);
+    cb.onWindowedSnapshot(next.frame(2, 0, null));
+    expect(picture()).toEqual(expected);
+    cb.onSkeletonChunk(next.chunk(2, 0, 2));
+    expect(picture()).toEqual(expected);
+    cb.onSkeletonChunk(next.chunk(2, 2, 5));
+    expect(picture()).toEqual(expected);
+  } finally {
+    handle.dispose();
+  }
+});
