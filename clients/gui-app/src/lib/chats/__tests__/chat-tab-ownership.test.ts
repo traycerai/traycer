@@ -9,6 +9,8 @@ import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory
 import type { ListCloudChatsResponseV16 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import {
   beginChatLiveMove,
+  readNumberedChatMove,
+  recordNumberedChatAnswer,
   resetChatLiveMovesForTests,
 } from "@/lib/chats/chat-live-move-state";
 import {
@@ -330,6 +332,96 @@ describe("resolveMovedChatOwnerHostId", () => {
 
     expect(ownerFor(OLD_HOST, { chatRecordRefs })).toBeNull();
   });
+
+  it.each([
+    {
+      outcome: "a compatible record confirms the move",
+      matchingHost: "matching-host",
+    },
+    { outcome: "the conflicting record disappears", matchingHost: null },
+  ])(
+    "ignores a higher numbered record with a conflicting ID until $outcome",
+    ({ matchingHost }) => {
+      const publicId = "selected-chat";
+      const operationId = "numbered-move";
+      const press = beginChatLiveMove({
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        sourceHostId: OLD_HOST,
+        targetHostId: NEW_HOST,
+        targetLabel: null,
+        operationId,
+        carriedMessages: null,
+        carriedTranscriptWindow: null,
+        retry: null,
+      });
+      const pending = {
+        ownerHostId: NEW_HOST,
+        ownerUserId: VIEWER_ID,
+        ownerEpoch: 4,
+      };
+      expect(
+        recordNumberedChatAnswer({
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          operationId,
+          press,
+          stay: pending,
+          confirmed: false,
+        }),
+      ).toBe(true);
+
+      const conflicting = {
+        hostId: "conflicting-host",
+        ownerEpoch: 5,
+        pendingMove: false,
+        deltaSeq: null,
+        publicId: "other-chat",
+      };
+      const sources = {
+        publicId,
+        tileOwnerUserId: VIEWER_ID,
+        cloudChats: [{ ...cloudSays(NEW_HOST), publicId }],
+      };
+      expect(
+        ownerFor(OLD_HOST, {
+          ...sources,
+          chatRecordRefs: recordRefs([conflicting]),
+        }),
+      ).toBe(NEW_HOST);
+      expect(readNumberedChatMove(EPIC_ID, CHAT_ID)).toMatchObject({
+        confirmed: null,
+        pending,
+      });
+
+      if (matchingHost === null) {
+        expect(
+          ownerFor(OLD_HOST, { ...sources, chatRecordRefs: recordRefs([]) }),
+        ).toBe(NEW_HOST);
+        expect(readNumberedChatMove(EPIC_ID, CHAT_ID)).toMatchObject({
+          confirmed: null,
+          pending,
+        });
+      } else {
+        const matching = {
+          ...conflicting,
+          hostId: matchingHost,
+          ownerEpoch: 4,
+          publicId: publicId.toUpperCase(),
+        };
+        expect(
+          ownerFor(NEW_HOST, {
+            ...sources,
+            chatRecordRefs: recordRefs([conflicting, matching]),
+          }),
+        ).toBe(matchingHost);
+        expect(readNumberedChatMove(EPIC_ID, CHAT_ID)).toMatchObject({
+          confirmed: { ...pending, ownerHostId: matchingHost },
+          pending: null,
+        });
+      }
+    },
+  );
 
   it("puts an in-flight move, then the serving witness, ahead of the lists", () => {
     const sources = {

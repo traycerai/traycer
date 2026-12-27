@@ -341,6 +341,7 @@ function latestNumberedChatRecord(
   for (const ref of Object.values(input.chatRecordRefs ?? {})) {
     if (
       ref.chatId !== input.chatId ||
+      hasConflictingChatPublicIds(input.publicId, ref.publicId) ||
       ref.pendingMove ||
       !isConcreteChatHostId(ref.hostId) ||
       ref.ownerEpoch === "unstated" ||
