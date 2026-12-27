@@ -5744,13 +5744,17 @@ describe("SelectionAuthorityEngineImpl - a dead host reaches `dead` (B1/C6)", ()
     authority.dispose();
   });
 
-  it("does not call a host the app is NOT pointed at dead just because its session ended", () => {
+  it("expires an unselected computer after 90 seconds while keeping a sandbox untouched", () => {
     const clock = createFakeAuthorityClock(0);
     const authority = createTestAuthority({
       initialFleet: {
         identityGeneration: 0,
         localHostId: "L",
-        hosts: [fleetHost("L", "local"), fleetHost("P", "remote")],
+        hosts: [
+          fleetHost("L", "local"),
+          fleetHost("P", "remote"),
+          { hostId: "S", kind: "sandbox", teamOwned: false, route: "relay" },
+        ],
       },
       initialIdentityKey: "acct-1",
       clock,
@@ -5770,18 +5774,38 @@ describe("SelectionAuthorityEngineImpl - a dead host reaches `dead` (B1/C6)", ()
       incarnation,
       sessionEvidence("P", "s1", "lost", 0),
     );
+    engine.ingestEvidence(
+      "A",
+      incarnation,
+      sessionEvidence("S", "sandbox-session", "established", 0),
+    );
+    engine.ingestEvidence(
+      "A",
+      incarnation,
+      sessionEvidence("S", "sandbox-session", "lost", 0),
+    );
 
-    clock.advance(30 * 60_000);
+    clock.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS - 1);
+    expect(engine.snapshot().effectiveHostId).toBe("L");
+    expect(findLease(engine.snapshot().leases, "P")?.status).toBe("connecting");
+    expect(findLease(engine.snapshot().leases, "S")?.status).toBe("connecting");
 
-    const after = findLease(engine.snapshot().leases, "P");
-    if (after === undefined) throw new Error("expected a lease for P");
-    expect(after.status).toBe("connecting");
-    expect(after.dead).toBeNull();
+    clock.advance(1);
+
+    expect(engine.snapshot().effectiveHostId).toBe("L");
+    expect(findLease(engine.snapshot().leases, "P")).toMatchObject({
+      status: "dead",
+      dead: { reason: "offline" },
+    });
+    expect(findLease(engine.snapshot().leases, "S")).toMatchObject({
+      status: "connecting",
+      dead: null,
+    });
 
     authority.dispose();
   });
 
-  it("does not kill a host on arrival because its session ended long before it was selected", () => {
+  it("does not select a host on arrival after its lost session deadline elapsed", () => {
     const clock = createFakeAuthorityClock(0);
     const authority = createTestAuthority({
       initialFleet: {
@@ -5807,20 +5831,19 @@ describe("SelectionAuthorityEngineImpl - a dead host reaches `dead` (B1/C6)", ()
       sessionEvidence("P", "s1", "lost", 0),
     );
 
-    clock.advance(30 * 60_000);
+    clock.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS);
 
     killHostWithRefusals(engine, "A", incarnation, "A");
-    expect(engine.snapshot().effectiveHostId).toBe("P");
-
     const onArrival = findLease(engine.snapshot().leases, "P");
     if (onArrival === undefined) throw new Error("expected a lease for P");
-    expect(onArrival.status).toBe("connecting");
-    expect(isUsableForSelection(onArrival)).toBe(true);
+    expect(onArrival.status).toBe("dead");
+    expect(onArrival.dead).toEqual({ reason: "offline" });
+    expect(engine.snapshot().effectiveHostId).toBeNull();
 
     authority.dispose();
   });
 
-  it("stops applying the ceiling once the app has moved off that host", async () => {
+  it("applies the deadline after the app has moved off that host", async () => {
     const clock = createFakeAuthorityClock(0);
     const ensure = createDeferredEnsure();
     const authority = createTestAuthority({
@@ -5853,17 +5876,18 @@ describe("SelectionAuthorityEngineImpl - a dead host reaches `dead` (B1/C6)", ()
     clock.advance(RETURN_TO_TARGET_STABILITY_MS);
     expect(engine.snapshot().effectiveHostId).toBe("L");
 
-    clock.advance(30 * 60_000);
+    clock.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS);
 
     const after = findLease(engine.snapshot().leases, "P");
     if (after === undefined) throw new Error("expected a lease for P");
-    expect(after.status).toBe("connecting");
-    expect(after.dead).toBeNull();
+    expect(after.status).toBe("dead");
+    expect(after.dead).toEqual({ reason: "offline" });
+    expect(engine.snapshot().effectiveHostId).toBe("L");
 
     authority.dispose();
   });
 
-  it("bounds a host that is selected AGAIN after its ceiling lapsed elsewhere - a fresh window, then dead", async () => {
+  it("does not restart a lost session's deadline when its host is selected again", async () => {
     const clock = createFakeAuthorityClock(0);
     const ensure = createDeferredEnsure();
     const authority = createTestAuthority({
@@ -5899,27 +5923,98 @@ describe("SelectionAuthorityEngineImpl - a dead host reaches `dead` (B1/C6)", ()
     await ensure.resolve(true);
     clock.advance(RETURN_TO_TARGET_STABILITY_MS);
     expect(engine.snapshot().effectiveHostId).toBe("L");
-    clock.advance(30 * 60_000);
 
-    // L leaves the fleet; P (most recently effective remote) is selected again.
+    // Re-select P while it can still return, without renewing its deadline.
     fleet.publish(0, null, [
       fleetHost("P", "remote"),
       fleetHost("Q", "remote"),
     ]);
     expect(engine.snapshot().effectiveHostId).toBe("P");
-    const onArrival = findLease(engine.snapshot().leases, "P");
-    if (onArrival === undefined) throw new Error("expected a lease for P");
-    expect(onArrival.status).toBe("connecting");
+    clock.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS - clock.now() - 1);
+    expect(findLease(engine.snapshot().leases, "P")?.status).toBe("connecting");
+    clock.advance(1);
+    expect(engine.snapshot().effectiveHostId).toBe("Q");
+    expect(findLease(engine.snapshot().leases, "P")?.status).toBe("dead");
+
+    authority.dispose();
+  });
+
+  it("arms a 90-second deadline for every computer that loses its last session", () => {
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: null,
+        hosts: [fleetHost("A", "remote"), fleetHost("B", "remote")],
+      },
+      initialIdentityKey: "acct-1",
+      clock,
+      poolConfigured: true,
+    });
+    const { engine } = authority;
+    const incarnation = attachReporter(engine, "window");
+    const report = (hostId: string, transition: "established" | "lost") =>
+      engine.ingestEvidence(
+        "window",
+        incarnation,
+        sessionEvidence(hostId, `${hostId}-session`, transition, clock.now()),
+      );
+
+    report("pool", "established");
+    report("A", "established");
+    report("B", "established");
+    expect(engine.snapshot().effectiveHostId).toBe("A");
+    report("B", "lost");
+    report("A", "lost");
 
     clock.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS - 1);
-    expect(findLease(engine.snapshot().leases, "P")?.status).toBe("connecting");
-    expect(engine.snapshot().effectiveHostId).toBe("P");
+    expect(findLease(engine.snapshot().leases, "A")?.status).toBe("connecting");
+    expect(findLease(engine.snapshot().leases, "B")?.status).toBe("connecting");
+    clock.advance(1);
+
+    expect(findLease(engine.snapshot().leases, "A")?.status).toBe("dead");
+    expect(findLease(engine.snapshot().leases, "B")?.status).toBe("dead");
+    expect(engine.snapshot().effectiveHostId).toBeNull();
+    expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+
+    authority.dispose();
+  });
+
+  it("does not extend the last-session deadline on a bare dial success", () => {
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: null,
+        hosts: [fleetHost("A", "remote"), fleetHost("B", "remote")],
+      },
+      initialIdentityKey: "acct-1",
+      clock,
+    });
+    const { engine } = authority;
+    const incarnation = attachReporter(engine, "window");
+    engine.ingestEvidence(
+      "window",
+      incarnation,
+      sessionEvidence("A", "a-session", "established", clock.now()),
+    );
+    engine.ingestEvidence(
+      "window",
+      incarnation,
+      sessionEvidence("A", "a-session", "lost", clock.now()),
+    );
+
+    clock.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS - 1);
+    engine.ingestEvidence(
+      "window",
+      incarnation,
+      dialOutcome("A", "bare-dial-success", "success", clock.now()),
+    );
+    expect(findLease(engine.snapshot().leases, "A")?.status).toBe("connecting");
 
     clock.advance(1);
-    const after = findLease(engine.snapshot().leases, "P");
-    if (after === undefined) throw new Error("expected a lease for P");
-    expect(isUsableForSelection(after)).toBe(false);
-    expect(engine.snapshot().effectiveHostId).toBe("Q");
+    expect(findLease(engine.snapshot().leases, "A")?.status).toBe("dead");
+    expect(engine.snapshot().effectiveHostId).toBe("B");
 
     authority.dispose();
   });
@@ -8938,6 +9033,56 @@ describe("SelectionAuthorityEngineImpl - Traycer cloud at once while the local c
 
     expect(serving(authority)).toEqual(OWN);
     expect(servingTrace(authority.events, from)).toEqual([]);
+    authority.dispose();
+  });
+
+  it("expires the local session during expected outage, then recovers only after the returned session", async () => {
+    const ensures: PromiseWithResolvers<{ readonly ok: true }>[] = [];
+    const { authority, clock, outage, window } = await ownComputerAuthority({
+      poolConfigured: false,
+      remotes: [],
+      localHostEnsure: {
+        ensureReady: () => {
+          const ensure = Promise.withResolvers<{ readonly ok: true }>();
+          ensures.push(ensure);
+          return ensure.promise;
+        },
+      },
+    });
+    const { engine } = authority;
+    const coldEnsure = ensures[0];
+    if (coldEnsure === undefined) throw new Error("expected cold ensure");
+    establish(authority, window, "L", "l-1");
+    coldEnsure.resolve({ ok: true });
+    await coldEnsure.promise;
+    expect(engine.snapshot().effectiveHostId).toBe("L");
+
+    outage.set(true);
+    engine.ingestEvidence(
+      "window",
+      window,
+      sessionEvidence("L", "l-1", "lost", clock.now()),
+    );
+    expect(outage.signal.inExpectedOutage()).toBe(true);
+
+    clock.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS - 1);
+    expect(findLease(engine.snapshot().leases, "L")?.status).not.toBe("dead");
+    clock.advance(1);
+    expect(findLease(engine.snapshot().leases, "L")).toMatchObject({
+      status: "dead",
+      dead: { reason: "offline" },
+    });
+
+    outage.set(false);
+    const postExpiryEnsure = ensures[1];
+    if (postExpiryEnsure === undefined)
+      throw new Error("expected post-expiry ensure after the lane releases");
+    postExpiryEnsure.resolve({ ok: true });
+    await postExpiryEnsure.promise;
+    expect(findLease(engine.snapshot().leases, "L")?.status).toBe("dead");
+
+    establish(authority, window, "L", "l-2");
+    expect(findLease(engine.snapshot().leases, "L")?.status).toBe("ready");
     authority.dispose();
   });
 
