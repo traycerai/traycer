@@ -102,6 +102,21 @@ function freshTable(viewer: string | null) {
   return tableServedBy("host-serving", viewer);
 }
 
+function tableForMutableViewer(initialViewer: string | null) {
+  let viewer = initialViewer;
+  return {
+    table: createChatRecordTable({
+      getCurrentUserId: () => viewer,
+      servingHostId: () => "host-serving",
+      onBeforePublish: () => undefined,
+      now: () => 0,
+    }),
+    setViewer: (nextViewer: string | null) => {
+      viewer = nextViewer;
+    },
+  };
+}
+
 describe("one chat id from two origins", () => {
   it("is two chats: removing one leaves the other, and the retraction names the host it ended on", () => {
     const table = freshTable(null);
@@ -490,6 +505,126 @@ describe("carried rows over the successor's own lists", () => {
 });
 
 describe("a chat's place before across copies and viewers", () => {
+  const note = {
+    version: 1,
+    state: "unfolded",
+    parentBefore: null,
+    madeNew: true,
+  } as const;
+
+  const sameRevisionReads = [
+    {
+      name: "a confirmed upsert",
+      apply: (table: ChatRecordTable) =>
+        table.applyConfirmedMutation({
+          kind: "upsert",
+          record: row({ revision: 4 }),
+        }),
+    },
+    {
+      name: "an unlisted read",
+      apply: (table: ChatRecordTable) =>
+        table.applyUnlistedRows({
+          read: [row({ revision: 4 })],
+          kept: [],
+          ended: [],
+        }),
+    },
+  ] as const;
+
+  it.each(sameRevisionReads)(
+    "keeps the pushed place through $name at the same revision",
+    ({ apply }) => {
+      const table = freshTable(OWNER);
+      table.applyDelta(upsert({ revision: 4, oldHistory: note }));
+
+      apply(table);
+
+      expect(table.current().byId[CHAT].oldHistory).toEqual(note);
+    },
+  );
+
+  it("keeps the noted fact through a same-revision doc-resident refresh", () => {
+    const table = freshTable(OWNER);
+    table.applyRecords(
+      [row({ revision: 4, docResident: true, oldHistory: note })],
+      null,
+    );
+
+    table.applyRecords(
+      [row({ revision: 4, docResident: true })],
+      table.ingestSeq(),
+    );
+
+    expect(table.current().byId[CHAT].oldHistory).toEqual(note);
+  });
+
+  it("drops the note when a confirmed upsert advances the revision without history", () => {
+    const table = freshTable(OWNER);
+    table.applyDelta(upsert({ revision: 4, oldHistory: note }));
+
+    table.applyConfirmedMutation({
+      kind: "upsert",
+      record: row({ revision: 5 }),
+    });
+
+    expect(table.current().byId[CHAT].oldHistory).toBeUndefined();
+  });
+
+  it("carries the place from an earlier duplicate row to the folded row", () => {
+    const table = freshTable(OWNER);
+    table.applyRecords(
+      [
+        row({
+          revision: 4,
+          oldHistory: {
+            version: 1,
+            state: "unfolded",
+            parentBefore: "parent-1",
+            madeNew: true,
+          },
+        }),
+        row({
+          revision: 5,
+          oldHistory: {
+            version: 1,
+            state: "folded",
+            messageId: "msg-5",
+            at: 50,
+          },
+        }),
+      ],
+      null,
+    );
+
+    expect(table.current().byId[CHAT].oldHistory).toEqual({
+      version: 1,
+      state: "folded",
+      messageId: "msg-5",
+      at: 50,
+      parentBefore: "parent-1",
+      madeNew: true,
+    });
+  });
+
+  it("omits madeNew when its row has no parentBefore", () => {
+    const table = freshTable(OWNER);
+    table.applyRecords(
+      [
+        row({
+          revision: 4,
+          oldHistory: { version: 1, state: "unfolded", madeNew: true },
+        }),
+      ],
+      null,
+    );
+
+    expect(table.current().byId[CHAT].oldHistory).toStrictEqual({
+      version: 1,
+      state: "unfolded",
+    });
+  });
+
   it("starts without a place on a higher owner epoch", () => {
     const table = freshTable(OWNER);
     table.applyRecords(
@@ -553,13 +688,7 @@ describe("a chat's place before across copies and viewers", () => {
   });
 
   it("clears the held place on account change and accepts the new viewer's same-revision answer", () => {
-    let viewer = OWNER;
-    const table = createChatRecordTable({
-      getCurrentUserId: () => viewer,
-      servingHostId: () => "host-serving",
-      onBeforePublish: () => undefined,
-      now: () => 0,
-    });
+    const { table, setViewer } = tableForMutableViewer(OWNER);
     table.applyRecords(
       [
         row({
@@ -575,7 +704,7 @@ describe("a chat's place before across copies and viewers", () => {
       null,
     );
 
-    viewer = "user-b";
+    setViewer("user-b");
     table.republishForCurrentUser();
 
     expect(table.current().byId[CHAT]).toBeUndefined();
@@ -602,6 +731,39 @@ describe("a chat's place before across copies and viewers", () => {
       state: "unfolded",
       parentBefore: null,
       madeNew: true,
+    });
+  });
+
+  it("does not carry madeNew to the next viewer's same-revision answer", () => {
+    const { table, setViewer } = tableForMutableViewer(OWNER);
+    table.applyRecords(
+      [
+        row({
+          ownerUserId: "env_team",
+          revision: 4,
+          oldHistory: { version: 1, state: "unfolded", madeNew: true },
+        }),
+      ],
+      null,
+    );
+
+    setViewer("user-b");
+    table.republishForCurrentUser();
+    table.applyRecords(
+      [
+        row({
+          ownerUserId: "env_team",
+          origin: "own",
+          revision: 4,
+          oldHistory: { version: 1, state: "unfolded" },
+        }),
+      ],
+      table.ingestSeq(),
+    );
+
+    expect(table.current().byId[CHAT].oldHistory).toStrictEqual({
+      version: 1,
+      state: "unfolded",
     });
   });
 });

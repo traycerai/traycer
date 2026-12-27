@@ -260,8 +260,11 @@ function isOlderThanHeld(
 function holdChatRecord(
   row: HeldChatRecordRow & ChatRecordFirstMessageFields,
 ): HeldChatRecordRow {
-  if (row.firstMessageWithoutTime === undefined) return row;
-  const { firstMessageWithoutTime: _wireFact, ...held } = row;
+  const paired = statesUnpairedMadeNew(row.oldHistory)
+    ? { ...row, oldHistory: withoutPlaceBefore(row.oldHistory) }
+    : row;
+  if (paired.firstMessageWithoutTime === undefined) return paired;
+  const { firstMessageWithoutTime: _wireFact, ...held } = paired;
   return { ...held, firstMessageAt: FIRST_MESSAGE_WITHOUT_TIME };
 }
 
@@ -485,12 +488,10 @@ function preserveBatchCreatorOwnership(
     origin: isSameRevisionCreatorOwnershipChange(candidate, earlier)
       ? "own"
       : candidate.origin,
-    ...(candidate.ownerEpoch === earlier.ownerEpoch
-      ? {
-          firstMessageAt: mergeFirstMessageAt(candidate, earlier),
-          oldHistory: filledOldHistory(candidate, earlier),
-        }
-      : {}),
+    firstMessageAt:
+      candidate.ownerEpoch === earlier.ownerEpoch
+        ? mergeFirstMessageAt(candidate, earlier)
+        : candidate.firstMessageAt,
     docResident: candidate.docResident ?? earlier.docResident,
     chatKind:
       candidate.chatKind ??
@@ -675,46 +676,53 @@ function statesPlaceBefore(
   );
 }
 
-/**
- * `history` with where the chat stood before (`parentBefore`, `madeNew`) from
- * `source`, another row of the same copy, when `history` does not say it. That
- * place never changes once stated, so a row without it comes from a view that
- * does not know it.
- */
-function withPlaceBefore(
-  history: ChatOldHistory | undefined,
-  source: ChatOldHistory | undefined,
-): ChatOldHistory | undefined {
-  if (
-    history === undefined ||
-    history.state === "unavailable" ||
-    statesPlaceBefore(history) ||
-    !statesPlaceBefore(source)
-  ) {
-    return history;
-  }
-  const { parentBefore, madeNew } = source;
-  return { ...history, parentBefore, madeNew };
+/** `madeNew` is only stated beside `parentBefore`, so on its own it says nothing. */
+function statesUnpairedMadeNew(history: ChatOldHistory | undefined): boolean {
+  return (
+    history !== undefined &&
+    history.state !== "unavailable" &&
+    history.madeNew !== undefined &&
+    history.parentBefore === undefined
+  );
 }
 
 /**
- * What `row` says of its history, with the place before that `source`, a row
- * of the same copy at the same revision, adds. A row that says nothing of its
- * history takes the whole fact, which the place cannot stand without.
+ * What `row` says of its history, with what `source`, another row of the same
+ * copy, adds to it: where the chat stood before (`parentBefore`, `madeNew`).
+ * That place never changes once stated, so a row without it comes from a view
+ * that does not know it. A row that says nothing of its history takes the whole
+ * fact, which the place cannot stand without, but only of its own revision.
  */
 function filledOldHistory(
   row: HeldChatRecordRow,
   source: HeldChatRecordRow,
 ): ChatOldHistory | undefined {
-  return row.oldHistory === undefined && statesPlaceBefore(source.oldHistory)
-    ? source.oldHistory
-    : withPlaceBefore(row.oldHistory, source.oldHistory);
+  const history = row.oldHistory;
+  if (!statesPlaceBefore(source.oldHistory)) return history;
+  if (history === undefined) {
+    return row.revision === source.revision ? source.oldHistory : undefined;
+  }
+  if (history.state === "unavailable" || statesPlaceBefore(history)) {
+    return history;
+  }
+  const { parentBefore, madeNew } = source.oldHistory;
+  return { ...history, parentBefore, madeNew };
+}
+
+/** `row` with the history that another row of one answer adds, if of its copy. */
+function withHistoryOf(
+  row: HeldChatRecordRow,
+  other: HeldChatRecordRow | undefined,
+): HeldChatRecordRow {
+  return other === undefined || other.ownerEpoch !== row.ownerEpoch
+    ? row
+    : { ...row, oldHistory: filledOldHistory(row, other) };
 }
 
 function withoutPlaceBefore(
   history: ChatOldHistory | undefined,
 ): ChatOldHistory | undefined {
-  if (!statesPlaceBefore(history)) return history;
+  if (history === undefined || history.state === "unavailable") return history;
   const { parentBefore: _parentBefore, madeNew: _madeNew, ...rest } = history;
   return rest;
 }
@@ -813,7 +821,7 @@ function landedChatRow(
     ...candidate,
     parentKind: landedParentKind(candidate, held),
     firstMessageAt: mergeFirstMessageAt(candidate, held),
-    oldHistory: withPlaceBefore(candidate.oldHistory, held.oldHistory),
+    oldHistory: filledOldHistory(candidate, held),
     chatKind:
       (held.chatKind === "thread" &&
         candidate.chatKind === "bot" &&
@@ -1572,7 +1580,7 @@ export function createChatRecordTable(
           snapshotObservations.get(observationKey) ?? null,
         );
         snapshotObservations.set(observationKey, candidate);
-        snapshotRows.set(key, candidate);
+        snapshotRows.set(key, withHistoryOf(candidate, snapshotRows.get(key)));
       }
       const result = published(
         table.applySnapshot([...snapshotRows.values()], issuedAtSeq),
