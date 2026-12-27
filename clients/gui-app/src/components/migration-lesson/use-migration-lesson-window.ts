@@ -1,4 +1,5 @@
 import { use, useEffect, useState, useSyncExternalStore } from "react";
+import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { EpicMigrationLesson } from "@traycer/protocol/host/epic/migration-lesson";
 import { useMigrationLesson } from "@/components/epic-canvas/use-migration-lesson";
 import { beforeNowPairs } from "@/components/migration-lesson/before-now-pairs";
@@ -91,6 +92,7 @@ export interface MigrationLessonWindow {
 
 /** What the list of the wait shows, and of its failure. */
 export interface WaitList extends Omit<MigrationWait, "session" | "progress"> {
+  readonly rows: readonly CloudChatSummary[];
   readonly onViewChange: (view: BeforeNowState) => void;
 }
 
@@ -160,7 +162,6 @@ export function useMigrationLessonWindow(
     session,
     beganIn: list.beganIn,
     progress: waitWindow.shows === "wait" ? waitWindow.progress : null,
-    rows: list.rows,
   });
 
   if (waitShows) return { ...waitWindow, list };
@@ -277,7 +278,7 @@ function useWaitList(
   const beganIn = wait?.beganIn ?? session;
   return {
     beganIn,
-    rows: useWaitRows(cloudChats, beganIn, wait?.rows ?? null),
+    rows: useWaitRows(cloudChats, beganIn),
     view: wait?.view ?? NOTHING_LIT_OR_OPEN,
     onViewChange: (view) => {
       if (place !== null) changeWait(place, view);
@@ -327,7 +328,7 @@ function useKeepWait(
   wait: Omit<MigrationWait, "view"> & { readonly shows: boolean },
 ): void {
   const handle = useOpenEpicHandle();
-  const { shows, session, beganIn, progress, rows } = wait;
+  const { shows, session, beganIn, progress } = wait;
   const step = progress?.step ?? null;
   const percent = progress?.percent ?? null;
   useEffect(() => {
@@ -340,9 +341,8 @@ function useKeepWait(
       session,
       beganIn,
       progress: step === null ? null : { step, percent },
-      rows,
     });
-  }, [place, handle, session, beganIn, shows, step, percent, rows]);
+  }, [place, handle, session, beganIn, shows, step, percent]);
   useEffect(
     () => () => {
       const { openTabOrder } = useEpicCanvasStore.getState();

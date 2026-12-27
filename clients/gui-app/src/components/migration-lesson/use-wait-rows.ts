@@ -1,6 +1,5 @@
 import { useMemo } from "react";
-import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import type { MigrationWait } from "@/components/migration-lesson/lesson-visits";
+import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import {
   useCloudChatHasCloudAuthorization,
   useCloudChatViewerId,
@@ -12,47 +11,38 @@ import {
 } from "@/lib/chats/cloud-chat-deletions";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 
+const NO_CHATS: readonly CloudChatSummary[] = [];
+
 /**
- * The person's own chats for the wait that began in the session `beganIn`,
- * `null` while no answer counts. An answer asked for before that session can be
- * of a task that had this id earlier, and what this app writes over the list is
- * no answer. The rows of the wait so far, `held`, stay through a failure, but not
- * through a refusal.
+ * The person's own chats for the wait that began in the session `beganIn`, as
+ * the last read of the list answered them, and none once a read has failed. An
+ * answer asked for before that session can be of a task that had this id earlier.
  */
 export function useWaitRows(
   list: CloudChatListAnswer,
   beganIn: number,
-  held: MigrationWait["rows"],
-): MigrationWait["rows"] {
+): readonly CloudChatSummary[] {
   const { epicId } = useOpenEpicHandle();
   const personId = useCloudChatViewerId();
   const mayUseCloud = useCloudChatHasCloudAuthorization();
   const deletions = useCloudChatDeletions();
-  const { data, error, errorUpdateCount } = list;
-  const read = data?.lastRead;
-  const listed = useMemo(
+  const read = list.data?.lastRead;
+  // The count, not the error: a write to the list takes the error away.
+  const isAnswered =
+    mayUseCloud &&
+    read !== undefined &&
+    list.errorUpdateCount === read.failuresBefore &&
+    read.askedIn >= beganIn;
+  const answered = isAnswered ? read.chats : NO_CHATS;
+  return useMemo(
     () =>
       filterDeletedCloudChats(
-        (read?.chats ?? []).filter(
+        answered.filter(
           ({ identity }) =>
             identity.taskId === epicId && identity.ownerUserId === personId,
         ),
         deletions,
       ),
-    [read, epicId, personId, deletions],
+    [answered, epicId, personId, deletions],
   );
-  const kept = useMemo(
-    () => (held === null ? null : filterDeletedCloudChats(held, deletions)),
-    [held, deletions],
-  );
-  if (!mayUseCloud || isRefusal(error)) return null;
-  if (error !== null || read === undefined) return kept;
-  // A read has failed since. A write to the list cleared the error, which may
-  // have been a refusal.
-  if (errorUpdateCount !== read.failuresBefore) return null;
-  return read.askedIn >= beganIn ? listed : kept;
-}
-
-function isRefusal(error: HostRpcError | null): boolean {
-  return error?.code === "FORBIDDEN" || error?.code === "UNAUTHORIZED";
 }

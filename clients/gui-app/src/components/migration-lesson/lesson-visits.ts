@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import { create } from "zustand";
-import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import {
   NOTHING_LIT_OR_OPEN,
   type BeforeNowState,
@@ -214,8 +213,6 @@ export interface MigrationWait {
   readonly progress: WaitProgress | null;
   /** The session it began in. A retry goes on with the wait in a new one. */
   readonly beganIn: number;
-  /** The person's chats as last listed, `null` while no answer counts. */
-  readonly rows: readonly CloudChatSummary[] | null;
   readonly view: BeforeNowState;
 }
 

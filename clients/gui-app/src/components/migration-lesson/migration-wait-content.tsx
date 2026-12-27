@@ -30,7 +30,7 @@ export function MigrationWaitContent(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const { rows, view, onViewChange } = props.list;
-  const pairs = useMemo(() => waitPairs(rows ?? []), [rows]);
+  const pairs = useMemo(() => waitPairs(rows), [rows]);
   return (
     <>
       <DialogHeader>

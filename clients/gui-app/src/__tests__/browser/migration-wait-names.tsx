@@ -150,7 +150,6 @@ function answer(chats: readonly SeedChat[]): void {
     chats: chats.map(cloudRow),
   });
   setAnswer({
-    error: null,
     errorUpdateCount: 0,
     data: {
       ...response,
@@ -180,7 +179,6 @@ const messengerFactory = createFixtureMessengerFactory({
 
 export function Page(): ReactNode {
   const [cloudChats, setCloudChats] = useState<CloudChatListAnswer>({
-    error: null,
     errorUpdateCount: 0,
     data: {
       chats: [],
