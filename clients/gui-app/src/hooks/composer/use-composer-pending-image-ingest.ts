@@ -66,6 +66,7 @@ import {
   showImageTooLargeToast,
   type ImagePreparationSession,
 } from "@/lib/composer/composer-image-preparation";
+import { ImagePreparationStopped } from "@/lib/composer/composer-image-preparation-session";
 import { decodeValidatedPastedImage } from "@/hooks/composer/use-landing-composer-paste";
 import { isHostStorableImageMimeType } from "@/lib/composer/host-storable-image-formats";
 import {
@@ -239,6 +240,9 @@ async function runPendingImageIngestJob(args: {
     ownerEpoch,
     releaseNode,
   } = args;
+  const jobIsCurrent = () =>
+    !signal.aborted &&
+    isPendingImageIngestOwnerCurrent(ownerLifetime, ownerEpoch);
   // The job's lifetime: a clear adopted while it prepares refuses its write.
   const write = startImageWrite();
   let postStoreReservation: LandingImageBudgetReservation | null = null;
@@ -272,10 +276,7 @@ async function runPendingImageIngestJob(args: {
       options.fileName,
       options.mimeType,
     );
-    if (
-      signal.aborted ||
-      !isPendingImageIngestOwnerCurrent(ownerLifetime, ownerEpoch)
-    ) {
+    if (!jobIsCurrent()) {
       releaseNode();
       scheduleLandingImageReconcile();
       return;
@@ -372,15 +373,17 @@ async function runPendingImageIngestJob(args: {
       // the stored bytes are unrooted - reclaim them.
       scheduleLandingImageReconcile();
     }
-  } catch {
-    if (
-      signal.aborted ||
-      !isPendingImageIngestOwnerCurrent(ownerLifetime, ownerEpoch)
-    ) {
+  } catch (error) {
+    if (!jobIsCurrent()) {
       releaseNode();
       // The surface was left mid-job; a successor mount re-ingests. No
       // toast for a composer the user has already navigated away from.
       scheduleLandingImageReconcile();
+      return;
+    }
+    // A timed-out migration has not written anything. The inline node
+    // still holds the saved picture and can be retried on the next mount.
+    if (options.reserveAfterStore && error instanceof ImagePreparationStopped) {
       return;
     }
     editorRef.current?.removeImageAttachmentById(id);
