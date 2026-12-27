@@ -18,7 +18,10 @@ import {
 } from "@/lib/comm-graph/__tests__/numbered-message-fixture";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import type { CommGraphHeldState } from "@/lib/comm-graph/held-feed";
-import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
+import {
+  commGraphForeignEndAmong,
+  type CommGraphAgentNode,
+} from "@/lib/comm-graph/comm-graph-model";
 import { OFFICE_VIEWS } from "@/lib/comm-graph/office/views/office-view";
 import {
   EpicSessionContext,
@@ -138,6 +141,7 @@ const AGENTS: ReadonlyArray<CommGraphAgentNode> = ["a", "b"].map((id) => ({
   createdAt: 1,
 }));
 const AGENT_IDS: ReadonlySet<string> = new Set(AGENTS.map(({ id }) => id));
+const FOREIGN_END_OF = commGraphForeignEndAmong(AGENT_IDS);
 
 const mode = query.get("mode") === "graph" ? "graph" : "office";
 const width = Number(query.get("width") ?? "800");
@@ -219,6 +223,8 @@ function NoticeOnCanvas(): ReactNode {
     placedEvents: MESSAGES,
     asOfEvents: isBefore ? [] : MESSAGES,
     events: isBefore ? [] : MESSAGES,
+    foreignEndOf: FOREIGN_END_OF,
+    held,
     hosts: [],
     initialHistoryCaughtUp: true,
     position: isBefore ? { timestamp: 0, hostId: HOST_ID, id: 0 } : null,
@@ -229,7 +235,6 @@ function NoticeOnCanvas(): ReactNode {
     notice: <CommGraphNotice epicId={EPIC_ID} held={held} />,
     view: { ...DEFAULT_COMM_GRAPH_VIEW, mode },
     onCameraChange: setCamera,
-    canOpenAgentForEvent: () => true,
     canJump: () => false,
     onJump: noop,
     // Every other message of the pair has its sender's link scroll to it.
@@ -237,7 +242,7 @@ function NoticeOnCanvas(): ReactNode {
     onJumpToSender: noop,
     canJumpToCreated: () => false,
     onJumpToCreated: noop,
-    onOpenAgent: noop,
+    openerOf: () => noop,
   } as const;
   return (
     <>

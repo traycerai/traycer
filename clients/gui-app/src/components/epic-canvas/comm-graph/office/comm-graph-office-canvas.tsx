@@ -59,7 +59,6 @@ import {
   type CommGraphAgentNode,
 } from "@/lib/comm-graph/comm-graph-model";
 import { useCommGraphDetail } from "@/components/epic-canvas/comm-graph/use-comm-graph-detail";
-import { useCommGraphOpenAgentById } from "@/components/epic-canvas/comm-graph/use-comm-graph-open-agent-by-id";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
 import type {
   CommGraphTileCamera,
@@ -77,6 +76,7 @@ import {
 } from "@/components/epic-canvas/comm-graph/comm-graph-canvas-controls";
 import { CommGraphBody } from "@/components/epic-canvas/comm-graph/comm-graph-layout";
 import { CommGraphNoticeFrame } from "@/components/epic-canvas/comm-graph/comm-graph-notice";
+import { CommGraphQuietLine } from "@/components/epic-canvas/comm-graph/comm-graph-quiet-line";
 import { CommGraphThreadPanel } from "@/components/epic-canvas/comm-graph/comm-graph-thread-panel";
 import { OFFICE_ENVELOPE_TINTS } from "@/components/epic-canvas/comm-graph/office/office-envelope-tints";
 import { officePipColor } from "@/components/epic-canvas/comm-graph/office/office-pip-color";
@@ -2777,10 +2777,11 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
     canJump,
     canJumpToCreated,
     canJumpToSender,
-    canOpenAgentForEvent,
     epicAgents,
     epicId,
     events,
+    foreignEndOf,
+    held,
     initialHistoryCaughtUp,
     modeToggle,
     notice,
@@ -2788,7 +2789,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
     onJump,
     onJumpToCreated,
     onJumpToSender,
-    onOpenAgent,
+    openerOf,
     onCameraChange,
     onRegisterFlush,
     placedEvents,
@@ -2969,9 +2970,13 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
       agents.map((agent) => {
         const base = agentAppearance(agent.id, agent.kind, agent.harnessId);
         const bot = botAppearances.get(agent.id);
+        // A bot's card has no look of its own to give, so until its record is
+        // here it wears the one its id gives it.
+        const look =
+          agent.card?.kind === "bot" ? { hostId: null, appearance: null } : bot;
         const appearance =
-          bot !== undefined && sameTaskChatHost(agent.hostId, bot.hostId)
-            ? { ...base, botMascot: chatMascot(agent.id, bot.appearance) }
+          look !== undefined && sameTaskChatHost(agent.hostId, look.hostId)
+            ? { ...base, botMascot: chatMascot(agent.id, look.appearance) }
             : base;
         return {
           id: agent.id,
@@ -3069,6 +3074,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
         // live - which is the desk the scene draws it at.
         cursorMs,
         events,
+        foreignEndOf,
         visibleAgentIds: agentIds,
         activityTiers,
         attentionAgentIds,
@@ -3082,13 +3088,14 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
       cursorMs,
       events,
       failureAgentIds,
+      foreignEndOf,
       officeAgents,
     ],
   );
 
   const openRequestsByReceiver = useMemo(
-    () => officeOpenRequestCounts(events, agentIds),
-    [agentIds, events],
+    () => officeOpenRequestCounts(events, agentIds, foreignEndOf),
+    [agentIds, events, foreignEndOf],
   );
 
   // How much each agent is TALKING, over the graph as displayed. Folded from
@@ -3096,13 +3103,14 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
   // about who is busy; only City's building heights read it today.
   const activityById = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const edge of aggregateCommGraphEdges(events, agentIds)) {
+    const edges = aggregateCommGraphEdges(events, agentIds, foreignEndOf);
+    for (const edge of edges) {
       const weight = edge.events.length;
       counts.set(edge.agentAId, (counts.get(edge.agentAId) ?? 0) + weight);
       counts.set(edge.agentBId, (counts.get(edge.agentBId) ?? 0) + weight);
     }
     return counts;
-  }, [agentIds, events]);
+  }, [agentIds, events, foreignEndOf]);
 
   // HQ, teams, solos and who a message names, computed ONCE here and handed to
   // the plan and the boards, so nothing downstream can re-derive a different
@@ -3115,11 +3123,20 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
       partitionOfficePopulation({
         agents: officeAgents,
         shownAgentIds: agentIds,
-        namedAgentIds: benchNamedAgentIds ?? commGraphNamedAgentIds(events),
+        namedAgentIds:
+          benchNamedAgentIds ?? commGraphNamedAgentIds(events, foreignEndOf),
         aheadAgentIds:
-          benchNamedAgentIds ?? commGraphNamedAgentIds(placedEvents),
+          benchNamedAgentIds ??
+          commGraphNamedAgentIds(placedEvents, foreignEndOf),
       }),
-    [agentIds, benchNamedAgentIds, events, officeAgents, placedEvents],
+    [
+      agentIds,
+      benchNamedAgentIds,
+      events,
+      foreignEndOf,
+      officeAgents,
+      placedEvents,
+    ],
   );
 
   const sceneInput = useMemo<OfficeSceneInput>(
@@ -4478,8 +4495,13 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
     () =>
       selectedEdgeId === null
         ? null
-        : commGraphPairRows(asOfEvents, epicAgentIds, selectedEdgeId),
-    [asOfEvents, epicAgentIds, selectedEdgeId],
+        : commGraphPairRows(
+            asOfEvents,
+            epicAgentIds,
+            selectedEdgeId,
+            foreignEndOf,
+          ),
+    [asOfEvents, epicAgentIds, foreignEndOf, selectedEdgeId],
   );
 
   // Resolved against the VISIBLE set, not every agent the epic ever had: the
@@ -4556,7 +4578,6 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
   );
   useRegisterTileFindAdapter(findAdapter);
 
-  const openAgentById = useCommGraphOpenAgentById(epicAgents, onOpenAgent);
 
   return (
     <CommGraphBody>
@@ -4599,11 +4620,13 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
             role="img"
             aria-label="Office view of the communication graph"
           />
+          <CommGraphQuietLine shownAgentIds={agentIds} />
           {hoverCard === null || hoveredAgent === null ? null : (
             <OfficeAgentHover
               epicId={epicId}
               agentId={hoveredAgent.id}
               name={hoveredAgent.name}
+              hostId={hoveredAgent.hostId}
               screenRect={hoverCard.rect}
               onPointerDown={handlePointerDown}
               onDoubleClick={handleDoubleClick}
@@ -4675,15 +4698,16 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
           endNames={nameById}
           epicId={epicId}
           agentNames={nameById}
+          foreignEndOf={foreignEndOf}
+          held={held}
           initialHistoryCaughtUp={initialHistoryCaughtUp}
-          canOpenAgentForEvent={canOpenAgentForEvent}
           canJump={canJump}
           onJump={onJump}
           canJumpToSender={canJumpToSender}
           onJumpToSender={onJumpToSender}
           canJumpToCreated={canJumpToCreated}
           onJumpToCreated={onJumpToCreated}
-          onOpenAgentId={openAgentById}
+          openerOf={openerOf}
           onClose={closeDetail}
         />
       )}
@@ -4694,15 +4718,16 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
         agentNames={nameById}
         events={asOfEvents}
         epicId={epicId}
+        foreignEndOf={foreignEndOf}
+        held={held}
         initialHistoryCaughtUp={initialHistoryCaughtUp}
-        canOpenAgentForEvent={canOpenAgentForEvent}
         canJump={canJump}
         onJump={onJump}
         canJumpToSender={canJumpToSender}
         onJumpToSender={onJumpToSender}
         canJumpToCreated={canJumpToCreated}
         onJumpToCreated={onJumpToCreated}
-        onOpenAgent={onOpenAgent}
+        openerOf={openerOf}
         onClose={closeDetail}
       />
     </CommGraphBody>

@@ -88,7 +88,9 @@ vi.mock("@/hooks/pr/use-owner-pr-references", () => ({
 }));
 
 const tileNavigationMocks = vi.hoisted(() => ({
-  openTile: vi.fn(),
+  openTileReportingPlacement: vi.fn(() => ({
+    placement: { kind: "created", instanceId: "opened-tab" },
+  })),
 }));
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
   useEpicTileNavigation: () => tileNavigationMocks,
@@ -494,7 +496,7 @@ beforeEach(() => {
   __resetCommGraphCloudRegistryForTests();
   useCommGraphTimelineStore.setState({ stateByEpicId: {} });
   useCommGraphRowOpenStore.setState({ openRowKeysByEpicId: {} });
-  tileNavigationMocks.openTile.mockClear();
+  tileNavigationMocks.openTileReportingPlacement.mockClear();
   useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -777,7 +779,7 @@ describe("CommGraphTile projection", () => {
 
     await openAgentDetailJump(1);
 
-    expect(tileNavigationMocks.openTile).toHaveBeenCalledWith(
+    expect(tileNavigationMocks.openTileReportingPlacement).toHaveBeenCalledWith(
       expect.objectContaining({
         target: { epicId: EPIC_ID },
         gesture: "explicit",
@@ -841,7 +843,7 @@ describe("CommGraphTile projection", () => {
       await screen.findByTestId(`comm-graph-detail-${HOST_A}-1-sender`),
     );
 
-    expect(tileNavigationMocks.openTile).toHaveBeenCalledWith(
+    expect(tileNavigationMocks.openTileReportingPlacement).toHaveBeenCalledWith(
       expect.objectContaining({
         target: { epicId: EPIC_ID },
         gesture: "explicit",
@@ -891,7 +893,7 @@ describe("CommGraphTile projection", () => {
       await screen.findByTestId(`comm-graph-detail-${HOST_A}-1-receiver`),
     );
 
-    expect(tileNavigationMocks.openTile).toHaveBeenCalledWith(
+    expect(tileNavigationMocks.openTileReportingPlacement).toHaveBeenCalledWith(
       expect.objectContaining({
         target: { epicId: EPIC_ID },
         gesture: "explicit",
@@ -939,7 +941,7 @@ describe("CommGraphTile projection", () => {
 
     // The tile opens - and that is ALL. The idle agent never wrote this
     // notice, so there is no anchor in its transcript to park a jump on.
-    expect(tileNavigationMocks.openTile).toHaveBeenCalledWith(
+    expect(tileNavigationMocks.openTileReportingPlacement).toHaveBeenCalledWith(
       expect.objectContaining({
         target: { epicId: EPIC_ID },
         gesture: "explicit",
@@ -981,7 +983,7 @@ describe("CommGraphTile projection", () => {
     // notice is the DB sender's chat.
     await openAgentDetailJump(1);
 
-    expect(tileNavigationMocks.openTile).toHaveBeenCalledWith(
+    expect(tileNavigationMocks.openTileReportingPlacement).toHaveBeenCalledWith(
       expect.objectContaining({
         target: { epicId: EPIC_ID },
         gesture: "explicit",
@@ -1017,7 +1019,7 @@ describe("CommGraphTile projection", () => {
 
     await openAgentDetailJump(1);
 
-    expect(tileNavigationMocks.openTile).toHaveBeenCalledWith(
+    expect(tileNavigationMocks.openTileReportingPlacement).toHaveBeenCalledWith(
       expect.objectContaining({
         target: { epicId: EPIC_ID },
         gesture: "explicit",
@@ -1049,7 +1051,7 @@ describe("CommGraphTile projection", () => {
 
     // No anchor to scroll to, so the jump degrades to the row's owning agent -
     // the RECEIVER, which is where the origin ref would have pointed.
-    expect(tileNavigationMocks.openTile).toHaveBeenCalledWith(
+    expect(tileNavigationMocks.openTileReportingPlacement).toHaveBeenCalledWith(
       expect.objectContaining({
         target: { epicId: EPIC_ID },
         gesture: "explicit",
@@ -1202,7 +1204,7 @@ describe("comm-graph agent detail", () => {
 
     fireEvent.click(await screen.findByTestId("comm-graph-agent-panel-open"));
 
-    expect(tileNavigationMocks.openTile).toHaveBeenCalledWith(
+    expect(tileNavigationMocks.openTileReportingPlacement).toHaveBeenCalledWith(
       expect.objectContaining({
         target: { epicId: EPIC_ID },
         gesture: "explicit",

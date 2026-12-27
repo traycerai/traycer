@@ -112,6 +112,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   afterEach,
@@ -126,6 +127,7 @@ import {
   advanceLegendListTime,
   installLegendListTestClock,
 } from "@/components/chat/__tests__/legend-list-test-environment";
+import { uiQueryKeys } from "@/lib/query-keys";
 import { CommGraphTile } from "@/components/epic-canvas/renderers/comm-graph-tile";
 import * as commGraphCanvasModule from "@/components/epic-canvas/comm-graph/comm-graph-canvas";
 import * as officeCanvasModule from "@/components/epic-canvas/comm-graph/office/comm-graph-office-canvas";
@@ -737,6 +739,8 @@ afterEach(() => {
   // for no assertion left to see it.
   cleanup();
   __setCommGraphCloudSubscriptionOpenerForTests(null);
+  // The task's feed keeps its rows, which the next case would read.
+  __resetCommGraphCloudRegistryForTests();
   useAuthStore.getState().setSignedOut();
   harness.teardown();
   queryClient.clear();
@@ -994,10 +998,10 @@ function lastFrameAndBounds(
  * what the original probe does to rule that out.
  */
 function LoadedTileGate(props: { readonly show: boolean }) {
-  const { nodes } = useCommGraphAgents(false);
+  const { chats } = useCommGraphAgents();
   return (
     <>
-      <div data-testid="loaded-agent-count">{nodes.length}</div>
+      <div data-testid="loaded-agent-count">{chats.length}</div>
       {props.show ? <TileFromStore /> : null}
     </>
   );
@@ -3262,6 +3266,14 @@ describe("CommGraphTile where nobody has a place", () => {
     chats: SEED.chats.map((chat) => ({ ...chat, chatKind: "agent" })),
   };
 
+  beforeEach(() => {
+    // The graph reads no worker's computer from the chat list, so one that the
+    // directory lists relays the messages.
+    queryClient.setQueryData(uiQueryKeys.hostPickerMissing(), [
+      { ...hostDirectoryMock.findById(HOST_A), version: "2.0.0" },
+    ]);
+  });
+
   /** A message between two agents the task has no record of. */
   const UNNAMING: EpicCommunicationGraphEvent = {
     id: 1,
@@ -3322,6 +3334,75 @@ describe("CommGraphTile where nobody has a place", () => {
       expect(screen.queryByTestId("comm-graph-empty")).toBeNull();
     },
   );
+
+  /** The one message that places a worker of the task. */
+  const NAMING: EpicCommunicationGraphEvent = {
+    ...UNNAMING,
+    senderAgentId: CHAT_ID,
+  };
+  const UNAVAILABLE_NOTICE = "Messages can't be loaded right now.";
+  const LOADING_NOTICE = "Loading messages";
+
+  /** What the directory of computers answers. */
+  function answerDirectory(computers: ReadonlyArray<HostDirectoryEntry>): void {
+    act(() => {
+      queryClient.setQueryData(uiQueryKeys.hostPickerMissing(), computers);
+    });
+  }
+
+  const REACHABLE: HostDirectoryEntry = {
+    ...hostDirectoryMock.findById(HOST_A),
+    version: "2.0.0",
+  };
+
+  async function openWorkersTile(): Promise<void> {
+    harness.teardown();
+    harness.install(WORKERS_SEED, "owner");
+    // The directory has not answered yet.
+    queryClient.removeQueries({ queryKey: uiQueryKeys.hostPickerMissing() });
+    await renderTile();
+    await waitFor(() =>
+      expect(screen.getByTestId("comm-graph-canvas")).toBeDefined(),
+    );
+  }
+
+  async function expectGraphDrawnThrough(hostId: string): Promise<void> {
+    await waitFor(() =>
+      expect(openRequests.map((request) => request.hostId)).toEqual([hostId]),
+    );
+    await deliver([NAMING]);
+    await waitFor(() =>
+      expect(screen.getByTestId(`comm-graph-node-${CHAT_ID}`)).toBeDefined(),
+    );
+    expect(screen.queryByText(UNAVAILABLE_NOTICE)).toBeNull();
+  }
+
+  it("waits for the directory of computers, then reads workers' messages through the one it lists", async () => {
+    await openWorkersTile();
+
+    expect(screen.getByText(LOADING_NOTICE)).toBeDefined();
+    expect(screen.queryByText(UNAVAILABLE_NOTICE)).toBeNull();
+    expect(openRequests).toEqual([]);
+
+    answerDirectory([REACHABLE]);
+
+    await expectGraphDrawnThrough(HOST_A);
+  });
+
+  it("says messages can't be loaded while no computer can be reached, until one can", async () => {
+    await openWorkersTile();
+
+    answerDirectory([{ ...REACHABLE, transportDialability: "not-dialable" }]);
+
+    await waitFor(() =>
+      expect(screen.getByText(UNAVAILABLE_NOTICE)).toBeDefined(),
+    );
+    expect(openRequests).toEqual([]);
+
+    answerDirectory([REACHABLE]);
+
+    await expectGraphDrawnThrough(HOST_A);
+  });
 
   /** The task's agents are deleted; its messages stay. */
   async function deleteAgents(): Promise<void> {

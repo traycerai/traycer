@@ -67,19 +67,17 @@ import {
   type MockInstance,
 } from "vitest";
 import type { ReactFlowProps } from "@xyflow/react";
+import dagre from "@dagrejs/dagre";
 import type { HostCommunicationGraphCloudFeedEvent } from "@traycer/protocol/host/epic/communication-graph";
 import { CommGraphCanvas } from "@/components/epic-canvas/comm-graph/comm-graph-canvas";
 import type { CommGraphAgentFlowNode } from "@/components/epic-canvas/comm-graph/comm-graph-agent-node";
 import type { CommGraphFlowEdge } from "@/components/epic-canvas/comm-graph/comm-graph-edge";
+import { useCommGraphKnownAgents } from "@/components/epic-canvas/comm-graph/use-comm-graph-agents";
 import { useCommGraphPlayback } from "@/components/epic-canvas/comm-graph/use-comm-graph-playback";
 import {
   useCommGraphTransport,
   type CommGraphTransport,
 } from "@/components/epic-canvas/comm-graph/use-comm-graph-transport";
-import {
-  useCommGraphTimelineProjection,
-  type CommGraphTimelineProjection,
-} from "@/components/epic-canvas/comm-graph/use-comm-graph-timeline";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { WithTestQueryClient } from "@/__tests__/with-test-query-client";
 import {
@@ -89,6 +87,7 @@ import {
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import {
   aggregateCommGraphNodeEdges,
+  commGraphForeignEndAmong,
   type CommGraphAgentNode,
 } from "@/lib/comm-graph/comm-graph-model";
 import { CommGraphOfficeCanvas } from "@/components/epic-canvas/comm-graph/office/comm-graph-office-canvas";
@@ -108,8 +107,16 @@ import {
   useCommGraphTimelineStore,
 } from "@/stores/epics/comm-graph-timeline-store";
 import type { CommGraphHeldFeed } from "@/lib/comm-graph/held-feed";
-import { heldFeedOf } from "@/lib/comm-graph/__tests__/held-feed-fixture";
+import {
+  commGraphMessageOf,
+  heldFeedOf,
+  stretchCardOf,
+} from "@/lib/comm-graph/__tests__/held-feed-fixture";
 import { commGraphCursorIndex } from "@/lib/comm-graph/comm-graph-transport";
+import {
+  useCommGraphPicture,
+  type CommGraphPicture,
+} from "@/lib/comm-graph/__tests__/picture-hook";
 
 const EPIC = "epic-picture-ways";
 const ROWS = 6_000;
@@ -138,6 +145,7 @@ const WORKERS = [
 const AGENTS = {
   nodes: ["bot", ...WORKERS].map(agent),
   namedOnlyIds: new Set(WORKERS),
+  foreignEndOf: commGraphForeignEndAmong(new Set()),
 };
 
 /** Ids whose random part is scattered, and lowest at row 1440. */
@@ -183,7 +191,7 @@ function useHeldWhole(
 
 function projection() {
   return renderHook(() =>
-    useCommGraphTimelineProjection(EPIC, useHeldWhole(EVENTS, null), AGENTS),
+    useCommGraphPicture(EPIC, useHeldWhole(EVENTS, null), AGENTS),
   );
 }
 
@@ -202,7 +210,7 @@ interface Picture {
   readonly shown: ReadonlyArray<string>;
 }
 
-function pictureOf(at: CommGraphTimelineProjection): Picture {
+function pictureOf(at: CommGraphPicture): Picture {
   return {
     drawn: at.drawnEvents.map(commGraphEventKey),
     placed: at.placedEvents.map(commGraphEventKey),
@@ -447,6 +455,9 @@ const FEED_WORKERS = [
   "kid",
   "q-worker",
 ];
+const FOREIGN_END_OF = commGraphForeignEndAmong(
+  new Set(["bot", ...FEED_WORKERS]),
+);
 const FEED_AGENTS = {
   nodes: FEED_MEMBERS.map((member): CommGraphAgentNode => ({
     ...agent(member.id),
@@ -457,6 +468,7 @@ const FEED_AGENTS = {
     archivedAt: member.id === "gone-later" ? AT_MS + 1 : null,
   })),
   namedOnlyIds: new Set(FEED_WORKERS),
+  foreignEndOf: FOREIGN_END_OF,
 };
 
 interface Feed {
@@ -638,7 +650,7 @@ function openTile(feed: Feed, officeView: OfficeViewUnderTest): Tile {
   const syncs = vi.spyOn(OfficeScene.prototype, "sync");
   const latest: {
     transport: CommGraphTransport | null;
-    projection: CommGraphTimelineProjection | null;
+    projection: CommGraphPicture | null;
     events: ReadonlyArray<CommGraphEvent>;
   } = { transport: null, projection: null, events: [] };
   const publish = (rendered: typeof latest) => Object.assign(latest, rendered);
@@ -649,7 +661,7 @@ function openTile(feed: Feed, officeView: OfficeViewUnderTest): Tile {
     );
     const held = useHeldWhole(snapshot.events, snapshot.lastArrival);
     const transport = useTileBar(held);
-    const projection = useCommGraphTimelineProjection(EPIC, held, FEED_AGENTS);
+    const projection = useCommGraphPicture(EPIC, held, FEED_AGENTS);
     const [view] = useState(() => ({
       ...DEFAULT_COMM_GRAPH_VIEW,
       mode: "graph" as const,
@@ -665,6 +677,8 @@ function openTile(feed: Feed, officeView: OfficeViewUnderTest): Tile {
       events: projection.drawnEvents,
       placedEvents: projection.placedEvents,
       asOfEvents: projection.asOfEvents,
+      foreignEndOf: FOREIGN_END_OF,
+      held: heldFeedOf({}),
       hosts: [],
       initialHistoryCaughtUp: true,
       playing: projection.playing,
@@ -673,14 +687,13 @@ function openTile(feed: Feed, officeView: OfficeViewUnderTest): Tile {
       modeToggle: null,
       notice: null,
       onCameraChange: () => undefined,
-      canOpenAgentForEvent: () => true,
       canJump: () => false,
       onJump: () => undefined,
       canJumpToSender: () => false,
       onJumpToSender: () => undefined,
       canJumpToCreated: () => false,
       onJumpToCreated: () => undefined,
-      onOpenAgent: () => undefined,
+      openerOf: () => null,
     };
     return (
       <>
@@ -731,7 +744,7 @@ function drawnFlow(): ReactFlowProps<
 }
 
 function screenOf(
-  projection: CommGraphTimelineProjection,
+  projection: CommGraphPicture,
   office: Screen["office"],
 ): Screen {
   const flow = drawnFlow();
@@ -741,6 +754,7 @@ function screenOf(
       projection.drawnEvents,
       new Set(FEED_AGENTS.nodes.map(({ id }) => id)),
       new Set((flow.nodes ?? []).map(({ id }) => id)),
+      FOREIGN_END_OF,
     ).map((edge) => [edge.id, edge.events.length]),
   );
   return {
@@ -1209,3 +1223,159 @@ const AHEAD_REACHED: Readonly<Record<OfficeViewUnderTest, Screen["office"]>> = {
     ...SAID_AHEAD,
   },
 };
+
+describe("an older page of a long feed", () => {
+  const WORKER_ID = "carded-worker";
+  /**
+   * Messages to the bot from a sender nothing tells of, more than a picture
+   * is drawn from.
+   */
+  const BETWEEN = Array.from({ length: 2_200 }, (_unused, index) =>
+    commGraphMessageOf({
+      id: index + 2,
+      senderAgentId: "stranger",
+      receiverAgentId: "bot",
+    }),
+  );
+  const OLDEST = commGraphMessageOf({
+    id: 1,
+    senderAgentId: WORKER_ID,
+    receiverAgentId: "bot",
+  });
+  /** The worker writes to an agent of another task. */
+  const ACROSS = commGraphMessageOf({
+    id: 5_000,
+    senderAgentId: WORKER_ID,
+    receiverAgentId: "far-away",
+    peerEpicId: "epic-peer",
+  });
+  /** No agent is listed: each one here is known by its card. */
+  const LISTED = { chats: [], hostIds: [] };
+  const BOT_CARD = stretchCardOf({
+    chatId: "bot",
+    taskId: EPIC,
+    title: "Bot",
+    kind: "bot",
+  });
+  const CARD = stretchCardOf({
+    chatId: WORKER_ID,
+    taskId: EPIC,
+    title: "Worker",
+  });
+
+  function cardOf(chatId: string | null, carriesTheWorkers: boolean) {
+    if (chatId === "bot") return BOT_CARD;
+    return chatId === WORKER_ID && carriesTheWorkers ? CARD : null;
+  }
+
+  /**
+   * The graph paused on `ACROSS`, over `events`, the worker's card being on
+   * the messages of `carded` alone.
+   */
+  function graphOver(
+    events: ReadonlyArray<CommGraphEvent>,
+    carded: ReadonlyArray<CommGraphEvent>,
+  ) {
+    const held = heldFeedOf({
+      events,
+      position: commGraphCursorForEvent(ACROSS),
+      endOf: (event, end) => ({
+        isInOtherTask: event === ACROSS && end === "receiver" ? true : null,
+        chat: cardOf(
+          end === "sender" ? event.senderAgentId : event.receiverAgentId,
+          carded.includes(event),
+        ),
+      }),
+    });
+    act(() => {
+      useCommGraphTimelineStore
+        .getState()
+        .setCursor(EPIC, commGraphCursorForEvent(ACROSS));
+    });
+    function Graph() {
+      const known = useCommGraphKnownAgents(LISTED, held, {
+        placedEvents: useCommGraphPicture(EPIC, held, AGENTS).placedEvents,
+        readsModels: false,
+      });
+      const picture = useCommGraphPicture(EPIC, held, {
+        nodes: known.placeableNodes,
+        namedOnlyIds: known.namedOnlyIds,
+        foreignEndOf: known.foreignEndOf,
+      });
+      return (
+        <CommGraphCanvas
+          epicId={EPIC}
+          tileInstanceId="older-page"
+          epicAgents={known.nodes}
+          agents={picture.placedAgents}
+          agentIds={picture.visibleAgentIds}
+          position={held.position}
+          events={picture.drawnEvents}
+          placedEvents={picture.placedEvents}
+          asOfEvents={picture.asOfEvents}
+          foreignEndOf={known.foreignEndOf}
+          held={held}
+          hosts={[]}
+          initialHistoryCaughtUp
+          playing={false}
+          pulse={null}
+          pulseKey={null}
+          modeToggle={null}
+          notice={null}
+          view={DEFAULT_COMM_GRAPH_VIEW}
+          onCameraChange={() => undefined}
+          canJump={() => false}
+          onJump={() => undefined}
+          canJumpToSender={() => false}
+          onJumpToSender={() => undefined}
+          canJumpToCreated={() => false}
+          onJumpToCreated={() => undefined}
+          openerOf={() => null}
+        />
+      );
+    }
+    // A stand-in that is not drawn still takes a place in the layout.
+    const laidOut = vi.spyOn(dagre.graphlib.Graph.prototype, "setNode");
+    render(
+      <WithTestQueryClient>
+        <TooltipProvider>
+          <Graph />
+        </TooltipProvider>
+      </WithTestQueryClient>,
+    );
+    const flow = drawnFlow();
+    const drawn = {
+      nodes: (flow.nodes ?? []).map((node) => String(node.data.name)),
+      standInsLaidOut: new Set(
+        laidOut.mock.calls
+          .map(([id]) => String(id))
+          .filter((id) => id.startsWith("peer:")),
+      ).size,
+      edges: (flow.edges ?? []).map((edge) => String(edge.ariaLabel)),
+    };
+    laidOut.mockRestore();
+    cleanup();
+    return drawn;
+  }
+
+  it("adds no node, stand-in or line for a worker carded only there", () => {
+    const without = graphOver([...BETWEEN, ACROSS], []);
+
+    const withOlder = graphOver([OLDEST, ...BETWEEN, ACROSS], [OLDEST]);
+
+    expect(without).toEqual({
+      nodes: ["Bot"],
+      edges: [],
+      standInsLaidOut: 0,
+    });
+    expect(withOlder).toEqual(without);
+  });
+
+  it("draws the other task's stand-in once the worker's card is in the picture", () => {
+    const drawn = graphOver([...BETWEEN, ACROSS], [ACROSS]);
+
+    expect(drawn.nodes).toEqual(["Bot", "Worker", "Task epic-pee"]);
+    expect(drawn.edges).toHaveLength(1);
+    expect(drawn.standInsLaidOut).toBe(1);
+  });
+});

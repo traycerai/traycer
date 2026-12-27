@@ -1,11 +1,11 @@
 /**
  * One agent on the communication-graph canvas.
  *
- * Icons come from the SAME renderers the nav surfaces use
- * (`TaskChatTabIcon`, with `EpicNodeTabIcon` for workers and fallbacks), so a
- * chat wears its bot mascot, thread mark or worker mark identically here and
- * in tabs. `variant="live"` also gives workers the existing progress/awareness
- * icon for free.
+ * Icons come from the SAME renderers the nav surfaces use (`CommGraphAgentMark`,
+ * with `EpicNodeTabIcon` for workers and fallbacks), so a chat wears its bot
+ * mascot, thread mark or worker mark identically here and in tabs.
+ * `variant="live"` also gives workers the existing progress/awareness icon for
+ * free.
  *
  * HOVER IS THE SIDEBAR'S HOVER, not a lookalike: `AgentHoverTooltip` is the
  * component the Agents tree rows use, reading the same epic selectors, so an
@@ -25,14 +25,13 @@ import { memo } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { Handle, Position, type NodeProps, type Node } from "@xyflow/react";
 import { cn } from "@/lib/utils";
+import { CommGraphAgentMark } from "@/components/epic-canvas/comm-graph/comm-graph-agent-mark";
 import { EpicNodeTabIcon } from "@/components/epic-canvas/epic-node-tab-icon";
 import { CommGraphAgentHover } from "@/components/epic-canvas/comm-graph/comm-graph-agent-hover";
-import { TaskChatTabIcon } from "@/components/task-bots/task-chat-mark-icon";
 import { WorkerMark } from "@/components/task-bots/worker-mark";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import {
-  useEpicNodeHostId,
   useEpicNodeOwnerKind,
   useRegisteredEpicTitle,
 } from "@/lib/epic-selectors";
@@ -40,7 +39,10 @@ import {
   navigateToTabIntent,
   openOrFocusEpicIntent,
 } from "@/lib/tab-navigation";
-import type { CommGraphAgentKind } from "@/lib/comm-graph/comm-graph-model";
+import type {
+  CommGraphAgentKind,
+  CommGraphCardKind,
+} from "@/lib/comm-graph/comm-graph-model";
 import type { CommGraphHostStatus } from "@/lib/comm-graph/comm-graph-events";
 import type { AgentActivityTier } from "@/lib/epic-selectors";
 
@@ -61,6 +63,9 @@ export interface CommGraphLocalAgentNodeData extends Record<string, unknown> {
   readonly agentId: string;
   readonly kind: CommGraphAgentKind;
   readonly name: string;
+  /** The agent's computer, as its record or its card names it. */
+  readonly hostId: string | null;
+  readonly cardKind: CommGraphCardKind;
   readonly archived: boolean;
   readonly hostStatus: CommGraphNodeHostStatus;
   readonly activityTier: AgentActivityTier | null;
@@ -190,18 +195,33 @@ function CommGraphLocalAgentNode(props: {
   // header has no way to learn about it. Dropping it here would leave such a
   // node looking healthy while it can never receive an edge.
   const unattributedHost = data.hostStatus === "host-unknown";
-  // Read from the epic selectors, exactly as the sidebar row does - the node's
-  // own `data` carries only what the CANVAS needs, and duplicating hover facts
-  // into it is how the two surfaces would drift apart.
-  const hoverHostId = useEpicNodeHostId(data.agentId);
   // The hover's owner-metadata outcome is a live RPC chain against this host,
   // so an unreachable one has to fall back rather than spin. The sidebar reads
   // the same verdict for its offline lock; here there is no lock, so this is
   // the only consumer and the hook is resolved at the call site.
   const hoverHostReachability = useHostReachability(
-    hoverHostId ?? UNKNOWN_HOST_PLACEHOLDER,
+    data.hostId ?? UNKNOWN_HOST_PLACEHOLDER,
   );
+  // Read from the epic selectors, exactly as the sidebar row does. An agent
+  // known only by its card has none, which keeps the hover from asking for what
+  // only a record's owner can say.
   const hoverOwnerKind = useEpicNodeOwnerKind(data.agentId);
+  const iconNode = {
+    id: data.agentId,
+    instanceId: data.agentId,
+    type: data.kind,
+    name: data.name,
+    hostId: "",
+  };
+  const workerIcon = (
+    <EpicNodeTabIcon
+      node={iconNode}
+      epicId={data.epicId}
+      variant="live"
+      className="size-3.5 shrink-0"
+      defaultIcon={<WorkerMark className="size-3.5" />}
+    />
+  );
   const button = (
     <button
       key={data.searchHighlightNonce}
@@ -241,38 +261,14 @@ function CommGraphLocalAgentNode(props: {
         className="pointer-events-none opacity-0"
       />
       <div className="flex min-w-0 items-center gap-2">
-        <TaskChatTabIcon
-          tab={{
-            chatId: data.agentId,
-            ownerUserId: null,
-            hostId: hoverHostId,
-          }}
-          mascotSize={14}
-          thread={null}
-          worker={
-            <EpicNodeTabIcon
-              node={{
-                id: data.agentId,
-                instanceId: data.agentId,
-                type: data.kind,
-                name: data.name,
-                hostId: "",
-              }}
-              epicId={data.epicId}
-              variant="live"
-              className="size-3.5 shrink-0"
-              defaultIcon={<WorkerMark className="size-3.5" />}
-            />
-          }
+        <CommGraphAgentMark
+          agentId={data.agentId}
+          hostId={data.hostId}
+          cardKind={data.cardKind}
+          worker={workerIcon}
           fallback={
             <EpicNodeTabIcon
-              node={{
-                id: data.agentId,
-                instanceId: data.agentId,
-                type: data.kind,
-                name: data.name,
-                hostId: "",
-              }}
+              node={iconNode}
               epicId={data.epicId}
               variant="live"
               className="size-3.5 shrink-0"
@@ -309,7 +305,7 @@ function CommGraphLocalAgentNode(props: {
       epicId={data.epicId}
       nodeId={data.agentId}
       nodeName={data.name}
-      hostId={hoverHostId}
+      hostId={data.hostId}
       // `unreachable` ALONE, not `!== "reachable"`: `checking` and
       // `host-starting` are pending states the metadata card renders through,
       // and collapsing on them would flicker the richer card away and back

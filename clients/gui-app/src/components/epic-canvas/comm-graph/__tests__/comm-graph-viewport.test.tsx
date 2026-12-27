@@ -53,8 +53,10 @@ import {
   COMM_GRAPH_NODE_HEIGHT,
   COMM_GRAPH_NODE_WIDTH,
 } from "@/lib/comm-graph/comm-graph-layout";
+import { heldFeedOf } from "@/lib/comm-graph/__tests__/held-feed-fixture";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import {
+  commGraphForeignEndAmong,
   commGraphPairId,
   commGraphPeerTaskFallbackLabel,
   commGraphPeerTaskStubs,
@@ -135,6 +137,10 @@ function graphCanvas(
       agents={graph.agents}
       agentIds={graph.agentIds}
       events={graph.events}
+      foreignEndOf={commGraphForeignEndAmong(
+        new Set(graph.epicAgents.map((agent) => agent.id)),
+      )}
+      held={heldFeedOf({})}
       placedEvents={graph.placedEvents}
       asOfEvents={graph.asOfEvents}
       hosts={[]}
@@ -147,14 +153,13 @@ function graphCanvas(
       notice={null}
       view={view}
       onCameraChange={vi.fn()}
-      canOpenAgentForEvent={() => true}
       canJump={() => false}
       onJump={vi.fn()}
       canJumpToSender={() => false}
       onJumpToSender={vi.fn()}
       canJumpToCreated={() => false}
       onJumpToCreated={vi.fn()}
-      onOpenAgent={vi.fn()}
+      openerOf={() => null}
     />
   );
 }
@@ -487,6 +492,7 @@ const CROSS_TASK_MESSAGE: CommGraphEvent = {
 const FOREIGN_NODE_ID = commGraphPeerTaskStubs(
   [CROSS_TASK_MESSAGE],
   new Set(["a"]),
+  commGraphForeignEndAmong(new Set(["a"])),
 )[0].nodeId;
 
 /** The graph with the cursor after `events` and `placedEvents` in reach. */
@@ -802,7 +808,7 @@ describe("CommGraphCanvas panels past the picture", () => {
 
   function panelCanvas(
     next: CanvasGraph,
-    onOpenAgent: (agent: CommGraphAgentNode) => void,
+    openAgent: (agentId: string) => void,
   ) {
     return (
       <WithTestQueryClient>
@@ -814,6 +820,10 @@ describe("CommGraphCanvas panels past the picture", () => {
             agents={next.agents}
             agentIds={next.agentIds}
             events={next.events}
+            foreignEndOf={commGraphForeignEndAmong(
+              new Set(next.epicAgents.map((agent) => agent.id)),
+            )}
+            held={heldFeedOf({})}
             placedEvents={next.placedEvents}
             asOfEvents={next.asOfEvents}
             hosts={[]}
@@ -826,22 +836,21 @@ describe("CommGraphCanvas panels past the picture", () => {
             notice={null}
             view={GRAPH_DEFAULT_VIEW}
             onCameraChange={vi.fn()}
-            canOpenAgentForEvent={() => true}
             canJump={() => false}
             onJump={vi.fn()}
             canJumpToSender={() => false}
             onJumpToSender={vi.fn()}
             canJumpToCreated={() => false}
             onJumpToCreated={vi.fn()}
-            onOpenAgent={onOpenAgent}
+            openerOf={(agentId) => () => openAgent(agentId)}
           />
         </TooltipProvider>
       </WithTestQueryClient>
     );
   }
 
-  function renderPanels(onOpenAgent: (agent: CommGraphAgentNode) => void) {
-    return render(panelCanvas(graph, onOpenAgent));
+  function renderPanels(openAgent: (agentId: string) => void) {
+    return render(panelCanvas(graph, openAgent));
   }
 
   function listedRows(): ReadonlyArray<string | undefined> {
@@ -857,8 +866,8 @@ describe("CommGraphCanvas panels past the picture", () => {
   }
 
   it("lists every held message of an agent, and opens a worker no longer drawn", () => {
-    const onOpenAgent = vi.fn<(agent: CommGraphAgentNode) => void>();
-    renderPanels(onOpenAgent);
+    const openAgent = vi.fn<(agentId: string) => void>();
+    renderPanels(openAgent);
     expect(drawnNodes().has("agent:c")).toBe(false);
 
     openAgentPanel("a");
@@ -869,9 +878,7 @@ describe("CommGraphCanvas panels past the picture", () => {
       "comm-graph-detail-row-host-1-3",
     ]);
     fireEvent.click(screen.getByTestId("comm-graph-detail-host-1-2-sender"));
-    expect(onOpenAgent).toHaveBeenCalledWith(
-      expect.objectContaining({ id: "c" }),
-    );
+    expect(openAgent).toHaveBeenCalledWith("c");
   });
 
   it("lists every held message of a pair", () => {
@@ -959,9 +966,9 @@ describe("CommGraphCanvas panels past the picture", () => {
   });
 
   it("keeps a pair's panel once the picture lets one end go, and opens that agent from it", () => {
-    const onOpenAgent = vi.fn<(agent: CommGraphAgentNode) => void>();
+    const openAgent = vi.fn<(agentId: string) => void>();
     const shownAll = stepGraph([older, fromWorker], [older, fromWorker]);
-    const drawCanvas = (next: CanvasGraph) => panelCanvas(next, onOpenAgent);
+    const drawCanvas = (next: CanvasGraph) => panelCanvas(next, openAgent);
     const result = render(drawCanvas(shownAll));
     const data = drawnEdges().get(commGraphPairId("agent:a", "agent:c"))?.data;
     if (data === undefined) throw new Error("Expected the pair's edge");
@@ -975,9 +982,7 @@ describe("CommGraphCanvas panels past the picture", () => {
     );
     expect(listedRows()).toEqual(["comm-graph-detail-row-host-1-2"]);
     fireEvent.click(screen.getByTestId("comm-graph-detail-host-1-2-sender"));
-    expect(onOpenAgent).toHaveBeenCalledWith(
-      expect.objectContaining({ id: "c" }),
-    );
+    expect(openAgent).toHaveBeenCalledWith("c");
   });
 
   it("keeps the panel of an agent the picture let go of while it has messages", () => {

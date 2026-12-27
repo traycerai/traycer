@@ -34,17 +34,24 @@ import type {
 import { CommGraphCanvas } from "@/components/epic-canvas/comm-graph/comm-graph-canvas";
 import { CommGraphOfficeCanvas } from "@/components/epic-canvas/comm-graph/office/comm-graph-office-canvas";
 import { OFFICE_VIEWS } from "@/lib/comm-graph/office/views/office-view";
+import { useEpicHasChats } from "@/lib/epic-selectors";
 import type { OfficeViewId } from "@/lib/comm-graph/office/office-types";
 import { officeBenchOverride } from "@/components/epic-canvas/comm-graph/office/office-bench";
 import { OfficeViewPicker } from "@/components/epic-canvas/comm-graph/office/office-view-picker";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { CommGraphViewModeToggle } from "@/components/epic-canvas/comm-graph/comm-graph-view-mode-toggle";
-import { useCommGraphAgents } from "@/components/epic-canvas/comm-graph/use-comm-graph-agents";
+import {
+  useCommGraphAgents,
+  useCommGraphKnownAgents,
+} from "@/components/epic-canvas/comm-graph/use-comm-graph-agents";
 import { useCommGraphJump } from "@/components/epic-canvas/comm-graph/use-comm-graph-jump";
 import { useCommGraphHeldFeed } from "@/components/epic-canvas/comm-graph/use-comm-graph-held-feed";
 import { useCommGraphPlayback } from "@/components/epic-canvas/comm-graph/use-comm-graph-playback";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
-import { useCommGraphTimelineProjection } from "@/components/epic-canvas/comm-graph/use-comm-graph-timeline";
+import {
+  useCommGraphPictureRows,
+  useCommGraphTimelineProjection,
+} from "@/components/epic-canvas/comm-graph/use-comm-graph-timeline";
 import { CommGraphTileLayout } from "@/components/epic-canvas/comm-graph/comm-graph-layout";
 import { CommGraphTransportBar } from "@/components/epic-canvas/comm-graph/comm-graph-transport-bar";
 import {
@@ -295,26 +302,30 @@ function EmptyCommGraph(props: {
 
 export function CommGraphTile(props: CommGraphTileProps) {
   const { node, viewTabId } = props;
-  // Only the office draws a model; the node graph asks no host for one.
-  const {
-    nodes: ownAgents,
-    hostIds,
-    workerIds,
-  } = useCommGraphAgents(node.view.mode === "office");
+  const listed = useCommGraphAgents();
+  const hasChats = useEpicHasChats();
+  // The Epic SESSION's host - the machine this epic tab rides. NOT
+  // `useTabHostId()`: this tile's own binding is the inert placeholder.
+  const tabHostId = useEpicSessionHostId();
+  const held = useCommGraphHeldFeed(node.epicId, listed.hostIds, tabHostId);
+  useCommGraphPlayback(node.epicId, held);
+  const rows = useCommGraphPictureRows(held);
+  const known = useCommGraphKnownAgents(listed, held, {
+    placedEvents: rows.placedEvents,
+    // Only the office draws a model; the node graph asks no host for one.
+    readsModels: node.view.mode === "office",
+  });
   // THE DEV BENCH, substituted as far upstream as there is: everything below -
   // the timeline projection, the visible set, the partition, the plan - runs on
   // whatever this is, so a benched office is the office. `null` in production,
   // where the whole thing folds away. The SUBSCRIPTIONS stay on the real epic's
   // hosts: a synthetic agent's host is a label, not a machine to dial.
-  const epicAgents = officeBenchOverride() ?? ownAgents;
-  // The Epic SESSION's host - the machine this epic tab rides. NOT
-  // `useTabHostId()`: this tile's own binding is the inert placeholder.
-  const tabHostId = useEpicSessionHostId();
-  const held = useCommGraphHeldFeed(node.epicId, hostIds, tabHostId);
-  useCommGraphPlayback(node.epicId, held);
-  const projection = useCommGraphTimelineProjection(node.epicId, held, {
-    nodes: epicAgents,
-    namedOnlyIds: workerIds,
+  const bench = officeBenchOverride();
+  const epicAgents = bench ?? known.nodes;
+  const projection = useCommGraphTimelineProjection(node.epicId, held, rows, {
+    nodes: bench ?? known.placeableNodes,
+    namedOnlyIds: known.namedOnlyIds,
+    foreignEndOf: known.foreignEndOf,
   });
   const updateView = useEpicCanvasStore((s) => s.updateCommGraphTileViewInTab);
   const updateCamera = useEpicCanvasStore(
@@ -326,15 +337,14 @@ export function CommGraphTile(props: CommGraphTileProps) {
   // The detail panels jump to source exactly like the timeline rows do - same
   // resolver, same degrade for `origin: null`.
   const {
-    canOpenAgentForEvent,
     canJump,
     jump,
     canJumpToSender,
     jumpToSender,
     canJumpToCreated,
     jumpToCreated,
-    openAgent,
-  } = useCommGraphJump(node.epicId, epicAgents, projection.asOfEvents);
+    openerOf,
+  } = useCommGraphJump(node.epicId, epicAgents);
 
   // The CAMERA, patched. A renderer knows where it has been panned to and
   // nothing else, and its write lands on a debounce - so a whole-value write
@@ -563,8 +573,11 @@ export function CommGraphTile(props: CommGraphTileProps) {
   );
 
   const notice = <CommGraphNotice epicId={node.epicId} held={held} />;
-  // The layout preserves focus, and playback can reach agents off screen.
-  if (epicAgents.length === 0 && held.events.length === 0) {
+  const hasMessages =
+    held.events.length > 0 || held.older === "more" || held.newer === "more";
+  // Not `agents`: where nobody has a place, the canvas still holds an open
+  // detail panel, and the bar leads to a position that shows somebody.
+  if (epicAgents.length === 0 && !hasChats && !hasMessages) {
     return (
       <CommGraphTileLayout bar={null}>
         <EmptyCommGraph tileInstanceId={node.instanceId} notice={notice} />
@@ -584,9 +597,11 @@ export function CommGraphTile(props: CommGraphTileProps) {
     epicAgents,
     agents,
     agentIds: projection.visibleAgentIds,
-    events: projection.drawnEvents,
-    placedEvents: projection.placedEvents,
-    asOfEvents: projection.asOfEvents,
+    events: rows.drawnEvents,
+    placedEvents: rows.placedEvents,
+    asOfEvents: rows.asOfEvents,
+    foreignEndOf: known.foreignEndOf,
+    held,
     hosts: held.hosts,
     initialHistoryCaughtUp: feedSettled,
     position: held.position,
@@ -607,14 +622,13 @@ export function CommGraphTile(props: CommGraphTileProps) {
     // before the canvas is built from it, never after.
     view: viewForCanvas,
     onCameraChange: handleCameraChange,
-    canOpenAgentForEvent,
     canJump,
     onJump: jump,
     canJumpToSender,
     onJumpToSender: jumpToSender,
     canJumpToCreated,
     onJumpToCreated: jumpToCreated,
-    onOpenAgent: openAgent,
+    openerOf,
   };
 
   return (

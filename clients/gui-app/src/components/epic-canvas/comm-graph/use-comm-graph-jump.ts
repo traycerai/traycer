@@ -1,10 +1,16 @@
 /**
  * Timeline row → its source, opened in the epic.
  *
- * Two steps, always in this order: open (or focus) the owning agent's tile via
- * `openTile`, then - only for a GUI anchor - park a transcript jump the
- * chat tile picks up. The jump is parked rather than called because the target
- * tile may not be mounted yet at the moment of the click.
+ * Two steps, always in this order: open (or focus) the owning agent's tile,
+ * then - only for a GUI anchor - park a transcript jump for that one tile. The
+ * jump is parked rather than called because the tile may not be mounted yet at
+ * the moment of the click. An open that gives no tile parks nothing: the jump
+ * would wait for a visit the person never asked for.
+ *
+ * Where a chat opens is not decided here: it opens as its row in the task panel
+ * does. Whether its computer can be reached is no condition of the link either:
+ * the history names many chats whose computers are away, and the tile that opens
+ * says what it can show of one.
  *
  * WHAT EACH ORIGIN KIND DOES:
  *
@@ -16,33 +22,37 @@
  *   a common and legitimate shape (some rows carry no anchor at all), not a
  *   failure.
  *
- * The one case with nothing to do is a row whose agent this epic does not
- * project at all (a half-edge to an agent outside the epic): there is no tile
- * to open, so the row simply carries no jump affordance.
+ * The one case with nothing to do is a row whose agent the task holds no record
+ * of (one known only by its card, or a half-edge to an agent outside the epic):
+ * the row simply carries no jump affordance.
  */
-import { useCallback, useMemo, useSyncExternalStore } from "react";
-import { v4 as uuidv4 } from "uuid";
+import { useCallback, useMemo } from "react";
+import { chatRow } from "@/components/task-bots/chat-rows";
+import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
-import { tileIntent, type TileOpenIntent } from "@/lib/canvas/tile-open/intent";
-import { useHostDirectory } from "@/lib/host";
+import { taskChatTileRef } from "@/lib/bots-in-tasks/open-task-pane";
+import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import { readChatOpenExpectation } from "@/lib/chats/chat-open-expectations";
+import { readChatTileSurfaceOwner } from "@/lib/chats/chat-tile-surface-owner";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
-import { useRemoteSessionsPollReadiness } from "@/hooks/host/use-remote-sessions-poll-readiness";
-import { dialableHostEndpointFor } from "@/lib/host/transport-key";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
-  makeOpenableNodeRef,
-  type EpicArtifactRef,
-} from "@/stores/epics/canvas/types";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
+  useChatTranscriptJumpStore,
+  type ChatTranscriptJumpTarget,
+} from "@/stores/chats/chat-transcript-jump-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
 import {
   commGraphJumpAgentId,
   commGraphJumpTarget,
+  type CommGraphJumpTarget,
 } from "@/lib/comm-graph/comm-graph-jump";
 
+/** What opens the agent of an id, or `null` for one that has no link. */
+export type CommGraphAgentOpener = (agentId: string) => (() => void) | null;
+
 export interface CommGraphJump {
-  /** Whether this event's owning host is currently reachable. */
-  readonly canOpenAgentForEvent: (event: CommGraphEvent) => boolean;
   readonly canJump: (event: CommGraphEvent) => boolean;
   readonly jump: (event: CommGraphEvent) => void;
   /**
@@ -72,153 +82,158 @@ export interface CommGraphJump {
    * agent is deliberately only ever this: the broker OBSERVED it going quiet,
    * so nothing in its transcript is the notice, and its tail is whatever it
    * happens to be doing now rather than the row that was clicked.
+   *
+   * Every drawn row asks it for both its ends on each render, so it looks the
+   * agent up and never searches the list.
    */
-  readonly openAgent: (agent: CommGraphAgentNode) => void;
+  readonly openerOf: CommGraphAgentOpener;
+}
+
+/** The place in its chat a target names, or `null` for the chat as it opens. */
+function placeOfTarget(
+  target: CommGraphJumpTarget,
+): ChatTranscriptJumpTarget | null {
+  switch (target.kind) {
+    case "chat-block":
+      return { kind: "block", blockId: target.blockId };
+    case "chat-message":
+      return { kind: "message", messageId: target.messageId };
+    case "agent":
+      return null;
+  }
 }
 
 /**
- * A LEGACY chat record that predates `Chat.hostId` has no host to bind to. It
- * opens against the same placeholder the tile itself uses rather than borrowing
- * the app's active host - guessing would silently point the tab at whichever
- * host happened to be selected.
+ * Whether anything says a live chat tab of the task is another person's: the
+ * chat it shows, the owner it names, or the one its open waits for. One is
+ * enough, whatever the others say: a tab that names one person and shows
+ * another's chat can change to the other's while a jump waits in it.
  */
-function openableRefForAgent(agent: CommGraphAgentNode): EpicArtifactRef {
-  return makeOpenableNodeRef({
-    id: agent.id,
-    instanceId: uuidv4(),
-    type: agent.kind,
-    name: agent.name,
-    hostId: agent.hostId ?? UNKNOWN_HOST_PLACEHOLDER,
-  });
-}
-
-/** Every jump here is a deliberate row action, never a raw click gesture. */
-function openAgentIntent(
+function mayBeAnotherOwnersTab(
   epicId: string,
-  agent: CommGraphAgentNode,
-): TileOpenIntent {
-  return tileIntent(
-    openableRefForAgent(agent),
-    { epicId },
-    "explicit",
-    "direct_ui",
-  );
+  instanceId: string,
+  ownerUserId: string,
+): boolean {
+  const { canvasByTabId, resolveTabIdForEpic } = useEpicCanvasStore.getState();
+  const tabId = resolveTabIdForEpic(epicId);
+  if (tabId === null) return false;
+  const tile = canvasByTabId[tabId]?.tilesByInstanceId[instanceId];
+  if (tile?.type !== "chat") return false;
+  const named = tile.ownerUserId;
+  const address = { epicId, chatId: tile.id, hostId: tile.hostId };
+  return [
+    readChatTileSurfaceOwner({ ...address, instanceId, ownerUserId: named }),
+    named ?? null,
+    readChatOpenExpectation(address)?.expected.ownerUserId ?? null,
+  ].some((owner) => owner !== null && owner !== ownerUserId);
 }
 
 export function useCommGraphJump(
   epicId: string,
   agents: ReadonlyArray<CommGraphAgentNode>,
-  events: ReadonlyArray<CommGraphEvent>,
 ): CommGraphJump {
-  const { openTile } = useEpicTileNavigation();
-  const directory = useHostDirectory();
-  const requestJump = useChatTranscriptJumpStore((s) => s.requestJump);
+  const { openTileReportingPlacement } = useEpicTileNavigation();
+  const session = useMaybeOpenEpicHandle();
+  const sessionHostId = useEpicSessionHostId() ?? UNKNOWN_HOST_PLACEHOLDER;
+  const requestTileJump = useChatTranscriptJumpStore((s) => s.requestTileJump);
 
-  const agentById = useMemo(
-    () => new Map(agents.map((agent) => [agent.id, agent])),
+  const recordedById = useMemo(
+    () =>
+      new Map(
+        agents
+          .filter((agent) => agent.card === undefined)
+          .map((agent) => [agent.id, agent]),
+      ),
     [agents],
   );
-  const subscribeToDirectory = useCallback(
-    (listener: () => void) => {
-      const subscription = directory.onChange(listener);
-      return () => subscription.dispose();
+
+  /** Opens an agent, and with a `place` sends the tab it opened there. */
+  const openAgentAt = useCallback(
+    (
+      agent: CommGraphAgentNode,
+      place: ChatTranscriptJumpTarget | null,
+    ): void => {
+      const records = session?.store.getState().chats.byId ?? {};
+      const ownerUserId = chatRow(records, agent.id)?.userId ?? null;
+      const node = taskChatTileRef({
+        taskId: epicId,
+        chatId: agent.id,
+        name: agent.name,
+        ownerHostId: agent.hostId,
+        ownerUserId,
+        sessionHostId,
+      });
+      // Every open here is a deliberate action, never a raw click gesture.
+      const { placement } = openTileReportingPlacement(
+        tileIntent(node, { epicId }, "explicit", "direct_ui"),
+        "user",
+      );
+      if (
+        place === null ||
+        (placement.kind !== "created" && placement.kind !== "focused-existing")
+      ) {
+        return;
+      }
+      // People's chats can share an id on one computer, and a chat that names
+      // no owner opens on any tab there. Another person's tab is not moved.
+      if (
+        ownerUserId !== null &&
+        mayBeAnotherOwnersTab(epicId, placement.instanceId, ownerUserId)
+      ) {
+        return;
+      }
+      requestTileJump(node.hostId, agent.id, placement.instanceId, place);
     },
-    [directory],
+    [
+      epicId,
+      openTileReportingPlacement,
+      requestTileJump,
+      session,
+      sessionHostId,
+    ],
   );
-  const relevantHostIds = useMemo(() => {
-    const hostIds = new Set(events.map((event) => event.hostId));
-    for (const agent of agents) {
-      if (agent.hostId !== null) hostIds.add(agent.hostId);
-    }
-    return Array.from(hostIds).sort();
-  }, [agents, events]);
-  // Dialability now depends on the pull-only session cache, so the directory
-  // subscription alone cannot see a session dying or appearing under an
-  // `offline` origin. This second subscription re-renders on a
-  // readiness flip; the snapshot read below then re-runs with the new answer,
-  // so jump affordances follow the route's real state instead of freezing at
-  // whatever was true on the last directory emit.
-  const hasReadySessionFor = useRemoteSessionsPollReadiness(relevantHostIds);
-  // The ids whose origin host is dialable right now, as a string stamp:
-  // `useSyncExternalStore` compares by value, and the callbacks below read the
-  // set derived FROM this returned stamp, so their identity changes exactly
-  // when some host's dialability does.
-  const getAvailableHostStamp = useCallback(() => {
-    return relevantHostIds
-      .filter(
-        (hostId) =>
-          dialableHostEndpointFor(
-            directory.findById(hostId),
-            hasReadySessionFor(hostId),
-          ) !== null,
-      )
-      .join("\n");
-  }, [directory, hasReadySessionFor, relevantHostIds]);
-  const availableHostStamp = useSyncExternalStore(
-    subscribeToDirectory,
-    getAvailableHostStamp,
-    () => "",
-  );
-  const availableHostIds = useMemo(
-    () => new Set(availableHostStamp.split("\n")),
-    [availableHostStamp],
-  );
-  const isOriginAvailable = useCallback(
-    (event: CommGraphEvent): boolean => availableHostIds.has(event.hostId),
-    [availableHostIds],
+
+  const openerOf = useCallback(
+    (agentId: string) => {
+      const agent = recordedById.get(agentId);
+      return agent === undefined ? null : () => openAgentAt(agent, null);
+    },
+    [recordedById, openAgentAt],
   );
 
   const canJump = useCallback(
     (event: CommGraphEvent): boolean => {
-      if (!isOriginAvailable(event)) return false;
       const target = commGraphJumpTarget(event);
-      if (target === null) return false;
-      return agentById.has(commGraphJumpAgentId(target));
+      return target !== null && recordedById.has(commGraphJumpAgentId(target));
     },
-    [agentById, isOriginAvailable],
+    [recordedById],
   );
 
   const jump = useCallback(
     (event: CommGraphEvent): void => {
-      if (!isOriginAvailable(event)) return;
       const target = commGraphJumpTarget(event);
       if (target === null) return;
-      const agent = agentById.get(commGraphJumpAgentId(target));
+      const agent = recordedById.get(commGraphJumpAgentId(target));
       if (agent === undefined) return;
-      openTile(openAgentIntent(epicId, agent), "user");
-      if (target.kind === "chat-block") {
-        requestJump(event.hostId, target.chatId, {
-          kind: "block",
-          blockId: target.blockId,
-        });
-        return;
-      }
-      if (target.kind === "chat-message") {
-        requestJump(event.hostId, target.chatId, {
-          kind: "message",
-          messageId: target.messageId,
-        });
-      }
+      openAgentAt(agent, placeOfTarget(target));
     },
-    [agentById, epicId, isOriginAvailable, openTile, requestJump],
+    [recordedById, openAgentAt],
   );
 
   const canJumpToSender = useCallback(
     (event: CommGraphEvent): boolean => {
-      if (!isOriginAvailable(event)) return false;
       if (event.kind !== "a2a_message") return false;
       if (event.senderAgentId === null || event.receiverAgentId === null) {
         return false;
       }
       if (event.messageText === null) return false;
-      return agentById.has(event.senderAgentId);
+      return recordedById.has(event.senderAgentId);
     },
-    [agentById, isOriginAvailable],
+    [recordedById],
   );
 
   const jumpToSender = useCallback(
     (event: CommGraphEvent): void => {
-      if (!isOriginAvailable(event)) return;
       if (
         event.kind !== "a2a_message" ||
         event.senderAgentId === null ||
@@ -227,60 +242,46 @@ export function useCommGraphJump(
       ) {
         return;
       }
-      const sender = agentById.get(event.senderAgentId);
+      const sender = recordedById.get(event.senderAgentId);
       if (sender === undefined) return;
-      openTile(openAgentIntent(epicId, sender), "user");
-      requestJump(event.hostId, event.senderAgentId, {
+      openAgentAt(sender, {
         kind: "sent-message",
         receiverAgentId: event.receiverAgentId,
         messageText: event.messageText,
         timestamp: event.timestamp,
       });
     },
-    [agentById, epicId, isOriginAvailable, openTile, requestJump],
+    [recordedById, openAgentAt],
   );
 
   const canJumpToCreated = useCallback(
     (event: CommGraphEvent): boolean => {
-      if (!isOriginAvailable(event)) return false;
       if (event.kind !== "agent_created") return false;
       if (event.receiverAgentId === null) return false;
-      return agentById.has(event.receiverAgentId);
+      return recordedById.has(event.receiverAgentId);
     },
-    [agentById, isOriginAvailable],
+    [recordedById],
   );
 
   const jumpToCreated = useCallback(
     (event: CommGraphEvent): void => {
-      if (!isOriginAvailable(event)) return;
       if (event.kind !== "agent_created" || event.receiverAgentId === null) {
         return;
       }
-      const created = agentById.get(event.receiverAgentId);
+      const created = recordedById.get(event.receiverAgentId);
       if (created === undefined) return;
-      openTile(openAgentIntent(epicId, created), "user");
-      requestJump(event.hostId, event.receiverAgentId, {
-        kind: "first-message",
-      });
+      openAgentAt(created, { kind: "first-message" });
     },
-    [agentById, epicId, isOriginAvailable, openTile, requestJump],
-  );
-
-  const openAgent = useCallback(
-    (agent: CommGraphAgentNode): void => {
-      openTile(openAgentIntent(epicId, agent), "user");
-    },
-    [epicId, openTile],
+    [recordedById, openAgentAt],
   );
 
   return {
-    canOpenAgentForEvent: isOriginAvailable,
     canJump,
     jump,
     canJumpToSender,
     jumpToSender,
     canJumpToCreated,
     jumpToCreated,
-    openAgent,
+    openerOf,
   };
 }

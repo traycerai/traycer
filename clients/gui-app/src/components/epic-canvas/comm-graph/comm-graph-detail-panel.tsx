@@ -28,16 +28,22 @@ import {
   TooltipWrapper,
 } from "@/components/ui/tooltip-wrapper";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
+import type { CommGraphForeignEndOf } from "@/lib/comm-graph/comm-graph-model";
 import {
   commGraphCursorForEvent,
   commGraphEventKey,
   commGraphUpperBoundIndex,
 } from "@/lib/comm-graph/comm-graph-timeline";
+import {
+  commGraphIsShown,
+  type CommGraphShownFeed,
+} from "@/lib/comm-graph/comm-graph-transport";
 import { CommGraphEventRow } from "@/components/epic-canvas/comm-graph/comm-graph-event-row";
 import { CommGraphReaderPlace } from "@/components/epic-canvas/comm-graph/comm-graph-reader-place";
 import { useCommGraphCoverBar } from "@/components/epic-canvas/comm-graph/use-comm-graph-cover-bar";
 import { useCommGraphPanelFocus } from "@/components/epic-canvas/comm-graph/use-comm-graph-panel-focus";
 import { useIsDisplayed } from "@/components/epic-canvas/comm-graph/use-is-displayed";
+import type { CommGraphAgentOpener } from "@/components/epic-canvas/comm-graph/use-comm-graph-jump";
 import {
   pointerDragHandleAxisClassName,
   usePointerDragCommit,
@@ -49,7 +55,10 @@ import {
   useCommGraphPanelStore,
   useCommGraphPanelWidthPx,
 } from "@/stores/epics/comm-graph-panel-store";
-import { useCommGraphJumps } from "@/stores/epics/comm-graph-timeline-store";
+import {
+  useCommGraphCursor,
+  useCommGraphJumps,
+} from "@/stores/epics/comm-graph-timeline-store";
 import { cn } from "@/lib/utils";
 
 export interface CommGraphDetailPanelProps {
@@ -63,8 +72,15 @@ export interface CommGraphDetailPanelProps {
   readonly initialHistoryCaughtUp: boolean;
   readonly epicId: string;
   readonly agentNames: ReadonlyMap<string, string>;
+  readonly foreignEndOf: CommGraphForeignEndOf;
+  /** Tells whether `events` are the ones of the position asked for yet. */
+  readonly held: CommGraphShownFeed;
   readonly emptyLabel: string;
-  readonly canOpenAgentForEvent: (event: CommGraphEvent) => boolean;
+  /**
+   * What stands before the oldest row, and in the place of `emptyLabel`; `null`
+   * where `events` begin at the first message.
+   */
+  readonly olderNote: string | null;
   readonly canJump: (event: CommGraphEvent) => boolean;
   readonly onJump: (event: CommGraphEvent) => void;
   /** Sender-side jump to the "Sent message" card - see `CommGraphJump`. */
@@ -74,7 +90,7 @@ export interface CommGraphDetailPanelProps {
   readonly canJumpToCreated: (event: CommGraphEvent) => boolean;
   readonly onJumpToCreated: (event: CommGraphEvent) => void;
   /** Opens an agent's tile with no scroll - the sender-side heading link. */
-  readonly onOpenAgentId: (agentId: string) => void;
+  readonly openerOf: CommGraphAgentOpener;
   readonly onClose: () => void;
 }
 
@@ -93,7 +109,7 @@ interface DrawnRows {
   readonly end: number;
   /** Whether the backlog behind `events` was in, or nothing was to come. */
   readonly settled: boolean;
-  /** The person's own moves of the play position, as counted when last read. */
+  /** The person's own moves of the play position that `events` followed. */
   readonly jumps: number;
   /** Rises each time the reader is to be taken to the newest row. */
   readonly openings: number;
@@ -218,19 +234,21 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
     actions,
     agentNames,
     ariaLabel,
-    canOpenAgentForEvent,
     canJump,
     canJumpToCreated,
     canJumpToSender,
     emptyLabel,
     epicId,
     events,
+    foreignEndOf,
+    held,
     initialHistoryCaughtUp,
+    olderNote,
     onClose,
     onJump,
     onJumpToCreated,
     onJumpToSender,
-    onOpenAgentId,
+    openerOf,
     testId,
     title,
   } = props;
@@ -244,9 +262,17 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
   // list: its title scrolls with the rows, and its buttons stand beside them.
   const [titleRef, hasHeaderTitle] = useIsDisplayed();
   const jumps = useCommGraphJumps(epicId);
-  const [held, setHeld] = useState(NOTHING_DRAWN);
-  const drawn = nextDrawnRows(held, events, initialHistoryCaughtUp, jumps);
-  if (drawn !== held) setHeld(drawn);
+  const isShown = commGraphIsShown(held, useCommGraphCursor(epicId));
+  const [lastDrawn, setLastDrawn] = useState(NOTHING_DRAWN);
+  // A move counts when it is made, and its rows can take longer to come. Until
+  // they do, whatever changes here is the feed's doing.
+  const drawn = nextDrawnRows(
+    lastDrawn,
+    events,
+    initialHistoryCaughtUp,
+    isShown ? jumps : lastDrawn.jumps,
+  );
+  if (drawn !== lastDrawn) setLastDrawn(drawn);
 
   // One step more at each end the reader is within a view's height of.
   const drawMore = (scroll: UIEvent<HTMLDivElement>) => {
@@ -261,7 +287,7 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
         ? drawn.end
         : Math.min(drawn.events.length, drawn.end + DRAWN_ROWS_STEP);
     if (start === drawn.start && end === drawn.end) return;
-    setHeld({ ...drawn, start, end });
+    setLastDrawn({ ...drawn, start, end });
   };
 
   // Chronology reads down the panel (oldest first), but the useful opening
@@ -340,7 +366,7 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
           className="col-span-full min-h-0 overflow-y-auto px-3 py-4 text-ui-xs text-muted-foreground comm-graph-panel-short:col-span-1 comm-graph-panel-short:col-start-1 comm-graph-panel-short:row-span-full comm-graph-panel-short:row-start-1 comm-graph-panel-short:px-2.5 comm-graph-panel-short:py-1.5"
         >
           {listTitle}
-          {emptyLabel}
+          {olderNote ?? emptyLabel}
         </p>
       ) : (
         <CommGraphReaderPlace list={eventListRef}>
@@ -356,21 +382,30 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
                 {listTitle}
               </div>
             )}
+            {olderNote === null || drawn.start > 0 ? null : (
+              <p
+                data-comm-graph-list-note=""
+                data-testid={`${testId}-older-note`}
+                className="px-2.5 py-2 text-ui-xs text-muted-foreground"
+              >
+                {olderNote}
+              </p>
+            )}
             {drawn.events.slice(drawn.start, drawn.end).map((event) => (
               <CommGraphEventRow
                 key={commGraphEventKey(event)}
                 event={event}
                 epicId={epicId}
                 agentNames={agentNames}
+                foreignEnd={foreignEndOf(event)}
                 testIdPrefix="comm-graph-detail"
-                canOpenAgent={canOpenAgentForEvent(event)}
                 canJump={canJump(event)}
                 onJump={onJump}
                 canJumpToSender={canJumpToSender(event)}
                 onJumpToSender={onJumpToSender}
                 canJumpToCreated={canJumpToCreated(event)}
                 onJumpToCreated={onJumpToCreated}
-                onOpenAgent={onOpenAgentId}
+                openerOf={openerOf}
               />
             ))}
           </div>

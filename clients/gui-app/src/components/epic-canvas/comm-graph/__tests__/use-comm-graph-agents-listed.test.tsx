@@ -20,7 +20,19 @@ vi.mock("@/hooks/host/use-tab-host-client", () => ({
     hosts.get(HOST_A)?.spine.createRequesterForHostId(HOST_A) ?? null,
 }));
 
-import { act, cleanup, renderHook } from "@testing-library/react";
+vi.mock("@/providers/use-resolved-theme", () => ({
+  useResolvedTheme: () => ({
+    resolvedTheme: "dark" as const,
+    themePreset: "default",
+  }),
+}));
+
+import {
+  act,
+  cleanup,
+  render as renderElement,
+  renderHook,
+} from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
@@ -43,7 +55,19 @@ import {
 import type { ChatRunSettings } from "@traycer/protocol/persistence/epic/foundation";
 import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
 import { useEpicUpdateChatRunSettings } from "@/hooks/epic/use-epic-chat-mutations";
-import { useCommGraphAgents } from "@/components/epic-canvas/comm-graph/use-comm-graph-agents";
+import {
+  useCommGraphAgents,
+  useCommGraphKnownAgents,
+} from "@/components/epic-canvas/comm-graph/use-comm-graph-agents";
+import {
+  commGraphMessageOf,
+  heldChatsOf,
+  heldFeedOf,
+  stretchCardOf,
+} from "@/lib/comm-graph/__tests__/held-feed-fixture";
+import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
+import type { CommGraphHeldFeed } from "@/lib/comm-graph/held-feed";
+import { useAgentsOfChatList } from "@/components/epic-canvas/comm-graph/__tests__/use-agents-of-chat-list";
 import { streamedChatRecord } from "@/components/chat/__tests__/agent-reference-chip-support";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { hostQueryKeys } from "@/lib/query-keys";
@@ -58,7 +82,16 @@ import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
 } from "@/lib/registries/epic-session-registry";
+import { noteChangedRows } from "@/stores/epics/open-epic/runtime/changed-rows";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { OfficeFloor } from "@/components/epic-canvas/comm-graph/__tests__/office-floor";
+import {
+  ControllableIntersectionObserver,
+  installCanvasRuntime,
+  resetIntersectionObservers,
+  setIntersecting,
+} from "@/components/epic-canvas/comm-graph/__tests__/office-floor-fixture";
 import { newEmptyEpicSessionForUser } from "@/stores/epics/open-epic/test-support/empty-epic-session";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 
@@ -339,7 +372,7 @@ function wrapper(props: { readonly children: ReactNode }) {
 }
 
 function render(readsModels: boolean) {
-  return renderHook(() => useCommGraphAgents(readsModels), { wrapper });
+  return renderHook(() => useAgentsOfChatList(readsModels), { wrapper });
 }
 
 function nodeOf(nodes: ReadonlyArray<CommGraphAgentNode>, id: string) {
@@ -1241,7 +1274,7 @@ describe("useCommGraphAgents model read", () => {
     vi.useFakeTimers();
     const { result, rerender } = renderHook(
       (props: { readonly readsModels: boolean }) =>
-        useCommGraphAgents(props.readsModels),
+        useAgentsOfChatList(props.readsModels),
       { wrapper, initialProps: { readsModels: false } },
     );
     await settle();
@@ -1265,7 +1298,7 @@ describe("useCommGraphAgents model read", () => {
     vi.useFakeTimers();
     const { rerender } = renderHook(
       (props: { readonly readsModels: boolean }) =>
-        useCommGraphAgents(props.readsModels),
+        useAgentsOfChatList(props.readsModels),
       { wrapper, initialProps: { readsModels: true } },
     );
     await settle();
@@ -1292,4 +1325,372 @@ describe("useCommGraphAgents model read", () => {
 
     expect(host.asked).toHaveLength(2);
   });
+});
+
+/** A held feed with a message from the bot to each of `receivers`. */
+function naming(receivers: ReadonlyArray<string>) {
+  return heldFeedOf({
+    events: receivers.map((receiverAgentId, index) =>
+      commGraphMessageOf({
+        id: index + 1,
+        senderAgentId: "bot",
+        receiverAgentId,
+      }),
+    ),
+  });
+}
+
+function worker(chatId: string, hostId: string): CompatibleChatRecordSummary {
+  return {
+    ...listedRow(chatId, "claude", VIEWER, hostId),
+    chatKind: "agent",
+  };
+}
+
+function renderKnown(
+  held: CommGraphHeldFeed,
+  placedEvents: ReadonlyArray<CommGraphEvent>,
+) {
+  return renderHook(
+    () => {
+      const listed = useCommGraphAgents();
+      const known = useCommGraphKnownAgents(listed, held, {
+        placedEvents,
+        readsModels: true,
+      });
+      return { ...known, hostIds: listed.hostIds };
+    },
+    { wrapper },
+  );
+}
+
+describe("useCommGraphKnownAgents model read of workers", () => {
+  it("draws and asks for the bot, the thread and the workers its messages name alone", async () => {
+    const host = addHost(
+      HOST_A,
+      answering(() => settingsOf(OPUS, "claude")),
+    );
+    const other = addHost(
+      HOST_B,
+      answering(() => settingsOf(OPUS, "claude")),
+    );
+    installBinding();
+    await listRows([
+      { ...listedRow("bot", "claude", VIEWER, HOST_A), chatKind: "bot" },
+      { ...listedRow("thread", "claude", VIEWER, HOST_A), chatKind: "thread" },
+      worker("worker-placed", HOST_A),
+      worker("worker-older", HOST_A),
+      worker("worker-silent", HOST_B),
+    ]);
+    const held = naming(["worker-placed", "worker-older"]);
+
+    const { result } = renderKnown(held, held.events.slice(0, 1));
+
+    await vi.waitFor(() => {
+      expect(host.asked).not.toEqual([]);
+    });
+    expect(result.current.nodes.map((node) => node.id).sort()).toEqual([
+      "bot",
+      "thread",
+      "worker-older",
+      "worker-placed",
+    ]);
+    expect(result.current.hostIds).toEqual([HOST_A]);
+    expect(host.asked.flat().sort()).toEqual([
+      "bot",
+      "thread",
+      "worker-placed",
+    ]);
+    expect(other.asked).toEqual([]);
+  });
+
+  it("gives a worker known by its card a model while the session holds its record", async () => {
+    addHost(
+      HOST_A,
+      answering(() => settingsOf(OPUS, "claude")),
+    );
+    installBinding();
+    const held: CommGraphHeldFeed = {
+      ...naming(["worker-1"]),
+      ...heldChatsOf(
+        EPIC_ID,
+        [
+          stretchCardOf({
+            chatId: "worker-1",
+            taskId: EPIC_ID,
+            kind: "agent",
+            hostId: HOST_A,
+            harnessId: "claude",
+          }),
+        ],
+        () => null,
+      ),
+    };
+    const { result } = renderKnown(held, held.events);
+    const model = () => nodeOf(result.current.nodes, "worker-1")?.model;
+    expect(model()).toBeNull();
+
+    await listRows([worker("worker-1", HOST_A)]);
+    await vi.waitFor(() => {
+      expect(model()).toBe(OPUS);
+    });
+
+    await listRows([]);
+    expect(nodeOf(result.current.nodes, "worker-1")?.card?.kind).toBe("agent");
+    expect(model()).toBeNull();
+  });
+
+  it.each([
+    { named: "no message", receivers: [] },
+    { named: "a message of the picture", receivers: ["child"] },
+  ])(
+    "reads a child chat that says no kind as a worker, named by $named",
+    async ({ receivers }) => {
+      const host = addHost(
+        HOST_A,
+        answering(() => settingsOf(OPUS, "claude")),
+      );
+      const other = addHost(
+        HOST_B,
+        answering(() => settingsOf(OPUS, "claude")),
+      );
+      installBinding();
+      // Neither row says what it is; one has a parent in the task.
+      await listRows([
+        listedRow("parentless", "claude", VIEWER, HOST_A),
+        {
+          ...listedRow("child", "claude", VIEWER, HOST_B),
+          parentChatId: "parentless",
+          parentKind: "chat",
+        },
+      ]);
+      const held = naming(receivers);
+      const isNamed = receivers.length > 0;
+
+      const { result } = renderKnown(held, held.events);
+
+      await vi.waitFor(() => {
+        expect(nodeOf(result.current.nodes, "parentless")?.model).toBe(OPUS);
+        expect(nodeOf(result.current.nodes, "child")?.model ?? null).toBe(
+          isNamed ? OPUS : null,
+        );
+      });
+      expect(result.current.nodes.map((node) => node.id)).toEqual(
+        isNamed ? ["parentless", "child"] : ["parentless"],
+      );
+      expect([...result.current.namedOnlyIds]).toEqual(receivers);
+      expect(result.current.hostIds).toEqual([HOST_A]);
+      expect(host.asked.flat()).toEqual(["parentless"]);
+      expect(other.asked.flat()).toEqual(receivers);
+    },
+  );
+});
+
+describe.each([
+  { beside: "no office", office: false },
+  { beside: "the office on screen", office: true },
+])("after a change to one chat of many, with $beside", ({ office }) => {
+  const SILENT = Array.from(
+    { length: 200 },
+    (_unused, index) => `silent-${String(index).padStart(3, "0")}`,
+  );
+
+  let restoreCanvas: (() => void) | null = null;
+  afterEach(() => {
+    cleanup();
+    restoreCanvas?.();
+    restoreCanvas = null;
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  /** The office floor over the graph's agents, painted once. */
+  function showOffice(held: CommGraphHeldFeed): void {
+    resetIntersectionObservers();
+    vi.stubGlobal("IntersectionObserver", ControllableIntersectionObserver);
+    const canvas = installCanvasRuntime();
+    restoreCanvas = canvas.restore;
+    function Office() {
+      const known = useCommGraphKnownAgents(useCommGraphAgents(), held, {
+        placedEvents: held.events,
+        readsModels: true,
+      });
+      return <OfficeFloor epicId={EPIC_ID} agents={known.nodes} />;
+    }
+    renderElement(<Office />, { wrapper });
+    setIntersecting(true);
+    canvas.step();
+  }
+
+  /**
+   * Puts `change` on chat `chatId` as a patch from the worker does, the same
+   * ids with one row replaced, and returns the ids of the rows read from then on.
+   */
+  function patchChat(
+    chatId: string,
+    change: Partial<ChatProjection>,
+  ): ReadonlySet<string> {
+    const read = new Set<string>();
+    const note = (key: string | symbol): void => {
+      if (typeof key === "string") read.add(key);
+    };
+    act(() => {
+      session.store.setState(({ chats }) => {
+        const next = new Proxy(
+          { ...chats.byId, [chatId]: { ...chats.byId[chatId], ...change } },
+          {
+            get: (rows, key, receiver) => {
+              note(key);
+              const value: unknown = Reflect.get(rows, key, receiver);
+              return value;
+            },
+            has: (rows, key) => {
+              note(key);
+              return Reflect.has(rows, key);
+            },
+            getOwnPropertyDescriptor: (rows, key) => {
+              note(key);
+              return Reflect.getOwnPropertyDescriptor(rows, key);
+            },
+          },
+        );
+        noteChangedRows(next, chats.byId, [chatId]);
+        return { chats: { allIds: chats.allIds, byId: next } };
+      });
+    });
+    return read;
+  }
+
+  /** The graph's agents over a bot, a thread, one named worker and 200 more. */
+  async function renderOverMany() {
+    await listRows([
+      { ...listedRow("bot", "claude", VIEWER, HOST_A), chatKind: "bot" },
+      { ...listedRow("thread", "claude", VIEWER, HOST_A), chatKind: "thread" },
+      worker("worker-named", HOST_A),
+      ...SILENT.map((chatId) => worker(chatId, HOST_B)),
+    ]);
+    const held = naming(["worker-named"]);
+    const rendered = renderHook(
+      () => {
+        const listed = useCommGraphAgents();
+        const known = useCommGraphKnownAgents(listed, held, {
+          placedEvents: held.events,
+          readsModels: true,
+        });
+        return { ...known, listed };
+      },
+      { wrapper },
+    );
+    expect(rendered.result.current.nodes.map((node) => node.id)).toEqual([
+      "bot",
+      "thread",
+      "worker-named",
+    ]);
+    if (office) showOffice(held);
+    return rendered;
+  }
+
+  it("reads that row alone for a worker no message names, and gives the same agents", async () => {
+    const { result } = await renderOverMany();
+    const { listed, nodes } = result.current;
+
+    const read = patchChat("silent-007", { title: "Renamed" });
+
+    expect([...read].filter((id) => id !== "silent-007")).toEqual([]);
+    expect(result.current.listed.chats).toBe(listed.chats);
+    expect(result.current.listed.hostIds).toBe(listed.hostIds);
+    expect(result.current.nodes).toBe(nodes);
+  });
+
+  it.each(["bot", "worker-named"])(
+    "renames %s without reading a worker no message names",
+    async (chatId) => {
+      const { result } = await renderOverMany();
+
+      const read = patchChat(chatId, { title: "Renamed" });
+
+      expect(nodeOf(result.current.nodes, chatId)?.name).toBe("Renamed");
+      expect(SILENT.filter((id) => read.has(id))).toEqual([]);
+    },
+  );
+
+  /** A task whose chats are all checked, and one with an unchecked chat. */
+  const CHECKS = [
+    { task: "checked", unchecked: false },
+    { task: "holding an unchecked chat", unchecked: true },
+  ];
+
+  /** The reads of the task's unchecked chats from then on. */
+  function countUncheckedReads(): () => number {
+    let reads = 0;
+    const uncheckedChatIds = new Proxy(
+      [
+        {
+          chatId: "silent-100",
+          ownerUserId: VIEWER,
+          reason: "no-evidence" as const,
+        },
+      ],
+      {
+        get: (entries, key, receiver) => {
+          reads += 1;
+          const value: unknown = Reflect.get(entries, key, receiver);
+          return value;
+        },
+      },
+    );
+    act(() => {
+      session.store.setState(({ chatMigration }) => ({
+        chatMigration: {
+          ...chatMigration,
+          result: {
+            authorityEpoch: "epoch-1",
+            generation: "generation-1",
+            seq: 1,
+            runId: 1,
+            quiet: false,
+            outcome: "done",
+            reason: null,
+            kindlessAreUpdating: false,
+            chatCreateReadiness: "ready",
+            uncheckedChatIds,
+            setAsideChatIds: [],
+            counts: { labelled: 0, unchecked: 1, setAside: 0, waiting: 0 },
+          },
+        },
+      }));
+    });
+    reads = 0;
+    return () => reads;
+  }
+
+  // The office asks of each bot whether it is settled, which reads the row of
+  // every unchecked chat.
+  it.each(office ? CHECKS.slice(0, 1) : CHECKS)(
+    "draws a worker no message names once it is a thread, and not once it is a worker again, in a task $task",
+    async ({ unchecked }) => {
+      const { result } = await renderOverMany();
+      const uncheckedReads = unchecked ? countUncheckedReads() : () => 0;
+      const listedIds = () => result.current.listed.chats.map(({ id }) => id);
+      const before = listedIds();
+      const otherSilent = (read: ReadonlySet<string>) =>
+        SILENT.filter((id) => id !== "silent-007" && read.has(id));
+
+      const promoted = patchChat("silent-007", { chatKind: "thread" });
+
+      expect(nodeOf(result.current.nodes, "silent-007")).toBeDefined();
+      const { allIds } = session.store.getState().chats;
+      expect(listedIds()).toEqual(
+        allIds.filter((id) => id === "silent-007" || before.includes(id)),
+      );
+      expect(otherSilent(promoted)).toEqual([]);
+
+      const demoted = patchChat("silent-007", { chatKind: "agent" });
+
+      expect(nodeOf(result.current.nodes, "silent-007")).toBeUndefined();
+      expect(listedIds()).toEqual(before);
+      expect(otherSilent(demoted)).toEqual([]);
+      expect(uncheckedReads()).toBe(0);
+    },
+  );
 });
