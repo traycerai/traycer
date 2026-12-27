@@ -70,6 +70,10 @@ export function activityReplyReads(read: () => void) {
   const readers = new Set<{ after: number }>();
   const facts = new Map<string, ActivityReply>();
   const arrivalIds = new WeakMap<TranscriptWindow["skeleton"], Set<string>>();
+  const watched = new Map<string, number>();
+  const pending = new Set<string>();
+  const continuations = new Map<number, string>();
+  const credited = new Set<string>();
   const asked = new Map<string, string>();
   const answered = new Map<string, string>();
   let index: TranscriptWindow["skeleton"] | null = null;
@@ -86,16 +90,22 @@ export function activityReplyReads(read: () => void) {
     });
   }
 
-  function watch(after: number): () => void {
+  function watch(after: number, targets: readonly string[]): () => void {
     const reader = { after };
     readers.add(reader);
+    for (const id of targets) watched.set(id, (watched.get(id) ?? 0) + 1);
     if (after < first) {
       first = after;
       cursor = after + 1;
     }
     schedule();
     return () => {
-      readers.delete(reader);
+      if (!readers.delete(reader)) return;
+      for (const id of targets) {
+        const count = watched.get(id);
+        if (count && count > 1) watched.set(id, count - 1);
+        else watched.delete(id);
+      }
       if (after === first) {
         first = Infinity;
         for (const item of readers) first = Math.min(first, item.after);
@@ -111,10 +121,12 @@ export function activityReplyReads(read: () => void) {
     if (connection !== epoch) {
       connection = epoch;
       asked.clear();
+      continuations.clear();
       index = null;
     }
     if (index !== window.skeleton) {
       index = window.skeleton;
+      credited.clear();
       cursor = first + 1;
     }
     cursor = Math.max(first + 1, cursor);
@@ -147,6 +159,7 @@ export function activityReplyReads(read: () => void) {
         )
           break;
         bytes += entry.byteLength;
+        continuations.delete(cursor);
         asked.set(entry.rowId, digest);
       } else {
         if (cursor > start) break;
@@ -174,10 +187,32 @@ export function activityReplyReads(read: () => void) {
       return;
     for (let i = at; i < end; i++) {
       const entry = window.skeleton[i];
-      if (entry && asked.get(entry.rowId) === entry.bodyDigest)
+      if (entry && asked.get(entry.rowId) === entry.bodyDigest) {
+        continuations.set(i, entry.rowId);
         asked.delete(entry.rowId);
+      }
     }
     cursor = Math.min(cursor, at);
+  }
+
+  // A held row is replanned before the idle search runs. Its new request
+  // owns the omitted portion too, even when the planner splits it again.
+  function claimContinuation(
+    window: TranscriptWindow,
+    range: OrdinalRange,
+  ): boolean {
+    if (!continuations.size) return false;
+    let claimed = false;
+    for (let i = range.fromOrdinal; i < range.toOrdinal; i++) {
+      const id = continuations.get(i);
+      if (id === undefined) continue;
+      continuations.delete(i);
+      const entry = window.skeleton[i];
+      if (entry?.rowId !== id || entry.outside?.kind !== "mixed") continue;
+      asked.set(id, entry.bodyDigest);
+      claimed = true;
+    }
+    return claimed;
   }
 
   function accept(
@@ -226,22 +261,34 @@ export function activityReplyReads(read: () => void) {
     let changed = false;
     for (const [id, credits] of replies) {
       const bodyDigest = answered.get(id);
-      if (
-        !bodyDigest ||
-        !credits.some(
-          (post) => post.answers !== undefined && arrivals.has(post.answers),
-        )
-      )
-        continue;
-      facts.set(id, { bodyDigest, credits });
-      changed = true;
+      if (!bodyDigest) continue;
+      for (const { answers, status } of credits) {
+        if (!answers || !arrivals.has(answers)) continue;
+        facts.set(id, { bodyDigest, credits });
+        const key = status + ":" + answers;
+        if (credited.has(key)) continue;
+        credited.add(key);
+        if (watched.has(answers)) changed = true;
+        else pending.add(answers);
+      }
     }
-    // Readers get a new lookup identity only for a relevant change. Only the
-    // search owns the table and a lookup still requires the row's digest.
-    return changed
-      ? { ...window, activityReplies: { get: (id) => facts.get(id) } }
+    return changed ? publish(window) : window;
+  }
+
+  function publish(window: TranscriptWindow): TranscriptWindow {
+    pending.clear();
+    return { ...window, activityReplies: { get: (id) => facts.get(id) } };
+  }
+
+  // A newly mounted line may already have its answer in the shared table.
+  function reveal(
+    window: TranscriptWindow,
+    targets: readonly string[],
+  ): TranscriptWindow {
+    return pending.size && targets.some((id) => pending.has(id))
+      ? publish(window)
       : window;
   }
 
-  return { watch, schedule, next, accept };
+  return { watch, reveal, schedule, next, claimContinuation, accept };
 }

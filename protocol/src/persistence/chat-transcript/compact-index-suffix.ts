@@ -161,6 +161,7 @@ function compactRow(
     entry.rowId !== a.messageId ||
     (a.at !== undefined && a.at !== entry.createdAt) ||
     !Number.isSafeInteger(delta) ||
+    newer + delta !== entry.createdAt ||
     !Number.isSafeInteger(entry.createdAt) ||
     Object.keys(entry).some((k) => !rowFields.has(k)) ||
     Object.keys(a).some((k) => !arrivalFields.has(k))

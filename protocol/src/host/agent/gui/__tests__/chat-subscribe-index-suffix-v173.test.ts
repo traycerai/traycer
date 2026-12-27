@@ -381,6 +381,12 @@ it("round trips every newest-first prefix with exact UTF-8 costs and full except
     },
     arrivalEntry("fractional", 3.5),
     arrivalEntry("whole", 3),
+    arrivalEntry("fractional-base", 0.5),
+    {
+      ...latest,
+      createdAt: 4503599627370497,
+      outside: { ...arrival, at: 4503599627370497 },
+    },
     {
       rowId: "system",
       role: "system",

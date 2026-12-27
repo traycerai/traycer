@@ -171,7 +171,7 @@ export function OutsideActivityView(props: {
     () => atPlace(props.line, node.place),
     [props.line, node.place],
   );
-  useActivityReplies(props.line?.replySearchAfter ?? null);
+  useActivityReplies(props.line);
   const { instanceId } = node;
   const filter =
     node.filter === "failed" && line?.complete && !line.failed

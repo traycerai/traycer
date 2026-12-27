@@ -47,7 +47,7 @@ function phoneCountOrder(count: string): string {
 
 function ActivityHeader({ item }: { readonly item: ActivityItem }): ReactNode {
   const { open, line } = item;
-  useActivityReplies(line.replySearchAfter);
+  useActivityReplies(line);
   const setOpen = useSetActivityGroupOpen();
   const Chevron = open ? ChevronDown : ChevronRight;
   return (

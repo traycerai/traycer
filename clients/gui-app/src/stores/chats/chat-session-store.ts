@@ -2951,7 +2951,10 @@ export interface ChatSessionState {
    * if it comes. A newest row the host called incomplete is asked for again too.
    */
   askAgainForMissingRows: () => void;
-  watchActivityReplies: (after: number) => () => void;
+  watchActivityReplies: (
+    after: number,
+    targets: readonly string[],
+  ) => () => void;
   /**
    * Asks for the next page of older rows of a Focused index ahead of the person,
    * while the loaded rows take less than `limitBytes`. It sends nothing while
@@ -9438,6 +9441,7 @@ function buildChatSessionStore(
       readonly connectionEpoch: number;
       readonly viewportRead: boolean;
       backgroundAnswer: boolean;
+      readonly answerSearchEnd: number | null;
       /**
        * Whether a running turn caused this read. Told when it is sent: the turn
        * can add rows, or end, while the answer is on its way.
@@ -11464,6 +11468,11 @@ function buildChatSessionStore(
         connectionEpoch,
         viewportRead,
         backgroundAnswer: request.backgroundAnswer === true,
+        answerSearchEnd:
+          request.backgroundAnswer ||
+          replyReads.claimContinuation(transcriptWindow, next)
+            ? next.toOrdinal
+            : null,
         followsRunningTurn:
           writingTurnId() !== null &&
           next.toOrdinal === transcriptTailEnd(transcriptWindow) &&
@@ -11545,6 +11554,7 @@ function buildChatSessionStore(
           seq: ++mintedRangeSeq,
           viewportRead: evictedViewportRead,
           backgroundAnswer: false,
+          answerSearchEnd: null,
           followsRunningTurn: evictedFollowTurn,
           sentAt: performance.now(),
           chargedTurnRounds: null,
@@ -11798,15 +11808,13 @@ function buildChatSessionStore(
     ): boolean => {
       // Promotion changes who needs the body, not the search that asked
       // for it. Keep its credits even when normal eviction drops the page.
-      if (!mark?.backgroundAnswer && !mark?.wait?.backgroundAnswer)
-        return false;
+      if (!mark || mark.answerSearchEnd === null) return false;
       const previous = get().transcriptWindow;
       const transcriptWindow = replyReads.accept(
         previous,
         current,
         options.chatId,
-        mark.wait?.range.toOrdinal ??
-          current.fromOrdinal + current.rowIds.length,
+        mark.answerSearchEnd,
       );
       if (transcriptWindow !== previous) set({ transcriptWindow });
       if (!mark.backgroundAnswer) return false;
@@ -19383,7 +19391,13 @@ function buildChatSessionStore(
         applyVisibleTranscriptRange(range);
       },
       askAgainForMissingRows,
-      watchActivityReplies: replyReads.watch,
+      watchActivityReplies: (after, targets) => {
+        const release = replyReads.watch(after, targets);
+        const previous = get().transcriptWindow;
+        const transcriptWindow = replyReads.reveal(previous, targets);
+        if (transcriptWindow !== previous) set({ transcriptWindow });
+        return release;
+      },
       readOlderFocusedRows,
       transcriptReadsSettled: true,
 
