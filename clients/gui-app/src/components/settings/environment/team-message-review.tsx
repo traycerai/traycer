@@ -139,6 +139,10 @@ function editedDraft(
   return { text, base: { revision: policy.revision, guide: policy.guide } };
 }
 
+function isEmptied(text: string): boolean {
+  return text.trim() === "";
+}
+
 type WriteIssue = "invalid" | "unavailable" | null;
 
 /**
@@ -183,7 +187,8 @@ type AdmittedAnswer = Exclude<
  * The state after a write's answer that kept standing. A saved change to the
  * instructions ends the draft. A `stale` instructions save shows the policy as
  * it stands and keeps the sent text to copy, never re-sent; a `stale` reset or
- * mode change keeps the draft.
+ * mode change keeps the draft, unless the reset saved an emptied field, which
+ * holds nothing to keep.
  */
 function afterAnswer(
   state: ReviewState,
@@ -204,7 +209,17 @@ function afterAnswer(
             draft: null,
             unsaved: change.guide,
           }
-        : { ...state, answered: answer.current, conflict: true };
+        : {
+            ...state,
+            answered: answer.current,
+            conflict: true,
+            draft:
+              change.kind === "reset_guide" &&
+              state.draft !== null &&
+              isEmptied(state.draft.text)
+                ? null
+                : state.draft,
+          };
     case "refused":
       return {
         ...state,
@@ -219,6 +234,11 @@ interface InstructionsView {
   readonly revision: string;
   readonly tooLong: boolean;
   readonly canSave: boolean;
+  /**
+   * The saved instructions an emptied field would remove, else `null`. The
+   * wire holds no empty instructions, so a save of these is a reset.
+   */
+  readonly removes: SavedInstructions | null;
 }
 
 function instructionsView(
@@ -232,7 +252,10 @@ function instructionsView(
       revision: policy.revision,
       tooLong: false,
       canSave: false,
+      removes: null,
     };
+  const removes =
+    policy.guide !== null && isEmptied(draft.text) ? draft.base : null;
   return {
     text: draft.text,
     revision: revisionFrom(policy, draft.base),
@@ -240,8 +263,10 @@ function instructionsView(
       utf8.encode(draft.text).byteLength >
       ENVIRONMENT_A2A_SCREENING_GUIDE_MAX_BYTES,
     canSave:
-      draft.text !== saved &&
-      environmentA2aScreeningGuideSchema.safeParse(draft.text).success,
+      removes !== null ||
+      (draft.text !== saved &&
+        environmentA2aScreeningGuideSchema.safeParse(draft.text).success),
+    removes,
   };
 }
 
@@ -324,7 +349,8 @@ function MessageReviewEditor(props: {
   );
   const teamName = useConfigurationName();
   const [state, setState] = useState<ReviewState>(INITIAL_REVIEW_STATE);
-  // The saved instructions the open Reset confirmation would remove.
+  // The saved instructions the open Reset confirmation would remove, asked for
+  // by Reset or by saving an emptied field.
   const [resetting, setResetting] = useState<SavedInstructions | null>(null);
   const policy = newerPolicy(props.read, state.answered);
   const view = instructionsView(policy, state.draft);
@@ -396,9 +422,10 @@ function MessageReviewEditor(props: {
               draft: editedDraft(policy, current.draft, text),
             }))
           }
-          onSave={() =>
-            send(view.revision, { kind: "guide", guide: view.text })
-          }
+          onSave={() => {
+            if (view.removes !== null) setResetting(view.removes);
+            else send(view.revision, { kind: "guide", guide: view.text });
+          }}
           onReset={() =>
             setResetting({ revision: policy.revision, guide: policy.guide })
           }
