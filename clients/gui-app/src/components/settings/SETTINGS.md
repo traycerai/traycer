@@ -1484,7 +1484,7 @@ else added leads back to the list. Why adding failed stands in the dialog, above
 its buttons, not in a notice.
 
 Needs approval (`skill-store/needs-approval.tsx`) has a row for each skill with
-waiting changes, the longest waiting first. A review opened from it steps
+waiting changes, the newest first. A review opened from it steps
 through the skills as the table showed them (`ReviewSelection.through`).
 Approve and Decline come with the first tick; an agent can go through what is
 ticked, or through all that is shown. Its tab says its name and how many wait,
