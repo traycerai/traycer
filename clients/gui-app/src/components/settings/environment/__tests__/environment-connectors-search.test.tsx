@@ -13,6 +13,7 @@ import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/
 import { SettingsPane } from "@/components/settings/__tests__/settings-pane-fixture";
 import { letLandingsEnd } from "@/components/settings/__tests__/settings-surface-fixture";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
+import { connectorServicesEnvironmentKey } from "@/hooks/environment/use-connector-services";
 import { connectorAnchor } from "@/stores/settings/connectors-page-store";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import {
@@ -402,4 +403,50 @@ it("finds Teams under Microsoft's name", async () => {
   );
 
   expect(listedConnectors()).toEqual({ rows: [], tiles: ["Teams"] });
+});
+
+it("offers a custom address only after Retry recovers the services list", async () => {
+  let failServices = true;
+  const harness = mountEnvPage({
+    servers: () => [],
+    hostServers: [],
+    revision: () => "1",
+    mcpServers: () => ({ servers: [] }),
+    services: () => {
+      if (failServices) throw new Error("services unavailable");
+      return {
+        connectors: [serviceWithWorkspace("linear", null, "disconnected")],
+      };
+    },
+  });
+  harness.queryClient.setQueryDefaults(
+    connectorServicesEnvironmentKey("env-a"),
+    { retryDelay: 0 },
+  );
+  render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+
+  const search = await screen.findByRole("searchbox", {
+    name: "Search connectors",
+  });
+  const retry = await screen.findByRole("button", { name: "Retry" });
+  fireEvent.change(search, {
+    target: { value: "https://missing.example/mcp" },
+  });
+
+  expect(screen.queryByText("No matches", { exact: true })).toBeNull();
+  expect(
+    screen.queryByRole("button", {
+      name: "Add “https://missing.example/mcp” as custom",
+    }),
+  ).toBeNull();
+
+  failServices = false;
+  await userEvent.click(retry);
+
+  expect(await screen.findByText("No matches", { exact: true })).toBeTruthy();
+  expect(
+    await screen.findByRole("button", {
+      name: "Add “https://missing.example/mcp” as custom",
+    }),
+  ).toBeTruthy();
 });
