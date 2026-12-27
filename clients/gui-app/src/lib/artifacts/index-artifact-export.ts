@@ -26,6 +26,12 @@ import {
 export const INDEX_EXPORT_METHOD = "epic.index.exportSelection";
 const BODY_METHOD = "artifact.subscribe";
 const BODY_MOVED = Symbol("bodyMoved");
+
+export class ArtifactExportReadDeferred extends Error {
+  constructor() {
+    super("The export was interrupted.");
+  }
+}
 type ExportFrame = EpicIndexExportSelectionServerFrameV10;
 type ExportEntry = Extract<ExportFrame, { kind: "entry" }>;
 type ExportBodyIdentity = Pick<ExportEntry, "artifactId" | "authorityEpoch">;
@@ -135,12 +141,9 @@ function openPlan(
       });
       session.onStatusChange((status) => {
         // Re-declaring a sent plan would capture a different publication.
-        if (
-          status === "closed" ||
-          (status === "reconnecting" && session.hasSentOpenRequest())
-        ) {
-          fail(interrupted());
-        }
+        if (status === "closed") fail(interrupted());
+        if (status === "reconnecting" && session.hasSentOpenRequest())
+          fail(new ArtifactExportReadDeferred());
       });
     },
     cancel: close,
@@ -210,9 +213,11 @@ function waitForBody(
   signal: AbortSignal,
 ): Promise<BodyRead> {
   const result = Promise.withResolvers<BodyRead>();
-  const onAbort = (): void => result.reject(interrupted());
+  const onAbort = (): void => result.reject(signal.reason);
   signal.addEventListener("abort", onAbort, { once: true });
   session.onStatusChange((status, reason) => {
+    if (status === "reconnecting" && session.hasSentOpenRequest())
+      result.reject(new ArtifactExportReadDeferred());
     if (status !== "closed") return;
     if (accessEnded(reason)) result.reject(interrupted());
     else result.resolve(null);
@@ -266,6 +271,11 @@ function waitForBody(
   });
 }
 
+type BeforeExportBody = (
+  artifactId: string,
+  signal: AbortSignal,
+) => Promise<void>;
+
 interface PlanProgress {
   readonly ids: Set<string>;
   readonly plannedIds: Set<string>;
@@ -280,7 +290,9 @@ async function consumeEntry({
   client,
   epicId,
   signal,
+  beforeBody,
 }: {
+  readonly beforeBody: BeforeExportBody | undefined;
   readonly progress: PlanProgress;
   readonly frame: Exclude<ExportFrame, { kind: "end" | "unavailable" }>;
   readonly client: ExportStreamClient;
@@ -297,6 +309,7 @@ async function consumeEntry({
     throw interrupted();
   }
   progress.plannedIds.add(frame.artifactId);
+  await beforeBody?.(frame.artifactId, signal);
   const markdown = await readBody(client, epicId, frame, signal);
   signal.throwIfAborted();
   if (markdown === null) progress.bodySkips += 1;
@@ -314,9 +327,11 @@ export async function readSingleIndexedArtifactExport(input: {
   readonly artifactId: string;
   readonly authorityEpoch: string;
   readonly title: string;
+  readonly beforeBody?: BeforeExportBody;
   readonly signal: AbortSignal;
 }): Promise<IndexedArtifactExport> {
   const { client, epicId, artifactId, authorityEpoch, title, signal } = input;
+  await input.beforeBody?.(artifactId, signal);
   const markdown = await readBody(
     client,
     epicId,
@@ -335,12 +350,18 @@ export async function readIndexedArtifactExport(args: {
   readonly client: ExportStreamClient;
   readonly request: EpicIndexExportSelectionOpenRequestV10;
   readonly authorityEpoch: string;
+  readonly beforeBody?: BeforeExportBody;
   readonly signal: AbortSignal;
 }): Promise<IndexedArtifactExport> {
-  const { client, request, authorityEpoch, signal } = args;
+  const { client, request, authorityEpoch, signal, beforeBody } = args;
   signal.throwIfAborted();
   const abort = new AbortController();
-  const cancel = (): void => abort.abort(interrupted());
+  const cancel = (): void =>
+    abort.abort(
+      signal.reason instanceof ArtifactExportReadDeferred
+        ? signal.reason
+        : interrupted(),
+    );
   signal.addEventListener("abort", cancel, { once: true });
   const progress: PlanProgress = {
     ids: new Set(),
@@ -357,9 +378,7 @@ export async function readIndexedArtifactExport(args: {
       const { done, value: frame } = await reader.read();
       abort.signal.throwIfAborted();
       if (done) throw interrupted();
-      if (frame.kind === "unavailable") {
-        throw new Error("The export plan is not available yet.");
-      }
+      if (frame.kind === "unavailable") throw new ArtifactExportReadDeferred();
       if (frame.kind === "end") {
         if (
           frame.entries !== progress.plannedIds.size ||
@@ -380,6 +399,7 @@ export async function readIndexedArtifactExport(args: {
         client,
         epicId: request.epicId,
         signal: abort.signal,
+        beforeBody,
       });
       plan.credit();
     }

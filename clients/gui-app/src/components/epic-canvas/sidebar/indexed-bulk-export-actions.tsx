@@ -1,4 +1,4 @@
-import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { useArtifactIndexDisplaySession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import type { ArtifactIndexSelectionState } from "@/stores/epics/artifact-index/artifact-index-selection";
 import { useState } from "react";
 import { Download } from "lucide-react";
@@ -15,99 +15,55 @@ import {
   useIndexArtifactExport,
   useIndexArtifactExportAvailable,
 } from "@/hooks/epic/use-index-artifact-export";
-import { useIndexExportEligibility } from "@/hooks/epic/use-index-export-eligibility";
 import type { ArtifactExportFormat } from "@/lib/artifacts/artifact-export";
 import { useEpicSnapshotMeta } from "@/lib/epic-selectors";
 import type { SidebarIndexTree } from "./artifact-index-selection-context";
-
-interface ExportMenuOpening {
-  readonly passId: string;
-  readonly selection: ArtifactIndexSelectionState["selection"];
-  readonly held: boolean;
-}
-
-function currentOpening(
-  opening: ExportMenuOpening | null,
-  selection: ExportMenuOpening["selection"],
-  active: boolean,
-  eligiblePass: string | null,
-): ExportMenuOpening | null {
-  if (opening === null || opening.selection !== selection) return null;
-  if (!active) return opening.held ? opening : { ...opening, held: true };
-  if (opening.held) {
-    return eligiblePass === null
-      ? opening
-      : { ...opening, passId: eligiblePass, held: false };
-  }
-  return opening.passId === eligiblePass ? opening : null;
-}
 
 export function IndexedBulkExportActions({
   index,
 }: {
   readonly index: SidebarIndexTree;
 }) {
-  const { session, sort, tree, state } = index;
+  const { session, state } = index;
+  const { selection } = state;
   const meta = useEpicSnapshotMeta();
-  const active = useArtifactIndexSession() === session;
+  const shown = useArtifactIndexDisplaySession() === session;
   const supported = useIndexArtifactExportAvailable(session);
-  const enabled = active && supported;
   const exporter = useIndexArtifactExport(session);
-  const eligibility = useIndexExportEligibility({
-    session,
-    selection: state,
-    sort,
-    layout: tree.servedLayout,
-    enabled,
-  });
   const placement = useColumnOverlayPlacement("row");
-  const [opening, setOpening] = useState<ExportMenuOpening | null>(null);
-  const canExport = eligibility.eligible && !exporter.isPending;
-  const menu = currentOpening(
-    opening,
-    state.selection,
-    active,
-    canExport ? eligibility.passId : null,
-  );
-  if (menu !== opening) setOpening(menu);
-  const menuIsCurrent = menu !== null && !menu.held;
+  const [opening, setOpening] = useState<
+    ArtifactIndexSelectionState["selection"] | null
+  >(null);
+  const canExport =
+    shown &&
+    supported &&
+    !exporter.isPending &&
+    (selection.positions.length > 0 || selection.include.length >= 2);
+  if (opening !== null && opening !== selection) setOpening(null);
+  const menuIsCurrent = opening === selection && canExport;
 
   const select = (format: ArtifactExportFormat): void => {
     if (!menuIsCurrent) return;
-    exporter.start(
-      {
-        request: {
-          epicId: session.epicId,
-          selection: {
-            kind: "selection",
-            selection: state.selection,
-            includeNested: false,
-          },
+    exporter.start({
+      request: {
+        epicId: session.epicId,
+        selection: {
+          kind: "selection",
+          selection: state.selection,
+          includeNested: false,
         },
-        format,
-        archive: true,
-        archiveTitle: meta?.epicLight?.title ?? "Traycer",
-        minimumPlanned: 2,
       },
-      eligibility.confirm,
-    );
+      format,
+      archive: true,
+      archiveTitle: meta?.epicLight?.title ?? "Traycer",
+      minimumPlanned: 2,
+    });
   };
 
   return (
     <DropdownMenu
-      open={menu !== null}
-      onOpenChange={(next) => {
-        if (next && !canExport) eligibility.renew();
-        setOpening(
-          next && canExport
-            ? {
-                passId: eligibility.passId,
-                selection: state.selection,
-                held: false,
-              }
-            : null,
-        );
-      }}
+      open={opening === selection}
+      onOpenChange={(next) => setOpening(next && canExport ? selection : null)}
     >
       <DropdownMenuTrigger asChild>
         <Button
@@ -116,8 +72,6 @@ export function IndexedBulkExportActions({
           size="icon-sm"
           aria-label="Export selected artifacts"
           aria-disabled={!canExport}
-          onPointerEnter={eligibility.renew}
-          onFocus={eligibility.renew}
         >
           {exporter.isPending ? (
             <AgentSpinningDots

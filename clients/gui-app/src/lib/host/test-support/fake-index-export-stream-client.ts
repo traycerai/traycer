@@ -198,6 +198,7 @@ export function createFakeIndexExportStreamClient(): FakeIndexExportStreamClient
   const opened: string[] = [];
   const support = new Map<string, StreamMethodSupport>([
     [EXPORT_METHOD, "supported"],
+    [BODY_METHOD, "supported"],
   ]);
   const versions = new Map<string, SchemaVersion | null>([
     [BODY_METHOD, BODY_VERSION],

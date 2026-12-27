@@ -1,0 +1,153 @@
+import {
+  composeRequestAbort,
+  untilAborted,
+} from "@traycer-clients/shared/auth/request-abort";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
+import { DEFAULT_TRANSPORT_RETRY_POLICY } from "@traycer-clients/shared/host-transport/retrying-messenger";
+import type {
+  HostRpcRegistry,
+  HostStreamRpcRegistry,
+} from "@traycer/protocol/host/registry";
+import { UNARY_RESPONSE_TIMEOUT_MS } from "@traycer/protocol/host-transport/remote/config";
+import {
+  getEpicSessionHandleHostId,
+  handleHostClients,
+  handleStreamClients,
+} from "@/lib/registries/epic-session-registry";
+import {
+  currentViewerGeneration,
+  subscribeViewerGeneration,
+} from "@/stores/auth/viewer-generation";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import { ArtifactExportReadDeferred } from "./index-artifact-export";
+
+interface ExportPeer {
+  readonly stream: IHostStreamClient<HostStreamRpcRegistry>;
+  readonly viewerIsCurrent: () => boolean;
+  readonly isCurrent: () => boolean;
+  readonly watch: (check: () => void) => () => void;
+}
+
+/** The serving task and viewer for the whole export, including the save picker. */
+export function captureArtifactExportPeer(
+  handle: OpenEpicStoreHandle,
+  requester: HostClient<HostRpcRegistry> | null,
+): ExportPeer | null {
+  if (requester === null) return null;
+  const host = getEpicSessionHandleHostId(handle);
+  const stream = handleStreamClients.get(handle);
+  const context = requester.getRequestContext();
+  if (host === null || stream === undefined || context === null) return null;
+  const viewer = currentViewerGeneration();
+  const viewerIsCurrent = () =>
+    viewer === currentViewerGeneration() &&
+    !context.isAborted &&
+    requester.getRequestContext() === context;
+  const isCurrent = () => {
+    const state = handle.store.getState();
+    return (
+      viewerIsCurrent() &&
+      (host !== POOL_HOST_ID || context.cloudAuthorized) &&
+      requester.getActiveHostId() === host &&
+      (!handleHostClients.has(handle) ||
+        handleHostClients.get(handle) === requester) &&
+      getEpicSessionHandleHostId(handle) === host &&
+      handleStreamClients.get(handle) === stream &&
+      !stream.isClosed() &&
+      !state.writeSessionEnded &&
+      !state.accessLost &&
+      state.epicDeleted === null
+    );
+  };
+  const watch = (check: () => void) => {
+    const release = [
+      requester.onChange(check),
+      requester.onCloudVerdictChanged(check),
+      handle.store.subscribe(check),
+      stream.onClosed(check),
+      subscribeViewerGeneration(check),
+    ];
+    context.abortSignal.addEventListener("abort", check);
+    return () => {
+      context.abortSignal.removeEventListener("abort", check);
+      for (const stop of release) stop();
+    };
+  };
+  return { stream, viewerIsCurrent, isCurrent, watch };
+}
+
+/** A retry re-reads the plan, never joining bodies from before and after a reconnect. */
+export async function readArtifactExportWithRetry<T>(
+  lifetime: AbortSignal,
+  read: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const budget = composeRequestAbort(lifetime, UNARY_RESPONSE_TIMEOUT_MS);
+  try {
+    for (;;) {
+      budget.signal.throwIfAborted();
+      try {
+        return await untilAborted(read(budget.signal), budget.signal);
+      } catch (error) {
+        if (!(error instanceof ArtifactExportReadDeferred)) throw error;
+      }
+      const { initialDelayMs, sleep } = DEFAULT_TRANSPORT_RETRY_POLICY;
+      await untilAborted(sleep(initialDelayMs), budget.signal);
+    }
+  } catch (error) {
+    lifetime.throwIfAborted();
+    throw error;
+  } finally {
+    budget.clear();
+  }
+}
+
+export async function waitForArtifactExportEdits(
+  handle: OpenEpicStoreHandle,
+  artifactId: string,
+  signal: AbortSignal,
+): Promise<void> {
+  const readDelivery = () => handle.readBodyDelivery?.(artifactId);
+  const pending = () => {
+    const delivery = readDelivery();
+    return delivery?.owed === true || delivery?.inFlight === true;
+  };
+  if (!pending()) return;
+  const ready = Promise.withResolvers<void>();
+  const check = () => {
+    if (!pending()) ready.resolve();
+  };
+  const stop = handle.observeBodyDelivery?.(check);
+  try {
+    check();
+    await untilAborted(ready.promise, signal);
+  } finally {
+    stop?.();
+  }
+}
+
+/** A read attempt owns one uninterrupted set of answers. The export can ask again. */
+export async function readWhileArtifactExportReady<T>(
+  signal: AbortSignal,
+  watch: (check: () => void) => () => void,
+  ready: () => boolean,
+  read: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const attempt = new AbortController();
+  const cancel = () => attempt.abort(signal.reason);
+  const defer = () => {
+    if (!ready()) attempt.abort(new ArtifactExportReadDeferred());
+  };
+  const stop = watch(defer);
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    signal.throwIfAborted();
+    defer();
+    attempt.signal.throwIfAborted();
+    return await untilAborted(read(attempt.signal), attempt.signal);
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    stop();
+  }
+}

@@ -3,15 +3,22 @@
  * task runtime, as the task's lanes move underneath it: while its archive is
  * still being built, and pressed afresh between two authorities.
  */
-import { STATE_STREAM_VERSION_UNAVAILABLE } from "@traycer/protocol/host-transport/remote/stream-codec";
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import * as Y from "yjs";
 import { useEpicExportArtifacts } from "@/hooks/epic/use-epic-export-artifacts-mutation";
-import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { HostRpcRegistry } from "@traycer/protocol/host/registry";
+import type { EpicArtifactRecord } from "@traycer/protocol/host/epic/state-subscribe";
+import { createFakeEpicIndexQuestions } from "@/lib/host/test-support/fake-epic-index-questions";
+import { stampIndexExportStream } from "@/lib/host/test-support/fake-index-export-stream-client";
+import {
+  EpicSessionContext,
+  EpicSessionHostClientContext,
+} from "@/lib/registries/epic-session-registry";
 import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-lane-unaries";
 import {
   createLaneSessionDriver,
@@ -33,15 +40,6 @@ const exporting = vi.hoisted(() => ({
   browserPicker: false,
 }));
 
-// The lane driver serves no artifact body, so the export is handed one.
-vi.mock("@/lib/epic-replica-reads", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/epic-replica-reads")>()),
-  holdArtifactBody: () =>
-    Promise.resolve({
-      fragment: new Y.Doc().getXmlFragment("body"),
-      release: () => undefined,
-    }),
-}));
 vi.mock("@/lib/artifacts/artifact-export", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/artifacts/artifact-export")>()),
   createArtifactExport: exporting.create,
@@ -81,6 +79,8 @@ let opened: OpenedStoreForTest | null = null;
 interface ServedList {
   readonly lanes: LaneSessionDriver;
   readonly handle: OpenedStoreForTest;
+  readonly queries: QueryClient;
+  readonly hostClient: HostClient<HostRpcRegistry>;
 }
 
 /** A task serving its whole list, one row long, under its first authority. */
@@ -97,9 +97,13 @@ async function serveList(): Promise<ServedList> {
   });
   opened = handle;
   await handle.flush();
+  lanes.stateCallbacks().onNegotiatedMajor?.(1);
   lanes.serve(laneTask({ artifactRecords: [ROW] }));
   await handle.flush();
-  return { lanes, handle };
+  const queries = new QueryClient();
+  const { hostClient } = createFakeEpicIndexQuestions(queries);
+  stampIndexExportStream(handle, mockLocalHostEntry.hostId);
+  return { lanes, handle, queries, hostClient };
 }
 
 /** The records lane answers from another authority, with another row. */
@@ -141,7 +145,7 @@ async function nameNextAuthority(task: ServedList): Promise<void> {
 
 /** Exports `row` and stops inside the archive builder. */
 function beginExport(
-  { handle }: ServedList,
+  { handle, queries, hostClient }: ServedList,
   row: { readonly id: string; readonly title: string },
   includeNested: boolean,
 ) {
@@ -154,13 +158,14 @@ function beginExport(
     building.resolve();
     return archive.promise;
   });
-  const queries = new QueryClient();
   const { result } = renderHook(() => useEpicExportArtifacts(), {
     wrapper: (props: { readonly children: ReactNode }) => (
       <QueryClientProvider client={queries}>
-        <EpicSessionContext.Provider value={handle}>
-          {props.children}
-        </EpicSessionContext.Provider>
+        <EpicSessionHostClientContext.Provider value={hostClient}>
+          <EpicSessionContext.Provider value={handle}>
+            {props.children}
+          </EpicSessionContext.Provider>
+        </EpicSessionHostClientContext.Provider>
       </QueryClientProvider>
     ),
   });
@@ -192,13 +197,35 @@ function beginExport(
   };
 }
 
-async function pressExport(
+async function answerExportList(
   task: ServedList,
-  row: { readonly id: string; readonly title: string },
-  includeNested: boolean,
-) {
-  const pending = beginExport(task, row, includeNested);
-  // A refused press never reaches the builder.
+  records: readonly EpicArtifactRecord[],
+): Promise<void> {
+  await act(async () => {
+    const replacement = task.lanes.stateCallbacks();
+    replacement.onNegotiatedMajor?.(1);
+    replacement.onConnectionStatus("open", null, null, null);
+    replacement.onSnapshot(
+      laneStateSnapshot({
+        authorityEpoch: "epoch-1",
+        basis: "cold",
+        position: 1,
+        title: "Lane task",
+        artifactRecords: records,
+        deletedArtifacts: [],
+        commentThreads: [],
+      }),
+    );
+    await task.handle.flush();
+  });
+}
+
+async function pressExport(task: ServedList, row: EpicArtifactRecord) {
+  const retainedStream = task.lanes.stateCallbacks();
+  const pending = beginExport(task, row, false);
+  await act(() => task.handle.flush());
+  expect(task.lanes.stateCallbacks()).not.toBe(retainedStream);
+  await answerExportList(task, [row]);
   await act(() => pending.buildingOrOutcome);
   return pending.release;
 }
@@ -220,7 +247,7 @@ afterEach(() => {
 describe("an export whose archive is built after its task's lanes moved", () => {
   it("saves it across a status hold under the same authority", async () => {
     const task = await serveList();
-    const release = await pressExport(task, ROW, false);
+    const release = await pressExport(task, ROW);
     await act(async () => {
       task.lanes
         .statusCallbacks()
@@ -235,7 +262,7 @@ describe("an export whose archive is built after its task's lanes moved", () => 
 
   it("saves nothing once another authority's list has replaced the one it read", async () => {
     const task = await serveList();
-    const release = await pressExport(task, ROW, false);
+    const release = await pressExport(task, ROW);
     const { store } = task.handle;
     const loaded: boolean[] = [];
     const stop = store.subscribe((state) => {
@@ -258,49 +285,7 @@ describe("an export whose archive is built after its task's lanes moved", () => 
   });
 });
 
-describe("an export pressed while its task moves to another authority", () => {
-  it("holds only the old list when the new one has arrived and the task has not named it", async () => {
-    const task = await serveList();
-    await listNextAuthority(task);
-    const { artifacts } = task.handle.store.getState();
-    expect(artifacts.allIds).toEqual([ROW.id]);
-
-    const release = await pressExport(task, ROW, false);
-
-    expect(await release()).toBe("success");
-    expect(exporting.create).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        artifacts: [expect.objectContaining({ id: ROW.id, title: ROW.title })],
-      }),
-    );
-    expect(exporting.save).toHaveBeenCalledTimes(1);
-  });
-
-  it("saves only the new list once the task has named the new authority and drawn it", async () => {
-    const task = await serveList();
-    await nameNextAuthority(task);
-    await listNextAuthority(task);
-    const state = task.handle.store.getState();
-    expect(state.artifacts.allIds).toEqual([NEXT_ROW.id]);
-    expect(state.snapshotLoaded).toBe(true);
-    expect(state.artifactRecordMode).toBeNull();
-    expect(state.artifactRecordDisplayMode?.authorityEpoch).toBe("epoch-1");
-
-    const release = await pressExport(task, NEXT_ROW, false);
-
-    expect(await release()).toBe("success");
-    expect(exporting.create).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        artifacts: [
-          expect.objectContaining({ id: NEXT_ROW.id, title: NEXT_ROW.title }),
-        ],
-      }),
-    );
-    expect(exporting.save).toHaveBeenCalledTimes(1);
-  });
-});
-
-it("does not enumerate a nested export from a held whole list", async () => {
+it("ends an export of held rows if another task authority takes over before their fresh read", async () => {
   const task = await serveList();
   await act(async () => {
     task.lanes
@@ -308,10 +293,12 @@ it("does not enumerate a nested export from a held whole list", async () => {
       .onConnectionStatus("reconnecting", null, null, "held");
     await task.handle.flush();
   });
-  expect(task.handle.store.getState().artifactRecordMode).toBeNull();
-  const release = await pressExport(task, ROW, true);
+  const pending = beginExport(task, ROW, true);
+  await act(() => task.handle.flush());
+  await nameNextAuthority(task);
+  await listNextAuthority(task);
 
-  expect(await release()).toBe("The export was interrupted.");
+  expect(await pending.release()).toBe("The export was interrupted.");
   expect(exporting.create).not.toHaveBeenCalled();
   expect(exporting.save).not.toHaveBeenCalled();
 });
@@ -350,23 +337,7 @@ it("enumerates nested documents after a fresh list replaces resumed rows", async
   expect(task.lanes.stateCallbacks()).not.toBe(retainedStream);
 
   const child = { ...NEXT_ROW, parentId: ROW.id };
-  await act(async () => {
-    const replacement = task.lanes.stateCallbacks();
-    replacement.onNegotiatedMajor?.(1);
-    replacement.onConnectionStatus("open", null, null, null);
-    replacement.onSnapshot(
-      laneStateSnapshot({
-        authorityEpoch: "epoch-1",
-        basis: "cold",
-        position: 1,
-        title: "Lane task",
-        artifactRecords: [ROW, child],
-        deletedArtifacts: [],
-        commentThreads: [],
-      }),
-    );
-    await task.handle.flush();
-  });
+  await answerExportList(task, [ROW, child]);
   await act(() => pending.buildingOrOutcome);
   expect(await pending.release()).toBe("success");
   expect(exporting.create).toHaveBeenCalledExactlyOnceWith(
@@ -378,56 +349,6 @@ it("enumerates nested documents after a fresh list replaces resumed rows", async
     }),
   );
 });
-
-const LIST_REFUSAL = {
-  kind: "fatalError",
-  signInVerdict: null,
-  details: {
-    code: STATE_STREAM_VERSION_UNAVAILABLE,
-    reason: "The line is not available",
-    retryable: false,
-    incompatibleMethods: null,
-    upgradeGuidance: null,
-  },
-} as const;
-
-it.each(["before the request", "during the read", "on reconnect"] as const)(
-  "saves nothing when membership fails %s",
-  async (order) => {
-    const task = await serveResumedList();
-    const retainedStream = task.lanes.stateCallbacks();
-    const start = Promise.withResolvers<void>();
-    const called = Promise.withResolvers<void>();
-    if (order === "before the request") {
-      const refresh = task.handle.store.getState().refreshArtifactMembership;
-      task.handle.store.setState({
-        refreshArtifactMembership: async () => {
-          called.resolve();
-          await start.promise;
-          return refresh();
-        },
-      });
-    }
-    const pending = beginExport(task, ROW, true);
-    if (order === "before the request") await called.promise;
-    await act(() => task.handle.flush());
-    const latest = task.lanes.stateCallbacks();
-    expect(latest === retainedStream).toBe(order === "before the request");
-    await act(async () => {
-      if (order === "on reconnect") {
-        latest.onConnectionStatus("reconnecting", null, null, null);
-      } else {
-        latest.onConnectionStatus("closed", LIST_REFUSAL, null, null);
-      }
-      await task.handle.flush();
-      start.resolve();
-    });
-
-    expect(await pending.release()).toBe("The export was interrupted.");
-    expect(exporting.create).not.toHaveBeenCalled();
-    expect(exporting.save).not.toHaveBeenCalled();
-  },
-);
 
 it("writes nothing when the task changes authority while the browser picker is open", async () => {
   const task = await serveList();
@@ -449,7 +370,7 @@ it("writes nothing when the task changes authority while the browser picker is o
     openedPicker.resolve();
     return picked.promise;
   });
-  const release = await pressExport(task, ROW, false);
+  const release = await pressExport(task, ROW);
   const outcome = release();
   await openedPicker.promise;
   await nameNextAuthority(task);

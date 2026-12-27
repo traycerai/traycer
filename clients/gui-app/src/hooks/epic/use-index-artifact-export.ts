@@ -1,7 +1,7 @@
 import { useMutation } from "@tanstack/react-query";
 import { useRef } from "react";
+import { useStore } from "zustand";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
 import type { IFileSaveHost } from "@traycer-clients/shared/platform/runner-host";
 import {
@@ -22,6 +22,7 @@ import {
 } from "@/lib/artifacts/artifact-export";
 import {
   INDEX_EXPORT_METHOD,
+  ArtifactExportReadDeferred,
   readIndexedArtifactExport,
   readSingleIndexedArtifactExport,
   supportsCurrentExportBody,
@@ -36,26 +37,21 @@ import {
   useStreamMethodSupportFor,
 } from "@/lib/host/stream-runtime-context";
 import { epicMutationKeys } from "@/lib/query-keys";
+import { handleStreamClients } from "@/lib/registries/epic-session-registry";
 import {
-  getEpicSessionHandleHostId,
-  handleHostClients,
-  handleStreamClients,
-} from "@/lib/registries/epic-session-registry";
+  captureArtifactExportPeer,
+  readArtifactExportWithRetry,
+  waitForArtifactExportEdits,
+  readWhileArtifactExportReady,
+} from "@/lib/artifacts/fresh-artifact-export";
 import { displayTitle } from "@/lib/display-title";
-import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
 import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 import { toastFromRunnerError } from "@/lib/runner-error-toast";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
-import {
-  currentViewerGeneration,
-  subscribeViewerGeneration,
-} from "@/stores/auth/viewer-generation";
+
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
-import {
-  epicIndexConfirmationOf,
-  useEpicIndexConfirmation,
-} from "./use-epic-index-question";
+
 import { useEpicSessionHostClient } from "./use-epic-session-host-client";
 
 const BODY_METHOD = "artifact.subscribe";
@@ -81,6 +77,8 @@ interface SingleExportInput extends ExportOutput {
 interface ExportAuthority {
   readonly stream: ExportClient;
   readonly authorityEpoch: string;
+  readonly ready: () => boolean;
+  readonly watchReadiness: (check: () => void) => () => void;
   readonly viewerIsCurrent: () => boolean;
   readonly isCurrent: () => boolean;
   readonly watch: (abort: AbortController) => () => void;
@@ -91,55 +89,39 @@ function captureAuthority(
   session: ArtifactIndexSession,
   requester: HostClient<HostRpcRegistry> | null,
 ): ExportAuthority | null {
-  if (requester === null) return null;
-  const host = getEpicSessionHandleHostId(handle);
-  const stream = handleStreamClients.get(handle);
-  const context = requester.getRequestContext();
-  const confirmation = epicIndexConfirmationOf(session);
+  const peer = captureArtifactExportPeer(handle, requester);
   const { authorityEpoch } = session.store.getState();
-  if (
-    host === null ||
-    stream === undefined ||
-    context === null ||
-    confirmation === null ||
-    authorityEpoch === null
-  )
-    return null;
-
-  const viewer = currentViewerGeneration();
-  const viewerIsCurrent = (): boolean =>
-    currentViewerGeneration() === viewer &&
-    !context.isAborted &&
-    requester.getRequestContext() === context;
-  const isCurrent = (): boolean =>
-    viewerIsCurrent() &&
-    (host !== POOL_HOST_ID || context.cloudAuthorized) &&
-    requester.getActiveHostId() === host &&
-    (!handleHostClients.has(handle) ||
-      handleHostClients.get(handle) === requester) &&
-    getEpicSessionHandleHostId(handle) === host &&
-    handleStreamClients.get(handle) === stream &&
-    !stream.isClosed() &&
-    epicIndexConfirmationOf(session) === confirmation;
+  if (peer === null || authorityEpoch === null) return null;
+  const isCurrent = () => {
+    const state = session.store.getState();
+    return (
+      peer.isCurrent() &&
+      (state.authorityEpoch === null || state.authorityEpoch === authorityEpoch)
+    );
+  };
+  const ready = () => {
+    const state = session.store.getState();
+    return state.indexConfirmed && state.authorityEpoch === authorityEpoch;
+  };
   const watch = (abort: AbortController): (() => void) => {
-    const check = (): void => {
+    const check = () => {
       if (!isCurrent()) abort.abort(new Error("The export was interrupted."));
     };
-    const release = [
-      requester.onChange(check),
-      requester.onCloudVerdictChanged(check),
-      session.store.subscribe(check),
-      stream.onClosed(check),
-      subscribeViewerGeneration(check),
-    ];
-    context.abortSignal.addEventListener("abort", check);
+    const release = [peer.watch(check), session.store.subscribe(check)];
     check();
     return () => {
-      context.abortSignal.removeEventListener("abort", check);
       for (const stop of release) stop();
     };
   };
-  return { stream, authorityEpoch, viewerIsCurrent, isCurrent, watch };
+  return {
+    stream: peer.stream,
+    authorityEpoch,
+    ready,
+    watchReadiness: session.store.subscribe,
+    viewerIsCurrent: peer.viewerIsCurrent,
+    isCurrent,
+    watch,
+  };
 }
 
 function planSupported(stream: ExportClient): boolean {
@@ -158,10 +140,18 @@ export function useIndexArtifactExportAvailability(
 } {
   const stream = handleStreamClients.get(useOpenEpicHandle()) ?? null;
   const support = useStreamMethodSupportFor(stream, INDEX_EXPORT_METHOD);
+  const bodySupport = useStreamMethodSupportFor(stream, BODY_METHOD);
   const version = useStreamMethodSchemaVersionFor(stream, BODY_METHOD);
-  const confirmation = useEpicIndexConfirmation(session);
-  const body = confirmation !== null && supportsCurrentExportBody(version);
-  return { body, plan: body && support === "supported" };
+  const hasEpoch = useStore(
+    session.store,
+    (state) => state.authorityEpoch !== null,
+  );
+  const body =
+    hasEpoch &&
+    stream !== null &&
+    bodySupport !== "unsupported" &&
+    (version === null || supportsCurrentExportBody(version));
+  return { body, plan: body && support !== "unsupported" };
 }
 
 export function useIndexArtifactExportAvailable(
@@ -173,36 +163,54 @@ export function useIndexArtifactExportAvailable(
 interface IndexExportMutation {
   readonly input: IndexExportInput | SingleExportInput;
   readonly authority: ExportAuthority;
-  readonly confirm: (() => Promise<boolean>) | undefined;
 }
 
 async function exportWithAuthority(
-  { input, authority, confirm }: IndexExportMutation,
+  { input, authority }: IndexExportMutation,
   fileSave: IFileSaveHost | null,
+  handle: OpenEpicStoreHandle,
 ) {
   const abort = new AbortController();
   const stop = authority.watch(abort);
   try {
-    if (confirm !== undefined && !(await confirm())) return null;
-    abort.signal.throwIfAborted();
-    const options = {
-      client: authority.stream,
-      authorityEpoch: authority.authorityEpoch,
-      signal: abort.signal,
-    };
-    if ("request" in input && !planSupported(authority.stream)) return null;
     const { artifacts, planned, read, skipped } =
-      "request" in input
-        ? await readIndexedArtifactExport({
-            ...options,
-            request: input.request,
-          })
-        : await readSingleIndexedArtifactExport({
-            ...options,
-            epicId: input.epicId,
-            artifactId: input.artifactId,
-            title: input.title,
-          });
+      await readArtifactExportWithRetry(abort.signal, (signal) =>
+        readWhileArtifactExportReady(
+          signal,
+          authority.watchReadiness,
+          authority.ready,
+          async (signal) => {
+            const { stream, authorityEpoch } = authority;
+            if (stream.getMethodSupport(BODY_METHOD) === "unsupported")
+              throw new Error("The export is unavailable.");
+            if (stream.getMethodSchemaVersion(BODY_METHOD) === null)
+              throw new ArtifactExportReadDeferred();
+            const options = {
+              client: stream,
+              authorityEpoch,
+              signal,
+              beforeBody: (id: string, bodySignal: AbortSignal) =>
+                waitForArtifactExportEdits(handle, id, bodySignal),
+            };
+            if ("request" in input) {
+              if (stream.getMethodSupport(INDEX_EXPORT_METHOD) === "unknown")
+                throw new ArtifactExportReadDeferred();
+              if (!planSupported(stream))
+                throw new Error("The export is unavailable.");
+              return readIndexedArtifactExport({
+                ...options,
+                request: input.request,
+              });
+            }
+            return readSingleIndexedArtifactExport({
+              ...options,
+              epicId: input.epicId,
+              artifactId: input.artifactId,
+              title: input.title,
+            });
+          },
+        ),
+      );
     abort.signal.throwIfAborted();
     if (!authority.isCurrent()) throw new Error("The export was interrupted.");
     if ("request" in input && input.minimumPlanned === 2 && planned < 2) {
@@ -250,14 +258,9 @@ export function useIndexArtifactExport(session: ArtifactIndexSession) {
   const mutation = useMutation({
     mutationKey: epicMutationKeys.exportArtifacts(),
     mutationFn: (request: IndexExportMutation) =>
-      exportWithAuthority(request, fileSave),
+      exportWithAuthority(request, fileSave, handle),
     onSuccess: (result, { input, authority }) => {
-      if (
-        result === null ||
-        result.saved === null ||
-        !authority.viewerIsCurrent()
-      )
-        return;
+      if (result.saved === null || !authority.viewerIsCurrent()) return;
       const { saved, written, skipped } = result;
       Analytics.getInstance().track(AnalyticsEvent.ArtifactExported, {
         format: input.format,
@@ -284,155 +287,74 @@ export function useIndexArtifactExport(session: ArtifactIndexSession) {
     },
   });
 
-  function start(
-    input: IndexExportInput,
-    confirm: (() => Promise<boolean>) | undefined,
-  ): void {
-    if (running.current) return;
-    if (input.request.epicId !== session.epicId) return;
+  function start(input: IndexExportInput): void {
+    if (running.current || input.request.epicId !== session.epicId) return;
     const request = epicIndexExportSelectionOpenRequestSchemaV10.safeParse(
       input.request,
     );
     const authority = captureAuthority(handle, session, requester);
     if (!request.success || authority === null || !authority.isCurrent()) {
-      toast.error("The export is unavailable.");
+      toast.error("Failed to export artifacts");
       return;
     }
-    if (!planSupported(authority.stream)) return;
-    run(
-      { input: { ...input, request: request.data }, authority, confirm },
-      null,
-    );
+    run({ input: { ...input, request: request.data }, authority });
   }
 
-  function startSingle(artifactId: string, format: ArtifactExportFormat): void {
-    if (running.current) return;
-    const authority = captureAuthority(handle, session, requester);
-    if (authority === null || !authority.isCurrent()) return;
-    if (
-      !supportsCurrentExportBody(
-        authority.stream.getMethodSchemaVersion(BODY_METHOD),
-      )
-    )
-      return;
-    const pinned = captureRowExport(authority, session, artifactId);
-    if (pinned === null) return;
-    run(
-      {
-        input: {
-          epicId: session.epicId,
-          artifactId,
-          title: pinned.title,
-          format,
-          archive: false,
-          archiveTitle: null,
-        },
-        authority: pinned.authority,
-        confirm: undefined,
-      },
-      pinned.release,
-    );
-  }
-
-  /** The row and what is nested under it, as one ZIP named after the row. */
-  function startNested(artifactId: string, format: ArtifactExportFormat): void {
-    if (running.current) return;
-    const authority = captureAuthority(handle, session, requester);
-    if (authority !== null && !planSupported(authority.stream)) return;
-    const root =
-      authority?.isCurrent() === true
-        ? captureRowExport(authority, session, artifactId)
-        : null;
-    if (root === null) {
-      toast.error("The export is unavailable.");
-      return;
-    }
-    run(
-      {
-        input: {
-          request: {
-            epicId: session.epicId,
-            selection: {
-              kind: "selection",
-              selection: { positions: [], include: [artifactId], exclude: [] },
-              includeNested: true,
-            },
-          },
-          format,
-          archive: true,
-          archiveTitle: root.title,
-          minimumPlanned: 1,
-        },
-        authority: root.authority,
-        confirm: undefined,
-      },
-      root.release,
-    );
-  }
-
-  function run(
-    request: IndexExportMutation,
-    release: (() => void) | null,
+  function startSingle(
+    artifactId: string,
+    format: ArtifactExportFormat,
+    title: string,
   ): void {
+    if (running.current) return;
+    const authority = captureAuthority(handle, session, requester);
+    if (authority === null || !authority.isCurrent()) {
+      toast.error("Failed to export artifacts");
+      return;
+    }
+    const row = readArtifactPin(session, artifactId, "row");
+    const exportTitle =
+      row.state === "live"
+        ? displayTitle(row.row.artifact.title, row.row.artifact.kind)
+        : title;
+    run({
+      input: {
+        epicId: session.epicId,
+        artifactId,
+        title: exportTitle,
+        format,
+        archive: false,
+        archiveTitle: null,
+      },
+      authority,
+    });
+  }
+
+  function startNested(artifactId: string, format: ArtifactExportFormat): void {
+    start({
+      request: {
+        epicId: session.epicId,
+        selection: {
+          kind: "selection",
+          selection: { positions: [], include: [artifactId], exclude: [] },
+          includeNested: true,
+        },
+      },
+      format,
+      archive: true,
+      archiveTitle: null,
+      minimumPlanned: 1,
+    });
+  }
+
+  function run(request: IndexExportMutation): void {
     running.current = true;
     void mutation
       .mutateAsync(request)
       .catch(() => undefined)
       .finally(() => {
-        release?.();
         running.current = false;
       });
   }
 
   return { start, startSingle, startNested, isPending: mutation.isPending };
-}
-
-/**
- * The row a press exports, by the index's confirmed answer: its name, and an
- * authority that ends once that row is gone or its kind or creation time
- * changes. It says nothing about the rows nested under it.
- */
-function captureRowExport(
-  authority: ExportAuthority,
-  session: ArtifactIndexSession,
-  artifactId: string,
-): {
-  readonly title: string;
-  readonly authority: ExportAuthority;
-  readonly release: () => void;
-} | null {
-  const read = () => readArtifactPin(session, artifactId, "row");
-  const pinned = read();
-  if (pinned.state !== "live" || !session.pinAnswerConfirmed(artifactId))
-    return null;
-  const { artifact } = pinned.row;
-  if (!isMarkdownArtifactKind(artifact.kind)) return null;
-  const release = session.acquirePin(artifactId, "row");
-  const isCurrent = (): boolean => {
-    const current = read();
-    return (
-      authority.isCurrent() &&
-      session.pinAnswerConfirmed(artifactId) &&
-      current.state === "live" &&
-      current.row.artifact.kind === artifact.kind &&
-      current.row.artifact.createdAt === artifact.createdAt
-    );
-  };
-  const watch = (abort: AbortController): (() => void) => {
-    const stopAuthority = authority.watch(abort);
-    const checkPin = () => {
-      if (!isCurrent()) abort.abort(new Error("The export was interrupted."));
-    };
-    const stopPin = session.store.subscribe(checkPin);
-    checkPin();
-    return () => {
-      stopPin();
-      stopAuthority();
-    };
-  };
-  return {
-    title: displayTitle(artifact.title, artifact.kind),
-    authority: { ...authority, isCurrent, watch },
-    release,
-  };
 }

@@ -2,7 +2,7 @@ import { Download } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
-import { useEpicExportArtifacts } from "@/hooks/epic/use-epic-export-artifacts-mutation";
+import { useEpicRecoveryExportArtifacts } from "@/hooks/epic/use-epic-export-artifacts-mutation";
 import {
   useEpicArtifactRecords,
   useEpicDurabilityPauseReason,
@@ -84,7 +84,7 @@ interface PausedExport {
 }
 
 function usePausedExport(): PausedExport {
-  const exportArtifacts = useEpicExportArtifacts();
+  const exportArtifacts = useEpicRecoveryExportArtifacts();
   const records = useEpicArtifactRecords();
   const meta = useEpicSnapshotMeta();
   // Recovery document archives require Markdown bodies.
