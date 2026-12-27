@@ -164,6 +164,26 @@ export class CommGraphCloudRelay {
     this.onChange();
   }
 
+  /**
+   * Installs a list made while nobody is known to be there to dial. It says who
+   * is asked next, and the host in use keeps its turn as it was dialed.
+   */
+  reconcileSuccessors(reconciliation: CommGraphRelayReconciliation): void {
+    const current = this.relayHostId;
+    this.reconcileRelays({
+      hostIds: [
+        ...(current === null ? [] : [current]),
+        ...reconciliation.hostIds,
+      ],
+      readinessKeys: new Map([
+        ...reconciliation.readinessKeys,
+        ...[...this.relayReadinessKeys].filter(
+          ([hostId]) => hostId === current,
+        ),
+      ]),
+    });
+  }
+
   attach(): void {
     if (this.attached) return;
     this.attached = true;

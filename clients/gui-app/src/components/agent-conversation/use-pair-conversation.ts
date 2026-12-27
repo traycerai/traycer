@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, type RefObject } from "react";
+import { readCommunicationGraphPairPage } from "@traycer-clients/shared/host-client/communication-graph-reads";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { hostRefusalOf } from "@traycer-clients/shared/host-transport/host-door-state";
@@ -116,7 +117,8 @@ async function readPages(input: {
     asked.map(
       async ({ sides, before }): Promise<PairPageOf | PairReadFailure> => {
         try {
-          const answer = await client.requestWithSignal(
+          const answer = await readCommunicationGraphPairPage(
+            client,
             METHOD,
             {
               epicId,
@@ -125,12 +127,9 @@ async function readPages(input: {
               maxRows: PAGE_ROWS,
               maxBytes: PAGE_BYTES,
             },
-            batch.signal,
+            { responseTimeoutMs: null, signal: batch.signal },
           );
-          if (answer.result === "unavailable") return "unserved";
-          // Asked for again, a page that leads back to itself would never end.
-          const leadsOn = before === null || cursorAfter(before, answer.before);
-          return leadsOn ? answer : "failed";
+          return answer.result === "unavailable" ? "unserved" : answer;
         } catch (error) {
           const failure = readFailureOf(error);
           if (failure === "denied") batch.abort();

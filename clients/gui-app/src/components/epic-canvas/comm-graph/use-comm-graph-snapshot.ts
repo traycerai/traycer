@@ -120,6 +120,11 @@ export function useCommGraphRelayHostIds(
    * once its key has changed.
    */
   readonly relayReadinessKeys: ReadonlyMap<string, string>;
+  /**
+   * Nobody is known to be there to dial: the directory is still loading, or
+   * lists none. The task's own hosts then stand in, if it has any.
+   */
+  readonly noneDialable: boolean;
 } {
   const hostDirectory = useHostDirectoryList();
   // Any signed-in host may relay the cloud feed. Origin hosts can all be
@@ -157,18 +162,25 @@ export function useCommGraphRelayHostIds(
   // Traycer cloud is never a directory row: the directory resolves it by id
   // and lists hosts only. So a task the cloud serves leads with it here,
   // ahead of whatever computers can also relay.
+  const directory = hostDirectory.data;
+  const dialableHostIds = useMemo(
+    () => dialableHostIdsOf(directory, hasReadySessionFor),
+    [directory, hasReadySessionFor],
+  );
   const relayHostIds = useMemo(() => {
     const computerHostIds = computerRelayHostIds(
-      hostDirectory.data,
-      hasReadySessionFor,
+      dialableHostIds,
       hostIds,
       tabHostId,
     );
     return tabHostId === POOL_HOST_ID
       ? [POOL_HOST_ID, ...computerHostIds]
       : computerHostIds;
-  }, [hasReadySessionFor, hostDirectory.data, hostIds, tabHostId]);
-  const directory = hostDirectory.data;
+  }, [dialableHostIds, hostIds, tabHostId]);
+  // The cloud needs no row to be there.
+  const noneDialable =
+    directory === undefined ||
+    (dialableHostIds.length === 0 && tabHostId !== POOL_HOST_ID);
   // The ID set does not change when a host publishes its endpoint late or
   // upgrades in place. Keep that transport identity separately so a retained
   // cloud manager can retry a prior dial/compatibility failure for the same
@@ -214,7 +226,7 @@ export function useCommGraphRelayHostIds(
       }),
     );
   }, [directory, hasReadySessionFor, relayHostIds]);
-  return { relayHostIds, relayReadinessKeys, directory };
+  return { relayHostIds, relayReadinessKeys, directory, noneDialable };
 }
 
 /**
@@ -454,25 +466,30 @@ function commGraphHistoryState(
   return caughtUp ? "complete" : "loading";
 }
 
+function dialableHostIdsOf(
+  directory: readonly HostDirectoryEntry[] | undefined,
+  hasReadySessionFor: (hostId: string) => boolean,
+): string[] {
+  return (directory ?? [])
+    .filter(
+      (entry) =>
+        dialableHostEndpointFor(entry, hasReadySessionFor(entry.hostId)) !==
+        null,
+    )
+    .map((entry) => entry.hostId);
+}
+
 /**
  * The computers that can relay the feed: every dialable directory host, the
  * task session's host first; the task's own hosts in ID order while the
  * directory has none to dial.
  */
 function computerRelayHostIds(
-  directory: readonly HostDirectoryEntry[] | undefined,
-  hasReadySessionFor: (hostId: string) => boolean,
+  dialableHostIds: ReadonlyArray<string>,
   hostIds: ReadonlyArray<string>,
   tabHostId: string | null,
 ): string[] {
-  const dialableHostIds = directory
-    ?.filter(
-      (entry) =>
-        dialableHostEndpointFor(entry, hasReadySessionFor(entry.hostId)) !==
-        null,
-    )
-    .map((entry) => entry.hostId);
-  if (dialableHostIds === undefined || dialableHostIds.length === 0) {
+  if (dialableHostIds.length === 0) {
     return Array.from(new Set(hostIds)).sort();
   }
   const orderedHostIds = Array.from(new Set(dialableHostIds)).sort();

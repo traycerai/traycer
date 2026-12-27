@@ -54,7 +54,7 @@ vi.mock("@/lib/host/use-durable-stream-transport", () => ({
 }));
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () => ({
-    requestWithSignal: () =>
+    requestWithOptions: () =>
       Promise.resolve({ result: "unavailable", reason: "server-unsupported" }),
   }),
 }));

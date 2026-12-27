@@ -119,6 +119,30 @@ describe("CommGraphCloudRelay", () => {
     expect(relay.isUnsupported()).toBe(false);
   });
 
+  it("asks the hosts given as successors only once the host in use ends its turn", () => {
+    const { relay, turns, closedHostIds } = recordedRelay();
+    relay.reconcileRelays({
+      hostIds: ["relay-a", "relay-b"],
+      readinessKeys: new Map([
+        ["relay-a", "dialed"],
+        ["relay-b", "dialed"],
+      ]),
+    });
+    relay.attach();
+
+    relay.reconcileSuccessors({
+      hostIds: ["relay-c", "relay-a"],
+      readinessKeys: new Map([
+        ["relay-c", "unknown"],
+        ["relay-a", "unknown"],
+      ]),
+    });
+    expect(closedHostIds).toEqual([]);
+    turns[0].report("unreachable");
+
+    expect(turns.map((turn) => turn.hostId)).toEqual(["relay-a", "relay-c"]);
+  });
+
   it("is not exhausted while a redialled host's stream is closing", () => {
     const { relay, turns, closedHostIds, exhaustedAtClose } = recordedRelay();
     relay.setRelayHostIds(["relay-a", "relay-b"]);

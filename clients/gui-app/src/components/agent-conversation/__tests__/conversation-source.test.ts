@@ -35,7 +35,7 @@ const PAGE: PairStep = {
           originRefId: "receipt-9",
         }),
       ],
-      before: null,
+      next: null,
       resumeCursor: pairCursor(9),
     },
   ],

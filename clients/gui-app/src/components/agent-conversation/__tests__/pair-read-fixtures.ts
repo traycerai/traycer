@@ -1,6 +1,7 @@
 import type {
   HostCommunicationGraphCloudFeedCursor,
   HostCommunicationGraphCloudFeedEvent,
+  HostCommunicationGraphPairPageResponseV10,
 } from "@traycer/protocol/host/epic/communication-graph";
 
 export function pairCursor(id: number): HostCommunicationGraphCloudFeedCursor {
@@ -8,6 +9,17 @@ export function pairCursor(id: number): HostCommunicationGraphCloudFeedCursor {
     ingestVersion: id,
     eventId: `018f2e34-1234-7abc-8def-${id.toString(16).padStart(12, "0")}`,
   };
+}
+
+export type PairPage = Extract<
+  HostCommunicationGraphPairPageResponseV10,
+  { readonly result: "page" }
+>;
+export type PairPosition = NonNullable<PairPage["next"]>;
+
+/** The place in the pages of the message numbered `id`. */
+export function pairPosition(id: number): PairPosition {
+  return { capturedAt: id * 1000, eventId: pairCursor(id).eventId };
 }
 
 /** A message the cloud holds, its cursor and row ids all numbered `id`. */

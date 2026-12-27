@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import type { HostCommunicationGraphCloudFeedEvent } from "@traycer/protocol/host/epic/communication-graph";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { Bot } from "lucide-react";
 import {
   ChatMessages,
@@ -351,7 +352,8 @@ function PairConversationView(
   );
   const history = pairHistoryState({
     undeliverable,
-    // Empty is only a fact once all of the pair's messages and every arm are in.
+    // Empty is only a fact once no page is left, no message is held back and
+    // every arm is in.
     settled:
       opened &&
       (conversation.rows.length > 0 || (pair.complete && arm.historySettled)),
@@ -405,7 +407,7 @@ function useConversationRelay(args: {
 }): ConversationRelay {
   const { epicId, wanted, olderAsked } = args;
   const { hostIds } = useCommGraphAgents(false);
-  const { relayHostIds, relayReadinessKeys, directory } =
+  const { relayHostIds, relayReadinessKeys, directory, noneDialable } =
     useCommGraphRelayHostIds(hostIds, useEpicSessionHostId());
   // The cloud answers only a session it still vouches for, and the host that
   // relays the read does not know the app's verdict.
@@ -440,18 +442,20 @@ function useConversationRelay(args: {
     );
     return made;
   });
+  // With nobody known to be there to take over, the host in use goes on until
+  // its own read or feed ends its turn: it can be restarting.
+  const keepsHost = noneDialable && turn !== null;
   useEffect(() => {
-    relay.reconcileRelays({
+    const list = {
       hostIds: relayHostIds,
       readinessKeys: relayReadinessKeys,
-    });
-  }, [relay, relayHostIds, relayReadinessKeys]);
+    };
+    if (keepsHost) relay.reconcileSuccessors(list);
+    else relay.reconcileRelays(list);
+  }, [keepsHost, relay, relayHostIds, relayReadinessKeys]);
   const hostId = turn?.hostId ?? null;
   const client = useHostClientForHostId(hostId);
-  const feed =
-    hostId === null
-      ? null
-      : (commGraphFeedOf(hostId, directory) ?? ownCommGraphFeed(hostId));
+  const feed = useFeedOfHost(hostId, directory);
   const current = useMemo(
     () => (turn === null || feed === null ? null : { turn, feed, client }),
     [client, feed, turn],
@@ -470,11 +474,31 @@ function useConversationRelay(args: {
     relay: current,
     reach: pairReach({
       unavailable:
-        !authorized || (directory !== undefined && relayHostIds.length === 0),
+        !authorized ||
+        (turn === null && directory !== undefined && relayHostIds.length === 0),
       exhausted,
     }),
     undeliverable: turn !== null && UNDELIVERABLE_STATUSES.has(status),
   };
+}
+
+/**
+ * The feed `hostId` reads (`commGraphFeedOf`), as the directory last said while
+ * it does not say, or one that stands for it when it never has.
+ */
+function useFeedOfHost(
+  hostId: string | null,
+  directory: readonly HostDirectoryEntry[] | undefined,
+): string | null {
+  const [last, setLast] = useState<{
+    readonly hostId: string;
+    readonly feed: string;
+  } | null>(null);
+  if (hostId === null) return null;
+  const said = commGraphFeedOf(hostId, directory);
+  const held = last?.hostId === hostId ? last.feed : null;
+  if (said !== null && said !== held) setLast({ hostId, feed: said });
+  return said ?? held ?? ownCommGraphFeed(hostId);
 }
 
 function pairReach(input: {

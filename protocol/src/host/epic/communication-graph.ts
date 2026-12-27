@@ -751,36 +751,68 @@ export const hostCommunicationGraphCloudFeedSubscribeV11 =
 /**
  * # `host.communicationGraph.readPairPage@1.0` - one page of a pair's messages
  *
- * The messages two sides of a task sent each other, newest first by the
- * cloud's `(ingestVersion, eventId)`, one bounded page at a time: what a view
- * of one conversation shows at once, instead of waiting for the task's whole
- * feed. A side is the chats that stand for one participant (a bot with its
- * listed threads); a message from either side to the other is in the pair,
- * matched byte for byte. Only `a2a_message` events are returned.
+ * The messages two sides of a task sent each other, from the newest back, one
+ * bounded page at a time: what a view of one conversation shows at once,
+ * instead of waiting for the task's whole feed. A side is the chats that stand
+ * for one participant (a bot with its listed threads); a message from either
+ * side to the other is in the pair, matched byte for byte. Only `a2a_message`
+ * events are returned, with their text and origin.
  *
  * Read from cloud history, like `host.communicationGraph.subscribe`: a
  * computer relays the read on the caller's credential, and the pool answers
- * it itself. The first page (`before: null`) also returns `resumeCursor`,
- * the `sinceCursor` to open `host.communicationGraph.subscribe` at so that the
- * feed delivers exactly the events ingested after the page was read. A later
- * page's `resumeCursor` is null and never moves a live cursor.
+ * it itself.
  *
- * The bounds are the cloud's own (`POST /api/communication-graph/pair`), so a
- * request this contract accepts is one the cloud accepts: an id the cloud
- * would refuse is refused here, before it can become a failed read instead
- * of a fallback.
+ * - A page goes by the time the feed stores for a message,
+ *   `(capturedAt, eventId)`, as a page of the whole feed does
+ *   (`host.communicationGraph.readPage`, "Two orders"). A message uploaded late
+ *   is where it was sent, and not where it arrived.
+ * - Go by `next`, never by the number of events. A read picks messages once,
+ *   and its page holds what of them can still be given. That may be fewer than
+ *   asked for, down to none. A `next` that is not null means that older messages
+ *   may exist: send it back as `before` to go on. Null alone means that there is
+ *   no further page for this reader.
+ * - `next` is a place to go on from, and not a message to look up. It can name
+ *   one withheld from the caller, or one gone since.
+ * - Paging back by `next` gives, once each, every message the feed held when
+ *   the first page was read and the caller may still read. One uploaded later
+ *   may fall in a stretch already read; only the live feed, read without a gap
+ *   from the first page's `resumeCursor`, brings it. The same message can come
+ *   from both, so go by `eventId`. One that becomes readable only after a page
+ *   has passed it is not given to a caller who goes on from there.
+ * - The newest picked message that can still be given always comes, whatever
+ *   its size. Two or more never exceed `maxBytes`.
+ * - Every page returns `resumeCursor`, a position in the live feed's order and
+ *   never one to page from. It is of the snapshot in which the page's messages
+ *   were picked, not of the moment the answer is sent. Opening
+ *   `host.communicationGraph.subscribe` with the FIRST page's as `sinceCursor`
+ *   delivers, each once, exactly the rows of the task ingested after that
+ *   snapshot that the caller may read and the stream's negotiated version can
+ *   represent. A message ingested before it is not delivered there, also when
+ *   it was uploaded after the page was asked for. A later page's is past
+ *   messages that may have been uploaded into a stretch already read. Null
+ *   when the feed had no events in the snapshot: open it from the start.
+ * - It takes no idempotency key: a kept answer would hide the messages that
+ *   arrived since. A peer refuses a call with one.
+ * - A view reads this method only through `readCommunicationGraphPairPage`
+ *   (`clients/shared/host-client/communication-graph-reads.ts`), which parses
+ *   what a peer of its own version hands on unread.
+ *
+ * The bounds are the cloud's own, so a request this contract accepts is one
+ * the cloud accepts: an id the cloud would refuse is refused here, before it
+ * can become a failed read instead of a fallback.
  *
  * OPTIONAL (`degrade: unsupported`), and a supported peer may still answer
  * `unavailable` when the cloud cannot serve the read. Every reason means
  * "read the feed as before":
  *
- * - `index-missing`: the cloud's pair index is not deployed yet.
+ * - `index-missing`: the index the read goes by is not deployed yet.
  * - `too-many-pairs`: the sides name more directed pairs than one read serves.
- * - `server-unsupported`: the cloud predates the read. A peer answers it for
- *   exactly two cloud replies: the read's own `unavailable/upgrade-required`
- *   (the cloud does not speak the wire version the peer sent) and the
- *   enveloped 404 `ROUTE_NOT_FOUND` of a cloud without the route. Any other
- *   404, a denial, and a transient failure stay errors.
+ * - `upgrade-required`: the cloud has the read and does not speak the version
+ *   the peer asked in.
+ * - `server-unsupported`: the cloud does not have the read. A peer answers it
+ *   for one cloud reply alone, the enveloped 404 `ROUTE_NOT_FOUND`. The three
+ *   others are the cloud's own answer, handed on as they are. Any other 404, a
+ *   denial, and a transient failure stay errors.
  */
 
 /**
@@ -831,8 +863,9 @@ export const hostCommunicationGraphPairPageRequestSchemaV10 = lazySchema(() =>
       a: z.array(z.string().min(1).max(191)).min(1).max(32),
       b: z.array(z.string().min(1).max(191)).min(1).max(32),
     }),
-    /** Exclusive: the page holds events strictly older than this key. */
-    before: hostCommunicationGraphArrivalCursorSchemaV10.nullable(),
+    /** Exclusive: the page holds messages strictly older than this position.
+     * Null starts from the newest. */
+    before: hostCommunicationGraphFeedPagePositionSchemaV10.nullable(),
     maxRows: z.number().int().min(1).max(200),
     /** At least 1 KiB, so an empty page always fits; one larger message is
      * still returned alone. */
@@ -850,25 +883,53 @@ export const hostCommunicationGraphPairPageResponseSchemaV10 = lazySchema(() =>
       result: z.literal("page"),
       /** Oldest first within the page; at most the request's `maxRows`. */
       events: z.array(hostCommunicationGraphPairEventSchemaV10).max(200),
-      /** The next older page's `before`, null once the pair's first message
-       * is in this page. */
-      before: hostCommunicationGraphArrivalCursorSchemaV10.nullable(),
-      /** On a `before: null` read only: where the live feed resumes. Null
-       * when the feed has no events yet (open it from the start), and on
-       * every later page. */
+      /** The next older page's `before`. Null when there is no further page for
+       * this reader. */
+      next: hostCommunicationGraphFeedPagePositionSchemaV10.nullable(),
+      /** Where the live feed resumes: of the snapshot this page was read in.
+       * Null when the feed has no events yet. */
       resumeCursor: hostCommunicationGraphArrivalCursorSchemaV10.nullable(),
     }),
     z.object({
       result: z.literal("unavailable"),
-      reason: z.enum(["index-missing", "server-unsupported", "too-many-pairs"]),
+      reason: z.enum([
+        "index-missing",
+        "server-unsupported",
+        "too-many-pairs",
+        "upgrade-required",
+      ]),
     }),
   ]),
 );
+export type HostCommunicationGraphPairPageResponseV10 = z.infer<
+  typeof hostCommunicationGraphPairPageResponseSchemaV10
+>;
 
 export const hostCommunicationGraphReadPairPageV10 = defineRpcContract({
   method: "host.communicationGraph.readPairPage",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: hostCommunicationGraphPairPageRequestSchemaV10,
+  responseSchema: hostCommunicationGraphPairPageResponseSchemaV10,
+});
+
+/**
+ * `environment.communicationGraph.readPairPage@1.0`: the same page of a team
+ * environment's feed for the task, for a member of the environment. Only the
+ * pool serves it, and its `resumeCursor` opens
+ * `environment.communicationGraph.subscribe`. Messages the member may not read
+ * are left out, as they are on that stream.
+ */
+export const environmentCommunicationGraphPairPageRequestSchemaV10 = lazySchema(
+  () =>
+    hostCommunicationGraphPairPageRequestSchemaV10.extend({
+      environmentId: z.string().min(1).max(36),
+    }),
+);
+
+export const environmentCommunicationGraphReadPairPageV10 = defineRpcContract({
+  method: "environment.communicationGraph.readPairPage",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: environmentCommunicationGraphPairPageRequestSchemaV10,
   responseSchema: hostCommunicationGraphPairPageResponseSchemaV10,
 });
 
@@ -933,7 +994,7 @@ export const hostCommunicationGraphReadPairPageV10 = defineRpcContract({
  * - Go by `next`, never by the number of rows. It is the position the page
  *   covered up to, counting the rows it served and those it withheld. Send it
  *   back with `includeCursor: false` to continue the same way. Null alone
- *   means that there is nothing further that way.
+ *   means that there is no further page in that direction for this reader.
  * - Reading on from `next` gives, once each, every row the feed held when the
  *   first page was read and the caller may still read, of the kinds this
  *   version can represent. A row uploaded later may fall in a stretch already
@@ -1131,8 +1192,8 @@ export const hostCommunicationGraphFeedPageResponseSchemaV10 = lazySchema(() =>
     taskId: z.string().min(1),
     /** Oldest first in both directions; at most the request's `maxRows`. */
     events: z.array(hostCommunicationGraphFeedPageEventSchemaV10).max(1_000),
-    /** Where the read continues in the asked direction. Null once the oldest
-     * (`before`) or the newest row (`after`) was reached. */
+    /** Where the read continues in the asked direction. Null when there is no
+     * further page in that direction for this reader. */
     next: hostCommunicationGraphFeedPagePositionSchemaV10.nullable(),
     /** Where the live feed resumes: of the snapshot this page was read in. */
     resumeCursor: hostCommunicationGraphArrivalCursorSchemaV10,

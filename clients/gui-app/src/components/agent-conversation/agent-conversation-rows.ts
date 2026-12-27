@@ -37,8 +37,8 @@ const rowByEvent = new WeakMap<CommGraphEvent, ChatMessage>();
 
 /**
  * The messages `sides` sent each other, from the task's communication log:
- * every delivered message from one side to the other, in the log's order,
- * which is oldest first. `previous` is handed back when the rows are the
+ * every delivered message from one side to the other, in the order of
+ * `events`, which is oldest first. `previous` is handed back when the rows are the
  * same, so a log that grew elsewhere redraws nothing here.
  */
 export function agentConversation(

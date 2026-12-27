@@ -66,7 +66,7 @@ vi.mock("@/components/epic-canvas/comm-graph/use-comm-graph-agents", () => ({
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => {
   // The cloud's side of the read: it answers for the chats it was asked about.
   const client = {
-    requestWithSignal: (
+    requestWithOptions: (
       _method: string,
       params: {
         readonly sides: {
@@ -93,7 +93,7 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => {
             between(row.senderAgentId, row.receiverAgentId) ||
             between(row.receiverAgentId, row.senderAgentId),
         ),
-        before: null,
+        next: null,
         resumeCursor: null,
       });
     },
@@ -115,6 +115,7 @@ vi.mock(
       relayHostIds: ["host-a"],
       relayReadinessKeys: new Map<string, string>(),
       directory: [],
+      noneDialable: false,
     };
     return {
       UNDELIVERABLE_STATUSES: new Set<string>(),

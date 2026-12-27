@@ -5,12 +5,11 @@
  * that was on its way: the tab leaves the pair read in the step that says it
  * cannot go on, taking its messages along, and nothing leaves `denied`.
  */
-import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import type {
   HostCommunicationGraphCloudFeedCursor,
   HostCommunicationGraphCloudFeedEvent,
+  HostCommunicationGraphPairPageResponseV10,
 } from "@traycer/protocol/host/epic/communication-graph";
-import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type { AgentConversationSides } from "@/components/agent-conversation/agent-conversation-rows";
 import { normalizeCloudEvent } from "@/lib/comm-graph/comm-graph-cloud-subscription";
 import {
@@ -20,9 +19,12 @@ import {
 import { ownCommGraphFeed } from "@/lib/comm-graph/comm-graph-feed";
 
 export type PairPageOf = Extract<
-  ResponseOfMethod<HostRpcRegistry, "host.communicationGraph.readPairPage">,
+  HostCommunicationGraphPairPageResponseV10,
   { readonly result: "page" }
 >;
+/** A place in the order of the pages: when a message was sent, and its event id. */
+type PairPosition = NonNullable<PairPageOf["next"]>;
+/** A place in the live feed's order: when a message arrived at the cloud. */
 export type PairCursor = HostCommunicationGraphCloudFeedCursor;
 
 /**
@@ -39,11 +41,11 @@ const MAX_READS = 4;
 /** One paged read, of the whole conversation or a share of its chats. */
 export interface PairRead {
   readonly sides: { readonly a: string[]; readonly b: string[] };
-  /** Where its next older page ends, `null` once its first message is in. */
-  readonly before: PairCursor | null;
+  /** Where its next older page starts, `null` once its first message is in. */
+  readonly before: PairPosition | null;
 }
 
-type Unfinished = PairRead & { readonly before: PairCursor };
+type Unfinished = PairRead & { readonly before: PairPosition };
 
 /**
  * Messages by event id, by the feed they were read from (`commGraphFeedOf`). A
@@ -151,6 +153,13 @@ export function cursorAfter(
   );
 }
 
+/** Whether `a` comes after `b` in the pages, as it does where they are drawn. */
+export function sentAfter(a: PairPosition, b: PairPosition): boolean {
+  return a.capturedAt === b.capturedAt
+    ? a.eventId > b.eventId
+    : a.capturedAt > b.capturedAt;
+}
+
 /**
  * The read that has come back the least far, which holds the conversation
  * there: another read's older messages would leave a gap where its own are
@@ -162,7 +171,7 @@ export function leastFarBack(
   let least: Unfinished | null = null;
   for (const read of reads) {
     if (!isUnfinished(read)) continue;
-    if (least === null || cursorAfter(read.before, least.before)) least = read;
+    if (least === null || sentAfter(read.before, least.before)) least = read;
   }
   return least;
 }
@@ -192,20 +201,10 @@ function withEvents(
 }
 
 /**
- * `reads` with each one that has only deleted messages left at its end, and
- * `reads` itself when there is none, so a page still out is not asked for twice.
+ * `read` once the cloud has deleted every message below `frontier`. Where its
+ * reads stand says nothing of that: a message sent before one that is deleted
+ * can have arrived after it. So each reads on until the cloud says it is done.
  */
-function withoutDeleted(
-  reads: ReadonlyArray<PairRead>,
-  deletedBelow: number,
-): ReadonlyArray<PairRead> {
-  const isDone = ({ before }: PairRead): boolean =>
-    before !== null && before.ingestVersion < deletedBelow;
-  if (!reads.some(isDone)) return reads;
-  return reads.map((read) => (isDone(read) ? { ...read, before: null } : read));
-}
-
-/** `read` once the cloud has deleted every message below `frontier`. */
 function withDeletion(read: FeedRead, frontier: number): FeedRead {
   if (frontier <= read.deletedBelow) return read;
   return {
@@ -216,7 +215,6 @@ function withDeletion(read: FeedRead, frontier: number): FeedRead {
         ([, event]) => (event.ingestVersion ?? 0) >= frontier,
       ),
     ),
-    reads: withoutDeleted(read.reads, frontier),
   };
 }
 
@@ -262,7 +260,7 @@ function withNewest(
     events: new Map(),
     reads: state.newest.map((share, index) => ({
       ...share,
-      before: pages[index].before,
+      before: pages[index].next,
     })),
     deletedBelow: 0,
     unreplayed: unreplayedAfter(pages.map((page) => page.resumeCursor)),
@@ -283,30 +281,29 @@ function withOlder(
   asked: PairRead,
   page: PairPageOf,
 ): FeedRead {
-  const reads = read.reads.map((share) =>
-    share === asked ? { ...share, before: page.before } : share,
-  );
   return {
     ...withEvents(read, page.events),
-    reads: withoutDeleted(reads, read.deletedBelow),
+    reads: read.reads.map((share) =>
+      share === asked ? { ...share, before: page.next } : share,
+    ),
   };
 }
 
 /**
- * The messages of one feed that can be shown: from the oldest place every read
- * has reached to the newest one they and the live feed have. Between the two
- * none is missing in the cloud's order, the order messages reached it. They are
- * drawn by the time they were sent, so one uploaded late can still appear among
- * those already shown, at its own time.
+ * The messages of one feed that can be shown: those sent since the oldest time
+ * every read has reached, as far as they and the live feed have come. Among
+ * those none is missing. One uploaded late appears at its own time: among those
+ * shown, or once the reads have reached it.
  */
 function shownOf(read: FeedRead): ReadonlyMap<string, CommGraphEvent> {
   const { events, reads, unreplayed } = read;
   const older = leastFarBack(reads);
   const shown = new Map<string, CommGraphEvent>();
   for (const [eventId, event] of events) {
-    const key = { ingestVersion: event.ingestVersion ?? 0, eventId };
-    if (older !== null && cursorAfter(older.before, key)) continue;
-    if (unreplayed !== null && cursorAfter(key, unreplayed.after)) continue;
+    const sent = { capturedAt: event.timestamp, eventId };
+    const arrived = { ingestVersion: event.ingestVersion ?? 0, eventId };
+    if (older !== null && sentAfter(older.before, sent)) continue;
+    if (unreplayed !== null && cursorAfter(arrived, unreplayed.after)) continue;
     shown.set(eventId, event);
   }
   return shown;
