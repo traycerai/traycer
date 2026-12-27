@@ -1162,6 +1162,75 @@ test.describe("numbered question rows", () => {
   });
 });
 
+test.describe("two open questions in Detailed", () => {
+  const wording = "What should the release note say?";
+
+  function card(page: Page, id: string) {
+    return page
+      .locator("[data-request-card]")
+      .filter({ hasText: `Question ${id}` });
+  }
+
+  function choice(page: Page, id: string) {
+    return card(page, id).getByRole("button", { name: "Option B" });
+  }
+
+  test.beforeEach(async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 1200 });
+    await open(page, "view=detailed&question=choice");
+    await ask(page, "q1");
+    await ask(page, "q2");
+    await expect(choice(page, "q1")).toBeInViewport();
+    await expect(choice(page, "q2")).toBeInViewport();
+  });
+
+  for (const [clicked, other, text] of [
+    ["q1", "q2", wording],
+    ["q1", "q2", "Needs you"],
+    ["q2", "q1", wording],
+  ] as const) {
+    test(`a digit after clicking "${text}" of ${clicked} answers only ${clicked}`, async ({
+      page,
+    }) => {
+      await card(page, clicked).getByText(text).click();
+      await page.keyboard.press("2");
+      await expect(
+        page.locator("[data-request-card][data-settled]"),
+      ).toHaveCount(1);
+      const answers = await page.evaluate(() =>
+        window.__chatScrollProbe
+          .frameLog()
+          .filter((line) => line.includes("requestAnswer ")),
+      );
+      expect(answers).toHaveLength(1);
+      expect(answers[0]).toContain(`requestAnswer ${clicked}`);
+      await expect(choice(page, other)).toHaveAttribute(
+        "aria-pressed",
+        "false",
+      );
+    });
+  }
+
+  test("a clicked question scrolled away does not pass its digit to the next one", async ({
+    page,
+  }) => {
+    await card(page, "q1").getByText(wording).click();
+    await page.setViewportSize({ width: 1280, height: 400 });
+    await wheelTranscript(page, 900);
+    await expect(card(page, "q1")).not.toBeInViewport();
+    // The shortcut only fires when its entire number is visible.
+    await expect(choice(page, "q2")).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press("2");
+    await nextFrames(page, 15);
+    const answers = await page.evaluate(() =>
+      window.__chatScrollProbe
+        .frameLog()
+        .filter((line) => line.includes("requestAnswer ")),
+    );
+    expect(answers).toHaveLength(0);
+  });
+});
+
 test.describe("when a card leaves the transcript viewport", () => {
   test.beforeEach(async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 900 });
