@@ -1,3 +1,4 @@
+import { detailedMessageRow } from "@/components/epic-canvas/renderers/chat-tile-jump-logic";
 import { renderHook } from "@testing-library/react";
 import { useMemo } from "react";
 import { describe, expect, it } from "vitest";
@@ -604,5 +605,91 @@ describe.each(["focused", "worker"])("%s chat", (mode) => {
       fresh.unmount();
     }
     warm.unmount();
+  });
+});
+
+describe("message links in Focused", () => {
+  function destination(
+    input: RenderedMessagesInput,
+    rowId: string,
+    transcriptWindow: TranscriptWindow | null,
+  ) {
+    const hook = renderHook(() => useRenderedMessages(input, DISPLAY));
+    const messages = hook.result.current;
+    const loaded = messages.some((row) => row.id === rowId);
+    const detail = detailedMessageRow({
+      focused: true,
+      messages,
+      exchangePeers: NO_EXCHANGE_PEERS,
+      judgingApprovalIds: new Set(),
+      transcriptWindow,
+      target: { kind: "message", messageId: rowId },
+      landing: loaded ? { rowId, blockId: null } : null,
+      oldHistory: null,
+      located: { status: "waiting" },
+    });
+    hook.unmount();
+    return { loaded, detail };
+  }
+
+  it("stays in Focused for a stop following a private tool on an outside turn", () => {
+    const input = frame(
+      { name: "stopped", running: [], ended: [call("private", at + 2)] },
+      "ends",
+    );
+    expect(destination(input, "assistant:turn", null)).toEqual({
+      loaded: true,
+      detail: null,
+    });
+  });
+
+  it.each([
+    ["question", question(false)],
+    ["approval", approval(false)],
+  ] as const)(
+    "stays in Focused for a waiting %s that splits a line",
+    (name, block) => {
+      const input = frame({ name, running: [block], ended: [] }, "runs");
+      expect(destination(input, "assistant:turn", null)).toEqual({
+        loaded: true,
+        detail: null,
+      });
+    },
+  );
+
+  it("opens Detailed for a private tool without a visible row", () => {
+    const input = frame(
+      {
+        name: "private",
+        starter: person,
+        running: [],
+        ended: [call("private", at + 2)],
+      },
+      "ends",
+    );
+    expect(destination(input, "assistant:turn", null)).toEqual({
+      loaded: true,
+      detail: "assistant:turn",
+    });
+  });
+
+  it("waits for a cold arrival on 1.75 before deciding where to land", () => {
+    const input = frame({ name: "arrival", ...note }, "ends");
+    const cold = indexed(input, null);
+    const legacy = {
+      ...cold.window,
+      outsideView: undefined,
+      skeleton: cold.window.skeleton.map((row) =>
+        row ? { ...row, outside: undefined } : row,
+      ),
+    };
+    expect(destination(cold.input, "before", legacy)).toEqual({
+      loaded: false,
+      detail: null,
+    });
+    expect(destination(input, "before", legacy)).toEqual({
+      loaded: true,
+      detail: null,
+    });
   });
 });

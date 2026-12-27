@@ -1,6 +1,6 @@
 import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
 import {
-  projectCourierTranscript,
+  projectActivityTranscript,
   type CourierTranscriptInput,
 } from "@/components/courier/courier-transcript-projection";
 import { foldHoldsRowId, oldHistoryCut } from "@/lib/chat/old-history-cut";
@@ -237,13 +237,16 @@ export function detailedMessageRow(
   const history = { oldHistory, messages, window: transcriptWindow };
   const cut = oldHistoryCut(history);
   if (cut?.kind === "whole") return null;
-  if (located.status === "hidden") return located.row.rowId;
+  // The host may name a hidden last slice while an earlier one is loaded.
+  // Check visibility for that exact row, never for a sibling of the turn.
+  const hidden = located.status === "hidden" ? located.row : null;
   const found = located.status === "found" ? located.row : null;
-  const rowId = input.landing?.rowId ?? found?.rowId ?? target.messageId;
+  const rowId =
+    hidden?.rowId ?? input.landing?.rowId ?? found?.rowId ?? target.messageId;
   if (cut?.kind === "fold" && foldHoldsRowId({ ...history, cut }, rowId))
     return null;
 
-  return omittedMessageRow(input, rowId);
+  return omittedMessageRow(input, rowId, hidden !== null);
 }
 
 function omittedMessageRow(
@@ -251,26 +254,42 @@ function omittedMessageRow(
     readonly transcriptWindow: TranscriptWindow | null;
   },
   rowId: string,
+  hidden: boolean,
 ): string | null {
-  // A worker exchange can be indexed without its body ever loading here.
   const window = input.transcriptWindow;
-  if (window?.focused) {
-    const ordinal = skeletonOrdinalByRowId(window.skeleton).get(rowId);
-    const entry = ordinal === undefined ? undefined : window.skeleton[ordinal];
-    if (entry && focusedIndexLeavesOut(entry, input.exchangePeers))
-      return rowId;
-  }
   const row = input.messages.find((message) => message.id === rowId);
+  if (!row) return coldDetailedRow(window, rowId, input.exchangePeers, hidden);
+  // The list reveals folded members itself. Its projection also keeps
+  // outside stops and waiting controls that the plain bot view omits.
   if (
-    !row ||
     personReactionOfRow(row) !== null ||
     (row.persistentMessageId !== null &&
       isTransientLiveAssistantMessageId(row.persistentMessageId))
   )
     return null;
-  return projectCourierTranscript(input).some((message) => message.id === rowId)
+  return projectActivityTranscript({
+    ...input,
+    skeleton: window?.skeleton,
+    outsideView: window?.outsideView,
+  }).some((message) => message.id === rowId)
     ? null
     : rowId;
+}
+
+function coldDetailedRow(
+  window: TranscriptWindow | null,
+  rowId: string,
+  peers: CourierTranscriptInput["exchangePeers"],
+  hidden: boolean,
+): string | null {
+  if (window?.focused) {
+    const ordinal = skeletonOrdinalByRowId(window.skeleton).get(rowId);
+    const entry = ordinal === undefined ? undefined : window.skeleton[ordinal];
+    if (entry?.outside?.kind === "arrival") return null;
+    if (entry && focusedIndexLeavesOut(entry, peers)) return rowId;
+  }
+  // Without a positive omission, let the ordinary locator and body read run.
+  return hidden ? rowId : null;
 }
 
 /**
