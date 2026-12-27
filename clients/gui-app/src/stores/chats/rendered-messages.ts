@@ -1831,13 +1831,16 @@ export function useRenderedMessages(
   // record-less `turn.stopped` naming it (a legacy chat's stop during the old
   // setup window, migrated on upgrade) would otherwise draw an orphan stopped
   // boundary until the host's own removal of the row lands.
-  const retainedUserMessageIds = useMemo((): ReadonlySet<string> => {
-    const ids = new Set([
-      ...userMessagesById.keys(),
-      ...input.pendingUserMessages.map((message) => message.messageId),
-    ]);
-    if (hiddenWithdrawnMessageId !== null) ids.delete(hiddenWithdrawnMessageId);
-    return ids;
+  const retainedUsers = useMemo(() => {
+    const users = new Map<string, OpenUserMessage | undefined>(
+      userMessagesById,
+    );
+    for (const { messageId } of input.pendingUserMessages) {
+      if (!users.has(messageId)) users.set(messageId, undefined);
+    }
+    if (hiddenWithdrawnMessageId !== null)
+      users.delete(hiddenWithdrawnMessageId);
+    return users;
   }, [userMessagesById, input.pendingUserMessages, hiddenWithdrawnMessageId]);
 
   const activeTurnSteeredIdsKey = activeTurnSteeredIdsContentKey(
@@ -1874,14 +1877,9 @@ export function useRenderedMessages(
         turnStoppedByTurnKey,
         retainedTurnKeys,
         activeTurnId,
-        retainedUserMessageIds,
+        retainedUsers,
       ),
-    [
-      turnStoppedByTurnKey,
-      retainedTurnKeys,
-      activeTurnId,
-      retainedUserMessageIds,
-    ],
+    [turnStoppedByTurnKey, retainedTurnKeys, activeTurnId, retainedUsers],
   );
 
   const finishedTurns = useMemo(
@@ -5627,7 +5625,7 @@ function renderStoppedTurnsWithoutAssistantRecords(
   stoppedByTurnKey: ReadonlyMap<string, TurnStoppedEventInfo>,
   retainedTurnKeys: ReadonlySet<string>,
   activeTurnId: string | null,
-  retainedUserMessageIds: ReadonlySet<string>,
+  users: ReadonlyMap<string, OpenUserMessage | undefined>,
 ): ReadonlyArray<ChatMessageModel> {
   return [...stoppedByTurnKey.entries()]
     .filter(
@@ -5635,10 +5633,24 @@ function renderStoppedTurnsWithoutAssistantRecords(
         turnKey !== activeTurnId &&
         !retainedTurnKeys.has(turnKey) &&
         stopped.messageId !== null &&
-        retainedUserMessageIds.has(stopped.messageId),
+        users.has(stopped.messageId),
     )
     .map(([turnKey, stopped]) => ({
       id: assistantRowId(turnKey),
+      ...(stopped.messageId !== null &&
+      users.get(stopped.messageId)?.message.kind === "external"
+        ? {
+            outsideInputs: {
+              origins: undefined,
+              byRow: new Map([
+                [
+                  assistantRowId(turnKey),
+                  { outsideOnly: true, target: stopped.messageId },
+                ],
+              ]),
+            },
+          }
+        : {}),
       role: "assistant",
       content: "",
       segments: [],

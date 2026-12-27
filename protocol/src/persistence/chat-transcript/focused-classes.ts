@@ -386,8 +386,12 @@ function rowAnswer(
     case "imported-chat-marker":
       // Never drawn, but the composer reads from it which model to offer.
       return settled("full");
-    case "stopped-turn":
-      return settled("full");
+    case "stopped-turn": {
+      const trigger = lookup.messagesById.get(source.triggeringMessageId);
+      return settled(
+        trigger?.role === "user" && isOutsideRecord(trigger) ? "full" : "none",
+      );
+    }
     case "forked-chat-link":
     case "auto-judge-unattended-denial":
     case "auto-judge-notice":

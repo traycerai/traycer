@@ -196,8 +196,8 @@ export function focusedTurnSlices(
   }
   const anchor = lastWithFailure ?? lastCandidate;
 
-  const stopped = outsideTurnStopped(input.events);
-  const retainApproval = input.outside === true || blocks.some(hasOutsideStamp);
+  const answersOutside = input.outside === true || blocks.some(hasOutsideStamp);
+  const stopped = answersOutside && outsideTurnStopped(input.events);
   const models = new Map<number, FocusedSliceModel>();
   for (const entry of entries) {
     const segments = sliceSegments.get(entry.chunkIndex) ?? [];
@@ -214,7 +214,7 @@ export function focusedTurnSlices(
         anchorHere ? anchor.id : null,
         routingSettledNoticeId,
         input.outside === true,
-        retainApproval,
+        answersOutside,
         stopped && entry === entries.at(-1),
       ),
     );

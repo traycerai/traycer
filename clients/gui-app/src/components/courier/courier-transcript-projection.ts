@@ -1021,17 +1021,19 @@ function projectRow(
   );
   // A turn with nothing to show is not drawn, running or not: the line above
   // the message box says the bot is working.
-  if (segments.length === 0 && row.stopped === null) return null;
+  const stopped = decision.retainBoundaries ? row.stopped : null;
+  if (segments.length === 0 && stopped === null) return null;
   const runState = row.segments.some((segment) =>
     waitsOnPerson(segment, decision.judging),
   )
     ? null
     : row.runState;
   const unchanged =
+    stopped === row.stopped &&
     runState === row.runState &&
     segments.length === row.segments.length &&
     segments.every((segment, index) => segment === row.segments[index]);
-  return unchanged ? row : { ...row, segments, runState };
+  return unchanged ? row : { ...row, segments, runState, stopped };
 }
 
 /**

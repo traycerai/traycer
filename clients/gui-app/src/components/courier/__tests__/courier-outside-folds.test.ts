@@ -371,6 +371,121 @@ describe("outside activity intervals", () => {
     ]);
   });
 
+  it.each([
+    ["private work", [call("read", DAY_ONE + 1)], "turn.stopped", "none"],
+    [
+      "plain draft",
+      [words("draft", DAY_ONE + 1, null)],
+      "turn.stopped",
+      "none",
+    ],
+    ["empty reply", [], "turn.stopped", "none"],
+    [
+      "visible send",
+      [reply("sent", DAY_ONE + 1, null)],
+      "turn.stopped",
+      "drawn",
+    ],
+    [
+      "interrupted work",
+      [call("read", DAY_ONE + 1)],
+      "turn.interrupted",
+      "none",
+    ],
+    [
+      "interrupted send",
+      [reply("sent", DAY_ONE + 1, null)],
+      "turn.interrupted",
+      "drawn",
+    ],
+    [
+      "failed private work",
+      [call("read", DAY_ONE + 1)],
+      "turn.completed",
+      "none",
+    ],
+    ["no assistant record", null, "turn.stopped", "none"],
+  ] as const)(
+    "keeps the ordinary Focused treatment for %s",
+    (_, blocks, terminal, expected) => {
+      const messages = [
+        ownerRow("ask", DAY_ONE),
+        ...(blocks === null ? [] : [turn("t", DAY_ONE + 1, blocks)]),
+      ];
+      const events = [
+        event("turn.started", "t", "ask", DAY_ONE),
+        {
+          ...event(terminal, "t", "ask", DAY_ONE + 2),
+          severity:
+            terminal === "turn.completed"
+              ? ("error" as const)
+              : ("info" as const),
+        },
+      ];
+      const rows = projectTranscriptRows({
+        messages,
+        events,
+        activeTurnId: null,
+        chatId: "chat",
+      });
+      const { classes } = focusedRowClasses(rows, messages, events, null);
+      const drawn = drawRun(
+        messages,
+        { events, activeTurn: null },
+        [],
+        asListed,
+      );
+      const replies = drawn.rows.flatMap((row) =>
+        row.kind === "hydrated" && row.model.role === "assistant"
+          ? [row.model.stopped]
+          : [],
+      );
+      expect.soft(classes.at(-1)).toBe(expected);
+      expect(replies).toEqual(expected === "drawn" ? [null] : []);
+    },
+  );
+
+  it.each([true, false])(
+    "keeps only the outside stop in a mixed conversation (assistant record %s)",
+    (record) => {
+      const messages = [
+        ownerRow("own", DAY_ONE),
+        turn("first", DAY_ONE + 1, [call("read", DAY_ONE + 1)]),
+        outsideRow(priya("incoming", DAY_ONE + 3)),
+        ...(record
+          ? [turn("second", DAY_ONE + 4, [call("check", DAY_ONE + 4)])]
+          : []),
+      ];
+      const events = [
+        event("turn.started", "first", "own", DAY_ONE),
+        event("turn.stopped", "first", "own", DAY_ONE + 2),
+        event("turn.started", "second", "incoming", DAY_ONE + 3),
+        event("turn.stopped", "second", "incoming", DAY_ONE + 5),
+      ];
+      const rows = projectTranscriptRows({
+        messages,
+        events,
+        activeTurnId: null,
+        chatId: "chat",
+      });
+      const { classes } = focusedRowClasses(rows, messages, events, null);
+      expect(classes.at(-1)).toBe("full");
+      const drawn = drawRun(
+        messages,
+        { events, activeTurn: null },
+        [],
+        asListed,
+      );
+      expect(
+        drawn.rows.flatMap((row) =>
+          row.kind === "hydrated" && row.model.stopped
+            ? [row.model.stopped.stoppedAt]
+            : [],
+        ),
+      ).toEqual([DAY_ONE + 5]);
+    },
+  );
+
   it("splits at a stopped turn even when later outside work follows", () => {
     const drawn = drawInterrupted(
       [

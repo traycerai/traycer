@@ -396,7 +396,7 @@ describe("focusedRowClasses", () => {
     }
   });
 
-  it("classes notification anchor as drawn, stopped as full and forked as none, and a running setup as pending", () => {
+  it("classes notification anchor as drawn, stopped and forked rows as none, and a running setup as pending", () => {
     const trigger = userMessage("m-trigger", PERSON_SENDER, PLAIN_TEXT_CONTENT);
     const anchor = eventOf("send.failed", {
       eventId: "e-anchor",
@@ -433,7 +433,7 @@ describe("focusedRowClasses", () => {
       rows.map((row) => [row.source.kind, byId.get(row.rowId)]),
     );
     expect(byKind.get("notification-anchor")).toBe("drawn");
-    expect(byKind.get("stopped-turn")).toBe("full");
+    expect(byKind.get("stopped-turn")).toBe("none");
     expect(byKind.get("forked-chat-link")).toBe("none");
     expect(byKind.get("setup-card")).toBe("pending");
   });
@@ -1018,7 +1018,7 @@ describe("focusedRowClasses", () => {
         [stoppedEvent],
         null,
       );
-      expect(stoppedClasses.classes).toEqual(["drawn", "drawn", "full"]);
+      expect(stoppedClasses.classes).toEqual(["drawn", "drawn", "none"]);
 
       const onlyPerson = userMessage(
         "m-person-only",

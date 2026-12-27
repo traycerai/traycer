@@ -208,6 +208,39 @@ describe("useOpenActivityTab", () => {
     );
   });
 
+  it("keeps the chat visible after a list moves into the chat pane", () => {
+    const store = useEpicCanvasStore.getState();
+    const tabId = store.openEpicTab(EPIC_ID, TAB_NAME);
+    store.openTileInTab(tabId, CHAT_TILE);
+    store.openSidePaneTileInTab(tabId, SPEC_A);
+    const { result } = renderHook(() => useOpenActivityTab(), {
+      wrapper: wrapper(tabId),
+    });
+    act(() => result.current(LINE, "all"));
+    const [chat, side] = collectPanes(
+      useEpicCanvasStore.getState().canvasByTabId[tabId]?.root ?? null,
+    );
+    if (!side.activeTabId) throw new Error("Missing list");
+    store.moveTabOnTabStrip(tabId, {
+      sourcePaneId: side.id,
+      tabId: side.activeTabId,
+      targetPaneId: chat.id,
+      targetIndex: 1,
+    });
+    store.setActiveTileTab(tabId, chat.id, CHAT_TILE.instanceId);
+    act(() => result.current({ ...LINE, id: "another-line" }, "all"));
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    const panes = collectPanes(canvas?.root ?? null);
+    expect(panes).toHaveLength(2);
+    expect(panes[0].activeTabId).toBe(CHAT_TILE.instanceId);
+    expect(panes[0].tabInstanceIds).toContain(side.activeTabId);
+    expect(canvas?.tilesByInstanceId[panes[1].activeTabId ?? ""]).toMatchObject(
+      {
+        lineId: "another-line",
+      },
+    );
+  });
+
   it("uses a single-tile canvas for the phone activity screen", () => {
     mobileViewport.mockReturnValue(true);
     const tabId = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, TAB_NAME);

@@ -98,6 +98,7 @@ function activityPlacement(
     // The person may have moved a list out of the task's usual side pane.
     const sibling = panes.find(
       (pane) =>
+        pane.id !== chat?.id &&
         !pane.fixed &&
         pane.tabInstanceIds.some((id) => {
           const tile = canvas.tilesByInstanceId[id];
