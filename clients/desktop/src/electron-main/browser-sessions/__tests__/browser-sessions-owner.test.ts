@@ -5627,6 +5627,34 @@ describe("a personal sandbox and the saved logins", () => {
     registry.dispose();
   });
 
+  it("sends a sandbox that refused this desktop the removals made afterwards on the same connection", async () => {
+    const harness = harnessWithHosts([
+      sandboxEntryOwnedBy(SANDBOX_ID, PERSONAL_OWNER),
+    ]);
+    const { registry, session } = await openSandbox(harness);
+    session.emit(acceptanceFrame("window-1", false), null);
+    const before = session.framesOfKind("primaryProfileForgetLedger").length;
+
+    // Remove all, then one site signed in to again and removed by itself.
+    harness.jar.ledger = {
+      forgetAllAt: 99,
+      domains: [{ domain: "later.example", forgottenAt: 120 }],
+      revision: 3,
+    };
+    harness.jar.emitLedgerChange();
+
+    expect(
+      session.framesOfKind("primaryProfileForgetLedger").slice(before),
+    ).toEqual([
+      {
+        kind: "primaryProfileForgetLedger",
+        hasBinaryPayload: false,
+        ...harness.jar.ledger,
+      },
+    ]);
+    registry.dispose();
+  });
+
   it("treats a sandbox's acceptance after its refusal on the same connection as a first acceptance", async () => {
     const harness = harnessWithHosts([
       sandboxEntryOwnedBy(SANDBOX_ID, PERSONAL_OWNER),
