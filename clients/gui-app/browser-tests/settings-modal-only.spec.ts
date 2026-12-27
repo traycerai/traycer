@@ -144,6 +144,7 @@ test.describe("desktop window", () => {
 
     for (const width of [990, 1180]) {
       await page.setViewportSize({ width, height: 840 });
+      await settleAnimations(frame(page));
       const rowBox = await boxOf(row);
       for (const part of [title, subtitle, current]) {
         const box = await boxOf(part);
