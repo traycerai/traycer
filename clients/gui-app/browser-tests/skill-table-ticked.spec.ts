@@ -6,7 +6,8 @@ import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
 // focus and scrolling. The `skill-table-long` fixture mounts the real
 // `SkillListTab` over `skill-000` to `skill-299` in a 600px pane; its rows
 // open nothing, so the opened skill is `skill-history-phone`'s, which mounts
-// the whole page.
+// the whole page. Its store takes no write, so what the bar does to ticked
+// rows is run on `skill-review-keyboard?many`, the whole page over 200 skills.
 
 async function openTable(page: Page) {
   await page.goto(fixture("skill-table-long"));
@@ -154,4 +155,81 @@ for (const way of ["Clear", "Escape"] as const) {
     await expect(box).toBeFocused();
     await expect(box).toBeInViewport();
   });
+}
+
+/** A row ticked far down the long list, `by` keys or the mouse. */
+async function tickFarDown(page: Page, by: "keys" | "mouse") {
+  await page.goto(`${fixture("skill-review-keyboard")}?many`);
+  await expect(
+    page.getByRole("button", { name: "alpha", exact: true }),
+  ).toBeVisible();
+  const pane = page.locator("[data-settings-panel-pane]");
+  await pane.evaluate((element) => {
+    element.scrollTop = 5000;
+  });
+  await nextFrames(page, 10);
+  const name = await pane.evaluate((element) => {
+    const boxes = [
+      ...element.querySelectorAll(
+        '[role="checkbox"][aria-label^="Select filler-"]',
+      ),
+    ].filter((box) => {
+      const { top, bottom } = box.getBoundingClientRect();
+      return top > 100 && bottom < window.innerHeight - 150;
+    });
+    return boxes[0]?.getAttribute("aria-label") ?? "";
+  });
+  expect(name).toMatch(/^Select filler-\d+$/);
+  const press = async (control: Locator, key: "Enter" | "Space") => {
+    if (by === "mouse") {
+      await control.click();
+      return;
+    }
+    await control.focus();
+    await page.keyboard.press(key);
+  };
+  await press(page.getByRole("checkbox", { name }), "Space");
+  const bar = page.getByTestId("skills-selection-action-bar");
+  await expect(bar).toBeVisible();
+  return { pane, bar, press: (control: Locator) => press(control, "Enter") };
+}
+
+for (const action of ["Turn off", "Set mode", "Delete"] as const) {
+  for (const by of ["keys", "mouse"] as const) {
+    const view =
+      by === "keys" ? "brings it into view" : "leaves the view where it was";
+    test(`hands the keyboard to the box over the table after ${action} in the bar, and with the ${by} ${view}`, async ({
+      page,
+    }) => {
+      const { pane, bar, press } = await tickFarDown(page, by);
+      const box = page.getByRole("checkbox", {
+        name: "Select all skills shown",
+      });
+      await expect(box).not.toBeInViewport();
+      const before = await pane.evaluate((element) => element.scrollTop);
+
+      await press(bar.getByRole("button", { name: action }));
+      if (action === "Set mode")
+        await press(page.getByRole("menuitem", { name: /^Frozen/ }));
+      if (action === "Delete")
+        await press(
+          page
+            .getByRole("dialog", { name: /^Delete filler-/ })
+            .getByRole("button", { name: "Delete" }),
+        );
+
+      await expect(bar).toHaveCount(0);
+      await expect(box).toBeFocused();
+      // The list is read again after the write.
+      await nextFrames(page, 20);
+      if (by === "keys") {
+        await expect(box).toBeInViewport();
+        return;
+      }
+      await expect(box).not.toBeInViewport();
+      const after = await pane.evaluate((element) => element.scrollTop);
+      // Within a row or two, for one that moved or went.
+      expect(Math.abs(after - before)).toBeLessThan(150);
+    });
+  }
 }

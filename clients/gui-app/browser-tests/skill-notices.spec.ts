@@ -172,6 +172,64 @@ test("leaves a notice where it stands while the bar is in the middle, under a sh
   expect(await noticeBox(page)).toEqual(home);
 });
 
+/** Whether the notice stands right over `bar`, by the gap the page leaves. */
+async function overBar(page: Page, bar: Locator): Promise<boolean> {
+  const notice = await noticeBox(page);
+  const gap = (await boxOf(bar)).y - (notice.y + notice.height);
+  return Math.abs(gap - 8) <= 0.5;
+}
+
+/** Whether a press at the middle of `entry` lands in its menu. */
+function pressable(entry: Locator): Promise<boolean> {
+  return entry.evaluate((element) => {
+    const { x, y, width, height } = element.getBoundingClientRect();
+    const under = document.elementFromPoint(x + width / 2, y + height / 2);
+    return element.closest('[role="menu"]')?.contains(under) ?? false;
+  });
+}
+
+for (const width of [760, 400]) {
+  test(`keeps a notice off the menu of Set mode, which opens over the bar, and lets it back as the menu closes, at ${String(width)}`, async ({
+    page,
+  }) => {
+    await openPage(page, width, 420);
+    await press(
+      page,
+      page.getByRole("checkbox", { name: "Select runbook" }),
+      "Space",
+    );
+    const bar = page.getByTestId("skills-selection-action-bar");
+    await expect(bar).toBeVisible();
+    await raise(page);
+    await expect.poll(() => overBar(page, bar)).toBe(true);
+    const opener = bar.getByRole("button", { name: "Set mode" });
+    // The page can scroll as the button gets the keyboard, and the bar with it.
+    await opener.focus();
+    const home = await noticeBox(page);
+    // The open menu hides the rest of the page from a search by role.
+    const above = await boxOf(opener);
+    await page.keyboard.press("Enter");
+    const menu = page.getByRole("menu");
+    await expect(menu).toBeVisible();
+    await menu.evaluate((element) =>
+      Promise.all(
+        element.getAnimations().map((animation) => animation.finished),
+      ),
+    );
+    expect((await boxOf(menu)).y).toBeLessThan(above.y);
+
+    await expectKeptOff(page, home, menu);
+    const modes = await menu.getByRole("menuitem").all();
+    expect(modes.length).toBeGreaterThan(1);
+    for (const mode of modes)
+      await expect.poll(() => pressable(mode)).toBe(true);
+
+    await page.keyboard.press("Escape");
+    await expect(menu).toHaveCount(0);
+    await expect.poll(() => overBar(page, bar)).toBe(true);
+  });
+}
+
 for (const width of [1144, 400]) {
   test(`keeps a notice off the foot of Follow at ${String(width)}`, async ({
     page,
