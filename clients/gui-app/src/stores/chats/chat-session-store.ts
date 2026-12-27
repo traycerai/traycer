@@ -18576,7 +18576,9 @@ function buildChatSessionStore(
         refusalUnsettled(reason) ||
         fatalCloseHasOwnSurface(reason) ||
         closeExplainsItself(reason);
-      const recordPoolExpectationClose = (event: ChatStreamStatus): void => {
+      const recordConnectionChange = (event: ChatStreamStatus): void => {
+        if (event.status !== "open") releaseFailedPicture();
+        trackAttemptOpen(attempt, event.status);
         if (
           storeReady &&
           event.status === "closed" &&
@@ -18588,9 +18590,7 @@ function buildChatSessionStore(
       const applyConnectionStatus = (event: ChatStreamStatus): void => {
         if (!streamGuard.isCurrent(streamGeneration)) return;
         const { status, reason, poolHandshake } = event;
-        if (status !== "open") releaseFailedPicture();
-        trackAttemptOpen(attempt, status);
-        recordPoolExpectationClose(event);
+        recordConnectionChange(event);
         const poolCopyRefusal =
           poolSessionId !== null &&
           status === "closed" &&

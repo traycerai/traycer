@@ -1,68 +1,76 @@
-import { isTranscriptListRowUnchanged } from "./chat-stable-rows";
 import { heldLineRows } from "@/components/courier/courier-outside-folds";
 import type { DrawnScreen } from "@/stores/chats/drawn-screen";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
-import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 
 type Saved = DrawnScreen["rows"][number];
 
-function boundary(screen: DrawnScreen, rows: readonly TranscriptListRow[]) {
-  const end = rows.findIndex(row => row.key === screen.tailId);
-  if (end >= 0) return end;
-  return rows.findLastIndex(row => screen.runIds.has(row.key));
+interface SavedRows {
+  heads: Map<string, Saved>;
+  bodies: Map<string, Saved>;
+  sources: Map<string, Saved>;
 }
 
-function prefix(
-  screen: DrawnScreen,
-  rows: readonly TranscriptListRow[],
-  end: number,
-  window: TranscriptWindow,
-): Saved[] {
+// A closed line may cover thousands of messages. Index a saved picture once,
+// only when it is needed, and let the index expire with the picture.
+const lookups = new WeakMap<DrawnScreen, SavedRows>();
+
+function savedRows(screen: DrawnScreen): SavedRows {
+  const existing = lookups.get(screen);
+  if (existing) return existing;
+  const heads = new Map<string, Saved>();
   const bodies = new Map<string, Saved>();
-  for (let i = 0; i <= end; i++) {
-    const row = rows[i];
-    if (row.kind === "hydrated" && !row.activity) bodies.set(row.key, row);
+  const sources = new Map<string, Saved>();
+  for (const row of screen.rows) {
+    if (!row.activity) bodies.set(row.key, row);
+    if (row.activity?.content.kind !== "head") continue;
+    heads.set(row.key, row);
+    for (const group of row.activity.line.conversations)
+      for (const part of group.parts) sources.set(part.row.key, row);
   }
-  const picture: Saved[] = [];
-  for (const saved of screen.rows) {
-    if (window.unavailableRowIds.includes(saved.model.id)) continue;
-    const body = saved.activity ? undefined : bodies.get(saved.key);
-    if (body) {
-      const next = { ...body, ordinal: null };
-      picture.push(isTranscriptListRowUnchanged(saved, next) ? saved : next);
-    } else {
-      // Acknowledgement can replace an optimistic send under another key.
-      // A reply can lose a part. Let the projection own ambiguous edits.
-      if (!saved.activity &&
-          (saved.model.runState !== null || saved.model.persistentMessageId === null))
-        return [];
-      picture.push(saved);
+  const lookup = { heads, bodies, sources };
+  lookups.set(screen, lookup);
+  return lookup;
+}
+
+// Match the line itself first. An incomplete index can also present some
+// of its source rows as a separate fragment or as unclassified messages.
+function matchLine(row: TranscriptListRow, {heads, sources}: SavedRows) {
+  if (row.kind === "placeholder") return sources.get(row.key);
+  if (row.kind !== "hydrated") return;
+  const line = row.activity?.line;
+  if (!line) return row.model.externalMessage ? sources.get(row.key) : undefined;
+  const direct = heads.get(line.id);
+  if (direct) return direct;
+  for (const group of line.conversations) {
+    for (const part of group.parts) {
+      const head = sources.get(part.row.key);
+      if (head) return head;
     }
   }
-  return picture;
+  return undefined;
 }
 
-// The live suffix is already in display order. A split turn can keep its
-// model id and gain new list keys. Never deduplicate or truncate these rows.
+// The live list owns every position, including split turns and local sends.
+// A saved line replaces only its own fragments. Without a match we cannot
+// place it safely, so give the list back to the live view.
 export function drawActivity(
   screen: DrawnScreen,
-  window: TranscriptWindow,
   rows: readonly TranscriptListRow[],
 ): readonly TranscriptListRow[] {
-  const end = boundary(screen, rows);
-  const result = prefix(screen, rows, end, window);
-  if (!result.length) return result;
-  let folded = Boolean(result.at(-1)?.activity);
-  for (let i = end + 1; i < rows.length; i++) {
-    const row = rows[i];
-    if (row.kind !== "hydrated") continue;
-    // Unknown boundaries can split a single saved line into many fragments.
-    if (row.activity && (folded || row.activity.content.kind !== "head")) continue;
-    if (screen.retiredIds.has(row.model.id)) continue;
-    folded = Boolean(row.activity);
-    result.push({ ...row, ordinal: null });
+  if (!rows.some(row => row.kind === "hydrated")) return screen.rows;
+  const saved = savedRows(screen);
+  const result: TranscriptListRow[] = [];
+  const seen = new Set<string>();
+  for (const row of rows) {
+    const head = matchLine(row, saved);
+    if (head) {
+      if (!seen.has(head.key)) result.push(head);
+      seen.add(head.key);
+    } else if (row.kind === "placeholder" && !row.unavailable) {
+      result.push(saved.bodies.get(row.key) ?? row);
+    } else result.push(row);
   }
-  return result;
+  return seen.size === saved.heads.size ? result : [];
 }
 
 export function readHeldActivity(

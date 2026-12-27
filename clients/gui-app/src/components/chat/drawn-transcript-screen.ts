@@ -138,7 +138,7 @@ function draw(
   rows: readonly TranscriptListRow[],
 ): readonly TranscriptListRow[] {
   if (screen.hasActivity)
-    return drawActivity(screen, window, rows);
+    return drawActivity(screen, rows);
   return drawMessages(screen, rendered, window, rows);
 }
 

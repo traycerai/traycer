@@ -83,9 +83,7 @@ it.each([false, true])(
     );
     const window = windowOf({
       rowCount: 6,
-      skeleton: complete
-        ? ["a", "first", "second", "gap", "b", "live"].map(skeletonEntry)
-        : [],
+      skeleton: ["a", "first", "second", "gap", "b", "live"].map(skeletonEntry),
       spans: [],
       skeletonComplete: complete,
       invalidated: !complete,
@@ -100,10 +98,11 @@ it.each([false, true])(
       owner,
       identity,
       window,
-      rows: [next.rows[0], next.rows[1], gaps[3], next.rows[3]],
+      rows: [next.rows[0], next.rows[1], gaps[4], next.rows[3]],
       rendered: next.rendered,
     });
     expect(visible(held?.rows ?? [])).toEqual(visible(next.rows));
+    expect(held?.rows[2]).toMatchObject({kind:"hydrated", model:{id:"b"}});
   },
 );
 
@@ -167,10 +166,10 @@ it.each([
   const partial = draw(supportHistory(22, 21, 50), [], asListed);
   expect([...partial.lines.values()].map(({count, answered}) => [count, answered])).toEqual([[22,21],[50,0]]);
   const fragments = draw([
-    ownerRow("split", 90), outsideRow(priya("fragment", 91)),
+    ownerRow("split", 90), outsideRow(priya("channel-50", 120)),
   ], [], asListed);
   const window = windowOf({
-    rowCount: 797, skeleton: [], spans: [], skeletonComplete: false, invalidated: false,
+    rowCount: 797, skeleton: [skeletonEntry("request-0"), skeletonEntry(prior.rows[1].key)], spans: [], skeletonComplete: false, invalidated: false,
   });
   const gaps = transcriptListRows({window, rendered: [], oldHistory: null, splitLongTurns: true});
   // Measurements of the closed lines and approval above the error in Support.
@@ -219,8 +218,8 @@ it("holds the saved last line until its new count is known, even across a lost b
   const prior = draw([ownerRow("before", 0), ...old], [], asListed);
   const { frame } = replacing(prior.rows);
   const arrival = outsideRow(priya("latest", 3));
-  const expected = [prior.rows[0].key, [prior.rows[1].key, "head", 2]];
-  for (const source of [[arrival], [old[1], arrival], [...old, arrival]]) {
+  const expected = [[prior.rows[1].key, "head", 2]];
+  for (const source of [[old[1], arrival], [...old, arrival]]) {
     const next = draw(source, [], asListed);
     const picture = frame(next.rows);
     expect(visible(picture.rows)).toEqual(expected);
@@ -241,19 +240,19 @@ it("shows a local send, question and approval, then the stopped reply during a r
   const opening = draw([outsideRow(priya("ask", 1))], [], asListed);
   const next = (messages: ChatMessage[]) => transcriptListRows({window: null, rendered: messages, splitLongTurns: true, oldHistory: null});
   const {frame} = replacing(opening.rows);
-  const live = next([pending, asking]);
-  expect(visible(frame(live).rows)).toEqual(visible([...opening.rows, ...live]));
+  const live = [...opening.rows, ...next([pending, asking])];
+  expect(visible(frame(live).rows)).toEqual(visible(live));
   const approval = draw(supportHistory(1, 1, 1), [], asListed).rows[1];
   expect(frame([...live, approval]).rows.at(-1)).toMatchObject({model: {segments: [{kind:"approval"}]}});
-  const running = replacing([...opening.rows, ...live]);
-  expect(running.frame(next([pending, stopped])).rows.at(-1)).toMatchObject({model:{runState:null,stopped:{stoppedAt:8}}});
+  const running = replacing(live);
+  expect(running.frame([...opening.rows, ...next([pending, stopped])]).rows.at(-1)).toMatchObject({model:{runState:null,stopped:{stoppedAt:8}}});
 });
 
 it("preserves every live row past the saved picture", () => {
   const prior = draw([outsideRow(priya("start", 1))], [], asListed);
   const { frame } = replacing(prior.rows);
   const live = draw(Array.from({length: 22}, (_, i) => ownerRow("send-" + i, i + 2)), [], asListed);
-  expect(visible(frame(live.rows).rows)).toEqual(visible([...prior.rows, ...live.rows]));
+  expect(visible(frame([...prior.rows, ...live.rows]).rows)).toEqual(visible([...prior.rows, ...live.rows]));
 });
 
 it("opens a saved line and conversation and closes both during a replacement", () => {
@@ -385,10 +384,10 @@ it("does not append earlier same-day groups with later clocks when the final lin
   const earlier = outsideRow(priya("earlier", 5));
   const latest = outsideRow(priya("tail", 20));
   const prior = draw([earlier, body, latest], [], asListed);
-  const {frame} = replacing(prior.rows);
+  const {owner, window, frame} = replacing(prior.rows);
   const shifted = draw([outsideRow(priya("old", 50)), ownerRow("boundary", 60)], [], asListed);
-  const missing = shifted.rows;
-  for (const rows of [prior.rows, missing, [...shifted.rows, prior.rows[2]]])
+  expect(heldPresentation({owner,identity,window,rows:shifted.rows,rendered:shifted.rendered})).toBeNull();
+  for (const rows of [prior.rows, [...shifted.rows, prior.rows[2]]])
     expect(visible(frame(rows).rows)).toEqual(visible(prior.rows));
 });
 
@@ -400,22 +399,35 @@ function permission(at: number): ContentBlock {
   };
 }
 
-it.each([false,true])("shows a new approval from a split active reply (worker %s)", worker => {
-  function rows(blocks: ContentBlock[]) {
-    const source = [outsideRow(priya("outside",1)),ownerRow("person",2),turn("a",3,blocks)];
-    const drawn = drawRun(source, {events:[],activeTurn:{...runningActiveTurn(),turnId:"a",userMessageId:"person",startedAt:3}},[],asListed);
-    if (!worker) return drawn.rows;
-    return foldOutsideActivity({
-      rows: transcriptListRows({window:null,rendered:drawn.rendered,projected:drawn.rendered,splitLongTurns:true,oldHistory:null}),
-      turnEvents:outsideTurnEvents(drawn.rendered),skeleton:[],opened:new Set(),
-    }).rows;
-  }
+function turnRows(worker: boolean, blocks: ContentBlock[], tail: UserRow[]) {
+  const source = [outsideRow(priya("outside",1)),ownerRow("person",2),turn("a",3,blocks),...tail];
+  const drawn = drawRun(source, {events:[],activeTurn:{...runningActiveTurn(),turnId:"a",userMessageId:"person",startedAt:3}},[],asListed);
+  if (!worker) return drawn.rows;
+  return foldOutsideActivity({
+    rows: transcriptListRows({window:null,rendered:drawn.rendered,projected:drawn.rendered,splitLongTurns:true,oldHistory:null}),
+    turnEvents:outsideTurnEvents(drawn.rendered),skeleton:[],opened:new Set(),
+  }).rows;
+}
+
+it.each([false,true])("uses each live part exactly once when the same turn gains an approval (worker %s)", worker => {
   const first = reply("first",4,null);
-  const before = rows([first]);
-  const after = rows([first,posted("second",5,null),permission(6)]);
-  const live = replacing(before).frame(after).rows;
-  expect(visible(live)).toEqual(visible(after));
+  const full = [first,posted("second",5,null),permission(6)];
+  const last = ownerRow("after",9);
+  function check(prior:readonly TranscriptListRow[], rows:readonly TranscriptListRow[]) {
+    const {owner,window} = replacing(prior);
+    const held = heldPresentation({owner,identity,window,rows,rendered:[]});
+    const drawn = held ? readHeldActivity(held.rows,[]) : rows;
+    expect(visible(drawn)).toEqual(visible(rows));
+    return drawn;
+  }
+  const after = turnRows(worker,full,[]);
+  const live = check(turnRows(worker,[first],[]),after);
   expect(live.at(-1)).toMatchObject({model:{segments:[{kind:"approval"}]}});
+  check(after,after);
+  const prior = turnRows(worker,[first],[last]);
+  check(prior,turnRows(worker,full,[last]));
+  check(prior,turnRows(worker,[first,permission(6)],[last]));
+  check(prior,turnRows(worker,[first],[ownerRow("inserted",7),last]));
 });
 
 it.each([false,true])("keeps a pending send, question and approval before 20 later rows (at end %s)", atEnd => {
@@ -455,4 +467,47 @@ it("lets a renamed send replace its optimistic bubble even at an identical times
   const rows = withSend(accepted);
   const held = heldPresentation({owner,identity,window,rows,rendered:[accepted]});
   expect(visible(held?.rows ?? rows)).toEqual(visible(rows));
+});
+
+it("releases an unrelated earlier page instead of appending it to the saved tail", () => {
+  const prior = draw([ownerRow("cut",10), outsideRow(priya("tail",20))],[],asListed);
+  const next = draw([ownerRow("older-person",1),outsideRow(priya("older",5))],[],asListed);
+  const {owner,window} = replacing(prior.rows);
+  expect(heldPresentation({owner,identity,window,rows:next.rows,rendered:next.rendered})).toBeNull();
+});
+
+it.each([300,5000])("keeps ordinary replacement work to the original pass over %i positions", rowCount => {
+  const prior: ChatMessage[] = [{...model("owner"),role:"user"},{...model("draft"),runState:"running"}];
+  const before = transcriptListRows({window:null,rendered:prior,splitLongTurns:true,oldHistory:null});
+  const {owner} = replacing(before);
+  const window = windowOf({rowCount,skeleton:[],spans:[],skeletonComplete:false,invalidated:true});
+  for (const content of ["x","xy"]) {
+    const rendered = [{...prior[1],content}];
+    const projected = transcriptListRows({window,rendered,splitLongTurns:true,oldHistory:null});
+    let reads = 0;
+    const rows = new Proxy(projected,{get(target,key,receiver):unknown{
+      if (typeof key === "string" && /^\d+$/.test(key)) reads++;
+      return Reflect.get(target,key,receiver);
+    }});
+    const held = heldPresentation({owner,identity,window,rows,rendered,height:844});
+    expect(held?.rows.at(-1)).toMatchObject({model:{content}});
+    expect(reads).toBe(rowCount + 62);
+  }
+});
+
+it("preserves the exact list order of generated chats through invalidation", () => {
+  for (let count = 1; count <= 12; count++) {
+    const source = Array.from({length:count},(_,i) => [
+      outsideRow(priya("ask-"+i, i*10+1)),
+      ownerRow("owner-"+i,i*10+2),
+      turn("turn-"+i,i*10+3,[
+        reply("reply-"+i,i*10+4,null),
+        posted("post-"+i,i*10+5,null),
+        {...permission(i*10+6),blockId:"approval-"+i},
+      ]),
+    ]).flat();
+    const prior = draw(source,[],asListed);
+    const {frame} = replacing(prior.rows);
+    expect(visible(frame(prior.rows).rows)).toEqual(visible(prior.rows));
+  }
 });
