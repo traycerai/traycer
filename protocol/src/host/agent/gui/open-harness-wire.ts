@@ -98,6 +98,7 @@ import {
   textDeltaEventSchema,
   textDeltaEventSchemaPreOutsideConversations,
   todoUpdatedEventSchema,
+  toolCallCompletedEventSchemaV174,
   toolCallCompletedEventSchema,
   toolCallCompletedEventSchemaPreExternalReply,
   toolCallCompletedEventSchemaPreConnectorProposal,
@@ -161,6 +162,7 @@ export {
   openMessageSchemaPreTriggerProposal,
   openMessageSchemaPreDeferredTriggerProposal,
   openMessageSchemaPreOutsideConversations,
+  openMessageSchemaV174,
   openMessageSchemaPreCodexGoal,
   openMessageSchemaPreRemoteShell,
   openMessageSchemaPreQuotedPerson,
@@ -593,6 +595,17 @@ export const openRuntimeEventSchemaPreOutsideConversations = lazySchema(() =>
   z.discriminatedUnion("type", [
     ...openRuntimeEvents(toolCallCompletedEventSchemaPreOutsideConversations),
     requestStampedEventSchema,
+  ]),
+);
+export const openRuntimeEventSchemaV174 = lazySchema(() =>
+  z.discriminatedUnion("type", [
+    ...openRuntimeEventsOf(
+      toolCallCompletedEventSchemaV174,
+      textDeltaEventSchema,
+      interviewRequestedEventSchema,
+    ),
+    requestStampedEventSchema,
+    connectorLineStampedEventSchema,
   ]),
 );
 export const openRuntimeEventSchema = lazySchema(() =>

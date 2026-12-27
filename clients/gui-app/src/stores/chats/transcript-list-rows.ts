@@ -1,3 +1,4 @@
+import type { ActivityItem } from "@/components/courier/outside-activity";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
   isUnstoredLocalSend,
@@ -11,6 +12,7 @@ import {
   spanEvents,
   spanMessages,
   staleSpansByFreshestServe,
+  type OrdinalRange,
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
 import {
@@ -156,48 +158,6 @@ export interface BotSend {
   readonly rowKey: string;
 }
 
-/** The divider an outside exchange folds into. */
-export interface OutsideFoldHead {
-  /** The outside messages it stands for, by id, oldest first. */
-  readonly events: ReadonlyArray<string>;
-  readonly label: string;
-  /** After the label, "!42": which merge request or issue of the project it is. */
-  readonly number: string | null;
-  /** How many messages it stands for. */
-  readonly count: number;
-  /** What they are, where the label doesn't say it: "PagerDuty · 4 incidents". */
-  readonly noun?: string;
-  /**
-   * Whether someone wrote one of them, rather than each being a note of what
-   * happened or a webhook's request.
-   */
-  readonly written: boolean;
-  /** It counts a webhook's requests under the webhook's name alone. */
-  readonly requests?: boolean;
-  readonly open: boolean;
-  /** The messages the bot sent the person that the fold holds. */
-  readonly sends: ReadonlyArray<BotSend>;
-}
-
-export interface OutsideFoldEdges {
-  /** The divider above the item; closed, it is all the item draws. */
-  readonly head: OutsideFoldHead | null;
-  /** The item is the last of an open fold, which a rule closes under it. */
-  readonly end: boolean;
-  /** Under that last item the line of the next open fold stands, not a rule. */
-  readonly endsAtLine: boolean;
-  /** The box it is drawn in, one for what a webhook's turn took in and answered. */
-  readonly box?: OutsideFoldBox;
-}
-
-/** Where in its open fold's box an item stands. */
-export interface OutsideFoldBox {
-  readonly first: boolean;
-  readonly last: boolean;
-  /** The divider does not name the box's requests, so each says its own title. */
-  readonly titled: boolean;
-}
-
 /** The space and day line above a row whose predecessor is off the saved screen. */
 export interface HeldRowStart {
   readonly opensDay: boolean;
@@ -225,8 +185,7 @@ export type TranscriptListRow =
        * assistant turn with at most one text block.
        */
       readonly part: TranscriptRowPart | null;
-      /** What the fold of an outside exchange draws around this item. */
-      readonly outsideFold?: OutsideFoldEdges;
+      readonly activity?: ActivityItem;
       readonly heldStart?: HeldRowStart;
     }
   | {
@@ -2468,11 +2427,17 @@ export function transcriptRowsForView(
   // Folding has already placed unknown rows on either side of the cut.
   // When opened, the classic part must keep its placeholders to hydrate.
   const classicEnd = rows[0]?.kind === "fold" ? rows[0].ordinalEnd : 0;
-  const drawsNothing = (row: TranscriptListRow): boolean =>
-    row.kind === "placeholder" &&
-    row.ordinal >= classicEnd &&
-    (view.withheldRowIds.has(row.key) ||
-      view.hidesUnloadedRow(row.entry, row.ordinal));
+  const drawsNothing = (row: TranscriptListRow): boolean => {
+    if (row.kind !== "placeholder" || row.ordinal < classicEnd) return false;
+    const entry = row.entry;
+    if (entry?.outside?.kind === "arrival") return false;
+    if (entry?.outside?.kind === "work") {
+      // A decoration can still supply the last unposted words of a turn.
+      return entry.outside.workerOnly === true;
+    }
+    return view.withheldRowIds.has(row.key) ||
+      view.hidesUnloadedRow(entry, row.ordinal);
+  };
   return rows.some(drawsNothing)
     ? rows.filter((row) => !drawsNothing(row))
     : rows;
@@ -2491,11 +2456,16 @@ export function visibleOrdinalRange(
   rows: readonly TranscriptListRow[],
   fromIndex: number,
   toIndex: number,
-): { readonly fromOrdinal: number; readonly toOrdinal: number } | null {
-  let lowest: number | null = null;
-  let highest: number | null = null;
+): OrdinalRange | null {
   const start = Math.max(0, fromIndex);
   const end = Math.min(rows.length, toIndex);
+  for (let i = start; i < end; i++) {
+    const row = rows[i];
+    if (row.kind === "hydrated" && row.activity)
+      return activityOrdinalRange(rows, start, end);
+  }
+  let lowest: number | null = null;
+  let highest: number | null = null;
   for (let index = start; index < end; index += 1) {
     // `number` on a placeholder, `number | null` on a hydrated row - the union
     // narrows to `number | null`, which is exactly the check below.
@@ -2506,4 +2476,41 @@ export function visibleOrdinalRange(
   }
   if (lowest === null || highest === null) return null;
   return { fromOrdinal: lowest, toOrdinal: highest + 1 };
+}
+
+/** Even one run stays exact: speculative paging must not widen it into a closed line. */
+export function sparseOrdinalRange(
+  ordinals: readonly number[],
+): OrdinalRange | null {
+  const ordered = [...new Set(ordinals)].sort((a, b) => a - b);
+  if (!ordered.length) return null;
+  const runs: { fromOrdinal: number; toOrdinal: number }[] = [];
+  for (const ordinal of ordered) {
+    const last = runs.at(-1);
+    if (last?.toOrdinal === ordinal) last.toOrdinal++;
+    else runs.push({ fromOrdinal: ordinal, toOrdinal: ordinal + 1 });
+  }
+  return {
+    fromOrdinal: runs[0].fromOrdinal,
+    toOrdinal: runs[runs.length - 1].toOrdinal,
+    runs,
+  };
+}
+
+export function activityOrdinalRange(
+  rows: readonly TranscriptListRow[],
+  start: number,
+  end: number,
+): OrdinalRange | null {
+  return sparseOrdinalRange(
+    rows.slice(Math.max(0, start), end).flatMap((item) => {
+      if (
+        item.kind === "hydrated" &&
+        item.activity &&
+        item.activity.content.kind !== "thread"
+      )
+        return item.activity.demand;
+      return item.ordinal === null ? [] : [item.ordinal];
+    }),
+  );
 }

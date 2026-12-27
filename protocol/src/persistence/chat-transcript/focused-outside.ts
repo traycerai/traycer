@@ -35,6 +35,15 @@ export function isOutsideRecord(record: UserRecord): boolean {
   return record.message.kind === "external";
 }
 
+export function isOutsideProse(block: OpenContentBlock): block is OpenTextBlock {
+  return (
+    block.type === "text" &&
+    block.providerNotice === null &&
+    (block.parentBlockId ?? null) === null &&
+    block.text.trim() !== ""
+  );
+}
+
 /**
  * The last words among a slice's blocks, `null` for none: the bot's own, not a
  * provider's notice and not a subagent's.
@@ -42,14 +51,7 @@ export function isOutsideRecord(record: UserRecord): boolean {
 export function lastWords(
   blocks: readonly OpenContentBlock[],
 ): OpenTextBlock | null {
-  const last = blocks.findLast(
-    (block) =>
-      block.type === "text" &&
-      block.providerNotice === null &&
-      (block.parentBlockId ?? null) === null &&
-      block.text.trim() !== "",
-  );
-  return last?.type === "text" ? last : null;
+  return blocks.findLast(isOutsideProse) ?? null;
 }
 
 export function lastWordsCopy(block: OpenTextBlock): OpenTextBlock {
