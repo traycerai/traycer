@@ -1,3 +1,5 @@
+import { writeTransferDraft } from "@/lib/drafts/__tests__/chat-transfer-draft.fixture";
+import { readComposerDraftSnapshot } from "@/stores/composer/composer-draft-store";
 import type { ReactNode } from "react";
 import {
   QueryClient,
@@ -499,6 +501,23 @@ describe("the transcript a move carries", () => {
 });
 
 describe("a move's answer", () => {
+  it("keeps the same draft, image, annotation and selection through Change host", async () => {
+    const address = { epicId: "epic-1", chatId: "chat-1" };
+    writeTransferDraft(address, "keep this");
+    const draft = readComposerDraftSnapshot(address);
+    expect(draft.browserAnnotations).toHaveLength(1);
+    await pressContinue({
+      kind: "accepted",
+      operationId: OPERATION_ID,
+      ownerHostId: TARGET_HOST_ID,
+    });
+    const [intent] = harness.openTile.mock.calls[0];
+    expect(intent.node.hostId).toBe(TARGET_HOST_ID);
+    expect(
+      readComposerDraftSnapshot({ ...address, chatId: intent.node.id }),
+    ).toEqual(draft);
+  });
+
   it("opens the same chat on the picked host, asked of that host, without transferring a draft", async () => {
     await pressContinue({
       kind: "accepted",

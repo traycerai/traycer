@@ -1,3 +1,8 @@
+import {
+  useChatCloneOffer,
+  useMayMoveChat,
+  type ChatOfferSource,
+} from "./use-chat-clone-offer";
 import { FirstComposerContext } from "@/components/chat/chat-first-paint";
 import { dropStartupKeysFor } from "@/lib/composer/startup-keys";
 import { PoolComposerActions } from "@/components/composer/pool-composer-actions";
@@ -336,6 +341,7 @@ export interface ChatLowerAccessState {
    * session, which takes none itself.
    */
   readonly parksEvictedSend?: boolean;
+  readonly awayDraft?: string | null;
   /** The serving host has a copy, not authority over the owner's workspace. */
   readonly isCopy: boolean;
   readonly isViewer: boolean;
@@ -1727,7 +1733,7 @@ function resolveComposerStandIn(input: {
   readonly stateLine: ChatStateLine | null;
   readonly poolActionsReplaceComposer: boolean;
 }): ReactNode {
-  if (input.liveMoving) return null;
+  if (input.liveMoving || input.model.access.awayDraft) return null;
   return composerStandIn(
     input.model,
     input.layout,
@@ -2330,12 +2336,14 @@ function poolActionsForChat(
 }
 
 function PoolChatActions(props: {
+  readonly compact?: boolean;
   readonly model: ComposerSurfaceModel;
 }): ReactNode {
   const { viewTabId, ownerHostId, composer } = props.model;
   const { currentEpicId, nodeId } = composer;
   return (
     <PoolComposerActions
+      compact={props.compact === true}
       epicId={currentEpicId}
       surfaceKey={JSON.stringify([currentEpicId, ownerHostId, nodeId])}
       watchPlacement={null}
@@ -2640,6 +2648,7 @@ function ChatLiveMoveComposerNotice(props: {
 }
 
 function resolveComposerSendState(input: {
+  readonly draftOnly: boolean;
   readonly awaitsAccess: boolean;
   readonly sendGate: {
     readonly disabled: boolean;
@@ -2655,7 +2664,7 @@ function resolveComposerSendState(input: {
   readonly sendDisabledNotice: "toast" | "tooltip";
 } {
   const isLiveMoving = input.liveMoveBanner?.kind === "moving";
-  const locked = isLiveMoving;
+  const locked = isLiveMoving || input.draftOnly;
   let sendDisabledHint: string | null = null;
   if (input.liveMoveBanner?.kind === "moving") {
     sendDisabledHint = movingStatusCopy(input.liveMoveBanner.targetLabel);
@@ -2671,6 +2680,60 @@ function resolveComposerSendState(input: {
       input.awaitsAccess || (input.sandboxSendRefusal ?? null) !== null
         ? "tooltip"
         : "toast",
+  };
+}
+
+function AwayChatActions({ model }: { readonly model: ComposerSurfaceModel }) {
+  const chat: ChatOfferSource = {
+    epicId: model.composer.currentEpicId,
+    chatId: model.composer.nodeId,
+    tabId: model.viewTabId,
+    sourceHostId: model.ownerHostId,
+    sourceOwnerUserId: model.access.ownerUserId ?? undefined,
+  };
+  const { offer, sourceTitle, sourceOwnerUserId } = useChatCloneOffer(chat);
+  const moves = useMayMoveChat(chat, sourceOwnerUserId);
+  const open = useOpenChangeHost();
+  if (!offer.hasOtherComputer) return <PoolChatActions model={model} compact />;
+  return (
+    <Button
+      type="button"
+      size="sm"
+      disabled={offer.cloning}
+      onClick={
+        moves
+          ? () => open({ chat, name: sourceTitle, pickedHostId: null })
+          : offer.clone
+      }
+    >
+      {moves ? "Change host" : "Clone"}
+    </Button>
+  );
+}
+
+function chatEditorState(
+  model: ComposerSurfaceModel,
+  chatKind: ChatTitleKind,
+  liveMoveBanner: ChatLiveMoveComposerBanner | null,
+  held: boolean,
+) {
+  const away =
+    liveMoveBanner === null ? (model.access.awayDraft ?? null) : null;
+  const returning =
+    away !== null &&
+    model.access.readOnlyNotice?.startsWith(CHAT_COMPUTER_RETURN) === true;
+  const sendState = resolveComposerSendState({
+    draftOnly: away !== null,
+    awaitsAccess: model.runtime.awaitsAccess !== undefined,
+    sendGate: composerSendGate(model, chatKind, held || away !== null),
+    liveMoveBanner,
+    sandboxSendRefusal: model.access.sandboxSendRefusal,
+  });
+  return {
+    away,
+    returning: returning ? CHAT_COMPUTER_RETURN : null,
+    showActions: away !== null && !returning,
+    sendState,
   };
 }
 
@@ -2693,14 +2756,13 @@ function LiveChatComposer(props: {
   const sandboxSays = useContext(ChatSandboxLineContext);
   const focusLayout = useContext(ComposerFocusLayoutContext);
   const chatKind = useTileChatTitleKind();
-  const sendGate = composerSendGate(model, chatKind, props.heldForComposition);
-  const accessWait = model.runtime.awaitsAccess;
-  const sendState = resolveComposerSendState({
-    awaitsAccess: accessWait !== undefined,
-    sendGate,
+  const { away, returning, showActions, sendState } = chatEditorState(
+    model,
+    chatKind,
     liveMoveBanner,
-    sandboxSendRefusal: model.access.sandboxSendRefusal,
-  });
+    props.heldForComposition,
+  );
+  const accessWait = model.runtime.awaitsAccess;
   const chatId = model.composer.nodeId;
   const editingQueuedMessage = model.queue.editingItem !== null;
   const replyKey = useMemo(
@@ -2770,7 +2832,10 @@ function LiveChatComposer(props: {
           chatId={chatId}
           ownerUserId={model.access.ownerUserId ?? undefined}
         />
-        <ChatComposerDeliveryStatus />
+        <ChatComposerDeliveryStatus
+          offlineComputer={away}
+          returning={returning}
+        />
         <ChatComposerOpencodeLineHeld />
       </>
     ),
@@ -2778,6 +2843,8 @@ function LiveChatComposer(props: {
       accessPending,
       chatId,
       focusLayout,
+      away,
+      returning,
       keptAutoLate,
       liveMoveBanner,
       model.access.ownerUserId,
@@ -2842,9 +2909,18 @@ function LiveChatComposer(props: {
       queueEditChangesWorkspace={model.queue.editChangesWorkspace}
       queueEditFoldersBlocked={model.queue.editFoldersBlocked}
       hasPendingApprovals={props.hasPendingApprovals}
-      stopDisabled={model.turn.stopDisabled}
-      onStopTurn={model.turn.onStopTurn}
-      workspaceControls={model.composer.workspaceControls}
+      stopDisabled={away !== null || model.turn.stopDisabled}
+      onStopTurn={away !== null ? null : model.turn.onStopTurn}
+      workspaceControls={
+        !showActions ? (
+          model.composer.workspaceControls
+        ) : (
+          // Match the host selector's seven spacing units and two borders.
+          <div className="col-span-full flex min-h-[calc(1.75rem+2px)] min-w-0 items-center">
+            <AwayChatActions model={model} />
+          </div>
+        )
+      }
       workspaceAvailability={model.composer.workspaceAvailability}
       providerFallback={model.providerFallback}
       topSpacing={props.topSpacing}

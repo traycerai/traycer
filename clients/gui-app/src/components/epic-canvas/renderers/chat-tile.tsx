@@ -1,3 +1,4 @@
+import { useAwayChatDraft } from "./use-away-chat-draft";
 import { computerReturnPossible } from "@/stores/chats/chat-owner-return";
 import { unreadSource } from "@/components/courier/unread-reply";
 import { workspaceFolderName } from "@/lib/worktree/workspace-folder-name";
@@ -502,7 +503,6 @@ import {
   useAuthStore,
   type AuthProfile,
 } from "@/stores/auth/auth-store";
-import { useKnownOwnedByViewer } from "@/hooks/chats/use-owned-by-viewer";
 import {
   useChatOwnerCopyFacts,
   useTeamEnvironmentOwnership,
@@ -612,6 +612,7 @@ import { useEvictedSendAckRefusals } from "@/hooks/chats/use-evicted-send-ack-re
 import { useOpenChangeHost } from "./use-open-change-host";
 import {
   useChatCloneOffer,
+  useMayMoveChat,
   type ChatOfferSource,
 } from "./use-chat-clone-offer";
 import { useHostGone } from "@/hooks/chats/use-chat-move-destinations";
@@ -1037,6 +1038,7 @@ interface ChatTileSessionViewProps {
    * the session's move from the pool to the host; absent on a published copy.
    */
   readonly evictedSend?: EvictedChatSend;
+  readonly awayDraft?: string | null;
   readonly handle: ChatSessionStoreHandle;
   /** The computer that read a copy's text, asked for its images as well. */
   readonly attachmentHostId?: string;
@@ -1307,11 +1309,11 @@ function useReturningChatOwner(
     returningOwner &&
     sameChatOwner(previous, servingKey, viewer) &&
     ownerPoolState !== "dropped";
-  const { keepShown, deferRelay, fallback } = useRecoveringComputer(
+  const ownerSession = liveOwner ? previous : null;
+  const { keepShown, deferRelay, fallback, local } = useRecoveringComputer(
     hostId,
-    liveOwner ? previous : null,
-    useOwnerStreamVerdict(liveOwner ? previous : null, viewer, undefined) ===
-      "snapshot",
+    ownerSession,
+    useOwnerStreamVerdict(ownerSession, viewer, undefined) === "snapshot",
   );
   const keepOwner = keepShown && (ownerPoolState !== "ready" || deferRelay);
   const route = useReturningRoute(
@@ -1319,14 +1321,17 @@ function useReturningChatOwner(
     keepOwner,
     fallback ? "offline" : ownerPoolState,
   );
+  const holdRelay = deferRelay || (fallback && local !== null);
   return {
     keepOwner,
     route,
-    deferRelay,
+    // The same team's local row can still look remote when the deadline
+    // expires. Let the pool start, but keep the shown editor through the swap.
+    deferRelay: holdRelay,
     canAcquire:
       !deferRelay && (!keepOwner || listed || ownerPoolState !== "offline"),
     // Acquisition happens in an effect after the directory row returns.
-    keepShown,
+    keepShown: keepShown || holdRelay,
   };
 }
 
@@ -1348,6 +1353,23 @@ function useChatAcquisitionEnabled(
       retireInitialChatLanded(hostId, epicId, chatId);
   }, [canOpen, createLanded, hostId, epicId, chatId]);
   return !parked && (canOpen || createLanded || routedPoolState !== "legacy");
+}
+
+function mayProbeOwner(deferRelay: boolean, state: ChatPeerState) {
+  return !deferRelay && state === "ready";
+}
+
+function computerAway(
+  keepOwner: boolean,
+  route: ChatPeerState,
+  handle: ChatSessionStoreHandle | null,
+  opensForDropped: boolean,
+) {
+  return (
+    !keepOwner &&
+    (route === "offline" ||
+      (handle?.servingHostId === POOL_HOST_ID && !opensForDropped))
+  );
 }
 
 function useChatTileTranscript(
@@ -1395,7 +1417,7 @@ function useChatTileTranscript(
     ownerPoolState: routedPoolState,
     // A ready owner can seat its baseline while the visible reader is held
     // for composition. Only the display switch has to wait.
-    ownerProbeReady: ownerPoolState === "ready",
+    ownerProbeReady: mayProbeOwner(deferRelay, ownerPoolState),
     holdOwnerReturn: tile.composing,
     recordedOnceShown: true,
   });
@@ -1450,6 +1472,12 @@ function useChatTileTranscript(
     ownerHandle,
     snapshotLoaded: shown.snapshotLoaded,
     keepOwner,
+    computerAway: computerAway(
+      keepOwner,
+      routedPoolState,
+      handle,
+      opensForDropped,
+    ),
     keptAutoLate: shown.keptAutoLate,
     address,
     servingHostId,
@@ -2243,6 +2271,7 @@ function LiveChatTile(props: ChatTileProps) {
     snapshotLoaded,
     keptAutoLate,
     keepOwner,
+    computerAway,
     address,
     servingHostId,
     retryAcquisition,
@@ -2359,9 +2388,26 @@ function LiveChatTile(props: ChatTileProps) {
     retryOwnerProbe,
   );
   const originalComputerRetry = explainsLoad ? null : ownerRetryAction;
+  const awayDraft = useAwayChatDraft({
+    handle,
+    owner: ownerHandle,
+    hostId: tabHostId,
+    snapshotOwner: snapshotOwnerUserId,
+    canEditTask,
+    onSandbox,
+    sandboxLine: sandbox.line !== null,
+    snapshotLoaded,
+    identityMismatch,
+    hostCannotOpen,
+    closed: fatalClose !== null,
+    missing: ownerRead === "missing",
+    writable: hostLetsAct,
+    away: computerAway,
+  });
   useReportChatTileKeepsScreen(
     node.instanceId,
     keepsScreen({
+      awayDraft,
       keepOwner,
       snapshotLoaded,
       fatalClose,
@@ -2574,6 +2620,7 @@ function LiveChatTile(props: ChatTileProps) {
                             onStartSandbox={startSandbox}
                             sandboxLine={sandbox.line}
                             evictedSend={evictedSend}
+                            awayDraft={awayDraft}
                             readOnlyNotice={readOnlyNotice}
                             isLiveSession
                             keptAutoLate={keptAutoLate}
@@ -2785,6 +2832,7 @@ function closesToItsSandbox(
  * unreachable until Traycer is connected.
  */
 function keepsScreen(tile: {
+  readonly awayDraft: string | null;
   readonly keepOwner: boolean;
   readonly snapshotLoaded: boolean;
   readonly fatalClose: FatalErrorDetails | null;
@@ -2792,6 +2840,7 @@ function keepsScreen(tile: {
   readonly sandbox: ChatSandboxView;
 }): boolean {
   return (
+    tile.awayDraft !== null ||
     tile.keepOwner ||
     (tile.snapshotLoaded &&
       tile.fatalClose === null &&
@@ -3095,20 +3144,6 @@ export function ChatDeadTileBannerContainer(
       testId={props.testId}
     />
   );
-}
-
-/**
- * Whether the viewer is known to be one who may move the chat: it is theirs,
- * or a team's of theirs. The clone offer's own facts read as the viewer's
- * until the owner is told apart.
- */
-function useMayMoveChat(
-  chat: ChatOfferSource,
-  ownerUserId: string | null,
-): boolean {
-  const owned = useKnownOwnedByViewer(ownerUserId, chat.chatId);
-  const ownership = useTeamEnvironmentOwnership(ownerUserId, chat.sourceHostId);
-  return owned || ownership === "team";
 }
 
 /** Change host in the footer line, for whoever may move the chat. */
@@ -5595,6 +5630,17 @@ function usePrewarmedComposer(
   };
 }
 
+function matchesChatDock(
+  hostId: string,
+  servingHostId: string | undefined,
+  access: ChatLowerAccessState,
+) {
+  return (
+    hostId === servingHostId ||
+    (!!access.awayDraft && hostId === access.ownerHostId)
+  );
+}
+
 function useChatArrival(
   view: {
     readonly handle: ChatSessionStoreHandle;
@@ -5621,7 +5667,11 @@ function useChatArrival(
   const openingOwner = use(OpeningComposerContext);
   const hasOpeningDock =
     openingOwner !== null &&
-    openingOwner.binding.hostId === view.handle.servingHostId;
+    matchesChatDock(
+      openingOwner.binding.hostId,
+      view.handle.servingHostId,
+      view.lower.access,
+    );
 
   const terminal =
     !view.snapshotLoaded && view.fatalClose?.code === CHAT_SET_ASIDE_CODE;
@@ -9451,6 +9501,7 @@ function useChatTileSessionViewModel(
       ownerHostId: props.ownerHostId,
       ownerUserId: sourceOwnerUserId,
       isCopy: isCopy || isPoolAtRest,
+      awayDraft: inputClosed || isAgentChat ? null : props.awayDraft,
       isViewer: readsOnly,
       sandboxesReadOnly,
       canAct,
@@ -9467,6 +9518,8 @@ function useChatTileSessionViewModel(
     [
       isCopy,
       isPoolAtRest,
+      props.awayDraft,
+      isAgentChat,
       readsOnly,
       sandboxesReadOnly,
       canAct,
