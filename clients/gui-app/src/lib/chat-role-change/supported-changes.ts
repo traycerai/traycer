@@ -48,7 +48,6 @@ export type SupportedChanges = Extract<
 const OFFERED_CHANGES = [
   { from: "agent", to: "bot" },
   { from: "agent", to: "agent" },
-  { from: "bot", to: "agent" },
   { from: "agent", to: "thread" },
   { from: "thread", to: "bot" },
 ] as const;

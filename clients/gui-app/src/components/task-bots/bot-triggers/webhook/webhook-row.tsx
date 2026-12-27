@@ -182,9 +182,9 @@ export function WebhookRow(
           <ReceiveSwitch webhook={webhook} actions={actions} />
         )}
         <WebhookMenu
-          name={webhook.name}
+          webhook={webhook}
+          actions={actions}
           removalsOnly={form.removalsOnly}
-          busy={actions.writing !== null}
           onRequests={showRequests}
           onDialog={(dialog, opener) => setShown({ dialog, opener })}
         />

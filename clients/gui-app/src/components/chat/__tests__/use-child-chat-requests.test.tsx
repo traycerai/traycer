@@ -13,13 +13,17 @@ import {
 } from "@/stores/chats/__tests__/request-test-support";
 import { __resetHostNotificationsStoreForTests } from "@/stores/notifications/host-notifications-store";
 import {
+  approvalRow,
   EPIC,
   EpicSession,
   holdSession,
   PARENT,
   requestRow,
   seedRows,
+  setApprovals,
   setRequests,
+  waitingCommand,
+  waitingEdit,
   warmTree,
 } from "./child-request-support";
 
@@ -119,5 +123,45 @@ describe("useChildChatRequests", () => {
 
     setRequests(session, []);
     expect(result.current.requests).toEqual([]);
+  });
+
+  it("reads the approvals a child's turn waits on, but not a plan or a call still with the judge", () => {
+    seedRows([approvalRow("child"), approvalRow("stranger-agent")]);
+    const session = holdSession("child", "host-b", []);
+    setApprovals(
+      session,
+      [
+        waitingCommand("command", {}),
+        waitingCommand("plan", { kind: "plan", planId: "plan-1" }),
+        waitingCommand("judged", { reviewing: "checking" }),
+      ],
+      [waitingEdit("edit", ["/repo/a.ts"])],
+    );
+    const { result, rerender } = renderHook(() => useChildChatRequests(), {
+      wrapper: Wrapper,
+    });
+
+    expect(result.current.asking.map((chat) => chat.id)).toEqual(["child"]);
+    expect(result.current.requests).toEqual([]);
+    expect(
+      result.current.approvals.map(({ kind, card, chat }) => [
+        kind,
+        card.approvalId,
+        chat.hostId,
+      ]),
+    ).toEqual([
+      ["tool", "command", "host-b"],
+      ["fileEdit", "edit", "host-b"],
+    ]);
+
+    const before = result.current.approvals;
+    act(() => {
+      session.store.setState({ runStatus: "running" });
+    });
+    rerender();
+    expect(result.current.approvals).toBe(before);
+
+    setApprovals(session, [], []);
+    expect(result.current.approvals).toEqual([]);
   });
 });

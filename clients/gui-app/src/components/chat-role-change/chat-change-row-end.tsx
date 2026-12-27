@@ -84,9 +84,7 @@ function RowEnd(props: RowEndProps): ReactNode {
         <OnItsWay sentAt={change.sentAt} hostId={hostId} />
       ) : (
         <>
-          {change === null ? null : (
-            <RefusalNote refusal={change.refusal} chat={chat} />
-          )}
+          {change === null ? null : <RefusalNote refusal={change.refusal} />}
           <ChangeButton
             {...props}
             refused={change}
@@ -101,13 +99,9 @@ function RowEnd(props: RowEndProps): ReactNode {
   );
 }
 
-function RefusalNote(props: {
-  readonly refusal: Refusal;
-  readonly chat: ChatProjection;
-}): ReactNode {
-  const { refusal, chat } = props;
+function RefusalNote({ refusal }: { readonly refusal: Refusal }): ReactNode {
   const computer = useComputerName(refusal.hostId);
-  return <Note>{refusalWords(refusal, { computer, chat })}</Note>;
+  return <Note>{refusalWords(refusal, { computer })}</Note>;
 }
 
 function OnItsWay(props: {
@@ -236,9 +230,9 @@ function TryAgain({
   );
 }
 
-function isOwnBotOrWorker(chat: ChatProjection): boolean {
+function isOwnWorker(chat: ChatProjection): boolean {
   return (
-    chat.chatKind !== "thread" &&
+    chat.chatKind === "agent" &&
     chat.threadOf === undefined &&
     chat.ownedByViewer &&
     chat.archivedAt === null &&
@@ -262,10 +256,8 @@ function useOfferedPlaces({
   const mayEdit = isEditableRole(useEpicPermissionRole());
   const isAssistants = useIsAssistantTask(epicId);
   const isListWhole = useEpicStore((state) => wholeChatList(state) !== null);
-  const { chatKind } = chat;
   if (
-    chatKind === undefined ||
-    !isOwnBotOrWorker(chat) ||
+    !isOwnWorker(chat) ||
     powers !== "full" ||
     !mayEdit ||
     isAssistants ||
@@ -275,7 +267,7 @@ function useOfferedPlaces({
     return null;
   if (supported === null) return isOff && !lacksChange ? [] : null;
   // This list has no threads to choose.
-  const offered = offeredPlaces(supported, chatKind).filter(
+  const offered = offeredPlaces(supported, "agent").filter(
     (place) => place !== "thread",
   );
   return offered.length === 0 ? null : offered;

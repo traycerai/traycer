@@ -147,7 +147,7 @@ describe("a worker's role menu", () => {
     expect(rig.host.asked).toHaveLength(0);
     expect(rig.host.changeRequests).toHaveLength(0);
 
-    rig.host.respondNext(previewChange(rig.epicId, ["worker"], undefined));
+    rig.host.respondNext(previewChange(rig.epicId, ["worker"]));
     await confirm(user, "Make thread");
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
     const place = {
@@ -213,7 +213,7 @@ describe("a worker's role menu", () => {
     expect(screen.getByRole("dialog").textContent).toContain(
       "This worker will become a thread under thread.",
     );
-    rig.host.respondNext(previewChange(rig.epicId, ["worker"], undefined));
+    rig.host.respondNext(previewChange(rig.epicId, ["worker"]));
     await confirm(user, "Make thread");
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
     const place = {
@@ -242,7 +242,7 @@ describe("a worker's role menu", () => {
     const user = userEvent.setup();
     await openDialog(user, "Make bot…");
 
-    rig.host.respondNext(previewChange(rig.epicId, ["worker"], undefined));
+    rig.host.respondNext(previewChange(rig.epicId, ["worker"]));
     await confirm(user, "Make bot");
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
     expect(rig.host.changeRequests[0]).toMatchObject({
@@ -257,7 +257,7 @@ describe("a worker's role menu", () => {
     const user = userEvent.setup();
     await openDialog(user, "Make thread…");
 
-    rig.host.respondNext(previewChange(rig.epicId, ["worker"], undefined));
+    rig.host.respondNext(previewChange(rig.epicId, ["worker"]));
     rig.host.respondNext(busy);
     await confirm(user, "Make thread");
     expect((await screen.findByRole("alert")).textContent).toBe(
@@ -265,7 +265,7 @@ describe("a worker's role menu", () => {
     );
     expect(error).not.toHaveBeenCalled();
 
-    rig.host.respondNext(previewChange(rig.epicId, ["worker"], undefined));
+    rig.host.respondNext(previewChange(rig.epicId, ["worker"]));
     await confirm(user, "Make thread");
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(2));
   });
@@ -276,7 +276,7 @@ describe("a worker's role menu", () => {
     const user = userEvent.setup();
     await openDialog(user, "Make thread…");
 
-    rig.host.respondNext(previewChange(rig.epicId, ["worker"], undefined));
+    rig.host.respondNext(previewChange(rig.epicId, ["worker"]));
     await confirm(user, "Make thread");
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
     await user.keyboard("{Escape}");

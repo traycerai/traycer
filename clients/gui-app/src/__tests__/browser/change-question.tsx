@@ -344,6 +344,7 @@ function ChangeQuestionScene(props: {
     running: false,
     supported: true,
     requestAnswer: () => null,
+    canStillAnswer: () => false,
     decideRequest: (_requestId, decision) => {
       sent.push(decision);
       setBusy(true);

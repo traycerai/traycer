@@ -17,6 +17,7 @@ import {
   type DevicePreferenceOperation,
 } from "@traycer-clients/shared/device-preference-operations";
 import {
+  COMPOSER_DRAFTS_KEY,
   DRAFT_RECORD_KEYS,
   stripDraftKeyOwner,
 } from "@traycer-clients/shared/draft-entry-operations";
@@ -3054,7 +3055,21 @@ class DesktopPreferences implements PreferenceBackend {
     record: PreferenceRecord,
   ): void {
     const floor = Math.max(copy.revision, this.snapshotRevision);
-    if (record.revision < floor) return;
+    if (record.revision < floor) {
+      // A write reply can overtake the projection of the edit it saved.
+      // As in hold(), keep the request to project, never the older value.
+      if (
+        key === COMPOSER_DRAFTS_KEY &&
+        record.draftProjection === true &&
+        copy.revision > this.snapshotRevision &&
+        copy.heldEdits.size === 0 &&
+        this.copies.get(key) === copy &&
+        sameRecord(copy.value, copy.served)
+      ) {
+        projectDraftRecord(key, () => routedBaselines.get(key)?.rehydrate());
+      }
+      return;
+    }
     if (
       record.revision === floor &&
       !(

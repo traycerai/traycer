@@ -101,7 +101,7 @@ function Asking(
     if (end?.kind !== "refused") {
       if (isUp.current) close();
     } else if (!isUp.current) {
-      toast.error(refusalWords(end.refusal, { computer, chat }));
+      toast.error(refusalWords(end.refusal, { computer }));
     }
   };
 
@@ -132,9 +132,7 @@ function Asking(
           </p>
         ) : null}
         {refused === null ? null : (
-          <p role="alert">
-            {refusalWords(refused.refusal, { computer, chat })}
-          </p>
+          <p role="alert">{refusalWords(refused.refusal, { computer })}</p>
         )}
         <DialogFooter>
           <Button variant="ghost" onClick={close}>

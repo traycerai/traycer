@@ -2,6 +2,9 @@
  * Patch cache key and diff theme name resolution for the Git Diff panel.
  */
 import { registerCustomTheme, type DiffsThemeNames } from "@pierre/diffs";
+import type { ThemeRegistration } from "shiki/core";
+import { useSyncExternalStore } from "react";
+import { subscribeResolvedTheme } from "@/lib/theme-applier";
 import { getActiveSyntaxTheme } from "@/lib/themes/syntax-theme";
 import { contentFingerprint } from "@/lib/text-hash";
 
@@ -24,11 +27,22 @@ export function buildPatchCacheKey(patch: string, scope: string): string {
 // reusing names today would serve stale tokens from those independent caches.
 const registeredThemes = new Set<string>();
 
+export function useDiffThemeName(
+  resolvedTheme: "light" | "dark",
+): DiffsThemeNames {
+  const syntax = useSyncExternalStore(
+    subscribeResolvedTheme,
+    getActiveSyntaxTheme,
+    getActiveSyntaxTheme,
+  );
+  return resolveDiffThemeName(resolvedTheme, syntax);
+}
+
 /** Registers imported TextMate rules once before the diff worker resolves them. */
 export function resolveDiffThemeName(
   resolvedTheme: "light" | "dark",
+  custom: ThemeRegistration | null,
 ): DiffsThemeNames {
-  const custom = getActiveSyntaxTheme();
   if (custom?.name !== undefined) {
     if (!registeredThemes.has(custom.name)) {
       registerCustomTheme(custom.name, () => Promise.resolve(custom));

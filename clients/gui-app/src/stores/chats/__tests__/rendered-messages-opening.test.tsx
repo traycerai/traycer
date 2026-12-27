@@ -518,3 +518,59 @@ describe("a new task's opening rows", () => {
     });
   });
 });
+
+describe("press order during a reconnect", () => {
+  const reconnectOrder = ["a", "removed", "b", "c"];
+  const first = { ...storedMessage("a", "first"), timestamp: 3000 };
+  const second = waitingItem("b", "second");
+  const echo = { ...second, queueItemId: "optimistic-send:action-b" };
+  const third = pendingCopy("c", "third");
+  const other = { ...storedMessage("other", "unrelated"), timestamp: 2000 };
+
+  it("keeps the local queue echo and pending row behind their predecessor without restamping any row", () => {
+    const { result } = render(
+      inputWith({
+        opening: null,
+        reconnectOrder,
+        messages: [other, first],
+        waitingPersonSends: [echo],
+        pendingUserMessages: [third],
+      }),
+    );
+    expect(
+      result.current
+        .filter((row) => row.role === "user")
+        .map((row) => [row.id, row.createdAt]),
+    ).toEqual([
+      ["other", 2000],
+      ["a", 3000],
+      ["b", 1000],
+      ["c", 1000],
+    ]);
+  });
+
+  it("respects host order even while a local copy is still present", () => {
+    for (const host of [
+      { messages: [first], waitingPersonSends: [second] },
+      {
+        messages: [storedMessage("b", "second"), first],
+        waitingPersonSends: [echo],
+      },
+    ]) {
+      const { result } = render(
+        inputWith({
+          opening: null,
+          reconnectOrder,
+          ...host,
+          queuedPromptMessageIds: new Set(["b"]),
+          pendingUserMessages: [pendingCopy("b", "second"), third],
+        }),
+      );
+      expect(
+        result.current
+          .filter((row) => row.role === "user")
+          .map((row) => row.id),
+      ).toEqual(["b", "a", "c"]);
+    }
+  });
+});

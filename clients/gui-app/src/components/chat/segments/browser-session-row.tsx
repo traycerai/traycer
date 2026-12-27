@@ -19,6 +19,7 @@ import {
   useHostReachability,
   type HostReachabilityStatus,
 } from "@/hooks/agent/use-host-reachability";
+import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useChatContainerId } from "@/components/chat/chat-container-context";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { resolveTabTitle } from "@/lib/browser-view/browser-tab-display";
@@ -32,6 +33,7 @@ interface BrowserSessionRowProps {
 }
 
 interface BrowserSessionRowView {
+  readonly showState: boolean;
   readonly tab: BrowserTabInfo | undefined;
   readonly status: string | null;
   readonly originalTabClosed: boolean;
@@ -74,7 +76,7 @@ function browserSessionRowStatus(args: {
   return null;
 }
 
-function browserSessionRowView(args: {
+function useBrowserSessionRowView(args: {
   readonly session: BrowserSessionReference;
   readonly inventory: BrowserSessionsState;
   readonly hostStatus: HostReachabilityStatus;
@@ -89,7 +91,12 @@ function browserSessionRowView(args: {
   const tab: BrowserTabInfo | undefined =
     availableTabs.find((item) => item.tabId === session.tabId) ??
     availableTabs.at(0);
+  // A team inventory can omit a live session. Wait for a personal owner
+  // before treating absence as proof of closure.
+  const missing = ready && liveSession === undefined;
+  const entry = useHostDirectoryEntry(missing ? session.hostId : null);
   return {
+    showState: !missing || entry?.owner?.kind === "user",
     tab,
     status: browserSessionRowStatus({
       ready,
@@ -122,11 +129,12 @@ export function BrowserSessionRow({
   });
   const host = useHostReachability(session.hostId);
   const { openTile } = useEpicTileNavigation();
-  const { tab, status, originalTabClosed, title } = browserSessionRowView({
+  const view = useBrowserSessionRowView({
     session,
     inventory,
     hostStatus: host.status,
   });
+  const { tab, status, originalTabClosed, title, showState } = view;
   const viewTabId = useEpicViewTabId();
   const { hostId, sessionId } = session;
   const tabId = tab?.tabId;
@@ -161,10 +169,10 @@ export function BrowserSessionRow({
         <div className="truncate text-ui-xs text-muted-foreground">
           {hostLabelAtSentenceStart(host.hostLabel)}
           {originalTabClosed ? " · Original tab closed" : null}
-          {status === null ? null : ` · ${status}`}
+          {showState && status !== null ? ` · ${status}` : null}
         </div>
       </div>
-      {inEpicSession && containerId !== null ? (
+      {showState && inEpicSession && containerId !== null ? (
         <Button
           ref={setNodeRef}
           onPointerDown={onPointerDown}

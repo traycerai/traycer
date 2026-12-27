@@ -103,6 +103,7 @@ export function SurfaceHarness(props: {
                     coldRewrittenMessageIds={EMPTY_SET}
                     backgroundItems={undefined}
                     scrollRequest={null}
+                    onEndRequestTaken={noop}
                     onScrollRequestSettled={noop}
                     systemOverlayActive={false}
                     getMessageActions={() => null}

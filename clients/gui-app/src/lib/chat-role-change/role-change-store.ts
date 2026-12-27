@@ -61,28 +61,6 @@ export interface RefusedChange {
 /** What the row of one chat says of its last press. */
 export type ChatChange = ChangeOnItsWay | RefusedChange;
 
-/** How many chats go along with a bot that becomes a worker. */
-export type GoingAlong = Pick<
-  Extract<ForeseenChange["chats"][number], { readonly status: "can-change" }>,
-  "workers" | "threadsToBots" | "archivedThreadsToBots"
->;
-
-/** What the person is asked before a change, or told instead of one. */
-export interface RoleChangeQuestion {
-  /** The `order` of the press that asks. */
-  readonly press: number;
-  readonly epicId: string;
-  readonly chatId: string;
-  readonly place: ChatRolePlace;
-  readonly about:
-    | { readonly kind: "goes-along"; readonly along: GoingAlong }
-    | {
-        readonly kind: "connected";
-        readonly connections: RefusalCause["connections"];
-      };
-  readonly answer: (goOn: boolean) => void;
-}
-
 /** The last change of a task that is done. */
 export interface DoneChange {
   /** The `order` of its press. */
@@ -103,13 +81,11 @@ interface RoleChangeState {
     string,
     { readonly order: number; readonly done: DoneChange | null }
   >;
-  readonly questions: readonly RoleChangeQuestion[];
 }
 
 export const useRoleChangeStore = create<RoleChangeState>(() => ({
   changes: new Map(),
   headings: new Map(),
-  questions: [],
 }));
 
 export function roleChangeKey(...ids: readonly string[]): string {

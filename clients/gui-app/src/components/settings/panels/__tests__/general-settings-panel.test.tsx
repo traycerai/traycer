@@ -922,7 +922,6 @@ describe("GeneralSettingsPanel", () => {
         phoneLayout: false,
         soundtrackOffered: false,
         soundtrackRecordingOffered: false,
-        soundtrackSetPiecesOffered: false,
         soundtrackOn: false,
         tracyOn: false,
       };
@@ -949,7 +948,6 @@ describe("GeneralSettingsPanel", () => {
         phoneLayout: false,
         soundtrackOffered: false,
         soundtrackRecordingOffered: false,
-        soundtrackSetPiecesOffered: false,
         soundtrackOn: false,
         tracyOn: false,
       };
@@ -968,7 +966,6 @@ describe("GeneralSettingsPanel", () => {
         phoneLayout: true,
         soundtrackOffered: false,
         soundtrackRecordingOffered: false,
-        soundtrackSetPiecesOffered: false,
         soundtrackOn: false,
         tracyOn: false,
       };
@@ -996,7 +993,6 @@ describe("GeneralSettingsPanel", () => {
         phoneLayout: true,
         soundtrackOffered: false,
         soundtrackRecordingOffered: false,
-        soundtrackSetPiecesOffered: false,
         soundtrackOn: false,
         tracyOn: false,
       };

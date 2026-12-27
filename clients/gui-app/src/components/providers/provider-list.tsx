@@ -11,7 +11,7 @@ import { settingsRailRowClassName } from "@/components/settings/settings-rail-ro
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
 
-export type ProviderListVariant = "settings" | "onboarding" | "diorama";
+export type ProviderListVariant = "settings" | "onboarding";
 
 export interface ProviderListRow {
   readonly providerId: ProviderId;
@@ -171,10 +171,7 @@ function ProviderListItem(props: {
   const rowContent = (
     <>
       <div className={innerClassName()}>
-        <HarnessIcon
-          harnessId={providerIdToGuiHarnessId(row.providerId)}
-          className={variant === "diorama" ? "size-3.5 shrink-0" : ""}
-        />
+        <HarnessIcon harnessId={providerIdToGuiHarnessId(row.providerId)} />
         <span className={labelClassName(variant)}>
           {providerDisplayName(row.providerId)}
         </span>
@@ -310,18 +307,11 @@ function innerClassName(): string {
 
 function rowClassName(variant: ProviderListVariant, active: boolean): string {
   if (variant === "settings") return settingsRailRowClassName(active);
-  if (variant === "diorama") {
-    return cn(
-      "flex w-full items-center gap-2 rounded px-2 py-1 text-left text-ui-xs",
-      active ? "bg-accent text-accent-foreground" : "text-foreground/80",
-    );
-  }
   return "flex h-full min-w-0 flex-col";
 }
 
 function labelClassName(variant: ProviderListVariant): string {
   if (variant === "settings") return "min-w-0 flex-1 truncate";
-  if (variant === "diorama") return "min-w-0 flex-1 truncate";
   // Onboarding: the name is the card's first line of hierarchy and never
   // recedes on its own - the whole card recedes together (`data-recessive`),
   // so this no longer forks on the row's dimmed flag. The class is what that

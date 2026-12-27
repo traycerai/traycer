@@ -416,11 +416,7 @@ function CurrentTaskRow(props: {
               canEdit={canEdit}
               dropdown={false}
             />
-            <HistoryOpenInBackgroundMenuItem
-              item={item}
-              isOpen={isOpen}
-              dropdown={false}
-            />
+            <HistoryOpenInBackgroundMenuItem item={item} isOpen={isOpen} />
           </>
         )
       }
