@@ -172,6 +172,8 @@ function TurnSwitch(props: {
 }): ReactNode {
   const { name, on, locked, busy, question, onTurn } = props;
   const [asks, setAsks] = useState(false);
+  // Whoever may not turn it any more is not asked about it either.
+  if (asks && (locked !== null || question === null)) setAsks(false);
   const turn = (next: boolean) =>
     onTurn(next, { onSettled: () => setAsks(false) });
   return (

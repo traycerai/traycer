@@ -1,5 +1,11 @@
 import "../../../../../__tests__/test-browser-apis";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -163,6 +169,23 @@ describe("a skill's switch", () => {
     await waitFor(() => expect(isOn(onOff)).toBe(true));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(shell.writes()).toMatchObject([{ on: false }, { on: true }]);
+  });
+
+  it("takes its question away when the person may not turn it any more", async () => {
+    const shell = new SkillStoreShell();
+    const handover = skillOn(TEAM_OWNER, "handover", [EVERYWHERE]);
+    shell.skills = [turnable(handover, true)];
+    mountSkillsPage(shell, "personal", "owner");
+    const user = userEvent.setup();
+    await user.click(switchIn(await findListRow("handover")));
+    await screen.findByRole("dialog", { name: "Turn off handover?" });
+
+    // Without `turnable`, nobody may turn it.
+    shell.skills = [{ ...handover, reviewer: false }];
+    fireEvent(window, new Event("focus"));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(shell.writes()).toEqual([]);
   });
 });
 

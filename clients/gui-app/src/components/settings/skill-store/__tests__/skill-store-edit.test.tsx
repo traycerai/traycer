@@ -10,12 +10,14 @@ import {
 import {
   SkillStoreShell,
   answered,
+  chooseSkillMode,
   findListRow,
   findNotice,
   listedSkill,
   mountSkillsPage,
   turnable,
   unmountSkillsPage,
+  waitingChange,
   whoGetsItButtonName,
   type ListedSkill,
 } from "./skill-store-test-support";
@@ -410,6 +412,83 @@ describe("editing a skill's text on the page", () => {
     await user.click(edit);
 
     expect(within(dialog).queryByRole("textbox")).toBeNull();
+  });
+
+  const PROPOSAL = waitingChange({ version: "notes-w1", name: "notes" });
+
+  /** On Self-evolving, where agents here use the change that waits for the other places. */
+  function usingTheProposal(): ListedSkill {
+    if (NOTES.inUse === null) throw new Error("notes has a copy");
+    return {
+      ...NOTES,
+      mode: "self_evolving",
+      inUse: { ...NOTES.inUse, version: "notes-w1" },
+      waiting: [PROPOSAL],
+    };
+  }
+
+  it("is greyed where agents here use a change that nobody decided on, saying to decide first", async () => {
+    const shell = shellOfNotes();
+    shell.skills = [usingTheProposal()];
+    shell.addVersion("notes-w1", FILES, { name: "notes" });
+    const user = userEvent.setup();
+    const dialog = await openNotes(shell, user);
+    const edit = await within(dialog).findByRole("button", { name: "Edit" });
+
+    expect(edit.getAttribute("aria-description")).toBe(
+      "Decide on what waits first.",
+    );
+    await user.click(edit);
+
+    expect(within(dialog).queryByRole("textbox")).toBeNull();
+  });
+
+  it("stays open while a change only waits, and saves over the approved text", async () => {
+    const shell = takingSaves(shellOfNotes());
+    shell.skills = [{ ...NOTES, waiting: [PROPOSAL] }];
+    const user = userEvent.setup();
+    const dialog = await openNotes(shell, user);
+
+    await typeInto(user, dialog, "notes.md", "Date them.");
+    await user.click(save(dialog));
+
+    await findNotice("Saved");
+    expect(shell.writes()).toMatchObject([{ kind: "edit", base: "notes-v1" }]);
+  });
+
+  it("keeps what was typed when agents here begin to use such a change, with Save off", async () => {
+    const shell = shellOfNotes();
+    const user = userEvent.setup();
+    const dialog = await openNotes(shell, user);
+    await typeInto(user, dialog, "notes.md", "Date them.");
+
+    shell.addVersion("notes-w1", FILES, { name: "notes" });
+    shell.skills = [usingTheProposal()];
+    readAgain();
+
+    await waitFor(() => {
+      expect(whyOff(dialog)).toBe("Decide on what waits first.");
+    });
+    expect(textOf(dialog, "notes.md").value).toContain("Date them.");
+    await user.click(save(dialog));
+    expect(shell.writes()).toEqual([]);
+  });
+
+  it("has Save off while another write on the skill is on its way", async () => {
+    const shell = shellOfNotes();
+    const user = userEvent.setup();
+    const dialog = await openNotes(shell, user);
+    await typeInto(user, dialog, "notes.md", "Date them.");
+    expect(save(dialog).getAttribute("aria-disabled")).toBeNull();
+    const release = shell.hold("write");
+
+    chooseSkillMode(dialog, "frozen");
+    await waitFor(() => expect(shell.callsTo("write")).toHaveLength(1));
+
+    expect(save(dialog).getAttribute("aria-disabled")).toBe("true");
+    await user.click(save(dialog));
+    expect(shell.callsTo("write")).toHaveLength(1);
+    release();
   });
 
   it("keeps the text of a skill that is frozen meanwhile, with Save off", async () => {
