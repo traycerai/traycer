@@ -453,19 +453,70 @@ export function hideSecretsWith(
   text: string,
   also: readonly string[],
   at: readonly (readonly [number, number])[],
-): {
+): { readonly text: string; readonly marks: SecretMarks } {
+  return marked(text, hiddenParts(text, also, at), also);
+}
+
+/** An unfinished config is editable. Hide a whole suspect literal, since
+ * quotes and escapes in an incomplete command cannot be unwrapped reliably. */
+export function hideConfig(text: string): {
   readonly text: string;
   readonly marks: SecretMarks;
-  readonly parts: readonly (readonly [number, number])[];
 } {
-  const parts = hiddenParts(text, also, at);
-  return { ...marked(text, parts, also), parts };
+  const at: [number, number][] = [];
+  let inMap = false;
+  let field = "";
+  let afterLabel = false;
+  let afterFlag = false;
+  const tokens =
+    /"((?:\\.|[^"\\\n])*\\?)"?|'([^'\n]*)'?|[{}[\],:=]|[^\s"'{}[\],:=]+/g;
+  for (const token of text.matchAll(tokens)) {
+    const raw = token[0];
+    if (raw === ",") continue;
+    if (raw === ":" || raw === "=") {
+      afterLabel = true;
+      continue;
+    }
+    if (/^[{}[\]]$/.test(raw)) {
+      inMap =
+        (raw === "{" &&
+          /^(env|environment|headers|http_headers)$/.test(field)) ||
+        (raw === "]" && /\.(env|http_headers)$/.test(field));
+      afterLabel = false;
+      afterFlag = false;
+      field = "";
+      continue;
+    }
+    const literal = token[1] ?? token[2];
+    const value = literal ?? raw;
+    const from = token.index + (literal === undefined ? 0 : 1);
+    const to = from + value.length;
+    const flag =
+      value
+        .match(/(?<![\w-])--?[\w.-]+/g)
+        ?.some((word) => /^-[pPaksw]/.test(word) || isSecretLabel(word)) ??
+      false;
+    const credential = secretsAndPlaces(value);
+    if (
+      value &&
+      (afterFlag ||
+        flag ||
+        (inMap && afterLabel) ||
+        credential.secrets.length > 0 ||
+        credential.places.length > 0)
+    )
+      at.push([from, to]);
+    afterFlag = flag && /^--?[\w.-]+$/.test(value);
+    field = afterLabel ? "" : value;
+    afterLabel = false;
+  }
+  return marked(text, hiddenParts(text, [], at), "all");
 }
 
 function marked(
   text: string,
   parts: readonly (readonly [number, number])[],
-  endless: readonly string[],
+  endless: readonly string[] | "all",
 ): { readonly text: string; readonly marks: SecretMarks } {
   const marks: Record<string, string> = {};
   let shown = "";
@@ -473,7 +524,9 @@ function marked(
   for (const [from, to] of parts) {
     const secret = text.slice(from, to);
     const ending =
-      secret.length >= 12 && !endless.includes(secret) ? secret.slice(-4) : "";
+      secret.length >= 12 && endless !== "all" && !endless.includes(secret)
+        ? secret.slice(-4)
+        : "";
     let mark = MARK.repeat(4) + ending;
     while (Object.hasOwn(marks, mark) && marks[mark] !== secret)
       mark = MARK + mark;

@@ -2198,70 +2198,122 @@ describe("text that arrives at once", () => {
   });
 
   it.each([
-    [
-      "flag after flag",
-      '{"command":"node","args":["--stdio","--password","basil"]',
-    ],
-    [
-      "token option with an equals value",
-      '{"command":"node","args":["--stdio","--token=basil"]',
-    ],
-    [
-      "short password option",
-      '{"command":"node","args":["--stdio","-p","basil"]',
-    ],
-    [
-      "single-quoted config",
-      "{'command':'node','args':['--stdio','--password','basil']",
-    ],
-    [
-      "TOML args",
-      '[mcp_servers.acme]\ncommand = "node"\nargs = ["--stdio", "--password", "basil"',
-    ],
-    [
-      "a value cut off before its closing quote",
-      '{"command":"node","args":["--stdio","--password","basil',
-    ],
-    [
-      "a command string cut off before its final brace",
-      '{"command":"acme -p basil"',
-    ],
-    [
-      "a TOML command string without its closing quote",
-      '[mcp_servers.acme]\ncommand = "acme -p basil',
-    ],
-    [
-      "inline command argv cut off before its final brace",
-      '{"command":["node","--password","basil"]',
-    ],
-    [
-      "a malformed TOML heading with a credential",
-      `[mcp_servers.acme\nurl = "${ADDRESS}"\nhttp_headers = { "X-API-Key" = "basil" }`,
-    ],
-    ["an unclosed TOML command string", '[mcp_servers.acme]\ncommand = "npx'],
-    [
-      "a header cut off after its credential value",
-      '{"mcpServers":{"acme":{"command":"node","headers":{"X-API-Key":"basil"',
-    ],
-    [
-      "an env map cut off after a header",
-      '{"mcpServers":{"acme":{"command":"node","args":["--stdio","--password","basil"],"headers":{"X-API-Key":"basil"},"env":{"TOKEN":"basil"',
-    ],
-    [
-      "nested server in mcpServers",
-      '{"mcpServers":{"outer":{"mcpServers":{"inner":{"command":"node","args":["--stdio","--password","basil"]}}}',
-    ],
+    {
+      shape: "flag after flag",
+      text: '{"command":"node","args":["--stdio","--password","basil"]',
+      masked: '{"command":"node","args":["--stdio","••••","•••••"]',
+    },
+    {
+      shape: "token option with an equals value",
+      text: '{"command":"node","args":["--stdio","--token=basil"]',
+      masked: '{"command":"node","args":["--stdio","••••"]',
+    },
+    {
+      shape: "short password option",
+      text: '{"command":"node","args":["--stdio","-p","basil"]',
+      masked: '{"command":"node","args":["--stdio","••••","•••••"]',
+    },
+    {
+      shape: "single-quoted config",
+      text: "{'command':'node','args':['--stdio','--password','basil']",
+      masked: "{'command':'node','args':['--stdio','••••','•••••']",
+    },
+    {
+      shape: "TOML args",
+      text: '[mcp_servers.acme]\ncommand = "node"\nargs = ["--stdio", "--password", "basil"',
+      masked:
+        '[mcp_servers.acme]\ncommand = "node"\nargs = ["--stdio", "••••", "•••••"',
+    },
+    {
+      shape: "a value cut off before its closing quote",
+      text: '{"command":"node","args":["--stdio","--password","basil',
+      masked: '{"command":"node","args":["--stdio","••••","•••••',
+    },
+    {
+      shape: "a command string cut off before its final brace",
+      text: '{"command":"acme -p basil"',
+      masked: '{"command":"••••"',
+    },
+    {
+      shape: "a command string with an escaped quoted value",
+      text: String.raw`{"command":"acme -p \"1234 basil\""`,
+      masked: '{"command":"••••"',
+    },
+    {
+      shape: "a TOML command string without its closing quote",
+      text: '[mcp_servers.acme]\ncommand = "acme -p basil',
+      masked: '[mcp_servers.acme]\ncommand = "••••',
+    },
+    {
+      shape: "a command argv with a known key",
+      text: `{"command":["node","${KEY}"]`,
+      masked: '{"command":["node","••••"]',
+    },
+    {
+      shape: "inline command argv cut off before its final brace",
+      text: '{"command":["node","--password","basil"]',
+      masked: '{"command":["node","••••","•••••"]',
+    },
+    {
+      shape: "a malformed TOML heading with a credential",
+      text: `[mcp_servers.acme\nurl = "${ADDRESS}"\nhttp_headers = { "X-API-Key" = "basil" }`,
+      masked: `[mcp_servers.acme\nurl = "${ADDRESS}"\nhttp_headers = { "X-API-Key" = "••••" }`,
+    },
+    {
+      shape: "an unclosed TOML command string",
+      text: '[mcp_servers.acme]\ncommand = "npx',
+      masked: '[mcp_servers.acme]\ncommand = "npx',
+    },
+    {
+      shape: "a header cut off after its credential value",
+      text: '{"mcpServers":{"acme":{"command":"node","headers":{"X-API-Key":"basil"',
+      masked:
+        '{"mcpServers":{"acme":{"command":"node","headers":{"X-API-Key":"••••"',
+    },
+    {
+      shape: "an env map cut off after a header",
+      text: '{"mcpServers":{"acme":{"command":"node","args":["--stdio","--password","basil"],"headers":{"X-API-Key":"basil"},"env":{"TOKEN":"basil"',
+      masked:
+        '{"mcpServers":{"acme":{"command":"node","args":["--stdio","••••","•••••"],"headers":{"X-API-Key":"•••••"},"env":{"TOKEN":"•••••"',
+    },
+    {
+      shape: "nested server in mcpServers",
+      text: '{"mcpServers":{"outer":{"mcpServers":{"inner":{"command":"node","args":["--stdio","--password","basil"]}}}',
+      masked:
+        '{"mcpServers":{"outer":{"mcpServers":{"inner":{"command":"node","args":["--stdio","••••","•••••"]}}}',
+    },
+    {
+      shape: "TOML short password option",
+      text: '[mcp_servers.acme]\ncommand = "node"\nargs = ["-p", "basil"',
+      masked: '[mcp_servers.acme]\ncommand = "node"\nargs = ["••••", "•••••"',
+    },
+    {
+      shape: "TOML token option with an equals value",
+      text: '[mcp_servers.acme]\ncommand = "node"\nargs = ["--token=basil"',
+      masked: '[mcp_servers.acme]\ncommand = "node"\nargs = ["••••"',
+    },
+    {
+      shape: "TOML command with escaped quotes",
+      text: '[mcp_servers.acme]\ncommand = "acme -p \\"1234 basil\\"',
+      masked: '[mcp_servers.acme]\ncommand = "••••',
+    },
+    {
+      shape: "TOML argument with a known key",
+      text: '[mcp_servers.acme]\ncommand = "node"\nargs = ["' + KEY + '"',
+      masked: '[mcp_servers.acme]\ncommand = "node"\nargs = ["••••"',
+    },
   ])(
-    "keeps malformed %s masked and readable as the original text",
-    (_shape, text) => {
+    "keeps malformed $shape text while masking credential contents",
+    ({ text, masked }) => {
       const form = paste(openAddForm(SERVICES), text);
       const result = submit(form);
 
       expect(result.step).toBe("stopped");
       expect(lineTexts(result.form)).toContain("Couldn't read this config.");
       expect(boxText(result.form)).toBe(text);
+      expect(result.form.box).toBe(masked);
       expect(result.form.box).not.toContain("basil");
-      expect(result.form.box.replace(/•+/g, "basil")).toBe(text);
+      expect(result.form.box).not.toContain(KEY);
     },
   );
 

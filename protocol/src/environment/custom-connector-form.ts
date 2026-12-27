@@ -5,6 +5,7 @@ import {
   commandLine,
   commandWords,
   hasShellOperators,
+  hideConfig,
   hideSecrets,
   hideSecretsWith,
   holdsBrokenMark,
@@ -510,17 +511,7 @@ export function hidden(text: string): {
   readonly text: string;
   readonly marks: SecretMarks;
 } {
-  const result = isConfigText(text)
-    ? hideSecretsWith(text, [], configSecrets(text))
-    : hiddenCommand(text);
-  return { text: result.text, marks: result.marks };
-}
-
-function hiddenCommand(text: string): {
-  readonly text: string;
-  readonly marks: SecretMarks;
-  readonly parts: readonly (readonly [number, number])[];
-} {
+  if (isConfigText(text)) return hideConfig(text);
   const [command = "", ...args] = commandWords(text);
   // Inside double quotes the box puts a backslash before a quote, a backslash,
   // a dollar sign and a backquote.
@@ -535,84 +526,6 @@ function hiddenCommand(text: string): {
     passwords.filter((password) => password.length >= 6),
     short.flatMap((password) => wordsOf(text, password)),
   );
-}
-
-/** Recover only enough of an unfinished config to hide its credentials. Keep
- * the positions in the original text so it can still be edited and re-read. */
-function configSecrets(text: string): readonly (readonly [number, number])[] {
-  const places: [number, number][] = [];
-  const words: { value: string; at: number }[] = [];
-  let program = "";
-  let inMap = false;
-  let inArgs = false;
-  let startsProgram = false;
-  let field = "";
-  let afterLabel = false;
-  const finishArgs = (): void => {
-    // Use exactly the same password options and credential rules as a command
-    // from a complete config, including a launcher's own non-secret options.
-    const line = commandLine([program, ...words.map(({ value }) => value)]);
-    const masked = hiddenCommand(line);
-    const [, ...shown] = commandWords(masked.text);
-    for (const [index, { value, at }] of words.entries()) {
-      const display = shown[index] ?? "";
-      if (display === value || value === "") continue;
-      // Keep the option visible when only its attached value was hidden.
-      let start = 0;
-      while (start < value.length && value[start] === display[start]) start++;
-      places.push([at + start, at + value.length]);
-    }
-    words.length = 0;
-    inArgs = false;
-  };
-  const tokens = /"(?:\\.|[^"\\\n])*"?|'[^'\n]*'?|[{}[\],:=]|[^\s"'{}[\],:=]+/g;
-  for (const token of text.matchAll(tokens)) {
-    const raw = token[0];
-    if (raw === ",") continue;
-    if (raw === ":" || raw === "=") {
-      afterLabel = true;
-      continue;
-    }
-    if (raw === "[" || raw === "{") {
-      if (inArgs) finishArgs();
-      inMap =
-        raw === "{" && /^(env|environment|headers|http_headers)$/.test(field);
-      inArgs = raw === "[" && (field === "args" || field === "command");
-      startsProgram = inArgs && field === "command";
-      if (!inMap && !inArgs) program = "";
-      afterLabel = false;
-      field = "";
-      continue;
-    }
-    if (raw === "]" || raw === "}") {
-      if (inArgs) finishArgs();
-      inMap = raw === "]" && /\.(env|http_headers)$/.test(field);
-      afterLabel = false;
-      field = "";
-      continue;
-    }
-    const quoted = /^["']/.test(raw);
-    const at = token.index + (quoted ? 1 : 0);
-    const value = quoted
-      ? raw.slice(1, raw.length > 1 && raw.at(-1) === raw[0] ? -1 : undefined)
-      : raw;
-    if (inArgs && startsProgram) {
-      program = value;
-      startsProgram = false;
-    } else if (inArgs) words.push({ value, at });
-    else if (!afterLabel) field = value;
-    else if (inMap && value !== "" && !/^\$\{?\w+\}?$/.test(value))
-      places.push([at, at + value.length]);
-    else if (field === "command" || field === "path") {
-      // Some clients put the entire command line in this one string.
-      for (const [from, to] of hiddenCommand(value).parts)
-        places.push([at + from, at + to]);
-      program = commandWords(value)[0] ?? "";
-    }
-    afterLabel = false;
-  }
-  if (inArgs) finishArgs();
-  return places;
 }
 
 /** Where a text holds this value as a word, or joined to a one-letter option. */
