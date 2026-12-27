@@ -13,7 +13,7 @@ import {
 import { useCodeEntry } from "@/components/task-bots/bot-channels/use-slack-row";
 import { openBotTab } from "@/components/task-bots/bot-settings-dialog-store";
 import {
-  addedInDiscord,
+  discordMemberships,
   useBotDiscordQuery,
 } from "@/hooks/bot-connectors/use-bot-discord";
 import { cn } from "@/lib/utils";
@@ -39,7 +39,10 @@ export function DiscordRowInChat({
   const discord = useDiscordRows({ bot: key, botName: name, canEdit });
   const openChannels = (): void =>
     openBotTab(key.taskId, key.botChatId, "channels");
-  const added = addedInDiscord(read.data, server?.id);
+  const added =
+    discordMemberships(read.data).find(
+      ({ serverId }) => server === null || serverId === server.id,
+    ) ?? null;
   if (discord.read.kind === "loading")
     return children({ added, standing: null, add: null, leave: null });
   const row =

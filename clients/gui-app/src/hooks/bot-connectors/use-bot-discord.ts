@@ -45,18 +45,23 @@ const ADMIN_POLL_MS = 15 * 60_000;
 /** Null: this server puts no bots into Discord servers. */
 export type DiscordRead = DiscordServersResponse | null;
 
-/** Where the bot answers: in the server asked about, or in any without one. */
-export function addedInDiscord(
-  read: DiscordRead | undefined,
-  askedId: string | undefined,
-) {
-  for (const { bots, openUrl, serverId, install } of read?.servers ?? []) {
-    if (askedId !== undefined && askedId !== serverId) continue;
-    const live = bots.find(({ state }) => state === "live");
-    if (live !== undefined)
-      return { name: live.name, url: openUrl, installKey: install.installKey };
-  }
-  return null;
+/** The bot's live servers in Discord's order, with their own names and channels. */
+export function discordMemberships(read: DiscordRead | undefined) {
+  return (read?.servers ?? []).flatMap(
+    ({ bots, openUrl, serverId, install }) => {
+      const live = bots.find(({ state }) => state === "live");
+      return live === undefined
+        ? []
+        : [
+            {
+              serverId,
+              name: live.name,
+              url: openUrl,
+              installKey: install.installKey,
+            },
+          ];
+    },
+  );
 }
 
 /** How soon Discord or somebody there can change what was read. */

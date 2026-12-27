@@ -1151,10 +1151,13 @@ describe("a request to add the bot to a Discord server", () => {
       ...placesPage({}),
       places,
     });
+    server.base.state.allPlaces = { root: server.base.state.places };
     mount(server, proposal("discord", saved, false), CONVERSATION);
 
     await waitFor(() =>
-      expect(opsOf(server.base, "places.list")).toHaveLength(1),
+      expect(
+        opsOf(server.base, "places.list").map(({ query }) => query.view),
+      ).toEqual(["set", "all"]),
     );
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     expect(screen.getByText(fallback)).not.toBeNull();
@@ -1172,6 +1175,79 @@ describe("a request to add the bot to a Discord server", () => {
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     expect(screen.getByText(fallback)).not.toBeNull();
     expect(opsOf(server.base, "places.list")).toEqual([]);
+  });
+
+  it("uses the saved Discord link when the person picked the server on Discord", async () => {
+    const server = discordServer("on-two");
+    server.base.state.places = placesPage({ places: [general] });
+    const url = "https://discord.com/channels/1002";
+    mount(server, proposal("discord", { ...saved, url }, false), CONVERSATION);
+    await screen.findByText("In #general, write @QA Pebble and your question.");
+    expect(opsOf(server.base, "places.list")).toMatchObject([
+      { query: { installKey: "55555555-0000-4000-8000-00000000000b" } },
+    ]);
+  });
+
+  it.each([null, "https://discord.com/channels/9999"])(
+    "does not guess between servers for an unresolved link %s",
+    async (url) => {
+      const server = discordServer("on-two");
+      server.base.state.places = placesPage({ places: [general] });
+      mount(
+        server,
+        proposal("discord", { ...saved, url }, false),
+        CONVERSATION,
+      );
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      expect(screen.getByText(fallback)).not.toBeNull();
+      expect(opsOf(server.base, "places.list")).toEqual([]);
+    },
+  );
+
+  it("does not name a channel while Discord is paused", async () => {
+    const server = discordServer("on");
+    server.base.state.places = placesPage({
+      places: [general],
+      paused: { at: "2026-12-27T00:00:00Z", byName: null },
+    });
+    mount(server, proposal("discord", saved, false), CONVERSATION);
+    await waitFor(() =>
+      expect(opsOf(server.base, "places.list")).toHaveLength(1),
+    );
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(screen.getByText(fallback)).not.toBeNull();
+  });
+
+  it("uses only the first page of default channels after no configured channel qualifies", async () => {
+    const server = discordServer("on-two");
+    server.base.state.places = placesPage({
+      places: [{ ...general, kind: "direct" }],
+    });
+    server.base.state.allPlaces = {
+      root: connectorPlacesResponseReaderSchema.parse({
+        ...placesPage({ nextCursor: "more" }),
+        places: [
+          { ...general, place: "2", name: "quiet", level: "off" },
+          { ...general, updatedAt: null },
+          { ...general, place: "3", name: "news" },
+        ],
+      }),
+    };
+    const segment = proposal("discord", { ...saved, server: COMMUNITY }, false);
+    mount(server, segment, CONVERSATION);
+    const words = "In #general, write @QA Pebble and your question.";
+    await screen.findByText(words);
+    cleanup();
+    coolAllEpics();
+    mount(server, segment, CONVERSATION);
+
+    expect(screen.getByText(words)).not.toBeNull();
+    const reads = opsOf(server.base, "places.list").map(({ query }) => query);
+    expect(reads).toMatchObject([
+      { view: "set", installKey: "55555555-0000-4000-8000-00000000000b" },
+      { view: "all", installKey: "55555555-0000-4000-8000-00000000000b" },
+    ]);
+    expect(reads[1].cursor).toBeUndefined();
   });
 
   it("drops the channel after a refused refresh", async () => {

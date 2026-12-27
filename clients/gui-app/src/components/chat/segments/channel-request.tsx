@@ -9,7 +9,10 @@ import {
   connectorCatalogueName,
   connectorCatalogueProvider,
 } from "@traycer/protocol/environment/connector-catalogue";
-import type { ConnectorPlaceLevelRow } from "@traycer/protocol/environment/connector-places";
+import type {
+  ConnectorPlaceLevelRow,
+  ConnectorPlacesResponse,
+} from "@traycer/protocol/environment/connector-places";
 import type { ConnectorProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
 import { useChatTileSession } from "@/components/chat/chat-tile-session-context";
 import { outsideBotName, useOutsideBot } from "@/components/chat/outside-bot";
@@ -27,10 +30,13 @@ import { ExternalProviderMark } from "@/components/task-bots/external-provider-m
 import { useTranscriptBot } from "@/components/chat/use-transcript-bot";
 import { Button } from "@/components/ui/button";
 import {
-  addedInDiscord,
+  discordMemberships,
   useBotDiscordHistoryQuery,
 } from "@/hooks/bot-connectors/use-bot-discord";
-import { useBotSetPlacesQuery } from "@/hooks/bot-connectors/use-bot-places";
+import {
+  useBotSetPlacesQuery,
+  useDiscordChannelPageQuery,
+} from "@/hooks/bot-connectors/use-bot-places";
 import { useBotStanding } from "@/hooks/bot-triggers/use-bot-standing";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import { useOpenLink } from "@/lib/links/open-link";
@@ -287,25 +293,56 @@ function isDiscordChannel(row: ConnectorPlaceLevelRow): boolean {
   );
 }
 
+function firstChannel(page: ConnectorPlacesResponse): string | null {
+  const channel = page.places.find(isDiscordChannel);
+  return channel === undefined
+    ? null
+    : `#${channel.name.trim().replace(/^#+/, "")}`;
+}
+
+function DefaultDiscordChannel(props: {
+  readonly bot: ConnectorBotKey;
+  readonly installKey: string;
+}): ReactNode {
+  const read = useDiscordChannelPageQuery(props.bot, props.installKey);
+  const page = read.data?.pages[0];
+  if (read.isError || !page || page.paused) return ANY_DISCORD_CHANNEL;
+  return firstChannel(page) ?? ANY_DISCORD_CHANNEL;
+}
+
 function DiscordChannel(props: {
   readonly bot: ConnectorBotKey;
   readonly server: ServiceRowServer | null;
+  readonly url: string | null;
 }): ReactNode {
-  const discord = useBotDiscordHistoryQuery(props.bot);
-  const installKey = discord.isError
-    ? null
-    : (addedInDiscord(discord.data, props.server?.id)?.installKey ?? null);
+  const { bot, server, url } = props;
+  const discord = useBotDiscordHistoryQuery(bot);
+  // A server picked on Discord's page may be known only by the saved link.
+  const matches = discordMemberships(discord.data).filter(
+    (entry) =>
+      (server === null || server.id === entry.serverId) &&
+      (url === null || url === entry.url),
+  );
+  const installKey =
+    discord.isError || matches.length !== 1 ? null : matches[0].installKey;
   const places = useBotSetPlacesQuery(
-    props.bot,
+    bot,
     "discord",
     installKey,
     installKey === null ? false : "history",
   );
-  if (installKey === null || places.isError) return ANY_DISCORD_CHANNEL;
-  const channel = places.data?.places.find(isDiscordChannel);
-  return channel === undefined
-    ? ANY_DISCORD_CHANNEL
-    : `#${channel.name.trim().replace(/^#+/, "")}`;
+  if (
+    installKey === null ||
+    places.isError ||
+    !places.data ||
+    places.data.paused
+  )
+    return ANY_DISCORD_CHANNEL;
+  return (
+    firstChannel(places.data) ?? (
+      <DefaultDiscordChannel bot={bot} installKey={installKey} />
+    )
+  );
 }
 
 function AddedRequest(
@@ -332,7 +369,7 @@ function AddedRequest(
         {rowBot === null ? (
           ANY_DISCORD_CHANNEL
         ) : (
-          <DiscordChannel bot={rowBot.key} server={server} />
+          <DiscordChannel bot={rowBot.key} server={server} url={url} />
         )}
         , write {name} and your question.
       </p>
