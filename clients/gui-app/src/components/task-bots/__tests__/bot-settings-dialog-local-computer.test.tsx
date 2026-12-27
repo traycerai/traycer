@@ -36,6 +36,7 @@ vi.mock("@/hooks/environment/use-host-own-environment", () => ({
     resolved: computer.says.resolved,
     failed: false,
     local: computer.says.local,
+    moving: false,
     retry: () => {},
   }),
 }));
@@ -66,12 +67,18 @@ describe.each([
     computer.says = says;
   });
 
-  it("offers no Webhook", async () => {
+  it("offers the Webhook tile only when Local is confirmed", async () => {
     open(serverWith([]));
     await screen.findByText("Event triggers");
     await settled();
 
-    expect(screen.queryByRole("button", { name: "Add by hand" })).toBeNull();
+    if (says.local) {
+      expect(
+        await screen.findByRole("button", { name: "Webhook" }),
+      ).not.toBeNull();
+    } else {
+      expect(screen.queryByRole("button", { name: "Add by hand" })).toBeNull();
+    }
   });
 
   it("adds no webhook when the settings are opened to add one", async () => {
@@ -83,13 +90,19 @@ describe.each([
     expect(opsOf(server, "webhooks.create")).toHaveLength(0);
   });
 
-  it("offers no Telegram", async () => {
+  it("offers the Telegram tile only when Local is confirmed", async () => {
     openDialogAtTab(telegramServer(), OWNER_ID, false, "channels");
     await settled();
 
-    expect(
-      screen.queryByRole("button", { name: "Add to Telegram" }),
-    ).toBeNull();
+    if (says.local) {
+      expect(
+        await screen.findByRole("button", { name: "Add to Telegram" }),
+      ).not.toBeNull();
+    } else {
+      expect(
+        screen.queryByRole("button", { name: "Add to Telegram" }),
+      ).toBeNull();
+    }
   });
 });
 

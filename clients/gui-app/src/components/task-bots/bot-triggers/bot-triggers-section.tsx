@@ -48,6 +48,7 @@ import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import { cn } from "@/lib/utils";
 
 interface SectionProps {
+  readonly localServices?: ReactNode;
   readonly onAsk?: (() => void) | null;
   readonly controller: BotTriggersController;
   /** Null for a bot the server does not know. */
@@ -127,7 +128,7 @@ function BotTriggers(props: SectionProps & { readonly bot: ConnectorBotKey }) {
   );
   const listening = useListeningTriggers(bot, "slack");
   const empty = readNothing(props) && triggers.length === 0 && listening.none;
-  const offers = offersTriggers(props);
+  const offers = !props.localServices && offersTriggers(props);
   const right = triggerRight(props, listening, triggers.length);
   const listKey = controller.bindings
     .map((binding) => `${binding.id}:${binding.updatedAt}`)
@@ -197,6 +198,7 @@ function BotTriggers(props: SectionProps & { readonly bot: ConnectorBotKey }) {
           onFocusLost={() => addButton.current?.focus()}
         />
         <ListeningTriggers bot={bot} provider="slack" rows={listening.rows} />
+        {props.localServices}
         {phone ? addButtons : null}
       </div>
       {controller.available.map((service) => (

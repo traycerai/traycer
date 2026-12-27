@@ -22,6 +22,24 @@ const TILE_ORDER: readonly ChannelService[] = [
   "telegram",
 ];
 
+export function LocalChannelTiles(props: {
+  readonly disabled: boolean;
+  readonly onPress: (provider: ChannelService) => void;
+}) {
+  return (
+    <AddServices
+      inChatService={false}
+      services={TILE_ORDER.map((provider) => ({
+        provider,
+        disabled: props.disabled,
+        onPress: () => props.onPress(provider),
+      }))}
+    >
+      {null}
+    </AddServices>
+  );
+}
+
 /** "Add" is the end of a list that scrolls: what it opens starts out of view. */
 function showOpened(tiles: HTMLDivElement | null): void {
   tiles?.scrollIntoView({ block: "nearest" });

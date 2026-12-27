@@ -539,6 +539,7 @@ interface ChannelSectionProps {
   readonly sandboxRemoved?: boolean;
   /** Whether the bot's computer is known to take connectors. */
   readonly takesConnectors: boolean;
+  readonly local?: boolean;
   readonly form: BotChannelsForm;
   readonly disabled: boolean;
   /** Opens the bot's name, for a service that can't take the one it has. */
@@ -1385,7 +1386,10 @@ function ChannelList(props: ChannelListProps): ReactNode {
         services={
           isGitlabUnsettled(gitlab.view)
             ? []
-            : services.filter((service) => "onPress" in service)
+            : services.filter(
+                (service): service is AddableService =>
+                  !props.local && "onPress" in service,
+              )
         }
         inChatService={inAnyChat(props, ownApps)}
       >

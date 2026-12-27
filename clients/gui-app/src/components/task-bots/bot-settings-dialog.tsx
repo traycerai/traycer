@@ -1,3 +1,5 @@
+import { LocalBotServices } from "./local-bot-services";
+import { invalidateBotConnectorSettings } from "@/hooks/environment/use-direct-connector-action";
 import {
   lazy,
   Suspense,
@@ -13,7 +15,11 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
-import { useMutation, type UseQueryResult } from "@tanstack/react-query";
+import {
+  useMutation,
+  useQueryClient,
+  type UseQueryResult,
+} from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { toast } from "sonner";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
@@ -612,6 +618,7 @@ interface BotConnectorForms {
   readonly sandboxRemoved: boolean;
   /** Whether the bot's computer is known to take connectors. */
   readonly takesConnectors: boolean;
+  readonly local: boolean;
 }
 
 interface BotSettingsFormProps {
@@ -881,6 +888,15 @@ function ConnectorSections(props: {
   const { visit, connect, tab, rows } = props;
   const visitAllowed = channels.editsBot;
   const concealed = usePortalConcealed();
+  const localServices =
+    props.connectors.local && (tab === "channels" || tab === "triggers") ? (
+      <LocalBotServices
+        hostId={props.hostId}
+        taskId={channels.bot.taskId}
+        tab={tab}
+        busy={props.busy}
+      />
+    ) : null;
   useEffect(() => {
     if (visit !== null && !visitAllowed) visit.onReturn(false);
   }, [visit, visitAllowed]);
@@ -897,11 +913,13 @@ function ConnectorSections(props: {
           profile={props.name}
           sandboxRemoved={sandboxRemoved}
           takesConnectors={props.connectors.takesConnectors}
+          local={props.connectors.local}
           form={channels}
           disabled={props.busy}
           onRename={props.onRename}
           onConnect={connect}
         />
+        {tab === "channels" ? localServices : null}
       </TabsContent>
       <TabsContent
         value="triggers"
@@ -915,6 +933,7 @@ function ConnectorSections(props: {
           {/* A trigger names who made it, on a team's task one of its members. */}
           <HostTeamPeopleProvider hostId={props.hostId}>
             <BotTriggersSection
+              localServices={tab === "triggers" ? localServices : null}
               {...(props.onAsk === undefined ? {} : { onAsk: props.onAsk })}
               controller={{
                 ...triggers,
@@ -989,7 +1008,6 @@ function BotSettingsFormWithConnectors(
 ): ReactNode {
   const { bot, webhook, ...formProps } = props;
   const canEdit = useCanWriteOwn(props.chat);
-  const takesConnectors = useHostTakesConnectors(props.hostId, canEdit);
   const appearance = props.chat.appearance ?? null;
   // Only the task's own record proves a destroyed sandbox: a host list that is
   // still loading, or that lost another kind of computer, reads the same.
@@ -997,6 +1015,19 @@ function BotSettingsFormWithConnectors(
   // them could hold back a removal, so the sections drop all but removals.
   const host = useTaskSandboxHost(props.epicId, props.chat.hostId);
   const sandboxRemoved = props.chat.ownedByViewer && host.kind === "ended";
+  const { takesConnectors, local } = useHostTakesConnectors(
+    props.hostId,
+    !sandboxRemoved,
+  );
+  const queries = useQueryClient();
+  const movingFrom = useRef<string | null>(null);
+  useEffect(() => {
+    if (local) movingFrom.current = props.hostId;
+    else if (takesConnectors && movingFrom.current === props.hostId) {
+      movingFrom.current = null;
+      void invalidateBotConnectorSettings(queries);
+    }
+  }, [local, takesConnectors, props.hostId, queries]);
   const mentions = useBotMentions(bot, canEdit, sandboxRemoved);
   const channels = useBotChannelsForm({
     mentionOpen: mentions.active !== null,
@@ -1049,6 +1080,7 @@ function BotSettingsFormWithConnectors(
         mentions,
         sandboxRemoved,
         takesConnectors,
+        local,
       }}
     />
   );
