@@ -1,5 +1,19 @@
 import { act, renderHook } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
+import { outsidePost } from "@traycer/protocol/persistence/chat-transcript/outside-activity";
+import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
+import { skeletonEntry } from "@/stores/chats/__tests__/transcript-list-rows-fixtures";
+import {
+  foldOutsideActivity,
+  type FoldedOutsideRows,
+} from "@/components/courier/courier-outside-folds";
+import {
+  asListed,
+  DAY_ONE,
+  draw,
+  posted,
+  turn,
+} from "./courier-outside-folds-support";
 import { activityArrival } from "@/components/chat/__tests__/chat-activity-navigation-fixtures";
 import { userRow } from "@/components/chat/__tests__/chat-messages-old-history-helpers";
 import { placeChatReaderAnchor } from "@/components/chat/chat-reader-anchor";
@@ -120,6 +134,62 @@ describe("keeping an activity line open and the reader in place", () => {
     expect(view.result.current.rows.map((row) => row.key)).not.toContain(
       middle.id,
     );
+  });
+
+  it("keeps only the selected thread open when two posts in a shared cold row load", () => {
+    const blocks = [posted("a", DAY_ONE, null), posted("b", DAY_ONE + 1, null)];
+    const loaded = draw([turn("t", DAY_ONE, blocks)], [], asListed);
+    const rowId = "assistant:t";
+    const entry: RowSkeletonEntry = {
+      ...skeletonEntry(rowId),
+      createdAt: DAY_ONE,
+      outside: {
+        kind: "work",
+        outsideOnly: true,
+        posts: blocks.map((block) => {
+          if (!block.connectorPost)
+            throw new Error("Expected a connector post");
+          return outsidePost(
+            block.connectorPost,
+            block.blockId,
+            block.timestamp,
+            undefined,
+          );
+        }),
+      },
+    };
+    const cold = foldOutsideActivity({
+      rows: [
+        {
+          kind: "placeholder",
+          ordinal: 0,
+          key: rowId,
+          entry,
+          provenance: "index",
+        },
+      ],
+      skeleton: [entry],
+      turnEvents: new Map(),
+      opened: new Set(),
+    });
+    const selected = cold.targets.get("a");
+    const first = loaded.targets.get("a");
+    const second = loaded.targets.get("b");
+    if (!selected || !first || !second)
+      throw new Error("Expected both post destinations");
+    const store = createActivityGroupOpenStore(null);
+    const view = renderHook(
+      (folded: FoldedOutsideRows) =>
+        useRetainActivity(store, folded.lines, folded.targets),
+      { initialProps: cold },
+    );
+    act(() => {
+      store.getState().setOpen(selected.line, true);
+      store.getState().setOpen(selected.conversation, true);
+    });
+    view.rerender(loaded);
+    expect(view.result.current).toContain(first.conversation);
+    expect(view.result.current).not.toContain(second.conversation);
   });
 
   it("replaces a hydrated placeholder with its line at the captured position", () => {

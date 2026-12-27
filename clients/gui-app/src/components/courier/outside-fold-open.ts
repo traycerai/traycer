@@ -2,11 +2,22 @@ import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import type { StoreApi } from "zustand/vanilla";
 import type { ActivityGroupOpenState } from "@/stores/chats/activity-group-open-store-context";
+import type { OutsidePart } from "./outside-activity";
 
 const PREFIX = "outside-activity:";
 
 export function activityId(day:number,after:string):string {
   return PREFIX + JSON.stringify([day,after]);
+}
+
+/** A single indexed row can carry posts to different conversations. */
+export function activityPartKey(part: OutsidePart): string {
+  return (
+    part.post?.blockId ??
+    part.send?.blockId ??
+    part.arrival?.messageId ??
+    part.row.key
+  );
 }
 
 export function conversationId(line:string,conversation:string):string {

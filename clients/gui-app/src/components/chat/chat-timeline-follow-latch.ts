@@ -12,6 +12,7 @@ import type {
   LegendListRef,
   LegendListState,
 } from "@legendapp/list/react";
+import { activityPartKey } from "@/components/courier/outside-fold-open";
 import { VIEWPORT_ACTIVE_ANCHOR_OFFSET_PX } from "@/components/chat/chat-messages-scroll-helpers";
 import type { AppLogFields } from "@/lib/logger";
 import { LIVE_ASSISTANT_ROW_ID } from "@/stores/chats/rendered-messages";
@@ -1929,7 +1930,7 @@ function readerAnchorRowIdentity(
   const rowId = item.model.id;
   const activity = item.activity;
   if (activity && activity.content.kind !== "thread") {
-    const key = activity.line.conversations[0].parts[0].row.key;
+    const key = activityPartKey(activity.line.conversations[0].parts[0]);
     const suffix = item.key.slice(activity.line.id.length);
     return { rowId, segmentId: null, activity: { key, suffix } };
   }

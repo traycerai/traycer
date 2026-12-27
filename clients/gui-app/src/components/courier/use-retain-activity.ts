@@ -2,7 +2,11 @@ import { useLayoutEffect, useRef } from "react";
 import type { StoreApi } from "zustand/vanilla";
 import type { ActivityGroupOpenState } from "@/stores/chats/activity-group-open-store-context";
 import type { FoldedOutsideRows } from "./courier-outside-folds";
-import { conversationId, useOpenActivity } from "./outside-fold-open";
+import {
+  activityPartKey,
+  conversationId,
+  useOpenActivity,
+} from "./outside-fold-open";
 
 /**
  * An index backfill or a newly loaded boundary may change a line's key.
@@ -26,8 +30,8 @@ export function useRetainActivity(
       if (!line || lines.get(id) === line) continue;
       for (const group of line.conversations) {
         const expanded = openIds.has(conversationId(id, group.id));
-        for (const { row } of group.parts) {
-          const next = targets.get(row.key);
+        for (const part of group.parts) {
+          const next = targets.get(activityPartKey(part));
           if (!next) continue;
           if (next.line !== id) setOpen(next.line, true);
           if (expanded && !openIds.has(next.conversation))
