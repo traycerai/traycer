@@ -205,25 +205,13 @@ function outsideTurn(
   row: ChatMessage,
   skeleton: TranscriptWindow["skeleton"] | undefined,
 ): boolean {
-  if (row.outsideInputs?.byRow.size) return true;
+  if (row.joiningOutside || row.outsideInputs?.byRow.size) return true;
   const first = row.outsideInputs?.unloadedStarter;
   if (first === undefined || !skeleton) return false;
   const ordinal = skeletonOrdinalByRowId(skeleton).get(first);
   return (
     ordinal !== undefined && skeleton[ordinal]?.outside?.kind === "arrival"
   );
-}
-
-// A steer can already be on its way when the turn asks a question.
-// messageAccepted carries its user row one frame before the split marker.
-function joiningOutsideTurn(
-  messages: readonly ChatMessage[],
-): string | undefined {
-  const last = messages.at(-1);
-  if (!last?.externalMessage || last.steerBadge) return undefined;
-  return messages.findLast(
-    (row) => row.role === "assistant" && row.runState !== null,
-  )?.turnId;
 }
 
 function projectRows(
@@ -233,18 +221,12 @@ function projectRows(
   const { exchangePeers } = input;
   const judging = input.judgingApprovalIds;
   const unpostedTexts = unpostedOutsideTexts(input.messages);
-  const joining = retainBoundaries
-    ? joiningOutsideTurn(input.messages)
-    : undefined;
   const projectedRows = projectedRowsFor(exchangePeers);
   const projected: ChatMessage[] = [];
   let inGreetingTurn = false;
   for (const row of input.messages) {
     if (row.role === "user") inGreetingTurn = isBotGreetingRow(row);
-    const keepControls =
-      retainBoundaries &&
-      (outsideTurn(row, input.skeleton) ||
-        (joining !== undefined && row.turnId === joining));
+    const keepControls = retainBoundaries && outsideTurn(row, input.skeleton);
     const decisionKey =
       (keepControls ? "activity:" : "") +
       rowDecisionKey(row, judging, unpostedTexts);

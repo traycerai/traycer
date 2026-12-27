@@ -962,6 +962,7 @@ export interface ChatMessage {
       { outsideOnly: boolean; target?: string }
     >;
   };
+  joiningOutside?: boolean;
   excludedOutside?: true;
   /** Attributed vendor sender, present only on an external message. */
   externalMessage?: Pick<

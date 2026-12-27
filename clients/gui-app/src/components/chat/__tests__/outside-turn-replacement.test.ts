@@ -12,6 +12,7 @@ import {
   stampOf,
 } from "@/stores/chats/__tests__/request-test-support";
 import { focusedRowClasses } from "@traycer/protocol/persistence/chat-transcript/focused-classes";
+import { pendingLocalSend } from "@/stores/chats/__tests__/unaccepted-local-send";
 import { useRenderedMessages } from "@/stores/chats/rendered-messages";
 import { cleanup, renderHook } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
@@ -129,6 +130,7 @@ function reader(opened: ReadonlySet<string>) {
       useRenderedMessages(
         {
           ...input,
+          pendingUserMessages: state.pendingUserMessages,
           liveAssistantMessage: state.liveAssistantMessage,
           pendingApprovals: state.pendingApprovals,
           pendingRequests: state.pendingRequests,
@@ -746,6 +748,16 @@ it.each(cases)(
         message: incoming,
       });
       const accepted = picture();
+      const local = pendingLocalSend(
+        { messageId: "unsent", timestamp: 300, text: "New" },
+        false,
+      );
+      const state = handle.store.getState();
+      const beforeSend = read(state);
+      expect(read({ ...state, pendingUserMessages: [local] })).toEqual([
+        ...beforeSend,
+        local.messageId,
+      ]);
       const continued = {
         ...turn("R1", 11, [steer(incoming.messageId, 30)]),
         messageId: "continued-E3",

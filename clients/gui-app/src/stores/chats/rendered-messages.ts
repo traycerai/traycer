@@ -1538,18 +1538,22 @@ function openApprovalBlocks(
 // next snapshot. Supply the missing block for display only.
 function withJoiningApprovals(
   live: LiveAssistantMessage | null,
-  messages: readonly OpenMessage[],
+  latestOutsideAt: number | null,
   approvals: readonly ChatApprovalState[],
   requests: readonly ChatRequest[] | undefined,
 ): LiveAssistantMessage | null {
-  if (!live || (!approvals.length && !requests?.length)) return live;
-  const last = messages.at(-1);
-  if (last?.role !== "user" || last.message.kind !== "external") return live;
+  if (
+    !live ||
+    latestOutsideAt === null ||
+    latestOutsideAt < live.startedAt ||
+    (!approvals.length && !requests?.length)
+  )
+    return live;
   const missing = openApprovalBlocks(approvals, requests);
   for (const block of live.blocks) missing.delete(block.blockId);
   const joined = [...missing.values()].filter(
     (block) =>
-      block.timestamp >= live.startedAt && block.timestamp <= last.timestamp,
+      block.timestamp >= live.startedAt && block.timestamp <= latestOutsideAt,
   );
   return joined.length
     ? { ...live, blocks: [...live.blocks, ...joined] }
@@ -1740,6 +1744,14 @@ export function useRenderedMessages(
     [input.events],
   );
 
+  // User records can be referenced from either partition (steer rows render
+  // inside their nesting turn); build the lookup once per snapshot and thread
+  // it everywhere instead of letting each walk rebuild it.
+  const { userMessagesById, latestOutsideAt } = useMemo(
+    () => indexUserMessages(input.messages),
+    [input.messages],
+  );
+
   // The live row's blocks merge INTO a persisted turn only when a persisted
   // assistant message already shares its `turnId` (multi-record / post-snapshot
   // turns). The store routes streamed deltas to EITHER `messages` or
@@ -1749,13 +1761,13 @@ export function useRenderedMessages(
     () =>
       withJoiningApprovals(
         input.liveAssistantMessage,
-        input.messages,
+        latestOutsideAt,
         pendingApprovals,
         input.pendingRequests,
       ),
     [
       input.liveAssistantMessage,
-      input.messages,
+      latestOutsideAt,
       pendingApprovals,
       input.pendingRequests,
     ],
@@ -1789,13 +1801,6 @@ export function useRenderedMessages(
   }, [input.messages, liveTurnKey]);
   const liveMergesIntoPersisted = partition.activeTurn.length > 0;
 
-  // User records can be referenced from either partition (steer rows render
-  // inside their nesting turn); build the lookup once per snapshot and thread
-  // it everywhere instead of letting each walk rebuild it.
-  const userMessagesById = useMemo(
-    () => userMessagesByIdFromMessages(input.messages),
-    [input.messages],
-  );
   // A withdrawn opening anchors nothing: its row is hidden below, and a
   // record-less `turn.stopped` naming it (a legacy chat's stop during the old
   // setup window, migrated on upgrade) would otherwise draw an orphan stopped
@@ -2272,6 +2277,7 @@ export function useRenderedMessages(
       withOwedAutonomousResume(
         presentActiveRows({
           rows,
+          latestOutsideAt,
           input: { ownerId: input.ownerId, activeTurn: input.activeTurn },
           pendingTurn,
           observedAt,
@@ -2282,6 +2288,7 @@ export function useRenderedMessages(
       ),
     [
       rows,
+      latestOutsideAt,
       input.ownerId,
       input.activeTurn,
       pendingTurn,
@@ -2330,6 +2337,7 @@ function activePresentationMeta(
 }
 
 function presentActiveRows(args: {
+  readonly latestOutsideAt: number | null;
   readonly rows: ReadonlyArray<ChatMessageModel>;
   readonly input: Pick<RenderedMessagesInput, "ownerId" | "activeTurn">;
   readonly pendingTurn: PendingTurn | null;
@@ -2338,8 +2346,23 @@ function presentActiveRows(args: {
   readonly meta: AssistantTurnMeta | null;
 }): ReadonlyArray<ChatMessageModel> {
   const { rows, input, pendingTurn, observedAt, localPrompt, meta } = args;
+  // messageAccepted can precede the steer block. Keep the request on its
+  // own turn even when an optimistic send sorts after the incoming event.
+  const joining =
+    input.activeTurn &&
+    args.latestOutsideAt !== null &&
+    args.latestOutsideAt >= input.activeTurn.startedAt
+      ? input.activeTurn.turnId
+      : null;
   return rows.map((row) => {
-    if (row.role !== "assistant" || row.runState === null) return row;
+    if (row.role !== "assistant") return row;
+    const current =
+      joining !== null &&
+      row.turnId === joining &&
+      !row.outsideInputs?.byRow.size
+        ? { ...row, joiningOutside: true }
+        : row;
+    if (row.runState === null) return current;
     const resolved = resolveTurnPresentation({
       chatId: input.ownerId,
       pendingTurn,
@@ -2349,7 +2372,7 @@ function presentActiveRows(args: {
       hostAnchorAt: row.createdAt,
     });
     return {
-      ...row,
+      ...current,
       createdAt: resolved.rowAnchorAt,
       elapsedStartedAt: resolved.elapsedStartedAt,
       workingVerbSeed: resolved.verbSeed,
@@ -3174,16 +3197,20 @@ function activeTurnSteeredIdsContentKey(
   return [...new Set(ids)].sort().join("\n");
 }
 
-function userMessagesByIdFromMessages(
-  messages: ReadonlyArray<OpenMessage>,
-): ReadonlyMap<string, OpenUserMessage> {
-  const usersById = new Map<string, OpenUserMessage>();
+function indexUserMessages(messages: ReadonlyArray<OpenMessage>) {
+  const userMessagesById = new Map<string, OpenUserMessage>();
+  let latestOutsideAt: number | null = null;
   for (const message of messages) {
-    if (message.role === "user") {
-      usersById.set(message.messageId, message);
-    }
+    if (message.role !== "user") continue;
+    userMessagesById.set(message.messageId, message);
+    if (
+      message.message.kind === "external" &&
+      message.providerHistory !== "excluded" &&
+      (latestOutsideAt === null || message.timestamp > latestOutsideAt)
+    )
+      latestOutsideAt = message.timestamp;
   }
-  return usersById;
+  return { userMessagesById, latestOutsideAt };
 }
 
 /**
