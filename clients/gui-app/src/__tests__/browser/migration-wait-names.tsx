@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
-import type { CloudChatSummaryV16 } from "@traycer/protocol/host/epic/cloud-chat-kind";
-import { listCloudChatsResponseV16Schema } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import type { CloudChatSummaryV17 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import { listCloudChatsResponseV17Schema } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { EpicMigrationModal } from "@/components/epic-canvas/dialogs/epic-migration-modal";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import type { CloudChatListAnswer } from "@/hooks/chats/use-cloud-chat-queries";
@@ -57,7 +57,7 @@ useAuthStore.setState({
   },
 });
 
-function cloudRow(chat: SeedChat): CloudChatSummaryV16 {
+function cloudRow(chat: SeedChat): CloudChatSummaryV17 {
   return {
     ...cloudRowOwnedBy({
       taskId: EPIC_ID,
@@ -70,6 +70,7 @@ function cloudRow(chat: SeedChat): CloudChatSummaryV16 {
     parentChatId: chat.parentId,
     createdAt: chat.createdAt,
     isArchived: chat.archived,
+    publicId: null,
   };
 }
 
@@ -145,7 +146,7 @@ function showLesson(chats: readonly SeedChat[]): void {
 }
 
 function answer(chats: readonly SeedChat[]): void {
-  const response = listCloudChatsResponseV16Schema.parse({
+  const response = listCloudChatsResponseV17Schema.parse({
     chats: chats.map(cloudRow),
   });
   setAnswer({

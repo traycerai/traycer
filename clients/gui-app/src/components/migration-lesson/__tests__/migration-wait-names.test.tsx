@@ -7,10 +7,10 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { listCloudChatsResponseV16Schema } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import { listCloudChatsResponseV17Schema } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { ChatRecordSummaryV116 } from "@traycer/protocol/host/epic/chat-records";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import type { CloudChatSummaryV16 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import type { CloudChatSummaryV17 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import {
   defaultTask,
   HOST_ID,
@@ -45,7 +45,7 @@ const NEXT_EPOCH = "wait-names-epoch-2";
 const TASK_ID = "migration-wait-names-task";
 const activeObservers = new Set<MutationObserver>();
 const environmentArm = vi.hoisted(() => ({
-  chats: [] as readonly CloudChatSummaryV16[],
+  chats: [] as readonly CloudChatSummaryV17[],
 }));
 
 vi.mock("@/hooks/environment/use-environment-arms", () => ({
@@ -130,7 +130,7 @@ function ownChat(input: {
   readonly taskId: string;
   readonly ownerUserId: string;
   readonly isOwnedByViewer: boolean;
-}): CloudChatSummaryV16 {
+}): CloudChatSummaryV17 {
   return {
     ...cloudRowOwnedBy({
       taskId: input.taskId,
@@ -142,11 +142,12 @@ function ownChat(input: {
     createdAt: input.createdAt,
     parentChatId: input.parentChatId,
     title: input.title,
+    publicId: null,
   };
 }
 
-function ownNineForTask(taskId: string): CloudChatSummaryV16[] {
-  const rows: CloudChatSummaryV16[] = [];
+function ownNineForTask(taskId: string): CloudChatSummaryV17[] {
+  const rows: CloudChatSummaryV17[] = [];
   for (let index = 0; index < 9; index += 1) {
     let parentChatId: string | null = null;
     if (index > 0 && index < 4) parentChatId = "chat-0";
@@ -165,11 +166,11 @@ function ownNineForTask(taskId: string): CloudChatSummaryV16[] {
   return rows;
 }
 
-function parsedCloudList(chats: readonly CloudChatSummaryV16[]) {
-  return listCloudChatsResponseV16Schema.parse({ chats: [...chats] });
+function parsedCloudList(chats: readonly CloudChatSummaryV17[]) {
+  return listCloudChatsResponseV17Schema.parse({ chats: [...chats] });
 }
 
-function recordFor(row: CloudChatSummaryV16): ChatRecordSummaryV116 {
+function recordFor(row: CloudChatSummaryV17): ChatRecordSummaryV116 {
   return {
     chatId: row.identity.chatId,
     ownerUserId: row.identity.ownerUserId,
@@ -237,7 +238,7 @@ function sideRows(side: "Before" | "After" | "Now"): HTMLElement[] {
 }
 
 async function openWait(
-  rows: readonly CloudChatSummaryV16[],
+  rows: readonly CloudChatSummaryV17[],
 ): Promise<OpenedTask> {
   const task = await openTask({
     ...defaultTask(),
