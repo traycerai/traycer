@@ -16386,6 +16386,8 @@ function buildChatSessionStore(
         // - a restream livelock under any steady aux traffic. Same reasoning
         // as the summaries themselves, below.
         if (frame.snapshot.indexRevision === null) {
+          expiredInvalidation = null;
+          expiredVisibleRead = null;
           accumulatedSummaryGeneration = -1;
           assemblingSummaries = null;
           accountSummaryAssembly(null);
@@ -16702,6 +16704,7 @@ function buildChatSessionStore(
             tellRefusedOlderPage(frame.range.requestId);
             return;
           }
+          if (tracked !== null) expiredVisibleRead = null;
           const beforeClock = get().transcriptWindow.clock;
           const unconfirmedInterviewRows = new Set<number>();
           if (current !== frame.range) {

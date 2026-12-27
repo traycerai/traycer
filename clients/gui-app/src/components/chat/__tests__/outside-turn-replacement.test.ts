@@ -316,7 +316,7 @@ it("keeps six closed lines and the new seventh at every Support turn frame", () 
   }
 });
 
-it.each(["index", "body", "disconnect", "invalidated"])("limits replacement waits while connected (%s)", (missing) => {
+it.each(["index", "body", "disconnect", "invalidated", "success"])("limits replacement waits while connected (%s)", (missing) => {
   vi.useFakeTimers();
   const session = fakeStreams(true, CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR);
   const handle = createChatSessionStore({
@@ -328,7 +328,8 @@ it.each(["index", "body", "disconnect", "invalidated"])("limits replacement wait
   const read = reader();
   const prior = [outsideRow(priya("arrival",1)),ownerRow("owner",2)];
   const first = history(prior,null);
-  const next = history([...prior, ...Array.from({length: 38}, (_,i) => ownerRow("end-"+i, i+3))],null);
+  const records = [...prior, ...Array.from({length: 38}, (_,i) => ownerRow("end-"+i, i+3))];
+  const next = history(records,null);
   const state = handle.store.getState;
   function picture() {
     const window = state().transcriptWindow;
@@ -343,12 +344,19 @@ it.each(["index", "body", "disconnect", "invalidated"])("limits replacement wait
     cb.onSkeletonChunk(first.chunk(1,0,2));
     expect(read(state())).toHaveLength(2);
     if (missing === "invalidated") {
-      cb.onIndexChanged(indexChanged({
-        epoch:1,rowCount:2,indexRevision:1,changes:[{type:"reindexed"}],
-      }));
-      expect(state().transcriptWindow.invalidated).toBe(true);
-      vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS + 1);
-      expect(picture()).not.toBeNull();
+      for (const indexRevision of [1,2]) {
+        cb.onIndexChanged(indexChanged({
+          epoch:1,rowCount:2,indexRevision,changes:[{type:"reindexed"}],
+        }));
+        expect(state().transcriptWindow.invalidated).toBe(true);
+        vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS + 1);
+        expect(picture()).not.toBeNull();
+        if (indexRevision === 1) {
+          cb.onWindowedSnapshot(first.frame(1,0,null));
+          cb.onSkeletonChunk(first.chunk(1,0,2));
+          expect(read(state())).toHaveLength(2);
+        }
+      }
       vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS + 1);
       expect(picture()).toBeNull();
       return;
@@ -371,6 +379,22 @@ it.each(["index", "body", "disconnect", "invalidated"])("limits replacement wait
     vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS+1);
     expect(stream.ranges.length).toBeGreaterThan(asks);
     expect(picture()).not.toBeNull();
+    if (missing === "success") {
+      const retry = stream.ranges.at(-1);
+      if (!retry) throw new Error("No retry");
+      cb.onRange(hostAnswer(next.host, retry, 2));
+      cb.onIndexChanged(indexChanged({
+        epoch:2,rowCount:40,indexRevision:1,changes:[{type:"reindexed"}],
+      }));
+      const changed = [...records];
+      changed[6] = ownerRow("replacement-a", 9);
+      changed[7] = ownerRow("replacement-b", 10);
+      const revised = history(changed,null);
+      cb.onWindowedSnapshot(revised.frame(2,39,null));
+      cb.onSkeletonChunk(revised.chunk(2,0,40));
+      state().reportVisibleTranscriptRange({fromOrdinal:6,toOrdinal:8});
+      expect(stream.ranges.at(-1)?.fromOrdinal).toBe(6);
+    }
     if (missing === "disconnect") cb.onConnectionStatus("reconnecting",null,null,null);
     vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS+1);
     expect(picture() === null).toBe(missing === "body");
