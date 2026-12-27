@@ -238,6 +238,10 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
     claim: chatDraftRestoreClaimSchema.optional(),
   }),
   z.strictObject({
+    kind: z.literal("read-claimed-draft"),
+    claim: chatDraftRestoreClaimSchema,
+  }),
+  z.strictObject({
     kind: z.literal("acknowledge-draft-restore"),
     claim: chatDraftRestoreClaimSchema,
   }),
@@ -477,6 +481,11 @@ export type LandingSendsResponse =
    * `acknowledged` is false while the host has not been told it landed.
    */
   | { readonly kind: "draft-restore-claimed"; readonly acknowledged: boolean }
+  | {
+      readonly kind: "claimed-draft";
+      readonly draftId: string;
+      readonly row: string;
+    }
   | {
       readonly kind: "chat-draft-takes";
       readonly takes: readonly ChatDraftTakeProjection[];

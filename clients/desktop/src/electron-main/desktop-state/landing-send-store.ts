@@ -1436,6 +1436,8 @@ export class LandingSendStore {
       };
     }
     if (request.kind === "restore-draft") return this.restoreDraft(request);
+    if (request.kind === "read-claimed-draft")
+      return this.readClaimedDraft(request.claim);
     if (request.kind === "acknowledge-draft-restore")
       return this.acknowledgeDraftRestore(request.claim);
     if (request.kind === "read-chat-draft-return")
@@ -1720,6 +1722,37 @@ export class LandingSendStore {
       draftId: slot.draftId,
       editId,
     });
+  }
+
+  // A lost reply can leave the window behind the slot. Never replay the
+  // receipt's original content over edits made since, or over a new draft.
+  private readClaimedDraft(claim: ChatDraftRestoreClaim): LandingSendsAnswer {
+    const { ledger } = this.options;
+    const fence = ledger.clearFence();
+    if (
+      !fence ||
+      !this.retirementReady() ||
+      !this.isCurrentDraftAccount(claim.accountId) ||
+      this.isRetiredAccount(claim.accountId)
+    )
+      return unchanged(ACCOUNT_EVIDENCE_UNAVAILABLE);
+    const saved = this.readyState().restoreReceipts.find((receipt) =>
+      sameChatDraftRestoreClaim(receipt.claim, claim),
+    );
+    const address = {
+      kind: "chat-composer" as const,
+      key: stampDraftKey(claim.accountId, chatDraftKey(claim)),
+    };
+    if (
+      saved &&
+      saved.clearGeneration >= fence.cutoff &&
+      sameDraftTakeAddress(saved.address, address)
+    ) {
+      const row = ledger.composerSlotRow?.(address, saved.draftId);
+      if (row)
+        return unchanged({ kind: "claimed-draft", draftId: saved.draftId, row });
+    }
+    return unchanged({ kind: "unavailable", reason: "draft no longer held" });
   }
 
   /** What a claimed restore owed is settled: nothing more is owed. */

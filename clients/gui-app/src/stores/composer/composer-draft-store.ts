@@ -61,6 +61,7 @@ import {
 } from "@/lib/persist/routed-persist";
 import {
   pendingDesktopComposerSaves,
+  readClaimedDesktopDraft,
   desktopLandingDraftAdmission,
   desktopAllowedDraftIds,
   desktopLandingSends,
@@ -2031,14 +2032,22 @@ function sameRowConflictBase(
 ): DraftState | null {
   if (expected.kind !== "row" || conflict.draftId !== expected.draftId)
     return null;
+  return draftFromSlot(key, conflict, before);
+}
+
+function draftFromSlot(
+  key: string,
+  slot: { readonly draftId: string; readonly row: string },
+  before: DraftState | undefined,
+): DraftState | null {
   let saved: unknown;
   try {
-    saved = JSON.parse(conflict.row);
+    saved = JSON.parse(slot.row);
   } catch {
     return null;
   }
   const parsed = parsePersistedComposerDrafts({ [key]: saved })[key];
-  if (parsed === undefined || parsed.draftId !== conflict.draftId) return null;
+  if (parsed === undefined || parsed.draftId !== slot.draftId) return null;
   const withPendingImages =
     before === undefined
       ? parsed
@@ -2075,6 +2084,44 @@ export function composerShowsHandBack(
   return useComposerDraftStore.getState().drafts[key]?.draftId === to.draftId
     ? "shown"
     : "pending";
+}
+
+/** A receipt proves the handoff, not that this window has drawn the draft. */
+export function projectClaimedComposerDraft(claim: ChatDraftRestoreClaim): boolean {
+  const key = writableChatDraftKey(claim);
+  const lifetime = captureDraftOwnerLifetime();
+  if (!key || lifetime?.owner !== claim.accountId) return false;
+
+  const original = readComposerDraftSnapshot(claim);
+  for (let attempt = 0; attempt < RESTORE_ATTEMPTS; attempt += 1) {
+    const before = readComposerDraftSnapshot(claim);
+    const slot = readClaimedDesktopDraft(claim);
+    if (!slot || !draftOwnerLifetimeCurrent(lifetime)) return false;
+    if (readComposerDraftSnapshot(claim) !== before) continue;
+
+    const saved = draftFromSlot(key, slot, before);
+    if (!saved?.draftEditId) return false;
+    // If the editor advanced during the read, only verify its newer
+    // document against main. Never install a read over that edit.
+    if (before.draftId === saved.draftId && before.draftEditId === saved.draftEditId)
+      return jsonValuesEqual(before.content, saved.content);
+    if (
+      before !== original ||
+      staleOwnDraftProjection({ kind: "chat-composer", key }, before, saved)
+    )
+      return false;
+    // Use the same preference write as a successful restore so a pending
+    // reply for the earlier, empty take cannot supersede this document.
+    useComposerDraftStore.setState((state) => ({
+      drafts: {
+        ...state.drafts,
+        [key]: { ...saved, resetEpoch: before.resetEpoch + 1 },
+      },
+    }));
+    publishRestoredComposerDraft(claim, saved.draftId);
+    return true;
+  }
+  return false;
 }
 
 /** Sets this window's projection of one row without writing it to main. */

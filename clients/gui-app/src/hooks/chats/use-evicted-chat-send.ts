@@ -64,6 +64,7 @@ import {
   finishReconnectDraft,
   imageRootsHolder,
   editReconnectDraft,
+  reconnectEditSaved,
   returnReconnectDrafts,
 } from "./reconnect-draft-return";
 import { giveBackToComposer } from "@/stores/composer/composer-draft-store";
@@ -740,6 +741,7 @@ export function useEvictedChatSend(input: {
     if (
       send === undefined ||
       editing.current.has(send) ||
+      reconnectEditSaved(send.input.restore) ||
       !send.onOriginSignIn()
     )
       return [];

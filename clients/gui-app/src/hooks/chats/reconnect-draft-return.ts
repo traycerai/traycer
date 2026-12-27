@@ -27,6 +27,7 @@ import {
   type ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
 import {
+  projectClaimedComposerDraft,
   readComposerDraftSnapshot,
   restoreComposerDraft,
   restoreBrowserComposerDraft,
@@ -41,13 +42,22 @@ import type { ParkedEvictedSend } from "./use-evicted-chat-send";
 // Only the original restore object can settle this transfer.
 const desktopTakes = new WeakMap<
   ChatSendRestore,
-  { readonly scope: ChatDraftSendScope; readonly transferId: string }
+  {
+    readonly scope: ChatDraftSendScope;
+    readonly transferId: string;
+    saved?: ChatDraftRestoreClaim;
+  }
 >();
+
+export function reconnectEditSaved(restore: ChatSendRestore): boolean {
+  return desktopTakes.get(restore)?.saved !== undefined;
+}
 
 export function finishReconnectDraft(restore: ChatSendRestore): void {
   const take = desktopTakes.get(restore);
   if (take === undefined) return;
   desktopTakes.delete(restore);
+  if (take.saved) acknowledgeDesktopDraftRestore(take.saved);
   returnDesktopDraftTake(take.scope, take.transferId, { savedHandBack: true });
 }
 
@@ -168,12 +178,16 @@ function restoreWaiting(batch: DraftReturn): boolean {
   };
   // Main saves the claim with the merged row. Ask once more under that
   // same claim if the answer was lost before leaving Edit dispatchable.
-  let result = restoreComposerDraft(address, write, claim);
+  let result = take?.saved ? "claimed" : restoreComposerDraft(address, write, claim);
   if (result === "refused" && claim !== null)
     result = restoreComposerDraft(address, write, claim);
   if (result === "refused") return false;
-  if (claim !== null && result !== "claimed")
-    acknowledgeDesktopDraftRestore(claim);
+  if (claim && take && result !== "restored") {
+    // Keep Edit and Remove on a failed read, but never dispatch a prompt
+    // already committed to the draft. A later Edit only reads the slot.
+    take.saved = claim;
+    if (!projectClaimedComposerDraft(claim)) return false;
+  } else if (claim) acknowledgeDesktopDraftRestore(claim);
   if (!confirmed && uncertain !== null) {
     markUnconfirmedDraft(owner, address);
     retireSendReturnedToDraft(uncertain.session, uncertain.messageId);
@@ -295,10 +309,12 @@ export function returnReconnectDrafts(
   refused: ParkedEvictedSend | null,
   uncertain: ParkedEvictedSend | null,
 ): void {
-  // A pending browser Edit already has a durable recovery source. A
-  // second handback on close would prepend it twice after journal replay.
+  // A saved Edit already has a durable recovery source. Exclude it so
+  // the other waiting messages get their own handback on close.
   const returning = sends.filter((send) => {
-    if (!hasSavedEdit(send.row.messageId)) return true;
+    if (reconnectEditSaved(send.input.restore))
+      finishReconnectDraft(send.input.restore);
+    else if (!hasSavedEdit(send.row.messageId)) return true;
     releaseComposerContentImageRoots(imageRootsHolder(send));
     return false;
   });
