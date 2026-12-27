@@ -1114,6 +1114,7 @@ import {
   epicReadThreadStartsUpgradeV10ToV11,
   epicReadThreadStartsV10,
   epicReadThreadStartsV11,
+  epicIndexReadV10,
   epicIndexResolvePathsV10,
   epicIndexSearchTitlesV10,
   epicIndexSummarizeSubtreesV10,
@@ -11013,6 +11014,20 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
         1: {
           contract: epicReadThreadStartsV11,
           upgradeFromPreviousVersion: epicReadThreadStartsUpgradeV10ToV11,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  // Optional read from the task's selected artifact index.
+  "epic.index.read": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicIndexReadV10,
+          upgradeFromPreviousVersion: null,
         },
       },
       downgradePathsFromLatest: {},

@@ -827,6 +827,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.index.canExportSelection": "addressed-peer",
   "epic.index.deleteSubtree": "addressed-peer",
   "epic.index.firstOpenable": "addressed-peer",
+  "epic.index.read": "addressed-peer",
   "epic.index.resolvePaths": "addressed-peer",
   "epic.index.searchTitles": "addressed-peer",
   "epic.index.summarizeSubtrees": "addressed-peer",

@@ -1,0 +1,484 @@
+import { describe, expect, it } from "vitest";
+import {
+  hostRpcRegistry,
+  hostStreamRpcRegistry,
+} from "@traycer/protocol/host/index";
+import { epicIndexReadAnswersRequest } from "@traycer/protocol/host/epic/index-read";
+
+const entry = hostRpcRegistry["epic.index.read"];
+const { requestSchema, responseSchema } = entry[1].versions[0].contract;
+const sort = { field: "updated", direction: "desc" } as const;
+const window = {
+  position: { kind: "root" },
+  sort,
+  offset: 0,
+  limit: 0,
+} as const;
+const request = {
+  epicId: "e",
+  authorityEpoch: "epoch-1",
+  windows: [window],
+  ids: [],
+} as const;
+const artifact = {
+  kind: "file",
+  id: "a",
+  title: "A",
+  parentId: null,
+  folderName: "a",
+  layout: "file",
+  relativePath: null,
+  createdAt: 1,
+  updatedAt: 2,
+  createdManually: false,
+} as const;
+const marker = {
+  kind: "file",
+  id: "b",
+  title: "B",
+  parentId: null,
+  folderName: "b",
+  createdAt: 1,
+  createdManually: false,
+  deletedAt: 3,
+} as const;
+const artifactPoint = { row: "artifact", artifactId: "a" } as const;
+const folderPoint = { row: "folder", path: "docs" } as const;
+
+const answer = {
+  authorityEpoch: "epoch-1",
+  revision: 1,
+  windows: [
+    {
+      total: 2,
+      folderCount: 1,
+      rows: [
+        { row: "folder", path: "docs", name: "docs", childCount: 1 },
+        { row: "artifact", artifact, childCount: 0 },
+      ],
+      points: [null, null],
+    },
+  ],
+  ids: [
+    {
+      artifactId: "a",
+      result: "live",
+      row: { artifact, childCount: 0, ancestors: [], refs: null },
+    },
+    { artifactId: "b", result: "deleted", marker },
+    { artifactId: "c", result: "unknown" },
+  ],
+  reveal: {
+    artifactId: "a",
+    result: "found",
+    steps: [{ position: { kind: "root" }, offset: 1, total: 2 }],
+  },
+} as const;
+
+function windowsAt(count: number) {
+  return Array.from({ length: count }, (_, index) => ({
+    ...window,
+    position:
+      index === 0
+        ? { kind: "root" }
+        : { kind: "artifact", artifactId: `a${index}` },
+  }));
+}
+
+describe("epic.index.read@1.0", () => {
+  it("matches each response to the requested windows, points, IDs and reveal", () => {
+    const asked = requestSchema.parse({
+      ...request,
+      windows: [
+        { ...window, points: [artifactPoint, folderPoint] },
+        {
+          ...window,
+          offset: 1,
+          points: [{ row: "artifact", artifactId: "c" }],
+        },
+      ],
+      ids: ["a", "b"],
+      reveal: { artifactId: "a", sort },
+    });
+    const valid = {
+      authorityEpoch: "epoch-1",
+      revision: 1,
+      windows: [
+        { total: 10, folderCount: 0, rows: [], points: [7, null] },
+        { total: 10, folderCount: 0, rows: [], points: [1] },
+      ],
+      ids: [
+        {
+          artifactId: "a",
+          result: "live",
+          row: { artifact, childCount: 0, ancestors: [], refs: null },
+        },
+        {
+          artifactId: "b",
+          result: "live",
+          row: {
+            artifact: { ...artifact, id: "b" },
+            childCount: 0,
+            ancestors: [],
+            refs: null,
+          },
+        },
+      ],
+      reveal: {
+        artifactId: "a",
+        result: "found",
+        steps: [{ position: { kind: "root" }, offset: 0, total: 10 }],
+      },
+    } as const;
+    const parsed = responseSchema.parse(valid);
+    expect(parsed).toEqual(valid);
+    expect(epicIndexReadAnswersRequest(asked, parsed)).toBe(true);
+    const invalid = [
+      { ...valid, windows: [valid.windows[0]] },
+      {
+        ...valid,
+        windows: [{ ...valid.windows[0], points: [7] }, valid.windows[1]],
+      },
+      {
+        ...valid,
+        windows: [valid.windows[0], { ...valid.windows[1], points: [] }],
+      },
+      { ...valid, ids: [valid.ids[0]] },
+      { ...valid, ids: [...valid.ids, { artifactId: "c", result: "unknown" }] },
+      { ...valid, reveal: { ...valid.reveal, artifactId: "b" } },
+    ];
+    for (const candidate of invalid) {
+      expect(
+        epicIndexReadAnswersRequest(asked, responseSchema.parse(candidate)),
+      ).toBe(false);
+    }
+    const { reveal: _reveal, ...withoutReveal } = asked;
+    expect(epicIndexReadAnswersRequest(withoutReveal, parsed)).toBe(false);
+  });
+
+  it("accepts totals-only windows, point probes, IDs and a reveal independently", () => {
+    const withPoints = { ...window, points: [artifactPoint, folderPoint] };
+    for (const input of [
+      request,
+      { ...request, windows: [withPoints] },
+      { ...request, windows: [] },
+      { ...request, windows: [], ids: ["a"] },
+      {
+        ...request,
+        windows: [],
+        ids: ["a"],
+        reveal: { artifactId: "a", sort },
+      },
+    ]) {
+      expect(requestSchema.parse(input)).toEqual(input);
+    }
+  });
+
+  it("bounds offsets and row limits", () => {
+    expect(
+      requestSchema.safeParse({
+        ...request,
+        windows: [{ ...window, limit: 200 }],
+      }).success,
+    ).toBe(true);
+    for (const invalid of [
+      { limit: -1 },
+      { limit: 201 },
+      { limit: 1.5 },
+      { offset: -1 },
+      { offset: 0.5 },
+    ]) {
+      expect(
+        requestSchema.safeParse({
+          ...request,
+          windows: [{ ...window, ...invalid }],
+        }).success,
+      ).toBe(false);
+    }
+  });
+
+  it("bounds distinct level keys, windows, and windows per key", () => {
+    expect(
+      requestSchema.safeParse({ ...request, windows: windowsAt(65) }).success,
+    ).toBe(true);
+    expect(
+      requestSchema.safeParse({ ...request, windows: windowsAt(66) }).success,
+    ).toBe(false);
+    expect(
+      requestSchema.safeParse({ ...request, windows: windowsAt(65).slice(1) })
+        .success,
+    ).toBe(true);
+    expect(
+      requestSchema.safeParse({ ...request, windows: windowsAt(66).slice(1) })
+        .success,
+    ).toBe(false);
+    const full = windowsAt(32).flatMap((item) =>
+      Array.from({ length: 4 }, (_, offset) => ({ ...item, offset })),
+    );
+    expect(requestSchema.safeParse({ ...request, windows: full }).success).toBe(
+      true,
+    );
+    expect(
+      requestSchema.safeParse({
+        ...request,
+        windows: [...full, windowsAt(33)[32]],
+      }).success,
+    ).toBe(false);
+    expect(
+      requestSchema.safeParse({
+        ...request,
+        windows: Array.from({ length: 5 }, (_, offset) => ({
+          ...window,
+          offset,
+        })),
+      }).success,
+    ).toBe(false);
+  });
+
+  it("bounds unique IDs and aggregate point probes across windows", () => {
+    const ids = Array.from({ length: 1024 }, (_, index) => `a${index}`);
+    expect(
+      requestSchema.safeParse({ ...request, windows: [], ids }).success,
+    ).toBe(true);
+    expect(
+      requestSchema.safeParse({
+        ...request,
+        windows: [],
+        ids: [...ids, "extra"],
+      }).success,
+    ).toBe(false);
+    expect(
+      requestSchema.safeParse({ ...request, windows: [], ids: ["a", "a"] })
+        .success,
+    ).toBe(false);
+    const probes = Array.from({ length: 64 }, (_, index) => ({
+      row: "artifact",
+      artifactId: `a${index}`,
+    }));
+    const two = [
+      { ...window, points: probes.slice(0, 32) },
+      { ...window, offset: 1, points: probes.slice(32) },
+    ];
+    expect(requestSchema.safeParse({ ...request, windows: two }).success).toBe(
+      true,
+    );
+    expect(
+      requestSchema.safeParse({
+        ...request,
+        windows: [
+          two[0],
+          { ...two[1], points: [...probes.slice(32), folderPoint] },
+        ],
+      }).success,
+    ).toBe(false);
+    expect(
+      requestSchema.safeParse({
+        ...request,
+        windows: [two[0], { ...two[1], points: [probes[0]] }],
+      }).success,
+    ).toBe(false);
+    expect(
+      requestSchema.safeParse({
+        ...request,
+        windows: [
+          { ...window, points: [folderPoint] },
+          { ...window, offset: 1, points: [folderPoint] },
+        ],
+      }).success,
+    ).toBe(false);
+  });
+
+  it("requires a reveal ID in the requested IDs", () => {
+    expect(
+      requestSchema.safeParse({
+        ...request,
+        ids: ["b"],
+        reveal: { artifactId: "a", sort },
+      }).success,
+    ).toBe(false);
+  });
+
+  it("checks safe window ends and rejects a malformed window in a mixed request", () => {
+    const maxOffset = { ...window, offset: Number.MAX_SAFE_INTEGER };
+    expect(
+      requestSchema.safeParse({ ...request, windows: [maxOffset] }).success,
+    ).toBe(true);
+    expect(
+      requestSchema.safeParse({
+        ...request,
+        windows: [{ ...maxOffset, limit: 1 }],
+      }).success,
+    ).toBe(false);
+    expect(
+      requestSchema.safeParse({
+        ...request,
+        windows: [window, { ...window, limit: 201 }],
+        ids: ["a"],
+      }).success,
+    ).toBe(false);
+  });
+
+  it("returns window rows, both missing point kinds, IDs and reveal steps", () => {
+    expect(responseSchema.parse(answer)).toEqual(answer);
+    for (const result of ["deleted", "unknown"] as const) {
+      const artifactId = result === "deleted" ? "b" : "c";
+      const variant = { ...answer, reveal: { artifactId, result } };
+      expect(responseSchema.parse(variant)).toEqual(variant);
+    }
+    expect(responseSchema.parse({ ...answer, reveal: null })).toEqual({
+      ...answer,
+      reveal: null,
+    });
+  });
+
+  it("ties each ID answer to its record and rejects duplicate IDs", () => {
+    const live = answer.ids[0];
+    const deleted = answer.ids[1];
+    for (const ids of [
+      [{ ...live, artifactId: "other" }],
+      [{ ...deleted, artifactId: "other" }],
+      [live, live],
+    ]) {
+      expect(
+        responseSchema.safeParse({ ...answer, ids, reveal: null }).success,
+      ).toBe(false);
+    }
+  });
+
+  it("ties reveal outcomes to the matching ID answer", () => {
+    for (const reveal of [
+      { artifactId: "missing", result: "unknown" },
+      { artifactId: "a", result: "deleted" },
+      { artifactId: "a", result: "unknown" },
+      {
+        artifactId: "b",
+        result: "found",
+        steps: [{ position: { kind: "root" }, offset: 0, total: 1 }],
+      },
+      { artifactId: "b", result: "unknown" },
+      {
+        artifactId: "c",
+        result: "found",
+        steps: [{ position: { kind: "root" }, offset: 0, total: 1 }],
+      },
+      { artifactId: "c", result: "deleted" },
+    ]) {
+      expect(responseSchema.safeParse({ ...answer, reveal }).success).toBe(
+        false,
+      );
+    }
+  });
+
+  it("requires a reveal path to start at root with each offset inside its level", () => {
+    const invalidSteps = [
+      [
+        {
+          position: { kind: "artifact", artifactId: "p" },
+          offset: 0,
+          total: 1,
+        },
+      ],
+      [{ position: { kind: "root" }, offset: 1, total: 1 }],
+      [
+        { position: { kind: "root" }, offset: 0, total: 1 },
+        {
+          position: { kind: "artifact", artifactId: "p" },
+          offset: 0,
+          total: 0,
+        },
+      ],
+    ];
+    for (const steps of invalidSteps) {
+      expect(
+        responseSchema.safeParse({
+          ...answer,
+          reveal: { artifactId: "a", result: "found", steps },
+        }).success,
+      ).toBe(false);
+    }
+  });
+
+  it("bounds response counts, rows and point offsets, and sends points as offsets only", () => {
+    const base = answer.windows[0];
+    const valid = { ...answer, windows: [{ ...base, points: [0, null] }] };
+    expect(responseSchema.parse(valid)).toEqual(valid);
+    for (const invalid of [
+      { ...base, folderCount: 3 },
+      { ...base, total: 1, folderCount: 1 },
+      { ...base, points: [2] },
+      { ...base, points: [{ identity: artifactPoint, offset: 0 }] },
+    ]) {
+      expect(
+        responseSchema.safeParse({ ...answer, windows: [invalid] }).success,
+      ).toBe(false);
+    }
+    const points = Array.from({ length: 32 }, () => null);
+    const windows = [
+      { ...base, points },
+      { ...base, points },
+    ];
+    expect(responseSchema.safeParse({ ...answer, windows }).success).toBe(true);
+    expect(
+      responseSchema.safeParse({
+        ...answer,
+        windows: [windows[0], { ...base, points: [...points, null] }],
+      }).success,
+    ).toBe(false);
+  });
+
+  it("accepts a matching non-null content reference and rejects another kind", () => {
+    const object = {
+      sha256: "a".repeat(64),
+      byteLength: 10,
+      mediaType: "text/plain",
+      status: "published",
+    };
+    const live = answer.ids[0];
+    const withRefs = (refs: object) => ({
+      ...answer,
+      ids: [{ ...live, row: { ...live.row, refs } }],
+      reveal: null,
+    });
+    const valid = withRefs({ refs: "object", object });
+    expect(responseSchema.parse(valid)).toEqual(valid);
+    expect(
+      responseSchema.safeParse(
+        withRefs({ refs: "markdown", head: null, markdownBody: null }),
+      ).success,
+    ).toBe(false);
+  });
+});
+
+describe("epic.state.subscribe artifactsChanged", () => {
+  it("accepts the text notice at 2.0 and rejects it on every 1.x minor", () => {
+    const notice = {
+      kind: "artifactsChanged",
+      authorityEpoch: "epoch-1",
+      hasBinaryPayload: false,
+      revision: 1,
+      deletedIds: ["a"],
+      deletionsOverflowed: false,
+    } as const;
+    const line = hostStreamRpcRegistry["epic.state.subscribe"];
+    expect(
+      line[2].versions[0].contract.serverFrameSchema.parse(notice),
+    ).toEqual(notice);
+    expect(
+      line[2].versions[0].contract.serverFrameSchema.safeParse({
+        ...notice,
+        hasBinaryPayload: true,
+      }).success,
+    ).toBe(false);
+    expect(
+      line[2].versions[0].contract.serverFrameSchema.parse({
+        ...notice,
+        rows: [{ row: "artifact", artifact, childCount: 0 }],
+      }),
+    ).toEqual(notice);
+    for (const version of Object.values(line[1].versions)) {
+      expect(version.contract.serverFrameSchema.safeParse(notice).success).toBe(
+        false,
+      );
+    }
+  });
+});
