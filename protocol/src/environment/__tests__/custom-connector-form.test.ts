@@ -2199,98 +2199,19 @@ describe("text that arrives at once", () => {
 
   it.each([
     {
-      shape: "flag after flag",
-      text: '{"command":"node","args":["--stdio","--password","basil"]',
-      masked: '{"command":"node","args":["--stdio","••••","•••••"]',
-    },
-    {
-      shape: "token option with an equals value",
-      text: '{"command":"node","args":["--stdio","--token=basil"]',
-      masked: '{"command":"node","args":["--stdio","••••"]',
-    },
-    {
-      shape: "short password option",
-      text: '{"command":"node","args":["--stdio","-p","basil"]',
-      masked: '{"command":"node","args":["--stdio","••••","•••••"]',
-    },
-    {
-      shape: "single-quoted config",
-      text: "{'command':'node','args':['--stdio','--password','basil']",
-      masked: "{'command':'node','args':['--stdio','••••','•••••']",
-    },
-    {
-      shape: "TOML args",
-      text: '[mcp_servers.acme]\ncommand = "node"\nargs = ["--stdio", "--password", "basil"',
-      masked:
-        '[mcp_servers.acme]\ncommand = "node"\nargs = ["--stdio", "••••", "•••••"',
-    },
-    {
-      shape: "a value cut off before its closing quote",
+      shape: "positional arguments, options and a cut off value",
       text: '{"command":"node","args":["--stdio","--password","basil',
-      masked: '{"command":"node","args":["--stdio","••••","•••••',
+      masked: '{"command":"node","args":["••••","•••••","••••••',
     },
     {
-      shape: "a command string cut off before its final brace",
-      text: '{"command":"acme -p basil"',
-      masked: '{"command":"••••"',
+      shape: "single-quoted command line",
+      text: "{'command':'acme -p basil'",
+      masked: "{'command':'••••'",
     },
     {
-      shape: "a command string with an escaped quoted value",
+      shape: "a command string with escaped quotes",
       text: String.raw`{"command":"acme -p \"1234 basil\""`,
       masked: '{"command":"••••"',
-    },
-    {
-      shape: "a TOML command string without its closing quote",
-      text: '[mcp_servers.acme]\ncommand = "acme -p basil',
-      masked: '[mcp_servers.acme]\ncommand = "••••',
-    },
-    {
-      shape: "a command argv with a known key",
-      text: `{"command":["node","${KEY}"]`,
-      masked: '{"command":["node","••••"]',
-    },
-    {
-      shape: "inline command argv cut off before its final brace",
-      text: '{"command":["node","--password","basil"]',
-      masked: '{"command":["node","••••","•••••"]',
-    },
-    {
-      shape: "a malformed TOML heading with a credential",
-      text: `[mcp_servers.acme\nurl = "${ADDRESS}"\nhttp_headers = { "X-API-Key" = "basil" }`,
-      masked: `[mcp_servers.acme\nurl = "${ADDRESS}"\nhttp_headers = { "X-API-Key" = "••••" }`,
-    },
-    {
-      shape: "an unclosed TOML command string",
-      text: '[mcp_servers.acme]\ncommand = "npx',
-      masked: '[mcp_servers.acme]\ncommand = "npx',
-    },
-    {
-      shape: "a header cut off after its credential value",
-      text: '{"mcpServers":{"acme":{"command":"node","headers":{"X-API-Key":"basil"',
-      masked:
-        '{"mcpServers":{"acme":{"command":"node","headers":{"X-API-Key":"••••"',
-    },
-    {
-      shape: "an env map cut off after a header",
-      text: '{"mcpServers":{"acme":{"command":"node","args":["--stdio","--password","basil"],"headers":{"X-API-Key":"basil"},"env":{"TOKEN":"basil"',
-      masked:
-        '{"mcpServers":{"acme":{"command":"node","args":["--stdio","••••","•••••"],"headers":{"X-API-Key":"•••••"},"env":{"TOKEN":"•••••"',
-    },
-    {
-      shape: "nested server in mcpServers",
-      text: '{"mcpServers":{"outer":{"mcpServers":{"inner":{"command":"node","args":["--stdio","--password","basil"]}}}',
-      masked:
-        '{"mcpServers":{"outer":{"mcpServers":{"inner":{"command":"node","args":["--stdio","••••","•••••"]}}}',
-    },
-    {
-      shape: "TOML short password option",
-      text: '[mcp_servers.acme]\ncommand = "node"\nargs = ["-p", "basil"',
-      masked: '[mcp_servers.acme]\ncommand = "node"\nargs = ["••••", "•••••"',
-    },
-    {
-      shape: "TOML token option with an equals value",
-      text: '[mcp_servers.acme]\ncommand = "node"\nargs = ["--token=basil"',
-      masked: '[mcp_servers.acme]\ncommand = "node"\nargs = ["••••"',
     },
     {
       shape: "TOML command with escaped quotes",
@@ -2298,142 +2219,151 @@ describe("text that arrives at once", () => {
       masked: '[mcp_servers.acme]\ncommand = "••••',
     },
     {
-      shape: "TOML argument with a known key",
-      text: '[mcp_servers.acme]\ncommand = "node"\nargs = ["' + KEY + '"',
-      masked: '[mcp_servers.acme]\ncommand = "node"\nargs = ["••••"',
-    },
-  ])(
-    "keeps malformed $shape text while masking credential contents",
-    ({ text, masked }) => {
-      const form = paste(openAddForm(SERVICES), text);
-      const result = submit(form);
-
-      expect(result.step).toBe("stopped");
-      expect(lineTexts(result.form)).toContain("Couldn't read this config.");
-      expect(boxText(result.form)).toBe(text);
-      expect(result.form.box).toBe(masked);
-      expect(result.form.box).not.toContain("basil");
-      expect(result.form.box).not.toContain(KEY);
-    },
-  );
-
-  const nestedJsonString = (value: unknown, levels: number): string => {
-    const serialized = JSON.stringify(value);
-    if (serialized === undefined)
-      throw new Error("value must be JSON serializable");
-    let encoded = serialized;
-    for (let level = 0; level < levels; level += 1)
-      encoded = JSON.stringify(encoded);
-    return encoded;
-  };
-
-  const escapedArguments = [
-    {
-      shape: "a key in a JSON data argument",
-      argument: JSON.stringify({ id: KEY }),
+      shape: "an inline command with a path",
+      text: '{"command":["/usr/bin/node","--token=basil"]',
+      masked: '{"command":["/usr/bin/node","••••"]',
     },
     {
-      shape: "two levels of JSON nested in a string",
-      argument: nestedJsonString({ payload: { id: KEY } }, 2),
+      shape: "a malformed TOML heading with a credential",
+      text: '[mcp_servers.acme\nurl = "https://tools.acme.example/mcp"\nhttp_headers = { "X-API-Key" = "basil" }',
+      masked:
+        '[mcp_servers.acme\nurl = "https://tools.acme.example••••"\nhttp_headers = { "X-API-Key" = "•••••" }',
     },
     {
-      shape: "escaped password flags",
-      argument: "--pass\\u0077ord basil",
+      shape: "an unclosed TOML command string",
+      text: '[mcp_servers.acme]\ncommand = "npx',
+      masked: '[mcp_servers.acme]\ncommand = "npx',
     },
     {
-      shape: "five layers of escaped data",
-      argument: nestedJsonString({ id: "sample" }, 5),
+      shape: "an address with user info and a query",
+      text: '{"url":"https://alice:basil@tools.example:8080/private?x=2"',
+      masked: '{"url":"https://••••@tools.example:8080•••••"',
     },
-  ];
-
-  const escapedPasteCases = (["JSON", "TOML"] as const).flatMap((format) =>
-    escapedArguments.map(({ shape, argument }) => {
-      const literal = JSON.stringify(argument);
-      const text =
-        format === "JSON"
-          ? JSON.stringify({
-              command: "node",
-              args: ["--data", argument],
-            }).slice(0, -1)
-          : `[mcp_servers.acme]\ncommand = "node"\nargs = ["--data", ${literal}`;
-      return {
-        format,
-        shape,
-        text,
-        masked: text.replace(literal, '"••••"'),
-      };
-    }),
-  );
-
-  it.each(escapedPasteCases)(
-    "keeps a broken $format paste with $shape masked and intact",
-    ({ text, masked }) => {
-      const form = paste(openAddForm(SERVICES), text);
-      const result = submit(form);
-
-      expect(result.step).toBe("stopped");
-      expect(lineTexts(result.form)).toContain("Couldn't read this config.");
-      expect(boxText(result.form)).toBe(text);
-      expect(result.form.box).toBe(masked);
-      expect(result.form.box).not.toContain(KEY);
+    {
+      shape: "an address cut off inside a possible login",
+      text: '{"url":"https://basil',
+      masked: '{"url":"https://••••',
     },
-  );
+    {
+      shape:
+        "a nested server, unknown value and env entries named after other fields",
+      text: '{"mcpServers":{"acme":{"command":"node","other":"basil","env":{"command":"echo","url":"https://private.example/"',
+      masked:
+        '{"mcpServers":{"acme":{"command":"node","other":"••••","env":{"command":"•••••","url":"••••••"',
+    },
+    {
+      shape: "TOML header section",
+      text: '[mcp_servers.acme.http_headers]\ncommand = "basil',
+      masked: '[mcp_servers.acme.http_headers]\ncommand = "••••',
+    },
+    {
+      shape: "a value whose position is unclear",
+      text: '{"command":"node", "basil"',
+      masked: '{"command":"node", "••••"',
+    },
+  ])("keeps $shape editable with values hidden", ({ text, masked }) => {
+    const form = paste(openAddForm(SERVICES), text);
+    const result = submit(form);
 
-  it("keeps every cut of escaped credential pastes masked without changing the box text", () => {
-    const sharedCredentials = [
-      ["KEY", KEY],
-      ["LIVE_KEY", LIVE_KEY],
-      ["TEST_KEY", TEST_KEY],
-      ["TOKEN", TOKEN],
-      ["DOTTED_KEY", DOTTED_KEY],
-      ["SLASHED_KEY", SLASHED_KEY],
-      ["SLASH_KEY", SLASH_KEY],
-      ["HEX_ID", HEX_ID],
-      ["UUID", UUID],
-      ["JWT", JWT],
-      ["BASIC_LOGIN", BASIC_LOGIN],
-      ["PASSWORD", PASSWORD],
-      ["SECRET_ID", SECRET_ID],
-    ] as const;
-    const formats = ["JSON", "TOML"] as const;
+    expect(result.step).toBe("stopped");
+    expect(lineTexts(result.form)).toContain("Couldn't read this config.");
+    expect(boxText(result.form)).toBe(text);
+    expect(result.form.box).toBe(masked);
+  });
 
-    for (const [label, credential] of sharedCredentials) {
-      let argument = credential;
-
-      for (let level = 0; level <= 3; level += 1) {
-        for (const format of formats) {
-          const literal = JSON.stringify(argument);
+  // Last column counts cuts that displayed a complete credential on main
+  // (acd1c0db). Compare the same inputs, including cuts inside escapes.
+  it.each([
+    ["JSON positional", '{"command":"node","args":[', "]", 0],
+    ["JSON option", '{"command":"node","args":["--data",', "]", 0],
+    ["JSON env", '{"command":"node","env":{"VALUE":', "}", 0],
+    [
+      "JSON header",
+      '{"url":"https://example.org","headers":{"X-Workspace":',
+      "}",
+      0,
+    ],
+    ["JSON address", '{"url":"https://example.org/', "", 4],
+    [
+      "TOML positional",
+      '[mcp_servers.acme]\ncommand = "node"\nargs = [',
+      "",
+      0,
+    ],
+    [
+      "TOML option",
+      '[mcp_servers.acme]\ncommand = "node"\nargs = ["--data", ',
+      "",
+      0,
+    ],
+    [
+      "TOML env",
+      '[mcp_servers.acme]\ncommand = "node"\nenv = { VALUE = ',
+      "",
+      0,
+    ],
+    [
+      "TOML header",
+      '[mcp_servers.acme]\nurl = "https://example.org"\nhttp_headers = { "X-Workspace" = ',
+      "",
+      0,
+    ],
+    [
+      "TOML address",
+      '[mcp_servers.acme]\nurl = "https://example.org/',
+      "",
+      355,
+    ],
+  ] as const)(
+    "keeps each incomplete %s paste editable and masked",
+    (shape, prefix, suffix, exposedOnMain) => {
+      const credentials = [
+        KEY,
+        TEST_KEY,
+        LIVE_KEY,
+        TOKEN,
+        DOTTED_KEY,
+        SLASHED_KEY,
+        SLASH_KEY,
+        HEX_ID,
+        UUID,
+        JWT,
+        BASIC_LOGIN,
+        PASSWORD,
+        SECRET_ID,
+      ];
+      const address = shape.endsWith("address");
+      let exposed = 0;
+      for (const credential of credentials) {
+        let value: string = credential;
+        for (let level = 0; level <= 3; level += 1) {
+          const literal = JSON.stringify(value);
           const text =
-            format === "JSON"
-              ? JSON.stringify({
-                  command: "node",
-                  args: ["--data", argument],
-                }).slice(0, -1)
-              : `[mcp_servers.acme]\ncommand = "node"\nargs = ["--data", ${literal}`;
-
+            prefix + (address ? literal.slice(1, -1) : literal) + suffix;
           const start = text.indexOf(credential);
-          const from = text.indexOf(literal) + 1;
-          const to = from + literal.length - 2;
+          const before = prefix.replace('"--data"', '"••••"');
+          const mark = prefix.includes('"--data"') ? "•••••" : "••••";
+          const shown = address
+            ? before.slice(0, -1) + mark
+            : before + '"' + mark;
           for (let cut = 1; cut <= text.length; cut += 1) {
             const broken = text.slice(0, cut);
-            const form = paste(openAddForm(SERVICES), broken);
-            const message = `${label} at JSON nesting ${level}, ${format}, cut ${cut}`;
+            const form = paste(openAddForm([]), broken);
+            if (form.target === null) expect(boxText(form)).toBe(broken);
+            if (form.box.includes(credential)) exposed++;
             if (cut > start) {
-              // Check the whole visible string so even a single character
-              // from the unfinished argument cannot escape the mask.
-              expect(form.target, message).toBeNull();
-              expect(form.box, message).toBe(
-                broken.slice(0, from) + "••••" + broken.slice(to),
+              expect(form.target).toBeNull();
+              expect(form.box).toBe(
+                shown + broken.slice(prefix.length + literal.length - 1),
               );
             }
-            if (form.target === null)
-              expect(boxText(form), message).toBe(broken);
           }
+          value = JSON.stringify({ id: value });
         }
-        argument = JSON.stringify({ id: argument });
       }
-    }
-  });
+      expect(exposed).toBeLessThanOrEqual(exposedOnMain);
+    },
+  );
 
   it("hides an env value after a placeholder in an unfinished config", () => {
     const text =
@@ -2450,7 +2380,7 @@ describe("text that arrives at once", () => {
     expect(result.form.errors.box).toBe("Paste an address or a command");
   });
 
-  it("lets a corrected config replace an unreadable one and save", () => {
+  it("restores each argument when the missing braces are typed after the masks", () => {
     const broken = paste(
       openAddForm(SERVICES),
       `{"mcpServers":{"acme":{"command":"npx","args":["-y","acme-mcp"]}`,
@@ -2459,10 +2389,9 @@ describe("text that arrives at once", () => {
     expect(stopped.step).toBe("stopped");
     expect(lineTexts(stopped.form)).toContain("Couldn't read this config.");
 
-    const corrected = paste(
-      stopped.form,
-      `{"mcpServers":{"acme":{"command":"npx","args":["-y","acme-mcp"]}}}`,
-    );
+    expect(stopped.form.box).toContain('["••••","•••••"]');
+    const first = typed(stopped.form, stopped.form.box + "}");
+    const corrected = typed(first, first.box + "}");
     const saved = submit(corrected);
 
     expect(saved.step).toBe("save");

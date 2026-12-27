@@ -75,11 +75,9 @@ const PLACEHOLDER =
   /^(?:<.*>|\[.*\]|\{.*\}|\$.*|%.*%|\*+|\.+|x{3,}|(?:your|my|insert|replace|enter|example|changeme|todo|some|the)(?:[-_ ].*)?)$/i;
 /** `ACME_API_KEY`. The same words in small letters may be a password. */
 const VARIABLE_NAME = /^[A-Z]+(?:_[A-Z]+)+$/;
-const PROVIDER_MARKER =
-  /(?:(?:sk|pk|rk|ghp|gho|ghs|github_pat|glpat|xox[a-z]|xapp|lin|ntn|figd|shpat|hf|dop|pypi)[-_]|npm_)/i;
-const PROVIDER_PREFIX = new RegExp("^" + PROVIDER_MARKER.source, "i");
-const TOKEN_MARKER = /(?:eyJ|AKIA|AIza)/;
-const TOKEN_START = new RegExp("^" + TOKEN_MARKER.source);
+const PROVIDER_PREFIX =
+  /^(?:(?:sk|pk|rk|ghp|gho|ghs|github_pat|glpat|xox[a-z]|xapp|lin|ntn|figd|shpat|hf|dop|pypi)[-_]|npm_)/i;
+const TOKEN_START = /^(?:eyJ|AKIA|AIza)/;
 const LAUNCHER =
   /^(?:npx|uvx|bunx|pnpx|node|python3?|docker|podman|deno|uv|pnpm|yarn|npm|bun|go|cargo|dotnet|java|pipx|sh|bash|zsh)$/;
 const SITE_ENDING =
@@ -459,53 +457,33 @@ export function hideSecretsWith(
   return marked(text, hiddenParts(text, also, at), also);
 }
 
-// A cut can leave a key inside escaped JSON, even halfway through an
-// escape. Inspect a flattened copy and always mark the original span.
-function sensitiveLiteral(value: string): boolean {
-  const flat = value.replace(/[\\"']/g, "");
-  if (PROVIDER_MARKER.test(flat) || TOKEN_MARKER.test(flat)) return true;
-  if (/--(?:password|token|api[-_]?key)|-p\b/i.test(flat)) return true;
-  if (
-    flat
-      .match(/(?<![\w-])--?[\w.-]+/g)
-      ?.some((word) => /^-[pPaksw]/.test(word) || isSecretLabel(word))
-  )
-    return true;
-  // Unknown escapes and unfinished string data cannot safely be displayed.
-  if (value.includes("\\")) return true;
-  const credential = secretsAndPlaces(flat);
-  return credential.secrets.length > 0 || credential.places.length > 0;
-}
-
-/** An unfinished config is editable. Hide a whole suspect literal, since
- * quotes and escapes in an incomplete command cannot be unwrapped reliably. */
+/** Keep the structure of an unreadable config for correction. Only show
+ * values whose position is clear, even if the last string ends mid-escape. */
 export function hideConfig(text: string): {
   readonly text: string;
   readonly marks: SecretMarks;
 } {
-  const at: [number, number][] = [];
-  let inMap = false;
+  const parts: [number, number][] = [];
+  const containers: string[] = [];
+  let table = "";
   let field = "";
-  let afterLabel = false;
-  let afterFlag = false;
-  let afterSecretFlag = false;
   const tokens =
-    /"((?:\\.|[^"\\\n])*\\?)"?|'([^'\n]*)'?|[{}[\],:=]|[^\s"'{}[\],:=]+/g;
+    /^\[mcp_servers\.(?:[\w.-]+|"[^"\n]+"|'[^'\n]+')(?:\.\w+)?\]?|"((?:\\.|[^"\\\n])*\\?)"?|'([^'\n]*)'?|[{}[\],:=]|[^\s"'{}[\],:=]+/gm;
   for (const token of text.matchAll(tokens)) {
     const raw = token[0];
-    if (raw === ",") continue;
-    if (raw === ":" || raw === "=") {
-      afterLabel = true;
+    if (raw.startsWith("[mcp_servers.")) {
+      table = raw;
+      field = "";
       continue;
     }
-    if (/^[{}[\]]$/.test(raw)) {
-      inMap =
-        (raw === "{" &&
-          /^(env|environment|headers|http_headers)$/.test(field)) ||
-        (raw === "]" && /\.(env|http_headers)$/.test(field));
-      afterLabel = false;
-      afterFlag = false;
-      afterSecretFlag = false;
+    if (raw === ":" || raw === "=") continue;
+    if (raw === "{" || raw === "[") {
+      containers.push(raw === "[" ? "array" : field);
+      if (raw !== "[" || field !== "command") field = "";
+      continue;
+    }
+    if (raw === "}" || raw === "]" || raw === ",") {
+      if (raw !== ",") containers.pop();
       field = "";
       continue;
     }
@@ -513,24 +491,51 @@ export function hideConfig(text: string): {
     const value = literal ?? raw;
     const from = token.index + (literal === undefined ? 0 : 1);
     const to = from + value.length;
-    const option = /^--?[a-z][\w.-]*$/i.test(value);
-    const sensitive = sensitiveLiteral(value);
-    // Until the config parses, a value after any option could be a
-    // credential, even when there is only one character to inspect.
+    const parent = containers.at(-1);
     if (
-      value &&
-      (afterSecretFlag ||
-        (afterFlag && !option) ||
-        sensitive ||
-        (inMap && afterLabel))
-    )
-      at.push([from, to]);
-    afterFlag = option;
-    afterSecretFlag = option && sensitive;
-    field = afterLabel ? "" : value;
-    afterLabel = false;
+      parent !== "array" &&
+      field === "" &&
+      /^\s*[:=]/.test(text.slice(token.index + raw.length))
+    ) {
+      // An env variable or header called "command" is still a secret.
+      field = /(?:^|\.)(?:env|environment|headers|http_headers)\]?$/i.test(
+        parent ?? table,
+      )
+        ? "private"
+        : value;
+      continue;
+    }
+    const label = field;
+    field = "";
+    if (!value) continue;
+    if (label === "command" && /^(?!-)(?:[A-Za-z]:)?[\w./~\\-]+$/.test(value))
+      continue;
+    if (label === "name" && /^[\w .-]+$/.test(value)) continue;
+    if (label === "url") {
+      const address =
+        /^(https?:\/\/)(?:([^/?#\s]+)@)?(?:[\w.-]+|\[[\da-f:]+\])(?::\d+)?(?=[/?#]|$)/i.exec(
+          value,
+        );
+      if (address) {
+        const [origin, scheme = "", login] = address;
+        // Without a delimiter a partial host could still be a login.
+        const closed = token.index + raw.length > to;
+        const end =
+          !closed && origin.length === value.length
+            ? scheme.length
+            : origin.length;
+        if (login && end > scheme.length)
+          parts.push([
+            from + scheme.length,
+            from + scheme.length + login.length,
+          ]);
+        if (end < value.length) parts.push([from + end, to]);
+        continue;
+      }
+    }
+    parts.push([from, to]);
   }
-  return marked(text, hiddenParts(text, [], at), "all");
+  return marked(text, parts, "all");
 }
 
 function marked(
