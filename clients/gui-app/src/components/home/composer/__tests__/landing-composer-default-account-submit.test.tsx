@@ -52,6 +52,7 @@ import {
   toolbar,
 } from "./landing-composer-real-actions-harness";
 
+import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
 import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selection-store";
 import { SIGNED_OUT_SEND_HINT } from "@/components/chat/composer/use-provider-reauth-gate";
 import {
@@ -163,6 +164,51 @@ describe("the first account check on the landing composer", () => {
     await expectFirstMessage(null);
   });
 
+  it("releases Send when the toolbar keeps its own selection", async () => {
+    const send = startWhileChecking();
+    const keepPick = vi.fn();
+    act(() => {
+      toolbar().setState({ setDefaultAccount: keepPick });
+      useComposerHarnessMemoryStore
+        .getState()
+        .recordExplicitProfilePick("claude", WORK_PROFILE);
+    });
+    reportAccounts("authenticated", "authenticated", false);
+    expect(keepPick).toHaveBeenCalledWith(
+      expect.objectContaining({ profileId: WORK_PROFILE }),
+    );
+    expect(toolbar().getState().selection.profileId).toBeNull();
+    await waitFor(() => expect(send.disabled).toBe(false));
+  });
+
+  it("holds a new check after the previous default was settled for more than the limit", () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    mountComposer(null, null);
+    typeComposerContent();
+    const send = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Submit landing",
+    });
+    expect(toolbar().getState().selection.profileId).toBe(WORK_PROFILE);
+    expect(send.disabled).toBe(false);
+
+    act(() => {
+      vi.advanceTimersByTime(20_000);
+    });
+    reportAccounts("unknown", "unknown", true);
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(send.disabled).toBe(true);
+    fireEvent.click(send);
+    expect(createEpic).not.toHaveBeenCalled();
+    reportAccounts("unauthenticated", "authenticated", false);
+    expect(toolbar().getState().selection.profileId).toBe(WORK_PROFILE);
+    expect(send.disabled).toBe(false);
+  });
+
   it("gives all pending replies one deadline", () => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     onTestFinished(() => {
@@ -179,6 +225,10 @@ describe("the first account check on the landing composer", () => {
     });
     expect(send.disabled).toBe(false);
     expect(host.sendDisabledHint).toBeNull();
+
+    reportAccounts("unauthenticated", "authenticated", false);
+    reportAccounts("unknown", "unknown", true);
+    expect(send.disabled).toBe(true);
   });
 
   it("drops the pending check when its computer goes away", () => {

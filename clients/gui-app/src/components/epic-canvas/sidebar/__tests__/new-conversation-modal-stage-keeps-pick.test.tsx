@@ -1,3 +1,8 @@
+import {
+  clearPrestartHosts,
+  installPrestartHost,
+} from "@/lib/epics/__tests__/new-chat-prestart-host-mocks";
+import { FakePrestartClient } from "@/lib/epics/__tests__/new-chat-prestart-fixtures";
 import { useRef, useState, type ReactNode } from "react";
 import type { ModelOption } from "@/components/home/data/landing-options";
 import userEvent from "@testing-library/user-event";
@@ -35,6 +40,7 @@ const host = vi.hoisted(() => ({
     ],
   },
   toolbar: null as ComposerToolbarStore | null,
+  authored: undefined as ComposerBodyProps["onAuthoredDocumentChange"],
   bodySubmit: null as (() => void) | null,
   installEditor: null as (() => void) | null,
   sandboxStaging: null as SandboxStagingSurface | null,
@@ -246,6 +252,7 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => {
 vi.mock("@/components/home/composer/composer-body", () => ({
   ComposerBody: (props: ComposerBodyProps) => {
     host.toolbar = props.toolbarStore;
+    host.authored = props.onAuthoredDocumentChange;
     host.bodySubmit = props.onSubmit;
     host.installEditor = () => {
       props.editorRef.current = editorHandle();
@@ -604,6 +611,7 @@ function draftSettings(): ChatRunSettings | null | undefined {
 beforeEach(() => {
   localStorage.clear();
   host.toolbar = null;
+  host.authored = undefined;
   host.bodySubmit = null;
   host.installEditor = null;
   host.sandboxStaging = null;
@@ -643,6 +651,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  clearPrestartHosts();
   useAuthStore.setState({
     status: "signed-out",
     contextMetadata: null,
@@ -948,6 +957,8 @@ describe("a new conversation following the default account", () => {
   });
 
   it("holds a new conversation until the first account check answers, including Enter", async () => {
+    const client = new FakePrestartClient("new-conversation");
+    installPrestartHost(host.placementHostId, client, { held: 0 });
     const [provider] = claudeListing(["profile-work"]);
     const auth = { status: "unknown" };
     host.providers = [
@@ -966,12 +977,17 @@ describe("a new conversation following the default account", () => {
       name: "Send",
     });
     expect(send.disabled).toBe(true);
+    act(() => host.authored?.());
+    expect(client.sessions).toHaveLength(0);
     act(() => host.bodySubmit?.());
     expect(host.createChat).not.toHaveBeenCalled();
 
     host.providers = [provider];
     view.rerender(<Harness />);
     await waitFor(() => expect(send.disabled).toBe(false));
+    expect(
+      client.sessions.map((session) => session.params.settings.profileId),
+    ).toEqual(["profile-work"]);
     await userEvent.click(send);
     await waitFor(() => expect(host.createChat).toHaveBeenCalledTimes(1));
     expect(

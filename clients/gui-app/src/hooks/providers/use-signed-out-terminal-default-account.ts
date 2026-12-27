@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import type {
@@ -32,7 +32,10 @@ import {
   providerIdToGuiHarnessId,
 } from "@/lib/provider-ordering";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
-import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
+import type {
+  ComposerToolbarStore,
+  DefaultAccount,
+} from "@/stores/composer/composer-toolbar-store";
 
 export const ACCOUNTS_LOADING_HINT = "Loading accounts";
 
@@ -259,16 +262,12 @@ export function useSignedOutTerminalDefaultAccount(
     catalogSignedOut: newerCatalogReportsLocalSignOut(evidence, harnessId),
   });
 
-  // Synchronize the imperative Send source before the picker paints.
-  useLayoutEffect(() => {
-    toolbarStore
-      .getState()
-      .setDefaultAccount(
-        hostId !== null && defaultAccount !== undefined
-          ? { hostId, harnessId, profileId: defaultAccount }
-          : null,
-      );
-  }, [defaultAccount, harnessId, hostId, toolbarStore]);
+  const applying = useApplyDefaultAccount(
+    toolbarStore,
+    hostId,
+    harnessId,
+    defaultAccount,
+  );
   // A cold list can arrive before either login has a verdict. A known
   // default (including Local) can go ahead without waiting for other probes.
   // Only enabled providers with authPending get the fast follow-up polls.
@@ -281,9 +280,50 @@ export function useSignedOutTerminalDefaultAccount(
       ? JSON.stringify([hostId, harnessId])
       : null,
     ACCOUNT_PROBE_WAIT_MS,
-    needsList || probing,
+    needsList || probing || applying,
   );
   return !waiting && !(needsList && waitFrom === "first-list");
+}
+
+/** A prestart reads this render's selection, even if layout changes it before paint. */
+function useApplyDefaultAccount(
+  toolbarStore: ComposerToolbarStore,
+  hostId: string | null,
+  harnessId: GuiHarnessId,
+  profileId: string | null | undefined,
+): boolean {
+  const account = useMemo(
+    () =>
+      hostId !== null && profileId !== undefined
+        ? { hostId, harnessId, profileId }
+        : null,
+    [hostId, harnessId, profileId],
+  );
+  const differs = useStore(
+    toolbarStore,
+    (state) =>
+      account !== null &&
+      !state.accountChosen &&
+      state.selection.profileId !== account.profileId,
+  );
+  const [refused, setRefused] = useState<DefaultAccount | null>(null);
+  useLayoutEffect(() => {
+    toolbarStore.getState().setDefaultAccount(account);
+    // A pin or a concurrent pick can win. Respect the store's decision.
+    if (
+      account === null ||
+      toolbarStore.getState().selection.profileId === account.profileId
+    )
+      return;
+    let current = true;
+    queueMicrotask(() => {
+      if (current) setRefused(account);
+    });
+    return () => {
+      current = false;
+    };
+  }, [account, toolbarStore]);
+  return differs && refused !== account;
 }
 
 function pendingAuthCheck(provider: ProviderRow | undefined): boolean {
@@ -492,15 +532,22 @@ function useAccountWait(
     readonly at: number;
   } | null>(null);
   const [expired, setExpired] = useState<string | null>(null);
+  const settled = requestId !== null && !pending;
+  if (settled && expired !== null) setExpired(null);
   const waitingFor = requestId === expired ? null : requestId;
   useEffect(() => {
+    // A definite answer ends the probe. A paused box or deferred message
+    // passes a null request instead and keeps its original deadline.
+    if (settled) {
+      deadline.current = null;
+      return;
+    }
     if (waitingFor === null) return;
     if (deadline.current?.requestId !== waitingFor)
       deadline.current = {
         requestId: waitingFor,
         at: Date.now() + budgetMs,
       };
-    if (!pending) return;
     const timer = window.setTimeout(
       () => {
         setExpired(waitingFor);
@@ -508,6 +555,6 @@ function useAccountWait(
       Math.max(0, deadline.current.at - Date.now()),
     );
     return () => window.clearTimeout(timer);
-  }, [waitingFor, budgetMs, pending]);
+  }, [settled, waitingFor, budgetMs]);
   return pending && waitingFor !== null;
 }

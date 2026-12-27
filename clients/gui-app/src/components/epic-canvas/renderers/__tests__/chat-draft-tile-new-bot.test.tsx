@@ -1,4 +1,9 @@
 import {
+  clearPrestartHosts,
+  installPrestartHost,
+} from "@/lib/epics/__tests__/new-chat-prestart-host-mocks";
+import { FakePrestartClient } from "@/lib/epics/__tests__/new-chat-prestart-fixtures";
+import {
   bodySeam,
   claudeCatalog,
   CLAUDE_SETTINGS,
@@ -610,6 +615,9 @@ describe("ChatDraftTile New bot draft", () => {
   });
 
   it("holds a new bot's first Send until its computer resolves the default account", async () => {
+    const client = new FakePrestartClient("new-bot");
+    installPrestartHost(HOST, client, { held: 0 });
+    onTestFinished(clearPrestartHosts);
     const [work] = claudeSignedInWithWorkAccount().providers;
     let checking = true;
     const { messenger, queryClient } = await mountDraftTileRig({
@@ -647,9 +655,14 @@ describe("ChatDraftTile New bot draft", () => {
     });
     expect(composerBody().turnStarting).toBe(false);
 
+    act(() => composerBody().onAuthoredDocumentChange?.());
+    expect(client.sessions).toHaveLength(0);
     checking = false;
     await act(() => queryClient.invalidateQueries());
     await untilClockless(() => composerBody().canSubmit);
+    expect(
+      client.sessions.map((session) => session.params.settings.profileId),
+    ).toEqual(["work"]);
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     const creates = () =>
       messenger.calls.filter((call) => call.method === "epic.createChat");
