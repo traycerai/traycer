@@ -1,7 +1,7 @@
+import { publicIdsEqual } from "@/stores/epics/canvas/types";
 import { useSyncExternalStore } from "react";
 import {
   openAgreesWithHeldExpectation,
-  publicIdsEqual,
   readChatOpenExpectation,
   subscribeChatOpenExpectations,
 } from "@/lib/chats/chat-open-expectations";
@@ -371,7 +371,7 @@ function isRepeatedSelection(
     pending.target.binding === target.binding &&
     pending.target.token === target.token &&
     pending.agent.identity.ownerUserId === agent.identity.ownerUserId &&
-    pending.agent.publicId === agent.publicId &&
+    publicIdsEqual(pending.agent.publicId, agent.publicId) &&
     stillSelected(target)
   );
 }

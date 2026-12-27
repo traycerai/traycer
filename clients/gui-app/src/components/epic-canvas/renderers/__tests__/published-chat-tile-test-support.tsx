@@ -235,6 +235,7 @@ interface DeadTileBannerContainerProps {
   readonly showsPublishedCopy: boolean;
   readonly testId: string;
   readonly sourceOwnerUserId?: string;
+  readonly publicId?: string | null | undefined;
   readonly renderExtraActions?: (inBanner: boolean) => ReactNode;
 }
 
@@ -308,6 +309,7 @@ export const cloudResolverRequests: CloudChatIdentity[] = [];
 export const cloudPartRequests: ReadCloudChatPartRequest[] = [];
 
 export const fixtureState: {
+  realDeadTileBanner: boolean;
   cloudResolverFixture: PublishedCloudChat | null;
   cloudResolverOwnerUserId: string | null;
   cloudResolverDeferred: DeferredCloudChatHead | null;
@@ -318,6 +320,7 @@ export const fixtureState: {
   queryClient: QueryClient;
   accountBinding: HostRuntimeBinding<HostRpcRegistry> | null;
 } = {
+  realDeadTileBanner: false,
   cloudResolverFixture: null,
   cloudResolverOwnerUserId: null,
   cloudResolverDeferred: null,
@@ -790,6 +793,9 @@ vi.mock("@/components/epic-canvas/renderers/chat-tile", async () => {
       );
       const ownerName = useCollaboratorDisplayName(props.epicId, ownerUserId);
       const cloneTargetLabel = useChatCloneTargetLabel();
+      if (fixtureState.realDeadTileBanner) {
+        return <actual.ChatDeadTileBannerContainer {...props} />;
+      }
       return (
         <ChatDeadTileBanner
           chatKind={chatKind}
@@ -1366,6 +1372,7 @@ export function installPublishedChatTileHooks(
     cloudPartRequests.length = 0;
     fixtureState.cloudReadUnsupportedMethod = null;
     deadTileBannerContainerProps.length = 0;
+    fixtureState.realDeadTileBanner = false;
     chatTileSessionViewCalls.length = 0;
     environments.pool = false;
     environments.list = undefined;

@@ -227,6 +227,7 @@ interface TestState {
   poolConfigured: boolean;
   /** The host that owns every cloud row the mock lists. */
   cloudOwnerHostId: string;
+  cloudChatPublicIds: Readonly<Record<string, string>>;
   /** Content-activity clock of a cloud row, by chat id (default 1). */
   cloudChatActivity: Readonly<Record<string, number>>;
   /** A cloud row's `parentChatId`, by chat id (default none). */
@@ -314,6 +315,7 @@ const testState = vi.hoisted<TestState>(() => ({
   cloudArmSettled: true,
   poolConfigured: false,
   cloudOwnerHostId: "owner-host",
+  cloudChatPublicIds: {},
   cloudChatActivity: {},
   cloudChatParents: {},
   cloudChatKinds: {},
@@ -656,6 +658,7 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", () => {
       [...testState.cloudChatIds],
       [...testState.cloudCollaboratorChatIds],
       testState.cloudOwnerHostId,
+      testState.cloudChatPublicIds,
       testState.cloudChatActivity,
       testState.cloudChatParents,
       testState.cloudChatKinds,
@@ -834,6 +837,7 @@ function resetStores(): void {
   testState.cloudArmSettled = true;
   testState.poolConfigured = false;
   testState.cloudOwnerHostId = "owner-host";
+  testState.cloudChatPublicIds = {};
   testState.cloudChatActivity = {};
   testState.cloudChatParents = {};
   testState.cloudChatKinds = {};
@@ -1016,6 +1020,9 @@ function cloudRow(
       ownerUserId: isOwnedByViewer ? "user-1" : "collaborator-1",
     },
     ownerHostId: testState.cloudOwnerHostId,
+    ...(chatId in testState.cloudChatPublicIds
+      ? { publicId: testState.cloudChatPublicIds[chatId] }
+      : {}),
     createdAt: 1,
     visibility: "task",
     title: null,
@@ -5649,6 +5656,7 @@ describe("useEpicRouteSynchronization - a bot that moved computers", () => {
     rows: ReadonlyArray<{
       readonly hostId: string;
       readonly ownerEpoch: number | "unstated";
+      readonly publicId?: string | null;
       readonly deltaSeq: number | null;
     }>,
   ): void {
@@ -5657,7 +5665,7 @@ describe("useEpicRouteSynchronization - a bot that moved computers", () => {
       chatRecordRefs: {
         byKey: Object.fromEntries(
           rows.map((row) => [
-            row.hostId,
+            chatRecordKey("user-1", row.hostId, MOVED_CHAT_ID),
             {
               chatId: MOVED_CHAT_ID,
               ownerUserId: "user-1",
@@ -5700,9 +5708,10 @@ describe("useEpicRouteSynchronization - a bot that moved computers", () => {
   /** Mounts over a pane showing the moved bot's tab first and a spec after it. */
   async function withMovedBotPane(
     run: (pane: MountedPane) => void | Promise<void>,
+    tile: EpicCanvasTileRef,
   ): Promise<void> {
     await withRealCanvas("Moved bot", async ({ store, tabId, mount }) => {
-      store.getState().openTileInTab(tabId, OLD_TAB);
+      store.getState().openTileInTab(tabId, tile);
       store
         .getState()
         .openTileInTab(tabId, specTile("spec-1", "inst-spec", "Spec"));
@@ -5786,7 +5795,35 @@ describe("useEpicRouteSynchronization - a bot that moved computers", () => {
           expect(activeTabId).toBe(movedId);
           expect(specId).toBe("inst-spec");
         });
-      });
+      }, OLD_TAB);
+    },
+  );
+
+  it.each([undefined, "tab-public-id"])(
+    "keeps the open tab's original public ID %s when its record changes",
+    async (publicId) => {
+      const saved = {
+        ...OLD_TAB,
+        ...(publicId === undefined ? {} : { publicId }),
+      };
+      holdProjectionOn(OLD_TAB.hostId);
+      holdCloudRowOwnedBy(OLD_TAB.hostId);
+      await withMovedBotPane((pane) => {
+        for (const [index, rowId] of ["claimed-chat-id", null].entries()) {
+          pane.announce(() =>
+            holdChatRefs([
+              {
+                hostId: OLD_TAB.hostId,
+                ownerEpoch: index + 1,
+                deltaSeq: null,
+                publicId: rowId,
+              },
+            ]),
+          );
+          expect(pane.read().tiles[OLD_TAB.instanceId]).toEqual(saved);
+          expect(pane.read().activeTabId).toBe(OLD_TAB.instanceId);
+        }
+      }, saved);
     },
   );
 
@@ -5853,7 +5890,7 @@ describe("useEpicRouteSynchronization - a bot that moved computers", () => {
         holdChatRefs([{ hostId: NEW_HOST, ownerEpoch: 4, deltaSeq: null }]);
       });
       expect(activeChatHost(pane)).toBe("host-3");
-    });
+    }, OLD_TAB);
   });
 
   it("follows a record at the promised number on another host even while the destination is catching up", async () => {
@@ -5868,40 +5905,48 @@ describe("useEpicRouteSynchronization - a bot that moved computers", () => {
 
       pane.announce(() => holdCloudRowOwnedBy(NEW_HOST));
       expect(activeChatHost(pane)).toBe("host-3");
-    });
+    }, OLD_TAB);
   });
 
-  it("reads the list again for a live transfer, moves only once the list names the new host, and stays there", async () => {
-    holdCloudRowOwnedBy(OLD_TAB.hostId);
-    const movedHost = (pane: MountedPane): string | undefined => {
-      const { tabInstanceIds, tiles } = pane.read();
-      return tiles[tabInstanceIds[0]]?.hostId;
-    };
+  it.each([null, "claimed-chat-id"])(
+    "refetches the list on a live transfer and follows its answer, with public ID %s",
+    async (publicId) => {
+      holdCloudRowOwnedBy(OLD_TAB.hostId);
+      if (publicId !== null)
+        testState.cloudChatPublicIds = { [MOVED_CHAT_ID]: publicId };
+      const movedHost = (pane: MountedPane): string | undefined => {
+        const { tabInstanceIds, tiles } = pane.read();
+        return tiles[tabInstanceIds[0]]?.hostId;
+      };
 
-    await withMovedBotPane(async (pane) => {
-      // The host being left still records the chat as its own.
-      pane.announce(() => {
-        holdProjectionOn(OLD_TAB.hostId);
-        holdChatRefs([
-          { hostId: OLD_TAB.hostId, ownerEpoch: 0, deltaSeq: 4 },
-          { hostId: NEW_HOST, ownerEpoch: 1, deltaSeq: 1 },
-        ]);
-      });
-      await waitFor(() => {
-        expect(testState.refetchCloudChats).toHaveBeenCalledTimes(1);
-      });
-      expect(pane.read().tabInstanceIds[0]).toBe(OLD_TAB.instanceId);
+      await withMovedBotPane(
+        async (pane) => {
+          // The host being left still records the chat as its own.
+          pane.announce(() => {
+            holdProjectionOn(OLD_TAB.hostId);
+            holdChatRefs([
+              { hostId: OLD_TAB.hostId, ownerEpoch: 0, deltaSeq: 4, publicId },
+              { hostId: NEW_HOST, ownerEpoch: 1, deltaSeq: 1, publicId },
+            ]);
+          });
+          await waitFor(() => {
+            expect(testState.refetchCloudChats).toHaveBeenCalledTimes(1);
+          });
+          expect(pane.read().tabInstanceIds[0]).toBe(OLD_TAB.instanceId);
 
-      pane.announce(() => holdCloudRowOwnedBy(NEW_HOST));
-      await waitFor(() => {
-        expect(movedHost(pane)).toBe(NEW_HOST);
-      });
+          pane.announce(() => holdCloudRowOwnedBy(NEW_HOST));
+          await waitFor(() => {
+            expect(movedHost(pane)).toBe(NEW_HOST);
+          });
 
-      pane.announce(() => holdProjectionOn(OLD_TAB.hostId));
-      expect(movedHost(pane)).toBe(NEW_HOST);
-      expect(testState.refetchCloudChats).toHaveBeenCalledTimes(1);
-    });
-  });
+          pane.announce(() => holdProjectionOn(OLD_TAB.hostId));
+          expect(movedHost(pane)).toBe(NEW_HOST);
+          expect(testState.refetchCloudChats).toHaveBeenCalledTimes(1);
+        },
+        { ...OLD_TAB, publicId },
+      );
+    },
+  );
 });
 
 describe("useEpicRouteSynchronization - removed artifact tab notices and takeovers", () => {
