@@ -6,7 +6,7 @@ import type { ToasterAnchor } from "@/components/ui/toaster-anchor";
  * take the next press from. With nothing here the notices stand where they
  * always do.
  */
-const kept = new Set<HTMLElement>();
+const kept = new Map<HTMLElement, "above" | "below">();
 const listeners = new Set<() => void>();
 
 /** Sonner's own: how wide a notice is, how far it stands from the window's edges, and up to which width it fills the window. */
@@ -34,8 +34,19 @@ function noticeSpan(anchor: ToasterAnchor): readonly [number, number] {
 export function keepNoticesAbove(
   element: HTMLElement | null,
 ): (() => void) | undefined {
+  return register(element, "above");
+}
+
+/** A control below the header can need a little more room on a narrow screen. */
+export function keepNoticesBelow(
+  element: HTMLElement | null,
+): (() => void) | undefined {
+  return register(element, "below");
+}
+
+function register(element: HTMLElement | null, side: "above" | "below") {
   if (element === null) return undefined;
-  kept.add(element);
+  kept.set(element, side);
   const size = new ResizeObserver(changed);
   size.observe(element);
   if (kept.size === 1) {
@@ -74,17 +85,64 @@ export function subscribeNoticeLift(listener: () => void): () => void {
   };
 }
 
+/** The tour entrance can spare its lower left corner below the words. On
+ * later floors it has controls there, so those don't offer the corner. */
+export function leftCornerFree(stackHeight: number): boolean {
+  for (const foot of kept.keys()) {
+    if (foot.hasAttribute("data-notices-below-left")) {
+      const { bottom } = foot.getBoundingClientRect();
+      return (
+        bottom > 0 &&
+        bottom + GAP + stackHeight + NOTICE_EDGE <= window.innerHeight
+      );
+    }
+    // A sheet can have actions all the way down its list. Its width is
+    // final even while it slides into place.
+    if (foot.dataset.slot !== "sheet-footer") continue;
+    const sheet = foot.closest(
+      '[data-slot="sheet-content"][data-side="right"]',
+    );
+    if (
+      sheet !== null &&
+      sheet.clientWidth > 0 &&
+      window.innerWidth - sheet.clientWidth >= NOTICE_WIDTH + NOTICE_EDGE + GAP
+    )
+      return true;
+  }
+  return false;
+}
+
+export function noticeTop(): number | null {
+  let top = 0;
+  for (const [element, side] of kept) {
+    if (side === "below")
+      top = Math.max(top, element.getBoundingClientRect().bottom);
+  }
+  // Leave room for the switch's extended hit area and the notice's close button.
+  return top > 0 ? Math.ceil(top) + 2 * GAP : null;
+}
+
 /** How far from the window's bottom the notices at `anchor` have to stand; null for where they stand anyway. */
-export function noticeLift(anchor: ToasterAnchor): number | null {
+export function noticeLift(
+  anchor: ToasterAnchor,
+  stackHeight: number,
+): number | null {
+  if (anchor.startsWith("top")) return null;
   const [from, to] = noticeSpan(anchor);
-  const lifts = [...kept].flatMap((element) => {
-    const { top, right, bottom, left } = element.getBoundingClientRect();
-    const beside = right <= from || left >= to;
-    const clear = beside || bottom <= window.innerHeight - NOTICE_REACH;
-    return clear || bottom <= top
+  const obstacles = [...kept].flatMap(([element, side]) => {
+    if (side !== "above") return [];
+    const rect = element.getBoundingClientRect();
+    return rect.right <= from || rect.left >= to || rect.bottom <= rect.top
       ? []
-      : [Math.round(window.innerHeight - top + GAP)];
+      : [rect];
   });
-  const lift = Math.max(0, ...lifts);
+  // Move past the lowest control first. A second one (the other phone on
+  // the Calls floor, for example) can stand just above it.
+  let lift = NOTICE_EDGE;
+  const height = Math.max(NOTICE_REACH - NOTICE_EDGE, stackHeight);
+  for (const rect of obstacles.sort((a, b) => b.bottom - a.bottom)) {
+    if (rect.bottom <= window.innerHeight - lift - height) break;
+    lift = Math.max(lift, Math.round(window.innerHeight - rect.top + GAP));
+  }
   return lift <= NOTICE_EDGE ? null : lift;
 }

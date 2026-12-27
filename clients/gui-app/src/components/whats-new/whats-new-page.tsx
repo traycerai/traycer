@@ -647,6 +647,7 @@ function Copy(props: {
   return (
     <section
       ref={keepNoticesAbove}
+      data-notices-below-left={screen === "intro" ? "" : undefined}
       className={cn(
         "whats-new-copy",
         screen === "intro" && "whats-new-copy-big",

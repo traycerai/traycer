@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import "../../../../__tests__/test-browser-apis";
-import { keepNoticesAbove, noticeLift } from "../notice-clearance";
+import {
+  keepNoticesAbove,
+  keepNoticesBelow,
+  noticeLift,
+  noticeTop,
+  leftCornerFree,
+} from "../notice-clearance";
 
 let letGo: (() => void) | undefined;
 
@@ -29,16 +35,74 @@ describe("how far the notices are lifted", () => {
     "over buttons they would lie on at $anchor, and not for those beside",
     ({ anchor, over, beside }) => {
       footFrom(over);
-      expect(noticeLift(anchor)).toBe(108);
+      expect(noticeLift(anchor, 75)).toBe(108);
       letGo?.();
 
       footFrom(beside);
-      expect(noticeLift(anchor)).toBeNull();
+      expect(noticeLift(anchor, 75)).toBeNull();
     },
   );
 
   it("not at all at the top of the window", () => {
     footFrom([0, 1200]);
-    expect(noticeLift("top-right")).toBeNull();
+    expect(noticeLift("top-right", 75)).toBeNull();
+  });
+});
+
+describe("sharing the notice corners with controls", () => {
+  it("uses the left corner only when the whole expanded stack fits below the words", () => {
+    vi.stubGlobal("innerHeight", 900);
+    const words = document.createElement("section");
+    words.dataset.noticesBelowLeft = "";
+    vi.spyOn(words, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(64, 340, 470, 220),
+    );
+    letGo = keepNoticesAbove(words);
+    expect(leftCornerFree(300)).toBe(true);
+    expect(leftCornerFree(310)).toBe(false);
+    letGo?.();
+    expect(leftCornerFree(300)).toBe(false);
+  });
+
+  it("reserves the list beside a sheet only with space for a full card", () => {
+    const sheet = document.createElement("div");
+    sheet.dataset.slot = "sheet-content";
+    sheet.dataset.side = "right";
+    Object.defineProperty(sheet, "clientWidth", { value: 576 });
+    const foot = document.createElement("div");
+    foot.dataset.slot = "sheet-footer";
+    sheet.append(foot);
+    letGo = keepNoticesAbove(foot);
+    vi.stubGlobal("innerWidth", 1440);
+    expect(leftCornerFree(100)).toBe(true);
+    vi.stubGlobal("innerWidth", 900);
+    expect(leftCornerFree(100)).toBe(false);
+  });
+
+  it("moves once past both controls when clearing the lower one would cover the next", () => {
+    footFrom([870, 1100]);
+    const higher = document.createElement("button");
+    vi.spyOn(higher, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(1050, 500, 50, 30),
+    );
+    const release = keepNoticesAbove(higher);
+    try {
+      expect(noticeLift("bottom-right", 75)).toBe(108);
+      expect(noticeLift("bottom-right", 250)).toBe(308);
+    } finally {
+      release?.();
+    }
+  });
+
+  it("leaves room below a top switch only while it is mounted", () => {
+    const control = document.createElement("button");
+    vi.spyOn(control, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(20, 41, 142, 32),
+    );
+    letGo = keepNoticesBelow(control);
+    expect(noticeTop()).toBe(89);
+    expect(noticeLift("bottom-left", 75)).toBeNull();
+    letGo?.();
+    expect(noticeTop()).toBeNull();
   });
 });

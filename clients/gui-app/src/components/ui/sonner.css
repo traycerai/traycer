@@ -85,3 +85,20 @@
 [data-slot="tooltip-content"][data-over-toast] {
   z-index: 1000000000;
 }
+
+/* Sonner opens the stack on mouse movement even with expand=false. In a
+   narrow window keep its usual collapsed geometry while the pointer is
+   over it. Alt+T and tabbing into the list still reveal the other actions. */
+[data-compact-notices]
+  [data-sonner-toaster]:not(:focus-within)
+  [data-sonner-toast][data-expanded="true"][data-front="false"][data-removed="false"] {
+  --y: translateY(calc(var(--lift-amount) * var(--toasts-before)))
+    scale(calc(1 - var(--toasts-before) * 0.05));
+  height: var(--front-toast-height);
+  pointer-events: none;
+
+  & > * {
+    opacity: 0;
+    pointer-events: none;
+  }
+}

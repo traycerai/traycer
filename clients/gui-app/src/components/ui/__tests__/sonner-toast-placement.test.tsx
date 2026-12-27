@@ -174,6 +174,27 @@ describe("<Toaster /> toast placement", () => {
     expect(lastSonnerToasterProps().position).toBe("bottom-right");
   });
 
+  it("uses the phone inset in a narrow desktop window and releases it on resize", () => {
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      value: 390,
+    });
+    render(<Toaster />);
+    expect(lastSonnerToasterProps().position).toBe("top-center");
+    expect(lastSonnerToasterProps().mobileOffset).toEqual({
+      top: "calc(var(--safe-area-inset-top) + 2.5rem + 1.5rem)",
+    });
+    act(() => {
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        value: 1440,
+      });
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(lastSonnerToasterProps().position).toBe("bottom-right");
+    expect(lastSonnerToasterProps().offset).toBeUndefined();
+  });
+
   it("leaves sonner's offsets alone outside the installed mobile app", () => {
     render(<Toaster />);
 
