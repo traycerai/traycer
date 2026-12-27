@@ -26,11 +26,14 @@ export function fittedTitleSize(
  * measured once.
  */
 const lineWidths = new WeakMap<CanvasNote, number>();
+let lineWidthRevision = 0;
 const lineWidthListeners = new Set<() => void>();
 export function setTitleLineWidth(note: CanvasNote, width: number): void {
   const known = lineWidths.get(note);
+  if (known === width) return;
   lineWidths.set(note, width);
-  if (known === undefined || known === width) return;
+  lineWidthRevision += 1;
+  if (known === undefined) return;
   lineWidthListeners.forEach((listener) => listener());
 }
 function onLineWidthChange(listener: () => void): () => void {
@@ -49,13 +52,19 @@ export type TitleWidths = ReadonlyMap<CanvasNote, number | undefined>;
 // by titleWords during layout, never by a store notification.
 function widthReader(titles: readonly CanvasNote[]) {
   let previous: TitleWidths | undefined;
+  let checked = -1;
   return () => {
+    // A pan changes the viewport, never the measured widths. Compare once
+    // per snapshot read and visit titles only after a measurement changed.
+    if (previous !== undefined && checked === lineWidthRevision)
+      return previous;
     if (
       previous === undefined ||
       titles.some((note) => previous?.get(note) !== lineWidths.get(note))
     ) {
       previous = new Map(titles.map((note) => [note, lineWidths.get(note)]));
     }
+    checked = lineWidthRevision;
     return previous;
   };
 }
@@ -75,7 +84,7 @@ function titleLineWidth(note: CanvasNote): number {
   document.body.append(line);
   const width = line.offsetWidth;
   line.remove();
-  lineWidths.set(note, width);
+  setTitleLineWidth(note, width);
   return width;
 }
 
