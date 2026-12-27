@@ -439,17 +439,6 @@ test.describe("C4: the last turn", () => {
       await expectAtRest(page, { kind: "tail" }, "after 2s of stream");
     },
   );
-  scenario("a short last reply, picked while it streams", async (page) => {
-    await appendTurn(page);
-    await expectAtRest(page, { kind: "tail" }, "after the new turn");
-    await startStream(page);
-    await nextFrames(page, 6);
-    await pick(page, (await pickItems(page)).length - 1);
-    // Still streaming: the pick must not be read as the reader leaving.
-    await nextFrames(page, 60);
-    await stopStream(page);
-    await expectAtRest(page, { kind: "tail" }, "after the stream");
-  });
   scenario("a short last reply, from detached", async (page) => {
     await appendTurn(page);
     await detachMidTranscript(page);

@@ -2403,7 +2403,6 @@ function awaitChatTimelineScrollPromiseSettle(
   getPendingScroll: () => Promise<void>,
   onSettle: (timedOut: boolean) => void,
   timeoutMs: number,
-  settleImmediatelyIf: (() => boolean) | null,
 ): () => void {
   let finished = false;
   let cancelDoubleRaf = (): void => {};
@@ -2415,10 +2414,6 @@ function awaitChatTimelineScrollPromiseSettle(
   };
   const settleAfterQuietWindow = (timedOut: boolean): void => {
     if (finished) return;
-    if (!timedOut && settleImmediatelyIf !== null && settleImmediatelyIf()) {
-      finish(false);
-      return;
-    }
     cancelDoubleRaf = scheduleChatTimelineDoubleRaf(() => finish(timedOut));
   };
   void getPendingScroll().then(
@@ -7150,113 +7145,18 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       const imperativeScrollGeneration = beginImperativeScrollOperation(
         location.animated,
       );
-      const scrollNode = list.getScrollableNode();
-      const scrollTopBeforeFirstIssue = scrollNode.scrollTop;
-      let maxScrollAtLastIssue: number | null = null;
-      const targetClampsToTail = (
-        index: number | undefined,
-      ): { clamps: boolean; maxScroll: number; mounted: boolean } => {
-        const maxScroll = Math.max(
-          0,
-          scrollNode.scrollHeight - scrollNode.clientHeight,
-        );
-        if (index === undefined || !isLaidOutScrollNode(scrollNode)) {
-          return { clamps: false, maxScroll, mounted: false };
-        }
-        const state = list.getState();
-        const position = state.positionAtIndex(index);
-        if (typeof position !== "number" || !Number.isFinite(position)) {
-          return { clamps: false, maxScroll, mounted: false };
-        }
-        const target =
-          position + listTopOffsetAdjustmentRef.current - location.viewOffset;
-        return {
-          clamps:
-            target >= maxScroll - CHAT_TIMELINE_NAVIGATION_LANDING_EPSILON_PX,
-          maxScroll,
-          mounted: state.elementAtIndex(index) instanceof HTMLElement,
-        };
-      };
-      const landedAtCurrentLocation = (): boolean => {
-        if (!isLaidOutScrollNode(scrollNode)) return false;
-        const index = currentIndex();
-        if (index === undefined) return false;
-        const state = list.getState();
-        const maxScroll = Math.max(
-          0,
-          scrollNode.scrollHeight - scrollNode.clientHeight,
-        );
-        const position = state.positionAtIndex(index);
-        if (typeof position !== "number" || !Number.isFinite(position)) {
-          return false;
-        }
-        const target =
-          position + listTopOffsetAdjustmentRef.current - location.viewOffset;
-        const clampsToTail = target > maxScroll;
-        // A minimap jump off the tail hands the row directly to a detached
-        // reader. Its offset can still change during hydration, before the
-        // latch can take an anchor. Find instead hands off to its own inner
-        // reveal, and a jump clamped to the tail grants follow with no anchor.
-        if (
-          !clampsToTail &&
-          "rowKey" in location &&
-          afterSettle === null &&
-          state.readerAnchorCaptureBlocked
-        )
-          return false;
-        if (
-          chatTimelineNavigationSettledAtLocation(
-            {
-              positionAtIndex: (rowIndex) => state.positionAtIndex(rowIndex),
-              scroll: scrollNode.scrollTop,
-              topOffsetAdjustment: listTopOffsetAdjustmentRef.current,
-            },
-            maxScroll,
-            { index, viewOffset: location.viewOffset },
-            CHAT_TIMELINE_NAVIGATION_LANDING_EPSILON_PX,
-          )
-        ) {
-          return true;
-        }
-        // When a row in the last screenful clamps to the tail and streaming
-        // grows `maxScroll` before the settle check, reaching the tail that
-        // stood when the command was issued already landed it: the latch's
-        // completion reconciles and catches up to the streaming tail instead
-        // of burning non-animated retries against an active stream.
-        return (
-          clampsToTail &&
-          maxScrollAtLastIssue !== null &&
-          maxScroll >= maxScrollAtLastIssue &&
-          scrollNode.scrollTop >=
-            maxScrollAtLastIssue - CHAT_TIMELINE_NAVIGATION_LANDING_EPSILON_PX
-        );
-      };
-      const initialTail = targetClampsToTail(initialIndex);
-      let settledAtClampedTailBeforeIssue =
-        initialTail.clamps &&
-        initialTail.mounted &&
-        scrollNode.scrollTop >=
-          initialTail.maxScroll - CHAT_TIMELINE_NAVIGATION_LANDING_EPSILON_PX;
-      const issue = (index: number, animated: boolean): Promise<void> => {
-        const tail = targetClampsToTail(index);
-        maxScrollAtLastIssue = tail.maxScroll;
-        followLatchRef.current?.noteOwnedFreeNavigationTargetEnd(
-          tail.clamps ? tail.maxScroll : null,
-        );
-        if (settledAtClampedTailBeforeIssue) {
-          return list.scrollToEnd({ animated });
-        }
-        return list.scrollToIndex({
+      const issue = (index: number, animated: boolean): Promise<void> =>
+        list.scrollToIndex({
           index,
           animated,
           viewPosition: 0,
           viewOffset: location.viewOffset,
         });
-      };
       let pendingScroll = issue(initialIndex, location.animated);
       const releaseSettle = claimNavigationSettle(() => pendingScroll);
       let lastSettleTimedOut = false;
       let cancelled = false;
+      const scrollNode = list.getScrollableNode();
       let completed = false;
       const notifyCancelled = (): void => {
         if (completed) return;
@@ -7297,6 +7197,33 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         // aborted by a pointer preflight that did not move the reader.
         void pendingScroll.then(resumeIfStillOwned, resumeIfStillOwned);
       };
+      const landedAtCurrentLocation = (): boolean => {
+        if (!isLaidOutScrollNode(scrollNode)) return false;
+        const index = currentIndex();
+        const state = list.getState();
+        // A minimap jump hands the row directly to the reader. Its offset
+        // can still change during hydration, before the latch can take an
+        // anchor. Find instead hands off to its own inner reveal.
+        if (
+          "rowKey" in location &&
+          afterSettle === null &&
+          state.readerAnchorCaptureBlocked
+        )
+          return false;
+        return (
+          index !== undefined &&
+          chatTimelineNavigationSettledAtLocation(
+            {
+              positionAtIndex: (index) => state.positionAtIndex(index),
+              scroll: scrollNode.scrollTop,
+              topOffsetAdjustment: listTopOffsetAdjustmentRef.current,
+            },
+            scrollNode.scrollHeight - scrollNode.clientHeight,
+            { index, viewOffset: location.viewOffset },
+            CHAT_TIMELINE_NAVIGATION_LANDING_EPSILON_PX,
+          )
+        );
+      };
       const cancelSettle = settleChatTimelineNavigation({
         awaitSettle: (onSettle) =>
           awaitChatTimelineScrollPromiseSettle(
@@ -7306,15 +7233,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
               onSettle();
             },
             CHAT_TIMELINE_ANCHOR_SCROLL_PROMISE_TIMEOUT_MS,
-            () => {
-              const wasSettledAtTail = settledAtClampedTailBeforeIssue;
-              settledAtClampedTailBeforeIssue = false;
-              return (
-                wasSettledAtTail &&
-                scrollNode.scrollTop === scrollTopBeforeFirstIssue &&
-                landedAtCurrentLocation()
-              );
-            },
           ),
         isAborted: () =>
           anchorUserScrollGenerationRef.current !== generationAtIssue,
@@ -7324,7 +7242,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         isStillSettling: () => false,
         validate: () => !lastSettleTimedOut && landedAtCurrentLocation(),
         reissue: () => {
-          settledAtClampedTailBeforeIssue = false;
           const index = currentIndex();
           // A missing row cannot supersede the last command. Keep waiting
           // on its actual promise while the list may still run it.
@@ -7621,7 +7538,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
               onSettle();
             },
             CHAT_TIMELINE_ANCHOR_SCROLL_PROMISE_TIMEOUT_MS,
-            null,
           ),
         // The caller's own predicate must run FIRST. A scrollbar
         // pointerdown bumps `readerPositionGenerationRef` and can go on to
@@ -8151,7 +8067,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
               onSettle();
             },
             CHAT_TIMELINE_ANCHOR_SCROLL_PROMISE_TIMEOUT_MS,
-            null,
           ),
         isAborted: () =>
           anchorUserScrollGenerationRef.current !== generationAtIssue,
