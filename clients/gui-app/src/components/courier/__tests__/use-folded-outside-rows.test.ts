@@ -8,10 +8,16 @@ import {
   type FoldedOutsideRows,
 } from "@/components/courier/courier-outside-folds";
 import {
+  ALERTS,
   asListed,
   DAY_ONE,
   draw,
+  IDLE,
+  outsideRow,
+  ownerRow,
   posted,
+  priya,
+  renderRows,
   turn,
 } from "./courier-outside-folds-support";
 import { activityArrival } from "@/components/chat/__tests__/chat-activity-navigation-fixtures";
@@ -67,6 +73,55 @@ function mountRows(initialProps: readonly ChatMessage[]) {
 describe("keeping an activity line open and the reader in place", () => {
   const middle = activityArrival(2);
   const below = userRow(10, "Still reading here", 200);
+
+  it("does not open another line when a loaded boundary splits the open one", () => {
+    const later = activityArrival(4);
+    const view = mountRows([middle, later]);
+    const first = view.result.current.rows[0].key;
+    act(() => view.setOpen(first, true));
+    view.rerender([middle, userRow(3, "Earlier question", 103), later]);
+    expect(view.result.current.rows).toMatchObject([
+      { key: first, activity: { open: true } },
+      { activity: { content: { kind: "preview" } } },
+      { key: "message-3" },
+      { activity: { open: false } },
+    ]);
+  });
+
+  it.each([false, true])(
+    "keeps the top two channels line open=%s through ten arrivals and a returning key",
+    (open) => {
+      const initial = [
+        outsideRow(priya("first", DAY_ONE)),
+        outsideRow({ ...priya("second", DAY_ONE + 1), place: ALERTS }),
+        ownerRow("six", DAY_ONE + 2),
+      ];
+      const history = ownerRow("earlier", DAY_ONE - 1);
+      const ten = Array.from({ length: 10 }, (_, index) =>
+        outsideRow(priya("event-" + String(index), DAY_ONE + 3 + index)),
+      );
+      const view = mountRows(renderRows(initial, IDLE));
+      const first = view.result.current.rows[0].key;
+      act(() => view.setOpen(first, true));
+      view.rerender(renderRows([history, ...initial], IDLE));
+      const changed = view.result.current.rows[1].key;
+      expect(changed).not.toBe(first);
+      expect(view.result.current.rows[2].key).toBe(changed + ":cards");
+      if (!open) act(() => view.setOpen(changed, false));
+      view.rerender(renderRows([...initial, ...ten], IDLE));
+      expect(view.result.current.rows[0]).toMatchObject({
+        key: first,
+        activity: { open, line: { name: "2 channels" } },
+      });
+      expect(view.result.current.rows[open ? 2 : 1].key).toBe("six");
+      view.rerender(renderRows([history, ...initial, ...ten], IDLE));
+      expect(view.result.current.rows[1]).toMatchObject({
+        key: changed,
+        activity: { open },
+      });
+    },
+  );
+
   it("keeps a measured row below the line at its offset on expansion, growth and shrinkage", () => {
     const view = mountRows([middle, below]);
     const capture = {
