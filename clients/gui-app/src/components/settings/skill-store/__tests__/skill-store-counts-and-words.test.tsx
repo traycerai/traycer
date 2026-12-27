@@ -220,7 +220,7 @@ describe("every word on the page", () => {
     await user.click(within(dialog).getByRole("button", { name: "Close" }));
     await user.click(await reviewButtonOf("notes"));
     dialog = await screen.findByRole("dialog");
-    await within(dialog).findByText("Yours");
+    await within(dialog).findByText("Now");
     seen.push(wordsOnScreen());
     const accept = await waitFor(() => {
       const found = within(dialog).getByRole("button", {
@@ -230,7 +230,7 @@ describe("every word on the page", () => {
       return found;
     });
     await user.click(accept);
-    await screen.findByText("Couldn't approve the change.");
+    await within(dialog).findByRole("alert");
     seen.push(wordsOnScreen());
     await user.click(within(dialog).getByRole("button", { name: "Close" }));
     await user.click(await reviewButtonOf("fresh"));

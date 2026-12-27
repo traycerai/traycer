@@ -25,6 +25,7 @@ import {
   type SkillStoreCaller,
 } from "@/lib/skill-store/skill-store-call";
 import {
+  DECIDES_FOR_THE_REST,
   sayChangedWhileLooking,
   skillModeLabel,
 } from "@/lib/skill-store/skill-store-words";
@@ -45,7 +46,12 @@ export type SkillBulkChange =
       readonly setting: SkillSetting;
       readonly skillIds: readonly string[];
     }
-  | { readonly kind: "delete"; readonly skills: readonly ChangeableSkill[] }
+  | {
+      readonly kind: "delete";
+      /** Where the skills are listed, for the notice. */
+      readonly where: string;
+      readonly skills: readonly ChangeableSkill[];
+    }
   | {
       readonly kind: "restore";
       readonly skills: readonly (SkillRestore & { readonly skillId: string })[];
@@ -58,7 +64,6 @@ export type SkillBulkChange =
     };
 
 interface SkillsChanged extends SentEach<string> {
-  /** Those of `done` that an admin has to accept first. */
   /** Of those deleted, how many are gone here and wait for an admin everywhere else. */
   readonly onlyHere: number;
   /** Of those done, how many wait for an admin as a whole. */
@@ -255,22 +260,29 @@ function doneWords(
     case "delete": {
       const gone = done.length - forApproval;
       if (gone === 0) return `Asked an admin to delete ${skills}.`;
-      const deleted = `Deleted ${skillsWord(gone)}`;
-      if (onlyHere === 0)
-        return forApproval === 0
-          ? `${deleted}.`
-          : `${deleted}. An admin decides on ${String(forApproval)}.`;
-      const here =
-        onlyHere === gone ? " here" : `, ${String(onlyHere)} of them only here`;
-      const more =
-        forApproval === 0 ? "" : ` and on ${String(forApproval)} more`;
-      return `${deleted}${here}. An admin decides on the rest${more}.`;
+      return [
+        `Deleted ${skillsWord(gone)}${onlyIn(change.where, onlyHere, gone)}.`,
+        ...(onlyHere === 0 ? [] : [DECIDES_FOR_THE_REST]),
+        ...(forApproval === 0
+          ? []
+          : [
+              `${String(forApproval)} ${forApproval === 1 ? "waits" : "wait"} for an admin.`,
+            ]),
+      ].join(" ");
     }
     case "restore":
       return `Restored ${skills}.`;
     case "turn":
       return `Turned ${change.on ? "on" : "off"} ${skills}.`;
   }
+}
+
+/** That some of the deleted ones are gone only where they were listed; empty where all are gone everywhere. */
+function onlyIn(where: string, onlyHere: number, gone: number): string {
+  if (onlyHere === 0) return "";
+  return onlyHere === gone
+    ? ` in ${where}`
+    : `, ${String(onlyHere)} of them only in ${where}`;
 }
 
 function failureWords(change: SkillBulkChange): string {

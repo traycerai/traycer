@@ -85,7 +85,7 @@ export function SkillHistoryTab(props: {
           ? null
           : {
               skill: changeable,
-              unavailable: locked ?? restoreUnavailable(skill),
+              unavailable: restoreUnavailable(skill, locked),
               confirmStopsFollowing: skill.mode === "auto_update",
               personal: skill.owner.kind === "user",
               markerVersion: skill.source?.settled ?? null,
@@ -96,8 +96,12 @@ export function SkillHistoryTab(props: {
 }
 
 /** Why "Restore this version" is off on the skill; null while it is offered. */
-function restoreUnavailable(skill: ListedSkill): string | null {
+function restoreUnavailable(
+  skill: ListedSkill,
+  locked: string | null,
+): string | null {
   if (!skill.reviewer) return LOCK_TOOLTIP_MEMBER;
+  if (locked !== null) return locked;
   if (skill.mode === "frozen") return FROZEN_NO_RESTORE;
   if (skill.source !== null && skillIsFollowed(skill))
     return restoreInRepository(skill.source);

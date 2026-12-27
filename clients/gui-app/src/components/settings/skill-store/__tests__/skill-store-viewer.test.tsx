@@ -55,6 +55,8 @@ afterEach(() => {
 });
 
 const VIEWER_LOCK = "Only admins and editors change this.";
+/** On what no editor may change either. */
+const ADMINS_ONLY = "Only admins change this.";
 
 /** A skill made here, in use at `v2` after `v1`, with `fields` overriding what a case is about. */
 function notes(fields: Partial<ListedSkill>): ListedSkill {
@@ -147,9 +149,10 @@ function isOpen(control: HTMLElement): boolean {
 async function expectLocked(
   user: UserEvent,
   control: HTMLElement,
+  reason: string,
 ): Promise<void> {
   expect(isOff(control)).toBe(true);
-  expect(await tooltipOf(control)).toBe(VIEWER_LOCK);
+  expect(await tooltipOf(control)).toBe(reason);
   await user.click(control);
 }
 
@@ -159,7 +162,7 @@ async function expectBinLocked(
   dialog: HTMLElement,
   name: string,
 ): Promise<void> {
-  await expectLocked(user, binOf(dialog, name));
+  await expectLocked(user, binOf(dialog, name), VIEWER_LOCK);
   expect(screen.queryByRole("dialog", { name: `Delete ${name}?` })).toBeNull();
 }
 
@@ -169,7 +172,7 @@ describe("the Skills page for a viewer of the team", () => {
     const user = userEvent.setup();
     await findListRow("notes");
 
-    await expectLocked(user, addSkillButton());
+    await expectLocked(user, addSkillButton(), VIEWER_LOCK);
 
     expect(screen.queryByRole("dialog")).toBeNull();
   });
@@ -184,16 +187,20 @@ describe("the Skills page for a viewer of the team", () => {
     },
     { state: "that is Frozen", fields: { mode: "frozen" as const } },
   ])(
-    "has Who gets it, Restore this version and Delete off on a skill $state, each saying the viewer's reason",
+    "has Who gets it, Restore this version and Delete off on a skill $state, each saying who may",
     async ({ fields }) => {
       const shell = shellOf(notes(fields));
       mountSkillsPage(shell, "team", "viewer");
       const user = userEvent.setup();
       const dialog = await openSkill(user, "notes");
 
-      await expectLocked(user, appliesToOf(dialog));
+      await expectLocked(user, appliesToOf(dialog), ADMINS_ONLY);
       expect(screen.queryByRole("dialog", { name: PICKER_NAME })).toBeNull();
-      await expectLocked(user, await restoreThisVersionOf(user, dialog));
+      await expectLocked(
+        user,
+        await restoreThisVersionOf(user, dialog),
+        ADMINS_ONLY,
+      );
       await expectBinLocked(user, dialog, "notes");
 
       expect(shell.writes()).toEqual([]);
@@ -237,6 +244,7 @@ describe("the Skills page for a viewer of the team", () => {
     await expectLocked(
       user,
       within(dialog).getByRole("switch", { name: "traycer-notes" }),
+      VIEWER_LOCK,
     );
     expect(await tooltipOf(binOf(dialog, "traycer-notes"))).toBe(
       "Comes with Traycer. Turn it off instead.",
@@ -271,63 +279,44 @@ describe("the Skills page for a viewer of the team", () => {
     await expectLocked(
       user,
       within(dialog).getByRole("button", { name: "Restore" }),
+      ADMINS_ONLY,
     );
 
     expect(shell.writes()).toEqual([]);
   });
 });
 
-describe("where a viewer's seat locks nothing", () => {
-  it("leaves a team's skill open in the viewer's Personal", async () => {
-    mountSkillsPage(shellOf(notes({})), "personal", "viewer");
-    const user = userEvent.setup();
-    await addSkillComesOn();
-    const dialog = await openSkill(user, "notes");
-
-    expect(isOpen(appliesToOf(dialog))).toBe(true);
-    // Not the viewer's lock: it is off with the reason a member gets.
-    expect(await tooltipOf(await restoreThisVersionOf(user, dialog))).toBe(
-      "Only admins change this.",
-    );
-    expect(isOpen(binOf(dialog, "notes"))).toBe(true);
-  });
-
-  it.each([
-    { state: "Supervised", fields: { mode: "supervised" as const } },
-    {
-      state: "for everybody",
-      fields: {
+describe("a viewer's Personal", () => {
+  it("has a team's skill as the team's page has it, and Add skill on", async () => {
+    const shell = shellOf(
+      notes({
+        owner: { kind: "team", name: "Acme", environmentId: ENVIRONMENT_ID },
         inUse: {
           version: "v2",
           name: "notes",
           description: null,
-          places: [{ kind: "all_users" as const }],
+          places: [{ kind: "all_users" }],
           changedAt: minutesAgo(10),
         },
-      },
-    },
-  ])(
-    "asks there before deleting a team's skill that is $state, without saying what the store will refuse",
-    async ({ fields }) => {
-      const shell = shellOf(
-        notes({
-          owner: { kind: "team", name: "Acme", environmentId: ENVIRONMENT_ID },
-          ...fields,
-        }),
-      );
-      mountSkillsPage(shell, "personal", "viewer");
-      const user = userEvent.setup();
-      await addSkillComesOn();
-      const dialog = await openSkill(user, "notes");
-      await user.click(binOf(dialog, "notes"));
+      }),
+    );
+    mountSkillsPage(shell, "personal", "viewer");
+    const user = userEvent.setup();
+    await addSkillComesOn();
+    const dialog = await openSkill(user, "notes");
 
-      const question = await screen.findByRole("dialog", {
-        name: "Delete notes?",
-      });
-      expect(within(question).queryByText(/admin|Agents/)).toBeNull();
-    },
-  );
+    await expectLocked(user, appliesToOf(dialog), ADMINS_ONLY);
+    await expectLocked(
+      user,
+      await restoreThisVersionOf(user, dialog),
+      ADMINS_ONLY,
+    );
+    await expectBinLocked(user, dialog, "notes");
+    expect(shell.writes()).toEqual([]);
+  });
+});
 
+describe("where a viewer's seat locks nothing", () => {
   it("leaves a person's own Personal open while the window's computer is a team's", async () => {
     vi.spyOn(AuthService.prototype, "fetchRegisteredHosts").mockResolvedValue({
       hosts: [
@@ -375,7 +364,7 @@ describe("where a viewer's seat locks nothing", () => {
 
     await addSkillComesOn();
 
-    expect(isOpen(appliesToOf(await openSkill(user, "notes")))).toBe(true);
+    expect(isOpen(binOf(await openSkill(user, "notes"), "notes"))).toBe(true);
   });
 
   it("lifts the lock once the list of environments cannot be read again", async () => {
@@ -462,7 +451,7 @@ describe("someone made a viewer while the page is open", () => {
     await becomeViewer();
 
     await waitFor(() => expect(isOff(onOff)).toBe(true));
-    await expectLocked(user, onOff);
+    await expectLocked(user, onOff, VIEWER_LOCK);
     expect(shell.callsTo("traycer-skill")).toEqual([]);
   });
 });
