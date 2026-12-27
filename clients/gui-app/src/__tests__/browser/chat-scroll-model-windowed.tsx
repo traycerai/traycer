@@ -1,3 +1,4 @@
+import { PendingInterviewCard } from "@/components/chat/segments/pending-interview/pending-interview-card";
 import { issueRow } from "@/components/courier/__tests__/courier-outside-folds-support";
 import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
@@ -967,6 +968,7 @@ class WindowedHostDouble {
     requestId: string,
     answers: ChatRequestSettlement["answers"],
   ): void {
+    this.note(`requestAnswer ${requestId}`);
     const at = this.questions.findIndex(({ id }) => id === requestId);
     if (at === -1) throw new Error(`no open question ${requestId}`);
     const [request] = this.questions.splice(at, 1);
@@ -3382,6 +3384,29 @@ function WindowedFixtureBody(): ReactElement {
             </ElementHeightCapOverrideContext>
           </TileMinimapScope>
         )}
+        {params.has("interview") ? (
+          <PendingInterviewCard
+            chatId={TASK_ID}
+            epicId={EPIC_ID}
+            blockId="interview"
+            questions={[
+              {
+                questionId: "notes",
+                question: "What else should we include?",
+                header: null,
+                options: [],
+                multiSelect: false,
+                allowsCustomAnswer: null,
+              },
+            ]}
+            isActive
+            isBusy={false}
+            onSubmit={null}
+            onSkip={null}
+            onFork={null}
+            navigationHighlighted={false}
+          />
+        ) : null}
       </div>
     </div>
   );
