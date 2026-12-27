@@ -6,14 +6,20 @@ import { cn } from "@/lib/utils";
 const MARK_DIR = "../../../assets/connector-marks/";
 
 /**
- * Bundled URLs of the marks, keyed by their path relative to this file. Never
- * inlined, so each file ships byte for byte. Relative, not root-absolute: the
+ * Default URLs of the marks, kept as separate files. Paths are relative because the
  * desktop renderer builds this file under its own Vite root, where
  * `/src/...` names no file and the glob would match nothing.
  */
 const MARK_URLS = import.meta.glob<string>(
   "../../../assets/connector-marks/*.{svg,png,ico}",
   { eager: true, query: "?no-inline", import: "default" },
+);
+
+// A collapsed activity line can put several brands on the first frame.
+// Keep their original files available without a second resource load.
+const ACTIVITY_MARK_URLS = import.meta.glob<string>(
+  "../../../assets/connector-marks/{github-*,gitlab,linear-*,jira,slack,sentry-*,pagerduty,discord-dark,teams,telegram}.{svg,png}",
+  { eager: true, query: "?inline", import: "default" },
 );
 
 /** The box every size in `MARKS` is given for; another box scales them. */
@@ -144,8 +150,10 @@ const MARKS: Readonly<Record<string, ServiceMark>> = {
 };
 
 /** The bundled URL of a mark file; `null` for one this build does not carry. */
-function markUrl(file: string): string | null {
+function markUrl(file: string, inline: boolean): string | null {
   const key = `${MARK_DIR}${file}`;
+  if (inline && Object.hasOwn(ACTIVITY_MARK_URLS, key))
+    return ACTIVITY_MARK_URLS[key];
   return Object.hasOwn(MARK_URLS, key) ? MARK_URLS[key] : null;
 }
 
@@ -158,11 +166,11 @@ interface FoundMark {
  * A catalogue or service id's mark; `null` when the id has none or either
  * file is not in the build.
  */
-function findMark(id: string | null): FoundMark | null {
+function findMark(id: string | null, inline: boolean): FoundMark | null {
   if (id === null || !Object.hasOwn(MARKS, id)) return null;
   const mark = MARKS[id];
-  const light = markUrl(mark.files[0]);
-  const dark = markUrl(mark.files[1]);
+  const light = markUrl(mark.files[0], inline);
+  const dark = markUrl(mark.files[1], inline);
   return light === null || dark === null ? null : { mark, urls: [light, dark] };
 }
 
@@ -173,12 +181,23 @@ function ThemedMark(props: {
 }): ReactNode {
   const [light, dark] = props.urls;
   const { className } = props;
+  const decoding = light.startsWith("data:") ? "sync" : undefined;
   return light === dark ? (
-    <img alt="" src={light} className={className} />
+    <img alt="" decoding={decoding} src={light} className={className} />
   ) : (
     <>
-      <img alt="" src={light} className={cn(className, "dark:hidden")} />
-      <img alt="" src={dark} className={cn(className, "hidden dark:block")} />
+      <img
+        alt=""
+        decoding={decoding}
+        src={light}
+        className={cn(className, "dark:hidden")}
+      />
+      <img
+        alt=""
+        decoding={decoding}
+        src={dark}
+        className={cn(className, "hidden dark:block")}
+      />
     </>
   );
 }
@@ -222,9 +241,10 @@ export function ConnectorMarkImage(props: {
   readonly id: string;
   readonly className: string;
   readonly fallback: ReactNode;
+  readonly inline?: boolean | undefined;
 }): ReactNode {
   if (props.id === "webhook") return <Webhook className={props.className} />;
-  const found = findMark(props.id);
+  const found = findMark(props.id, props.inline === true);
   if (found === null) return props.fallback;
   const { ground, size } = found.mark;
   return ground.color === null && size < FULL_SIZE ? (
@@ -249,7 +269,7 @@ export function ConnectorMarkBox(props: {
   readonly className: string;
   readonly fallback: ReactNode;
 }): ReactNode {
-  const found = findMark(props.id);
+  const found = findMark(props.id, false);
   if (found !== null) {
     return (
       <MarkOnGround

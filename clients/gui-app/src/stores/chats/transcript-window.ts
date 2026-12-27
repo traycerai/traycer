@@ -4066,7 +4066,11 @@ function primeIndexTail(
     // Never write over the skeleton used to prove a resume claim.
     const display = boundedBase.carriedSkeleton.slice(0, input.rowCount);
     let hasActivity = false;
+    let ordinary =
+      suffix.fromOrdinal === 0 ||
+      hasNoOutsideFacts(boundedBase.carriedSkeleton);
     for (const [i, entry] of suffix.entries.entries()) {
+      ordinary &&= entry.outside === undefined;
       hasActivity ||= indexedActivity(entry);
       display[suffix.fromOrdinal + i] = reuseEntry(
         boundedBase,
@@ -4075,6 +4079,7 @@ function primeIndexTail(
         suffix.fromOrdinal,
       );
     }
+    if (ordinary) withoutOutsideFacts.add(display);
     return {
       ...boundedBase,
       carriedSkeleton: display,
@@ -4803,7 +4808,9 @@ export function applySkeletonChunk(
   const chunk = preservePositionalIndexUpdates(window, incoming);
   const skeleton = [...window.skeleton];
   let namesNewRow = false;
+  let ordinary = !chunk.isFinal && hasNoOutsideFacts(window.skeleton);
   for (let index = 0; index < chunk.entries.length; index += 1) {
+    ordinary &&= chunk.entries[index].outside === undefined;
     const ordinal = chunk.fromOrdinal + index;
     namesNewRow ||= namesDifferentRow(skeleton[ordinal], chunk.entries[index]);
     skeleton[ordinal] = reuseEntry(
@@ -4813,6 +4820,7 @@ export function applySkeletonChunk(
       chunk.fromOrdinal,
     );
   }
+  if (ordinary) withoutOutsideFacts.add(skeleton);
   if (!namesNewRow) reuseOrdinals(window.skeleton, skeleton);
   const complete = chunk.isFinal;
   // How far THIS stream has reached, contiguously from ordinal 0.
@@ -5938,12 +5946,12 @@ function reconcileUnavailableRowsWithSkeleton(
   return retainUnavailableRows(window, keptIndexes);
 }
 
-// Only a checked index can prove this. A partial or replaced index may
-// name the same rows with different activity, even at the same revision.
+// This describes only the entries present in this immutable array. Holes
+// in a partial index can still receive activity on the next publication.
 const withoutOutsideFacts = new WeakSet<Skeleton>();
 
 export function hasNoOutsideFacts(skeleton: Skeleton): boolean {
-  return withoutOutsideFacts.has(skeleton);
+  return skeleton.length === 0 || withoutOutsideFacts.has(skeleton);
 }
 
 /**

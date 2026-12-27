@@ -10,6 +10,8 @@ for (const viewport of [
       page,
     }) => {
       await page.setViewportSize(viewport);
+      if (mode === "inline")
+        await page.route(/\/slack(?:-[^/]*)?\.svg/, (route) => route.abort());
       await page.goto(
         fixture("courier-old-chat-eye") +
           "?shell&history=new&long=1&ahead=64&activity=" +
@@ -64,6 +66,12 @@ for (const viewport of [
                 })
               )
                 continue;
+              const line = row.querySelector('[data-testid="outside-fold"]');
+              if (line) {
+                const logo = line.querySelector("img");
+                if (!logo?.naturalWidth)
+                  throw new Error("Activity line appeared before its logo");
+              }
               const points = positions.get(key) ?? new Set<number>();
               points.add(Math.round(top));
               positions.set(key, points);

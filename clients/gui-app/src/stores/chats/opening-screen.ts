@@ -258,7 +258,8 @@ export function openingScreenPlan(input: OpeningScreenInput) {
     outsideView !== undefined &&
     window.outsideView !== undefined &&
     (tail.served || row.ordinal < window.rowCount) &&
-    !(window.skeletonComplete && hasNoOutsideFacts(window.skeleton))
+    (window.openingSuffixFrom !== undefined ||
+      !hasNoOutsideFacts(window.skeleton))
   ) {
     const least = shortestRowHeight(index);
     let left = MAX_FOLDED_SCREEN_READS;

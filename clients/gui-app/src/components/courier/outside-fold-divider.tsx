@@ -68,7 +68,7 @@ function ActivityHeader({ item }: { readonly item: ActivityItem }): ReactNode {
         className="flex h-11 min-w-0 items-center gap-1.5 rounded-sm p-0.5 @max-md/activity:w-full @max-md/activity:flex-wrap @max-md/activity:content-start @max-md/activity:gap-y-0 @min-[42rem]/activity:h-6 text-ui-xs text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring pointer-coarse:min-h-11"
       >
         {line.providers.slice(0, 3).map((provider) => (
-          <ExternalProviderMark key={provider} provider={provider} />
+          <ExternalProviderMark key={provider} provider={provider} inline />
         ))}
         <span className="flex max-h-10 min-w-0 flex-wrap items-center gap-x-3 overflow-hidden leading-5 @max-md/activity:contents @min-[42rem]/activity:flex-nowrap">
           <span className="max-w-36 min-w-0 truncate font-medium text-foreground @max-md/activity:h-5 @max-md/activity:max-w-none @max-md/activity:flex-1 @max-md/activity:text-left @max-md/activity:leading-5 @min-[42rem]/activity:max-w-none">

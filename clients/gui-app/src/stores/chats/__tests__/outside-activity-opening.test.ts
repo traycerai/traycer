@@ -8,6 +8,7 @@ import { PLACEHOLDER_MIN_HEIGHT_PX } from "@/components/chat/chat-transcript-pla
 import { openingScreenOrdinals } from "@/stores/chats/opening-screen";
 import {
   applySkeletonChunk,
+  applyWindowedSnapshot,
   emptyTranscriptWindow,
 } from "@/stores/chats/transcript-window";
 import { useFirstScreenLoaded } from "@/stores/chats/use-first-screen-loaded";
@@ -216,7 +217,7 @@ describe("outside activity in a chat's opening transcript", () => {
     vi.unstubAllGlobals();
   });
 
-  it("uses the completed ordinary index without walking it again to look for activity", () => {
+  it("uses the ordinary suffix and streamed index without walking it again to look for activity", () => {
     let reads = 0;
     const entries = Array.from({ length: ROW_COUNT }, (_, i) => ({
       ...skeletonEntry(String(i)),
@@ -225,17 +226,58 @@ describe("outside activity in a chat's opening transcript", () => {
         return undefined;
       },
     }));
-    const window = applySkeletonChunk(
-      { ...emptyTranscriptWindow(), epoch: 1, rowCount: entries.length },
-      { epoch: 1, fromOrdinal: 0, entries, isFinal: true },
-    );
-    expect(window.skeletonComplete).toBe(true);
-    reads = 0;
     const rows: TranscriptListRow[] = [
       { kind: "hydrated", key: "0", ordinal: 0, part: null, model: model("0") },
     ];
-    expect(projection(rows, window.skeleton, false).rows).toBe(rows);
-    expect(reads).toBe(0);
+    const initial = applyWindowedSnapshot(
+      emptyTranscriptWindow(),
+      {
+        epoch: 1,
+        rowCount: entries.length,
+        indexRevision: null,
+        tail: {
+          fromOrdinal: entries.length,
+          rowIds: [],
+          messages: [],
+          events: [],
+        },
+        indexSuffix: {
+          base: null,
+          indexRevision: 1,
+          fromOrdinal: entries.length - 64,
+          entries: entries.slice(-64),
+        },
+      },
+      null,
+      null,
+    );
+    const partial = applySkeletonChunk(initial, {
+      epoch: 1,
+      fromOrdinal: 0,
+      entries: entries.slice(0, 100),
+      isFinal: false,
+    });
+    const complete = applySkeletonChunk(partial, {
+      epoch: 1,
+      fromOrdinal: 100,
+      entries: entries.slice(100),
+      isFinal: true,
+    });
+    expect(initial.carriedSkeleton.at(-1)).toBe(entries.at(-1));
+    expect(complete.skeletonComplete).toBe(true);
+    for (const window of [initial, partial, complete]) {
+      reads = 0;
+      expect(
+        foldOutsideActivity({
+          rows,
+          turnEvents: new Map(),
+          skeleton: window.skeleton,
+          carried: window.carriedSkeleton,
+          opened: new Set(),
+        }).rows,
+      ).toBe(rows);
+      expect(reads).toBe(0);
+    }
   });
 
   it("holds only the ordinary and mixed rows needed at the saved opening place", () => {
