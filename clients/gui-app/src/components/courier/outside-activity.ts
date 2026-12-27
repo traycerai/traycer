@@ -188,10 +188,13 @@ function countMessage(
   index: Delivery,
 ): void {
   const { messageId, activity, replyable, count } = arrival;
-  const answered = index.posted.has(messageId);
+  const answered =
+    arrival.workerAnswer !== undefined || index.posted.has(messageId);
   const active = activity === "active" || index.checking.has(messageId);
   if (active) group.active += count;
-  if (!replyable) return;
+  // Held service events can be answered by a worker even when the chat
+  // cannot submit a direct external reply for the event.
+  if (!replyable && !arrival.workerAnswer) return;
   if (answered) group.answered += count;
   else if (!active && activity === "ended" && !index.failed.has(messageId))
     group.unanswered += count;

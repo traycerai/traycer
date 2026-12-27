@@ -115,3 +115,6 @@ export const CHAT_SUBSCRIBE_OPENING_TRANSCRIPT_MINOR = 75;
 
 /** Outside activity on both indexes and the reading mark on accepted replies. */
 export const CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR = 76;
+
+/** A worker’s confirmed service answer on the receiving chat’s row. */
+export const CHAT_SUBSCRIBE_WORKER_ANSWER_MINOR = 77;

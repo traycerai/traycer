@@ -3,6 +3,7 @@ import {
   chatSubscribeV174,
   chatSubscribeV175,
   chatSubscribeV176,
+  chatSubscribeV177,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
   rowSkeletonEntriesForLine,
@@ -125,12 +126,17 @@ function replyFrames(
 }
 
 describe("chat.subscribe outside activity", () => {
-  it.each([chatSubscribeV174, chatSubscribeV175, chatSubscribeV176])(
+  it.each([
+    chatSubscribeV174,
+    chatSubscribeV175,
+    chatSubscribeV176,
+    chatSubscribeV177,
+  ])(
     "projects chunks, updates, suffixes and resume digests for $schemaVersion.minor",
     (contract) => {
       const version: SchemaVersion = contract.schemaVersion;
       const { outside: _outside, ...old } = ROW;
-      const expected = version.minor === 76 ? ROW : old;
+      const expected = version.minor >= 76 ? ROW : old;
       const [chunk, changes, snapshot] = indexFrames(ROW);
       const projected = [chunk, changes, snapshot].map((frame) =>
         projectChatServerFrameForVersion(frame, version),
@@ -146,7 +152,7 @@ describe("chat.subscribe outside activity", () => {
       ).toBe(skeletonResumeBlockDigest([expected]));
     },
   );
-  it.each([74, 75, 76])(
+  it.each([74, 75, 76, 77])(
     "projects reading before parsing a snapshot, range, completion or opening on 1.%i",
     (minor) => {
       const stamps = { reading: "skippable" };
@@ -158,7 +164,66 @@ describe("chat.subscribe outside activity", () => {
           .map((frame) =>
             projectChatServerFrameForVersion(frame, { major: 1, minor }),
           ),
-      ).toStrictEqual(replyFrames(minor === 76 ? stamps : {}).slice(0, count));
+      ).toStrictEqual(replyFrames(minor >= 76 ? stamps : {}).slice(0, count));
     },
   );
+});
+
+it("keeps a worker answer off older indexes, resume digests and message bodies", () => {
+  if (ROW.outside?.kind !== "arrival") throw new Error("expected arrival");
+  const workerAnswer = { chatId: "jo", sendId: "send" };
+  const credited = { ...ROW, outside: { ...ROW.outside, workerAnswer } };
+  const before = chatSubscribeV176.schemaVersion;
+  const now = chatSubscribeV177.schemaVersion;
+  for (const [version, expected] of [
+    [before, ROW],
+    [now, credited],
+  ] as const) {
+    expect(
+      indexFrames(credited).map((frame) =>
+        projectChatServerFrameForVersion(frame, version),
+      ),
+    ).toStrictEqual(indexFrames(expected));
+    expect(rowSkeletonEntriesForLine([credited], version)).toStrictEqual([
+      expected,
+    ]);
+    const window = {
+      fromOrdinal: 0,
+      messages: [{ role: "user", message: { kind: "external", workerAnswer } }],
+      events: [],
+    };
+    const projected =
+      version === now
+        ? window
+        : {
+            ...window,
+            messages: [{ role: "user", message: { kind: "external" } }],
+          };
+    const frames = (
+      tail: typeof window | typeof projected,
+      entry: RowSkeletonEntry,
+    ): ProjectedChatSubscribeServerFrame[] => [
+      { ...ENVELOPE, kind: "openingTranscript", tail },
+      { ...ENVELOPE, kind: "range", range: tail },
+      {
+        ...ENVELOPE,
+        kind: "snapshot",
+        snapshot: {
+          tail,
+          openingRows: [tail],
+          compactIndexSuffix: {
+            rows: [entry],
+            places: [],
+            indexRevision: 1,
+            fromOrdinal: 0,
+          },
+        },
+      },
+    ];
+    expect(
+      frames(window, credited).map((frame) =>
+        projectChatServerFrameForVersion(frame, version),
+      ),
+    ).toStrictEqual(frames(projected, expected));
+  }
 });

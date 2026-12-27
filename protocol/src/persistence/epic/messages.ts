@@ -29,6 +29,7 @@ import {
   externalMessageEventSchema,
   externalMessageNoteSchema,
   externalMessagePlaceSchema,
+  workerAnswerSchema,
   outsideIdSchema,
   outsideTextSchema,
 } from "@traycer/protocol/persistence/epic/outside-conversation";
@@ -459,6 +460,7 @@ export const externalUserMessageSchema = lazySchema(() =>
      * a review that approved. The bot reads it above the text; it is not drawn.
      */
     happened: outsideTextSchema.optional().catch(undefined),
+    workerAnswer: workerAnswerSchema.optional().catch(undefined),
     /** The work on this message is over. Absent: it is not, or was never told. */
     ended: z.literal(true).optional().catch(undefined),
   }),
