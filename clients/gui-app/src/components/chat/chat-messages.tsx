@@ -17,6 +17,8 @@ import {
 import { QuoteArea } from "@/components/chat/quote/quote-area";
 import {
   isConversationAtRequest,
+  leaveRequests,
+  noteReaderMoved,
   OpenRequestsShownContext,
 } from "@/components/chat/open-requests-shown";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
@@ -5683,6 +5685,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           if (heldScreenRef.current) movingInPicture.current = true;
           navigationRestoreRecoveryRef.current = null;
           onReaderMovedRef.current?.();
+          if (openRequests !== null) noteReaderMoved(openRequests);
           releaseParkedRow();
           pendingMeasuredFreeRestoreRef.current = null;
           pendingHydrationRestoreAnchorIdRef.current = null;
@@ -5739,6 +5742,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       clearNavigationHighlight,
       releaseParkedRow,
       identity,
+      openRequests,
     ],
   );
   const cancelTimelineLiveFollowForUserNavigation = useCallback(
@@ -5911,6 +5915,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       isCurrent: (() => boolean) | undefined,
     ): boolean => {
       cancelUnissuedScrollRequest();
+      // The reader asked for the newest message, so they are done with the
+      // request they were at.
+      if (cause === "pill" || cause === "end-key") leaveRequests(openRequests);
       const placement = revealChatEnd(
         "tail",
         () => {
@@ -5922,7 +5929,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         scrollListToEnd(animated, cause);
       return placement !== "blocked";
     },
-    [cancelUnissuedScrollRequest, revealChatEnd, scrollListToEnd],
+    [cancelUnissuedScrollRequest, openRequests, revealChatEnd, scrollListToEnd],
   );
 
   // Render/persistence mirror of the latch's ONE live follow authority.

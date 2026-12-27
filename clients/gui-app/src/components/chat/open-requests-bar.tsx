@@ -42,12 +42,12 @@ import {
   placeIndex,
   placeWords,
   standingChild,
-  stayAfterAnswer,
   steppedIndex,
   useOpenRequestPlace,
+  useRequestsSheetOpen,
 } from "@/components/chat/open-requests-shown";
 import {
-  focusRequestCard,
+  focusCurrentCard,
   useLandOnRequest,
 } from "@/components/chat/use-request-place";
 import {
@@ -189,7 +189,7 @@ export function OpenRequestsAnnouncer(props: {
       request,
       mentionRootsFromWorktreeBinding(worktreeBinding),
     );
-    words = `${place.at + 1} of ${place.of}. ${KIND_NOUN[request.kind].label}${whose}: ${title}`;
+    words = `${place.at + 1} of ${place.among.length}. ${KIND_NOUN[request.kind].label}${whose}: ${title}`;
   } else if (entries.length > 0) {
     words = openRequestsHeadline(entries.length);
   }
@@ -226,7 +226,7 @@ export function OpenRequestsStepper(props: {
   const current = currentPlace(place);
   const land = useLandOnRequest();
   // Counts one just answered: the arrows stay while its answer is shown.
-  const several = Math.max(entries.length, current?.of ?? 0) > 1;
+  const several = Math.max(entries.length, current?.among.length ?? 0) > 1;
   if (!several && !phone && entries[0].child !== null) return null;
   const step = (delta: 1 | -1): void => {
     let at = steppedIndex(entries, place, delta);
@@ -284,7 +284,7 @@ export function OpenRequestsStepper(props: {
             onClick={(event) => {
               const pane =
                 event.currentTarget.closest<HTMLElement>("[data-chat-pane]");
-              if (pane !== null) focusRequestCard(pane, current.entry);
+              if (pane !== null && slot !== null) focusCurrentCard(slot, pane);
             }}
             onKeyDown={leaveOnEscape}
           >
@@ -317,6 +317,7 @@ export function OpenRequestsList(props: {
   const phoneLine = use(ChatDockPhoneLineContext);
   const tab = phoneLine === null ? null : phoneLine.tab;
   const replyAction = useOpenRequestReply();
+  const slot = use(OpenRequestsShownContext);
   const land = useLandOnRequest();
   const current = placeIndex(entries, currentPlace(useOpenRequestPlace()));
   const store = useScopedChatSession();
@@ -324,9 +325,7 @@ export function OpenRequestsList(props: {
   const listRef = useRef<HTMLDivElement | null>(null);
   // Opened while stepping, it opens at the current row.
   useEffect(() => {
-    const list = listRef.current;
-    const row = list?.querySelector<HTMLElement>('[aria-current="true"]');
-    if (list && row) revealInList(list, row);
+    revealCurrentRow(listRef.current);
   }, []);
   useChatDockListFit(listRef, CHAT_DOCK_LIST_MAX_HEIGHT_CSS);
   const focusChip = (list: HTMLElement): void => {
@@ -384,7 +383,8 @@ export function OpenRequestsList(props: {
           const pane = list.closest<HTMLElement>("[data-chat-pane]");
           focusChip(list);
           land(entries, entries.indexOf(entry));
-          if (byKeyboard && pane !== null) focusRequestCard(pane, entry);
+          if (byKeyboard && pane !== null && slot !== null)
+            focusCurrentCard(slot, pane);
         }}
       />
     </div>
@@ -392,11 +392,13 @@ export function OpenRequestsList(props: {
 }
 
 /**
- * Scrolls `list` so `row` stands at its top when any of the row is outside
- * the list's view; nothing when it is all in view. The list only: the page
- * and the panes around it never move.
+ * Scrolls `list` so the current request's row stands at its top when any of it
+ * is outside the list's view; nothing when it is all in view. The list only:
+ * the page and the panes around it never move.
  */
-function revealInList(list: HTMLElement, row: HTMLElement): void {
+function revealCurrentRow(list: HTMLElement | null): void {
+  const row = list?.querySelector<HTMLElement>('[aria-current="true"]');
+  if (!list || !row) return;
   const box = list.getBoundingClientRect();
   const edge = row.getBoundingClientRect();
   if (edge.top >= box.top && edge.bottom <= box.bottom) return;
@@ -671,22 +673,23 @@ export function OpenRequestsSheetChip(props: {
   readonly entries: ReadonlyArray<OpenRequestEntry>;
 }): ReactNode {
   const { entries } = props;
-  const [open, setOpen] = useState(false);
+  const open = useRequestsSheetOpen();
   const slot = use(OpenRequestsShownContext);
-  const openNow = useRef(false);
-  useEffect(() => {
-    openNow.current = open;
-  }, [open]);
+  const setOpen = (next: boolean): void => {
+    if (slot !== null) slot.store.setState({ sheetOpen: next });
+  };
   useEffect(() => {
     if (slot === null) return undefined;
     const chatKey = chatDockKey(slot.epicId, slot.chatId);
     return () => {
-      if (openNow.current) {
-        useChatDockOpenStore.getState().setRequestsList(chatKey, true);
-      }
+      if (!slot.store.getState().sheetOpen) return;
+      slot.store.setState({ sheetOpen: false });
+      useChatDockOpenStore.getState().setRequestsList(chatKey, true);
     };
   }, [slot]);
-  const focusComposerOnClose = useRef(false);
+  const markRef = useRef<HTMLSpanElement | null>(null);
+  // What takes focus once the sheet has closed, in place of the chip.
+  const focusOnClose = useRef<"composer" | "card" | null>(null);
   const replyAction = useOpenRequestReply();
   const land = useLandOnRequest();
   const place = useOpenRequestPlace();
@@ -700,48 +703,61 @@ export function OpenRequestsSheetChip(props: {
   const kinds = kindsText(entries);
   return (
     <Drawer direction="bottom" open={open} onOpenChange={setOpen}>
-      <TooltipsOnVisibleFocusContext value>
-        <ChatDockCompactChip
-          caption={null}
-          variant="pill"
-          tone="attention"
-          icon={<NeedsYouDot />}
-          text={
-            stepped === null
-              ? `${entries.length}`
-              : stepped.replace(" of ", "/")
-          }
-          working={false}
-          lineDeltas={null}
-          awake={false}
-          label={openRequestsLabel(entries, stepped)}
-          tooltipLines={{ name: "Needs you", detail: kinds }}
-          pulseToken={null}
-          expanded={open}
-          controls={null}
-          more={0}
-          testId="open-requests-chip"
-          onClick={() => {
-            stayAfterAnswer(slot);
-            setOpen(true);
-          }}
-        />
-      </TooltipsOnVisibleFocusContext>
+      <span ref={markRef} className="contents">
+        <TooltipsOnVisibleFocusContext value>
+          <ChatDockCompactChip
+            caption={null}
+            variant="pill"
+            tone="attention"
+            icon={<NeedsYouDot />}
+            text={
+              stepped === null
+                ? `${entries.length}`
+                : stepped.replace(" of ", "/")
+            }
+            working={false}
+            lineDeltas={null}
+            awake={false}
+            label={openRequestsLabel(entries, stepped)}
+            tooltipLines={{ name: "Needs you", detail: kinds }}
+            pulseToken={null}
+            expanded={open}
+            controls={null}
+            more={0}
+            testId="open-requests-chip"
+            onClick={() => {
+              setOpen(true);
+            }}
+          />
+        </TooltipsOnVisibleFocusContext>
+      </span>
       <DrawerContent
         data-testid="open-requests-sheet"
         data-theme={themePreset}
         className={cn(resolvedTheme === "dark" && "dark")}
         onCloseAutoFocus={(event) => {
-          if (!focusComposerOnClose.current || replyAction === null) return;
-          focusComposerOnClose.current = false;
-          event.preventDefault();
-          focusIntroComposer(replyAction.chatId);
+          const target = focusOnClose.current;
+          focusOnClose.current = null;
+          if (target === "composer" && replyAction !== null) {
+            event.preventDefault();
+            focusIntroComposer(replyAction.chatId);
+          }
+          const pane =
+            markRef.current?.closest<HTMLElement>("[data-chat-pane]") ?? null;
+          if (target === "card" && slot !== null && pane !== null) {
+            event.preventDefault();
+            focusCurrentCard(slot, pane);
+          }
         }}
       >
         <DrawerHeader>
           <DrawerTitle>Open requests</DrawerTitle>
         </DrawerHeader>
-        <div className="flex max-h-[50svh] flex-col gap-1 overflow-y-auto overscroll-contain px-4 pb-safe-bottom-gutter">
+        <div
+          // Opened while stepping, it opens at the current row.
+          ref={revealCurrentRow}
+          className="flex max-h-[50svh] flex-col gap-1 overflow-y-auto overscroll-contain px-4 pb-safe-bottom-gutter"
+        >
           <OpenRequestRows
             entries={entries}
             workspaceRoots={mentionRootsFromWorktreeBinding(worktreeBinding)}
@@ -751,12 +767,12 @@ export function OpenRequestsSheetChip(props: {
                 ? null
                 : (request) => {
                     replyAction.reply(request);
-                    focusComposerOnClose.current = true;
+                    focusOnClose.current = "composer";
                     setOpen(false);
                   }
             }
-            onSelect={(entry) => {
-              setOpen(false);
+            onSelect={(entry, byKeyboard) => {
+              if (byKeyboard) focusOnClose.current = "card";
               land(entries, entries.indexOf(entry));
             }}
           />

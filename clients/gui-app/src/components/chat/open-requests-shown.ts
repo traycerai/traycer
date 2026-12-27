@@ -14,14 +14,15 @@ export interface OpenRequestsShown {
 
 /**
  * The request the person went to. It is kept by the request, so another one
- * settling never moves the place, and with where it stood, so that once it
- * settles itself the next step goes on from there.
+ * settling never moves the place, and with the requests it stood among, so
+ * that once it settles itself the next step goes on from there.
  */
 export interface OpenRequestPlace {
   readonly entry: OpenRequestEntry;
-  /** Where it stands, or stood as it settled, and among how many. */
+  /** The open requests, or those that were as it settled, and where it stands
+   *  among them. */
+  readonly among: ReadonlyArray<OpenRequestEntry>;
   readonly at: number;
-  readonly of: number;
   /** Counts the landings up, so going to the same request again shows. */
   readonly landing: number;
   /**
@@ -32,6 +33,18 @@ export interface OpenRequestPlace {
    *   the place.
    */
   readonly phase: "open" | "answered" | "past";
+  /** The person's own answer to it, from the moment they send it. */
+  readonly answer: OwnAnswer | null;
+  /** The person has moved the conversation themselves since landing here. */
+  readonly scrolled: boolean;
+}
+
+interface OwnAnswer {
+  /** The requests that followed as it was sent, in order: the chat goes on to
+   *  the first still open, never to one that opened later. */
+  readonly next: ReadonlyArray<OpenRequestEntry>;
+  /** The person has turned to something else since, so the chat stays. */
+  readonly stay: boolean;
 }
 
 interface ShownState {
@@ -39,6 +52,8 @@ interface ShownState {
   readonly place: OpenRequestPlace | null;
   /** The child's request whose card stood above the message box last. */
   readonly stoodRequestId: string | null;
+  /** Whether the phone's sheet lists the requests (`OpenRequestsSheetChip`). */
+  readonly sheetOpen: boolean;
 }
 
 /**
@@ -62,6 +77,7 @@ const nothingShown = (): ShownState => ({
   shown: null,
   place: null,
   stoodRequestId: null,
+  sheetOpen: false,
 });
 const NOTHING_SHOWN = createStore<ShownState>(nothingShown);
 
@@ -99,6 +115,15 @@ export function useOpenRequestPlace(): OpenRequestPlace | null {
   );
 }
 
+/** Whether the phone's sheet lists the open requests. */
+export function useRequestsSheetOpen(): boolean {
+  const slot = useContext(OpenRequestsShownContext);
+  return useStore(
+    slot === null ? NOTHING_SHOWN : slot.store,
+    (state) => state.sheetOpen,
+  );
+}
+
 /** Whether `blockId` draws the current request. */
 export function useIsCurrentRequest(blockId: string): boolean {
   const slot = useContext(OpenRequestsShownContext);
@@ -132,9 +157,9 @@ export function isConversationAtRequest(
  */
 export function placeWords(place: OpenRequestPlace | null): string | null {
   const current = currentPlace(place);
-  return current === null || current.of === 1
+  return current === null || current.among.length === 1
     ? null
-    : `${current.at + 1} of ${current.of}`;
+    : `${current.at + 1} of ${current.among.length}`;
 }
 
 /** Makes no request the current one: the line counts them all again. */
@@ -142,14 +167,31 @@ export function leaveRequests(slot: OpenRequestsShownSlot | null): void {
   if (slot !== null) slot.store.setState({ place: null });
 }
 
-/** Keeps the chat where it is after an answer: it no longer goes on by itself. */
-export function stayAfterAnswer(slot: OpenRequestsShownSlot | null): void {
-  if (slot === null) return;
+/** Changes what is kept about the current place, where there is one. */
+export function updatePlace(
+  slot: OpenRequestsShownSlot,
+  change: (place: OpenRequestPlace) => Partial<OpenRequestPlace>,
+): void {
   slot.store.setState((state) =>
-    state.place?.phase === "answered"
-      ? { place: { ...state.place, phase: "past" } }
-      : state,
+    state.place === null
+      ? state
+      : { place: { ...state.place, ...change(state.place) } },
   );
+}
+
+/** The person turned to something else after their answer: the chat stays. */
+export function stayAfterAnswer(slot: OpenRequestsShownSlot): void {
+  const answer = slot.store.getState().place?.answer ?? null;
+  if (answer === null || answer.stay) return;
+  updatePlace(slot, () => ({ answer: { ...answer, stay: true } }));
+}
+
+/** The person moved the conversation themselves: a wheel, a touch, a scroll
+ *  key or the scrollbar, never the app's own scroll. */
+export function noteReaderMoved(slot: OpenRequestsShownSlot): void {
+  stayAfterAnswer(slot);
+  if (slot.store.getState().place?.scrolled === false)
+    updatePlace(slot, () => ({ scrolled: true }));
 }
 
 /** Where `place` stands among `entries`, or -1 while its request is not open. */
@@ -157,9 +199,20 @@ export function placeIndex(
   entries: ReadonlyArray<OpenRequestEntry>,
   place: OpenRequestPlace | null,
 ): number {
-  if (place === null) return -1;
-  const { id } = place.entry.request;
-  return entries.findIndex((entry) => entry.request.id === id);
+  return place === null ? -1 : firstOpen(entries, [place.entry]);
+}
+
+/** Where the first of `wanted` that is still open stands among `entries`, or
+ *  -1 when none is. */
+export function firstOpen(
+  entries: ReadonlyArray<OpenRequestEntry>,
+  wanted: ReadonlyArray<OpenRequestEntry>,
+): number {
+  for (const { request } of wanted) {
+    const at = entries.findIndex((entry) => entry.request.id === request.id);
+    if (at !== -1) return at;
+  }
+  return -1;
 }
 
 /**
@@ -202,7 +255,8 @@ export function useStandingChild(): ChildChatRequest | null {
 /**
  * The index one step from `place`, going round at the ends. Unstepped, Next
  * is the first request and Previous the last. After the current one settled,
- * Next is the one that followed it and Previous the one before it.
+ * Next is the first still open of those that followed it, and Previous the
+ * last of those before it.
  */
 export function steppedIndex(
   entries: ReadonlyArray<OpenRequestEntry>,
@@ -213,6 +267,11 @@ export function steppedIndex(
   if (place === null) return delta === 1 ? 0 : count - 1;
   const at = placeIndex(entries, place);
   if (at !== -1) return (at + delta + count) % count;
-  const after = Math.min(place.at, count);
-  return (delta === 1 ? after : after - 1 + count) % count;
+  if (delta === 1)
+    return Math.max(firstOpen(entries, place.among.slice(place.at + 1)), 0);
+  const before = firstOpen(
+    entries,
+    place.among.slice(0, place.at).toReversed(),
+  );
+  return before === -1 ? count - 1 : before;
 }

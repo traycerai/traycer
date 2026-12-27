@@ -9,12 +9,17 @@ import {
 import { useChatAttachmentScope } from "@/components/chat/chat-attachment-scope-context";
 import { queryMountedChatBlock } from "@/components/chat/chat-find-highlighter";
 import {
+  currentPlace,
+  firstOpen,
   leaveRequests,
   OpenRequestsShownContext,
   placeIndex,
   stayAfterAnswer,
+  updatePlace,
   useOpenRequestPlace,
+  useRequestsSheetOpen,
   type OpenRequestPlace,
+  type OpenRequestsShownSlot,
 } from "@/components/chat/open-requests-shown";
 import type { OpenRequestEntry } from "@/components/chat/open-requests-text";
 import { useRequestJump } from "@/components/chat/use-open-chat-requests";
@@ -25,7 +30,11 @@ import {
   chatDockKey,
   useChatDockOpenStore,
 } from "@/stores/chats/chat-dock-open-store";
-import { existingRequestActionId } from "@/stores/chats/chat-session-store";
+import {
+  existingRequestActionId,
+  isRequestAnswerAccepted,
+  type ChatSessionStoreHandle,
+} from "@/stores/chats/chat-session-store";
 
 /** How long the answered card stays before the chat goes on to the next. */
 const ANSWER_SHOWN_MS = 1_200;
@@ -37,12 +46,11 @@ const SCROLL_RESTS_MS = 200;
 const CARD_DRAWN_WAIT_MS = 2_000;
 
 /**
- * Takes the person to an open request: any list open above the message box
- * closes, so nothing covers what they land on, and the request becomes the
- * current one. Our own is scrolled to in the transcript; a child's card opens
- * above the message box (`ChildRequestSlot`), since it has no place here.
+ * Takes the chat to an open request, which becomes the current one. Our own is
+ * scrolled to in the transcript; a child's card opens above the message box
+ * (`ChildRequestSlot`), since it has no place here.
  */
-export function useLandOnRequest(): (
+function useGoToRequest(): (
   entries: ReadonlyArray<OpenRequestEntry>,
   at: number,
 ) => void {
@@ -51,35 +59,74 @@ export function useLandOnRequest(): (
   return (entries, at) => {
     if (slot === null) return;
     const entry = entries[at];
-    slot.store.setState((state) => ({
+    slot.store.setState(({ place }) => ({
       place: {
         entry,
+        among: entries,
         at,
-        of: entries.length,
-        landing: state.place === null ? 1 : state.place.landing + 1,
+        landing: place === null ? 1 : place.landing + 1,
         phase: "open",
+        answer: null,
+        scrolled: false,
       },
     }));
-    useChatDockOpenStore
-      .getState()
-      .closeList(chatDockKey(slot.epicId, slot.chatId));
     if (entry.child === null) jumpToBlock(entry.request.blockId);
   };
 }
 
 /**
- * Puts the keyboard's focus on a request's card in the chat's `pane`, once it
- * is there: a request far up may still be on its way in.
+ * Takes the person to the open request they picked. Any list open closes, so
+ * nothing covers what they land on.
  */
-export function focusRequestCard(
+export function useLandOnRequest(): (
+  entries: ReadonlyArray<OpenRequestEntry>,
+  at: number,
+) => void {
+  const slot = useContext(OpenRequestsShownContext);
+  const goTo = useGoToRequest();
+  return (entries, at) => {
+    if (slot === null) return;
+    slot.store.setState({ sheetOpen: false });
+    useChatDockOpenStore
+      .getState()
+      .closeList(chatDockKey(slot.epicId, slot.chatId));
+    goTo(entries, at);
+  };
+}
+
+/** Whether a list stands over the conversation: one of the dock's, or the
+ *  phone's sheet of open requests. */
+function isListOpen(slot: OpenRequestsShownSlot): boolean {
+  return (
+    slot.store.getState().sheetOpen ||
+    useChatDockOpenStore
+      .getState()
+      .openByChat.has(chatDockKey(slot.epicId, slot.chatId))
+  );
+}
+
+/**
+ * Puts the keyboard's focus on the current request's card in the chat's
+ * `pane`, once it is there: a request far up may still be on its way in. It
+ * gives up when the person has put focus elsewhere, opened a list, or gone on
+ * to or away from a request by then.
+ */
+export function focusCurrentCard(
+  slot: OpenRequestsShownSlot,
   pane: HTMLElement,
-  entry: OpenRequestEntry,
 ): void {
+  const placeNow = (): OpenRequestPlace | null =>
+    currentPlace(slot.store.getState().place);
+  const landing = placeNow()?.landing;
+  const focused = document.activeElement;
   const giveUpAt = performance.now() + CARD_DRAWN_WAIT_MS;
   const focus = (): void => {
+    const place = placeNow();
+    if (place === null || place.landing !== landing) return;
+    if (document.activeElement !== focused || isListOpen(slot)) return;
     const card = queryMountedChatBlock(
       pane,
-      entry.request.blockId,
+      place.entry.request.blockId,
     )?.querySelector<HTMLElement>("[data-request-card]");
     if (card) {
       card.tabIndex = -1;
@@ -135,17 +182,37 @@ function isPersonTyping(): boolean {
 }
 
 /**
+ * The request the chat goes on to by itself as an answer's moment ends, or -1
+ * to stay. Nothing else decides it, and it is asked only then: the host took
+ * this window's own answer, the person has done nothing else since they sent
+ * it, no list is open, no field has focus, and a request that followed the
+ * answered one is open.
+ */
+function nextByItself(
+  slot: OpenRequestsShownSlot,
+  session: ChatSessionStoreHandle | null,
+  entries: ReadonlyArray<OpenRequestEntry>,
+): number {
+  const { place } = slot.store.getState();
+  if (session === null || place === null) return -1;
+  const { answer } = place;
+  if (answer === null || answer.stay) return -1;
+  const requestId = place.entry.request.id;
+  if (!isRequestAnswerAccepted(session.store.getState(), requestId)) return -1;
+  if (isListOpen(slot) || isPersonTyping()) return -1;
+  return firstOpen(entries, answer.next);
+}
+
+/**
  * Keeps the place in the open requests while the person goes through them.
  *
  * Answering the current one here takes the chat on to the next by itself,
- * after a moment that shows the answer landed. It stays where it is when
- * somebody else settled the request, and when the person has turned to
- * something else in that moment: a list opened, a text field, the chat
- * scrolled. After the last one nothing is current.
+ * after a moment that shows the answer landed (`goOn`). After the last one
+ * nothing is current.
  *
  * Nor is anything once the person scrolls the current one out of view, or on
- * a phone taps in the chat beside it. Escape on the arrows and a sent message
- * end it too, where they are pressed and sent.
+ * a phone taps in the chat beside it. Escape on the arrows, the way to the
+ * newest message and a sent message end it too, where they are pressed.
  *
  * `mark` is any element this draws in the chat's pane.
  */
@@ -156,162 +223,176 @@ export function useRequestPlaceUpkeep(
   const slot = useContext(OpenRequestsShownContext);
   const place = useOpenRequestPlace();
   const phone = useIsMobileViewport();
-  const land = useLandOnRequest();
-  const answeredHere = useAnsweredHere(place);
-  const listOpen = useChatDockOpenStore(
+  const goTo = useGoToRequest();
+  const session = usePlaceSession(place);
+  const sheetOpen = useRequestsSheetOpen();
+  const dockListOpen = useChatDockOpenStore(
     (state) =>
       slot !== null &&
       state.openByChat.has(chatDockKey(slot.epicId, slot.chatId)),
   );
-  const at = placeIndex(entries, place);
+  const listOpen = sheetOpen || dockListOpen;
   const count = entries.length;
+  const requestId = place === null ? null : place.entry.request.id;
   const phase = place === null ? null : place.phase;
-  const landing = place === null ? 0 : place.landing;
-  const leave = (): void => leaveRequests(slot);
-  const moveTo = (next: Partial<OpenRequestPlace>): void => {
+  const current = currentPlace(place) !== null;
+  const scrolled = place !== null && place.scrolled;
+
+  /** Nothing is current any more: a settled one still tells the next step
+   *  where to go on from, unless it was the last. */
+  const end = (): void => {
     if (slot === null || place === null) return;
-    slot.store.setState({ place: { ...place, ...next } });
+    const after = place.among.slice(place.at + 1);
+    if (placeIndex(entries, place) !== -1 || firstOpen(entries, after) === -1) {
+      leaveRequests(slot);
+    } else {
+      updatePlace(slot, () => ({ phase: "past", answer: null }));
+    }
   };
 
   // Layout, not passive: the line never shows a place that is out of date.
   const lastCount = useRef(count);
   const follow = useEffectEvent((opened: boolean): void => {
-    if (place === null) return;
+    if (slot === null || place === null) return;
+    const at = placeIndex(entries, place);
     if (at !== -1) {
-      const entry = entries[at];
-      const same =
-        place.entry === entry && place.at === at && place.of === count;
-      if (!same || place.phase !== "open") {
-        moveTo({ entry, at, of: count, phase: "open" });
+      if (place.among !== entries || place.phase !== "open") {
+        updatePlace(slot, () => ({
+          entry: entries[at],
+          among: entries,
+          at,
+          phase: "open",
+        }));
       }
-      return;
+    } else if (place.phase === "open") {
+      if (place.answer === null) end();
+      else updatePlace(slot, () => ({ phase: "answered" }));
+    } else if (place.phase === "past" && (opened || count === 0)) {
+      // One that opens later is not what followed the settled one.
+      leaveRequests(slot);
     }
-    if (place.phase === "open") {
-      if (answeredHere()) moveTo({ phase: "answered" });
-      else if (place.at >= count) leave();
-      else moveTo({ phase: "past" });
-      return;
-    }
-    // One that opens later is not what followed the settled one.
-    if (place.phase === "past" && (opened || count === 0)) leave();
   });
   useLayoutEffect(() => {
     const opened = count > lastCount.current;
     lastCount.current = count;
     follow(opened);
-  }, [place, entries, at, count]);
+  }, [place, entries, count]);
 
-  // Whether the keyboard gave the last input in the pane.
+  // The answer counts from the moment it is sent, not from when it settles.
+  useLayoutEffect(() => {
+    if (slot === null || session === null || requestId === null)
+      return undefined;
+    return session.store.subscribe((state, before) => {
+      const sent = existingRequestActionId(state, requestId) !== null;
+      if (sent === (existingRequestActionId(before, requestId) !== null))
+        return;
+      updatePlace(slot, ({ among, at }) => ({
+        answer: sent ? { next: among.slice(at + 1), stay: false } : null,
+      }));
+    });
+  }, [slot, session, requestId]);
+
+  // Whether the keyboard gave the person's last input.
   const byKeyboard = useRef(false);
   const goOn = useEffectEvent((): void => {
-    if (place === null) return;
-    if (place.at >= count) {
-      leave();
+    if (slot === null) return;
+    const next = nextByItself(slot, session, entries);
+    if (next === -1) {
+      end();
       return;
     }
-    if (isPersonTyping() || !answeredHere()) {
-      moveTo({ phase: "past" });
-      return;
-    }
-    const next = entries[place.at];
-    land(entries, place.at);
+    goTo(entries, next);
     // The answered card took its pressed button with it, and focus.
     const pane = paneOf(mark.current);
     const lost = document.activeElement === document.body;
-    if (byKeyboard.current && lost && pane !== null) {
-      focusRequestCard(pane, next);
-    }
+    if (byKeyboard.current && lost && pane !== null)
+      focusCurrentCard(slot, pane);
   });
   useEffect(() => {
     if (phase !== "answered") return undefined;
-    if (listOpen) {
-      stayAfterAnswer(slot);
-      return undefined;
-    }
     const timer = window.setTimeout(() => goOn(), ANSWER_SHOWN_MS);
     return () => {
       window.clearTimeout(timer);
     };
-  }, [slot, phase, listOpen]);
+  }, [phase]);
 
-  const scrolled = useEffectEvent((pane: HTMLElement): void => {
-    if (place === null) return;
-    if (place.phase === "answered") stayAfterAnswer(slot);
-    // A child's card is not in the conversation, so no scroll moves it.
-    else if (place.entry.child === null && !isRequestInView(pane, place.entry))
-      leave();
-  });
-  const tapped = useEffectEvent((pane: HTMLElement, on: Element): void => {
-    // A tap beside an open list is that list's, which it closes.
-    if (!phone || listOpen || place === null) return;
-    if (
-      queryMountedChatBlock(pane, place.entry.request.blockId)?.contains(on) !==
-      true
-    )
-      leave();
-  });
-  useEffect(() => {
-    const pane = paneOf(mark.current);
-    if (pane === null || phase === null || phase === "past") return undefined;
-    // The chat also scrolls by itself, as an answer streams in: only a scroll
-    // after the person's own input in the conversation is theirs.
-    let acted = false;
-    let rest: number | undefined;
-    const conversationTarget = (event: Event): Element | null =>
-      event.target instanceof Element &&
-      event.target.closest(LOWER_SURFACES) === null
-        ? event.target
-        : null;
+  // Whatever the person does after they sent their answer keeps the chat
+  // here, wherever in the window they do it.
+  useLayoutEffect(() => {
+    if (slot !== null && listOpen) stayAfterAnswer(slot);
+  }, [slot, listOpen]);
+  useLayoutEffect(() => {
+    if (slot === null || !current) return undefined;
     const onInput = (event: Event): void => {
+      // The key that sent the answer may still be down.
+      if (event instanceof KeyboardEvent && event.repeat) return;
       byKeyboard.current = event.type === "keydown";
-      if (conversationTarget(event) !== null) acted = true;
-    };
-    const onScroll = (): void => {
-      if (!acted) return;
-      scrolled(pane);
-      // Rows that come in are measured after the scroll, which moves the card
-      // once more without another one.
-      window.clearTimeout(rest);
-      rest = window.setTimeout(() => scrolled(pane), SCROLL_RESTS_MS);
-    };
-    const onClick = (event: MouseEvent): void => {
-      const on = conversationTarget(event);
-      if (on !== null) tapped(pane, on);
+      stayAfterAnswer(slot);
     };
     const inputs = ["wheel", "pointerdown", "keydown"];
     const listening = { capture: true, passive: true };
-    for (const type of inputs) pane.addEventListener(type, onInput, listening);
+    for (const type of inputs)
+      window.addEventListener(type, onInput, listening);
+    return () => {
+      for (const type of inputs)
+        window.removeEventListener(type, onInput, listening);
+    };
+  }, [slot, current]);
+
+  const leaveOutOfView = useEffectEvent((pane: HTMLElement): void => {
+    // A child's card is not in the conversation, so no scroll moves it.
+    if (place === null || place.entry.child !== null) return;
+    if (!isRequestInView(pane, place.entry)) end();
+  });
+  useEffect(() => {
+    const pane = paneOf(mark.current);
+    if (pane === null || !current || !scrolled) return undefined;
+    let rest: number | undefined;
+    const onScroll = (): void => {
+      leaveOutOfView(pane);
+      // Rows that come in are measured after the scroll, which moves the card
+      // once more without another one.
+      window.clearTimeout(rest);
+      rest = window.setTimeout(() => leaveOutOfView(pane), SCROLL_RESTS_MS);
+    };
+    onScroll();
+    const listening = { capture: true, passive: true };
     pane.addEventListener("scroll", onScroll, listening);
-    pane.addEventListener("click", onClick);
     return () => {
       window.clearTimeout(rest);
-      for (const type of inputs) {
-        pane.removeEventListener(type, onInput, listening);
-      }
       pane.removeEventListener("scroll", onScroll, listening);
+    };
+  }, [mark, current, scrolled]);
+
+  const tapped = useEffectEvent((pane: HTMLElement, on: Element): void => {
+    // A tap beside an open list is that list's, which it closes.
+    if (!phone || listOpen || place === null) return;
+    if (on.closest(LOWER_SURFACES) !== null) return;
+    const card = queryMountedChatBlock(pane, place.entry.request.blockId);
+    if (card?.contains(on) !== true) end();
+  });
+  useEffect(() => {
+    const pane = paneOf(mark.current);
+    if (pane === null || !current) return undefined;
+    const onClick = (event: MouseEvent): void => {
+      if (event.target instanceof Element) tapped(pane, event.target);
+    };
+    pane.addEventListener("click", onClick);
+    return () => {
       pane.removeEventListener("click", onClick);
     };
-  }, [mark, phase, landing]);
+  }, [mark, current]);
 }
 
-/**
- * Reads whether this window sent the answer that settled the request at
- * `place`. One the computer turned down, as when somebody else was first, is
- * not among the session's answers.
- */
-function useAnsweredHere(place: OpenRequestPlace | null): () => boolean {
+/** The session the request at `place` is answered in, a child's its own. */
+function usePlaceSession(
+  place: OpenRequestPlace | null,
+): ChatSessionStoreHandle | null {
   const scope = useChatAttachmentScope();
   const child = place === null ? null : place.entry.child;
-  const session = useExistingChatSessionHandle(
+  return useExistingChatSessionHandle(
     scope?.epicId ?? "",
     (child === null ? scope?.chatId : child.chat.id) ?? "",
     (child === null ? scope?.hostId : child.chat.hostId) ?? null,
   );
-  return () =>
-    place !== null &&
-    session !== null &&
-    existingRequestActionId(
-      session.store.getState(),
-      place.entry.request.id,
-    ) !== null;
 }

@@ -22669,6 +22669,20 @@ export function existingRequestActionId(
   return action?.clientActionId ?? null;
 }
 
+/** Whether the host took this window's own answer or decision to `requestId`:
+ *  one still in flight may lose to somebody else's. */
+export function isRequestAnswerAccepted(
+  state: Pick<ChatSessionState, "acceptedActions">,
+  requestId: string,
+): boolean {
+  return (
+    existingRequestActionId(
+      { pendingActions: {}, acceptedActions: state.acceptedActions },
+      requestId,
+    ) !== null
+  );
+}
+
 /** The client action id of an interrupt for `requestId` still in flight. */
 export function pendingRequestInterruptId(
   state: Pick<ChatSessionState, "pendingActions">,
