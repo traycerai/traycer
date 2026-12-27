@@ -87,6 +87,9 @@ class JiraClient implements BotConnectorSettingsClient {
   /** Those on the shared connection's triggers; null fails that read. */
   onShared: readonly ConnectorUsageBot[] | null = null;
 
+  /** The shared connection's bots that its read only counts. */
+  onSharedUnnamed: number | undefined = undefined;
+
   jiraUsage: Pick<ConnectorUsageResponse, "jiraDisconnectTriggers"> | null =
     null;
 
@@ -140,7 +143,12 @@ class JiraClient implements BotConnectorSettingsClient {
         kind: "ok",
         answer: {
           op: "usage.list",
-          usage: sharedUsage(request.environmentId, this.onShared),
+          usage: {
+            ...sharedUsage(request.environmentId, this.onShared),
+            ...(this.onSharedUnnamed !== undefined && {
+              unnamedBots: { jira: this.onSharedUnnamed },
+            }),
+          },
         },
       });
     const answer =
@@ -252,6 +260,8 @@ export async function mountAtlassian(options: {
   readonly usageAfter?: Promise<void> | undefined;
   /** The shared Jira connection's bots, before the first usage read. */
   readonly sharedBots?: readonly ConnectorUsageBot[];
+  /** How many more bots that read counts without naming them. */
+  readonly sharedUnnamed?: number;
 }): Promise<{
   readonly harness: TeamPageHarness;
   readonly client: JiraClient;
@@ -294,6 +304,7 @@ export async function mountAtlassian(options: {
   const client = new JiraClient(options.world, options.usageAfter);
   client.botsFail = options.botsFail ?? false;
   client.onShared = options.sharedBots ?? null;
+  client.onSharedUnnamed = options.sharedUnnamed;
   const source: ConfigurationSource = poolSource(options.role);
   render(
     <BotConnectorSettingsClientContext value={client}>
