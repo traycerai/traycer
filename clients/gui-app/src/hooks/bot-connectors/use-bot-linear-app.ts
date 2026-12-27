@@ -50,6 +50,7 @@ import {
   isBotConnectorRead,
 } from "@/lib/query-keys";
 import { RunnerHostContext } from "@/providers/runner-host-context";
+import type { ServiceNames } from "./use-bot-service-name";
 import { useRecentBotRename } from "@/stores/task-bots/bot-rename-store";
 
 function linearClient(viewer: BotConnectorViewer) {
@@ -124,6 +125,7 @@ export interface BotLinearApp {
   readonly busy: boolean;
   readonly pending: (action: Action) => boolean;
   readonly copied: boolean;
+  readonly canRename: boolean;
   readonly allowed: (action: Action) => boolean;
   readonly press: (action: Action) => void;
 }
@@ -131,7 +133,9 @@ export interface BotLinearApp {
 export function botLinearAppQueryOptions(
   viewer: BotConnectorViewer,
   bot: Key,
-  watch: false | { readonly renamedTo: string | undefined },
+  watch:
+    | false
+    | { readonly renamedTo: string | undefined; readonly client: QueryClient },
 ) {
   return queryOptions<Row>({
     queryKey: botConnectorQueryKeys.linearApp(viewer, bot),
@@ -155,11 +159,22 @@ export function botLinearAppQueryOptions(
       if (state.status !== "pending" || state.errorUpdateCount === 0)
         errorsBeforeOutage.set(entry, state.errorUpdateCount);
       if (!watch || state.error) return false;
-      return watch.renamedTo !== undefined &&
-        state.data?.state === "connected" &&
-        state.data.name !== watch.renamedTo
-        ? 1_000
-        : interval(state.data);
+      const row = state.data;
+      if (
+        watch.renamedTo === undefined ||
+        row?.state !== "connected" ||
+        row.name === watch.renamedTo
+      )
+        return interval(row);
+      // A pinned Linear name will not converge on the new bot title.
+      const names =
+        row.ref &&
+        watch.client.getQueryData<ServiceNames | null>(
+          botConnectorQueryKeys.serviceName(viewer, bot, "linear", [
+            row.ref.installKey,
+          ]),
+        );
+      return names?.[0].followsDisplayName === false ? interval(row) : 1_000;
     },
     queryFn: async ({ signal, client }) => {
       const { linearApp } = await linearClient(viewer).getLinearApp(bot);
@@ -179,6 +194,7 @@ export function useBotLinearApp(bot: Key, canEdit: boolean): BotLinearApp {
   const mutationKey = botConnectorMutationKeys.writeLinearApp(viewer, bot);
   const options = botLinearAppQueryOptions(viewer, bot, {
     renamedTo: renamed?.title,
+    client,
   });
   const { queryKey } = options;
   const query = useQuery(options);
@@ -201,14 +217,15 @@ export function useBotLinearApp(bot: Key, canEdit: boolean): BotLinearApp {
     currentKey.current === mutationKey[1] &&
     liveSignIn(viewer.client, viewer.signIn) !== null;
   const { data, isSuccess } = query;
-  const allowed = (action: Action): boolean =>
+  const eligible = (action: Action): boolean =>
     canEdit &&
     isSuccess &&
-    query.failureCount === 0 &&
     data.state !== "unavailable" &&
     data.actions.includes(action) &&
     (action === "connect" || data.ref !== null) &&
     (data.state !== "naming" || action === "disconnect");
+  const allowed = (action: Action) =>
+    query.failureCount === 0 && eligible(action);
   const read = () => client.getQueryState<Row>(queryKey);
   async function reconcile(before: QueryState<Row>, row: Row) {
     // Query state changes even if structural sharing kept the same row.
@@ -311,7 +328,15 @@ export function useBotLinearApp(bot: Key, canEdit: boolean): BotLinearApp {
         else if (current()) toast.error(pressFailure(action));
       });
   };
-  return { query, busy, pending, copied, allowed, press };
+  return {
+    query,
+    busy,
+    pending,
+    copied,
+    canRename: eligible("disconnect"),
+    allowed,
+    press,
+  };
 }
 
 function pressFailure(action: Action): string {
