@@ -6,7 +6,7 @@ import {
   type Page,
 } from "@playwright/test";
 
-import { fixture, nextFrames } from "./support/fixtures.ts";
+import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
 
 const BOT_ID = "bot-row-idle";
 
@@ -125,23 +125,16 @@ async function openSlackSubmenu(dialog: Locator, page: Page): Promise<Locator> {
   return submenu;
 }
 
-async function expectAnchoredGap(
+async function expectInsideEditor(
   editor: Locator,
   submenu: Locator,
-  side: "right" | "left",
 ): Promise<void> {
-  const gap = async (): Promise<number> => {
-    const [editorBox, submenuBox] = await Promise.all([
-      editor.boundingBox(),
-      submenu.boundingBox(),
-    ]);
-    if (editorBox === null || submenuBox === null) return Number.NaN;
-    return side === "right"
-      ? submenuBox.x - (editorBox.x + editorBox.width)
-      : editorBox.x - (submenuBox.x + submenuBox.width);
-  };
-  await expect.poll(gap).toBeGreaterThanOrEqual(6);
-  await expect.poll(gap).toBeLessThanOrEqual(10);
+  await expect(submenu).toBeInViewport({ ratio: 1 });
+  const [bounds, panel] = await Promise.all([boxOf(editor), boxOf(submenu)]);
+  expect(panel.x).toBeGreaterThanOrEqual(bounds.x);
+  expect(panel.y).toBeGreaterThanOrEqual(bounds.y);
+  expect(panel.x + panel.width).toBeLessThanOrEqual(bounds.x + bounds.width);
+  expect(panel.y + panel.height).toBeLessThanOrEqual(bounds.y + bounds.height);
 }
 
 async function expectNoHorizontalOverflow(dialog: Locator): Promise<void> {
@@ -559,7 +552,7 @@ test.describe("desktop Slack channel submenu", () => {
     );
   });
 
-  test("opens outside the editor on the right, sends nested Starts on choices as they are made, and keeps the Profile draft", async ({
+  test("opens inside the editor, sends nested Starts on choices as they are made, and keeps the Profile draft", async ({
     page,
   }) => {
     await page.goto(
@@ -584,7 +577,7 @@ test.describe("desktop Slack channel submenu", () => {
     if (before === null) throw new Error("The editor has no layout box");
 
     const submenu = await openSlackSubmenu(editor, page);
-    await expectAnchoredGap(editor, submenu, "right");
+    await expectInsideEditor(editor, submenu);
     await expect
       .poll(async () => {
         const box = await submenu.boundingBox();
@@ -666,9 +659,7 @@ test.describe("desktop Slack channel submenu", () => {
     await editor.getByRole("button", { name: "Cancel", exact: true }).click();
   });
 
-  test("flips the submenu to the editor's left when the editor is shifted right", async ({
-    page,
-  }) => {
+  test("keeps the submenu inside an editor shifted right", async ({ page }) => {
     await page.goto(
       `${fixture("task-panel-bot-row")}?settings-dialog&settings-channels=slack`,
     );
@@ -686,7 +677,7 @@ test.describe("desktop Slack channel submenu", () => {
       if (element instanceof HTMLElement) element.style.left = "70%";
     });
     const submenu = await openSlackSubmenu(editor, page);
-    await expectAnchoredGap(editor, submenu, "left");
+    await expectInsideEditor(editor, submenu);
     await submenu.getByRole("button", { name: "Close Slack" }).click();
   });
 
@@ -773,10 +764,10 @@ test("waits without choosing a tab, then sticks to Profile after the held read t
 });
 
 test.describe("clamped and phone Slack channel submenu", () => {
-  test("clamps to the left viewport edge when neither side fits at 768 px", async ({
+  test("keeps the submenu inside the editor at 768 by 600", async ({
     page,
   }) => {
-    await page.setViewportSize({ width: 768, height: 900 });
+    await page.setViewportSize({ width: 768, height: 600 });
     await page.goto(
       `${fixture("task-panel-bot-row")}?settings-dialog&settings-channels=slack`,
     );
@@ -791,12 +782,7 @@ test.describe("clamped and phone Slack channel submenu", () => {
     });
     await editor.getByRole("tab", { name: "Channels" }).click();
     const submenu = await openSlackSubmenu(editor, page);
-    await expect
-      .poll(async () => (await submenu.boundingBox())?.x ?? Number.NaN)
-      .toBeGreaterThanOrEqual(10);
-    await expect
-      .poll(async () => (await submenu.boundingBox())?.x ?? Number.NaN)
-      .toBeLessThanOrEqual(14);
+    await expectInsideEditor(editor, submenu);
     await submenu.getByRole("button", { name: "Close Slack" }).click();
   });
 
@@ -822,6 +808,7 @@ test.describe("clamped and phone Slack channel submenu", () => {
     const service = page.getByRole("dialog", { name: "Slack" });
     await expect(service).toBeVisible();
     await expect(service).toHaveAttribute("data-slot", "sheet-content");
+    await expect(service).toBeInViewport({ ratio: 1 });
     await expect(service).not.toHaveAttribute("data-channel-submenu", "");
     await service.getByRole("button", { name: "Done" }).click();
     await expect(editor.getByRole("tab", { name: "Channels" })).toHaveAttribute(
