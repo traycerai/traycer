@@ -27,16 +27,29 @@ export function useChatComputerReturn(
     handle?.userId === ownerUserId
       ? chat.ownerHostId
       : null;
-  const computer = useHostDirectoryEntry(hostId);
   const previous = useExistingChatSessionHandle(epicId, chatId, hostId);
   const possible = useComputerReturnPossible(previous);
-  const lease = useHostLease(hostId);
+  const canReturn = useComputerLeaseAllowsReturn(hostId, "copy");
   return (
     possible &&
-    lease?.status !== "dead" &&
-    computer !== null &&
-    !isStartedHostEntry(computer) &&
+    canReturn &&
     previous?.servingHostId === hostId &&
     previous.userId === ownerUserId
+  );
+}
+
+/** A resting sandbox must keep its Start action, even with a retained lease. */
+export function useComputerLeaseAllowsReturn(
+  hostId: string | null,
+  view: "live" | "copy",
+): boolean {
+  const computer = useHostDirectoryEntry(hostId);
+  const lease = useHostLease(hostId);
+  return (
+    computer !== null &&
+    !isStartedHostEntry(computer) &&
+    // The copy can explain a missing lease during discovery. Only an actual
+    // lease can hold off the actions that replace a live editor.
+    (lease === null ? view === "copy" : lease.status !== "dead")
   );
 }
