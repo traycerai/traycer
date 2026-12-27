@@ -30,6 +30,8 @@ const THREAD = "task-panel-tabs-thread";
 const ARCHIVED_THREAD = "task-panel-tabs-archived-thread";
 const THREAD_ENTRIES = ["Rename", "Archive", "Share with task", "Delete"];
 const ARCHIVED_ENTRIES = ["Rename", "Unarchive", "Share with task", "Delete"];
+const LONG_THREAD_TITLE =
+  "Review thread with a title long enough to truncate in the delete confirmation";
 
 test.use({ locale: "en-US", timezoneId: "UTC" });
 
@@ -119,6 +121,55 @@ test.describe("desktop, 1280 wide", () => {
     });
     await expect(shareItem).toBeEnabled();
     await picture(page, testInfo, "thread-menu-context-1280");
+  });
+
+  test("Delete names the full thread and its kept worker while truncating the visible title", async ({
+    page,
+  }) => {
+    await openPanel(page, "&view=bots&longThreadTitle=1", false);
+
+    await threadRow(page, THREAD).click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Delete", exact: true }).click();
+
+    const dialog = page.getByRole("dialog");
+    const heading = dialog.getByRole("heading", {
+      name: `Delete thread "${LONG_THREAD_TITLE}"?`,
+    });
+    await expect(heading).toBeVisible();
+    const visibleTitle = heading.locator("span.truncate");
+    await expect(visibleTitle).toHaveText(LONG_THREAD_TITLE);
+    await expect
+      .poll(() =>
+        visibleTitle.evaluate((element) => {
+          const style = getComputedStyle(element);
+          return (
+            element.scrollWidth > element.clientWidth &&
+            style.textOverflow === "ellipsis" &&
+            style.whiteSpace === "nowrap"
+          );
+        }),
+      )
+      .toBe(true);
+
+    await expect(dialog).toContainText(
+      "This action cannot be undone. 1 worker will be kept and moved to the top level.",
+    );
+    await expect(
+      dialog.getByRole("button", { name: "Delete thread" }),
+    ).toBeVisible();
+    const deleteWorker = dialog.getByRole("checkbox", {
+      name: "Also delete 1 worker",
+    });
+    await expect(deleteWorker).toBeVisible();
+    await expect(deleteWorker).not.toBeChecked();
+    await deleteWorker.check();
+
+    await expect(dialog).toContainText(
+      "This will delete 1 thread and 1 worker. This action cannot be undone.",
+    );
+    await expect(
+      dialog.getByRole("button", { name: "Delete both" }),
+    ).toBeVisible();
   });
 
   test("the row's ... is drawn on hover and focus, and opens the same menu", async ({

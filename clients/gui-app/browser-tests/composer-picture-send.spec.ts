@@ -69,9 +69,9 @@ test("An existing chat keeps Enter until both pictures arrive and sends just onc
 
 // HTML pastes place the chip immediately, then rewrite its bytes in place.
 // A wide picture forces decoding even when the PNG itself is small.
-async function pastePreparingChip(page: Page) {
+async function pastePreparingChip(page: Page, stage: "decode" | "encode") {
   const editor = await existingChat(page);
-  await editor.evaluate(async (node) => {
+  await editor.evaluate(async (node, at) => {
     const canvas = document.createElement("canvas");
     canvas.width = 2200;
     canvas.height = 20;
@@ -88,12 +88,31 @@ async function pastePreparingChip(page: Page) {
       });
     });
     await new Promise<void>((started) => {
-      window.createImageBitmap = async (image: ImageBitmapSource) => {
-        window.createImageBitmap = decode;
-        started();
-        await barrier;
-        return decode(image, { imageOrientation: "from-image" });
-      };
+      if (at === "encode") {
+        // Forward to the original on the same canvas with encode.call(this, ...).
+        // oxlint-disable-next-line typescript/unbound-method
+        const encode = HTMLCanvasElement.prototype.toBlob;
+        HTMLCanvasElement.prototype.toBlob = function (
+          callback,
+          type,
+          quality,
+        ) {
+          if (this.width < 2) {
+            encode.call(this, callback, type, quality);
+            return;
+          }
+          HTMLCanvasElement.prototype.toBlob = encode;
+          started();
+          void barrier.then(() => encode.call(this, callback, type, quality));
+        };
+      } else {
+        window.createImageBitmap = async (image: ImageBitmapSource) => {
+          window.createImageBitmap = decode;
+          started();
+          await barrier;
+          return decode(image, { imageOrientation: "from-image" });
+        };
+      }
       node.dispatchEvent(
         new ClipboardEvent("paste", {
           clipboardData: data,
@@ -102,7 +121,7 @@ async function pastePreparingChip(page: Page) {
         }),
       );
     });
-  });
+  }, stage);
   await expect(page.getByTestId("composer-attachment-pending")).toBeVisible();
   return editor;
 }
@@ -113,7 +132,7 @@ for (const remove of [false, true]) {
       ? "Removing a preparing picture cancels Enter"
       : "Enter survives a pending picture's in-place rewrite",
     async ({ page }) => {
-      const editor = await pastePreparingChip(page);
+      const editor = await pastePreparingChip(page, "decode");
       const chip = page.getByRole("button", { name: /Remove Image#1/ });
       await expect(chip).toBeVisible();
       await page.keyboard.press("Enter");
@@ -151,3 +170,67 @@ test("A failed picture leaves the draft and reports the failure", async ({
     await page.evaluate(() => window.__followDriver?.lastMessageId()),
   ).toBeNull();
 });
+
+test("A fresh Enter sends after removing the still-decoding picture", async ({
+  page,
+}) => {
+  const editor = await pastePreparingChip(page, "decode");
+  await page.keyboard.press("Enter");
+  await page.getByRole("button", { name: /Remove Image#1/ }).click();
+  await editor.click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" without it");
+  await page.keyboard.press("Enter");
+  await expect(editor).toHaveText("");
+  await expect(
+    page
+      .locator("[data-user-message-display]")
+      .filter({ hasText: message + " without it" }),
+  ).toHaveCount(1);
+  await page.evaluate(() => window.dispatchEvent(new Event("release-picture")));
+  await expect(page.locator(sentImages)).toHaveCount(0);
+});
+
+test("A fresh Enter still waits for the other picture after removal", async ({
+  page,
+}) => {
+  const editor = await pastePreparingChip(page, "decode");
+  const finish = await pasteHeldPicture(editor, 2);
+  await page.keyboard.press("Enter");
+  await page.getByRole("button", { name: /Remove Image#1/ }).click();
+  await editor.click();
+  await page.keyboard.press("Enter");
+  expect(
+    await page.evaluate(() => window.__followDriver?.lastMessageId()),
+  ).toBeNull();
+  await finish("ready");
+  await expect(editor).toHaveText("");
+  await expect(page.locator(sentImages)).toHaveCount(1);
+  await page.evaluate(() => window.dispatchEvent(new Event("release-picture")));
+  await expect(page.locator(sentImages)).toHaveCount(1);
+});
+
+for (const stage of ["decode", "encode"] as const) {
+  test(`A stalled ${stage} reports the timeout and releases the box`, async ({
+    page,
+  }) => {
+    const editor = await pastePreparingChip(page, stage);
+    await page.keyboard.press("Enter");
+    await expect(page.getByText("Couldn't attach the image.")).toBeVisible({
+      timeout: 20000,
+    });
+    await expect(page.getByTestId("composer-attachment-pending")).toHaveCount(
+      0,
+    );
+    await expect(editor).toContainText(message);
+    expect(
+      await page.evaluate(() => window.__followDriver?.lastMessageId()),
+    ).toBeNull();
+    await page.keyboard.press("Enter");
+    await expect(editor).toHaveText("");
+    await page.evaluate(() =>
+      window.dispatchEvent(new Event("release-picture")),
+    );
+    await expect(page.locator(sentImages)).toHaveCount(0);
+  });
+}
