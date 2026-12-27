@@ -1,10 +1,17 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PressLegs, type WritePress } from "@/hooks/use-write-press";
 import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
 import { sendEachSkillWrite } from "../send-each-skill-write";
 
 describe("one press on several skills whose sign-in ends", () => {
-  it("sends no more, and fails only once the writes on their way are back", async () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("sends no more, and fails only once the last write on its way is back", async () => {
     let signedIn = true;
     const write: WritePress = {
       signIn: { isCurrent: () => signedIn },
@@ -12,27 +19,33 @@ describe("one press on several skills whose sign-in ends", () => {
       legs: new PressLegs(),
     };
     const skills = Array.from({ length: 9 }, (_, at) => `skill-${String(at)}`);
-    const sent = new Map<string, PromiseWithResolvers<"done">>();
-    let ended = false;
+    const sent: string[] = [];
+    let ended: unknown = null;
 
-    const press = sendEachSkillWrite(write, skills, (skill) => {
-      const answer = Promise.withResolvers<"done">();
-      sent.set(skill, answer);
-      return answer.promise;
+    // Each is back a second after the one before. The first finds the sign-in gone.
+    sendEachSkillWrite(write, skills, (skill) => {
+      sent.push(skill);
+      const backAfterMs = sent.length * 1_000;
+      return new Promise<"done">((resolve, reject) => {
+        setTimeout(() => {
+          if (skill !== "skill-0") {
+            resolve("done");
+            return;
+          }
+          signedIn = false;
+          reject(new Error("aborted"));
+        }, backAfterMs);
+      });
+    }).catch((error: unknown) => {
+      ended = error;
     });
-    const settled = press.catch((error: unknown) => {
-      ended = true;
-      return error;
-    });
-    expect([...sent.keys()]).toEqual(skills.slice(0, 6));
+    expect(sent).toEqual(skills.slice(0, 6));
 
-    signedIn = false;
-    sent.get("skill-0")?.reject(new Error("aborted"));
-    await new Promise((resolve) => setImmediate(resolve));
-    expect(ended).toBe(false);
+    await vi.advanceTimersByTimeAsync(5_999);
+    expect(ended).toBeNull();
 
-    for (const answer of sent.values()) answer.resolve("done");
-    expect(await settled).toBeInstanceOf(SettingsSaveSignInEndedError);
-    expect(sent.size).toBe(6);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(ended).toBeInstanceOf(SettingsSaveSignInEndedError);
+    expect(sent).toHaveLength(6);
   });
 });

@@ -13,6 +13,7 @@ import {
   type SkillVersion,
   type SkillWithCopy,
 } from "@/lib/skill-store/skill-store-answers";
+import { DECIDE_FIRST } from "@/lib/skill-store/skill-store-words";
 import {
   FROZEN_EDIT,
   FROZEN_SAVE,
@@ -36,6 +37,8 @@ export interface SkillEditing {
   /** The skill has another text than when the editing began, which saving replaces. */
   readonly overtaken: boolean;
   readonly saving: boolean;
+  /** A write on the skill is on its way, from whichever control. */
+  readonly writing: boolean;
   readonly onEdit: (path: string, text: string) => void;
   readonly onType: (path: string, text: string) => void;
   readonly onCancel: (path: string) => void;
@@ -97,14 +100,16 @@ export function useSkillEditing(input: {
   return {
     drafts: new Map([...files].map(([path, { text }]) => [path, text])),
     unsaved: typed.size > 0,
-    locked: skill.mode === "frozen" ? FROZEN_EDIT : null,
+    locked: skill.mode === "frozen" ? FROZEN_EDIT : whyUndecided(skill),
     unsavable: deleted
       ? SKILL_WAS_DELETED
       : (whyNotHere(skill) ??
+        whyUndecided(skill) ??
         whyUnsavable(skill, version, typed) ??
         whyRenameRefused(skill, typed, listed)),
     overtaken: open !== null && open.since !== shared,
     saving: edit.isPending,
+    writing,
     onEdit: (path, text) => change(path, { opened: text, text }),
     onType: (path, text) => {
       const file = files.get(path);
@@ -155,6 +160,14 @@ function whyNotHere(skill: SkillWithCopy): string | null {
   return skill.source !== null && skillIsFollowed(skill)
     ? editInRepository(skill.source)
     : null;
+}
+
+/**
+ * The text in use here can be a change that waits for an admin: an edit of it
+ * would take the change in for everyone, with nobody having decided on it.
+ */
+function whyUndecided({ shared, inUse }: SkillWithCopy): string | null {
+  return inUse.version === shared ? null : DECIDE_FIRST;
 }
 
 function whyUnsavable(

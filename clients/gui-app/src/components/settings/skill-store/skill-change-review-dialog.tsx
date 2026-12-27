@@ -344,14 +344,15 @@ function ReviewDialogHeader(props: {
     headerLead = changeFrom(props.skill, props.change);
   }
   return (
-    /* One fixed-height line across every step: long bot names in the byline
-       or reach chip truncate cleanly rather than wrapping and shifting the
-       diff body below while stepping. */
-    <div className="flex h-12 min-w-0 shrink-0 flex-nowrap items-center gap-x-2.5 ps-5 pe-3">
-      <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-x-2 overflow-hidden">
-        <DialogTitle className="max-w-[45%] min-w-0 shrink-0 truncate">
-          {skillName(props.skill)}
-        </DialogTitle>
+    /* One line, on a phone two, of the same height across every step: long bot
+       names in the byline or reach chip truncate cleanly rather than wrapping
+       and shifting the diff body below while stepping. */
+    <div className="flex h-12 min-w-0 shrink-0 flex-nowrap items-center gap-x-2.5 ps-5 pe-3 max-sm:h-auto max-sm:flex-wrap max-sm:pt-2 max-sm:pb-1.5">
+      <DialogTitle className="max-w-[35%] min-w-0 shrink-0 truncate max-sm:max-w-none max-sm:flex-1">
+        {skillName(props.skill)}
+      </DialogTitle>
+      {/* On a phone under the name and the buttons beside it, over the whole width. */}
+      <div className="flex min-w-0 flex-1 items-center gap-x-2 max-sm:order-last max-sm:basis-full">
         <span className="flex min-w-0 items-center overflow-hidden text-muted-foreground">
           <span className="min-w-0 truncate">{headerLead}</span>
           {competing ? null : (
@@ -362,7 +363,7 @@ function ReviewDialogHeader(props: {
             change for one bot reads apart from one for every agent. A new
             skill's review says where it applies below. */}
         {competing || isNewSkill(props.skill) ? null : (
-          <span className="flex max-w-44 min-w-0 shrink overflow-hidden">
+          <span className="flex min-w-0 shrink overflow-hidden">
             <RequestReach skill={props.skill} change={props.change} />
           </span>
         )}

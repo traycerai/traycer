@@ -5,7 +5,7 @@ import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
 // A window that closes over Needs approval leaves the keyboard somewhere on the
 // page, never on the Settings window as a whole. The real `SkillsPage` is
 // mounted inside a modal window by the `skill-review-keyboard` fixture, over
-// three waiting changes, listed oldest first: `alpha`, `bravo` and
+// three waiting changes, listed newest first: `alpha`, `bravo` and
 // `imported-notes`. A fourth skill, `runbook`, has nothing waiting: the keyboard
 // stays on its "Who gets it" while a change of it is written. In the panel that
 // opens, the keyboard reaches the choices and the search, the rows of the
@@ -80,6 +80,26 @@ test("is on the row that opened a review closed without a decision", async ({
 
   await expect(review).toHaveCount(0);
   await expect(openerOf(waiting, "bravo")).toBeFocused();
+});
+
+test("stays in the table after Approve of the only one that a search leaves, with nothing left to tick", async ({
+  page,
+}) => {
+  const waiting = await openNeedsApproval(page);
+  await page.getByRole("searchbox", { name: "Search changes" }).fill("alpha");
+  await waiting.getByRole("checkbox", { name: "Select alpha" }).click();
+
+  await press(
+    page,
+    page
+      .getByRole("group", { name: "Selected" })
+      .getByRole("button", { name: "Approve", exact: true }),
+  );
+
+  await expect(waiting.getByText("Nothing matches.")).toBeVisible();
+  await expect(
+    waiting.getByRole("button", { name: "Skill", exact: true }),
+  ).toBeFocused();
 });
 
 test("is on the review itself once it steps to the next change, and on the Needs approval tab when it closes after its first row is gone", async ({

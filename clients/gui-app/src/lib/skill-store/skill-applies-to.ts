@@ -27,13 +27,13 @@ function isTaskOrBot(place: SkillPlace): place is TaskOrBotPlace {
 }
 
 /** One string for each task, by its id, and each bot, by its chat within its task. */
-export function taskOrBotKey(place: TaskOrBotPlace): string {
+export function taskOrBotKey(place: TaskOrBotWire): string {
   return place.kind === "factory"
     ? `task:${place.taskId}`
     : `bot:${place.taskId ?? ""}:${place.chatId}`;
 }
 
-function samePlace(a: TaskOrBotPlace, b: TaskOrBotPlace): boolean {
+function samePlace(a: TaskOrBotWire, b: TaskOrBotWire): boolean {
   return taskOrBotKey(a) === taskOrBotKey(b);
 }
 
@@ -54,9 +54,9 @@ export function isTaskOf(task: TaskOrBotPlace, bot: TaskOrBotPlace): boolean {
   );
 }
 
-/** A task or bot with no name is one this person cannot open, which keeps the skill whatever they send. */
-export function isOpenable(place: TaskOrBotPlace): boolean {
-  return place.name !== null;
+/** A task or bot with no name is one this person cannot open, which keeps the skill whatever they send. A write names only those they can. */
+export function isOpenable(place: TaskOrBotPlace | TaskOrBotWire): boolean {
+  return !("name" in place) || place.name !== null;
 }
 
 function nonEmpty<T>(items: readonly T[]): [T, ...T[]] | null {
@@ -130,7 +130,7 @@ export function placesByTask(
 }
 
 /** The two reach the same agents as far as this person can tell: the same kind, and the same tasks and bots they can open. */
-export function sameAppliesTo(a: AppliesTo, b: AppliesTo): boolean {
+export function sameAppliesTo(a: AppliesToWire, b: AppliesToWire): boolean {
   if (a.kind !== "only" || b.kind !== "only") return a.kind === b.kind;
   const ours = a.places.filter(isOpenable);
   const theirs = b.places.filter(isOpenable);
