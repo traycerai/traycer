@@ -542,6 +542,11 @@ export interface ChatTimelineFollowLatch {
  *  the text segment the slice starts at; and its top, down from the
  *  viewport's. */
 interface ChatTimelineReaderAnchorRow {
+  /** A part that survives rekeying a synthetic line or preview on prepend. */
+  readonly activity?: {
+    readonly key: string;
+    readonly kind: "head" | "preview" | "more";
+  };
   readonly rowId: string;
   readonly segmentId: string | null;
   readonly screenTop: number;
@@ -1925,6 +1930,14 @@ function readerAnchorRowIdentity(
   // The fold stands for rows, not one of them: nothing can be anchored to it.
   if (item.kind === "fold") return null;
   const rowId = item.model.id;
+  const activity = item.activity;
+  if (activity && activity.content.kind !== "thread") {
+    const group = activity.content.kind === "preview"
+      ? activity.content.group
+      : activity.line.conversations[0];
+    const key = group.parts[0].row.key;
+    return { rowId, segmentId: null, activity: { key, kind: activity.content.kind } };
+  }
   if (rowId === LIVE_ASSISTANT_ROW_ID) return null;
   if (item.key === rowId) return { rowId, segmentId: null };
   const partPrefix = `${rowId}#`;

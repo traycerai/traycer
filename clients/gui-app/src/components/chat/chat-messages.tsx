@@ -375,6 +375,7 @@ import { usePublishActivityLines } from "@/components/courier/outside-activity-t
 import { ActivityTabContext } from "@/components/courier/outside-activity-context";
 import { outsideTurnEvents } from "@/components/courier/outside-events";
 import { loadedUnreadKey } from "@/components/courier/unread-reply";
+import { useRetainActivity } from "@/components/courier/use-retain-activity";
 import { useFoldedOutsideRows } from "@/components/courier/use-folded-outside-rows";
 import {
   createCourierOmittedRowMemory,
@@ -959,7 +960,6 @@ interface PendingScrollRequestLanding {
   readonly unread?: {
     readonly blockId: string;
     readonly showing: CourierUnreadLine["showing"];
-    readonly holdAt?: (ordinal: number | null) => void;
   };
   readonly kind: "message" | "boundary";
   /**
@@ -967,7 +967,7 @@ interface PendingScrollRequestLanding {
    * for a landing on the New line, which the transcript asks of itself.
    */
   readonly source: "owner" | "new-line" | "minimap";
-  readonly releaseRow?: () => void;
+  readonly holdAt?: (ordinal: number | null) => void;
   readonly requestId: number;
   readonly messageId: string;
   readonly blockId: string | null;
@@ -1012,7 +1012,7 @@ function unreadSideOutsideScreen(
 
 // The reply survives an index replacement, but the number used to load it
 // does not. Settlement and cancellation both release the most recent hold.
-function holdUnreadReply(
+function holdJumpRow(
   hold: NonNullable<ChatMessagesProps["holdTranscriptOrdinal"]>,
   initial: number,
 ): (ordinal: number | null) => void {
@@ -1076,7 +1076,8 @@ function unreadLanding(
   if (ordinal === null || !hold) return null;
   return {
     ...base,
-    unread: { ...unread, holdAt: holdUnreadReply(hold, ordinal) },
+    unread,
+    holdAt: holdJumpRow(hold, ordinal),
   };
 }
 
@@ -4022,6 +4023,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     openStore: activityGroupOpenStore,
   });
   usePublishActivityLines(instanceId, activityLines);
+  const openedActivity = useRetainActivity(activityGroupOpenStore, activityLines, activityTargets);
   const outsideIndex =
     projectBotRows || worker ? transcriptWindow?.skeleton : undefined;
   useEffect(() => {
@@ -5066,11 +5068,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         ? []
         : placeChatReaderAnchor(
             readerCapture,
-            { rows: chatRows, listIndex },
+            { rows: chatRows, listIndex, activityTargets },
             renderedMessages,
             splitLongTurns,
           ),
-    [chatRows, listIndex, readerCapture, renderedMessages, splitLongTurns],
+    [activityTargets, chatRows, listIndex, readerCapture, renderedMessages, splitLongTurns],
   );
   const inSlice = useMemo(
     () => placements.filter(({ key }) => listIndex.has(key)),
@@ -5492,8 +5494,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       const pending = pendingScrollRequestLandingRef.current;
       if (pending === null || pending.requestId !== requestId) return;
       pendingScrollRequestLandingRef.current = null;
-      pending.unread?.holdAt?.(null);
-      pending.releaseRow?.();
+      pending.holdAt?.(null);
       if (pending.kind === "message")
         findLandingSettledRef.current(pending.messageId, outcome);
       if (pending.source === "owner")
@@ -5504,7 +5505,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   useLayoutEffect(
     () => () => {
       const pending = pendingScrollRequestLandingRef.current;
-      if (pending?.unread || pending?.releaseRow) settleScrollRequest(pending.requestId, "cancelled");
+      if (pending?.unread || pending?.holdAt) settleScrollRequest(pending.requestId, "cancelled");
     },
     [settleScrollRequest],
   );
@@ -8686,7 +8687,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       return;
     }
     if (destination === "wait") {
-      unread?.holdAt?.(null);
+      pending.holdAt?.(null);
       return;
     }
     if (waitingForUnread) {
@@ -8703,7 +8704,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       dropUnreadLineLanding();
       return;
     }
-    unread.holdAt?.(
+    pending.holdAt?.(
       skeletonOrdinalByRowId(rowSkeleton).get(messageId) ?? target.ordinal,
     );
   }, [
@@ -9616,13 +9617,18 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     visible,
   ]);
 
+  const holdActivityTarget = useCallback((messageId: string) => {
+    if (!holdTranscriptOrdinal || !activityTargetsRef.current.has(messageId)) return undefined;
+    const ordinal = skeletonOrdinalByRowId(rowSkeleton).get(messageId);
+    return ordinal === undefined ? undefined : holdJumpRow(holdTranscriptOrdinal, ordinal);
+  }, [holdTranscriptOrdinal, rowSkeleton]);
+
   const onMinimapItemSelect = useCallback(
     (messageId: string): void => {
       if (!activityTargetsRef.current.has(messageId)) {
         navigateToMessage(messageId, false, true, null);
         return;
       }
-      const ordinal = skeletonOrdinalByRowId(rowSkeleton).get(messageId);
       const superseded = pendingScrollRequestLandingRef.current;
       if (superseded) settleScrollRequest(superseded.requestId, "cancelled");
       releaseForExplicitNavigation();
@@ -9634,13 +9640,13 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         blockId: null,
         glide: false,
         state: "pending",
-        releaseRow: ordinal === undefined ? undefined : holdTranscriptOrdinal?.(ordinal),
+        holdAt: holdActivityTarget(messageId),
       };
       pendingScrollRequestLandingRef.current = landing;
       if (landScrollRequestRow(landing))
         scrollRequestLandingIssuedRef.current = landing.requestId;
     },
-    [navigateToMessage, rowSkeleton, holdTranscriptOrdinal, landScrollRequestRow, releaseForExplicitNavigation, settleScrollRequest],
+    [navigateToMessage, holdActivityTarget, landScrollRequestRow, releaseForExplicitNavigation, settleScrollRequest],
   );
 
   // Find scans the records the client HOLDS. On the windowed line that is a
@@ -10251,6 +10257,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       kind: request.kind,
       source: "owner",
       requestId: request.requestId,
+      holdAt: holdActivityTarget(messageId),
       messageId: messageId,
       blockId: resolvedScrollBlockId(blockId),
       ...quoteLandingGlide(request),
@@ -10281,7 +10288,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     closeSubagentDrillIn,
     clearNavigationHighlight,
     courierSkin,
-    instanceId,
+    holdActivityTarget,
     releaseForExplicitNavigation,
     reportScrollRequestCancelled,
     scrollRequest?.requestId,
@@ -10308,6 +10315,13 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     // would carry that placement into the reader's view instead.
     if (pending.state === "suspended") return;
     if (scrollRequestLandingIssuedRef.current === pending.requestId) return;
+    if (pending.source !== "new-line" && pending.holdAt) {
+      if (transcriptWindow?.unavailableRowIds.includes(pending.messageId)) {
+        settleScrollRequest(pending.requestId, "exhausted");
+        return;
+      }
+      pending.holdAt(skeletonOrdinalByRowId(rowSkeleton).get(pending.messageId) ?? null);
+    }
     // An unrelated range may hydrate the old target before the recount
     // confirms its identity. Retry on the answer as well as on row changes.
     if (
@@ -10323,6 +10337,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     landScrollRequestRow,
     listRows,
     activityTargets,
+    rowSkeleton,
+    settleScrollRequest,
+    transcriptWindow?.unavailableRowIds,
     scrollRequest?.requestId,
     unreadReport?.pending,
     transcriptWindow?.invalidated,
@@ -10572,6 +10589,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                         rows={chatRows}
                         activity={activityTargets.size && !heldScreen ? {
                           source: unfoldedChatRows,
+                          opened: openedActivity,
                           targets: activityTargets,
                         } : undefined}
                         listStartRef={listStartRef}
