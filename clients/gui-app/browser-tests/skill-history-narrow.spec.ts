@@ -216,3 +216,26 @@ test("says a skill's name whole on hover where it is cut, and nothing over one t
   await page.clock.runFor(2_000);
   await expect(tooltip).toHaveText("release-notes-and-changelog-checklist");
 });
+
+for (const width of NARROW_WIDTHS) {
+  test(`keeps "and 1 more" whole, on a line of its own, beside a long hit in a ${String(width)}px table`, async ({
+    page,
+  }) => {
+    const table = await openHistory(page, `width=${String(width)}&several`);
+    const hit = "quarterly-compliance-release-notes-and-changelog-checklist";
+    await page.getByRole("searchbox", { name: "Search history" }).fill(hit);
+
+    const others = table.getByText("and 1 more", { exact: true });
+    // Whole: nothing cuts any of it off.
+    await expect(others).toBeInViewport({ ratio: 1 });
+    const [nameBox, othersBox, cellBox] = await Promise.all([
+      boxOf(table.getByText(hit, { exact: true })),
+      boxOf(others),
+      boxOf(partsOf(table, "and 1 more").nth(0)),
+    ]);
+    expect(othersBox.y).toBeGreaterThanOrEqual(nameBox.y + nameBox.height - 1);
+    expect(othersBox.x + othersBox.width).toBeLessThanOrEqual(
+      cellBox.x + cellBox.width + 1,
+    );
+  });
+}

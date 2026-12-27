@@ -38,6 +38,7 @@ import {
   skillLine,
   textEdit,
   type Happened,
+  addNewerPresses,
 } from "./history-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
@@ -837,6 +838,23 @@ describe("edits of one skill in a row", () => {
 });
 
 describe("History's read", () => {
+  it("shows all the others where the log holds entries of kinds this build does not know", async () => {
+    const shell = new SkillStoreShell();
+    shell.log = [
+      press(5, ada, skillLine("notes", textEdit("v1", "v2"))),
+      press(30, ada, skillLine("guide", textEdit("v1", "v2"))),
+    ];
+    addNewerPresses(shell);
+    mountSkillsPage(shell, "team", "admin");
+
+    const table = await openHistory(userEvent.setup());
+
+    expect(rowsOf(table).map((each) => readRow(each).name)).toEqual([
+      "notes",
+      "guide",
+    ]);
+  });
+
   it("leaves the rows on screen as they are, with the keyboard on one, as a newer answer adds one", async () => {
     const shell = new SkillStoreShell();
     const row = (name: string, minutes: number) =>

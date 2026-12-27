@@ -30,8 +30,9 @@ import { createPageQueryClient } from "./page-query-client";
  * their heads, a row stacks and nothing runs over, or a heading stays over its
  * rows, is layout, which jsdom does not do.
  * `?width=<px>` is the tab's width, `?extra=<n>` adds n changes to today and as
- * many to yesterday, and `?height=<px>` puts the tab in a pane of that height,
- * which scrolls as the Settings window's does.
+ * many to yesterday, `?height=<px>` puts the tab in a pane of that height, which
+ * scrolls as the Settings window's does, and `?several` adds one press on two
+ * skills, the first with a very long name.
  *
  * SIGN-IN IS FAKED, because this page is about layout: the window's real
  * `AuthService` is signed in with a token the fixture's runner host accepts,
@@ -56,6 +57,7 @@ const PARAMS = new URLSearchParams(window.location.search);
 const WIDTH_PX = Number(PARAMS.get("width"));
 const HEIGHT_PX = Number(PARAMS.get("height"));
 const EXTRA = Number(PARAMS.get("extra"));
+const SEVERAL = PARAMS.has("several");
 
 const DANA = { person: "Dana", avatarUrl: null, bot: null };
 
@@ -126,12 +128,31 @@ const EXTRA_PRESSES = Array.from({ length: EXTRA }, (_, index) => [
 
 const RELEASE = "release-notes-and-changelog-checklist";
 
+/** One press on two skills: a search for the first names it "and 1 more". */
+const SEVERAL_PRESSES = SEVERAL
+  ? [
+      {
+        id: "press-several",
+        at: NOW - 2 * MINUTE,
+        by: DANA,
+        lines: [
+          skill("quarterly-compliance-release-notes-and-changelog-checklist", {
+            kind: "turned",
+            on: false,
+          }),
+          skill("triage-guide", { kind: "turned", on: false }),
+        ],
+      },
+    ]
+  : [];
+
 /** The `log` answer, as the server sends it: newest first. */
 const LOG = {
   readAt: NOW,
   seenUpTo: NOW,
   entries: [
     ...EXTRA_PRESSES,
+    ...SEVERAL_PRESSES,
     press(
       5,
       BOT,

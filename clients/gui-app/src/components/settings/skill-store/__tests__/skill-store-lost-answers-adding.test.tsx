@@ -23,6 +23,7 @@ import {
   loseBeforeArrival,
   saysFailed,
   saysNotKnown,
+  storeVersion,
 } from "./skill-store-lost-answers-test-support";
 import { openAddSkillDialog } from "./skill-repository-import-test-support";
 import {
@@ -35,6 +36,7 @@ import {
   logEntry,
   minutesAgo,
   mountSkillsPage,
+  noticeIsShown,
   unmountSkillsPage,
   waitingChange,
   type ListedSkill,
@@ -42,6 +44,8 @@ import {
 } from "./skill-store-test-support";
 
 afterEach(unmountSkillsPage);
+
+const SENT = skillMarkdown("deploy-notes", "Checklist.");
 
 /** Add skill, with `deploy-notes` read from its `SKILL.md`. */
 async function giveDeployNotes(
@@ -51,12 +55,7 @@ async function giveDeployNotes(
   mountSkillsPage(shell, "team", role);
   const user = userEvent.setup();
   const dialog = await openAddSkillDialog(user);
-  dropFiles(dialog, [
-    makeFile(
-      "SKILL.md",
-      encoder.encode(skillMarkdown("deploy-notes", "Checklist.")),
-    ),
-  ]);
+  dropFiles(dialog, [makeFile("SKILL.md", encoder.encode(SENT))]);
   await shownSkill(dialog, "deploy-notes");
   return { user, dialog };
 }
@@ -83,6 +82,7 @@ async function addClosed(): Promise<void> {
 describe("adding a skill, where the answer is lost", () => {
   it("says nobody knows, then that it failed, then Added, by what the skills say", async () => {
     const shell = new SkillStoreShell();
+    await storeVersion(shell, "deploy-notes-v1", "deploy-notes", SENT);
     shell.onWrite = () => {
       shell.skills = [listedSkill({ skillId: "deploy-notes" })];
       return answered({ outcome: "live", skillId: "deploy-notes" });
@@ -109,6 +109,7 @@ describe("adding a skill, where the answer is lost", () => {
     const shell = new SkillStoreShell();
     shell.reviewer = false;
     shell.newSkillsMode = "supervised";
+    await storeVersion(shell, "w1", "deploy-notes", SENT);
     const waiting: ListedSkill = {
       ...listedSkill({ skillId: "deploy-notes" }),
       shared: null,
@@ -127,6 +128,34 @@ describe("adding a skill, where the answer is lost", () => {
     expect(await findNotice("Sent for approval")).toBeTruthy();
     await addClosed();
     expect(shell.writes()).toHaveLength(1);
+  });
+
+  it("is no success of mine where somebody else added a skill of that name meanwhile", async () => {
+    const shell = new SkillStoreShell();
+    await storeVersion(shell, "theirs-v1", "deploy-notes", "Theirs.\n");
+    const { user, dialog } = await giveDeployNotes(shell, "admin");
+    const release = shell.hold("write");
+
+    await press(user, dialog, "Add");
+    await waitFor(() => expect(shell.callsTo("write")).toHaveLength(1));
+    // Theirs, under an id of its own, with text of its own.
+    shell.skills = [
+      listedSkill({
+        skillId: "theirs",
+        inUse: {
+          version: "theirs-v1",
+          name: "deploy-notes",
+          description: null,
+          places: [{ kind: "environment" }],
+          changedAt: minutesAgo(0),
+        },
+      }),
+    ];
+    loseBeforeArrival(shell, "write", []);
+    release();
+
+    await saysFailed("Couldn't add deploy-notes.");
+    expect(noticeIsShown("Added")).toBe(false);
   });
 
   it("goes by a pull request raised for this press, and not by an older one of the same name", async () => {
