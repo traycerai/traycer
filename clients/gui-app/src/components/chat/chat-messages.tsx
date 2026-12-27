@@ -3894,7 +3894,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const awaitingConversation =
     !courierSkin &&
     props.prefersConversation &&
-    (historyState === "pending" || historyState === "new");
+    (historyState === "pending" ||
+      historyState === "new" ||
+      historyState === "folded");
   const activityView = outsideActivityView(
     worker || awaitingConversation,
     projectBotRows,

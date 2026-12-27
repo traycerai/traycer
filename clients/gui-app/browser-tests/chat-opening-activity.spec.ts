@@ -106,21 +106,27 @@ for (const viewport of [
   }
 }
 
-for (const facts of ["none", "new&lateKind=missing"]) {
+for (const [facts, settled, width] of [
+  ["none", "new", 1440],
+  ["new&lateKind=missing", "new", 1440],
+  ["folded&lateKind=missing", "folded", 1440],
+  ["folded&lateKind=updating", "folded", 390],
+] as const) {
   test(`events stay grouped while the conversation settles from ${facts}`, async ({
     page,
   }) => {
-    await page.setViewportSize({ width: 1440, height: 930 });
+    await page.setViewportSize({ width, height: 930 });
     await page.goto(
       fixture("courier-old-chat-eye") +
         "?shell&uneven=32&activity=events&history=" +
         facts,
     );
     const pane = page.getByTestId("chat-messages-scroll");
-    await expect(pane.getByTestId("outside-fold").last()).toContainText("598");
+    const lines = pane.getByTestId("outside-fold");
+    await expect(lines.last()).toContainText("598");
     await nextFrames(page, 8);
-    const frames = await pane.evaluate(async (node) => {
-      window.__eyeProbe?.settleHistory("new", false);
+    const frames = await pane.evaluate(async (node, state) => {
+      window.__eyeProbe?.settleHistory(state, false);
       const samples = [];
       for (let i = 0; i < 24; i++) {
         await new Promise(requestAnimationFrame);
@@ -135,9 +141,12 @@ for (const facts of ["none", "new&lateKind=missing"]) {
         });
       }
       return samples;
-    });
+    }, settled);
     expect(frames.every((s) => s.grouped)).toBe(true);
     expect(Math.abs(frames.at(-1)?.gap ?? Infinity)).toBeLessThanOrEqual(1);
-    await expect(pane.getByTestId("outside-fold").last()).toContainText("598");
+    await expect(
+      page.getByTestId("courier-detailed-view-toggle"),
+    ).toHaveAccessibleName("Detailed view");
+    await expect(lines.last()).toContainText("598");
   });
 }
