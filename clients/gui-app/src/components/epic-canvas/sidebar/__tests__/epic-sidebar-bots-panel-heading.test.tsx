@@ -1,3 +1,6 @@
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { PoolArmClient } from "@/hooks/environment/__tests__/arm-pool-test-support";
+import { publishEnvironmentArmScope } from "@/hooks/environment/use-environment-arms";
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -40,7 +43,10 @@ import {
   unstackRailPanel,
 } from "@/lib/layout/layout-arrangement";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import {
+  CHAT_ARCHIVE_VISIBILITY,
+  useLeftPanelStore,
+} from "@/stores/epics/left-panel-store";
 import type { OpeningTaskChats } from "@/stores/chats/opening-transcript";
 import {
   chatsAheadOf,
@@ -92,15 +98,8 @@ vi.mock(
 // The column asks the task's cloud list for teammates' bots; the case that
 // needs one hands them over here, and every other case has none.
 const sources = vi.hoisted(() => ({
-  teamReady: true,
   authorized: true,
   cloud: "ready",
-}));
-vi.mock("@/hooks/environment/use-environment-arms", async (original) => ({
-  ...(await original<
-    typeof import("@/hooks/environment/use-environment-arms")
-  >()),
-  useEnvironmentArmChatState: () => ({ settled: sources.teamReady, chats: [] }),
 }));
 function cloudError() {
   if (sources.cloud === "legacy") return { code: "E_HOST_UNSUPPORTED" };
@@ -302,13 +301,16 @@ function openTask(chats: ReadonlyArray<ChatProjection>, listed: boolean): void {
 }
 
 beforeEach(() => {
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: OWNER_ID, username: "viewer" },
+  });
   taskPanelLayout.reset();
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
   openTask([bot("bot-1", "Release helper")], true);
   sources.cloud = "ready";
-  sources.teamReady = true;
   sources.authorized = true;
   tabId = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
   useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT, overrides: {} });
@@ -319,7 +321,9 @@ beforeEach(() => {
 afterEach(() => {
   assistant.task = false;
   cleanup();
+  publishEnvironmentArmScope(null, "ready");
   coolAllEpics();
+  useAuthStore.setState(useAuthStore.getInitialState());
   queryClient.clear();
   window.localStorage.clear();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
@@ -329,16 +333,56 @@ afterEach(() => {
 
 describe("the task column's Bots panel", () => {
   it("waits for a team environment even after the own and cloud lists answered empty", () => {
-    sources.teamReady = false;
+    publishEnvironmentArmScope(null, "directory");
     putBots([]);
     const update = mountColumn("bots", false);
     const section = screen.getByTestId("epic-left-panel-section-bots");
     expect(headerTitleRow(section, "Bots")).toBe("Bots");
     teammateRows.value = [TEAMMATE_BOT];
-    sources.teamReady = true;
+    act(() => publishEnvironmentArmScope(null, "ready"));
     update();
     expect(headerTitleRow(section, "Bots")).toBe("Bots1");
     expect(within(section).getByText("Dana's helper")).toBeTruthy();
+  });
+
+  it("keeps the answered total through a pool reconnect and a new binding", () => {
+    const client = new PoolArmClient();
+    const bind = () =>
+      publishEnvironmentArmScope(
+        {
+          client,
+          viewerId: OWNER_ID,
+          poolHostId: "pool",
+          environmentIds: ["env_team"],
+          environmentIdByTeamId: new Map([["team", "env_team"]]),
+          supported: new Set(["environment.chats.subscribe"]),
+        },
+        "ready",
+      );
+    bind();
+    putBots([bot("one", "Release helper"), bot("two", "Reviewer")]);
+    const section = renderColumnPanel("bots");
+    expect(headerTitleRow(section, "Bots")).toBe("Bots");
+    act(() => {
+      client.armSessions[0].emit(
+        { kind: "snapshot", generation: 1, hasBinaryPayload: false, chats: [] },
+        null,
+      );
+    });
+    expect(headerTitleRow(section, "Bots")).toBe("Bots2");
+    act(() => client.armSessions[0].emitStatus("reconnecting"));
+    expect(headerTitleRow(section, "Bots")).toBe("Bots2");
+    act(() => publishEnvironmentArmScope(null, "pending"));
+    expect(within(section).getAllByTestId("task-panel-bot-row")).toHaveLength(
+      2,
+    );
+    expect(headerTitleRow(section, "Bots")).toBe("Bots2");
+    expect(within(section).queryByText("Loading bots…")).toBeNull();
+    act(bind);
+    expect(client.armSessions).toHaveLength(2);
+    expect(headerTitleRow(section, "Bots")).toBe("Bots2");
+    act(() => client.armSessions[1].forbid());
+    expect(headerTitleRow(section, "Bots")).toBe("Bots2");
   });
 
   it.each(["pending", "refused", "unauthorized"])(
@@ -349,6 +393,7 @@ describe("the task column's Bots panel", () => {
       const section = renderColumnPanel("bots");
       expect(headerTitleRow(section, "Bots")).toBe("Bots");
       expect(within(section).getByText("Release helper")).toBeTruthy();
+      expect(within(section).queryByText("Loading bots…")).toBeNull();
     },
   );
 
@@ -361,7 +406,84 @@ describe("the task column's Bots panel", () => {
     update();
     expect(headerTitleRow(section, "Bots")).toBe("Bots");
     expect(within(section).queryByText("Dana's helper")).toBeNull();
+    sources.authorized = true;
+    sources.cloud = "pending";
+    update();
+    expect(headerTitleRow(section, "Bots")).toBe("Bots");
+    expect(within(section).queryByText("Dana's helper")).toBeNull();
     expect(within(section).getByText("Release helper")).toBeTruthy();
+  });
+
+  it("forgets the total if the viewer changes during a refresh", () => {
+    teammateRows.value = [TEAMMATE_BOT];
+    const update = mountColumn("bots", false);
+    const section = screen.getByTestId("epic-left-panel-section-bots");
+    expect(headerTitleRow(section, "Bots")).toBe("Bots2");
+    sources.cloud = "pending";
+    update();
+    expect(headerTitleRow(section, "Bots")).toBe("Bots2");
+    expect(within(section).queryByText("Dana's helper")).toBeNull();
+    act(() => {
+      useAuthStore.setState({
+        contextMetadata: { userId: "another", username: "another" },
+      });
+    });
+    expect(headerTitleRow(section, "Bots")).toBe("Bots");
+    expect(within(section).queryByText("Dana's helper")).toBeNull();
+    sources.cloud = "ready";
+    teammateRows.value = [];
+    update();
+    expect(headerTitleRow(section, "Bots")).toBe("Bots1");
+  });
+
+  it.each([1, 3])(
+    "counts %i own bots live while team discovery starts over",
+    (size) => {
+      const bots = [
+        bot("one", "Writer"),
+        bot("two", "Reviewer"),
+        bot("three", "Publisher"),
+      ];
+      putBots(bots.slice(0, 2));
+      const section = renderColumnPanel("bots");
+      expect(headerTitleRow(section, "Bots")).toBe("Bots2");
+      act(() => publishEnvironmentArmScope(null, "pending"));
+      putBots(bots.slice(0, size));
+      expect(within(section).getAllByTestId("task-panel-bot-row")).toHaveLength(
+        size,
+      );
+      expect(headerTitleRow(section, "Bots")).toBe(`Bots${size}`);
+    },
+  );
+
+  it("adds live own rows to the confirmed teammate count until the next answer", () => {
+    teammateRows.value = [TEAMMATE_BOT];
+    const update = mountColumn("bots", false);
+    const section = screen.getByTestId("epic-left-panel-section-bots");
+    expect(headerTitleRow(section, "Bots")).toBe("Bots2");
+    sources.cloud = "pending";
+    update();
+    expect(within(section).queryByText("Dana's helper")).toBeNull();
+    putBots([bot("one", "Writer"), bot("two", "Reviewer")]);
+    expect(headerTitleRow(section, "Bots")).toBe("Bots3");
+    sources.cloud = "ready";
+    teammateRows.value = [];
+    update();
+    expect(headerTitleRow(section, "Bots")).toBe("Bots2");
+  });
+
+  it("keeps a confirmed empty total only while the task is still empty", () => {
+    putBots([]);
+    const update = mountColumn("bots", false);
+    const section = screen.getByTestId("epic-left-panel-section-bots");
+    expect(headerTitleRow(section, "Bots")).toBe("Bots0");
+    sources.cloud = "pending";
+    update();
+    expect(headerTitleRow(section, "Bots")).toBe("Bots0");
+    expect(section.querySelector("[data-slot=skeleton]")).toBeNull();
+    putBots([bot("one", "Release helper")]);
+    expect(headerTitleRow(section, "Bots")).toBe("Bots1");
+    expect(within(section).queryByText("Loading bots…")).toBeNull();
   });
 
   it("accepts an explicitly unsupported cloud list", () => {
@@ -435,6 +557,62 @@ describe("the task column's Bots panel", () => {
         .compareDocumentPosition(theirs) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
   });
+
+  it("does not turn a missing teammate hit into a confirmed empty search", async () => {
+    const user = userEvent.setup();
+    teammateRows.value = [TEAMMATE_BOT];
+    const update = mountColumn("bots", false);
+    const panel = within(screen.getByTestId("epic-left-panel-section-bots"));
+    await user.type(
+      screen.getByPlaceholderText("Search bots and messages…"),
+      "Dana",
+    );
+    expect(
+      await panel.findByTestId("task-panel-bots-search-result"),
+    ).toBeTruthy();
+    sources.cloud = "pending";
+    update();
+    expect(panel.queryByTestId("task-panel-bots-search-result")).toBeNull();
+    expect(panel.queryByTestId("task-panel-bots-search-empty")).toBeNull();
+    expect(panel.getByText("Loading")).toBeTruthy();
+    sources.cloud = "ready";
+    update();
+    expect(
+      await panel.findByTestId("task-panel-bots-search-result"),
+    ).toBeTruthy();
+  });
+
+  it.each(["query", "archive filter", "viewer"])(
+    "keeps no matches only until the %s changes during refresh",
+    async (change) => {
+      const user = userEvent.setup();
+      const update = mountColumn("bots", false);
+      const panel = within(screen.getByTestId("epic-left-panel-section-bots"));
+      const field = screen.getByPlaceholderText("Search bots and messages…");
+      await user.type(field, "zzz");
+      expect(
+        await panel.findByTestId("task-panel-bots-search-empty"),
+      ).toBeTruthy();
+      sources.cloud = "pending";
+      update();
+      expect(panel.getByTestId("task-panel-bots-search-empty")).toBeTruthy();
+      if (change === "query") await user.type(field, "x");
+      else if (change === "viewer")
+        act(() => {
+          useAuthStore.setState({
+            contextMetadata: { userId: "another", username: "another" },
+          });
+        });
+      else
+        act(() =>
+          useLeftPanelStore
+            .getState()
+            .setChatArchiveVisibility(EPIC_ID, CHAT_ARCHIVE_VISIBILITY.All),
+        );
+      expect(panel.queryByTestId("task-panel-bots-search-empty")).toBeNull();
+      expect(panel.getByText("Loading")).toBeTruthy();
+    },
+  );
 
   it("draws no count and no add button while search results stand in for the list, and both return when the search is cleared", async () => {
     const user = userEvent.setup();
@@ -545,7 +723,7 @@ describe("the bots that came ahead of the task's own list", () => {
     coolAllEpics();
     openTask([], false);
     sources.cloud = "pending";
-    sources.teamReady = false;
+    publishEnvironmentArmScope(null, "directory");
   });
 
   it("come with their count, which stays while the cloud is asked for a team's", () => {
@@ -558,13 +736,14 @@ describe("the bots that came ahead of the task's own list", () => {
     expect(within(section).getAllByTestId("task-panel-bot-row")).toHaveLength(
       2,
     );
+    expect(within(section).queryByText("Loading bots…")).toBeNull();
     const drawn = section.innerHTML;
 
     answerList();
     expect(section.innerHTML).toBe(drawn);
 
     sources.cloud = "ready";
-    sources.teamReady = true;
+    act(() => publishEnvironmentArmScope(null, "ready"));
     update();
     expect(section.innerHTML).toBe(drawn);
   });
@@ -576,7 +755,7 @@ describe("the bots that came ahead of the task's own list", () => {
     answerList();
 
     sources.cloud = "refused";
-    sources.teamReady = true;
+    act(() => publishEnvironmentArmScope(null, "ready"));
     update();
 
     expect(headerTitleRow(section, "Bots")).toBe("Bots2");
@@ -591,6 +770,7 @@ describe("the bots that came ahead of the task's own list", () => {
 
     say("frozen");
 
+    expect(within(section).queryByText("Loading bots…")).toBeNull();
     expect(headerTitleRow(section, "Bots")).toBe("Bots");
     expect(within(section).getAllByTestId("task-panel-bot-row")).toHaveLength(
       2,
@@ -607,11 +787,12 @@ describe("the bots that came ahead of the task's own list", () => {
       screen.getByPlaceholderText("Search bots and messages…"),
       "zzz-no-such-bot",
     );
-    expect(await within(section).findByText("Loading bots…")).toBeTruthy();
+    expect(await within(section).findByText("Loading")).toBeTruthy();
+    expect(within(section).queryByText("Loading bots…")).toBeNull();
     expect(screen.queryByTestId("task-panel-bots-search-empty")).toBeNull();
 
     sources.cloud = "ready";
-    sources.teamReady = true;
+    act(() => publishEnvironmentArmScope(null, "ready"));
     answerList();
     expect(
       await within(section).findByTestId("task-panel-bots-search-empty"),
@@ -630,7 +811,7 @@ describe("the bots that came ahead of the task's own list", () => {
       const section = screen.getByTestId("epic-left-panel-section-bots");
       sendAhead(rows);
       sources.cloud = "ready";
-      sources.teamReady = true;
+      act(() => publishEnvironmentArmScope(null, "ready"));
       update();
       expect(headerTitleRow(section, "Bots")).toBe("Bots");
 
@@ -644,7 +825,7 @@ describe("the bots that came ahead of the task's own list", () => {
       const section = screen.getByTestId("epic-left-panel-section-bots");
       sendAhead(rows);
       sources.cloud = "refused";
-      sources.teamReady = true;
+      act(() => publishEnvironmentArmScope(null, "ready"));
       update();
 
       expect(headerTitleRow(section, "Bots")).toBe("Bots");
@@ -685,7 +866,7 @@ describe("the bots that came ahead of the task's own list", () => {
       putBots([bot("bot-1", "Release helper"), bot("bot-2", "Second helper")]);
       act(() => handle.store.getState().markChatRecordListAuthoritative());
       sources.cloud = "ready";
-      sources.teamReady = true;
+      act(() => publishEnvironmentArmScope(null, "ready"));
       update();
       expect(headerTitleRow(section, "Bots")).toBe("Bots2");
       expect(within(section).getAllByTestId("task-panel-bot-row")).toHaveLength(
@@ -708,7 +889,7 @@ describe("the bots that came ahead of the task's own list", () => {
     expect(artifacts()).not.toContain("No artifacts yet.");
 
     sources.cloud = "ready";
-    sources.teamReady = true;
+    act(() => publishEnvironmentArmScope(null, "ready"));
     answerList();
     expect(artifacts()).toContain("No artifacts yet.");
   });
