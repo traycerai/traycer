@@ -172,21 +172,41 @@ function pickedHostId(): string | undefined {
   return useSurfaceHostSelectionStore.getState().selections[COMPOSER];
 }
 
+function installRequester(listed: () => boolean): void {
+  spine = new HostClient<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    messenger: new MockHostMessenger({
+      registry: hostRpcRegistry,
+      requestId: () => "request",
+      handlers: {},
+    }),
+    invalidator: { invalidateHostScope: () => {} },
+    findHostById: (id) =>
+      listed() && id === mockRemoteHostEntry.hostId
+        ? mockRemoteHostEntry
+        : null,
+  });
+}
+
 function reset(): void {
   useSurfaceHostSelectionStore.getState().resetForTests();
   useStagedSandboxStore.setState({ bySurface: {} });
 }
 
-beforeEach(() => {
-  reset();
+function signIn(userId: string): void {
   useAuthStore.setState({
     profile: {
-      userId: ACCOUNT,
+      userId,
       userName: "Me",
       email: "me@example.test",
       avatarUrl: null,
     },
   });
+}
+
+beforeEach(() => {
+  reset();
+  signIn(ACCOUNT);
 });
 
 afterEach(() => {
@@ -197,22 +217,39 @@ afterEach(() => {
 });
 
 describe("the computer picked on the Start page", () => {
+  it.each(["empty", "nonempty"])(
+    "ignores the previous account's %s list when sending to a named computer",
+    (list) => {
+      const remote = mockRemoteHostEntry.hostId;
+      let listed = false;
+      installRequester(() => listed);
+      const hosts = list === "empty" ? [] : [OWN_ENTRY];
+      const authority = mountTestSelectionAuthority({
+        hosts,
+        accountId: ACCOUNT,
+        localHostId: list === "empty" ? null : OWN,
+      });
+      authority.publishRegistry(hosts.map((host) => host.hostId));
+      const { result } = renderHook(() => useComposerPlacement(remote, null));
+      const send = () => resolveLandingPlacement(result.current.submitTarget);
+      expect(result.current.submitTarget.namedHostDead).toBe(true);
+      act(() => signIn("other-account"));
+      expect(send()).toEqual({
+        kind: "refused",
+        message:
+          "The selected device isn't connected yet. Wait for it to come up and send again.",
+      });
+      listed = true;
+      expect(send()).toMatchObject({ kind: "ready", hostId: remote });
+    },
+  );
+
   it.each(["picked", "named"])(
     "keeps a %s computer while the account list is loading",
     (choice) => {
       const remote = mockRemoteHostEntry.hostId;
       let listed = true;
-      spine = new HostClient<HostRpcRegistry>({
-        registry: hostRpcRegistry,
-        messenger: new MockHostMessenger({
-          registry: hostRpcRegistry,
-          requestId: () => "request",
-          handlers: {},
-        }),
-        invalidator: { invalidateHostScope: () => {} },
-        findHostById: (id) =>
-          listed && id === remote ? mockRemoteHostEntry : null,
-      });
+      installRequester(() => listed);
       const authority = mountTestSelectionAuthority({
         hosts: [],
         accountId: ACCOUNT,

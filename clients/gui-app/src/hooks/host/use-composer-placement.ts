@@ -4,6 +4,7 @@ import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
 import { useNewBotHostPin } from "@/hooks/host/use-new-bot-host-pin";
 import type { SurfaceHostPin } from "@/hooks/host/use-surface-host-pin";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import {
   composerHostLabel,
@@ -170,8 +171,9 @@ function useComposerPlacementForPin(
   // A caller-NAMED host and a composer's own one do not re-resolve when they
   // die: what the person wrote is for that machine, so submit refuses.
   const namedHostId = overrideHostId ?? pin.honoredSelection;
+  const accountId = useAuthStore((state) => state.profile?.userId ?? null);
   const namedHostDead = useSelectionAuthorityStore((state) =>
-    namedComputerIsDead(namedHostId, {
+    namedComputerIsDead(namedHostId, accountId, {
       authorityAttached: state.attached,
       leases: state.leases,
       membership: state.fleetMembership,

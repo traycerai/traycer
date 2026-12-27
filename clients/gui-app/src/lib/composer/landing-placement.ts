@@ -1,4 +1,7 @@
-import { fleetConfirmsHostAbsent } from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import {
+  fleetConfirmsHostAbsent,
+  fleetMembershipMatchesAccount,
+} from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import {
   isSurfacePinDeposed,
   type SurfacePinFleetView,
@@ -62,10 +65,12 @@ export interface LandingPlacementTarget {
  * may already be usable, so let the normal submit checks decide in that gap. */
 export function namedComputerIsDead(
   hostId: string | null,
+  accountId: string | null,
   fleet: SurfacePinFleetView,
 ): boolean | null {
   const { authorityAttached, leases, membership } = fleet;
   if (hostId === null) return false;
+  if (!fleetMembershipMatchesAccount(membership, accountId)) return null;
   if (fleetConfirmsHostAbsent(membership, hostId)) return true;
   if (!isSurfacePinDeposed(hostId, { authorityAttached, leases })) return false;
   if (
