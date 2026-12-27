@@ -348,6 +348,7 @@ const version4: FrozenEntry = {
 const FROZEN_BY_VERSION: Readonly<Record<number, FrozenEntry>> = {
   4: version4,
   5: version4,
+  6: version4,
 };
 
 function derivedEntry(): FrozenEntry {
