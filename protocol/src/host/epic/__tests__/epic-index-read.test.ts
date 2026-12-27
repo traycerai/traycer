@@ -98,6 +98,7 @@ describe("epic.index.read@1.0", () => {
         },
       ],
       ids: ["a", "b"],
+      reveal: { artifactId: "a", sort },
     });
     const valid = {
       authorityEpoch: "epoch-1",
@@ -107,14 +108,31 @@ describe("epic.index.read@1.0", () => {
         { total: 10, folderCount: 0, rows: [], points: [1] },
       ],
       ids: [
-        { artifactId: "a", result: "unknown" },
-        { artifactId: "b", result: "unknown" },
+        {
+          artifactId: "a",
+          result: "live",
+          row: { artifact, childCount: 0, ancestors: [], refs: null },
+        },
+        {
+          artifactId: "b",
+          result: "live",
+          row: {
+            artifact: { ...artifact, id: "b" },
+            childCount: 0,
+            ancestors: [],
+            refs: null,
+          },
+        },
       ],
-      reveal: null,
+      reveal: {
+        artifactId: "a",
+        result: "found",
+        steps: [{ position: { kind: "root" }, offset: 0, total: 10 }],
+      },
     } as const;
-    expect(
-      epicIndexReadAnswersRequest(asked, responseSchema.parse(valid)),
-    ).toBe(true);
+    const parsed = responseSchema.parse(valid);
+    expect(parsed).toEqual(valid);
+    expect(epicIndexReadAnswersRequest(asked, parsed)).toBe(true);
     const invalid = [
       { ...valid, windows: [valid.windows[0]] },
       {
@@ -127,13 +145,15 @@ describe("epic.index.read@1.0", () => {
       },
       { ...valid, ids: [valid.ids[0]] },
       { ...valid, ids: [...valid.ids, { artifactId: "c", result: "unknown" }] },
-      { ...valid, reveal: { artifactId: "a", result: "unknown" } },
+      { ...valid, reveal: { ...valid.reveal, artifactId: "b" } },
     ];
     for (const candidate of invalid) {
       expect(
         epicIndexReadAnswersRequest(asked, responseSchema.parse(candidate)),
       ).toBe(false);
     }
+    const { reveal: _reveal, ...withoutReveal } = asked;
+    expect(epicIndexReadAnswersRequest(withoutReveal, parsed)).toBe(false);
   });
 
   it("accepts totals-only windows, point probes, IDs and a reveal independently", () => {
