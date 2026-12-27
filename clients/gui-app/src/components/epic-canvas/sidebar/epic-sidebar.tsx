@@ -1537,7 +1537,7 @@ function ArtifactsPanelBody(props: LeftPanelBodyProps) {
       {treeBody}
     </SidebarReparentPanelDropZone>
   );
-  if (index !== null && snapshotFetchError === null) return tree;
+  if (index !== null) return tree;
   return (
     <SnapshotGate skeleton={handoff === null ? ARTIFACTS_PANEL_SKELETON : tree}>
       {tree}
