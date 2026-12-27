@@ -115,77 +115,83 @@ function MobileHeaderRow(): ReactNode {
   );
   const settingsSection = settingsSectionLabel(surface);
   const collapsed = useKeyboardFocusOwner() !== null;
-  return (
-    <header
-      hidden={collapsed}
-      data-testid="app-header"
-      data-variant="app"
-      data-mobile-shell-touch-scope=""
-      // `bg-background`, not the desktop header's `bg-canvas`: canvas exists to
-      // mark window chrome (title bar + tab strip) apart from content, and at
-      // this width there is no tab strip - the row is just a title sitting on
-      // the page, so the 1.5% lightness step between the two tokens read as a
-      // seam rather than as intent.
-      // The row is a plain header height: the status-bar strip above it is
-      // reserved by `#root`, and `bg-background` is the same token the strip
-      // shows, so the two read as one surface without the header having to
-      // reach under the bar.
-      // The height is the shared token the toaster clears on the phone, so
-      // the two cannot drift apart.
-      className={cn(
-        APP_HEADER_HEIGHT_CLASS,
-        "relative z-20 flex shrink-0 items-center gap-2 bg-background px-2 text-foreground after:absolute after:inset-x-0 after:bottom-0 after:z-1 after:h-px after:bg-border/90 after:content-[''] pointer-coarse:touch-chrome",
-      )}
-    >
-      {stripForm === "hidden" ? <MobileSidebarButton /> : null}
-      {/* The closed Duo's top left corner is hard to press, so there the edge
-          swipe alone opens the menu. */}
-      {stripForm === null && !statusColumn ? (
-        <MobileMenuButton
-          label="Open menu"
-          testId="mobile-nav-trigger"
-          onClick={() => setNavOpen(true)}
+  const controls = (
+    <MobileHeaderControls tabId={taskInert ? null : epicTabId}>
+      {showUsageLimits ? <RateLimitIconButton form="glyph" /> : null}
+      {showGlobalResourceMonitor ? (
+        // The owner of `app.resources.open` on this viewport while the
+        // footer is off; with the footer on, this glyph is not drawn and the
+        // footer's own readout takes the chord.
+        <ResourceMonitorPopover
+          trigger="header-button"
+          form="glyph"
+          claimsOpenAction
         />
       ) : null}
-      <MobileHeaderTitleSlot
-        title={title}
-        settingsSection={settingsSection}
-        epicId={epicId}
-        frontTab={frontTab}
-        inert={taskInert}
-      />
-      <HeaderRowCall />
-      {/* Right cluster: global status controls sit parallel to the leading button,
+    </MobileHeaderControls>
+  );
+  return (
+    <>
+      <header
+        hidden={collapsed}
+        data-testid="app-header"
+        data-variant="app"
+        data-mobile-shell-touch-scope=""
+        // `bg-background`, not the desktop header's `bg-canvas`: canvas exists to
+        // mark window chrome (title bar + tab strip) apart from content, and at
+        // this width there is no tab strip - the row is just a title sitting on
+        // the page, so the 1.5% lightness step between the two tokens read as a
+        // seam rather than as intent.
+        // The row is a plain header height: the status-bar strip above it is
+        // reserved by `#root`, and `bg-background` is the same token the strip
+        // shows, so the two read as one surface without the header having to
+        // reach under the bar.
+        // The height is the shared token the toaster clears on the phone, so
+        // the two cannot drift apart.
+        className={cn(
+          APP_HEADER_HEIGHT_CLASS,
+          "relative z-20 flex shrink-0 items-center gap-2 bg-background px-2 text-foreground after:absolute after:inset-x-0 after:bottom-0 after:z-1 after:h-px after:bg-border/90 after:content-[''] pointer-coarse:touch-chrome",
+        )}
+      >
+        {stripForm === "hidden" ? <MobileSidebarButton /> : null}
+        {/* The closed Duo's top left corner is hard to press, so there the edge
+          swipe alone opens the menu. */}
+        {stripForm === null && !statusColumn ? (
+          <MobileMenuButton
+            label="Open menu"
+            testId="mobile-nav-trigger"
+            onClick={() => setNavOpen(true)}
+          />
+        ) : null}
+        <MobileHeaderTitleSlot
+          title={title}
+          settingsSection={settingsSection}
+          epicId={epicId}
+          frontTab={frontTab}
+          inert={taskInert}
+        />
+        <HeaderRowCall />
+        {/* Right cluster: global status controls sit parallel to the leading button,
           mirroring the desktop header's rate-limit + resource-monitor gating
           (navDisabled never applies here - MobileAppHeader only renders for the
           "app" variant), and giving both up to the footer when it is on. They come before the surface-provided actions so a
           surface's own controls (e.g. the epic overflow) land outermost. */}
-      <div className="flex shrink-0 items-center gap-1">
-        <MobileHeaderControls tabId={collapsed || taskInert ? null : epicTabId}>
-          {showUsageLimits ? <RateLimitIconButton form="glyph" /> : null}
-          {showGlobalResourceMonitor ? (
-            // The owner of `app.resources.open` on this viewport while the
-            // footer is off; with the footer on, this glyph is not drawn and the
-            // footer's own readout takes the chord.
-            <ResourceMonitorPopover
-              trigger="header-button"
-              form="glyph"
-              claimsOpenAction
-            />
-          ) : null}
-        </MobileHeaderControls>
-        <span className="contents" inert={taskInert}>
-          {epicId === null ? null : (
-            <MobileArtifactSyncControl key={epicId} epicId={epicId} />
-          )}
-          {frontTab ? (
-            <span ref={setTaskActionsSlot} className="contents" />
-          ) : (
-            rightActions
-          )}
-        </span>
-      </div>
-    </header>
+        <div className="flex shrink-0 items-center gap-1">
+          {statusColumn ? null : controls}
+          <span className="contents" inert={taskInert}>
+            {epicId === null ? null : (
+              <MobileArtifactSyncControl key={epicId} epicId={epicId} />
+            )}
+            {frontTab ? (
+              <span ref={setTaskActionsSlot} className="contents" />
+            ) : (
+              rightActions
+            )}
+          </span>
+        </div>
+      </header>
+      {statusColumn ? controls : null}
+    </>
   );
 }
 

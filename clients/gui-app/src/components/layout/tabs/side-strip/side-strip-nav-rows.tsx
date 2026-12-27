@@ -38,7 +38,7 @@ export function StripNotifications(): ReactNode {
 
 /**
  * New Task: the button that closes the phone shell's nav list. A
- * row lined up with the nav rows, its shortcut trailing; on the open Duo, a
+ * row lined up with the nav rows, its shortcut trailing; on the Duo, a
  * round button on the rail at the screen's right. Solid primary in every view:
  * the strip always keeps one primary action.
  */

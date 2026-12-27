@@ -237,7 +237,7 @@ test("a turn upright under the finger leaves the sidebar closed on the way back"
 });
 
 test("New Task is on the rail in both states, once", async ({ page }) => {
-  const rail = page.locator("[data-mobile-status-rail]");
+  const rail = page.locator("[data-mobile-rail-new-task]");
   const newTask = page.getByTestId("side-strip-new-task");
   for (const docked of [false, true]) {
     if (docked) await showButton(page).tap();

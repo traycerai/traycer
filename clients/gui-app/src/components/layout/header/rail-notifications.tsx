@@ -9,9 +9,8 @@ import "./mobile-header-controls.css";
 
 /**
  * The iPhone Duo's bell: first in the column beside the content, however the
- * phone is held. Outside the header, so it stays when the keyboard sends the
- * other controls back there or takes the header's row. Upright and closed there
- * is no room for a center beside it, and it opens the sheet.
+ * phone is held. Upright and closed there is no room for a center beside it,
+ * and it opens the sheet.
  */
 export function RailNotifications(): ReactNode {
   const column = useStatusColumn();
@@ -23,7 +22,7 @@ export function RailNotifications(): ReactNode {
       data-mobile-rail-bell={column}
       data-mobile-shell-touch-scope=""
       className={cn(
-        "fixed z-20 flex justify-center",
+        "fixed z-20 flex justify-center pointer-coarse:touch-chrome",
         left ? "left-0 w-safe-left" : "right-0 w-safe-right",
       )}
     >

@@ -5,8 +5,12 @@
   top: 112px;
 }
 
+/* Ends above the keyboard, and scrolls there when it is too short. */
 [data-mobile-status-rail] {
-  top: 160px;
+  --rail-top: 160px;
+
+  top: var(--rail-top);
+  max-height: calc(100dvh - var(--rail-top) - var(--keyboard-inset));
 }
 
 [data-mobile-rail-bell="closed-upright"] {
@@ -14,7 +18,7 @@
 }
 
 [data-mobile-status-rail="closed-upright"] {
-  top: 228px;
+  --rail-top: 228px;
 }
 
 /* On its side the closed Duo shows no clock. Its camera is in the column's top
@@ -25,7 +29,7 @@
 }
 
 [data-mobile-status-rail="closed-left"] {
-  top: 128px;
+  --rail-top: 128px;
 }
 
 [data-mobile-rail-bell="closed-right"] {
@@ -33,15 +37,17 @@
 }
 
 [data-mobile-status-rail="closed-right"] {
-  top: 64px;
+  --rail-top: 64px;
 }
 
-[data-mobile-status-rail="closed-right"] [data-mobile-rail-new-task] {
+[data-mobile-rail-new-task="closed-right"] {
   bottom: 64px;
 }
 
 [data-mobile-rail-bell] button,
+[data-mobile-rail-new-task] button,
 [data-mobile-status-rail] button {
+  flex-shrink: 0;
   width: 44px;
   height: 44px;
   padding-inline: 4px;

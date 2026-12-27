@@ -55,7 +55,7 @@ for (const width of [620, 444]) {
   });
 }
 
-test("Duo actions follow the engaged pane and return to the header when the keyboard opens", async ({
+test("Duo actions follow the engaged pane and stay on the rail when the keyboard opens", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 952, height: 669 });
@@ -114,6 +114,6 @@ test("Duo actions follow the engaged pane and return to the header when the keyb
   await rail.getByTestId("mobile-tile-switch-button").click();
   await expect(page.locator("output")).toHaveText("second");
   await page.getByText("Open keyboard").click();
-  await expect(page.locator(ROW).first().locator(MINIMAP)).toBeVisible();
-  await expect(rail).toHaveCount(0);
+  await expect(rail.getByTestId("mobile-tile-switch-button")).toBeVisible();
+  await expect(rail).toHaveCount(1);
 });

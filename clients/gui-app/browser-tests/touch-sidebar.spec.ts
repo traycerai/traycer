@@ -302,21 +302,49 @@ test("the open Duo keeps its rail when the app is laid out at another shape whil
   await expect(rail).toHaveCount(1);
 });
 
-for (const { name, shell, viewport } of [
-  { name: "open", shell: "duo", viewport: DUO_LANDSCAPE },
-  { name: "closed", shell: "duo", viewport: DUO_CLOSED },
+for (const { name, viewport, keyboard, headerStays } of [
+  { name: "open", viewport: DUO_LANDSCAPE, keyboard: 264, headerStays: false },
+  { name: "closed", viewport: DUO_CLOSED, keyboard: 300, headerStays: true },
 ] as const) {
-  test(`the ${name} Duo keeps its bell on the rail while the keyboard is up`, async ({
+  test(`the ${name} Duo keeps its rail in place while a message is typed`, async ({
     page,
-  }) => {
-    await open(page, shell, viewport);
-    const shownAt = await anyBell(page).boundingBox();
+  }, testInfo) => {
+    await open(page, "duo", viewport);
+    const rail = page
+      .locator("[data-mobile-rail-bell], [data-mobile-status-rail]")
+      .getByRole("button");
+    const boxes = async () =>
+      Promise.all((await rail.all()).map((button) => button.boundingBox()));
+    await expect(anyBell(page)).toBeVisible();
+    const shownAt = await boxes();
+    expect(shownAt.length).toBeGreaterThan(2);
+    await page.evaluate((inset) => {
+      const owner = document.createElement("div");
+      owner.setAttribute("data-keyboard-focus-owner", "");
+      const field = document.createElement("textarea");
+      owner.append(field);
+      document.body.append(owner);
+      field.focus();
+      document.documentElement.style.setProperty(
+        "--keyboard-inset",
+        `${String(inset)}px`,
+      );
+    }, keyboard);
     await page.evaluate(
       'import("/src/lib/native-keyboard.ts").then((m) => { m.setNativeKeyboardState({ open: true, transitioning: false }); })',
     );
-    await expect(page.locator("[data-mobile-status-rail]")).toHaveCount(0);
-    await expect(anyBell(page)).toBeInViewport({ ratio: 1 });
-    expect(await anyBell(page).boundingBox()).toEqual(shownAt);
+    await expect(page.getByTestId("app-header")).toBeVisible({
+      visible: headerStays,
+    });
+    expect(await boxes()).toEqual(shownAt);
+    for (const box of shownAt) {
+      if (box === null) throw new Error("a rail button has no box");
+      expect(box.y + box.height).toBeLessThanOrEqual(
+        viewport.height - keyboard,
+      );
+    }
+    await expect(page.locator("[data-mobile-rail-new-task]")).toHaveCount(0);
+    await page.screenshot({ path: testInfo.outputPath("rail-typing.png") });
   });
 }
 
