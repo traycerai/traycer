@@ -12,9 +12,11 @@ import {
   STORE_KEYS,
 } from "@/lib/persist";
 
-/** The bot somebody made on the tour's last screen. */
+/**
+ * The bot somebody made on the tour's last screen. Its task names it, as it
+ * names every bot.
+ */
 export interface WhatsNewBot {
-  readonly name: string;
   readonly look: ChatAppearance;
 }
 
@@ -53,15 +55,12 @@ interface WhatsNewProgressState {
   readonly botTask: WhatsNewBotTask | null;
 }
 
-export const DEFAULT_BOT_NAME = "Pixel";
-
 const FRESH: WhatsNewProgress = {
   userId: null,
   opening: null,
   stop: null,
   finished: false,
   bot: {
-    name: DEFAULT_BOT_NAME,
     look: {
       mark: { kind: "mascot", shape: "ghost" },
       color: "#a78bf0",
@@ -89,7 +88,7 @@ const persistedProgressSchema = z.object({
       ])
       .nullable(),
     finished: z.boolean(),
-    bot: z.object({ name: z.string().min(1), look: chatAppearanceSchema }),
+    bot: z.object({ look: chatAppearanceSchema }),
     botWaits: z.boolean(),
     onStartPage: z.boolean(),
   }),

@@ -9,6 +9,7 @@ import { FakePrestartClient } from "@/lib/epics/__tests__/new-chat-prestart-fixt
 
 import {
   HOST_ID,
+  WORK_PROFILE,
   authorComposerContent,
   clickComposerSend,
   mountComposer,
@@ -42,6 +43,26 @@ afterEach(() => {
 });
 
 describe("the Start page composer's early agent", () => {
+  it("starts only the resolved account when the first edit precedes the sign-in verdict", () => {
+    const providers = host.providers;
+    updateProvidersQuery({
+      providers: providers?.map((provider) => ({
+        ...provider,
+        authPending: true,
+        auth: { ...provider.auth, status: "unknown" },
+        profiles: [],
+      })),
+    });
+    mountComposer(null, null);
+    authorComposerContent();
+    expect(client.sessions).toHaveLength(0);
+
+    act(() => updateProvidersQuery({ providers }));
+    expect(
+      client.sessions.map((session) => session.params.settings.profileId),
+    ).toEqual([WORK_PROFILE]);
+  });
+
   it("opens nothing for a document the person did not author, and opens on their first edit for the toolbar's settings", () => {
     mountComposer(null, null);
 

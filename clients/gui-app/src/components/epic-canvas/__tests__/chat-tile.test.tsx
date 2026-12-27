@@ -11486,7 +11486,9 @@ describe("<ChatTile />", () => {
       await read.promise;
     });
 
-    await waitFor(() => expect(send.disabled).toBe(false));
+    const currentSend = () =>
+      screen.getByRole<HTMLButtonElement>("button", { name: "Send" });
+    await waitFor(() => expect(currentSend().disabled).toBe(false));
     expect(chatHarness.sent.filter((frame) => frame.kind === "send")).toEqual(
       [],
     );
@@ -11495,7 +11497,7 @@ describe("<ChatTile />", () => {
         ?.content,
     ).toEqual(editedDraft.content);
 
-    fireEvent.click(send);
+    fireEvent.click(currentSend());
     await waitFor(() =>
       expect(
         chatHarness.sent.filter((frame) => frame.kind === "send"),

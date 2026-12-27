@@ -5,11 +5,8 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 /**
- * `.onboarding-button` is every control the tour's footer and the first-task
- * coachmark wear, on desktop and in the installed mobile app alike. The
- * acts used to size them in TSX (`actionHeightClass(mobileApp)` -> `h-11`),
- * and the rewrite that moved them into this stylesheet dropped the 44px touch
- * target with it.
+ * `.onboarding-button` is every control the first-task coachmark wears, on
+ * desktop and in the installed mobile app alike.
  *
  * jsdom loads no stylesheet - a computed style comes back empty - so the rule
  * is read from the source file, the same way `first-task-coachmark.test.tsx`
@@ -47,14 +44,6 @@ describe(".onboarding-button", () => {
     const phoneBlock = css.slice(start);
     expect(phoneBlock).toMatch(
       /\.onboarding-button \{\s*min-height: 2\.75rem;/,
-    );
-    // The footer's primary is 48px, and full width inside the act's gutters.
-    expect(phoneBlock).toMatch(
-      /\.onboarding-button--block \{\s*width: 100%;\s*min-height: 3rem;/,
-    );
-    // The header's glyph-only Back is square rather than a 44px-tall sliver.
-    expect(phoneBlock).toMatch(
-      /\.onboarding-button--icon \{\s*min-width: 2\.75rem;/,
     );
   });
 });
