@@ -2341,7 +2341,7 @@ describe("text that arrives at once", () => {
       argument: "--pass\\u0077ord basil",
     },
     {
-      shape: "five JSON string layers beyond the four-decode limit",
+      shape: "five layers of escaped data",
       argument: nestedJsonString({ id: "sample" }, 5),
     },
   ];
@@ -2378,6 +2378,62 @@ describe("text that arrives at once", () => {
       expect(result.form.box).not.toContain(KEY);
     },
   );
+
+  it("keeps every cut of escaped credential pastes masked without changing the box text", () => {
+    const sharedCredentials = [
+      ["KEY", KEY],
+      ["LIVE_KEY", LIVE_KEY],
+      ["TEST_KEY", TEST_KEY],
+      ["TOKEN", TOKEN],
+      ["DOTTED_KEY", DOTTED_KEY],
+      ["SLASHED_KEY", SLASHED_KEY],
+      ["SLASH_KEY", SLASH_KEY],
+      ["HEX_ID", HEX_ID],
+      ["UUID", UUID],
+      ["JWT", JWT],
+      ["BASIC_LOGIN", BASIC_LOGIN],
+      ["PASSWORD", PASSWORD],
+      ["SECRET_ID", SECRET_ID],
+    ] as const;
+    const formats = ["JSON", "TOML"] as const;
+
+    for (const [label, credential] of sharedCredentials) {
+      let argument = credential;
+
+      for (let level = 0; level <= 3; level += 1) {
+        for (const format of formats) {
+          const literal = JSON.stringify(argument);
+          const text =
+            format === "JSON"
+              ? JSON.stringify({
+                  command: "node",
+                  args: ["--data", argument],
+                }).slice(0, -1)
+              : `[mcp_servers.acme]\ncommand = "node"\nargs = ["--data", ${literal}`;
+
+          const start = text.indexOf(credential);
+          const from = text.indexOf(literal) + 1;
+          const to = from + literal.length - 2;
+          for (let cut = 1; cut <= text.length; cut += 1) {
+            const broken = text.slice(0, cut);
+            const form = paste(openAddForm(SERVICES), broken);
+            const message = `${label} at JSON nesting ${level}, ${format}, cut ${cut}`;
+            if (cut > start) {
+              // Check the whole visible string so even a single character
+              // from the unfinished argument cannot escape the mask.
+              expect(form.target, message).toBeNull();
+              expect(form.box, message).toBe(
+                broken.slice(0, from) + "••••" + broken.slice(to),
+              );
+            }
+            if (form.target === null)
+              expect(boxText(form), message).toBe(broken);
+          }
+        }
+        argument = JSON.stringify({ id: argument });
+      }
+    }
+  });
 
   it("hides an env value after a placeholder in an unfinished config", () => {
     const text =

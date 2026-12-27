@@ -330,9 +330,10 @@ function savedKey({ signIn }: SavedCustomConnector): CustomConnectorKey {
 /** What stands for the box: each mark in it back as its secret. */
 export function boxText(form: CustomConnectorForm): string {
   const { box, marks, shown } = form;
-  return (
-    mistakesMark(box, shown, marks) ? box : revealSecrets(box, marks)
-  ).trim();
+  const text = mistakesMark(box, shown, marks)
+    ? box
+    : revealSecrets(box, marks);
+  return isConfigText(text) ? text : text.trim();
 }
 
 export function sameHeaderName(a: string, b: string): boolean {
@@ -889,7 +890,7 @@ function takeUnread(
       ...showText(form, text, false),
       target: null,
       asCommand: false,
-      read: text.trim(),
+      read: text,
       errors: { box: UNREADABLE_CONFIG },
     };
   const service =
