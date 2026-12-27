@@ -28,6 +28,7 @@ import { DEFAULT_TERMINAL_TITLE } from "@/lib/terminals/terminal-title";
 import type {
   CommGraphTileCamera,
   CommGraphTileViewState,
+  OutsideActivityFilter,
   EpicCanvasTileRef,
   EpicCanvasState,
   BrowserSessionTileRef,
@@ -2192,6 +2193,21 @@ export function resizeSplit(
 // ---------------------------------------------------------------------------
 // Tile payload updates (tree untouched - the decoupling win)
 // ---------------------------------------------------------------------------
+
+export function updateOutsideActivityFilter(
+  state: EpicCanvasState,
+  instanceId: string,
+  filter: OutsideActivityFilter,
+): EpicCanvasState {
+  return updateTilesWhere(
+    state,
+    (ref) => ref.instanceId === instanceId,
+    (ref) =>
+      ref.type === "outside-activity" && ref.filter !== filter
+        ? { ...ref, filter }
+        : ref,
+  );
+}
 
 function updateTilesWhere(
   state: EpicCanvasState,

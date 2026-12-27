@@ -709,7 +709,7 @@ export const toolCallCompletedEventSchemaPreOutsideConversations = lazySchema(
       ),
 );
 
-export const toolCallCompletedEventSchema = lazySchema(() =>
+export const toolCallCompletedEventSchemaV174 = lazySchema(() =>
   toolCallCompletedEventSchemaPreDeferredTriggerProposal
     .extend({
       deferredTriggerProposal: deferredTriggerProposalStampSchema.optional(),
@@ -728,6 +728,11 @@ export const toolCallCompletedEventSchema = lazySchema(() =>
         canCarryDeferredTrigger(value),
       "Expected a standalone deferred trigger proposal",
     ),
+);
+export const toolCallCompletedEventSchema = lazySchema(() =>
+  toolCallCompletedEventSchemaV174.safeExtend({
+    reading: z.enum(["must_read", "skippable"]).optional().catch(undefined),
+  }),
 );
 // Frozen through chat.subscribe@1.30.
 export const toolCallCompletedEventSchemaPreArtifact = lazySchema(() =>

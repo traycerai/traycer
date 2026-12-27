@@ -1,6 +1,10 @@
 import { personMessageOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import { assistantRowTurnKey } from "@traycer/protocol/persistence/chat-transcript/row-projection";
-import type { ChatMessage, MessageSegment } from "@/stores/composer/chat-store";
+import type {
+  ChatMessage,
+  MessageSegment,
+  TextSegment,
+} from "@/stores/composer/chat-store";
 
 /**
  * The messages from outside each turn holds, by the id of the turn's row: none
@@ -11,7 +15,7 @@ export type OutsideTurnEvents = ReadonlyMap<string, ReadonlyArray<string>>;
 
 export const NO_EVENTS: ReadonlyArray<string> = [];
 const NO_TURN_EVENTS: OutsideTurnEvents = new Map();
-const NO_TEXTS: ReadonlySet<string> = new Set();
+const NO_TEXTS: ReadonlySet<TextSegment> = new Set();
 
 /** `messages` are all of the chat's loaded rows, those a view leaves out too. */
 export function outsideTurnEvents(
@@ -21,27 +25,9 @@ export function outsideTurnEvents(
     return NO_TURN_EVENTS;
   }
   const events = new Map<string, ReadonlyArray<string>>();
-  let turnKey: string | null = null;
-  // `null` once the turn holds a message that is not from outside.
-  let held: ReadonlyArray<string> | null = NO_EVENTS;
-  let arrived: ChatMessage[] = [];
   for (const message of messages) {
-    if (
-      message.role === "user" &&
-      message.externalMessage?.note?.kind !== "events_ended"
-    ) {
-      arrived.push(message);
-    }
-    if (message.role !== "assistant") continue;
-    const key = assistantRowTurnKey(message.id);
-    if (key === null || key !== turnKey) held = NO_EVENTS;
-    turnKey = key;
-    if (arrived.some(({ externalMessage }) => externalMessage === undefined)) {
-      held = null;
-    }
-    held = held === null ? null : [...held, ...arrived.map(({ id }) => id)];
-    arrived = [];
-    events.set(message.id, held ?? NO_EVENTS);
+    const target = message.outsideInputs?.byRow.get(message.id)?.target;
+    if (target !== undefined) events.set(message.id, [target]);
   }
   return events;
 }
@@ -82,16 +68,14 @@ function eventStampOf(
 
 /**
  * The bot's last words on each outside message it is done with and wrote
- * nothing there for, by segment id: nobody outside got them. A post that names
- * no message counts for every one its turn holds.
+ * nothing there for. Segment ids can repeat across turns.
  *
  * Nobody stands behind a webhook's request, so a message to the person counts
- * as its answer too, and the words that name no message are on every request
- * their turn took in before them.
+ * as its answer too.
  */
 export function unpostedOutsideTexts(
   messages: ReadonlyArray<ChatMessage>,
-): ReadonlySet<string> {
+): ReadonlySet<TextSegment> {
   const finished = messages.filter(isFinishedOutside);
   if (finished.length === 0) return NO_TEXTS;
   const unposted = new Set(finished.map(({ id }) => id));
@@ -102,20 +86,16 @@ export function unpostedOutsideTexts(
   );
   const turnEvents = outsideTurnEvents(messages);
   const turnRequests = finishedTurnRequests(messages);
-  const lastTexts = new Map<string, string>();
+  const lastTexts = new Map<string, TextSegment>();
   for (const message of messages) {
     if (message.role !== "assistant") continue;
     const rowEvents = turnEvents.get(message.id) ?? NO_EVENTS;
     const requests = turnRequests.get(message.id) ?? NO_EVENTS;
-    const webhookIds = [
-      ...requests,
-      ...rowEvents.filter((id) => webhookRequests.has(id)),
-    ];
     const held = [...rowEvents, ...requests];
     for (const segment of message.segments) {
       if (segment.kind === "text") {
-        for (const id of answeredBy([segment], webhookIds)) {
-          lastTexts.set(id, segment.id);
+        for (const id of answeredBy([segment], held)) {
+          lastTexts.set(id, segment);
         }
       }
       for (const id of answeredBy(postsIn(segment), held)) unposted.delete(id);
@@ -125,7 +105,9 @@ export function unpostedOutsideTexts(
     }
   }
   return new Set(
-    [...lastTexts].flatMap(([event, id]) => (unposted.has(event) ? [id] : [])),
+    [...lastTexts].flatMap(([event, text]) =>
+      unposted.has(event) ? [text] : [],
+    ),
   );
 }
 
@@ -153,7 +135,8 @@ function answeredBy(
 ): ReadonlyArray<string> {
   return segments.flatMap((segment) => {
     const named = stampedEvent(segment);
-    return named === null ? held : [named];
+    if (named !== null) return [named];
+    return new Set(held).size === 1 ? held : NO_EVENTS;
   });
 }
 

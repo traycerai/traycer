@@ -1,3 +1,4 @@
+import { emitOpeningText } from "./opening-text-frames";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
@@ -252,6 +253,46 @@ describe("skeleton resume: what a chat claims", () => {
 });
 
 describe("skeleton resume: a resumed stream lands a whole window", () => {
+  it("seats the retained activity prefix before the opening transcript gives way to live rows", () => {
+    const prior = createHarness();
+    const prefix = entries(0, BLOCK);
+    prefix[1] = {
+      ...prefix[1],
+      outside: { kind: "work", outsideOnly: true, target: "row-0" },
+    };
+    const frame = bootstrapSnapshot(1, BLOCK + 1);
+    prior.callbacks().onWindowedSnapshot(frame);
+    prior.callbacks().onSkeletonChunk(
+      chunkFrame({
+        epoch: 1,
+        fromOrdinal: 0,
+        entries: [...prefix, entry(BLOCK)],
+        retainedRows: undefined,
+      }),
+    );
+    prior.handle.dispose();
+
+    const next = createHarness();
+    try {
+      const cb = next.callbacks();
+      expect(cb.readSkeletonResume()?.blockDigests).toHaveLength(1);
+      emitOpeningText(cb, frame, []);
+      cb.onSkeletonChunk(
+        chunkFrame({
+          epoch: 1,
+          fromOrdinal: BLOCK,
+          entries: [entry(BLOCK)],
+          retainedRows: BLOCK,
+        }),
+      );
+      const opening = next.handle.store.getState().openingTranscript;
+      expect(opening?.transcriptWindow.skeletonComplete).toBe(true);
+      expect(opening?.transcriptWindow.skeleton[1]).toEqual(prefix[1]);
+    } finally {
+      next.handle.dispose();
+    }
+  });
+
   it("keeps the described rows across a same-epoch reconnect and applies only the new ones", () => {
     const harness = createHarness();
     openFully(harness, 0, 2 * BLOCK + 40);
