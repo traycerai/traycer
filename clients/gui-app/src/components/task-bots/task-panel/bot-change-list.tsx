@@ -51,6 +51,7 @@ function List(
   const [openedAt, setOpenedAt] = useState<string | null>(null);
   if (isOpen !== (openedAt !== null)) setOpenedAt(isOpen ? stands : null);
   const isOver = openedAt !== null && (openedAt !== stands || offered === null);
+  const isShown = isOpen && !isOver;
   useEffect(() => {
     if (isOver) onClose();
   }, [isOver, onClose]);
@@ -60,7 +61,7 @@ function List(
     <Popover
       // Holds the focus against the menu, which gives it back as it goes.
       modal
-      open={isOpen && !isOver}
+      open={isShown}
       onOpenChange={(open) => {
         if (!open) onClose();
       }}

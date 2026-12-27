@@ -156,6 +156,8 @@ function ChangeToList(props: ChangeToProps): ReactNode {
       selection="flat"
       shouldFilter={false}
       label={FIND_A_BOT}
+      // It takes the focus itself without a search: its selected entry shows it.
+      className="outline-none"
     >
       {hasSearch ? (
         <CommandInput
