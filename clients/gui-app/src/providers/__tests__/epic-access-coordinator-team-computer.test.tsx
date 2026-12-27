@@ -57,6 +57,7 @@ import {
 import { hostRpcRegistry } from "@traycer/protocol/host";
 import type { TaskContextResult } from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
   localEntry,
@@ -138,7 +139,10 @@ function signIn(userId: string): void {
 }
 
 /** Traycer cloud, answering the read of the task with `answer`. */
-function installCloud(answer: () => Promise<TaskContextResult>) {
+function installCloud(
+  answer: () => Promise<TaskContextResult>,
+  forbidden: boolean,
+) {
   const asked = vi.fn();
   const hostClient = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
@@ -146,8 +150,16 @@ function installCloud(answer: () => Promise<TaskContextResult>) {
       registry: hostRpcRegistry,
       requestId: () => "team-computer",
       handlers: {
-        "epic.listTaskHosts": () =>
-          Promise.resolve({
+        "epic.listTaskHosts": () => {
+          if (forbidden)
+            throw new HostRpcError({
+              code: "FORBIDDEN",
+              message: "No longer available",
+              requestId: "test",
+              method: "epic.listTaskHosts",
+              fatalDetails: null,
+            });
+          return Promise.resolve({
             hosts: [
               {
                 hostId: PERSONAL,
@@ -157,7 +169,8 @@ function installCloud(answer: () => Promise<TaskContextResult>) {
                 sandboxEnd: null,
               },
             ],
-          }),
+          });
+        },
         "epic.getTaskContexts": async ({ taskIds }) => {
           asked(taskIds);
           return { tasks: { [EPIC_ID]: await answer() } };
@@ -274,6 +287,7 @@ describe("the notice when a computer closes a task", () => {
       | "ready"
       | "away"
       | "missing"
+      | "forbidden"
       | "departed"
       | "admitted"
       | "unknown"
@@ -334,7 +348,7 @@ describe("the notice when a computer closes a task", () => {
           : [COMPUTER_ID, PERSONAL],
       pool: "ready",
     });
-    const asked = installCloud(answer);
+    const asked = installCloud(answer, state === "forbidden");
     installTabSyncCoordinator({ readyPromise: Promise.resolve() });
     onTestFinished(() => {
       __resetTabSyncCoordinatorForTesting();
@@ -531,6 +545,7 @@ describe("the notice when a computer closes a task", () => {
     expect(task.presentation()).not.toHaveProperty("unserved");
     act(() => getEpicSessionController().retry(EPIC_ID));
     expect(task.presentation().kind).toBe("establishing");
+    expect(task.asked).toHaveBeenCalledTimes(1);
     await deliver(answer, FOUND);
     await task.opensPersonal();
   });
@@ -649,6 +664,124 @@ describe("the notice when a computer closes a task", () => {
     status: "unknown",
     reason: "not-found-or-not-permitted",
   } as const;
+  it.each(["ready", "away", "forbidden"] as const)(
+    "closes a stale History task during a pending redirect after host lookup (%s)",
+    async (state) => {
+      const first = Promise.withResolvers<TaskContextResult>();
+      const task = await coldOpen(
+        "History",
+        state,
+        vi
+          .fn((): Promise<TaskContextResult> =>
+            Promise.resolve(missingOrDenied),
+          )
+          .mockReturnValueOnce(first.promise),
+      );
+      vi.useFakeTimers();
+      await act(async () => {
+        first.resolve(FOUND);
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(task.calls).toEqual([
+        COMPUTER_ID,
+        state === "ready" ? PERSONAL : poolEntry.hostId,
+      ]);
+      expect(task.registry.peek(EPIC_ID)).toBe(task.initial);
+      expect(task.snapshot().handle).toBeNull();
+      await act(async () => vi.advanceTimersByTimeAsync(120_000));
+      expect(useEpicCanvasStore.getState().openTabOrder).toEqual([]);
+      expect(task.asked).toHaveBeenCalledTimes(2);
+      expect(mocks.toastInfo).toHaveBeenCalledWith(LOST, TOAST_OPTIONS);
+    },
+  );
+  it.each(["ready", "away"] as const)(
+    "offers Retry while opening slowly and ignores late answers after delivery (%s)",
+    async (state) => {
+      const first = Promise.withResolvers<TaskContextResult>();
+      const late = Promise.withResolvers<TaskContextResult>();
+      const task = await coldOpen(
+        "History",
+        state,
+        vi
+          .fn(() => late.promise)
+          .mockReturnValueOnce(first.promise)
+          .mockResolvedValueOnce(FOUND),
+      );
+      vi.useFakeTimers();
+      await act(async () => {
+        first.resolve(FOUND);
+        await vi.advanceTimersByTimeAsync(ESTABLISHING_DEADLINE_MS + 1);
+      });
+      expect(task.snapshot().handle).toBeNull();
+      expect(task.presentation().kind).toBe("failed");
+      expect(task.presentation()).not.toMatchObject({ successorPending: true });
+      expect(task.asked).toHaveBeenCalledTimes(3);
+      expect([...new Set(task.calls)]).toEqual([
+        COMPUTER_ID,
+        state === "ready" ? PERSONAL : poolEntry.hostId,
+      ]);
+      act(() => getEpicSessionController().retry(EPIC_ID));
+      await act(async () => vi.advanceTimersByTimeAsync(100));
+      expect(task.asked).toHaveBeenCalledTimes(3);
+      await act(async () => {
+        serveTestLaneEpicTask(task.sessions[task.sessions.length - 1]);
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      expect(task.presentation().kind).toBe("ready");
+      await act(async () => {
+        late.resolve(missingOrDenied);
+        await vi.advanceTimersByTimeAsync(120_000);
+      });
+      expect(task.asked).toHaveBeenCalledTimes(3);
+      expect(useEpicCanvasStore.getState().openTabOrder).toContain(task.tabId);
+      expect(mocks.toastInfo).not.toHaveBeenCalled();
+    },
+  );
+  it.each(["close", "sign out"] as const)(
+    "stops checking a pending redirect on %s",
+    async (end) => {
+      const first = Promise.withResolvers<TaskContextResult>();
+      const task = await coldOpen("History", "away", () => first.promise);
+      vi.useFakeTimers();
+      await act(async () => {
+        first.resolve(FOUND);
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(task.sessions).toHaveLength(2);
+      act(() => {
+        if (end === "sign out") useAuthStore.getState().setSignedOut();
+        else useEpicCanvasStore.setState({ openTabOrder: [] });
+      });
+      await act(async () => vi.advanceTimersByTimeAsync(120_000));
+      expect(task.asked).toHaveBeenCalledTimes(1);
+    },
+  );
+  it("spaces rechecks through an error and stops after closing the tab", async () => {
+    const first = Promise.withResolvers<TaskContextResult>();
+    const calls: number[] = [];
+    const answer = vi.fn((): Promise<TaskContextResult> => {
+      calls.push(Date.now());
+      if (calls.length === 1) return first.promise;
+      if (calls.length === 2) return Promise.reject(new Error("offline"));
+      if (calls.length === 3)
+        return Promise.resolve({ status: "unknown", reason: "server" });
+      return Promise.resolve(missingOrDenied);
+    });
+    const task = await coldOpen("History", "away", answer);
+    vi.useFakeTimers();
+    await act(async () => {
+      first.resolve(FOUND);
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(task.asked).toHaveBeenCalledTimes(1);
+    await act(async () => vi.advanceTimersByTimeAsync(4500));
+    expect(useEpicCanvasStore.getState().openTabOrder).toContain(task.tabId);
+    expect(calls).toHaveLength(3);
+    await act(async () => vi.advanceTimersByTimeAsync(120_000));
+    expect(calls).toHaveLength(4);
+    expect(calls[3] - calls[2]).toBeGreaterThan(calls[2] - calls[1]);
+    expect(useEpicCanvasStore.getState().openTabOrder).toEqual([]);
+  });
   it.each(["restored tab", "History"] as const)(
     "closes a deleted or inaccessible task opened from %s after a personal cloud answer",
     async (source) => {
@@ -733,7 +866,7 @@ describe("the notice when a computer closes a task", () => {
     );
   });
   it("says access was lost, without asking, when no team owns the computer", async () => {
-    const asked = installCloud(() => Promise.resolve(FOUND));
+    const asked = installCloud(() => Promise.resolve(FOUND), false);
     await computerRefuses(VIEWER);
     expect(mocks.toastInfo).toHaveBeenCalledExactlyOnceWith(
       LOST,

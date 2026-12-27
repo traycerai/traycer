@@ -14,6 +14,7 @@ import {
   isFoundTaskContext,
   type TaskContextResult,
 } from "@traycer/protocol/host/epic/unary-schemas";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { EpicDeletedAttribution } from "@traycer-clients/shared/epic/epic-status";
 import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
@@ -769,10 +770,9 @@ export function EpicAccessCoordinator() {
         return false;
       const controller = getEpicSessionController();
       const retry = () => {
-        if (!current()) return;
-        stop();
-        handled.delete(epicId);
-        evaluate(epicId);
+        if (!current() || timer === undefined) return;
+        window.clearTimeout(timer);
+        void check();
       };
       const redirect = controller.redirectTeamRefusal(handle, {
         kind: "checking",
@@ -783,6 +783,7 @@ export function EpicAccessCoordinator() {
       pacer.markBuilt(Date.now(), POOL_HOST_ID);
       pacer.nextRebuildDelayMs(Date.now());
       let timer: number | undefined;
+      let redirected = false;
       const stop = () => {
         window.clearTimeout(timer);
         checks.delete(epicId);
@@ -796,7 +797,7 @@ export function EpicAccessCoordinator() {
         deadEpicReason(handle.store.getState())?.kind === "revoked";
       const check = async (): Promise<void> => {
         if (!current()) return;
-        pacer.markBuilt(Date.now(), POOL_HOST_ID);
+        timer = undefined;
         const verdict = readPoolTaskContexts(queryClient, [epicId], uuidv4());
         const result = (await verdict)?.[epicId];
         if (!current()) return;
@@ -814,7 +815,7 @@ export function EpicAccessCoordinator() {
           runClose(epicId, { kind: "revoked" }, verdict);
           return;
         }
-        if (isFoundTaskContext(result)) {
+        if (!redirected && isFoundTaskContext(result)) {
           const computers = await readPersonalTaskComputers(
             queryClient,
             epicId,
@@ -822,17 +823,21 @@ export function EpicAccessCoordinator() {
           );
           if (!current()) return;
           if (computers !== null) {
-            stop();
+            // A positive lookup may race deletion. Route once, but keep
+            // checking until the registry publishes the replacement.
+            redirected = true;
             controller.redirectTeamRefusal(handle, {
               kind: "found",
               computers: computers.filter((id) => id !== handle.hostId),
             });
-            return;
+            if (!current()) return;
           }
         }
+        // Space out restored tasks even when they all started together.
+        pacer.markBuilt(Date.now(), POOL_HOST_ID);
         timer = window.setTimeout(
           () => void check(),
-          pacer.nextRebuildDelayMs(Date.now()),
+          pacer.nextRebuildDelayMs(Date.now()) * (1 + Math.random() * 0.25),
         );
       };
       void check();
@@ -1042,8 +1047,9 @@ export function EpicAccessCoordinator() {
     if (signedInUserId !== null) resumeAccessQuestions(signedInUserId);
     const unsubscribeAccount = useAuthStore.subscribe((next, prev) => {
       const userId = next.profile?.userId ?? null;
-      if (userId === null || userId === (prev.profile?.userId ?? null)) return;
-      resumeAccessQuestions(userId);
+      if (userId === (prev.profile?.userId ?? null)) return;
+      for (const stop of checks.values()) stop();
+      if (userId !== null) resumeAccessQuestions(userId);
     });
 
     reconcile();
@@ -1264,8 +1270,12 @@ async function readPersonalTaskComputers(
           label === null,
       )
       .map((host) => host.hostId);
-  } catch {
-    return null;
+  } catch (error) {
+    // Refusing the host list says nothing about the viewer's task access.
+    // Try the pool and let the next context read settle that question.
+    return error instanceof HostRpcError && error.code === "FORBIDDEN"
+      ? []
+      : null;
   }
 }
 

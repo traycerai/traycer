@@ -1601,6 +1601,12 @@ function createEpicSessionController(): EpicSessionController {
       next.kind === "failed" &&
       next.targetHostId !== null &&
       next.unserved === undefined &&
+      // A cold refusal has no prior canvas to keep showing. Let the
+      // shell offer Retry at the deadline even while the new lane opens.
+      !(
+        entry.personalRoute?.kind === "found" &&
+        visiblePublishedHandle(entry) === null
+      ) &&
       entry.run?.hasPendingSuccessor() === true
     )
       next = { ...next, successorPending: true };
