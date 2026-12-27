@@ -229,7 +229,7 @@ describe("who can message", () => {
   });
 
   it.each([
-    { people: [DAN], heading: "People you said yes to" },
+    { people: [DAN], heading: "People you answered about" },
     { people: [DAN, LEE], heading: "People you answered about" },
   ])("calls a list of $people.length “$heading”", async (row) => {
     const server = ownAppServer(EVERYWHERE);

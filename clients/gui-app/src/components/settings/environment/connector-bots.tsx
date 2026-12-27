@@ -1,5 +1,18 @@
-import { Fragment, useMemo, useRef, type ReactNode, type Ref } from "react";
-import { ChevronDown, ChevronRight, ChevronUp } from "lucide-react";
+import {
+  Fragment,
+  useMemo,
+  useState,
+  useRef,
+  type ReactNode,
+  type Ref,
+} from "react";
+import {
+  Check,
+  Copy,
+  ChevronDown,
+  ChevronRight,
+  ChevronUp,
+} from "lucide-react";
 import { connectorProviderIdSchema } from "@traycer/protocol/environment/connector-bindings";
 import { connectorCatalogueProvider } from "@traycer/protocol/environment/connector-catalogue";
 import { CONNECTOR_LIST_COPY as COPY } from "@traycer/protocol/environment/connector-list";
@@ -11,6 +24,15 @@ import {
 import type { TriggersOpening } from "@/components/task-bots/bot-settings-dialog-store";
 import { useTaskTitles } from "@/components/settings/panels/use-worktree-task-titles";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
+import { GITHUB_BOT_COPY } from "@traycer/protocol/environment/connector-github-bot";
+import {
+  githubGroups,
+  githubLines,
+  githubNameOnly,
+  GITHUB_USAGE_COPY,
+} from "@traycer/protocol/environment/connector-github-usage";
+import { Input } from "@/components/ui/input";
+import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { Button } from "@/components/ui/button";
 import { useEnvironmentMembers } from "@/hooks/environment/use-environment-members-query";
 import { useTaskRecordRequester } from "@/hooks/epic/use-task-record-requester";
@@ -21,7 +43,9 @@ import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
+import type { FirstBotPicker } from "./use-first-bot-picker";
 import { AddToBotButton } from "./add-to-bot-button";
+import { BotServiceRemoval } from "./bot-service-removal";
 import { BotTriggerActivity } from "./bot-trigger-activity";
 import { isAddedTo, type AddingBots } from "./connector-added-bot";
 import {
@@ -42,13 +66,9 @@ import { UsageBotMascot } from "./usage-bot-mascot";
 import { usePausedBot } from "./use-paused-bot";
 import { useUsageBotLinks } from "./use-usage-bot-links";
 
-/**
- * Opens what a connector's row says of the bots that use it. The same button
- * in every row; where no bot does, `whenNone` stands in its place.
- */
+/** Opens the bots under the row, including a known empty list. */
 export function ConnectorBotsButton(props: {
   readonly usedBy: ConnectorBots;
-  readonly whenNone: ReactNode;
   readonly expanded: boolean;
   readonly onToggle: () => void;
 }): ReactNode {
@@ -57,11 +77,9 @@ export function ConnectorBotsButton(props: {
   if (usedBy === "unread")
     return <span className="text-ui-sm text-muted-foreground">Unknown</span>;
   const count = usedBy.bots.length + usedBy.more;
-  return count === 0 ? (
-    props.whenNone
-  ) : (
+  return (
     <BotCountButton
-      count={count}
+      count={usedBy.configuredOnly && count > 0 ? null : count}
       expanded={props.expanded}
       onToggle={props.onToggle}
     />
@@ -70,7 +88,7 @@ export function ConnectorBotsButton(props: {
 
 /** How many bots use a connector, over the list of them. */
 export function BotCountButton(props: {
-  readonly count: number;
+  readonly count: number | null;
   readonly expanded: boolean;
   readonly onToggle: () => void;
 }): ReactNode {
@@ -81,17 +99,19 @@ export function BotCountButton(props: {
       type="button"
       variant="ghost"
       size="row-count"
+      data-connector-count=""
       aria-expanded={expanded}
       onClick={props.onToggle}
     >
-      {COPY.bots(count)}
+      {count === null ? "Bots" : COPY.bots(count)}
       <Chevron aria-hidden />
     </Button>
   );
 }
 
-/** Gives a connector that no bot uses to the first one. */
-export function AddToFirstBotButton(props: {
+/** Offers a trigger-based service to another bot. */
+export function AddConnectorBotButton(props: {
+  readonly picker?: FirstBotPicker;
   readonly usedBy: ConnectorBots;
   readonly catalogueId: string | null;
   /** Whether this person may give the connector to a bot from here. */
@@ -107,12 +127,12 @@ export function AddToFirstBotButton(props: {
     <AddToBotButton
       title={title}
       environmentId={usedBy.environmentId}
+      place={usedBy.place ?? null}
       catalogueId={catalogueId}
       triggersOn={newTriggerOpening(catalogueId, usedBy.installKey)}
       using={usedBy.bots}
       adding={props.adding}
-      variant="default"
-      size="default"
+      picker={props.picker}
       held={props.held}
     />
   );
@@ -152,6 +172,12 @@ interface BotListProps {
  */
 export function ConnectorBotList(props: BotListProps): ReactNode {
   const { bots, more } = props.usedBy;
+  if (bots.length === 0 && more === 0)
+    return (
+      <div className="border-t py-2 text-ui-sm text-muted-foreground">
+        No bots yet
+      </div>
+    );
   return (
     <>
       {bots.length === 0 ? null : <NamedBots {...props} />}
@@ -227,44 +253,180 @@ function BotsByTrigger(props: BotListProps): ReactNode {
     usedBy.connectedBy === null
       ? null
       : displayPersonName(nameOf(usedBy.connectedBy)?.displayName ?? null);
-  const title = props.canEdit ? addToBotTitle(catalogueId) : null;
   return (
     <div className="flex min-w-0 flex-col divide-y border-t text-ui-sm">
       <ul className="min-w-0 divide-y">
-        {usedBy.bots.map((bot) => (
-          <UsingBot
-            key={usageBotKey(bot)}
-            bot={bot}
-            catalogueId={catalogueId}
-            usedBy={usedBy}
-            canEdit={props.canEdit}
-            adding={props.adding}
-          />
-        ))}
-      </ul>
-      {connectedBy === null && title === null ? null : (
-        <div className="flex min-w-0 items-center justify-end gap-2 py-2">
-          {connectedBy === null ? null : (
-            <span className="min-w-0 flex-1 wrap-anywhere text-muted-foreground">
-              Connected by {connectedBy}
-            </span>
-          )}
-          {title === null ? null : (
-            <AddToBotButton
-              title={title}
-              environmentId={usedBy.environmentId}
+        {catalogueId === "github" ? (
+          <GithubBots {...props} />
+        ) : (
+          usedBy.bots.map((bot) => (
+            <UsingBot
+              key={usageBotKey(bot)}
+              bot={bot}
               catalogueId={catalogueId}
-              triggersOn={newTriggerOpening(catalogueId, usedBy.installKey)}
-              using={usedBy.bots}
+              usedBy={usedBy}
+              canEdit={props.canEdit}
               adding={props.adding}
-              variant="outline"
-              size="sm"
-              held={false}
             />
-          )}
-        </div>
+          ))
+        )}
+      </ul>
+      {connectedBy === null ? null : (
+        <span className="min-w-0 py-2 wrap-anywhere text-muted-foreground">
+          Connected by {connectedBy}
+        </span>
       )}
     </div>
+  );
+}
+
+const GITHUB_BOTS_PAGE = 50;
+
+function GithubBots(props: BotListProps): ReactNode {
+  const [limit, setLimit] = useState(GITHUB_BOTS_PAGE);
+  const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState("");
+  const { configured, fold, named } = githubGroups(props.usedBy.bots, search);
+  const row = (bot: ConnectorUsageBot) =>
+    bot.github ? (
+      <GithubBot
+        key={usageBotKey(bot)}
+        bot={bot}
+        github={bot.github}
+        usedBy={props.usedBy}
+      />
+    ) : (
+      <UsingBot key={usageBotKey(bot)} {...props} bot={bot} />
+    );
+  return (
+    <>
+      {configured.map(row)}
+      {fold === null ? null : (
+        <li className="flex flex-col items-start gap-2 py-2">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            aria-expanded={open}
+            onClick={() => {
+              setOpen(!open);
+              setSearch("");
+              setLimit(GITHUB_BOTS_PAGE);
+            }}
+          >
+            {fold}
+            {open ? <ChevronUp /> : <ChevronDown />}
+          </Button>
+          {open ? (
+            <Input
+              type="search"
+              aria-label={GITHUB_USAGE_COPY.search}
+              placeholder={GITHUB_USAGE_COPY.search}
+              value={search}
+              onChange={(event) => {
+                setSearch(event.target.value);
+                setLimit(GITHUB_BOTS_PAGE);
+              }}
+            />
+          ) : null}
+        </li>
+      )}
+      {fold === null || open ? named.slice(0, limit).map(row) : null}
+      {open && named.length > limit ? (
+        <li className="py-2">
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            onClick={(event) => {
+              const last =
+                event.currentTarget.closest("li")?.previousElementSibling;
+              setLimit((n) => n + GITHUB_BOTS_PAGE);
+              requestAnimationFrame(() =>
+                last?.nextElementSibling?.querySelector("button")?.focus(),
+              );
+            }}
+          >
+            Show more
+          </Button>
+        </li>
+      ) : null}
+      {fold !== null && open && named.length === 0 ? (
+        <li role="status" className="py-2 text-ui-sm text-muted-foreground">
+          {COPY.noMatches}
+        </li>
+      ) : null}
+    </>
+  );
+}
+
+function GithubBot({
+  bot,
+  github,
+  usedBy,
+}: {
+  readonly bot: ConnectorUsageBot;
+  readonly github: NonNullable<ConnectorUsageBot["github"]>;
+  readonly usedBy: ConnectorUse;
+}): ReactNode {
+  const { addresses, triggers } = githubLines(
+    github,
+    usedBy.installKey === null,
+  );
+  return (
+    <BotRow
+      bot={bot}
+      lines={
+        <>
+          {addresses.map(({ address, line }) => (
+            <span
+              key={address ?? line}
+              className="flex min-w-0 items-center gap-1"
+            >
+              <TriggerLine>{line}</TriggerLine>
+              {address ? <CopyGithubAddress address={address} /> : null}
+            </span>
+          ))}
+          {triggers?.map(({ bindingId, line }) => (
+            <TriggerLine key={bindingId}>{line}</TriggerLine>
+          ))}
+        </>
+      }
+      activity={
+        githubNameOnly(bot) ? null : (
+          <BotTriggerActivity
+            bot={bot}
+            catalogueId="github"
+            installKey={usedBy.installKey}
+          />
+        )
+      }
+    >
+      <EditBotButton bot={bot} onChannels label="Edit" />
+    </BotRow>
+  );
+}
+
+function CopyGithubAddress({
+  address,
+}: {
+  readonly address: string;
+}): ReactNode {
+  const { copied, copy } = useClipboardCopy({
+    resetMs: 1500,
+    onSuccess: null,
+    onError: null,
+  });
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="icon-xs"
+      aria-label={GITHUB_BOT_COPY.copyAddress(address)}
+      onClick={() => copy(address)}
+    >
+      {copied ? <Check /> : <Copy />}
+    </Button>
   );
 }
 
@@ -277,11 +439,14 @@ interface UsingBotProps {
 }
 
 function UsingBot(props: UsingBotProps): ReactNode {
+  const service = props.catalogueId;
+  const perBot = service === "telegram" || service === "webhook";
   return props.catalogueId === "pagerduty" ? (
     <PagerDutyUsingBot {...props} />
   ) : (
     <BotRow
       bot={props.bot}
+      multipleTextButtons={perBot}
       lines={
         <>
           {props.catalogueId === "gitlab" ? (
@@ -308,6 +473,7 @@ function UsingBot(props: UsingBotProps): ReactNode {
         }
         label="Edit"
       />
+      {perBot ? <BotServiceRemoval bot={props.bot} service={service} /> : null}
       {props.catalogueId === "gitlab" ? (
         <GitlabUsingBotMenu bot={props.bot} />
       ) : null}

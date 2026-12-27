@@ -126,7 +126,14 @@ for (const width of WIDTHS) {
           (await found.all()).map((button) => boxOf(button)),
         );
         for (const [index, box] of boxes.entries()) {
-          if (index > 0) {
+          if (index > 0 && bubble.width < 448) {
+            const before = boxes[index - 1];
+            expect(box.y, scene).toBeGreaterThanOrEqual(
+              before.y + before.height,
+            );
+            expect(box.x, scene).toBeCloseTo(before.x, 0);
+            expect(box.width, scene).toBeCloseTo(before.width, 0);
+          } else if (index > 0) {
             expect(box.x, scene).toBeGreaterThan(
               boxes[index - 1].x + boxes[index - 1].width - 1,
             );
@@ -270,4 +277,29 @@ test("focus stays on Ask again while it is sent, and on the Open it becomes", as
 
   await page.evaluate(() => window.__changeQuestion?.answerHeld());
   await expect(card.getByRole("button", { name: "Open" })).toBeFocused();
+});
+
+test("answers stack when both side panels leave a 158px chat at 800px", async ({
+  page,
+}) => {
+  const card = await openPage(page, "change-ask", 800, "dark");
+  await page.getByTestId("change-column").evaluate((column) => {
+    column.style.width = "158px";
+  });
+  await nextFrames(page, 2);
+  const boxes = await Promise.all(
+    (await card.getByRole("button").all()).map((button) => boxOf(button)),
+  );
+  expect(boxes).toHaveLength(3);
+  const frame = await boxOf(card);
+  for (const [index, box] of boxes.entries()) {
+    expect(box.x).toBeGreaterThanOrEqual(frame.x);
+    expect(box.x + box.width).toBeLessThanOrEqual(frame.x + frame.width);
+    expect(box.width).toBeCloseTo(boxes[0].width, 0);
+    expect(box.height).toBeGreaterThanOrEqual(PHONE_TARGET);
+    if (index > 0) {
+      const previous = boxes[index - 1];
+      expect(box.y).toBeGreaterThanOrEqual(previous.y + previous.height);
+    }
+  }
 });

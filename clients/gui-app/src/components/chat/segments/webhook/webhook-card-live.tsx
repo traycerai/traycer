@@ -1,3 +1,5 @@
+import { REQUEST_TARGET } from "../request-look";
+import { setupApprovalLabel } from "../setup-approval-label";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import {
   use,
@@ -48,6 +50,7 @@ import {
   transcriptRowKeyOf,
 } from "@/lib/sandbox/overlay-owner";
 import { useKnownWebhook } from "./use-known-webhook";
+import { ownersChatRow, webhookBotOf } from "./use-thread-bot";
 import {
   useWebhookCardAnswer,
   type WebhookCardAnswer,
@@ -115,11 +118,14 @@ function BotWebhookCard(
   },
 ): ReactNode {
   const { blockId, session } = props;
-  const { bot, hostId, publishedCopy } = session;
+  const { key: bot, hostId: botHostId } = webhookBotOf(session);
+  const { hostId, publishedCopy } = session;
+  const { botChatId: chatId } = session.bot;
   const canEditProposals = useCanEditProposals();
   const canEdit = publishedCopy ? session.canEdit : canEditProposals;
   const answer = useWebhookCardAnswer({
     bot,
+    chatId,
     hostId,
     publishedCopy,
     blockId,
@@ -149,8 +155,14 @@ function BotWebhookCard(
       (props.stamp.state === "waiting" || props.stamp.state === "failed"),
   });
   const { section, pressed } = useKeptFocus(view.body.kind);
-  const computer = useComputerName(hostId);
-  const receiver = useReceiverLink(session, view.receiverChatId);
+  const computer = useComputerName(botHostId);
+  const receiver = useReceiverLink(
+    bot,
+    chatId,
+    view.body.kind === "removed"
+      ? chatId
+      : (view.receiverChatId ?? bot.botChatId),
+  );
   const shared = { blockId, view, section, receiver };
   if (view.body.kind === "live") {
     const { webhook } = view.body;
@@ -159,7 +171,8 @@ function BotWebhookCard(
       <EditedCard
         {...shared}
         webhook={webhook}
-        session={session}
+        bot={bot}
+        publishedCopy={publishedCopy}
         computer={computer}
         toCopy={stamp.kind !== "shown"}
       />
@@ -302,8 +315,9 @@ function Answers(props: {
   ): ReactNode => (
     <OfferedButton
       offer={choice.offer}
-      size="default-touch"
+      size={variant === "outline" ? "two-line" : "default-touch"}
       variant={variant}
+      className={`${REQUEST_TARGET} max-w-full whitespace-normal`}
       disabled={choice.press === null}
       aria-disabled={answer.sending === null ? undefined : true}
       onClick={() => {
@@ -359,7 +373,7 @@ function Answers(props: {
               })
             : null}
           {body.kind === "ask" && body.always
-            ? button("Always allow", "outline", allow(true))
+            ? button(setupApprovalLabel("webhook"), "outline", allow(true))
             : null}
           {body.kind === "ask"
             ? button("Allow", "default", allow(false))
@@ -379,14 +393,14 @@ function Answers(props: {
 function EditedCard(
   props: SharedCardProps & {
     readonly webhook: ConnectorWebhook;
-    readonly session: TriggerProposalSession;
+    readonly bot: ConnectorBotKey;
+    readonly publishedCopy: boolean;
     readonly computer: string | null;
     /** Whether its address and key are new, to be copied from here. */
     readonly toCopy: boolean;
   },
 ): ReactNode {
-  const { view, webhook, section, computer } = props;
-  const { bot, publishedCopy } = props.session;
+  const { view, webhook, section, computer, bot, publishedCopy } = props;
   const { bindingId } = webhook;
   const actions = useWebhookActions(bot, webhook, true);
   useValuesToCopy(webhook, props.toCopy);
@@ -394,10 +408,17 @@ function EditedCard(
     readonly dialog: WebhookDialog | null;
     readonly opener: HTMLElement | null;
   }>({ dialog: null, opener: null });
-  const openTriggers =
-    (kind: "edit" | "requests") =>
-    (opener: HTMLElement): void =>
-      openBotWebhook(bot.taskId, bot.botChatId, { kind, bindingId }, opener);
+  // The bot's settings open on the task's own record of it.
+  const opensSettings = useMaybeEpicStore(
+    ({ chats }) =>
+      chatRow(chats.byId, bot.botChatId)?.userId === bot.botOwnerKey,
+    false,
+  );
+  const openTriggers = (kind: "edit" | "requests") =>
+    opensSettings
+      ? (opener: HTMLElement): void =>
+          openBotWebhook(bot, { kind, bindingId }, opener)
+      : null;
   const openDialog =
     (dialog: WebhookDialog) =>
     (opener: HTMLElement): void =>
@@ -594,24 +615,27 @@ function useKeptFocus(kind: WebhookCardBody["kind"]): {
 }
 
 /** The bot's computer by name, or null while the app does not know it. */
-function useComputerName(hostId: string): string | null {
+function useComputerName(hostId: string | null): string | null {
   const host = useHostDirectoryEntry(hostId);
-  return host === null ? null : computerNameFromLabel(host.label, hostId);
+  return host === null || hostId === null
+    ? null
+    : computerNameFromLabel(host.label, hostId);
 }
 
-/** The worker or thread that gets the requests; nothing for the bot itself. */
+/** The chat that gets the requests; nothing for the one the card is in. */
 function useReceiverLink(
-  { bot }: TriggerProposalSession,
-  chatId: string | null,
+  bot: ConnectorBotKey,
+  cardChatId: string,
+  chatId: string,
 ): ReactNode {
   const name = useMaybeEpicStore(
     (state) =>
-      chatId === null || chatId === bot.botChatId
+      chatId === cardChatId
         ? null
-        : (chatRow(state.chats.byId, chatId)?.title ?? null),
+        : (ownersChatRow(state.chats, bot.botOwnerKey, chatId)?.title ?? null),
     null,
   );
-  if (chatId === null || name === null) return null;
+  if (name === null) return null;
   return (
     <button
       type="button"

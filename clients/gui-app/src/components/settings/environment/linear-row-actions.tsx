@@ -18,6 +18,8 @@ import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import { useOpenLink } from "@/lib/links/open-link";
 import { writeClipboardTextWhenReady } from "@/lib/native-clipboard";
+import { newBotMessage } from "@/lib/new-bot-message";
+import { connectorShownAccount } from "./connector-selection";
 import { openNewBot } from "@/lib/open-new-bot";
 import { ATTEMPT_LOOKS, type AttemptLook } from "./attempt-look";
 import {
@@ -55,7 +57,9 @@ export function LinearActions(props: {
   )
     return null;
   if (need === null)
-    return showsNoBots(listing, page.usage) ? <NewBotButton /> : null;
+    return showsNoBots(listing, page.usage) ? (
+      <NewBotButton workspace={connectorShownAccount(service)} />
+    ) : null;
   switch (need.kind) {
     case "admin":
       return (
@@ -82,13 +86,18 @@ export function LinearActions(props: {
   }
 }
 
-function NewBotButton(): ReactNode {
+function NewBotButton({
+  workspace,
+}: {
+  readonly workspace: string | null;
+}): ReactNode {
   const navigate = useNavigate();
   return (
     <Button
+      data-connector-add=""
       type="button"
       variant="outline"
-      onClick={() => openNewBot(navigate)}
+      onClick={() => openNewBot(navigate, newBotMessage("linear", workspace))}
     >
       {COPY.newBot}
     </Button>

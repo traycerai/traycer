@@ -6,7 +6,7 @@ import { boxOf, fixture } from "./support/fixtures.ts";
 // most buttons, in the dialog and in the phone's sheet: nothing is drawn past
 // the row's edge, and its way out or its "⋯" stands in line with the other
 // rows' "⋯". On a phone the buttons with words stand under the line. The list
-// of teams opens beside the dialog and keeps the focus, and over the sheet on
+// of teams opens inside the dialog and keeps the focus, and over the sheet on
 // a phone.
 
 const PHONE = { width: 390, height: 844 };
@@ -97,7 +97,7 @@ for (const { name, line, button, last, oneLine } of STATES)
       }
     });
 
-test("the list of teams opens beside the dialog and takes the focus", async ({
+test("the list of teams opens inside the dialog and takes the focus", async ({
   page,
 }) => {
   await open(page, "on");
@@ -115,7 +115,9 @@ test("the list of teams opens beside the dialog and takes the focus", async ({
   const editor = await boxOf(
     page.getByRole("dialog", { name: "Reviewer", exact: true }),
   );
-  expect((await boxOf(list)).x).toBeGreaterThanOrEqual(editor.x + editor.width);
+  const box = await boxOf(list);
+  expect(box.x).toBeGreaterThanOrEqual(editor.x);
+  expect(box.x + box.width).toBeLessThanOrEqual(editor.x + editor.width);
 });
 
 test("a list of teams that is due as the dialog opens stays open", async ({
@@ -142,10 +144,10 @@ test("the list of teams covers the phone's sheet", async ({ page }) => {
 });
 
 for (const phone of [false, true])
-  test(`Listening in Teams opens ${phone ? "over the phone's sheet" : "beside the dialog"}`, async ({
+  test(`Listening in Teams opens ${phone ? "over the phone's sheet" : "inside the dialog"}`, async ({
     page,
   }) => {
-    if (phone) await page.setViewportSize(PHONE);
+    await page.setViewportSize(phone ? PHONE : { width: 600, height: 450 });
     await open(page, "on");
     await page.getByRole("button", { name: "Teams settings" }).click();
     const panel = page.getByRole("dialog", { name: "Listening in Teams" });
@@ -172,9 +174,9 @@ for (const phone of [false, true])
       const editor = await boxOf(
         page.getByRole("dialog", { name: "Reviewer", exact: true }),
       );
-      expect((await boxOf(panel)).x).toBeGreaterThanOrEqual(
-        editor.x + editor.width,
-      );
+      const box = await boxOf(panel);
+      expect(box.x).toBeGreaterThanOrEqual(editor.x);
+      expect(box.x + box.width).toBeLessThanOrEqual(editor.x + editor.width);
       await page.getByRole("button", { name: "More for Teams" }).click();
       await page.getByRole("menuitem", { name: "Change teams" }).click();
       await expect(panel).toBeHidden();

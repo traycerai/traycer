@@ -1122,7 +1122,19 @@ function buildOverviewPageContext(input: {
     onOpenStillLocalSettings,
     ...duplicateIdentity(inventory, selectedRow),
     versionFacts: selectedRow?.versionFacts ?? null,
+    overrides: isLocalSettingsHost
+      ? null
+      : overridesOf(inventory.summaryByHostId, selectedRow),
   };
+}
+
+/** What the row's host has of its own; `null` while that isn't known. */
+function overridesOf(
+  summaries: HostsPageInventoryData["summaryByHostId"],
+  row: HostListRowItem | null,
+): HostOverviewPageContextValue["overrides"] {
+  if (row === null || summaries === null) return null;
+  return summaries.get(row.hostId) ?? [];
 }
 
 function duplicateIdentity(
@@ -1438,6 +1450,7 @@ function HostsPageBody(props: {
   const expandSuspended = useHostsPageStore((state) => state.expandSuspended);
   const showMoreOffline = useHostsPageStore((state) => state.showMoreOffline);
   const showLocalOffline = useHostsPageStore((state) => state.showLocalOffline);
+  const foldGroup = useHostsPageStore((state) => state.foldGroup);
   const openMobileDetail = useHostsPageStore((state) => state.openMobileDetail);
   const closeMobileDetail = useHostsPageStore(
     (state) => state.closeMobileDetail,
@@ -1703,6 +1716,7 @@ function HostsPageBody(props: {
       onExpandSuspended={expandSuspended}
       onShowMoreOffline={() => showMoreOffline(0)}
       onShowLocalOffline={showLocalOffline}
+      onFoldGroup={foldGroup}
       onOpenRemoveOffline={() => setRemoveOfflineOpen(true)}
     />
   );

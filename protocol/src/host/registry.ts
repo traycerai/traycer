@@ -8,6 +8,7 @@ import {
   CHAT_SUBSCRIBE_DELIVERY_SENDER_MINOR,
   CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR,
   CHAT_SUBSCRIBE_INDEX_SUFFIX_MINOR,
+  CHAT_SUBSCRIBE_OPENING_TRANSCRIPT_MINOR,
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
   CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
   CHAT_SUBSCRIBE_LOW_PORT_FORWARDS_MINOR,
@@ -85,6 +86,7 @@ import {
   chatSubscribeV172,
   chatSubscribeV173,
   chatSubscribeV174,
+  chatSubscribeV175,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -1047,6 +1049,7 @@ import {
   epicCreateUpgradeV11ToV12,
   epicCreateUpgradeV12ToV13,
   epicDeleteArtifactV10,
+  epicDeleteChatGroupV10,
   epicDeleteChatV10,
   epicDeleteChatV11,
   epicDeleteChatUpgradeV10ToV11,
@@ -1248,6 +1251,7 @@ import {
   epicStatusSubscribeV13,
   epicStatusSubscribeV14,
   epicStatusSubscribeV15,
+  epicStatusSubscribeV16,
 } from "@traycer/protocol/host/epic/status-subscribe";
 import {
   artifactSubscribeV10,
@@ -1272,9 +1276,14 @@ import {
   epicRetryMigrationV10,
 } from "@traycer/protocol/host/epic/lane-unaries";
 import {
+  epicCloseMigrationLessonV10,
+  epicMigrationLessonSettingsV10,
+} from "@traycer/protocol/host/epic/migration-lesson";
+import {
   epicChangeChatRoleV10,
   epicPreviewChatRoleChangeV10,
 } from "@traycer/protocol/host/epic/chat-role-change";
+import { epicListChatsDuringMigrationV10 } from "@traycer/protocol/host/epic/chats-during-migration";
 import {
   workspaceBrowseFoldersV10,
   workspaceBrowseFoldersV11,
@@ -10814,6 +10823,21 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
+  // Off the released floor, as every new method is: a host without it answers
+  // E_HOST_UNSUPPORTED for this call and deletes nothing.
+  "epic.deleteChatGroup": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicDeleteChatGroupV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
   "epic.reparentChat": {
     degrade: { kind: "unsupported" },
     1: {
@@ -12028,6 +12052,51 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       versions: {
         0: {
           contract: epicRetryChatMigrationV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  // Optional (non-floor) capabilities: the lesson of a migrated task, closed
+  // for good, and the person's own setting for it. An app shows no lesson and
+  // no card for it on a peer that does not serve them.
+  "epic.closeMigrationLesson": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicCloseMigrationLessonV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  "epic.migrationLessonSettings": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicMigrationLessonSettingsV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  // Optional and off the released floor: a person's own chats on this computer
+  // while their task's data is migrating (`epic/chats-during-migration.ts`). A
+  // host without it leaves the client with the server's list alone.
+  "epic.listChatsDuringMigration": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicListChatsDuringMigrationV10,
           upgradeFromPreviousVersion: null,
         },
       },
@@ -17719,10 +17788,13 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
   // frame, which the host drops for older peers
   // (`EPIC_STATUS_CHAT_MIGRATION_MINOR`). `@1.4` adds the snapshot's
   // `artifactPair` and the `artifactPairSelected` frame, which the host drops
-  // for older peers (`EPIC_STATUS_ARTIFACT_PAIR_MINOR`).
+  // for older peers (`EPIC_STATUS_ARTIFACT_PAIR_MINOR`). `@1.5` adds
+  // `conversionLoss` and `@1.6` adds `lesson` to `snapshot` and
+  // `cloudSyncStatus`, each dropped for older peers the same way
+  // (`EPIC_STATUS_CONVERSION_LOSS_MINOR`, `EPIC_STATUS_LESSON_MINOR`).
   "epic.status.subscribe": {
     1: {
-      latestMinor: 5,
+      latestMinor: 6,
       versions: {
         0: {
           contract: epicStatusSubscribeV10,
@@ -17741,6 +17813,9 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         },
         5: {
           contract: epicStatusSubscribeV15,
+        },
+        6: {
+          contract: epicStatusSubscribeV16,
         },
       },
     },
@@ -18708,7 +18783,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR,
+      latestMinor: CHAT_SUBSCRIBE_OPENING_TRANSCRIPT_MINOR,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -19028,6 +19103,10 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         // @1.74: a tool call's `connectorPost`, `connectorLine` and `answersEvent`, and an approval's line (stripped below), and a webhook's card (`webhook`; below, the block is left out).
         [CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR]: {
           contract: chatSubscribeV174,
+        },
+        // @1.75: the chat before its first snapshot (`openingTranscript` on the open, and the frame that answers it).
+        [CHAT_SUBSCRIBE_OPENING_TRANSCRIPT_MINOR]: {
+          contract: chatSubscribeV175,
         },
       },
     },

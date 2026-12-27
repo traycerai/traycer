@@ -8,10 +8,7 @@ import {
   describeHostBusy,
   type HostBusyCopy,
 } from "@/components/host/host-restart-copy";
-import {
-  HostGlyph,
-  HostPresenceDot,
-} from "@/components/settings/host-scope/host-glyph";
+import { HostGlyph } from "@/components/settings/host-scope/host-glyph";
 import {
   hostOptionKindLabel,
   sandboxStateWord,
@@ -46,8 +43,6 @@ export function HostIdentityCard(props: {
   readonly busyBreakdown: HostBusyBreakdown | null;
   readonly actions: ReactNode;
   readonly healthAction: ReactNode;
-  readonly lifecycleLine: ReactNode;
-  readonly costLine?: ReactNode;
   /** True when mounted inside a two-pane shell that already draws the outer card border. */
   readonly embedded?: boolean;
   readonly children: ReactNode;
@@ -101,8 +96,6 @@ export function HostIdentityCard(props: {
             busySessionCount={props.busySessionCount}
             busyBreakdown={props.busyBreakdown}
             healthAction={props.healthAction}
-            lifecycleLine={props.lifecycleLine}
-            costLine={props.costLine ?? null}
           />
         </div>
       </div>
@@ -118,8 +111,6 @@ function HostIdentityFactLine(props: {
   readonly busySessionCount: number | null;
   readonly busyBreakdown: HostBusyBreakdown | null;
   readonly healthAction: ReactNode;
-  readonly lifecycleLine: ReactNode;
-  readonly costLine: ReactNode;
 }): ReactNode {
   const { host } = props;
   return (
@@ -142,8 +133,6 @@ function HostIdentityFactLine(props: {
         busyBreakdown={props.busyBreakdown}
       />
       <HostHealthDetail host={host} action={props.healthAction} />
-      {props.lifecycleLine}
-      {props.costLine}
     </div>
   );
 }
@@ -154,7 +143,10 @@ function HostIdentityState(props: {
   const { host } = props;
   if (host.sandbox !== null && sandboxCardUpdating(host.sandbox)) {
     return (
-      <span data-testid="host-identity-sandbox-state">
+      <span
+        className="font-medium text-foreground"
+        data-testid="host-identity-sandbox-state"
+      >
         {HOST_SANDBOX_UPDATING_WORD}
       </span>
     );
@@ -163,7 +155,10 @@ function HostIdentityState(props: {
     return <HostIdentityHealth host={host} />;
   }
   return (
-    <span data-testid="host-identity-sandbox-state">
+    <span
+      className="font-medium text-foreground"
+      data-testid="host-identity-sandbox-state"
+    >
       {sandboxStateWord(host.sandbox)}
     </span>
   );
@@ -290,19 +285,16 @@ function HostIdentityHealth(props: {
 }): ReactNode {
   const { host } = props;
   return (
-    <span className="flex items-center gap-1.5 text-ui-sm">
-      <HostPresenceDot tone={host.health.tone} className={undefined} />
-      <span
-        className={cn(
-          "font-medium",
-          host.health.tone === "live" && "text-success-foreground",
-          host.health.tone === "warn" && "text-warning-foreground",
-          host.health.tone === "idle" && "text-muted-foreground",
-        )}
-        data-testid="host-identity-health"
-      >
-        {host.health.label}
-      </span>
+    <span
+      className={cn(
+        "font-medium",
+        host.health.tone === "warn"
+          ? "text-warning-foreground"
+          : "text-foreground",
+      )}
+      data-testid="host-identity-health"
+    >
+      {host.health.label}
     </span>
   );
 }

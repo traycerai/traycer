@@ -52,7 +52,8 @@ export function useContactedHostPlacement(
 export function useHostTakesConnectors(
   hostId: string,
   enabled: boolean,
-): boolean {
-  const { placing, local } = useContactedHostPlacement(hostId, enabled);
-  return enabled && !placing && !local;
+): { takesConnectors: boolean; local: boolean } {
+  const placement = useContactedHostPlacement(hostId, enabled);
+  const local = placement.local || placement.moving;
+  return { takesConnectors: enabled && !placement.placing && !local, local };
 }

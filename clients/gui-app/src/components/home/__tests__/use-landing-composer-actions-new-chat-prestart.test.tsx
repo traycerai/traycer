@@ -42,8 +42,8 @@ import { toast } from "sonner";
 
 const DRAFT_ID = "draft-prestart";
 
-/** A draft in `folders`, edited once, before any folder summary answers. */
-function editDraftIn(
+/** A draft in `folders` before any folder summary answers. */
+function mountDraftIn(
   folders: ReadonlyArray<string>,
   primaryPath: string | null,
 ) {
@@ -58,14 +58,12 @@ function editDraftIn(
     primaryPath,
   });
   useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
-  const harness = mountPrestartHarness({
+  return mountPrestartHarness({
     draftId: DRAFT_ID,
     toolbarStore: createPrestartToolbarStore(),
     hasSubmittableContent: true,
     closed: false,
   });
-  harness.edit();
-  return harness;
 }
 
 function startPrestartedDraft() {
@@ -137,8 +135,9 @@ describe("the Start page's early agent through Send", () => {
     expect(prestartHost.pins.held).toBe(0);
   });
 
-  it("starts a draft in folders with no worktree intent on one Local row per folder, primary first, and its create still carries none", async () => {
-    const harness = editDraftIn(["/work/notes", "/work/app"], "/work/app");
+  it("sends both plain folders as primary-first Local rows from the prestart intent", async () => {
+    const harness = mountDraftIn(["/work/notes", "/work/app"], "/work/app");
+    harness.edit();
     expect(prestartHost.client.sessions).toEqual([]);
 
     act(() => {
@@ -184,7 +183,7 @@ describe("the Start page's early agent through Send", () => {
         (call) => call[0] === "epic.create",
       )?.[1],
     ).toMatchObject({
-      chat: { worktreeIntent: null },
+      chat: { worktreeIntent: session.params.worktreeIntent },
       workspaces: [
         { workspacePath: "/work/app" },
         { workspacePath: "/work/notes" },
@@ -193,8 +192,50 @@ describe("the Start page's early agent through Send", () => {
     harness.queryClient.clear();
   });
 
+  it("sends a single plain folder as the primary Local row without prestart", async () => {
+    const harness = mountDraftIn(["/work/notes"], "/work/notes");
+
+    act(() => {
+      answerFolderSummaries(harness.queryClient, TEST_HOST_ID, [
+        plainFolderSummary("/work/notes"),
+      ]);
+    });
+    expect(prestartHost.client.sessions).toEqual([]);
+
+    const dispatched = deferred<void>();
+    landingMocks.request.mockImplementation((method) => {
+      if (method === "epic.create") dispatched.resolve();
+      return new Promise(() => undefined);
+    });
+
+    harness.send(null);
+    await dispatched.promise;
+
+    expect(
+      landingMocks.request.mock.calls.find(
+        (call) => call[0] === "epic.create",
+      )?.[1],
+    ).toMatchObject({
+      chat: {
+        worktreeIntent: {
+          entries: [
+            {
+              kind: "local",
+              workspacePath: "/work/notes",
+              repoIdentifier: null,
+              isPrimary: true,
+            },
+          ],
+        },
+      },
+      workspaces: [{ workspacePath: "/work/notes" }],
+    });
+    harness.queryClient.clear();
+  });
+
   it("starts nothing for a git draft until its folder summary answers, then an agent on its worktree intent", () => {
-    const harness = editDraftIn(["/work/app"], null);
+    const harness = mountDraftIn(["/work/app"], null);
+    harness.edit();
     expect(prestartHost.client.sessions).toEqual([]);
 
     act(() => {

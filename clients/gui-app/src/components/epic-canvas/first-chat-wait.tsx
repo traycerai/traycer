@@ -3,9 +3,14 @@ import type { MobileTileSlot } from "@/lib/canvas/tile-open/intent";
 
 import { useMemo, use, useLayoutEffect, useState, type ReactNode } from "react";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import { DelayedPending } from "@/components/loading/route-pending-screen";
+import { cn } from "@/lib/utils";
+import { useTileBodyVisible } from "./hooks/use-tile-body-visible";
 import { WorkingShimmerText } from "@/components/ui/working-shimmer-text";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { isTakenBack } from "@/stores/epics/open-epic/task-reload";
 import {
   type StripPosition,
   ScopeContext,
@@ -21,7 +26,8 @@ import {
 } from "./first-chat-pending";
 
 // Only the first canvas of this shell can cover its panes. The shell can
-// survive a failed load, a reconnection and switches to other tasks.
+// survive a failed load, a reconnection and switches to other tasks. A task
+// whose computer took back what it showed ahead of its answer waits as at first.
 export function FirstChatScope(props: {
   readonly epicId: string;
   readonly tabId: string;
@@ -30,7 +36,9 @@ export function FirstChatScope(props: {
 }) {
   const { epicId, tabId, enabled } = props;
   const visible = usePaneVisible();
-  const [selections] = useState(() => new Map<string, string | null>());
+  const [selections, setSelections] = useState(
+    () => new Map<string, string | null>(),
+  );
   const [strips] = useState(() => new Map<string, StripPosition>());
   const [initial, setInitial] = useState(true);
   const scope = useMemo(
@@ -46,6 +54,15 @@ export function FirstChatScope(props: {
   );
   const [cancelled, cancel] = useState(!enabled);
   const [seen, setSeen] = useState(visible);
+  const takenBack = useMaybeEpicStore(isTakenBack, false);
+  const [wasTakenBack, setWasTakenBack] = useState(takenBack);
+  if (takenBack !== wasTakenBack) setWasTakenBack(takenBack);
+  if (takenBack && !wasTakenBack) {
+    setInitial(true);
+    setSelections(new Map());
+    cancel(!enabled);
+    setSeen(visible);
+  }
   if (visible && !seen) setSeen(true);
   if (!cancelled && (!enabled || (seen && !visible))) cancel(true);
   return (
@@ -125,6 +142,36 @@ export function FirstChatPane(props: {
       data-testid="first-chat-cover"
     >
       <ChatWaitLine />
+    </div>
+  );
+}
+
+// A hidden tile cannot finish measuring until it is selected. Only count
+// time on screen, and never delay a wait that was already being shown.
+export function ChatPreparation({
+  delay,
+  copy,
+}: {
+  readonly delay: boolean;
+  readonly copy: boolean;
+}) {
+  const visible = useTileBodyVisible();
+  const headline = (
+    <WaitHeadline>
+      {copy ? "Loading a copy of this chat…" : "Loading conversation…"}
+    </WaitHeadline>
+  );
+  return (
+    <div
+      className={cn(
+        "absolute inset-0 grid place-items-center",
+        delay && "pointer-events-none",
+      )}
+      data-testid="chat-tile-preparing"
+      role="status"
+    >
+      {!delay && headline}
+      {delay && visible ? <DelayedPending>{headline}</DelayedPending> : null}
     </div>
   );
 }

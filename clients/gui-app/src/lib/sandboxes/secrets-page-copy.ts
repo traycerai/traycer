@@ -316,16 +316,26 @@ const NOT_ON_COMPUTER_REASONS: Readonly<
   unreadable: "couldn't be read",
 };
 
+/** How many missing secrets a computer's Overview names. */
+const MISSING_NAMED = 3;
+
 /**
- * On a computer's own list, for a secret it says it lacks; `code` is null for
- * a reason this build doesn't know.
+ * The secrets a computer says it lacks, by name and reason: `A (too long), B
+ * and 2 more`. `code` is null for a reason this build doesn't know.
  */
-export function secretNotOnComputerLine(
-  code: ComputerSecretMissingCode | null,
+export function secretsNotOnComputerLine(
+  missing: readonly {
+    readonly name: string;
+    readonly code: ComputerSecretMissingCode | null;
+  }[],
 ): string {
-  return code === null
-    ? "Not on this computer."
-    : `Not on this computer: ${NOT_ON_COMPUTER_REASONS[code]}.`;
+  const named = missing
+    .slice(0, MISSING_NAMED)
+    .map(({ name, code }) =>
+      code === null ? name : `${name} (${NOT_ON_COMPUTER_REASONS[code]})`,
+    );
+  const more = missing.length - named.length;
+  return `${named.join(", ")}${more > 0 ? ` and ${more} more` : ""}`;
 }
 
 /**
