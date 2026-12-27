@@ -76,6 +76,7 @@ import { createPageQueryClient } from "./page-query-client";
  * running terminal (the Open tab).
  */
 interface TaskPanelProbe {
+  readonly addThreadWorker: () => void;
   readonly ready: true;
   readonly showPanel: (panelId: string) => void;
   /** Puts the rail in reverse order, whatever panel is shown. */
@@ -719,6 +720,23 @@ export function Panel(): ReactNode {
   useEffect(() => {
     window.__taskPanelProbe = {
       ready: true,
+      addThreadWorker: () => {
+        const worker = {
+          ...THREAD_CHATS["task-panel-tabs-agent"],
+          id: "late-worker",
+          title: "Second reviewer",
+        };
+        SESSION.store.setState({
+          chats: {
+            allIds: [...Object.keys(SEEDED_CHATS), worker.id],
+            byId: { ...SEEDED_CHATS, [worker.id]: worker },
+          },
+          tree: fixtureTreeSlice([
+            ...TREE_ENTRIES,
+            { ...worker, type: "chat" },
+          ]),
+        });
+      },
       reverseRail: () => {
         setRailOrder([...LEFT_PANEL_IDS].reverse());
       },

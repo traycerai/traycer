@@ -380,12 +380,6 @@ function describeNestedRows(
   }
   const promoted = countPromotedAgentChildren(input.tree, input.nodeIds);
   if (promoted === 0) return NOTHING_NESTED;
-  if (input.kind === "thread") {
-    return {
-      sentence: `${promoted} ${promoted === 1 ? "worker" : "workers"} will be kept and moved to the top level.`,
-      cascadeSummary: null,
-    };
-  }
   const agents = promoted === 1 ? "agent" : "agents";
   return {
     sentence: `${promoted} ${agents} nested under ${nestedUnder} will be kept and moved to the top level.`,
