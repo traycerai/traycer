@@ -23,7 +23,6 @@ import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id"
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { applyAccountWrite } from "@/lib/persist/preference-storage";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
-import { pruneRecoveryTiles } from "@/lib/tab-recovery/history";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import {
   BotsRailAdd,
@@ -82,7 +81,7 @@ import { DeletedArtifactsOpenMenuItem } from "@/components/epic-canvas/deleted-a
 import { FileTreeWorkspacePicker } from "@/components/epic-canvas/sidebar/file-tree-workspace-picker";
 import { FileTreePanelBodyForWorkspace } from "@/components/epic-canvas/sidebar/epic-sidebar-file-tree";
 import { WorkspacePickerWithOpener } from "@/components/worktree/workspace-picker-with-opener";
-import { useEpicNestedFocusNavigation } from "@/hooks/epic/use-epic-nested-focus-navigation";
+import { useApplyCheckedArtifactDeletes } from "@/hooks/epic/use-apply-checked-artifact-deletes";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { useWorktreeListBindingsForEpicForClient } from "@/hooks/worktree/use-worktree-list-bindings-for-epic-query";
 import {
@@ -105,8 +104,6 @@ import {
 import { requestArtifactEditorFocus } from "@/lib/artifacts/pending-editor-focus";
 import { openProjectedSidebarNodeInTabWhenAvailable } from "@/components/epic-canvas/sidebar/open-projected-sidebar-node";
 import { type EpicNodeRef } from "@/stores/epics/canvas/types";
-import { getCurrentNestedFocusTarget } from "@/lib/epic-nested-focus-route";
-import { EMPTY_CANVAS } from "@/stores/epics/canvas/canvas-state";
 import { LeftPanelSectionHeader } from "@/components/epic-canvas/sidebar/epic-sidebar-header";
 import { BotsRailFilter } from "@/components/task-bots/task-panel/task-panel-bots-filter";
 import {
@@ -181,7 +178,6 @@ import {
   useEpicSidebarExpansionStore,
 } from "@/stores/epics/epic-sidebar-expansion-store";
 import {
-  findOpenArtifactInTab,
   useActiveEpicArtifactId,
   useActiveEpicArtifactRef,
   useEpicCanvasStore,
@@ -1856,8 +1852,6 @@ function SidebarBulkDeleteController(props: {
   const liveRecords = useEpicArtifactRecords();
   const tree = useEpicTreeIndex();
   const epicHandle = useOpenEpicHandle();
-  const navigateNested = useEpicNestedFocusNavigation();
-  const closeCanvasTab = useEpicCanvasStore((s) => s.closeCanvasTab);
   const markArtifactSelfDeleted = useEpicCanvasStore(
     (s) => s.markArtifactSelfDeleted,
   );
@@ -1868,6 +1862,10 @@ function SidebarBulkDeleteController(props: {
   // artifact it speaks for. It reads its own `deletePending` off the
   // selection store rather than the hook's flag.
   const deleteArtifact = useEpicDeleteArtifactInBatch();
+  const retireDeletedArtifacts = useApplyCheckedArtifactDeletes(
+    props.epicId,
+    props.tabId,
+  );
   // The batch reports its agents' failures once, below, so a selection
   // spanning several unreachable hosts reads as that and not as one host.
   const deleteChat = useEpicDeleteChatInBatch();
@@ -2007,11 +2005,6 @@ function SidebarBulkDeleteController(props: {
     }
     const deleteArtifactsSnapshot =
       confirmedArtifacts ?? epicHandle.store.getState().artifacts;
-    const markedIdsByTarget = targets.map((target) =>
-      target.kind === "artifact"
-        ? artifactSubtreeIds(deleteArtifactsSnapshot, target.id)
-        : [target.id],
-    );
     targets.forEach((target) => {
       if (target.kind !== "artifact") markArtifactSelfDeleted(target.id);
     });
@@ -2023,16 +2016,28 @@ function SidebarBulkDeleteController(props: {
     void Promise.allSettled(
       targets.map((target) => {
         switch (target.kind) {
-          case "artifact":
-            return deleteArtifact.mutateAsync({
-              epicId: props.epicId,
-              artifactId: target.id,
-              ...captureDeleteConfirmation({
-                taskId: props.epicId,
+          case "artifact": {
+            const ids = artifactSubtreeIds(deleteArtifactsSnapshot, target.id);
+            return deleteArtifact
+              .mutateAsync({
+                epicId: props.epicId,
                 artifactId: target.id,
-                artifacts: confirmedArtifacts,
-              }),
-            });
+                ...captureDeleteConfirmation({
+                  taskId: props.epicId,
+                  artifactId: target.id,
+                  artifacts: confirmedArtifacts,
+                }),
+              })
+              .then((reply) => {
+                if (reply.deleted) {
+                  const live = epicHandle.store.getState().artifacts.byId;
+                  retireDeletedArtifacts(
+                    ids.filter((id) => !Object.hasOwn(live, id)),
+                  );
+                }
+                return reply;
+              });
+          }
           case "chat":
             return deleteChat.mutateAsync({
               epicId: props.epicId,
@@ -2108,58 +2113,9 @@ function SidebarBulkDeleteController(props: {
         const successfulIds = targets.flatMap((target, index) =>
           results[index].status === "fulfilled" ? [target.id] : [],
         );
-        // A row can be restored while a different member of the batch waits.
-        const liveArtifacts = epicHandle.store.getState().artifacts.byId;
-        const successfulArtifactSubtreeIds = new Set(
-          targets.flatMap((target, index) =>
-            target.kind === "artifact" && results[index].status === "fulfilled"
-              ? markedIdsByTarget[index].filter(
-                  (id) => !Object.hasOwn(liveArtifacts, id),
-                )
-              : [],
-          ),
-        );
-        pruneRecoveryTiles(
-          (tile, epicId) =>
-            epicId === props.epicId &&
-            tile.type !== "chat" &&
-            successfulArtifactSubtreeIds.has(tile.id),
-        );
         const hasUnresolvedSelection = results.some(
           (result) => result.status === "rejected",
         );
-        // Closing several tabs is one focus-relevant change, not N: closing
-        // each through its own `prepareCloseCanvasTabFocusTarget` call would
-        // let an intermediate iteration's fallback focus (e.g. the next
-        // still-being-deleted tab) get pushed as a route entry. Instead,
-        // close every successfully-deleted open tab raw, then compute and
-        // commit the post-batch focus target exactly once.
-        // Agent mutation hooks already closed the owning host's tiles.
-        const openTargets = targets.flatMap((target) => {
-          if (
-            target.kind !== "artifact" ||
-            !successfulArtifactSubtreeIds.has(target.id)
-          )
-            return [];
-          const found = findOpenArtifactInTab(props.tabId, target.id);
-          return found === null ? [] : [found];
-        });
-        if (openTargets.length > 0) {
-          navigateNested(
-            props.epicId,
-            props.tabId,
-            () => {
-              openTargets.forEach((found) => {
-                closeCanvasTab(props.tabId, found.paneId, found.instanceId);
-              });
-              const canvas =
-                useEpicCanvasStore.getState().canvasByTabId[props.tabId] ??
-                EMPTY_CANVAS;
-              return getCurrentNestedFocusTarget(canvas);
-            },
-            "user",
-          );
-        }
         targets.forEach((target, index) => {
           if (
             target.kind !== "artifact" &&
@@ -2184,7 +2140,6 @@ function SidebarBulkDeleteController(props: {
     sessionHostId,
     cancelSelection,
     clearSelectedIds,
-    closeCanvasTab,
     closeDeleteDialog,
     deleteArtifact,
     deleteChat,
@@ -2192,12 +2147,11 @@ function SidebarBulkDeleteController(props: {
     epicHandle,
     includesArtifact,
     markArtifactSelfDeleted,
-    navigateNested,
     pendingDeleteIds,
     props.epicId,
-    props.tabId,
     readUnavailable,
     recordById,
+    retireDeletedArtifacts,
     setDeletePending,
     tree,
     unmarkArtifactSelfDeleted,

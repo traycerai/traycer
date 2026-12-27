@@ -1,5 +1,7 @@
 import "@vitest/web-worker";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { classifyEpicWriteCommandFailure } from "../../epic-write-command";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { STATE_STREAM_VERSION_UNAVAILABLE } from "@traycer/protocol/host-transport/remote/stream-codec";
 import type { WriteCommandOutcome } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
@@ -13,6 +15,7 @@ import {
   grantOwner,
   openOn,
   openRecordsWorkerWith,
+  refuseRecords as refusePair,
   resumeState,
   stateSnapshot,
   statusSnapshot,
@@ -621,6 +624,7 @@ const refusalOrders = [
   "before resume",
   "after resume",
   "during refresh",
+  "current pair refused",
   "without a list",
 ] as const;
 
@@ -653,7 +657,10 @@ async function refuseInOrder(
   order: RefusalOrder,
 ): Promise<void> {
   let records = await prepareRefusedRecords(worker, order);
-  const read = order === "during refresh" ? requestMembership(worker) : null;
+  const read =
+    order === "during refresh" || order === "current pair refused"
+      ? requestMembership(worker)
+      : null;
   if (read !== null) {
     const resumed = records;
     await worker.settle();
@@ -663,9 +670,16 @@ async function refuseInOrder(
     expect(records.declare()).toMatchObject({ resume: null });
     openOn(records, 1, 7);
   }
-  refuseRecords(records);
+  const resolved = vi.fn();
+  void read?.then(resolved);
+  if (order === "current pair refused") refusePair(records);
+  else refuseRecords(records);
   await worker.settle();
-  if (read !== null) await expect(read).resolves.toEqual({ applied: false });
+  if (read !== null) {
+    await vi.waitFor(() =>
+      expect(resolved).toHaveBeenCalledExactlyOnceWith({ applied: false }),
+    );
+  }
   records.emitFrame({ ...stateSnapshot(EPOCH, "Late"), ...LEGACY_ROWS }, null);
   await worker.settle();
 }
@@ -751,6 +765,95 @@ function refuseRecords(records: RecordedSession): void {
     },
   });
 }
+
+it.each([
+  ["known unsent", "abandoned", "settled"],
+  ["possibly sent", "pending", "unknown-outcome"],
+  ["acknowledged", "committed", "settled"],
+] as const)(
+  "handles a %s delete reply after the lane refuses",
+  async (result, state, delivery) => {
+    const reply = Promise.withResolvers<WriteCommandOutcome>();
+    const worker = await openWholeList(() => reply.promise);
+    const commandId = await enqueueGuardedDelete(worker, "artifact");
+    await vi.waitFor(() => expect(worker.writes).toHaveLength(1));
+    refuseRecords(worker.latest(RECORDS));
+    await worker.settle();
+    const current = () =>
+      worker
+        .view()
+        .writeCommands?.find((candidate) => candidate.commandId === commandId);
+    expect(current()).toMatchObject({ state: "pending", delivery: "sending" });
+
+    if (result === "known unsent") {
+      const error = new HostRpcError({
+        code: "E_IDEMPOTENCY_CACHE_SATURATED",
+        message: "No dispatch capacity",
+        method: "epic.deleteArtifact",
+        requestId: "delete",
+        fatalDetails: null,
+      });
+      reply.resolve({
+        ok: false,
+        failure: classifyEpicWriteCommandFailure(error),
+        mayHaveRun: false,
+        attemptDidNotRun: true,
+      });
+    } else if (result === "possibly sent") {
+      reply.resolve({
+        ok: false,
+        failure: { kind: "unknown-outcome", reason: "The reply was lost" },
+        mayHaveRun: true,
+      });
+    } else {
+      reply.resolve({
+        ok: true,
+        hostId: "worker-records-host",
+        lane: null,
+        deleted: true,
+      });
+    }
+    await vi.waitFor(() =>
+      expect(current()).toMatchObject({ state, delivery }),
+    );
+    expect(worker.writes).toHaveLength(1);
+    await expect(requestGuardedDelete(worker, "other-root")).resolves.toEqual({
+      outcome: "refused",
+    });
+  },
+);
+
+it("accepts new guarded work when a different epoch opens after a pair refusal", async () => {
+  const worker = await openWholeList(undefined);
+  refusePair(worker.latest(RECORDS));
+  await worker.settle();
+  await expect(requestGuardedDelete(worker, "artifact")).resolves.toEqual({
+    outcome: "refused",
+  });
+  attest(worker, EPOCH, "state1");
+  await worker.settle();
+  expect(worker.sessions(RECORDS)).toHaveLength(1);
+
+  attest(worker, OTHER, "state1");
+  await vi.waitFor(() => expect(worker.sessions(RECORDS)).toHaveLength(2));
+  const replacement = worker.latest(RECORDS);
+  replacement.setNegotiatedVersion({ major: 1, minor: 7 });
+  expect(replacement.declare()).toMatchObject({ resume: null });
+  openOn(replacement, 1, 7);
+  replacement.emitFrame(
+    { ...stateSnapshot(OTHER, "New epoch"), ...LEGACY_ROWS },
+    null,
+  );
+  await worker.settle();
+  const command = await enqueueGuardedDelete(worker, "artifact");
+  await vi.waitFor(() =>
+    expect(
+      worker
+        .view()
+        .writeCommands?.find(({ commandId }) => commandId === command),
+    ).toMatchObject({ state: "committed", delivery: "settled" }),
+  );
+});
 
 it("settles the interrupted action and admits a new delete after a fresh list", async () => {
   const worker = await openResumableWholeList();

@@ -24,8 +24,8 @@ function discardDeletedPreviews(
 }
 
 /**
- * Applies only the roots the serving index confirmed deleted. The stream
- * supplies removal of descendants and updates the selection and levels.
+ * Retires acknowledged artifact deletions from open and saved views. The
+ * caller supplies the affected IDs while the deletion is still current.
  */
 export function useApplyCheckedArtifactDeletes(epicId: string, tabId: string) {
   const navigateNested = useEpicNestedFocusNavigation();
