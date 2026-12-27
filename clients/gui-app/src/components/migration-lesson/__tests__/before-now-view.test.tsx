@@ -22,6 +22,7 @@ import { dropLibraryStylesheets } from "@/__tests__/drop-library-stylesheets";
 function View(props: {
   readonly pairs: readonly BeforeNowPair[];
   readonly nowSlot: string | null;
+  readonly showsNumbers?: boolean;
 }) {
   const [state, setState] = useState<BeforeNowState>(NOTHING_LIT_OR_OPEN);
   return (
@@ -30,6 +31,7 @@ function View(props: {
       state={state}
       onStateChange={setState}
       nowSlot={props.nowSlot}
+      showsNumbers={props.showsNumbers ?? true}
       archived={null}
       notKnownLine={null}
     />
@@ -115,6 +117,30 @@ describe("<BeforeNowView />", () => {
     expect(document.getElementById(threadDescription ?? "")?.textContent).toBe(
       "a thread of bot",
     );
+  });
+
+  it("keeps rows visible without chat counts or archived lines while numbers are hidden", () => {
+    render(
+      <BeforeNowView
+        pairs={EXAMPLE_PAIRS}
+        state={NOTHING_LIT_OR_OPEN}
+        onStateChange={() => undefined}
+        nowSlot={null}
+        showsNumbers={false}
+        archived={{ before: 1, now: 2 }}
+        notKnownLine={null}
+      />,
+    );
+
+    expect(screen.queryByText("9 chats")).toBeNull();
+    expect(screen.queryByText("5 bots, 4 workers")).toBeNull();
+    expect(screen.queryByText(/archived/i)).toBeNull();
+    expect(
+      screen.getAllByRole("button", { name: "Plan the Stripe move" }),
+    ).toHaveLength(2);
+    expect(
+      screen.getAllByRole("button", { name: "Checkout page redesign" }),
+    ).toHaveLength(2);
   });
 
   it("folds two actual workers when a thread stands between a worker and its worker", () => {

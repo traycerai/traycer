@@ -19,7 +19,7 @@ const mockState = vi.hoisted((): MockState => ({
 const lessonMock = vi.hoisted(() => ({ open: false }));
 
 vi.mock("@/components/migration-lesson/lesson-visits", () => ({
-  useHasOpenLesson: () => lessonMock.open,
+  useLessonComesFirst: () => lessonMock.open,
 }));
 
 vi.mock("@/hooks/use-epic-store", () => ({

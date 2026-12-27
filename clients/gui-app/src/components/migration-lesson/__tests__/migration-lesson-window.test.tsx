@@ -36,6 +36,7 @@ import {
   useEpicSyncChatRecords,
 } from "@/hooks/chats/use-epic-chat-records";
 import { useDictationInTask } from "@/lib/epics/writing-in-task";
+import { EpicConversionLossDialog } from "@/components/epic-canvas/dialogs/epic-conversion-loss-dialog";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   lessonSnapshot,
@@ -111,6 +112,7 @@ vi.mock("@/components/task-bots/task-panel/use-not-updated-words", () => ({
 
 afterEach(() => {
   cleanup();
+  window.localStorage.clear();
   vi.restoreAllMocks();
   vi.useRealTimers();
   firstLaunch.open = false;
@@ -188,6 +190,7 @@ async function openTask(options: WindowTaskOptions) {
     },
   });
   const calls = { list: 0 };
+  let sendClicks = 0;
   const requestIds = { next: 0 };
   let listAnswer = options.listAnswer;
   let closeAnswer = options.closeAnswer;
@@ -241,6 +244,7 @@ async function openTask(options: WindowTaskOptions) {
         >
           <div data-testid="epic-shell" data-epic-shell-root="true" />
           <EpicMigrationModal tabId="lesson-tab" />
+          <EpicConversionLossDialog epicId={epicId} />
           <textarea data-testid="beside-window-textarea" />
           <button
             type="button"
@@ -251,6 +255,15 @@ async function openTask(options: WindowTaskOptions) {
             data-hosted-view-tab-kind="epic"
           >
             Open chat input
+          </button>
+          <button
+            type="button"
+            data-testid="send-button"
+            onClick={() => {
+              sendClicks += 1;
+            }}
+          >
+            Send
           </button>
           <Dialog open={props.dialogOpen}>
             <DialogContent>
@@ -333,8 +346,18 @@ async function openTask(options: WindowTaskOptions) {
   };
   const refreshList = async (): Promise<void> => {
     const before = calls.list;
+    const stateBefore = rig.handle.store.getState();
+    const answerBefore = stateBefore.chatRecordListAnswerSequence.getState();
+    const failedBefore = stateBefore.chatRecordListFailed;
     invalidateEpicChatRecords(queryClient, HOST_ID);
     await waitFor(() => expect(calls.list).toBeGreaterThan(before));
+    await waitFor(() => {
+      const state = rig.handle.store.getState();
+      expect(
+        state.chatRecordListAnswerSequence.getState() > answerBefore ||
+          (!failedBefore && state.chatRecordListFailed),
+      ).toBe(true);
+    });
     await waitFor(() => {
       const state = rig.handle.store.getState();
       expect(
@@ -362,6 +385,7 @@ async function openTask(options: WindowTaskOptions) {
       messenger.calls.filter(
         ({ method }) => method === "epic.closeMigrationLesson",
       ),
+    sendClicks: () => sendClicks,
     listCalls: () => calls.list,
     setListAnswer: (answer: () => Promise<ListResponse>) => {
       listAnswer = answer;
@@ -457,6 +481,19 @@ describe("the migration lesson window", () => {
     await waitFor(() => expect(task.windowNode()).not.toBeNull());
   });
 
+  it("waits for the first-launch window alone, then opens after it closes", async () => {
+    firstLaunch.open = true;
+    const task = await openTask(defaultTask());
+    await task.waitForWholeList();
+    await task.say(dueLesson(FIRST_MIGRATED_AT - 2, "off"), EPOCH_ONE);
+    expect(task.windowNode()).toBeNull();
+    expect(task.closeCalls()).toHaveLength(0);
+
+    firstLaunch.open = false;
+    task.renderAgain({});
+    await waitFor(() => expect(task.windowNode()).not.toBeNull());
+  });
+
   it("does not open before the list; opens once its real answer is applied", async () => {
     const answer = deferred<ListResponse>();
     const task = await openTask({
@@ -468,6 +505,247 @@ describe("the migration lesson window", () => {
     expect(task.windowNode()).toBeNull();
     answer.resolve(listOf([]));
     await waitFor(() => expect(task.windowNode()).not.toBeNull());
+  });
+
+  it("waits for a whole list after a live row supersedes the held answer", async () => {
+    const firstAnswer = deferred<ListResponse>();
+    const secondAnswer = deferred<ListResponse>();
+    const liveChat = unknownChat("live-chat", HOST_ID, 1000);
+    const staleChat = { ...liveChat, title: "stale title", revision: 1 };
+    const currentChat = { ...liveChat, title: "live title", revision: 2 };
+    let reads = 0;
+    const task = await openTask({
+      ...defaultTask(),
+      listAnswer: () => {
+        reads += 1;
+        return reads === 1 ? firstAnswer.promise : secondAnswer.promise;
+      },
+    });
+    await waitFor(() => expect(task.listCalls()).toBe(1));
+    await task.say(dueLesson(FIRST_MIGRATED_AT + 28, "off"), EPOCH_ONE);
+
+    const { docResident: _docResident, ...streamChat } = currentChat;
+    act(() => {
+      task.rig.handle.store.getState().applyChatRecordDeltas([
+        {
+          kind: "upsert",
+          epicId: task.epicId,
+          record: { ...streamChat, ownerEpoch: "unstated" },
+        },
+      ]);
+    });
+    firstAnswer.resolve(listOf([staleChat]));
+    await waitFor(() => {
+      expect(task.rig.handle.store.getState().chatSnapshotIncompleteSeq).toBe(
+        1,
+      );
+    });
+    await waitFor(() => expect(reads).toBe(2));
+    expect(task.windowNode()).toBeNull();
+    expect(task.rig.handle.store.getState().chatRecordListCycle).toBeNull();
+    expect(
+      task.rig.handle.store.getState().chats.byId["live-chat"]?.title,
+    ).toBe("live title");
+
+    secondAnswer.resolve(listOf([currentChat]));
+    await waitFor(() => expect(task.windowNode()).not.toBeNull());
+    expect(screen.getByText("live title")).not.toBeNull();
+    expect(screen.queryByText("stale title")).toBeNull();
+  });
+
+  it("keeps the last whole rows until a read under the new epoch answers", async () => {
+    const staleAnswer = deferred<ListResponse>();
+    const currentAnswer = deferred<ListResponse>();
+    const originalChat: ChatRecordSummaryV116 = {
+      ...unknownChat("shown-chat", HOST_ID, 1),
+      title: "original",
+      chatKind: "bot",
+      oldHistory: { version: 1, state: "unfolded" },
+    };
+    const staleChat = { ...originalChat, title: "stale", revision: 2 };
+    const currentChat = { ...originalChat, title: "new", revision: 3 };
+    let reads = 0;
+    const task = await openTask({
+      ...defaultTask(),
+      listAnswer: () => {
+        reads += 1;
+        if (reads === 1) return Promise.resolve(listOf([originalChat]));
+        return reads === 2 ? staleAnswer.promise : currentAnswer.promise;
+      },
+    });
+    await task.waitForWholeList();
+    await task.say(dueLesson(FIRST_MIGRATED_AT + 29, "off"), EPOCH_ONE);
+    await waitFor(() => expect(task.windowNode()).not.toBeNull());
+    const originalWindow = task.windowNode();
+    expect(screen.getAllByText("original")).toHaveLength(2);
+
+    invalidateEpicChatRecords(task.queryClient, HOST_ID);
+    await waitFor(() => expect(reads).toBe(2));
+    await task.say({ state: "pending" }, EPOCH_TWO);
+
+    staleAnswer.resolve(listOf([staleChat]));
+    await waitFor(() => {
+      const state = task.rig.handle.store.getState();
+      expect(state.chats.byId["shown-chat"]?.title).toBe("stale");
+      expect(state.chatRecordListCycle).not.toBe(state.statusCycle);
+    });
+    expect(task.windowNode()).toBe(originalWindow);
+    expect(screen.getAllByText("original")).toHaveLength(2);
+    expect(screen.queryByText("stale")).toBeNull();
+    expect(screen.queryByText("1 chat")).toBeNull();
+    expect(screen.queryByText("1 bot")).toBeNull();
+
+    const beforeCurrentAnswer = task.rig.handle.store
+      .getState()
+      .chatRecordListAnswerSequence.getState();
+    const currentRead = task.refreshList();
+    await waitFor(() => expect(reads).toBe(3));
+    currentAnswer.resolve(listOf([currentChat]));
+    await currentRead;
+    await waitFor(() =>
+      expect(
+        task.rig.handle.store
+          .getState()
+          .chatRecordListAnswerSequence.getState(),
+      ).toBeGreaterThan(beforeCurrentAnswer),
+    );
+    expect(task.windowNode()).toBe(originalWindow);
+    expect(screen.getAllByText("new")).toHaveLength(2);
+    expect(screen.queryByText("original")).toBeNull();
+    expect(screen.getByText("1 chat")).not.toBeNull();
+    expect(screen.getByText("1 bot")).not.toBeNull();
+  });
+
+  it("does not open a held lesson after the task is replaced", async () => {
+    const task = await openTask(defaultTask());
+    await task.waitForWholeList();
+    const field = screen.getByTestId("beside-window-textarea");
+    act(() => {
+      field.focus();
+      fireEvent.input(field, { target: { value: "message" } });
+    });
+    await task.say(dueLesson(FIRST_MIGRATED_AT + 30, "off"), EPOCH_ONE);
+    expect(task.windowNode()).toBeNull();
+
+    act(() => task.rig.handle.store.setState({ poolTaskStatus: "replace" }));
+    act(() => screen.getByTestId("outside-app-control").focus());
+    expect(task.windowNode()).toBeNull();
+  });
+
+  it("aborts a pending save when the task is replaced", async () => {
+    const task = await dueTask(FIRST_MIGRATED_AT + 31, "off");
+    const answer = deferred<CloseResponse>();
+    task.setCloseAnswer(() => answer.promise);
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await waitFor(() => expect(task.closeCalls()).toHaveLength(1));
+    const saveRequest = task.closeCalls().at(0);
+
+    act(() => task.rig.handle.store.setState({ poolTaskStatus: "replace" }));
+    await waitFor(() => expect(task.windowNode()).toBeNull());
+    expect(saveRequest?.authority.abortSignal.aborted).toBe(true);
+  });
+
+  it.each(["mouse", "finger"] as const)(
+    "holds the lesson through the %s press that sends the text",
+    async (press) => {
+      const task = await openTask(defaultTask());
+      await task.waitForWholeList();
+      const field = screen.getByTestId("beside-window-textarea");
+      act(() => {
+        field.focus();
+        fireEvent.input(field, { target: { value: "message" } });
+      });
+      await task.say(dueLesson(FIRST_MIGRATED_AT + 32, "off"), EPOCH_ONE);
+      expect(task.windowNode()).toBeNull();
+
+      const send = screen.getByTestId("send-button");
+      fireEvent.pointerDown(send);
+      if (press === "finger") fireEvent.pointerUp(send);
+      fireEvent.mouseDown(send);
+      act(() => send.focus());
+      expect(task.windowNode()).toBeNull();
+      if (press === "mouse") fireEvent.pointerUp(send);
+      fireEvent.mouseUp(send);
+      fireEvent.click(send);
+      expect(task.sendClicks()).toBe(1);
+      await waitFor(() => expect(task.windowNode()).not.toBeNull());
+    },
+  );
+
+  it("shows lost items after a due lesson has been saved", async () => {
+    const listAnswer = deferred<ListResponse>();
+    const task = await openTask({
+      ...defaultTask(),
+      listAnswer: () => listAnswer.promise,
+    });
+    await waitFor(() => expect(task.listCalls()).toBe(1));
+    await task.sendFrame({
+      ...lessonSnapshot(
+        dueLesson(FIRST_MIGRATED_AT + 33, "off"),
+        EPOCH_ONE,
+        null,
+      ),
+      conversionLoss: {
+        items: [{ name: "Lost document", kind: "document", why: "lost" }],
+        more: 0,
+      },
+    });
+    expect(task.windowNode()).toBeNull();
+    expect(screen.queryByTestId("epic-conversion-loss-dialog")).toBeNull();
+
+    listAnswer.resolve(listOf([]));
+    await waitFor(() => expect(task.windowNode()).not.toBeNull());
+    expect(screen.queryByTestId("epic-conversion-loss-dialog")).toBeNull();
+    task.setCloseAnswer(() => Promise.resolve(saved()));
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await waitFor(() => expect(task.windowNode()).toBeNull());
+    expect(screen.getByTestId("epic-conversion-loss-dialog")).not.toBeNull();
+    expect(screen.getByText("Lost document")).not.toBeNull();
+  });
+
+  it("shows lost items at once when there is no lesson", async () => {
+    const task = await openTask(defaultTask());
+    await task.waitForWholeList();
+    await task.sendFrame({
+      ...lessonSnapshot(undefined, EPOCH_ONE, null),
+      conversionLoss: {
+        items: [{ name: "Lost document", kind: "document", why: "lost" }],
+        more: 0,
+      },
+    });
+    expect(task.windowNode()).toBeNull();
+    expect(screen.getByTestId("epic-conversion-loss-dialog")).not.toBeNull();
+  });
+
+  it("shows lost items when the current lesson word is none", async () => {
+    const listAnswer = deferred<ListResponse>();
+    const task = await openTask({
+      ...defaultTask(),
+      listAnswer: () => listAnswer.promise,
+    });
+    await waitFor(() => expect(task.listCalls()).toBe(1));
+    await task.sendFrame({
+      ...lessonSnapshot(
+        dueLesson(FIRST_MIGRATED_AT + 34, "off"),
+        EPOCH_ONE,
+        null,
+      ),
+      conversionLoss: {
+        items: [{ name: "Lost document", kind: "document", why: "lost" }],
+        more: 0,
+      },
+    });
+    expect(screen.queryByTestId("epic-conversion-loss-dialog")).toBeNull();
+    await task.sendFrame({
+      ...lessonSnapshot(undefined, EPOCH_ONE, null),
+      conversionLoss: {
+        items: [{ name: "Lost document", kind: "document", why: "lost" }],
+        more: 0,
+      },
+    });
+    expect(task.windowNode()).toBeNull();
+    expect(screen.getByTestId("epic-conversion-loss-dialog")).not.toBeNull();
+    listAnswer.resolve(listOf([]));
   });
 
   it("polls again after a new epoch makes the old list stale", async () => {
