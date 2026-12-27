@@ -565,6 +565,43 @@ describe("ConnectorProposalLive", () => {
     expect(screen.getByRole("button", { name: "Connect" })).toBeTruthy();
   });
 
+  it.each([
+    ["isn't offered", null],
+    ["was never connected", { status: "disconnected", installs: [] }],
+  ])(
+    "keeps its title once Jira's tools are connected, when the shared connection %s",
+    async (_when, events) => {
+      let tools: "connected" | "disconnected" = "disconnected";
+      harness.servicesRoute = () =>
+        jsonResponse(200, {
+          connectors: listed("atlassian", tools).connectors.map((row) => ({
+            ...row,
+            events,
+            jiraBots: { count: 1, siteUrls: [] },
+          })),
+        });
+      const live = renderLive({
+        catalogueId: "atlassian",
+        environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+        connect: vi.fn(),
+        dismiss: vi.fn(),
+      });
+      const title = markedLine(
+        "Connect tools for Atlassian (Jira, Confluence)",
+      );
+      expect(await screen.findByText(title)).toBeTruthy();
+
+      tools = "connected";
+      await act(() =>
+        live.queryClient.refetchQueries({ queryKey: scopeKey() }),
+      );
+
+      expect(await screen.findByText("Connected")).toBeTruthy();
+      expect(screen.getByText(title)).toBeTruthy();
+      expect(screen.queryByRole("button")).toBeNull();
+    },
+  );
+
   it("shows Connected and does not call connect when tools are connected", async () => {
     const connect = vi.fn<UnifiedConnectorConnect>();
     serveListed(CATALOGUE_ID, "connected");
