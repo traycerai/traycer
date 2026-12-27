@@ -595,7 +595,7 @@ export function useVoiceDictation(
       }
       const source = ctx.createMediaStreamSource(stream);
       sourceNodeRef.current = source;
-      // The waveform visualizer (wavesurfer) taps `mediaStreamRef` itself via
+      // The waveform visualizer taps `mediaStreamRef` itself via
       // its own AudioContext, so no analyser is needed in this graph.
       // 1 output channel (left silent - we never write the output buffer) so the
       // node can legally connect to `destination`; a 0-output node throws on
