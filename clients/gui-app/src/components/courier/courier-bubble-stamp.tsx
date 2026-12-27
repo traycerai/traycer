@@ -268,11 +268,11 @@ function BubbleStamp(props: {
 }
 
 /**
- * The time under a bot run that ends on a card rather than a bubble. Its own
+ * The time beside a bot reply in a conversation or under a bot card. Its own
  * leaf so only stamps whose relative label changes re-render on the 60s tick.
  */
 export function CourierCardRunTime(props: {
-  readonly time: CourierBubbleTime;
+  readonly time: Pick<CourierBubbleTime, "at">;
   readonly className: string;
 }): ReactNode {
   const label = useCourierBubbleTimeLabel(props.time.at);

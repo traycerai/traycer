@@ -21,6 +21,12 @@ import { computeInitials } from "@/lib/auth/compute-initials";
 import { useOpenLink } from "@/lib/links/open-link";
 import { cn } from "@/lib/utils";
 import { useSetActivityGroupOpen } from "@/stores/chats/activity-group-open-store-context";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import {
+  formatFullTimestamp,
+  hasRenderableMessageTime,
+} from "@/lib/relative-time";
+import { CourierCardRunTime } from "./courier-bubble-stamp";
 import { courierClockLabel } from "./courier-time-label";
 import { OutsideConversationContext } from "./outside-conversation-context";
 import { conversationId } from "./outside-fold-open";
@@ -188,6 +194,28 @@ function preview(group: Conversation) {
   };
 }
 
+function ActivityClock({
+  at,
+  className,
+}: {
+  readonly at: number;
+  readonly className?: string;
+}): ReactNode {
+  if (!hasRenderableMessageTime(at)) return null;
+  return (
+    <TooltipWrapper
+      label={formatFullTimestamp(at)}
+      side="top"
+      sideOffset={6}
+      align="end"
+    >
+      <time className={className} dateTime={new Date(at).toISOString()}>
+        {courierClockLabel(at)}
+      </time>
+    </TooltipWrapper>
+  );
+}
+
 export function ConversationPreview(props: {
   readonly group: Conversation;
   readonly expanded: boolean;
@@ -237,7 +265,7 @@ export function ConversationPreview(props: {
           <b className="font-semibold">{writer}</b> {text}
         </span>
         <span className="flex items-center gap-1.5 text-ui-xs text-muted-foreground">
-          {courierClockLabel(at)}
+          <ActivityClock at={at} />
           <Chevron aria-hidden className="size-3" />
         </span>
         {answer || group.active ? (
@@ -279,9 +307,10 @@ function CardHeading({
       ) : null}
       <span className="truncate font-semibold">{group.name}</span>
       {at === null ? null : (
-        <time className="ml-auto shrink-0 text-ui-xs text-muted-foreground">
-          {courierClockLabel(at)}
-        </time>
+        <ActivityClock
+          at={at}
+          className="relative z-10 ml-auto shrink-0 text-ui-xs text-muted-foreground"
+        />
       )}
     </span>
   );
@@ -455,9 +484,10 @@ function ConversationCardRow({
                 {group.active ? "In progress" : "Answered"}
               </span>
             ) : null}
-            <time className="shrink-0 text-right text-ui-xs whitespace-nowrap text-muted-foreground tabular-nums">
-              {courierClockLabel(latest.at)}
-            </time>
+            <ActivityClock
+              at={latest.at}
+              className="shrink-0 text-right text-ui-xs whitespace-nowrap text-muted-foreground tabular-nums"
+            />
           </>
         )}
       </button>
@@ -584,9 +614,10 @@ export function OutsideConversationMessage({
     <OutsideConversationContext value>
       <div className="mr-1.5 ml-9 flex min-w-0 flex-col gap-1 border-l py-1 pl-3">
         {part && scope && message.role === "assistant" ? (
-          <div className="flex gap-2 text-ui-xs text-muted-foreground">
+          // The reply’s hover actions rise above it. Keep the clock clear of their buttons.
+          <div className="flex gap-2 text-ui-xs text-muted-foreground md:pointer-fine:mb-4">
             <b className="font-semibold text-foreground">{scope.botName}</b>
-            {courierClockLabel(part.at)}
+            <CourierCardRunTime time={part} className="tabular-nums" />
           </div>
         ) : null}
         {children}

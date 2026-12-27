@@ -6,6 +6,9 @@ import {
   screen,
   within,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { formatFullTimestamp } from "@/lib/relative-time";
+import { courierClockLabel } from "@/components/courier/courier-time-label";
 import { ChatTileSessionContext } from "@/components/chat/chat-tile-session-context";
 import {
   ChatSessionHandleContext,
@@ -65,6 +68,24 @@ function openedItem(messages: ReadonlyArray<Message>): {
 }
 
 describe("opened outside activity cards", () => {
+  it("shows the full date on hover without lengthening the card clock", async () => {
+    const user = userEvent.setup();
+    const { drawn, item } = openedItem([outsideRow(priya("message", DAY_ONE))]);
+    render(
+      <ActivityGroupOpenStoreProvider store={null}>
+        <OutsideActivityRow item={item} message={drawn.rendered[0]}>
+          {null}
+        </OutsideActivityRow>
+      </ActivityGroupOpenStoreProvider>,
+    );
+
+    const clock = screen.getByText(courierClockLabel(DAY_ONE));
+    await user.hover(clock);
+    expect((await screen.findByRole("tooltip")).textContent).toBe(
+      formatFullTimestamp(DAY_ONE),
+    );
+  });
+
   it("shows four place cards, one Show all link, and a single responsive grid", () => {
     const messages = Array.from({ length: 6 }, (_, index) => {
       const id = `place-${String(index + 1)}`;
