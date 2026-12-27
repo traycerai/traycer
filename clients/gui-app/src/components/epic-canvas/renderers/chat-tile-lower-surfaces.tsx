@@ -3011,11 +3011,11 @@ function ReadOnlyComposerNotice(props: {
       // On touch its 24px Stop, Try again and Clone get a finger-sized hit
       // area.
       data-mobile-shell-touch-scope=""
-      // A container, so the worker's Message bot can take a row of its own in
-      // a narrow bar whatever the window's width.
       data-read-only-notice=""
       tabIndex={-1}
-      className="@container/read-only-notice flex flex-wrap items-start gap-2 rounded-md outline-none border border-canvas-border/70 bg-canvas px-3 py-2 text-ui-sm text-muted-foreground"
+      // A container, so the worker's Message bot can take a row of its own in
+      // a narrow bar whatever the window's width.
+      className="@container/read-only-notice flex flex-wrap items-start gap-2 rounded-md border border-canvas-border/70 bg-canvas px-3 py-2 text-ui-sm text-muted-foreground outline-none"
     >
       {/* The same lock the sidebar row and tab strip mark read-only chats
           with, aligned to the first line of a notice that can wrap. */}

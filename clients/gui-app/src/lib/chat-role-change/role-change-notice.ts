@@ -58,11 +58,12 @@ export function noticeOf(
   personId: string,
 ): RoleChangeNotice | null {
   for (const [key, change] of now.changes) {
+    if (change.kind !== "refused") continue;
     const was = before.changes.get(key);
     // A refusal is put again, the same one, once the list has caught up.
     const isKnown = was?.kind === "refused" && was.refusal === change.refusal;
     const [ofPerson, epicId, chatId] = idsOf(key);
-    if (change.kind !== "refused" || isKnown || ofPerson !== personId) continue;
+    if (isKnown || ofPerson !== personId) continue;
     const isWithoutPress = was?.kind !== "on-its-way";
     return withChat(epicId, chatId, {
       order: isWithoutPress ? lastPress(now) : was.order,

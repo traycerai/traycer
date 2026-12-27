@@ -1459,7 +1459,7 @@ function ArchivedBotRow(props: {
   const entries = useArchivedBotMenuEntries(epicId, bot.chat, sessionHostId);
   const pressOpensMenu = useRowPressOpensMenu();
   const revealed = useTaskPanelDrawerClose() !== null;
-  const drawn = useBotMenuTrigger(pressOpensMenu, revealed);
+  const drawn = useBotMenuTrigger(pressOpensMenu, revealed, null);
   const threads = bot.threads.length;
   return (
     <SidebarRowMenuHost
