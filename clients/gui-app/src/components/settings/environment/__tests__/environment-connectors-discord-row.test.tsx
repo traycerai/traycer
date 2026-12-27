@@ -292,10 +292,15 @@ async function rowSaying(line: string): Promise<HTMLElement> {
 
 async function pickBot(title: string): Promise<void> {
   const dialog = await screen.findByRole("dialog", {
-    name: "Add a bot to Discord",
+    name: "Which bot should be in Discord?",
   });
+  await within(dialog).findByRole("button", { name: "New bot" });
+  const choices = within(dialog)
+    .getAllByRole("button")
+    .filter((button) => !["Cancel", "Close"].includes(button.textContent));
+  expect(choices[0].textContent).toBe("New bot");
   await userEvent.click(
-    await within(dialog).findByRole("button", { name: title }),
+    await within(dialog).findByRole("button", { name: new RegExp(title, "u") }),
   );
 }
 
@@ -481,10 +486,11 @@ describe("what was open when the window took every control", () => {
         />,
         { wrapper: harness.Wrapper },
       );
-      const dialog = await opened("Add a bot to Discord");
+      const dialog = await opened("Which bot should be in Discord?");
       const disabled = (name: string): boolean =>
-        within(dialog).getByRole<HTMLButtonElement>("button", { name })
-          .disabled;
+        within(dialog).getByRole<HTMLButtonElement>("button", {
+          name: new RegExp(name, "u"),
+        }).disabled;
 
       expect(discord.bots.map(({ title }) => disabled(title))).toEqual(
         discord.bots.map(() => locked),
@@ -729,7 +735,7 @@ describe("connecting Discord from the list", () => {
     choose(await rowSaying("Connected · Pixel Club · 1 bot"), "Add a bot");
     const dialog = await screen.findByRole("dialog");
     expect(
-      within(dialog).queryByRole("button", { name: "Checkout Reviewer" }),
+      within(dialog).queryByRole("button", { name: /Checkout Reviewer/u }),
     ).toBeNull();
     await pickBot("Release Notes");
 
@@ -857,7 +863,7 @@ describe("Discord while its servers aren't read", () => {
     await mountPage("editor");
 
     choose(connectorsNamed("Discord")[0], "Connect");
-    const dialog = await opened("Add a bot to Discord");
+    const dialog = await opened("Which bot should be in Discord?");
     within(dialog).getByText("Loading bots");
     answer();
 
@@ -872,7 +878,7 @@ describe("the bots to add to Discord", () => {
     await mountPage("editor");
 
     choose(connectorsNamed("Discord")[0], "Connect");
-    const dialog = await opened("Add a bot to Discord");
+    const dialog = await opened("Which bot should be in Discord?");
     await within(dialog).findByText("Couldn't load bots.");
     discord.fail(null);
     await userEvent.click(
@@ -889,9 +895,11 @@ describe("the bots to add to Discord", () => {
   async function answerFromMenu(answer: string): Promise<void> {
     await mountPage("editor");
     choose(await rowSaying(ONE), "Add a bot");
-    const dialog = await opened("Add a bot to Discord");
+    const dialog = await opened("Which bot should be in Discord?");
     await userEvent.click(
-      await within(dialog).findByRole("button", { name: answer }),
+      await within(dialog).findByRole("button", {
+        name: new RegExp("^" + answer, "u"),
+      }),
     );
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   }
@@ -1134,7 +1142,7 @@ describe("Discord in the list's two parts", () => {
     await userEvent.click(
       within(connectorsNamed("Discord")[0]).getByRole("button"),
     );
-    const dialog = await opened("Add a bot to Discord");
+    const dialog = await opened("Which bot should be in Discord?");
     await userEvent.keyboard("{Escape}");
     await waitFor(() => expect(dialog.isConnected).toBe(false));
 
@@ -1174,7 +1182,7 @@ describe("a server that goes while its bot is being picked", () => {
     discord.join(ACME, 1, {});
     const sent = await mountPage("editor");
     choose(await rowSaying("Connected · Acme HQ · 1 bot"), "Add a bot");
-    const dialog = await opened("Add a bot to Discord");
+    const dialog = await opened("Which bot should be in Discord?");
 
     discord.forget(ACME);
     act(() => {
