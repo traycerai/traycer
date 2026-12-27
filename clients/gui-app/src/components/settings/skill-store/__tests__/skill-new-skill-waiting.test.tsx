@@ -321,8 +321,8 @@ describe("the review of a new skill waiting for approval", () => {
       expect(shell.callsTo("files")).toHaveLength(1);
     });
 
-    const status = within(review).getByRole("status");
-    expect(status.textContent).toBe("Loading skill change");
+    const status = within(review).getByText("Loading skill change");
+    expect(status.getAttribute("role")).toBe("status");
     const body = review.querySelector('[aria-busy="true"]');
     expect(body).toBeInstanceOf(HTMLElement);
     if (!(body instanceof HTMLElement)) {
@@ -355,7 +355,8 @@ describe("the review of a new skill waiting for approval", () => {
       await within(review).findByText(/Read the whole diff first/),
     ).toBeTruthy();
     expect(body.getAttribute("aria-busy")).toBe("false");
-    expect(within(review).getByRole("status")).toBe(status);
+    // The same line, said empty once read.
+    expect(status.isConnected).toBe(true);
     expect(status.textContent).toBe("");
     expect(
       within(review).getByText("Review a pull request before it merges."),

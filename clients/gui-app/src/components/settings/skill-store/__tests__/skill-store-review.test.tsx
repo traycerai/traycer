@@ -795,9 +795,16 @@ describe("deciding", () => {
       expect(shell.callsTo("files").length).toBeGreaterThan(filesCallsBefore);
     });
 
-    expect(within(review).getByText("Tightened the steps.")).toBeTruthy();
-    expect(decision("Approve").hasAttribute("disabled")).toBe(true);
-    expect(decision("Decline").hasAttribute("disabled")).toBe(true);
+    // The comparison before stays on screen until the new one is drawn.
+    expect(diffLines()).toEqual({
+      removed: ["old line"],
+      added: ["new line"],
+    });
+    for (const name of ["Approve", "Decline"] as const) {
+      expect(decision(name).getAttribute("aria-disabled")).toBe("true");
+      await user.click(decision(name));
+    }
+    expect(shell.writes()).toEqual([]);
 
     release();
 

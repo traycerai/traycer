@@ -1450,8 +1450,7 @@ export function diffLines(): {
   readonly removed: string[];
   readonly added: string[];
 } {
-  const lines = screen
-    .getByTestId("diff-patch")
+  const lines = shownOne(screen.getAllByTestId("diff-patch"))
     .textContent.split("\n")
     .filter((line) => !line.startsWith("---") && !line.startsWith("+++"));
   return {
@@ -1462,6 +1461,17 @@ export function diffLines(): {
       .filter((line) => line.startsWith("+"))
       .map((line) => line.slice(1)),
   };
+}
+
+/**
+ * The one of `drawn` that the person sees: a change a review is on its way to
+ * is drawn out of sight, inert.
+ */
+export function shownOne(drawn: readonly HTMLElement[]): HTMLElement {
+  const seen = drawn.filter((element) => element.closest("[inert]") === null);
+  if (seen.length !== 1)
+    throw new Error(`${String(seen.length)} of them are on screen`);
+  return seen[0];
 }
 
 /** A skill's row in Shared. A press anywhere on it but on its controls opens the skill. */
