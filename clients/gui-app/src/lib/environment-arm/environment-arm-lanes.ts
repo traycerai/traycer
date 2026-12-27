@@ -57,6 +57,11 @@ export interface EnvironmentArmLaneSpec<State, Frame> {
     session: IStreamSession,
   ) => EnvironmentArmFrame<Frame> | null;
   readonly reduce: (state: State, frame: Frame) => State;
+  /**
+   * What is left of the state once its stream is gone, until the next one's
+   * first frame. A stream the host holds through an outage is not gone.
+   */
+  readonly dropped?: (state: State) => State;
 }
 
 interface Lane<State> {
@@ -123,6 +128,7 @@ function openLane<State, Frame>(
       session = null;
       previous?.close();
       if (lane.state === spec.ended) publish(spec.reopenedFromEnd);
+      else drop();
       openSession();
     },
   };
@@ -130,6 +136,9 @@ function openLane<State, Frame>(
     if (state === lane.state) return;
     lane.state = state;
     notify();
+  };
+  const drop = (): void => {
+    if (spec.dropped !== undefined) publish(spec.dropped(lane.state));
   };
   function openSession(): void {
     if (disposed) return;
@@ -156,6 +165,7 @@ function openLane<State, Frame>(
         if (continuity !== "continued") newestGeneration = -1;
         return;
       }
+      if (continuity !== "held") drop();
       if (
         lane.state === spec.initial &&
         spec.interrupted !== undefined &&

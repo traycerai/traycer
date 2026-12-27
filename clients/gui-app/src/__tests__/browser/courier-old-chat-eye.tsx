@@ -81,6 +81,8 @@ import type {
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { saveChatTabState } from "@/stores/chats/chat-tab-state-cache";
 import { chatViewPersistenceIdentity } from "@/stores/chats/chat-tab-persistence-key";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import { plainTextParagraphs } from "@/lib/composer/plain-text-paragraphs";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import {
   setDefaultDetailedView,
@@ -142,6 +144,9 @@ interface EyeProbe {
   readonly answer: () => void;
   /** The chat ahead of that answer, with `?ahead`. */
   readonly sendText: () => void;
+  /** Bring the original computer back independently of the local draft. */
+  readonly restoreComputer: () => void;
+  readonly saveDraft: (draft: string | JsonContent) => void;
   /** The host's no in place of that answer. */
   readonly refuse: () => void;
   /** What the tile has sent its host, by kind. */
@@ -218,6 +223,7 @@ const LONG = PARAMS.get("long") === "1";
 const UNEVEN_TURNS = Number(PARAMS.get("uneven") ?? 0);
 /** `?held`: the chat's host answers when `__eyeProbe.answer()` says so. */
 const HELD = PARAMS.has("held");
+const FROM_COPY = PARAMS.has("fromCopy");
 /** `?shell`: the tile in the task's own shell, as when a task is opened. */
 const SHELL = PARAMS.has("shell");
 /** `?leftAt=<row key>`: a saved reading place, whether the chat has that row or not. */
@@ -969,7 +975,7 @@ if (resetHost && !PARAMS.has("parkHistory"))
 
 // The page's connections are fakes, so nothing else tells the app that the
 // chat's computer is connected, and the wait would name a computer that starts.
-if (HELD)
+if (HELD && !FROM_COPY)
   transportEvidenceRelay.sessionEstablished(
     HOST_ID,
     "session-old-chat-eye",
@@ -1207,7 +1213,7 @@ const MODEL = guiAgentModelOptionSchema.parse({
   supportedReasoningEfforts: [],
   defaultServiceTier: null,
   supportedServiceTiers: [],
-  metadata: {},
+  metadata: { supportsImages: !PARAMS.has("noImages") },
 });
 
 const queryClient = createPageQueryClient();
@@ -1296,7 +1302,12 @@ queryClient.setQueryData(
   { harnessId: "claude", models: [MODEL] },
 );
 
-const runnerHost = new MockRunnerHost({
+class ChatRunnerHost extends MockRunnerHost {
+  override readonly poolBaseUrl = FROM_COPY
+    ? "wss://pool.example.test/v1/session"
+    : "";
+}
+const runnerHost = new ChatRunnerHost({
   signInUrl: "http://127.0.0.1:9/sign-in",
   authnBaseUrl: "http://127.0.0.1:9",
   localHost: {
@@ -1334,7 +1345,11 @@ export function RequestContext(props: {
   const [ready, setReady] = useState(false);
   useEffect(() => {
     if (ready || binding === null) return;
-    const unsubscribe = binding.hostClient.onChange(() => setReady(true));
+    const unsubscribe = binding.hostClient.onChange(() => {
+      if (FROM_COPY)
+        transportEvidenceRelay.reportFinalStop(HOST_ID, "previous-session");
+      setReady(true);
+    });
     binding.hostClient.setRequestContext(
       createRendererContextFixture({ bearerToken: "fixture" }),
     );
@@ -1352,7 +1367,7 @@ const TASK: ShellTask = {
     instanceId: TILE_INSTANCE_ID,
     type: "chat",
     name: THREAD ? "A thread" : "An old bot",
-    ...(peer ? { ownerUserId: peer } : {}),
+    ...(peer || FROM_COPY ? { ownerUserId: peer ?? OWNER_ID } : {}),
     hostId: HOST_ID,
   },
 };
@@ -1550,10 +1565,41 @@ window.__eyeProbe = {
   gapPending: () => sendGap !== null,
   finishIndex: () => finishIndex?.(),
   sendGap: () => sendGap?.(),
+  restoreComputer: () => {
+    // The live subscription replaces the one that served the copy.
+    liveCallbacks = null;
+    transportEvidenceRelay.sessionEstablished(
+      HOST_ID,
+      "restored-session",
+      "local-ws",
+      null,
+    );
+  },
+  saveDraft: (draft) => {
+    useComposerDraftStore
+      .getState()
+      .replaceDraft(
+        ADDRESS,
+        typeof draft === "string"
+          ? { type: "doc", content: plainTextParagraphs(draft) }
+          : draft,
+        null,
+      );
+  },
   sendText: () => {
     if (liveCallbacks === null) throw new Error("the chat asked nothing yet");
     const chat = pagedChat(liveCallbacks);
-    emitOpeningText(liveCallbacks, pagedAnswer(chat), []);
+    const frame = pagedAnswer(chat);
+    if (FROM_COPY) {
+      liveCallbacks.onWindowedSnapshot({
+        ...frame,
+        snapshot: {
+          ...frame.snapshot,
+          access: { role: "owner", ownerUserId: OWNER_ID, canAct: false },
+          accessVerdict: { kind: "refused", code: "read-only-pool" },
+        },
+      });
+    } else emitOpeningText(liveCallbacks, frame, []);
     liveCallbacks.onSkeletonChunk(indexOf(ADDRESS, chat));
   },
   refuse: () => {

@@ -12190,9 +12190,9 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
     degrade: { kind: "unsupported" },
   },
-  // Optional and off the released floor: what a person wants their chats to
-  // become once their task's migration is over (`epic/chat-choices.ts`). On a
-  // host without it chats are changed when the migration is over.
+  // Optional and off the released floor: the first role a person chooses for
+  // their old chats while their task's data migrates (`epic/chat-choices.ts`).
+  // On a host without it every chat gets the role the migration works out.
   "epic.chatChoices": {
     1: {
       latestMinor: 0,

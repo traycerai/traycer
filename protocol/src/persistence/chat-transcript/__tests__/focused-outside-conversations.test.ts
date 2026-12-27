@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import { buildRowSkeleton } from "@traycer/protocol/persistence/chat-transcript/build-skeleton";
 import {
   focusedTurnBody,
   type FocusedTurnBody,
@@ -197,6 +198,54 @@ describe("the bots view and conversations outside Traycer", () => {
     });
     expect(drawnIds(unprompted)).toEqual([]);
   });
+
+  it.each([
+    [
+      "GitLab issue",
+      { event: { ...EXTERNAL_MESSAGE.event, facts: ["Issue opened"] } },
+      "unknown",
+    ],
+    [
+      "webhook",
+      {
+        webhook: {
+          bindingId: "ab67fe41-2b69-4028-960e-fa29ee903a5e",
+          name: "Alerts",
+          title: null,
+          fields: [],
+          raw: "{}",
+          cut: false,
+          test: false,
+        },
+      },
+      "unknown",
+    ],
+    ["delivery without a place", { place: undefined }, "unknown"],
+    ["place comment", {}, "active"],
+    ["finished place comment", { ended: true }, "ended"],
+  ] as const)(
+    "projects the tracked activity of a %s",
+    (_, fields, activity) => {
+      const row = userMessageWith(
+        "m-ext",
+        PERSON_SENDER,
+        EXTERNAL_MESSAGE.content,
+        {
+          message: {
+            ...EXTERNAL_MESSAGE,
+            sender: { provider: "gitlab", displayName: "Priya" },
+            note: undefined,
+            event: undefined,
+            ended: undefined,
+            ...fields,
+          },
+        },
+      );
+      expect(
+        buildRowSkeleton(chat([row], []), () => "", null)[0].outside,
+      ).toMatchObject({ kind: "arrival", activity });
+    },
+  );
 
   it("keeps an external message's place, note, event and end", () => {
     const copy = personRecordCopy(

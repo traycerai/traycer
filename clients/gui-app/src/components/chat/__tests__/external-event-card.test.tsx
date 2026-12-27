@@ -212,6 +212,9 @@ describe("outside message links", () => {
   const task = "https://example.org/tasks/17";
   it.each([
     [`Read “${task}” today.`, task],
+    ["Open `" + task + "`", task],
+    ["See `" + task + "` for details.", task],
+    ["``" + task + "``", task],
     [`See [${task}] for details.`, task],
     [`请看：${task}。下一条`, task],
     [`‘${task}’`, task],

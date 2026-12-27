@@ -7,7 +7,12 @@ import {
   vi,
   type Mock,
 } from "vitest";
+import {
+  POOL_HOST_ID,
+  type HostDirectoryEntry,
+} from "@traycer-clients/shared/host-client/host-directory";
 import type { HostCommunicationGraphCloudFeedEvent } from "@traycer/protocol/host/epic/communication-graph";
+import type { CommGraphRelayReconciliation } from "@/lib/comm-graph/comm-graph-cloud-relay";
 import {
   CommGraphCloudSubscriptionManager,
   type CommGraphCloudSubscriptionHandlers,
@@ -24,7 +29,11 @@ import {
   useCommGraphRowOpenStore,
 } from "@/stores/epics/comm-graph-row-open-store";
 import { useCommGraphTimelineStore } from "@/stores/epics/comm-graph-timeline-store";
-import { personComputer, relaysThrough } from "./listed-computers";
+import {
+  personComputer,
+  relaysThrough,
+  teamComputer,
+} from "./listed-computers";
 
 function cloudEvent(
   overrides: Partial<HostCommunicationGraphCloudFeedEvent>,
@@ -1128,6 +1137,139 @@ describe("CommGraphCloudSubscriptionManager", () => {
         manager.dispose();
         vi.useRealTimers();
       }
+    });
+  });
+
+  describe("a computer it was read through that turns out to be a team's", () => {
+    const A = personComputer("relay-a");
+    const B = personComputer("relay-b");
+    const A_OF_A_TEAM = teamComputer("relay-a", "launch");
+    const HEAD = { ingestVersion: 900, eventId: "event-900" };
+
+    /** `listed`, with those of `asked` and the pool behind them to ask. */
+    function withPool(
+      listed: ReadonlyArray<HostDirectoryEntry>,
+      asked: ReadonlyArray<HostDirectoryEntry>,
+    ): CommGraphRelayReconciliation {
+      return {
+        ...relaysThrough(listed),
+        hostIds: [...asked.map((entry) => entry.hostId), POOL_HOST_ID],
+      };
+    }
+
+    function openThrough(first: CommGraphRelayReconciliation) {
+      const { opener, requests } = recordedOpener();
+      const manager = synchronousManager("epic-1", opener, () => undefined);
+      manager.reconcileRelays(first);
+      manager.attach();
+      return {
+        manager,
+        requests,
+        /** The newest stream brings the history up to version 900. */
+        bringHistory: () => {
+          const { handlers } = requests[requests.length - 1];
+          handlers.onAvailability("available");
+          handlers.onSnapshot([cloudEvent(HEAD)], 900, null);
+          handlers.onCaughtUp(HEAD, 900);
+        },
+      };
+    }
+
+    it("reads all of it again through the next one, when it had the turn", () => {
+      const feed = openThrough(withPool([A, B], [A, B]));
+      feed.bringHistory();
+
+      feed.manager.reconcileRelays(withPool([A_OF_A_TEAM, B], [B]));
+
+      expect(feed.requests.map((request) => request.hostId)).toEqual([
+        "relay-a",
+        "relay-b",
+      ]);
+      expect(feed.requests[1].readSinceCursor()).toBeNull();
+      expect(feed.manager.getSnapshot()).toMatchObject({
+        events: [],
+        initialHistoryCaughtUp: false,
+      });
+      expect(feed.manager.isHistoryRead()).toBe(false);
+      feed.requests[1].handlers.onSnapshot(
+        [cloudEvent({ eventId: "event-20", ingestVersion: 20 })],
+        20,
+        null,
+      );
+      // The computer stays the team's, and another one is new to the list.
+      feed.manager.reconcileRelays(
+        withPool([A_OF_A_TEAM, B, personComputer("relay-c")], [B]),
+      );
+      expect(feed.requests).toHaveLength(2);
+      expect(
+        feed.manager.getSnapshot().events.map((event) => event.eventId),
+      ).toEqual(["event-20"]);
+    });
+
+    it("reads all of it again when another computer has the turn by then", () => {
+      const feed = openThrough(withPool([A, B], [A, B]));
+      feed.bringHistory();
+      feed.manager.reconcileRelays(withPool([A, B], [B]));
+      expect(feed.requests[1].readSinceCursor()).toEqual(HEAD);
+
+      feed.manager.reconcileRelays(withPool([A_OF_A_TEAM, B], [B]));
+
+      expect(feed.requests.map((request) => request.hostId)).toEqual([
+        "relay-a",
+        "relay-b",
+        "relay-b",
+      ]);
+      expect(feed.requests[2].readSinceCursor()).toBeNull();
+      expect(feed.manager.getSnapshot().events).toEqual([]);
+    });
+
+    it("reads all of it again once it is opened, when nobody had it open", () => {
+      const feed = openThrough(withPool([A, B], [A, B]));
+      feed.bringHistory();
+      feed.manager.detach();
+
+      feed.manager.reconcileRelays(withPool([A_OF_A_TEAM, B], [B]));
+
+      expect(feed.manager.getSnapshot().events).toEqual([]);
+      expect(feed.requests).toHaveLength(1);
+      feed.manager.attach();
+      expect(feed.requests).toHaveLength(2);
+      expect(feed.requests[1].readSinceCursor()).toBeNull();
+    });
+
+    it.each([
+      { change: "is offline", next: withPool([A, B], [B]) },
+      { change: "is missing from the list", next: withPool([B], [B]) },
+    ])("goes on from what it holds while the computer $change", ({ next }) => {
+      const feed = openThrough(withPool([A, B], [A, B]));
+      feed.bringHistory();
+
+      feed.manager.reconcileRelays(next);
+
+      expect(feed.requests[1].hostId).toBe("relay-b");
+      expect(feed.requests[1].readSinceCursor()).toEqual(HEAD);
+      expect(feed.manager.getSnapshot().events).toHaveLength(1);
+    });
+
+    it("goes on as it was when the computer had brought nothing", () => {
+      const feed = openThrough(withPool([A, B], [A, B]));
+      feed.requests[0].handlers.onStatus("unreachable");
+      feed.bringHistory();
+
+      feed.manager.reconcileRelays(withPool([A_OF_A_TEAM, B], [B]));
+
+      expect(feed.requests).toHaveLength(2);
+      expect(feed.manager.getSnapshot().events).toHaveLength(1);
+    });
+
+    it("goes on from what it holds in a build without a pool", () => {
+      const feed = openThrough(relaysThrough([A, B]));
+      feed.bringHistory();
+
+      feed.manager.reconcileRelays(relaysThrough([A_OF_A_TEAM, B]));
+
+      expect(feed.requests[1].readSinceCursor()).toEqual(HEAD);
+      expect(feed.manager.getSnapshot().events).toHaveLength(1);
     });
   });
 
