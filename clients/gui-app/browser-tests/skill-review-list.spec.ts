@@ -5,10 +5,10 @@ import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
 // The list of the skills attached to a message folds out over the message box,
 // as wide as the box, and moves neither the card, the text nor, while it is
 // open, itself: one height whatever a search leaves or a row opens. A pressed
-// row opens below where it is. Where there is no room above, the list opens
-// under the card. In a window too low for either, it stays clear of the card.
-// The `skill-review-list` fixture mounts the real message box
-// with twelve skills attached, and says what its switches do.
+// row opens below where it is. Where there is no room above, the list opens at
+// the card instead, on the side of it with more room. The `skill-review-list`
+// fixture mounts the real message box with twelve skills attached, and says
+// what its switches do.
 
 const CARD = /^\d+ skills? to review/;
 
@@ -173,23 +173,22 @@ test("opens under the card, over the text, as wide as the box, where the box is 
   expect(open.y + open.height).toBeLessThanOrEqual(800 + 1);
 });
 
-test("stays on screen, as wide as the box and clear of the card, in a very low window", async ({
+test("opens at the card, on the side of it with more room, where a very low window leaves little over the box", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 360 });
   await load(page, "");
   const under = await boxOf(card(page));
   const shell = await boxOf(box(page));
+  // With the box at the foot of the window, that is over the card.
+  expect(under.y).toBeGreaterThan(360 - under.y - under.height);
 
   await unfold(page);
 
   const open = await boxOf(list(page));
+  expect(open.y + open.height).toBeLessThanOrEqual(under.y + 1);
   expect(open.y).toBeGreaterThanOrEqual(-1);
-  expect(open.y + open.height).toBeLessThanOrEqual(360 + 1);
   expect(Math.abs(open.width - shell.width)).toBeLessThanOrEqual(1);
-  const above = open.y + open.height <= under.y + 1;
-  const below = open.y >= under.y + under.height - 1;
-  expect(above || below).toBe(true);
 });
 
 test("folds in at a press in the text, which keeps the keyboard there, and otherwise gives it back to the card", async ({
