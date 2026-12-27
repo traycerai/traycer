@@ -895,10 +895,8 @@ export const hostCommunicationGraphReadPairPageV10 = defineRpcContract({
  * holds a row from both keeps the live one's.
  *
  * A client hands on what a peer of its own version sent without parsing it, so
- * an older build's row could still hold these keys. A view therefore reads this
- * method and `readDetails` only through `readCommunicationGraphPage` and
- * `readCommunicationGraphDetails`
- * (`clients/shared/host-client/communication-graph-reads.ts`), which parse.
+ * an older build's row could still hold these keys. A reader of this method or
+ * of `readDetails` therefore parses the answer itself.
  *
  * ## Two orders
  *
