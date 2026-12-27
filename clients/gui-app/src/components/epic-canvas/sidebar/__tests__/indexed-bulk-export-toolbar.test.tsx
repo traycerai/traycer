@@ -886,7 +886,7 @@ describe("the Artifacts header's Export on the index lane", () => {
     await select("a-1", "a-2");
 
     await chooseExport("markdown");
-    await waitFor(() => expect(stream.bodies).toHaveLength(1));
+    await waitFor(() => expect(stream.bodies).toHaveLength(2));
     act(() => stream.stream.close("test-closed"));
 
     await waitFor(() => expect(toasts.messages).not.toHaveLength(0));
@@ -905,10 +905,12 @@ describe("the Artifacts header's Export on the index lane", () => {
     await select("a-1", "a-2");
 
     await chooseExport("markdown");
-    await waitFor(() => expect(stream.bodies).toHaveLength(1));
+    await waitFor(() => expect(stream.bodies).toHaveLength(2));
     act(() => rig.lane.sessions[0].drop());
 
-    await waitFor(() => expect(stream.bodies[0].closed).toBe(true));
+    await waitFor(() =>
+      expect(stream.bodies.every((body) => body.closed)).toBe(true),
+    );
     expect(saves.blobs).toHaveLength(0);
   });
 
@@ -916,18 +918,21 @@ describe("the Artifacts header's Export on the index lane", () => {
     stream.servePlan([
       entry("a-1", null),
       entry("a-2", null),
-      endFrame({ entries: 2, skipped: 0, authorityEpoch: PLAN_EPOCH }),
+      entry("a-3", null),
+      endFrame({ entries: 3, skipped: 0, authorityEpoch: PLAN_EPOCH }),
     ]);
     stream.serveBodies((body) => {
       if (body.artifactId === "a-1") {
         stream.setBodyNegotiatedVersion({ major: 1, minor: 1 });
         body.emitDoc("First body");
-        return;
+      } else if (body.artifactId === "a-2") {
+        body.emitDoc("Second body");
+      } else {
+        body.emitUnavailable("staleAuthorityEpoch", true);
       }
-      body.emitUnavailable("staleAuthorityEpoch", true);
     });
     await openSelection();
-    await select("a-1", "a-2");
+    await select("a-1", "a-2", "a-3");
 
     await chooseExport("markdown");
 
@@ -935,6 +940,7 @@ describe("the Artifacts header's Export on the index lane", () => {
       expect(toasts.messages).toContain("Failed to export artifacts"),
     );
     expect(stream.bodies.map((body) => body.version.minor)).toEqual([
+      ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR,
       ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR,
       1,
     ]);
@@ -956,7 +962,7 @@ describe("the Artifacts header's Export on the index lane", () => {
     await select("a-1", "a-2");
 
     await chooseExport("markdown");
-    await waitFor(() => expect(stream.bodies).toHaveLength(1));
+    await waitFor(() => expect(stream.bodies).toHaveLength(2));
     await waitFor(() => expect(isDisabled(exportButton())).toBe(true));
     fireEvent.keyDown(exportButton(), { key: "Enter" });
 
