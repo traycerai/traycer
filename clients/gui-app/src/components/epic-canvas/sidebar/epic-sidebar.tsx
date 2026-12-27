@@ -125,7 +125,10 @@ import {
   ADDABLE_TYPES,
   ARTIFACT_PANEL_EXCLUDED_TYPES,
 } from "@/components/epic-canvas/add-node-options";
-import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import {
+  useMaybeOpenEpicHandle,
+  useOpenEpicHandle,
+} from "@/providers/use-open-epic-handle";
 import {
   botDeleteBlock,
   describeBotDeleteBlock,
@@ -1240,18 +1243,29 @@ function StackedPanelSections(props: {
   );
 }
 
-/**
- * Whether the panel draws from the projected artifact slice while no index
- * session stands: the session serves a whole list, or a newly sent task still
- * shows its empty list and controls ahead of its first mode answer.
- */
-function useDrawsProjectedArtifacts(epicId: string): boolean {
-  const opening = useNewTaskHandoff(epicId) !== null;
-  const projected = useMaybeEpicStore(
-    projectionDisplaysArtifactRecords,
-    projectionDisplaysArtifactRecords(null),
+function useArtifactOpening(epicId: string) {
+  const handoff = useNewTaskHandoff(epicId);
+  const handle = useMaybeOpenEpicHandle();
+  const showEmptyOpening = useMaybeEpicStore(
+    (state) =>
+      handoff !== null &&
+      handle?.epicId === epicId &&
+      handle.hostId === handoff.hostId &&
+      state.poolTaskStatus !== "replace" &&
+      !state.accessLost &&
+      state.epicDeleted === null,
+    false,
   );
-  return projected || opening;
+  return { hasHandoff: handoff !== null, showEmptyOpening };
+}
+
+function useDrawsProjectedArtifacts(showEmptyOpening: boolean): boolean {
+  return (
+    useMaybeEpicStore(
+      projectionDisplaysArtifactRecords,
+      projectionDisplaysArtifactRecords(null),
+    ) || showEmptyOpening
+  );
 }
 
 function LeftPanelSection(props: {
@@ -1263,7 +1277,8 @@ function LeftPanelSection(props: {
   readonly collapsed: boolean;
 }) {
   const index = useArtifactIndexDisplaySession();
-  const projected = useDrawsProjectedArtifacts(props.epicId);
+  const { showEmptyOpening } = useArtifactOpening(props.epicId);
+  const projected = useDrawsProjectedArtifacts(showEmptyOpening);
   if (index !== null && props.panel.Actions === ArtifactsPanelActions) {
     return (
       <ArtifactIndexSelectionProvider
@@ -1331,17 +1346,17 @@ function LeftPanelSectionContent(props: SectionProps) {
 function ArtifactSection(props: SectionProps) {
   const chatPending = useFirstChatPending(props.epicId, props.tabId);
   const index = useSidebarArtifactIndexTree();
-  const projected = useDrawsProjectedArtifacts(props.epicId);
+  const { hasHandoff, showEmptyOpening } = useArtifactOpening(props.epicId);
+  const projected = useDrawsProjectedArtifacts(showEmptyOpening);
   const shown = useSnapshotShown();
   const { snapshotFetchError } = useSnapshotLoading();
-  const opening = useNewTaskHandoff(props.epicId);
   const [presented, setPresented] = useState<
     NonNullable<typeof index>["session"] | null
   >(null);
   if (index !== null) {
     const empty =
       index.tree.rootTotal === 0 ||
-      (opening !== null && index.tree.rootTotal === null);
+      (showEmptyOpening && index.tree.rootTotal === null);
     const pending =
       index.pendingCreates.size > 0 || index.outstandingCreateCount > 0;
     // A folded section has no viewport to report its first page. Keep the
@@ -1355,7 +1370,7 @@ function ArtifactSection(props: SectionProps) {
     );
   }
   const waiting =
-    snapshotFetchError === null && (!projected || (!shown && opening === null));
+    snapshotFetchError === null && (!projected || (!shown && !hasHandoff));
   return <PanelSection {...props} waiting={chatPending || waiting} />;
 }
 
@@ -1505,14 +1520,14 @@ function SidebarReparentPanelDropZone(props: {
 }
 
 function ArtifactsPanelBody(props: LeftPanelBodyProps) {
-  const handoff = useNewTaskHandoff(props.epicId);
+  const { hasHandoff, showEmptyOpening } = useArtifactOpening(props.epicId);
   const index = useSidebarArtifactIndexTree();
-  const projected = useDrawsProjectedArtifacts(props.epicId);
+  const projected = useDrawsProjectedArtifacts(showEmptyOpening);
   const { snapshotFetchError } = useSnapshotLoading();
   if (index === null && !projected && snapshotFetchError === null)
     return ARTIFACTS_PANEL_SKELETON;
   const indexAwaitingFirstTotal =
-    handoff !== null &&
+    showEmptyOpening &&
     index !== null &&
     index.tree.rootTotal === null &&
     index.tree.count === 0;
@@ -1539,7 +1554,7 @@ function ArtifactsPanelBody(props: LeftPanelBodyProps) {
   );
   if (index !== null) return tree;
   return (
-    <SnapshotGate skeleton={handoff === null ? ARTIFACTS_PANEL_SKELETON : tree}>
+    <SnapshotGate skeleton={hasHandoff ? tree : ARTIFACTS_PANEL_SKELETON}>
       {tree}
     </SnapshotGate>
   );
@@ -2718,7 +2733,8 @@ function OpeningArtifactActions(props: LeftPanelHeaderSlotProps) {
 
 function ArtifactsPanelActions(props: LeftPanelHeaderSlotProps) {
   const index = useSidebarArtifactIndexTree();
-  const projected = useDrawsProjectedArtifacts(props.epicId);
+  const { showEmptyOpening } = useArtifactOpening(props.epicId);
+  const projected = useDrawsProjectedArtifacts(showEmptyOpening);
   if (index !== null) return <IndexedArtifactsPanelActions {...props} />;
   return projected ? (
     <LegacyArtifactsPanelActions {...props} />
