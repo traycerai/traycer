@@ -176,8 +176,6 @@ function storeSkillList(): SkillList {
     reviewer: false,
     newSkillsMode: "self_evolving",
     newSkillsIn: null,
-    followedSkillsPropose: false,
-    skillsOn: true,
     agentsChangeSkills: true,
     laterTraycerSkillsOn: true,
     traycerSkills: [],

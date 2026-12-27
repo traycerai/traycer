@@ -31,6 +31,7 @@ export function Fixture(): ReactElement {
     <div style={{ padding: 16 }}>
       <SkillModeSelect
         look="boxed"
+        paused={null}
         value={value}
         options={[
           {
