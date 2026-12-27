@@ -20,7 +20,8 @@ async function openBar(page: Page, query: string): Promise<void> {
 
 /**
  * Another window of the app, behind `page`: the one a person drags in is in
- * front. On Linux, Chrome draws a page behind another once a second.
+ * front. On Linux without tracing, a background page can get about one frame a
+ * second.
  */
 async function openOtherWindow(page: Page, query: string): Promise<Page> {
   const other = await page.context().newPage();
