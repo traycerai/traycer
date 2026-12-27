@@ -5189,6 +5189,13 @@ function retireMissingScreenRows(window: TranscriptWindow): void {
   }
 }
 
+// A wake retry can rebuild a terminal subscription before the tile sees it.
+function needsFreshTeamAccess(state: ChatSessionState): boolean {
+  return (
+    state.snapshotLoaded && state.fatalClose?.code === "TEAM_MEMBER_REMOVED"
+  );
+}
+
 function buildChatSessionStore(
   options: ChatSessionStoreOptions,
   shared: ChatStoreShared,
@@ -18770,6 +18777,7 @@ function buildChatSessionStore(
     ): boolean => {
       if (disposed) return false;
       const prior = get();
+      if (needsFreshTeamAccess(prior)) returningComputer = true;
       closeStreamClient();
       clearBufferedDeltas();
       set({

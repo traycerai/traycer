@@ -23,6 +23,7 @@ import {
   readUnsentMessage,
   useUnsentMessageStore,
 } from "@/stores/chats/unsent-message-store";
+import { retryClosedChatSessions } from "@/lib/chats/chat-session-wake-retry";
 import { optimisticQueuedItemId } from "@/stores/chats/optimistic-queue";
 import * as chatMessagesModule from "@/components/chat/chat-messages";
 import { toast } from "sonner";
@@ -18236,6 +18237,17 @@ describe("<ChatTile />", () => {
     ).toBeTruthy();
     expect(screen.queryByText("Read-only viewer.")).toBeNull();
     expect(screen.queryByRole("button", { name: "Clone" })).toBeNull();
+    await advanceLegendListTime(60_000);
+    const stalled = chatHarness.streamCreations();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await advanceLegendListTime(0);
+    expect(chatHarness.streamCreations()).toBe(stalled + 1);
+    act(() =>
+      chatHarness.callbacks().onConnectionStatus("open", null, null, null),
+    );
+    await advanceLegendListTime(0);
+    expect(screen.queryByTestId("composer-editor")).toBeNull();
+    expect(chatHarness.sent).toHaveLength(0);
     await content("Second return", true);
     expect(screen.getByTestId("composer-editor").textContent).toContain(
       "kept words",
@@ -18522,6 +18534,37 @@ describe("<ChatTile />", () => {
     });
     await advanceLegendListTime(0);
     expect(chatHarness.streamCreations()).toBe(3);
+    await content("Access changed", false);
+    expect(owner.store.getState().pendingActions).toEqual({});
+    expect(readUnsentMessage(sent.messageId)).not.toBeNull();
+    expect(chatHarness.sent).toHaveLength(1);
+  });
+
+  it("keeps a returning computer from replaying a send to a viewer when wake retries first", async () => {
+    const { authority, content } = await openChatBeforeComputerLoss(false);
+    const owner = __getChatSessionRegistryForTests()
+      .listHandles()
+      .find((handle) => handle.servingHostId === HOST_ID);
+    if (!owner) throw new Error("missing computer");
+    act(() => {
+      owner.store.getState().sendMessage({
+        content: sendable(PENDING_DRAFT_CONTENT),
+        sender: { type: "user", userId: "owner-1" },
+        settings: SESSION_SETTINGS,
+        attachments: [],
+        deliveryPolicy: "auto",
+        restore: { content: PENDING_DRAFT_CONTENT, browserAnnotations: [] },
+      });
+      authority.loseSession(HOST_ID);
+      closeComputerStream(chatHarness.callbacks(), "TEAM_MEMBER_REMOVED");
+    });
+    const sent = chatHarness.sent.at(-1);
+    if (sent?.kind !== "send") throw new Error("expected a sent message");
+    act(() => {
+      expect(retryClosedChatSessions([owner], "wake-resume")).toEqual([owner]);
+    });
+    await advanceLegendListTime(0);
+    expect(chatHarness.streamCreations()).toBe(2);
     await content("Access changed", false);
     expect(owner.store.getState().pendingActions).toEqual({});
     expect(readUnsentMessage(sent.messageId)).not.toBeNull();

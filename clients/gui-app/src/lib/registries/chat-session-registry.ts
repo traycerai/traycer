@@ -1233,7 +1233,7 @@ function reopenClosedOwnerRead(
     handle.userId !== useAuthStore.getState().profile?.userId ||
     !computerReturnPossible(handle, state) ||
     !ownerReadAllowed(handle, getOpenEpicRegistry().peek(handle.epicId)) ||
-    !canRestartOwnerRead(state)
+    !canRestartOwnerRead(state, null)
   )
     return;
   retriedBaseline.set(handle, state.transcriptBaselineEpoch);
@@ -1266,7 +1266,7 @@ function retryUnresolvedChatOwnerProbe(
   if (
     (verdict !== "unproven" && !canRetryRefusalOnNewBuild(handle, verdict)) ||
     !ownerReadAllowed(handle, getOpenEpicRegistry().peek(handle.epicId)) ||
-    !canRestartOwnerRead(state)
+    !canRestartOwnerRead(state, handle)
   ) {
     return;
   }
@@ -1304,10 +1304,19 @@ function ownerReadAllowed(
   );
 }
 
-function canRestartOwnerRead(state: ChatSessionState): boolean {
+function canRestartOwnerRead(
+  state: ChatSessionState,
+  manual: ChatSessionStoreHandle | null,
+): boolean {
+  // Only a person's Retry can replace the recovery waiting on its first snapshot.
+  const stalledReturn =
+    manual !== null &&
+    state.connectionStatus === "connecting" &&
+    retriedBaseline.get(manual) === state.transcriptBaselineEpoch;
   if (
     state.connectionStatus !== "open" &&
-    state.connectionStatus !== "closed"
+    state.connectionStatus !== "closed" &&
+    !stalledReturn
   ) {
     return false;
   }
@@ -1410,7 +1419,7 @@ export function useOwnerProbeStoreRefusal(
   const retry = useCallback((): boolean => {
     if (handle === null || !ownerReadAllowed(handle, epic)) return false;
     const state = handle.store.getState();
-    if (state.fatalClose !== verdict || !canRestartOwnerRead(state))
+    if (state.fatalClose !== verdict || !canRestartOwnerRead(state, null))
       return false;
     return state.retryKeepingTranscript() === true;
   }, [epic, handle, verdict]);
