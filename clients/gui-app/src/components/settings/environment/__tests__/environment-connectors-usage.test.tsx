@@ -149,7 +149,7 @@ it("keeps an open Disconnect question when GitHub later refuses its read", async
   expect(within(question).getByText("Build bot")).toBeTruthy();
   const before = question.textContent;
   held.resolve({ kind: "forbidden" });
-  await screen.findAllByText("Unknown");
+  await screen.findAllByText("Bot count unavailable");
   expect(screen.getByRole("dialog").textContent).toBe(before);
 });
 
@@ -161,7 +161,9 @@ it("shows loading when the viewer becomes ready after GitHub's row appears", asy
   });
   const signIn = vi.spyOn(page.client, "signIn").mockReturnValue(null);
   const view = page.open();
-  await waitFor(() => expect(row("GitHub").getByText("Unknown")).toBeTruthy());
+  await waitFor(() =>
+    expect(row("GitHub").getByText("Bot count unavailable")).toBeTruthy(),
+  );
   expect(page.asked).toEqual([]);
   expect(screen.queryByRole("status", loading)).toBeNull();
 
@@ -169,7 +171,7 @@ it("shows loading when the viewer becomes ready after GitHub's row appears", asy
   view.rerender(page.tree());
   await screen.findByText("2 bots");
   expect(row("GitHub").getByRole("status", loading)).toBeTruthy();
-  expect(row("GitHub").queryByText("Unknown")).toBeNull();
+  expect(row("GitHub").queryByText("Bot count unavailable")).toBeNull();
   held.resolve(ok(github));
   await waitFor(() => expect(row("GitHub").getByText("1 bot")).toBeTruthy());
 });
@@ -204,7 +206,7 @@ it("shows GitHub while Sentry is pending without a loading label on Sentry", asy
   await screen.findByText("1 bot");
   expect(row("GitHub").getByText("1 bot")).toBeTruthy();
   expect(screen.queryByRole("status", loading)).toBeNull();
-  expect(row("Sentry").queryByText("Unknown")).toBeNull();
+  expect(row("Sentry").queryByText("Bot count unavailable")).toBeNull();
   held.resolve(ok(others));
   await screen.findByText("2 bots");
   expectOthers();
@@ -217,7 +219,7 @@ it("keeps Sentry and Webhook when GitHub alone is unavailable", async () => {
     others: Promise.resolve(ok(fullUsage)),
   }).open();
   await screen.findByText("2 bots");
-  expect(row("GitHub").getByText("Unknown")).toBeTruthy();
+  expect(row("GitHub").getByText("Bot count unavailable")).toBeTruthy();
   expectOthers();
 });
 
@@ -233,8 +235,8 @@ it("counts each bot once when an older server sends the full list twice", async 
 });
 
 function expectHidden() {
-  expect(row("Sentry").getByText("Unknown")).toBeTruthy();
-  expect(row("GitHub").getByText("Unknown")).toBeTruthy();
+  expect(row("Sentry").getByText("Bot count unavailable")).toBeTruthy();
+  expect(row("GitHub").getByText("Bot count unavailable")).toBeTruthy();
   expect(screen.queryByText(/^[12] bots?$/u)).toBeNull();
   expect(screen.queryByText("Build bot")).toBeNull();
   expect(screen.queryByText("Release bot")).toBeNull();
@@ -247,7 +249,7 @@ it("keeps a cold GitHub refusal across reopening, a fast Sentry reply and an out
   };
   const page = countsPage(answers);
   const first = page.open();
-  await screen.findAllByText("Unknown");
+  await screen.findAllByText("Bot count unavailable");
   await settled(page.harness);
   expectHidden();
   first.unmount();
@@ -288,7 +290,7 @@ it("shows Sentry again after its own refusal even if GitHub is down on reopening
   };
   const page = countsPage(answers);
   const first = page.open();
-  await screen.findAllByText("Unknown");
+  await screen.findAllByText("Bot count unavailable");
   expectHidden();
   held.resolve(ok(github));
   await settled(page.harness);
@@ -300,7 +302,7 @@ it("shows Sentry again after its own refusal even if GitHub is down on reopening
   page.open();
   await screen.findByText("2 bots");
   expectOthers();
-  expect(row("GitHub").getByText("Unknown")).toBeTruthy();
+  expect(row("GitHub").getByText("Bot count unavailable")).toBeTruthy();
 });
 
 it("hides a visible count and Webhook while GitHub has a sign-in error", async () => {
@@ -312,6 +314,6 @@ it("hides a visible count and Webhook while GitHub has a sign-in error", async (
   await screen.findByText("2 bots");
   expectOthers();
   held.resolve({ kind: "unauthorized" });
-  await screen.findAllByText("Unknown");
+  await screen.findAllByText("Bot count unavailable");
   expectHidden();
 });
