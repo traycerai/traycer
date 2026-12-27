@@ -18,6 +18,7 @@ import {
   buildRowSkeleton,
   transcriptPreviewProjection,
 } from "../build-skeleton";
+import { planAssistantTurnRows } from "../row-projection";
 import { messageSchema } from "../../epic/messages";
 import {
   EXTERNAL_MESSAGE,
@@ -138,7 +139,9 @@ describe("outside activity index records", () => {
       providerNotice: null,
       parentBlockId: "card-1",
     });
-    const blockRows = outsideBlockRows("turn-1", [card, steer, childReply]);
+    const blocks = [card, steer, childReply];
+    const plan = planAssistantTurnRows(blocks);
+    const blockRows = outsideBlockRows("turn-1", blocks, plan);
 
     expect(blockRows.get("card-1")).toBe("assistant:turn-1:part:0");
     expect(blockRows.get("child-reply-1")).toBe("assistant:turn-1:part:1");

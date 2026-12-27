@@ -4,7 +4,7 @@ import {
   transcriptPreviewProjection,
 } from "../build-skeleton";
 import { focusedRowClasses } from "../focused-classes";
-import { projectTranscriptRows } from "../row-projection";
+import { planAssistantTurnRows, projectTranscriptRows } from "../row-projection";
 import { outsideBlockRows, outsideTurnInputs } from "../outside-activity";
 import { messageSchema } from "../../epic/messages";
 import {
@@ -185,7 +185,8 @@ describe("outside activity through the production skeleton builder", () => {
       kind: "mixed",
       outsideOnly: false,
     });
-    const origins = outsideBlockRows("turn", turn.blocks);
+    const plan = planAssistantTurnRows(turn.blocks);
+    const origins = outsideBlockRows("turn", turn.blocks, plan);
     expect(origins.get("child")).toBe(rows[3].rowId);
     expect(
       outsideTurnInputs(
@@ -195,6 +196,7 @@ describe("outside activity through the production skeleton builder", () => {
           [incoming.messageId, incoming],
           [person.messageId, person],
         ]),
+        plan,
       ).get(1),
     ).toEqual({ outsideOnly: false });
   });

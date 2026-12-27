@@ -3959,6 +3959,28 @@ function resolveResumeDeliveryPlacements(
   });
 }
 
+function activityInputs(
+  input: AssistantTurnRenderInput,
+  blocks: readonly OpenContentBlock[],
+  plan: AssistantTurnRowPlan,
+  homed: boolean,
+): ChatMessageModel["outsideInputs"] {
+  const first = input.first;
+  if (
+    first === null ||
+    input.userMessagesById.get(first)?.message.kind !== "external"
+  )
+    return undefined;
+  const origins = homed
+    ? outsideBlockRows(input.turnKey, blocks, plan)
+    : undefined;
+  const facts = outsideTurnInputs(first, blocks, input.userMessagesById, plan);
+  const byRow = new Map<string, { outsideOnly: boolean; target?: string }>();
+  for (const [chunkIndex, fact] of facts)
+    byRow.set(assistantSliceRowId(input.turnKey, chunkIndex, plan.split), fact);
+  return { origins, byRow };
+}
+
 /**
  * Renders one turn's rows from the SHARED plan.
  *
@@ -3982,12 +4004,12 @@ function renderAssistantTurnRows(
     input.turnKey,
   );
 
-  const origins =
-    homedSlices.size > 0 ? outsideBlockRows(input.turnKey, blocks) : undefined;
-  const facts = outsideTurnInputs(input.first, blocks, input.userMessagesById);
-  const byRow = new Map<string, { outsideOnly: boolean; target?: string }>();
-  for (const [chunkIndex, fact] of facts)
-    byRow.set(assistantSliceRowId(input.turnKey, chunkIndex, plan.split), fact);
+  const outsideInputs = activityInputs(
+    input,
+    blocks,
+    plan,
+    homedSlices.size > 0,
+  );
   const hiddenSliceIds = new Set<string>();
   const rows = plan.entries.map((entry): ChatMessageModel => {
     if (entry.kind === "steer") {
@@ -4061,7 +4083,7 @@ function renderAssistantTurnRows(
       elapsedStartedAt: input.elapsedStartedAt,
       rowIdByBlockId,
     });
-    return { ...slice, outsideInputs: { origins, byRow } };
+    return outsideInputs ? { ...slice, outsideInputs } : slice;
   });
 
   // Visibility never renumbers the shared plan. A hidden trailing slice must
