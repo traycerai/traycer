@@ -1,3 +1,5 @@
+import { renderHook } from "@testing-library/react";
+import { useRenderedMessages } from "@/stores/chats/rendered-messages";
 import { projectActivityTranscript } from "../courier-transcript-projection";
 import { rowSkeletonEntrySchemaV172 } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
@@ -20,6 +22,8 @@ import {
 import {
   DAY_ONE,
   DAY_TWO,
+  DISPLAY,
+  renderedInput,
   asListed,
   call,
   drawRun,
@@ -382,6 +386,12 @@ describe("outside activity intervals", () => {
   it.each([
     ["private work", [call("read", DAY_ONE + 1)], "turn.stopped", "none"],
     [
+      "an interrupted private tool",
+      [{ ...call("read", DAY_ONE + 1), status: "interrupted", stopped: true }],
+      "turn.stopped",
+      "none",
+    ],
+    [
       "plain draft",
       [words("draft", DAY_ONE + 1, null)],
       "turn.stopped",
@@ -494,13 +504,16 @@ describe("outside activity intervals", () => {
     },
   );
 
-  it.each(["large call", "queued arrivals"])(
-    "keeps a stopped turn when the 1.75 opening tail omits its starter after %s",
+  it.each(["large call", "queued arrivals", "a personal prompt"])(
+    "updates the 1.75 stop when the missing starter loads (%s)",
     (reason) => {
       const queued = reason === "queued arrivals";
-      const ask = outsideRow(priya("ask", DAY_ONE - 851));
-      if (ask.message.kind !== "external")
-        throw new Error("Expected a Slack question");
+      const personal = reason === "a personal prompt";
+      const prompt = (id: string, at: number) =>
+        personal ? ownerRow(id, at) : outsideRow(priya(id, at));
+      const ask = prompt("ask", DAY_ONE - 851);
+      if (ask.message.kind !== "external" && ask.message.kind !== "user")
+        throw new Error("Expected a written question");
       const messages: Message[] = [
         {
           ...ask,
@@ -526,7 +539,7 @@ describe("outside activity intervals", () => {
             inputSummary: queued ? null : "x".repeat(255000),
           },
         ]),
-        outsideRow(priya("next", DAY_ONE + 4)),
+        prompt("next", DAY_ONE + 4),
       ];
       const events = [
         event("turn.started", "t", "ask", DAY_ONE + 1),
@@ -566,29 +579,36 @@ describe("outside activity intervals", () => {
         });
         expect(opening?.[0]).toBeGreaterThanOrEqual(tail.fromOrdinal);
       }
-      const { rendered } = drawRun(
-        tail.messages,
-        { events: tail.events, activeTurn: null },
-        [],
-        asListed,
+      const display = { ...DISPLAY };
+      const view = renderHook(
+        (records: Pick<typeof tail, "messages" | "events">) =>
+          useRenderedMessages(
+            renderedInput(records.messages, {
+              events: records.events,
+              activeTurn: null,
+            }),
+            display,
+          ),
+        { initialProps: { messages: tail.messages, events: tail.events } },
       );
-      const input = {
-        messages: rendered,
-        exchangePeers: NO_EXCHANGE_PEERS,
-        judgingApprovalIds: new Set<string>(),
-      };
       const stop = (
         index: typeof skeleton,
         outsideView: "focused" | undefined,
       ) =>
         projectActivityTranscript({
-          ...input,
+          messages: view.result.current,
+          judgingApprovalIds: new Set(),
+          exchangePeers: NO_EXCHANGE_PEERS,
           skeleton: index,
           outsideView,
         }).find((row) => row.stopped)?.stopped?.stoppedAt;
-      expect(stop(skeleton, "focused")).toBe(DAY_ONE + 2);
+      const known = personal ? undefined : DAY_ONE + 2;
+      expect(stop(skeleton, "focused")).toBe(known);
       expect(stop(legacy, undefined)).toBe(DAY_ONE + 2);
       expect(stop(legacy, "focused")).toBeUndefined();
+      view.rerender(source);
+      expect(stop(legacy, undefined)).toBe(known);
+      view.unmount();
     },
   );
 

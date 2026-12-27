@@ -3553,11 +3553,15 @@ function turnStarter(
   users: ReadonlyMap<string, OpenUserMessage>,
 ) {
   const first = timing?.first ?? null;
+  const starter = first === null ? undefined : users.get(first);
+  // A missing starter can leave a provisional stop on the cached turn.
+  // Loading even a personal prompt must clear that uncertainty.
   return {
     first,
-    signature: outsideInputSignature(
-      first === null ? undefined : users.get(first),
-    ),
+    signature:
+      first !== null && starter === undefined
+        ? `unloaded:${first}`
+        : outsideInputSignature(starter),
   };
 }
 
