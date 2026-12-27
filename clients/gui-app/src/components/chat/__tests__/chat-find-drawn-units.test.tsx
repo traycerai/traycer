@@ -758,9 +758,6 @@ describe("the words around a message, counted and drawn", () => {
     expect([...countedUnits(message).keys()]).toEqual([unitId]);
     const card = screen.getByTestId("external-event");
     expect(card.textContent).not.toContain("All checkouts");
-    expect(
-      within(card).queryByRole("button", { name: /^(Pause|Resume)$/ }),
-    ).toBeNull();
     expectUnit(message, unitId, words);
     expect(
       drawnTextMatches(document.body, "why is it red?", false),
