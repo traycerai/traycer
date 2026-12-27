@@ -210,7 +210,7 @@ export function useJiraAppActions(
         icon: SquareKanban,
         label: COPY.openJira,
         external: true,
-        onSelect: () => void openLink(data.siteUrl, "account", null),
+        onSelect: () => void openLink(data.siteUrl, "service", null),
       },
       {
         ...plain,
