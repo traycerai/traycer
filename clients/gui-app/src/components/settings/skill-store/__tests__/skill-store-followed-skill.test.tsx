@@ -67,6 +67,7 @@ const MEMBER_TOOLTIP = "Only admins change this.";
 const AUTO_UPDATE = "Auto-updateAlways as on GitHub. Agents can't edit it.";
 const PROPOSING =
   "Auto-update, agents open PRsAlways as on GitHub. Agents can suggest changes as pull requests.";
+const PROPOSING_OFF = `Auto-update, agents open PRsTraycer can't open pull requests in ${REPOSITORY}.`;
 const FROZEN = "FrozenStays as it is, whatever changes on GitHub.";
 
 const MAY_PROPOSE: RepositoryRow[] = [
@@ -132,19 +133,26 @@ async function openDeploy(user: UserEvent): Promise<HTMLElement> {
   return screen.findByRole("dialog", { name: "deploy" });
 }
 
-/** Waits for the dialog's dropdown to offer exactly `expected`, in order. */
+/**
+ * Waits for the dialog's dropdown to offer exactly `expected`, in order. Each
+ * look opens and closes the list, so it must not look again at every change of
+ * the page: it would never get to its time limit.
+ */
 async function expectOffered(
   dialog: HTMLElement,
   expected: readonly string[],
 ): Promise<void> {
   // An open list keeps the choices it opened with.
-  await waitFor(() => {
-    const offered = within(openModeSelect(dialog))
-      .getAllByRole("option")
-      .map((option) => option.textContent);
-    closeModeSelect();
-    expect(offered).toEqual(expected);
-  });
+  await waitFor(
+    () => {
+      const offered = within(openModeSelect(dialog))
+        .getAllByRole("option")
+        .map((option) => option.textContent);
+      closeModeSelect();
+      expect(offered).toEqual(expected);
+    },
+    { container: document.createElement("div") },
+  );
 }
 
 function appliesToOf(dialog: HTMLElement): HTMLElement {
@@ -184,19 +192,22 @@ describe("a followed skill's setting", () => {
         ...READ_ONLY,
       ],
     },
-  ])("offers two values where $case", async ({ repositories }) => {
-    const shell = shellFollowing(followedSkill({}), repositories);
-    const { harness } = mountSkillsPage(shell, "team", "admin");
-    const user = userEvent.setup();
+  ])(
+    "has agents proposing off, saying why, where $case",
+    async ({ repositories }) => {
+      const shell = shellFollowing(followedSkill({}), repositories);
+      const { harness } = mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
 
-    const dialog = await openDeploy(user);
-    await waitFor(() =>
-      expect(shell.callsTo("repository/list").length).toBeGreaterThan(0),
-    );
-    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+      const dialog = await openDeploy(user);
+      await waitFor(() =>
+        expect(shell.callsTo("repository/list").length).toBeGreaterThan(0),
+      );
+      await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
 
-    await expectOffered(dialog, [AUTO_UPDATE, FROZEN]);
-  });
+      await expectOffered(dialog, [AUTO_UPDATE, PROPOSING_OFF, FROZEN]);
+    },
+  );
 
   it("offers two values while whether Traycer may propose is not read yet, keeps to them in an open list, and offers proposing in the next", async () => {
     const shell = shellFollowing(followedSkill({}), MAY_PROPOSE);

@@ -320,6 +320,7 @@ function ChosenFile(props: ChosenFileProps): ReactNode {
       skillId={props.skillId}
       version={unchanged.version}
       file={{ path, sha256: unchanged.sha256 }}
+      drafted={false}
       renderText={null}
     />
   );

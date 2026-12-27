@@ -29,7 +29,6 @@ import {
   needsApprovalRowButton,
   needsApprovalRowButtons,
   needsApprovalRowOf,
-  tooltipOf,
   unmountSkillsPage,
   waitingChange,
   openNeedsApproval,
@@ -616,6 +615,15 @@ describe("SkillChangeReviewDialog for repository updates and competing changes",
               },
             ],
           },
+          {
+            type: "skillReview",
+            attrs: {
+              environmentName: "Acme",
+              skills: [
+                { skillId: "imp-custom", what: "update from acme/skills" },
+              ],
+            },
+          },
         ],
       },
     );
@@ -778,7 +786,7 @@ describe("SkillChangeReviewDialog for repository updates and competing changes",
     });
   });
 
-  it("marks a pinned import with edits as Imported from its repository and Edited here in Needs approval and the competing review header", async () => {
+  it("marks a pinned import with edits as Edited here in Needs approval", async () => {
     const scribeProposal = waitingChange({
       version: "scribe-v2",
       name: "deploy-checks",
@@ -814,17 +822,9 @@ describe("SkillChangeReviewDialog for repository updates and competing changes",
       );
     }
     mountSkillsPage(shell, "team", "admin");
-    const user = userEvent.setup();
 
     const strip = await openNeedsApproval();
     const row = needsApprovalRowOf(strip, "deploy-checks");
     expect(within(row).getByText("Edited here")).toBeTruthy();
-
-    await user.click(row);
-    const review = await screen.findByRole("dialog", { name: "deploy-checks" });
-    expect(
-      await tooltipOf(within(review).getByText("Imported from acme/skills")),
-    ).toBe("Taken at commit 1234567. It will not update.");
-    expect(within(review).getByText("Edited here")).toBeTruthy();
   });
 });

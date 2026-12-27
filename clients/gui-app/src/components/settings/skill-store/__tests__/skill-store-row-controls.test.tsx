@@ -504,7 +504,11 @@ describe("the skills that are ticked", () => {
       ),
     );
 
-    await findNotice("Set 2 skills to Auto-update.");
+    // The other one is on Auto-update already.
+    await findNotice("Set 1 skill to Auto-update.");
+    expect(shell.writes()).toMatchObject([
+      { kind: "set_mode", skillId: "checks", mode: "auto_update" },
+    ]);
     expect(noDialogIsOpen()).toBe(true);
   });
 
