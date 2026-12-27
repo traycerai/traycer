@@ -147,6 +147,142 @@ function press(name: string): HTMLElement {
 }
 
 describe("RequestQuestionCard open", () => {
+  it("sends a short two-choice answer directly, with descriptions and its recommendation but no Skip or previews", () => {
+    const compact = questionInput("Choose a region", [
+      choiceField("region", {
+        label: "Region",
+        allowsCustomAnswer: false,
+        pick: { optionIds: ["west"], text: null },
+        options: [
+          {
+            id: "west",
+            label: "West",
+            description: "Oregon and nearby states",
+            preview: null,
+          },
+          {
+            id: "east",
+            label: "East",
+            description: "Virginia and nearby states",
+            preview: null,
+          },
+        ],
+      }),
+    ]);
+    const request = inputRequest("compact-region", compact, {});
+    seatRequests(session, OWNER_ACCESS, [request]);
+    render(
+      withScope(
+        <RequestQuestionCard
+          askedAt={null}
+          stamp={stampOf(request.id, compact, null)}
+        />,
+      ),
+    );
+
+    expect(press("West").getAttribute("aria-pressed")).toBeNull();
+    expect(press("West").getAttribute("aria-description")).toBe(
+      "Oregon and nearby states. Recommended",
+    );
+    expect(screen.queryByRole("button", { name: "Skip" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Send answer" })).toBeNull();
+    expect(screen.queryByText(/Preview/i)).toBeNull();
+
+    fireEvent.click(press("East"));
+    expect(session.sent).toContainEqual(
+      expect.objectContaining({
+        kind: "requestAnswer",
+        requestId: request.id,
+        answers: [
+          { fieldId: "region", value: { optionIds: ["east"], text: null } },
+        ],
+      }),
+    );
+  });
+
+  it("offers Other only when allowed and opens the typed answer path when picked", () => {
+    const custom = questionInput("Project name", [
+      choiceField("name", {
+        label: "Project name",
+        allowsCustomAnswer: true,
+        options: [plainOption("apollo", "Apollo"), plainOption("zeus", "Zeus")],
+        pick: null,
+      }),
+    ]);
+    renderCard("custom-choice-other", custom, "open");
+    expect(liveEditor()).toBeNull();
+
+    fireEvent.click(press("Other…"));
+
+    expect(document.activeElement).toBe(theLiveEditor().dom);
+    act(() => {
+      theLiveEditor().editor.commands.setContent(
+        paragraphOf({ type: "text", text: "Zeus" }),
+      );
+    });
+    fireEvent.click(press("Send answer"));
+    expect(answersSent()).toEqual([
+      [{ fieldId: "name", value: { optionIds: [], text: "Zeus" } }],
+    ]);
+  });
+
+  it("keeps an Other draft through a pending direct choice and a refused send", () => {
+    const custom = questionInput("Currency", [
+      choiceField("currency", {
+        label: "Currency",
+        allowsCustomAnswer: true,
+        options: [
+          plainOption("eur", "Euros"),
+          plainOption("usd", "US dollars"),
+        ],
+        pick: null,
+      }),
+    ]);
+    const { requestId } = renderCard("other-then-choice", custom, "open");
+
+    fireEvent.click(press("Other…"));
+    act(() => {
+      theLiveEditor().editor.commands.setContent(
+        paragraphOf({ type: "text", text: "Euros" }),
+      );
+    });
+    fireEvent.click(press("US dollars"));
+
+    const usd = press("US dollars");
+    expect(usd.getAttribute("aria-busy")).toBe("true");
+    expect(screen.queryByRole("textbox", { name: "Other answer" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Send answer" })).toBeNull();
+    const [answer] = session.sent.filter(
+      (frame) => frame.kind === "requestAnswer",
+    );
+    expect(answer).toMatchObject({
+      kind: "requestAnswer",
+      requestId,
+      answers: [
+        { fieldId: "currency", value: { optionIds: ["usd"], text: null } },
+      ],
+    });
+
+    act(() => {
+      session.callbacks().onActionAck({
+        kind: "actionAck",
+        hasBinaryPayload: false,
+        ...REQUEST_IDS,
+        clientActionId: answer.clientActionId,
+        action: "requestAnswer",
+        status: "rejected",
+        reason: null,
+        code: null,
+        backgroundStopTaskIds: [],
+        token: null,
+      });
+    });
+
+    const otherAnswer = screen.getByRole("textbox", { name: "Other answer" });
+    expect(otherAnswer.textContent).toContain("Euros");
+    expect(press("US dollars").getAttribute("aria-busy")).toBeNull();
+  });
+
   it("tags the recommended option without choosing it, and keeps the label while its answer is sent", () => {
     const request = inputRequest("open-pick", CURRENCY, {});
     seatRequests(session, OWNER_ACCESS, [request]);
@@ -159,14 +295,13 @@ describe("RequestQuestionCard open", () => {
       ),
     );
 
-    expect(press("Original currency").getAttribute("aria-pressed")).toBe(
-      "false",
+    expect(press("Original currency").getAttribute("aria-pressed")).toBeNull();
+    expect(press("Original currency").getAttribute("aria-description")).toBe(
+      "Recommended",
     );
-    expect(screen.getAllByText("Recommended")).toHaveLength(1);
-    expect(press("Send answer").hasAttribute("disabled")).toBe(true);
+    expect(screen.queryByRole("button", { name: "Send answer" })).toBeNull();
 
     fireEvent.click(press("US dollars"));
-    fireEvent.click(press("Send answer"));
 
     expect(session.sent).toContainEqual(
       expect.objectContaining({
@@ -177,11 +312,6 @@ describe("RequestQuestionCard open", () => {
         ],
       }),
     );
-    expect(
-      screen
-        .getByRole("button", { name: /^Send answer/ })
-        .hasAttribute("disabled"),
-    ).toBe(true);
   });
 
   it("draws the recommended answer for a text field on its own line under the input", () => {
@@ -217,7 +347,16 @@ describe("RequestQuestionCard open", () => {
 
   it("offers Skip and no Send for a field with no recommendation, and Skip sends no answers", () => {
     const bare = questionInput("Region", [
-      choiceField("region", { label: "Region", pick: null }),
+      choiceField("region", {
+        label: "Region",
+        pick: null,
+        allowsCustomAnswer: false,
+        options: [
+          plainOption("northwest", "Northwest territories and nearby areas"),
+          plainOption("south", "Southern states and territories"),
+          plainOption("international", "Outside the United States"),
+        ],
+      }),
     ]);
     const request = inputRequest("open-bare", bare, {});
     seatRequests(session, OWNER_ACCESS, [request]);
@@ -277,16 +416,13 @@ describe("RequestQuestionCard open", () => {
       ),
     );
 
+    expect(press("Original currency").getAttribute("aria-description")).toBe(
+      "Recommended",
+    );
     expect(
-      press("Original currency").getAttribute("aria-describedby"),
-    ).not.toBeNull();
-    expect(
-      screen.getByRole("button", {
-        name: "Original currency",
-        description: "Recommended",
-      }),
+      screen.getByRole("button", { name: "Original currency" }),
     ).toBeTruthy();
-    expect(press("US dollars").getAttribute("aria-describedby")).toBeNull();
+    expect(press("US dollars").getAttribute("aria-description")).toBeNull();
   });
 
   it("shows one question at a time when a card has several", () => {
@@ -349,7 +485,6 @@ describe("RequestQuestionCard open", () => {
     ).toBe(true);
 
     fireEvent.click(within(open).getByRole("button", { name: "US dollars" }));
-    fireEvent.click(within(open).getByRole("button", { name: "Send answer" }));
     expect(
       session.sent.filter((frame) => frame.kind === "requestAnswer"),
     ).toEqual([expect.objectContaining({ requestId: members.id })]);
@@ -863,7 +998,6 @@ describe("RequestQuestionCard settled", () => {
       ),
     );
     fireEvent.click(press("US dollars"));
-    fireEvent.click(press("Send answer"));
     const [answer] = session.sent.filter(
       (frame) => frame.kind === "requestAnswer",
     );
@@ -914,7 +1048,19 @@ describe("RequestQuestionCard settled", () => {
   ] as const)(
     "tells the person their draft was not sent when %s settled first",
     (_case, settledBy, who) => {
-      const request = inputRequest("preempted", CURRENCY, {
+      const nonCompact = questionInput("Currency", [
+        choiceField("currency", {
+          label: "Currency",
+          pick: { optionIds: ["orig"], text: null },
+          allowsCustomAnswer: false,
+          options: [
+            plainOption("orig", "Original currency for the selected region"),
+            plainOption("usd", "US dollars for the selected region"),
+            plainOption("eur", "Euros for the selected region"),
+          ],
+        }),
+      ]);
+      const request = inputRequest("preempted", nonCompact, {
         responders: "members",
       });
       seatRequests(session, OWNER_ACCESS, [request]);
@@ -922,15 +1068,15 @@ describe("RequestQuestionCard settled", () => {
         withScope(
           <RequestQuestionCard
             askedAt={null}
-            stamp={stampOf(request.id, CURRENCY, null)}
+            stamp={stampOf(request.id, nonCompact, null)}
           />,
         ),
       );
-      fireEvent.click(press("US dollars"));
+      fireEvent.click(press("US dollars for the selected region"));
 
       const byTeammate: ChatRequestStamp = stampOf(
         request.id,
-        CURRENCY,
+        nonCompact,
         settlement({ ...settledBy, answers: [] }),
       );
       session.callbacks().onRequestFrame({
@@ -1046,7 +1192,7 @@ describe("RequestQuestionCard typed answers", () => {
     renderCard("pick-other", account, "open");
     expect(liveEditor()).toBeNull();
 
-    fireEvent.click(press("Other"));
+    fireEvent.click(press("Other…"));
 
     expect(document.activeElement).toBe(theLiveEditor().dom);
   });

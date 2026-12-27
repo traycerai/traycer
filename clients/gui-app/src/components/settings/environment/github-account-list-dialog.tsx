@@ -70,6 +70,7 @@ export function GithubAccountListDialog(props: {
         onClose={connection.closeList}
       />
     );
+  const connected = data.accounts.filter(({ state }) => state === "connected");
   return (
     <GithubDialog
       title={COPY.choose}
@@ -90,6 +91,15 @@ export function GithubAccountListDialog(props: {
             </Button>
           </GithubDialogAside>
           <CancelList onClose={connection.closeList} />
+          {connected.length > 0 ? (
+            <p className="w-full text-ui-xs wrap-anywhere text-muted-foreground">
+              {connected.length === 1
+                ? COPY.accountStaysConnected(
+                    githubAccountName(connected[0].accountLogin),
+                  )
+                : COPY.accountsStayConnected}
+            </p>
+          ) : null}
         </>
       }
     >
@@ -98,16 +108,6 @@ export function GithubAccountListDialog(props: {
         <span className="min-w-0 wrap-anywhere text-muted-foreground">
           {COPY.signedInAs(data.login)}
         </span>
-        <div className="ml-auto">
-          <Button
-            type="button"
-            variant="ghost"
-            size="default-touch"
-            onClick={() => connection.start({ trip: "switch" })}
-          >
-            {COPY.switchUser}
-          </Button>
-        </div>
       </div>
       <ListedAccounts
         list={data}

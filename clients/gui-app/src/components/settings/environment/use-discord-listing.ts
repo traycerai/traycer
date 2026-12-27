@@ -72,6 +72,7 @@ function discordRefusal(server: DiscordServer, bot: DiscordBot): string {
     failed: null,
     attempt: null,
     askedName: null,
+    newName: null,
   }).status.text;
 }
 
@@ -203,6 +204,7 @@ function useTripServers(
   }, [failedPhase, refetch]);
   const arrived =
     choosing &&
+    !attempt.ownReturn &&
     !attempt.busy &&
     !attempt.cancelling &&
     failedPhase !== null &&

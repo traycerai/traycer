@@ -172,8 +172,8 @@ describe("the triggers in GitHub's panel", () => {
     );
 
     await rowsSaying(panel, [
-      "New pull requestsReviewer · acme/web",
-      "New pull requests, New issuesWriter · acme/api",
+      "web · New pull requestsReviewer",
+      "api · New pull requests, New issuesWriter",
     ]);
     await within(panel).findByRole("list", { name: "Conversations" });
     const text = panel.textContent;
@@ -204,12 +204,22 @@ describe("the triggers in GitHub's panel", () => {
       `${ADDRESS} · 1 trigger`,
     );
 
-    const [row] = await rowsSaying(panel, [
-      "New pull requestsReviewer · acme/web",
-    ]);
+    const [row] = await rowsSaying(panel, ["web · New pull requestsReviewer"]);
     expect(running(row)).toHaveProperty("disabled", true);
     // The server refuses them the list of repositories.
     expect(opsOf(server, "options.list")).toEqual([]);
+  });
+
+  it("keeps the owner with several accounts", async () => {
+    world.openTask();
+    const server = triggerServer([ACME, LABS], { bindings: [PULLS_IN_WEB] });
+    const panel = await openPanel(
+      world,
+      userEvent.setup(),
+      server,
+      `${ADDRESS} · 1 trigger`,
+    );
+    await rowsSaying(panel, ["acme/web · New pull requestsReviewer"]);
   });
 
   it.each([
@@ -242,7 +252,7 @@ describe("the triggers in GitHub's panel", () => {
 
       await rowsSaying(
         panel,
-        places.map((place) => `New pull requestsReviewer · ${place}`),
+        places.map((place) => `${place} · New pull requestsReviewer`),
       );
     },
   );
@@ -263,9 +273,7 @@ describe("the triggers in GitHub's panel", () => {
       `${ADDRESS} · 1 trigger`,
     );
 
-    const [row] = await rowsSaying(panel, [
-      "New pull requestsReviewer · acme/web",
-    ]);
+    const [row] = await rowsSaying(panel, ["web · New pull requestsReviewer"]);
     expect(within(row).queryByRole("combobox")).toBeNull();
   });
 
@@ -283,11 +291,11 @@ describe("the triggers in GitHub's panel", () => {
 
 describe("a trigger's repository that GitHub no longer lists", () => {
   it.each([
-    { scopeName: "acme/old", place: "acme/old" },
-    { scopeName: null, place: "Repository 9" },
+    { scopeName: "acme/old", place: "acme/old", shown: "old" },
+    { scopeName: null, place: "Repository 9", shown: "Repository 9" },
   ])(
     "is said to be gone as $place once all pages are read, and only then",
-    async ({ scopeName, place }) => {
+    async ({ scopeName, place, shown }) => {
       world.openTask();
       const first = Promise.withResolvers<void>();
       const second = Promise.withResolvers<void>();
@@ -302,7 +310,7 @@ describe("a trigger's repository that GitHub no longer lists", () => {
         server,
         `${ADDRESS} · 1 trigger`,
       );
-      const stands = `New pull requestsReviewer · ${place}`;
+      const stands = `${shown} · New pull requestsReviewer`;
       await rowsSaying(panel, [stands]);
 
       server.state.optionsGate = second.promise;
@@ -336,7 +344,7 @@ describe("a trigger's repository that GitHub no longer lists", () => {
       expect(opsOf(server, "options.list")).not.toHaveLength(0),
     );
     await world.settled();
-    await rowsSaying(panel, ["New pull requestsReviewer · Repository 3"]);
+    await rowsSaying(panel, ["Repository 3 · New pull requestsReviewer"]);
   });
 });
 
@@ -495,7 +503,7 @@ describe("pausing a trigger", () => {
     );
 
     const [row] = rowsIn(panel);
-    expect(within(row).getByText("New pull requests")).toBeTruthy();
+    await within(row).findByText("web · New pull requests");
     expect(within(row).queryByRole("combobox")).toBeNull();
   });
 

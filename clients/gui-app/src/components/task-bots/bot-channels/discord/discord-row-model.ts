@@ -14,6 +14,11 @@ import type { ReturnView } from "@/components/settings/environment/connector-ret
 import { formatClockTime } from "@/lib/relative-time";
 import type { ServiceRowStatus } from "../service-row";
 
+type DiscordNameTaken = Extract<
+  DiscordBotRefusal,
+  { readonly kind: "name_taken" }
+>;
+
 /** One bot in one server, or on its way there. */
 export interface BotInDiscord {
   readonly id: string;
@@ -35,6 +40,8 @@ export interface BotInDiscord {
         readonly openUrl: string;
         /** When Discord stopped answering, or null while it does. */
         readonly reconnectingSince: number | null;
+        /** Its new name is one the server already has, so it kept the old one. */
+        readonly nameTaken: DiscordNameTaken | null;
       }
     | { readonly kind: "lost" }
     | { readonly kind: "removing" };
@@ -58,6 +65,7 @@ function stateIn(
           server.reconnectingSince === null
             ? null
             : Date.parse(server.reconnectingSince),
+        nameTaken: bot.refusal?.kind === "name_taken" ? bot.refusal : null,
       };
     case "lost":
     case "removing":
@@ -114,6 +122,8 @@ export interface DiscordRowState {
   readonly asksAdmin: boolean;
   /** The name to offer where the bot's own is taken. */
   readonly suggestedName: string | null;
+  /** That name is for a bot that is in the server already. */
+  readonly renames: boolean;
   /** "⋯": another server, and out of this one. */
   readonly menu: boolean;
   /** ✕ ends a wait, or clears a refusal. */
@@ -129,6 +139,11 @@ export interface DiscordRowFacts {
   readonly failed: "add" | "remove" | null;
   /** The name that press gives the bot in the server. Null: its own. */
   readonly askedName: string | null;
+  /**
+   * The name of a rename that Discord may still be behind on. Null once the
+   * person has chosen another name for this server since.
+   */
+  readonly newName: string | null;
   /** The trip to Discord's page that was started for this row. */
   readonly attempt: ReturnView | null;
 }
@@ -168,6 +183,7 @@ const NOTHING: Omit<DiscordRowState, "status"> = {
   attempt: null,
   asksAdmin: false,
   suggestedName: null,
+  renames: false,
   menu: false,
   leaves: false,
 };
@@ -177,14 +193,28 @@ const waiting = (text: string): ServiceRowStatus => ({ text, tone: "waiting" });
 const blocked = (text: string): ServiceRowStatus => ({ text, tone: "blocked" });
 const failed = (text: string): ServiceRowStatus => ({ text, tone: "failed" });
 
+const nameTaken = (
+  refusal: DiscordNameTaken,
+): Pick<DiscordRowState, "status" | "suggestedName"> => ({
+  status: blocked(`${refusal.serverName} already has @${refusal.name}`),
+  suggestedName: refusal.suggestion ?? refusal.name,
+});
+
+/** A live bot whose next name Discord has not answered yet. */
+const RENAMING: DiscordRowState = {
+  ...NOTHING,
+  status: waiting("Renaming in Discord…"),
+  button: OPEN,
+  menu: true,
+};
+
 function refused(refusal: DiscordBotRefusal): DiscordRowState {
   const server = refusal.serverName;
   switch (refusal.kind) {
     case "name_taken":
       return {
         ...NOTHING,
-        status: blocked(`${server} already has @${refusal.name}`),
-        suggestedName: refusal.suggestion ?? refusal.name,
+        ...nameTaken(refusal),
         leaves: true,
       };
     case "no_room":
@@ -237,6 +267,48 @@ function browserTrip(view: ReturnView): DiscordRowState {
   };
 }
 
+function showFailedPress(
+  state: DiscordRowState,
+  facts: DiscordRowFacts,
+): DiscordRowState {
+  if (facts.failed === "remove")
+    return {
+      ...state,
+      status: failed(
+        state.leaves
+          ? "Couldn't cancel. Try again."
+          : "Couldn't remove it. Try again.",
+      ),
+    };
+  // The list knows better what came of a name whose answer was lost.
+  if (
+    facts.failed === "add" &&
+    facts.entry.state.kind === "live" &&
+    (state.suggestedName === null ||
+      facts.entry.state.nameTaken?.name === facts.askedName)
+  )
+    return state;
+  // The field is the way to ask again, and keeps what was typed.
+  if (facts.failed === "add" && state.suggestedName !== null)
+    return {
+      ...state,
+      status: failed(
+        state.renames
+          ? "Couldn't rename it. Try again."
+          : "Couldn't add it. Try again.",
+      ),
+      suggestedName: facts.askedName ?? state.suggestedName,
+    };
+  if (facts.failed === "add")
+    return {
+      ...state,
+      status: failed("Couldn't add it. Try again."),
+      button: state.button ?? TRY_AGAIN,
+      leaves: !state.menu,
+    };
+  return state;
+}
+
 function senderNote(name: string): string | null {
   const word = discordRefusedSenderWord(name);
   return word === null
@@ -247,6 +319,7 @@ function senderNote(name: string): string | null {
 function live(
   entry: BotInDiscord,
   state: Extract<BotInDiscord["state"], { readonly kind: "live" }>,
+  newName: string | null,
 ): DiscordRowState {
   if (state.reconnectingSince !== null)
     return {
@@ -254,6 +327,21 @@ function live(
       status: waiting(
         `Reconnecting since ${formatClockTime(state.reconnectingSince)}`,
       ),
+      menu: true,
+    };
+  // A refusal of an earlier name says nothing about the newest one.
+  const taken =
+    newName === null || newName === state.nameTaken?.name
+      ? state.nameTaken
+      : null;
+  if (taken === null && newName !== null && newName !== entry.name)
+    return RENAMING;
+  if (taken !== null)
+    return {
+      ...NOTHING,
+      ...nameTaken(taken),
+      renames: true,
+      button: OPEN,
       menu: true,
     };
   const server = entry.server === null ? "" : ` · ${entry.server.name}`;
@@ -266,7 +354,7 @@ function live(
   };
 }
 
-function settled(entry: BotInDiscord): DiscordRowState {
+function settled(entry: BotInDiscord, newName: string | null): DiscordRowState {
   const { state } = entry;
   switch (state.kind) {
     case "waiting":
@@ -285,7 +373,7 @@ function settled(entry: BotInDiscord): DiscordRowState {
     case "refused":
       return refused(state.refusal);
     case "live":
-      return live(entry, state);
+      return live(entry, state, newName);
     case "lost":
       return {
         ...NOTHING,
@@ -298,12 +386,28 @@ function settled(entry: BotInDiscord): DiscordRowState {
   }
 }
 
+function pendingAdd(
+  entry: BotInDiscord,
+  askedName: string | null,
+): DiscordRowState {
+  if (entry.state.kind === "live") return RENAMING;
+  return settled(
+    {
+      ...entry,
+      name: askedName ?? entry.name,
+      state: { kind: "adding" },
+    },
+    null,
+  );
+}
+
 /** For somebody who only looks: the line, and the way to Discord. */
 function readOnly(state: DiscordRowState): DiscordRowState {
   return {
     ...NOTHING,
     status: state.status,
     note: state.note,
+    renames: state.renames,
     button: state.button?.press === "open" ? state.button : null,
   };
 }
@@ -324,46 +428,17 @@ function tripShown(
 
 /** How the bot stands with one server. */
 export function discordRowState(facts: DiscordRowFacts): DiscordRowState {
-  const { entry, attempt } = facts;
-  if (!facts.canEdit) return readOnly(settled(entry));
-  if (facts.pending === "add")
-    return settled({
-      ...entry,
-      name: facts.askedName ?? entry.name,
-      state: { kind: "adding" },
-    });
+  const { entry, attempt, newName } = facts;
+  if (!facts.canEdit) return readOnly(settled(entry, newName));
+  if (facts.pending === "add") return pendingAdd(entry, facts.askedName);
   if (facts.pending === "page")
     return {
-      ...settled({ ...entry, state: { kind: "waiting", for: "person" } }),
+      ...settled({ ...entry, state: { kind: "waiting", for: "person" } }, null),
       leaves: false,
     };
   if (facts.pending === "remove")
-    return settled({ ...entry, state: { kind: "removing" } });
+    return settled({ ...entry, state: { kind: "removing" } }, null);
   const trip = tripShown(entry, attempt);
   if (trip !== null) return browserTrip(trip);
-  const state = settled(entry);
-  if (facts.failed === "remove")
-    return {
-      ...state,
-      status: failed(
-        state.leaves
-          ? "Couldn't cancel. Try again."
-          : "Couldn't remove it. Try again.",
-      ),
-    };
-  // The field is the way to ask again, and keeps what was typed.
-  if (facts.failed === "add" && state.suggestedName !== null)
-    return {
-      ...state,
-      status: failed("Couldn't add it. Try again."),
-      suggestedName: facts.askedName ?? state.suggestedName,
-    };
-  if (facts.failed === "add")
-    return {
-      ...state,
-      status: failed("Couldn't add it. Try again."),
-      button: state.button ?? TRY_AGAIN,
-      leaves: !state.menu,
-    };
-  return state;
+  return showFailedPress(settled(entry, newName), facts);
 }

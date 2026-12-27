@@ -531,7 +531,7 @@ function OutcomeAction(props: {
         size="sm"
         variant="outline"
         className={SERVICE_CARD_TARGET}
-        onClick={(event) => void openLink(url, "markdown", event)}
+        onClick={(event) => void openLink(url, "service", event)}
       >
         Open
         <ArrowUpRight aria-hidden />

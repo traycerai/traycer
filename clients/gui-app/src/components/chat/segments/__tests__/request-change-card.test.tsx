@@ -1012,7 +1012,7 @@ describe("the question before a change", () => {
 
     expect(openLink).toHaveBeenCalledExactlyOnceWith(
       URL,
-      "markdown",
+      "service",
       expect.anything(),
     );
   });
