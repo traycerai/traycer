@@ -1,3 +1,4 @@
+import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
 import { useShallow } from "zustand/react/shallow";
 import {
   useCallback,
@@ -16,7 +17,16 @@ import { usePublishedChatOwner } from "@/lib/chats/published-chat-owner";
 import { useRecordHostOlderThanDataRefusal } from "@/hooks/chats/use-host-refuses-epic-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { chatRetractionReason } from "@/stores/epics/open-epic/chat-retraction";
-import { taskRefusesAccess } from "@/stores/epics/open-epic/task-access";
+import { isEditableRole } from "@/lib/epic-permissions";
+import { hostDoorStateFor } from "@/stores/host/host-door-state-store";
+import {
+  isDocumentVisible,
+  subscribeDocumentVisibility,
+} from "@/lib/dom/document-visibility";
+import {
+  actingPermissionRole,
+  taskRefusesAccess,
+} from "@/stores/epics/open-epic/task-access";
 import {
   clearChatOwnerRetry,
   holdsPoolReader,
@@ -1152,7 +1162,8 @@ function computerReturnPossible(
     fatal !== null &&
     (fatal.doorReason !== undefined ||
       (fatal.code !== TEAM_MEMBER_REMOVED_FATAL_CODE &&
-        fatal.code !== "UNAUTHORIZED"))
+        fatal.code !== "UNAUTHORIZED" &&
+        fatal.code !== "EPIC_ACCESS_DENIED"))
   )
     return false;
   return (
@@ -1166,8 +1177,84 @@ export function useComputerReturnPossible(
 ): boolean {
   return useChatSessionFact(
     handle,
-    (state) => handle !== null && computerReturnPossible(handle, state),
+    (state) =>
+      handle !== null &&
+      state.fatalClose?.code !== "EPIC_ACCESS_DENIED" &&
+      computerReturnPossible(handle, state),
   );
+}
+
+/** A task that still permits edits can contradict a bare chat refusal. */
+export function mayCheckChatAccess(handle: ChatSessionStoreHandle): boolean {
+  const state = handle.store.getState();
+  const task = getOpenEpicRegistry().peek(handle.epicId)?.store.getState();
+  return (
+    state.fatalClose?.code === "EPIC_ACCESS_DENIED" &&
+    handle.userId === useAuthStore.getState().profile?.userId &&
+    handle.servingHostId !== POOL_HOST_ID &&
+    task !== undefined &&
+    !taskRefusesAccess(task) &&
+    isEditableRole(actingPermissionRole(task)) &&
+    computerReturnPossible(handle, state)
+  );
+}
+
+// Subscribe at the close itself. Waiting for a render can miss an admission
+// made in the same turn, and an admission before the close proves nothing.
+function watchOwnerRefusal(
+  handle: ChatSessionStoreHandle,
+  hostId: string,
+): () => void {
+  let stop: (() => void) | null = null;
+  const observe = (state: ChatSessionState) => {
+    stop?.();
+    stop = null;
+    if (state.connectionStatus !== "closed") return;
+    const access = state.fatalClose?.code === "EPIC_ACCESS_DENIED";
+    if (!access && state.fatalClose?.code !== TEAM_MEMBER_REMOVED_FATAL_CODE)
+      return;
+    if (!computerReturnPossible(handle, state)) return;
+    const refusedProcess =
+      processReleasedHosts.currentInstance(hostId).observed;
+    const retry = () => reopenClosedOwnerRead(handle, "check");
+    // The stopping host can still admit a sibling. Only a replacement
+    // process, a new ready lease or the person can contradict a task refusal.
+    const unsubscribe = subscribeHostAdmission(hostId, () => {
+      if (
+        !access ||
+        processReleasedHosts.currentInstance(hostId).observed !== refusedProcess
+      )
+        retry();
+    });
+    if (!access) {
+      stop = unsubscribe;
+      return;
+    }
+    const onFocus = () => {
+      if (isDocumentVisible() && hostDoorStateFor(hostId) === null) retry();
+    };
+    window.addEventListener("focus", onFocus);
+    const unwatch = subscribeDocumentVisibility(() => {
+      if (document.hasFocus()) onFocus();
+    });
+    stop = () => {
+      unsubscribe();
+      window.removeEventListener("focus", onFocus);
+      unwatch();
+    };
+  };
+  observe(handle.store.getState());
+  const dispose = handle.store.subscribe((state, before) => {
+    if (
+      state.connectionStatus !== before.connectionStatus ||
+      state.fatalClose !== before.fatalClose
+    )
+      observe(state);
+  });
+  return () => {
+    dispose();
+    stop?.();
+  };
 }
 
 function useReturningOwnerRead(input: {
@@ -1187,6 +1274,17 @@ function useReturningOwnerRead(input: {
   // A newly ready binding can find a closed warm handle, even when this
   // tile missed the entire outage. A late answer from the old subscription
   // counts for that return only until its first fresh snapshot.
+  const waitingForLease = useRef<ChatSessionStoreHandle | null>(null);
+  useEffect(() => {
+    const waiting = waitingForLease.current;
+    waitingForLease.current = ready ? null : handle;
+    if (
+      current !== null &&
+      current === waiting &&
+      current.store.getState().fatalClose?.code === "EPIC_ACCESS_DENIED"
+    )
+      reopenClosedOwnerRead(current, "check");
+  }, [current, handle, ready]);
   const returningBaseline = useRef<number | null>(null);
   useEffect(() => {
     const state = current?.store.getState();
@@ -1203,33 +1301,58 @@ function useReturningOwnerRead(input: {
     (state) => state.connectionStatus === "closed",
   );
   useEffect(() => {
+    if (current !== null) return watchOwnerRefusal(current, hostId);
+  }, [current, hostId]);
+  useEffect(() => {
     if (current === null || !closed) return;
-    const state = current.store.getState();
-    if (returningBaseline.current === state.transcriptBaselineEpoch) {
-      reopenClosedOwnerRead(current, pool);
-      return;
-    }
-    // With an uninterrupted ready lease, wait for independent evidence
-    // from this computer. A refusal alone never causes a new subscription.
     if (
-      state.fatalClose?.code !== TEAM_MEMBER_REMOVED_FATAL_CODE ||
-      !computerReturnPossible(current, state)
-    )
-      return;
-    return subscribeHostAdmission(hostId, () =>
-      reopenClosedOwnerRead(current, pool),
-    );
-  }, [current, hostId, closed, pool]);
+      returningBaseline.current ===
+      current.store.getState().transcriptBaselineEpoch
+    ) {
+      reopenClosedOwnerRead(current, pool ? "pool" : "owner");
+    }
+  }, [current, closed, pool]);
+}
+
+export function retryChatAccess(handle: ChatSessionStoreHandle): void {
+  const state = handle.store.getState();
+  if (state.fatalClose?.code === "EPIC_ACCESS_DENIED") {
+    reopenClosedOwnerRead(handle, "check");
+    return;
+  }
+  if (
+    state.isComputerSnapshotHeld() &&
+    handle.userId === useAuthStore.getState().profile?.userId
+  )
+    retryUnresolvedChatOwnerProbe(handle, handle.userId, () => undefined);
+}
+
+export function useHeldComputerRead(handle: ChatSessionStoreHandle): boolean {
+  return useChatSessionFact(
+    handle,
+    (state) =>
+      state.connectionStatus === "connecting" && state.isComputerSnapshotHeld(),
+  );
 }
 
 function reopenClosedOwnerRead(
   handle: ChatSessionStoreHandle,
-  pool: boolean,
+  signal: "pool" | "owner" | "check",
 ): void {
   const state = handle.store.getState();
+  const code = state.fatalClose?.code;
+  if (code === "EPIC_ACCESS_DENIED") {
+    if (
+      signal !== "check" ||
+      !mayCheckChatAccess(handle) ||
+      handle.servingHostId === undefined ||
+      hostDoorStateFor(handle.servingHostId) !== null
+    )
+      return;
+  } else if (signal !== "pool" && code !== TEAM_MEMBER_REMOVED_FATAL_CODE)
+    return;
   if (
     state.connectionStatus !== "closed" ||
-    (!pool && state.fatalClose?.code !== TEAM_MEMBER_REMOVED_FATAL_CODE) ||
     handle.userId !== useAuthStore.getState().profile?.userId ||
     !computerReturnPossible(handle, state) ||
     !ownerReadAllowed(handle, getOpenEpicRegistry().peek(handle.epicId)) ||

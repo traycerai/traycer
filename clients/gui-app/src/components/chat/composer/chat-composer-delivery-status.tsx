@@ -7,11 +7,17 @@ import { QueuedMessageStagesContext } from "@/components/chat/queued-message-sta
 export const CHAT_STREAM_RECONNECTING_COPY =
   "Reconnecting to the host — sending is paused";
 
+const accessCopy = {
+  lost: "You no longer have access to this task.",
+  unconfirmed: "Couldn't check your access. Sending is paused.",
+} as const;
+
 /**
  * This chat's own delivery state, said beside the composer for as long as it
  * holds.
  *
- * Two facts, and never both. While the chat's stream is not open, sending is
+ * Access loss takes precedence over connection and delivery notices.
+ * While the chat's stream is not open, sending is
  * paused and the line says so - the same sentence the disabled Send button
  * carries in its tooltip, which a person only finds by hovering a control that
  * has stopped working. A sandbox line can explain reconnection instead.
@@ -24,19 +30,40 @@ export function ChatComposerDeliveryStatus(props: {
   readonly hideReconnecting: boolean;
 }): ReactNode {
   const stages = use(QueuedMessageStagesContext);
-  if (stages.streamReconnecting && !props.hideReconnecting) {
+  const reconnecting = stages.streamReconnecting && !props.hideReconnecting;
+  if (stages.accessDenial !== null || reconnecting) {
     return (
       <div
         role="status"
-        data-testid="chat-composer-reconnecting"
+        data-testid={
+          reconnecting
+            ? "chat-composer-reconnecting"
+            : "chat-composer-access-denied"
+        }
         className="mb-2 flex items-center gap-2 rounded-md border border-canvas-border/70 bg-canvas px-3 py-2 text-ui-sm text-muted-foreground"
       >
-        <AgentSpinningDots
-          className={undefined}
-          testId="chat-composer-reconnecting-spinner"
-          variant={undefined}
-        />
-        <span className="min-w-0 flex-1">{CHAT_STREAM_RECONNECTING_COPY}</span>
+        {reconnecting ? (
+          <AgentSpinningDots
+            className={undefined}
+            testId="chat-composer-reconnecting-spinner"
+            variant={undefined}
+          />
+        ) : null}
+        <span className="min-w-0 flex-1">
+          {stages.accessDenial === null
+            ? CHAT_STREAM_RECONNECTING_COPY
+            : accessCopy[stages.accessDenial]}
+        </span>
+        {stages.onRetryConnection === null ? null : (
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            onClick={stages.onRetryConnection}
+          >
+            Retry
+          </Button>
+        )}
       </div>
     );
   }

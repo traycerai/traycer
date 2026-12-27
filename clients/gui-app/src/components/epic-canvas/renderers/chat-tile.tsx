@@ -377,6 +377,10 @@ import {
   useOwnerCheckedLiveChatTitle,
   type ChatTitleOwner,
 } from "@/lib/epic-selectors";
+import { useLoadDeadline } from "@/hooks/host/use-load-deadline";
+import { CHAT_LOAD_DEADLINE_MS } from "./chat-pre-content";
+import { taskRefusesAccess } from "@/stores/epics/open-epic/task-access";
+import { useHostDoorState } from "@/stores/host/host-door-state-store";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { connectorBotKeyOf } from "@/hooks/bot-connectors/connector-bot-key";
 import { useWaitingTriggerEditor } from "@/components/chat/segments/use-waiting-trigger-editor";
@@ -398,6 +402,9 @@ import {
   useOwnerStreamVerdict,
   useRecordTileSession,
   useComputerReturnPossible,
+  mayCheckChatAccess,
+  retryChatAccess,
+  useHeldComputerRead,
 } from "@/lib/registries/chat-session-registry";
 import { useAgentChipIdentityMismatch } from "@/components/chat/focus-loading-agent-tile";
 import { useReportChatTileKeepsScreen } from "@/lib/chats/chat-tile-flag";
@@ -2066,6 +2073,22 @@ function openChatRowsOrNull(
   fatalClose: ChatSessionState["fatalClose"],
 ): OpenChatRows | null {
   return fatalClose === null ? rows : null;
+}
+
+function useChatAccessDenial(
+  handle: ChatSessionStoreHandle,
+): QueuedMessageStages["accessDenial"] {
+  const denied = useStore(
+    handle.store,
+    (state) =>
+      state.snapshotLoaded && state.fatalClose?.code === "EPIC_ACCESS_DENIED",
+  );
+  const taskLost = useMaybeEpicStore(taskRefusesAccess, true);
+  const door = useHostDoorState(denied ? (handle.servingHostId ?? null) : null);
+  if (!denied) return null;
+  return !taskLost && door === null && mayCheckChatAccess(handle)
+    ? "unconfirmed"
+    : "lost";
 }
 
 function LiveChatTile(props: ChatTileProps) {
@@ -9024,6 +9047,19 @@ function useChatTileSessionViewModel(
   // and the line beside the composer. Derived from the pending actions, so
   // they clear on the ack or the reconnect sweep and on nothing else.
   const mayReturn = useComputerReturnPossible(handle);
+  const heldRead = useHeldComputerRead(handle);
+  const accessDenial = useChatAccessDenial(handle);
+  const stalledRead = useLoadDeadline(
+    heldRead
+      ? JSON.stringify([
+          handle.chatId,
+          handle.servingHostId,
+          state.connectionEpoch,
+        ])
+      : null,
+    CHAT_LOAD_DEADLINE_MS,
+  );
+  const offerRetry = stalledRead || accessDenial === "unconfirmed";
   const queueStages = useMemo<QueuedMessageStages>(
     () => ({
       inFlight: queueItemsInFlight(state.pendingActions),
@@ -9032,6 +9068,8 @@ function useChatTileSessionViewModel(
         pendingActions: state.pendingActions,
       }),
       onCheckDelivery: chatActions.checkSendDelivery,
+      accessDenial,
+      onRetryConnection: offerRetry ? () => retryChatAccess(handle) : null,
       // A published copy's stream is not down, it never existed: the copy is
       // frozen `closed`, and nothing will ever reconnect it.
       streamReconnecting:
@@ -9048,6 +9086,9 @@ function useChatTileSessionViewModel(
       state.connectionStatus,
       state.fatalClose,
       mayReturn,
+      handle,
+      accessDenial,
+      offerRetry,
       state.pendingActions,
       state.snapshotLoaded,
       state.unconfirmedSendActionIds,
