@@ -3,7 +3,6 @@ import { UnreadServiceRow } from "@/components/task-bots/bot-channels/unread-ser
 import type { ReactNode } from "react";
 import {
   addedTeams,
-  allTeamsAdding,
   type TeamsRow,
 } from "@/components/task-bots/bot-channels/teams-row";
 import { TEAMS_ROW_COPY as COPY } from "@/components/task-bots/bot-channels/teams-row-copy";
@@ -124,16 +123,20 @@ export function TeamsRowInChat(props: ServiceRowProps): ReactNode {
   });
 }
 
-/** Cancel would disconnect the bot. Keep it in Channels during setup. */
+/** While only Teams has work to do, dismissing could hide a later failure. */
 function isSetupCard(
-  { trip, connectedApp }: TeamsRowControl,
+  { trip, connectedApp, row }: TeamsRowControl,
   look: ServiceRowProps["look"],
 ): boolean {
   return (
     look === "card" &&
     trip === null &&
+    row !== null &&
+    row.action === null &&
+    row.request === null &&
     connectedApp !== null &&
-    allTeamsAdding(connectedApp)
+    connectedApp.teams.some((team) => team.state === "adding") &&
+    !connectedApp.teams.some((team) => team.state === "failed")
   );
 }
 

@@ -1689,6 +1689,7 @@ describe("a request to add the bot to Teams", () => {
     server.base.state.teamsApp = app;
     mount(server, proposal("teams", ASKED, false), CONVERSATION);
     await screen.findByText("Still adding @Reviewer to Marketing.");
+    expect(screen.queryByText("Needs you")).toBeNull();
 
     const [engineering, marketing] = app.teams;
     server.base.state.teamsApp = {
@@ -1699,6 +1700,8 @@ describe("a request to add the bot to Teams", () => {
       await vi.advanceTimersByTimeAsync(60_000);
     });
     await screen.findByText("@Reviewer can't answer in Marketing yet");
+    expect(screen.getByText("Needs you")).not.toBeNull();
+    expect(button("Dismiss").disabled).toBe(false);
     expect(screen.queryByText("Added to Teams")).toBeNull();
     fireEvent.click(button("Try again"));
     await waitFor(() =>
@@ -1717,6 +1720,8 @@ describe("a request to add the bot to Teams", () => {
 
     await screen.findByText("Still adding @Reviewer to Marketing.");
     expect(screen.queryByText("Added to Teams")).toBeNull();
+    expect(screen.queryByText("Needs you")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
     fireEvent.click(button("Open in Teams"));
     expect(openLink.mock.calls).toEqual([[app.openUrl, "service", null]]);
