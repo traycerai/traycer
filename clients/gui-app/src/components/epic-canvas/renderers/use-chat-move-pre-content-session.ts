@@ -1,6 +1,6 @@
 import {
   isEarlierMoveClose,
-  useChatLiveMove,
+  type ChatLiveMoveState,
 } from "@/lib/chats/chat-live-move-state";
 import { CHAT_MOVE_FAILED } from "@/lib/chats/fatal-close-copy";
 import type { ChatTilePreContentSession } from "./chat-tile-runtime-gate";
@@ -14,12 +14,11 @@ import { useOpenChangeHost } from "./use-open-change-host";
  */
 export function useChatMovePreContentSession(
   chat: Omit<ChatOfferSource, "sourceHostId">,
+  liveMove: ChatLiveMoveState | null,
   hostId: string | null,
   session: Omit<ChatTilePreContentSession, "changeHost">,
 ): ChatTilePreContentSession {
-  const { epicId, chatId } = chat;
   const openChangeHost = useOpenChangeHost();
-  const liveMove = useChatLiveMove(epicId, chatId);
   const { fatalClose } = session;
   if (
     fatalClose?.code !== CHAT_MOVE_FAILED ||

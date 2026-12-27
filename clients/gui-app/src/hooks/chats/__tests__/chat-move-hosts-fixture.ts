@@ -15,6 +15,10 @@ import type { ChatContinueHereResponse } from "@traycer/protocol/host/chat-servi
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import {
+  chatMoveOfTab,
+  type ChatLiveMoveState,
+} from "@/lib/chats/chat-live-move-state";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 
@@ -49,6 +53,17 @@ export const ENVIRONMENTS: EnvironmentListResponse["environments"] = [
   PERSONAL_ENVIRONMENT,
   TEAM_ENVIRONMENT,
 ];
+
+/** The move of `chat-1`, as its tab on the computer it leaves has it. */
+export function moveOfSourceTab(): ChatLiveMoveState | null {
+  return chatMoveOfTab({
+    epicId: "epic-1",
+    chatId: "chat-1",
+    hostId: SOURCE_HOST_ID,
+    instanceId: null,
+    ownerUserId: undefined,
+  });
+}
 
 /** A host client that answers every request with `request`. */
 export function chatMoveClient(

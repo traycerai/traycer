@@ -10,6 +10,11 @@ export interface ChatTabIdentity {
   readonly ownerUserId: string | undefined;
 }
 
+/** A chat tab that is asked about: it may be closed, or not known. */
+export type AskedChatTab = Omit<ChatTabIdentity, "instanceId"> & {
+  readonly instanceId: string | null;
+};
+
 type ReadTabOwner = (tab: ChatTabIdentity) => string | null;
 
 /**
@@ -60,6 +65,17 @@ export function chatTabStanding(
   ].filter((owner) => owner !== null);
   if (owners.length === 0) return "unknown";
   return owners.every((owner) => owner === ownerUserId) ? "own" : "other";
+}
+
+/**
+ * Whether the tab can be `ownerUserId`'s: nothing says that it is another
+ * owner's. Where no tab is at hand (`instanceId` `null`), by the owner named.
+ */
+export function canBeTabOf(ownerUserId: string, tab: AskedChatTab): boolean {
+  const { instanceId } = tab;
+  return instanceId === null
+    ? tab.ownerUserId === undefined || tab.ownerUserId === ownerUserId
+    : chatTabStanding({ ...tab, instanceId }, ownerUserId) !== "other";
 }
 
 /** What a tab shows and waits for changes without a change to the tab. */

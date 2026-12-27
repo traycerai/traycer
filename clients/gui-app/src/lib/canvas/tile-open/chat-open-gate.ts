@@ -187,9 +187,10 @@ export function giveCopysTab(
 
 /**
  * Puts the open copies of a chat this window just saw move on its new computer,
- * in every header tab of the task. One opened later is of the computer whose
- * row it was opened from. A copy whose chat is published under another id stays:
- * what bears its own id is another chat.
+ * in every open header tab of the task. One in a closed header tab follows the
+ * task's records when that tab comes back. One opened later is of the computer
+ * whose row it was opened from. A copy whose chat is published under another id
+ * stays: what bears its own id is another chat.
  */
 function giveMovedCopies(move: FinishedChatMove): void {
   const { epicId, chatId, ownerUserId, sourceHostId } = move;
@@ -200,8 +201,9 @@ function giveMovedCopies(move: FinishedChatMove): void {
     chatId,
   });
   if (publication.kind === "known" && publication.chatId !== chatId) return;
-  const { canvasByTabId } = useEpicCanvasStore.getState();
-  for (const [tabId, canvas] of Object.entries(canvasByTabId)) {
+  const { canvasByTabId, openTabOrder } = useEpicCanvasStore.getState();
+  for (const tabId of openTabOrder) {
+    const canvas = canvasByTabId[tabId];
     if (canvas === undefined) continue;
     for (const replacement of copiesOfMovedChat(move, canvas))
       giveCopysTab(tabId, replacement);

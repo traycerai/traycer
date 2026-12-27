@@ -36,10 +36,19 @@ import type { HostRpcRegistry } from "@/lib/host";
 import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
 import { ChangeHostDialog } from "@/components/epic-canvas/renderers/change-host-dialog";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { resetChatLiveMovesForTests } from "@/lib/chats/chat-live-move-state";
 import {
-  getChatLiveMove,
-  resetChatLiveMovesForTests,
-} from "@/lib/chats/chat-live-move-state";
+  MANUAL_TILE_OPEN,
+  commitWithoutNavigation,
+  openTileWithNavigation,
+} from "@/lib/canvas/tile-open/open-tile";
+import { collectPanes } from "@/stores/epics/canvas/tile-tree";
+import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
+import {
+  chatProjection,
+  coolAllEpics,
+  warmEpicAtHost,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
@@ -57,6 +66,7 @@ import {
   personalSandbox,
   registryRows,
   SANDBOX_HOST_ID,
+  moveOfSourceTab,
   sandboxRow,
   SOURCE_HOST_ID,
   TARGET_HOST_ID,
@@ -384,12 +394,199 @@ describe("choosing a computer", () => {
     expect(closed).toHaveBeenCalledTimes(1);
   });
 
-  it("opens the moved chat as its owner's, as the surface that offers the move states it", async () => {
-    openDialogOn({ ...CHAT, sourceOwnerUserId: "owner-a" }, TARGET_HOST_ID);
+  it.each([
+    {
+      chat: "a chat nobody names an owner of as the viewer's",
+      named: "",
+      hosts: [
+        computer(SOURCE_HOST_ID, "Old Mac"),
+        computer(TARGET_HOST_ID, "This Mac"),
+      ],
+      boundOwnerId: VIEWER_ID,
+      ownerUserId: VIEWER_ID,
+    },
+    {
+      chat: "a chat nobody names an owner of, on a team's computer, as the team's",
+      named: "",
+      hosts: [
+        teamComputer(SOURCE_HOST_ID, TEAM_ID),
+        teamComputer(TARGET_HOST_ID, TEAM_ID),
+      ],
+      boundOwnerId: VIEWER_ID,
+      ownerUserId: TEAM_ENVIRONMENT_ID,
+    },
+    {
+      chat: "a chat whose surface names its owner as that owner's",
+      named: "owner-a",
+      hosts: [
+        computer(SOURCE_HOST_ID, "Old Mac"),
+        computer(TARGET_HOST_ID, "This Mac"),
+      ],
+      boundOwnerId: "owner-a",
+      ownerUserId: "owner-a",
+    },
+  ])("moves $chat and opens it so", async (row) => {
+    const { named, hosts, boundOwnerId, ownerUserId } = row;
+    const binding = personalBinding(TARGET_HOST_ID);
+    harness.bindings = new Map([
+      [
+        TARGET_HOST_ID,
+        {
+          ...binding,
+          environment: { ...binding.environment, ownerId: boundOwnerId },
+        },
+      ],
+    ]);
+    harness.owner = named;
+    harness.directory = hosts;
+    const reply = Promise.withResolvers<ChatContinueHereResponse>();
+    request.mockReturnValue(reply.promise);
+    openDialog(TARGET_HOST_ID);
     fireEvent.click(button("Move"));
+    // Soft, so that the owner the chat is opened as is checked either way.
+    expect.soft(moveOfSourceTab()?.ownerUserId).toBe(ownerUserId);
+
+    reply.resolve(ACCEPTED);
 
     await waitFor(() => expect(harness.openTile).toHaveBeenCalledTimes(1));
-    expect(harness.openTile.mock.calls[0][0].chatOwnerUserId).toBe("owner-a");
+    expect(harness.openTile.mock.calls[0][0].chatOwnerUserId).toBe(ownerUserId);
+  });
+
+  describe("a chat nobody names an owner of, moved beside another person's chat of the same id", () => {
+    afterEach(coolAllEpics);
+
+    const PICKERS = [
+      {
+        whose: "the signed-in person's",
+        hosts: [
+          computer(SOURCE_HOST_ID, "Old Mac"),
+          computer(TARGET_HOST_ID, "This Mac"),
+        ],
+        ownerUserId: VIEWER_ID,
+      },
+      {
+        whose: "the team's, on a team's computer",
+        hosts: [
+          teamComputer(SOURCE_HOST_ID, TEAM_ID),
+          teamComputer(TARGET_HOST_ID, TEAM_ID),
+        ],
+        ownerUserId: TEAM_ENVIRONMENT_ID,
+      },
+    ];
+
+    /** Another person's tab of this id on the computer the chat moves to. */
+    function openTheirTabOnTarget(hosts: HostDirectoryEntry[]) {
+      harness.owner = "";
+      harness.directory = hosts;
+      warmEpicAtHost(
+        "epic-1",
+        [
+          chatProjection("chat-1", {
+            userId: "owner-b",
+            hostId: TARGET_HOST_ID,
+            ownedByViewer: false,
+          }),
+        ],
+        SOURCE_HOST_ID,
+      );
+      harness.openTile.mockImplementation((intent) => {
+        openTileWithNavigation(intent, commitWithoutNavigation, {
+          ...MANUAL_TILE_OPEN,
+          provenance: "user",
+        });
+        return null;
+      });
+      const store = useEpicCanvasStore.getState();
+      const tabId = store.openEpicTab("epic-1", "Epic");
+      const canvas = () => {
+        const held = useEpicCanvasStore.getState().canvasByTabId[tabId];
+        if (held === undefined) throw new Error("expected canvas");
+        return held;
+      };
+      store.openTileInTab(tabId, {
+        id: "chat-1",
+        instanceId: "their-tab",
+        type: "chat",
+        name: "Theirs",
+        hostId: TARGET_HOST_ID,
+        ownerUserId: "owner-b",
+      });
+      return {
+        tabId,
+        canvas,
+        theirs: canvas().tilesByInstanceId["their-tab"],
+        front: () => {
+          const [pane] = collectPanes(canvas().root);
+          return canvas().tilesByInstanceId[pane.activeTabId ?? ""];
+        },
+      };
+    }
+
+    it.each(PICKERS)(
+      "opens the moved copy in front, as $whose, when its tab was closed before the answer",
+      async ({ hosts, ownerUserId }) => {
+        const open = openTheirTabOnTarget(hosts);
+        useEpicCanvasStore.getState().openTileInTab(open.tabId, {
+          id: "chat-1",
+          instanceId: "source-tab",
+          type: "chat",
+          name: "Agent",
+          hostId: SOURCE_HOST_ID,
+        });
+        const reply = Promise.withResolvers<ChatContinueHereResponse>();
+        request.mockReturnValue(reply.promise);
+        openDialog(TARGET_HOST_ID);
+        fireEvent.click(button("Move"));
+        const [pane] = collectPanes(open.canvas().root);
+        act(() =>
+          useEpicCanvasStore
+            .getState()
+            .closeCanvasTab(open.tabId, pane.id, "source-tab"),
+        );
+
+        reply.resolve(ACCEPTED);
+
+        await waitFor(() => expect(harness.openTile).toHaveBeenCalledTimes(1));
+        expect(open.front()).toMatchObject({
+          type: "published-chat",
+          chatId: "chat-1",
+          ownerUserId,
+          ownerHostId: TARGET_HOST_ID,
+        });
+        expect(open.canvas().tilesByInstanceId["their-tab"]).toBe(open.theirs);
+      },
+    );
+
+    it("moves the team chat's open copy from the computer it leaves", async () => {
+      const [, team] = PICKERS;
+      const open = openTheirTabOnTarget(team.hosts);
+      const copy = makePublishedChatTileRef({
+        taskId: "epic-1",
+        chatId: "chat-1",
+        ownerUserId: team.ownerUserId,
+        ownerHostId: SOURCE_HOST_ID,
+        name: "Agent",
+        hostId: SOURCE_HOST_ID,
+      });
+      useEpicCanvasStore.getState().openTileInTab(open.tabId, copy);
+      openDialog(TARGET_HOST_ID);
+
+      fireEvent.click(button("Move"));
+
+      await waitFor(() => {
+        expect(
+          Object.values(open.canvas().tilesByInstanceId).filter(
+            (tile) => tile?.type === "published-chat",
+          ),
+        ).toEqual([
+          expect.objectContaining({
+            ownerUserId: team.ownerUserId,
+            ownerHostId: TARGET_HOST_ID,
+          }),
+        ]);
+      });
+      expect(open.canvas().tilesByInstanceId["their-tab"]).toBe(open.theirs);
+    });
   });
 
   it("stays open, with Move busy and Cancel off, while the request is out", async () => {
@@ -694,7 +891,7 @@ describe("a refused move", () => {
 
       expect(await screen.findByText(NOT_TAKEN)).toBeTruthy();
       expect(button("Clone")).toBeTruthy();
-      expect(getChatLiveMove("epic-1", "chat-1")).toBeNull();
+      expect(moveOfSourceTab()).toBeNull();
       expect(harness.toast).not.toHaveBeenCalled();
       expect(harness.toastFromHostError).not.toHaveBeenCalled();
     },
@@ -801,7 +998,7 @@ describe("a refused move", () => {
     reply.resolve(refused("other-environment"));
 
     await waitFor(() => expect(harness.toast).toHaveBeenCalledWith(NOT_TAKEN));
-    expect(getChatLiveMove("epic-1", "chat-1")).toBeNull();
+    expect(moveOfSourceTab()).toBeNull();
   });
 
   it("marks any other error as a failed move whose Retry sends again, and closes", async () => {
@@ -809,9 +1006,9 @@ describe("a refused move", () => {
     moveToPicked();
 
     await waitFor(() => expect(closed).toHaveBeenCalledTimes(1));
-    expect(getChatLiveMove("epic-1", "chat-1")?.phase).toBe("failed");
+    expect(moveOfSourceTab()?.phase).toBe("failed");
 
-    act(() => getChatLiveMove("epic-1", "chat-1")?.retry?.());
+    act(() => moveOfSourceTab()?.retry?.());
     await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
   });
 });

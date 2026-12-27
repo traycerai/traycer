@@ -3715,13 +3715,15 @@ describe("<TabGroupView /> published-copy fallback for a confirmed-absent chat o
     });
 
     /** The open tab's chat, refused by its own host, over a held cloud read. */
-    function renderRefusedChat(): PromiseWithResolvers<void> {
+    function renderRefusedChat(
+      tab: EpicArtifactRef,
+    ): PromiseWithResolvers<void> {
       const answer = Promise.withResolvers<void>();
       testState.refetchCloudChats = vi.fn(() => answer.promise);
       testState.fatalCloseCodeByChatId.set(CHAT.id, "CHAT_NOT_VISIBLE");
       testState.fatalCloseHostId = CHAT.hostId;
       testState.sessionHostId = "host-B";
-      seedCanvas([CHAT], CHAT.instanceId);
+      seedCanvas([tab], tab.instanceId);
       render(
         <QueryClientProvider client={routingMenuQueryClient}>
           <TooltipProvider>
@@ -3754,15 +3756,42 @@ describe("<TabGroupView /> published-copy fallback for a confirmed-absent chat o
         retry: null,
       });
 
-      renderRefusedChat();
+      renderRefusedChat(CHAT);
 
       expect(liveChatSlot(document, CHAT.instanceId)).not.toBeNull();
       expect(testState.mounts.has(PUBLISHED_COPY_TILE_ID)).toBe(false);
       expect(testState.refetchCloudChats).not.toHaveBeenCalled();
     });
 
+    it("reads and draws the published copy as it does without a move while another person's move is in flight", async () => {
+      beginChatLiveMove({
+        epicId: "epic-1",
+        chatId: CHAT.id,
+        sourceHostId: CHAT.hostId,
+        targetHostId: NEW_HOST,
+        targetLabel: null,
+        ownerUserId: "user-2",
+        carriedMessages: null,
+        carriedTranscriptWindow: null,
+        retry: null,
+      });
+
+      const answer = renderRefusedChat({ ...CHAT, ownerUserId: "user-1" });
+
+      expect(testState.refetchCloudChats).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        answer.resolve();
+        await answer.promise;
+      });
+      await waitFor(() => {
+        expect(
+          screen.getByTestId(`tile-${PUBLISHED_COPY_TILE_ID}`),
+        ).toBeTruthy();
+      });
+    });
+
     it("follows it to the new computer without ever drawing the published copy", async () => {
-      const answer = renderRefusedChat();
+      const answer = renderRefusedChat(CHAT);
       expect(liveChatSlot(document, CHAT.instanceId)).not.toBeNull();
 
       testState.otherCloudRows.push(
@@ -3782,7 +3811,7 @@ describe("<TabGroupView /> published-copy fallback for a confirmed-absent chat o
     });
 
     it("draws the published copy only once the read finds no other owner", async () => {
-      const answer = renderRefusedChat();
+      const answer = renderRefusedChat(CHAT);
       expect(testState.mounts.has(PUBLISHED_COPY_TILE_ID)).toBe(false);
 
       await act(async () => {

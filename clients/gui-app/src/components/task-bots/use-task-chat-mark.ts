@@ -28,7 +28,7 @@ import {
 import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
 import { spritesEqual } from "@/lib/task-bots/sprite-sheet";
 import {
-  getChatLiveMove,
+  chatMoveOfTab,
   subscribeChatLiveMoves,
 } from "@/lib/chats/chat-live-move-state";
 import {
@@ -647,7 +647,13 @@ function resolveMovedTaskChatMark(
 ): ChatMarkAnswer {
   const hostId = chat.hostId;
   if (!isConcreteChatHostId(hostId)) return NOT_ANSWERED;
-  const liveMove = getChatLiveMove(handle.epicId, chat.chatId);
+  const liveMove = chatMoveOfTab({
+    epicId: handle.epicId,
+    chatId: chat.chatId,
+    hostId,
+    instanceId: null,
+    ownerUserId: chat.ownerUserId ?? undefined,
+  });
   const liveMoveMatches =
     liveMove?.phase === "moving" && liveMove.targetHostId === hostId;
   const viewerUserId = useAuthStore.getState().profile?.userId ?? null;

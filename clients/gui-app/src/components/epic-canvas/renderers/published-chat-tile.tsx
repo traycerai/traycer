@@ -78,6 +78,7 @@ import {
   useChatReplicaRead,
 } from "@/hooks/chats/use-chat-replica-read";
 import { useEpicChatRecordHead } from "@/hooks/chats/use-epic-chat-record-head";
+import { useChatMoveOfTab } from "@/lib/chats/chat-live-move-state";
 import { QualifiedPublishedCopyContext } from "@/lib/chats/chat-open-expectations";
 import { useCloudChatHasCloudAuthorization } from "@/hooks/chats/use-cloud-chat-queries";
 import { verifiedPublishedCloneSource } from "@/hooks/chats/use-clone-source-listing";
@@ -876,6 +877,13 @@ function useCopyRefresh(initialRetryId: string | undefined): {
 
 function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
   const { node } = props;
+  const liveMove = useChatMoveOfTab({
+    epicId: props.epicId,
+    chatId: node.chatId,
+    hostId: node.ownerHostId,
+    instanceId: node.instanceId,
+    ownerUserId: node.ownerUserId,
+  });
   const { retryId: activeRetryId, refreshRead: refreshPublishedRead } =
     useCopyRefresh(props.retryId);
   const qualified = use(QualifiedPublishedCopyContext);
@@ -1049,6 +1057,7 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
                 ownerUserId={node.ownerUserId}
                 isLiveSession={false}
                 preContent={null}
+                liveMove={liveMove}
                 handle={replicaHandle}
                 attachmentHostId={replicaHostId}
                 node={{
@@ -1133,6 +1142,7 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
                 ownerUserId={node.ownerUserId}
                 isLiveSession={false}
                 preContent={null}
+                liveMove={liveMove}
                 handle={applied.handle}
                 node={{
                   id: node.chatId,

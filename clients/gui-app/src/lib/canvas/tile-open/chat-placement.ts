@@ -6,7 +6,7 @@ import {
 } from "@/lib/chats/known-chat-tile-owner";
 import type { ChatPublication } from "@/lib/chats/chat-publication";
 import {
-  finishedChatMoveHost,
+  finishedChatMove,
   type FinishedChatMove,
 } from "@/lib/chats/chat-live-move-state";
 import { findPaneTabForRef } from "@/stores/epics/canvas/actions";
@@ -232,7 +232,8 @@ export function copiesOfMovedChat(
  * copy's computer any more, no record and no row of the cloud lists `rows`, and
  * one other computer has it by a transfer. Until then it is a chat of its own
  * there, whatever another computer took under the id. A copy that names no
- * computer is of none of them.
+ * computer is of none of them. Where a move this window saw took the copy to its
+ * computer, a transfer that can be older than that move says nothing.
  */
 export function copyMovedByRecords(
   copy: PublishedChatTileRef,
@@ -241,12 +242,6 @@ export function copyMovedByRecords(
 ): CopyReplacement | null {
   const { chatId, ownerUserId, ownerHostId } = copy;
   if (ownerHostId === "") return null;
-  // It is where a move just took it. The records can still lack it there.
-  if (
-    finishedChatMoveHost({ epicId: copy.taskId, chatId, ownerUserId }) ===
-    ownerHostId
-  )
-    return null;
   const records = Object.values(refs).filter(
     (ref) => ref.chatId === chatId && ref.ownerUserId === ownerUserId,
   );
@@ -261,9 +256,12 @@ export function copyMovedByRecords(
     (ref) => chatRecordWatermarkRank(ref.ownerEpoch) > 0,
   );
   const [ref] = taken;
-  return taken.length !== 1 || ref.pendingMove
-    ? null
-    : issue(copy, { ...copy, ownerHostId: ref.hostId });
+  if (taken.length !== 1 || ref.pendingMove) return null;
+  const move = finishedChatMove({ epicId: copy.taskId, chatId, ownerUserId });
+  const older =
+    move?.hostId === ownerHostId &&
+    chatRecordWatermarkRank(ref.ownerEpoch) <= move.leastTransfer;
+  return older ? null : issue(copy, { ...copy, ownerHostId: ref.hostId });
 }
 
 /** `copy`, naming the id of the chat's live tab where that is another than its own. */

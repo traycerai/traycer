@@ -13,7 +13,6 @@ import { hostAnswersNow } from "@/hooks/chats/use-chat-move-destinations";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostMutation } from "@/hooks/host/use-host-query";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
-import { listedChatOwner } from "@/lib/canvas/tile-open/listed-chat-owner";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import {
   beginChatLiveMove,
@@ -36,15 +35,16 @@ import {
 } from "@/lib/registries/chat-session-registry";
 import { wakeSandboxOnPickAndReach } from "@/lib/sandboxes/sandbox-wake";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { chatNoun } from "@/lib/display-title";
-import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import {
   makeOpenableNodeRef,
   type EpicArtifactRef,
 } from "@/stores/epics/canvas/types";
+import { chatRecordWatermarkRank } from "@/stores/epics/open-epic/chat-record-head";
 
 /** The task lists that place a chat under its owning host. */
 const TASK_LIST_METHODS = ["epic.listCloudChats", "epic.listTaskHosts"];
@@ -192,9 +192,26 @@ export function replaceMovedChatTabs(args: {
   return replaced;
 }
 
-/** Whose chat moves. One that nothing names an owner of is moved by its owner alone. */
-function ownerOfMove(chatOwnerUserId: string | null): string | null {
-  return chatOwnerUserId ?? signedInUserId(useAuthStore.getState());
+/** The transfer number the task's record states for a chat on `hostId`, 0 for none. */
+function recordedTransfer(
+  epicId: string,
+  chat: {
+    readonly chatId: string;
+    readonly ownerUserId: string;
+    readonly hostId: string;
+  },
+): number {
+  const session = getOpenEpicRegistry().peek(epicId);
+  const refs = session?.store.getState().chatRecordRefs.byKey ?? {};
+  const ref = Object.values(refs).find(
+    (record) =>
+      record.chatId === chat.chatId &&
+      record.ownerUserId === chat.ownerUserId &&
+      record.hostId === chat.hostId,
+  );
+  return ref === undefined
+    ? 0
+    : Math.max(0, chatRecordWatermarkRank(ref.ownerEpoch));
 }
 
 /** The older refusal of a chat with no stated kind, behind a machine prefix. */
@@ -216,8 +233,8 @@ export function useChatMove(args: {
   readonly epicId: string;
   readonly chatId: string;
   readonly sourceHostId: string;
-  /** The chat's owner as the surface that offers the move holds it. */
-  readonly sourceOwnerUserId: string | undefined;
+  /** Whose chat it is, as `target` was offered for. */
+  readonly ownerUserId: string | null;
   readonly name: string;
   readonly target: HostScopeOption | null;
   /** A refusal's words, for a move whose dialog is gone when it is refused. */
@@ -233,7 +250,7 @@ export function useChatMove(args: {
     epicId,
     chatId,
     sourceHostId,
-    sourceOwnerUserId,
+    ownerUserId,
     name,
     target,
     refusalMessage,
@@ -269,8 +286,8 @@ export function useChatMove(args: {
     method: "chat.continueHere",
     mapVariables: (variables: {
       readonly operationId: string;
-      readonly chatOwnerUserId: string | null;
-      readonly moverUserId: string | null;
+      readonly ownerUserId: string;
+      readonly sourceTransfer: number;
     }) => ({
       epicId,
       chatId,
@@ -314,6 +331,8 @@ export function useChatMove(args: {
         completeChatLiveMoveRequest({
           epicId,
           chatId,
+          ownerUserId: variables.ownerUserId,
+          sourceTransfer: variables.sourceTransfer,
           operationId: variables.operationId,
           sourceHostId,
           ownerHostId,
@@ -323,6 +342,7 @@ export function useChatMove(args: {
           queryClient,
           epicId,
           chatId,
+          ownerUserId: variables.ownerUserId,
           sourceHostId,
           ownerHostId,
         });
@@ -333,7 +353,7 @@ export function useChatMove(args: {
             chatId,
             sourceHostId,
             ownerHostId,
-            ownerUserId: variables.moverUserId ?? undefined,
+            ownerUserId: variables.ownerUserId,
             name,
           })
         ) {
@@ -348,7 +368,7 @@ export function useChatMove(args: {
               name,
               hostId: ownerHostId,
             },
-            chatOwnerUserId: variables.chatOwnerUserId,
+            chatOwnerUserId: variables.ownerUserId,
             target: { epicId },
             gesture: "explicit",
             modifiers: null,
@@ -388,6 +408,7 @@ export function useChatMove(args: {
         failChatLiveMove({
           epicId,
           chatId,
+          ownerUserId: variables.ownerUserId,
           operationId: variables.operationId,
           sourceHostId,
           targetHostId: targetHostId ?? sourceHostId,
@@ -401,7 +422,7 @@ export function useChatMove(args: {
   });
   const { mutate, isPending } = mutation;
   const start = useCallback(() => {
-    if (targetHostId === null) return;
+    if (targetHostId === null || ownerUserId === null) return;
     evictStaleNotVisibleChatSessions(epicId, chatId, targetHostId);
     // One id per press: the mutation's own retry (and a lost answer) reuses
     // it, so the server moves the chat at most once for this press.
@@ -424,17 +445,16 @@ export function useChatMove(args: {
       shownState?.snapshotLoaded === true
         ? shownState
         : (sourceHandle?.store.getState() ?? null);
-    // Read before the move: by its answer the source's tab and row can be
-    // gone, and the destination can hold another person's chat of the same id.
-    const chatOwnerUserId =
-      sourceOwnerUserId === undefined || sourceOwnerUserId === ""
-        ? listedChatOwner(epicId, { id: chatId, hostId: sourceHostId })
-        : sourceOwnerUserId;
-    const moverUserId = ownerOfMove(chatOwnerUserId);
+    // Read before the move: by its answer the source's record can be gone.
+    const sourceTransfer = recordedTransfer(epicId, {
+      chatId,
+      ownerUserId,
+      hostId: sourceHostId,
+    });
     beginChatLiveMove({
       epicId,
       chatId,
-      ownerUserId: moverUserId,
+      ownerUserId,
       operationId,
       sourceHostId,
       targetHostId,
@@ -448,13 +468,13 @@ export function useChatMove(args: {
           : null,
       retry: () => startRef.current?.(),
     });
-    mutate({ operationId, chatOwnerUserId, moverUserId });
+    mutate({ operationId, ownerUserId, sourceTransfer });
   }, [
     chatId,
     epicId,
     mutate,
+    ownerUserId,
     sourceHostId,
-    sourceOwnerUserId,
     targetHostId,
     targetLabel,
   ]);

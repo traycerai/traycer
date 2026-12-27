@@ -28,6 +28,10 @@ import {
   recordHostOlderThanDataRefusal,
   resetHostOlderThanDataRefusalsForTests,
 } from "@/lib/chats/host-older-than-data-refusals";
+import {
+  beginChatLiveMove,
+  resetChatLiveMovesForTests,
+} from "@/lib/chats/chat-live-move-state";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { queryClient } from "@/lib/query-client";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -236,4 +240,68 @@ describe("a copy the cloud answers with another computer's chat", () => {
       "chat-1",
     );
   });
+});
+
+describe("a copy during a live move of its chat's id", () => {
+  const canvas = mountPublishedChatCanvas();
+
+  beforeEach(async () => {
+    canvas.createCanvasAuthority("dead");
+    await clearChatPartCache(undefined);
+    mockUseChatReplicaRead.mockReturnValue(replicaAbsent());
+  });
+
+  // The copy is `u-1`'s, of the computer `SOURCE` names, and is read on the
+  // computer each move goes to.
+  const READER = "host-1";
+
+  it.each([
+    {
+      move: "another person's move of their chat off its computer",
+      moverUserId: "u-2",
+      fromItsComputer: true,
+      locked: false,
+    },
+    {
+      move: "its owner's move of the chat of a third computer",
+      moverUserId: "u-1",
+      fromItsComputer: false,
+      locked: false,
+    },
+    {
+      move: "its owner's move of its own chat",
+      moverUserId: "u-1",
+      fromItsComputer: true,
+      locked: true,
+    },
+  ])(
+    "says it is moving only for its own move: $move",
+    async ({ moverUserId, fromItsComputer, locked }) => {
+      onTestFinished(resetChatLiveMovesForTests);
+      const node = canvas.publishedCanvasChat(READER);
+      canvas.openCanvasChat(node);
+      canvas.renderCanvas();
+      await advanceLegendListTime(0);
+      await advanceLegendListTime(1_000);
+      expect(screen.getByText("here is the change")).toBeTruthy();
+
+      act(() => {
+        beginChatLiveMove({
+          epicId: node.taskId,
+          chatId: node.chatId,
+          ownerUserId: moverUserId,
+          sourceHostId: fromItsComputer ? node.ownerHostId : "host-third",
+          targetHostId: READER,
+          targetLabel: "Studio",
+          carriedMessages: null,
+          carriedTranscriptWindow: null,
+          retry: null,
+        });
+      });
+
+      expect(screen.queryByTestId("chat-live-move-status") !== null).toBe(
+        locked,
+      );
+    },
+  );
 });

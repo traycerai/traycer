@@ -230,6 +230,8 @@ const workspaceRpcTestState = vi.hoisted(() => ({
   }>,
   /** How the host answers a settings write; `null` takes it at once. */
   answerSettingsWrite: null as (() => Promise<{ updated: boolean }>) | null,
+  /** `chat.continueHere`'s answer; with none it is never answered. */
+  answerContinueHere: null as (() => Promise<ChatContinueHereResponse>) | null,
   /** How the host answers `drafts.findFiles`; `null` answers none missing. */
   answerFindFiles: null as
     | (() => Promise<{
@@ -596,6 +598,11 @@ function requestFromHost(
     return (
       workspaceRpcTestState.answerSettingsWrite?.() ??
       Promise.resolve({ updated: true })
+    );
+  }
+  if (method === "chat.continueHere") {
+    return (
+      workspaceRpcTestState.answerContinueHere?.() ?? new Promise(() => {})
     );
   }
   return new Promise(() => {});
@@ -1732,14 +1739,15 @@ import {
 import {
   __getChatSessionRegistryForTests,
   __setChatStreamClientFactoryForTests,
+  getChatSessionRegistry,
 } from "@/lib/registries/chat-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   beginChatLiveMove,
+  chatMoveOfTab,
   clearChatLiveMove,
   completeChatLiveMoveRequest,
   failChatLiveMove,
-  getChatLiveMove,
   resetChatLiveMovesForTests,
 } from "@/lib/chats/chat-live-move-state";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
@@ -1868,8 +1876,11 @@ import {
 import { useSandboxPageRequestStore } from "@/stores/sandboxes/sandbox-page-request-store";
 import {
   closeChangeHost,
+  openChangeHost,
   useChangeHostDialogStore,
 } from "@/stores/chats/change-host-dialog-store";
+import { cacheChatSession } from "@/lib/registries/__tests__/cached-chat-session-fixture";
+import type { ChatContinueHereResponse } from "@traycer/protocol/host/chat-serving/index";
 import type { EnvironmentHostBinding } from "@traycer/protocol/host/environment/contracts";
 import {
   __resetChatOpenExpectationsForTests,
@@ -23519,6 +23530,7 @@ describe("<ChatTile />", () => {
       __resetAppLocalNotificationsStoreForTests();
       closeChangeHost(CHAT_TILE_TAB_ID);
       useEpicCanvasStore.getState().discardTabState(CHAT_TILE_TAB_ID);
+      workspaceRpcTestState.answerContinueHere = null;
     });
 
     /** The dialog draws only while the chat has a tab on the task's canvas. */
@@ -23535,10 +23547,22 @@ describe("<ChatTile />", () => {
       return {
         epicId: EPIC_ID,
         chatId: CHAT_ARTIFACT.id,
+        ownerUserId: "owner-1",
         sourceHostId,
         targetHostId,
         targetLabel: "Studio",
       };
+    }
+
+    /** The move as this tile's tab has it. */
+    function moveHere() {
+      return chatMoveOfTab({
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        hostId: HOST_ID,
+        instanceId: null,
+        ownerUserId: undefined,
+      });
     }
 
     /** A move onto this tile's host, whose session has no snapshot yet. */
@@ -23546,7 +23570,6 @@ describe("<ChatTile />", () => {
       chatHarness.installDeferred();
       beginChatLiveMove({
         ...move("host-source", HOST_ID),
-        ownerUserId: "owner-1",
         carriedMessages: [CARRIED_MESSAGE],
         carriedTranscriptWindow: null,
         retry: null,
@@ -23580,7 +23603,7 @@ describe("<ChatTile />", () => {
       await waitFor(() => {
         expect(screen.queryByTestId("chat-live-move-status")).toBeNull();
       });
-      expect(getChatLiveMove(EPIC_ID, CHAT_ARTIFACT.id)).toBeNull();
+      expect(moveHere()).toBeNull();
       expect(sendRefused()).toBe(false);
     });
 
@@ -23627,7 +23650,7 @@ describe("<ChatTile />", () => {
       });
 
       await waitFor(() => {
-        expect(getChatLiveMove(EPIC_ID, CHAT_ARTIFACT.id)).toBeNull();
+        expect(moveHere()).toBeNull();
       });
       expect(screen.queryByTestId("chat-live-move-status")).toBeNull();
     });
@@ -23660,9 +23683,7 @@ describe("<ChatTile />", () => {
         });
 
         await waitFor(() => {
-          expect(
-            getChatLiveMove(EPIC_ID, CHAT_ARTIFACT.id)?.phase ?? null,
-          ).toBe(phase);
+          expect(moveHere()?.phase ?? null).toBe(phase);
         });
       },
     );
@@ -23693,11 +23714,10 @@ describe("<ChatTile />", () => {
       renderDestinationMidMove();
       await screen.findByTestId("chat-live-move-status");
       closeForFailedMove();
-      expect(getChatLiveMove(EPIC_ID, CHAT_ARTIFACT.id)?.accepted).toBe(false);
+      expect(moveHere()?.accepted).toBe(false);
       const retry = vi.fn(() => {
         beginChatLiveMove({
           ...move("host-source", HOST_ID),
-          ownerUserId: "owner-1",
           carriedMessages: null,
           carriedTranscriptWindow: null,
           retry,
@@ -23717,21 +23737,23 @@ describe("<ChatTile />", () => {
       expect(retry).toHaveBeenCalledTimes(1);
       expect(chatHarness.streamCreations()).toBe(streams);
       expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
-      expect(getChatLiveMove(EPIC_ID, CHAT_ARTIFACT.id)?.phase).toBe("moving");
+      expect(moveHere()?.phase).toBe("moving");
 
       // Once the host has taken the move, that close is this move's failure.
       act(() => {
         completeChatLiveMoveRequest({
           epicId: EPIC_ID,
           chatId: CHAT_ARTIFACT.id,
+          ownerUserId: "owner-1",
+          sourceTransfer: 0,
           sourceHostId: "host-source",
           ownerHostId: HOST_ID,
           targetLabel: null,
         });
       });
 
-      expect(getChatLiveMove(EPIC_ID, CHAT_ARTIFACT.id)?.phase).toBe("failed");
-      expect(getChatLiveMove(EPIC_ID, CHAT_ARTIFACT.id)?.retry).toBe(retry);
+      expect(moveHere()?.phase).toBe("failed");
+      expect(moveHere()?.retry).toBe(retry);
       expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
     });
 
@@ -23743,7 +23765,6 @@ describe("<ChatTile />", () => {
       const retry = vi.fn(() => {
         beginChatLiveMove({
           ...move("host-source", HOST_ID),
-          ownerUserId: "owner-1",
           carriedMessages: [CARRIED_MESSAGE],
           carriedTranscriptWindow: null,
           retry,
@@ -23766,6 +23787,8 @@ describe("<ChatTile />", () => {
         completeChatLiveMoveRequest({
           epicId: EPIC_ID,
           chatId: CHAT_ARTIFACT.id,
+          ownerUserId: "owner-1",
+          sourceTransfer: 0,
           sourceHostId: "host-source",
           ownerHostId: HOST_ID,
           targetLabel: null,
@@ -23931,7 +23954,6 @@ describe("<ChatTile />", () => {
       const retry = vi.fn(() => {
         beginChatLiveMove({
           ...move("host-source", HOST_ID),
-          ownerUserId: "owner-1",
           carriedMessages: null,
           carriedTranscriptWindow: null,
           retry,
@@ -24011,7 +24033,6 @@ describe("<ChatTile />", () => {
       act(() => {
         beginChatLiveMove({
           ...move(HOST_ID, "host-target"),
-          ownerUserId: "owner-1",
           carriedMessages: null,
           carriedTranscriptWindow: null,
           retry: null,
@@ -24021,7 +24042,8 @@ describe("<ChatTile />", () => {
 
       // A refused move leaves no move behind.
       act(() => {
-        clearChatLiveMove(EPIC_ID, CHAT_ARTIFACT.id);
+        const move = moveHere();
+        if (move !== null) clearChatLiveMove(move);
       });
       expect(screen.getByRole("dialog", { name: "Change host" })).toBeTruthy();
     });
@@ -24040,7 +24062,247 @@ describe("<ChatTile />", () => {
       fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
 
       expect(screen.queryByTestId("chat-live-move-failed")).toBeNull();
-      expect(getChatLiveMove(EPIC_ID, CHAT_ARTIFACT.id)).toBeNull();
+      expect(moveHere()).toBeNull();
+    });
+
+    /** Another person's move of their chat of this id. */
+    function beginTheirMove(sourceHostId: string, targetHostId: string): void {
+      act(() => {
+        beginChatLiveMove({
+          ...move(sourceHostId, targetHostId),
+          ownerUserId: "owner-2",
+          carriedMessages: [CARRIED_MESSAGE],
+          carriedTranscriptWindow: null,
+          retry: null,
+        });
+      });
+    }
+
+    /** That move's phase, as its own tab on this tile's host has it. */
+    function theirMovePhase(): string | null {
+      return (
+        chatMoveOfTab({
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          hostId: HOST_ID,
+          instanceId: null,
+          ownerUserId: "owner-2",
+        })?.phase ?? null
+      );
+    }
+
+    /** The tile shows nothing of a move, which is still under way. */
+    function expectNothingOfTheirMove(): void {
+      expect(screen.queryByTestId("chat-live-move-status")).toBeNull();
+      expect(screen.queryByText("Carried across the move")).toBeNull();
+      expect(theirMovePhase()).toBe("moving");
+    }
+
+    it.each([
+      {
+        direction: "to",
+        sourceHostId: "host-source",
+        targetHostId: HOST_ID,
+      },
+      {
+        direction: "from",
+        sourceHostId: HOST_ID,
+        targetHostId: "host-target",
+      },
+    ])(
+      "keeps a loaded chat as it is through another person's move $direction its computer",
+      async ({ sourceHostId, targetHostId }) => {
+        renderChatTile();
+        await waitForChatTileLoaded();
+
+        beginTheirMove(sourceHostId, targetHostId);
+        await settleLegendList();
+
+        expectNothingOfTheirMove();
+        expect(sendRefused()).toBe(false);
+      },
+    );
+
+    it("draws none of the messages of another person's move on a tab that names its own owner", async () => {
+      chatHarness.installDeferred();
+      beginTheirMove("host-source", HOST_ID);
+
+      renderChatTileWithNode({ ...CHAT_ARTIFACT, ownerUserId: "owner-1" });
+      await settleLegendList();
+
+      expectNothingOfTheirMove();
+    });
+
+    it("leaves another person's move alone once the session of a tab naming nobody says whose it is", async () => {
+      chatHarness.installDeferred();
+      beginTheirMove("host-source", HOST_ID);
+      renderChatTile();
+      await advanceLegendListTime(0);
+
+      act(() => {
+        chatHarness.callbacks().onConnectionStatus("open", null, null, null);
+        emitChatSnapshot(chatHarness.callbacks(), "owner", [], null);
+      });
+      await settleLegendList();
+
+      await waitFor(() => {
+        expect(sendRefused()).toBe(false);
+      });
+      expectNothingOfTheirMove();
+    });
+
+    it("leaves another person's move alone when a tab mounts on a session already loaded", async () => {
+      const rendered = renderChatTile();
+      await waitForChatTileLoaded();
+      rendered.rerender(
+        chatTileTestTree(rendered.queryClient, false, CHAT_ARTIFACT),
+      );
+      const streams = chatHarness.streamCreations();
+      beginTheirMove("host-source", HOST_ID);
+
+      // A tab of its own, which has not yet learnt whose chat it shows.
+      rendered.rerender(
+        chatTileTestTree(rendered.queryClient, true, {
+          ...CHAT_ARTIFACT,
+          instanceId: "inst-chat-1-again",
+        }),
+      );
+      await waitForChatTileLoaded();
+
+      expect(chatHarness.streamCreations()).toBe(streams);
+      expectNothingOfTheirMove();
+    });
+
+    it("keeps another person's tab on the target still through a move pressed in the dialog, and moves the mover's copy at its answer", async () => {
+      // The viewer moves their own chat of this id onto the computer where
+      // they have the other person's chat open.
+      useAuthStore.setState({
+        status: "signed-in",
+        profile: {
+          userId: "owner-2",
+          userName: "Mover",
+          email: "mover@example.com",
+        },
+        contextMetadata: { userId: "owner-2", username: "Mover" },
+      });
+      directoryListTestState.entries = [
+        computer(HOST_ID, "Studio"),
+        remoteEntry("host-source", null),
+      ];
+      const binding = personalBinding(HOST_ID);
+      hostBindingsTestState.byHostId = new Map([
+        [
+          HOST_ID,
+          {
+            ...binding,
+            environment: { ...binding.environment, ownerId: "owner-2" },
+          },
+        ],
+      ]);
+      const source = {
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        hostId: "host-source",
+      };
+      cacheChatSession(source, null);
+      getChatSessionRegistry()
+        .peek(source.epicId, source.chatId, source.hostId)
+        ?.store.setState({
+          snapshotLoaded: true,
+          messages: [CARRIED_MESSAGE],
+        });
+      const theirs = { ...CHAT_ARTIFACT, ownerUserId: "owner-1" };
+      const canvas = useEpicCanvasStore.getState();
+      canvas.openEpicTabWithId(CHAT_TILE_TAB_ID, EPIC_ID, "Task");
+      canvas.openTileInTab(CHAT_TILE_TAB_ID, theirs);
+      canvas.openTileInTab(
+        CHAT_TILE_TAB_ID,
+        makePublishedChatTileRef({
+          taskId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          ownerUserId: "owner-2",
+          ownerHostId: "host-source",
+          hostId: "host-source",
+          name: "Mine",
+        }),
+      );
+      const tiles = () =>
+        Object.values(
+          useEpicCanvasStore.getState().canvasByTabId[CHAT_TILE_TAB_ID]
+            ?.tilesByInstanceId ?? {},
+        );
+      const copyOwnerHosts = (): ReadonlyArray<string | null> =>
+        tiles().map((tile) =>
+          tile?.type === "published-chat" ? tile.ownerHostId : null,
+        );
+      const reply = Promise.withResolvers<ChatContinueHereResponse>();
+      workspaceRpcTestState.answerContinueHere = () => reply.promise;
+      chatHarness.install("viewer", []);
+      renderChatTileWithNode(theirs);
+      await waitForChatTileLoaded();
+      const theirTile = tiles().find(
+        (tile) => tile?.instanceId === theirs.instanceId,
+      );
+
+      act(() =>
+        openChangeHost({
+          chat: {
+            epicId: EPIC_ID,
+            tabId: CHAT_TILE_TAB_ID,
+            chatId: CHAT_ARTIFACT.id,
+            sourceHostId: "host-source",
+            sourceOwnerUserId: "owner-2",
+          },
+          name: "Mine",
+          pickedHostId: HOST_ID,
+          mobileTarget: null,
+        }),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Move" }));
+      await settleLegendList();
+
+      // The move is under way with the mover's messages, which this tab could
+      // draw. Soft, so that what the answer does is checked either way.
+      expect
+        .soft(
+          chatMoveOfTab({
+            ...source,
+            instanceId: null,
+            ownerUserId: "owner-2",
+          })?.carriedMessages,
+        )
+        .toEqual([CARRIED_MESSAGE]);
+      expect(screen.queryByTestId("chat-live-move-status")).toBeNull();
+      expect(screen.queryByText("Carried across the move")).toBeNull();
+      expect(copyOwnerHosts()).toEqual([null, "host-source"]);
+
+      let canvasWrites = 0;
+      const stop = useEpicCanvasStore.subscribe((state, before) => {
+        if (
+          state.canvasByTabId[CHAT_TILE_TAB_ID] !==
+          before.canvasByTabId[CHAT_TILE_TAB_ID]
+        ) {
+          canvasWrites += 1;
+        }
+      });
+      onTestFinished(stop);
+      await act(async () => {
+        reply.resolve({
+          kind: "accepted",
+          operationId: "answered",
+          ownerHostId: HOST_ID,
+        });
+        await advanceLegendListTime(0);
+      });
+
+      await waitFor(() => {
+        expect(copyOwnerHosts()).toEqual([null, HOST_ID]);
+      });
+      expect(canvasWrites).toBe(1);
+      expect(
+        tiles().find((tile) => tile?.instanceId === theirs.instanceId),
+      ).toBe(theirTile);
+      expect(screen.queryByTestId("chat-live-move-status")).toBeNull();
     });
   });
 

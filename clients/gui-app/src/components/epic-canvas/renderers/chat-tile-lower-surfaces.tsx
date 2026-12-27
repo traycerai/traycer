@@ -216,7 +216,7 @@ import {
 import { ChatComposerOpencodeLineHeld } from "@/components/chat/composer/chat-composer-opencode-line-held";
 import {
   clearChatLiveMove,
-  useChatLiveMove,
+  type ChatLiveMoveState,
 } from "@/lib/chats/chat-live-move-state";
 import { useChatLiveTransferCatchingUp } from "@/lib/chats/chat-serving-witness";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
@@ -306,6 +306,8 @@ export interface ChatLowerRuntimeState {
    * conversation mounted and locks only the composer until live.
    */
   readonly movingInPlace?: boolean;
+  /** The move of the tile's own chat, under way or failed. */
+  readonly liveMove?: ChatLiveMoveState | null;
   /**
    * The chat is drawn as loaded while its host still asks whether the reader
    * may open it (`useOpeningText`). The box shows and takes text; nothing in it
@@ -1729,6 +1731,7 @@ function ComposerSurface(props: {
   const composition = useChatTileComposition();
   const { composing } = composition;
   const liveMoveBanner = useChatLiveMoveComposerState(
+    model.runtime.liveMove ?? null,
     model.composer.currentEpicId,
     model.composer.nodeId,
     tabHostId,
@@ -2428,6 +2431,7 @@ type ChatLiveMoveComposerBanner =
       readonly retry: (() => void) | null;
       readonly sourceHostId: string;
       readonly targetHostId: string;
+      readonly dismiss: () => void;
     };
 
 function movingStatusCopy(targetLabel: string | null): string {
@@ -2446,11 +2450,11 @@ function liveMoveLabelHostId(
 }
 
 function useChatLiveMoveComposerState(
+  liveMove: ChatLiveMoveState | null,
   epicId: string,
   chatId: string,
   tabHostId: string,
 ): ChatLiveMoveComposerBanner | null {
-  const liveMove = useChatLiveMove(epicId, chatId);
   const remoteTransfer = useChatLiveTransferCatchingUp({
     hostId: tabHostId,
     epicId,
@@ -2488,6 +2492,7 @@ function useChatLiveMoveComposerState(
       retry: liveMove.retry,
       sourceHostId: liveMove.sourceHostId,
       targetHostId: liveMove.targetHostId,
+      dismiss: () => clearChatLiveMove(liveMove),
     };
   }
   return null;
@@ -2495,11 +2500,9 @@ function useChatLiveMoveComposerState(
 
 function ChatLiveMoveFailedNotice(props: {
   readonly banner: Extract<ChatLiveMoveComposerBanner, { kind: "failed" }>;
-  readonly epicId: string;
-  readonly chatId: string;
   readonly onChangeHost: () => void;
 }): ReactNode {
-  const { banner, epicId, chatId } = props;
+  const { banner } = props;
   const targetAnswers = useHostAnswersNow(banner.targetHostId);
   const failedHeadline =
     banner.targetLabel !== null && banner.targetLabel.length > 0
@@ -2541,7 +2544,7 @@ function ChatLiveMoveFailedNotice(props: {
         variant="ghost"
         size="icon-xs"
         aria-label="Dismiss"
-        onClick={() => clearChatLiveMove(epicId, chatId)}
+        onClick={banner.dismiss}
         data-testid="chat-live-move-dismiss"
       >
         <X />
@@ -2582,8 +2585,6 @@ function ChatLiveMoveComposerNotice(props: {
   return (
     <ChatLiveMoveFailedNotice
       banner={banner}
-      epicId={epicId}
-      chatId={chatId}
       onChangeHost={() =>
         openChangeHost({
           chat: {

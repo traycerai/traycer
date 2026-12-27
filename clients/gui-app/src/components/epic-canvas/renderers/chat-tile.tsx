@@ -40,10 +40,11 @@ import {
   type ChatPeerState,
 } from "@/lib/chats/chat-peer-state";
 import {
+  chatMoveOfTab,
   clearChatLiveMove,
   failChatLiveMove,
   isEarlierMoveClose,
-  useChatLiveMove,
+  useChatMoveOfTab,
   type ChatLiveMoveState,
 } from "@/lib/chats/chat-live-move-state";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
@@ -667,6 +668,7 @@ import {
 import {
   chatTabStanding,
   subscribeKnownChatTileOwners,
+  type ChatTabIdentity,
 } from "@/lib/chats/known-chat-tile-owner";
 import {
   readChatOpenExpectation,
@@ -1044,6 +1046,8 @@ interface ChatTileSessionViewProps {
    * is keeping this conversation mounted in place and locking only the composer.
    */
   readonly liveMoveInPlace?: boolean;
+  /** The move of the tile's own chat, under way or failed (`useChatMoveOfTab`). */
+  readonly liveMove?: ChatLiveMoveState | null;
   /**
    * Outgoing transcript snapshot carried across a live-move tab swap until the
    * destination host delivers its first snapshot.
@@ -1917,27 +1921,21 @@ interface CarriedMoveTranscript {
   readonly isEarlierClose: (fatalClose: FatalErrorDetails) => boolean;
 }
 
-function useLiveChatMoveState(input: {
-  readonly epicId: string;
-  readonly chatId: string;
-  readonly tabHostId: string;
-  readonly servingKey: ChatServingKey;
-}): {
+function useLiveChatMoveState(
+  tab: ChatTabIdentity,
+  servingKey: ChatServingKey,
+): {
   readonly liveMove: ChatLiveMoveState | null;
   readonly liveMoveTargetsHere: boolean;
   readonly liveMoveActiveHere: boolean;
   readonly carriedMoveTranscript: CarriedMoveTranscript | undefined;
 } {
-  const { epicId, chatId, tabHostId, servingKey } = input;
-  const liveMove = useChatLiveMove(epicId, chatId);
+  const tabHostId = tab.hostId;
+  const liveMove = useChatMoveOfTab(tab);
   const remoteLiveTransfer = useChatLiveTransferCatchingUp(servingKey);
   const liveMoveTargetsHere =
     liveMove?.phase === "moving" && liveMove.targetHostId === tabHostId;
-  const liveMoveActiveHere =
-    (liveMove?.phase === "moving" &&
-      (liveMove.targetHostId === tabHostId ||
-        liveMove.sourceHostId === tabHostId)) ||
-    remoteLiveTransfer;
+  const liveMoveActiveHere = liveMove?.phase === "moving" || remoteLiveTransfer;
   const carriedMoveTranscript = useMemo(
     () =>
       liveMoveTargetsHere && liveMove.carriedMessages !== null
@@ -1989,9 +1987,7 @@ function destinationMoveRecoveredLive(input: {
 }
 
 function useSettleLiveChatMove(input: {
-  readonly epicId: string;
-  readonly chatId: string;
-  readonly tabHostId: string;
+  readonly tab: ChatTabIdentity;
   readonly liveMove: ChatLiveMoveState | null;
   readonly liveMoveTargetsHere: boolean;
   readonly handle: ChatSessionStoreHandle | null;
@@ -2002,9 +1998,7 @@ function useSettleLiveChatMove(input: {
   readonly leaseStatus: HostLeaseSnapshot["status"] | undefined;
 }): void {
   const {
-    epicId,
-    chatId,
-    tabHostId,
+    tab,
     liveMove,
     liveMoveTargetsHere,
     handle,
@@ -2015,7 +2009,9 @@ function useSettleLiveChatMove(input: {
     leaseStatus,
   } = input;
   useEffect(() => {
-    if (liveMove === null) return;
+    // Asked again: the session this tab just took can show another owner's chat.
+    if (liveMove === null || chatMoveOfTab(tab) !== liveMove) return;
+    const { epicId, chatId, hostId: tabHostId } = tab;
     if (
       destinationMoveRecoveredLive({
         liveMove,
@@ -2026,7 +2022,7 @@ function useSettleLiveChatMove(input: {
         fatalClose,
       })
     ) {
-      clearChatLiveMove(epicId, chatId);
+      clearChatLiveMove(liveMove);
       useAppLocalNotificationsStore.getState().removeChatStreamFailures({
         epicId,
         chatId,
@@ -2037,7 +2033,7 @@ function useSettleLiveChatMove(input: {
     }
     if (!liveMoveTargetsHere) return;
     if (reachabilityStatus === "unreachable" || leaseStatus === "dead") {
-      clearChatLiveMove(epicId, chatId);
+      clearChatLiveMove(liveMove);
       return;
     }
     if (
@@ -2047,11 +2043,12 @@ function useSettleLiveChatMove(input: {
       return;
     }
     if (fatalClose.code === "CHAT_NOT_VISIBLE") {
-      clearChatLiveMove(epicId, chatId);
+      clearChatLiveMove(liveMove);
     } else {
       failChatLiveMove({
         epicId,
         chatId,
+        ownerUserId: liveMove.ownerUserId,
         operationId: liveMove.operationId,
         sourceHostId: liveMove.sourceHostId,
         targetHostId: tabHostId,
@@ -2061,9 +2058,7 @@ function useSettleLiveChatMove(input: {
       });
     }
   }, [
-    chatId,
     connectionStatus,
-    epicId,
     fatalClose,
     handle,
     leaseStatus,
@@ -2071,7 +2066,7 @@ function useSettleLiveChatMove(input: {
     liveMoveTargetsHere,
     reachabilityStatus,
     snapshotLoaded,
-    tabHostId,
+    tab,
   ]);
 }
 
@@ -2106,17 +2101,22 @@ function LiveChatTile(props: ChatTileProps) {
     ...servingKey,
     ownerUserId: tabOwnerUserId,
   });
+  const tab = useMemo<ChatTabIdentity>(
+    () => ({
+      epicId,
+      chatId: node.id,
+      hostId: tabHostId,
+      instanceId: node.instanceId,
+      ownerUserId: tabOwnerUserId,
+    }),
+    [epicId, node.id, node.instanceId, tabHostId, tabOwnerUserId],
+  );
   const {
     liveMove,
     liveMoveTargetsHere,
     liveMoveActiveHere,
     carriedMoveTranscript,
-  } = useLiveChatMoveState({
-    epicId,
-    chatId: node.id,
-    tabHostId,
-    servingKey,
-  });
+  } = useLiveChatMoveState(tab, servingKey);
   const { evidence, parked } = useChatTileOpenAdmission({
     epicId,
     chatId: node.id,
@@ -2222,9 +2222,7 @@ function LiveChatTile(props: ChatTileProps) {
   const lease = useHostLease(servingHostId);
   const hasReadySession = useRemoteSessionPollReadiness(servingHostId);
   useSettleLiveChatMove({
-    epicId,
-    chatId: node.id,
-    tabHostId,
+    tab,
     liveMove,
     liveMoveTargetsHere,
     handle,
@@ -2460,6 +2458,7 @@ function LiveChatTile(props: ChatTileProps) {
                             keptAutoLate={keptAutoLate}
                             onSandbox={onSandbox}
                             liveMoveInPlace={liveMoveActiveHere}
+                            liveMove={liveMove}
                             carriedMoveTranscript={carriedMoveTranscript}
                             preContent={preContentFrame}
                           />
@@ -4933,6 +4932,7 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
                                           }
                                           onRetry={view.onChatRetryFromUser}
                                           preContent={view.preContent}
+                                          liveMove={view.lower.runtime.liveMove}
                                           restoreContext={view.restoreContext}
                                           node={view.node}
                                           taskTitle={view.taskTitle}
@@ -8826,12 +8826,14 @@ function useChatTileSessionViewModel(
       snapshotLoaded: state.snapshotLoaded,
       opening: drawsOpening,
       movingInPlace: props.liveMoveInPlace === true,
+      liveMove: props.liveMove ?? null,
       awaitsAccess: asksAccess ? accessWait : undefined,
     }),
     [
       state.snapshotLoaded,
       drawsOpening,
       props.liveMoveInPlace,
+      props.liveMove,
       asksAccess,
       accessWait,
     ],
@@ -9532,6 +9534,8 @@ export interface ChatSessionMessagesSurfaceProps {
   readonly onRetry: () => void;
   /** See `ChatTileSessionViewProps.preContent`. */
   readonly preContent: ChatTilePreContentFrame | null;
+  /** See `ChatTileSessionViewProps.liveMove`. */
+  readonly liveMove?: ChatLiveMoveState | null;
   readonly restoreContext: ChatRestoreContextValue;
   readonly node: ChatSurfaceNode;
   /** The chat's live title, for the transcript's own announcements. */
@@ -9659,6 +9663,7 @@ export function ChatSessionMessagesSurface(
       chatId: props.node.id,
       sourceOwnerUserId: props.ownerUserId ?? undefined,
     },
+    props.liveMove ?? null,
     props.tabHostId,
     {
       fatalClose: props.fatalClose,

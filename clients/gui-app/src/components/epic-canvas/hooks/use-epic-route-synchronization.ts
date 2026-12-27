@@ -1782,7 +1782,6 @@ function reconcileMovedChatTabsInCanvas(input: {
     armChats,
     refetchedMoveRef,
   } = input;
-  let shouldRefetchCloudChats = false;
   for (const pane of collectPanes(canvas.root)) {
     for (const instanceId of pane.tabInstanceIds) {
       const tile = canvas.tilesByInstanceId[instanceId];
@@ -1820,23 +1819,28 @@ function reconcileMovedChatTabsInCanvas(input: {
           name: projectedChat?.title,
         });
       }
-      if (!cloudChatsFetching) {
-        const refetchKey = unseenTransferDeltaRefetchKey({
-          epicId,
-          chatId: tile.id,
-          tileOwnerUserId: tile.ownerUserId,
-          viewerUserId,
-          chatRecordRefs: epicState.chatRecordRefs.byKey,
-          cloudChats,
-        });
-        // Once per unseen transfer delta, so a lagging cloud list catches up
-        // from the server without looping.
-        if (
-          recordUnseenTransferRefetchKey(refetchedMoveRef, epicId, refetchKey)
-        ) {
-          shouldRefetchCloudChats = true;
-        }
-      }
+    }
+  }
+  if (cloudChatsFetching) return;
+  let shouldRefetchCloudChats = false;
+  for (const tile of Object.values(canvas.tilesByInstanceId)) {
+    if (
+      tile === undefined ||
+      (tile.type !== "chat" && !isPublishedChatTileRef(tile))
+    )
+      continue;
+    const refetchKey = unseenTransferDeltaRefetchKey({
+      epicId,
+      chatId: isPublishedChatTileRef(tile) ? tile.chatId : tile.id,
+      tileOwnerUserId: tile.ownerUserId,
+      viewerUserId,
+      chatRecordRefs: epicState.chatRecordRefs.byKey,
+      cloudChats,
+    });
+    // Once per unseen transfer delta, so a lagging cloud list catches up
+    // from the server without looping.
+    if (recordUnseenTransferRefetchKey(refetchedMoveRef, epicId, refetchKey)) {
+      shouldRefetchCloudChats = true;
     }
   }
   if (shouldRefetchCloudChats) {

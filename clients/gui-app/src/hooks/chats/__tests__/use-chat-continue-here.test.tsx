@@ -40,9 +40,15 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import {
-  getChatLiveMove,
+  clearChatLiveMove,
   resetChatLiveMovesForTests,
 } from "@/lib/chats/chat-live-move-state";
+import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
+import { copyMovedByRecords } from "@/lib/canvas/tile-open/chat-placement";
+import {
+  EpicSessionContext,
+  getOpenEpicRegistry,
+} from "@/lib/registries/epic-session-registry";
 import { isChatContinuingOnItsHost } from "@/lib/chats/chat-continuing-on-host";
 import { TASK_UPDATING_MESSAGE } from "@/lib/chats/task-updating-copy";
 import {
@@ -54,12 +60,12 @@ import {
   __getChatSessionRegistryForTests,
   getChatSessionRegistry,
 } from "@/lib/registries/chat-session-registry";
-import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import type { ChatRecordRef } from "@/stores/epics/open-epic/chat-record-refs";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import {
   clearNewTaskBots,
@@ -72,7 +78,7 @@ import {
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
-import { chatMoveClient } from "./chat-move-hosts-fixture";
+import { chatMoveClient, moveOfSourceTab } from "./chat-move-hosts-fixture";
 import {
   chatProjection,
   coolAllEpics,
@@ -171,7 +177,7 @@ function useMoveToTarget(): ChatMove {
     epicId: "epic-1",
     chatId: "chat-1",
     sourceHostId: SOURCE_HOST_ID,
-    sourceOwnerUserId: undefined,
+    ownerUserId: VIEWER_ID,
     name: "Agent",
     target: TARGET,
     refusalMessage: refusalWords,
@@ -278,7 +284,7 @@ describe("a move in flight", () => {
 
     act(() => result.current.move());
 
-    expect(getChatLiveMove("epic-1", "chat-1")).toMatchObject({
+    expect(moveOfSourceTab()).toMatchObject({
       phase: "moving",
       sourceHostId: SOURCE_HOST_ID,
       targetHostId: TARGET_HOST_ID,
@@ -290,7 +296,7 @@ describe("a move in flight", () => {
     await waitFor(() => expect(harness.openTile).toHaveBeenCalledTimes(1));
 
     // Still moving: the destination tile ends it once its session is live.
-    expect(getChatLiveMove("epic-1", "chat-1")?.phase).toBe("moving");
+    expect(moveOfSourceTab()?.phase).toBe("moving");
     expect(queryClient.getQueryData(listKey)).toMatchObject({
       chats: [{ ownerHostId: TARGET_HOST_ID }],
     });
@@ -340,7 +346,7 @@ describe("a move in flight", () => {
     }
     const acceptedAtReopen: Array<boolean | undefined> = [];
     const reopened = vi.fn(() => {
-      acceptedAtReopen.push(getChatLiveMove("epic-1", "chat-1")?.accepted);
+      acceptedAtReopen.push(moveOfSourceTab()?.accepted);
       // A store that cannot reopen must not stop the rest of the move.
       throw new Error("no stream");
     });
@@ -354,7 +360,7 @@ describe("a move in flight", () => {
     expect(acceptedAtReopen).toEqual([false]);
     expect(leftAlone).not.toHaveBeenCalled();
     expect(harness.openTile).toHaveBeenCalledTimes(1);
-    expect(getChatLiveMove("epic-1", "chat-1")?.accepted).toBe(true);
+    expect(moveOfSourceTab()?.accepted).toBe(true);
   });
 
   it("leaves a session closed for another reason as it is", async () => {
@@ -387,20 +393,20 @@ describe("a move in flight", () => {
       const operationIds: Array<string | null | undefined> = [];
 
       act(() => result.current.move());
-      operationIds.push(getChatLiveMove("epic-1", "chat-1")?.operationId);
+      operationIds.push(moveOfSourceTab()?.operationId);
       await waitFor(() => {
-        expect(getChatLiveMove("epic-1", "chat-1")?.phase).toBe("failed");
+        expect(moveOfSourceTab()?.phase).toBe("failed");
       });
-      expect(getChatLiveMove("epic-1", "chat-1")?.errorMessage).toBe(shown);
+      expect(moveOfSourceTab()?.errorMessage).toBe(shown);
       expect(isChatContinuingOnItsHost(destination)).toBe(false);
 
-      act(() => getChatLiveMove("epic-1", "chat-1")?.retry?.());
-      operationIds.push(getChatLiveMove("epic-1", "chat-1")?.operationId);
+      act(() => moveOfSourceTab()?.retry?.());
+      operationIds.push(moveOfSourceTab()?.operationId);
 
       await waitFor(() => expect(harness.openTile).toHaveBeenCalledTimes(1));
       expect(request).toHaveBeenCalledTimes(2);
       expect(new Set(operationIds).size).toBe(2);
-      expect(getChatLiveMove("epic-1", "chat-1")?.phase).toBe("moving");
+      expect(moveOfSourceTab()?.phase).toBe("moving");
       expect(isChatContinuingOnItsHost(destination)).toBe(true);
     },
   );
@@ -428,7 +434,7 @@ describe("the transcript a move carries", () => {
     );
     const { result } = renderMove();
     act(() => result.current.move());
-    return getChatLiveMove("epic-1", "chat-1");
+    return moveOfSourceTab();
   }
 
   /**
@@ -1066,7 +1072,7 @@ describe("in-place tab replacement", () => {
             epicId: "epic-1",
             chatId: "chat-1",
             sourceHostId: SOURCE_HOST_ID,
-            sourceOwnerUserId: "owner-a",
+            ownerUserId: "owner-a",
             name: "Agent",
             target: TARGET,
             refusalMessage: refusalWords,
@@ -1107,100 +1113,294 @@ describe("in-place tab replacement", () => {
 describe("a move answered after the source's tab was closed, beside another person's chat of the same id", () => {
   afterEach(coolAllEpics);
 
-  it.each<{
-    readonly given: string;
-    readonly sourceOwnerUserId: string | undefined;
-  }>([
-    { given: "the surface's owner", sourceOwnerUserId: "owner-a" },
-    { given: "the owner recorded at the press", sourceOwnerUserId: undefined },
-  ])(
-    "opens the moved chat's own copy at the destination, by $given",
-    async ({ sourceOwnerUserId }) => {
-      // The task's row at the destination is B's; A is recorded at the source.
-      warmEpicAtHost(
-        "epic-1",
-        [
-          chatProjection("chat-1", {
-            userId: "owner-b",
-            hostId: TARGET_HOST_ID,
-            ownedByViewer: false,
-          }),
-        ],
-        SOURCE_HOST_ID,
-      );
-      holdChatRecordRefs("epic-1", "chat-1", SOURCE_HOST_ID, ["owner-a"]);
-      harness.openTile.mockImplementation((intent) => {
-        openTileWithNavigation(intent, commitWithoutNavigation, {
-          ...MANUAL_TILE_OPEN,
-          provenance: "user",
-        });
-        return null;
+  it("opens the moved chat's own copy at the destination", async () => {
+    // The task's row at the destination is B's; A is recorded at the source.
+    warmEpicAtHost(
+      "epic-1",
+      [
+        chatProjection("chat-1", {
+          userId: "owner-b",
+          hostId: TARGET_HOST_ID,
+          ownedByViewer: false,
+        }),
+      ],
+      SOURCE_HOST_ID,
+    );
+    holdChatRecordRefs("epic-1", "chat-1", SOURCE_HOST_ID, ["owner-a"]);
+    harness.openTile.mockImplementation((intent) => {
+      openTileWithNavigation(intent, commitWithoutNavigation, {
+        ...MANUAL_TILE_OPEN,
+        provenance: "user",
       });
-      const store = useEpicCanvasStore.getState();
-      const tabId = store.openEpicTab("epic-1", "Epic");
-      store.openTileInTab(tabId, {
-        id: "chat-1",
-        instanceId: "source-tab",
-        type: "chat",
-        name: "Agent",
-        hostId: SOURCE_HOST_ID,
-        ownerUserId: "owner-a",
-      });
-      store.openTileInTab(tabId, {
-        id: "chat-1",
-        instanceId: "their-tab",
-        type: "chat",
-        name: "Theirs",
-        hostId: TARGET_HOST_ID,
-        ownerUserId: "owner-b",
-      });
-      const canvasNow = () => {
-        const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
-        if (canvas === undefined) throw new Error("expected canvas");
-        return canvas;
-      };
-      const theirs = canvasNow().tilesByInstanceId["their-tab"];
-      const reply = Promise.withResolvers<ChatContinueHereResponse>();
-      harness.client = chatMoveClient(() => reply.promise);
-      const { result } = renderHook(
-        () =>
-          useChatMove({
-            epicId: "epic-1",
-            chatId: "chat-1",
-            sourceHostId: SOURCE_HOST_ID,
-            sourceOwnerUserId,
-            name: "Agent",
-            target: TARGET,
-            refusalMessage: refusalWords,
-            onClose: harness.closed,
-          }),
-        { wrapper },
-      );
-      act(() => result.current.move());
-      const [pane] = collectPanes(canvasNow().root);
-      act(() =>
-        useEpicCanvasStore
-          .getState()
-          .closeCanvasTab(tabId, pane.id, "source-tab"),
-      );
+      return null;
+    });
+    const store = useEpicCanvasStore.getState();
+    const tabId = store.openEpicTab("epic-1", "Epic");
+    store.openTileInTab(tabId, {
+      id: "chat-1",
+      instanceId: "source-tab",
+      type: "chat",
+      name: "Agent",
+      hostId: SOURCE_HOST_ID,
+      ownerUserId: "owner-a",
+    });
+    store.openTileInTab(tabId, {
+      id: "chat-1",
+      instanceId: "their-tab",
+      type: "chat",
+      name: "Theirs",
+      hostId: TARGET_HOST_ID,
+      ownerUserId: "owner-b",
+    });
+    const canvasNow = () => {
+      const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+      if (canvas === undefined) throw new Error("expected canvas");
+      return canvas;
+    };
+    const theirs = canvasNow().tilesByInstanceId["their-tab"];
+    const reply = Promise.withResolvers<ChatContinueHereResponse>();
+    harness.client = chatMoveClient(() => reply.promise);
+    const { result } = renderHook(
+      () =>
+        useChatMove({
+          epicId: "epic-1",
+          chatId: "chat-1",
+          sourceHostId: SOURCE_HOST_ID,
+          ownerUserId: "owner-a",
+          name: "Agent",
+          target: TARGET,
+          refusalMessage: refusalWords,
+          onClose: harness.closed,
+        }),
+      { wrapper },
+    );
+    act(() => result.current.move());
+    const [pane] = collectPanes(canvasNow().root);
+    act(() =>
+      useEpicCanvasStore
+        .getState()
+        .closeCanvasTab(tabId, pane.id, "source-tab"),
+    );
 
-      reply.resolve({
+    reply.resolve({
+      kind: "accepted",
+      operationId: OPERATION_ID,
+      ownerHostId: TARGET_HOST_ID,
+    });
+
+    await waitFor(() => expect(harness.openTile).toHaveBeenCalledTimes(1));
+    const [after] = collectPanes(canvasNow().root);
+    expect(
+      canvasNow().tilesByInstanceId[after.activeTabId ?? ""],
+    ).toMatchObject({
+      type: "published-chat",
+      chatId: "chat-1",
+      ownerUserId: "owner-a",
+      ownerHostId: TARGET_HOST_ID,
+    });
+    expect(canvasNow().tilesByInstanceId["their-tab"]).toBe(theirs);
+  });
+});
+
+describe("an answer whose move the tabs no longer have", () => {
+  /**
+   * The mover's copy of the chat on the computer it leaves, between two other
+   * tabs of the task.
+   */
+  function openCopyOnSource() {
+    const store = useEpicCanvasStore.getState();
+    const tabId = store.openEpicTab("epic-1", "Epic");
+    const copy = makePublishedChatTileRef({
+      taskId: "epic-1",
+      chatId: "chat-1",
+      ownerUserId: VIEWER_ID,
+      ownerHostId: SOURCE_HOST_ID,
+      name: "Agent",
+      hostId: SOURCE_HOST_ID,
+    });
+    const beside = (chatId: string): EpicCanvasTileRef => ({
+      id: chatId,
+      instanceId: `tile-${chatId}`,
+      type: "chat",
+      name: chatId,
+      hostId: SOURCE_HOST_ID,
+    });
+    store.openTileInTab(tabId, beside("chat-before"));
+    store.openTileInTab(tabId, copy);
+    store.openTileInTab(tabId, beside("chat-after"));
+    const canvas = () => {
+      const held = useEpicCanvasStore.getState().canvasByTabId[tabId];
+      if (held === undefined) throw new Error("expected canvas");
+      return held;
+    };
+    return {
+      tabId,
+      /** The chat and computer of each tab, in the pane's order. */
+      tabs: () =>
+        collectPanes(canvas().root)[0].tabInstanceIds.map((instanceId) => {
+          const tile = canvas().tilesByInstanceId[instanceId];
+          return tile?.type === "published-chat"
+            ? `copy of ${tile.chatId} on ${tile.ownerHostId}`
+            : tile?.id;
+        }),
+    };
+  }
+
+  function copyOn(hostId: string): ReadonlyArray<string> {
+    return ["chat-before", `copy of chat-1 on ${hostId}`, "chat-after"];
+  }
+
+  /** Counts the writes of the task tab's canvas from now on. */
+  function canvasWritesOf(tabId: string): () => number {
+    let writes = 0;
+    onTestFinished(
+      useEpicCanvasStore.subscribe((state, before) => {
+        if (state.canvasByTabId[tabId] !== before.canvasByTabId[tabId]) {
+          writes += 1;
+        }
+      }),
+    );
+    return () => writes;
+  }
+
+  /** Ends the entry, as the mover's own tab does once it is live. */
+  function endTheEntry(): void {
+    const entry = moveOfSourceTab();
+    if (entry === null) throw new Error("expected the move");
+    act(() => clearChatLiveMove(entry));
+  }
+
+  it.each<{
+    readonly answer: string;
+    readonly response: ChatContinueHereResponse;
+    readonly ownerHostId: string;
+  }>([
+    {
+      answer: "accepted",
+      response: {
         kind: "accepted",
         operationId: OPERATION_ID,
         ownerHostId: TARGET_HOST_ID,
-      });
+      },
+      ownerHostId: TARGET_HOST_ID,
+    },
+    {
+      answer: "refused as already moved to a third computer",
+      response: {
+        kind: "refused",
+        reason: "already-moved",
+        ownerHostId: MOVED_TO_HOST_ID,
+      },
+      ownerHostId: MOVED_TO_HOST_ID,
+    },
+  ])(
+    "moves the mover's copy when the move is $answer after its entry ended",
+    async ({ response, ownerHostId }) => {
+      const reply = Promise.withResolvers<ChatContinueHereResponse>();
+      harness.client = chatMoveClient(() => reply.promise);
+      const open = openCopyOnSource();
+      const { result } = renderMove();
+      act(() => result.current.move());
+      endTheEntry();
+      expect(open.tabs()).toEqual(copyOn(SOURCE_HOST_ID));
+      const writes = canvasWritesOf(open.tabId);
 
-      await waitFor(() => expect(harness.openTile).toHaveBeenCalledTimes(1));
-      const [after] = collectPanes(canvasNow().root);
-      expect(
-        canvasNow().tilesByInstanceId[after.activeTabId ?? ""],
-      ).toMatchObject({
-        type: "published-chat",
-        chatId: "chat-1",
-        ownerUserId: "owner-a",
-        ownerHostId: TARGET_HOST_ID,
+      reply.resolve(response);
+
+      await waitFor(() => {
+        expect(open.tabs()).toEqual(copyOn(ownerHostId));
       });
-      expect(canvasNow().tilesByInstanceId["their-tab"]).toBe(theirs);
+      expect(writes()).toBe(1);
+      expect(moveOfSourceTab()).toBeNull();
     },
   );
+
+  it("counts a later transfer from the number the source's record had at the press, which is gone at the answer", async () => {
+    warmEpicAtHost("epic-1", [], SOURCE_HOST_ID);
+    onTestFinished(coolAllEpics);
+    holdChatRecordRefs("epic-1", "chat-1", SOURCE_HOST_ID, [VIEWER_ID]);
+    const handle = getOpenEpicRegistry().peek("epic-1");
+    if (handle === null) throw new Error("the task has no session");
+    const held = handle.store.getState().chatRecordRefs;
+    const sourceRecord: ChatRecordRef = {
+      ...held.byKey[VIEWER_ID],
+      ownerEpoch: 4,
+    };
+    handle.store.setState({
+      chatRecordRefs: { ...held, byKey: { [VIEWER_ID]: sourceRecord } },
+    });
+    const reply = Promise.withResolvers<ChatContinueHereResponse>();
+    harness.client = chatMoveClient(() => reply.promise);
+    const open = openCopyOnSource();
+    const { result } = renderMove();
+    act(() => result.current.move());
+    act(() => {
+      handle.store.setState({ chatRecordRefs: { ...held, byKey: {} } });
+    });
+
+    reply.resolve({
+      kind: "accepted",
+      operationId: OPERATION_ID,
+      ownerHostId: TARGET_HOST_ID,
+    });
+    await waitFor(() => {
+      expect(open.tabs()).toEqual(copyOn(TARGET_HOST_ID));
+    });
+
+    const copy = makePublishedChatTileRef({
+      taskId: "epic-1",
+      chatId: "chat-1",
+      ownerUserId: VIEWER_ID,
+      ownerHostId: TARGET_HOST_ID,
+      name: "Agent",
+      hostId: TARGET_HOST_ID,
+    });
+    /** Whether a record of a third computer, at `number`, takes the copy on. */
+    const takenOnAt = (number: number): boolean =>
+      copyMovedByRecords(
+        copy,
+        {
+          third: {
+            ...sourceRecord,
+            hostId: MOVED_TO_HOST_ID,
+            ownerEpoch: number,
+          },
+        },
+        [],
+      ) !== null;
+    expect([takenOnAt(5), takenOnAt(6)]).toEqual([false, true]);
+  });
+
+  it("leaves the copy where it is at the answer of a press that a second one has replaced", async () => {
+    const first = Promise.withResolvers<ChatContinueHereResponse>();
+    const second = Promise.withResolvers<ChatContinueHereResponse>();
+    const replies = [first, second];
+    harness.client = chatMoveClient(() => {
+      const next = replies.shift();
+      if (next === undefined) throw new Error("expected two presses");
+      return next.promise;
+    });
+    const open = openCopyOnSource();
+    const { result } = renderMove();
+    act(() => result.current.move());
+    act(() => result.current.move());
+    const secondPress = moveOfSourceTab()?.operationId;
+
+    first.resolve({
+      kind: "accepted",
+      operationId: OPERATION_ID,
+      ownerHostId: TARGET_HOST_ID,
+    });
+
+    await waitFor(() => {
+      expect(
+        queryClient
+          .getMutationCache()
+          .getAll()
+          .map((mutation) => mutation.state.status),
+      ).toEqual(["success", "pending"]);
+    });
+    expect(open.tabs()).toEqual(copyOn(SOURCE_HOST_ID));
+    expect(moveOfSourceTab()?.operationId).toBe(secondPress);
+  });
 });

@@ -312,24 +312,6 @@ describe("resolveMovedChatOwnerHostId", () => {
     // A computer the move neither leaves nor goes to.
     expect(ownerFor("host-third", sources)).toBe("host-witness");
   });
-
-  it("takes no tab with a move whose owner is not known", () => {
-    beginChatLiveMove({
-      epicId: EPIC_ID,
-      chatId: CHAT_ID,
-      sourceHostId: OLD_HOST,
-      targetHostId: "host-target",
-      targetLabel: null,
-      ownerUserId: null,
-      carriedMessages: null,
-      carriedTranscriptWindow: null,
-      retry: null,
-    });
-
-    expect(ownerFor(OLD_HOST, { witnessOwnerHostId: "host-witness" })).toBe(
-      "host-witness",
-    );
-  });
 });
 
 describe("resolveCurrentChatOwnerHostId", () => {
@@ -702,14 +684,21 @@ describe("patchCachedCloudChatOwnerHost", () => {
         taskId,
       });
     const elsewhere = cloudSays("host-third");
+    const own = cloudSays(OLD_HOST);
+    // Another person's chat of the same id, on the same computer.
+    const theirs = {
+      ...own,
+      identity: { ...own.identity, ownerUserId: "another-person" },
+    };
     queryClient.setQueryData(key(EPIC_ID), {
-      chats: [cloudSays(OLD_HOST), elsewhere],
+      chats: [own, elsewhere, theirs],
     });
     queryClient.setQueryData(key("epic-other"), {
       chats: [cloudSays(OLD_HOST)],
     });
 
     patchCachedCloudChatOwnerHost({
+      ownerUserId: VIEWER_ID,
       queryClient,
       epicId: EPIC_ID,
       chatId: CHAT_ID,
@@ -721,7 +710,7 @@ describe("patchCachedCloudChatOwnerHost", () => {
       queryClient
         .getQueryData<ListCloudChatsResponseV16>(key(taskId))
         ?.chats.map((row) => row.ownerHostId);
-    expect(owners(EPIC_ID)).toEqual([NEW_HOST, "host-third"]);
+    expect(owners(EPIC_ID)).toEqual([NEW_HOST, "host-third", OLD_HOST]);
     expect(owners("epic-other")).toEqual([OLD_HOST]);
   });
 });

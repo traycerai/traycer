@@ -41,6 +41,8 @@ export interface ChatMoveDestinations {
   readonly ownComputerLeftOut: boolean;
   /** The chat's current host, `null` when it is not in this account's list. */
   readonly source: HostScopeOption | null;
+  /** Whose chat it is, a person's or a team's; `null` while that is not known. */
+  readonly ownerUserId: string | null;
   /** The chat's host runs and is known to be too old to hand a chat over. */
   readonly sourceCannotGive: boolean;
   /** The chat belongs to a team's environment, not to a person. */
@@ -206,6 +208,7 @@ export function useChatMoveDestinations(input: {
         hostOptionTeamOwner(host) === null && inChatEnvironment(host) === false,
     ),
     source,
+    ownerUserId: owner,
     sourceCannotGive:
       source !== null &&
       hostAnswersNow(source) &&

@@ -1,4 +1,5 @@
 import { useLayoutEffect, type ReactNode } from "react";
+import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import {
   act,
   cleanup,
@@ -5904,6 +5905,64 @@ describe("useEpicRouteSynchronization - a bot that moved computers", () => {
 
       pane.announce(() => holdProjectionOn(OLD_TAB.hostId));
       expect(movedHost(pane)).toBe(NEW_HOST);
+      expect(testState.refetchCloudChats).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("reads the list again for a transfer of a chat only a copy of is open, once, and moves the copy when the list names the computer", async () => {
+    const copy = makePublishedChatTileRef({
+      taskId: EPIC_ID,
+      chatId: MOVED_CHAT_ID,
+      ownerUserId: "user-1",
+      ownerHostId: NEW_HOST,
+      name: "Moved bot",
+      hostId: NEW_HOST,
+    });
+    holdCloudRowOwnedBy(NEW_HOST);
+    const transfer = () =>
+      holdChatRefs([{ hostId: "host-third", ownerEpoch: 2, deltaSeq: 1 }]);
+
+    await withRealCanvas("Moved bot", async ({ store, tabId, mount }) => {
+      store.getState().openTileInTab(tabId, copy);
+      const intent: EpicRouteFocusIntent = {
+        epicId: EPIC_ID,
+        tabId,
+        focusedAt: undefined,
+        focusArtifactId: undefined,
+        focusAgentPublicId: undefined,
+        focusThreadId: undefined,
+        focusPaneId: undefined,
+        focusTileInstanceId: undefined,
+      };
+      const hook = mount(intent);
+      const announce = (change: () => void): void => {
+        const previous = testState.openEpicState;
+        act(() => {
+          change();
+          publishEpicState(previous);
+          hook.rerender(intent);
+        });
+      };
+      const copyOwnerHosts = () =>
+        Object.values(
+          store.getState().canvasByTabId[tabId]?.tilesByInstanceId ?? {},
+        ).map((tile) =>
+          tile?.type === "published-chat" ? tile.ownerHostId : null,
+        );
+
+      announce(transfer);
+      await waitFor(() => {
+        expect(testState.refetchCloudChats).toHaveBeenCalledTimes(1);
+      });
+      announce(transfer);
+      expect(testState.refetchCloudChats).toHaveBeenCalledTimes(1);
+      expect(copyOwnerHosts()).toEqual([NEW_HOST]);
+
+      announce(() => holdCloudRowOwnedBy("host-third"));
+
+      await waitFor(() => {
+        expect(copyOwnerHosts()).toEqual(["host-third"]);
+      });
       expect(testState.refetchCloudChats).toHaveBeenCalledTimes(1);
     });
   });

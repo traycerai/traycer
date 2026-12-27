@@ -1004,12 +1004,13 @@ describe("TaskChatTabIcon for a bot that moved to another computer", () => {
     resetChatLiveMovesForTests();
   });
 
-  /** The task holding `LEFT_BEHIND`, showing `tab`'s icon. */
+  /** The task holding `record`, showing `tab`'s icon. */
   function renderTab(
     tab: TaskChatTabIdentity,
     queryClient: QueryClient | null,
+    record: ChatProjection,
   ): HTMLElement {
-    const handle = warmTask(EPIC_ID, [LEFT_BEHIND]);
+    const handle = warmTask(EPIC_ID, [record]);
     const icon = (
       <EpicSessionContext.Provider value={handle}>
         <TaskChatTabIcon
@@ -1066,7 +1067,7 @@ describe("TaskChatTabIcon for a bot that moved to another computer", () => {
       const queryClient = new QueryClient();
       const row = cloudRowOnNewHost(BOT_ID, OWNER_ID, { chatKind: "bot" });
       if (cached === "before") cacheCloudList(queryClient, row);
-      const container = renderTab(MOVED_TAB, queryClient);
+      const container = renderTab(MOVED_TAB, queryClient, LEFT_BEHIND);
       if (cached === "after") {
         expect(screen.queryByTestId("existing-icon")).not.toBeNull();
         act(() => {
@@ -1081,7 +1082,7 @@ describe("TaskChatTabIcon for a bot that moved to another computer", () => {
   );
 
   it("draws the saved look as soon as a live move names the new computer, with no cloud list at all", () => {
-    const container = renderTab(MOVED_TAB, null);
+    const container = renderTab(MOVED_TAB, null, LEFT_BEHIND);
     expect(screen.queryByTestId("existing-icon")).not.toBeNull();
 
     act(() => {
@@ -1099,6 +1100,33 @@ describe("TaskChatTabIcon for a bot that moved to another computer", () => {
     });
 
     expectSavedLook(container, "xs");
+  });
+
+  it("leaves a tab that names another person as it is through a live move of this id", () => {
+    // That person's own chat of the id, on the computer the move leaves.
+    const container = renderTab(
+      { ...MOVED_TAB, ownerUserId: "another-person" },
+      null,
+      { ...LEFT_BEHIND, userId: "another-person", ownedByViewer: false },
+    );
+    expect(screen.queryByTestId("existing-icon")).not.toBeNull();
+
+    act(() => {
+      beginChatLiveMove({
+        epicId: EPIC_ID,
+        chatId: BOT_ID,
+        sourceHostId: "host-a",
+        targetHostId: "host-b",
+        targetLabel: null,
+        ownerUserId: OWNER_ID,
+        carriedMessages: null,
+        carriedTranscriptWindow: null,
+        retry: null,
+      });
+    });
+
+    expect(screen.queryByTestId("existing-icon")).not.toBeNull();
+    expect(container.querySelector('[data-testid^="bot-mascot"]')).toBeNull();
   });
 
   it.each<{
@@ -1139,6 +1167,7 @@ describe("TaskChatTabIcon for a bot that moved to another computer", () => {
       renderTab(
         { chatId: "cloud-only", ownerUserId: null, hostId: "host-b" },
         queryClient,
+        LEFT_BEHIND,
       );
 
       expect(screen.queryByTestId(drawn)).not.toBeNull();
@@ -1156,6 +1185,7 @@ describe("TaskChatTabIcon for a bot that moved to another computer", () => {
     const container = renderTab(
       { ...MOVED_TAB, ownerUserId: "collaborator" },
       queryClient,
+      LEFT_BEHIND,
     );
 
     expect(

@@ -565,6 +565,7 @@ describe("whether a chat's host dropped it", () => {
     act(() => {
       failChatLiveMove({
         ...MOVE_HERE,
+        ownerUserId: "viewer-1",
         errorMessage: "Refused.",
         retry: null,
       });

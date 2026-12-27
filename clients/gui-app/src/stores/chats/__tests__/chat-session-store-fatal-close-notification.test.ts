@@ -14,7 +14,7 @@ import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport
 import { cloudRowOwnedBy } from "@/lib/chats/__tests__/cloud-row-fixtures";
 import {
   beginChatLiveMove,
-  clearChatLiveMove,
+  clearChatLiveMoveForOperation,
   completeChatLiveMoveRequest,
   resetChatLiveMovesForTests,
 } from "@/lib/chats/chat-live-move-state";
@@ -224,6 +224,7 @@ describe("a moved chat's old host closing it CHAT_NOT_VISIBLE", () => {
   function beginMove(): void {
     beginChatLiveMove({
       ...move,
+      operationId: "move-1",
       targetHostId: "host-2",
       ownerUserId: "user-1",
       carriedMessages: null,
@@ -234,8 +235,13 @@ describe("a moved chat's old host closing it CHAT_NOT_VISIBLE", () => {
 
   function settleMove(): void {
     beginMove();
-    completeChatLiveMoveRequest({ ...move, ownerHostId: "host-2" });
-    clearChatLiveMove(move.epicId, move.chatId);
+    completeChatLiveMoveRequest({
+      ...move,
+      ownerUserId: "user-1",
+      sourceTransfer: 0,
+      ownerHostId: "host-2",
+    });
+    clearChatLiveMoveForOperation(move.epicId, move.chatId, "move-1");
   }
 
   function cloudListNamesNewHost(): void {

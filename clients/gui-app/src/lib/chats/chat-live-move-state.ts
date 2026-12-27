@@ -3,6 +3,11 @@ import type { ChatServingKey } from "@traycer-clients/shared/host-client/host-rp
 import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import { holdChatOnItsHost } from "@/lib/chats/chat-continuing-on-host";
 import { CHAT_MOVE_FAILED } from "@/lib/chats/fatal-close-copy";
+import {
+  canBeTabOf,
+  subscribeKnownChatTileOwners,
+  type AskedChatTab,
+} from "@/lib/chats/known-chat-tile-owner";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 
 export interface ChatStreamFailureRemovalInput {
@@ -49,7 +54,7 @@ export interface ChatLiveMoveState {
   readonly epicId: string;
   readonly chatId: string;
   /** Whose chat moves: another person's can bear the same id on either computer. */
-  readonly ownerUserId: string | null;
+  readonly ownerUserId: string;
   readonly operationId: string | null;
   readonly sourceHostId: string;
   readonly targetHostId: string;
@@ -76,12 +81,23 @@ interface StoredLiveMoveEntry {
 const entries = new Map<string, StoredLiveMoveEntry>();
 /**
  * Most recent confirmed destination host for `(epicId, chatId)` in this
- * window, kept after `clearChatLiveMove` so a late `CHAT_NOT_VISIBLE` close
+ * window, kept after the move's entry goes so a late `CHAT_NOT_VISIBLE` close
  * from the fenced source host stays silent even if the cloud list is mid-fetch.
  */
 const settledOwners = new Map<string, string>();
-/** Where the latest move this window saw finish took a chat. */
-const finishedMoves = new Map<string, string>();
+/** The latest move this window saw finish, for each chat it saw move. */
+const finishedMoves = new Map<string, FinishedMoveMark>();
+
+/** What a finished move leaves to tell the records before it from those after. */
+export interface FinishedMoveMark {
+  /** The computer it took the chat to. */
+  readonly hostId: string;
+  /**
+   * The least transfer number the move can have. Its answer states none, and it
+   * is above those of the transfers before it.
+   */
+  readonly leastTransfer: number;
+}
 
 /** A move of a person's chat that has finished. */
 export interface FinishedChatMove {
@@ -132,7 +148,7 @@ export function subscribeChatLiveMoves(listener: () => void): () => void {
 export function beginChatLiveMove(input: {
   readonly epicId: string;
   readonly chatId: string;
-  readonly ownerUserId: string | null;
+  readonly ownerUserId: string;
   readonly operationId?: string | null;
   readonly sourceHostId: string;
   readonly targetHostId: string;
@@ -177,17 +193,16 @@ export function beginChatLiveMove(input: {
 }
 
 function acquireOrReuseHostHold(
-  existing: StoredLiveMoveEntry | undefined,
+  existing: StoredLiveMoveEntry,
   chat: ChatServingKey,
 ): () => void {
   if (
-    existing !== undefined &&
     existing.releaseHostHold !== null &&
     existing.state.targetHostId === chat.hostId
   ) {
     return existing.releaseHostHold;
   }
-  existing?.releaseHostHold?.();
+  existing.releaseHostHold?.();
   return holdChatOnItsHost(chat);
 }
 
@@ -199,21 +214,22 @@ function matchesOperation(
   return existing !== undefined && existing.state.operationId === operationId;
 }
 
-function moveOwnerOf(entry: StoredLiveMoveEntry | undefined): string | null {
-  return entry?.state.ownerUserId ?? null;
-}
-
 /**
- * Updates an in-flight live move once `chat.continueHere` names the
- * authoritative destination `ownerHostId`. Holds `ownerHostId` on its own
- * route if the server resolved a different host (e.g. `already-moved`).
+ * Takes the answer of `chat.continueHere`, which names the authoritative
+ * destination `ownerHostId`. The move is finished by that answer alone: the
+ * chat's open copies follow it also where its entry is gone, which the chat's
+ * own tab or the person can have cleared by then. An entry still there holds
+ * `ownerHostId` on its own route if the server resolved a different host (e.g.
+ * `already-moved`).
  *
- * When `operationId` is supplied, ignores stale completions from an earlier
- * press or a move the user already dismissed.
+ * When `operationId` is supplied, ignores the answer of an earlier press.
  */
 export function completeChatLiveMoveRequest(input: {
   readonly epicId: string;
   readonly chatId: string;
+  readonly ownerUserId: string;
+  /** The transfer number of the chat's record on `sourceHostId` at the press. */
+  readonly sourceTransfer: number;
   readonly operationId?: string | null;
   readonly sourceHostId: string;
   readonly ownerHostId: string;
@@ -221,18 +237,19 @@ export function completeChatLiveMoveRequest(input: {
 }): void {
   const key = keyOf(input.epicId, input.chatId);
   const existing = entries.get(key);
-  if (!matchesOperation(existing, input.operationId)) return;
+  if (existing !== undefined && !matchesOperation(existing, input.operationId))
+    return;
   settledOwners.set(key, input.ownerHostId);
-  const ownerUserId = moveOwnerOf(existing);
-  noteFinishedMove(input, ownerUserId);
+  noteFinishedMove(input);
   clearMovedChatStreamFailures({
     epicId: input.epicId,
     chatId: input.chatId,
     originHostId: input.sourceHostId,
     excludeHostId: input.ownerHostId,
   });
+  if (existing === undefined) return;
   if (input.ownerHostId === input.sourceHostId) {
-    clearChatLiveMove(input.epicId, input.chatId);
+    dropEntry(key, existing);
     return;
   }
   const releaseHostHold = acquireOrReuseHostHold(existing, {
@@ -240,22 +257,17 @@ export function completeChatLiveMoveRequest(input: {
     epicId: input.epicId,
     chatId: input.chatId,
   });
-  const prior = existing?.state;
+  const prior = existing.state;
   entries.set(key, {
     state: {
-      epicId: input.epicId,
-      chatId: input.chatId,
-      ownerUserId,
-      operationId: prior?.operationId ?? input.operationId ?? null,
+      ...prior,
+      operationId: prior.operationId ?? input.operationId ?? null,
       sourceHostId: input.sourceHostId,
       targetHostId: input.ownerHostId,
-      targetLabel: input.targetLabel ?? prior?.targetLabel ?? null,
+      targetLabel: input.targetLabel ?? prior.targetLabel,
       phase: "moving",
       accepted: true,
       errorMessage: null,
-      carriedMessages: prior?.carriedMessages ?? null,
-      carriedTranscriptWindow: prior?.carriedTranscriptWindow ?? null,
-      retry: prior?.retry ?? null,
     },
     releaseHostHold,
   });
@@ -272,6 +284,7 @@ export function completeChatLiveMoveRequest(input: {
 export function failChatLiveMove(input: {
   readonly epicId: string;
   readonly chatId: string;
+  readonly ownerUserId: string;
   readonly operationId?: string | null;
   readonly sourceHostId: string;
   readonly targetHostId: string;
@@ -287,7 +300,7 @@ export function failChatLiveMove(input: {
     state: {
       epicId: input.epicId,
       chatId: input.chatId,
-      ownerUserId: moveOwnerOf(existing),
+      ownerUserId: input.ownerUserId,
       operationId: existing?.state.operationId ?? input.operationId ?? null,
       sourceHostId: existing?.state.sourceHostId ?? input.sourceHostId,
       targetHostId: existing?.state.targetHostId ?? input.targetHostId,
@@ -304,14 +317,17 @@ export function failChatLiveMove(input: {
   notify();
 }
 
-/** Releases any host hold and removes the live-move entry for `(epicId, chatId)`. */
-export function clearChatLiveMove(epicId: string, chatId: string): void {
-  const key = keyOf(epicId, chatId);
-  const existing = entries.get(key);
-  if (existing === undefined) return;
-  existing.releaseHostHold?.();
+function dropEntry(key: string, entry: StoredLiveMoveEntry): void {
+  entry.releaseHostHold?.();
   entries.delete(key);
   notify();
+}
+
+/** Clears `move`, as {@link chatMoveOfTab} gave it, if it still stands so. */
+export function clearChatLiveMove(move: ChatLiveMoveState): void {
+  const key = keyOf(move.epicId, move.chatId);
+  const existing = entries.get(key);
+  if (existing?.state === move) dropEntry(key, existing);
 }
 
 /** Clears the live-move entry only when it still belongs to `operationId`. */
@@ -322,12 +338,7 @@ export function clearChatLiveMoveForOperation(
 ): void {
   const key = keyOf(epicId, chatId);
   const existing = entries.get(key);
-  if (existing === undefined || existing.state.operationId !== operationId) {
-    return;
-  }
-  existing.releaseHostHold?.();
-  entries.delete(key);
-  notify();
+  if (existing?.state.operationId === operationId) dropEntry(key, existing);
 }
 
 /**
@@ -347,11 +358,18 @@ export function isChatLiveMoveSuperseded(
   );
 }
 
-export function getChatLiveMove(
-  epicId: string,
-  chatId: string,
-): ChatLiveMoveState | null {
-  return entries.get(keyOf(epicId, chatId))?.state ?? null;
+/**
+ * The move under way or failed of the chat a tab is of, `null` for none. It is
+ * the tab's only on the computer it leaves or goes to, and only where the tab
+ * can be its owner's: another person's chat can bear the same id there.
+ */
+export function chatMoveOfTab(tab: AskedChatTab): ChatLiveMoveState | null {
+  const move = entries.get(keyOf(tab.epicId, tab.chatId))?.state;
+  return move !== undefined &&
+    (tab.hostId === move.sourceHostId || tab.hostId === move.targetHostId) &&
+    canBeTabOf(move.ownerUserId, tab)
+    ? move
+    : null;
 }
 
 /**
@@ -376,13 +394,18 @@ export function isChatLiveMoveActiveForHost(chat: ChatServingKey): boolean {
   return state?.phase === "moving" && state.targetHostId === chat.hostId;
 }
 
-export function useChatLiveMove(
-  epicId: string,
-  chatId: string,
-): ChatLiveMoveState | null {
-  const key = keyOf(epicId, chatId);
-  const read = useCallback(() => entries.get(key)?.state ?? null, [key]);
-  return useSyncExternalStore(subscribe, read, read);
+function subscribeTabMoves(listener: () => void): () => void {
+  const stopMoves = subscribe(listener);
+  const stopOwners = subscribeKnownChatTileOwners(listener);
+  return () => {
+    stopMoves();
+    stopOwners();
+  };
+}
+
+export function useChatMoveOfTab(tab: AskedChatTab): ChatLiveMoveState | null {
+  const read = () => chatMoveOfTab(tab);
+  return useSyncExternalStore(subscribeTabMoves, read, read);
 }
 
 export function useChatLiveMoveActiveForHost(chat: ChatServingKey): boolean {
@@ -403,33 +426,37 @@ function ownedChatKeyOf(chat: {
   return JSON.stringify([chat.epicId, chat.ownerUserId, chat.chatId]);
 }
 
-function noteFinishedMove(
-  answer: {
-    readonly epicId: string;
-    readonly chatId: string;
-    readonly sourceHostId: string;
-    readonly ownerHostId: string;
-  },
-  ownerUserId: string | null,
-): void {
-  const { epicId, chatId, sourceHostId, ownerHostId } = answer;
-  if (ownerUserId === null) return;
-  const chat = { epicId, chatId, ownerUserId };
-  finishedMoves.set(ownedChatKeyOf(chat), ownerHostId);
-  if (ownerHostId !== sourceHostId)
-    followFinishedMove({ ...chat, sourceHostId, targetHostId: ownerHostId });
-}
-
-/**
- * The computer the latest move this window saw finish took the chat to; `null`
- * for none. Unlike the owner {@link recordChatMovedOwner} records, it is never
- * read off a list.
- */
-export function finishedChatMoveHost(chat: {
+function noteFinishedMove(answer: {
   readonly epicId: string;
   readonly chatId: string;
   readonly ownerUserId: string;
-}): string | null {
+  readonly sourceHostId: string;
+  readonly ownerHostId: string;
+  readonly sourceTransfer: number;
+}): void {
+  const { epicId, chatId, ownerUserId, sourceHostId, ownerHostId } = answer;
+  if (ownerHostId === sourceHostId) return;
+  const chat = { epicId, chatId, ownerUserId };
+  const key = ownedChatKeyOf(chat);
+  const before = finishedMoves.get(key);
+  // The records can still lack the move that brought it to the source.
+  const known = before?.hostId === sourceHostId ? before.leastTransfer : 0;
+  finishedMoves.set(key, {
+    hostId: ownerHostId,
+    leastTransfer: Math.max(known, answer.sourceTransfer) + 1,
+  });
+  followFinishedMove({ ...chat, sourceHostId, targetHostId: ownerHostId });
+}
+
+/**
+ * The latest move of the chat this window saw finish; `null` for none. Unlike
+ * the owner {@link recordChatMovedOwner} records, it is never read off a list.
+ */
+export function finishedChatMove(chat: {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly ownerUserId: string;
+}): FinishedMoveMark | null {
   return finishedMoves.get(ownedChatKeyOf(chat)) ?? null;
 }
 

@@ -7,8 +7,8 @@ import type {
   ListCloudChatsResponseV16,
 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import {
+  chatMoveOfTab,
   clearMovedChatStreamFailures,
-  getChatLiveMove,
   recordChatMovedOwner,
 } from "@/lib/chats/chat-live-move-state";
 import { publishedUnderAnotherId } from "@/lib/chats/chat-publication-answers";
@@ -18,10 +18,7 @@ import {
   useCloudChatDeletions,
 } from "@/lib/chats/cloud-chat-deletions";
 import { cloudRowIsViewersOwn } from "@/lib/chats/unified-chat-list";
-import {
-  chatTabStanding,
-  type ChatTabIdentity,
-} from "@/lib/chats/known-chat-tile-owner";
+import { canBeTabOf } from "@/lib/chats/known-chat-tile-owner";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { readEffectiveHostIdSnapshot } from "@/stores/host/selection-authority-store";
 import { hostQueryKeys } from "@/lib/query-keys";
@@ -289,44 +286,18 @@ function resolveAuthoritativeOwnerHost(
   return candidate;
 }
 
-/**
- * Whether the tab can be of the person `ownerUserId`, whose chat moves: another
- * person's can bear the same id on the same computer.
- */
-function canBeTabOf(
-  ownerUserId: string | null,
-  tab: Omit<ChatTabIdentity, "instanceId"> & {
-    readonly instanceId: string | null;
-  },
-): boolean {
-  if (ownerUserId === null) return false;
-  const { instanceId } = tab;
-  return instanceId === null
-    ? tab.ownerUserId === undefined || tab.ownerUserId === ownerUserId
-    : chatTabStanding({ ...tab, instanceId }, ownerUserId) !== "other";
-}
-
-/**
- * Where a move under way has the tab: the computer it goes to, for a tab of the
- * chat on the computer it leaves or goes to, and `null` for any other.
- */
+/** Where a move under way has the tab: the computer it goes to. */
 function liveMoveHost(input: ResolveMovedChatOwnerInput): string | null {
-  const { epicId, chatId, tileHostId } = input;
-  const move = getChatLiveMove(epicId, chatId);
-  if (
-    move?.phase !== "moving" ||
-    !isConcreteChatHostId(move.targetHostId) ||
-    (tileHostId !== move.sourceHostId && tileHostId !== move.targetHostId)
-  )
-    return null;
-  const tab = {
-    epicId,
-    chatId,
-    hostId: tileHostId,
+  const move = chatMoveOfTab({
+    epicId: input.epicId,
+    chatId: input.chatId,
+    hostId: input.tileHostId,
     instanceId: input.tileInstanceId,
     ownerUserId: input.tileOwnerUserId,
-  };
-  return canBeTabOf(move.ownerUserId, tab) ? move.targetHostId : null;
+  });
+  return move?.phase === "moving" && isConcreteChatHostId(move.targetHostId)
+    ? move.targetHostId
+    : null;
 }
 
 /**
@@ -816,17 +787,28 @@ export function dedupeStaleMovedChatBeforeOpen(input: {
   return replaced;
 }
 
+/** A chat's confirmed move: whose it is, the computer it left and the one it is on. */
+interface ConfirmedChatMove {
+  readonly chatId: string;
+  readonly ownerUserId: string;
+  readonly sourceHostId: string;
+  readonly ownerHostId: string;
+}
+
 function patchCloudChatListOwnerHost(
   current: ListCloudChatsResponseV16 | undefined,
-  chatId: string,
-  sourceHostId: string,
-  ownerHostId: string,
+  move: ConfirmedChatMove,
 ): ListCloudChatsResponseV16 | undefined {
   if (current === undefined) return current;
+  const { chatId, ownerUserId, sourceHostId, ownerHostId } = move;
   let changed = false;
   const chats: ListCloudChatsResponseV16["chats"][number][] = [];
   for (const row of current.chats) {
-    if (row.identity.chatId === chatId && row.ownerHostId === sourceHostId) {
+    if (
+      row.identity.chatId === chatId &&
+      row.identity.ownerUserId === ownerUserId &&
+      row.ownerHostId === sourceHostId
+    ) {
       changed = true;
       chats.push({ ...row, ownerHostId });
     } else {
@@ -839,16 +821,16 @@ function patchCloudChatListOwnerHost(
 /**
  * Optimistically patches cached `epic.listCloudChats` entries for `epicId`
  * after a confirmed move so automatic tab-ownership reconciliation never sees
- * a stale pre-move `ownerHostId` while invalidation refetches.
+ * a stale pre-move `ownerHostId` while invalidation refetches. Another owner's
+ * row under the same id stays: their chat did not move.
  */
-export function patchCachedCloudChatOwnerHost(input: {
-  readonly queryClient: QueryClient;
-  readonly epicId: string;
-  readonly chatId: string;
-  readonly sourceHostId: string;
-  readonly ownerHostId: string;
-}): void {
-  const { queryClient, epicId, chatId, sourceHostId, ownerHostId } = input;
+export function patchCachedCloudChatOwnerHost(
+  input: ConfirmedChatMove & {
+    readonly queryClient: QueryClient;
+    readonly epicId: string;
+  },
+): void {
+  const { queryClient, epicId, sourceHostId, ownerHostId } = input;
   if (!isConcreteChatHostId(ownerHostId) || ownerHostId === sourceHostId) {
     return;
   }
@@ -857,8 +839,7 @@ export function patchCachedCloudChatOwnerHost(input: {
       predicate: (query) =>
         matchesCloudChatTaskQueryKey(query.queryKey, epicId, ""),
     },
-    (current) =>
-      patchCloudChatListOwnerHost(current, chatId, sourceHostId, ownerHostId),
+    (current) => patchCloudChatListOwnerHost(current, input),
   );
 }
 

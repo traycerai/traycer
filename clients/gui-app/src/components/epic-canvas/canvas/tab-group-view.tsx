@@ -5,7 +5,7 @@ import { FirstChatControls, FirstChatPane } from "../first-chat-wait";
 import { useInlineAnswer } from "../first-chat-pending";
 import { notePersonTileOpening } from "@/lib/browser-view/tiles/person-tile-opening";
 import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
-import { useChatLiveMove } from "@/lib/chats/chat-live-move-state";
+import { useChatMoveOfTab } from "@/lib/chats/chat-live-move-state";
 import {
   replaceMovedChatTabsInEpic,
   resolveMovedChatOwnerHostId,
@@ -2652,13 +2652,14 @@ function useTabLiveMoveHold(
   activeTab: EpicCanvasTileRef,
   epicId: string,
 ): boolean {
-  const liveMove = useChatLiveMove(epicId, activeTab.id);
-  return (
-    activeTab.type === "chat" &&
-    liveMove?.phase === "moving" &&
-    (liveMove.sourceHostId === activeTab.hostId ||
-      liveMove.targetHostId === activeTab.hostId)
-  );
+  const move = useChatMoveOfTab({
+    epicId,
+    chatId: activeTab.id,
+    hostId: activeTab.hostId,
+    instanceId: activeTab.instanceId,
+    ownerUserId: activeTab.type === "chat" ? activeTab.ownerUserId : undefined,
+  });
+  return activeTab.type === "chat" && move?.phase === "moving";
 }
 
 function usePublishedChatFallbackRef(args: PublishedChatFallbackOptions): {
