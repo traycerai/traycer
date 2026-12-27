@@ -803,6 +803,48 @@ async function resizeBelowReader(page: Page, growing: boolean) {
   }, growing);
 }
 
+async function pressTranscript(
+  page: Page,
+  contact: "scrollbar" | "touch",
+): Promise<() => Promise<void>> {
+  const cdp =
+    contact === "touch" ? await page.context().newCDPSession(page) : null;
+  if (cdp)
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: [{ x: 180, y: 350 }],
+    });
+  else await page.mouse.down();
+  return async () => {
+    if (cdp) {
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchEnd",
+        touchPoints: [],
+      });
+      await cdp.detach();
+    } else await page.mouse.up();
+  };
+}
+
+async function revealIntact(
+  page: Page,
+  hiddenLoad: boolean,
+  parked: ChatScrollView,
+  rowTop: () => Promise<number | null>,
+): Promise<void> {
+  await nextFrames(page, 12);
+  await page.evaluate(() => window.__chatScrollProbe.hide("intact"));
+  if (hiddenLoad)
+    await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
+  await nextFrames(page, hiddenLoad ? 24 : 6);
+  await page.evaluate(() => window.__chatScrollProbe.show());
+  await nextFrames(page, 10);
+  if (!hiddenLoad) {
+    expect(await rowTop()).toBe(-20);
+    expect((await readView(page)).scrollTop).toBe(parked.scrollTop);
+  }
+}
+
 // Keep the scroll position fixed so no scroll event can repair a stale save.
 // The row at the 49px reading line starts at -20, then moves to -9 and +3.
 // At +3 the preceding row still peeks into view, so track this row by id.
@@ -813,11 +855,14 @@ for (const contact of ["scrollbar", "touch"] as const) {
       "one size pass",
       "two size passes",
       "a growing reply",
+      "load after intact reveal",
+      "load while hidden",
       "alternating heights",
     ]) {
-      test(`held through hydration with ${passes}, then collapse`, async ({
-        page,
-      }) => {
+      const intact =
+        passes === "load after intact reveal" || passes === "load while hidden";
+      const title = intact ? passes : `held through hydration with ${passes}`;
+      test(`${title}, then collapse`, async ({ page }) => {
         await openAtRest(page, "&turns=42");
         if (contact === "touch") await setPane(page, 360, 700, 20);
         await page.evaluate(() => window.__chatScrollProbe.holdRanges());
@@ -837,14 +882,7 @@ for (const contact of ["scrollbar", "touch"] as const) {
           page.evaluate((key) => window.__chatScrollProbe.rowTop(key), id);
         await wheelToPlaceholderEnd(page, id);
         await settle(page, 10);
-        const cdp =
-          contact === "touch" ? await page.context().newCDPSession(page) : null;
-        if (cdp)
-          await cdp.send("Input.dispatchTouchEvent", {
-            type: "touchStart",
-            touchPoints: [{ x: 180, y: 350 }],
-          });
-        else await page.mouse.down();
+        const release = await pressTranscript(page, contact);
         await page.getByTestId("chat-messages-scroll").evaluate((node, key) => {
           const top = window.__chatScrollProbe.rowTop(key);
           if (top === null) throw new Error("reading row missing");
@@ -858,16 +896,22 @@ for (const contact of ["scrollbar", "touch"] as const) {
             id,
           ),
         ).toBe(true);
+        const hiddenLoad = passes === "load while hidden";
+        if (intact) {
+          await release();
+          await revealIntact(page, hiddenLoad, parked, rowTop);
+        }
         const growing = passes === "a growing reply";
         const frames =
           growing || passes === "alternating heights"
             ? await resizeBelowReader(page, growing)
             : null;
-        await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
+        if (!hiddenLoad)
+          await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
         if (frames) {
           await page.waitForFunction((count) => count() >= 12, frames);
         } else await restHydrated(page);
-        expect(await rowTop()).toBe(-9);
+        if (!hiddenLoad) expect(await rowTop()).toBe(-9);
 
         if (passes === "two size passes") {
           await page.addStyleTag({
@@ -880,20 +924,19 @@ for (const contact of ["scrollbar", "touch"] as const) {
           expect(await rowTop()).toBe(3);
         }
         const measured = await rowTop();
-        if (cdp) {
-          await cdp.send("Input.dispatchTouchEvent", {
-            type: "touchEnd",
-            touchPoints: [],
-          });
-          await cdp.detach();
-        } else await page.mouse.up();
+        // When the row loads while hidden the list can compensate before
+        // reveal. Keep whichever offset the reader actually sees on return.
+        if (hiddenLoad) expect([-20, -9]).toContain(measured);
+        if (!intact) await release();
         await nextFrames(page, 24);
         const released = frames ? await readView(page) : await settle(page, 4);
         if (frames)
           expect(
             await frames.evaluate((count) => count()),
           ).toBeGreaterThanOrEqual(36);
-        expect(released.scrollTop).toBe(parked.scrollTop);
+        expect(released.scrollTop).toBe(
+          parked.scrollTop + (hiddenLoad && measured === -20 ? 11 : 0),
+        );
         if (growing)
           expect(released.scrollHeight).toBeGreaterThan(parked.scrollHeight);
         else expect(released.scrollHeight).toBe(parked.scrollHeight);
