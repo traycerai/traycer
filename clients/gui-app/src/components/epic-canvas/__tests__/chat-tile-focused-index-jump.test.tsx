@@ -472,27 +472,94 @@ describe("a jump in the Focused view over the Focused index", () => {
     },
   );
 
-  it("keeps the reader's place when they wheel while the linked Detailed view loads", async () => {
+  async function openWithDetailedWaiting() {
     const messages = around(silentTurn());
     await openDense({ ...allLoaded(messages), detailedAnswers: false });
     locate = () => hiddenAnswer;
-    jumpTo({ kind: "message", messageId: "message-silent" });
+    return async () => {
+      const full = streams.at(1);
+      if (full === undefined) throw new Error("expected the Detailed stream");
+      emitPaged(full, detailedChat(messages), 0, []);
+      await settleLegendList();
+    };
+  }
+
+  async function followLink(messageId: string) {
+    jumpTo({ kind: "message", messageId });
     await settleLegendList();
     expect(readCourierDetailedView(CHAT_ARTIFACT.id, "new")).toBe(true);
     expect(focusedOnScreen()).toBe(true);
-    const full = streams.at(1);
-    if (full === undefined) throw new Error("expected the Detailed stream");
+  }
 
-    const start = scrollTop();
+  const hiddenLink = "message-silent";
+
+  it.each([
+    { name: "one press", links: [hiddenLink] },
+    { name: "two presses", links: [hiddenLink, hiddenLink] },
+    { name: "three presses", links: [hiddenLink, hiddenLink, hiddenLink] },
+    { name: "a different link", links: [hiddenLink, "message-opening"] },
+  ])(
+    "keeps the reader's place after $name and a wheel while Detailed loads",
+    async ({ links }) => {
+      const finishLoading = await openWithDetailedWaiting();
+      for (const messageId of links) await followLink(messageId);
+
+      const start = scrollTop();
+      await wheelTo(350);
+      const reading = scrollTop();
+      expect(reading).not.toBe(start);
+      await finishLoading();
+
+      expect(focusedOnScreen()).toBe(true);
+      expect(readCourierDetailedView(CHAT_ARTIFACT.id, "new")).toBe(false);
+      expect(scrollTop()).toBe(reading);
+      expect(highlighted()).toBe(0);
+    },
+  );
+
+  it.each([
+    { name: "after a link", anotherLink: false },
+    { name: "between links", anotherLink: true },
+  ])(
+    "honours a manual choice of Detailed $name even after a wheel",
+    async ({ anotherLink }) => {
+      const finishLoading = await openWithDetailedWaiting();
+      await followLink(hiddenLink);
+      await showDetailed();
+      if (anotherLink) await followLink(hiddenLink);
+      await wheelTo(350);
+      await finishLoading();
+
+      expect(readCourierDetailedView(CHAT_ARTIFACT.id, "new")).toBe(true);
+      expect(focusedOnScreen()).toBe(false);
+      expect(highlighted()).toBe(0);
+    },
+  );
+
+  it("keeps the linked switch cancellable when another chat changes view", async () => {
+    const finishLoading = await openWithDetailedWaiting();
+    await followLink(hiddenLink);
+    act(() => {
+      setCourierDetailedView("another-chat", true);
+    });
     await wheelTo(350);
-    const reading = scrollTop();
-    expect(reading).not.toBe(start);
-    emitPaged(full, detailedChat(messages), 0, []);
-    await settleLegendList();
+    await finishLoading();
 
     expect(focusedOnScreen()).toBe(true);
-    expect(scrollTop()).toBe(reading);
-    expect(highlighted()).toBe(0);
+    expect(readCourierDetailedView("another-chat", "new")).toBe(true);
+  });
+
+  it("keeps Detailed when the reader wheels after the linked switch lands", async () => {
+    const finishLoading = await openWithDetailedWaiting();
+    await followLink(hiddenLink);
+    await finishLoading();
+    expectLandedOn("assistant:turn-message-silent");
+
+    const landed = scrollTop();
+    await wheelTo(350);
+    expect(scrollTop()).not.toBe(landed);
+    expect(focusedOnScreen()).toBe(false);
+    expect(readCourierDetailedView(CHAT_ARTIFACT.id, "new")).toBe(true);
   });
 
   it("lands a newer link after a wheel cancels the first lookup", async () => {
