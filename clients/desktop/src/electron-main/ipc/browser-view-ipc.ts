@@ -2162,7 +2162,7 @@ export function registerBrowserViewIpc(
         hosts: sent,
         connected,
       });
-      if (sent === 0 || sent !== connected) {
+      if (sent !== connected) {
         throw new Error(
           "Could not send Remove all to every connected computer",
         );

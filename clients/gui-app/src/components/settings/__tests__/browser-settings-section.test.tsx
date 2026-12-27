@@ -314,11 +314,14 @@ describe("<BrowserSettingsSection /> website sessions", () => {
       expect(browserView.forgetLogins).toHaveBeenCalledTimes(1);
       expect(refetch).toHaveBeenCalledTimes(1);
     });
+    expect(
+      screen.queryByText("Not removed on every computer. Try again."),
+    ).toBeNull();
   });
 
   it("shows an unsent Remove all while locked and clears the warning on a successful retry", async () => {
     browserView.forgetLogins.mockRejectedValueOnce(
-      new Error("No open connections"),
+      new Error("Connection lost during confirmation"),
     );
     renderSection(controller({}), { kind: "sealed" });
     const remove = screen.getByRole("button", { name: "Remove all…" });
@@ -520,6 +523,12 @@ describe("<BrowserSettingsSection /> website sessions", () => {
         within(manager).getByText("No saved website sessions"),
       ).not.toBeNull();
     });
+    expect(
+      within(manager).getByText("All website sessions removed."),
+    ).not.toBeNull();
+    expect(
+      within(manager).queryByText("Not removed on every computer. Try again."),
+    ).toBeNull();
     expect(
       within(manager).getByRole("button", { name: "Choose source…" }),
     ).not.toBeNull();

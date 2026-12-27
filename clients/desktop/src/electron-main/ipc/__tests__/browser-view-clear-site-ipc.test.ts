@@ -740,25 +740,28 @@ describe("clear-site IPC jar targeting", () => {
     expect(fixture.forgottenOrigins).toEqual(["example.com"]);
   });
 
-  it.each([
-    { connected: 0, sent: 0 },
-    { connected: 2, sent: 1 },
-  ])(
-    "rejects Remove all when only $sent of $connected computers were told",
-    async (delivery) => {
-      fixture.authSnapshot = verifiedAs("user-a");
-      fixture.delivery = new Map(
-        Array.from({ length: delivery.connected }, (_, i) => [
-          String(i),
-          i < delivery.sent,
-        ]),
-      );
-      await expect(
-        invokeHandler("browserViewForgetLogins", undefined),
-      ).rejects.toThrow("Could not send");
-      expect(fixture.jarClears).toEqual([accountPartition("user-a")]);
-    },
-  );
+  it("completes Remove all locally when signed in with no open browser connections", async () => {
+    fixture.authSnapshot = verifiedAs("user-a");
+    fixture.delivery.clear();
+    const { browserForgetLedgerDigestForHost } =
+      await import("../../browser-view/storage/browser-forget-ledger");
+    await expect(
+      invokeHandler("browserViewForgetLogins", undefined),
+    ).resolves.toBe(true);
+    expect(fixture.jarClears).toEqual([accountPartition("user-a")]);
+    expect(
+      browserForgetLedgerDigestForHost(LEDGER_HOST_ID).forgetAllAt,
+    ).not.toBeNull();
+  });
+
+  it("rejects Remove all if only one of two connected computers was told", async () => {
+    fixture.authSnapshot = verifiedAs("user-a");
+    fixture.delivery.set("other", false);
+    await expect(
+      invokeHandler("browserViewForgetLogins", undefined),
+    ).rejects.toThrow("Could not send");
+    expect(fixture.jarClears).toEqual([accountPartition("user-a")]);
+  });
 
   async function directWindows(initial: "ready" | "pending") {
     const { registerBrowserViewIpc } = await import("../browser-view-ipc");
@@ -933,8 +936,9 @@ describe("clear-site IPC jar targeting", () => {
     expect(requests).toEqual(["failed", "success"]);
   });
 
-  it("ignores cancelled requests and reports a window lost during confirmation", async () => {
+  it("ignores cancellation and reports the only connected computer lost during confirmation", async () => {
     const { open, requests, remove, windows } = await directWindows("ready");
+    fixture.delivery.clear();
     open("first", "team", "one", "user-a");
     fixture.confirmAnswer = 0;
     expect(await remove()).toBe(false);
@@ -972,7 +976,7 @@ describe("clear-site IPC jar targeting", () => {
 
     await expect(
       invokeHandler("browserViewForgetLogins", undefined),
-    ).rejects.toThrow("Could not send");
+    ).resolves.toBe(true);
 
     // The ephemeral jar is not `persist:`, but it outlives the toggle for the
     // whole process run: without this the user clicks "Forget all browser
@@ -1060,12 +1064,13 @@ describe("clear-site IPC jar targeting", () => {
     );
   });
 
-  it("forgets from the one shared jar when saving is on", async () => {
+  it("completes Remove all on the shared jar when signed out with saving on", async () => {
     await expect(
       invokeHandler("browserViewForgetLogins", undefined),
-    ).rejects.toThrow("Could not send");
+    ).resolves.toBe(true);
 
     expect(fixture.jarClears).toEqual([fixture.durablePartition]);
+    expect(fixture.hostFrames).toEqual([]);
     expect(fixture.forgetAllResets).toBe(1);
   });
 
