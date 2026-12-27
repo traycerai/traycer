@@ -30,14 +30,15 @@ import { effectiveChatAccessVerdict } from "@/stores/chats/chat-session-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
 
 /**
  * The bot or thread that answers for the worker `chatId` on `workerHostId`:
  * the nearest chat above it that is not a worker, while the person can write in
  * it. `null` for a chat that is no worker, and where that chat could not show
  * the person what the worker asks: it is archived, moving, a teammate's or
- * read-only, its computer is out of reach, or it lists a chat of the same id on
- * another computer.
+ * read-only, its task is moving, its computer is out of reach, or it lists a
+ * chat of the same id on another computer.
  */
 export function answeringChat(
   taskId: string,
@@ -49,6 +50,8 @@ export function answeringChat(
   const ownerId = workerOwnerForTask(taskId, chatId);
   const sessionHostId = getEpicSessionHandleHostId(handle);
   if (ownerId === chatId || sessionHostId === null) return null;
+  // A moving task closes every chat's input, and the requests above it.
+  if (useTaskMoveDialogStore.getState().frozenTasks.has(taskId)) return null;
   const state = handle.store.getState();
   const owner = chatRow(state.chats.byId, ownerId);
   if (owner === null || owner.archivedAt !== null || owner.pendingMove) {
@@ -175,6 +178,7 @@ export function useAnsweringChat(
       const stops = [
         subscribeTask(listener),
         useEpicCanvasStore.subscribe(listener),
+        useTaskMoveDialogStore.subscribe(listener),
       ];
       if (ownerHostId !== null) {
         stops.push(

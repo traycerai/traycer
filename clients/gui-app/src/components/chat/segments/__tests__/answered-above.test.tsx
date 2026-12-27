@@ -61,6 +61,7 @@ import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { __resetHostNotificationsStoreForTests } from "@/stores/notifications/host-notifications-store";
+import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
 
 const BOT = chatProjection("bot", { title: "Lead", chatKind: "bot" });
 const THREAD = chatProjection("thread", {
@@ -130,6 +131,7 @@ afterEach(() => {
   coolAllEpics();
   __resetHostNotificationsStoreForTests();
   useSelectionAuthorityStore.getState().reset();
+  useTaskMoveDialogStore.getState().setFrozenTask(EPIC, null);
 });
 
 describe("AnsweredAbove", () => {
@@ -293,6 +295,24 @@ describe("AnsweredAbove", () => {
     });
     expect(approve()).not.toBeNull();
     expect(line()).toBeNull();
+  });
+
+  it("gives the card back while the task moves, which closes the bot's chat", () => {
+    warm([BOT, worker("w", "bot")]);
+    seedRows([approvalRow("w")]);
+    renderCardIn("w", true);
+    const { setFrozenTask } = useTaskMoveDialogStore.getState();
+
+    act(() => {
+      setFrozenTask(EPIC, { moveId: "move", toName: "Team", line: "Moving" });
+    });
+    expect(approve()).not.toBeNull();
+    expect(line()).toBeNull();
+
+    act(() => {
+      setFrozenTask(EPIC, null);
+    });
+    expect(line()).not.toBeNull();
   });
 
   it("keeps under the line what nobody answers", () => {
