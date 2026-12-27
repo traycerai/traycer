@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { barFaults, readTimeAndLive } from "./support/comm-graph-bar.ts";
 import { boxOf, centreOf, fixture } from "./support/fixtures.ts";
 
 /** One playback step at the speed the bar starts at. */
@@ -445,5 +446,197 @@ test.describe("communication graph transport bar over part of a log", () => {
     await feed(page, "Newer page lands");
 
     await expect(asked(page)).toHaveText("message 30");
+  });
+});
+
+/** Two frames, between which resize observers have run. */
+const frames = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<void>((done) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => done()));
+      }),
+  );
+
+/** Holds back the fonts the page asks for from here on, until called. */
+async function holdFonts(page: Page): Promise<() => void> {
+  let release = (): void => undefined;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/*", async (route) => {
+    if (route.request().resourceType() === "font") await held;
+    await route.continue();
+  });
+  return release;
+}
+
+interface BeforeFont {
+  readonly query: string;
+  /** The font the bar is drawn in until the interface's own is in. */
+  readonly fallback: string;
+}
+
+/** The bar in its fallback font, the interface's own still on its way. */
+async function openBeforeFont(
+  page: Page,
+  { fallback, query }: BeforeFont,
+): Promise<() => Promise<void>> {
+  const release = await holdFonts(page);
+  await page.goto(`${fixture("comm-graph-bar-held")}${query}`, {
+    waitUntil: "domcontentloaded",
+  });
+  await expect(track(page)).toBeVisible();
+  await page.evaluate((family) => {
+    document.documentElement.style.setProperty(
+      "--traycer-font-ui",
+      `"Figtree Variable", ${family}, sans-serif`,
+    );
+  }, fallback);
+  await frames(page);
+  return async () => {
+    release();
+    await page.evaluate(() => document.fonts.ready);
+    await frames(page);
+  };
+}
+
+/** How wide the bar draws a text of its own. */
+const textWidth = (page: Page): Promise<number> =>
+  page
+    .getByTestId("comm-graph-transport-cursor-time-reserve")
+    .evaluate((time) => {
+      const range = document.createRange();
+      range.selectNodeContents(time);
+      return range.getBoundingClientRect().width;
+    });
+
+/** The boxes of the track and of the two controls that stand beside it. */
+async function boxesBesideTrack(page: Page) {
+  return Promise.all(
+    ["track", "speed", "follow-live"].map((part) =>
+      boxOf(page.getByTestId(`comm-graph-transport-${part}`)),
+    ),
+  );
+}
+
+/**
+ * A press at `point` in the fallback font, the interface's let in with the
+ * button down: the track, its marks and the controls beside it stay, their
+ * texts are whole, and what was asked stays too.
+ */
+async function expectHeldThroughFont(
+  page: Page,
+  before: BeforeFont,
+  point: { readonly x: number; readonly y: number },
+  loaded: {
+    readonly x: number;
+    readonly y: number;
+    readonly width: number;
+    readonly height: number;
+  },
+): Promise<void> {
+  const letFontIn = await openBeforeFont(page, before);
+  await page.mouse.move(point.x, point.y);
+  await page.mouse.down();
+  await expect(asked(page)).not.toHaveText("live");
+  const pressed = await asked(page).innerText();
+  const marksAtPress = await markPlaces(page);
+  const boxesAtPress = await boxesBesideTrack(page);
+  const textAtPress = await textWidth(page);
+
+  await letFontIn();
+
+  expect(await textWidth(page)).not.toBe(textAtPress);
+  expect(await markPlaces(page)).toEqual(marksAtPress);
+  expect(await boxesBesideTrack(page)).toEqual(boxesAtPress);
+  expect(barFaults(await readTimeAndLive(page))).toEqual([]);
+  await page.mouse.move(point.x, point.y + 1);
+  await expect(asked(page)).toHaveText(pressed);
+
+  await page.mouse.up();
+
+  await expect(asked(page)).toHaveText(pressed);
+  await expect.poll(() => boxOf(track(page))).toEqual(loaded);
+}
+
+test.describe("a font that arrives while the track is held", () => {
+  test.use({ viewport: { width: 1000, height: 600 } });
+
+  // Wider than the interface's font on a Mac, and narrower.
+  for (const family of ["system-ui", "Arial"]) {
+    test(`leaves the track and the message under the pointer until the release, after ${family}`, async ({
+      page,
+    }) => {
+      const before = { query: "", fallback: family };
+      const letFontIn = await openBeforeFont(page, before);
+      const fallback = await markPlaces(page);
+      const y = (await centreOf(track(page))).y;
+      await letFontIn();
+      const loaded = await markPlaces(page);
+      // The mark the font moves furthest, and a point between its two places.
+      const moved = fallback
+        .map((mark, index) => ({
+          by: Math.abs(mark.left - loaded[index].left),
+          x: (mark.left + loaded[index].left) / 2,
+        }))
+        .slice(1, -1)
+        .sort((a, b) => b.by - a.by)[0];
+      expect(moved.by, "how far the font moves a mark").toBeGreaterThan(1);
+      const point = { x: moved.x, y };
+      await page.mouse.click(point.x, point.y);
+      await expect(asked(page)).not.toHaveText("live");
+      const inLoaded = await asked(page).innerText();
+      const loadedTrack = await boxOf(track(page));
+      const letFontInAgain = await openBeforeFont(page, before);
+      await page.mouse.click(point.x, point.y);
+      // The same x means another message in each of the two layouts.
+      await expect(asked(page)).not.toHaveText("live");
+      await expect(asked(page)).not.toHaveText(inLoaded);
+      await letFontInAgain();
+
+      await expectHeldThroughFont(page, before, point, loadedTrack);
+    });
+  }
+
+  test("keeps the track of a narrow bar, whose rows the font would change, until the release", async ({
+    page,
+  }) => {
+    const heightsFrom180 = () =>
+      bar(page).evaluate(async (element) => {
+        const heights: number[] = [];
+        for (let width = 180; width <= 210; width += 1) {
+          element.parentElement?.style.setProperty("width", `${width}px`);
+          await new Promise((done) =>
+            requestAnimationFrame(() => requestAnimationFrame(done)),
+          );
+          heights.push(element.getBoundingClientRect().height);
+        }
+        return heights;
+      });
+    const letFontIn = await openBeforeFont(page, {
+      query: "?font=16",
+      fallback: "system-ui",
+    });
+    const fallback = await heightsFrom180();
+    await letFontIn();
+    const loaded = await heightsFrom180();
+    // A width at which the two fonts give the bar different rows.
+    const at = fallback.findIndex((height, index) => height !== loaded[index]);
+    expect(at, "a width whose rows the font changes").toBeGreaterThanOrEqual(0);
+    const query = `?font=16&width=${String(180 + at)}`;
+    const before = { query, fallback: "system-ui" };
+    await openBar(page, query);
+    const loadedTrack = await boxOf(track(page));
+    const letFontInAgain = await openBeforeFont(page, before);
+    const fallbackTrack = await boxOf(track(page));
+    expect(fallbackTrack).not.toEqual(loadedTrack);
+    await letFontInAgain();
+    const point = {
+      x: fallbackTrack.x + fallbackTrack.width * 0.6,
+      y: fallbackTrack.y + fallbackTrack.height / 2,
+    };
+
+    await expectHeldThroughFont(page, before, point, loadedTrack);
   });
 });

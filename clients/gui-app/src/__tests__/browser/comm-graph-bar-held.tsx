@@ -17,9 +17,9 @@ import "@/index.css";
 /**
  * THE TRANSPORT BAR OVER PART OF A LOG, in real Chrome: the real
  * `CommGraphTransportBar` over a held feed of the messages `from` to `to` of a
- * numbered log, drawn at the store's cursor. The buttons change the feed as
- * pages and messages do. `?width=` sets the width of the bar in pixels, and
- * `?font=` the interface font size.
+ * numbered log, drawn at the store's cursor and docked at the bottom, as in its
+ * tile. The buttons change the feed as pages and messages do. `?width=` sets the
+ * width of the bar in pixels, and `?font=` the interface font size.
  */
 
 const EPIC = "comm-graph-bar-held-epic";
@@ -91,7 +91,7 @@ export function CommGraphBarHeldFixture(props: {
         </button>
         <output aria-label="Asked for">{asked()}</output>
       </div>
-      <div style={{ width: props.width }}>
+      <div className="fixed bottom-2 left-0" style={{ width: props.width }}>
         <TileBar held={feed} />
       </div>
     </TooltipProvider>
