@@ -995,7 +995,11 @@ export function closeForGood(code: "CHAT_OPEN_FAILED" | "FORBIDDEN"): void {
 
 export function closeStreamForGood(
   stream: ChatStream,
-  code: "CHAT_OPEN_FAILED" | "FORBIDDEN" | "EPIC_ACCESS_DENIED",
+  code:
+    | "CHAT_OPEN_FAILED"
+    | "FORBIDDEN"
+    | "EPIC_ACCESS_DENIED"
+    | "TEAM_MEMBER_REMOVED",
 ): void {
   act(() => {
     stream.callbacks.onConnectionStatus(

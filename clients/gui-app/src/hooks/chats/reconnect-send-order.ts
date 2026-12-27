@@ -50,9 +50,12 @@ export function holdLiveSend(
   const browser: { readonly locks?: LockManager } = navigator;
   if (!browser.locks) return;
   const name = orderName(key);
+  // A read retry can clear a terminal refusal while another send still
+  // holds the lock. Observe now, but invalidate only on our own turn.
+  const decision = settled();
   void browser.locks
     .request(name, async () => {
-      if ((await settled()) === "return") window.localStorage.removeItem(name);
+      if ((await decision) === "return") window.localStorage.removeItem(name);
     })
     .catch(() => {
       // The session's own pending actions still order sends in this window.

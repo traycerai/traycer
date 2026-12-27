@@ -7,20 +7,11 @@ import {
   within,
   fireEvent,
 } from "@testing-library/react";
-import { expect, it, onTestFinished } from "vitest";
-import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
-import { PICKED_SETTINGS } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
-import {
-  installFakeWebLocks,
-  nextFakeWebLocksClient,
-} from "@/lib/persist/test-support/fake-web-locks";
-import {
-  createLegacyChatSessionHarness,
-  emitLegacySnapshot,
-} from "@/stores/chats/__tests__/chat-session-test-support";
+import { expect, it } from "vitest";
 import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
 import {
   asSnapshotMessage,
+  otherWindow,
   expectTypedOrder,
   rowFor,
   installDeliveryFixture,
@@ -34,7 +25,6 @@ import {
   answerHydrate,
   hydrates,
   clickSend,
-  closeStreamForGood,
   mountOnItsHost,
   openStream,
   putInComposer,
@@ -42,88 +32,10 @@ import {
   snapshotMessages,
   streams,
   textInContent,
-  textOnlyDraftOf,
 } from "./chat-tile-evicted-send-support";
-import {
-  HOST_ID,
-  SAVED_CREATOR_USER_ID,
-  TEAM_ENVIRONMENT_OWNER_ID,
-} from "./chat-tile-evicted-send-mock-state";
+import { TEAM_ENVIRONMENT_OWNER_ID } from "./chat-tile-evicted-send-mock-state";
 
 installDeliveryFixture();
-const identity = {
-  ...CHAT_ADDRESS,
-  hostId: HOST_ID,
-  snapshotHostId: HOST_ID,
-  userId: SAVED_CREATOR_USER_ID,
-};
-
-function otherWindow() {
-  const locks = installFakeWebLocks();
-  const other = createLegacyChatSessionHarness(identity);
-  onTestFinished(() => {
-    other.handle.dispose();
-    locks.releaseAll();
-    locks.restore();
-  });
-  const open = () =>
-    emitLegacySnapshot(other.callbacks(), identity, {
-      pendingFallback: undefined,
-      pendingReturn: undefined,
-    });
-  open();
-  const content = textOnlyDraftOf(FIRST_TEXT);
-  other.handle.store.getState().sendMessage({
-    content: sendable(content),
-    settings: PICKED_SETTINGS,
-    sender: { type: "user", userId: identity.userId },
-    attachments: [],
-    deliveryPolicy: "auto",
-    restore: { content, browserAnnotations: [] },
-  });
-  other.callbacks().onConnectionStatus("reconnecting", null, null, null);
-  nextFakeWebLocksClient();
-  return { other, open };
-}
-
-it.each(["present", "missing"] as const)(
-  "returns the waiting draft after the other window loses access with the live send %s from our snapshot",
-  async (evidence) => {
-    const { other } = otherWindow();
-    const source = { callbacks: other.callbacks(), sent: other.sent };
-    const first = sendFramesOf(source)[0];
-    await mountOnItsHost(
-      ADMITTED_SAVED_CREATOR_ACCESS,
-      TEAM_CREATOR_CHAT_SOURCE,
-    );
-    const stream = streams[0];
-    act(() =>
-      stream.callbacks.onConnectionStatus("reconnecting", null, null, null),
-    );
-    putInComposer(SECOND_TEXT);
-    fireEvent.keyDown(screen.getByTestId("composer-editor"), { key: "Enter" });
-    await screen.findByText("Sends when reconnected");
-    if (evidence === "present") snapshotMessages.push(asSnapshotMessage(first));
-    openStream(
-      stream,
-      ADMITTED_SAVED_CREATOR_ACCESS,
-      undefined,
-      TEAM_ENVIRONMENT_OWNER_ID,
-    );
-    await screen.findByText("Sends after the message above.");
-    expect(sendFramesOf(stream)).toEqual([]);
-    closeStreamForGood(source, "EPIC_ACCESS_DENIED");
-    await waitFor(() =>
-      expect(screen.getByTestId("composer-editor").textContent).toContain(
-        SECOND_TEXT,
-      ),
-    );
-    expect(screen.queryByText("Sends after the message above.")).toBeNull();
-    expect(sendFramesOf(stream)).toEqual([]);
-    expect(sendFramesOf(source)).toEqual([first]);
-  },
-);
-
 it.each(
   ([1, 2] as const).flatMap((windows) =>
     (["snapshot", "Send again", "Edit", "Remove"] as const).map((decision) => ({
@@ -134,7 +46,7 @@ it.each(
 )(
   "holds a later send in $windows window(s) until $decision settles the earlier one",
   async ({ windows, decision }) => {
-    const sibling = windows === 2 ? otherWindow() : null;
+    const sibling = windows === 2 ? otherWindow("offline", null) : null;
     await mountOnItsHost(
       ADMITTED_SAVED_CREATOR_ACCESS,
       TEAM_CREATOR_CHAT_SOURCE,
@@ -244,7 +156,7 @@ it.each([
   "holds Enter behind an earlier unresolved message (%s)",
   async (mode) => {
     if (mode === "fresh tile") {
-      const sibling = otherWindow();
+      const sibling = otherWindow("offline", null);
       sibling.open();
       sibling.other.handle.dispose();
       await useUnsentMessageStore.persist.rehydrate();
