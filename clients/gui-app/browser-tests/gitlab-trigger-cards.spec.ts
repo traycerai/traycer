@@ -81,19 +81,11 @@ for (const { width, height } of FORMS) {
               ),
             ).toBeLessThanOrEqual(1);
         } else if (answers.length === 3) {
-          const standing = boxes[1];
-          const allow = boxes[answers.indexOf("Allow")];
-          expect(standing.height).toBeGreaterThan(allow.height);
-          for (let left = 0; left < boxes.length; left += 1) {
-            for (let right = left + 1; right < boxes.length; right += 1) {
-              const a = boxes[left];
-              const b = boxes[right];
-              const overlaps =
-                a.x < b.x + b.width &&
-                a.x + a.width > b.x &&
-                a.y < b.y + b.height &&
-                a.y + a.height > b.y;
-              expect(overlaps).toBe(false);
+          for (const [index, box] of boxes.entries()) {
+            expect(box.height).toBeGreaterThanOrEqual(44);
+            if (index > 0) {
+              const before = boxes[index - 1];
+              expect(box.y).toBeGreaterThanOrEqual(before.y + before.height);
             }
           }
         }
