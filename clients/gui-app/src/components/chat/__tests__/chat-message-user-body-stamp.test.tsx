@@ -29,8 +29,12 @@ import {
   Conversation,
   Stamped,
 } from "@/components/chat/__tests__/chat-message-user-body-fixture-components";
-import { courierClockLabel } from "@/components/courier/courier-time-label";
-import { courierWidestClockLabel } from "@/components/courier/courier-time-label";
+import {
+  courierBubbleTimeLabel,
+  courierClockLabel,
+  courierDayLabel,
+  courierWidestClockLabel,
+} from "@/components/courier/courier-time-label";
 import type { CourierThreadMarks } from "@/components/courier/courier-thread-marks";
 import { type ReactNode } from "react";
 
@@ -115,11 +119,10 @@ describe("its time in the bubble", () => {
     const { rerender } = render(
       <Stamped bubbles hidden={false} message={sending} />,
     );
+    const expectedLabel = courierBubbleTimeLabel(SENT_AT, Date.now());
     const stamp = screen.getByTestId("courier-bubble-stamp");
-    expect(stamp.querySelector("time")?.textContent).toBe(
-      courierClockLabel(SENT_AT),
-    );
-    expect(stamp.textContent).toBe(courierClockLabel(SENT_AT));
+    expect(stamp.querySelector("time")?.textContent).toBe(expectedLabel);
+    expect(stamp.textContent).toBe(expectedLabel);
 
     rerender(
       <Stamped
@@ -146,10 +149,8 @@ describe("its time in the bubble", () => {
     );
     expect(screen.getByTestId("courier-bubble-stamp")).toBe(stamp);
     expect(screen.queryByTestId("courier-waiting")).toBeNull();
-    expect(stamp.querySelector("time")?.textContent).toBe(
-      courierClockLabel(SENT_AT),
-    );
-    expect(stamp.textContent).toBe(courierClockLabel(SENT_AT));
+    expect(stamp.querySelector("time")?.textContent).toBe(expectedLabel);
+    expect(stamp.textContent).toBe(expectedLabel);
   });
 
   it("keeps the room for its corner the same for a status and for any clock", () => {
@@ -186,7 +187,8 @@ describe("its time in the bubble", () => {
       marksAt(new Date(2026, 5, 10, 12, 0).getTime()),
     );
 
-    expect(sending).toBe(JSON.stringify(courierWidestClockLabel()));
+    const expectedRoom = `${courierDayLabel(SENT_AT, Date.now())} at ${courierWidestClockLabel()}`;
+    expect(sending).toBe(JSON.stringify(expectedRoom));
     expect(waiting).toBe(sending);
     expect(beforeNoon).toBe(sending);
     expect(atNoon).toBe(sending);
@@ -244,7 +246,8 @@ describe("its time in the bubble", () => {
     const waiting = roomOf({ ...text, statusLabel: "Sent" });
     const taken = roomOf(text);
 
-    expect(taken.label).toBe(JSON.stringify(courierWidestClockLabel()));
+    const expectedRoom = `${courierDayLabel(SENT_AT, Date.now())} at ${courierWidestClockLabel()}`;
+    expect(taken.label).toBe(JSON.stringify(expectedRoom));
     expect(sending).toEqual(taken);
     expect(waiting).toEqual(taken);
     expect(waiting.label).not.toContain("waiting for");
@@ -278,7 +281,7 @@ describe("its time in the bubble", () => {
     );
     expect(screen.getByTestId("courier-bubble-stamp")).toBe(stamp);
     expect(screen.queryByTestId("courier-waiting")).toBeNull();
-    expect(stamp.textContent).toBe(courierClockLabel(SENT_AT));
+    expect(stamp.textContent).toBe(courierBubbleTimeLabel(SENT_AT, Date.now()));
     expect(
       view.container.querySelector("[data-courier-stamp-body].opacity-55"),
     ).not.toBeNull();
@@ -399,14 +402,13 @@ describe("a message on its way: its time, a thin bar, and the waiting bar while 
         expect(stamp.textContent).toBe("");
         expect(bubble?.textContent).toBe(TEXT);
       } else {
+        const expectedLabel = courierBubbleTimeLabel(SENT_AT, Date.now());
         expect(screen.queryByTestId("courier-waiting")).toBeNull();
-        expect(stamp.textContent).toBe(courierClockLabel(SENT_AT));
+        expect(stamp.textContent).toBe(expectedLabel);
         expect(stamp.querySelector("time")?.getAttribute("datetime")).toBe(
           new Date(SENT_AT).toISOString(),
         );
-        expect(bubble?.textContent).toBe(
-          `${TEXT}${courierClockLabel(SENT_AT)}`,
-        );
+        expect(bubble?.textContent).toBe(`${TEXT}${expectedLabel}`);
       }
     },
   );
@@ -436,9 +438,10 @@ describe("a message on its way: its time, a thin bar, and the waiting bar while 
     const view = render(row(STATES[0].message, null, {}));
     const stamp = screen.getByTestId("courier-bubble-stamp");
     const bar = sendingBar();
+    const expectedLabel = courierBubbleTimeLabel(SENT_AT, Date.now());
     expect(bar).not.toBeNull();
     expect(screen.queryByTestId("courier-waiting")).toBeNull();
-    expect(stamp.textContent).toBe(courierClockLabel(SENT_AT));
+    expect(stamp.textContent).toBe(expectedLabel);
 
     view.rerender(row(STATES[2].message, null, {}));
     expect(screen.getByTestId("courier-bubble-stamp")).toBe(stamp);
@@ -450,7 +453,7 @@ describe("a message on its way: its time, a thin bar, and the waiting bar while 
     view.rerender(row(STATES[3].message, null, {}));
     expect(screen.getByTestId("courier-bubble-stamp")).toBe(stamp);
     expect(screen.queryByTestId("courier-waiting")).toBeNull();
-    expect(stamp.textContent).toBe(courierClockLabel(SENT_AT));
+    expect(stamp.textContent).toBe(expectedLabel);
     expect(sendingBar()).toBeNull();
   });
 

@@ -327,17 +327,24 @@ for (const { name, use } of VIEWPORTS) {
       const at = (hours: number, minutes: number): Promise<void> =>
         page.evaluate(
           ([h, m]) => {
-            window.__bubbleTime?.setLastAt(new Date().setHours(h, m, 0, 0));
+            const yesterday = new Date();
+            yesterday.setDate(yesterday.getDate() - 1);
+            yesterday.setHours(h, m, 0, 0);
+            window.__bubbleTime?.setLastAt(yesterday.getTime());
           },
           [hours, minutes],
         );
 
       await at(9, 59);
-      await expect(personBubble(page).locator("time")).toHaveText("9:59 AM");
+      await expect(personBubble(page).locator("time")).toHaveText(
+        "Yesterday at 9:59 AM",
+      );
       await drawFrames(page, 6);
       const before = await personBubble(page).evaluate(measureOwnLine);
       await at(10, 0);
-      await expect(personBubble(page).locator("time")).toHaveText("10:00 AM");
+      await expect(personBubble(page).locator("time")).toHaveText(
+        "Yesterday at 10:00 AM",
+      );
       await drawFrames(page, 6);
       const after = await personBubble(page).evaluate(measureOwnLine);
 
