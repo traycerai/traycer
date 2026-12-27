@@ -1024,8 +1024,6 @@ describe("RunnerIpcBridge eager remote-partition flush (quit, sleep/lock, forget
       sandboxSession.framesOfKind("forgetRemotePartitionCookies"),
     ).toHaveLength(1);
 
-    // forgetLogins goes to each jar-authorized connection, and a personal
-    // sandbox that has accepted this desktop is one.
     expect(localSession.framesOfKind("forgetLogins")).toHaveLength(1);
     expect(remoteSession.framesOfKind("forgetLogins")).toHaveLength(1);
     expect(sandboxSession.framesOfKind("forgetLogins")).toHaveLength(1);
@@ -1040,6 +1038,7 @@ describe("RunnerIpcBridge eager remote-partition flush (quit, sleep/lock, forget
     expect(
       await invoke(RunnerHostInvoke.browserViewForgetLogins, undefined),
     ).toBe(true);
+    expect(sandboxSession.framesOfKind("forgetLogins")).toHaveLength(1);
     const told = digestOf(
       sandboxSession.framesOfKind("primaryProfileForgetLedger").at(-1),
     );

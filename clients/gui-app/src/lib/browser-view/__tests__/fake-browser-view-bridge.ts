@@ -191,6 +191,14 @@ export class FakeBrowserViewBridge implements BrowserViewBridge {
     this.nextSetSaveLoginsResult = result;
   }
 
+  registerDirectLoginRemoval(
+    _userId: string,
+    _hostId: string,
+    _send: () => boolean,
+  ) {
+    return { dispose: () => undefined };
+  }
+
   forgetLogins(): Promise<boolean> {
     return Promise.resolve(true);
   }

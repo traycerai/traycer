@@ -456,6 +456,7 @@ describe("openBrowserSessionsSession for another machine main turns away", () =>
   it("opens its own stream, asks main again, and hands over only once main is live", () => {
     const bridge = new FakeBrowserViewBridge({});
     const fake = fakeHostStreamClient();
+    const directRemovals: (() => boolean)[] = [];
     let ownTransportClosed = false;
     const { statuses, callbacks, placesFreed } = recordingCallbacks();
     const session = openBrowserSessionsSession({
@@ -464,6 +465,10 @@ describe("openBrowserSessionsSession for another machine main turns away", () =>
       browserView: bridge,
       isOwnHost: false,
       openTransport: () => ({
+        registerLoginRemoval: (send) => {
+          directRemovals.push(send);
+          return { dispose: () => undefined };
+        },
         wsStreamClient: fake.client,
         close: () => {
           ownTransportClosed = true;
@@ -510,6 +515,8 @@ describe("openBrowserSessionsSession for another machine main turns away", () =>
 
     emitMain("live", null);
     expect(ownTransportClosed).toBe(true);
+    expect(directRemovals).toHaveLength(1);
+    expect(directRemovals[0]()).toBe(false);
     expect(statuses.map((status) => status.lifecycle)).toEqual([
       "live",
       "connecting",

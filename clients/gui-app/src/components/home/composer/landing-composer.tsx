@@ -3129,6 +3129,7 @@ function ComputerLandingComposer(
       >
         <SurfaceActivityProvider active={!startPage.waiting}>
           <ComposerBody
+            draftId={draftId}
             pickerStore={pickerStore}
             editorRef={editorRef}
             toolbarStore={toolbarStore}

@@ -6,6 +6,7 @@
  * `reingestPendingImages` (mount-time restart for any surviving `b64content`
  * node - the upgrade path for every large draft already out there).
  */
+import type { ImageJob } from "@/lib/composer/composer-image-jobs";
 import { renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Mock } from "vitest";
@@ -170,10 +171,8 @@ function fakeEditor(initial: JsonContent): {
 }
 
 /** Runs the job immediately, with a signal that never aborts. */
-function immediateRunPendingImageJob(
-  job: (signal: AbortSignal) => Promise<void>,
-): void {
-  void job(new AbortController().signal);
+function immediateRunPendingImageJob(job: ImageJob): void {
+  void job(new AbortController().signal, (insert) => insert());
 }
 
 /** The budget's real reservation, which the module's mock wraps: a fixture without it fails the case instead of refusing. */
@@ -646,13 +645,13 @@ describe("a failed ingest removes the node and toasts, keeping no inline bytes",
  * whose controller never aborts.
  */
 function controllableRunPendingImageJob(): {
-  readonly run: (job: (signal: AbortSignal) => Promise<void>) => void;
+  readonly run: (job: ImageJob) => void;
   readonly abort: () => void;
 } {
   const controller = new AbortController();
   return {
-    run: (job: (signal: AbortSignal) => Promise<void>) => {
-      void job(controller.signal);
+    run: (job: ImageJob) => {
+      void job(controller.signal, (insert) => insert());
     },
     abort: () => {
       controller.abort();
@@ -840,9 +839,11 @@ describe("noteContentImages: edge-triggered, safe to call on every change", () =
    * passes before the first job would have started either way.
    */
   function countingRunPendingImageJob(counter: JobCounter) {
-    return (job: (signal: AbortSignal) => Promise<void>): void => {
+    return (job: ImageJob): void => {
       counter.count += 1;
-      counter.settled.push(job(new AbortController().signal));
+      counter.settled.push(
+        job(new AbortController().signal, (insert) => insert()),
+      );
     };
   }
 
@@ -1273,7 +1274,7 @@ describe("the budget's admission while the image roots cannot be read", () => {
       useComposerPendingImageIngest({
         editorRef: { current: editor.handle },
         runPendingImageJob: (job) => {
-          jobs.push(job(new AbortController().signal));
+          jobs.push(job(new AbortController().signal, (insert) => insert()));
         },
         draftId: null,
       }),
