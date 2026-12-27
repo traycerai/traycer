@@ -20,6 +20,7 @@ import {
   completeChatLiveMoveRequest,
   failChatLiveMove,
   isChatLiveMoveSuperseded,
+  recordNumberedChatStay,
 } from "@/lib/chats/chat-live-move-state";
 import {
   patchCachedCloudChatOwnerHost,
@@ -271,7 +272,7 @@ export function useChatMove(args: {
         if (isChatLiveMoveSuperseded(epicId, chatId, variables.operationId)) {
           return;
         }
-        if (answer.kind === "refused") {
+        if (answer.kind === "refused" && answer.reason !== "already-moved") {
           if (answer.reason === "other-environment") {
             refuse("not-taken", variables.operationId);
             return;
@@ -281,17 +282,22 @@ export function useChatMove(args: {
             return;
           }
           clearChatLiveMoveForOperation(epicId, chatId, variables.operationId);
-          if (answer.reason === "never-published") {
-            toast(`This ${noun} has nothing saved to continue from.`);
-            dialogRef.current?.close();
-            return;
-          }
+          toast(`This ${noun} has nothing saved to continue from.`);
+          dialogRef.current?.close();
+          return;
         }
         dialogRef.current?.close();
         // Accepted, ready, or already moved by another press: open the
         // chat where it now belongs.
-        const ownerHostId = answer.ownerHostId;
-        if (ownerHostId === null) {
+        const { ownerHostId, ownerUserId, ownerEpoch } = answer;
+        if (
+          !recordNumberedChatStay(epicId, chatId, {
+            ownerHostId,
+            ownerUserId,
+            ownerEpoch,
+            landed: answer.kind !== "accepted",
+          })
+        ) {
           clearChatLiveMoveForOperation(epicId, chatId, variables.operationId);
           return;
         }
@@ -319,7 +325,7 @@ export function useChatMove(args: {
             chatId,
             sourceHostId,
             ownerHostId,
-            ownerUserId: undefined,
+            ownerUserId,
             name,
           })
         ) {
@@ -333,6 +339,7 @@ export function useChatMove(args: {
               type: "chat",
               name,
               hostId: ownerHostId,
+              ownerUserId,
             },
             target: { epicId },
             gesture: "explicit",

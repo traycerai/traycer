@@ -78,6 +78,15 @@ const entries = new Map<string, StoredLiveMoveEntry>();
  * from the fenced source host stays silent even if the cloud list is mid-fetch.
  */
 const settledOwners = new Map<string, string>();
+export interface NumberedChatStay {
+  readonly ownerHostId: string;
+  readonly ownerUserId: string;
+  readonly ownerEpoch: number;
+  readonly landed: boolean;
+}
+
+/** Kept after the move UI and its temporary host hold have cleared. */
+const numberedStays = new Map<string, NumberedChatStay>();
 const listeners = new Set<() => void>();
 
 function keyOf(epicId: string, chatId: string): string {
@@ -359,14 +368,41 @@ export function useChatLiveMoveActiveForHost(chat: ChatServingKey): boolean {
   return useSyncExternalStore(subscribe, read, read);
 }
 
+export function readNumberedChatStay(
+  epicId: string,
+  chatId: string,
+): NumberedChatStay | undefined {
+  return numberedStays.get(keyOf(epicId, chatId));
+}
+
+/** Returns false when the answer has already been overtaken. */
+export function recordNumberedChatStay(
+  epicId: string,
+  chatId: string,
+  stay: NumberedChatStay,
+): boolean {
+  const key = keyOf(epicId, chatId);
+  const previous = numberedStays.get(key);
+  if (previous?.ownerUserId === stay.ownerUserId) {
+    if (previous.ownerEpoch > stay.ownerEpoch) return false;
+    if (previous.ownerEpoch === stay.ownerEpoch && previous.landed) {
+      return previous.ownerHostId === stay.ownerHostId;
+    }
+  }
+  numberedStays.set(key, stay);
+  settledOwners.set(key, stay.ownerHostId);
+  return true;
+}
+
 /** Records a confirmed owner host after a move or redirect settles. */
 export function recordChatMovedOwner(
   epicId: string,
   chatId: string,
   ownerHostId: string,
 ): void {
-  if (ownerHostId.length === 0) return;
-  settledOwners.set(keyOf(epicId, chatId), ownerHostId);
+  const key = keyOf(epicId, chatId);
+  if (ownerHostId.length === 0 || numberedStays.has(key)) return;
+  settledOwners.set(key, ownerHostId);
 }
 
 /**
@@ -394,5 +430,6 @@ export function resetChatLiveMovesForTests(): void {
   }
   entries.clear();
   settledOwners.clear();
+  numberedStays.clear();
   notify();
 }

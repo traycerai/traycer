@@ -31,10 +31,12 @@ import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import {
+  clearChatLiveMove,
   getChatLiveMove,
   resetChatLiveMovesForTests,
 } from "@/lib/chats/chat-live-move-state";
 import { isChatContinuingOnItsHost } from "@/lib/chats/chat-continuing-on-host";
+import { resolveMovedChatOwnerHostId } from "@/lib/chats/chat-tab-ownership";
 import { TASK_UPDATING_MESSAGE } from "@/lib/chats/task-updating-copy";
 import {
   cacheChatSession,
@@ -274,6 +276,36 @@ describe("a move in flight", () => {
     expect(queryClient.getQueryData(listKey)).toMatchObject({
       chats: [{ ownerHostId: TARGET_HOST_ID }],
     });
+  });
+
+  it("does not follow the numbered reply to a superseded press", async () => {
+    const earlier = Promise.withResolvers<ChatContinueHereResponse>();
+    const later = Promise.withResolvers<ChatContinueHereResponse>();
+    const request = vi
+      .fn()
+      .mockImplementationOnce(() => earlier.promise)
+      .mockImplementationOnce(() => later.promise);
+    harness.client = chatMoveClient(request);
+    const view = renderMove();
+
+    act(() => view.result.current.move());
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+    act(() => view.result.current.move());
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+
+    await act(async () => {
+      earlier.resolve({
+        ...accepted,
+        ownerHostId: MOVED_TO_HOST_ID,
+        ownerEpoch: 7,
+      });
+      await earlier.promise;
+    });
+    expect(harness.openTile).not.toHaveBeenCalled();
+
+    later.resolve(accepted);
+    await waitFor(() => expect(harness.openTile).toHaveBeenCalledTimes(1));
+    expect(harness.openTile.mock.calls[0][0].node.hostId).toBe(TARGET_HOST_ID);
   });
 
   it("opens the chat on its new host even when what pressed Move is gone", async () => {
@@ -540,6 +572,42 @@ describe("a move's answer", () => {
     expect(intent).not.toHaveProperty("draft");
     expect(harness.toast).not.toHaveBeenCalled();
   });
+
+  it.each([
+    {
+      kind: "accepted",
+      operationId: OPERATION_ID,
+      ownerHostId: TARGET_HOST_ID,
+      ...MOVED_STAY,
+    },
+    {
+      kind: "refused",
+      reason: "already-moved",
+      ownerHostId: MOVED_TO_HOST_ID,
+      ...MOVED_STAY,
+    },
+  ] satisfies readonly ChatContinueHereResponse[])(
+    "keeps the numbered destination from a $kind reply after the live hold clears",
+    async (answer) => {
+      await pressContinue(answer);
+      act(() => clearChatLiveMove("epic-1", "chat-1"));
+      expect(
+        resolveMovedChatOwnerHostId({
+          epicId: "epic-1",
+          chatId: "chat-1",
+          tileHostId: SOURCE_HOST_ID,
+          tileOwnerUserId: MOVED_STAY.ownerUserId,
+          viewerUserId: VIEWER_ID,
+          witnessOwnerHostId: SOURCE_HOST_ID,
+          chatRecordRefs: undefined,
+          projectedChat: null,
+          cloudChats: undefined,
+          cloudChatsFetching: false,
+          armChats: undefined,
+        }),
+      ).toBe(answer.ownerHostId);
+    },
+  );
 
   it("opens a tab on the owner host the answer names when another press already moved the chat", async () => {
     await pressContinue({
