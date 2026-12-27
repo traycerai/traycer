@@ -474,18 +474,18 @@ describe("MCP server and tool switches", () => {
     await press("github", "Tools");
 
     const sharedSearch = await screen.findByRole("switch", {
-      name: "github search",
+      name: "github Search",
     });
     expect(sharedSearch.getAttribute("aria-checked")).toBe("false");
-    const searchName = screen.getByText("search");
+    const searchName = screen.getByText("Search");
     expect(searchName.tagName).toBe("SPAN");
     expect(searchName.className).toContain("truncate");
     expect(
-      screen.queryByRole("switch", { name: /github .+ search/ }),
+      screen.queryByRole("switch", { name: /github .+ Search/ }),
     ).toBeNull();
-    const ordinaryOpen = screen.getByRole("switch", { name: "github open" });
+    const ordinaryOpen = screen.getByRole("switch", { name: "github Open" });
     expect(ordinaryOpen.getAttribute("aria-checked")).toBe("true");
-    expect(screen.getAllByRole("switch", { name: "github open" })).toHaveLength(
+    expect(screen.getAllByRole("switch", { name: "github Open" })).toHaveLength(
       1,
     );
     expect(screen.getByRole("button", { name: "Enable all" })).toBeTruthy();
@@ -525,14 +525,14 @@ describe("MCP server and tool switches", () => {
 
     await press("github", "Tools");
     const sharedSwitch = await screen.findByRole("switch", {
-      name: "github search",
+      name: "github Search",
     });
     expect(sharedSwitch.getAttribute("aria-checked")).toBe("false");
     expect(
-      screen.getAllByRole("switch", { name: "github search" }),
+      screen.getAllByRole("switch", { name: "github Search" }),
     ).toHaveLength(1);
     expect(
-      screen.queryByRole("switch", { name: /github .+ search/ }),
+      screen.queryByRole("switch", { name: /github .+ Search/ }),
     ).toBeNull();
     expect(
       harness.paramsOf("environment.configuration.items.put"),
@@ -565,6 +565,49 @@ describe("MCP server and tool switches", () => {
     ).toHaveLength(0);
   });
 
+  it("renders sentence-case tool names and preserves raw keys for ambiguous labels", async () => {
+    negotiateMethods(ALL_METHODS);
+    const toolNames = [
+      "delete_monitor_environment",
+      "getURLInfo",
+      "fetch-API-tokens",
+      "doThing",
+      "do-thing",
+      "---",
+    ];
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      githubToolsHandlers(toolNames),
+    );
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
+
+    await press("github", "Tools");
+    await screen.findAllByRole("switch");
+    expect(
+      screen
+        .getAllByRole("switch")
+        .map((toggle) => [
+          toggle.parentElement?.querySelector("span")?.textContent ?? null,
+          toggle.getAttribute("aria-label"),
+        ]),
+    ).toEqual([
+      ["Delete monitor environment", "github Delete monitor environment"],
+      ["Get URL info", "github Get URL info"],
+      ["Fetch API tokens", "github Fetch API tokens"],
+      ["doThing", "github doThing"],
+      ["do-thing", "github do-thing"],
+      ["---", "github ---"],
+    ]);
+
+    await setupConnectorUser().click(
+      screen.getByRole("switch", { name: "github Fetch API tokens" }),
+    );
+    await settled(harness);
+    expect(
+      harness.paramsOf("environment.configuration.items.put")[0],
+    ).toHaveProperty("value.toolToggles.codex.fetch-API-tokens", false);
+  });
+
   it("saves an individual tool switch immediately and updates the count", async () => {
     negotiateMethods(ALL_METHODS);
     const harness = mountSignedInTeamPage(
@@ -574,7 +617,7 @@ describe("MCP server and tool switches", () => {
     render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
 
     await press("github", "Tools");
-    const search = await screen.findByRole("switch", { name: "github search" });
+    const search = await screen.findByRole("switch", { name: "github Search" });
     expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
     expect(screen.getByText("2 of 2")).toBeTruthy();
     await setupConnectorUser().click(search);
@@ -620,7 +663,7 @@ describe("MCP server and tool switches", () => {
     });
 
     await press("github", "Tools");
-    const search = await screen.findByRole("switch", { name: "github search" });
+    const search = await screen.findByRole("switch", { name: "github Search" });
     await setupConnectorUser().click(search);
     expect(document.activeElement).toBe(search);
     await waitFor(() => {
@@ -631,14 +674,14 @@ describe("MCP server and tool switches", () => {
     await setupConnectorUser().click(
       screen.getByRole("button", { name: "Close" }),
     );
-    expect(screen.queryByRole("switch", { name: "github search" })).toBeNull();
+    expect(screen.queryByRole("switch", { name: "github Search" })).toBeNull();
     await press("github", "Tools");
     const reopenedSearch = await screen.findByRole("switch", {
-      name: "github search",
+      name: "github Search",
     });
     expect(reopenedSearch.getAttribute("aria-checked")).toBe("false");
     await setupConnectorUser().click(
-      screen.getByRole("switch", { name: "github open" }),
+      screen.getByRole("switch", { name: "github Open" }),
     );
     await setupConnectorUser().click(reopenedSearch);
     expect(
@@ -689,7 +732,7 @@ describe("MCP server and tool switches", () => {
 
     await press("github", "Tools");
     await setupConnectorUser().click(
-      await screen.findByRole("switch", { name: "github search" }),
+      await screen.findByRole("switch", { name: "github Search" }),
     );
     await waitFor(() => {
       expect(
@@ -701,7 +744,7 @@ describe("MCP server and tool switches", () => {
     render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
     await press("github", "Tools");
     await setupConnectorUser().click(
-      await screen.findByRole("switch", { name: "github open" }),
+      await screen.findByRole("switch", { name: "github Open" }),
     );
     expect(
       harness.paramsOf("environment.configuration.items.put"),
@@ -751,14 +794,14 @@ describe("MCP server and tool switches", () => {
     await press("github", "Tools");
     await press("linear", "Tools");
     await setupConnectorUser().click(
-      await screen.findByRole("switch", { name: "github search" }),
+      await screen.findByRole("switch", { name: "github Search" }),
     );
     expect(
       await screen.findByText("Changed by Teammate a moment ago"),
     ).toBeTruthy();
 
     await setupConnectorUser().click(
-      await screen.findByRole("switch", { name: "linear search" }),
+      await screen.findByRole("switch", { name: "linear Search" }),
     );
     await settled(harness);
 
@@ -781,7 +824,7 @@ describe("MCP server and tool switches", () => {
     render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
 
     await press("github", "Tools");
-    const search = await screen.findByRole("switch", { name: "github search" });
+    const search = await screen.findByRole("switch", { name: "github Search" });
     await setupConnectorUser().click(search);
 
     expect(
@@ -815,7 +858,7 @@ describe("MCP server and tool switches", () => {
 
       await press("github", "Tools");
       await setupConnectorUser().click(
-        await screen.findByRole("switch", { name: "github search" }),
+        await screen.findByRole("switch", { name: "github Search" }),
       );
       await waitFor(() => {
         expect(
@@ -863,7 +906,7 @@ describe("MCP server and tool switches", () => {
     render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
 
     await press("github", "Tools");
-    const search = await screen.findByRole("switch", { name: "github search" });
+    const search = await screen.findByRole("switch", { name: "github Search" });
     await setupConnectorUser().click(search);
     await waitFor(() => {
       expect(
@@ -871,7 +914,7 @@ describe("MCP server and tool switches", () => {
       ).toHaveLength(1);
     });
     await setupConnectorUser().click(
-      screen.getByRole("switch", { name: "github open" }),
+      screen.getByRole("switch", { name: "github Open" }),
     );
     stored = {
       ...stored,
@@ -884,12 +927,12 @@ describe("MCP server and tool switches", () => {
       expect(toast.error).toHaveBeenCalledTimes(1);
       expect(
         screen
-          .getByRole("switch", { name: "github search" })
+          .getByRole("switch", { name: "github Search" })
           .getAttribute("aria-checked"),
       ).toBe("true");
       expect(
         screen
-          .getByRole("switch", { name: "github open" })
+          .getByRole("switch", { name: "github Open" })
           .getAttribute("aria-checked"),
       ).toBe("false");
     });
@@ -929,12 +972,12 @@ describe("MCP server and tool switches", () => {
 
     await press("github", "Tools");
     const search = await screen.findByRole("switch", {
-      name: "github search",
+      name: "github Search",
     });
     expect(search.getAttribute("aria-checked")).toBe("false");
     expect(
       screen
-        .getByRole("switch", { name: "github open" })
+        .getByRole("switch", { name: "github Open" })
         .getAttribute("aria-checked"),
     ).toBe("true");
 
@@ -989,7 +1032,7 @@ describe("MCP server and tool switches", () => {
 
     await press("github", "Tools");
     const search = await screen.findByRole("switch", {
-      name: "github search",
+      name: "github Search",
     });
     expect(search.getAttribute("aria-checked")).toBe("false");
     expect(screen.getByRole("button", { name: "Disable all" })).toHaveProperty(
@@ -1043,16 +1086,16 @@ describe("MCP server and tool switches", () => {
     await press("github", "Tools");
     expect(
       (
-        await screen.findByRole("switch", { name: "github search" })
+        await screen.findByRole("switch", { name: "github Search" })
       ).getAttribute("aria-checked"),
     ).toBe("false");
-    const open = screen.getByRole("switch", { name: "github open" });
+    const open = screen.getByRole("switch", { name: "github Open" });
     expect(open.getAttribute("aria-checked")).toBe("true");
 
     await setupConnectorUser().click(open);
     expect(
       screen
-        .getByRole("switch", { name: "github search" })
+        .getByRole("switch", { name: "github Search" })
         .getAttribute("aria-checked"),
     ).toBe("false");
     await waitFor(() => {
@@ -1097,10 +1140,10 @@ describe("MCP server and tool switches", () => {
     render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
 
     await press("github", "Tools");
-    const search = await screen.findByRole("switch", { name: "github search" });
+    const search = await screen.findByRole("switch", { name: "github Search" });
     expect(search.getAttribute("aria-checked")).toBe("true");
     expect(
-      screen.queryByRole("switch", { name: "github Codex search" }),
+      screen.queryByRole("switch", { name: "github Codex Search" }),
     ).toBeNull();
     expect(screen.queryByText("Claude Code · Not listed")).toBeNull();
     expect(
@@ -1174,7 +1217,7 @@ describe("MCP server and tool switches", () => {
 
       expect(
         await screen.findByRole("switch", {
-          name: "github search",
+          name: "github Search",
         }),
       ).toBeTruthy();
     });

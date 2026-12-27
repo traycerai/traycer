@@ -242,9 +242,9 @@ function ListedTools(
               key={group.name}
               className="flex min-w-0 items-center justify-between gap-2 rounded-md border border-border/60 px-2.5 py-1.5"
             >
-              <McpToolName name={group.name} />
+              <McpToolName name={group.label} />
               <Switch
-                aria-label={`${props.name} ${group.name}`}
+                aria-label={`${props.name} ${group.label}`}
                 checked={toolEnabled(group)}
                 disabled={!canEdit}
                 onCheckedChange={(next) =>
@@ -415,7 +415,19 @@ interface McpToolListing {
   readonly enabled: boolean;
 }
 
+function toolLabel(name: string): string {
+  const words = name
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/([A-Z])([A-Z][a-z])/g, "$1 $2")
+    .split(/[_\s-]+/)
+    .filter(Boolean)
+    .map((word) => (/^[A-Z][A-Z0-9]+$/.test(word) ? word : word.toLowerCase()));
+  const label = words.join(" ");
+  return label ? label.charAt(0).toUpperCase() + label.slice(1) : name;
+}
+
 interface McpToolGroup {
+  readonly label: string;
   readonly name: string;
   readonly listed: readonly McpToolListing[];
 }
@@ -447,7 +459,17 @@ function groupServerTools(
         tools.set(tool.name, listed);
       });
   });
-  return [...tools].map(([name, listed]) => ({ name, listed }));
+  const seen = new Set<string>();
+  const ambiguous = new Set<string>();
+  const groups = [...tools].map(([name, listed]) => {
+    const label = toolLabel(name);
+    if (seen.has(label)) ambiguous.add(label);
+    seen.add(label);
+    return { name, label, listed };
+  });
+  return groups.map((group) =>
+    ambiguous.has(group.label) ? { ...group, label: group.name } : group,
+  );
 }
 
 /** Only the providers listing a changed group at the press receive its value. */

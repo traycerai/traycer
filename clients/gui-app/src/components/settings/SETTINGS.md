@@ -1393,8 +1393,10 @@ go together on the revision it returns, even after Settings closes. Once a bulk
 change saves, **Undo** restores each provider's previous settings, including
 tools with no stored override. The notice goes away on another tool or server
 change, or when the account or environment changes. There is no shared Mixed
-switch. Reading never changes a toggle. Each provider keeps its
-existing cache and discovery polling.
+switch. The list and switch labels show tool names as words, keeping the
+original names when labels would coincide. Reads and writes use the original
+names. Reading never changes a toggle. Each provider keeps its existing cache
+and discovery polling.
 GitHub's row (`github-list-row.tsx`) has a line for each account
 (`github-account-line.tsx`), with **Change repositories**, **Agents** and
 **Disconnect** in its own ⋯. **Add account** lists the accounts the person's

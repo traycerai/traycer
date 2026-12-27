@@ -147,7 +147,7 @@ describe("Undo for bulk MCP tool changes", () => {
       });
 
       await press("github", "Tools");
-      await screen.findByRole("switch", { name: "github open" });
+      await screen.findByRole("switch", { name: "github Open" });
       await settled(harness);
       fireEvent.click(screen.getByRole("button", { name: pressName }));
       await waitFor(() => {
@@ -186,10 +186,10 @@ describe("Undo for bulk MCP tool changes", () => {
         : { outcome: "saved", revision: 4 + count };
     });
     await press("github", "Tools");
-    await screen.findByRole("switch", { name: "github open" });
+    await screen.findByRole("switch", { name: "github Open" });
     await settled(harness);
     fireEvent.click(screen.getByRole("button", { name: "Disable all" }));
-    fireEvent.click(screen.getByRole("switch", { name: "github open" }));
+    fireEvent.click(screen.getByRole("switch", { name: "github Open" }));
     fireEvent.click(screen.getByRole("button", { name: "Enable all" }));
     page.unmount();
     first.resolve({ outcome: "saved", revision: 5 });
@@ -264,7 +264,7 @@ describe("Undo for bulk MCP tool changes", () => {
 
     if (change === "tool press") {
       await setupConnectorUser().click(
-        screen.getByRole("switch", { name: "github search" }),
+        screen.getByRole("switch", { name: "github Search" }),
       );
       await settled(harness);
     } else if (change === "Turn off" || change === "Remove") {
