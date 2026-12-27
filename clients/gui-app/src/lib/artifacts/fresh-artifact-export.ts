@@ -20,7 +20,10 @@ import {
   currentViewerGeneration,
   subscribeViewerGeneration,
 } from "@/stores/auth/viewer-generation";
-import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type {
+  OpenEpicState,
+  OpenEpicStoreHandle,
+} from "@/stores/epics/open-epic/store";
 import { ArtifactExportReadDeferred } from "./index-artifact-export";
 
 interface ExportPeer {
@@ -100,6 +103,38 @@ export async function readArtifactExportWithRetry<T>(
     throw error;
   } finally {
     budget.clear();
+  }
+}
+
+export function hasPendingExportStructureWrites(state: OpenEpicState): boolean {
+  return (
+    Object.keys(state.occupiedWriteFields).some(
+      (key) => key.startsWith("rename:") || key.startsWith("reparent:"),
+    ) ||
+    state.writeCommands.some(
+      ({ state, intent }) =>
+        state === "pending" &&
+        (intent.kind === "rename-artifact" ||
+          intent.kind === "reparent-artifact" ||
+          intent.kind === "delete-artifact"),
+    )
+  );
+}
+
+export async function waitForArtifactExportStructure(
+  { store }: OpenEpicStoreHandle,
+  signal: AbortSignal,
+): Promise<void> {
+  if (!hasPendingExportStructureWrites(store.getState())) return;
+  const ready = Promise.withResolvers<void>();
+  const stop = store.subscribe((state) => {
+    if (!hasPendingExportStructureWrites(state)) ready.resolve();
+  });
+  try {
+    if (!hasPendingExportStructureWrites(store.getState())) return;
+    await untilAborted(ready.promise, signal);
+  } finally {
+    stop();
   }
 }
 

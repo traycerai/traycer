@@ -1,9 +1,5 @@
 import { displayTitle } from "@/lib/display-title";
-import {
-  isMarkdownArtifactKind,
-  MARKDOWN_ARTIFACT_KINDS,
-} from "@/lib/artifacts/node-display";
-import type { ArtifactDescendantCounts } from "@/lib/epic-tree-cascade";
+import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
 import type { ArtifactsSlice, TreeSlice } from "@/stores/epics/open-epic/types";
 
 /** The two projected slices an export walks to lay itself out as the tree. */
@@ -120,32 +116,4 @@ export function arrangeArtifactExport(
     walkChildren(pick.id, pick.id);
   }
   return entries;
-}
-
-/**
- * {@link hasNestedMarkdownArtifacts} from an artifact's descendant counts, as
- * `epic.index.summarizeSubtrees` answers them for a task read through the
- * index lane.
- */
-export function countsNestedMarkdown(
-  descendants: ArtifactDescendantCounts,
-): boolean {
-  return MARKDOWN_ARTIFACT_KINDS.some((kind) => descendants[kind] > 0);
-}
-
-/** Whether a nested export of `id` would carry anything beyond `id` itself. */
-export function hasNestedMarkdownArtifacts(
-  tree: ArtifactExportTree,
-  id: string,
-): boolean {
-  const seen = new Set([id]);
-  const pending = [...artifactChildIds(tree, id)];
-  while (pending.length > 0) {
-    const childId = pending.pop();
-    if (childId === undefined || seen.has(childId)) continue;
-    seen.add(childId);
-    if (isMarkdownArtifactKind(tree.artifacts.byId[childId].kind)) return true;
-    pending.push(...artifactChildIds(tree, childId));
-  }
-  return false;
 }

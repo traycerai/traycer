@@ -50,8 +50,7 @@ function IndexedArtifactRowExport({
     }: EpicExportArtifactsInput) => {
       if (epicId !== session.epicId) return;
       if (artifacts.length !== 1 || artifacts[0].id !== artifactId) return;
-      if (includeNested) indexed.startNested(artifactId, format);
-      else indexed.startSingle(artifactId, format, artifacts[0].title);
+      indexed.startRow(artifactId, format, includeNested);
     },
   });
 }

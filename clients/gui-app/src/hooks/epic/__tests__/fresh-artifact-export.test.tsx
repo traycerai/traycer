@@ -35,6 +35,7 @@ import {
   type ArtifactsSlice,
 } from "@/stores/epics/open-epic/types";
 
+const saveNames = vi.hoisted(() => [] as string[]);
 const saves = vi.hoisted(() => [] as Blob[]);
 const notify = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/runner-error-toast", () => ({ toastFromRunnerError: notify }));
@@ -45,6 +46,7 @@ vi.mock("@/lib/files/save-blob-to-disk", async (original) => ({
   ...(await original<typeof import("@/lib/files/save-blob-to-disk")>()),
   saveBlobToDiskWithAdmission: (blob: Blob, name: string) => {
     saves.push(blob);
+    saveNames.push(name);
     return Promise.resolve({ name, path: null });
   },
 }));
@@ -57,6 +59,7 @@ const dispose: Array<() => void> = [];
 afterEach(() => {
   for (const close of dispose.splice(0).reverse()) close();
   saves.length = 0;
+  saveNames.length = 0;
   notify.mockClear();
   vi.useRealTimers();
 });
@@ -171,11 +174,10 @@ async function exportRig(mode: ListMode, nested: boolean) {
         artifacts: [{ id: ROOT, title: "Old title" }],
         format: "markdown",
         archive: nested,
-        archiveTitle: null,
+        archiveTitle: nested ? "Old folder" : null,
         includeNested: nested,
       });
-    } else if (nested) result.current.paged.startNested(ROOT, "markdown");
-    else result.current.paged.startSingle(ROOT, "markdown", "Plan");
+    } else result.current.paged.startRow(ROOT, "markdown", nested);
   };
   const connection = (open: boolean) => {
     if (mode === "whole")
@@ -184,7 +186,18 @@ async function exportRig(mode: ListMode, nested: boolean) {
       });
     else lane.setIndexConfirmed(open);
   };
-  return { worker, handle, refresh, stream, start, connection };
+  return {
+    worker,
+    handle,
+    refresh,
+    stream,
+    start,
+    connection,
+    isPending: () =>
+      mode === "whole"
+        ? result.current.full.isPending
+        : result.current.paged.isPending,
+  };
 }
 
 async function savedText(archive: boolean): Promise<string> {
@@ -325,5 +338,100 @@ it.each(["whole", "paged"] as const)(
       "Failed to export artifacts",
     );
     expect(saves).toHaveLength(0);
+  },
+);
+
+it.each(["whole", "paged"] as const)(
+  "waits for the syncing %s body before it saves",
+  async (mode) => {
+    const rig = await exportRig(mode, true);
+    rig.stream.serveBodies(() => undefined);
+    act(() => rig.start());
+    await waitFor(() => expect(rig.stream.bodies).toHaveLength(1));
+    const root = rig.stream.bodies[0];
+    const editing = new Y.Doc();
+    dispose.push(() => editing.destroy());
+    act(() => {
+      if (mode === "paged") root.emitSync("syncing");
+      Y.applyUpdate(editing, root.emitDoc("Cached body"));
+      if (mode === "whole") root.emitSync("syncing");
+    });
+    await waitFor(() => expect(root.pongSent).toBe(true));
+    expect(root.closed).toBe(false);
+    expect(saves).toHaveLength(0);
+
+    act(() => {
+      const prior = Y.encodeStateVector(editing);
+      startOfBody(editing, ROOT).insert(0, "Current ");
+      root.emitUpdate(Y.encodeStateAsUpdate(editing, prior));
+      root.emitSync("synced");
+    });
+    await waitFor(() => expect(rig.stream.bodies).toHaveLength(2));
+    rig.stream.bodies[1].emitDoc("Child body");
+    expect(await savedText(true)).toContain("Current Cached body");
+  },
+);
+
+it.each(["whole", "paged"] as const)(
+  "waits for the outcome of a pending move before planning the %s export",
+  async (mode) => {
+    const rig = await exportRig(mode, true);
+    rig.handle.store.setState({
+      writeCommands: [
+        {
+          commandId: "pending-move",
+          state: "pending",
+          intent: {
+            kind: "reparent-artifact",
+            artifactId: CHILD,
+            parentId: null,
+          },
+          delivery: "sending",
+          issuedAtMs: 0,
+          attempts: 1,
+          expectedEntityVersion: null,
+          resolution: null,
+        },
+      ],
+    });
+    rig.stream.serveBodies((body) => body.emitDoc(body.artifactId));
+    act(() => rig.start());
+    await waitFor(() => expect(rig.isPending()).toBe(true));
+    expect(rig.refresh).not.toHaveBeenCalled();
+    expect(rig.stream.plans).toHaveLength(0);
+    expect(rig.stream.bodies).toHaveLength(0);
+
+    act(() => rig.handle.store.setState({ writeCommands: [] }));
+    expect(await savedText(true)).toContain(CHILD);
+  },
+);
+
+it.each(["whole", "paged"] as const)(
+  "waits through a nonterminal unavailable %s body",
+  async (mode) => {
+    const rig = await exportRig(mode, false);
+    rig.stream.serveBodies(() => undefined);
+    act(() => rig.start());
+    await waitFor(() => expect(rig.stream.bodies).toHaveLength(1));
+    const body = rig.stream.bodies[0];
+    act(() => body.emitUnavailable("bodyUnavailable", false));
+    expect(body.closed).toBe(false);
+    expect(notify).not.toHaveBeenCalled();
+    body.emitDoc("Now available");
+    expect(await savedText(false)).toContain("Now available");
+  },
+);
+
+it.each([
+  { mode: "whole", nested: true, expected: /plan.*\.zip$/i },
+  { mode: "paged", nested: false, expected: /plan.*\.md$/i },
+] as const)(
+  "names the $mode export from the same host read",
+  async ({ mode, nested, expected }) => {
+    const rig = await exportRig(mode, nested);
+    rig.stream.serveBodies((body) => body.emitDoc(body.artifactId));
+    act(() => rig.start());
+    await savedText(nested);
+    expect(saveNames[0]).toMatch(expected);
   },
 );
