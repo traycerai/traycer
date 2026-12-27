@@ -109,7 +109,7 @@ const state = vi.hoisted(() => ({
   mentionsFailure: false,
   requests: [] as BotConnectorSettingsRequest[],
   allowWrites: [] as unknown[],
-  dismissRequests: [] as unknown[],
+  dismissRequests: [] as ChatTriggerProposalRequest[],
   viewer: null as {
     readonly client: BotConnectorSettingsClient;
     readonly userId: string;
@@ -785,6 +785,14 @@ describe("TriggerProposalLive", () => {
     expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
     expect(state.dismissRequests).toHaveLength(0);
     fireEvent.click(dismiss);
+    await waitFor(() => expect(state.dismissRequests).toHaveLength(1));
+    cleanup();
+    mountFocusedAssistant({
+      proposal: { ...PROPOSAL, dismissed: true },
+      canEdit: true,
+      viewer: false,
+      bot: BOT,
+    });
     await screen.findByText("Dismissed");
     expect(state.dismissRequests).toEqual([
       {
@@ -828,6 +836,22 @@ describe("TriggerProposalLive", () => {
     mount({ ...PROPOSAL, dismissed: true }, { canEdit: true });
     expect(screen.getByText("Dismissed")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Ask again" })).toBeNull();
+  });
+
+  it("enables Not now again when a newer open snapshot follows a settled dismissal", async () => {
+    const mounted = mount(PROPOSAL, { canEdit: true });
+    fireEvent.click(await pressable("Not now"));
+    await waitFor(() => expect(state.dismissRequests).toHaveLength(1));
+    await waitFor(() => expect(mounted.queryClient.isMutating()).toBe(0));
+    mounted.updateProposal(PROPOSAL);
+
+    const dismiss = await pressable("Not now");
+    fireEvent.click(dismiss);
+    await waitFor(() => expect(state.dismissRequests).toHaveLength(2));
+    expect(state.dismissRequests.map(({ action }) => action)).toEqual([
+      "dismiss",
+      "dismiss",
+    ]);
   });
 
   it("keeps the Focused trigger neutral without edit access and performs no connector reads", () => {
@@ -1569,10 +1593,12 @@ describe("TriggerProposalLive", () => {
         installKeys: ["sentry-install-1"],
       },
     };
-    mount(proposal, { canEdit: true });
+    const mounted = mount(proposal, { canEdit: true });
     const dismiss = await screen.findByRole("button", { name: "Not now" });
     expect(state.dismissRequests).toHaveLength(0);
     fireEvent.click(dismiss);
+    await waitFor(() => expect(state.dismissRequests).toHaveLength(1));
+    mounted.updateProposal({ ...proposal, dismissed: true });
     expect(await screen.findByText("Dismissed")).toBeTruthy();
     expect(state.dismissRequests).toEqual([
       {

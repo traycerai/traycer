@@ -175,19 +175,14 @@ function OpenChannelRequest(
     const release = take("dismiss");
     if (release === null) return;
     void (async () => {
-      if (alsoLeave && leave !== null && !(await leave.run())) {
-        release();
-        return;
-      }
-      if (session === null || !hostCanDismiss) {
-        release();
-        return;
-      }
-      const answer = await dismissMutation
-        .mutateAsync(proposalDismissRequest(session, blockId))
-        .catch(() => null);
-      if (answer?.kind !== "proposal" || !answer.proposal.dismissed) release();
-    })();
+      if (alsoLeave && leave !== null && !(await leave.run())) return;
+      if (session === null || !hostCanDismiss) return;
+      await dismissMutation.mutateAsync(
+        proposalDismissRequest(session, blockId),
+      );
+    })()
+      .catch(() => undefined)
+      .finally(release);
   };
   return (
     <ServiceRowFor

@@ -212,7 +212,8 @@ function mount(
   server: SlackChatServer,
   segment: ToolSegment,
   view: View,
-): void {
+): { updateSegment(next: ToolSegment): void } {
+  let shownSegment = segment;
   const bot = { title: "Reviewer", chatKind: "bot" } as const;
   if (view.own) {
     warmEpic(EPIC_ID, [chatProjection(BOT_ID, { ...bot, userId: VIEWER })]);
@@ -242,7 +243,7 @@ function mount(
     hasLocalHost: false,
     traycerCli: null,
   });
-  render(
+  const tree = () => (
     <QueryClientProvider client={queryClient}>
       <RunnerHostContext.Provider value={runnerHost}>
         <BotConnectorSettingsClientContext value={server}>
@@ -268,7 +269,7 @@ function mount(
                         <ChatExpansionTestProviders tileInstanceId="request-test">
                           <AssistantMessageBody
                             turnId={null}
-                            segments={[segment]}
+                            segments={[shownSegment]}
                             backgroundToolBlockIds={new Set<string>()}
                             runState={null}
                             messageId="assistant:request"
@@ -298,8 +299,15 @@ function mount(
           </EpicSessionContext>
         </BotConnectorSettingsClientContext>
       </RunnerHostContext.Provider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  const rendered = render(tree());
+  return {
+    updateSegment(next: ToolSegment): void {
+      shownSegment = next;
+      rendered.rerender(tree());
+    },
+  };
 }
 
 /** The whole of a sentence that marks a part of itself. */
@@ -887,6 +895,28 @@ describe("a request to add the bot to Slack", () => {
 
     expect(screen.getByText("Dismissed")).not.toBeNull();
     expect(sentence("Add @Reviewer to Slack")).not.toBeNull();
+  });
+
+  it("enables Dismiss again when a newer open snapshot follows a settled dismissal", async () => {
+    const server = new SlackChatServer(NONE);
+    const mounted = mount(
+      server,
+      proposal("slack", ASKED, false),
+      CONVERSATION,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Dismiss" }));
+    await waitFor(() => expect(dismissals).toHaveLength(1));
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    mounted.updateSegment(proposal("slack", ASKED, false));
+
+    const dismiss = await screen.findByRole<HTMLButtonElement>("button", {
+      name: "Dismiss",
+    });
+    expect(dismiss.disabled).toBe(false);
+    fireEvent.click(dismiss);
+    await waitFor(() => expect(dismissals).toHaveLength(2));
+    expect(dismissals).toEqual([DISMISSAL, DISMISSAL]);
   });
 
   it("shows somebody who may not edit the sentence alone where the server names nobody", async () => {

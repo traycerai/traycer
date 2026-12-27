@@ -354,10 +354,11 @@ describe("WebhookCardLive, asking", () => {
 
   it("dismisses on the computer alone for Not now", async () => {
     const user = userEvent.setup();
-    mount({});
+    const view = mount({});
 
     await user.click(await findButton("Not now"));
 
+    view.redraw([{ stamp: stamp({ state: "dismissed" }) }]);
     expect(await screen.findByText("Dismissed")).toBeTruthy();
     expect(maybeButton("Allow")).toBeNull();
     expect(writes()).toEqual([{ ...TOLD, action: "dismiss" }]);
@@ -370,55 +371,70 @@ describe("WebhookCardLive, asking", () => {
     await user.click(await findButton("Ask again"));
 
     expect(writes()).toEqual([{ ...TOLD, action: "reopen" }]);
-    expect(await findButton("Allow")).toBeTruthy();
-
     cardView.redraw([{ stamp: stamp({ state: "waiting" }) }]);
+    expect(await findButton("Allow")).toBeTruthy();
     state.proposalVersion = { major: 1, minor: 1 };
     cardView.redraw([{ stamp: stamp({ state: "dismissed" }) }]);
     expect(maybeButton("Ask again")).toBeNull();
   });
 
-  it("does not apply a delayed reopen reply after dismissed → waiting → dismissed", async () => {
-    const user = userEvent.setup();
-    const answer = hold();
-    const view = mount({ stamp: stamp({ state: "dismissed" }) });
-    state.computer = async () => {
-      await answer.held;
-      return { kind: "webhook", webhook: stamp({ state: "waiting" }) };
-    };
+  it.each([
+    { observed: true, path: "dismissed → waiting → dismissed" },
+    { observed: false, path: "dismissed → dismissed" },
+  ])(
+    "does not apply a delayed reopen reply after $path",
+    async ({ observed }) => {
+      const user = userEvent.setup();
+      const answer = hold();
+      const view = mount({ stamp: stamp({ state: "dismissed" }) });
+      state.computer = async () => {
+        await answer.held;
+        return { kind: "webhook", webhook: stamp({ state: "waiting" }) };
+      };
 
-    await user.click(await findButton("Ask again"));
-    view.redraw([{ stamp: stamp({ state: "waiting" }) }]);
-    expect(await findButton("Allow")).toBeTruthy();
-    view.redraw([{ stamp: stamp({ state: "dismissed" }) }]);
-    expect(await screen.findByText("Dismissed")).toBeTruthy();
+      await user.click(await findButton("Ask again"));
+      if (observed) {
+        view.redraw([{ stamp: stamp({ state: "waiting" }) }]);
+        expect(await findButton("Allow")).toBeTruthy();
+      }
+      view.redraw([{ stamp: stamp({ state: "dismissed" }) }]);
+      expect(await screen.findByText("Dismissed")).toBeTruthy();
 
-    await answer.release();
+      await answer.release();
 
-    expect(screen.getByText("Dismissed")).toBeTruthy();
-    expect(maybeButton("Allow")).toBeNull();
-  });
+      expect(screen.getByText("Dismissed")).toBeTruthy();
+      expect(maybeButton("Allow")).toBeNull();
+    },
+  );
 
-  it("does not apply a delayed dismiss reply after waiting → dismissed → waiting", async () => {
-    const user = userEvent.setup();
-    const answer = hold();
-    const view = mount({ stamp: stamp({ state: "waiting" }) });
-    state.computer = async () => {
-      await answer.held;
-      return { kind: "webhook", webhook: stamp({ state: "dismissed" }) };
-    };
+  it.each([
+    { observed: true, path: "waiting → dismissed → waiting" },
+    { observed: false, path: "waiting → waiting" },
+  ])(
+    "does not apply a delayed dismiss reply after $path",
+    async ({ observed }) => {
+      const user = userEvent.setup();
+      const answer = hold();
+      const view = mount({ stamp: stamp({ state: "waiting" }) });
+      state.computer = async () => {
+        await answer.held;
+        return { kind: "webhook", webhook: stamp({ state: "dismissed" }) };
+      };
 
-    await user.click(await findButton("Not now"));
-    view.redraw([{ stamp: stamp({ state: "dismissed" }) }]);
-    expect(await screen.findByText("Dismissed")).toBeTruthy();
-    view.redraw([{ stamp: stamp({ state: "waiting" }) }]);
-    expect(await findButton("Allow")).toBeTruthy();
+      await user.click(await findButton("Not now"));
+      if (observed) {
+        view.redraw([{ stamp: stamp({ state: "dismissed" }) }]);
+        expect(await screen.findByText("Dismissed")).toBeTruthy();
+      }
+      view.redraw([{ stamp: stamp({ state: "waiting" }) }]);
+      expect(await findButton("Allow")).toBeTruthy();
 
-    await answer.release();
+      await answer.release();
 
-    expect(screen.queryByText("Dismissed")).toBeNull();
-    expect(maybeButton("Allow")).toBeTruthy();
-  });
+      expect(screen.queryByText("Dismissed")).toBeNull();
+      expect(maybeButton("Allow")).toBeTruthy();
+    },
+  );
 
   it("offers no Not now where the computer cannot take it", async () => {
     state.settles = false;

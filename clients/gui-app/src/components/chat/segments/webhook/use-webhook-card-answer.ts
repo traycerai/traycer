@@ -26,7 +26,7 @@ type Answer = "allow" | "resume" | "dismiss" | "reopen";
 
 /** What an answer made of the card, until the computer has written it down. */
 interface Given {
-  readonly stamp: WebhookStamp;
+  readonly stamp: WebhookStamp | null;
   readonly failure: string | null;
 }
 
@@ -77,6 +77,7 @@ export function useWebhookCardAnswer(input: {
     input.hostId,
     "chat.triggerProposal",
   );
+  const canReopen = settles && version?.major === 1 && version.minor >= 2;
   const slot = useWriteSlot<Answer>();
   // Each observed transition starts a new lifetime, even when another
   // window has brought the same card back to its earlier state.
@@ -115,7 +116,7 @@ export function useWebhookCardAnswer(input: {
 
   const press = (
     kind: Answer,
-    send: () => Promise<WebhookStamp>,
+    send: () => Promise<WebhookStamp | null>,
     failed: (error: unknown) => Given,
   ): void => {
     const release = slot.take(kind);
@@ -129,6 +130,26 @@ export function useWebhookCardAnswer(input: {
         release();
       });
   };
+  // Another window can undo this press before the transcript draws it.
+  // Let the transcript alone decide whether an unanswered card is open.
+  const changeVerdict = (action: "dismiss" | "reopen"): void =>
+    press(
+      action,
+      async () => {
+        const answer = await tell(action);
+        const expected = action === "dismiss" ? "dismissed" : "waiting";
+        if (answer.kind !== "webhook" || answer.webhook.state !== expected)
+          throw new Error("Webhook card did not change");
+        return null;
+      },
+      () => ({
+        stamp: null,
+        failure:
+          action === "dismiss"
+            ? "Couldn’t dismiss"
+            : "Couldn’t reopen this request",
+      }),
+    );
   // A refusal gives the word back: the card says it again when it is drawn.
   const tellSettled = (): Promise<void> => {
     setTelling(true);
@@ -217,33 +238,8 @@ export function useWebhookCardAnswer(input: {
           failure: webhookFailure("Couldn’t resume", isOutage(error)),
         }),
       ),
-    reopen:
-      settles && version?.major === 1 && version.minor >= 2
-        ? () =>
-            press(
-              "reopen",
-              async () => {
-                const answer = await tell("reopen");
-                if (
-                  answer.kind !== "webhook" ||
-                  answer.webhook.state !== "waiting"
-                )
-                  throw new Error("Not reopened");
-                return answer.webhook;
-              },
-              () => ({ stamp: drawn, failure: "Couldn’t reopen this request" }),
-            )
-        : null,
-    dismiss: () =>
-      press(
-        "dismiss",
-        async () => {
-          const answer = await tell("dismiss");
-          if (answer.kind !== "webhook") throw new Error("Not dismissed");
-          return answer.webhook;
-        },
-        () => ({ stamp, failure: "Couldn’t dismiss" }),
-      ),
+    reopen: canReopen ? () => changeVerdict("reopen") : null,
+    dismiss: () => changeVerdict("dismiss"),
   };
 }
 

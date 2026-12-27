@@ -500,8 +500,6 @@ function useProposalWrites(
     scopeGone:
       allow.error instanceof BotConnectorSettingsError &&
       allow.error.failure.kind === "not_found",
-    dismissed:
-      dismiss.data?.kind === "proposal" && dismiss.data.proposal.dismissed,
     dismissFailed: dismiss.isError || dismiss.data?.kind === "error",
     canDismiss: client !== null && dismissSupported,
     inFlight: () => queries.isMutating({ mutationKey }) > 0,
@@ -744,7 +742,6 @@ function EditableCard(props: EditableProps) {
     slot,
     duplicate,
     scopeGone,
-    dismissed,
     dismissFailed,
     canDismiss,
     inFlight,
@@ -767,7 +764,7 @@ function EditableCard(props: EditableProps) {
   if (row !== null && view.action === "manage") {
     return <AddedCard card={props} provider={row} binding={view.binding} />;
   }
-  if (dismissed || isReplaced(proposal, view)) {
+  if (isReplaced(proposal, view)) {
     return (
       <ProposalCard
         bot={bot}
@@ -775,8 +772,7 @@ function EditableCard(props: EditableProps) {
         replaced={replacedWhenAsked(proposal)}
         blockId={props.blockId}
         renderRequest={props.renderRequest}
-        proposal={{ ...proposal, dismissed }}
-        reopen={dismissed ? <AskTriggerAgain blockId={props.blockId} /> : null}
+        proposal={proposal}
         eventLabel={label}
         disconnected={false}
         status={null}
