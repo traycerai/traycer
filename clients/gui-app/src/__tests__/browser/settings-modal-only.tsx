@@ -22,6 +22,7 @@ import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-
 import { providersListResponseSchema } from "@traycer/protocol/host/provider-schemas";
 import { SystemTabModalSurface } from "@/components/layout/dialogs/system-tab-modal-host";
 import { hostQueryKeys } from "@/lib/query-keys";
+import { nativeSkillsListParams } from "@/lib/query-keys/providers-native-query-keys";
 import { providerState } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
 import { SettingsSurface } from "@/components/settings/settings-surface";
 import { useSystemModalPromotion } from "@/stores/tabs/use-system-tab-modal";
@@ -63,8 +64,7 @@ import { createPageQueryClient } from "./page-query-client";
  * `section=<SettingsSectionId>`, `theme=dark|light` (default dark), and
  * `phone=1&path=/settings` for the phone page. `window.__settingsModalOnly`
  * appears once the surface has mounted. On the Skills section there is a second
- * computer, and each provider list and its folders name a few skills, for the
- * Installed tab and its picker.
+ * computer for Installed's picker, and this one has a provider with a few skills.
  */
 declare global {
   interface Window {
@@ -211,12 +211,33 @@ if (
   );
 }
 
-const SKILL_FOLDERS = ["changelog", "deploy", "release-notes"].map((name) => ({
-  name,
-  description: null,
-  path: `/Users/ada/.claude/skills/${name}`,
-  source: "provider" as const,
-}));
+// Nobody is signed in to the computer, so Installed is given what its one
+// provider would read in its folders.
+if (VARIANT.active.section === "skills") {
+  queryClient.setQueryData(
+    [
+      ...hostQueryKeys.method(
+        FIXTURE_LOCAL_HOST.hostId,
+        "providers.list",
+        nativeSkillsListParams({
+          providerId: "claude-code",
+          scope: "global",
+          workspaceRoot: null,
+          account: null,
+        }),
+      ),
+      "global-skills",
+    ],
+    {
+      skills: ["changelog", "deploy", "release-notes"].map((name) => ({
+        name,
+        description: null,
+        path: `/Users/ada/.claude/skills/${name}`,
+        source: "provider",
+      })),
+    },
+  );
+}
 
 let requestCounter = 0;
 
@@ -251,14 +272,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
         copyDelta: null,
       }),
       "epic.getTaskContexts": () => ({ tasks: {} }),
-      "providers.list": ({ native }) => {
-        if (native === null || VARIANT.active.section !== "skills")
-          return FIXTURE_PROVIDERS;
-        return {
-          providers: [],
-          native: { ok: true, kind: "skills", skills: SKILL_FOLDERS },
-        };
-      },
+      "providers.list": () => FIXTURE_PROVIDERS,
     },
   });
 
