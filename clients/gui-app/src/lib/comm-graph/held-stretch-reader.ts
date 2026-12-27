@@ -9,6 +9,7 @@
 import type { HostCommunicationGraphCloudFeedCursor } from "@traycer/protocol/host/epic/communication-graph";
 import {
   openStretch,
+  placeOfStretchRow,
   stretchReads,
   stretchState,
   tookStretchPage,
@@ -71,14 +72,14 @@ interface Holding {
   stretch: HeldStretch;
   position: StretchPosition;
   toward: StretchSide | null;
-  /** The live feed has to cover the gap between the pages of this stretch. */
-  pageThrough: HostCommunicationGraphCloudFeedCursor | null;
 }
 
 interface ReadOut {
   readonly holding: Holding;
   readonly read: StretchRead;
   readonly abort: AbortController;
+  readonly requestedAt: HostCommunicationGraphCloudFeedCursor | null;
+  readonly retriedStale: boolean;
 }
 
 const BEFORE_EVERY_MESSAGE: StretchPlace = {
@@ -94,9 +95,12 @@ export class HeldStretchReader {
   /** Opened for a position `held` does not reach, and in its place once ready. */
   private coming: Holding | null = null;
   private readonly out = new Set<ReadOut>();
-  /** The reads the live feed waits for: those out when no page was in yet. */
-  private readonly first = new Set<ReadOut>();
+  /** The opening pages, whose earliest snapshot sets the live starting point. */
+  private readonly first = new Map<ReadOut, StretchPageAnswer | null>();
   private cursor: HostCommunicationGraphCloudFeedCursor | null = null;
+  /** The applied position, including rows the stream has passed without a frame. */
+  private asOf: HostCommunicationGraphCloudFeedCursor | null = null;
+  private deletedBelow = Number.NEGATIVE_INFINITY;
   /** Whether this turn's live feed goes on from `liveCursor`. */
   private following = false;
   /** Whether this turn could not read a page that is needed. */
@@ -109,7 +113,7 @@ export class HeldStretchReader {
   ) {
     this.needs = needs;
     this.onChange = onChange;
-    this.held = holdingFor(position, null);
+    this.held = holdingFor(position, null, this.deletedBelow);
   }
 
   /** Where the live feed goes on from. `null` until the first pages are in. */
@@ -125,12 +129,9 @@ export class HeldStretchReader {
   /** Whether the messages of the asked position are held. */
   isReady(): boolean {
     const holding = this.wanted();
-    const cursor = this.liveCursor;
     return (
       this.reaches(holding, holding.position) &&
-      this.stateOf(holding) === "ready" &&
-      (holding.pageThrough === null ||
-        (cursor !== null && !isEarlier(cursor, holding.pageThrough)))
+      this.stateOf(holding) === "ready"
     );
   }
 
@@ -153,7 +154,7 @@ export class HeldStretchReader {
       // The old picture stays during a seek. Its outstanding reads give way
       // so each direction has at most one request, for the new position.
       this.cancelReads(this.held);
-      this.coming = holdingFor(position, toward);
+      this.coming = holdingFor(position, toward, this.deletedBelow);
     } else {
       holding.position = position;
       holding.toward = toward;
@@ -197,7 +198,7 @@ export class HeldStretchReader {
   ): void {
     // A feed that another is about to take the place of has no say any more.
     if (!this.following) return;
-    if (cursor !== null) this.cursor = cursor;
+    this.advanceCursor(cursor);
     if (rows.length === 0) return;
     for (const holding of this.holdings()) {
       holding.stretch = withLiveRows(
@@ -214,11 +215,40 @@ export class HeldStretchReader {
     this.readOn();
   }
 
-  deleteBelow(version: number): void {
+  /** The server has accounted for the snapshot's entire arrival version. */
+  caughtUp(
+    cursor: HostCommunicationGraphCloudFeedCursor | null,
+    headVersion: number,
+  ): void {
+    if (!this.following) return;
+    this.advanceCursor(cursor);
+    this.advanceAsOf({
+      ingestVersion: headVersion,
+      eventId: "ffffffff-ffff-7fff-bfff-ffffffffffff",
+    });
+  }
+
+  private advanceCursor(
+    cursor: HostCommunicationGraphCloudFeedCursor | null,
+  ): void {
+    if (cursor === null) return;
+    if (this.cursor === null || isEarlier(this.cursor, cursor))
+      this.cursor = cursor;
+    this.advanceAsOf(cursor);
+  }
+
+  private advanceAsOf(cursor: HostCommunicationGraphCloudFeedCursor): void {
+    if (this.asOf === null || isEarlier(this.asOf, cursor)) this.asOf = cursor;
+  }
+
+  deleteBelow(version: number): boolean {
+    if (version <= this.deletedBelow) return false;
+    this.deletedBelow = version;
     for (const holding of this.holdings()) {
       holding.stretch = withDeletedBelow(holding.stretch, version);
     }
     this.readOn();
+    return true;
   }
 
   /**
@@ -230,9 +260,10 @@ export class HeldStretchReader {
     for (const holding of this.holdings()) this.cancelReads(holding);
     this.coming = null;
     this.cursor = null;
+    this.asOf = null;
     this.following = false;
     this.failed = false;
-    this.held = holdingFor(position, toward);
+    this.held = holdingFor(position, toward, this.deletedBelow);
     this.readOn();
   }
 
@@ -255,10 +286,12 @@ export class HeldStretchReader {
     }
   }
 
-  private viewOf({ position, toward }: Holding): StretchView {
+  private viewOf({ position, toward, stretch }: Holding): StretchView {
     const { ahead, behind, liveBehind, isKnownChat } = this.needs;
+    const first = position.kind === "first" ? stretch.rows[0] : undefined;
     return {
-      position: placeOf(position),
+      position:
+        first === undefined ? placeOf(position) : placeOfStretchRow(first),
       toward,
       behind: position.kind === "live" ? liveBehind : behind,
       ahead,
@@ -313,48 +346,93 @@ export class HeldStretchReader {
       ) {
         continue;
       }
-      holding.stretch = withReadStarted(holding.stretch, read);
-      const out: ReadOut = { holding, read, abort: new AbortController() };
-      this.out.add(out);
-      if (this.cursor === null) this.first.add(out);
-      turn.read(read, out.abort.signal).then(
-        (answer) => this.takePage(out, answer),
-        (error: unknown) => this.takeFailure(out, error),
-      );
+      this.startRead(holding, read, turn, false);
     }
   }
 
-  private takePage(
-    out: ReadOut,
-    { page, resumeCursor }: StretchPageAnswer,
+  private startRead(
+    holding: Holding,
+    read: StretchRead,
+    turn: StretchReaderTurn,
+    retriedStale: boolean,
   ): void {
-    if (!this.out.delete(out)) return;
-    const { holding, read } = out;
-    const before = holding.stretch;
-    holding.stretch = withPage(before, read, page, this.viewOf(holding));
-    const taken = tookStretchPage(before, holding.stretch, read);
-    if (taken) {
-      this.turn?.onPageAccepted();
-      if (
-        read.purpose !== "chats" &&
-        (holding.pageThrough === null ||
-          isEarlier(holding.pageThrough, resumeCursor))
-      ) {
-        holding.pageThrough = resumeCursor;
+    holding.stretch = withReadStarted(holding.stretch, read);
+    const out: ReadOut = {
+      holding,
+      read,
+      abort: new AbortController(),
+      requestedAt: this.asOf,
+      retriedStale,
+    };
+    this.out.add(out);
+    if (this.cursor === null) this.first.set(out, null);
+    turn.read(read, out.abort.signal).then(
+      (answer) => this.takePage(out, answer),
+      (error: unknown) => this.takeFailure(out, error),
+    );
+  }
+
+  private takePage(out: ReadOut, answer: StretchPageAnswer): void {
+    if (!this.out.has(out)) return;
+    const { requestedAt, holding, read, retriedStale } = out;
+    if (requestedAt !== null && isEarlier(answer.resumeCursor, requestedAt)) {
+      const { turn } = this;
+      if (retriedStale || turn === null || this.failed) {
+        this.takeFailure(
+          out,
+          new Error("Graph page predates the applied feed"),
+        );
+        return;
       }
+      this.out.delete(out);
+      holding.stretch = withReadCancelled(holding.stretch, read);
+      this.startRead(holding, read, turn, true);
+      return;
     }
-    if (this.first.delete(out)) {
-      // Of pages read side by side the live feed goes on from the earlier one,
-      // or a row that only the later one was read with would never come.
-      if (
-        taken &&
-        (this.cursor === null || isEarlier(resumeCursor, this.cursor))
-      ) {
-        this.cursor = resumeCursor;
-      }
+    if (this.first.has(out)) {
+      this.first.set(out, answer);
+      if (!this.takeOpeningPages()) return;
+    } else {
+      this.acceptPage(out, answer);
     }
     this.readOn();
     this.onChange();
+  }
+
+  /** Neither side of an opening can choose the arrival position by itself. */
+  private takeOpeningPages(): boolean {
+    const opening = [...this.first].flatMap(([out, answer]) =>
+      answer === null ? [] : [{ out, answer }],
+    );
+    if (opening.length === 0 || opening.length !== this.first.size)
+      return false;
+    this.first.clear();
+    opening.sort(({ answer: a }, { answer: b }) => {
+      if (isEarlier(a.resumeCursor, b.resumeCursor)) return -1;
+      return isEarlier(b.resumeCursor, a.resumeCursor) ? 1 : 0;
+    });
+    for (const { out, answer } of opening) this.acceptPage(out, answer);
+    return true;
+  }
+
+  private acceptPage(
+    out: ReadOut,
+    { page, resumeCursor }: StretchPageAnswer,
+  ): void {
+    this.out.delete(out);
+    const { holding, read } = out;
+    const before = holding.stretch;
+    const through = this.asOf ?? resumeCursor;
+    const rows = page.rows.filter((row) => !isEarlier(through, row));
+    holding.stretch = withPage(
+      before,
+      read,
+      { ...page, rows },
+      this.viewOf(holding),
+    );
+    if (!tookStretchPage(before, holding.stretch, read)) return;
+    this.turn?.onPageAccepted();
+    if (this.cursor === null) this.advanceCursor(resumeCursor);
   }
 
   private takeFailure(out: ReadOut, error: unknown): void {
@@ -362,6 +440,7 @@ export class HeldStretchReader {
     this.first.delete(out);
     const { holding, read } = out;
     holding.stretch = withReadFailed(holding.stretch, read);
+    if (this.takeOpeningPages()) this.onChange();
     const { turn } = this;
     if (turn === null) return;
     this.joinLiveFeed(turn);
@@ -379,12 +458,12 @@ export class HeldStretchReader {
 function holdingFor(
   position: StretchPosition,
   toward: StretchSide | null,
+  deletedBelow: number,
 ): Holding {
   return {
-    stretch: openStretch(targetOf(position)),
+    stretch: withDeletedBelow(openStretch(targetOf(position)), deletedBelow),
     position,
     toward,
-    pageThrough: null,
   };
 }
 

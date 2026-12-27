@@ -54,6 +54,10 @@ function cursorOf(row: StretchRow): HostCommunicationGraphCloudFeedCursor {
   return { ingestVersion: row.ingestVersion, eventId: row.eventId };
 }
 
+function headAt(ingestVersion: number): HostCommunicationGraphCloudFeedCursor {
+  return { ingestVersion, eventId: "ffffffff-ffff-7fff-bfff-ffffffffffff" };
+}
+
 function byArrival(a: StretchRow, b: StretchRow): number {
   return (
     a.ingestVersion - b.ingestVersion || a.eventId.localeCompare(b.eventId)
@@ -176,7 +180,7 @@ class Cloud {
           : null,
         newest.ingestVersion,
       ),
-      resumeCursor: cursorOf(newest),
+      resumeCursor: headAt(newest.ingestVersion),
     };
   }
 
@@ -262,17 +266,17 @@ describe("HeldStretchReader opening", () => {
     await cloud.sendAll();
 
     expect(cloud.calls.map(({ read }) => read.cursor)).toEqual([null]);
-    expect(cloud.joins).toEqual([cursorOf(message(200))]);
+    expect(cloud.joins).toEqual([headAt(200)]);
     expect(reader.isReady()).toBe(true);
 
     cloud.rows.push(
-      paged("late-outside", 45, 201),
-      paged("late-inside", 1985, 202),
+      paged("a-late-outside", 45, 201),
+      paged("a-late-inside", 1985, 202),
     );
     cloud.deliver(reader);
     expect(heldIds(reader)).toEqual([
       ...ids(197, 198),
-      "late-inside",
+      "a-late-inside",
       ...ids(199, 200),
     ]);
 
@@ -283,8 +287,8 @@ describe("HeldStretchReader opening", () => {
     ]);
     await cloud.sendAll();
     reader.settle();
-    expect(heldIds(reader)).toContain("late-outside");
-    expect(heldIds(reader)).not.toContain("late-inside");
+    expect(heldIds(reader)).toContain("a-late-outside");
+    expect(heldIds(reader)).not.toContain("a-late-inside");
     expect(cloud.joins).toHaveLength(1);
   });
 
@@ -297,8 +301,8 @@ describe("HeldStretchReader opening", () => {
 
     await cloud.calls[0].send();
 
-    expect(cloud.joins).toEqual([cursorOf(message(10))]);
-    expect(reader.liveCursor).toEqual(cursorOf(message(10)));
+    expect(cloud.joins).toEqual([headAt(10)]);
+    expect(reader.liveCursor).toEqual(headAt(10));
     expect(reader.isReady()).toBe(false);
     expect(cloud.changes).toBe(1);
 
@@ -314,60 +318,113 @@ describe("HeldStretchReader opening", () => {
     expect(cloud.joins).toHaveLength(1);
   });
 
-  it.each([
-    { first: 0, second: 1, lateId: "a-late", versionOfLate: 11 },
-    { first: 1, second: 0, lateId: "a-late", versionOfLate: 11 },
-    // Uploaded in one batch with the newest: the ids tell the two apart.
-    { first: 0, second: 1, lateId: "late", versionOfLate: 10 },
-    { first: 1, second: 0, lateId: "late", versionOfLate: 10 },
-  ])(
-    "opens at a place with two reads and joins at the lower cursor (page $first first, version $versionOfLate)",
-    async ({ first, second, lateId, versionOfLate }) => {
-      const { cloud, reader } = begun(new Cloud(10, 500), atMessage(5), 2, 2);
-      expect(directions(cloud.out())).toEqual(["before", "after"]);
-
-      cloud.calls[0].pick();
-      // Sent before message 5 and uploaded after the older page was picked.
-      cloud.rows.push(paged(lateId, 45, versionOfLate));
-      cloud.calls[1].pick();
+  it.each([0, 1])(
+    "takes the two opening pages at their earlier snapshot (page %s arrives first)",
+    async (first) => {
+      const { cloud, reader } = begun(new Cloud(10, 20), atMessage(5), 2, 2);
+      const [older, newer] = cloud.out();
+      newer.pick();
+      const late = paged("a-late", 45, 12);
+      cloud.rows.push(message(11), late);
+      older.pick();
       await cloud.calls[first].send();
-
       expect(cloud.joins).toEqual([]);
 
-      await cloud.calls[second].send();
+      await cloud.calls[1 - first].send();
 
-      expect(cloud.joins).toEqual([cursorOf(message(10))]);
+      expect(reader.stretch.older.kind).toBe("end");
+      expect(reader.stretch.newer.kind).toBe("end");
+      expect(cloud.joins).toEqual([headAt(10)]);
+      expect(reader.isReady()).toBe(true);
+      expect(heldIds(reader)).toEqual(ids(1, 10));
+
+      reader.takeRows([live(rowId(11), 110, 11)], cursorOf(message(11)));
+      expect(heldIds(reader)).toEqual(ids(1, 11));
+      reader.endTurn();
+      reader.beginTurn(cloud.turn(reader));
+      expect(cloud.joins.at(-1)).toEqual(cursorOf(message(11)));
       cloud.deliver(reader);
-      expect(heldIds(reader)).toEqual([...ids(1, 4), lateId, ...ids(5, 10)]);
+
+      expect(heldIds(reader)).toEqual([...ids(1, 4), "a-late", ...ids(5, 11)]);
       expect(reader.isReady()).toBe(true);
     },
   );
 
-  it("waits to show both ends until replay reaches the newer of two page snapshots", async () => {
-    const { cloud, reader } = begun(new Cloud(10, 20), atMessage(5), 2, 2);
-    const [older, newer] = cloud.out();
-    newer.pick();
-    const late = paged("late", 45, 12);
-    cloud.rows.push(message(11), late);
-    await older.send();
-    await newer.send();
+  it("completes from an older page at a later head before the tail delivers a row", async () => {
+    const { cloud, reader } = begun(new Cloud(10, 2), LIVE, 3, 0);
+    await cloud.calls[0].send();
+    cloud.rows.push(paged("a-late", 75, 11));
 
-    expect(reader.stretch.older.kind).toBe("end");
-    expect(reader.stretch.newer.kind).toBe("end");
-    expect(cloud.joins).toEqual([cursorOf(message(10))]);
-    expect(reader.isReady()).toBe(false);
+    await cloud.sendAll();
 
-    reader.takeRows([live(rowId(11), 110, 11)], cursorOf(message(11)));
-    expect(reader.isReady()).toBe(false);
+    expect(cloud.joins).toEqual([headAt(10)]);
+    expect(reader.isReady()).toBe(true);
+    expect(heldIds(reader)).toEqual(ids(6, 10));
 
+    cloud.deliver(reader);
+    expect(heldIds(reader)).toEqual([...ids(6, 7), "a-late", ...ids(8, 10)]);
+  });
+
+  it("takes a page at the caught-up head and still resumes from the stream's raw cursor", async () => {
+    const { cloud, reader } = await ready(new Cloud(10, 5), LIVE, 2, 2);
+    const raw = cursorOf(message(11));
+    reader.takeRows([live(rowId(11), 110, 11)], raw);
+    reader.caughtUp(raw, 12);
     reader.endTurn();
     reader.beginTurn(cloud.turn(reader));
-    expect(cloud.joins.at(-1)).toEqual(cursorOf(message(11)));
-    expect(reader.isReady()).toBe(false);
-    cloud.deliver(reader);
+    expect(cloud.joins.at(-1)).toEqual(raw);
+
+    reader.ask(atMessage(3), null);
+    cloud.rows.push(message(11), paged("a-older", 25, 12));
+    await cloud.sendAll();
+    reader.settle();
 
     expect(reader.isReady()).toBe(true);
-    expect(heldIds(reader)).toEqual([...ids(1, 4), "late", ...ids(5, 11)]);
+    expect(heldIds(reader)).toContain("a-older");
+  });
+
+  it("asks again from the same position if a page predates what the tail had already brought", async () => {
+    const { cloud, reader } = await ready(new Cloud(10, 4), LIVE, 2, 2);
+    cloud.rows.push(paged("a-late", 45, 11));
+    cloud.deliver(reader);
+    reader.ask(atMessage(5), null);
+
+    const older = cloud.out()[0];
+    const stale = cloud.answerTo(older.read);
+    await older.sendAnswer({
+      page: {
+        ...stale.page,
+        rows: stale.page.rows.filter((row) => row.ingestVersion !== 11),
+        readAt: 10,
+      },
+      resumeCursor: headAt(10),
+    });
+    const retry = cloud.calls.at(-1);
+    expect(retry).not.toBe(older);
+    expect(retry?.read).toEqual(older.read);
+    await cloud.sendAll();
+    reader.settle();
+
+    expect(reader.isReady()).toBe(true);
+    expect(heldIds(reader)).toContain("a-late");
+  });
+
+  it("fails a required read when two answers are older than its requested snapshot", async () => {
+    const { cloud, reader } = await ready(new Cloud(10, 4), LIVE, 2, 2);
+    reader.caughtUp(null, 12);
+    reader.ask(atMessage(5), null);
+    const [older, newer] = cloud.out();
+    await older.send();
+    const retry = cloud.calls.at(-1);
+    if (retry === undefined || retry === older)
+      throw new Error("the page was not retried");
+    await retry.send();
+
+    expect(cloud.failures).toHaveLength(1);
+    expect(reader.isReady()).toBe(false);
+    const asked = cloud.calls.length;
+    await newer.send();
+    expect(cloud.calls).toHaveLength(asked);
   });
 
   it("holds a row that arrives between the first page and the joining", async () => {
@@ -388,7 +445,7 @@ describe("HeldStretchReader opening", () => {
     reader.ask(LIVE, null);
     await cloud.sendAll();
 
-    cloud.rows.push(paged("late", 45, 21));
+    cloud.rows.push(paged("a-late", 45, 21));
     cloud.deliver(reader);
     reader.ask(atMessage(5), null);
 
@@ -396,7 +453,7 @@ describe("HeldStretchReader opening", () => {
     expect(again.read).toEqual(older.read);
     await cloud.sendAll();
     reader.settle();
-    expect(heldIds(reader)).toContain("late");
+    expect(heldIds(reader)).toContain("a-late");
   });
 });
 
@@ -424,10 +481,7 @@ describe("HeldStretchReader turns", () => {
 
       reader.beginTurn(cloud.turn(reader));
 
-      expect(cloud.joins).toEqual([
-        cursorOf(message(10)),
-        cursorOf(message(10)),
-      ]);
+      expect(cloud.joins).toEqual([headAt(10), headAt(10)]);
       expect(cloud.out().map((call) => call.read.cursor)).toEqual([placeOf(9)]);
       await cloud.sendAll();
       expect(heldIds(reader)).toEqual(ids(5, 10));
@@ -458,19 +512,19 @@ describe("HeldStretchReader turns", () => {
     expect(reader.isReady()).toBe(true);
   });
 
-  it("completes in the next turn when one of the two first pages was in", async () => {
+  it("asks for both opening pages again if a turn ends before both are in", async () => {
     const { cloud, reader } = begun(new Cloud(10, 500), atMessage(5), 2, 2);
     await cloud.calls[0].send();
 
     reader.endTurn();
-    cloud.rows.push(paged("late", 45, 11));
+    cloud.rows.push(paged("a-late", 45, 11));
     reader.beginTurn(cloud.turn(reader));
 
-    expect(cloud.joins).toEqual([cursorOf(message(10))]);
-    expect(directions(cloud.calls.slice(2))).toEqual(["after"]);
-    await cloud.calls[2].send();
-    cloud.deliver(reader);
-    expect(heldIds(reader)).toEqual([...ids(1, 4), "late", ...ids(5, 10)]);
+    expect(cloud.joins).toEqual([]);
+    expect(directions(cloud.calls.slice(2))).toEqual(["before", "after"]);
+    await cloud.sendAll();
+    expect(cloud.joins).toEqual([headAt(11)]);
+    expect(heldIds(reader)).toEqual([...ids(1, 4), "a-late", ...ids(5, 10)]);
     expect(reader.isReady()).toBe(true);
   });
 
@@ -564,7 +618,7 @@ describe("HeldStretchReader failures", () => {
       await out[1 - failing].send();
       await out[failing].fail(new Error("no answer"));
 
-      expect(cloud.joins).toEqual([cursorOf(message(10))]);
+      expect(cloud.joins).toEqual([headAt(10)]);
       // Before the report, on which the turn's owner may end the turn.
       expect(joinsWhenTold).toEqual([1]);
     },
@@ -576,10 +630,10 @@ describe("HeldStretchReader failures", () => {
     await older.fail(new Error("no answer"));
     await newer.send();
 
-    cloud.rows.push(paged("late", 55, 11));
+    cloud.rows.push(paged("a-late", 55, 11));
     cloud.deliver(reader);
 
-    expect(heldIds(reader)).toEqual(["late", rowId(6), rowId(7)]);
+    expect(heldIds(reader)).toEqual(["a-late", rowId(6), rowId(7)]);
     expect(cloud.calls).toHaveLength(2);
   });
 
@@ -673,7 +727,7 @@ describe("HeldStretchReader failures", () => {
 
   it("starts the next page when a failed chat read releases its direction", async () => {
     const { cloud, reader } = await ready(new Cloud(20, 4), atMessage(5), 1, 1);
-    const unnamed = { ...paged("late", 65, 21), senderAgentId: "stranger" };
+    const unnamed = { ...paged("a-late", 65, 21), senderAgentId: "stranger" };
     cloud.rows.push(unnamed);
     cloud.deliver(reader);
     const [card] = cloud.out();
@@ -704,7 +758,7 @@ describe("HeldStretchReader failures", () => {
 
     await spare.sendAnswer({
       page: page([], spare.read.cursor, 10),
-      resumeCursor: cursorOf(message(10)),
+      resumeCursor: headAt(10),
     });
 
     expect(cloud.failures).toEqual([]);
@@ -723,7 +777,7 @@ describe("HeldStretchReader failures", () => {
 
     await stuck.sendAnswer({
       page: page([], stuck.read.cursor, 10),
-      resumeCursor: cursorOf(message(10)),
+      resumeCursor: headAt(10),
     });
 
     expect(cloud.failures).toEqual([null]);
@@ -735,14 +789,14 @@ describe("HeldStretchReader failures", () => {
     await cloud.calls[0].send();
     await cloud.calls[1].sendAnswer({
       page: page([], placeOf(4), 10),
-      resumeCursor: cursorOf(message(10)),
+      resumeCursor: headAt(10),
     });
 
     expect(cloud.out().map((call) => call.read.cursor)).toEqual([placeOf(4)]);
 
     await cloud.out()[0].sendAnswer({
       page: page([], null, 10),
-      resumeCursor: cursorOf(message(10)),
+      resumeCursor: headAt(10),
     });
 
     expect(reader.stretch.older).toEqual({ kind: "end" });
@@ -761,7 +815,7 @@ describe("HeldStretchReader jumps", () => {
 
     expect(reader.isReady()).toBe(false);
     for (const call of cloud.out()) call.pick();
-    cloud.rows.push(paged("late", 45, 21), message(22));
+    cloud.rows.push(paged("a-late", 45, 21), message(22));
     cloud.deliver(reader);
     await cloud.sendAll();
     expect(reader.isReady()).toBe(true);
@@ -769,7 +823,7 @@ describe("HeldStretchReader jumps", () => {
 
     reader.settle();
 
-    expect(heldIds(reader)).toContain("late");
+    expect(heldIds(reader)).toContain("a-late");
     expect(heldIds(reader)).toContain(rowId(5));
     expect(reader.isReady()).toBe(true);
   });
@@ -896,7 +950,7 @@ describe("HeldStretchReader jumps", () => {
       expect(cloud.joins).toEqual([]);
 
       await cloud.calls.at(-1)?.send();
-      expect(cloud.joins).toEqual([cursorOf(message(20))]);
+      expect(cloud.joins).toEqual([headAt(20)]);
     },
   );
 
@@ -931,7 +985,7 @@ describe("HeldStretchReader jumps", () => {
   });
 
   it("goes to the first message, ready with the rows ahead of it", async () => {
-    const { cloud, reader } = await ready(new Cloud(20, 4), LIVE, 2, 3);
+    const { cloud, reader } = await ready(new Cloud(20, 3), LIVE, 2, 3);
     const sent = cloud.calls.length;
 
     reader.ask(FIRST, null);
@@ -946,10 +1000,13 @@ describe("HeldStretchReader jumps", () => {
       },
     ]);
     expect(reader.isReady()).toBe(false);
+    await cloud.calls[sent].send();
+    expect(reader.isReady()).toBe(false);
+    expect(cloud.calls[sent + 1].read.cursor).toEqual(placeOf(3));
     await cloud.sendAll();
     expect(reader.isReady()).toBe(true);
     reader.settle();
-    expect(heldIds(reader)).toEqual(ids(1, 4));
+    expect(heldIds(reader)).toEqual(ids(1, 6));
   });
 
   it("goes to the first message with no read from a stretch that begins there", async () => {
@@ -1006,10 +1063,7 @@ describe("HeldStretchReader overflow and deletion", () => {
     expect(reader.stretch.rows).toEqual([]);
     await head.send();
 
-    expect(cloud.joins).toEqual([
-      cursorOf(message(10)),
-      head.pick().resumeCursor,
-    ]);
+    expect(cloud.joins).toEqual([headAt(10), head.pick().resumeCursor]);
     expect(heldIds(reader)).toEqual(ids(9, 10));
   });
 
@@ -1040,10 +1094,7 @@ describe("HeldStretchReader overflow and deletion", () => {
 
     await cloud.sendAll();
 
-    expect(cloud.joins).toEqual([
-      cursorOf(message(30)),
-      cursorOf(message(3_031)),
-    ]);
+    expect(cloud.joins).toEqual([headAt(30), headAt(3_031)]);
     expect(heldIds(reader)).toEqual(ids(3_028, 3_031));
     expect(reader.isReady()).toBe(true);
   });
@@ -1083,6 +1134,17 @@ describe("HeldStretchReader overflow and deletion", () => {
     expect(reader.isReady()).toBe(true);
     // Read well ahead of the position, as for one that plays.
     expect(reader.stretch.rows.length).toBeGreaterThan(250);
+  });
+
+  it("keeps a deletion frontier for a seek made after the deletion", async () => {
+    const { cloud, reader } = await ready(new Cloud(20, 4), LIVE, 2, 2);
+    reader.deleteBelow(10);
+    reader.ask(atMessage(3), null);
+    await cloud.sendAll();
+    reader.settle();
+
+    expect(reader.isReady()).toBe(true);
+    expect(heldIds(reader)).toEqual(ids(10, 11));
   });
 
   it("takes a deletion into both stretches, and reads what is short then", async () => {

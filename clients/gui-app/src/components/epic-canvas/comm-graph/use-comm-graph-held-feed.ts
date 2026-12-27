@@ -1,78 +1,112 @@
 import { useMemo } from "react";
 import {
   useCommGraphComposition,
-  type CommGraphHistoryState,
+  type CommGraphComposition,
 } from "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
+import {
+  mergeHeldRanges,
+  type HeldRange,
+} from "@/lib/comm-graph/held-feed-merge";
 import {
   COMM_GRAPH_FIRST_POSITION,
   type CommGraphHeldEnd,
   type CommGraphHeldFeed,
-  type CommGraphHeldState,
 } from "@/lib/comm-graph/held-feed";
+import { stretchChat, stretchEnd } from "@/lib/comm-graph/held-stretch";
 import { commGraphCursorForEvent } from "@/lib/comm-graph/comm-graph-timeline";
-import { useCommGraphCursor } from "@/stores/epics/comm-graph-timeline-store";
 
-/** The task's messages, held whole, at the position asked for. */
+const NO_EVENTS: ReadonlyArray<CommGraphEvent> = [];
+const EMPTY_RANGE: Pick<CommGraphHeldFeed, "events" | "older" | "newer"> = {
+  events: NO_EVENTS,
+  older: "end",
+  newer: "end",
+};
+
+/** The graph and office share one bounded person window and the team arms. */
 export function useCommGraphHeldFeed(
   epicId: string,
   hostIds: ReadonlyArray<string>,
   tabHostId: string | null,
-): CommGraphHeldFeed {
-  const { history, isComplete, isWhole, snapshot } = useCommGraphComposition(
-    epicId,
-    hostIds,
-    tabHostId,
-  );
-  const asked = useCommGraphCursor(epicId);
-  const opened = snapshot.initialHistoryCaughtUp || isWhole;
-  const first = snapshot.events.at(0);
-  const position = useMemo(
-    () =>
-      asked === COMM_GRAPH_FIRST_POSITION && first !== undefined
-        ? commGraphCursorForEvent(first)
-        : asked,
-    [asked, first],
-  );
+): CommGraphHeldFeed & Pick<CommGraphComposition, "readDetails"> {
+  const {
+    window,
+    arms,
+    lastArrival,
+    hosts,
+    state,
+    onlyArms,
+    asked,
+    retry,
+    readDetails,
+  } = useCommGraphComposition(epicId, hostIds, tabHostId);
+  const stretch = window?.stretch;
+  const range = useMemo(() => {
+    if (stretch === undefined && !onlyArms) return EMPTY_RANGE;
+    const ranges: HeldRange[] = stretch === undefined ? [] : [stretch];
+    if (arms.length > 0)
+      ranges.push({
+        rows: arms,
+        older: { kind: "end" },
+        newer: { kind: "end" },
+      });
+    return mergeHeldRanges(ranges);
+  }, [arms, onlyArms, stretch]);
+
+  const shown = window === null && onlyArms ? asked : (window?.asked ?? null);
+  const first =
+    shown === COMM_GRAPH_FIRST_POSITION ? range.events.at(0) : undefined;
+  const position = useMemo(() => {
+    if (shown !== COMM_GRAPH_FIRST_POSITION) return shown;
+    return first === undefined ? null : commGraphCursorForEvent(first);
+  }, [first, shown]);
+  const attachments = useMemo(() => {
+    const rows = new Map(stretch?.rows.map((row) => [row.eventId, row]));
+    return {
+      endOf(
+        event: CommGraphEvent,
+        end: "sender" | "receiver",
+      ): CommGraphHeldEnd {
+        const row =
+          event.eventId === undefined ? undefined : rows.get(event.eventId);
+        return stretch === undefined || row === undefined
+          ? {
+              isInOtherTask: event.peerEpicId === null ? false : null,
+              chat: null,
+            }
+          : stretchEnd(stretch, row, end);
+      },
+      chatOf(taskId: string, chatId: string) {
+        return stretch === undefined
+          ? null
+          : stretchChat(stretch, taskId, chatId);
+      },
+    };
+  }, [stretch]);
+
   return useMemo(
     () => ({
       position,
-      events: snapshot.events,
-      older: "end",
-      newer: "end",
-      wholeSnapshot: { isComplete, isWhole },
-      state: heldState(isWhole, history),
-      opened,
-      lastArrival: snapshot.lastArrival,
-      hosts: snapshot.hosts,
+      ...range,
+      state,
+      opened: window !== null || onlyArms,
+      lastArrival,
+      hosts,
       retry,
-      endOf,
-      chatOf,
+      readDetails,
+      ...attachments,
     }),
-    [history, isComplete, isWhole, opened, position, snapshot],
+    [
+      attachments,
+      hosts,
+      lastArrival,
+      onlyArms,
+      position,
+      range,
+      readDetails,
+      retry,
+      state,
+      window,
+    ],
   );
-}
-
-/** Once read to its end the history is held, whatever a new connection reads. */
-function heldState(
-  isWhole: boolean,
-  history: CommGraphHistoryState,
-): CommGraphHeldState {
-  if (isWhole) return "ready";
-  return history === "unavailable" ? "unavailable" : "loading";
-}
-
-/** The feed asks again by itself. */
-function retry(): void {}
-
-/** The feed does not say which end is in another task, and brings no cards. */
-function endOf(event: CommGraphEvent): CommGraphHeldEnd {
-  return {
-    isInOtherTask: event.peerEpicId === null ? false : null,
-    chat: null,
-  };
-}
-
-function chatOf(): null {
-  return null;
 }

@@ -1,3 +1,4 @@
+import { acquirePagedCloudSubscription } from "@/lib/comm-graph/__tests__/cloud-registry-fixtures";
 /**
  * `deriveCommGraphFeedHealth` (pure) and `useCommGraphFeedHealth` (the
  * cloud-registry-backed hook) for the Epic header's feed-health dot - see
@@ -16,7 +17,6 @@ import type {
 } from "@/lib/comm-graph/comm-graph-events";
 import {
   __resetCommGraphCloudRegistryForTests,
-  acquireCommGraphCloudSubscription,
   getCommGraphCloudSubscriptionManager,
   releaseCommGraphCloudSubscription,
   useCommGraphCloudTask,
@@ -161,7 +161,7 @@ describe("useCommGraphFeedHealth", () => {
     expect(result.current).toBeNull();
 
     act(() => {
-      acquireCommGraphCloudSubscription(task, claim, opener, ["host-a"]);
+      acquirePagedCloudSubscription(task, claim, opener, ["host-a"]);
     });
     // Freshly attached and still dialing ("connecting") - nothing to report.
     expect(result.current).toBeNull();
@@ -201,7 +201,7 @@ describe("useCommGraphFeedHealth", () => {
     tellRelayFeeds(task);
     const { result } = renderHook(() => useCommGraphFeedHealth(epicId));
     act(() => {
-      acquireCommGraphCloudSubscription(
+      acquirePagedCloudSubscription(
         task,
         {},
         (request) => {
@@ -223,7 +223,7 @@ describe("useCommGraphFeedHealth", () => {
     const taskOfB = taskOf(epicId);
     tellRelayFeeds(taskOfB);
     act(() => {
-      acquireCommGraphCloudSubscription(
+      acquirePagedCloudSubscription(
         taskOfB,
         {},
         (request) => {

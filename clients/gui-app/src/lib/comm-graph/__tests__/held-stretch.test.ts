@@ -1006,7 +1006,7 @@ describe("chats reads", () => {
         direction: "after",
         cursor: at(60, "peer"),
         includeCursor: true,
-        maxRows: 500,
+        maxRows: 1,
       },
     ]);
   });
@@ -1037,7 +1037,7 @@ describe("chats reads", () => {
     expect(purposes(again, view({}))).toEqual([]);
   });
 
-  it("never asks again about a row the page's range covered", () => {
+  it("asks for the next live row when the requested card is missing", () => {
     const asking = start(
       withLiveRows(
         heldFromB(),
@@ -1046,24 +1046,15 @@ describe("chats reads", () => {
       ),
       "chats",
     );
-    const during = withLiveRows(
-      asking.stretch,
-      [from("older-version", 55, 25), from("newer-version", 65, 31)],
-      view({}),
-    );
-    const landed = land(asking, page([], at(90, "z"), 30));
-    const overtaken = withPage(
-      during,
-      asking.read,
-      page([], at(90, "z"), 30),
-      HUNGRY,
-    );
+    const neighbor = {
+      ...paged("neighbor", 55, 25),
+      senderAgentId: "neighbor",
+    };
+    const landed = land(asking, page([neighbor], at(90, "z"), 30));
 
-    expect(purposes(landed, view({}))).toEqual([]);
-    expect(overtaken.older).toBe(during.older);
-    expect(overtaken.newer).toBe(during.newer);
-    expect(stretchReads(overtaken, view({}))).toEqual([
-      { ...asking.read, cursor: at(65, "newer-version") },
+    expect(ids(landed)).toEqual(ids(asking.stretch));
+    expect(stretchReads(landed, view({}))).toEqual([
+      { ...asking.read, cursor: at(60, "two") },
     ]);
   });
 
@@ -1084,15 +1075,19 @@ describe("chats reads", () => {
     expect(purposes(land(second, page([], null, 50)), view({}))).toEqual([]);
   });
 
-  it("brings in no row past a newer edge that has more beyond it", () => {
+  it("enriches only its own held row, even when another returned row would fit", () => {
     const asking = start(
       withLiveRows(heldUpToC(), [from("one", 25, 20)], view({})),
       "chats",
     );
     const copy = { ...paged("one", 25, 20), senderAgentId: "one" };
-    const landed = land(asking, page([copy, D], null, 30));
+    const landed = land(
+      asking,
+      page([copy, paged("neighbor", 27, 21)], null, 30),
+    );
 
     expect(ids(landed)).toEqual(["b", "one", "c"]);
+    expect(landed.rows[1].peerEnd).toBeNull();
   });
 
   it("asks about a row that was set aside while a chats read was on its way", () => {
@@ -1291,7 +1286,6 @@ function makeFeed(random: RandomSource, size: number): ReadonlyArray<Event> {
 
 interface Pending {
   readonly read: StretchRead;
-  readonly heldAtStart: ReadonlySet<string>;
   answer: StretchPage | null;
   readonly isStale: boolean;
 }
@@ -1303,8 +1297,7 @@ interface Tally {
   refusedStale: number;
   lateBetween: number;
   slotted: number;
-  chatsCovered: number;
-  chatsMissed: number;
+  chatReads: number;
   movedUnder: number;
 }
 
@@ -1552,7 +1545,6 @@ class Schedule {
     this.hasStale = this.hasStale || isStale;
     const pending: Pending = {
       read,
-      heldAtStart: new Set(this.stretch.rows.map(idOf)),
       answer: isStale ? this.answer(read, staleAt) : null,
       isStale,
     };
@@ -1700,50 +1692,27 @@ class Schedule {
     );
   }
 
-  private landUsed(pending: Pending, answer: StretchPage): void {
-    const { read } = pending;
-    if (read.purpose === "chats") this.countChats(pending, answer);
+  private landUsed({ read }: Pending, answer: StretchPage): void {
+    if (read.purpose === "chats") {
+      const asked = this.stretch.rows.find(
+        (row) => row.eventId === read.cursor?.eventId,
+      );
+      if (asked !== undefined) this.asked.add(asked.eventId);
+      const rows = ids(this.stretch);
+      this.apply(withPage(this.stretch, read, answer, this.seen));
+      this.check(
+        ids(this.stretch).every((id) => rows.includes(id)),
+        "a card page added a row",
+      );
+      this.tally.chatReads += 1;
+      return;
+    }
     this.apply(withPage(this.stretch, read, answer, this.seen));
     this.hasPage = true;
     for (const row of answer.rows) {
       if (this.isBetween(at(row.timestamp, row.eventId))) {
         this.known.add(row.eventId);
       }
-    }
-    if (read.purpose === "chats") this.noteAsked(pending, answer);
-  }
-
-  /** The held live rows a `chats` page's range covers, and those it misses. */
-  private liveInRange(
-    pending: Pending,
-    answer: StretchPage,
-  ): { readonly covered: string[]; readonly missed: string[] } {
-    const { cursor } = pending.read;
-    const covered: string[] = [];
-    const missed: string[] = [];
-    for (const row of this.stretch.rows) {
-      const place = at(row.timestamp, row.eventId);
-      const isInRange =
-        (cursor === null || order(place, cursor) >= 0) &&
-        (answer.next === null || order(place, answer.next) <= 0);
-      if (row.peerEnd !== undefined || !isInRange) continue;
-      const wasAsked =
-        row.ingestVersion <= answer.readAt ||
-        pending.heldAtStart.has(row.eventId);
-      (wasAsked ? covered : missed).push(row.eventId);
-    }
-    return { covered, missed };
-  }
-
-  private countChats(pending: Pending, answer: StretchPage): void {
-    const { covered, missed } = this.liveInRange(pending, answer);
-    this.tally.chatsCovered += covered.length;
-    this.tally.chatsMissed += missed.length;
-  }
-
-  private noteAsked(pending: Pending, answer: StretchPage): void {
-    for (const id of this.liveInRange(pending, answer).covered) {
-      this.asked.add(id);
     }
   }
 
@@ -1864,8 +1833,7 @@ describe("against a plain model of the feed", () => {
       refusedStale: 0,
       lateBetween: 0,
       slotted: 0,
-      chatsCovered: 0,
-      chatsMissed: 0,
+      chatReads: 0,
       movedUnder: 0,
     };
     for (let seed = 1; seed <= SMALL_SEEDS; seed += 1) {
@@ -1878,8 +1846,7 @@ describe("against a plain model of the feed", () => {
     expect(tally.refusedStale).toBeGreaterThan(0);
     expect(tally.lateBetween).toBeGreaterThan(0);
     expect(tally.slotted).toBeGreaterThan(50);
-    expect(tally.chatsCovered).toBeGreaterThan(50);
-    expect(tally.chatsMissed).toBeGreaterThan(50);
+    expect(tally.chatReads).toBeGreaterThan(50);
     expect(tally.movedUnder).toBeGreaterThan(0);
   });
 });

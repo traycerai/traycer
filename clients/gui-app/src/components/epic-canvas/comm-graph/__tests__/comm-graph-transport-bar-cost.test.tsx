@@ -1,3 +1,5 @@
+import { openStretch, type HeldStretch } from "@/lib/comm-graph/held-stretch";
+import { useCommGraphCursor } from "@/stores/epics/comm-graph-timeline-store";
 /**
  * WHAT MOUNTING THE BAR COSTS, AND WHAT HOVERING ONE TICK COSTS IT.
  *
@@ -41,9 +43,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   compareCommGraphEvents,
-  EMPTY_COMM_GRAPH_SNAPSHOT,
   type CommGraphEvent,
-  type CommGraphSnapshot,
 } from "@/lib/comm-graph/comm-graph-events";
 import {
   commGraphCursorForEvent,
@@ -70,8 +70,8 @@ vi.mock("@/lib/markdown/markdown-to-plain-text", async (importOriginal) => {
   };
 });
 
-const history = vi.hoisted((): { snapshot: CommGraphSnapshot | null } => ({
-  snapshot: null,
+const history = vi.hoisted((): { stretch: HeldStretch | null } => ({
+  stretch: null,
 }));
 vi.mock(
   "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot",
@@ -79,12 +79,20 @@ vi.mock(
     ...(await importOriginal<
       typeof import("@/components/epic-canvas/comm-graph/use-comm-graph-snapshot")
     >()),
-    useCommGraphComposition: () => ({
-      snapshot: history.snapshot,
-      history: "complete",
-      isComplete: true,
-      isWhole: true,
-    }),
+    useCommGraphComposition: (epicId: string) => {
+      const asked = useCommGraphCursor(epicId);
+      return {
+        window: { asked, position: asked, stretch: history.stretch },
+        asked,
+        arms: [],
+        onlyArms: false,
+        lastArrival: null,
+        hosts: [],
+        state: "ready",
+        readDetails: null,
+        retry: () => undefined,
+      };
+    },
   }),
 );
 
@@ -255,14 +263,26 @@ describe("what a playback step costs the transport bar", () => {
 
   it("walks the task's history once, however far playback goes through it", () => {
     let reads = 0;
-    const events = new Proxy(rows(), {
-      get: (target, key, receiver) => {
-        reads += 1;
-        const value: unknown = Reflect.get(target, key, receiver);
-        return value;
+    const events = new Proxy(
+      rows().map((row) => ({
+        ...row,
+        eventId: String(row.id),
+        ingestVersion: row.id,
+        peerEnd: null,
+      })),
+      {
+        get: (target, key, receiver) => {
+          reads += 1;
+          const value: unknown = Reflect.get(target, key, receiver);
+          return value;
+        },
       },
-    });
-    history.snapshot = { ...EMPTY_COMM_GRAPH_SNAPSHOT, events };
+    );
+    history.stretch = {
+      ...openStretch({ kind: "head" }),
+      rows: events,
+      older: { kind: "end" },
+    };
     const LiveBar = () => (
       <CommGraphTransportBar
         epicId={EPIC}

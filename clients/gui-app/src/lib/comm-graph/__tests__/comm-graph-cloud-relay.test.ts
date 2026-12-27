@@ -9,6 +9,7 @@ import {
   type CommGraphCloudSubscriptionRequest,
 } from "@/lib/comm-graph/comm-graph-cloud-subscription";
 import { commGraphFeedsOf } from "@/lib/comm-graph/comm-graph-feed";
+import { attachCloudManager, cloudPagePorts } from "./cloud-page-ports";
 import {
   personComputer,
   relaysThrough,
@@ -299,20 +300,20 @@ describe("CommGraphCloudRelay", () => {
 });
 
 describe("CommGraphCloudSubscriptionManager and its relay", () => {
-  it("takes nothing more from a relay that gave way", () => {
+  it("takes nothing more from a relay that gave way", async () => {
     const requests: CommGraphCloudSubscriptionRequest[] = [];
     const manager = new CommGraphCloudSubscriptionManager(
       "epic-1",
-      (request) => {
+      cloudPagePorts((request) => {
         requests.push(request);
         return { close: () => undefined };
-      },
+      }),
       () => undefined,
       0,
     );
     manager.reconcileRelays(KNOWN_RELAYS);
     manager.setRelayHostIds(["relay-a", "relay-b"]);
-    manager.attach();
+    await attachCloudManager(manager);
     const stale = requests[0].handlers;
     stale.onSnapshot([armEvent("event-10", 10)], 10, null);
     stale.onStatus("unreachable");
@@ -340,26 +341,26 @@ describe("CommGraphCloudSubscriptionManager and its relay", () => {
     });
   });
 
-  it("still says history is caught up while detach closes the stream, and not afterwards", () => {
+  it("still says history is caught up while detach closes the stream, and not afterwards", async () => {
     const requests: CommGraphCloudSubscriptionRequest[] = [];
     const caughtUpAtClose: boolean[] = [];
     const manager: CommGraphCloudSubscriptionManager =
       new CommGraphCloudSubscriptionManager(
         "epic-1",
-        (request) => {
+        cloudPagePorts((request) => {
           requests.push(request);
           return {
             close: () => {
               caughtUpAtClose.push(manager.isInitialHistoryCaughtUp());
             },
           };
-        },
+        }),
         () => undefined,
         0,
       );
     manager.reconcileRelays(KNOWN_RELAYS);
     manager.setRelayHostIds(["relay-a"]);
-    manager.attach();
+    await attachCloudManager(manager);
     const { handlers } = requests[0];
     handlers.onAvailability("available");
     handlers.onSnapshot([armEvent("event-10", 10)], 10, null);

@@ -31,7 +31,7 @@ import type {
 } from "@/lib/comm-graph/comm-graph-cloud-subscription";
 import { __setCommGraphDataCommitWindowMsForTests } from "@/lib/comm-graph/comm-graph-data-commit-window";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
-import { __setCommGraphCloudSubscriptionOpenerForTests } from "@/lib/comm-graph/comm-graph-opener-override";
+import { setPagedGraphOpenerForTests } from "@/lib/comm-graph/__tests__/cloud-page-ports";
 import { __resetCommGraphRegistryForTests } from "@/lib/comm-graph/comm-graph-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useCommGraphTimelineStore } from "@/stores/epics/comm-graph-timeline-store";
@@ -188,7 +188,7 @@ describe("the graph's feed over the person's feed and a team's", () => {
     own = new CloudFeed("own", 500);
     team = new CloudFeed("team", 40);
     pool = new PoolArmClient();
-    __setCommGraphCloudSubscriptionOpenerForTests((request) =>
+    setPagedGraphOpenerForTests((request) =>
       (request.hostId === TEAM.hostId ? team : own).relay(request),
     );
     publishEnvironmentArmScope(
@@ -210,7 +210,7 @@ describe("the graph's feed over the person's feed and a team's", () => {
     publishEnvironmentArmScope(null, "ready", false);
     resetHostConnectionRegistryForTest();
     useAuthStore.getState().setSignedOut();
-    __setCommGraphCloudSubscriptionOpenerForTests(null);
+    setPagedGraphOpenerForTests(null);
     __resetCommGraphCloudRegistryForTests();
     __resetCommGraphRegistryForTests();
     __setCommGraphDataCommitWindowMsForTests(null);
@@ -222,13 +222,11 @@ describe("the graph's feed over the person's feed and a team's", () => {
     { gone: "the team's computer", tab: OWN, left: [OWN, offline(TEAM)] },
     { gone: "the team's computer", tab: TEAM, left: [OWN, offline(TEAM)] },
   ])(
-    "holds both whole, and what is sent then, once $gone is offline, on $tab.hostId",
+    "holds both histories and what is sent then, once $gone is offline, on $tab.hostId",
     async ({ tab, left }) => {
       const graph = renderGraph(tab.hostId);
       armBrings(team.rows);
-      await waitFor(() =>
-        expect(graph.latest().wholeSnapshot?.isComplete).toBe(true),
-      );
+      await waitFor(() => expect(graph.latest().state).toBe("ready"));
 
       graph.list(left);
       act(() => {
@@ -239,7 +237,7 @@ describe("the graph's feed over the person's feed and a team's", () => {
 
       expect(graph.shown()).toEqual(all(own.rows, team.rows));
       expect(graph.shown()).toHaveLength(501 + 41);
-      expect(graph.latest().wholeSnapshot?.isComplete).toBe(true);
+      expect(graph.latest().state).toBe("ready");
     },
   );
 
@@ -279,10 +277,12 @@ describe("the graph's feed over the person's feed and a team's", () => {
 
     graph.list([teamComputer(OWN.hostId, "team-1"), TEAM]);
 
-    expect(own.asked).toEqual([
-      [OWN.hostId, 0],
-      [POOL_HOST_ID, 0],
-    ]);
+    await waitFor(() =>
+      expect(own.asked).toEqual([
+        [OWN.hostId, 0],
+        [POOL_HOST_ID, 0],
+      ]),
+    );
     expect(graph.shown()).toEqual(all(own.rows));
   });
 

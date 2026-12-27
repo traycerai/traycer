@@ -10,7 +10,7 @@
  * without a gap from a page's `resumeCursor`. What the stretch drops the feed
  * does not bring again, so only a later page can.
  */
-import type { StretchChat } from "@/lib/comm-graph/held-feed";
+import type { CommGraphHeldEnd, StretchChat } from "@/lib/comm-graph/held-feed";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 
 /**
@@ -104,7 +104,7 @@ interface StretchInner {
   readonly taskId: string | null;
   /** The place the stretch was opened around has not been read itself. */
   readonly placeUnread: boolean;
-  readonly inFlight: Readonly<Record<StretchPurpose, ReadInFlight | null>>;
+  readonly inFlight: Readonly<Record<StretchPurpose, StretchRead | null>>;
   readonly failed: Readonly<Record<StretchPurpose, boolean>>;
   /**
    * Live rows set aside, in place order: before the first page every one, then
@@ -120,11 +120,6 @@ interface StretchInner {
   /** Held live rows a `chats` read covered without bringing the page's copy. */
   readonly asked: ReadonlySet<string>;
   readonly chats: ReadonlyMap<string, HeldChat>;
-}
-
-interface ReadInFlight {
-  readonly read: StretchRead;
-  readonly heldAtStart: ReadonlyArray<StretchRow>;
 }
 
 interface HeldChat {
@@ -201,7 +196,7 @@ export function withReadStarted(
   return withInner(stretch, {
     inFlight: {
       ...inFlight,
-      [read.purpose]: { read, heldAtStart: stretch.rows },
+      [read.purpose]: read,
     },
   });
 }
@@ -213,7 +208,7 @@ export function withPage(
   view: StretchView,
 ): HeldStretch {
   const started = stretch[inner].inFlight[read.purpose];
-  if (stretch.restart || started === null || !isSameRead(started.read, read)) {
+  if (stretch.restart || started === null || !isSameRead(started, read)) {
     return stretch;
   }
   return read.purpose === "chats"
@@ -230,7 +225,7 @@ export function tookStretchPage(
   if (read.purpose !== "chats") {
     return before[read.purpose] !== after[read.purpose];
   }
-  return after !== before && !after[inner].failed.chats;
+  return before[inner].asked !== after[inner].asked;
 }
 
 /** The read's purpose stays failed, and is not offered, until a retry. */
@@ -344,6 +339,26 @@ export function stretchChat(
   return stretch[inner].chats.get(chatKey(taskId, chatId))?.entry ?? null;
 }
 
+export function stretchEnd(
+  stretch: HeldStretch,
+  row: StretchRow,
+  end: "sender" | "receiver",
+): CommGraphHeldEnd {
+  const { peerEnd, peerEpicId, senderAgentId, receiverAgentId } = row;
+  const chatId = end === "sender" ? senderAgentId : receiverAgentId;
+  const hasPeerEnd = peerEnd !== null && peerEnd !== undefined;
+  let isInOtherTask: boolean | null = false;
+  if (peerEpicId !== null) isInOtherTask = hasPeerEnd ? peerEnd === end : null;
+  let taskId: string | null = null;
+  if (isInOtherTask !== null) {
+    taskId = isInOtherTask ? peerEpicId : stretch[inner].taskId;
+  }
+  return {
+    isInOtherTask,
+    chat: chatId === null ? null : stretchChat(stretch, taskId, chatId),
+  };
+}
+
 function withInner(
   stretch: HeldStretch,
   change: Partial<StretchInner>,
@@ -384,11 +399,6 @@ function lastIndexAt(
     else high = middle;
   }
   return low - 1;
-}
-
-function holds(rows: ReadonlyArray<StretchRow>, row: StretchRow): boolean {
-  const at = lastIndexAt(rows, placeOfStretchRow(row));
-  return at >= 0 && rows[at].eventId === row.eventId;
 }
 
 /**
@@ -523,10 +533,20 @@ function sideRead(stretch: HeldStretch, side: StretchSide): StretchRead | null {
 }
 
 /** The read from the oldest held row that still wants an entry, or `null`. */
+const chatReads = new WeakMap<
+  HeldStretch,
+  {
+    readonly isKnownChat: StretchView["isKnownChat"];
+    readonly read: StretchRead | null;
+  }
+>();
+
 function chatsRead(
   stretch: HeldStretch,
   isKnownChat: (chatId: string) => boolean,
 ): StretchRead | null {
+  const cached = chatReads.get(stretch);
+  if (cached?.isKnownChat === isKnownChat) return cached.read;
   const { taskId, asked, chats } = stretch[inner];
   const isMissing = (chatId: string | null): boolean =>
     chatId !== null &&
@@ -540,14 +560,18 @@ function chatsRead(
         isMissing(row.senderAgentId) ||
         isMissing(row.receiverAgentId)),
   );
-  if (oldest === undefined) return null;
-  return {
-    purpose: "chats",
-    direction: "after",
-    cursor: placeOfStretchRow(oldest),
-    includeCursor: true,
-    maxRows: PAGE_ROWS,
-  };
+  const read: StretchRead | null =
+    oldest === undefined
+      ? null
+      : {
+          purpose: "chats",
+          direction: "after",
+          cursor: placeOfStretchRow(oldest),
+          includeCursor: true,
+          maxRows: 1,
+        };
+  chatReads.set(stretch, { isKnownChat, read });
+  return read;
 }
 
 function isSamePlace(a: StretchPlace | null, b: StretchPlace | null): boolean {
@@ -565,7 +589,7 @@ function isSameRead(a: StretchRead, b: StretchRead): boolean {
 
 function isInFlight(stretch: HeldStretch, read: StretchRead): boolean {
   const started = stretch[inner].inFlight[read.purpose];
-  return started !== null && isSameRead(started.read, read);
+  return started !== null && isSameRead(started, read);
 }
 
 function withoutRead(
@@ -618,38 +642,26 @@ function withSidePage(
 
 function withChatsPage(
   stretch: HeldStretch,
-  { read, heldAtStart }: ReadInFlight,
+  read: StretchRead,
   page: StretchPage,
   view: StretchView,
 ): HeldStretch {
   if (!isFurther(read, page.next)) return withReadFailed(stretch, read);
-  const taken = withPageTaken(withoutRead(stretch, "chats"), page, view);
-  // A live row that came after both the start and `readAt` was not asked about.
-  const covered = taken.rows.filter(
-    (row) =>
-      isLiveOnly(row) &&
-      isWithin(placeOfStretchRow(row), read.cursor, page.next) &&
-      (row.ingestVersion <= page.readAt || holds(heldAtStart, row)),
-  );
-  if (covered.length === 0) return taken;
+  const { cursor } = read;
+  const landed = withoutRead(stretch, "chats");
+  if (cursor === null) return landed;
+  const index = lastIndexAt(landed.rows, cursor);
+  if (index < 0) return landed;
+  const held = landed.rows[index];
+  if (held.eventId !== cursor.eventId) return landed;
+  const enriched = page.rows.find((row) => row.eventId === held.eventId);
+  const taken =
+    enriched === undefined
+      ? landed
+      : withPageTaken(landed, { ...page, rows: [enriched] }, view);
   return withInner(taken, {
-    asked: new Set([
-      ...taken[inner].asked,
-      ...covered.map((row) => row.eventId),
-    ]),
+    asked: new Set([...taken[inner].asked, held.eventId]),
   });
-}
-
-/** Whether a place lies between two, both included. `null` is open. */
-function isWithin(
-  place: StretchPlace,
-  first: StretchPlace | null,
-  last: StretchPlace | null,
-): boolean {
-  return (
-    (first === null || compareStretchPlaces(place, first) >= 0) &&
-    (last === null || compareStretchPlaces(place, last) <= 0)
-  );
 }
 
 /** Takes in what a used page brought, its edge having moved already. */

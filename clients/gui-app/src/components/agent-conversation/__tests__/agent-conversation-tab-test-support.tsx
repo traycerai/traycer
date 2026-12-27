@@ -1,3 +1,4 @@
+import { acquirePagedCloudSubscription } from "@/lib/comm-graph/__tests__/cloud-registry-fixtures";
 import { createElement } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -29,7 +30,6 @@ import { makeAgentConversationTileRef } from "@/stores/epics/canvas/tile-schema/
 import { __setCommGraphCloudSubscriptionOpenerForTests } from "@/lib/comm-graph/comm-graph-opener-override";
 import {
   __resetCommGraphCloudRegistryForTests,
-  acquireCommGraphCloudSubscription,
   getCommGraphCloudSubscriptionManager,
   observeCommGraphCloudSubscription,
   releaseCommGraphCloudObserver,
@@ -692,7 +692,7 @@ export async function claimSharedFeed(
     feeds: commGraphFeedsOf([rowOf("host-a")]),
   });
   observeCommGraphCloudSubscription(task, claim);
-  acquireCommGraphCloudSubscription(
+  acquirePagedCloudSubscription(
     task,
     claim,
     (request) => {

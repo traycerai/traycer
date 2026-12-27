@@ -283,7 +283,7 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
     () => drawn.events.slice(drawn.start, drawn.end),
     [drawn.events, drawn.start, drawn.end],
   );
-  const detailedEvents = useCommGraphPanelDetails(
+  const details = useCommGraphPanelDetails(
     drawnEvents,
     paneVisible && selected,
   );
@@ -405,7 +405,24 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
                 {olderNote}
               </p>
             )}
-            {detailedEvents.map((event) => (
+            {details.retry === null ? null : (
+              <div
+                data-comm-graph-list-note=""
+                role="status"
+                className="flex items-center gap-2 px-2.5 py-2 text-ui-xs text-muted-foreground"
+              >
+                <span>Message details couldn't be loaded.</span>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  onClick={details.retry}
+                >
+                  Try again
+                </Button>
+              </div>
+            )}
+            {details.events.map((event) => (
               <CommGraphEventRow
                 key={commGraphEventKey(event)}
                 event={event}

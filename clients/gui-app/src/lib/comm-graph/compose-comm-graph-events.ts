@@ -3,8 +3,8 @@ import { normalizeCloudEvent } from "@/lib/comm-graph/comm-graph-cloud-subscript
 import {
   compareCommGraphEvents,
   type CommGraphEvent,
-  type CommGraphSnapshot,
 } from "@/lib/comm-graph/comm-graph-events";
+import type { StretchRow } from "@/lib/comm-graph/held-stretch";
 import { defineComposedView } from "@/lib/view-composition/composed-view";
 
 /**
@@ -13,6 +13,11 @@ import { defineComposedView } from "@/lib/view-composition/composed-view";
  * recorded, which only the pool's environment arm serves to a member.
  */
 export const COMM_GRAPH_COMPOSED_VIEW = defineComposedView("comm-graph", [
+  {
+    id: "viewer-pages",
+    kind: "unary",
+    method: "host.communicationGraph.readPage",
+  },
   {
     id: "viewer",
     kind: "stream",
@@ -50,24 +55,18 @@ export interface EnvironmentArmGraph {
 }
 
 /**
- * The snapshot with each arm event it does not already hold, by `eventId`,
- * in the graph's own order. Only the rows move: the arm's history accounting
- * is its own, so `initialHistoryCaughtUp` stays the viewer feed's. An arm that
- * never answers must not hold the graph's own readiness; a reader that needs
- * every source's history reads `historySettled` beside it.
+ * The team rows by capture time. Normalize the arm list when it changes so
+ * replay can clip to the person window without walking the whole team feed.
  */
-export function withEnvironmentArmGraphEvents(
-  snapshot: CommGraphSnapshot,
+export function environmentArmGraphRows(
   arm: readonly HostCommunicationGraphCloudFeedEvent[],
-): CommGraphSnapshot {
-  if (arm.length === 0) return snapshot;
-  const seen = new Set(snapshot.events.map((event) => event.eventId));
-  const added = arm
-    .filter((event) => !seen.has(event.eventId))
-    .map(normalizeCloudEvent);
-  if (added.length === 0) return snapshot;
-  return {
-    ...snapshot,
-    events: [...snapshot.events, ...added].sort(compareCommGraphEvents),
-  };
+): ReadonlyArray<StretchRow> {
+  return arm
+    .map((event) => ({
+      ...normalizeCloudEvent(event),
+      eventId: event.eventId,
+      ingestVersion: event.ingestVersion,
+      peerEnd: undefined,
+    }))
+    .sort(compareCommGraphEvents);
 }

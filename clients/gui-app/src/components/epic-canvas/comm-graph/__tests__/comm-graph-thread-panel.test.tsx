@@ -1108,6 +1108,47 @@ describe("CommGraphThreadPanel long threads", () => {
     expect(read).toHaveBeenCalledExactlyOnceWith([newest], expect.anything());
   });
 
+  it("retries failed details and clears them when the feed changes", async () => {
+    const id = "00000000-0000-7000-8000-000000000001";
+    const [row] = numberedEvents(1, 1);
+    const events = [
+      { ...row, eventId: id, messageText: null, detailsMissing: true },
+    ];
+    const read = vi
+      .fn<CommGraphDetailsReader>()
+      .mockRejectedValueOnce(new Error("details unavailable"))
+      .mockResolvedValueOnce(
+        new Map([
+          [
+            id,
+            {
+              eventId: id,
+              messageText: "Message after retry",
+              originKind: null,
+              originChatId: null,
+              originRefId: null,
+            },
+          ],
+        ]),
+      );
+    const panel = (reader: CommGraphDetailsReader | null): ReactNode => (
+      <CommGraphDetailsContext value={reader}>
+        {longPanel(events, true)}
+      </CommGraphDetailsContext>
+    );
+    const { rerender } = render(panel(read));
+
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("Message after retry")).toBeTruthy();
+    expect(read.mock.calls.map(([ids]) => ids)).toEqual([[id], [id]]);
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+
+    rerender(panel(null));
+
+    expect(screen.queryByText("Message after retry")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
   it("draws older rows near the top and keeps the reader's place", () => {
     render(longPanel(numberedEvents(1, 250), true));
 

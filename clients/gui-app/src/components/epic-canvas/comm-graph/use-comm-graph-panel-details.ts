@@ -1,4 +1,4 @@
-import { use, useEffect, useMemo, useState } from "react";
+import { use, useCallback, useEffect, useMemo, useState } from "react";
 import type { HostCommunicationGraphEventDetailsV10 } from "@traycer/protocol/host/epic/communication-graph";
 import {
   CommGraphDetailsContext,
@@ -18,13 +18,29 @@ interface PanelDetails {
   readonly entries: PanelEntries;
 }
 
+interface FailedDetails {
+  readonly read: CommGraphDetailsReader;
+  readonly demand: string;
+}
+
+interface DetailsForPanel {
+  readonly events: ReadonlyArray<CommGraphEvent>;
+  readonly retry: (() => void) | null;
+}
+
 /** The text and origin of the rows drawn in the open panel. */
 export function useCommGraphPanelDetails(
   rows: ReadonlyArray<CommGraphEvent>,
   visible: boolean,
-): ReadonlyArray<CommGraphEvent> {
+): DetailsForPanel {
   const read = use(CommGraphDetailsContext);
   const [details, setDetails] = useState<PanelDetails | null>(null);
+  const [failure, setFailure] = useState<FailedDetails | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const retry = useCallback(() => {
+    setFailure(null);
+    setAttempt((previous) => previous + 1);
+  }, []);
   const entries = details?.read === read ? details.entries : NO_ENTRIES;
   const demand = useMemo(
     () =>
@@ -57,12 +73,14 @@ export function useCommGraphPanelDetails(
           return { read, entries };
         });
       },
-      () => undefined,
+      () => {
+        if (!abort.signal.aborted) setFailure({ read, demand });
+      },
     );
     return () => abort.abort();
-  }, [demand, read, visible]);
+  }, [attempt, demand, read, visible]);
 
-  return useMemo(() => {
+  const events = useMemo(() => {
     if (entries.size === 0) return rows;
     return rows.map((row) => {
       if (!row.detailsMissing || row.eventId === undefined) return row;
@@ -70,4 +88,11 @@ export function useCommGraphPanelDetails(
       return detail ? { ...row, ...detail, detailsMissing: false } : row;
     });
   }, [entries, rows]);
+  return {
+    events,
+    retry:
+      visible && failure?.read === read && failure.demand === demand
+        ? retry
+        : null,
+  };
 }

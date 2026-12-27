@@ -1,31 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { HostCommunicationGraphCloudFeedEvent } from "@traycer/protocol/host/epic/communication-graph";
-import {
-  type CommGraphEvent,
-  type CommGraphSnapshot,
-} from "../comm-graph-events";
-import { withEnvironmentArmGraphEvents } from "../compose-comm-graph-events";
-
-function viewerEvent(eventId: string, timestamp: number): CommGraphEvent {
-  return {
-    id: 1,
-    eventId,
-    hostId: "host-1",
-    kind: "a2a_message",
-    timestamp,
-    senderAgentId: null,
-    receiverAgentId: null,
-    responseId: null,
-    inReplyTo: null,
-    expectReply: null,
-    messageText: eventId,
-    noticeReason: null,
-    originKind: null,
-    originChatId: null,
-    originRefId: null,
-    peerEpicId: null,
-  };
-}
+import { environmentArmGraphRows } from "../compose-comm-graph-events";
+import { mergeHeldRanges } from "../held-feed-merge";
+import { at, paged } from "./held-stretch-fixture";
 
 function armEvent(
   eventId: string,
@@ -53,59 +30,34 @@ function armEvent(
   };
 }
 
-function snapshotOf(events: readonly CommGraphEvent[]): CommGraphSnapshot {
-  return {
-    events,
-    hosts: [],
-    initialHistoryCaughtUp: true,
-    lastArrival: viewerEvent("arrival", 5),
-  };
-}
-
-describe("withEnvironmentArmGraphEvents", () => {
-  it("returns the same snapshot for an empty arm", () => {
-    const snapshot = snapshotOf([viewerEvent("a", 1)]);
-    expect(withEnvironmentArmGraphEvents(snapshot, [])).toBe(snapshot);
-  });
-
-  it("returns the same snapshot when the arm holds nothing new", () => {
-    const snapshot = snapshotOf([viewerEvent("a", 1)]);
-    expect(withEnvironmentArmGraphEvents(snapshot, [armEvent("a", 1)])).toBe(
-      snapshot,
-    );
-  });
-
-  it("normalizes events not held by eventId, merges in graph order, and keeps the viewer's accounting", () => {
-    const snapshot = snapshotOf([viewerEvent("a", 10), viewerEvent("c", 30)]);
-
-    const composed = withEnvironmentArmGraphEvents(snapshot, [
-      armEvent("a", 10),
+describe("team arm rows in the person window", () => {
+  it("includes only the covered arm rows once, with the arm’s original details", () => {
+    const arms = environmentArmGraphRows([
+      armEvent("e", 50),
       armEvent("b", 20),
+      armEvent("c", 30),
+      armEvent("a", 10),
+    ]);
+    const merged = mergeHeldRanges([
+      {
+        rows: [paged("b", 20, 1), paged("d", 40, 2)],
+        older: { kind: "more", from: at(20, "b") },
+        newer: { kind: "more", from: at(40, "d") },
+      },
+      { rows: arms, older: { kind: "end" }, newer: { kind: "end" } },
     ]);
 
-    expect(composed.events.map((event) => event.eventId)).toEqual([
-      "a",
+    expect(merged.events.map(({ eventId }) => eventId)).toEqual([
       "b",
       "c",
+      "d",
     ]);
-    expect(composed.events[1]).toMatchObject({
+    expect(merged.events[1]).toMatchObject({
       hostId: "host-2",
-      timestamp: 20,
-      messageText: "b",
+      timestamp: 30,
+      messageText: "c",
     });
-    expect(composed.initialHistoryCaughtUp).toBe(
-      snapshot.initialHistoryCaughtUp,
-    );
-    expect(composed.lastArrival).toBe(snapshot.lastArrival);
-    expect(composed.hosts).toBe(snapshot.hosts);
-  });
-
-  it("leaves the viewer feed's readiness as it is when the viewer feed has not caught up", () => {
-    const snapshot = { ...snapshotOf([]), initialHistoryCaughtUp: false };
-
-    expect(
-      withEnvironmentArmGraphEvents(snapshot, [armEvent("b", 20)])
-        .initialHistoryCaughtUp,
-    ).toBe(false);
+    expect(merged.older).toBe("more");
+    expect(merged.newer).toBe("more");
   });
 });

@@ -53,6 +53,7 @@ import {
   useCommGraphTimelineProjection,
 } from "@/components/epic-canvas/comm-graph/use-comm-graph-timeline";
 import { CommGraphTileLayout } from "@/components/epic-canvas/comm-graph/comm-graph-layout";
+import { CommGraphDetailsContext } from "@/components/epic-canvas/comm-graph/comm-graph-details-context";
 import { CommGraphTransportBar } from "@/components/epic-canvas/comm-graph/comm-graph-transport-bar";
 import {
   CommGraphNotice,
@@ -635,24 +636,26 @@ export function CommGraphTile(props: CommGraphTileProps) {
     <CommGraphTileLayout
       bar={<CommGraphTransportBar epicId={node.epicId} held={held} />}
     >
-      {node.view.mode === "office" ? (
-        <CommGraphOfficeCanvas
-          key={canvasKey}
-          {...canvasProps}
-          onCameraChange={handleOfficeCameraChange}
-          officeView={OFFICE_VIEWS[resolvedViewId]}
-          ready={drawReady}
-          onRegisterFlush={registerOfficeFlush}
-          viewPicker={
-            <OfficeViewPicker
-              choice={choice}
-              onChoose={handleOfficeViewChange}
-            />
-          }
-        />
-      ) : (
-        <CommGraphCanvas {...canvasProps} />
-      )}
+      <CommGraphDetailsContext value={held.readDetails}>
+        {node.view.mode === "office" ? (
+          <CommGraphOfficeCanvas
+            key={canvasKey}
+            {...canvasProps}
+            onCameraChange={handleOfficeCameraChange}
+            officeView={OFFICE_VIEWS[resolvedViewId]}
+            ready={drawReady}
+            onRegisterFlush={registerOfficeFlush}
+            viewPicker={
+              <OfficeViewPicker
+                choice={choice}
+                onChoose={handleOfficeViewChange}
+              />
+            }
+          />
+        ) : (
+          <CommGraphCanvas {...canvasProps} />
+        )}
+      </CommGraphDetailsContext>
     </CommGraphTileLayout>
   );
 }
