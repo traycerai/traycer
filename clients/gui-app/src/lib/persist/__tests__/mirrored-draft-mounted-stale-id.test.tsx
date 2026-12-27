@@ -75,7 +75,9 @@ async function openWindows() {
   return { main, one, two, projections, first, second };
 }
 
-async function mountSubmit(two: Renderer) {
+async function mountSubmit(
+  two: Renderer & { readonly retryDesktopTake?: true },
+) {
   const { beginComposerInput } =
     await import("@/lib/composer/composer-authored-edit");
   const { ComposerDraftEditorHarness } =
@@ -152,7 +154,10 @@ async function mountSubmit(two: Renderer) {
           attachments: [],
           deliveryPolicy: "auto",
           restore: input.restore,
-          desktopAttempt: input.desktopAttempt,
+          // Only the timer case holds Enter busy after a refused take.
+          desktopAttempt: two.retryDesktopTake
+            ? input.desktopAttempt
+            : undefined,
         });
         results.push(dispatched?.messageId ?? null);
         return dispatched !== null;
@@ -207,7 +212,7 @@ async function sendBaseThenType(
 
 it("refuses held and undrawn sends from a retired id, including a same-text successor", async () => {
   const { main, one, two, projections } = await openWindows();
-  const mounted = await mountSubmit(two);
+  const mounted = await mountSubmit({ ...two, retryDesktopTake: true });
   try {
     projections.hold();
     await sendBaseThenType(main, one, "new base");
