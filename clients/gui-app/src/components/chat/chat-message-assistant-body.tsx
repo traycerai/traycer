@@ -1193,7 +1193,8 @@ function CourierTextBubble({
             <ExternalReplyStatus status={segment.externalReply.status} />
           </div>
         )}
-        {segment.connectorPost === undefined ? null : (
+        {segment.connectorPost === undefined ||
+        (boxed && segment.connectorPost.status === "posted") ? null : (
           <ConnectorPostMark
             blockId={segment.id}
             post={segment.connectorPost}

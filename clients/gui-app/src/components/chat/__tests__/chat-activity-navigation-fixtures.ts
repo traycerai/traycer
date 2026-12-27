@@ -15,8 +15,13 @@ export function activityArrival(index: number): ChatMessage {
 }
 
 export function activityNote(index: number): ChatMessage {
+  const row = bubbleRow(index, "A note for you", 110, false);
   return {
-    ...bubbleRow(index, "A note for you", 110, false),
+    ...row,
+    outsideInputs: {
+      origins: undefined,
+      byRow: new Map([[row.id, {outsideOnly: true, target: "message-0"}]]),
+    },
     segments: [{
       ...sendTool("diagnosis", "A note for you"),
       startedAt: 110,

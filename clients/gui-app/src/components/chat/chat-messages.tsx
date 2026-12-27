@@ -371,6 +371,7 @@ import {
   projectCourierTranscript,
   withoutRowsLeftOut,
 } from "@/components/courier/courier-transcript-projection";
+import { usePublishActivityLines } from "@/components/courier/outside-activity-tab";
 import { ActivityTabContext } from "@/components/courier/outside-activity-context";
 import { outsideTurnEvents } from "@/components/courier/outside-events";
 import { loadedUnreadKey } from "@/components/courier/unread-reply";
@@ -4022,6 +4023,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     openStore: activityGroupOpenStore,
   });
   const openedActivity = useRetainActivity(activityGroupOpenStore, activityLines, activityTargets);
+  usePublishActivityLines(instanceId, activityLines);
   const outsideIndex =
     projectBotRows || worker ? transcriptWindow?.skeleton : undefined;
   useEffect(() => {
