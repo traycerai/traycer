@@ -8,7 +8,6 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { skillModeLabel } from "@/lib/skill-store/skill-store-words";
 import {
   SkillStoreShell,
   byAgent,
@@ -318,7 +317,7 @@ describe("History's rows", () => {
           from: { mode: "frozen" },
           to: { mode: "auto_update", agentsPropose: true },
         },
-        `Mode: ${skillModeLabel("auto_update_proposing")}`,
+        "Mode: Auto-update, agents open PRs",
       ],
       [
         "open",
@@ -438,7 +437,7 @@ describe("History's rows", () => {
             repository: "acme/playbook",
             to: { set: "agents_propose", agentsPropose: true },
           },
-          `New skills from acme/playbook start as ${skillModeLabel("auto_update_proposing")}`,
+          "New skills from acme/playbook start as Auto-update, agents open PRs",
         ],
         [
           {

@@ -280,7 +280,7 @@ describe("the Skills page for a viewer of the team", () => {
     await closeDialog(user, removed);
 
     const waiting = await opened("restoring");
-    expect(within(waiting).getByText("A restore is waiting.")).toBeTruthy();
+    expect(within(waiting).getByText("A restore needs approval.")).toBeTruthy();
     expect(
       within(waiting).queryByRole("button", { name: RESTORE_NAME }),
     ).toBeNull();

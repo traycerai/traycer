@@ -136,7 +136,7 @@ describe("the bell's row for several skills waiting in one environment", () => {
 
     const group = await screen.findByTestId("skill-review-environment-item");
     expect(
-      within(group).getByText("2 skills waiting for approval"),
+      within(group).getByText("2 skills need approval"),
     ).toBeTruthy();
     expect(
       within(group).getByText("traycerai · latest from Linter"),
@@ -338,7 +338,7 @@ describe("the bell's waiting rows, read by the person's seen moment", () => {
     expect(within(unread).getByText("journal")).toBeTruthy();
     const read = await waitingRowIn("read", ENVIRONMENT_ROW);
     expect(
-      within(read).getByText("2 skills waiting for approval"),
+      within(read).getByText("2 skills need approval"),
     ).toBeTruthy();
     expect(waitingRows("unread", ENVIRONMENT_ROW)).toEqual([]);
     expect(screen.queryByText("Needs attention")).toBeNull();
@@ -388,7 +388,7 @@ describe("the bell's waiting rows, read by the person's seen moment", () => {
 
     const moved = await waitingRowIn("read", ENVIRONMENT_ROW);
     expect(
-      within(moved).getByText("2 skills waiting for approval"),
+      within(moved).getByText("2 skills need approval"),
     ).toBeTruthy();
     // gamma's request, not alpha's older one.
     expect(seenUpTo(world.shell, ENVIRONMENT_ID)).toEqual([world.at(10)]);
@@ -404,7 +404,7 @@ describe("the bell's waiting rows, read by the person's seen moment", () => {
     const bell = within(recentActivitySection());
     expect(
       bell.getByRole("button", {
-        name: "2 skills waiting for approval",
+        name: "2 skills need approval",
         description: "traycerai · latest from Linter",
       }),
     ).toBe(team);
@@ -550,7 +550,7 @@ describe("the bell's waiting rows, read by the person's seen moment", () => {
 
     const unread = await waitingRowIn("unread", ENVIRONMENT_ROW);
     expect(
-      within(unread).getByText("3 skills waiting for approval"),
+      within(unread).getByText("3 skills need approval"),
     ).toBeTruthy();
     expect(
       within(rowAround(unread)).getByTestId(ENVIRONMENT_TICK),
