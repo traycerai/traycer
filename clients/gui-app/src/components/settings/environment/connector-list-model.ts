@@ -1092,8 +1092,7 @@ export function withJiraBots(
     connected: shared?.connected ?? false,
     bots: [...bots.values()],
     inChannels,
-    // The shared read counts all of these, so it left out those it didn't name.
-    more: Math.max(0, (shared?.more ?? 0) - inChannels.size),
+    more: shared?.more ?? 0,
   };
 }
 

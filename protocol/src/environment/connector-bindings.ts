@@ -399,7 +399,8 @@ export const connectorUsageResponseSchema = lazySchema(() =>
     /**
      * How many of a service's bots no row names, though this person can see
      * them: a row names 1,000 at most. Each counts once, whatever the number of
-     * its rows. A service without such bots isn't here.
+     * its rows. Jira's leave out the bots with an app of their own, which the
+     * Jira list names. A service without such bots isn't here.
      */
     unnamedBots: z
       .partialRecord(connectorProviderIdSchema, z.number().int().positive())

@@ -82,7 +82,7 @@ describe("Atlassian with bots in Jira", () => {
     });
   });
 
-  it("takes a bot it names itself off those the shared read only counted", () => {
+  it("adds a bot of its own to those the shared read only counted", () => {
     const [named, unnamed] = worldWithBots([SITE, SITE]).bots;
     const shared = {
       environmentId: "env-a",
@@ -95,7 +95,7 @@ describe("Atlassian with bots in Jira", () => {
 
     expect(withJiraBots(shared, "env-a", [named, unnamed])).toMatchObject({
       bots: [{ title: named.title }, { title: unnamed.title }],
-      more: 4,
+      more: 5,
     });
   });
 
