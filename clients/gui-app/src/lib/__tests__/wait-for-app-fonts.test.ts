@@ -33,3 +33,27 @@ it("ends the wait at the limit when the font never arrives", async () => {
   await vi.advanceTimersByTimeAsync(1);
   expect(ended).toHaveBeenCalledOnce();
 });
+
+it("takes a font that arrives after the limit without ending twice", async () => {
+  const arrival = Promise.withResolvers<FontFace[]>();
+  const ended = vi.fn();
+  void waitForAppFonts({ load: () => arrival.promise }, 1000).then(ended);
+
+  await vi.advanceTimersByTimeAsync(1000);
+  arrival.resolve([]);
+  await vi.advanceTimersByTimeAsync(0);
+
+  expect(ended).toHaveBeenCalledOnce();
+});
+
+it("ends the wait when the font fails to load", async () => {
+  const ended = vi.fn();
+  void waitForAppFonts(
+    { load: () => Promise.reject(new Error("font file unreadable")) },
+    1000,
+  ).then(ended);
+
+  await vi.advanceTimersByTimeAsync(0);
+
+  expect(ended).toHaveBeenCalledOnce();
+});
