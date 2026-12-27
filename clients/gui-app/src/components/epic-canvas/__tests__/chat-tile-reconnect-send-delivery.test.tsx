@@ -2,9 +2,11 @@ import "./chat-tile-evicted-send-stubs";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import type { ChatSubscribeClientFrame } from "@traycer/protocol/host/agent/gui/subscribe";
+import { useUnsentMessageStore } from "@/stores/chats/unsent-message-store";
 import {
   ADMITTED_SAVED_CREATOR_ACCESS,
   FIRST_TEXT,
+  HOST_VIEWER_ACCESS,
   TEAM_CREATOR_CHAT_SOURCE,
   clickSend,
   mountOnItsHost,
@@ -55,14 +57,25 @@ async function reopenWithoutMessage(): Promise<void> {
     undefined,
     TEAM_ENVIRONMENT_OWNER_ID,
   );
-  await screen.findByText("Couldn't check whether this was sent.");
+  await waitFor(() => {
+    expect(
+      screen.queryAllByText("Couldn't check whether this was sent.").length,
+    ).toBeGreaterThan(0);
+  });
 }
 
 beforeAll(settleEvictedSendHostTier);
 
 beforeEach(resetEvictedSendFixture);
 
-afterEach(teardownEvictedSendFixture);
+beforeEach(() => {
+  useUnsentMessageStore.setState(useUnsentMessageStore.getInitialState());
+});
+
+afterEach(() => {
+  teardownEvictedSendFixture();
+  useUnsentMessageStore.setState(useUnsentMessageStore.getInitialState());
+});
 
 describe("an unanswered send through reconnect", () => {
   it("treats the prompt reappearing in the fresh snapshot as delivered without another send", async () => {
@@ -124,5 +137,52 @@ describe("an unanswered send through reconnect", () => {
       screen.queryByText("Couldn't check whether this was sent."),
     ).toBeNull();
     expect(sendFramesOf(streams[0])).toHaveLength(1);
+  });
+
+  it("keeps Send again disabled through a fresh access refusal and enables it only after access returns", async () => {
+    await mountOnItsHost(
+      ADMITTED_SAVED_CREATOR_ACCESS,
+      TEAM_CREATOR_CHAT_SOURCE,
+    );
+    await dispatchFirstSend();
+    act(() => {
+      streams[0].callbacks.onConnectionStatus("reconnecting", null, null, null);
+    });
+    openStream(
+      streams[0],
+      HOST_VIEWER_ACCESS,
+      undefined,
+      TEAM_ENVIRONMENT_OWNER_ID,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen
+          .getByRole("button", { name: "Send again" })
+          .hasAttribute("disabled"),
+      ).toBe(true);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send again" }));
+    expect(sendFramesOf(streams[0])).toHaveLength(1);
+
+    act(() => {
+      streams[0].callbacks.onConnectionStatus("reconnecting", null, null, null);
+    });
+    openStream(
+      streams[0],
+      ADMITTED_SAVED_CREATOR_ACCESS,
+      undefined,
+      TEAM_ENVIRONMENT_OWNER_ID,
+    );
+    await waitFor(() => {
+      expect(
+        screen
+          .getByRole("button", { name: "Send again" })
+          .hasAttribute("disabled"),
+      ).toBe(false);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send again" }));
+    await waitFor(() => expect(sendFramesOf(streams[0])).toHaveLength(2));
+    expect(textInContent(sendFramesOf(streams[0])[1].content)).toBe(FIRST_TEXT);
   });
 });

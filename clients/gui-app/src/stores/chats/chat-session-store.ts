@@ -4769,6 +4769,53 @@ const liveChatSessionStores = new Set<{
   getState: () => ChatSessionState;
 }>();
 
+/** Follow the message across attachment recovery, which replaces its action id.
+ * Only the host can release the next waiting send. An optimistic queue item
+ * belongs to this renderer even when it survives the first refusal. */
+export function chatSendSettled(
+  store: ChatSessionStoreHandle["store"],
+  messageId: string,
+): Promise<"accepted" | "refused"> {
+  return new Promise((resolve) => {
+    function check(state: ChatSessionState): void {
+      if (
+        !liveChatSessionStores.has(store) ||
+        state.connectionStatus === "closed"
+      ) {
+        unsubscribe();
+        resolve("refused");
+        return;
+      }
+      if (
+        Object.values(state.pendingActions).some(
+          (action) =>
+            action.action === "send" && action.messageId === messageId,
+        ) ||
+        Object.values(state.hashOnlyRecoveries).some(
+          (entry) => entry.messageId === messageId,
+        )
+      )
+        return;
+      unsubscribe();
+      const accepted =
+        Object.values(state.acceptedActions).some(
+          (action) =>
+            action.action === "send" && action.messageId === messageId,
+        ) ||
+        messageExists(state.messages, messageId) ||
+        state.queue.items.some(
+          (item) =>
+            item.kind === "prompt" &&
+            item.messageId === messageId &&
+            !isOptimisticQueuedItem(item),
+        );
+      resolve(accepted ? "accepted" : "refused");
+    }
+    const unsubscribe = store.subscribe(check);
+    check(store.getState());
+  });
+}
+
 /** A send's annotation records to keep, none for a send with no restore copy. */
 function restoreAnnotationsOf(
   restore: ChatSendRestore | null,
@@ -7741,6 +7788,9 @@ function buildChatSessionStore(
         set,
         get,
         frame,
+        ...(input.resent || input.parkedIdentity !== undefined
+          ? { requiresConnectionGrant: true }
+          : {}),
         pending: {
           clientActionId,
           action: "send",
@@ -7833,6 +7883,7 @@ function buildChatSessionStore(
       const message = readUnsentMessage(messageId);
       if (
         message === null ||
+        (resent && connectionChatAccessVerdict(get()).kind !== "allowed") ||
         !canSendAction(get) ||
         Object.values(get().pendingActions).some(
           (action) => action.messageId === messageId,

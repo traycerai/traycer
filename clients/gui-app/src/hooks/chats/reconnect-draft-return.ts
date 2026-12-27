@@ -1,9 +1,13 @@
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { ChatDraftSendScope } from "@traycer-clients/shared/landing-send-operations";
+import type { ChatComposerSubmitInput } from "@/components/chat/composer/chat-composer";
 import { contentHasInput } from "@/lib/composer/composer-blocks";
 import { releaseComposerContentImageRoots } from "@/lib/composer/composer-content-image-roots";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import { currentDraftOwner } from "@/lib/persist/draft-owner";
 import {
+  returnDesktopDraftTake,
+  trackDesktopChatDraftSend,
   useLandingDraftRetirements,
   useLandingSendStamps,
 } from "@/lib/persist/landing-sends-port";
@@ -18,6 +22,54 @@ import {
 } from "@/stores/composer/composer-draft-store";
 import { sameJsonContent } from "@/stores/home/landing-draft-content";
 import type { ParkedEvictedSend } from "./use-evicted-chat-send";
+
+// Keep main's recovery copy while the only other copy is a waiting row.
+// Only the original restore object can settle this transfer.
+const desktopTakes = new WeakMap<
+  ChatSendRestore,
+  { readonly scope: ChatDraftSendScope; readonly transferId: string }
+>();
+
+export function finishReconnectDraft(restore: ChatSendRestore): void {
+  const take = desktopTakes.get(restore);
+  if (take === undefined) return;
+  desktopTakes.delete(restore);
+  returnDesktopDraftTake(take.scope, take.transferId, { savedHandBack: true });
+}
+
+/**
+ * Transfer just the submitted edit to the waiting row. Main compares the
+ * observed edit and carries any later text over to the successor draft.
+ * The transfer has its own identity, separate from the eventual wire send.
+ */
+export function parkReconnectDraft(
+  address: ChatDraftAddress,
+  hostId: string,
+  message: ChatComposerSubmitInput,
+): ChatComposerSubmitInput | null {
+  const { parkReconnectDraft: _park, restore, ...input } = message;
+  const { draftDeliveries, ...waiting } = restore;
+  const source = draftDeliveries?.find((draft) => draft.source !== undefined);
+  const accountId = currentDraftOwner();
+  if (source === undefined || accountId !== source.target.accountId)
+    return null;
+  const scope = { ...address, hostId, accountId };
+  const transferId = crypto.randomUUID();
+  if (
+    !trackDesktopChatDraftSend(scope, transferId, draftDeliveries, {
+      clientActionId: transferId,
+      content: input.content,
+      browserAnnotations: waiting.browserAnnotations,
+      settings: input.settings,
+      worktreeIntent: null,
+      deliveryPolicy: input.deliveryPolicy,
+    })
+  )
+    return null;
+  // No delivery source rides the later send. It cannot take the next draft.
+  desktopTakes.set(waiting, { scope, transferId });
+  return { ...input, restore: waiting };
+}
 
 export function imageRootsHolder(send: ParkedEvictedSend): string {
   return `evicted-send:${send.row.clientActionId}`;
@@ -97,6 +149,7 @@ function returnToOwner(batch: DraftReturn, holders: readonly string[]): void {
   let writing = false;
   function finish(): void {
     for (const stop of stops.splice(0)) stop();
+    for (const message of batch.messages) finishReconnectDraft(message);
     for (const holder of holders) releaseComposerContentImageRoots(holder);
   }
   function retry(): void {

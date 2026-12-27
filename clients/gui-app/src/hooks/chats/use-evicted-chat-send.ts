@@ -31,12 +31,18 @@ import {
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { displacedRestorationNotice } from "@/stores/chats/chat-queue-reconciler";
-import type {
-  ChatSessionStoreHandle,
-  PendingUserMessage,
+import {
+  reserveReconnectTurn,
+  type ReconnectTurn,
+} from "./reconnect-send-order";
+import {
+  chatSendSettled,
+  type ChatSessionStoreHandle,
+  type PendingUserMessage,
 } from "@/stores/chats/chat-session-store";
 import { useSignOutConfirmStore } from "@/stores/auth/sign-out-confirm-store";
 import {
+  finishReconnectDraft,
   imageRootsHolder,
   editReconnectDraft,
   returnReconnectDrafts,
@@ -48,6 +54,7 @@ import { useKeptPicksStore } from "@/stores/composer/kept-picks-store";
 export interface ParkedEvictedSend {
   /** A reconnect must return to this session. Hydration deliberately changes sessions. */
   readonly session?: ChatSessionStoreHandle["store"];
+  readonly turn?: ReconnectTurn;
   readonly input: ChatComposerSubmitInput;
   /** The pending row the transcript draws while the message waits. */
   readonly row: PendingUserMessage;
@@ -84,10 +91,7 @@ export interface EvictedChatSend {
   ) => boolean;
   readonly resumeLater: (send: ParkedEvictedSend) => void;
   readonly withdraw: (send: ParkedEvictedSend, edit: boolean) => void;
-  readonly returnWaiting: (
-    reason: string,
-    refused: ParkedEvictedSend | null,
-  ) => void;
+  readonly returnWaiting: (reason: string) => void;
   /** Takes the oldest message only when no earlier send awaits `settle`. */
   readonly take: () => readonly ParkedEvictedSend[];
   /** Whether a taken message is still this hook's to send, not handed back. */
@@ -249,6 +253,7 @@ export function useEvictedChatSend(input: {
     hostId,
     chatId,
   });
+  const lastDispatch = useRef<ParkedEvictedSend | null>(null);
   const parkedRef = useRef<readonly ParkedEvictedSend[]>([]);
   // Taking a send may open consent before the live session accepts it.
   // Keep its row visible and exclude it from subsequent takes until settled.
@@ -267,12 +272,15 @@ export function useEvictedChatSend(input: {
   }, []);
 
   const returnWaiting = useCallback(
-    (reason: string, refused: ParkedEvictedSend | null) => {
+    (reason: string) => {
       const sends = parkedRef.current;
       if (sends[0]?.session === undefined) return;
       takenRef.current.clear();
       replaceParked([]);
-      returnReconnectDrafts({ epicId, chatId }, sends, refused);
+      for (const send of sends)
+        send.turn?.finish(reason === CHAT_CLOSED ? "removed" : "refused");
+      returnReconnectDrafts({ epicId, chatId }, sends, lastDispatch.current);
+      lastDispatch.current = null;
       reportableWarningToast(reason, undefined, CHAT_ACTION_REPORT_CONTEXT);
     },
     [chatId, epicId, replaceParked],
@@ -283,6 +291,8 @@ export function useEvictedChatSend(input: {
       if (!send.onOriginSignIn() || !parkedRef.current.includes(send)) return;
       if (edit && !editReconnectDraft({ epicId, chatId }, send)) return;
       takenRef.current.delete(send);
+      finishReconnectDraft(send.input.restore);
+      send.turn?.finish("removed");
       replaceParked(parkedRef.current.filter((item) => item !== send));
       releaseComposerContentImageRoots(imageRootsHolder(send));
     },
@@ -300,8 +310,7 @@ export function useEvictedChatSend(input: {
     const waiting = parkedRef.current;
     const retained = waiting.filter((send) => send.onOriginSignIn());
     if (retained.length === waiting.length) return;
-    if (waiting[0]?.session !== undefined)
-      return returnWaiting(SIGNED_OUT, null);
+    if (waiting[0]?.session !== undefined) return returnWaiting(SIGNED_OUT);
     for (const send of waiting) {
       if (send.onOriginSignIn()) continue;
       takenRef.current.delete(send);
@@ -333,7 +342,7 @@ export function useEvictedChatSend(input: {
     const beforeSignOut = useSignOutConfirmStore.subscribe(
       (current, previous) => {
         if (current.status === "pending" && previous.status !== "pending")
-          returnWaiting(SIGNED_OUT, null);
+          returnWaiting(SIGNED_OUT);
       },
     );
     retireEndedOrigins();
@@ -346,7 +355,7 @@ export function useEvictedChatSend(input: {
   const handBackParked = useCallback((): void => {
     const sends = parkedRef.current;
     if (sends.length === 0) return;
-    if (sends[0].session !== undefined) return returnWaiting(CHAT_CLOSED, null);
+    if (sends[0].session !== undefined) return returnWaiting(CHAT_CLOSED);
     takenRef.current.clear();
     replaceParked([]);
     for (const failed of sends) failSend({ epicId, chatId }, failed);
@@ -355,6 +364,20 @@ export function useEvictedChatSend(input: {
   const refuse = useCallback(() => {
     setAskFirst(true);
   }, []);
+
+  const reserveTurn = useCallback(
+    (userId: string, row: PendingUserMessage) =>
+      reserveReconnectTurn({ userId, epicId, chatId }, (canSend) => {
+        const batch = parkedRef.current;
+        if (!batch.some((send) => send.row === row)) return;
+        if (canSend) replaceParked([...batch]);
+        else
+          returnWaiting(
+            "The earlier message wasn't confirmed. Check the chat before sending again.",
+          );
+      }),
+    [chatId, epicId, replaceParked, returnWaiting],
+  );
 
   const enqueue = useCallback(
     (
@@ -378,10 +401,20 @@ export function useEvictedChatSend(input: {
         useSignOutConfirmStore.getState().status === "pending"
       )
         return false;
-      const send: ParkedEvictedSend = {
-        ...parkedSend(message, sender, onOriginSignIn),
-        ...(session === null ? {} : { session }),
-      };
+      const accepted =
+        session !== null && message.parkReconnectDraft !== undefined
+          ? message.parkReconnectDraft(message)
+          : message;
+      if (accepted === null) return false;
+      const parkedMessage = parkedSend(accepted, sender, onOriginSignIn);
+      const send: ParkedEvictedSend =
+        session === null
+          ? parkedMessage
+          : {
+              ...parkedMessage,
+              session,
+              turn: reserveTurn(sender.userId, parkedMessage.row),
+            };
       holdComposerContentImageRoots(imageRootsHolder(send), message.content);
       const waiting = parkedRef.current;
       replaceParked([...waiting, send]);
@@ -437,6 +470,7 @@ export function useEvictedChatSend(input: {
       hostId,
       hydrate,
       refuse,
+      reserveTurn,
       replaceParked,
       retireEndedOrigins,
     ],
@@ -455,6 +489,7 @@ export function useEvictedChatSend(input: {
     if (takenRef.current.size > 0) return [];
     const send = parkedRef.current.at(0);
     if (send === undefined || !send.onOriginSignIn()) return [];
+    if (send.turn !== undefined && !send.turn.active()) return [];
     takenRef.current.add(send);
     return [send];
   }, [retireEndedOrigins]);
@@ -473,11 +508,25 @@ export function useEvictedChatSend(input: {
       if (!accepted && send.session !== undefined) {
         returnWaiting(
           "This message wasn't sent. Check the chat and try again.",
-          null,
         );
         return;
       }
       replaceParked(parkedRef.current.filter((waiting) => waiting !== send));
+      if (send.session !== undefined && send.turn !== undefined) {
+        finishReconnectDraft(send.input.restore);
+        lastDispatch.current = send;
+        const { turn } = send;
+        void chatSendSettled(send.session, send.row.messageId).then(
+          (result) => {
+            if (
+              lastDispatch.current === send &&
+              (result === "accepted" || parkedRef.current.length === 0)
+            )
+              lastDispatch.current = null;
+            turn.finish(result);
+          },
+        );
+      }
       if (accepted) releaseComposerContentImageRoots(imageRootsHolder(send));
       else failSend({ epicId, chatId }, send);
     },
@@ -489,7 +538,7 @@ export function useEvictedChatSend(input: {
       retireEndedOrigins();
       if (!takenRef.current.delete(send)) return;
       if (send.session !== undefined) {
-        returnWaiting(messageFilesReturnReason(refusal), null);
+        returnWaiting(messageFilesReturnReason(refusal));
         return;
       }
       const behind = parkedRef.current.filter((waiting) => waiting !== send);

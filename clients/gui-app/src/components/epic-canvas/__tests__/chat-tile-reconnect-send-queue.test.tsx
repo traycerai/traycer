@@ -1,6 +1,6 @@
 import "./chat-tile-evicted-send-stubs";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
 import {
   ADMITTED_SAVED_CREATOR_ACCESS,
@@ -181,6 +181,66 @@ describe("sending while a chat stream reconnects", () => {
     expect(
       restored === undefined ? "" : draftParagraphText(restored.content),
     ).toBe(`${FIRST_TEXT}\n\n${SECOND_TEXT}`);
+    expect(sendFramesOf(stream)).toHaveLength(1);
+  });
+
+  it("does not send parked B past unanswered A when A is absent from the reopened snapshot", async () => {
+    await mountOnItsHost(
+      ADMITTED_SAVED_CREATOR_ACCESS,
+      TEAM_CREATOR_CHAT_SOURCE,
+    );
+    const stream = streams[0];
+    act(() => {
+      stream.callbacks.onConnectionStatus("reconnecting", null, null, null);
+    });
+    putTextOnlyDraft(FIRST_TEXT);
+    clickSend();
+    await waitFor(() => expect(reconnectWaitingRows()).toHaveLength(1));
+
+    openStream(
+      stream,
+      ADMITTED_SAVED_CREATOR_ACCESS,
+      undefined,
+      TEAM_ENVIRONMENT_OWNER_ID,
+    );
+    await waitFor(() => expect(sendFramesOf(stream)).toHaveLength(1));
+    expect(textInContent(sendFramesOf(stream)[0].content)).toBe(FIRST_TEXT);
+
+    act(() => {
+      stream.callbacks.onConnectionStatus("reconnecting", null, null, null);
+    });
+    putTextOnlyDraft(SECOND_TEXT);
+    fireEvent.keyDown(screen.getByTestId("composer-editor"), { key: "Enter" });
+
+    openStream(
+      stream,
+      ADMITTED_SAVED_CREATOR_ACCESS,
+      undefined,
+      TEAM_ENVIRONMENT_OWNER_ID,
+    );
+    await waitFor(() => {
+      expect(
+        screen.queryAllByText("Couldn't check whether this was sent.").length,
+      ).toBeGreaterThan(0);
+      expect(reconnectWaitingRows()).toHaveLength(0);
+      expect(
+        useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+          ?.content,
+      ).toEqual(textOnlyDraftOf(SECOND_TEXT));
+    });
+
+    expect(sendFramesOf(stream)).toHaveLength(1);
+    expect(textInContent(sendFramesOf(stream)[0].content)).toBe(FIRST_TEXT);
+    expect(screen.getByRole("button", { name: "Send again" })).not.toBeNull();
+    act(() => {
+      stream.callbacks.onConnectionStatus("reconnecting", null, null, null);
+    });
+    openStream(
+      stream,
+      ADMITTED_SAVED_CREATOR_ACCESS,
+      undefined,
+      TEAM_ENVIRONMENT_OWNER_ID,
+    );
     expect(sendFramesOf(stream)).toHaveLength(1);
   });
 });

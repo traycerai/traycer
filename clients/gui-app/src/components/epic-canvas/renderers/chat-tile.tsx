@@ -3033,34 +3033,20 @@ function waitingForTurnDecision(state: ChatSessionState): boolean {
   );
 }
 
-// A dispatch leaves the parked list immediately. The next message waits for
-// an ack or the reconciler's proof that the host has the preceding one.
 function reconnectRelease(input: {
   readonly first: ParkedEvictedSend;
-  readonly previous: ParkedEvictedSend | null;
   readonly session: ChatSessionStoreHandle["store"];
   readonly permitted: boolean;
   readonly stopping: boolean;
   readonly live: ChatSessionState;
 }): string {
-  const { first, previous, live, session } = input;
+  const { first, live, session } = input;
   if (first.session !== session || reconnectChatClosed(live))
     return CHAT_CLOSED;
   if (!input.permitted || evictedSendAccessDisposition(live) === "refuse")
     return CHAT_ACCESS_LOST;
   if (input.stopping || waitingForTurnDecision(live)) return "wait";
-  if (previous?.session !== session) return "release";
-  const { clientActionId, messageId } = previous.row;
-  if (Object.hasOwn(live.pendingActions, clientActionId)) return "wait";
-  if (
-    Object.hasOwn(live.acceptedActions, clientActionId) ||
-    selectUserMessageIds(live).includes(messageId) ||
-    live.queue.items.some(
-      (item) => item.kind === "prompt" && item.messageId === messageId,
-    )
-  )
-    return "release";
-  return "The earlier message wasn't confirmed. Check the chat before sending again.";
+  return "release";
 }
 
 function evictedSendAccessDisposition(
@@ -7576,8 +7562,6 @@ function useChatTileSessionViewModel(
     };
   }, [node.id]);
 
-  // Keep the local row's identity through the first dispatch and snapshot.
-  const previousSend = useRef<ParkedEvictedSend | null>(null);
   const dispatchUserSend = useCallback(
     (
       input: ChatComposerSubmitInput,
@@ -7620,7 +7604,6 @@ function useChatTileSessionViewModel(
         restore: input.restore,
       });
       if (sent === null) return false;
-      if (parked?.session !== undefined) previousSend.current = parked;
       if (shouldMarkTitlePending) {
         useEpicCanvasStore
           .getState()
@@ -7816,6 +7799,8 @@ function useChatTileSessionViewModel(
         fromEviction: false,
         dispatch: () =>
           !personWriteBlockedNow() &&
+          evictedSendAccessDisposition(handle.store.getState()) === "allow" &&
+          !reconnectChatClosed(handle.store.getState()) &&
           handle.store
             .getState()
             .retryUnsentMessage(message.messageId, content),
@@ -7843,7 +7828,11 @@ function useChatTileSessionViewModel(
     hostId: viewModelHostId,
     epicId: currentEpicId,
     chatId: node.id,
-    canAct: canAct && !isCopy && !taskMoving,
+    canAct:
+      canAct &&
+      !isCopy &&
+      !taskMoving &&
+      connectionAccessVerdict.kind === "allowed",
     draftTarget: restoreDraftTarget,
     isQueueEditOpen,
     supplyFiles: supplyUnsentFiles,
@@ -7960,7 +7949,7 @@ function useChatTileSessionViewModel(
   }, [node.id]);
   const returnWaiting = evictedSend?.returnWaiting;
   const handBackEvictedSends = useCallback((): void => {
-    returnWaiting?.(CHAT_ACCESS_LOST, previousSend.current);
+    returnWaiting?.(CHAT_ACCESS_LOST);
     handBackParked?.();
     dropArmedEvictedSend();
   }, [dropArmedEvictedSend, handBackParked, returnWaiting]);
@@ -8241,7 +8230,7 @@ function useChatTileSessionViewModel(
     if (handBackParked === null || servedByPool) return;
     return handle.store.subscribe((live) => {
       if (handle.userId !== useAuthStore.getState().profile?.userId) return;
-      if (reconnectChatClosed(live)) returnWaiting?.(CHAT_CLOSED, null);
+      if (reconnectChatClosed(live)) returnWaiting?.(CHAT_CLOSED);
       if (evictedSendAccessDisposition(live) === "refuse")
         handBackEvictedSends();
     });
@@ -8263,7 +8252,6 @@ function useChatTileSessionViewModel(
       const live = handle.store.getState();
       const decision = reconnectRelease({
         first: firstWaiting,
-        previous: previousSend.current,
         session: handle.store,
         permitted: canHoldHere,
         stopping: deferredStop.waiting,
@@ -8271,13 +8259,11 @@ function useChatTileSessionViewModel(
       });
       if (decision === "wait") return;
       if (decision !== "release") {
-        evictedSend.returnWaiting(decision, previousSend.current);
+        evictedSend.returnWaiting(decision);
         dropArmedEvictedSend();
-        previousSend.current = null;
         return;
       }
     }
-    previousSend.current = null;
     for (;;) {
       const disposition = evictedSendAccessDisposition(handle.store.getState());
       if (disposition === "refuse") {
@@ -8902,6 +8888,8 @@ function useChatTileSessionViewModel(
   // waits for the opening handoff.
   const steerProtocolSupported =
     state.steerProtocolSupported &&
+    (activeEditingQueueItemId !== null ||
+      (!captureConnection && !reconnectingQueue)) &&
     !waitsForOpeningSend(opening, state, userMessageIds);
   // Same stability argument as `steerProtocolSupported`: fixed once the
   // handshake lands, so it never churns the memoized composer per token.

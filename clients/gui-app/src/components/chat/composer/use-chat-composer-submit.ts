@@ -18,6 +18,7 @@ import { readComposerDraftSnapshot } from "@/stores/composer/composer-draft-stor
 import { toast } from "sonner";
 
 import { appLogger } from "@/lib/logger";
+import { parkReconnectDraft } from "@/hooks/chats/reconnect-draft-return";
 import { QueuedMessageStagesContext } from "@/components/chat/queued-message-stages";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
 import {
@@ -104,6 +105,13 @@ import { readDisplayedComposerDraftId } from "./composer-displayed-draft";
 import { captureComposerDraftDeliveries } from "@/lib/drafts/draft-mirror-coordinator";
 import type { DesktopDraftDelivery } from "@/lib/persist/landing-sends-port";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
+
+const SUBMIT_REFUSED =
+  "This message wasn't sent. Check your draft and try again.";
+
+function showSubmitRefusal(taskId: string): void {
+  toast.error(SUBMIT_REFUSED, { id: `chat-submit-refused:${taskId}` });
+}
 
 /**
  * A default steer the running turn can't take goes after the turn instead:
@@ -626,9 +634,29 @@ export function useChatComposerSubmit(
 
   const finalizeSend = useCallback(
     (input: ChatComposerSubmitInput): boolean => {
+      const deferHostDelete = (input.restore.draftDeliveries?.length ?? 0) > 0;
+      const draft = { keepProjection: false };
+      const submit =
+        deferHostDelete && draftStored && targetHostId !== null
+          ? {
+              ...input,
+              parkReconnectDraft: (message: ChatComposerSubmitInput) => {
+                const before = readComposerDraftSnapshot(draftAddress);
+                const parked = parkReconnectDraft(
+                  draftAddress,
+                  targetHostId,
+                  message,
+                );
+                // Main can project a sibling's newer edit during the take.
+                draft.keepProjection =
+                  readComposerDraftSnapshot(draftAddress) !== before;
+                return parked;
+              },
+            }
+          : input;
       const accepted =
         onSubmitMessage !== null
-          ? onSubmitMessage(input)
+          ? onSubmitMessage(submit)
           : (appendMessage(taskId, {
               role: "user",
               content: input.content,
@@ -637,10 +665,15 @@ export function useChatComposerSubmit(
               settings: input.settings,
             }),
             true);
-      if (accepted === false) return false;
-      const deferHostDelete = (input.restore.draftDeliveries?.length ?? 0) > 0;
+      if (accepted === false) {
+        // A refused desktop draft transfer leaves no pending row or host error.
+        if (draftStored && queueEditTargetId === null) {
+          showSubmitRefusal(taskId);
+        }
+        return false;
+      }
       if (accepted === true) {
-        clearAcceptedDraft(deferHostDelete);
+        if (!draft.keepProjection) clearAcceptedDraft(deferHostDelete);
         return true;
       }
       // Deferred behind the tile's consent dialog. The text stays in place
@@ -663,7 +696,17 @@ export function useChatComposerSubmit(
       });
       return true;
     },
-    [appendMessage, clearAcceptedDraft, onSubmitMessage, storedDraft, taskId],
+    [
+      appendMessage,
+      clearAcceptedDraft,
+      draftAddress,
+      draftStored,
+      onSubmitMessage,
+      queueEditTargetId,
+      storedDraft,
+      targetHostId,
+      taskId,
+    ],
   );
 
   // The conditions that block a live submit, shared verbatim between the live
@@ -783,6 +826,8 @@ export function useChatComposerSubmit(
         if (
           composerModelUnresolved(toolbarStore.getState().selection.modelSlug)
         ) {
+          if (draftStored && readDraftToSend() !== null)
+            showSubmitRefusal(taskId);
           return null;
         }
         return readDraftToSend();
@@ -1366,6 +1411,7 @@ export function useChatComposerSubmit(
       // longer reads.
       takeWritePress,
       submitSideChat,
+      draftStored,
       storedDraft,
       textOnly,
       editorRef,

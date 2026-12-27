@@ -453,6 +453,10 @@ export interface ChatComposerSubmitInput {
    * that left with the send.
    */
   readonly restore: ChatSendRestore;
+  /** Take the displayed desktop draft only once the reconnect queue admits it. */
+  readonly parkReconnectDraft?: (
+    message: ChatComposerSubmitInput,
+  ) => ChatComposerSubmitInput | null;
   /**
    * True only when the person confirmed ending the running turn in the
    * composer's settings dialog. A queue edit's steer passes it on as its

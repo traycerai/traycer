@@ -6,6 +6,7 @@ import type {
   ChatSubscribeClientFrame,
   ChatSubscribeServerFrame,
 } from "@traycer/protocol/host/agent/gui/subscribe";
+import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import {
   ADMITTED_SAVED_CREATOR_ACCESS,
   CHAT_ARTIFACT,
@@ -47,10 +48,13 @@ function reconnectWaitingRows(): HTMLElement[] {
   return screen.queryAllByText("Sends when reconnected");
 }
 
-function activeTurn(turnId: string): ChatActiveTurn {
+function activeTurn(
+  turnId: string,
+  sameTurnSteeringSupported: boolean,
+): ChatActiveTurn {
   return {
     agentMode: "regular",
-    sameTurnSteeringSupported: false,
+    sameTurnSteeringSupported,
     turnId,
     status: "running",
     harnessId: "claude",
@@ -147,7 +151,7 @@ describe("messages held for a reconnect stay on the message path", () => {
     openStreamWith(
       stream,
       {
-        activeTurn: activeTurn("turn-live"),
+        activeTurn: activeTurn("turn-live", false),
         runStatus: "running",
         turnInProgress: true,
       },
@@ -165,7 +169,7 @@ describe("messages held for a reconnect stay on the message path", () => {
     openStreamWith(
       stream,
       {
-        activeTurn: activeTurn("turn-live"),
+        activeTurn: activeTurn("turn-live", false),
         runStatus: "running",
         turnInProgress: true,
       },
@@ -198,7 +202,7 @@ describe("messages held for a reconnect stay on the message path", () => {
     openStreamWith(
       stream,
       {
-        activeTurn: activeTurn("turn-before-drop"),
+        activeTurn: activeTurn("turn-before-drop", false),
         runStatus: "running",
         turnInProgress: true,
       },
@@ -212,7 +216,7 @@ describe("messages held for a reconnect stay on the message path", () => {
     openStreamWith(
       stream,
       {
-        activeTurn: activeTurn("turn-after-drop"),
+        activeTurn: activeTurn("turn-after-drop", false),
         runStatus: "running",
         turnInProgress: true,
       },
@@ -222,5 +226,49 @@ describe("messages held for a reconnect stay on the message path", () => {
 
     expect(sentOfKind("stop")).toEqual([]);
     expect(sendFramesOf(stream)).toEqual([]);
+  });
+
+  it("keeps a Focused steer-capable Enter as after_turn between reopen and fresh access", async () => {
+    act(() => setCourierDetailedView(CHAT_ARTIFACT.id, false));
+    await mountOnItsHost(
+      ADMITTED_SAVED_CREATOR_ACCESS,
+      TEAM_CREATOR_CHAT_SOURCE,
+    );
+    const stream = streams[0];
+    openStreamWith(
+      stream,
+      {
+        activeTurn: activeTurn("turn-focused", true),
+        runStatus: "running",
+        turnInProgress: true,
+      },
+      ADMITTED_SAVED_CREATOR_ACCESS,
+      TEAM_ENVIRONMENT_OWNER_ID,
+    );
+    act(() => {
+      stream.callbacks.onConnectionStatus("reconnecting", null, null, null);
+    });
+
+    act(() => {
+      stream.callbacks.onConnectionStatus("open", null, null, null);
+    });
+    putInComposer(FIRST_TEXT);
+    fireEvent.keyDown(screen.getByTestId("composer-editor"), { key: "Enter" });
+    await waitFor(() => expect(reconnectWaitingRows()).toHaveLength(1));
+    expect(sendFramesOf(stream)).toEqual([]);
+
+    openStreamWith(
+      stream,
+      {
+        activeTurn: activeTurn("turn-focused", true),
+        runStatus: "running",
+        turnInProgress: true,
+      },
+      ADMITTED_SAVED_CREATOR_ACCESS,
+      TEAM_ENVIRONMENT_OWNER_ID,
+    );
+    await waitFor(() => expect(sendFramesOf(stream)).toHaveLength(1));
+    expect(textInContent(sendFramesOf(stream)[0].content)).toBe(FIRST_TEXT);
+    expect(sendFramesOf(stream)[0].deliveryPolicy).toBe("after_turn");
   });
 });
