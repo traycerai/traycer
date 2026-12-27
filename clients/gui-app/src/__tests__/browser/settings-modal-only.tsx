@@ -21,7 +21,10 @@ import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock
 import { mockRemoteHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-host";
-import { providersListResponseSchema } from "@traycer/protocol/host/provider-schemas";
+import {
+  providersListResponseSchema,
+  type ProviderId,
+} from "@traycer/protocol/host/provider-schemas";
 import { SystemTabModalSurface } from "@/components/layout/dialogs/system-tab-modal-host";
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import { hostQueryKeys } from "@/lib/query-keys";
@@ -286,8 +289,23 @@ if (
   );
 }
 
-// Nobody is signed in to the computer, so Installed is given what its one
-// provider would read in its folders.
+/** Skills in the folder `home` of Ada, as a provider lists them. */
+function skillsIn(home: string, names: readonly string[]) {
+  return names.map((name) => ({
+    name,
+    description: null,
+    path: `/Users/ada/${home}/skills/${name}`,
+    source: "provider" as const,
+  }));
+}
+const CLAUDE_SKILLS = skillsIn(".claude", [
+  "changelog",
+  "deploy",
+  "release-notes",
+]);
+
+// While nobody is signed in, the computer is asked nothing, so Installed is
+// given what Claude Code would read in its folders.
 if (VARIANT.active.section === "skills") {
   queryClient.setQueryData(
     [
@@ -303,14 +321,7 @@ if (VARIANT.active.section === "skills") {
       ),
       "global-skills",
     ],
-    {
-      skills: ["changelog", "deploy", "release-notes"].map((name) => ({
-        name,
-        description: null,
-        path: `/Users/ada/.claude/skills/${name}`,
-        source: "provider",
-      })),
-    },
+    { skills: CLAUDE_SKILLS },
   );
 }
 
@@ -326,21 +337,16 @@ async function codexSkills() {
   const works = codexAsked > 1 && (await codexWorks.promise);
   codexWorks = Promise.withResolvers<boolean>();
   if (!works) throw new Error("the folder can't be read");
-  return providersListResponseSchema.parse({
+  return skillsIn(".codex", ["lint"]);
+}
+
+async function readSkills(providerId: ProviderId) {
+  const skills =
+    providerId === "codex" ? await codexSkills() : [...CLAUDE_SKILLS];
+  return {
     providers: [],
-    native: {
-      ok: true,
-      kind: "skills",
-      skills: [
-        {
-          name: "lint",
-          description: null,
-          path: "/Users/ada/.codex/skills/lint",
-          source: "provider",
-        },
-      ],
-    },
-  });
+    native: { ok: true as const, kind: "skills" as const, skills },
+  };
 }
 
 let requestCounter = 0;
@@ -380,8 +386,8 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
       }),
       "epic.getTaskContexts": () => ({ tasks: {} }),
       "providers.list": ({ native }) =>
-        native?.kind === "skills" && native.providerId === "codex"
-          ? codexSkills()
+        native?.kind === "skills"
+          ? readSkills(native.providerId)
           : FIXTURE_PROVIDERS,
     },
   });
