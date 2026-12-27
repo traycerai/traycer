@@ -9,8 +9,8 @@
  * here: the matching older messages, not a search index.
  *
  * A hybrid rather than a switch, because the host looks in less text. It reads
- * user text, assistant prose, notices and card text (plans, interviews, tool
- * command lines) and leaves out reasoning, subagent bodies, file changes,
+ * user text, assistant prose, notices and card text, including connector posts
+ * and notes on newer hosts. It leaves out reasoning, subagent bodies, file changes,
  * artifact operations and tool output by design, so a pure switch would drop
  * matches the client scan finds today. The price of the hybrid: an older match
  * in excluded text is not found until its row is hydrated, and the bar does not

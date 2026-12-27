@@ -9,11 +9,15 @@ import {
 } from "@/stores/chats/__tests__/transcript-list-rows-fixtures";
 import {
   peekSavedChatTabState,
+  savedPlaceNamesRow,
   saveChatTabState,
 } from "@/stores/chats/chat-tab-state-cache";
 import { pendingHydrationRestore } from "@/stores/chats/chat-tab-pending-hydration-restore";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 import type { ChatMessage } from "@/stores/composer/chat-store";
+import { activityId } from "@/components/courier/outside-fold-open";
+import { courierLocalDay } from "@/components/courier/courier-transcript-projection";
+import { activityArrival } from "./chat-activity-navigation-fixtures";
 import {
   CUT_AT,
   HOST,
@@ -273,6 +277,96 @@ function completeIndex(
     invalidated: false,
   };
 }
+
+function replacementWindow(
+  rows: readonly ChatMessage[],
+  complete: boolean,
+): TranscriptWindow {
+  return windowOf({
+    ...completeIndex(rows),
+    skeletonComplete: complete,
+    invalidated: !complete,
+    spans: [
+      span(
+        0,
+        rows.map((row) => row.id),
+      ),
+    ],
+  });
+}
+
+it.each([
+  { kind: "line", late: true },
+  { kind: "line", late: false },
+  { kind: "plain message", late: true },
+])(
+  "restores the same offset in a $kind after a tab switch and a reload during ten arrivals (late=$late)",
+  async ({ kind, late }) => {
+    const prefix = [userRow(1, "Start", 1), userRow(2, "Before", 2)];
+    const target =
+      kind === "line" ? activityArrival(3) : userRow(3, "Read here", 103);
+    const tail = Array.from({ length: 14 }, (_, i) =>
+      userRow(i + 4, "Later", 104 + i),
+    );
+    const rows = [...prefix, target, ...tail];
+    const key =
+      kind === "line"
+        ? activityId(courierLocalDay(target.createdAt), prefix[1].id)
+        : target.id;
+    const identity = sceneIdentity(null);
+    savePositionOn(key, prefix.length, null);
+    const view = mount({
+      ...scene(null, rows),
+      transcriptWindow: replacementWindow(rows, true),
+    });
+    await letTheRestoreRun();
+    const read = () =>
+      kind === "line"
+        ? screen.getAllByTestId("outside-fold")[0].closest("[data-row-key]")
+        : rowOf(target.id);
+    const top = () => {
+      const row = read();
+      if (!row) throw new Error("Missing the reading row");
+      return (
+        row.getBoundingClientRect().top - scroller().getBoundingClientRect().top
+      );
+    };
+    const before = top();
+    expect(Math.abs(before + 12)).toBeLessThanOrEqual(2);
+    view.update({ visible: false });
+    await settle();
+    view.update({ visible: true });
+    await letTheRestoreRun();
+    expect(Math.abs(top() - before)).toBeLessThanOrEqual(2);
+    cleanup();
+    const saved = peekSavedChatTabState(identity);
+    expect(saved?.anchorMessageId).toBe(key);
+    expect(savedPlaceNamesRow(saved, target.id)).toBe(true);
+
+    const partial = late ? prefix : rows;
+    const reopened = mount({
+      ...scene(null, partial),
+      transcriptWindow: replacementWindow(partial, false),
+    });
+    await letTheRestoreRun();
+    expect(pendingHydrationRestore(identity)?.anchorMessageId).toBe(key);
+    const burst = Array.from({ length: 10 }, (_, i) => activityArrival(i + 40));
+    const complete = [
+      ...prefix,
+      userRow(30, "Loaded boundary", 3),
+      target,
+      ...tail,
+      ...burst,
+    ];
+    reopened.update({
+      messages: complete,
+      transcriptWindow: replacementWindow(complete, true),
+    });
+    await letTheRestoreRun();
+    expect(Math.abs(top() - before)).toBeLessThanOrEqual(2);
+    expect(pendingHydrationRestore(identity)).toBeNull();
+  },
+);
 
 it.each(["primary", "fallback"])(
   "restores a bot reader inside a delayed %s reply after a replacement index",

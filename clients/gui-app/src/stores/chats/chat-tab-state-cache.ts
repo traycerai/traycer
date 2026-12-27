@@ -20,6 +20,13 @@ export interface SavedChatTabScrollState {
   readonly anchorMessageId: string | null;
   /** Owning unsplit row key. Absent in saved states from older clients. */
   readonly anchorRowKey?: string | null;
+  /** A synthetic line is absent from the index. Load its source row and
+   * follow the precise part when that row straddles two lines. */
+  readonly activityAnchor?: {
+    readonly rowId: string;
+    readonly part: string;
+    readonly cards: boolean;
+  };
   readonly anchorIndex: number | null;
   readonly offset: number;
   /** Other rows visible in the same detached view at save time. */
@@ -84,8 +91,13 @@ function validReaderAnchorFallbacks(value: unknown): boolean {
 
 /** The rows that can serve the place where the anchor's row does not. */
 function validOtherRows(value: Record<string, unknown>): boolean {
-  const { readerAnchorFallbacks, standIns } = value;
+  const { readerAnchorFallbacks, standIns, activityAnchor } = value;
   return (
+    (activityAnchor === undefined ||
+      (isRecord(activityAnchor) &&
+        typeof activityAnchor.rowId === "string" &&
+        typeof activityAnchor.part === "string" &&
+        typeof activityAnchor.cards === "boolean")) &&
     validReaderAnchorFallbacks(readerAnchorFallbacks) &&
     (standIns === undefined ||
       (Array.isArray(standIns) &&
@@ -294,6 +306,7 @@ export function savedAnchorIsInRow(
   saved: SavedChatTabScrollState,
   rowId: string,
 ): boolean {
+  if (saved.activityAnchor?.rowId === rowId) return true;
   const keys = [rowId];
   return (
     savedChatTabAnchorRowKey(saved, keys) === rowId ||
@@ -475,6 +488,7 @@ export function restoreNeighboringChatAnchor(
   return {
     ...saved,
     anchorMessageId: fallback.key,
+    activityAnchor: undefined,
     anchorRowKey: null,
     anchorIndex: rowKeys.indexOf(fallback.key),
     offset: fallback.offset,

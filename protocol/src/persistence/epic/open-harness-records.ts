@@ -62,6 +62,7 @@ import {
   textBlockSchemaPreOutsideConversations,
   textBlockSchemaPreExternalReply,
   todoBlockSchema,
+  toolCallBlockSchemaV174,
   toolCallBlockSchema,
   toolCallBlockSchemaPreExternalReply,
   toolCallBlockSchemaPreConnectorProposal,
@@ -461,6 +462,16 @@ const openContentBlockSchemaPreOutsideConversations = lazySchema(() =>
     ...openBlockOptionsBeforeApproval,
     approvalBlockSchemaPreOutsideConversations,
     ...openBlockOptionsAfterApprovalPreOutsideConversations,
+  ]),
+);
+const openContentBlockSchemaV174 = lazySchema(() =>
+  z.discriminatedUnion("type", [
+    openTextBlockSchema,
+    reasoningBlockSchema,
+    toolCallBlockSchemaV174,
+    ...openBlockOptionsBeforeApproval,
+    approvalBlockSchema,
+    ...openBlockOptionsAfterApprovalLive,
   ]),
 );
 export const openContentBlockSchema = lazySchema(() =>
@@ -869,6 +880,14 @@ export const openMessageSchemaPreOutsideConversations = lazySchema(() =>
     openUserMessageSchema,
     openAssistantMessageSchema.extend({
       blocks: z.array(openContentBlockSchemaPreOutsideConversations),
+    }),
+  ]),
+);
+export const openMessageSchemaV174 = lazySchema(() =>
+  z.discriminatedUnion("role", [
+    openUserMessageSchema,
+    openAssistantMessageSchema.extend({
+      blocks: z.array(openContentBlockSchemaV174),
     }),
   ]),
 );
