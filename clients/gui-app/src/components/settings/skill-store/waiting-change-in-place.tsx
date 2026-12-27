@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { useSkillVersionQuery } from "@/hooks/skill-store/use-skill-store-reads";
 import {
   isNewSkill,
@@ -15,6 +15,7 @@ import { RowAge } from "./row-age";
 import { SkillFilesTab } from "./skill-files-tab";
 import { useComparedChange } from "./skill-version-change";
 import { SkillVersionComparison } from "./skill-version-comparison";
+import { SourceCompare } from "./source-compare";
 import { WaitingAuthors } from "./waiting-authors";
 
 /**
@@ -68,11 +69,14 @@ function Change(props: {
   readonly competes: boolean;
 }): ReactNode {
   const { environmentId, skill, change } = props;
-  const { source, beforeVersion, headings } = changeReviewCompareContext(
-    skill,
-    change,
-    false,
-  );
+  const [sourceChanges, setSourceChanges] = useState(false);
+  const {
+    source,
+    canCompareSource,
+    effectiveSourceChanges,
+    beforeVersion,
+    headings,
+  } = changeReviewCompareContext(skill, change, sourceChanges);
   const compared = useComparedChange({
     environmentId,
     skillId: skill.skillId,
@@ -89,7 +93,14 @@ function Change(props: {
         competes={props.competes}
         takesBackSaid={false}
       />
+      {canCompareSource && !props.competes ? (
+        <SourceCompare
+          sourceChanges={effectiveSourceChanges}
+          onChange={setSourceChanges}
+        />
+      ) : null}
       <SkillVersionComparison
+        key={beforeVersion}
         environmentId={environmentId}
         skill={skill}
         compared={compared}
