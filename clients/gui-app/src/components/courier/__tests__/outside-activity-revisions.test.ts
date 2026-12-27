@@ -30,7 +30,7 @@ import {
   foldOutsideActivity,
   type FoldedOutsideRows,
 } from "@/components/courier/courier-outside-folds";
-import { activityTabMixedOrdinals } from "@/components/courier/outside-activity";
+import { activityTabOrdinals } from "@/components/courier/outside-activity";
 import { outsideTurnEvents } from "@/components/courier/outside-events";
 import type { OutsideTurnEvents } from "@/components/courier/outside-events";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
@@ -181,7 +181,9 @@ it("keeps a restored tab's mixed boundaries without fetching earlier turns", () 
       ? entry
       : { ...entry, outside: { kind: "mixed" as const, outsideOnly: false } },
   );
-  expect(activityTabMixedOrdinals(line, folded.rows, skeleton)).toEqual([1, 3]);
+  expect(activityTabOrdinals(line, folded.rows, skeleton, undefined)).toEqual([
+    1, 3,
+  ]);
 });
 
 it("shows the next day's counts without loading a mixed turn before the previous line", () => {
@@ -209,8 +211,12 @@ it("shows the next day's counts without loading a mixed turn before the previous
   });
   const [earlier, later] = cold.lines.values();
   expect(earlier.complete).toBe(false);
-  expect(activityTabMixedOrdinals(earlier, cold.rows, skeleton)).toEqual([0]);
-  expect(activityTabMixedOrdinals(later, cold.rows, skeleton)).toEqual([]);
+  expect(activityTabOrdinals(earlier, cold.rows, skeleton, undefined)).toEqual([
+    0,
+  ]);
+  expect(activityTabOrdinals(later, cold.rows, skeleton, undefined)).toEqual(
+    [],
+  );
   expect(later.counts).toEqual(["1 message"]);
   const loaded = compare(project, input);
   expect(loaded.lines.get(later.id)?.counts).toEqual(later.counts);

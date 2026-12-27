@@ -1,3 +1,5 @@
+import { skeletonOrdinalByRowId } from "@/stores/chats/transcript-window";
+import { activityTargetOrdinal } from "./outside-fold-open";
 import { formatCount } from "@/lib/format-count";
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import type {
@@ -295,12 +297,7 @@ function activityCounts(
 ) {
   const sum = (
     field:
-      | "resolved"
-      | "answered"
-      | "unanswered"
-      | "count"
-      | "active"
-      | "failed",
+      "resolved" | "answered" | "unanswered" | "count" | "active" | "failed",
   ) => conversations.reduce((n, group) => n + group[field], 0);
   const count = sum("count"),
     resolved = sum("resolved"),
@@ -447,14 +444,22 @@ export interface ActivityItem {
   readonly demand: readonly number[];
 }
 
-/** Until a restored line is located, a mixed row can be its only source.
- * Once located, keep just the line's own mixed parts and its two boundaries. */
-export function activityTabMixedOrdinals(
+/** Without activity facts the saved source must load first. Once found,
+ * hold the line and its boundaries only where the index cannot describe them. */
+export function activityTabOrdinals(
   line: ActivityLine | undefined,
   rows: readonly TranscriptListRow[],
   skeleton: readonly (RowSkeletonEntry | undefined)[] | undefined,
+  legacyMember: string | undefined,
 ): number[] {
   if (!skeleton) return [];
+  if (!line && legacyMember !== undefined) {
+    const at = activityTargetOrdinal(
+      skeletonOrdinalByRowId(skeleton),
+      legacyMember,
+    );
+    return at === undefined ? [] : [at];
+  }
   if (!line)
     return skeleton.flatMap((entry, at) =>
       entry?.outside?.kind === "mixed" ? [at] : [],
@@ -465,7 +470,7 @@ export function activityTabMixedOrdinals(
     if (
       at !== null &&
       at !== undefined &&
-      skeleton[at]?.outside?.kind === "mixed"
+      (legacyMember !== undefined || skeleton[at]?.outside?.kind === "mixed")
     )
       needed.add(at);
   };
@@ -483,6 +488,20 @@ export function activityTabMixedOrdinals(
     include(rows[after]);
   }
   return [...needed];
+}
+
+export function activityTabWaiting(
+  rows: readonly TranscriptListRow[],
+  demand: readonly number[],
+  indexComplete: boolean,
+): boolean {
+  if (!indexComplete) return true;
+  if (!demand.length) return false;
+  const needed = new Set(demand);
+  return rows.some(
+    (row) =>
+      row.kind === "placeholder" && !row.unavailable && needed.has(row.ordinal),
+  );
 }
 
 export function conversationDemand(

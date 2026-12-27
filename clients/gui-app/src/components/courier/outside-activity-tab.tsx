@@ -34,8 +34,10 @@ export function activityTabLine(
   { lines, targets }: ActivityIndex,
   { lineId, memberKey }: Pick<OutsideActivityTileRef, "lineId" | "memberKey">,
 ): ActivityLine | undefined {
-  const target = memberKey === undefined ? undefined : targets.get(memberKey);
-  return lines.get(target?.line ?? lineId);
+  // A partial line can reuse the original boundary before its saved member loads.
+  if (memberKey === undefined) return lines.get(lineId);
+  const target = targets.get(memberKey);
+  return target && lines.get(target.line);
 }
 
 interface VisibleActivity extends ActivityIndex {

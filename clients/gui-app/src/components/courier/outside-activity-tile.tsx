@@ -69,7 +69,7 @@ import type { OutsideActivityTileRef } from "@/stores/epics/canvas/types";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { useActivityGroupStoreFromContext } from "@/stores/chats/activity-group-open-store-context";
 import { outsideActivityView } from "@/stores/chats/outside-activity-view";
-import { activityTabMixedOrdinals } from "./outside-activity";
+import { activityTabOrdinals, activityTabWaiting } from "./outside-activity";
 import { useFoldedOutsideRows } from "./use-folded-outside-rows";
 import { useFocusedLiveMessage } from "./use-focused-live-message";
 import { ChatSessionHandleContext } from "./chat-history-fact";
@@ -229,6 +229,13 @@ function ActivitySession(
   );
   const scope = useCourierChatScopeValue(epicId, chatId, hostId, false);
   const published = useVisibleActivityLine(store, courier, node);
+  // A partial legacy line still needs this reader to hold its missing neighbours.
+  const legacyMember = useStore(store, (state) =>
+    isWindowedTranscript(state) &&
+    state.transcriptWindow.outsideView === undefined
+      ? node.memberKey
+      : undefined,
+  );
   if (gone) return <ActivityGone />;
   if (!loaded) return <ActivityLoading />;
 
@@ -245,7 +252,8 @@ function ActivitySession(
                       key={node.filter}
                       store={null}
                     >
-                      {published ? (
+                      {published &&
+                      (published.complete || legacyMember === undefined) ? (
                         <OutsideActivityView
                           node={node}
                           onDemand={store.getState().holdTranscriptOrdinals}
@@ -255,7 +263,11 @@ function ActivitySession(
                           line={published}
                         />
                       ) : (
-                        <RestoredActivity {...props} store={store} />
+                        <RestoredActivity
+                          {...props}
+                          store={store}
+                          legacyMember={legacyMember}
+                        />
                       )}
                     </ActivityGroupOpenStoreProvider>
                   </CourierChatScopeContext>
@@ -275,7 +287,11 @@ function RestoredActivity({
   epicId,
   viewTabId,
   store,
-}: TileProps & { readonly store: StoreApi<ChatSessionState> }): ReactNode {
+  legacyMember,
+}: TileProps & {
+  readonly store: StoreApi<ChatSessionState>;
+  readonly legacyMember: string | undefined;
+}): ReactNode {
   const { chatId, courier } = node;
   const profile = useAuthStore((s) => s.profile);
   const identify = usePersonIdentityResolver();
@@ -398,24 +414,18 @@ function RestoredActivity({
     openStore,
   });
   const line = activityTabLine({ lines, targets }, node);
-  const mixed = useMemo(
-    () => activityTabMixedOrdinals(line, folded, skeleton),
-    [line, folded, skeleton],
+  const demand = useMemo(
+    () => activityTabOrdinals(line, folded, skeleton, legacyMember),
+    [line, folded, skeleton, legacyMember],
   );
-  useEffect(() => (mixed.length ? hold(mixed) : undefined), [hold, mixed]);
-  const waitingForMixed =
-    !line &&
-    mixed.length > 0 &&
-    rows.some(
-      (row) =>
-        row.kind === "placeholder" &&
-        !row.unavailable &&
-        row.entry?.outside?.kind === "mixed",
-    );
+  useEffect(() => (demand.length ? hold(demand) : undefined), [hold, demand]);
   const setFilter = useEpicCanvasStore(
     (s) => s.updateOutsideActivityFilterInTab,
   );
-  if (!line && (waitingForMixed || (window && !window.skeletonComplete)))
+  if (
+    !line &&
+    activityTabWaiting(rows, demand, window?.skeletonComplete ?? true)
+  )
     return <ActivityLoading />;
   return (
     <OutsideActivityView

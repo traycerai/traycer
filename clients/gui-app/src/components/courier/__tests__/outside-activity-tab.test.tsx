@@ -1,9 +1,15 @@
+import { planTranscriptHydration } from "@/stores/chats/transcript-window";
+import { activityTabOrdinals, activityTabWaiting } from "../outside-activity";
+import { windowOf } from "@/stores/chats/__tests__/transcript-list-rows-fixtures";
+import { transcriptListRows } from "@/stores/chats/transcript-list-rows";
 import {
   buildRowSkeleton,
   transcriptPreviewProjection,
 } from "@traycer/protocol/persistence/chat-transcript/build-skeleton";
 import {
   drawRun,
+  IDLE,
+  ownerRow,
   DAY_ONE,
   asListed,
   turn,
@@ -29,6 +35,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { NavigateNestedFocus } from "@/lib/epic-nested-focus-navigation";
 import type { ActivityLine } from "@/components/courier/outside-activity";
 import {
+  activityTabLine,
   useOpenActivityTab,
   usePublishActivityLines,
   useVisibleActivityLine,
@@ -481,5 +488,88 @@ describe.each([false, true])("earlier page with mixed index = %s", (mixed) => {
     const after = project(false, new Set());
     publisher.rerender(after);
     expect(reader.result.current?.count).toBe(5);
+  });
+});
+
+it("restores a saved activity from a legacy index with only the last twenty bodies", () => {
+  const messages = Array.from({ length: 120 }, (_, i) =>
+    i === 4
+      ? ownerRow("boundary", DAY_ONE + i)
+      : outsideRow(priya("row-" + String(i), DAY_ONE + i)),
+  );
+  const skeleton = buildRowSkeleton(
+    { messages, events: [], chatId: "chat", activeTurnId: null },
+    transcriptPreviewProjection,
+    null,
+  ).map(({ outside: _outside, ...entry }) => entry);
+  const node = { memberKey: "row-3", lineId: "" };
+  function restore(held: number[]) {
+    const span = (fromOrdinal: number, to: number) => ({
+      fromOrdinal,
+      rowIds: skeleton.slice(fromOrdinal, to).map((entry) => entry.rowId),
+      messages: messages.slice(fromOrdinal, to),
+    });
+    const spans = [...held.map((i) => span(i, i + 1)), span(100, 120)];
+    const window = windowOf({
+      rowCount: 120,
+      spans,
+      skeleton,
+      skeletonComplete: true,
+      invalidated: false,
+    });
+    const { rendered } = drawRun(
+      spans.flatMap((s) => s.messages),
+      IDLE,
+      [],
+      asListed,
+    );
+    const rows = transcriptListRows({
+      window,
+      rendered,
+      projected: rendered,
+      splitLongTurns: true,
+      oldHistory: null,
+    });
+    const folded = foldOutsideActivity({
+      rows,
+      skeleton,
+      focused: true,
+      turnEvents: new Map(),
+      opened: new Set(),
+    });
+    const line = activityTabLine(folded, node);
+    const demand = activityTabOrdinals(
+      line,
+      folded.rows,
+      skeleton,
+      node.memberKey,
+    );
+    return {
+      line,
+      waiting:
+        !line && activityTabWaiting(rows, demand, window.skeletonComplete),
+      request: planTranscriptHydration(window, null, demand),
+    };
+  }
+  const original = restore([0, 1, 2, 3, 4]).line;
+  if (!original) throw new Error("Expected the first activity");
+  node.lineId = original.id;
+  const cold = restore([]);
+  expect(cold.waiting).toBe(true);
+  expect(cold.request).toEqual({ fromOrdinal: 3, toOrdinal: 4 });
+  const loaded: number[] = [];
+  let current = cold;
+  while (current.request && loaded.length < 5) {
+    loaded.push(current.request.fromOrdinal);
+    current = restore(loaded.sort((a, b) => a - b));
+  }
+  expect(loaded).toEqual([0, 1, 2, 3, 4]);
+  expect(current.line).toMatchObject({ count: 4, complete: true });
+  expect(current.request).toBeNull();
+  node.memberKey = "removed";
+  expect(restore(loaded)).toEqual({
+    line: undefined,
+    request: null,
+    waiting: false,
   });
 });
