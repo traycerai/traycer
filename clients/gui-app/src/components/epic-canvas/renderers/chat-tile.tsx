@@ -6675,21 +6675,9 @@ function useChatTileSessionViewModel(
     readOnlyNotice: props.readOnlyNotice,
   });
   const followsCommands = ownSends && shownOnce;
-  const displayContext = useMemo<SenderDisplayContext>(
-    () => ({
-      profile,
-      collaborators,
-      modelLabels,
-      modelReasoningLabels,
-      modelServiceTierLabels,
-    }),
-    [
-      collaborators,
-      modelLabels,
-      modelReasoningLabels,
-      modelServiceTierLabels,
-      profile,
-    ],
+  const modelDisplay = useMemo(
+    () => ({ modelLabels, modelReasoningLabels, modelServiceTierLabels }),
+    [modelLabels, modelReasoningLabels, modelServiceTierLabels],
   );
   const resolveRunProfileLabel = useFollowedFallbackProfileLabels(
     tabHostCatalogClient,
@@ -6697,13 +6685,21 @@ function useChatTileSessionViewModel(
   );
   const identifyPerson = usePersonIdentityResolver();
   const renderedDisplayContext = useMemo(
-    () =>
-      renderedMessagesDisplayContext(
-        displayContext,
+    () => ({
+      ...renderedMessagesDisplayContext(
+        { ...modelDisplay, profile, collaborators },
         identifyPerson,
         resolveRunProfileLabel,
       ),
-    [displayContext, identifyPerson, resolveRunProfileLabel],
+      modelDisplay,
+    }),
+    [
+      modelDisplay,
+      profile,
+      collaborators,
+      identifyPerson,
+      resolveRunProfileLabel,
+    ],
   );
   // Read from the full store: its effective activity includes the handoff
   // carry, even before the next host turn is named.

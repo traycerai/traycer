@@ -1,4 +1,13 @@
 import { rowSkeletonOf } from "@/stores/chats/__tests__/paged-chat-frames";
+import { renderHook } from "@testing-library/react";
+import type { CollaboratorEntry } from "@traycer/protocol/host/epic/unary-schemas";
+import { flattenCollaborators } from "@/hooks/epics/use-epic-collaborators-query";
+import { collaboratorEntry } from "@/lib/identity/__tests__/collaborator-fixture";
+import { UNRESOLVED_MEMBERS } from "@/lib/identity/member-directory";
+import { resolvePersonIdentity } from "@/lib/identity/person-identity";
+import { renderedMessagesDisplayContext } from "@/lib/chat/sender-display";
+import { useRenderedMessages } from "@/stores/chats/rendered-messages";
+import { transcriptListRows } from "@/stores/chats/transcript-list-rows";
 import { describe, expect, it } from "vitest";
 import { outsideArrival } from "@traycer/protocol/persistence/chat-transcript/outside-activity";
 import {
@@ -6,6 +15,8 @@ import {
   DAY_ONE,
   DAY_TWO,
   drawRun,
+  IDLE,
+  renderedInput,
   outsideRow,
   ownerRow,
   post,
@@ -203,4 +214,140 @@ it("shows the next day's counts without loading a mixed turn before the previous
   expect(later.counts).toEqual(["1 message"]);
   const loaded = compare(project, input);
   expect(loaded.lines.get(later.id)?.counts).toEqual(later.counts);
+});
+
+it("changes only the newly identified sender beside 5,000 outside arrivals", () => {
+  const teammate = {
+    ...ownerRow("other", DAY_ONE),
+    sender: { type: "user" as const, userId: "other" },
+  };
+  const input = renderedInput(
+    [
+      ownerRow("mine", DAY_ONE),
+      teammate,
+      ...Array.from({ length: 5000 }, (_, i) =>
+        outsideRow(priya("event-" + i, DAY_ONE + i + 1)),
+      ),
+      turn("answer", DAY_ONE + 5001, [
+        posted("answer", DAY_ONE + 5001, "event-1"),
+      ]),
+    ],
+    IDLE,
+  );
+  const modelDisplay = {
+    modelLabels: new Map(),
+    modelReasoningLabels: new Map(),
+    modelServiceTierLabels: new Map(),
+  };
+  const project = createActivityProjection();
+  const view = renderHook(
+    (entries: readonly CollaboratorEntry[]) => {
+      const collaborators = flattenCollaborators(entries);
+      const profile = {
+        userId: "owner-1",
+        userName: "Owner",
+        email: "owner@example.com",
+      };
+      const ctx = renderedMessagesDisplayContext(
+        { ...modelDisplay, profile, collaborators },
+        (id) =>
+          resolvePersonIdentity(
+            {
+              viewer: profile,
+              collaborators,
+              resolveMember: UNRESOLVED_MEMBERS,
+            },
+            id,
+          ),
+        null,
+      );
+      const models = useRenderedMessages(input, { ...ctx, modelDisplay });
+      const rows = transcriptListRows({
+        window: null,
+        rendered: models,
+        splitLongTurns: true,
+        oldHistory: null,
+      });
+      const folded = project({
+        rows,
+        turnEvents: outsideTurnEvents(models),
+        skeleton: [],
+        opened: new Set(),
+      });
+      return { models, folded };
+    },
+    { initialProps: [] as readonly CollaboratorEntry[] },
+  );
+  const before = view.result.current;
+  const [line] = before.folded.lines.values();
+  expect([line.count, line.answered]).toEqual([5000, 1]);
+  const update = (displayName: string, avatarUrl: string) => {
+    view.rerender([collaboratorEntry("other", { displayName, avatarUrl })]);
+    const after = view.result.current;
+    expect(after.models[1]).toMatchObject({
+      senderLabel: displayName,
+      senderAvatarUrl: avatarUrl,
+    });
+    expect(
+      after.models
+        .filter((row, i) => row !== before.models[i])
+        .map((row) => row.id),
+    ).toEqual(["other"]);
+    expect(after.folded.lines.get(line.id)).toBe(line);
+    return after.models[1];
+  };
+  const named = update("Pat", "https://example.com/1");
+  expect(update("Pat", "https://example.com/1")).toBe(named);
+  expect(update("Pat", "https://example.com/2")).not.toBe(named);
+  view.unmount();
+});
+
+it("extends the prefix without rebuilding unchanged carried arrivals on every page", () => {
+  const carried = rowSkeletonOf("chat", [
+    outsideRow(priya("first", DAY_ONE)),
+    ownerRow("cut", DAY_ONE + 1),
+    ...Array.from({ length: 5000 }, (_, i) =>
+      outsideRow(priya("item-" + i, DAY_ONE + 2 + i)),
+    ),
+  ]);
+  const project = createActivityProjection();
+  function load(end: number, entries: typeof carried) {
+    const rows: TranscriptListRow[] = entries.map((entry, ordinal) => ({
+      kind: "placeholder",
+      key: entry.rowId,
+      ordinal,
+      entry,
+      provenance: ordinal < end ? "index" : "carried",
+    }));
+    return project({
+      rows: end ? rows : rows.slice(1),
+      turnEvents: new Map(),
+      opened: new Set(),
+      skeleton: entries.slice(0, end),
+      carried: end === entries.length ? [] : carried,
+    });
+  }
+  const [line] = load(0, carried).lines.values();
+  expect(line.count).toBe(5000);
+  for (const end of [512, 1024, 4096]) {
+    const extended = load(end, carried);
+    expect(extended.lines.size).toBe(2);
+    expect(extended.lines.get(line.id)).toBe(line);
+  }
+  const changed = carried.map((entry, i) =>
+    i === 3 && entry.outside?.kind === "arrival"
+      ? { ...entry, outside: { ...entry.outside, count: 2 } }
+      : entry,
+  );
+  const revised = load(4500, changed).lines.get(line.id);
+  expect(revised?.count).toBe(5001);
+  const final = load(changed.length, changed).lines.get(line.id);
+  expect(final?.counts).toEqual(revised?.counts);
+  expect(
+    final?.conversations.every((group) =>
+      group.parts.every(
+        ({ row }) => row.kind === "placeholder" && row.provenance === "index",
+      ),
+    ),
+  ).toBe(true);
 });

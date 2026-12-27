@@ -970,13 +970,37 @@ function sameEvidence(row: Loaded, input: Inputs, before: Inputs): boolean {
   return true;
 }
 
+// The index echoes a served suffix one page at a time. Until the last
+// page, keep identical arrivals as display-only sources. The final index
+// must publish its authoritative rows for the follow proof.
+function confirmsCarriedArrival(
+  row: TranscriptListRow,
+  old: TranscriptListRow,
+  input: Inputs,
+): boolean {
+  return (
+    !!input.carried?.length &&
+    row.kind === "placeholder" &&
+    old.kind === "placeholder" &&
+    old.provenance === "carried" &&
+    row.provenance === "index" &&
+    row.ordinal === old.ordinal &&
+    row.key === old.key &&
+    row.entry?.outside?.kind === "arrival" &&
+    row.entry === old.entry &&
+    row.unavailable === old.unavailable
+  );
+}
+
 function reusableRow(
   row: TranscriptListRow,
   old: TranscriptListRow,
   next: Revision,
   prior: Projection,
 ): boolean {
-  if (!isTranscriptListRowUnchanged(row, old)) return false;
+  if (!isTranscriptListRowUnchanged(row, old))
+    return confirmsCarriedArrival(row, old, next.input);
+  if (sameEvidenceSources(next.input, prior.input)) return true;
   if (row.kind === "placeholder") return prior.indexed === next.indexed;
   return row.kind === "fold" || sameEvidence(row, next.input, prior.input);
 }
@@ -1028,10 +1052,6 @@ function revise(next: Revision, prior: Projection): TranscriptListRow[] | null {
     : null;
   const sameFacts = sameEvidenceSources(input, prior.input);
   if (sameFacts && input.rows === prior.input.rows) return changes;
-  const reuse = sameFacts
-    ? isTranscriptListRowUnchanged
-    : (row: TranscriptListRow, old: TranscriptListRow) =>
-        reusableRow(row, old, next, prior);
   let moved: Map<string, Decision> | undefined;
   for (let i = 0; i < input.rows.length; i++) {
     const row = input.rows[i];
@@ -1040,7 +1060,7 @@ function revise(next: Revision, prior: Projection): TranscriptListRow[] | null {
       changes = null;
     }
     const old = moved ? moved.get(row.key) : decisions[i];
-    if (old && reuse(row, old.row)) {
+    if (old && reusableRow(row, old.row, next, prior)) {
       if (moved) decisions[i] = old;
       continue;
     }

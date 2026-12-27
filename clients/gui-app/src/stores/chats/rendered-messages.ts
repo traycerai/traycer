@@ -189,6 +189,8 @@ function isRenderablePlanBlock(block: PlanContentBlock): boolean {
 }
 
 export interface RenderedMessagesDisplayContext {
+  /** Per reader, stable while only the people directory changes. */
+  readonly modelDisplay?: object;
   readonly resolveProfileLabel?: (profileId: string | null) => string | null;
   readonly resolveUserSenderLabel: (sender: OpenUserMessageSender) => string;
   /** The sender's picture, or null to show none (every chat but a bot's). */
@@ -361,12 +363,13 @@ export interface RenderedMessagesInput {
 /*
  * Per-Message cache for user rows. `Message` references are stable across
  * snapshot deltas (the protocol re-issues the same object identity), so a
- * WeakMap keyed on the message gives O(1) reuse without invalidation logic.
+ * WeakMap keyed on the message needs only a sender check when people change.
  */
-const renderCache = new WeakMap<
-  RenderedMessagesDisplayContext,
-  WeakMap<OpenMessage, ChatMessageModel>
->();
+interface CachedUserRow {
+  readonly context: RenderedMessagesDisplayContext;
+  readonly model: ChatMessageModel;
+}
+const renderCache = new WeakMap<object, WeakMap<OpenMessage, CachedUserRow>>();
 
 /*
  * Per-assistant-turn cache. Unlike user messages, assistant turns are
@@ -390,27 +393,27 @@ const TURN_SIGNATURE_HASH_OFFSET = 2166136261;
 const TURN_SIGNATURE_HASH_PRIME = 16777619;
 
 const assistantTurnCache = new WeakMap<
-  RenderedMessagesDisplayContext,
+  object,
   Map<string, AssistantTurnCacheEntry>
 >();
 
 function userCacheForContext(
   ctx: RenderedMessagesDisplayContext,
-): WeakMap<OpenMessage, ChatMessageModel> {
-  const existing = renderCache.get(ctx);
+): WeakMap<OpenMessage, CachedUserRow> {
+  const existing = renderCache.get(ctx.modelDisplay ?? ctx);
   if (existing !== undefined) return existing;
-  const created = new WeakMap<OpenMessage, ChatMessageModel>();
-  renderCache.set(ctx, created);
+  const created = new WeakMap<OpenMessage, CachedUserRow>();
+  renderCache.set(ctx.modelDisplay ?? ctx, created);
   return created;
 }
 
 function assistantTurnCacheForContext(
   ctx: RenderedMessagesDisplayContext,
 ): Map<string, AssistantTurnCacheEntry> {
-  const existing = assistantTurnCache.get(ctx);
+  const existing = assistantTurnCache.get(ctx.modelDisplay ?? ctx);
   if (existing !== undefined) return existing;
   const created = new Map<string, AssistantTurnCacheEntry>();
-  assistantTurnCache.set(ctx, created);
+  assistantTurnCache.set(ctx.modelDisplay ?? ctx, created);
   return created;
 }
 
@@ -951,15 +954,29 @@ function retryTurnHasEnded(
 function nestedSteeredUsersSignature(
   blocks: ReadonlyArray<OpenContentBlock>,
   userMessagesById: ReadonlyMap<string, OpenUserMessage>,
+  ctx: RenderedMessagesDisplayContext,
 ): string {
   const parts = blocks.flatMap((block) => {
     if (block.type !== "steer") return [];
     const message = userMessagesById.get(block.messageId);
-    if (message === undefined) return [];
+    // A turn may draw a nested person, even if only the steer block survived.
+    if (message === undefined) {
+      const sender = block.sender;
+      return sender
+        ? [
+            JSON.stringify([
+              ctx.resolveUserSenderLabel(sender),
+              ctx.resolveUserSenderAvatarUrl(sender),
+              ctx.resolveUserSenderId?.(sender),
+            ]),
+          ]
+        : [];
+    }
     return [
       [
         message.messageId,
         message.timestamp,
+        JSON.stringify(userRowSenderFields(message, ctx)),
         outsideInputSignature(message),
         extractPlainTextFromComposerJSONContent(message.message.content),
       ].join(":"),
@@ -3290,7 +3307,7 @@ function nestedSteeredMessageIdsFromTurns(
 function renderPersistedUserMessage(
   message: OpenUserMessage,
   input: PersistedMessagesRenderInput,
-  userCache: WeakMap<OpenMessage, ChatMessageModel>,
+  userCache: WeakMap<OpenMessage, CachedUserRow>,
 ): ChatMessageModel {
   const steerBadge = input.steeredMessageIds.has(message.messageId)
     ? completedSteerBadge(null)
@@ -3299,9 +3316,21 @@ function renderPersistedUserMessage(
     return renderUserMessage(message, input.ctx, steerBadge);
   }
   const cached = userCache.get(message);
-  if (cached !== undefined) return cached;
+  if (cached) {
+    if (cached.context === input.ctx) return cached.model;
+    const sender = userRowSenderFields(message, input.ctx);
+    const { model } = cached;
+    if (
+      sender.senderLabel === model.senderLabel &&
+      sender.senderAvatarUrl === model.senderAvatarUrl &&
+      sender.senderUserId === model.senderUserId
+    ) {
+      userCache.set(message, { context: input.ctx, model });
+      return model;
+    }
+  }
   const model = renderUserMessage(message, input.ctx, null);
-  userCache.set(message, model);
+  userCache.set(message, { context: input.ctx, model });
   return model;
 }
 
@@ -3572,7 +3601,7 @@ function renderPersistedAssistantMessageTurn(
     acc.messageId,
     turnBlocksSignature(acc),
     checkpointSignature(checkpointView),
-    nestedSteeredUsersSignature(acc.blocks, args.userMessagesById),
+    nestedSteeredUsersSignature(acc.blocks, args.userMessagesById, input.ctx),
     completionToken,
     String(retryTurnEnded),
     timing.cacheToken,
