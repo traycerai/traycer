@@ -228,6 +228,7 @@ describe("the role change sender", () => {
       chats: [{ id: "worker", kind: "agent" as const }],
       place: { kind: "bot" as const },
     };
+    rig.host.setListChats([parent, asBot(worker)]);
     await Promise.all([rig.startChange(change), rig.startChange(change)]);
     expect(rig.host.changeRequests).toHaveLength(1);
     expect(rig.host.asked).toHaveLength(1);
@@ -416,6 +417,7 @@ describe("the role change sender", () => {
     rig.host.setListChats([parent, worker, asBot(second), asBot(third)]);
     await findSentence("third is a bot now");
     expect(undoButton()).not.toBeNull();
+    rig.host.setListChats([parent, asBot(worker), asBot(second), asBot(third)]);
     rig.host.respondNext(
       changedAnswer(["worker", "second"], {
         statuses: undefined,
