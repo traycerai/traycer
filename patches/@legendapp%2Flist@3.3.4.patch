@@ -172,7 +172,7 @@ index b6c7481603f4119495551b3e4c1c071984c144af..508df789a90e20ae626084f00818feda
 -export { type AdaptiveRender, type AdaptiveRenderChangeReason, type AdaptiveRenderConfig, type AlwaysRenderConfig, type AnchoredEndSpaceConfig, type ColumnWrapperStyle, type Insets, type LayoutRectangle, LegendList, type LegendListAverageItemSize, type LegendListComponent, type LegendListMetrics, type LegendListProps, type LegendListRecyclingState, type LegendListRef, type LegendListRenderItemProps, type LegendListState, type MaintainScrollAtEndOnOptions, type MaintainScrollAtEndOptions, type MaintainVisibleContentPositionConfig, type NativeScrollEvent, type NativeSyntheticEvent, type OnViewableItemsChanged, type OnViewableItemsChangedInfo, type ScrollIndexWithOffset, type ScrollIndexWithOffsetAndContentOffset, type ScrollIndexWithOffsetPosition, type StickyHeaderConfig, type StyleProp, type ViewAmountToken, type ViewStyle, type ViewToken, type ViewabilityAmountCallback, type ViewabilityCallback, type ViewabilityConfig, type ViewabilityConfigCallbackPair, type ViewabilityConfigCallbackPairs, useAdaptiveRender, useAdaptiveRenderChange, useIsLastItem, useListScrollSize, useRecyclingEffect, useRecyclingState, useSyncLayout, useViewability, useViewabilityAmount };
 +export { type AdaptiveRender, type AdaptiveRenderChangeReason, type AdaptiveRenderConfig, type AlwaysRenderConfig, type AnchoredEndSpaceConfig, type ColumnWrapperStyle, type Insets, type LayoutRectangle, LegendList, type LegendListAverageItemSize, type LegendListComponent, type LegendListMetrics, type LegendListProps, type LegendListReaderAnchor, type LegendListReaderAnchorCandidate, type LegendListReaderAnchorHeld, type LegendListRecyclingState, type LegendListRef, type LegendListRenderItemProps, type LegendListState, type MaintainScrollAtEndOnOptions, type MaintainScrollAtEndOptions, type MaintainVisibleContentPositionConfig, type NativeScrollEvent, type NativeSyntheticEvent, type OnViewableItemsChanged, type OnViewableItemsChangedInfo, type ScrollIndexWithOffset, type ScrollIndexWithOffsetAndContentOffset, type ScrollIndexWithOffsetPosition, type StickyHeaderConfig, type StyleProp, type ViewAmountToken, type ViewStyle, type ViewToken, type ViewabilityAmountCallback, type ViewabilityCallback, type ViewabilityConfig, type ViewabilityConfigCallbackPair, type ViewabilityConfigCallbackPairs, useAdaptiveRender, useAdaptiveRenderChange, useIsLastItem, useListScrollSize, useRecyclingEffect, useRecyclingState, useSyncLayout, useViewability, useViewabilityAmount };
 diff --git a/react-native.web.js b/react-native.web.js
-index ea0348877ff08eb9962ff97efebf2cc19cffad11..e587a273b7be3613b97b0c5e266864721803a9fb 100644
+index ea0348877ff08eb9962ff97efebf2cc19cffad11..8c77f22aefb7db7ab8b6c5a425da294cdbb82024 100644
 --- a/react-native.web.js
 +++ b/react-native.web.js
 @@ -789,7 +789,15 @@ function recalculateSettledScroll(ctx) {
@@ -1377,11 +1377,11 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..e587a273b7be3613b97b0c5e26686472
 -          requestAdjust(ctx, positionDiff);
 -        }
 +      const shouldSkipAdjustForMaintainedEnd = (state.maintainingScrollAtEnd === "pending-animated" || state.maintainingScrollAtEnd === "animated") && peek$(ctx, "isWithinMaintainScrollAtEndThreshold");
-+      const adjustment = shouldSkipAdjustForMaintainedEnd ? owedHeader : totalDiff;
++      let adjustment = shouldSkipAdjustForMaintainedEnd ? owedHeader : totalDiff;
++      // The app may already have followed the growth while the locked pass waited.
++      if (state.mvcpDeferredSizePassRunning && adjustment > 0 && !props.horizontal && !state.scrollingTo && !state.touchScroll?.touching && !state.touchScroll?.momentum)
++        adjustment = Math.max(0, clampScrollOffset(ctx, state.scroll + adjustment) - state.scroll);
 +      if (Math.abs(adjustment) > MVCP_POSITION_EPSILON || owedHeader !== 0 && adjustment !== 0) {
-+        // A size correction with no command or lock changes the layout
-+        // by this delta. Its writer must carry the live view if native
-+        // movement arrived before its scroll report.
 +        const fromLiveOffset = !dataChanged && anchorLock === void 0 && state.scrollingTo === void 0 && !props.horizontal && !state.adjustingFromInitialMount && peek$(ctx, "readyToRender");
 +        requestAdjust(ctx, adjustment, fromLiveOffset);
        }
@@ -3746,7 +3746,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..e587a273b7be3613b97b0c5e26686472
      };
    }, [state]);
 diff --git a/react-native.web.mjs b/react-native.web.mjs
-index c96345be154d77f66c26ea42cea15a18e22f5dfa..2a7398ccbedaaec674dd324fa60dd94a168e7225 100644
+index c96345be154d77f66c26ea42cea15a18e22f5dfa..0693cd94375a20d4023ed2dce78f9427354ca7a6 100644
 --- a/react-native.web.mjs
 +++ b/react-native.web.mjs
 @@ -768,7 +768,15 @@ function recalculateSettledScroll(ctx) {
@@ -4951,11 +4951,11 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..2a7398ccbedaaec674dd324fa60dd94a
 -          requestAdjust(ctx, positionDiff);
 -        }
 +      const shouldSkipAdjustForMaintainedEnd = (state.maintainingScrollAtEnd === "pending-animated" || state.maintainingScrollAtEnd === "animated") && peek$(ctx, "isWithinMaintainScrollAtEndThreshold");
-+      const adjustment = shouldSkipAdjustForMaintainedEnd ? owedHeader : totalDiff;
++      let adjustment = shouldSkipAdjustForMaintainedEnd ? owedHeader : totalDiff;
++      // The app may already have followed the growth while the locked pass waited.
++      if (state.mvcpDeferredSizePassRunning && adjustment > 0 && !props.horizontal && !state.scrollingTo && !state.touchScroll?.touching && !state.touchScroll?.momentum)
++        adjustment = Math.max(0, clampScrollOffset(ctx, state.scroll + adjustment) - state.scroll);
 +      if (Math.abs(adjustment) > MVCP_POSITION_EPSILON || owedHeader !== 0 && adjustment !== 0) {
-+        // A size correction with no command or lock changes the layout
-+        // by this delta. Its writer must carry the live view if native
-+        // movement arrived before its scroll report.
 +        const fromLiveOffset = !dataChanged && anchorLock === void 0 && state.scrollingTo === void 0 && !props.horizontal && !state.adjustingFromInitialMount && peek$(ctx, "readyToRender");
 +        requestAdjust(ctx, adjustment, fromLiveOffset);
        }
@@ -7501,7 +7501,7 @@ index b6c7481603f4119495551b3e4c1c071984c144af..c6d2f59dc526eb3377c7aadd523aca15
 -export { type AdaptiveRender, type AdaptiveRenderChangeReason, type AdaptiveRenderConfig, type AlwaysRenderConfig, type AnchoredEndSpaceConfig, type ColumnWrapperStyle, type Insets, type LayoutRectangle, LegendList, type LegendListAverageItemSize, type LegendListComponent, type LegendListMetrics, type LegendListProps, type LegendListRecyclingState, type LegendListRef, type LegendListRenderItemProps, type LegendListState, type MaintainScrollAtEndOnOptions, type MaintainScrollAtEndOptions, type MaintainVisibleContentPositionConfig, type NativeScrollEvent, type NativeSyntheticEvent, type OnViewableItemsChanged, type OnViewableItemsChangedInfo, type ScrollIndexWithOffset, type ScrollIndexWithOffsetAndContentOffset, type ScrollIndexWithOffsetPosition, type StickyHeaderConfig, type StyleProp, type ViewAmountToken, type ViewStyle, type ViewToken, type ViewabilityAmountCallback, type ViewabilityCallback, type ViewabilityConfig, type ViewabilityConfigCallbackPair, type ViewabilityConfigCallbackPairs, useAdaptiveRender, useAdaptiveRenderChange, useIsLastItem, useListScrollSize, useRecyclingEffect, useRecyclingState, useSyncLayout, useViewability, useViewabilityAmount };
 +export { type AdaptiveRender, type AdaptiveRenderChangeReason, type AdaptiveRenderConfig, type AlwaysRenderConfig, type AnchoredEndSpaceConfig, type ColumnWrapperStyle, type Insets, type LayoutRectangle, LegendList, type LegendListAverageItemSize, type LegendListComponent, type LegendListMetrics, type LegendListProps, type LegendListReaderAnchor, type LegendListReaderAnchorCandidate, type LegendListReaderAnchorHeld, type LegendListRecyclingState, type LegendListRef, type LegendListRenderItemProps, type LegendListState, type MaintainScrollAtEndOnOptions, type MaintainScrollAtEndOptions, type MaintainVisibleContentPositionConfig, type NativeScrollEvent, type NativeSyntheticEvent, type OnViewableItemsChanged, type OnViewableItemsChangedInfo, type ScrollIndexWithOffset, type ScrollIndexWithOffsetAndContentOffset, type ScrollIndexWithOffsetPosition, type StickyHeaderConfig, type StyleProp, type ViewAmountToken, type ViewStyle, type ViewToken, type ViewabilityAmountCallback, type ViewabilityCallback, type ViewabilityConfig, type ViewabilityConfigCallbackPair, type ViewabilityConfigCallbackPairs, useAdaptiveRender, useAdaptiveRenderChange, useIsLastItem, useListScrollSize, useRecyclingEffect, useRecyclingState, useSyncLayout, useViewability, useViewabilityAmount };
 diff --git a/react.js b/react.js
-index ea0348877ff08eb9962ff97efebf2cc19cffad11..28beae1ee02004c98c4a2df1baa95819dd95c590 100644
+index ea0348877ff08eb9962ff97efebf2cc19cffad11..88ff7ca359cf54ae532def43565f56c7c1feefcb 100644
 --- a/react.js
 +++ b/react.js
 @@ -785,11 +785,37 @@ function checkThresholds(ctx, allowedEdge) {
@@ -8835,11 +8835,11 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..28beae1ee02004c98c4a2df1baa95819
 -          requestAdjust(ctx, positionDiff);
 -        }
 +      const shouldSkipAdjustForMaintainedEnd = (state.maintainingScrollAtEnd === "pending-animated" || state.maintainingScrollAtEnd === "animated") && peek$(ctx, "isWithinMaintainScrollAtEndThreshold");
-+      const adjustment = shouldSkipAdjustForMaintainedEnd ? owedHeader : totalDiff;
++      let adjustment = shouldSkipAdjustForMaintainedEnd ? owedHeader : totalDiff;
++      // The app may already have followed the growth while the locked pass waited.
++      if (state.mvcpDeferredSizePassRunning && adjustment > 0 && !props.horizontal && !state.scrollingTo && !state.touchScroll?.touching && !state.touchScroll?.momentum)
++        adjustment = Math.max(0, clampScrollOffset(ctx, state.scroll + adjustment) - state.scroll);
 +      if (Math.abs(adjustment) > MVCP_POSITION_EPSILON || owedHeader !== 0 && adjustment !== 0) {
-+        // A size correction with no command or lock changes the layout
-+        // by this delta. Its writer must carry the live view if native
-+        // movement arrived before its scroll report.
 +        const fromLiveOffset = !dataChanged && anchorLock === void 0 && state.scrollingTo === void 0 && !props.horizontal && !state.adjustingFromInitialMount && peek$(ctx, "readyToRender");
 +        requestAdjust(ctx, adjustment, fromLiveOffset);
        }
@@ -11412,7 +11412,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..28beae1ee02004c98c4a2df1baa95819
      };
    }, [state]);
 diff --git a/react.mjs b/react.mjs
-index c96345be154d77f66c26ea42cea15a18e22f5dfa..fd17eb6cac4c4727e4104b62aa5fda7a918e79c7 100644
+index c96345be154d77f66c26ea42cea15a18e22f5dfa..4d1b88e6ff27bc32cc39b417b89a4b5d7efec61b 100644
 --- a/react.mjs
 +++ b/react.mjs
 @@ -764,11 +764,37 @@ function checkThresholds(ctx, allowedEdge) {
@@ -12746,11 +12746,11 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..fd17eb6cac4c4727e4104b62aa5fda7a
 -          requestAdjust(ctx, positionDiff);
 -        }
 +      const shouldSkipAdjustForMaintainedEnd = (state.maintainingScrollAtEnd === "pending-animated" || state.maintainingScrollAtEnd === "animated") && peek$(ctx, "isWithinMaintainScrollAtEndThreshold");
-+      const adjustment = shouldSkipAdjustForMaintainedEnd ? owedHeader : totalDiff;
++      let adjustment = shouldSkipAdjustForMaintainedEnd ? owedHeader : totalDiff;
++      // The app may already have followed the growth while the locked pass waited.
++      if (state.mvcpDeferredSizePassRunning && adjustment > 0 && !props.horizontal && !state.scrollingTo && !state.touchScroll?.touching && !state.touchScroll?.momentum)
++        adjustment = Math.max(0, clampScrollOffset(ctx, state.scroll + adjustment) - state.scroll);
 +      if (Math.abs(adjustment) > MVCP_POSITION_EPSILON || owedHeader !== 0 && adjustment !== 0) {
-+        // A size correction with no command or lock changes the layout
-+        // by this delta. Its writer must carry the live view if native
-+        // movement arrived before its scroll report.
 +        const fromLiveOffset = !dataChanged && anchorLock === void 0 && state.scrollingTo === void 0 && !props.horizontal && !state.adjustingFromInitialMount && peek$(ctx, "readyToRender");
 +        requestAdjust(ctx, adjustment, fromLiveOffset);
        }
