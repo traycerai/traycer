@@ -1423,6 +1423,7 @@ function LocalComputersListSection(props: {
                   type="button"
                   variant="outline"
                   size="xs"
+                  className="@max-[22rem]/env-row:w-full"
                   data-testid={`environments-list-finish-${item.hostId}`}
                   onClick={(event) => {
                     event.stopPropagation();
@@ -1621,7 +1622,7 @@ function EnvironmentListRow(props: {
   return (
     <div
       className={cn(
-        "@container/env-row flex min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 transition-colors",
+        "@container/env-row flex min-w-0 flex-wrap items-center gap-2 rounded-lg px-2 py-1.5 transition-colors",
         props.selected
           ? "bg-accent text-accent-foreground"
           : "hover:bg-accent/50",
