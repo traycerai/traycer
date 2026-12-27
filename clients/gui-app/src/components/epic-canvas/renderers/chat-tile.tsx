@@ -97,6 +97,7 @@ import { useFirstChatPaint } from "./use-first-chat-paint";
 import { useNotePainted } from "./use-note-painted";
 import {
   ChatFirstPaintContext,
+  FirstComposerContext,
   ChatReadyForTypingContext,
 } from "@/components/chat/chat-first-paint";
 import { TranscriptShownContext } from "@/components/chat/transcript-shown-context";
@@ -5167,7 +5168,9 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
                         stream,
                       })}
                     >
-                      {tile}
+                      <FirstComposerContext value={paint.reportComposer}>
+                        {tile}
+                      </FirstComposerContext>
                     </ChatUnreadScope>
                   </ChatModelContext>
                 </TranscriptShownContext>
@@ -5273,6 +5276,7 @@ function ChatWaitControls({
 // Opening text can be withdrawn while the host checks access. Keep the
 // message box with the rows until the chat has its own writable snapshot.
 function usePrewarmedComposer(
+  waiting: boolean,
   ownRowsLoaded: boolean,
   access: ChatLowerAccessState,
 ) {
@@ -5284,7 +5288,12 @@ function usePrewarmedComposer(
     !access.isViewer &&
     !access.accessPending;
   const [readyAtMount] = useState(ready);
-  return readyAtMount && ready;
+  const [mounted, report] = useState(false);
+  const eligible = waiting && readyAtMount && ready;
+  return {
+    prewarmed: eligible && mounted,
+    reportComposer: eligible ? report : null,
+  };
 }
 
 function useChatArrival(
@@ -5333,13 +5342,18 @@ function useChatArrival(
     transcript: props.transcriptLayoutHandleRef,
   });
   useNotePainted(view.openingFrame, props.tileRef, "in the tile");
-  const prewarmed = usePrewarmedComposer(view.ownRowsLoaded, access);
+  const { prewarmed, reportComposer } = usePrewarmedComposer(
+    paint.waiting,
+    view.ownRowsLoaded,
+    access,
+  );
   return {
     hasOpeningDock,
     showDock: showChatComposer(runtime) && (opening || view.transcriptLoaded),
     startupForEditor: access.isCopy && !access.parksEvictedSend ? null : tile,
     paint: {
       ...paint,
+      reportComposer,
       inert: paint.waiting && !prewarmed,
       loading: paint.waiting ? (
         <>

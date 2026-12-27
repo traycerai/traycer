@@ -800,6 +800,8 @@ test("a message sent while the first rows settle goes to the selected bot", asyn
   const input = page.getByTestId("composer-editor");
   await expect(page.getByTestId("chat-tile-preparing")).toBeVisible();
   await expect(page.getByText("An earlier message")).toBeHidden();
+  const transcript = page.locator("[data-chat-transcript]");
+  expect(await transcript.evaluate((el) => !!el.closest("[inert]"))).toBe(true);
   await input.click();
   await page.keyboard.type("New bot only");
   await expect(input).toHaveText("New bot only");
@@ -816,20 +818,50 @@ test("a message sent while the first rows settle goes to the selected bot", asyn
   await expect(page.getByText("An earlier message")).toBeVisible();
 });
 
+async function freezeBeforeLayout(page: Page) {
+  // A retrying assertion must never wait through the very blank it checks.
+  await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+  await page.clock.pauseAt(new Date("2026-01-01T00:00:01Z"));
+}
+
+test("a prewarmed interview keeps a line while the card replaces the message box", async ({
+  page,
+}) => {
+  await freezeBeforeLayout(page);
+  await page.goto(
+    fixture("chat-unlabelled-closed") + "?restore&sibling&long&interview",
+  );
+  await page.clock.runFor(160);
+  await expect(page.getByText("The previous conversation")).toBeVisible();
+  await page.evaluate(() => window.__restoreChat?.arrive());
+  await page.clock.runFor(400);
+  await page
+    .getByRole("button", { name: "Switch bot" })
+    .evaluate((button: HTMLElement) => button.click());
+  await expect(page.getByTestId("interview-card")).toBeAttached();
+  await expect(page.getByTestId("chat-tile-preparing")).toBeVisible();
+  expect(await page.getByText("Loading conversation…").isVisible()).toBe(true);
+  await expect(page.getByTestId("interview-card")).toBeHidden();
+  await page.clock.resume();
+  await expect(page.getByTestId("interview-card")).toBeVisible();
+  await expect(page.getByTestId("chat-tile-preparing")).toHaveCount(0);
+});
+
 test("a restore that receives its snapshot off screen keeps a line until the rows are ready", async ({
   page,
 }) => {
+  await freezeBeforeLayout(page);
   await page.goto(
     fixture("chat-unlabelled-closed") + "?restore&background&long&saved",
   );
-  await page.waitForFunction(() => window.__restoreChat !== undefined);
+  await page.clock.runFor(160);
   await page.evaluate(() => window.__restoreChat?.arrive());
-  await nextFrames(page, 8);
-  const resume = await holdFrames(page);
+  await page.clock.runFor(400);
   await page.evaluate(() => window.__restoreChat?.present());
-  await expect(page.getByText("Loading conversation…")).toBeVisible();
+  await expect(page.getByTestId("chat-tile-preparing")).toBeVisible();
+  expect(await page.getByText("Loading conversation…").isVisible()).toBe(true);
   await expect(page.getByTestId("composer-editor")).toBeHidden();
-  await resume.evaluate((play) => play());
+  await page.clock.resume();
   await expect(page.getByText("Earlier request 10")).toBeVisible();
 });
 

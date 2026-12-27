@@ -1,3 +1,4 @@
+import { QUESTION } from "./chat-interview-fixture";
 import { useMobileHeaderStore } from "@/stores/layout/mobile-header-store";
 import { createPersistentMemoryHistory } from "@/lib/persistent-history";
 import {
@@ -448,6 +449,19 @@ function deliverSnapshot(
   frame: Parameters<ChatStreamCallbacks["onSnapshot"]>[0],
 ) {
   const { chatId } = frame;
+  if (chatId === CHAT_ID && options.has("interview")) {
+    const { snapshot } = frame;
+    const { chat } = snapshot;
+    callbacks.onSnapshot({
+      ...frame,
+      snapshot: {
+        ...snapshot,
+        chat: { ...chat, messages: [...chat.messages, QUESTION] },
+        pendingInterviews: [{ blockId: "question-1", requestedAt: 3 }],
+      },
+    });
+    return;
+  }
   if (chatId === CHAT_ID && options.has("ahead")) {
     const messages = frame.snapshot.chat.messages;
     const chat = {
