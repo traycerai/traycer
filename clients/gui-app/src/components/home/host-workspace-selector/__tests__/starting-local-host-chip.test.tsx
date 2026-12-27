@@ -8,6 +8,7 @@ import {
 } from "@tanstack/react-query";
 import { useSyncExternalStore, type ReactNode } from "react";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
+import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type {
   HostFleetEntry,
@@ -174,7 +175,7 @@ function worldDirectory(state: World): readonly HostDirectoryEntry[] {
       label: OTHER_NAME,
       kind: "remote",
       websocketUrl: "wss://relay.example/other",
-      version: "1.4.2",
+      version: MINIMUM_HOST_VERSION,
       transportDialability: "dialable",
     });
   }
@@ -259,7 +260,7 @@ function registryItem(
       viewerReachability: "unknown",
       clientCloud: "ok",
       updateState: "current",
-      appVersion: "1.4.2",
+      appVersion: hostId === OTHER_ID ? MINIMUM_HOST_VERSION : "1.4.2",
       lastSeenAt: null,
     },
   };
@@ -970,6 +971,27 @@ describe("composer host chip while this machine's host starts", () => {
 
     rig.arriveInstalledRecord();
     expect(chipText()).toBe(`${LOCAL_NAME} stopped`);
+  });
+
+  it("shows a saved remote pin as connecting until the registry answers", () => {
+    const rig = buildRig();
+    const { authority } = mountAuthority(
+      [LOCAL_FLEET_ENTRY, OTHER_FLEET_ENTRY],
+      [LOCAL_ID],
+    );
+    startLocalHost(rig);
+    pinComposerTo(OTHER_ID);
+    renderChip(rig, ACTIVE_SCOPE, false);
+    expect(chipText()).toBe("Connecting…");
+
+    act(() => {
+      publishWorld({
+        registry: [registryItem(OTHER_ID, OTHER_NAME, "connectable")],
+        otherListed: true,
+      });
+      authority.connectComputer(OTHER_ID);
+    });
+    expect(chipText()).toBe(OTHER_NAME);
   });
 
   it("keeps another computer offline while its lease connects", () => {

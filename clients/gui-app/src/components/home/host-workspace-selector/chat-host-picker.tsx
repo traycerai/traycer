@@ -5,9 +5,8 @@ import {
 } from "@/components/composer/use-sandbox-staging";
 import { NO_HOST_OPTION_REFUSALS } from "@/components/settings/host-scope/host-option-model";
 import {
-  connectingHostOption,
   findHostOption,
-  unavailableHostOption,
+  unlistedHostOption,
 } from "@/components/settings/host-scope/host-scope-model";
 import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
 import { WorkspaceHostSwitcher } from "./host-section";
@@ -36,13 +35,13 @@ export function ChatHostPicker(props: {
     hosts: hostOptions.hosts,
     transfer: true,
   });
-  const absent = !hostOptions.directoryResolved
-    ? { ...connectingHostOption(hostId, null), name: props.hostLabel }
-    : unavailableHostOption(hostId, props.hostLabel);
   const hosts =
     findHostOption(hostOptions.hosts, hostId) !== null
       ? hostOptions.hosts
-      : [absent, ...hostOptions.hosts];
+      : [
+          unlistedHostOption(hostId, props.hostLabel, hostOptions),
+          ...hostOptions.hosts,
+        ];
   return (
     <span className="flex w-full min-w-0">
       <WorkspaceHostSwitcher
