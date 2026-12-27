@@ -31,7 +31,7 @@ import {
   skillModeLabel,
 } from "@/lib/skill-store/skill-store-words";
 import {
-  notSavedWords,
+  restWords,
   sendEachSkillWrite,
   type SentEach,
 } from "./send-each-skill-write";
@@ -109,7 +109,7 @@ export function useSkillBulkChange(environmentId: string): SkillBulkWrite {
       }
       if (done.length > 0) {
         toast.info(
-          `${doneWords(change, changed)} ${String(total - done.length)} changed meanwhile or ${notSavedWords(changed)}.`,
+          `${doneWords(change, changed)} ${String(total - done.length)} ${restWords(changed, askedWords(change)) ?? "changed meanwhile or couldn't be saved"}.`,
         );
         return;
       }
@@ -291,6 +291,20 @@ function onlyIn(where: string, onlyHere: number, gone: number): string {
   return onlyHere === gone
     ? ` in ${where}`
     : `, ${String(onlyHere)} of them only in ${where}`;
+}
+
+/** What was asked, of one skill: "may have been turned off". */
+function askedWords(change: SkillBulkChange): string {
+  switch (change.kind) {
+    case "set_mode":
+      return `set to ${skillModeLabel(change.setting)}`;
+    case "delete":
+      return "deleted";
+    case "restore":
+      return "restored";
+    case "turn":
+      return `turned ${change.on ? "on" : "off"}`;
+  }
 }
 
 function failureWords(change: SkillBulkChange): string {
