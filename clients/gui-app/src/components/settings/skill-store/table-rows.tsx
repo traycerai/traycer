@@ -21,6 +21,8 @@ import { FIRST_ROW_INDEX, type TableRows } from "./use-table-rows";
 export function TableRowsTools<Row>(props: {
   readonly table: TableRows<Row>;
   readonly searchLabel: string;
+  /** As `TableSearch` has it. */
+  readonly beside: number;
   readonly countedAs: CountedAs;
   /** What stands in the right corner, after the count; null for nothing. */
   readonly after: ReactNode;
@@ -32,6 +34,7 @@ export function TableRowsTools<Row>(props: {
         <TableSearch
           field={table.searchField}
           label={props.searchLabel}
+          beside={props.beside}
           value={table.search}
           onChange={table.onSearch}
         />

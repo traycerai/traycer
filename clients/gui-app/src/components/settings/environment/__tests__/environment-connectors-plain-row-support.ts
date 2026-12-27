@@ -6,6 +6,7 @@ import {
 } from "./environment-mcp-servers-test-support";
 import {
   answerEnvironmentB,
+  environmentARead,
   newWorld,
 } from "./environment-connectors-github-test-support";
 import { Fragment, createElement } from "react";
@@ -354,6 +355,16 @@ export function holdNext(harness: TeamPageHarness, route: string): HeldAnswer {
     asked: () => waitFor(() => expect(arrived).toBe(true)),
     release: answer.resolve,
   };
+}
+
+/** Releases a held list reread and waits until its answer replaced the one on screen. */
+export async function landReread(harness: TeamPageHarness, reread: HeldAnswer) {
+  const read = environmentARead(harness);
+  const before = read.state.dataUpdateCount;
+  reread.release(null);
+  await waitFor(() =>
+    expect(read.state.dataUpdateCount).toBeGreaterThan(before),
+  );
 }
 
 /** Every press and every refresh it started has finished. */

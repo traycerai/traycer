@@ -63,7 +63,7 @@ describe("openSource", () => {
       "Bots",
       "Threads",
       "Workers",
-      "Worker office",
+      "Office",
       "Files",
       "Diff",
       "Artifacts",
@@ -148,7 +148,7 @@ describe("openSource", () => {
   it("opens the communication graph and deleted artifacts directly, with no sub-page step", () => {
     const commGraph = itemById("open:comm-graph");
     expect(commGraph.subpage).toBeNull();
-    expect(commGraph.label).toBe("Worker office");
+    expect(commGraph.label).toBe("Office");
     expect(commGraph.keywords).toEqual(
       expect.arrayContaining([
         "worker",

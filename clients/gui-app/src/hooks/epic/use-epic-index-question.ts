@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useSyncExternalStore } from "react";
-import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import {
+  notifyManager,
+  useQueryClient,
+  type QueryClient,
+} from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { HostRequestControlFlowError } from "@traycer-clients/shared/host-client/host-request-coordinator";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -256,17 +260,6 @@ export interface UseEpicIndexQuestionArgs<
 export function useEpicIndexQuestion<Method extends EpicIndexQuestionMethod>(
   args: UseEpicIndexQuestionArgs<Method>,
 ): SingleHostQueryResult<ResponseOfMethod<HostRpcRegistry, Method>> {
-  return useEpicIndexQuestionWithRecovery(args).result;
-}
-
-export function useEpicIndexQuestionWithRecovery<
-  Method extends EpicIndexQuestionMethod,
->(
-  args: UseEpicIndexQuestionArgs<Method>,
-): {
-  result: SingleHostQueryResult<ResponseOfMethod<HostRpcRegistry, Method>>;
-  recovering: boolean;
-} {
   const { session, client, method, params, passIsCurrent } = args;
   const interactive = method === "epic.index.canExportSelection";
   const confirmation = useEpicIndexConfirmation(session);
@@ -384,18 +377,56 @@ export function useEpicIndexQuestionWithRecovery<
     queryClient,
     refetch,
   ]);
-  // A cached loading answer is briefly idle before the effect above makes
-  // the one recovery ask. It is terminal only once that ask has been spent.
-  const entry = queryClient.getQueryCache().get(entryHash);
-  const recovering =
-    !interactive &&
-    isEnabled &&
-    fetchStatus === "idle" &&
-    isLoadingAnswer(data) &&
-    entry !== undefined &&
-    isLoadingAnswer(entry.state.data) &&
-    epicIndexQuestionMayAsk(entry);
-  return { result, recovering };
+  return result;
+}
+
+// Query can reuse the same loading answer after the recovery ask. Subscribe
+// to the entry so even an identical reply can end the wait.
+function useUnavailableAnswerState(entryHash: string | null) {
+  const client = useQueryClient();
+  const subscribe = useCallback(
+    (onChange: () => void) => {
+      const notify = notifyManager.batchCalls(onChange);
+      return client.getQueryCache().subscribe(({ query }) => {
+        if (query.queryHash === entryHash) notify();
+      });
+    },
+    [client, entryHash],
+  );
+  const read = useCallback((): "recovering" | "failed" | null => {
+    if (entryHash === null) return null;
+    const entry = client.getQueryCache().get(entryHash);
+    if (entry === undefined || !isUnavailableAnswer(entry.state.data))
+      return null;
+    return entry.state.fetchStatus !== "idle" || epicIndexQuestionMayAsk(entry)
+      ? "recovering"
+      : "failed";
+  }, [client, entryHash]);
+  return useSyncExternalStore(
+    entryHash === null ? NO_SUBSCRIPTION : subscribe,
+    read,
+    read,
+  );
+}
+
+export function useEpicIndexQuestionWithRecovery<
+  Method extends EpicIndexQuestionMethod,
+>(
+  args: UseEpicIndexQuestionArgs<Method>,
+): {
+  result: SingleHostQueryResult<ResponseOfMethod<HostRpcRegistry, Method>>;
+  recovering: boolean;
+} {
+  const result = useEpicIndexQuestion(args);
+  const state = useUnavailableAnswerState(
+    args.method !== "epic.index.canExportSelection" &&
+      result.isEnabled &&
+      result.fetchStatus === "idle" &&
+      isLoadingAnswer(result.data)
+      ? result.entryHash
+      : null,
+  );
+  return { result, recovering: state === "recovering" };
 }
 
 /**
@@ -409,10 +440,9 @@ export function useEpicIndexQuestionFailed(
     "data" | "entryHash" | "fetchStatus" | "isEnabled" | "isError"
   >,
 ): boolean {
-  const queryClient = useQueryClient();
-  if (!question.isEnabled || question.fetchStatus !== "idle") return false;
-  if (question.isError) return true;
-  if (!isUnavailableAnswer(question.data)) return false;
-  const entry = queryClient.getQueryCache().get(question.entryHash);
-  return entry !== undefined && !epicIndexQuestionMayAsk(entry);
+  const idle = question.isEnabled && question.fetchStatus === "idle";
+  const state = useUnavailableAnswerState(
+    idle && isUnavailableAnswer(question.data) ? question.entryHash : null,
+  );
+  return idle && (question.isError || state === "failed");
 }

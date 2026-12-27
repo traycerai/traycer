@@ -124,8 +124,9 @@ export function TickableTable(props: {
     <div
       ref={table}
       data-slot={TICKABLE_TABLE}
-      // What the keyboard comes to stops above the bar, which can take two lines.
-      className={cn(ticked && "[&_button]:scroll-mb-28")}
+      // What the keyboard comes to in the table stops above the bar, which can
+      // take two lines. The bar's own buttons are in view already.
+      className={cn(ticked && "[&_[role=table]_button]:scroll-mb-28")}
       onKeyDown={(press) => {
         // In the Settings window its dialog has asked `TickedBar` before.
         if (press.key !== "Escape" || press.defaultPrevented || !ticked) return;
@@ -138,7 +139,7 @@ export function TickableTable(props: {
     >
       <TableBox label={props.label} rowCount={props.rowCount}>
         <TableHeads columns={props.columns}>
-          <span role="columnheader" className="flex">
+          <span role="columnheader" className="flex min-w-4">
             {tickAll === null ? null : <TickAllBox {...tickAll} />}
           </span>
           {props.heads}
@@ -429,6 +430,18 @@ export function RowControls(props: {
 }): ReactNode {
   return (
     <span role="cell" data-slot="row-controls" className={props.className}>
+      {props.children}
+    </span>
+  );
+}
+
+/** One of several places in the row where a cell has such controls. The cell itself takes none (`contents`). */
+export function RowControlsPart(props: {
+  readonly className: string;
+  readonly children: ReactNode;
+}): ReactNode {
+  return (
+    <span data-slot="row-controls" className={props.className}>
       {props.children}
     </span>
   );
