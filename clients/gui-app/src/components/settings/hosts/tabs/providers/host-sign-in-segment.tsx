@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { LogIn } from "lucide-react";
+import { anyAbortSignal } from "@traycer-clients/shared/auth/request-abort";
 import { AMBIENT_PROFILE_ID_SENTINEL } from "@traycer/protocol/host/agent/shared";
 import { providerSupportsManagedProfiles } from "@traycer/protocol/host/provider-profile-inheritance";
 import {
@@ -8,8 +9,13 @@ import {
   type ProviderProfile,
 } from "@traycer/protocol/host/provider-schemas";
 import {
+  guardHostDispatch,
+  hostDispatchIsCurrent,
+} from "@traycer/protocol/host-transport/dispatch-lifetime";
+import {
   mayChangeConfiguration,
   useConfigurationSource,
+  useLiveFlag,
 } from "@/components/settings/environment/configuration-source";
 import { EnvironmentLocalSignInDialog } from "@/components/settings/environment/environment-local-sign-in-dialog";
 import {
@@ -100,6 +106,14 @@ function HostSignInBody(props: HostSignInSegmentProps): ReactNode {
         <MutedAgentSpinner />
       </div>
     );
+  // A computer that joined moments ago says so before the cloud's list does.
+  if (computer === undefined && inventory.isSuccess)
+    return (
+      <TeamReadFailed
+        message={`${meta.hostDisplayName} isn't confirmed in ${meta.environmentName} yet. Its sign-in shows here once it is.`}
+        onRetry={() => void inventory.refetch()}
+      />
+    );
   const refetch = computer?.query.refetch ?? inventory.refetch;
   return (
     <TeamReadFailed
@@ -162,6 +176,8 @@ function HostSignInAccount(
   const { computer, state, providerId, hostId } = props;
   const [signingIn, setSigningIn] = useState(false);
   const canEdit = useCanEditSignIns(props);
+  // A request that lost its permission must not start again when it returns.
+  if (signingIn && !canEdit) setSigningIn(false);
   const client = useHostClientForHostId(hostId);
   const mode = useLocalProviderSignInMode(
     state,
@@ -187,6 +203,7 @@ function HostSignInAccount(
         account={signedIn ? profile : null}
         offline={computer.offline}
         coveredBy={coveredBy}
+        configurationName={props.meta.environmentName}
         agentsSwitch={agentsSwitch}
         limits={
           profile === null || computer.offline ? null : (
@@ -194,7 +211,7 @@ function HostSignInAccount(
               hostId={hostId}
               state={state}
               profile={profile}
-              canEdit={canEdit}
+              canResetCredit={props.canEdit}
             />
           )
         }
@@ -213,7 +230,7 @@ function HostSignInAccount(
           ) : null
         }
       />
-      {signingIn && canEdit ? (
+      {signingIn ? (
         <EnvironmentLocalSignInDialog
           computers={[computer]}
           request={{ hostId, providerId }}
@@ -229,7 +246,7 @@ function HostSignInLimits(props: {
   readonly hostId: string;
   readonly state: ComputerProviderState;
   readonly profile: ProviderProfile;
-  readonly canEdit: boolean;
+  readonly canResetCredit: boolean;
 }): ReactNode {
   const { state, profile } = props;
   if (
@@ -246,7 +263,7 @@ function HostSignInLimits(props: {
         profileId={profileCommitId(profile)}
         usageUpdatedAt={profile.usageUpdatedAt}
         fetchEligible
-        canResetCredit={props.canEdit}
+        canResetCredit={props.canResetCredit}
         manualRefresh
       />
     </TeamViewingHostBinding>
@@ -275,10 +292,25 @@ function useAgentsSwitch(input: {
     computer.hostId,
     "providers.setProfileEnabled",
   );
+  const mayWrite = useLiveFlag(input.canEdit);
   const setEnabled = useProvidersSetProfileEnabledForClient(
     useHostClientForHostId(computer.hostId),
     state.providerId,
-    () => computer.authorizeWrite(state.providerId, false, undefined),
+    async () => {
+      const admission = await computer.authorizeWrite(
+        state.providerId,
+        false,
+        undefined,
+      );
+      // The permission can go while the computer is asked, or while this queues.
+      return {
+        ...admission,
+        signal: guardHostDispatch(
+          anyAbortSignal([admission.signal]),
+          () => mayWrite() && hostDispatchIsCurrent(admission.signal),
+        ),
+      };
+    },
   );
   const enabled = state.localSignIn?.status !== "disabled";
   if (

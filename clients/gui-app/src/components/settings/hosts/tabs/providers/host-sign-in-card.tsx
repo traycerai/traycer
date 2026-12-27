@@ -30,6 +30,8 @@ export function HostSignInCard(props: {
   readonly limits: ReactNode;
   /** The environment profile that is this same account, which governs its use. */
   readonly coveredBy: string | null;
+  /** Whose profiles agents fall back to: Personal, or the team's name. */
+  readonly configurationName: string;
   readonly agentsSwitch: HostSignInSwitch | null;
 }): ReactNode {
   const { agentsSwitch } = props;
@@ -64,8 +66,8 @@ export function HostSignInCard(props: {
             <p className="text-ui-sm text-foreground">Agents can use it</p>
             <p className="text-ui-xs text-muted-foreground">
               {agentsSwitch.enabled
-                ? "Turn off so agents here use only the environment's profiles."
-                : "Off. Agents here use only the environment's profiles."}
+                ? `Turn off so agents here use only the profiles in ${props.configurationName}.`
+                : `Off. Agents here use only the profiles in ${props.configurationName}.`}
             </p>
           </div>
           <Switch
