@@ -1825,6 +1825,34 @@ function RetryUnsentMessage({
   );
 }
 
+function EditReconnectingMessage({
+  send,
+}: {
+  readonly send: ReconnectingSend;
+}): ReactNode {
+  const [editFailed, setEditFailed] = useState(false);
+  return (
+    <>
+      {editFailed ? (
+        <span
+          role="alert"
+          className="min-w-0 text-destructive [overflow-wrap:anywhere]"
+        >
+          Couldn’t open it to edit. Try again.
+        </span>
+      ) : null}
+      <Button
+        type="button"
+        variant="muted"
+        size="xs"
+        onClick={() => setEditFailed(!send.edit())}
+      >
+        Edit
+      </Button>
+    </>
+  );
+}
+
 export function UnsentSendActions({
   unsent,
 }: {
@@ -1843,13 +1871,17 @@ export function UnsentSendActions({
           {unsent.reason === null ? "Not sent" : `Not sent: ${unsent.reason}`}
         </span>
       ) : null}
-      {waiting ? null : <RetryUnsentMessage unsent={unsent} />}
-      {waiting || failed ? (
+      {waiting ? (
+        <EditReconnectingMessage send={unsent} />
+      ) : (
+        <RetryUnsentMessage unsent={unsent} />
+      )}
+      {failed ? (
         <Button
           type="button"
           variant="muted"
           size="xs"
-          aria-label={failed ? "Edit unsent message" : undefined}
+          aria-label="Edit unsent message"
           onClick={unsent.edit}
         >
           Edit

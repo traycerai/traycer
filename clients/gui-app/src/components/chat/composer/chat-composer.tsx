@@ -1,3 +1,5 @@
+import { useUnconfirmedDraft } from "@/hooks/chats/reconnect-draft-notice";
+import type { DesktopDraftAttempt } from "@/lib/persist/landing-sends-port";
 import { useHoldChatPaint } from "@/components/chat/chat-first-paint";
 import { PROFILE_DISABLED_HINT } from "@/components/providers/provider-profile-model";
 import { recordComposerTransaction } from "@/stores/composer/composer-draft-store";
@@ -441,6 +443,10 @@ export interface ChatComposerKeptPicks {
 }
 
 export interface ChatComposerSubmitInput {
+  readonly desktopAttempt?: DesktopDraftAttempt;
+  readonly onTabBlocked?: (
+    subscribe: (clear: () => void) => () => void,
+  ) => void;
   readonly content: JsonContent;
   /** The files the chat's computer was given; none for a message to be held. */
   readonly files: SuppliedFiles;
@@ -1335,7 +1341,7 @@ function ChatComposerImpl(
   );
   const { sendNotice, noteKey, repeatsRefusal } =
     useSendNotice(sendDisabledNotice);
-  const { submitDraft, steerConflict, annotationPreparationPending } =
+  const { submitDraft, steerConflict, annotationPreparationPending, handover } =
     useChatComposerSubmit({
       taskId,
       draftAddress,
@@ -1665,7 +1671,10 @@ function ChatComposerImpl(
                           onAuthoredDocumentChange={
                             handleAuthoredDocumentChange
                           }
-                          onUserInput={handleUserInput}
+                          onUserInput={(wasEmpty) => {
+                            handover.clear();
+                            handleUserInput(wasEmpty);
+                          }}
                           onSelectionChange={saveEditorSelection}
                           onSubmit={handleSubmitDraft}
                           steerHintActive={steerHintActive}
@@ -1691,7 +1700,7 @@ function ChatComposerImpl(
                           onAttachImages={attachImageFiles}
                           onAttachFiles={attachFiles}
                           canSubmit={canSubmit}
-                          attachmentPending={holdsSend}
+                          attachmentPending={holdsSend || handover.busy}
                           onSubmit={handleSubmitFromButton}
                           activeTurnStatus={activeTurnStatus}
                           stopDisabled={stopDisabled}
@@ -1712,6 +1721,10 @@ function ChatComposerImpl(
                   }
                 />
               </ComposerAttachmentDropZone>
+              <DraftHandoverNotice
+                address={draftAddress}
+                notice={handover.notice}
+              />
               {workspaceControls !== null ? (
                 <div
                   hidden={focusLayout ? shortKeyboard : false}
@@ -2291,5 +2304,21 @@ function useStartupText(input: {
       pendingWords,
       tabHostId,
     ],
+  );
+}
+
+function DraftHandoverNotice({
+  address,
+  notice,
+}: {
+  readonly address: ChatDraftAddress;
+  readonly notice: string | null;
+}): ReactNode {
+  const unconfirmed = useUnconfirmedDraft(address);
+  if (notice === null && !unconfirmed) return null;
+  return (
+    <div role="status" className="px-3 py-1 text-xs text-muted-foreground">
+      {notice ?? "This may already have been sent."}
+    </div>
   );
 }

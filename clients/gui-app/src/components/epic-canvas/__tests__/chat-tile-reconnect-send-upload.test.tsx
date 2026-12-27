@@ -30,10 +30,10 @@ import {
   testWritePress,
 } from "@/lib/composer/__tests__/file-attachment-fixtures";
 import {
-  ADMITTED_SAVED_CREATOR_ACCESS,
   CHAT_ADDRESS,
   FIRST_TEXT,
-  TEAM_CREATOR_CHAT_SOURCE,
+  PERSONAL_SANDBOX,
+  clickSend,
   mountOnItsHost,
   openStream,
   resetEvictedSendFixture,
@@ -45,8 +45,9 @@ import {
   textOnlyDraftOf,
 } from "./chat-tile-evicted-send-support";
 import {
+  findFilesTestState,
   HOST_ID,
-  TEAM_ENVIRONMENT_OWNER_ID,
+  SAVED_CREATOR_USER_ID,
 } from "./chat-tile-evicted-send-mock-state";
 
 beforeAll(settleEvictedSendHostTier);
@@ -58,9 +59,18 @@ afterEach(teardownEvictedSendFixture);
 describe("a file still uploading when Send is pressed during reconnect", () => {
   it("keeps the text and file, then sends once after upload and reconnect finish", async () => {
     installFreshIndexedDb();
+    findFilesTestState.answer = () =>
+      Promise.resolve({ missing: [], unread: [] });
+    onTestFinished(() => {
+      findFilesTestState.answer = null;
+    });
     await mountOnItsHost(
-      ADMITTED_SAVED_CREATOR_ACCESS,
-      TEAM_CREATOR_CHAT_SOURCE,
+      {
+        role: "owner",
+        ownerUserId: SAVED_CREATOR_USER_ID,
+        canAct: true,
+      },
+      PERSONAL_SANDBOX.source,
     );
     const file = await deviceFile("report.pdf");
     await withFileOnDevice(file.hash, file.bytes, () => Promise.resolve());
@@ -99,11 +109,6 @@ describe("a file still uploading when Send is pressed during reconnect", () => {
         },
       ],
     };
-    act(() => {
-      useComposerDraftStore
-        .getState()
-        .replaceDraft(CHAT_ADDRESS, fileDraft, null);
-    });
     const settle: FileNodeSettle = (nodeId, settlement) => {
       const current =
         useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)];
@@ -120,7 +125,7 @@ describe("a file still uploading when Send is pressed during reconnect", () => {
           .replaceDraft(CHAT_ADDRESS, content, null);
       });
     };
-    await resumeFileAttachmentUpload({
+    const upload = resumeFileAttachmentUpload({
       attrs,
       target: targetFor(HOST_ID),
       put,
@@ -130,13 +135,18 @@ describe("a file still uploading when Send is pressed during reconnect", () => {
     });
     await act(() => uploadStarted);
     expect(readFileAttachmentUploadStatus(attrs.id)).toBe("uploading");
+    act(() => {
+      useComposerDraftStore
+        .getState()
+        .replaceDraft(CHAT_ADDRESS, fileDraft, null);
+    });
 
     act(() => {
       streams[0].callbacks.onConnectionStatus("reconnecting", null, null, null);
     });
     const send = screen.getByRole("button", { name: "Send" });
     expect(send.hasAttribute("disabled")).toBe(false);
-    fireEvent.click(send);
+    clickSend();
     fireEvent.keyDown(screen.getByTestId("composer-editor"), { key: "Enter" });
     expect(sendFramesOf(streams[0])).toEqual([]);
     expect(
@@ -148,16 +158,24 @@ describe("a file still uploading when Send is pressed during reconnect", () => {
     ).toContain("Your file is still uploading. Send again when it's done.");
 
     finishPut();
+    await upload;
     await waitFor(() => {
       expect(readFileAttachmentUploadStatus(attrs.id)).toBe("stored");
     });
-    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    clickSend();
     expect(sendFramesOf(streams[0])).toEqual([]);
+    await waitFor(() => {
+      expect(screen.queryAllByText("Sends when reconnected")).toHaveLength(1);
+    });
     openStream(
       streams[0],
-      ADMITTED_SAVED_CREATOR_ACCESS,
+      {
+        role: "owner",
+        ownerUserId: SAVED_CREATOR_USER_ID,
+        canAct: true,
+      },
       undefined,
-      TEAM_ENVIRONMENT_OWNER_ID,
+      SAVED_CREATOR_USER_ID,
     );
     await waitFor(() => expect(sendFramesOf(streams[0])).toHaveLength(1));
     expect(textInContent(sendFramesOf(streams[0])[0].content)).toBe(FIRST_TEXT);

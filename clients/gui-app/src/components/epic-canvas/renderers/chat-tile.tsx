@@ -7569,6 +7569,11 @@ function useChatTileSessionViewModel(
     ): boolean => {
       if (!canAct) return false;
       if (profile === null) return false;
+      if (
+        parked === null &&
+        props.evictedSend?.maySubmit(input, profile.userId) === false
+      )
+        return false;
       const content = sendableOrTold(input.content, input.files);
       if (content === null) return false;
       const sender: UserMessageSender = {
@@ -7593,6 +7598,7 @@ function useChatTileSessionViewModel(
         },
       );
       const sent = chatActions.sendMessage({
+        desktopAttempt: input.desktopAttempt,
         ...(parked?.session === undefined
           ? {}
           : { parkedIdentity: parked.row }),
@@ -7618,6 +7624,7 @@ function useChatTileSessionViewModel(
       node.id,
       node.name,
       profile,
+      props.evictedSend,
       state.chat?.title,
     ],
   );
@@ -8018,11 +8025,12 @@ function useChatTileSessionViewModel(
       const withdraw = (edit: boolean) => {
         if (edit && isQueueEditOpen()) {
           toast("Finish editing the queued message first.");
-          return;
+          return false;
         }
         const armed = evictedSend.holds(send);
-        evictedSend.withdraw(send, edit);
-        if (armed && !evictedSend.holds(send)) dropArmedEvictedSend();
+        const withdrawn = evictedSend.withdraw(send, edit);
+        if (armed && withdrawn) dropArmedEvictedSend();
+        return withdrawn;
       };
       rows.set(send.row.messageId, {
         waiting: true,
@@ -8045,9 +8053,11 @@ function useChatTileSessionViewModel(
       liveState: ChatSessionState,
       userId: string,
     ): boolean | Promise<boolean> => {
+      if (evictedSend?.maySubmit(input, userId) === false) return false;
       if (
         evictedSend !== null &&
         (reconnectingQueue ||
+          evictedSend.awaitingAck ||
           (!evictedSend.parks && waitingForChatConnection(liveState)))
       ) {
         if (
@@ -8211,6 +8221,7 @@ function useChatTileSessionViewModel(
           (waitsForOpeningSend(opening, live, selectUserMessageIds(live)) ||
             props.restingSandbox !== undefined ||
             evictedSend?.parks === true ||
+            evictedSend?.awaitingAck === true ||
             (canHoldHere && waitingForChatConnection(live)));
       return held ? null : supplyChatFiles(content, press);
     },
@@ -8218,6 +8229,7 @@ function useChatTileSessionViewModel(
       activeEditingQueueItemId,
       canHoldHere,
       evictedSend?.parks,
+      evictedSend?.awaitingAck,
       handle.store,
       opening,
       props.restingSandbox,
@@ -8889,7 +8901,9 @@ function useChatTileSessionViewModel(
   const steerProtocolSupported =
     state.steerProtocolSupported &&
     (activeEditingQueueItemId !== null ||
-      (!captureConnection && !reconnectingQueue)) &&
+      (!captureConnection &&
+        !reconnectingQueue &&
+        evictedSend?.awaitingAck !== true)) &&
     !waitsForOpeningSend(opening, state, userMessageIds);
   // Same stability argument as `steerProtocolSupported`: fixed once the
   // handshake lands, so it never churns the memoized composer per token.

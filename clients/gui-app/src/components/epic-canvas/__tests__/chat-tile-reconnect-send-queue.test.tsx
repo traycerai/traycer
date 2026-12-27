@@ -211,6 +211,7 @@ describe("sending while a chat stream reconnects", () => {
     });
     putTextOnlyDraft(SECOND_TEXT);
     fireEvent.keyDown(screen.getByTestId("composer-editor"), { key: "Enter" });
+    await waitFor(() => expect(reconnectWaitingRows()).toHaveLength(1));
 
     openStream(
       stream,

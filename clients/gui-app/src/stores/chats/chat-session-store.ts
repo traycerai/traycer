@@ -20,6 +20,7 @@ import {
   readDesktopDisplacedChatDrafts,
   readDesktopChatDraftTakes,
   returnDesktopDraftTake,
+  type DesktopDraftAttempt,
   trackDesktopChatDraftSend,
   trackDesktopQueueEditDraft,
   settleDesktopQueueEditDraft,
@@ -1101,6 +1102,7 @@ type SendActionInput = {
   readonly pendingUserMessage: PendingUserMessage | null;
   readonly retriesActionId?: string;
   /** Requires a grant on the submitting connection before a fresh action is queued. */
+  readonly desktopAttempt?: DesktopDraftAttempt | undefined;
   readonly requiresConnectionGrant?: true;
   /** Keeps queued transport work within the account and clear lifetime. */
   readonly transportIsCurrent?: () => boolean;
@@ -4769,6 +4771,24 @@ const liveChatSessionStores = new Set<{
   getState: () => ChatSessionState;
 }>();
 
+export function chatSendConfirmed(
+  state: ChatSessionState,
+  messageId: string,
+): boolean {
+  return (
+    Object.values(state.acceptedActions).some(
+      (action) => action.action === "send" && action.messageId === messageId,
+    ) ||
+    messageExists(state.messages, messageId) ||
+    state.queue.items.some(
+      (item) =>
+        item.kind === "prompt" &&
+        item.messageId === messageId &&
+        !isOptimisticQueuedItem(item),
+    )
+  );
+}
+
 /** Follow the message across attachment recovery, which replaces its action id.
  * Only the host can release the next waiting send. An optimistic queue item
  * belongs to this renderer even when it survives the first refusal. */
@@ -4797,18 +4817,7 @@ export function chatSendSettled(
       )
         return;
       unsubscribe();
-      const accepted =
-        Object.values(state.acceptedActions).some(
-          (action) =>
-            action.action === "send" && action.messageId === messageId,
-        ) ||
-        messageExists(state.messages, messageId) ||
-        state.queue.items.some(
-          (item) =>
-            item.kind === "prompt" &&
-            item.messageId === messageId &&
-            !isOptimisticQueuedItem(item),
-        );
+      const accepted = chatSendConfirmed(state, messageId);
       resolve(accepted ? "accepted" : "refused");
     }
     const unsubscribe = store.subscribe(check);
@@ -5897,8 +5906,10 @@ function buildChatSessionStore(
           input.pending.restore?.draftDeliveries,
           { ...input.frame, retriesActionId: input.retriesActionId },
         )
-      )
+      ) {
+        input.desktopAttempt?.onRefused();
         return null;
+      }
       sendTimings.begin(
         input.frame.messageId,
         input.frame.clientActionId,
@@ -7788,6 +7799,7 @@ function buildChatSessionStore(
         set,
         get,
         frame,
+        desktopAttempt: input.desktopAttempt,
         ...(input.resent || input.parkedIdentity !== undefined
           ? { requiresConnectionGrant: true }
           : {}),
@@ -7810,8 +7822,9 @@ function buildChatSessionStore(
           displayWorktreeIntent: worktreeIntent,
           messageConfirmedByHost: false,
           deliveryPolicy: frame.deliveryPolicy,
-          // A message sent again goes out with its image bytes.
-          hashOnlyRetry: input.resent,
+          // A pressed retry can still carry bare hashes if a byte read timed out.
+          hashOnlyRetry:
+            input.resent && hashOnlyImageHashes(input.content).length === 0,
           ...(input.resent ? { resent: true } : {}),
           ...(input.spoken === true ? { spoken: true } : {}),
           // The document that actually went on the wire, which is NOT
@@ -19049,8 +19062,9 @@ function buildChatSessionStore(
         set({ missingWorktreePaths: next });
       },
       sendMessage: (input) => {
-        const clientActionId = input.parkedIdentity?.clientActionId ?? uuidv4();
-        const messageId = input.parkedIdentity?.messageId ?? uuidv4();
+        const identity = input.parkedIdentity ?? input.desktopAttempt;
+        const clientActionId = identity?.clientActionId ?? uuidv4();
+        const messageId = identity?.messageId ?? uuidv4();
         // A worktree staged mid-chat ("Create new worktree") rides on this send;
         // the host creates it at turn-start before gating on setup. Mirrors
         // the landing page bundling its intent with `epic.create`. A send that
@@ -22852,6 +22866,7 @@ export function disposingForIdentityTeardown(run: () => void): void {
 export interface SendChatSessionMessageInput {
   /** A waiting row already has an identity, before its first wire dispatch. */
   readonly parkedIdentity?: SentChatMessageAction;
+  readonly desktopAttempt?: DesktopDraftAttempt | undefined;
   readonly content: SendableContent;
   readonly sender: UserMessageSender;
   readonly settings: ChatRunSettings;

@@ -21,6 +21,8 @@ import {
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
 import { sameJsonContent } from "@/stores/home/landing-draft-content";
+import { dropUnsentMessages } from "@/stores/chats/unsent-message-store";
+import { markUnconfirmedDraft } from "./reconnect-draft-notice";
 import type { ParkedEvictedSend } from "./use-evicted-chat-send";
 
 // Keep main's recovery copy while the only other copy is a waiting row.
@@ -47,25 +49,33 @@ export function parkReconnectDraft(
   hostId: string,
   message: ChatComposerSubmitInput,
 ): ChatComposerSubmitInput | null {
-  const { parkReconnectDraft: _park, restore, ...input } = message;
+  const {
+    parkReconnectDraft: _park,
+    desktopAttempt,
+    onTabBlocked: _blocked,
+    restore,
+    ...input
+  } = message;
   const { draftDeliveries, ...waiting } = restore;
   const source = draftDeliveries?.find((draft) => draft.source !== undefined);
   const accountId = currentDraftOwner();
   if (source === undefined || accountId !== source.target.accountId)
     return null;
   const scope = { ...address, hostId, accountId };
-  const transferId = crypto.randomUUID();
+  const transferId = desktopAttempt?.messageId ?? crypto.randomUUID();
   if (
     !trackDesktopChatDraftSend(scope, transferId, draftDeliveries, {
-      clientActionId: transferId,
+      clientActionId: desktopAttempt?.clientActionId ?? transferId,
       content: input.content,
       browserAnnotations: waiting.browserAnnotations,
       settings: input.settings,
       worktreeIntent: null,
       deliveryPolicy: input.deliveryPolicy,
     })
-  )
+  ) {
+    desktopAttempt?.onRefused();
     return null;
+  }
   // No delivery source rides the later send. It cannot take the next draft.
   desktopTakes.set(waiting, { scope, transferId });
   return { ...input, restore: waiting };
@@ -80,6 +90,7 @@ interface DraftReturn {
   readonly address: ChatDraftAddress;
   readonly messages: readonly ChatSendRestore[];
   readonly refusedHead: JsonContent | null;
+  readonly uncertainId: string | null;
 }
 
 function restoreWaiting(batch: DraftReturn): boolean {
@@ -119,6 +130,10 @@ function restoreWaiting(batch: DraftReturn): boolean {
     },
     null,
   );
+  if (result === "restored" && batch.uncertainId !== null) {
+    markUnconfirmedDraft(owner, address);
+    dropUnsentMessages([batch.uncertainId]);
+  }
   return result === "restored";
 }
 
@@ -135,6 +150,7 @@ export function editReconnectDraft(
       address,
       messages: [send.input.restore],
       refusedHead: null,
+      uncertainId: null,
     })
   );
 }
@@ -178,6 +194,7 @@ export function returnReconnectDrafts(
   address: ChatDraftAddress,
   sends: readonly ParkedEvictedSend[],
   refused: ParkedEvictedSend | null,
+  uncertain: ParkedEvictedSend | null,
 ): void {
   const byOwner = Map.groupBy(sends, ({ row }) =>
     row.sender.type === "user" ? row.sender.userId : null,
@@ -192,6 +209,10 @@ export function returnReconnectDrafts(
       {
         owner,
         address,
+        uncertainId:
+          uncertain !== null && rows.includes(uncertain)
+            ? uncertain.row.messageId
+            : null,
         messages: rows.map((send) => send.input.restore),
         refusedHead:
           refused?.row.sender.type === "user" &&

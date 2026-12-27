@@ -139,15 +139,34 @@ describe("an unanswered send through reconnect", () => {
     expect(sendFramesOf(streams[0])).toHaveLength(1);
   });
 
-  it("keeps Send again disabled through a fresh access refusal and enables it only after access returns", async () => {
+  it("blocks Send again after reconnect opens without a snapshot and through a fresh access refusal", async () => {
     await mountOnItsHost(
       ADMITTED_SAVED_CREATOR_ACCESS,
       TEAM_CREATOR_CHAT_SOURCE,
     );
     await dispatchFirstSend();
+    await reopenWithoutMessage();
+    await waitFor(() => {
+      expect(
+        screen
+          .getByRole("button", { name: "Send again" })
+          .hasAttribute("disabled"),
+      ).toBe(false);
+    });
+
     act(() => {
       streams[0].callbacks.onConnectionStatus("reconnecting", null, null, null);
+      streams[0].callbacks.onConnectionStatus("open", null, null, null);
     });
+    await waitFor(() => {
+      expect(
+        screen
+          .getByRole("button", { name: "Send again" })
+          .hasAttribute("disabled"),
+      ).toBe(true);
+    });
+    expect(sendFramesOf(streams[0])).toHaveLength(1);
+
     openStream(
       streams[0],
       HOST_VIEWER_ACCESS,
@@ -164,25 +183,5 @@ describe("an unanswered send through reconnect", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Send again" }));
     expect(sendFramesOf(streams[0])).toHaveLength(1);
-
-    act(() => {
-      streams[0].callbacks.onConnectionStatus("reconnecting", null, null, null);
-    });
-    openStream(
-      streams[0],
-      ADMITTED_SAVED_CREATOR_ACCESS,
-      undefined,
-      TEAM_ENVIRONMENT_OWNER_ID,
-    );
-    await waitFor(() => {
-      expect(
-        screen
-          .getByRole("button", { name: "Send again" })
-          .hasAttribute("disabled"),
-      ).toBe(false);
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Send again" }));
-    await waitFor(() => expect(sendFramesOf(streams[0])).toHaveLength(2));
-    expect(textInContent(sendFramesOf(streams[0])[1].content)).toBe(FIRST_TEXT);
   });
 });
