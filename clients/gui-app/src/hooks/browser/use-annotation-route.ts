@@ -24,6 +24,7 @@ import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useTaskBotOrder } from "@/hooks/organization/organization-bot-orders";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
+import { readBotAppearance } from "@/lib/task-bots/bot-appearance";
 import {
   chatMascot,
   drawMascotMark,
@@ -120,10 +121,15 @@ export function useAnnotationRoute(input: {
     return {
       targets: [
         ...recipientsInBotOrder(recipients, order).map((recipient) =>
-          annotationTarget(recipient, recipient.chatId === lastUsedChatId),
+          annotationTarget(
+            task.epicId,
+            recipient,
+            recipient.chatId === lastUsedChatId,
+          ),
         ),
         ...Array.from(drafts, ([chatId, kind]) => {
           return annotationTarget(
+            task.epicId,
             {
               kind,
               chatId,
@@ -178,6 +184,7 @@ function useLastDriverChatId(
 }
 
 function annotationTarget(
+  epicId: string,
   recipient: Recipient,
   lastUsed: boolean,
 ): BrowserAnnotationTargetOption {
@@ -192,7 +199,7 @@ function annotationTarget(
     lastUsed,
     // The size the other Send to lists draw a bot's mascot at.
     mascot: drawMascotMark(
-      chatMascot(chatId, recipient.appearance),
+      chatMascot(chatId, readBotAppearance(epicId, recipient.appearance)),
       16,
       MASCOT_AT_REST,
     ),

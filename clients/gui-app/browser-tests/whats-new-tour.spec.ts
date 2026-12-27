@@ -334,8 +334,14 @@ test("the telephones on the Calls floor play the call again", async ({
   await page.locator(".whats-new-telephone").click();
   await expect(first).toHaveCSS("opacity", "0");
   await expect(first).toHaveCSS("opacity", "1", { timeout: 10_000 });
-  // The one in the message box is back once the call is over.
-  await page.waitForTimeout(13_000);
+  // The one in the message box is back once the call is over. The call is made
+  // of CSS animations, so ending them ends it.
+  await page.locator(".whats-new-window").evaluate((node) => {
+    for (const animation of node.getAnimations({ subtree: true })) {
+      if (animation.effect?.getComputedTiming().endTime !== Infinity)
+        animation.finish();
+    }
+  });
   await page.locator(".whats-new-phone > button").click();
   await expect(first).toHaveCSS("opacity", "0");
   await expect(first).toHaveCSS("opacity", "1", { timeout: 10_000 });

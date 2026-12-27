@@ -1,18 +1,15 @@
 import {
   createLinearAdminLink,
   endLinearAdminWait,
-  saveLinearUnnamedBot,
 } from "@traycer-clients/shared/environment/configuration-connectors";
-import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
+import { captureRenderedConnectorServices } from "./use-connector-services";
 import { CONNECTOR_LIST_COPY } from "@traycer/protocol/environment/connector-list";
 import {
   useConnectorServiceWrite,
   type ConnectorServiceWrite,
 } from "@/hooks/environment/use-direct-connector-action";
-import { isUnnamedBotRead } from "@/lib/query-keys";
 
 export const LINK_COPY_FAILED = "Couldn't copy the link. Try again.";
-export const UNNAMED_BOT_FAILED = "Couldn't save. Try again.";
 
 interface LinearAdminLinkWrite extends ConnectorServiceWrite {
   /** Takes the link, which opens an approval and so never enters Query state. */
@@ -24,10 +21,25 @@ export function useLinearAdminLinkCreate() {
   return useConnectorServiceWrite<LinearAdminLinkWrite, void>({
     failedLine: LINK_COPY_FAILED,
     moves: null,
-    send: async (cloud, { environmentId, actionSnapshot, deliver }) =>
-      deliver(
-        await createLinearAdminLink(cloud, environmentId, actionSnapshot),
-      ),
+    send: async (
+      cloud,
+      { environmentId, actionSnapshot, deliver, read, viewCurrent },
+    ) => {
+      const url = await createLinearAdminLink(
+        cloud,
+        environmentId,
+        actionSnapshot,
+      );
+      // The link has no wait ID to compare with a replacement service read.
+      if (
+        !viewCurrent() ||
+        !cloud.onOriginSignIn() ||
+        (read &&
+          !captureRenderedConnectorServices({ ...read, authorized: true }))
+      )
+        throw new Error(LINK_COPY_FAILED);
+      deliver(url);
+    },
   });
 }
 
@@ -38,19 +50,5 @@ export function useLinearAdminWaitEnd() {
     moves: null,
     send: (cloud, { environmentId, actionSnapshot }) =>
       endLinearAdminWait(cloud, environmentId, actionSnapshot),
-  });
-}
-
-interface LinearUnnamedBotWrite extends ConnectorServiceWrite {
-  readonly bot: ConnectorBotKey;
-}
-
-/** Saves which bot gets a message in Linear that names none. */
-export function useLinearUnnamedBotSave() {
-  return useConnectorServiceWrite<LinearUnnamedBotWrite, void>({
-    failedLine: UNNAMED_BOT_FAILED,
-    moves: { predicate: (query) => isUnnamedBotRead(query.queryKey) },
-    send: (cloud, { environmentId, actionSnapshot, bot }) =>
-      saveLinearUnnamedBot(cloud, environmentId, actionSnapshot, bot),
   });
 }
