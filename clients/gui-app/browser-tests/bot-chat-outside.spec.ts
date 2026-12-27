@@ -322,7 +322,7 @@ for (const form of FORMS) {
       await page.getByTestId("outside-fold").getByRole("button").click();
       await page
         .getByTestId("outside-activity-cards")
-        .getByRole("button", { name: /not sent/ })
+        .getByRole("button", { expanded: false })
         .click();
       await expect(page.getByText("And the changelog?")).toBeVisible();
       const query = "Dana Lee · KAN-12";

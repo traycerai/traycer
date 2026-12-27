@@ -131,7 +131,10 @@ describe("webhook request activity in the list", () => {
     const initial = one(LATENCY);
     const mounted = mount(scene(null, rows(initial)));
     await settle();
-    await press(dividers()[0]);
+    const initialHeader = dividers()[0];
+    if (initialHeader.getAttribute("aria-expanded") === "false")
+      await press(initialHeader);
+    expect(screen.getByTestId("outside-activity-cards")).toBeTruthy();
 
     const later = alert("r2", DAY_ONE + 20, "Worker queue backed up");
     const updated: Scene = {
@@ -147,6 +150,7 @@ describe("webhook request activity in the list", () => {
     expect(
       within(cards).getAllByRole("button", { name: /Alerts/ }),
     ).toHaveLength(2);
+    await press(header);
   });
 });
 
