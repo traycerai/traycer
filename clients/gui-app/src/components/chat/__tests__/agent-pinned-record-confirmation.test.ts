@@ -3,6 +3,10 @@
  * the answer was given, and has been held, under a confirmed index; a `live`
  * record is never revoked by it.
  */
+import {
+  pinFrameCount,
+  waitForPinFrame,
+} from "@/stores/epics/artifact-index/test-support/pin-frame";
 import { afterEach, describe, expect, it } from "vitest";
 import type { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
 import {
@@ -12,7 +16,6 @@ import {
 import {
   laneOf,
   openLaneListing,
-  untilIndexConfirmed,
   untilRecordIs,
   type LaneListing,
 } from "@/components/chat/__tests__/agent-record-lane-listing";
@@ -75,14 +78,19 @@ describe("pinnedArtifactRecordIn on a lane whose index loses its confirmation", 
 
       lane.setIndexConfirmed(false);
       await untilRecordIs(handle, NEGATIVE_ID, "pending");
+      const before = pinFrameCount(lane, NEGATIVE_ID);
+      lane.mode = "queued";
       lane.setIndexConfirmed(true);
-      await untilIndexConfirmed(index, true);
+      await waitForPinFrame(lane, NEGATIVE_ID, before + 1);
 
       const state = handle.store.getState();
       expect(handle.pinnedArtifactRecordIn(state, NEGATIVE_ID)?.state).toBe(
         "pending",
       );
       expect(handle.pinnedArtifactRecordIn(state, LIVE_ID)?.state).toBe("live");
+      lane.flush();
+      await untilRecordIs(handle, NEGATIVE_ID, answered);
+      lane.mode = "sync";
       handle.holdArtifactRecord(FRESH_ID);
       await untilRecordIs(handle, FRESH_ID, answered);
     },
@@ -97,8 +105,10 @@ describe("pinnedArtifactRecordIn on a lane whose index loses its confirmation", 
     await untilRecordIs(handle, NEGATIVE_ID, "unknown");
     lane.setIndexConfirmed(false);
     await untilRecordIs(handle, NEGATIVE_ID, "pending");
+    const before = pinFrameCount(lane, NEGATIVE_ID);
+    lane.mode = "queued";
     lane.setIndexConfirmed(true);
-    await untilIndexConfirmed(index, true);
+    await waitForPinFrame(lane, NEGATIVE_ID, before + 1);
     const agent = {
       identity: {
         taskId: EPIC_ID,
@@ -111,6 +121,7 @@ describe("pinnedArtifactRecordIn on a lane whose index loses its confirmation", 
     expect(listedAgentMatchIn(handle, agent, HOST_ID)).toBe("pending");
 
     lane.upsert([entryOf(NEGATIVE_ID, { kind: "spec" })]);
+    lane.flush();
     await untilRecordIs(handle, NEGATIVE_ID, "live");
 
     expect(listedAgentMatchIn(handle, agent, HOST_ID)).toBe("collides");

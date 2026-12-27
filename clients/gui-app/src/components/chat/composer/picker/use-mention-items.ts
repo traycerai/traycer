@@ -46,11 +46,18 @@ import { useOnScreenWhile } from "@/hooks/ui/use-on-screen";
 import { useDebouncedValue } from "@/hooks/ui/use-debounced-value";
 import { useTaskBotOrder } from "@/hooks/organization/organization-bot-orders";
 import { ownBotsInOrder } from "@/lib/bots-in-tasks/bot-order";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { artifactsAwaitIndex } from "@/lib/registries/artifact-index-seam";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { useDrawnIndexAnswer } from "@/hooks/epic/use-drawn-index-answer";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
+import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useEpicIndexSearchTitles } from "@/hooks/epic/use-epic-index-search-titles-query";
 import type { HostQueryResult } from "@/hooks/host/use-host-query";
-import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import {
+  useArtifactIndexDisplaySession,
+  useArtifactIndexSession,
+} from "@/stores/epics/artifact-index/artifact-index-session-context";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { EpicIndexArtifact } from "@traycer/protocol/host/epic/index-subscribe";
 import type { EpicIndexSearchTitlesResponse } from "@traycer/protocol/host/epic/index-questions";
@@ -406,16 +413,11 @@ export function useMentionItems(params: UseMentionItemsParams): void {
   // A task read through the index lane holds no artifact list: its own
   // artifacts come from the serving computer's title search instead
   // (`indexedArtifactEntries` below).
-  const indexSession = useArtifactIndexSession();
+  const readsIndex = useArtifactIndexDisplaySession() !== null;
   const localArtifactEntries = useMemo<
     ReadonlyArray<EpicMentionArtifactSuggestion>
   >(() => {
-    if (
-      !active ||
-      handle === null ||
-      currentEpicId === null ||
-      indexSession !== null
-    ) {
+    if (!active || handle === null || currentEpicId === null || readsIndex) {
       return EMPTY_ARTIFACT_ENTRIES;
     }
     const state = handle.store.getState();
@@ -434,7 +436,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
     currentEpicId,
     debouncedQuery,
     supportsArtifactIndex,
-    indexSession,
+    readsIndex,
   ]);
 
   // Gated on `active`: while the picker is closed this composer holds no
@@ -985,13 +987,13 @@ interface IndexedCurrentEpicArtifacts {
   readonly entries: ReadonlyArray<EpicMentionArtifactSuggestion> | null;
   /** Each entry's place in the answer, by row id. */
   readonly ranks: ReadonlyMap<string, number>;
-  /** The search is asked: the task is read through the index lane and the step asks for its artifacts. */
+  /** The search can be asked now: the step asks for this task's artifacts and its index stands. */
   readonly asked: boolean;
   /**
-   * True while the search is asked and has no answer for this query: the
-   * serving computer has not answered, cannot yet (its index is not
-   * confirmed, or is loading), or failed. Which of this task's artifacts
-   * match is then unknown.
+   * True while the step asks for this task's artifacts and there is no answer
+   * to show for this query: the serving computer has not answered, cannot yet
+   * (its index is not confirmed, or is loading), or failed. Which of this
+   * task's artifacts match is then unknown.
    */
   readonly unanswered: boolean;
   /** Unanswered, and not because the search failed. */
@@ -1005,9 +1007,10 @@ interface IndexedCurrentEpicArtifacts {
  * The current task's artifacts as mention suggestions, for a task read
  * through the index lane, which holds no artifact list: the serving
  * computer's title-search hits for the query, in its order. It matches and
- * ranks by the contract's rule, which the picker shows as given. `entries` is
- * `null` until there is an answer (or where the task holds its own artifacts),
- * and the picker then shows the cloud's list alone.
+ * ranks by the contract's rule, which the picker shows as given. The last
+ * answer to the same query stays while the index is held and until it answers
+ * again. `entries` is `null` with no answer to show (or where the task holds
+ * its own artifacts), and the picker then shows the cloud's list alone.
  */
 function useIndexedCurrentEpicArtifactEntries(args: {
   readonly handle: OpenEpicStoreHandle | null;
@@ -1018,32 +1021,39 @@ function useIndexedCurrentEpicArtifactEntries(args: {
 }): IndexedCurrentEpicArtifacts {
   const { handle, currentEpicId, supportsArtifactIndex } = args;
   const indexSession = useArtifactIndexSession();
+  const displaySession = useArtifactIndexDisplaySession();
   const sessionHostClient = useEpicSessionHostClient();
+  const sessionHostId = useEpicSessionHostId();
+  const query = args.query.trim();
+  const kinds = supportsArtifactIndex
+    ? EVERY_ARTIFACT_KIND
+    : MARKDOWN_ARTIFACT_KINDS;
+  const wanted = currentEpicId !== null && args.requested;
   const titleSearch = useEpicIndexSearchTitles({
     session: indexSession,
     client: sessionHostClient,
     epicId: currentEpicId ?? "",
-    query: args.query.trim(),
-    kinds: supportsArtifactIndex
-      ? EVERY_ARTIFACT_KIND
-      : MARKDOWN_ARTIFACT_KINDS,
+    query,
+    kinds,
     limit: MENTION_RESULT_LIMIT,
-    enabled: currentEpicId !== null && args.requested,
+    enabled: wanted,
     keepPreviousAnswer: false,
   });
-  const answer = titleSearch.data;
+  const answer = titleSearch.data?.kind === "answer" ? titleSearch.data : null;
+  const settled = titleSearch.data !== undefined || titleSearch.error !== null;
+  const drawn = useDrawnIndexAnswer({
+    displaySession,
+    client: sessionHostClient,
+    hostId: sessionHostId,
+    question: [currentEpicId, query, kinds, MENTION_RESULT_LIMIT],
+    activeAnswer: settled ? answer : undefined,
+  });
   const entries = useMemo(() => {
-    if (
-      indexSession === null ||
-      currentEpicId === null ||
-      answer?.kind !== "answer"
-    ) {
-      return null;
-    }
+    if (currentEpicId === null || drawn === null) return null;
     const epicTitle = taskMentionTitle(
       handle?.store.getState().epic.title ?? "",
     );
-    return answer.hits.map(({ artifact }) =>
+    return drawn.hits.map(({ artifact }) =>
       localArtifactSuggestion(
         indexArtifactMentionFields(artifact),
         currentEpicId,
@@ -1051,7 +1061,7 @@ function useIndexedCurrentEpicArtifactEntries(args: {
         displayTitle(artifact.title, artifact.kind),
       ),
     );
-  }, [answer, currentEpicId, handle, indexSession]);
+  }, [currentEpicId, drawn, handle]);
   const ranks = useMemo<ReadonlyMap<string, number>>(
     () =>
       entries === null
@@ -1059,15 +1069,14 @@ function useIndexedCurrentEpicArtifactEntries(args: {
         : new Map(entries.map((entry, index) => [entry.id, index])),
     [entries],
   );
-  const asked =
-    indexSession !== null && currentEpicId !== null && args.requested;
-  const unanswered = asked && answer?.kind !== "answer";
+  const awaitsIndex = useMaybeEpicStore(artifactsAwaitIndex, false);
+  const unanswered = wanted && awaitsIndex && drawn === null;
   // A sleeping sandbox answers no search, so nothing waits for it.
   const asleep = useHostAsleep(sessionHostClient?.getActiveHostId() ?? null);
   return {
     entries,
     ranks,
-    asked,
+    asked: wanted && indexSession !== null,
     unanswered,
     waiting: unanswered && !asleep && titleSearch.error === null,
     failed: unanswered && titleSearch.error !== null,
@@ -1076,11 +1085,11 @@ function useIndexedCurrentEpicArtifactEntries(args: {
 }
 
 /**
- * Whether this task's title search holds the menu as loading: while its
- * first answer is in flight, and while it waits for an answer on the
- * Artifacts step, whose list is its answer, or on a root list with no other
- * row, which would otherwise say nothing matched. A root list with rows shows
- * them, with no spinner held for a computer that may take a while.
+ * Whether this task's title search holds the menu as loading: while an answer
+ * is in flight with none to show, and while it waits for one on the Artifacts
+ * step, whose list is its answer, or on a root list with no other row, which
+ * would otherwise say nothing matched. A root list with rows shows them, with
+ * no spinner held for a computer that may take a while.
  */
 function titleSearchHoldsLoading(
   indexed: IndexedCurrentEpicArtifacts,
@@ -1088,7 +1097,7 @@ function titleSearchHoldsLoading(
   rowCount: number,
 ): boolean {
   return (
-    indexed.titleSearch.isLoading ||
+    (indexed.unanswered && indexed.titleSearch.isLoading) ||
     (indexed.waiting && (artifactsStep || rowCount === 0))
   );
 }

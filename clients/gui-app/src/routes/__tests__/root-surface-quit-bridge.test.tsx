@@ -115,6 +115,7 @@ function surface(isStandalone: boolean) {
     <RootHostGate>
       <RootSurface
         showOnboarding={false}
+        whatsNew="none"
         isStandalone={isStandalone}
         admissionRefusal={null}
       />

@@ -350,6 +350,7 @@ function buildFakeBridge(
     listUserSessions: async () => ({ kind: "network-error" as const }),
     revokeUserSession: async () => ({ kind: "network-error" as const }),
     revokeAllSessions: async () => ({ kind: "network-error" as const }),
+    claimWhatsNew: async () => ({ kind: "network-error" as const }),
     mintHostCredential: async () => ({ kind: "network-error" as const }),
     requestStepUpChallenge: async () => ({ kind: "network-error" as const }),
     verifyStepUpChallenge: async () => ({ kind: "network-error" as const }),
@@ -1850,6 +1851,10 @@ describe("DesktopRunnerHost.onLocalHostChange", () => {
     fake.bridge.revokeAllSessions = revokeAllSessions;
     fake.bridge.requestStepUpChallenge = requestStepUpChallenge;
     fake.bridge.verifyStepUpChallenge = verifyStepUpChallenge;
+    const claimWhatsNew = vi.fn(async () => ({
+      kind: "network-error" as const,
+    }));
+    fake.bridge.claimWhatsNew = claimWhatsNew;
     const host = new DesktopRunnerHost({
       bridge: fake.bridge,
       signInUrl: "https://auth.example.invalid/sign-in",
@@ -1881,6 +1886,10 @@ describe("DesktopRunnerHost.onLocalHostChange", () => {
     expect(revokeAllSessions).toHaveBeenCalledWith("jwt");
     expect(requestStepUpChallenge).toHaveBeenCalledWith("jwt");
     expect(verifyStepUpChallenge).toHaveBeenCalledWith("jwt", "123456");
+    await expect(host.claimWhatsNew("jwt", "2.0")).resolves.toEqual({
+      kind: "network-error",
+    });
+    expect(claimWhatsNew).toHaveBeenCalledWith("jwt", "2.0");
   });
 
   it("settles a cancelled session list without waiting for the main-process reply", async () => {

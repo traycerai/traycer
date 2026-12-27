@@ -6,7 +6,12 @@ import {
   useEpicFileArtifactViewer,
 } from "@/lib/epic-selectors";
 import type { ArtifactFileViewer } from "@/lib/files/artifact-file-viewer";
-import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { projectionDisplaysArtifactRecords } from "@/lib/registries/artifact-index-seam";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import {
+  useArtifactIndexDisplaySession,
+  useArtifactIndexSession,
+} from "@/stores/epics/artifact-index/artifact-index-session-context";
 import { useDrawnIndexArtifact } from "@/stores/epics/artifact-index/use-drawn-index-artifact";
 import {
   artifactPinView,
@@ -36,10 +41,13 @@ export interface ArtifactCardFacts {
   readonly live: ArtifactCardArtifact | null;
   /**
    * What the card draws: `live`, or while the artifact's pin waits for a new
-   * answer the last live one this device heard.
+   * answer, or the task's index is held, the last live one this device heard.
    */
   readonly shown: ArtifactCardArtifact | null;
-  /** Its deletion as recorded, `null` unless it was deleted. */
+  /**
+   * Its deletion as recorded, for drawing: a held index keeps the last one it
+   * confirmed. `null` unless it was deleted.
+   */
   readonly tombstone: {
     readonly kind: EpicArtifactKind;
     readonly title: string;
@@ -48,9 +56,9 @@ export interface ArtifactCardFacts {
   /** The viewer a file opens in, for its glyph; `null` for another kind. */
   readonly fileViewer: ArtifactFileViewer | null;
   /**
-   * Whether an artifact neither live nor deleted reads as deleted. The
-   * projection holds every deletion, so there it does. Through the index lane
-   * such an artifact is unanswered or unknown, and the card keeps its label.
+   * Whether an artifact neither live nor deleted reads as deleted. A whole
+   * list holds every artifact, so there it does. Anywhere else such an
+   * artifact is unanswered or unknown, and the card keeps its label.
    */
   readonly absenceIsDeletion: boolean;
 }
@@ -72,35 +80,45 @@ function cardArtifact(
  * The artifact a card names in the open task: from its pin, held at the row
  * grade while the card is mounted, where the task is read through the index
  * lane; else from the task's projection, which holds every artifact and its
- * deletion.
+ * deletion. A held index still draws the card as last confirmed, live or
+ * deleted, and opens nothing.
  */
 export function useArtifactCardFacts(
   artifactId: string | null,
 ): ArtifactCardFacts {
-  const indexSession = useArtifactIndexSession();
-  const pin = useHeldIndexPin(indexSession, artifactId, "row");
-  const legacyId = indexSession === null ? artifactId : null;
+  const active = useArtifactIndexSession();
+  const display = useArtifactIndexDisplaySession();
+  const pin = useHeldIndexPin(display, artifactId, "row");
+  const legacyId = display === null ? artifactId : null;
   const projected = useArtifactById(legacyId);
   const projectedTombstone = useEpicDeletedArtifact(legacyId);
   const projectedViewer = useEpicFileArtifactViewer(legacyId);
+  const holdsWholeList = useMaybeEpicStore(
+    projectionDisplaysArtifactRecords,
+    projectionDisplaysArtifactRecords(null),
+  );
   const view = artifactPinView(pin, "row");
   const shown = useDrawnIndexArtifact(
-    indexSession === null ? null : drawableIndexArtifact(view),
+    display === null ? null : drawableIndexArtifact(view),
   );
-  if (indexSession === null) {
+  if (display === null) {
     return {
       live: projected,
       shown: projected,
       tombstone: projectedTombstone,
       fileViewer: projectedViewer,
-      absenceIsDeletion: true,
+      absenceIsDeletion: holdsWholeList,
     };
   }
+  const confirmed =
+    active !== null &&
+    artifactId !== null &&
+    active.pinAnswerConfirmed(artifactId);
   // While the pin waits, the last answer this device heard draws it.
   const answer = view.state === "pending" ? view.previous : view;
   const marker = answer?.state === "deleted" ? answer.marker : null;
   return {
-    live: cardArtifact(liveIndexArtifact(view)),
+    live: confirmed ? cardArtifact(liveIndexArtifact(view)) : null,
     shown: cardArtifact(shown),
     tombstone:
       marker === null

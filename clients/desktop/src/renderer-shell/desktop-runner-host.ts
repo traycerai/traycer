@@ -174,6 +174,8 @@ import type {
   ListUserSessionsFetchResult,
   MintHostCredentialFetchResult,
   RevokeAllSessionsFetchResult,
+  WhatsNewClaimFetchResult,
+  WhatsNewRelease,
   RevokeUserSessionFetchResult,
   StepUpChallengeFetchResult,
   RetainedStepUpVerifyFetchResult,
@@ -458,6 +460,10 @@ export interface DesktopPreloadBridge {
     useStepUpCredential: boolean,
   ): Promise<RevokeUserSessionFetchResult>;
   revokeAllSessions(bearerToken: string): Promise<RevokeAllSessionsFetchResult>;
+  claimWhatsNew(
+    bearerToken: string,
+    release: WhatsNewRelease,
+  ): Promise<WhatsNewClaimFetchResult>;
   mintHostCredential(
     bearerToken: string,
     request: MintHostCredentialRequest,
@@ -1414,6 +1420,13 @@ export class DesktopRunnerHost implements IRunnerHost {
     bearerToken: string,
   ): Promise<RevokeAllSessionsFetchResult> {
     return this.bridge.revokeAllSessions(bearerToken);
+  }
+
+  claimWhatsNew(
+    bearerToken: string,
+    release: WhatsNewRelease,
+  ): Promise<WhatsNewClaimFetchResult> {
+    return this.bridge.claimWhatsNew(bearerToken, release);
   }
 
   // No camera on the desktop shell; sign-in by link code is a phone surface.

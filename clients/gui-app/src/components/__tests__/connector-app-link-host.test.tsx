@@ -14,14 +14,34 @@ import {
   signOut,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import { ConnectorAppLinkHost } from "@/components/connector-app-link-host";
+import { SettingsOpenContext } from "@/components/settings/environment/__tests__/settings-presence-stand-in";
 import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import { createAppQueryClient } from "@/lib/query-client";
 import { RunnerHostContext } from "@/providers/runner-host-context";
 
-const settings = vi.hoisted(() => ({ open: vi.fn() }));
+const settings = vi.hoisted(() => ({ open: vi.fn(), close: vi.fn() }));
+const newTask = vi.hoisted(() => ({ start: vi.fn() }));
 vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
   useSystemTabModalActions: () => ({ openSettings: settings.open }),
 }));
+vi.mock("@/lib/settings-navigation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/settings-navigation")>()),
+  closeSystemOverlay: settings.close,
+}));
+vi.mock(
+  "@/hooks/settings/use-settings-presence",
+  () =>
+    import("@/components/settings/environment/__tests__/settings-presence-stand-in"),
+);
+vi.mock(
+  "@/components/task-bots/new-conversation-actions",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/components/task-bots/new-conversation-actions")
+    >()),
+    startNewTask: newTask.start,
+  }),
+);
 
 const FIRST = "ticket_0123456789-abcdef";
 const SECOND = "ticket_fedcba9876-543210";
@@ -35,6 +55,8 @@ const OFFER: TelegramTicketResponse = {
 beforeEach(() => {
   signIn("user-1");
   settings.open.mockReset();
+  settings.close.mockReset();
+  newTask.start.mockReset();
 });
 
 afterEach(() => {
@@ -43,7 +65,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function mountHost() {
+function mountHost(settingsOpen: boolean | "behind") {
   const runnerHost = new MockRunnerHost({
     signInUrl: "https://auth.traycer.test/sign-in",
     authnBaseUrl: "https://auth.traycer.test",
@@ -61,15 +83,23 @@ function mountHost() {
   });
   const server = createServer({});
   const queryClient = createAppQueryClient();
-  const view = render(
-    <QueryClientProvider client={queryClient}>
-      <RunnerHostContext value={runnerHost}>
-        <BotConnectorSettingsClientContext value={server.client}>
-          <ConnectorAppLinkHost />
-        </BotConnectorSettingsClientContext>
-      </RunnerHostContext>
-    </QueryClientProvider>,
+  let currentSettingsOpen = settingsOpen;
+  const tree = () => (
+    <SettingsOpenContext value={currentSettingsOpen}>
+      <QueryClientProvider client={queryClient}>
+        <RunnerHostContext value={runnerHost}>
+          <BotConnectorSettingsClientContext value={server.client}>
+            <ConnectorAppLinkHost />
+          </BotConnectorSettingsClientContext>
+        </RunnerHostContext>
+      </QueryClientProvider>
+    </SettingsOpenContext>
   );
+  const view = render(tree());
+  const setSettingsOpen = (next: boolean | "behind"): void => {
+    currentSettingsOpen = next;
+    act(() => view.rerender(tree()));
+  };
   const hand = (link: ConnectorAppLink) =>
     act(() => {
       for (const listener of listeners) listener(link);
@@ -83,6 +113,7 @@ function mountHost() {
     queryClient,
     listeners,
     hand,
+    setSettingsOpen,
     ticketsRead,
   };
 }
@@ -90,7 +121,7 @@ function mountHost() {
 describe("ConnectorAppLinkHost", () => {
   it("opens the dialog for a ticket, moves to another and closes", async () => {
     const user = userEvent.setup();
-    const { hand, ticketsRead } = mountHost();
+    const { hand, ticketsRead } = mountHost(false);
     expect(screen.queryByRole("dialog")).toBeNull();
 
     hand({ kind: "telegram-ticket", ticket: FIRST });
@@ -109,7 +140,7 @@ describe("ConnectorAppLinkHost", () => {
   it("keeps the newer ticket's dialog open and opens no link when the first attach resolves late", async () => {
     const user = userEvent.setup();
     const gate = Promise.withResolvers<void>();
-    const { server, runnerHost, queryClient, hand } = mountHost();
+    const { server, runnerHost, queryClient, hand } = mountHost(false);
     server.state.telegramTicket = OFFER;
     server.state.telegramWriteGate = gate.promise;
 
@@ -138,7 +169,7 @@ describe("ConnectorAppLinkHost", () => {
   });
 
   it("opens Settings at Connectors for the Settings link", () => {
-    const { hand } = mountHost();
+    const { hand } = mountHost(false);
 
     hand({ kind: "telegram-settings" });
 
@@ -153,8 +184,58 @@ describe("ConnectorAppLinkHost", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it.each([
+    ["Acme HQ", "Add yourself to Discord, in Acme HQ."],
+    [null, "Add yourself to Discord."],
+  ])("opens a Discord new-bot wish for server %s", (server, text) => {
+    const { hand } = mountHost(false);
+
+    hand({ kind: "discord-new-bot", server });
+
+    expect(newTask.start).toHaveBeenCalledExactlyOnceWith({
+      replace: false,
+      text,
+    });
+  });
+
+  it("keeps the latest Discord link until Settings closes and drops it on unmount", () => {
+    const { hand, setSettingsOpen } = mountHost(true);
+
+    hand({ kind: "discord-new-bot", server: "Earlier server" });
+    setSettingsOpen("behind");
+    hand({ kind: "discord-new-bot", server: "Acme HQ" });
+
+    expect(settings.close).not.toHaveBeenCalled();
+    expect(newTask.start).not.toHaveBeenCalled();
+
+    setSettingsOpen(false);
+
+    expect(newTask.start).toHaveBeenCalledExactlyOnceWith({
+      replace: false,
+      text: "Add yourself to Discord, in Acme HQ.",
+    });
+
+    expect(newTask.start).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops a held Discord link when its host unmounts", () => {
+    const { hand, setSettingsOpen, view } = mountHost(false);
+
+    setSettingsOpen(true);
+    hand({ kind: "discord-new-bot", server: "Pending server" });
+
+    expect(newTask.start).not.toHaveBeenCalled();
+
+    view.unmount();
+    const fresh = mountHost(false);
+
+    expect(newTask.start).not.toHaveBeenCalled();
+
+    fresh.view.unmount();
+  });
+
   it("stops listening when it goes away", () => {
-    const { view, listeners } = mountHost();
+    const { view, listeners } = mountHost(false);
     expect(listeners.size).toBe(1);
 
     view.unmount();

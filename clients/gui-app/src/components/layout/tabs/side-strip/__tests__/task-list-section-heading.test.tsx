@@ -49,6 +49,25 @@ afterEach(() => {
 });
 
 describe("TaskListSectionHeading", () => {
+  it("says Update required for an incompatible 1.x computer", () => {
+    const fixture = authority();
+    act(() => {
+      fixture.reportIncompatible(HOST_ID, {
+        code: "PROTOCOL_MAJOR_MISMATCH",
+        hostVersion: "1.5.4",
+        minSupportedVersion: "2.0.0",
+        clientCompatibility: null,
+      });
+    });
+    render(
+      <TaskListSectionHeading
+        heading={{ title: "My Mac", kind: "local", hostId: HOST_ID }}
+        count={2}
+      />,
+    );
+    expect(word()).toBe("Update required");
+  });
+
   it("says Unavailable under the computer's name while its lease is dead", () => {
     const fixture = authority();
     act(() => {
