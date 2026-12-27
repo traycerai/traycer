@@ -155,21 +155,21 @@ describe.each([
     resizeTo(width);
   });
 
-  it("offers Worker office then Bots in 3D between Usage and Clean up worktrees", async () => {
+  it("offers Workers then Worker office between Usage and Clean up worktrees", async () => {
     mountMenu(true, "with-usage", true);
     await userEvent.setup().click(screen.getByTestId("task-panel-more"));
 
     const labels = menuLabels();
     const usage = labels.findIndex((label) => label.startsWith("Usage"));
+    const workers = labels.indexOf("Workers");
     const office = labels.indexOf("Worker office");
-    const bots = labels.indexOf("Bots in 3D");
     const sweep = labels.findIndex((label) =>
       label.startsWith("Clean up worktrees"),
     );
     expect(usage).toBeGreaterThanOrEqual(0);
-    expect(office).toBe(usage + 1);
-    expect(bots).toBe(office + 1);
-    expect(sweep).toBe(bots + 1);
+    expect(workers).toBe(usage + 1);
+    expect(office).toBe(workers + 1);
+    expect(sweep).toBe(office + 1);
   });
 
   it("opens the office tile when it is chosen", async () => {
@@ -308,8 +308,8 @@ describe("the pins in the title row's menu", () => {
         .getAllByTestId(/^task-title-pin-/)
         .map((control) => control.getAttribute("aria-label")),
     ).toEqual([
+      "Show Workers next to the title",
       "Show Worker office next to the title",
-      "Show Bots in 3D next to the title",
       "Show Clean up worktrees next to the title",
     ]);
   });
@@ -353,19 +353,21 @@ describe("the pins in the title row's menu", () => {
   it("moves to the neighbouring rows by ArrowUp and ArrowDown, a row with nothing to do included", async () => {
     const user = await openMenu("with-dashboard");
     act(() => {
-      pin("Worker office").focus();
+      pin("Workers").focus();
     });
     await user.keyboard("{ArrowUp}");
     await waitFor(() => expect(document.activeElement).toBe(row("Dashboard")));
 
     act(() => {
-      pin("Worker office").focus();
+      pin("Workers").focus();
     });
     await user.keyboard("{ArrowDown}");
-    await waitFor(() => expect(document.activeElement).toBe(row("Bots in 3D")));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(row("Worker office")),
+    );
 
     act(() => {
-      pin("Bots in 3D").focus();
+      pin("Worker office").focus();
     });
     await user.keyboard("{ArrowDown}");
     await waitFor(() =>

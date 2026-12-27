@@ -21,7 +21,7 @@ import {
   ChevronRight,
   Files,
   Folder,
-  Layers,
+  BotMessageSquare,
   FolderOpen,
   FolderTree,
   GitBranch,
@@ -89,7 +89,7 @@ import type {
 const OPENER_ROOT_ICONS: Readonly<Record<string, LucideIcon>> = {
   "open:category:bots": Bot,
   "open:category:threads": ThreadGlyph,
-  "open:bots-depth": Layers,
+  "open:bots-depth": BotMessageSquare,
   "open:comm-graph": Building2,
   "open:category:files": FolderTree,
   "open:category:diff": GitBranch,

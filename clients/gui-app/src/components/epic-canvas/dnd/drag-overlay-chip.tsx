@@ -20,7 +20,7 @@ import {
   Globe,
   Lock,
   Smartphone,
-  Layers,
+  BotMessageSquare,
   LayoutDashboard,
   Trash2,
   ArrowLeftRight,
@@ -104,7 +104,7 @@ type TaskViewTileRef =
 const TASK_VIEW_ICONS: Readonly<Record<TaskViewTileRef["type"], LucideIcon>> = {
   dashboard: LayoutDashboard,
   "deleted-artifacts": Trash2,
-  "bots-depth": Layers,
+  "bots-depth": BotMessageSquare,
 };
 
 function isTaskViewTileRef(node: EpicCanvasTileRef): node is TaskViewTileRef {
