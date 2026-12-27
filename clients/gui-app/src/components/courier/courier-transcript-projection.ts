@@ -85,6 +85,7 @@ import type {
 } from "@/stores/composer/chat-store";
 
 export interface CourierTranscriptInput {
+  readonly skeleton?: TranscriptWindow["skeleton"];
   /** The rendered rows the transcript would otherwise draw. */
   readonly messages: ReadonlyArray<ChatMessage>;
   /**
@@ -177,9 +178,9 @@ export interface CourierTranscriptInput {
  * error stays in the Detailed view. A warning that a command ran unchecked is kept.
  *
  * Dropped: everything else, including the rest of the agent's plain text,
- * reasoning, subagent cards, every other tool call, a question or an approval
- * still open (the lower surface draws those), an approval still with the
- * judge, and messages workers and Traycer sent this chat. An assistant row left with
+ * reasoning, subagent cards, every other tool call, open questions and approvals
+ * in ordinary turns, approvals still with the judge, and messages
+ * workers and Traycer sent this chat. An assistant row left with
  * nothing is not drawn, running or not: the line above the message box says
  * the bot is working. A turn waiting on the person's answer to a question or
  * an approval is drawn as not running. A dropped row is simply absent from
@@ -192,9 +193,31 @@ export type CourierTranscriptProjection = (
   input: CourierTranscriptInput,
 ) => ReadonlyArray<ChatMessage>;
 
-export const projectCourierTranscript: CourierTranscriptProjection = (
-  input,
-) => {
+export const projectCourierTranscript: CourierTranscriptProjection = (input) =>
+  projectRows(input, false);
+
+// Open questions and approvals split outside activity lines. Only stamped
+// permissions also appear inline. The others stay at the message box.
+export const projectActivityTranscript: CourierTranscriptProjection = (input) =>
+  projectRows(input, true);
+
+function outsideTurn(
+  row: ChatMessage,
+  skeleton: TranscriptWindow["skeleton"] | undefined,
+): boolean {
+  if (row.joiningOutside || row.outsideInputs?.byRow.size) return true;
+  const first = row.outsideInputs?.unloadedStarter;
+  if (first === undefined || !skeleton) return false;
+  const ordinal = skeletonOrdinalByRowId(skeleton).get(first);
+  return (
+    ordinal !== undefined && skeleton[ordinal]?.outside?.kind === "arrival"
+  );
+}
+
+function projectRows(
+  input: CourierTranscriptInput,
+  retainBoundaries: boolean,
+): ReadonlyArray<ChatMessage> {
   const { exchangePeers } = input;
   const judging = input.judgingApprovalIds;
   const unpostedTexts = unpostedOutsideTexts(input.messages);
@@ -203,11 +226,19 @@ export const projectCourierTranscript: CourierTranscriptProjection = (
   let inGreetingTurn = false;
   for (const row of input.messages) {
     if (row.role === "user") inGreetingTurn = isBotGreetingRow(row);
-    const decisionKey = rowDecisionKey(row, judging, unpostedTexts);
+    const keepControls = retainBoundaries && outsideTurn(row, input.skeleton);
+    const decisionKey =
+      (keepControls ? "activity:" : "") +
+      rowDecisionKey(row, judging, unpostedTexts);
     let entry = projectedRows.get(row);
     if (entry === undefined || entry.decisionKey !== decisionKey) {
       entry = {
-        row: projectRow(row, { judging, exchangePeers, unpostedTexts }),
+        row: projectRow(row, {
+          judging,
+          exchangePeers,
+          unpostedTexts,
+          retainBoundaries: keepControls,
+        }),
         decisionKey,
       };
       projectedRows.set(row, entry);
@@ -217,7 +248,7 @@ export const projectCourierTranscript: CourierTranscriptProjection = (
     if (shown !== null) projected.push(shown);
   }
   return projected;
-};
+}
 
 /**
  * `rows` (projected) with lines one right after another, with nothing drawn
@@ -842,9 +873,10 @@ export function withoutRowsLeftOut(
 
 /** What a row's projection reads beyond the row itself. */
 interface RowDecision {
+  readonly retainBoundaries: boolean;
   readonly judging: ReadonlySet<string>;
   readonly exchangePeers: CourierExchangePeers;
-  readonly unpostedTexts: ReadonlySet<string>;
+  readonly unpostedTexts: ReadonlySet<TextSegment>;
 }
 
 /**
@@ -881,16 +913,16 @@ function projectedRowsFor(
 function rowDecisionKey(
   row: ChatMessage,
   judging: ReadonlySet<string>,
-  unpostedTexts: ReadonlySet<string>,
+  unpostedTexts: ReadonlySet<TextSegment>,
 ): string {
   if (judging.size + unpostedTexts.size === 0 || row.role !== "assistant") {
     return "";
   }
   const held = row.segments
     .filter(
-      ({ kind, id }) =>
-        (kind === "approval" && judging.has(id)) ||
-        (kind === "text" && unpostedTexts.has(id)),
+      (part) =>
+        (part.kind === "approval" && judging.has(part.id)) ||
+        (part.kind === "text" && unpostedTexts.has(part)),
     )
     .map((segment) => segment.id);
   return held.length === 0 ? "" : JSON.stringify(held);
@@ -989,7 +1021,7 @@ function projectRow(
   );
   // A turn with nothing to show is not drawn, running or not: the line above
   // the message box says the bot is working.
-  if (segments.length === 0) return null;
+  if (segments.length === 0 && row.stopped === null) return null;
   const runState = row.segments.some((segment) =>
     waitsOnPerson(segment, decision.judging),
   )
@@ -1129,6 +1161,19 @@ function skillLines(
   return lines;
 }
 
+function projectCard(
+  segment: InterviewSegment | ApprovalSegment,
+  decision: RowDecision,
+): ReadonlyArray<MessageSegment> {
+  if (decision.retainBoundaries && waitsOnPerson(segment, decision.judging))
+    return [segment];
+  const settled =
+    segment.kind === "interview"
+      ? isSettledQuestion(segment)
+      : isDecidedApproval(segment);
+  return settled ? [segment] : [];
+}
+
 function projectSegment(
   segment: MessageSegment,
   row: ChatMessage,
@@ -1144,9 +1189,8 @@ function projectSegment(
     case "text":
       return projectText(segment, decision.unpostedTexts);
     case "interview":
-      return isSettledQuestion(segment) ? [segment] : [];
     case "approval":
-      return isDecidedApproval(segment) ? [segment] : [];
+      return projectCard(segment, decision);
     case "file_change":
       return segment.request === undefined ? [] : [segment];
     case "error":
@@ -1219,9 +1263,9 @@ function isDecidedApproval(segment: ApprovalSegment): boolean {
  */
 function projectText(
   segment: TextSegment,
-  unpostedTexts: ReadonlySet<string>,
+  unpostedTexts: ReadonlySet<TextSegment>,
 ): ReadonlyArray<MessageSegment> {
-  if (!isRecoveryReply(segment) && !unpostedTexts.has(segment.id)) {
+  if (!isRecoveryReply(segment) && !unpostedTexts.has(segment)) {
     return [];
   }
   return segment.sentAt === undefined
@@ -1293,6 +1337,9 @@ function projectPersonSend(
           id: segment.id,
           kind: "text",
           markdown: message.text,
+          ...(segment.reading === undefined
+            ? {}
+            : { reading: segment.reading }),
           isStreaming: false,
           ...(message.externalReply === undefined
             ? {}
@@ -1596,6 +1643,12 @@ export function courierReplyTime(
   segment: MessageSegment,
   row: ChatMessage,
 ): number | null {
+  // Worker activity keeps the original tool call in Detailed, including
+  // while the conversation is closed and only its header is drawn.
+  if (segment.kind === "tool" && segment.reading === "skippable")
+    return isReplySend(personMessageOf(segment), segment.request !== undefined)
+      ? segment.startedAt
+      : null;
   if (segment.kind !== "text" || !isReplyBubble(segment)) return null;
   if (!isCourierPersonSend(segment) && !isRecoveryReply(segment)) return null;
   return courierSegmentTime(segment) ?? courierRowTime(row);

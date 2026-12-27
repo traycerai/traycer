@@ -1,8 +1,8 @@
+import type { TranscriptRowPart } from "@/stores/chats/assistant-turn-parts";
 import type {
   BackgroundEventEnding,
   ChatMessage,
 } from "@/stores/composer/chat-store";
-import { jsonValuesEqual } from "@/lib/json-values-equal";
 import { buildRowKeyToIndex } from "./chat-messages-scroll-helpers";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
 
@@ -168,6 +168,9 @@ export const CHAT_MESSAGE_FIELD_UNCHANGED: {
   // Written once with the row, so carried by reference.
   questionAnswers: (a, b) => a.questionAnswers === b.questionAnswers,
   slackMessage: (a, b) => a.slackMessage === b.slackMessage,
+  excludedOutside: (a, b) => a.excludedOutside === b.excludedOutside,
+  joiningOutside: (a, b) => a.joiningOutside === b.joiningOutside,
+  outsideInputs: (a, b) => a.outsideInputs === b.outsideInputs,
   externalMessage: (a, b) => a.externalMessage === b.externalMessage,
   finishedInTurn: (a, b) => a.finishedInTurn === b.finishedInTurn,
   announcement: (a, b) => a.announcement === b.announcement,
@@ -324,6 +327,14 @@ export function didTranscriptListKeySequenceChange(
   );
 }
 
+function sameTurnPart(
+  a: TranscriptRowPart | null,
+  b: TranscriptRowPart | null,
+): boolean {
+  if (a === null || b === null) return a === b;
+  return a.index === b.index && a.count === b.count;
+}
+
 /**
  * Whether two rows under the same key describe the same thing.
  *
@@ -342,16 +353,9 @@ export function isTranscriptListRowUnchanged(
   if (a.ordinal !== b.ordinal) return false;
   if (a.kind === "hydrated") {
     if (b.kind !== "hydrated") return false;
-    if (!jsonValuesEqual(a.outsideFold, b.outsideFold)) return false;
-    if (a.part === null || b.part === null) {
-      // One side splits and the other does not: the row changed shape, so it
-      // is never unchanged however its fields compare.
-      if (a.part !== b.part) return false;
-      return isChatMessageUnchanged(a.model, b.model);
-    }
-    if (a.part.index !== b.part.index || a.part.count !== b.part.count) {
+    if (a.activity !== b.activity || a.activityPieceOf !== b.activityPieceOf)
       return false;
-    }
+    if (!sameTurnPart(a.part, b.part)) return false;
     // A part is compared on the WHOLE turn, not on its own slice of segments.
     // `buildChatActivityTimeline` has whole-turn inputs - the question tools an
     // interview later in the turn suppresses, the trailing group it marks
