@@ -4,7 +4,11 @@ import {
   ChatModelContext,
   useChatModelScope,
 } from "@/components/chat/chat-model-label";
-import { CalmChatWait, ChatRecovery, WaitHeadline } from "../first-chat-wait";
+import {
+  CalmChatWait,
+  ChatRecovery,
+  ChatPreparation,
+} from "../first-chat-wait";
 import { CHAT_SET_ASIDE_CODE } from "@traycer/protocol/host/agent/gui/subscribe";
 import { ChatUnreadScope } from "@/components/courier/courier-thread-provider";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
@@ -5244,6 +5248,28 @@ function isAskedWhyRefused({
   return openingTaskChats?.word === "questioned";
 }
 
+function ChatWaitControls({
+  access,
+}: {
+  readonly access: ChatLowerAccessState;
+}) {
+  return (
+    <>
+      <CalmChatWait active={!access.accessPending} />
+      {access.accessPending && access.onRetryAccess ? (
+        <Button
+          variant="outline"
+          size="sm"
+          className="absolute bottom-6 left-1/2 -translate-x-1/2"
+          onClick={access.onRetryAccess}
+        >
+          Retry access
+        </Button>
+      ) : null}
+    </>
+  );
+}
+
 function useChatArrival(
   view: {
     readonly handle: ChatSessionStoreHandle;
@@ -5290,44 +5316,30 @@ function useChatArrival(
     transcript: props.transcriptLayoutHandleRef,
   });
   useNotePainted(view.openingFrame, props.tileRef, "in the tile");
-  // The transcript has arrived. Mounting another pre-snapshot status here
-  // could show a stale connection verdict over a healthy, measured chat.
-  const loading = (
-    <div
-      className="absolute inset-0 grid place-items-center"
-      data-testid="chat-tile-preparing"
-      role="status"
-    >
-      <WaitHeadline>
-        {view.preContent === null
-          ? "Loading a copy of this chat…"
-          : "Loading conversation…"}
-      </WaitHeadline>
-    </div>
-  );
+  // A prewarmed chat already has its own message box. Leave it in place
+  // while its rows settle. On restore the controls and rows arrive together.
+  const [prewarmed] = useState(view.transcriptLoaded);
   return {
     hasOpeningDock,
     showDock: showChatComposer(runtime) && (opening || view.transcriptLoaded),
     startupForEditor: access.isCopy && !access.parksEvictedSend ? null : tile,
     paint: {
       ...paint,
-      loading: paint.waiting ? (
-        <>
-          <CalmChatWait active={!access.accessPending} />
-          {loading}
-          {access.accessPending && access.onRetryAccess ? (
-            <Button
-              variant="outline"
-              size="sm"
-              className="absolute bottom-6 left-1/2 -translate-x-1/2"
-              onClick={access.onRetryAccess}
-            >
-              Retry access
-            </Button>
-          ) : null}
-        </>
-      ) : null,
-      hiddenClass: paint.waiting && "invisible opacity-0",
+      loading:
+        !view.transcriptLoaded || paint.waiting ? (
+          <>
+            <ChatPreparation
+              loaded={view.transcriptLoaded}
+              copy={view.preContent === null}
+            />
+            {paint.waiting ? <ChatWaitControls access={access} /> : null}
+          </>
+        ) : null,
+      hiddenClass:
+        paint.waiting &&
+        (prewarmed
+          ? "invisible [&_[data-chat-composer]]:visible [&_[data-chat-transcript]]:opacity-0"
+          : "invisible opacity-0"),
       receiptReady: view.ownRowsLoaded && !paint.waiting,
     },
   };

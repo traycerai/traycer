@@ -700,3 +700,84 @@ test("split panes show one spinner each on the same frame", async ({
   expect(glyphs[0]).toHaveLength(1);
   expect(glyphs[1]).toBe(glyphs[0]);
 });
+
+test("the first switch to a prewarmed bot paints no loading line", async ({
+  page,
+}) => {
+  await page.goto(fixture("chat-unlabelled-closed") + "?restore&sibling&long");
+  await expect(page.getByText("The previous conversation")).toBeVisible();
+  await page.evaluate(() => window.__restoreChat?.arrive());
+  await page.evaluate(() => document.fonts.ready);
+  await nextFrames(page, 15);
+  await installFrameReader(page);
+  const film = await page.evaluateHandle(() => {
+    const frames: {
+      bot: string | undefined;
+      previous: boolean;
+      loading: boolean;
+      covered: boolean;
+      message: number | null;
+      editor: number[] | null;
+    }[] = [];
+    const visible = (selector: string) =>
+      Array.from(document.querySelectorAll(selector)).find((el) =>
+        el.checkVisibility({ opacityProperty: true, visibilityProperty: true }),
+      );
+    const cover = '[data-testid="chat-tile-preparing"]';
+    const waits = [
+      cover + " > *",
+      '[data-testid^="chat-tile-pre-content-"]',
+      '[data-testid="first-chat-cover"]',
+      '[data-testid="chat-transcript-placeholder-row"]',
+      '[data-testid="canvas-skeleton"]',
+    ].join(",");
+    const stop = window.__inEveryFrame((frame) => {
+      const editor = visible(
+        "[data-chat-composer] [contenteditable=true]",
+      )?.getBoundingClientRect();
+      const centre = document.elementFromPoint(innerWidth / 2, innerHeight / 2);
+      frames[frame - 1] = {
+        bot: document.querySelector<HTMLElement>('[data-testid="chat-tile"]')
+          ?.dataset.nodeId,
+        previous: !!visible('[data-message-id="other-message"]'),
+        loading: !!visible(waits),
+        covered: !!centre?.closest(cover) && !visible("[data-row-key]"),
+        message:
+          visible('[data-message-id="message-35"]')?.getBoundingClientRect()
+            .top ?? null,
+        editor: editor
+          ? [editor.left, editor.top, editor.width, editor.height]
+          : null,
+      };
+    });
+    return { frames, stop };
+  });
+  await nextFrames(page, 2);
+  await page.getByRole("button", { name: "Switch bot" }).click();
+  await expect(page.getByText("An earlier message")).toBeVisible();
+  await nextFrames(page, 15);
+  const frames = await film.evaluate(({ frames, stop }) => {
+    stop();
+    return frames;
+  });
+  const first = frames.findIndex(
+    (frame) => frame.bot === "chat-unlabelled-closed",
+  );
+  expect(first).toBeGreaterThan(0);
+  expect(frames[first - 1].previous).toBe(true);
+  const arriving = frames.slice(first);
+  const last = arriving.at(-1);
+  expect(last?.editor).toBeTruthy();
+  expect(last?.message).toBeGreaterThan(0);
+  expect(arriving.filter((frame) => frame.previous || frame.loading)).toEqual(
+    [],
+  );
+  // Until the rows are ready only the tile background and the final message
+  // box can show. The first visible message must already be at rest.
+  const seen = arriving.findIndex((frame) => frame.message !== null);
+  for (const [index, frame] of arriving.entries()) {
+    expect(frame.editor).toEqual(last?.editor);
+    if (index < seen) expect(frame.covered).toBe(true);
+    else expect(frame.message).toBe(last?.message);
+  }
+});
