@@ -347,7 +347,9 @@ function numberedOwnerFromRecords(
   );
   if (newest !== null) observeNumberedChatRecord(epicId, chatId, newest);
   const current = readNumberedChatMove(epicId, chatId);
-  return (current?.pending ?? current?.confirmed)?.ownerHostId;
+  return current?.answered === true
+    ? (current.pending ?? current.confirmed)?.ownerHostId
+    : undefined;
 }
 
 /**

@@ -80,7 +80,10 @@ export interface NumberedChatStay {
 
 interface NumberedChatMove {
   readonly press: number;
-  readonly operationId: string | null;
+  readonly operationId: string;
+  /** Only a numbered answer can make records override the ordinary owner lookup. */
+  readonly answered: boolean;
+  readonly waitEnded: boolean;
   readonly confirmed: NumberedChatStay | null;
   readonly pending: (NumberedChatStay & { readonly press: number }) | null;
 }
@@ -148,6 +151,8 @@ export function beginChatLiveMove(input: {
     numbered.set(input.chatId, {
       press,
       operationId,
+      answered: previous?.answered ?? false,
+      waitEnded: false,
       confirmed: previous?.confirmed ?? null,
       pending: null,
     });
@@ -354,7 +359,7 @@ export function endPendingChatMove(
   const numbered = taskMoves.get(epicId)?.numbered;
   const move = numbered?.get(chatId);
   if (move === undefined || move.operationId !== operationId) return;
-  numbered?.set(chatId, { ...move, operationId: null, pending: null });
+  numbered?.set(chatId, { ...move, waitEnded: true, pending: null });
 }
 
 /** The numbered wait can outlive the destination's move banner. */
@@ -444,8 +449,14 @@ export function recordNumberedChatAnswer(input: {
     move.operationId !== operationId
   )
     return false;
+  const answered = { ...move, answered: true };
+  if (!confirmed && move.waitEnded) {
+    numbered.set(chatId, answered);
+    return false;
+  }
   const prior = move.confirmed;
   if (prior !== null && prior.ownerEpoch >= stay.ownerEpoch) {
+    numbered.set(chatId, answered);
     return (
       prior.ownerEpoch === stay.ownerEpoch &&
       prior.ownerHostId === stay.ownerHostId
@@ -454,8 +465,8 @@ export function recordNumberedChatAnswer(input: {
   numbered.set(
     chatId,
     confirmed
-      ? { ...move, confirmed: stay, pending: null }
-      : { ...move, pending: { ...stay, press } },
+      ? { ...answered, confirmed: stay, pending: null }
+      : { ...answered, pending: { ...stay, press } },
   );
   return true;
 }
@@ -487,8 +498,9 @@ export function recordChatMovedOwner(
 ): void {
   if (ownerHostId.length === 0) return;
   const move = readNumberedChatMove(epicId, chatId);
-  const stay = move?.pending ?? move?.confirmed;
-  if (stay === null || stay === undefined) {
+  const stay =
+    move?.answered === true ? (move.pending ?? move.confirmed) : null;
+  if (stay === null) {
     chatMovesForTask(epicId).settled.set(chatId, ownerHostId);
     return;
   }
@@ -519,8 +531,9 @@ export function isChatMovingOrMovedAwayFromHost(
   }
   const move = readNumberedChatMove(epicId, chatId);
   const settledOwner =
-    (move?.pending ?? move?.confirmed)?.ownerHostId ??
-    taskMoves.get(epicId)?.settled.get(chatId);
+    (move?.answered === true
+      ? (move.pending ?? move.confirmed)?.ownerHostId
+      : undefined) ?? taskMoves.get(epicId)?.settled.get(chatId);
   return settledOwner !== undefined && settledOwner !== hostId;
 }
 

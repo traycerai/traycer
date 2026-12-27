@@ -32,6 +32,7 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import {
   clearChatLiveMove,
+  endPendingChatMove,
   endPendingChatMoveOnHost,
   failChatLiveMove,
   getChatLiveMove,
@@ -717,6 +718,86 @@ describe("reopening a numbered move", () => {
       (tile) => tile?.type === "chat",
     )?.hostId;
   }
+
+  it.each([false, true])(
+    "lets the unnumbered owner answer lead after a refused press only before a numbered reply (had reply: %s)",
+    async (hadAnswer) => {
+      hold(source);
+      if (hadAnswer) {
+        await pressContinue({
+          kind: "ready",
+          operationId: OPERATION_ID,
+          ownerHostId: TARGET_HOST_ID,
+          ownerEpoch: 4,
+          ownerUserId,
+        });
+      }
+      harness.client = clientAnswering({
+        kind: "refused",
+        reason: "source-live",
+        ownerHostId: SOURCE_HOST_ID,
+      });
+      const view = renderMove();
+      act(() => view.result.current.move());
+      await waitFor(() =>
+        expect(view.result.current.refusal).toBe("held-by-source"),
+      );
+
+      const refs = getOpenEpicRegistry()
+        .peek(epicId)
+        ?.store.getState().chatRecordRefs;
+      expect(
+        resolveMovedChatOwnerHostId({
+          epicId,
+          chatId,
+          tileHostId: SOURCE_HOST_ID,
+          tileOwnerUserId: ownerUserId,
+          viewerUserId: ownerUserId,
+          projectedChat: null,
+          chatRecordRefs: refs?.byKey,
+          cloudChats: undefined,
+          cloudChatsFetching: false,
+          armChats: undefined,
+          witnessOwnerHostId: host3,
+        }),
+      ).toBe(hadAnswer ? TARGET_HOST_ID : host3);
+    },
+  );
+
+  it.each(["accepted", "ready", "already-moved"] as const)(
+    "handles a latest %s reply after the destination has already ended its wait",
+    async (replyKind) => {
+      hold(source);
+      const reply = Promise.withResolvers<ChatContinueHereResponse>();
+      const request = vi.fn(() => reply.promise);
+      harness.client = chatMoveClient(request);
+      const view = renderMove();
+      act(() => view.result.current.move());
+      await waitFor(() => expect(request).toHaveBeenCalledOnce());
+      const move = getChatLiveMove(epicId, chatId);
+      if (move === null) throw new Error("expected a live move");
+
+      act(() => {
+        endPendingChatMove(epicId, chatId, move.operationId);
+        clearChatLiveMove(epicId, chatId);
+      });
+      const stay = { ownerHostId: TARGET_HOST_ID, ownerUserId, ownerEpoch: 4 };
+      reply.resolve(
+        replyKind === "already-moved"
+          ? { kind: "refused", reason: "already-moved", ...stay }
+          : { kind: replyKind, operationId: OPERATION_ID, ...stay },
+      );
+      await waitFor(() => expect(harness.closed).toHaveBeenCalledOnce());
+
+      if (replyKind === "accepted") {
+        expect(harness.openTile).not.toHaveBeenCalled();
+        expect(reopenedHost(SOURCE_HOST_ID)).toBe(SOURCE_HOST_ID);
+        hold(destination);
+      }
+      expect(reopenedHost(SOURCE_HOST_ID)).toBe(TARGET_HOST_ID);
+      expect(getChatLiveMove(epicId, chatId)).toBeNull();
+    },
+  );
 
   it("stays on the source after an accepted Give fails and its banner is dismissed", async () => {
     await acceptMove();
