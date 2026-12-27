@@ -28,19 +28,39 @@ function readGeneration(name: string, holding: boolean): string | null {
   }
 }
 
-/** Request at press time, before any asynchronous preparation can reorder sends. */
-export function reserveReconnectTurn(
-  key: {
-    readonly userId: string;
-    readonly epicId: string;
-    readonly chatId: string;
-  },
-  ready: (canSend: boolean) => void,
-): ReconnectTurn {
-  const name = scopedPersistKey(
+interface OrderKey {
+  readonly userId: string;
+  readonly epicId: string;
+  readonly chatId: string;
+}
+
+function orderName(key: OrderKey): string {
+  return scopedPersistKey(
     "reconnect-send",
     JSON.stringify([key.userId, key.epicId, key.chatId]),
   );
+}
+
+/** A live send need not wait for a lock. Its unanswered interval must, however,
+ * precede a waiting turn requested in another window, even before a saved
+ * copy exists there. A waiting sender re-reads those copies at grant. */
+export function holdLiveSend(
+  key: OrderKey,
+  settled: () => Promise<void>,
+): void {
+  const browser: { readonly locks?: LockManager } = navigator;
+  if (!browser.locks) return;
+  void browser.locks.request(orderName(key), settled).catch(() => {
+    // The session's own pending actions still order sends in this window.
+  });
+}
+
+/** Request at press time, before any asynchronous preparation can reorder sends. */
+export function reserveReconnectTurn(
+  key: OrderKey,
+  ready: (canSend: boolean) => void,
+): ReconnectTurn {
+  const name = orderName(key);
   const browser: { readonly locks?: LockManager } = navigator;
   const locks = browser.locks;
   const released = Promise.withResolvers<void>();

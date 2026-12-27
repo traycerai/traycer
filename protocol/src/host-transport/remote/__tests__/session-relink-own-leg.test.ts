@@ -26,7 +26,13 @@ import {
 import { SERVES_EVERY_INSTALLED_MAJOR } from "../../../framework/capability-manifest";
 import { buildStreamManifest } from "../../../framework/stream-compat";
 import { loopbackTunnelOpenForSessionV10 } from "../../../host/loopback-tunnel";
-import { guardHostDispatch, withHostWithdrawal } from "../../dispatch-lifetime";
+import {
+  guardHostDispatch,
+  withHostWithdrawal,
+  onHostHandoff,
+  awaitHostHandoff,
+  hostHandoffPending,
+} from "../../dispatch-lifetime";
 import { hostRpcRegistry, hostStreamRpcRegistry } from "../../../host/registry";
 import { streamMethodIsTunnel } from "../../../host/tunnel-stream";
 import {
@@ -3064,6 +3070,66 @@ describe("RemoteSession relink on an own-leg loss", () => {
         });
       },
     );
+
+    it("retains first-write evidence across a replacement that fails before open", async () => {
+      const fixture = await readyFixture(LIVE);
+      const { relay } = fixture;
+      const { stream } = await chat(fixture, "a");
+      const handedOff = vi.fn();
+      const signal = onHostHandoff(new AbortController().signal, handedOff);
+      awaitHostHandoff(signal);
+      stream.sendClientFrame(withHostWithdrawal({ ...send }, signal), null);
+      await advanceUntil(() => relay.applicationFrames.length === 1, 5000);
+      expect(hostHandoffPending(signal)).toBe(false);
+      relay.plan = ["refuse", "ack"];
+      relay.dropLeg(1006, "net");
+      await advanceUntil(() => relay.legs.length === 3, 5000);
+      expect(relay.legs[1].closed).toBe(true);
+      await untilResumed(fixture, 1);
+      expect(hostHandoffPending(signal)).toBe(false);
+      expect(handedOff).toHaveBeenCalledTimes(1);
+      expect(relay.applicationFrames.map((frame) => frame.json)).toEqual([
+        send,
+      ]);
+    });
+
+    it("distinguishes a queued send discarded on fatal from the first write to the relay", async () => {
+      const fixture = await readyFixture(LIVE);
+      const { relay } = fixture;
+      const a = await chat(fixture, "a");
+      const b = await chat(fixture, "b");
+      const gate = deferred<void>();
+      const original = NoiseChannel.prototype.encrypt;
+      vi.spyOn(NoiseChannel.prototype, "encrypt").mockImplementationOnce(
+        async function (this: NoiseChannel, bytes) {
+          await gate.promise;
+          return original.call(this, bytes);
+        },
+      );
+      const written: number[] = [];
+      for (const { stream, id } of [a, b]) {
+        const signal = onHostHandoff(new AbortController().signal, () => {
+          written.push(id);
+        });
+        stream.sendClientFrame(withHostWithdrawal({ ...send }, signal), null);
+      }
+      await until(
+        () => vi.mocked(NoiseChannel.prototype.encrypt).mock.calls.length > 0,
+      );
+      try {
+        await relay.endStream(b.id, "fatal");
+        await settleNoise();
+        expect(written).toEqual([]);
+      } finally {
+        gate.resolve();
+      }
+      await advanceUntil(() => relay.applicationFrames.length > 0, 5000);
+      await relay.host().queue;
+      expect(written).toEqual([a.id]);
+      expect(relay.applicationFrames.map((frame) => frame.streamId)).toEqual([
+        a.id,
+      ]);
+    });
 
     it.each(["close", "retry", "fatal"] as const)(
       "retires an unanswered send on host %s without releasing a sibling's waiter",

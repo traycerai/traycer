@@ -25,7 +25,9 @@ export function ChatReconnectClock(props: {
       [...sends.values()].some(
         (send) => "deliveryUnknown" in send && send.deliveryUnknown,
       ));
-  const active = stages.streamReconnecting && !props.hideReconnecting;
+  const active =
+    (stages.streamReconnecting || stages.awaitingReconnectAccess === true) &&
+    !props.hideReconnecting;
   const [notice, setNotice] = useState<string | null>(null);
   if (!active && notice !== null) setNotice(null);
   useEffect(() => {

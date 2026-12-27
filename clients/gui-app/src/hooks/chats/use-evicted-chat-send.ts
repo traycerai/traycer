@@ -1,5 +1,12 @@
+import {
+  hostHandoffPending,
+  onHostHandoff,
+} from "@traycer/protocol/host-transport/dispatch-lifetime";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
-import { readUnsentMessage } from "@/stores/chats/unsent-message-store";
+import {
+  readUnsentMessage,
+  useUnsentMessageStore,
+} from "@/stores/chats/unsent-message-store";
 import { createReconnectOwner } from "./reconnect-send-owner";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { v4 as uuidv4 } from "uuid";
@@ -8,7 +15,10 @@ import type { ChatComposerSubmitInput } from "@/components/chat/composer/chat-co
 import { useChatHydrateMutation } from "@/hooks/chats/use-chat-hydrate-mutation";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostBinding } from "@/lib/host";
-import { reopenRefusedChat } from "@/lib/registries/chat-session-registry";
+import {
+  computerReturnPossible,
+  reopenRefusedChat,
+} from "@/lib/registries/chat-session-registry";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { holdChatOnItsHost } from "@/lib/chats/chat-continuing-on-host";
 import {
@@ -41,6 +51,8 @@ import {
   chatSendSettled,
   chatSendConfirmed,
   type ChatSessionStoreHandle,
+  type ChatSessionState,
+  type WaitingChatWrite,
   type PendingUserMessage,
 } from "@/stores/chats/chat-session-store";
 import { useSignOutConfirmStore } from "@/stores/auth/sign-out-confirm-store";
@@ -67,6 +79,7 @@ export interface ParkedEvictedSend {
   /** A reconnect must return to this session. Hydration deliberately changes sessions. */
   readonly session?: ChatSessionStoreHandle["store"];
   readonly turn?: ReconnectTurn;
+  readonly mayReturn?: (state: ChatSessionState) => boolean;
   readonly input: ChatComposerSubmitInput;
   /** The pending row the transcript draws while the message waits. */
   readonly row: PendingUserMessage;
@@ -99,8 +112,9 @@ export interface EvictedChatSend {
   readonly parkForConnection: (
     input: ChatComposerSubmitInput,
     sender: UserMessageSender,
-    session: ChatSessionStoreHandle["store"],
+    handle: ChatSessionStoreHandle,
   ) => boolean;
+  readonly defer: (send: ParkedEvictedSend, write: WaitingChatWrite) => void;
   readonly resumeLater: (send: ParkedEvictedSend) => void;
   readonly withdraw: (
     send: ParkedEvictedSend,
@@ -294,6 +308,9 @@ export function useEvictedChatSend(input: {
   const editing = useRef(new Set<ParkedEvictedSend>());
   // Taking a send may open consent before the live session accepts it.
   // Keep its row visible and exclude it from subsequent takes until settled.
+  const staged = useRef<{ send: ParkedEvictedSend; finish: () => void } | null>(
+    null,
+  );
   const takenRef = useRef(new Set<ParkedEvictedSend>());
   const releaseHoldRef = useRef<(() => void) | null>(null);
   const [parked, setParked] = useState<readonly ParkedEvictedSend[]>([]);
@@ -315,6 +332,7 @@ export function useEvictedChatSend(input: {
 
   const returnWaiting = useCallback(
     (reason: string | null) => {
+      staged.current?.finish();
       const sends = parkedRef.current;
       if (sends[0]?.session === undefined) return;
       takenRef.current.clear();
@@ -336,6 +354,7 @@ export function useEvictedChatSend(input: {
 
   const withdraw = useCallback(
     (send: ParkedEvictedSend, edit: boolean) => {
+      if (staged.current?.send === send) staged.current.finish();
       const waiting = () =>
         send.onOriginSignIn() && parkedRef.current.includes(send);
       if (!waiting() || editing.current.has(send)) return false;
@@ -441,8 +460,12 @@ export function useEvictedChatSend(input: {
       reserveReconnectTurn({ userId, epicId, chatId }, (canSend) => {
         const batch = parkedRef.current;
         if (!batch.some((send) => send.row === row)) return;
-        if (canSend) replaceParked([...batch]);
-        else
+        if (canSend) {
+          // A Web Lock grant can precede the previous window's storage event.
+          const browser: { readonly locks?: LockManager } = navigator;
+          if (browser.locks) void useUnsentMessageStore.persist.rehydrate();
+          replaceParked([...batch]);
+        } else
           returnWaiting(
             "The earlier message wasn't confirmed. Check the chat before sending again.",
           );
@@ -469,8 +492,9 @@ export function useEvictedChatSend(input: {
     (
       message: ChatComposerSubmitInput,
       sender: UserMessageSender,
-      session: ChatSessionStoreHandle["store"] | null,
+      handle: ChatSessionStoreHandle | null,
     ): boolean => {
+      const session = handle === null ? null : handle.store;
       retireEndedOrigins();
       if (auth === null || sender.type !== "user") return false;
       const origin = auth.environmentCloud();
@@ -501,11 +525,12 @@ export function useEvictedChatSend(input: {
       }
       const parkedMessage = parkedSend(accepted, sender, onOriginSignIn);
       const send: ParkedEvictedSend =
-        session === null
+        handle === null
           ? parkedMessage
           : {
               ...parkedMessage,
-              session,
+              session: handle.store,
+              mayReturn: (live) => computerReturnPossible(handle, live),
               turn: reserveTurn(sender.userId, parkedMessage.row),
             };
       holdComposerContentImageRoots(imageRootsHolder(send), message.content);
@@ -605,6 +630,7 @@ export function useEvictedChatSend(input: {
     (send: ParkedEvictedSend, accepted: boolean): void => {
       retireEndedOrigins();
       if (!send.onOriginSignIn()) return;
+      if (staged.current?.send === send) return;
       // Cleanup may have restored it before a consent promise resolved.
       if (!takenRef.current.delete(send)) return;
       if (!accepted && send.session !== undefined) {
@@ -614,29 +640,30 @@ export function useEvictedChatSend(input: {
         return;
       }
       replaceParked(parkedRef.current.filter((waiting) => waiting !== send));
-      if (send.session !== undefined && send.turn !== undefined) {
+      if (send.session && send.turn && send.mayReturn) {
         finishReconnectDraft(send.input.restore);
         lastDispatch.current = send;
         setAwaitingAck(true);
         const { turn } = send;
-        void chatSendSettled(send.session, send.row.messageId, "owner").then(
-          (result) => {
-            turn.finish(result);
-            if (lastDispatch.current !== send) return;
-            if (result === "refused" && parkedRef.current.length > 0)
-              returnWaiting(
-                "The earlier message wasn't confirmed. Check the chat before sending again.",
-              );
-            if (
-              result === "refused" &&
-              readUnsentMessage(send.row.messageId)?.reason === null
-            )
-              uncertain.current = send;
-            lastDispatch.current = null;
-            setAwaitingAck(false);
-            releaseIfIdle();
-          },
-        );
+        void chatSendSettled(
+          send.session,
+          send.row.messageId,
+          send.mayReturn,
+        ).then((result) => {
+          const unchecked =
+            result === "refused" &&
+            readUnsentMessage(send.row.messageId)?.reason === null;
+          turn.finish(unchecked ? "removed" : result);
+          if (lastDispatch.current !== send) return;
+          if (unchecked) uncertain.current = send;
+          else if (result === "refused" && parkedRef.current.length > 0)
+            returnWaiting(
+              "The earlier message wasn't confirmed. Check the chat before sending again.",
+            );
+          lastDispatch.current = null;
+          setAwaitingAck(false);
+          releaseIfIdle();
+        });
       }
       if (accepted) releaseComposerContentImageRoots(imageRootsHolder(send));
       else failSend({ epicId, chatId }, send);
@@ -649,6 +676,46 @@ export function useEvictedChatSend(input: {
       retireEndedOrigins,
       returnWaiting,
     ],
+  );
+
+  const defer = useCallback(
+    (send: ParkedEvictedSend, write: WaitingChatWrite) => {
+      const session = send.session;
+      const { signal } = write.controller;
+      if (!session || !takenRef.current.has(send)) {
+        write.controller.abort();
+        write.restore?.();
+        return;
+      }
+      const finish = () => {
+        if (staged.current?.finish !== finish) return;
+        staged.current = null;
+        unsubscribe();
+        if (hostHandoffPending(signal)) {
+          write.controller.abort();
+          write.restore?.();
+          resumeLater(send);
+        } else {
+          write.commit();
+          settle(send, true);
+        }
+      };
+      // The writer cannot run store subscribers from inside a socket write.
+      // Loss or withdrawal in the meantime reads the same irreversible handoff.
+      const check = () => {
+        const live = session.getState();
+        if (
+          live.connectionStatus !== "open" ||
+          live.pendingResume !== undefined
+        )
+          finish();
+      };
+      const unsubscribe = session.subscribe(check);
+      staged.current = { send, finish };
+      onHostHandoff(signal, () => queueMicrotask(finish));
+      check();
+    },
+    [resumeLater, settle],
   );
 
   const returnForFiles = useCallback(
@@ -690,6 +757,7 @@ export function useEvictedChatSend(input: {
   // hold ends with the tile.
   useEffect(() => {
     const close = () => {
+      staged.current?.finish();
       const lost = uncertain.current;
       const dispatched =
         lastDispatch.current ??
@@ -741,6 +809,7 @@ export function useEvictedChatSend(input: {
       parked,
       ready,
       park,
+      defer,
       resumeLater,
       returnWaiting,
       withdraw,
@@ -760,6 +829,7 @@ export function useEvictedChatSend(input: {
       parked,
       ready,
       park,
+      defer,
       resumeLater,
       returnWaiting,
       withdraw,

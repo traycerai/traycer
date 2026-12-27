@@ -1,3 +1,4 @@
+import { noteHostHandoff } from "../dispatch-lifetime";
 import { encodeMuxMessageBody } from "../chunking";
 import { decodeMuxFrame, encodeMuxFrame, MuxFrameType } from "../mux";
 import type { ResumeLedger } from "../resume-ledger";
@@ -6,6 +7,7 @@ interface Attempt {
   readonly signal: AbortSignal;
   first: number | null;
   replaced: boolean;
+  handedOff: boolean;
 }
 
 /**
@@ -21,7 +23,12 @@ export class WithdrawableStreamWrites {
     ledger: ResumeLedger,
     nextSeq: () => number,
   ): () => number {
-    const attempt: Attempt = { signal, first: null, replaced: false };
+    const attempt: Attempt = {
+      signal,
+      first: null,
+      replaced: false,
+      handedOff: false,
+    };
     return () => {
       // The serialized scheduler draws seq at pull, immediately before the
       // writer appends this frame. A masked send dropped before pull has no slot.
@@ -37,6 +44,20 @@ export class WithdrawableStreamWrites {
       if (ledger.retains(index)) break;
       this.slots.delete(index);
     }
+  }
+
+  /** A replay of a counted write never takes the same attempt twice. */
+  handedOff(index: number): void {
+    const attempt = this.slots.get(index);
+    if (
+      !attempt ||
+      attempt.first !== index ||
+      attempt.replaced ||
+      attempt.handedOff
+    )
+      return;
+    attempt.handedOff = true;
+    noteHostHandoff(attempt.signal);
   }
 
   /** Called after sealing, immediately before committing to a socket write. */

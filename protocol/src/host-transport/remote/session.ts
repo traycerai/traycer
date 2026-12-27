@@ -3387,8 +3387,7 @@ export class RemoteSession<
       // Fixed-per-stream class (per-stream FIFO invariant); a large binary is
       // still chunked at 64 KiB but stays this stream's class (the chunk
       // source overrides >1 MiB bodies to BULK).
-      const signal =
-        this.dial.kind === "relay" ? hostWithdrawal(envelope) : undefined;
+      const signal = hostWithdrawal(envelope);
       if (signal?.aborted) return;
       const message: OutboundMessage = {
         type: MuxFrameType.STREAM_FRAME,
@@ -3399,7 +3398,7 @@ export class RemoteSession<
         json: { ...envelope },
         binary: binaryPayload,
       };
-      if (signal && connection.resumeNegotiated) {
+      if (signal && this.dial.kind === "relay" && connection.resumeNegotiated) {
         this.enqueueMessageWithSeq(
           connection,
           message,
@@ -3407,6 +3406,16 @@ export class RemoteSession<
             this.nextSeq(streamId),
           ),
         );
+      } else if (signal) {
+        // Without a replaceable ledger slot the first pull is irreversible.
+        let first = true;
+        this.enqueueMessageWithSeq(connection, message, () => {
+          if (first) {
+            first = false;
+            noteHostHandoff(signal);
+          }
+          return this.nextSeq(streamId);
+        });
       } else {
         this.enqueueMessage(connection, message);
       }
@@ -9465,6 +9474,8 @@ export class RemoteSession<
       }
       this.inboundTransfers.noteSubscribeSent(subscribeStreamId, Date.now());
     }
+    if (index !== null && muxFrame[1] === MuxFrameType.STREAM_FRAME)
+      connection.withdrawable.handedOff(index);
     // Charged whatever `sendData` answers: the bytes may have left.
     reportSent(
       this.dial.kind === "local" ? sealed.byteLength : muxFrame.byteLength,

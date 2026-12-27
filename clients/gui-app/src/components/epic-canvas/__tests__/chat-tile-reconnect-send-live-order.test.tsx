@@ -63,7 +63,9 @@ describe("same-tile send ordering while the first result is unconfirmed", () => 
         key: "Enter",
       });
       await waitFor(() => {
-        expect(screen.getByText("Sends when reconnected")).toBeDefined();
+        expect(
+          screen.getByText("Sends after the message above."),
+        ).toBeDefined();
         expect(screen.getByTestId("composer-editor").textContent).not.toContain(
           SECOND_TEXT,
         );
@@ -95,7 +97,7 @@ describe("same-tile send ordering while the first result is unconfirmed", () => 
             SECOND_TEXT,
           ),
         );
-        expect(screen.queryByText("Sends when reconnected")).toBeNull();
+        expect(screen.queryByText("Sends after the message above.")).toBeNull();
         expect(sendFramesOf(stream)).toHaveLength(1);
         return;
       }

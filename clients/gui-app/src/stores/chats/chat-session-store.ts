@@ -1,3 +1,4 @@
+import { holdLiveSend } from "@/hooks/chats/reconnect-send-order";
 import { retireDrawnRows, releaseHiddenScreens } from "./drawn-screen";
 import { replaceEqualDeep } from "@tanstack/react-query";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
@@ -49,6 +50,7 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
 import { WaitingTriggers } from "./waiting-triggers";
 import { SavedSecrets } from "./saved-secrets";
 import {
+  hostHandoffPending,
   guardHostDispatch,
   withHostWithdrawal,
 } from "@traycer/protocol/host-transport/dispatch-lifetime";
@@ -823,6 +825,7 @@ type ChatWindowedSnapshotFrame = Parameters<
 >[0];
 
 interface SnapshotProof {
+  readonly resume: ChatSessionState["pendingResume"];
   readonly chat: Pick<OpenChat, "id" | "hostId" | "userId">;
   readonly access: ChatAccess;
   readonly connectionEpoch: number;
@@ -1114,7 +1117,17 @@ function deferredWindowedSnapshotAuxOf(
 }
 type ChatSessionSetState = StoreApi<ChatSessionState>["setState"];
 type ChatSessionGetState = StoreApi<ChatSessionState>["getState"];
+export interface WaitingChatWrite {
+  readonly controller: AbortController;
+  readonly commit: () => void;
+  readonly restore: (() => void) | undefined;
+}
+
 type SendActionInput = {
+  readonly deferWrite?: (
+    controller: AbortController,
+    commit: () => void,
+  ) => void;
   readonly set: ChatSessionSetState;
   readonly get: ChatSessionGetState;
   readonly frame: ChatOwnerActionFrame;
@@ -1911,6 +1924,8 @@ export interface RestoringWithdrawnOrigin {
 }
 
 export interface ChatSessionState {
+  /** A continued stream retains its epoch. Only parked sends need a new baseline. */
+  readonly pendingResume?: (() => void) | undefined;
   readonly sendWouldQueue?: boolean;
   readonly pendingTurn?: PendingTurn | null;
   readonly turnObservedAt?: number;
@@ -4919,28 +4934,47 @@ export function chatSendConfirmed(
 export function chatSendSettled(
   store: ChatSessionStoreHandle["store"],
   messageId: string,
-  waitFor: "owner" | "retry" | "custody",
+  waitFor: "retry" | "custody" | ((state: ChatSessionState) => boolean),
 ): Promise<"accepted" | "refused"> {
   return new Promise((resolve) => {
-    function check(state: ChatSessionState): void {
+    // A recoverable close keeps the turn ahead of its successors. Starting
+    // the replacement spends its baseline before clearing the old close.
+    const finalClose = (
+      state: ChatSessionState,
+      previous: ChatSessionState | null,
+    ) => {
+      if (state.connectionStatus !== "closed" || waitFor === "custody")
+        return false;
+      if (waitFor === "retry") return true;
       if (
-        !liveChatSessionStores.has(store) ||
-        (waitFor !== "custody" && state.connectionStatus === "closed")
-      ) {
+        previous?.connectionStatus === "closed" &&
+        previous.fatalClose === state.fatalClose
+      )
+        return false;
+      return !waitFor(state);
+    };
+    function check(
+      state: ChatSessionState,
+      previous: ChatSessionState | null,
+    ): void {
+      if (!liveChatSessionStores.has(store) || finalClose(state, previous)) {
         unsubscribe();
         resolve("refused");
         return;
       }
+      const pending = Object.values(state.pendingActions).find(
+        (action) => action.action === "send" && action.messageId === messageId,
+      );
+      // The transcript can confirm the send before its action ack.
+      if (pending?.messageConfirmedByHost) {
+        unsubscribe();
+        resolve("accepted");
+        return;
+      }
       if (
-        Object.values(state.pendingActions).some(
-          (action) =>
-            action.action === "send" &&
-            action.messageId === messageId &&
-            // A retry can be offered again at its deadline. Only a real
-            // settlement releases the owner's next waiting message.
-            (waitFor !== "retry" ||
-              !state.unconfirmedSendActionIds.has(action.clientActionId)),
-        ) ||
+        (pending &&
+          (waitFor !== "retry" ||
+            !state.unconfirmedSendActionIds.has(pending.clientActionId))) ||
         Object.values(state.hashOnlyRecoveries).some(
           (entry) => entry.messageId === messageId,
         )
@@ -4951,7 +4985,7 @@ export function chatSendSettled(
       resolve(accepted ? "accepted" : "refused");
     }
     const unsubscribe = store.subscribe(check);
-    check(store.getState());
+    check(store.getState(), null);
   });
 }
 
@@ -5659,7 +5693,10 @@ function buildChatSessionStore(
     extra: Partial<ChatSessionState> | null,
     state: ChatSessionState,
   ) => {
-    if (!returningComputer) return { mayReplay: true, status: {} };
+    // A snapshot received before a resume can finish hydrating afterwards.
+    const status =
+      proof?.resume === state.pendingResume ? { pendingResume: undefined } : {};
+    if (!returningComputer) return { mayReplay: true, status };
     const fresh = proof?.connectionEpoch === connectionEpoch;
     const releaseOpen = fresh && heldOpenEpoch === connectionEpoch;
     const mayReplay =
@@ -5672,7 +5709,9 @@ function buildChatSessionStore(
     if (mayReplay) returningComputer = false;
     return {
       mayReplay,
-      status: releaseOpen ? { connectionStatus: "open" as const } : {},
+      status: releaseOpen
+        ? { ...status, connectionStatus: "open" as const }
+        : status,
     };
   };
   const poolSessionId = options.poolRead === undefined ? null : uuidv4();
@@ -6174,30 +6213,66 @@ function buildChatSessionStore(
             worktreeWriteLifetime,
           };
     const pending = stampPendingAction(input, worktreeWriteLifetime);
-    input.set((state) => ({
-      unconfirmedSendActionIds: withoutUnconfirmedSend(
-        state.unconfirmedSendActionIds,
-        pending.clientActionId,
-      ),
-      pendingActions: {
-        ...state.pendingActions,
-        [pending.clientActionId]: pending,
-      },
-      // Dedupe by `messageId` so a real send for an already-seeded optimistic
-      // message replaces the seed in place instead of rendering it twice.
-      pendingUserMessages:
-        nextPendingUser === null
-          ? state.pendingUserMessages
-          : [
-              ...state.pendingUserMessages.filter(
-                (message) => message.messageId !== nextPendingUser.messageId,
-              ),
-              nextPendingUser,
-            ],
-    }));
-    if (input.frame.kind === "send" && nextPendingUser !== null) {
-      sendTimings.mark(input.frame.messageId, "optimistic_pending_published");
+    const publishPending = () => {
+      input.set((state) => ({
+        unconfirmedSendActionIds: withoutUnconfirmedSend(
+          state.unconfirmedSendActionIds,
+          pending.clientActionId,
+        ),
+        pendingActions: {
+          ...state.pendingActions,
+          [pending.clientActionId]: pending,
+        },
+        // Dedupe by `messageId` so a real send for an already-seeded optimistic
+        // message replaces the seed in place instead of rendering it twice.
+        pendingUserMessages:
+          nextPendingUser === null
+            ? state.pendingUserMessages
+            : [
+                ...state.pendingUserMessages.filter(
+                  (message) => message.messageId !== nextPendingUser.messageId,
+                ),
+                nextPendingUser,
+              ],
+      }));
+      if (input.frame.kind === "send" && nextPendingUser !== null) {
+        sendTimings.mark(input.frame.messageId, "optimistic_pending_published");
+      }
+    };
+    const dispatched = () => {
+      if (input.frame.kind === "send") {
+        sendTimings.mark(input.frame.messageId, "dispatched");
+        armUnconfirmedSendDeadline(
+          { get: input.get, set: input.set },
+          input.frame.clientActionId,
+          pending.submittedAt,
+        );
+      }
+    };
+    if (input.deferWrite && pending.withdrawal) {
+      // The waiting row owns the draft until the first irreversible write.
+      // Keep a frame discarded by a closing stream out of snapshot reconciliation.
+      const controller = pending.withdrawal;
+      if (!submissionIsCurrent()) return null;
+      client.sendAction(
+        withHostWithdrawal(
+          guardHostDispatch(
+            { ...input.frame },
+            () => !controller.signal.aborted && submissionIsCurrent(),
+          ),
+          controller.signal,
+        ),
+      );
+      const commit = () => {
+        publishPending();
+        dispatched();
+      };
+      if (hostHandoffPending(controller.signal))
+        input.deferWrite(controller, commit);
+      else commit();
+      return pending.clientActionId;
     }
+    publishPending();
     if (!submissionIsCurrent()) {
       input.set((state) => ({
         pendingActions: withoutPendingAction(
@@ -6211,14 +6286,7 @@ function buildChatSessionStore(
       return null;
     }
     client.sendAction(guardedActionFrame(input, pending));
-    if (input.frame.kind === "send") {
-      sendTimings.mark(input.frame.messageId, "dispatched");
-      armUnconfirmedSendDeadline(
-        { get: input.get, set: input.set },
-        input.frame.clientActionId,
-        pending.submittedAt,
-      );
-    }
+    dispatched();
     return input.pending.clientActionId;
   };
 
@@ -7977,6 +8045,7 @@ function buildChatSessionStore(
     };
 
     interface MessageDispatch extends SendChatSessionMessageInput {
+      readonly restoreStaging?: () => void;
       readonly clientActionId: string;
       readonly messageId: string;
       readonly accountContext: AccountContext;
@@ -8029,11 +8098,55 @@ function buildChatSessionStore(
           ]),
         });
       }
+      const publishQueue = () => {
+        const optimisticQueuedItem = optimisticQueuedItemForSend({
+          placement,
+          clientActionId,
+          messageId,
+          content: input.content,
+          sender: input.sender,
+          settings: input.settings,
+          browserAnnotations,
+          deliveryPolicy: frame.deliveryPolicy,
+          accountContext: frame.accountContext,
+          sentFromHostId: frame.sentFromHostId,
+          sentAt,
+        });
+        if (optimisticQueuedItem !== null) {
+          set((state) => ({
+            queue: appendOptimisticQueuedItem(
+              state.queue,
+              optimisticQueuedItem,
+            ),
+          }));
+          commitWholeSetSliceBudget();
+          sendTimings.mark(messageId, "optimistic_queue_published");
+        } else if (!rendersAsPendingUserMessage) {
+          sendTimings.mark(messageId, "optimistic_not_published");
+        }
+      };
+      const dispatch = { deferred: false };
+      const parked = input.parkedIdentity;
       const sentClientActionId = sendAction({
         set,
         get,
         frame,
         desktopAttempt: input.desktopAttempt,
+        ...(parked
+          ? {
+              deferWrite: (controller: AbortController, commit: () => void) => {
+                dispatch.deferred = true;
+                parked.defer({
+                  controller,
+                  commit: () => {
+                    commit();
+                    publishQueue();
+                  },
+                  restore: input.restoreStaging,
+                });
+              },
+            }
+          : {}),
         ...(input.resent || input.parkedIdentity !== undefined
           ? { requiresConnectionGrant: true }
           : {}),
@@ -8099,28 +8212,7 @@ function buildChatSessionStore(
           : null,
       });
       if (sentClientActionId === null) return null;
-      const optimisticQueuedItem = optimisticQueuedItemForSend({
-        placement,
-        clientActionId,
-        messageId,
-        content: input.content,
-        sender: input.sender,
-        settings: input.settings,
-        browserAnnotations,
-        deliveryPolicy: frame.deliveryPolicy,
-        accountContext: frame.accountContext,
-        sentFromHostId: frame.sentFromHostId,
-        sentAt,
-      });
-      if (optimisticQueuedItem !== null) {
-        set((state) => ({
-          queue: appendOptimisticQueuedItem(state.queue, optimisticQueuedItem),
-        }));
-        commitWholeSetSliceBudget();
-        sendTimings.mark(messageId, "optimistic_queue_published");
-      } else if (!rendersAsPendingUserMessage) {
-        sendTimings.mark(messageId, "optimistic_not_published");
-      }
+      if (!dispatch.deferred) publishQueue();
       return { clientActionId: sentClientActionId, messageId };
     };
 
@@ -14781,6 +14873,7 @@ function buildChatSessionStore(
         chat: snapshot.chat,
         access: snapshot.access,
         connectionEpoch,
+        resume: get().pendingResume,
       };
     }
 
@@ -14793,7 +14886,12 @@ function buildChatSessionStore(
       }
       noteQueueEditContent(frame.snapshot.chat.messages, frame.snapshot.queue);
       const { chat, access } = frame.snapshot;
-      const proof = { chat, access, connectionEpoch };
+      const proof = {
+        chat,
+        access,
+        connectionEpoch,
+        resume: get().pendingResume,
+      };
       if (!windowedLine) {
         // The legacy line's `messages` IS the transcript, so the scan is the
         // whole-transcript answer here and needs no host help.
@@ -18652,6 +18750,19 @@ function buildChatSessionStore(
           bumpConnectionEpoch();
         }
         const visibleStatus = computerConnectionStatus(status, get());
+        let requested = false;
+        const requestResumeSnapshot = () => {
+          if (
+            requested ||
+            disposed ||
+            get().pendingResume !== requestResumeSnapshot
+          )
+            return;
+          requested = true;
+          if (windowedLine)
+            requestResnapshotOnceForEpoch(get().transcriptWindow.epoch);
+          else get().retryKeepingTranscript();
+        };
         const resetHistoryRetry =
           status === "open" ? null : { retryingHistoryFromRevision: null };
         set((state) => {
@@ -18757,8 +18868,14 @@ function buildChatSessionStore(
               performance.now(),
             );
           };
+          const retainedResume =
+            status === "open" ? state.pendingResume : undefined;
           return {
             connectionStatus: visibleStatus,
+            pendingResume:
+              continuity === "continued"
+                ? requestResumeSnapshot
+                : retainedResume,
             ...resetHistoryRetry,
             ...(lostConnection
               ? sessionWithoutOpening(state, options.chatId)
@@ -19313,6 +19430,7 @@ function buildChatSessionStore(
       preSnapshotRetries: null,
       preSnapshotReloadStartedAt: null,
       transcriptBaselineEpoch: NO_TRANSCRIPT_BASELINE,
+      pendingResume: undefined,
       // The live counter, not a literal `0`, because this field IS that
       // counter's mirror and the two must not be able to disagree. They are
       // equal here today - the one construction-time bump path is deferred at
@@ -19663,6 +19781,7 @@ function buildChatSessionStore(
         const putBackStaging = staging.consume(clientActionId);
         const sent = dispatchMessage({
           ...input,
+          restoreStaging: putBackStaging,
           clientActionId,
           messageId,
           accountContext: useAccountContextStore.getState().accountContext,
@@ -19674,6 +19793,23 @@ function buildChatSessionStore(
           // This send never reached the wire, so the slot goes back.
           putBackStaging();
           return null;
+        }
+        if (
+          input.parkedIdentity === undefined &&
+          input.restore !== null &&
+          !input.spoken &&
+          options.userId !== null
+        ) {
+          holdLiveSend(
+            {
+              userId: options.userId,
+              epicId: options.epicId,
+              chatId: options.chatId,
+            },
+            async () => {
+              await chatSendSettled(store, messageId, "custody");
+            },
+          );
         }
         // Consume the staged worktree once it's on the wire so a later send
         // doesn't re-create it (the frame carries it across transport retries).
@@ -23446,7 +23582,9 @@ export function disposingForIdentityTeardown(run: () => void): void {
 export interface SendChatSessionMessageInput {
   readonly submittedAt?: number | undefined;
   /** A waiting row already has an identity, before its first wire dispatch. */
-  readonly parkedIdentity?: SentChatMessageAction;
+  readonly parkedIdentity?: SentChatMessageAction & {
+    readonly defer: (write: WaitingChatWrite) => void;
+  };
   readonly desktopAttempt?: DesktopDraftAttempt | undefined;
   readonly content: SendableContent;
   readonly sender: UserMessageSender;

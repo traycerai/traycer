@@ -26,6 +26,8 @@ export interface QueuedMessageStages {
    * reachability: a host can be reachable while this chat's stream is down.
    */
   readonly streamReconnecting: boolean;
+  /** Keep the notice visible without telling file uploads the socket is down. */
+  readonly awaitingReconnectAccess?: boolean;
   readonly sendingPausedForAccess: boolean;
   /**
    * This chat's stream status, or `null` where no session backs the surface.

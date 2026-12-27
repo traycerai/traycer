@@ -29,9 +29,22 @@ export function onHostHandoff<T extends object>(
   return item;
 }
 
+const awaitingHandoff = new WeakSet<object>();
+
+/** Opt in only on transports that report when the write becomes irreversible. */
+export function awaitHostHandoff(signal: AbortSignal): void {
+  awaitingHandoff.add(signal);
+}
+
+export function hostHandoffPending(signal: AbortSignal): boolean {
+  return awaitingHandoff.has(signal);
+}
+
 /** A transport has taken the request dispatched under `item`. */
 export function noteHostHandoff(item: object | null): void {
-  if (item !== null) handoffListeners.get(item)?.();
+  if (item === null) return;
+  awaitingHandoff.delete(item);
+  handoffListeners.get(item)?.();
 }
 
 /** `item` stands in for `from`: `from`'s dispatch check and handoffs apply. */

@@ -27,6 +27,7 @@ import {
 import type { ChatSkeletonResume } from "@traycer/protocol/persistence/chat-transcript/skeleton-resume";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
+  awaitHostHandoff,
   guardHostDispatch,
   hostWithdrawal,
   withHostWithdrawal,
@@ -648,6 +649,8 @@ export class ChatStreamClient {
    * exactly what a pre-`1.7` peer receives.
    */
   sendAction(frame: ChatSubscribeClientFrame): void {
+    const withdrawal = hostWithdrawal(frame);
+    if (withdrawal !== undefined) awaitHostHandoff(withdrawal);
     if (this.closed || !hostDispatchIsCurrent(frame)) return;
     let projected: ProjectedChatSubscribeClientFrame;
     try {
@@ -663,7 +666,7 @@ export class ChatStreamClient {
         ? projected
         : withHostWithdrawal(
             guardHostDispatch(projected, () => hostDispatchIsCurrent(frame)),
-            hostWithdrawal(frame),
+            withdrawal,
           ),
       null,
     );

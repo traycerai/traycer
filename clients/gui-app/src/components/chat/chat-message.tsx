@@ -379,7 +379,12 @@ function rowStatusLabel(
 ): { status: string | null; belowBubble: boolean } {
   if (unsent) {
     if ("waiting" in unsent)
-      return { status: "Sends when reconnected", belowBubble: true };
+      return {
+        status: unsent.afterEarlier
+          ? "Sends after the message above."
+          : "Sends when reconnected",
+        belowBubble: true,
+      };
     if (unsent.deliveryUnknown)
       return {
         status: "Couldn't check whether this was sent.",

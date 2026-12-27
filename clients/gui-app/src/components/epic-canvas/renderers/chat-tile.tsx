@@ -591,6 +591,7 @@ import {
 } from "@/hooks/chats/use-unsent-messages";
 import {
   unsentFolders,
+  useUnsentMessageStore,
   type UnsentMessage,
 } from "@/stores/chats/unsent-message-store";
 import { useEvictedSendAckRefusals } from "@/hooks/chats/use-evicted-send-ack-refusals";
@@ -3152,6 +3153,7 @@ function waitingForTurnDecision(state: ChatSessionState): boolean {
 
 function reconnectRelease(input: {
   readonly first: ParkedEvictedSend;
+  readonly waitingForEarlier: boolean;
   readonly session: ChatSessionStoreHandle["store"];
   readonly permitted: boolean;
   readonly live: ChatSessionState;
@@ -3162,7 +3164,11 @@ function reconnectRelease(input: {
   if (!input.permitted || evictedSendAccessDisposition(live) === "refuse")
     return CHAT_ACCESS_LOST;
   if (waitingForTurnDecision(live)) return "wait";
-  return "release";
+  if (live.pendingResume) {
+    live.pendingResume();
+    return "wait";
+  }
+  return input.waitingForEarlier ? "wait" : "release";
 }
 
 function evictedSendAccessDisposition(
@@ -6358,6 +6364,7 @@ function useChatTileSessionViewModel(
       connectionStatus: s.connectionStatus,
       connectionEpoch: s.connectionEpoch,
       awaitingComputerAccess: s.isAwaitingComputerAccess(),
+      pendingResume: s.pendingResume,
       fatalClose: s.fatalClose,
       snapshotLoaded: s.snapshotLoaded,
       // Written only while `snapshotLoaded` is false and cleared by the
@@ -7868,7 +7875,13 @@ function useChatTileSessionViewModel(
         submittedAt: parked === null ? input.submittedAt : undefined,
         ...(parked?.session === undefined
           ? {}
-          : { parkedIdentity: parked.row }),
+          : {
+              parkedIdentity: {
+                clientActionId: parked.row.clientActionId,
+                messageId: parked.row.messageId,
+                defer: (write) => props.evictedSend?.defer(parked, write),
+              },
+            }),
         content,
         sender,
         settings: input.settings,
@@ -8191,6 +8204,7 @@ function useChatTileSessionViewModel(
               props.evictedSend?.holds(parked) === true &&
               (parked.session === undefined ||
                 (parked.session === handle.store &&
+                  handle.store.getState().pendingResume === undefined &&
                   !reconnectChatClosed(handle.store.getState()) &&
                   !waitingForTurnDecision(handle.store.getState()) &&
                   !personWriteBlockedNow()));
@@ -8313,6 +8327,37 @@ function useChatTileSessionViewModel(
   const stopDisabled =
     turnStopBusy || !canAct || connectionAccessVerdict.kind === "pending";
 
+  // A retry hides its saved offer while pending. The offer still holds its
+  // place until the host accepts the retry or the person withdraws it.
+  const earlierSaved = useUnsentMessageStore(
+    (saved) =>
+      reconnectingQueue &&
+      Object.values(saved.messages).some(
+        (message) =>
+          message.userId === handle.userId &&
+          message.epicId === currentEpicId &&
+          message.chatId === node.id &&
+          !message.spoken &&
+          message.reason === null &&
+          !parkedEvictedSends?.some(
+            ({ row }) => row.messageId === message.messageId,
+          ),
+      ),
+  );
+  const earlierPending =
+    reconnectingQueue &&
+    Object.values(state.pendingActions).some(
+      (action) =>
+        action.action === "send" &&
+        !action.spoken &&
+        action.restore !== null &&
+        !action.messageConfirmedByHost,
+    );
+  const waitingForEarlier = earlierPending || earlierSaved;
+  const showOrder =
+    state.connectionStatus === "open" &&
+    connectionAccessVerdict.kind === "allowed" &&
+    !state.pendingResume;
   const unsentSends = useMemo(() => {
     const waiting = evictedSend !== null && reconnectingQueue;
     if (!waiting) return undelivered;
@@ -8330,6 +8375,11 @@ function useChatTileSessionViewModel(
       };
       rows.set(send.row.messageId, {
         waiting: true,
+        afterEarlier:
+          showOrder &&
+          (waitingForEarlier ||
+            send !== firstWaiting ||
+            evictedSend.awaitingAck),
         edit: () => withdraw(true),
         remove: () => {
           void withdraw(false);
@@ -8340,6 +8390,9 @@ function useChatTileSessionViewModel(
   }, [
     dropArmedEvictedSend,
     evictedSend,
+    showOrder,
+    waitingForEarlier,
+    firstWaiting,
     isQueueEditOpen,
     reconnectingQueue,
     undelivered,
@@ -8373,7 +8426,7 @@ function useChatTileSessionViewModel(
         return evictedSend.parkForConnection(
           { ...input, deliveryPolicy: "after_turn" },
           { type: "user", userId },
-          handle.store,
+          handle,
         );
       }
       if (evictedSend?.parks === true) {
@@ -8387,7 +8440,7 @@ function useChatTileSessionViewModel(
     [
       canHoldHere,
       evictedSend,
-      handle.store,
+      handle,
       personWriteBlockedNow,
       reconnectingQueue,
       submitLiveMessage,
@@ -8570,6 +8623,7 @@ function useChatTileSessionViewModel(
         session: handle.store,
         permitted: canHoldHere,
         live,
+        waitingForEarlier,
       });
       if (decision === "wait") return;
       if (decision !== "release") {
@@ -8627,6 +8681,7 @@ function useChatTileSessionViewModel(
     evictedSend,
     canHoldHere,
     firstWaiting,
+    waitingForEarlier,
     dropArmedEvictedSend,
     state.activeTurn,
     state.pendingApprovals,
@@ -8647,6 +8702,7 @@ function useChatTileSessionViewModel(
     handle.store,
     sessionLoaded,
     state.connectionStatus,
+    state.pendingResume,
   ]);
   useEvictedSendAckRefusals(handle, evictedSend?.refuse ?? null);
   const startSideChatFromComposer = useStartSideChatFromComposer({
@@ -9361,6 +9417,12 @@ function useChatTileSessionViewModel(
       unconfirmedSendActionIds: unconfirmedIds,
       onCheckDelivery: chatActions.checkSendDelivery,
       sendingPausedForAccess,
+      awaitingReconnectAccess:
+        !isCopy &&
+        state.snapshotLoaded &&
+        state.connectionStatus === "open" &&
+        (connectionAccessVerdict.kind === "pending" ||
+          (reconnectingQueue && state.pendingResume !== undefined)),
       // A published copy's stream is not down, it never existed: the copy is
       // frozen `closed`, and nothing will ever reconnect it.
       streamReconnecting:
@@ -9374,6 +9436,9 @@ function useChatTileSessionViewModel(
     [
       isCopy,
       chatActions.checkSendDelivery,
+      connectionAccessVerdict.kind,
+      reconnectingQueue,
+      state.pendingResume,
       state.connectionStatus,
       state.fatalClose,
       mayReturn,
