@@ -39,6 +39,7 @@ import {
   selectionBar,
   turnable,
   unmountSkillsPage,
+  type ListedSkill,
 } from "./skill-store-test-support";
 
 afterEach(unmountSkillsPage);
@@ -342,4 +343,91 @@ describe("several at once, where one answer is lost", () => {
 
     await saysOfSeveral(MAY_BE_MADE);
   });
+});
+
+describe("several deletions from the bar, where an answer is lost", () => {
+  it.each<{
+    readonly whose: string;
+    readonly role: "admin" | "editor";
+    readonly modes: Readonly<Record<string, ListedSkill["mode"]>>;
+    /** The skills whose answer is lost; the others are confirmed. */
+    readonly lost: readonly string[];
+    readonly confirm: "Delete" | "Ask to delete";
+    readonly notice: string;
+  }>([
+    {
+      whose: "a member's two that an admin is asked for",
+      role: "editor",
+      modes: { alpha: "supervised", beta: "supervised" },
+      lost: ["beta"],
+      confirm: "Ask to delete",
+      notice:
+        "Asked an admin to delete 1 skill. The other request may have been sent.",
+    },
+    {
+      whose: "a member's three that an admin is asked for, two of them lost",
+      role: "editor",
+      modes: { alpha: "supervised", beta: "supervised", gamma: "supervised" },
+      lost: ["beta", "gamma"],
+      confirm: "Ask to delete",
+      notice:
+        "Asked an admin to delete 1 skill. The other 2 requests may have been sent.",
+    },
+    {
+      whose: "a member's one that goes at once and one that is asked for",
+      role: "editor",
+      modes: { alpha: "self_evolving", beta: "supervised" },
+      lost: ["beta"],
+      confirm: "Delete",
+      notice: "Deleted 1 skill. The other change may have been made.",
+    },
+    {
+      whose: "an admin's two",
+      role: "admin",
+      modes: { alpha: "supervised", beta: "supervised" },
+      lost: ["beta"],
+      confirm: "Delete",
+      notice: "Deleted 1 skill. 1 may have been deleted.",
+    },
+  ])(
+    "says what the others may have become, of $whose",
+    async ({ role, modes, lost, confirm, notice }) => {
+      const reviewer = role === "admin";
+      const names = Object.keys(modes);
+      const shell = new SkillStoreShell();
+      shell.reviewer = reviewer;
+      shell.skills = names.map((skillId) =>
+        listedSkill({ skillId, reviewer, mode: modes[skillId] }),
+      );
+      shell.onWrite = (operation) => {
+        const skillId = String(operation.skillId);
+        if (lost.includes(skillId)) shell.losing.add("write");
+        else shell.losing.delete("write");
+        return answered({
+          outcome:
+            reviewer || modes[skillId] === "self_evolving" ? "live" : "waiting",
+          skillId,
+          version: `${skillId}-gone`,
+        });
+      };
+      mountSkillsPage(shell, "team", role);
+      const user = userEvent.setup();
+      for (const name of names)
+        await user.click(
+          await screen.findByRole("checkbox", { name: `Select ${name}` }),
+        );
+      await user.click(
+        within(selectionBar()).getByRole("button", { name: "Delete" }),
+      );
+
+      await user.click(
+        within(await screen.findByRole("dialog")).getByRole("button", {
+          name: confirm,
+        }),
+      );
+
+      expect(await findNotice(notice)).toBeTruthy();
+      expect(shell.writes()).toHaveLength(names.length);
+    },
+  );
 });
