@@ -235,6 +235,14 @@ export function withReadFailed(
   );
 }
 
+export function withReadCancelled(
+  stretch: HeldStretch,
+  read: StretchRead,
+): HeldStretch {
+  if (!isInFlight(stretch, read)) return stretch;
+  return withWaitingSettled(withoutRead(stretch, read.purpose));
+}
+
 export function withRetry(stretch: HeldStretch): HeldStretch {
   const { failed } = stretch[inner];
   if (stretch.restart || !Object.values(failed).includes(true)) return stretch;
@@ -456,6 +464,9 @@ function isShort(
   const edge = stretch[side];
   if (edge.kind === "end") return false;
   if (edge.from === null) return true;
+  if (side === "older" && view.position === null && stretch.rows.length === 0) {
+    return true;
+  }
   if (side === "older" && stretch[inner].placeUnread) return true;
   const need = side === "older" ? view.behind : view.ahead;
   return heldAround(stretch, view.position)[side] < need + spare;

@@ -15,6 +15,7 @@ import {
   withDeletedBelow,
   withLiveRows,
   withPage,
+  withReadCancelled,
   withReadFailed,
   withReadStarted,
   withRetry,
@@ -57,6 +58,8 @@ interface StretchReaderNeeds {
   /** Messages to hold before and after a position, whose own may be missing. */
   readonly behind: number;
   readonly ahead: number;
+  /** Demand at the live end. Zero opens one page and follows arrivals. */
+  readonly liveBehind: number;
   readonly isKnownChat: (chatId: string) => boolean;
 }
 
@@ -126,7 +129,7 @@ export class HeldStretchReader {
   /** Makes the stretch of the asked position the one that `stretch` gives. */
   settle(): void {
     if (this.coming === null) return;
-    this.drop(this.held);
+    this.cancelReads(this.held);
     this.held = this.coming;
     this.coming = null;
   }
@@ -138,26 +141,33 @@ export class HeldStretchReader {
         this.reaches(candidate, position),
     );
     if (holding === undefined) {
-      if (this.coming !== null) this.drop(this.coming);
+      if (this.coming !== null) this.cancelReads(this.coming);
+      // The old picture stays during a seek. Its outstanding reads give way
+      // so each direction has at most one request, for the new position.
+      this.cancelReads(this.held);
       this.coming = holdingFor(position, toward);
     } else {
       holding.position = position;
       holding.toward = toward;
       if (holding === this.held && this.coming !== null) {
-        this.drop(this.coming);
+        this.cancelReads(this.coming);
         this.coming = null;
       }
     }
     this.readOn();
   }
 
-  beginTurn(turn: StretchReaderTurn): void {
+  beginTurn(turn: StretchReaderTurn): () => void {
+    this.endTurn();
     this.turn = turn;
     this.failed = false;
     for (const holding of this.holdings()) {
       holding.stretch = withRetry(holding.stretch);
     }
     this.readOn();
+    return () => {
+      if (this.turn === turn) this.endTurn();
+    };
   }
 
   /** What is still out is not waited for, and the next turn asks again. */
@@ -209,7 +219,7 @@ export class HeldStretchReader {
    */
   private startOver(): void {
     const { position, toward } = this.wanted();
-    for (const holding of this.holdings()) this.drop(holding);
+    for (const holding of this.holdings()) this.cancelReads(holding);
     this.coming = null;
     this.cursor = null;
     this.following = false;
@@ -227,17 +237,25 @@ export class HeldStretchReader {
     return this.coming ?? this.held;
   }
 
-  private drop(holding: Holding): void {
+  private cancelReads(holding: Holding): void {
     for (const out of this.out) {
       if (out.holding !== holding) continue;
       out.abort.abort();
       this.out.delete(out);
       this.first.delete(out);
+      holding.stretch = withReadCancelled(holding.stretch, out.read);
     }
   }
 
   private viewOf({ position, toward }: Holding): StretchView {
-    return { ...this.needs, position: placeOf(position), toward };
+    const { ahead, behind, liveBehind, isKnownChat } = this.needs;
+    return {
+      position: placeOf(position),
+      toward,
+      behind: position.kind === "live" ? liveBehind : behind,
+      ahead,
+      isKnownChat,
+    };
   }
 
   private stateOf(holding: Holding): StretchState {
@@ -272,7 +290,7 @@ export class HeldStretchReader {
     const { turn } = this;
     if (turn === null) return;
     this.joinLiveFeed(turn);
-    if (this.failed) return;
+    if (this.turn !== turn || this.failed) return;
     const holding = this.wanted();
     if (this.stateOf(holding) === "failed") {
       this.failed = true;
@@ -280,6 +298,13 @@ export class HeldStretchReader {
       return;
     }
     for (const read of stretchReads(holding.stretch, this.viewOf(holding))) {
+      if (
+        Array.from(this.out).some(
+          (pending) => pending.read.direction === read.direction,
+        )
+      ) {
+        continue;
+      }
       holding.stretch = withReadStarted(holding.stretch, read);
       const out: ReadOut = { holding, read, abort: new AbortController() };
       this.out.add(out);

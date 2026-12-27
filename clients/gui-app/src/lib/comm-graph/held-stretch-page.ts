@@ -1,7 +1,8 @@
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type {
-  HostCommunicationGraphCloudFeedCursor,
-  HostCommunicationGraphFeedPageEventV10,
+import {
+  hostCommunicationGraphFeedPageResponseSchemaV10,
+  type HostCommunicationGraphCloudFeedCursor,
+  type HostCommunicationGraphFeedPageEventV10,
 } from "@traycer/protocol/host/epic/communication-graph";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { normalizeCloudEvent } from "@/lib/comm-graph/comm-graph-cloud-subscription";
@@ -51,7 +52,8 @@ export async function readStretchPage(
       signal,
     },
   );
-  const { chats, events, next, resumeCursor, taskId } = answer;
+  const { chats, events, next, resumeCursor, taskId } =
+    hostCommunicationGraphFeedPageResponseSchemaV10.parse(answer);
   return {
     page: {
       taskId,

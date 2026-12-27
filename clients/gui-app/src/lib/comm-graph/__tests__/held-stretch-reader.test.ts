@@ -95,10 +95,16 @@ class Cloud {
     position: StretchPosition,
     behind: number,
     ahead: number,
+    liveBehind: number,
   ): HeldStretchReader {
     return new HeldStretchReader(
       position,
-      { behind, ahead, isKnownChat: (chatId) => chatId.startsWith("k") },
+      {
+        behind,
+        ahead,
+        liveBehind,
+        isKnownChat: (chatId) => chatId.startsWith("k"),
+      },
       () => {
         this.changes += 1;
       },
@@ -222,7 +228,7 @@ function begun(
   behind: number,
   ahead: number,
 ): Opened {
-  const reader = cloud.reader(position, behind, ahead);
+  const reader = cloud.reader(position, behind, ahead, behind);
   reader.beginTurn(cloud.turn(reader));
   return { cloud, reader };
 }
@@ -248,6 +254,39 @@ function aborted(calls: ReadonlyArray<Call>): ReadonlyArray<boolean> {
 }
 
 describe("HeldStretchReader opening", () => {
+  it("follows after one newest page and seeks directly to an older place", async () => {
+    const cloud = new Cloud(200, 4);
+    const reader = cloud.reader(LIVE, 2, 2, 0);
+    reader.beginTurn(cloud.turn(reader));
+    await cloud.sendAll();
+
+    expect(cloud.calls.map(({ read }) => read.cursor)).toEqual([null]);
+    expect(cloud.joins).toEqual([cursorOf(message(200))]);
+    expect(reader.isReady()).toBe(true);
+
+    cloud.rows.push(
+      paged("late-outside", 45, 201),
+      paged("late-inside", 1985, 202),
+    );
+    cloud.deliver(reader);
+    expect(heldIds(reader)).toEqual([
+      ...ids(197, 198),
+      "late-inside",
+      ...ids(199, 200),
+    ]);
+
+    reader.ask(atMessage(5), null);
+    expect(cloud.out().map(({ read }) => read.cursor)).toEqual([
+      placeOf(5),
+      placeOf(5),
+    ]);
+    await cloud.sendAll();
+    reader.settle();
+    expect(heldIds(reader)).toContain("late-outside");
+    expect(heldIds(reader)).not.toContain("late-inside");
+    expect(cloud.joins).toHaveLength(1);
+  });
+
   it("joins the live feed once, after the first page, and reads on until ready", async () => {
     const { cloud, reader } = begun(new Cloud(10, 2), LIVE, 5, 3);
     expect(directions(cloud.out())).toEqual(["before"]);
@@ -486,7 +525,7 @@ describe("HeldStretchReader failures", () => {
     async ({ failing }) => {
       // Pages large enough that no further read is out to open the feed.
       const cloud = new Cloud(10, 500);
-      const reader = cloud.reader(atMessage(5), 3, 3);
+      const reader = cloud.reader(atMessage(5), 3, 3, 3);
       const joinsWhenTold: number[] = [];
       reader.beginTurn({
         ...cloud.turn(reader),
@@ -552,17 +591,18 @@ describe("HeldStretchReader failures", () => {
     expect(cloud.out().map((call) => call.read)).toEqual([spare.read]);
   });
 
-  it("says nothing of a failed read of the stretch being left, until back in it", async () => {
+  it("releases the old stretch's request slot and retries it on return", async () => {
     const { cloud, reader } = begun(new Cloud(20, 2), LIVE, 5, 2);
     await cloud.calls[0].send();
     const leaving = cloud.calls[1];
     reader.ask(atMessage(3), null);
 
+    expect(leaving.signal.aborted).toBe(true);
     await leaving.fail(new Error("no answer"));
 
-    expect(cloud.failures).toEqual([]);
     reader.ask(LIVE, null);
-    expect(cloud.failures).toEqual([null]);
+    expect(cloud.calls.at(-1)?.read).toEqual(leaving.read);
+    expect(cloud.failures).toEqual([]);
   });
 
   it("sends nothing for a far position after a report, and reads for it next turn", async () => {
@@ -792,7 +832,7 @@ describe("HeldStretchReader jumps", () => {
     { landed: "before", sendFirst: false },
     { landed: "after", sendFirst: true },
   ])(
-    "still joins the live feed when a jump is given up $landed the first page lands",
+    "still joins the live feed when a jump is given up $landed an abandoned page arrives",
     async ({ sendFirst }) => {
       const { cloud, reader } = begun(new Cloud(20, 4), LIVE, 2, 2);
       const [head] = cloud.out();
@@ -802,7 +842,9 @@ describe("HeldStretchReader jumps", () => {
 
       reader.ask(LIVE, null);
       if (!sendFirst) await head.send();
+      expect(cloud.joins).toEqual([]);
 
+      await cloud.calls.at(-1)?.send();
       expect(cloud.joins).toEqual([cursorOf(message(20))]);
     },
   );

@@ -1,4 +1,6 @@
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type {
   HostCommunicationGraphCloudFeedCursor,
   HostCommunicationGraphCloudFeedEvent,
@@ -16,7 +18,26 @@ import {
   type CommGraphRelayTurn,
 } from "@/lib/comm-graph/comm-graph-cloud-relay";
 import { isPersonCommGraphFeed } from "@/lib/comm-graph/comm-graph-feed";
-import { commGraphEventKey } from "@/lib/comm-graph/comm-graph-timeline";
+import {
+  commGraphCursorForEvent,
+  commGraphEventKey,
+  type CommGraphTimeCursor,
+} from "@/lib/comm-graph/comm-graph-timeline";
+import { COMM_GRAPH_FIRST_POSITION } from "@/lib/comm-graph/held-feed";
+import {
+  placeOfStretchRow,
+  stretchIndexAt,
+  withDeletedBelow,
+  type HeldStretch,
+  type StretchRead,
+  type StretchRow,
+  type StretchSide,
+} from "@/lib/comm-graph/held-stretch";
+import type { StretchPageAnswer } from "@/lib/comm-graph/held-stretch-page";
+import {
+  HeldStretchReader,
+  type StretchPosition,
+} from "@/lib/comm-graph/held-stretch-reader";
 
 export type CommGraphCloudAvailability =
   | "pending"
@@ -60,6 +81,25 @@ export type CommGraphCloudSubscriptionOpener = (
   request: CommGraphCloudSubscriptionRequest,
 ) => CommGraphCloudSubscriptionHandle;
 
+export type CommGraphCloudPageReader = (
+  hostId: string,
+  read: StretchRead,
+  signal: AbortSignal,
+) => Promise<StretchPageAnswer>;
+
+export interface CommGraphCloudWindow {
+  readonly position: CommGraphTimeCursor | null;
+  readonly stretch: HeldStretch;
+}
+
+interface PagedHistory {
+  readonly reader: HeldStretchReader;
+  readonly read: CommGraphCloudPageReader;
+  window: CommGraphCloudWindow | null;
+  requested: CommGraphTimeCursor | null;
+  toward: StretchSide | null;
+}
+
 /**
  * One retained cloud-authoritative feed per epic. Relay hosts are transport
  * choices only: changing one never changes the graph authority, event set, or
@@ -83,7 +123,8 @@ export class CommGraphCloudSubscriptionManager {
   private historyCaughtUp = false;
   private historyRead = false;
   private availability: CommGraphCloudAvailability = "pending";
-  private events: CommGraphEvent[] = [];
+  private paging: PagedHistory | null = null;
+  private events: ReadonlyArray<CommGraphEvent> = [];
   private lastArrival: CommGraphEvent | null = null;
   private readonly dataCommitWindowMs: number;
   private dataCommitTimer: number | null = null;
@@ -114,12 +155,77 @@ export class CommGraphCloudSubscriptionManager {
     this.dataCommitWindowMs = dataCommitWindowMs;
     this.relay = new CommGraphCloudRelay(
       epicId,
-      (turn) => this.openStream(turn),
+      (turn) =>
+        this.paging === null
+          ? this.openStream(turn, turn.isCurrent)
+          : this.openPageTurn(turn, this.paging),
       () => {
         if (this.relay.isUnsupported()) this.availability = "unsupported";
         this.commit();
       },
     );
+  }
+
+  /** Configured before attaching. Both graph views share this reader. */
+  enablePaging(read: CommGraphCloudPageReader): void {
+    if (this.disposed || this.paging !== null) return;
+    this.paging = this.pagedHistory(read, null, null);
+  }
+
+  seek(position: CommGraphTimeCursor | null, toward: StretchSide | null): void {
+    const paging = this.paging;
+    if (this.disposed || paging === null) return;
+    if (paging.requested === position && paging.toward === toward) return;
+    paging.requested = position;
+    paging.toward = toward;
+    paging.reader.ask(stretchPosition(position), toward);
+    this.commit();
+  }
+
+  getWindow(): CommGraphCloudWindow | null {
+    return this.paging?.window ?? null;
+  }
+
+  isSettledAt(position: CommGraphTimeCursor | null): boolean {
+    const paging = this.paging;
+    return (
+      paging !== null &&
+      paging.requested === position &&
+      paging.reader.isReady()
+    );
+  }
+
+  isRelayExhausted(): boolean {
+    return this.relay.isExhausted();
+  }
+
+  retry(): void {
+    if (!this.isAttached()) return;
+    this.detach();
+    this.attach();
+  }
+
+  private pagedHistory(
+    read: CommGraphCloudPageReader,
+    requested: CommGraphTimeCursor | null,
+    toward: StretchSide | null,
+  ): PagedHistory {
+    return {
+      reader: new HeldStretchReader(
+        stretchPosition(requested),
+        {
+          behind: 1_000,
+          ahead: 1_000,
+          liveBehind: 0,
+          isKnownChat: () => false,
+        },
+        () => this.commit(),
+      ),
+      read,
+      window: null,
+      requested,
+      toward,
+    };
   }
 
   setRelayHostIds(hostIds: ReadonlyArray<string>): void {
@@ -145,6 +251,15 @@ export class CommGraphCloudSubscriptionManager {
       this.events = [];
       this.cursor = null;
       this.historyRead = false;
+      const paging = this.paging;
+      if (paging !== null) {
+        paging.reader.endTurn();
+        this.paging = this.pagedHistory(
+          paging.read,
+          paging.requested,
+          paging.toward,
+        );
+      }
       this.detach();
     }
     this.relay.reconcileRelays(reconciliation);
@@ -239,6 +354,7 @@ export class CommGraphCloudSubscriptionManager {
   /** One relay's stream of the feed, from the last row applied. */
   private openStream(
     turn: CommGraphRelayTurn,
+    isCurrent: () => boolean,
   ): CommGraphCloudSubscriptionHandle {
     return this.opener({
       hostId: turn.hostId,
@@ -246,28 +362,75 @@ export class CommGraphCloudSubscriptionManager {
       readSinceCursor: () => this.cursor,
       handlers: {
         onAvailability: () => {
-          if (!turn.isCurrent()) return;
+          if (!isCurrent()) return;
           this.applyAvailability();
         },
         onSnapshot: (events, headVersion, frontier) => {
-          if (!turn.isCurrent()) return;
+          if (!isCurrent()) return;
           this.readThrough.add(turn.hostId);
           this.apply(events, headVersion, frontier);
         },
         onEvent: (event) => {
-          if (!turn.isCurrent()) return;
+          if (!isCurrent()) return;
           this.apply([event], null, null);
         },
         onCaughtUp: (cursor, headVersion) => {
-          if (!turn.isCurrent()) return;
+          if (!isCurrent()) return;
           this.applyCaughtUp(cursor, headVersion);
         },
         onStatus: (status) => {
+          if (!isCurrent()) return;
           // The graph draws a denied feed as it draws any that ended.
           this.applyStatus(turn, status === "denied" ? "unreachable" : status);
         },
       },
     });
+  }
+
+  private openPageTurn(
+    turn: CommGraphRelayTurn,
+    { reader, read }: PagedHistory,
+  ): CommGraphCloudSubscriptionHandle {
+    let stream: CommGraphCloudSubscriptionHandle | null = null;
+    let generation = 0;
+    const fail = (error: unknown): void => {
+      const unsupported =
+        error instanceof HostRpcError && isUnservedMethodCode(error.code);
+      turn.report(unsupported ? "unsupported" : "unreachable");
+    };
+    const endTurn = reader.beginTurn({
+      read: async (request, signal) => {
+        this.readThrough.add(turn.hostId);
+        return read(turn.hostId, request, signal);
+      },
+      follow: () => {
+        const cursor = reader.liveCursor;
+        if (cursor === null || !turn.isCurrent()) return;
+        const opened = ++generation;
+        const isCurrent = (): boolean =>
+          turn.isCurrent() && generation === opened;
+        stream?.close();
+        stream = null;
+        this.cursor = cursor;
+        this.historyBoundary = null;
+        this.historyBoundaryInitialized = false;
+        this.historyCaughtUp = false;
+        try {
+          const handle = this.openStream(turn, isCurrent);
+          if (isCurrent()) stream = handle;
+          else handle.close();
+        } catch (error) {
+          fail(error);
+        }
+      },
+      onReadFailed: fail,
+    });
+    return {
+      close: () => {
+        endTurn();
+        stream?.close();
+      },
+    };
   }
 
   private applyAvailability(): void {
@@ -287,26 +450,17 @@ export class CommGraphCloudSubscriptionManager {
     headVersion: number | null,
     frontier: number | null,
   ): void {
-    const prunedRowKeys = new Set<string>();
-    if (frontier !== null) {
-      this.events = this.events.filter((event) => {
-        if ((event.ingestVersion ?? 0) >= frontier) return true;
-        prunedRowKeys.add(commGraphEventKey(event));
-        return false;
-      });
-      if (
-        this.lastArrival !== null &&
-        (this.lastArrival.ingestVersion ?? 0) < frontier
-      ) {
-        this.lastArrival = null;
-      }
-      this.onRowsPruned(prunedRowKeys);
-    }
-    const accepted: CommGraphEvent[] = [];
+    const pruned = frontier !== null && this.prune(frontier);
+    const accepted: StretchRow[] = [];
     for (const wireEvent of wireEvents) {
       if (!this.accept(wireEvent)) continue;
-      const row = normalizeCloudEvent(wireEvent);
-      this.noteArrival(row);
+      const row: StretchRow = {
+        ...normalizeCloudEvent(wireEvent),
+        eventId: wireEvent.eventId,
+        ingestVersion: wireEvent.ingestVersion,
+        peerEnd: undefined,
+      };
+      if (this.paging === null) this.noteArrival(row);
       accepted.push(row);
     }
     if (headVersion !== null && !this.historyBoundaryInitialized) {
@@ -314,21 +468,57 @@ export class CommGraphCloudSubscriptionManager {
       this.historyBoundaryInitialized = true;
     }
     if (accepted.length > 0) {
-      this.events = this.events.concat(accepted);
-      this.events.sort(compareCommGraphEvents);
+      if (this.paging === null) {
+        this.events = this.events.concat(accepted).sort(compareCommGraphEvents);
+      } else {
+        this.paging.reader.takeRows(accepted, this.cursor);
+        const { stretch } = this.paging.reader;
+        for (const row of accepted) {
+          const index = stretchIndexAt(stretch, placeOfStretchRow(row));
+          if (stretch.rows[index]?.eventId === row.eventId)
+            this.noteArrival(row);
+        }
+      }
     }
     // A PRUNE PUBLISHES NOW. `onRowsPruned` has already reset the open rows in
     // their store, synchronously, and that store renders in this same task.
     // Holding the snapshot for the window would render that reset against the
     // rows it was reset FOR, still listed until the timer fired. A frontier
     // moves rarely, so publishing it at once costs the window nothing.
-    if (prunedRowKeys.size > 0) {
+    if (pruned) {
       this.commit();
       return;
     }
     if (accepted.length > 0 || headVersion !== null) {
       this.requestDataCommit();
     }
+  }
+
+  private prune(frontier: number): boolean {
+    const prunedRowKeys = new Set<string>();
+    this.events = this.events.filter((event) => {
+      if ((event.ingestVersion ?? 0) >= frontier) return true;
+      prunedRowKeys.add(commGraphEventKey(event));
+      return false;
+    });
+    if (
+      this.lastArrival !== null &&
+      (this.lastArrival.ingestVersion ?? 0) < frontier
+    ) {
+      this.lastArrival = null;
+    }
+    const paging = this.paging;
+    if (paging !== null) {
+      paging.reader.deleteBelow(frontier);
+      if (paging.window !== null) {
+        paging.window = {
+          ...paging.window,
+          stretch: withDeletedBelow(paging.window.stretch, frontier),
+        };
+      }
+    }
+    this.onRowsPruned(prunedRowKeys);
+    return prunedRowKeys.size > 0;
   }
 
   private accept(event: HostCommunicationGraphCloudFeedEvent): boolean {
@@ -355,6 +545,7 @@ export class CommGraphCloudSubscriptionManager {
     if (cursor !== null && isCursorAfter(cursor, this.cursor)) {
       this.cursor = cursor;
     }
+    this.paging?.reader.takeRows([], this.cursor);
     const boundary = this.historyBoundary;
     if (this.historyBoundaryInitialized && headVersion >= (boundary ?? 0)) {
       this.historyCaughtUp = true;
@@ -484,6 +675,7 @@ export class CommGraphCloudSubscriptionManager {
     this.clearDataCommitTimer();
     this.lastCommitAt = Date.now();
     this.publishedRelayStatus = this.relay.getRelayStatus();
+    this.publishWindow();
     this.snapshot = {
       events: this.events,
       hosts: this.statusHostIds().map((hostId) => ({
@@ -499,6 +691,39 @@ export class CommGraphCloudSubscriptionManager {
     };
     for (const listener of Array.from(this.listeners)) listener();
   }
+
+  private publishWindow(): void {
+    const paging = this.paging;
+    if (paging === null || !paging.reader.isReady()) return;
+    paging.reader.settle();
+    const { requested, reader } = paging;
+    const stretch = reader.stretch;
+    const first = stretch.rows.at(0);
+    const position =
+      requested === COMM_GRAPH_FIRST_POSITION && first !== undefined
+        ? commGraphCursorForEvent(first)
+        : requested;
+    if (
+      paging.window === null ||
+      paging.window.position !== position ||
+      paging.window.stretch !== stretch
+    ) {
+      paging.window = { position, stretch };
+    }
+    this.events = stretch.rows;
+  }
+}
+
+function stretchPosition(cursor: CommGraphTimeCursor | null): StretchPosition {
+  if (cursor === null) return { kind: "live" };
+  if (cursor === COMM_GRAPH_FIRST_POSITION) return { kind: "first" };
+  return {
+    kind: "at",
+    place: {
+      capturedAt: cursor.timestamp,
+      eventId: cursor.eventId ?? "ffffffff-ffff-7fff-bfff-ffffffffffff",
+    },
+  };
 }
 
 /** A cloud feed event as the graph's row; shared by every cloud source. */

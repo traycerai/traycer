@@ -11,14 +11,17 @@ import {
   POOL_HOST_ID,
   type HostDirectoryEntry,
 } from "@traycer-clients/shared/host-client/host-directory";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostCommunicationGraphCloudFeedEvent } from "@traycer/protocol/host/epic/communication-graph";
 import type { CommGraphRelayReconciliation } from "@/lib/comm-graph/comm-graph-cloud-relay";
 import {
   CommGraphCloudSubscriptionManager,
+  normalizeCloudEvent,
   type CommGraphCloudSubscriptionHandlers,
   type CommGraphCloudSubscriptionOpener,
   type CommGraphCloudSubscriptionRequest,
 } from "@/lib/comm-graph/comm-graph-cloud-subscription";
+import type { StretchPageAnswer } from "@/lib/comm-graph/held-stretch-page";
 import {
   commGraphEventKey,
   commGraphEventsAsOfCursor,
@@ -119,6 +122,70 @@ function recordedOpener(): {
 beforeEach(() => {
   useCommGraphRowOpenStore.setState({ openRowKeysByEpicId: {} });
   useCommGraphTimelineStore.setState({ stateByEpicId: {} });
+});
+
+describe("Paged cloud history", () => {
+  it("opens one newest page before streaming, handing an old relay to the pool", async () => {
+    const recorded = recordedOpener();
+    const manager = synchronousManager("epic-1", recorded.opener, () => {});
+    const { promise, resolve } = Promise.withResolvers<StretchPageAnswer>();
+    const read = vi.fn(async (hostId: string) => {
+      if (hostId === POOL_HOST_ID) return promise;
+      throw new HostRpcError({
+        code: "E_HOST_UNSUPPORTED",
+        message: "method not served",
+        requestId: "page-on-old-relay",
+        method: "host.communicationGraph.readPage",
+        fatalDetails: null,
+      });
+    });
+    manager.enablePaging(read);
+    const reconciled = relaysThrough([personComputer("relay-a")]);
+    manager.reconcileRelays({
+      ...reconciled,
+      hostIds: ["relay-a", POOL_HOST_ID],
+    });
+    manager.attach();
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    expect(recorded.requests).toEqual([]);
+    const wire = cloudEvent({});
+    const resumeCursor = { eventId: wire.eventId, ingestVersion: 10 };
+    resolve({
+      resumeCursor,
+      page: {
+        taskId: "epic-1",
+        rows: [
+          { ...normalizeCloudEvent(wire), ...resumeCursor, peerEnd: null },
+        ],
+        next: { eventId: wire.eventId, capturedAt: wire.capturedAt },
+        readAt: 10,
+        chats: [],
+      },
+    });
+    await vi.waitFor(() =>
+      expect(manager.getWindow()?.stretch.rows).toHaveLength(1),
+    );
+    expect(read.mock.calls.map(([hostId]) => hostId)).toEqual([
+      "relay-a",
+      POOL_HOST_ID,
+    ]);
+    expect(recorded.requests).toHaveLength(1);
+    const tail = recorded.requests[0];
+    expect(tail.hostId).toBe(POOL_HOST_ID);
+    expect(tail.readSinceCursor()).toEqual(resumeCursor);
+
+    tail.handlers.onSnapshot([wire], 10, null);
+    tail.handlers.onEvent(cloudEvent({ eventId: "next", ingestVersion: 11 }));
+    expect(manager.getSnapshot().events.map((row) => row.eventId)).toEqual([
+      wire.eventId,
+      "next",
+    ]);
+    expect(tail.readSinceCursor()).toEqual({
+      eventId: "next",
+      ingestVersion: 11,
+    });
+    manager.dispose();
+  });
 });
 
 describe("CommGraphCloudSubscriptionManager", () => {
