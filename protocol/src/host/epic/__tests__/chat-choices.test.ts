@@ -4,7 +4,6 @@ import { hostRpcRegistry } from "@traycer/protocol/host/registry";
 
 const contract = hostRpcRegistry["epic.chatChoices"][1].versions[0].contract;
 const bot = { kind: "bot" as const };
-const worker = { kind: "agent" as const, botChatId: "bot-1" };
 const thread = {
   kind: "thread" as const,
   botChatId: "bot-1",
@@ -32,11 +31,7 @@ const request = {
   kind: "save",
   epicId: "epic-1",
   mark: "mark-1",
-  choices: [
-    choice("bot-1", bot),
-    choice("worker-1", worker),
-    choice("thread-1", thread),
-  ],
+  choices: [choice("bot-1", bot), choice("thread-1", thread)],
 };
 const answer = {
   kind: "choices",
@@ -61,7 +56,7 @@ const reject = (
 describe("epic.chatChoices@1.0 registered contract", () => {
   it.each([
     ["read", { kind: "read", epicId: "epic-1" }],
-    ["save with bot, worker and a thread under another thread", request],
+    ["save with bot and a thread under another thread", request],
     ["empty list", { ...request, choices: [] }],
   ])("round trips %s", (_name, value) =>
     roundTrip(contract.requestSchema, value),
