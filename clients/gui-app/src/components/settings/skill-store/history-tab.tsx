@@ -55,7 +55,7 @@ export function HistoryTab(props: {
   }, [environmentId, markSeen, readAt]);
   const openLink = useOpenLink();
   const [pressed, setPressed] = useState<HistoryEntry | null>(null);
-  const entries = historyEntries(shown?.entries ?? []);
+  const entries = historyEntries(shown?.entries ?? [], name);
   // As it is by now: one that was restored has no Restore any more.
   const opened =
     [...entries, ...entriesBySkill(entries)].find(

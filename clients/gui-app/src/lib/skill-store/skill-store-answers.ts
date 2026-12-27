@@ -688,7 +688,7 @@ const settingSetSchema = z
 
 /**
  * One setting in Sources that was changed. A repository is named, since it can
- * be followed no longer, and who gets its later skills is told as changed only.
+ * be followed no longer.
  */
 const settingChangedSchema = z.discriminatedUnion("setting", [
   z.object({
@@ -711,7 +711,10 @@ const settingChangedSchema = z.discriminatedUnion("setting", [
     setting: z.literal("later_repository_skills"),
     repository: repositoryNameSchema,
     to: z.discriminatedUnion("set", [
-      z.object({ set: z.literal("applies_to") }),
+      z.object({
+        set: z.literal("applies_to"),
+        places: z.array(placeSchema),
+      }),
       z.object({
         set: z.literal("agents_propose"),
         agentsPropose: z.boolean(),
