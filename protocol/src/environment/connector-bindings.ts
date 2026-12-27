@@ -63,6 +63,13 @@ const proposalField = lazySchema(() =>
     .min(1),
 );
 
+/** The longest text that tells a bot what to do with a trigger's events. */
+export const CONNECTOR_INSTRUCTION_MAX = 2_000;
+/** What the bot does with each event, in the person's or the bot's words. */
+export const connectorTriggerInstructionSchema = lazySchema(() =>
+  z.string().trim().min(1).max(CONNECTOR_INSTRUCTION_MAX),
+);
+
 /** A single proposed rule. A disconnected scope can still be named by slug. */
 export const triggerProposalRuleSchema = lazySchema(() =>
   z.strictObject({
@@ -98,6 +105,8 @@ export const triggerProposalInputSchema = lazySchema(() =>
   triggerProposalRuleSchema.extend({
     scopeLabel: proposalField.max(255),
     reason: proposalField.max(300),
+    /** Absent for none. The server says which services take one. */
+    instruction: connectorTriggerInstructionSchema.optional(),
   }),
 );
 

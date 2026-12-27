@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { fixture } from "./support/fixtures.ts";
+import { fixture, settledLayer } from "./support/fixtures.ts";
 
 declare global {
   interface Window {
@@ -108,6 +108,7 @@ test("a hidden tile closes its menu and cannot open its folded item over the bot
   const triggerHandle = await trigger.elementHandle();
   await tap(trigger, page);
   const item = page.getByRole("menuitem", { name: "Ancestor A" });
+  await settledLayer(page, page.getByRole("menu"));
   await expect(item).toBeVisible();
   const oldItemBox = await item.boundingBox();
   if (oldItemBox === null) throw new Error("the folded item has no layout box");
@@ -198,10 +199,10 @@ test("the path menu opens by touch and lists its folded thread", async ({
   const rect = await trigger.boundingBox();
   expect(rect?.width).toBeGreaterThanOrEqual(44);
   await tap(trigger, page);
-  await expect(
-    page.getByRole("menuitem", { name: "Ancestor A" }),
-  ).toBeVisible();
-  await tap(page.getByRole("menuitem", { name: "Ancestor A" }), page);
+  const menu = await settledLayer(page, page.getByRole("menu"));
+  const item = menu.getByRole("menuitem", { name: "Ancestor A" });
+  await expect(item).toBeVisible();
+  await tap(item, page);
   await expectFront(page, "Ancestor A");
   await expect.poll(() => tileCount(page, "ancestor-a")).toBe(1);
 });

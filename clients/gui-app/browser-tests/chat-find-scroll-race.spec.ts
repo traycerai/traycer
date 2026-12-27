@@ -1,5 +1,6 @@
 import { expect, test, type JSHandle, type Page } from "@playwright/test";
 import { fixture, nextFrames } from "./support/fixtures";
+import { findBox, openFindFixture, reading } from "./support/page-find.ts";
 
 /**
  * Real-browser coverage for the in-chat Find scrolling race
@@ -349,6 +350,42 @@ test("typing more of a match that stays never moves it, in any frame", async ({
     }
   }
 });
+
+for (const [view, turns, query, first, next] of [
+  ["conversation", 1, "what about this", "1 of 3", "2 of 3"],
+  ["detailed", 14, NEEDLE, "2 of 2", "1 of 2"],
+] as const) {
+  test(`reopening Find in ${view} view counts the kept words and Enter goes to the next match`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 900, height: 700 });
+    await openFindFixture(
+      page,
+      `${fixture("chat-find-scroll-model")}?view=${view}&turns=${turns}`,
+      {},
+    );
+    const input = findBox(page);
+    await page.keyboard.press("ControlOrMeta+f");
+    await expect(input).toBeFocused();
+    await input.fill(query);
+    await expect(reading(page)).toHaveText(first);
+    if (turns > 1) await expect(page.getByText(FAR_SENTENCE)).toBeInViewport();
+
+    await input.press("Escape");
+    await expect(input).toBeHidden();
+    await page.keyboard.press("ControlOrMeta+f");
+    await expect(input).toBeFocused();
+    await expect(input).toHaveValue(query);
+    await expect(reading(page)).toHaveText(first);
+    await expectLitWords(page, query);
+    await page.keyboard.press("Enter");
+    await expect(reading(page)).toHaveText(next);
+    if (turns > 1) {
+      await expect(page.getByText(NEAR_SENTENCE)).toBeInViewport();
+      await expect(page.getByText(FAR_SENTENCE)).not.toBeInViewport();
+    }
+  });
+}
 
 test("reveals the matched sentence nearest above the reader, holds it there, and a find-next hop to a second, distant occurrence does the same", async ({
   page,

@@ -1,4 +1,4 @@
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import type { ToasterProps } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BrowserViewTileKey } from "@traycer-clients/shared/platform/browser-view";
@@ -174,6 +174,27 @@ describe("<Toaster /> toast placement", () => {
     expect(lastSonnerToasterProps().position).toBe("bottom-right");
   });
 
+  it("uses the phone inset in a narrow desktop window and releases it on resize", () => {
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      value: 390,
+    });
+    render(<Toaster />);
+    expect(lastSonnerToasterProps().position).toBe("top-center");
+    expect(lastSonnerToasterProps().mobileOffset).toEqual({
+      top: "calc(var(--safe-area-inset-top) + 2.5rem + 1.5rem)",
+    });
+    act(() => {
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        value: 1440,
+      });
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(lastSonnerToasterProps().position).toBe("bottom-right");
+    expect(lastSonnerToasterProps().offset).toBeUndefined();
+  });
+
   it("leaves sonner's offsets alone outside the installed mobile app", () => {
     render(<Toaster />);
 
@@ -226,6 +247,33 @@ describe("<Toaster /> toast placement", () => {
     });
 
     expect(lastSonnerToasterProps().position).not.toBe("bottom-right");
+  });
+
+  it("uses the corner clear of a browser tile when a hovered list widens", async () => {
+    const { rerender, getByRole } = render(<Toaster />);
+    await primeMeasurement(rerender);
+    await act(async () => {
+      registerTile("covers-default", BOTTOM_RIGHT_RECT);
+      await flush();
+    });
+    const clear = lastSonnerToasterProps().position;
+    expect(clear).toBe("bottom-center");
+    stubToasterList.visible = true;
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      value: 390,
+    });
+    rerender(<Toaster />);
+    expect(lastSonnerToasterProps().position).toBe("top-center");
+    fireEvent.mouseEnter(getByRole("list"));
+    act(() => {
+      Object.defineProperty(window, "innerWidth", {
+        configurable: true,
+        value: 1200,
+      });
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(lastSonnerToasterProps().position).toBe(clear);
   });
 
   it("keeps the default anchor when every anchor is covered", async () => {

@@ -1,4 +1,5 @@
 import { ran } from "@/components/courier/__tests__/courier-webhook-folds-support";
+import { PendingInterviewCard } from "@/components/chat/segments/pending-interview/pending-interview-card";
 import { issueRow } from "@/components/courier/__tests__/courier-outside-folds-support";
 import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
@@ -988,6 +989,7 @@ class WindowedHostDouble {
     requestId: string,
     answers: ChatRequestSettlement["answers"],
   ): void {
+    this.note(`requestAnswer ${requestId}`);
     const at = this.questions.findIndex(({ id }) => id === requestId);
     if (at === -1) throw new Error(`no open question ${requestId}`);
     const [request] = this.questions.splice(at, 1);
@@ -2239,6 +2241,7 @@ function noMessageActions(): null {
 
 function editLastMessage(
   message: ChatMessage,
+  isActive: boolean,
   closeEditor: () => void,
 ): ChatMessageActions | null {
   if (message.persistentMessageId !== `message-${String(TURNS * 2 - 2)}`) {
@@ -2251,7 +2254,7 @@ function editLastMessage(
     enabled: true,
     confirmingDelete: false,
     editing: {
-      isActive: false,
+      isActive,
       initialContent: content,
       currentContent: content,
       pending: false,
@@ -2748,10 +2751,40 @@ function fixtureRenderedRowIsCurrent(
   );
 }
 
+/** A waiting question with a text field below the transcript (`?interview`). */
+function FixtureInterviewCard(): ReactElement | null {
+  if (!params.has("interview")) return null;
+  return (
+    <PendingInterviewCard
+      chatId={TASK_ID}
+      epicId={EPIC_ID}
+      blockId="interview"
+      questions={[
+        {
+          questionId: "notes",
+          question: "What else should we include?",
+          header: null,
+          options: [],
+          multiSelect: false,
+          allowsCustomAnswer: null,
+        },
+      ]}
+      isActive
+      isBusy={false}
+      onSubmit={null}
+      onSkip={null}
+      onFork={null}
+      navigationHighlighted={false}
+    />
+  );
+}
+
 function WindowedFixtureBody(): ReactElement {
   const state = useStore(handle.store);
   const [hideKind, setHideKind] = useState<HideKind>("none");
-  const [editLastOpen, setEditLastOpen] = useState(EDIT_LAST);
+  const [editLast, setEditLast] = useState<"active" | "inactive" | null>(
+    EDIT_LAST ? "inactive" : null,
+  );
   const [instance, setInstance] = useState({ id: "tile-1", mount: 1 });
   const [blank, setBlank] = useState(MOUNT_LATER);
   const [draftLines, setDraftLines] = useState(1);
@@ -3272,6 +3305,7 @@ function WindowedFixtureBody(): ReactElement {
         });
       },
       mountNow: (): void => setBlank(false),
+      openLastEditor: (): void => flushSync(() => setEditLast("active")),
       askQuestion: (requestId: string): void => host.askQuestion(requestId),
       sendToPerson: (text: string): void => host.appendToolTurn(text),
       // Ranges requested from now on wait; `releaseRangesIn` answers them all
@@ -3361,10 +3395,12 @@ function WindowedFixtureBody(): ReactElement {
                     coldRewrittenMessageIds={state.coldRewrittenMessageIds}
                     backgroundItems={state.backgroundItems}
                     getMessageActions={
-                      editLastOpen
+                      editLast !== null
                         ? (message) =>
-                            editLastMessage(message, () =>
-                              setEditLastOpen(false),
+                            editLastMessage(
+                              message,
+                              editLast === "active",
+                              () => setEditLast(null),
                             )
                         : noMessageActions
                     }
@@ -3397,6 +3433,7 @@ function WindowedFixtureBody(): ReactElement {
             </ElementHeightCapOverrideContext>
           </TileMinimapScope>
         )}
+        <FixtureInterviewCard />
       </div>
     </div>
   );

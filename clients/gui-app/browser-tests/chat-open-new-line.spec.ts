@@ -1022,9 +1022,9 @@ for (const view of ["bots", "detailed"]) {
   });
 }
 
-test("a page arriving during the chip jump keeps the landed reply still", async ({
-  page,
-}) => {
+// The divider can move to an earlier page between the first aligned frame
+// and the list being ready to anchor the reply.
+async function checkChipLanding(page: Page, releaseAfterFrames: number) {
   await page.setViewportSize({ width: 390, height: 844 });
   await open(page, LONG_CHAT);
   await page.waitForFunction(
@@ -1038,33 +1038,43 @@ test("a page arriving during the chip jump keeps the landed reply still", async 
   });
   await expect(chip(page)).toBeVisible();
   await installFrameReader(page);
-  const recording = await page.evaluateHandle((peek) => {
-    const probe = window.__chatScrollProbe;
-    const frames: number[] = [];
-    const selector = '[data-row-key="assistant:turn-bot-send-485"]';
-    let start = -1;
-    const stop = window.__inEveryFrame((frame) => {
-      const reply = document.querySelector(selector);
-      if (start < 0) {
-        const view = document.querySelector(
-          '[data-testid="chat-messages-scroll"]',
-        );
-        const line = reply?.querySelector("[data-unread-divider]");
-        if (!view || !line) return;
-        const y =
-          line.getBoundingClientRect().top - view.getBoundingClientRect().top;
-        if (Math.abs(y - peek) > 1) return;
-        start = frame;
-        probe.releaseRanges();
-      }
-      frames[frame - start] =
-        reply?.querySelector("p")?.getBoundingClientRect().top ?? NaN;
-    });
-    return () => {
-      stop();
-      return frames;
-    };
-  }, PEEK_PX);
+  const recording = await page.evaluateHandle(
+    ({ peek, releaseAfterFrames }) => {
+      const probe = window.__chatScrollProbe;
+      const frames: number[] = [];
+      const selector = '[data-row-key="assistant:turn-bot-send-485"]';
+      let start = -1;
+      const stop = window.__inEveryFrame((frame) => {
+        const reply = document.querySelector(selector);
+        if (start < 0) {
+          const view = document.querySelector(
+            '[data-testid="chat-messages-scroll"]',
+          );
+          const line = reply?.querySelector("[data-unread-divider]");
+          if (!view || !line) return;
+          const y =
+            line.getBoundingClientRect().top - view.getBoundingClientRect().top;
+          if (Math.abs(y - peek) > 1) return;
+          start = frame;
+          const release = (remaining: number): void => {
+            if (remaining === 0) {
+              probe.releaseRanges();
+              return;
+            }
+            requestAnimationFrame(() => release(remaining - 1));
+          };
+          release(releaseAfterFrames);
+        }
+        frames[frame - start] =
+          reply?.querySelector("p")?.getBoundingClientRect().top ?? NaN;
+      });
+      return () => {
+        stop();
+        return frames;
+      };
+    },
+    { peek: PEEK_PX, releaseAfterFrames },
+  );
   const before = await page.evaluate(
     () => window.__chatScrollProbe.hydratedRange()?.spans[0]?.fromOrdinal,
   );
@@ -1081,7 +1091,17 @@ test("a page arriving during the chip jump keeps the landed reply still", async 
   const tops = await recording.evaluate((finish) => finish());
   expect(tops.length).toBeGreaterThan(1);
   expect(Math.max(...tops) - Math.min(...tops)).toBeLessThanOrEqual(1);
-});
+}
+
+for (const delay of [0, 1, 2]) {
+  const timing =
+    delay === 0 ? "" : ` (${delay} ${delay === 1 ? "frame" : "frames"} later)`;
+  test(`a page arriving during the chip jump keeps the landed reply still${timing}`, async ({
+    page,
+  }) => {
+    await checkChipLanding(page, delay);
+  });
+}
 
 for (const view of ["bots", "detailed"]) {
   test(`${view} takes the first press straight to reply 50 of 500, outside the loaded tail`, async ({

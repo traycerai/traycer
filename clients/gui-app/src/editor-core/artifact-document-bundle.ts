@@ -80,7 +80,21 @@ function artifactLinkViews(schema: Schema): Plugin {
 
 export const artifactLinkExtension = Link.extend({
   addProseMirrorPlugins() {
-    return [...(this.parent?.() ?? []), artifactLinkViews(this.editor.schema)];
+    const plugins = this.parent?.() ?? [];
+    for (const plugin of plugins) {
+      const paste = plugin.props.handlePaste?.bind(plugin);
+      if (!paste) continue;
+      // Link-on-paste sees only the text and would swallow a picture next to a URL.
+      plugin.props.handlePaste = (view, event, slice) => {
+        const found = { image: false };
+        slice.content.descendants((node) => {
+          if (node.type.name === "image") found.image = true;
+          return !found.image;
+        });
+        return !found.image && paste(view, event, slice);
+      };
+    }
+    return [...plugins, artifactLinkViews(this.editor.schema)];
   },
   renderHTML({ HTMLAttributes }) {
     const rawHref =

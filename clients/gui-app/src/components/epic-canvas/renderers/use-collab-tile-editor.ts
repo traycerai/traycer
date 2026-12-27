@@ -11,6 +11,8 @@ import {
   ARTIFACT_EDITOR_CONTENT_CLASS,
   type CollabUser,
 } from "@/editor-core";
+import { useMaybeOpenEpicId } from "@/lib/epic-selectors";
+import { ARTIFACT_IMAGE_ATTRIBUTE } from "@/editor-core/extensions/artifact-image-clipboard";
 import { AnchorReporter } from "@/editor-core/extensions/anchor-reporter-extension";
 import { openArtifactAnchorReporter } from "@/stores/comments/anchor-positions-store";
 import {
@@ -286,10 +288,12 @@ export function useCollabTileEditor(
     setFallbackBinding(null);
   const initialBinding = fallbackBinding ?? { doc, fragment, awareness };
 
+  const epicId = useMaybeOpenEpicId();
   const editor = useEditor(
     {
       extensions: [
         ...buildArtifactExtensions({
+          epicId,
           doc: initialBinding.doc,
           fragment: initialBinding.fragment,
           awareness: initialBinding.awareness,
@@ -318,12 +322,16 @@ export function useCollabTileEditor(
           "data-artifact-editor": "",
         },
         handlePaste: (_view, event, slice) =>
-          keepSelectionOnEmptyPaste.has(event) && !sliceHasContent(slice),
+          !sliceHasContent(slice) &&
+          (keepSelectionOnEmptyPaste.has(event) ||
+            event.clipboardData
+              ?.getData("text/html")
+              .includes(ARTIFACT_IMAGE_ATTRIBUTE) === true),
       },
     },
     // `user.name` / `user.color` intentionally not in deps - caret identity
     // is advertised through awareness without a full editor rebuild.
-    [generation, anchorScope?.epicId, anchorScope?.artifactId],
+    [generation, epicId, anchorScope?.epicId, anchorScope?.artifactId],
   );
 
   useLayoutEffect(() => {

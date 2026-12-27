@@ -1,3 +1,4 @@
+import { keepNoticesAbove } from "@/components/ui/notice-clearance";
 import type { ShowTabBlocked } from "./use-draft-handover";
 import { useUnconfirmedDraft } from "@/hooks/chats/reconnect-draft-notice";
 import type { DesktopDraftAttempt } from "@/lib/persist/landing-sends-port";
@@ -1705,6 +1706,7 @@ function ChatComposerImpl(
           />
           {topSlot}
           <div
+            ref={keepNoticesAbove}
             data-composer-stack=""
             className="relative flex flex-col gap-3"
             onKeyDownCapture={noteKey}
