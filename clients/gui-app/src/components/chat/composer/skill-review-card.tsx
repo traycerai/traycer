@@ -108,6 +108,9 @@ function AttachedCard(props: {
           align="start"
           {...place?.content}
           aria-label="Skills to review"
+          // One height, whatever a search leaves or a row opens: it stands on
+          // the box, so any other would move what is over it.
+          className="h-96"
           onCloseAutoFocus={() => {
             // A press outside that gave the keyboard to nothing else.
             if (document.activeElement?.contains(card.current) === true)

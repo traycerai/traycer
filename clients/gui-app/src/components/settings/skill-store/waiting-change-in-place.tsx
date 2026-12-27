@@ -9,6 +9,7 @@ import { authorName } from "@/lib/skill-store/skill-store-words";
 import { changeReviewCompareContext } from "./change-review-context";
 import { ChangeSummary } from "./change-summary";
 import { READ_CHANGE_FAILED, whyLine } from "./skill-dialog-words";
+import { RowAge } from "./row-age";
 import { SkillFilesTab } from "./skill-files-tab";
 import { useComparedChange } from "./skill-version-change";
 import { SkillVersionComparison } from "./skill-version-comparison";
@@ -30,8 +31,11 @@ export function WaitingChangesInPlace(props: {
       {changes.map((change) => (
         <section key={change.version} className="flex min-w-0 flex-col gap-2">
           {several ? (
-            <h3 className="flex min-w-0 text-ui-xs font-medium">
+            <h3 className="flex min-w-0 items-center gap-1 font-medium">
               <WaitingAuthors changes={[change]} />
+              <span className="shrink-0 text-ui-xs font-normal text-muted-foreground tabular-nums">
+                · <RowAge at={change.at} />
+              </span>
             </h3>
           ) : null}
           {isNewSkill(skill) ? (

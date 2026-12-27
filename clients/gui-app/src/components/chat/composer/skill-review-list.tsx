@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronRight, Search, Sparkles } from "lucide-react";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { RowAge } from "@/components/settings/skill-store/row-age";
@@ -46,7 +46,7 @@ export function SkillReviewList(props: {
     setOpened(next);
   };
   return (
-    <div className="@container flex min-h-0 flex-col">
+    <div className="@container flex min-h-0 flex-1 flex-col">
       <div className="flex shrink-0 items-center gap-3 border-b border-border/60 px-3 py-2">
         <InputGroup className="h-8 min-w-0 flex-1">
           <InputGroupAddon align="inline-start">
@@ -62,17 +62,20 @@ export function SkillReviewList(props: {
             spellCheck={false}
           />
         </InputGroup>
-        <span className="shrink-0 text-ui-xs text-muted-foreground tabular-nums">
+        <span
+          role="status"
+          className="shrink-0 text-ui-xs text-muted-foreground tabular-nums"
+        >
           <span className="font-medium text-foreground">{selected.length}</span>{" "}
           selected
         </span>
       </div>
       {shown.length === 0 ? (
-        <p role="status" className="px-3 py-2.5 text-muted-foreground">
+        <p role="status" className="flex-1 px-3 py-2.5 text-muted-foreground">
           Nothing matches.
         </p>
       ) : (
-        <ul className="max-h-72 min-h-0 overflow-y-auto overscroll-y-contain">
+        <ul className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain">
           {shown.map((skill) => (
             <SkillRow
               key={skill.skillId}
@@ -106,11 +109,13 @@ export function SkillReviewList(props: {
   );
 }
 
+/** The columns of a row, but for its tick. Narrow, it takes two lines, as Needs approval's do. */
 const ROW =
-  "grid min-h-10 w-full grid-cols-[minmax(0,1fr)_auto_1rem] items-center gap-x-3 py-1.5 pe-3 text-left @lg:grid-cols-[minmax(0,1.5fr)_minmax(0,0.8fr)_minmax(0,1.1fr)_2rem_1rem]";
-/** Under the name while narrow, where its line is held before there is anything to say on it. */
+  "grid min-h-10 min-w-0 flex-1 grid-cols-[minmax(0,1fr)_2rem_1rem] items-center gap-x-3 gap-y-0.5 py-1.5 pe-3 text-left @xl:grid-cols-[minmax(0,1.5fr)_minmax(0,0.8fr)_minmax(0,1.1fr)_2rem_1rem]";
+/** The second of the two lines. */
 const UNDER_NAME =
-  "col-start-1 row-start-2 min-h-lh text-ui-xs text-muted-foreground";
+  "col-span-2 col-start-1 row-start-2 flex min-w-0 items-center gap-x-3 text-ui-xs text-muted-foreground @xl:contents";
+const WHAT = "shrink-0 @xl:col-start-2 @xl:row-start-1";
 
 function SkillRow(props: {
   readonly skill: AttachedSkill;
@@ -126,11 +131,23 @@ function SkillRow(props: {
   const { name, standing } = skill;
   const settled = standing.kind === "settled";
   const opened = props.opened && !settled;
+  const row = useRef<HTMLLIElement>(null);
+  const line = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const list = row.current?.parentElement ?? null;
+    if (!opened || row.current === null || list === null) return undefined;
+    const under = line.current?.getBoundingClientRect().bottom ?? 0;
+    if (list.getBoundingClientRect().bottom - under >= ENOUGH_TO_SEE_PX)
+      return undefined;
+    return keepInViewUntilUsed(row.current, list);
+  }, [opened]);
   return (
-    <li className="border-t border-border/60 first:border-t-0">
+    <li ref={row} className="border-t border-border/60 first:border-t-0">
       <div
+        ref={line}
         className={cn(
-          "flex items-center gap-3 ps-3 hover:bg-foreground/5",
+          "flex items-center gap-3 ps-3",
+          !settled && "hover:bg-foreground/5",
           // The way to fold a long change in again stays in view over it.
           opened && "sticky top-0 z-10 bg-popover hover:bg-popover",
         )}
@@ -139,18 +156,16 @@ function SkillRow(props: {
           checked={skill.selected}
           disabled={props.fixed || settled}
           aria-label={name}
+          className="mt-2 self-start @xl:mt-0 @xl:self-center"
           onCheckedChange={props.onSelect}
         />
         {settled ? (
-          <div className={cn(ROW, "opacity-60")}>
+          <div className={cn(ROW, "text-muted-foreground opacity-60")}>
             <span className="truncate font-medium">{name}</span>
-            <span
-              className={cn(
-                UNDER_NAME,
-                "@lg:col-span-3 @lg:col-start-2 @lg:row-start-1",
-              )}
-            >
-              No longer waiting
+            <span className={UNDER_NAME}>
+              <span className={cn(WHAT, "@xl:col-span-2")}>
+                No longer waiting
+              </span>
             </span>
           </div>
         ) : (
@@ -164,27 +179,15 @@ function SkillRow(props: {
             onClick={props.onToggle}
           >
             <span className="truncate font-medium">{name}</span>
-            <span
-              className={cn(
-                "truncate text-ui-xs",
-                skill.changes > 1
-                  ? "text-warning-foreground"
-                  : "text-muted-foreground",
-              )}
-            >
-              {skill.waits}
+            <span className={UNDER_NAME}>
+              <span className={WHAT}>{skill.waits}</span>
+              <span className="flex min-w-0 @xl:col-start-3 @xl:row-start-1">
+                {standing.kind === "waiting" ? (
+                  <WaitingAuthors changes={standing.changes} />
+                ) : null}
+              </span>
             </span>
-            <span
-              className={cn(
-                UNDER_NAME,
-                "flex min-w-0 @lg:col-start-3 @lg:row-start-1",
-              )}
-            >
-              {standing.kind === "waiting" ? (
-                <WaitingAuthors changes={standing.changes} />
-              ) : null}
-            </span>
-            <span className="hidden text-end text-ui-xs text-muted-foreground tabular-nums @lg:block">
+            <span className="col-start-2 row-start-1 text-end text-ui-xs whitespace-nowrap text-muted-foreground tabular-nums @xl:col-start-4">
               {standing.kind === "waiting" ? (
                 <RowAge at={standing.changes[0].at} />
               ) : null}
@@ -192,7 +195,7 @@ function SkillRow(props: {
             <ChevronRight
               aria-hidden
               className={cn(
-                "col-start-3 row-start-1 size-4 text-muted-foreground transition-transform @lg:col-start-5",
+                "col-start-3 row-start-1 size-3.5 text-muted-foreground transition-transform @xl:col-start-5",
                 opened && "rotate-90",
               )}
             />
@@ -200,10 +203,32 @@ function SkillRow(props: {
         )}
       </div>
       {opened ? (
-        <div className="px-3 pb-3 @lg:ps-10">{props.children}</div>
+        <div className="px-3 pb-3 @xl:ps-10">{props.children}</div>
       ) : null}
     </li>
   );
+}
+
+/** With this much of its change in view, an opened row stays where it was pressed. */
+const ENOUGH_TO_SEE_PX = 96;
+
+/**
+ * Scrolls `list` after what `row` opens, which arrives in steps, until the
+ * person does something in the list themselves.
+ */
+function keepInViewUntilUsed(row: HTMLElement, list: HTMLElement): () => void {
+  const observer = new ResizeObserver(() => {
+    row.scrollIntoView({ block: "nearest" });
+  });
+  observer.observe(row);
+  const used = new AbortController();
+  const stop = (): void => {
+    observer.disconnect();
+    used.abort();
+  };
+  for (const act of ["wheel", "touchmove", "pointerdown", "keydown"])
+    list.addEventListener(act, stop, { signal: used.signal, passive: true });
+  return stop;
 }
 
 function OpenedChange(props: {
