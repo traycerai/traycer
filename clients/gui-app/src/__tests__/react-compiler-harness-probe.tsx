@@ -29,3 +29,18 @@ function CompilerHarnessChild(props: {
   });
   return <span>{props.label}</span>;
 }
+
+// Deliberately broken. The post-compile check must see both failures in
+// this module, or it cannot be trusted to inspect the renderer.
+function useProbeVersion() {
+  return useState(0)[0];
+}
+
+export function StaleHostProbe({
+  client,
+}: {
+  readonly client: { getActiveHostId(): string };
+}) {
+  useProbeVersion();
+  return <span>{client.getActiveHostId()}</span>;
+}
