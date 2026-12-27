@@ -29,7 +29,7 @@ export function sandboxUsageAnswer(
       ...report,
       nextCursor: null,
       sortedBy: "charge",
-      totals: { settledAmountMc: null, sandboxCount: null },
+      totals: { settledAmountMc: null, sandboxCount: null, days: [] },
       sandboxes: [],
     };
   const charged = report.sandboxes
@@ -39,6 +39,15 @@ export function sandboxUsageAnswer(
         (b.settledAmountMc ?? 0) - (a.settledAmountMc ?? 0) ||
         a.sandboxId.localeCompare(b.sandboxId),
     );
+  const dailyTotals = new Map<string, number>();
+  for (const row of charged) {
+    for (const day of row.days) {
+      dailyTotals.set(
+        day.date,
+        (dailyTotals.get(day.date) ?? 0) + day.settledAmountMc,
+      );
+    }
+  }
   const start =
     page.cursor === null
       ? 0
@@ -53,6 +62,10 @@ export function sandboxUsageAnswer(
         0,
       ),
       sandboxCount: charged.length,
+      days: Array.from(dailyTotals, ([date, settledAmountMc]) => ({
+        date,
+        settledAmountMc,
+      })).sort((a, b) => a.date.localeCompare(b.date)),
     },
     nextCursor:
       start + rows.length < charged.length
