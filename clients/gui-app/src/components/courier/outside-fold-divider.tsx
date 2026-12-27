@@ -15,6 +15,7 @@ import {
   slackSenderName,
 } from "@/components/chat/external-sender-label";
 import { webhookRequestParts } from "@/components/chat/segments/webhook/webhook-request-parts";
+import { formatCount } from "@/lib/format-count";
 import { computeInitials } from "@/lib/auth/compute-initials";
 import { useOpenLink } from "@/lib/links/open-link";
 import { cn } from "@/lib/utils";
@@ -450,7 +451,7 @@ function ActivityCards({
       className="w-fit rounded-sm px-1.5 pt-1.5 text-ui-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring pointer-coarse:min-h-11"
     >
       {line.complete && line.count
-        ? `Show all ${String(line.count)}`
+        ? `Show all ${formatCount(line.count)}`
         : "Show all"}
     </button>
   ) : null;

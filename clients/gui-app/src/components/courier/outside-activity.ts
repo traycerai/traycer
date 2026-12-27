@@ -1,3 +1,4 @@
+import { formatCount } from "@/lib/format-count";
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import type {
   OutsideArrival,
@@ -97,18 +98,18 @@ function lineName(
 ): string {
   const first = places.values().next().value;
   if (!first) return "Activity";
-  if (providers.length > 3) return `${String(providers.length)} services`;
+  if (providers.length > 3) return `${formatCount(providers.length)} services`;
   if (providers.length > 1) {
     const names = providers.map((provider) => connectorProviderLabel(provider));
     const last = names.pop();
     return `${names.join(", ")} and ${last}`;
   }
   if (places.size > 1)
-    return `${String(places.size)} ${placeNoun(first.provider)}`;
+    return `${formatCount(places.size)} ${placeNoun(first.provider)}`;
   if (!postsOnly || posted === 0) return first.name;
   return posted === 1
     ? `Sent to ${first.name}`
-    : `Sent ${String(posted)} messages to ${first.name}`;
+    : `Sent ${formatCount(posted)} messages to ${first.name}`;
 }
 
 function noun(
@@ -119,7 +120,7 @@ function noun(
   let kind = kinds.size === 1 ? first : "event";
   if (kinds.size === 2 && kinds.has("comment") && kinds.has("message"))
     kind = "message";
-  return `${String(count)} ${kind ?? "event"}${count === 1 ? "" : "s"}`;
+  return `${formatCount(count)} ${kind ?? "event"}${count === 1 ? "" : "s"}`;
 }
 
 function partSource(part: OutsidePart, index: Delivery) {
@@ -283,10 +284,10 @@ function activityCounts(
   const counts: string[] = [];
   if (complete) {
     if (count) counts.push(noun(kinds, count));
-    if (answered) counts.push(`${String(answered)} answered`);
-    if (resolved) counts.push(`${String(resolved)} resolved`);
-    if (active) counts.push(`${String(active)} in progress`);
-    if (failed) counts.push(`${String(failed)} not sent`);
+    if (answered) counts.push(`${formatCount(answered)} answered`);
+    if (resolved) counts.push(`${formatCount(resolved)} resolved`);
+    if (active) counts.push(`${formatCount(active)} in progress`);
+    if (failed) counts.push(`${formatCount(failed)} not sent`);
   }
   return { counts, count, answered, unanswered, active, failed };
 }
@@ -384,9 +385,12 @@ export function previewConversations(line: ActivityLine): ActivityCard[] {
       .slice(0, 3);
     return [{ group: rows[0].group, counts: [], rows }];
   }
-  // Each place inherits the highest priority in the line's ordered conversations.
   return Array.from(places.values(), previewRow)
-    .sort(byPriority)
+    .sort(
+      (a, b) =>
+        Number(b.failure !== null) - Number(a.failure !== null) ||
+        b.latest.at - a.latest.at,
+    )
     .slice(0, 4)
     .map((row) => {
       const groups = places.get(row.group.place) ?? [];
@@ -415,6 +419,7 @@ export interface ActivityItem {
     | { kind: "thread"; group: Conversation };
   readonly demand: readonly number[];
 }
+
 export function conversationDemand(
   group: Conversation,
   expanded: boolean,
