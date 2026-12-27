@@ -23,7 +23,7 @@ import {
   type ServerState,
   type SummaryVariant,
 } from "./environment-connectors-row-rules-sweep";
-import { screen } from "@testing-library/react";
+import { waitForConnectorList } from "./connector-list-test-support";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { menus } from "./environment-connectors-flat-menus";
 import { connectorOffered } from "@traycer/protocol/environment/connector-catalogue";
@@ -56,9 +56,6 @@ function servicesDrawn(server: ServerState, variant: SummaryVariant): number {
   return variant.events === null ? 0 : WITH_BOTS.length + serviceOnly;
 }
 
-// A page of every catalogue service can take longer to draw on a busy machine
-// than the second a query waits by default.
-const PAGE_WAIT = { timeout: 10_000 };
 const SWEEP_CASE_LIMIT = 90_000;
 
 const CASES = SERVER_STATES.flatMap((server) =>
@@ -101,7 +98,7 @@ describe("connector rows over every service and state", () => {
         () => true,
       );
       renderSweepPage(harness);
-      await screen.findByRole("region", { name: "Connectors" }, PAGE_WAIT);
+      await waitForConnectorList();
 
       const broken: string[] = [];
       for (const [at, nextVariant] of variants.entries()) {
@@ -132,7 +129,7 @@ describe("connector rows over every service and state", () => {
     "holds the four rules while the services read fails: $name",
     async (server) => {
       const harness = renderWithReadFailed(server);
-      await screen.findByRole("region", { name: "Connectors" }, PAGE_WAIT);
+      await waitForConnectorList();
       await expectRulesWithReadFailed(harness, server);
     },
   );
