@@ -110,7 +110,8 @@ type LeavesSkill = (skill: ListedSkill) => ListedSkill;
 interface SkillWrite {
   /** Sent as the store's operation, with the fixed reason it records; what makes it, where the store has to be read first. */
   readonly operation:
-    SkillOperation | ((caller: SkillStoreCaller) => Promise<SkillOperation>);
+    | SkillOperation
+    | ((caller: SkillStoreCaller) => Promise<SkillOperation>);
   /**
    * What the app says once it is written; null for an answer this write cannot
    * give. It throws for an answer that says why nothing was written.

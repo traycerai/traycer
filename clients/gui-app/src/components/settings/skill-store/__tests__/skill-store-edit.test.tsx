@@ -15,6 +15,7 @@ import {
   findNotice,
   listedSkill,
   mountSkillsPage,
+  openModeSelect,
   turnable,
   unmountSkillsPage,
   waitingChange,
@@ -671,6 +672,94 @@ describe("editing a skill's text on the page", () => {
     await answer("Discard changes");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(shell.writes()).toEqual([]);
+  });
+
+  it.each([
+    {
+      from: "the line over the skill",
+      waiting: [PROPOSAL],
+      pressReview: (user: UserEvent, dialog: HTMLElement) =>
+        user.click(within(dialog).getByRole("button", { name: "Review" })),
+      opener: (dialog: HTMLElement) =>
+        within(dialog).getByRole("button", { name: "Review" }),
+    },
+    {
+      from: "the mode's list",
+      waiting: [PROPOSAL, waitingChange({ version: "notes-w2" })],
+      pressReview: (user: UserEvent, dialog: HTMLElement) =>
+        user.click(
+          within(openModeSelect(dialog)).getByRole("option", {
+            name: /Review/,
+          }),
+        ),
+      opener: (dialog: HTMLElement) => within(dialog).getByRole("combobox"),
+    },
+  ])(
+    "asks before a review opened from $from closes it away, and keeps it on Cancel",
+    async ({ waiting, pressReview, opener }) => {
+      const shell = shellOfNotes();
+      const [first, ...others] = waiting;
+      shell.skills = [{ ...NOTES, waiting: [first, ...others] }];
+      for (const { version } of waiting) shell.addVersion(version, FILES, {});
+      const user = userEvent.setup();
+      const dialog = await openNotes(shell, user);
+      await typeInto(user, dialog, "notes.md", "Date them.");
+      const answer = async (name: string) =>
+        user.click(
+          within(
+            await screen.findByRole("dialog", {
+              name: "Discard unsaved changes?",
+            }),
+          ).getByRole("button", { name }),
+        );
+
+      await pressReview(user, dialog);
+      await answer("Cancel");
+      await waitFor(() => {
+        expect(screen.getAllByRole("dialog")).toEqual([dialog]);
+      });
+      expect(textOf(dialog, "notes.md").value).toContain("Date them.");
+      await waitFor(() => expect(document.activeElement).toBe(opener(dialog)));
+
+      await pressReview(user, dialog);
+      await answer("Discard changes");
+
+      expect(
+        await screen.findByRole("button", { name: /^Approve/ }),
+      ).toBeTruthy();
+      expect(dialog.isConnected).toBe(false);
+    },
+  );
+
+  it("has Save off while the text that came meanwhile can't be read, with Retry beside why, and saves over it then", async () => {
+    const shell = takingSaves(shellOfNotes());
+    const user = userEvent.setup();
+    const dialog = await openNotes(shell, user);
+    const box = await typeInto(user, dialog, "notes.md", "Date them.");
+    shell.addVersion("notes-v2", FILES, {});
+    shell.failingVersions.set("notes-v2", { kind: "no_response" });
+    shell.skills = [atVersion("notes-v2")];
+
+    readAgain();
+
+    await waitFor(() =>
+      expect(whyOff(dialog)).toBe("Couldn't read this skill."),
+    );
+    await user.click(save(dialog));
+    expect(shell.writes()).toEqual([]);
+
+    shell.failingVersions.clear();
+    await user.click(within(dialog).getByRole("button", { name: "Retry" }));
+
+    expect(document.activeElement).toBe(box);
+    await within(dialog).findByText(
+      "This skill was edited meanwhile. Saving replaces that.",
+    );
+    expect(whyOff(dialog)).toBeNull();
+    expect(box.value).toContain("Date them.");
+    await user.click(save(dialog));
+    await findNotice("Saved");
+    expect(shell.writes()).toMatchObject([{ kind: "edit", base: "notes-v2" }]);
   });
 
   it("closes without asking where nothing was typed", async () => {

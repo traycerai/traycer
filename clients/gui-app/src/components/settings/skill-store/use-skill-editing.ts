@@ -1,4 +1,5 @@
 import { useState } from "react";
+import type { UseQueryResult } from "@tanstack/react-query";
 import {
   SKILL_ENTRY_FILE,
   parseSkillMarkdown,
@@ -18,6 +19,7 @@ import {
   FROZEN_EDIT,
   FROZEN_SAVE,
   LOCK_TOOLTIP_MEMBER,
+  READ_SKILL_FAILED,
   SKILL_WAS_DELETED,
   editInRepository,
   fileWasDeleted,
@@ -37,8 +39,10 @@ export interface SkillEditing {
   /** The skill has another text than when the editing began, which saving replaces. */
   readonly overtaken: boolean;
   readonly saving: boolean;
-  /** A write on the skill is on its way, from whichever control. */
-  readonly writing: boolean;
+  /** Nothing can be saved just now: a write on the skill is on its way, from whichever control, or its text is being read. */
+  readonly busy: boolean;
+  /** Reads the skill's text again, where that failed and nothing can be saved over it; null where it did not. */
+  readonly onReadAgain: (() => void) | null;
   readonly onEdit: (path: string, text: string) => void;
   readonly onType: (path: string, text: string) => void;
   readonly onCancel: (path: string) => void;
@@ -69,14 +73,15 @@ interface OpenFile {
 export function useSkillEditing(input: {
   readonly environmentId: string;
   readonly skill: SkillWithCopy;
-  /** The version in use here, once it is read. */
-  readonly version: SkillVersion | undefined;
+  /** The version in use here. */
+  readonly version: UseQueryResult<SkillVersion>;
   /** Somebody deleted the skill while it was open. */
   readonly deleted: boolean;
   /** The skills listed with it, whose names it cannot take. */
   readonly listed: readonly ListedSkill[];
 }): SkillEditing | null {
-  const { environmentId, skill, version, deleted, listed } = input;
+  const { environmentId, skill, deleted, listed } = input;
+  const version = input.version.data;
   const [open, setOpen] = useState<OpenFiles | null>(null);
   const [returnsTo, setReturnsTo] = useState<string | null>(null);
   const edit = useSkillEdit(environmentId, skill);
@@ -97,19 +102,26 @@ export function useSkillEditing(input: {
     const since = open?.since ?? shared;
     setOpen(next.size === 0 || since === null ? null : { since, files: next });
   };
+  const reading = whyUnread(input.version);
+  const unsavable = deleted
+    ? SKILL_WAS_DELETED
+    : (whyNotHere(skill) ??
+      whyUndecided(skill) ??
+      reading.failed ??
+      whyUnsavable(skill, version, typed) ??
+      whyRenameRefused(skill, typed, listed));
   return {
     drafts: new Map([...files].map(([path, { text }]) => [path, text])),
     unsaved: typed.size > 0,
     locked: skill.mode === "frozen" ? FROZEN_EDIT : whyUndecided(skill),
-    unsavable: deleted
-      ? SKILL_WAS_DELETED
-      : (whyNotHere(skill) ??
-        whyUndecided(skill) ??
-        whyUnsavable(skill, version, typed) ??
-        whyRenameRefused(skill, typed, listed)),
+    unsavable,
     overtaken: open !== null && open.since !== shared,
     saving: edit.isPending,
-    writing,
+    busy: writing || reading.busy,
+    onReadAgain:
+      unsavable === READ_SKILL_FAILED
+        ? () => void input.version.refetch()
+        : null,
     onEdit: (path, text) => change(path, { opened: text, text }),
     onType: (path, text) => {
       const file = files.get(path);
@@ -160,6 +172,17 @@ function whyNotHere(skill: SkillWithCopy): string | null {
   return skill.source !== null && skillIsFollowed(skill)
     ? editInRepository(skill.source)
     : null;
+}
+
+/** What is in the way while the version is not read: a save takes the files that were not touched from it. */
+function whyUnread({ data, isError }: UseQueryResult<SkillVersion>): {
+  readonly busy: boolean;
+  readonly failed: string | null;
+} {
+  return {
+    busy: data === undefined && !isError,
+    failed: data === undefined && isError ? READ_SKILL_FAILED : null,
+  };
 }
 
 /**
