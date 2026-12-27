@@ -1,5 +1,5 @@
-import { use, type ReactNode } from "react";
-import { TriggerProposalContext } from "@/components/chat/segments/trigger-proposal-context";
+import type { ReactNode } from "react";
+import { useTriggerBot } from "@/components/chat/segments/trigger-proposal-context";
 import {
   connectorLineText,
   type DrawnConnectorLine,
@@ -17,7 +17,7 @@ export function CourierTriggerLine(props: {
   readonly findUnitId: string;
 }): ReactNode {
   const { line, findUnitId } = props;
-  const bot = use(TriggerProposalContext)?.bot ?? null;
+  const bot = useTriggerBot();
   const botName = useReplyQuoteBot()?.botName ?? null;
   return (
     <CourierQuietLine

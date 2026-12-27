@@ -39,17 +39,22 @@ import { HostDirectoryReadingContext } from "@/hooks/host/use-host-directory-rea
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 
 const SESSION: TriggerProposalSession = {
-  bot: {
-    taskId: "task-1",
-    botOwnerKey: "owner-1",
-    botChatId: "bot-chat-1",
-  },
+  bot: BOT,
   hostId: "host-1",
   canEdit: true,
   publishedCopy: false,
   connecting: false,
   connect: () => undefined,
   confirmation: () => null,
+};
+
+const THREAD_SESSION: TriggerProposalSession = {
+  ...SESSION,
+  bot: { ...SESSION.bot, botChatId: "thread-chat-1" },
+  threadBot: {
+    key: SESSION.bot,
+    hostId: "host-1",
+  },
 };
 
 const WATCHING: DrawnConnectorLine = {
@@ -78,8 +83,8 @@ function draw(
   render(
     <DetailedBotContext.Provider
       value={{
-        chatId: "bot-chat-1",
-        botChatId: "bot-chat-1",
+        chatId: session?.bot.botChatId ?? BOT.botChatId,
+        botChatId: BOT.botChatId,
         botName: "Incident triage",
       }}
     >
@@ -95,7 +100,10 @@ afterEach(() => {
   closeBotSettings();
 });
 
-describe("the line about a trigger", () => {
+describe.each([
+  { place: "a bot chat", session: SESSION },
+  { place: "a thread", session: THREAD_SESSION },
+])("the line about a trigger in $place", ({ session }) => {
   it.each([
     {
       line: WATCHING,
@@ -105,16 +113,16 @@ describe("the line about a trigger", () => {
     { line: RECEIVER, words: "Sentry › Sentry triage", opensOn: null },
     { line: BOT_RECEIVER, words: "Sentry › Incident triage", opensOn: null },
   ])(
-    "says “$words” and opens the bot's triggers where it points",
+    "says “$words” and opens the owning bot's Triggers tab where it points",
     ({ line, words, opensOn }) => {
-      draw(line, SESSION);
+      draw(line, session);
 
       const button = screen.getByRole("button", { name: words });
       fireEvent.click(button);
 
       expect(useBotSettingsDialogStore.getState().target).toMatchObject({
-        taskId: "task-1",
-        botChatId: "bot-chat-1",
+        taskId: BOT.taskId,
+        botChatId: BOT.botChatId,
         view: "settings",
         initialTab: "triggers",
         triggersOn: opensOn,
@@ -122,7 +130,9 @@ describe("the line about a trigger", () => {
       });
     },
   );
+});
 
+describe("a trigger line without a bot", () => {
   it("is only its words where there is no bot to open", () => {
     draw(WATCHING, null);
 
@@ -152,7 +162,11 @@ type Lines = Readonly<Record<string, DrawnConnectorLine>>;
  * Each line in the chat where it was written, over the bot's one list. Answers
  * how to draw the chat with other lines.
  */
-function drawCards(server: Server, lines: Lines): (next: Lines) => void {
+function drawCardsInSession(
+  server: Server,
+  lines: Lines,
+  session: TriggerProposalSession,
+): (next: Lines) => void {
   const queryClient = new QueryClient({
     defaultOptions: {
       queries: {
@@ -169,7 +183,7 @@ function drawCards(server: Server, lines: Lines): (next: Lines) => void {
         <HostDirectoryReadingContext
           value={{ entries: [computer("host-1", "Old Mac")], loading: false }}
         >
-          <TriggerProposalContext value={{ ...SESSION, bot: BOT }}>
+          <TriggerProposalContext value={session}>
             <ProposalEditContext value>
               {Object.entries(drawn).map(([segmentId, line]) => (
                 <CourierConnectorLine
@@ -186,6 +200,10 @@ function drawCards(server: Server, lines: Lines): (next: Lines) => void {
   );
   const { rerender } = render(chat(lines));
   return (next) => rerender(chat(next));
+}
+
+function drawCards(server: Server, lines: Lines): (next: Lines) => void {
+  return drawCardsInSession(server, lines, SESSION);
 }
 
 describe("the line about a PagerDuty trigger", () => {
@@ -208,6 +226,24 @@ describe("the line about a PagerDuty trigger", () => {
     screen.getByText(WATCHING_ALL);
     screen.getByRole("button", { name: "Edit" });
     expect(connectorLineText(PAGERDUTY, "Incident triage")).toBe("PagerDuty");
+  });
+
+  it("reads and opens the parent bot's trigger from a thread card", async () => {
+    const server = createServer({ bindings: [PAGERDUTY_TRIGGER] });
+    drawCardsInSession(server, { first: PAGERDUTY }, THREAD_SESSION);
+
+    await screen.findByRole("button", { name: "Edit" });
+
+    expect(only(server, "bindings.list")).toMatchObject([{ bot: BOT }]);
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+
+    expect(useBotSettingsDialogStore.getState().target).toMatchObject({
+      taskId: BOT.taskId,
+      botChatId: BOT.botChatId,
+      view: "settings",
+      initialTab: "triggers",
+      triggersOn: { kind: "trigger", bindingId: "pd-1" },
+    });
   });
 
   it("keeps the words it was set with, and no button, once the trigger is gone", () => {
