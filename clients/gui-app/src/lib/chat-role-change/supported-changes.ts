@@ -96,11 +96,17 @@ export function readSupportedChanges(
   return answer?.kind === "supported" ? answer : null;
 }
 
-/** Whether the computer is known to have only one of the methods, or none. */
+/**
+ * Whether the computer is known to have only one of the methods, or none. One
+ * that is off cannot say it, so it lacks them until it is known to have both.
+ */
 export function useLacksRoleChange(hostId: string): boolean {
   const canAsk = useHostMethodSupport(hostId, ASK_METHOD);
   const canChange = useHostMethodSupport(hostId, CHANGE_METHOD);
-  return canAsk === false || canChange === false;
+  const isOff = useComputerIsOff(hostId);
+  return isOff
+    ? canAsk !== true || canChange !== true
+    : canAsk === false || canChange === false;
 }
 
 /** What {@link useAskSupportedChanges} was told, `null` until then. */

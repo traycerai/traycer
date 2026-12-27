@@ -681,11 +681,11 @@ describe("the role change sender", () => {
   });
 
   it("does not send when a reconnect stops naming this change", async () => {
-    const target = roleChangeChat("target", { createdAt: 3, chatKind: "bot" });
-    const rig = await openRoleChangeWindow([parent, worker, target]);
+    const rig = await openRoleChangeWindow([parent, worker]);
+    await openWorkers(1);
     rig.host.setSupported(rig.epicId, {
       kind: "supported",
-      changes: [{ from: "agent", to: "bot" }],
+      changes: [{ from: "agent", to: "thread" }],
       undo: true,
     });
     rig.reconnect(ROLE_CHANGE_HOST_ID);
@@ -697,8 +697,8 @@ describe("the role change sender", () => {
     await rig.startChange({
       epicId: rig.epicId,
       hostId: ROLE_CHANGE_HOST_ID,
-      chats: [{ id: "parent", kind: "bot" }],
-      place: { kind: "agent", botChatId: "target" },
+      chats: [{ id: "worker", kind: "agent" }],
+      place: { kind: "bot" },
     });
     await screen.findByText("Couldn't change");
     expect(
@@ -845,10 +845,9 @@ describe("the role change sender", () => {
     ]);
     rig.host.respondNext(changedAnswer(["worker"], { statuses: undefined }));
     await waitFor(() =>
-      expect(
-        screen.queryByRole("button", { name: "Change to… worker" }),
-      ).toBeNull(),
+      expect(useRoleChangeStore.getState().changes.size).toBe(0),
     );
+    expect(rig.chatRecord("worker")?.parentId).toBe("destination");
     expect(querySentence("worker is a bot now")).toBeNull();
     const heading = useRoleChangeStore
       .getState()
@@ -861,7 +860,7 @@ describe("the role change sender", () => {
     ).toBe("false");
   });
 
-  it("releases a late row after sixty seconds without inventing a heading", async () => {
+  it("releases a late row after sixty seconds, also during a list read, without inventing a heading", async () => {
     const rig = await openRoleChangeWindow([parent, worker]);
     rig.host.respondNext(previewChange(rig.epicId, ["worker"]));
     await openWorkers(1);
@@ -873,9 +872,11 @@ describe("the role change sender", () => {
     await waitFor(() =>
       expect(rig.host.listRequests).toBeGreaterThan(previousReads),
     );
-    await act(() => vi.advanceTimersByTimeAsync(59_000));
+    await act(() => vi.advanceTimersByTimeAsync(54_000));
+    rig.host.holdNextList();
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
     expect(screen.queryByText("This chat is being changed")).not.toBeNull();
-    await act(() => vi.advanceTimersByTimeAsync(7_000));
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
     expect(screen.queryByText("This chat is being changed")).toBeNull();
     expect(
       screen.queryByRole("button", { name: "Change to… worker" }),

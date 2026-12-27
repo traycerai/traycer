@@ -1,5 +1,5 @@
 import { act, renderHook, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   makeRoleChangeRig,
   openWorkers,
@@ -142,7 +142,9 @@ describe("supported role changes", () => {
   ])("does not ask when the computer has $label", async ({ methods }) => {
     const rig = await makeRoleChangeRig([parent, worker]);
     rig.serveOnly(methods);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     await rig.render();
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
     expect(
       rig.host.previewRequests.filter(({ kind }) => kind === "supported"),
     ).toHaveLength(0);
@@ -220,9 +222,11 @@ describe("supported role changes", () => {
   it("does not ask when the computer is off", async () => {
     const rig = await makeRoleChangeRig([parent, worker]);
     rig.turnComputerOff();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     const support = renderHook(() => useTaskSupport(rig.epicId), {
       wrapper: rig.wrapper,
     });
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
     expect(support.result.current).toBeNull();
     expect(
       rig.host.previewRequests.filter(({ kind }) => kind === "supported"),
