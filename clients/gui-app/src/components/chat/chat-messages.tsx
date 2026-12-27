@@ -178,8 +178,7 @@ import {
   useResolvedChatHistoryFact,
 } from "@/components/courier/chat-history-fact";
 import {
-  useCourierViewChoice,
-  useDefaultDetailedView,
+  useCourierViewPreference,
   subscribeCourierViewPick,
 } from "@/stores/courier/courier-detailed-view-store";
 import { captureChatFreeScrollingOffset } from "@/components/chat/chat-scroll-restoration";
@@ -2420,9 +2419,7 @@ export function ChatMessages(props: ChatMessagesProps) {
   );
   const container = useRef<HTMLDivElement>(null);
   const committedPane = useRef(0);
-  const choice = useCourierViewChoice(props.taskId);
-  const detailed = useDefaultDetailedView();
-  const preference = choice ?? (detailed ? "detailed" : "conversation");
+  const { choice, preference } = useCourierViewPreference(props.taskId);
   const [pane, setPane] = useState({
     focused: courierSkin,
     preference,

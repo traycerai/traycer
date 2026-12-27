@@ -3498,6 +3498,7 @@ export function ChatTileSessionView(props: ChatTileSessionViewProps) {
     useMemo((): PublishedCloudChatHistoryInfo | null => {
       if (
         statedChat === undefined &&
+        !props.drawnBeforeStated &&
         props.onRetryPublishedRead === undefined
       ) {
         return null;

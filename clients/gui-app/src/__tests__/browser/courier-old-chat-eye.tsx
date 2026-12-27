@@ -1,3 +1,5 @@
+import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import {
   outsideRow,
   posted,
@@ -186,6 +188,8 @@ const HISTORY: HistoryParam =
     : "unfolded";
 
 const PARAMS = new URLSearchParams(window.location.search);
+const lateRecord = PARAMS.get("lateRecord");
+const peer = lateRecord === "peer" ? "synthetic-peer" : null;
 /** `?thread=1`: the tile is a thread of the bot, a second chat the task lists. */
 const THREAD = PARAMS.get("thread") === "1";
 const CHAT_ID = THREAD ? "chat-old-chat-eye-thread" : BOT_ID;
@@ -562,7 +566,9 @@ function subagentMessage(): Chat["messages"][number] {
   });
 }
 
-let currentHistory: HistoryParam = HISTORY;
+let currentHistory: HistoryParam = PARAMS.has("historyPending")
+  ? "none"
+  : HISTORY;
 let currentHistoryRevision = 1;
 
 let transcript: Chat["messages"] = EMPTY
@@ -844,7 +850,7 @@ function wholeAnswer(
       chat: {
         id: CHAT_ID,
         parentId: null,
-        userId: OWNER_ID,
+        userId: peer ?? OWNER_ID,
         hostId: HOST_ID,
         title: "An old bot",
         createdAt: 1,
@@ -867,7 +873,10 @@ function wholeAnswer(
         archivedAt: null,
         pinnedUserProviderHandle: null,
       },
-      access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
+      access:
+        peer === null
+          ? { role: "owner", ownerUserId: OWNER_ID, canAct: true }
+          : { role: "viewer", ownerUserId: peer, canAct: false },
       ...accessForAnswer(),
       history: {
         value: liveHistoryFactFor(currentHistory),
@@ -1130,7 +1139,7 @@ function listChat(state: HistoryParam, revision: number): void {
       ];
   SESSION.store.getState().applyChatRecords(records, null);
 }
-listChat(HISTORY, 1);
+if (!lateRecord) listChat(HISTORY, 1);
 
 function savePlace(focused: boolean, key: string) {
   saveChatTabState({
@@ -1156,6 +1165,7 @@ const otherPlace = PARAMS.get("otherPlace");
 if (otherPlace !== null) savePlace(!savedFocused, otherPlace);
 
 if (DETAILED) setCourierDetailedView(CHAT_ID, true);
+if (PARAMS.has("focused")) setCourierDetailedView(CHAT_ID, false);
 
 if (PARAMS.get("theme") === "dark")
   useSettingsStore.getState().setTheme("dark");
@@ -1196,6 +1206,35 @@ const MODEL = guiAgentModelOptionSchema.parse({
 });
 
 const queryClient = createPageQueryClient();
+function listCloudChat(history: HistoryParam | null): void {
+  if (!lateRecord) return;
+  // The tab and the task read the same cloud list through different hosts.
+  for (const hostId of [HOST_ID, mockLocalHostEntry.hostId])
+    queryClient.setQueryData(
+      cloudChatListQueryKey({
+        hostId,
+        viewerUserId: OWNER_ID,
+        taskId: EPIC_ID,
+      }),
+      {
+        chats: [
+          {
+            identity: {
+              ownerUserId: peer ?? OWNER_ID,
+              chatId: CHAT_ID,
+              taskId: EPIC_ID,
+            },
+            ownerHostId: HOST_ID,
+            title: "Late cloud",
+            ...(history === null
+              ? {}
+              : { chatKind: "bot", ...oldHistoryFor(history) }),
+          },
+        ],
+      },
+    );
+}
+listCloudChat(null);
 if (PARAMS.has("workerSteer") && resetHost) {
   const at = resetHost.lastTime;
   queryClient.setQueryData(
@@ -1308,6 +1347,7 @@ const TASK: ShellTask = {
     instanceId: TILE_INSTANCE_ID,
     type: "chat",
     name: THREAD ? "A thread" : "An old bot",
+    ...(peer ? { ownerUserId: peer } : {}),
     hostId: HOST_ID,
   },
 };
@@ -1564,6 +1604,8 @@ window.__eyeProbe = {
     if (!liveCallbacks) throw new Error("Expected a subscribed chat");
     currentHistory = state;
     currentHistoryRevision++;
+    if (peer) listCloudChat(state);
+    if (lateRecord === "own") listChat(state, currentHistoryRevision);
     if (initialKind !== null) {
       const updating = initialKind === "updating";
       initialKind = PARAMS.get("afterKind");

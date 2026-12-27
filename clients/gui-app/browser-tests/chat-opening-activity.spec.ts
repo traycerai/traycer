@@ -150,3 +150,63 @@ for (const [facts, settled, width] of [
     await expect(lines.last()).toContainText("598");
   });
 }
+
+for (const [facts, detailed] of [
+  ["peer", true],
+  ["peer&historyPending", true],
+  ["peer&focused", false],
+  ["own", false],
+] as const) {
+  test(`late chat record keeps the selected view for ${facts}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(
+      fixture("courier-old-chat-eye") +
+        "?shell&uneven=32&activity=events&history=folded&lateRecord=" +
+        facts,
+    );
+    const pane = page.getByTestId("chat-messages-scroll");
+    const lines = pane.getByTestId("outside-fold");
+    const last = pane.locator('[data-row-key="last-597"]');
+    const target = detailed ? last : lines.last();
+    await expect(target).toBeInViewport();
+    await nextFrames(page, 8);
+    const stable = await pane.evaluate(async (node, individual) => {
+      const lastTop = () =>
+        node.querySelector('[data-row-key="last-597"]')?.getBoundingClientRect()
+          .top;
+      const top = lastTop();
+      window.__eyeProbe?.settleHistory("folded", false);
+      for (let i = 0; i < 24; i++) {
+        await new Promise(requestAnimationFrame);
+        if (!node.isConnected) return false;
+        const current = lastTop();
+        if (individual) {
+          if (
+            top === undefined ||
+            current === undefined ||
+            Math.abs(current - top) > 1
+          )
+            return false;
+        } else if (
+          current !== undefined ||
+          !node.querySelector('[data-testid="outside-fold"]')
+        ) {
+          return false;
+        }
+      }
+      return true;
+    }, detailed);
+    expect(stable).toBe(true);
+    await expect(
+      page.getByTestId("courier-detailed-view-toggle"),
+    ).toHaveAccessibleName(detailed ? "Leave detailed view" : "Detailed view");
+    if (detailed) {
+      await expect(lines).toHaveCount(0);
+      await expect(last).toBeInViewport();
+    } else {
+      await expect(lines.last()).toContainText("598");
+    }
+  });
+}
