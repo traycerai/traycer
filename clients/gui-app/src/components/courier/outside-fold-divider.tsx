@@ -232,7 +232,7 @@ function PreviewWords({
     <span className="min-w-0 flex-1 truncate @max-xs/preview:contents">
       <b className="truncate font-semibold text-foreground">{writer}</b>{" "}
       {text ? (
-        <span className="col-start-2 -col-end-1 row-start-2 truncate text-foreground/80">
+        <span className="col-start-2 -col-end-1 row-start-2 contents truncate text-foreground/80 @max-xs/preview:block">
           {text}
         </span>
       ) : null}
