@@ -18,6 +18,16 @@ import type { ChatMessage } from "@/stores/composer/chat-store";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import { evictActivityGroupOpenStores } from "@/stores/chats/activity-group-open-store-core";
 import {
+  asListed,
+  DAY_ONE,
+  drawRun,
+  outsideRow,
+  post,
+  priya,
+  turn,
+} from "@/components/courier/__tests__/courier-outside-folds-support";
+import { event } from "@/components/courier/__tests__/courier-webhook-folds-support";
+import {
   advanceLegendListFrames,
   advanceLegendListTime,
   setLegendListMessageRowHeightOverrides,
@@ -167,6 +177,50 @@ describe("revealing activity inside the chat", () => {
       expect(
         screen.getAllByTestId("outside-fold").at(-1)?.textContent,
       ).toContain(String(count));
+    },
+  );
+
+  it.each(["checking", "failed", "posted"] as const)(
+    "announces a channel answer only after delivery (%s)",
+    async (status) => {
+      const view = mount(scene(null, beforeActivity));
+      await settle();
+      await scrollAwayFromEnd();
+      await settle();
+      const arrival = outsideRow(priya("ask", DAY_ONE));
+      function completed(delivery: "posted" | "checking" | "failed") {
+        const answer = post("answer", DAY_ONE + 1, "ask", {
+          status: delivery,
+          cause: delivery === "failed" ? "no_answer" : null,
+          dismissed: false,
+        });
+        return drawRun(
+          [arrival, turn("a", DAY_ONE + 1, [answer])],
+          {
+            events: [
+              event("turn.started", "a", "ask", DAY_ONE + 1),
+              event("turn.completed", "a", null, DAY_ONE + 2),
+            ],
+            activeTurn: null,
+          },
+          [],
+          asListed,
+        ).rendered;
+      }
+      const rendered = completed(status);
+      view.update({ messages: [...beforeActivity, rendered[0]] });
+      await settle();
+      const activity = "New activity, jump to latest";
+      expect(screen.getByRole("button", { name: activity })).toBeTruthy();
+      view.update({ messages: [...beforeActivity, ...rendered] });
+      await settle();
+      const name = status === "posted" ? "New reply, jump to latest" : activity;
+      expect(screen.getByRole("button", { name })).toBeTruthy();
+      if (status === "checking") {
+        view.update({ messages: [...beforeActivity, ...completed("posted")] });
+        await settle();
+        expect(newReplyPillShown()).toBe(true);
+      }
     },
   );
 

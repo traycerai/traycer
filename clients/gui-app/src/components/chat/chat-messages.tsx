@@ -617,7 +617,10 @@ function isSilentRow(message: ChatMessageModel): boolean {
     message.segments.every(
       (segment) =>
         isCourierLine(segment) ||
-        (segment.kind === "text" && !isReplyBubble(segment)),
+        (segment.kind === "text" &&
+          (!isReplyBubble(segment) ||
+            (segment.connectorPost !== undefined &&
+              segment.connectorPost.status !== "posted"))),
     )
   );
 }
@@ -631,7 +634,8 @@ function activityTail(
 
 /**
  * `rows` without the bot turns that told the person nothing: turns whose
- * every row is made up of quiet lines and browser shortcuts. A turn is judged whole, by the turn key
+ * every row holds only quiet lines, browser shortcuts or unconfirmed posts.
+ * A turn is judged whole, by the turn key
  * its rows share, so a turn the person steered keeps its last row, which
  * carries the turn's completion, whatever that row draws.
  */
@@ -837,6 +841,7 @@ export type ChatScrollRequestOutcome = "landed" | "exhausted" | "cancelled";
  * not hydrated yet.
  */
 interface PendingScrollRequestLanding {
+  readonly nextProbe?: (rows: CourierUnreadLine["probeRows"]) => boolean;
   readonly waitingForUnread?: CourierUnreadLine["showing"];
   /** Identity of the reply the host counted for this visit. */
   readonly unread?: {
@@ -927,6 +932,45 @@ function unreadPressDestination(
   return report;
 }
 
+function continueUnreadProbe(
+  initialKey: string,
+  holdAt: (ordinal: number | null) => void,
+): NonNullable<PendingScrollRequestLanding["nextProbe"]> {
+  const checked = new Set<string>();
+  let active = initialKey;
+  return (rows) => {
+    const current = rows?.find((row) => row.key === active);
+    if (current) {
+      holdAt(current.ordinal);
+      return true;
+    }
+    checked.add(active);
+    const next = rows?.find((row) => !checked.has(row.key));
+    if (!next) return false;
+    active = next.key;
+    holdAt(next.ordinal);
+    return true;
+  };
+}
+
+function unreadProbeLanding(
+  line: CourierUnreadLine,
+  hold: ChatMessagesProps["holdTranscriptOrdinal"],
+  base: PendingScrollRequestLanding,
+): PendingScrollRequestLanding | null {
+  const firstProbe = line.probeRows?.[0];
+  if (firstProbe && hold) {
+    const holdAt = holdJumpRow(hold, firstProbe.ordinal);
+    return {
+      ...base,
+      waitingForUnread: line.showing,
+      holdAt,
+      nextProbe: continueUnreadProbe(firstProbe.key, holdAt),
+    };
+  }
+  return null;
+}
+
 // A projected heading is hydrated even when the reply itself is cold.
 function unreadDestination(
   line: CourierUnreadLine,
@@ -965,6 +1009,8 @@ function unreadLanding(
     state: "pending",
   };
   if (line.pending) return { ...base, waitingForUnread: line.showing };
+  const probe = unreadProbeLanding(line, hold, base);
+  if (probe !== null) return probe;
   const blockId = line.target?.firstBlockId;
   if (!blockId)
     return row?.kind === "hydrated"
@@ -5584,7 +5630,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   useLayoutEffect(
     () => () => {
       const pending = pendingScrollRequestLandingRef.current;
-      if (pending?.unread || pending?.holdAt)
+      if (pending?.unread || pending?.holdAt || pending?.waitingForUnread)
         settleScrollRequest(pending.requestId, "cancelled");
     },
     [settleScrollRequest],
@@ -8945,7 +8991,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
 
   // Numbered below zero, apart from every owner's request.
   const nextLocalLandingIdRef = useRef(-1);
-  // A press requests only the first unread row. Until its body arrives
+  // While a press locates the first reply or waits for its body,
   // the ordinary request owner handles cancellation by input or a newer jump.
   const landOnUnreadLine = useCallback(
     (line: CourierUnreadLine): boolean => {
@@ -9021,8 +9067,13 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       return;
     }
     if (waitingForUnread) {
+      if (pending.nextProbe?.(destination.probeRows)) return;
       dropUnreadLineLanding();
-      landOnUnreadLine(destination);
+      landOnUnreadLine(
+        pending.nextProbe
+          ? { ...destination, probeRows: undefined }
+          : destination,
+      );
       return;
     }
     if (!unread) return;
@@ -10901,7 +10952,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // this view keeps, so a bot turn the bot view hides announces nothing, and
   // before they join: a turn's last row carries its completion even when what
   // it holds is drawn on an earlier row's line.
-  // A turn with only quiet lines and browser shortcuts has no reply to
+  // A turn with only quiet lines, shortcuts or unconfirmed posts has no reply to
   // announce, mark as new or read aloud.
   const replyMessages = useMemo(
     () =>
