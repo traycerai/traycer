@@ -2816,6 +2816,9 @@ function createEpicSessionController(): EpicSessionController {
 
   /** Clear THIS controller's reference; the registry decides the retirement. */
   function forgetSession(entry: ControllerEntry): void {
+    // The access check and its Retry callback belong to the released handle.
+    // Reopen cold after parking or eviction, but keep any completed route.
+    if (entry.personalRoute?.kind === "checking") entry.personalRoute = null;
     entry.unsubscribeSessionReplacement?.();
     entry.unsubscribeSessionReplacement = null;
     if (entry.session !== null)

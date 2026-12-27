@@ -16,7 +16,17 @@ import { openEpicFromList } from "@/lib/commands/actions/open-epic-from-list";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { resetFakeDurableStreamTransports } from "@/lib/host/test-support/fake-durable-stream-transport";
-import { __resetEpicParkingForTests } from "@/lib/epics/epic-parking";
+import {
+  __setAgentActivityPlaneAnsweringForTests,
+  __resetAgentActivityStoreForTests,
+} from "@/stores/agent-activity-store";
+import { setEpicSurfaceVisibility } from "@/lib/browser-view/tiles/surface-host-opened-tab";
+import { __syncEpicParkingOpenTabsForTests } from "@/lib/epics/epic-parking-open-tabs";
+import { PARK_HIDDEN_EPIC_AFTER_MS } from "@/stores/replica-memory/retention-profile";
+import {
+  isEpicParked,
+  __resetEpicParkingForTests,
+} from "@/lib/epics/epic-parking";
 import {
   defaultTestEpicSessionEnvironment,
   installTestEpicSessionEnvironment,
@@ -401,6 +411,7 @@ describe("the notice when a computer closes a task", () => {
       authority,
       calls,
       snapshot,
+      detach,
       presentation,
       opensPersonal,
     };
@@ -459,11 +470,9 @@ describe("the notice when a computer closes a task", () => {
       expect(useEpicCanvasStore.getState().openTabOrder).toContain(task.tabId);
     },
   );
-  it("leaves a pool that cannot serve the task as soon as its computer returns", async () => {
-    const task = await coldOpen("restored tab", "missing", found);
-    await waitFor(() => expect(task.sessions).toHaveLength(2));
+  function reportUnserved(session: LaneSessionDriver) {
     act(() =>
-      task.sessions[1].statusCallbacks().onConnectionStatus(
+      session.statusCallbacks().onConnectionStatus(
         "closed",
         {
           kind: "fatalError",
@@ -481,6 +490,11 @@ describe("the notice when a computer closes a task", () => {
         null,
       ),
     );
+  }
+  it("leaves a pool that cannot serve the task as soon as its computer returns", async () => {
+    const task = await coldOpen("restored tab", "missing", found);
+    await waitFor(() => expect(task.sessions).toHaveLength(2));
+    reportUnserved(task.sessions[1]);
     await waitFor(() =>
       expect(task.presentation()).toMatchObject({
         kind: "failed",
@@ -516,6 +530,86 @@ describe("the notice when a computer closes a task", () => {
     await deliver(answer, FOUND);
     await task.opensPersonal();
   });
+  it.each(["park", "evict", "park until Retry", "park then unserved"] as const)(
+    "starts a fresh check after release during a refusal: %s",
+    async (order) => {
+      onTestFinished(() => __resetAgentActivityStoreForTests());
+      const first = Promise.withResolvers<TaskContextResult>();
+      const later = Promise.withResolvers<TaskContextResult>();
+      const answer = vi
+        .fn(() => later.promise)
+        .mockReturnValueOnce(first.promise);
+      const unserved = order === "park then unserved";
+      const task = await coldOpen(
+        "restored tab",
+        unserved ? "away" : "ready",
+        answer,
+      );
+      vi.useFakeTimers();
+      act(() => {
+        __setAgentActivityPlaneAnsweringForTests();
+        __syncEpicParkingOpenTabsForTests();
+        setEpicSurfaceVisibility(EPIC_ID, task.tabId, true);
+        setEpicSurfaceVisibility(EPIC_ID, task.tabId, false);
+        task.detach();
+      });
+      await act(async () => {
+        if (order === "evict") {
+          expect(task.registry.evictOldestEligibleForByteBudget()).toBe(true);
+        } else {
+          await vi.advanceTimersByTimeAsync(PARK_HIDDEN_EPIC_AFTER_MS);
+          expect(isEpicParked(EPIC_ID)).toBe(true);
+        }
+      });
+      expect(task.registry.peek(EPIC_ID)).toBeNull();
+      vi.useRealTimers();
+      const controller = getEpicSessionController();
+      act(() => setEpicSurfaceVisibility(EPIC_ID, task.tabId, true));
+      const detach = controller.attachSurface(EPIC_ID, task.tabId);
+      onTestFinished(() => detach());
+      await waitFor(() => expect(task.sessions).toHaveLength(2));
+      const reopened = task.registry.peek(EPIC_ID);
+      if (reopened === null) throw new Error("Missing reopened session");
+      expect(reopened).not.toBe(task.initial);
+      act(() => reopened.store.setState({ accessLost: true }));
+      await deliver(first, { status: "unknown", reason: "denied" });
+      await waitFor(() => expect(task.asked).toHaveBeenCalledTimes(2));
+      expect(useEpicCanvasStore.getState().openTabOrder).toContain(task.tabId);
+      if (order === "park until Retry") {
+        vi.useFakeTimers();
+        act(() => controller.retry(EPIC_ID));
+        await act(async () =>
+          vi.advanceTimersByTimeAsync(ESTABLISHING_DEADLINE_MS),
+        );
+        expect(task.presentation().kind).toBe("failed");
+        act(() => controller.retry(EPIC_ID));
+      }
+      await deliver(later, FOUND);
+      if (unserved) {
+        await waitFor(() => expect(task.sessions).toHaveLength(3));
+        reportUnserved(task.sessions[2]);
+        await waitFor(() =>
+          expect(task.presentation()).toMatchObject({
+            kind: "failed",
+            unserved: "computer",
+          }),
+        );
+        act(() => {
+          task.authority.connectComputer(PERSONAL);
+        });
+      }
+      const hosts = unserved
+        ? [COMPUTER_ID, COMPUTER_ID, poolEntry.hostId, PERSONAL]
+        : [COMPUTER_ID, COMPUTER_ID, PERSONAL];
+      await waitFor(() => expect(task.sessions).toHaveLength(hosts.length));
+      act(() => serveTestLaneEpicTask(task.sessions[hosts.length - 1]));
+      await waitFor(() =>
+        expect(task.registry.peek(EPIC_ID)?.hostId).toBe(PERSONAL),
+      );
+      expect(task.calls).toEqual(hosts);
+      expect(mocks.toastInfo).not.toHaveBeenCalled();
+    },
+  );
   it("repoints both tabs once", async () => {
     const answer = Promise.withResolvers<TaskContextResult>();
     const task = await coldOpen("restored tab", "ready", () => answer.promise);
