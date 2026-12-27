@@ -8,6 +8,8 @@ import {
   DAY_ONE,
   agentRow,
   asListed,
+  call,
+  drawWorker,
   drawRun,
   eventRow,
   outsideRow,
@@ -85,47 +87,49 @@ describe("mixed connector activity intervals", () => {
   });
 
   it("keeps quiet non-activity rows at their original position inside an interval", () => {
-    const drawn = drawRun(
+    const drawn = drawWorker(
       [
         outsideRow(priya("first", DAY_ONE)),
-        turn("quiet-local-row", DAY_ONE + 1, []),
+        turn("quiet-local-row", DAY_ONE + 1, [call("quiet-tool", DAY_ONE + 1)]),
         eventRow("sentry", DAY_ONE + 2, {
           title: "Checkout",
           reference: "CHECKOUT-42",
         }),
       ],
-      { events: [], activeTurn: null },
       [],
-      asListed,
     );
 
     expect([...drawn.lines.values()]).toHaveLength(1);
     expect([...drawn.lines.values()][0].count).toBe(2);
-    expect(
-      drawn.rows.some(
-        (row) => row.kind === "hydrated" && row.model.id === "quiet-local-row",
-      ),
-    ).toBe(true);
+    const quiet = drawn.listed.find(
+      (row) =>
+        row.kind === "hydrated" &&
+        row.model.segments.some(
+          (segment) => segment.kind === "tool" && segment.id === "quiet-tool",
+        ),
+    );
+    if (!quiet || quiet.kind !== "hydrated")
+      throw new Error("expected the quiet assistant row");
+    expect(drawn.rows.some((row) => row.key === quiet.key)).toBe(true);
   });
 
   it("keeps a worker's parent message visible without ending outside activity", () => {
-    const drawn = drawRun(
+    const drawn = drawWorker(
       [
         outsideRow(priya("first", DAY_ONE)),
         agentRow("parent-message", DAY_ONE + 1),
         outsideRow(priya("second", DAY_ONE + 2)),
       ],
-      { events: [], activeTurn: null },
       [],
-      asListed,
     );
 
     expect([...drawn.lines.values()]).toMatchObject([{ count: 2 }]);
-    expect(
-      drawn.rows.some(
-        (row) => row.kind === "hydrated" && row.model.id === "parent-message",
-      ),
-    ).toBe(true);
+    const parent = drawn.listed.find(
+      (row) => row.kind === "hydrated" && row.model.agentSenderInfo !== null,
+    );
+    if (!parent || parent.kind !== "hydrated")
+      throw new Error("expected the worker parent row");
+    expect(drawn.rows.some((row) => row.key === parent.key)).toBe(true);
   });
 
   it("groups loaded rows on an older host and leaves counts out across a missing skeleton row", () => {

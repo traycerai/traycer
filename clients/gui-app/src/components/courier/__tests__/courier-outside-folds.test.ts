@@ -120,6 +120,18 @@ describe("outside activity intervals", () => {
     expect(proven.lines.size).toBe(1);
     expect(proven.closedOver.size).toBe(2);
     expect(unproven.closedOver.size).toBe(1);
+    const line = lines(proven).at(0);
+    if (!line) throw new Error("expected an activity line");
+    const text = line.conversations.flatMap((conversation) =>
+      conversation.parts.flatMap((part) =>
+        part.row.kind === "hydrated"
+          ? part.row.model.segments.flatMap((segment) =>
+              segment.kind === "text" ? [segment.markdown] : [],
+            )
+          : [],
+      ),
+    );
+    expect(text).toContain("note");
   });
 
   it("starts a new line at every person message and preserves the person rows", () => {
@@ -178,6 +190,14 @@ describe("outside activity intervals", () => {
           segment.connectorPost !== undefined,
       ),
     ).toHaveLength(2);
+    const postIds = lines(closed).flatMap((activity) =>
+      activity.conversations.flatMap((conversation) =>
+        conversation.parts.flatMap((part) =>
+          part.post ? [part.post.blockId] : [],
+        ),
+      ),
+    );
+    expect(postIds).toEqual(["before", "after"]);
   });
 
   it("keeps a failed connector post in the line and counts it as not sent", () => {

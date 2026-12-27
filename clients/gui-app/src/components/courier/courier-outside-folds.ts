@@ -95,7 +95,6 @@ function disposition(segment: MessageSegment, only: boolean): Disposition {
   if (isCourierLine(segment)) return "quiet";
   switch (segment.kind) {
     case "tool":
-      if (segment.feedbackDraft) return "end";
       return outsideBlockDisposition({ ...segment, type: "tool_call" }, only);
     case "text":
       return textDisposition(segment, only);
@@ -110,11 +109,22 @@ function disposition(segment: MessageSegment, only: boolean): Disposition {
       if (segment.request) return "end";
       break;
     case "subagent":
-      if (segment.children.some((child) => disposition(child, only) !== "fold"))
-        return "quiet";
-      break;
+      return childDisposition(segment.children, only);
   }
   return only ? "fold" : "quiet";
+}
+
+function childDisposition(
+  children: readonly MessageSegment[],
+  only: boolean,
+): Disposition {
+  let kind: Disposition = only ? "fold" : "quiet";
+  for (const child of children) {
+    const childKind = disposition(child, only);
+    if (childKind === "end") return "end";
+    if (childKind === "quiet") kind = "quiet";
+  }
+  return kind;
 }
 
 function piece(
@@ -247,7 +257,12 @@ function incoming(
 ): OutsideArrival | null {
   const { externalMessage, id } = row.model;
   if (fact?.kind === "arrival") return fact;
-  if (!externalMessage) return null;
+  if (
+    !externalMessage ||
+    row.model.excludedOutside ||
+    row.model.statusLabel !== null
+  )
+    return null;
   if (isFinishedOutside(row.model))
     return outsideArrival(externalMessage, id, "ended");
   const active =
@@ -289,6 +304,7 @@ function inputsAt(
 interface SegmentPart {
   readonly segment: MessageSegment;
   readonly kind: Disposition;
+  readonly post: OutsidePart["post"];
   readonly answers: string | undefined;
   readonly at: number;
 }
@@ -305,11 +321,7 @@ function drawPart(
     walk.order.push(row);
     return;
   }
-  const stamp =
-    segment.kind === "text" || segment.kind === "tool"
-      ? segment.connectorPost
-      : undefined;
-  const post = stamp ? outsidePost(stamp, segment.id, at, answers) : null;
+  const post = part.post;
   const sent = courierReplyTime(segment, row.model);
   addPart(walk, {
     row,
@@ -322,6 +334,21 @@ function drawPart(
         ? null
         : { blockId: segment.id, at: sent, rowKey: originalKey },
   });
+}
+
+function postAt(
+  segment: MessageSegment,
+  fact: OutsideRow | undefined,
+  at: number,
+  answers: string | undefined,
+): OutsidePart["post"] {
+  if (segment.kind !== "text" && segment.kind !== "tool") return null;
+  if (!segment.connectorPost) return null;
+  if (fact?.kind === "work" || fact?.kind === "mixed") {
+    const post = fact.posts?.find((p) => p.blockId === segment.id);
+    if (post) return post;
+  }
+  return outsidePost(segment.connectorPost, segment.id, at, answers);
 }
 
 function assistant(
@@ -343,7 +370,14 @@ function assistant(
     )
       walk.index.posted.add(answers);
     at = segmentAt(segment, at);
-    return { segment, at, answers, kind: disposition(segment, outsideOnly) };
+    const post = postAt(segment, fact, at, answers);
+    return {
+      segment,
+      at: post?.at ?? at,
+      answers: post ? post.answers : answers,
+      post,
+      kind: disposition(segment, outsideOnly),
+    };
   });
   if (fact?.kind === "end") return boundary(walk, row);
   if (!parts.some((p) => p.kind === "fold")) {
