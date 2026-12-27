@@ -123,15 +123,21 @@ describe("the role change sender", () => {
       }),
     );
     const rig = await openRoleChangeWindow([parent, worker]);
-    await rig.startChange({
+    await openWorkers(1);
+    await screen.findByRole("button", { name: "Change to… worker" });
+    const change = rig.startChange({
       epicId: rig.epicId,
       hostId: ROLE_CHANGE_HOST_ID,
       chats: many.map(({ chatId }) => ({ id: chatId, kind: "bot" })),
       place: { kind: "agent", botChatId: "chat-0" },
     });
+    await waitFor(() =>
+      expect(useRoleChangeStore.getState().onTheirWay).toHaveLength(0),
+    );
     expect(rig.host.asked).toHaveLength(0);
     expect(rig.office.asked).toHaveLength(0);
     expect(rig.host.changeRequests).toHaveLength(0);
+    await change;
   });
 
   it("repeats the very same request while the end is not known, and never says it failed", async () => {

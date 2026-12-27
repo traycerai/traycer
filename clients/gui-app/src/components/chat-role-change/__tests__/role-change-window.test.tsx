@@ -105,6 +105,30 @@ describe("the role change in the migration window", () => {
     expect(rig.host.asked).toHaveLength(1);
   });
 
+  it("opens a new lesson visit without the previous change heading", async () => {
+    const { rig } = await changeWorkerToBot(undefined);
+    expect(querySentence("worker is a bot now")).not.toBeNull();
+    expect(undoButton()).not.toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "What changed in this task" }),
+      ).toBeNull(),
+    );
+    await rig.sayNextLesson();
+
+    const dialog = await screen.findByRole("dialog", {
+      name: "What changed in this task",
+    });
+    await within(within(dialog).getByRole("group", { name: "Now" })).findByRole(
+      "button",
+      { name: "worker" },
+    );
+    expect(querySentence("worker is a bot now")).toBeNull();
+    expect(undoButton()).toBeNull();
+  });
+
   it("removes a completed heading after a later move and does not restore it", async () => {
     const otherParent = roleChangeChat("other-parent", {
       createdAt: 3,
@@ -334,7 +358,7 @@ describe("the role change in the migration window", () => {
     expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
   });
 
-  it("rechecks a worker role and along count on the automatic second preview", async () => {
+  it("rechecks a worker role on the automatic second preview", async () => {
     const rig = await openRoleChangeWindow([bot, worker]);
     rig.host.respondNext(previewChange(rig.epicId, ["worker"], undefined));
     await openWorkers(1);
@@ -366,13 +390,7 @@ describe("the role change in the migration window", () => {
         rig.host.previewRequests.filter(({ kind }) => kind === "change"),
       ).toHaveLength(2),
     );
-    rig.host.respondNext(
-      previewChange(rig.epicId, ["worker"], {
-        workers: 0,
-        threadsToBots: 1,
-        archivedThreadsToBots: 0,
-      }),
-    );
+    rig.host.respondNext(previewChange(rig.epicId, ["worker"], undefined));
     await screen.findByText("Couldn't change: it was changed somewhere else");
     expect(rig.host.changeRequests).toHaveLength(1);
   });

@@ -158,6 +158,7 @@ export interface RoleChangeHostDouble {
 export interface RoleChangeRig {
   readonly epicId: string;
   readonly chatRecord: (chatId: string) => ChatProjection | undefined;
+  readonly sayNextLesson: () => Promise<void>;
   readonly queryClient: QueryClient;
   readonly host: RoleChangeHostDouble;
   readonly office: RoleChangeHostDouble;
@@ -695,6 +696,18 @@ export async function makeRoleChangeRig(
     epicId,
     chatRecord: (chatId) =>
       opened.handle.store.getState().chatRecords.byId[chatId],
+    sayNextLesson: async () => {
+      await act(async () => {
+        transport.send(
+          lessonSnapshot(
+            { ...lesson, migratedAt: lesson.migratedAt + 1 },
+            "role-change-window-epoch",
+            null,
+          ),
+        );
+        await opened.handle.flush();
+      });
+    },
     queryClient,
     host: studio.double,
     office: office.double,
