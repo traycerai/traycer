@@ -1,3 +1,4 @@
+import { outsideTurnStopped } from "./outside-activity";
 import { QUEUE_PAUSED_AFTER_ERROR_CODE } from "@traycer/protocol/host/agent/gui/agent-runtime";
 import { codexRetryVisibility } from "@traycer/protocol/host/agent/gui/retry-feedback";
 import { PERMISSION_WAITING_REASON_OPENING } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -194,6 +195,7 @@ export function focusedTurnSlices(
   }
   const anchor = lastWithFailure ?? lastCandidate;
 
+  const stopped = outsideTurnStopped(input.events);
   const models = new Map<number, FocusedSliceModel>();
   for (const entry of entries) {
     const segments = sliceSegments.get(entry.chunkIndex) ?? [];
@@ -210,6 +212,7 @@ export function focusedTurnSlices(
         anchorHere ? anchor.id : null,
         routingSettledNoticeId,
         input.outside === true,
+        stopped && entry === entries.at(-1),
       ),
     );
   }
@@ -277,6 +280,7 @@ function sliceModelOf(
   manualRungAnchorId: string | null,
   routingSettledNoticeId: string | null,
   outside: boolean,
+  stopped: boolean,
 ): FocusedSliceModel {
   const drawnIds: string[] = [];
   const pendingInterviewIds: string[] = [];
@@ -286,7 +290,7 @@ function sliceModelOf(
   const exchangeAgentIds = new Set<string>();
   // A recovery reply the bots view draws from the agent's own text, with
   // the images that text resolves: only the whole row carries them.
-  let wholeRow = false;
+  let wholeRow = stopped;
   if (!hidden) {
     // The bots view pairs the bot's reaction, or its clear, on a call under a
     // card as it does a top-level one (`pairCourierReactions` walks the
@@ -370,7 +374,7 @@ function sliceModelOf(
     focusedClass: sliceClassOf(
       wholeRow,
       drawnIds,
-      pendingInterviewIds,
+      pendingInterviewIds.length > 0 || pendingApprovalIds.length > 0,
       decorationIds,
       exchangeIds,
       outside,
@@ -418,14 +422,14 @@ function botReactionIds(segment: FocusedSegment): string[] {
 function sliceClassOf(
   wholeRow: boolean,
   drawnIds: readonly string[],
-  pendingInterviewIds: readonly string[],
+  pending: boolean,
   decorationIds: readonly string[],
   exchangeIds: readonly string[],
   outside: boolean,
 ): FocusedRowClass {
   if (wholeRow) return "full";
   if (drawnIds.length > 0) return "drawn";
-  if (pendingInterviewIds.length > 0) return "pending";
+  if (pending) return "pending";
   // Only assistant slices carry the turn's events. Even a private read or
   // an exchange hidden from this viewer can decide an outside message's fold.
   if (outside || decorationIds.length > 0) return "decoration";
