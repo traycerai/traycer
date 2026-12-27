@@ -99,6 +99,8 @@ export function AskedJiraBot(props: {
   readonly accessRefused: boolean;
   readonly environmentId: string | null;
   readonly listings: readonly ConnectorListing[];
+  /** They are read, and no new read is on its way that could change them. */
+  readonly listingsSettled: boolean;
   /** Null while the list it needs can't be read. */
   readonly onConnectTools:
     | ((listing: ConnectorListing, opener: HTMLElement) => void)
@@ -116,6 +118,11 @@ export function AskedJiraBot(props: {
     return null;
   const listing = props.listings.find(({ key }) => key === asked.key);
   const offersTools = listing !== undefined && canConnectTools(listing);
+  const onlyBots =
+    props.listingsSettled &&
+    listing?.service !== undefined &&
+    !listing.blocked &&
+    !offersTools;
   return (
     <AddBotToJiraDialog
       environmentId={environmentId}
@@ -128,12 +135,7 @@ export function AskedJiraBot(props: {
             }
           : null
       }
-      onlyBots={
-        onConnectTools !== null &&
-        listing?.service !== undefined &&
-        !listing.blocked &&
-        !offersTools
-      }
+      onlyBots={onlyBots}
       onClose={onClose}
     />
   );
@@ -145,7 +147,7 @@ function AddBotToJiraDialog(props: {
   readonly opener: HTMLElement;
   /** Today's sign-in, for the tools alone. Null where it can't start now. */
   readonly onConnectTools: (() => void) | null;
-  /** The tools are no answer here, and not just while the page is read again. */
+  /** The tools are no answer here, and no read under way can make them one. */
   readonly onlyBots: boolean;
   readonly onClose: () => void;
 }): ReactNode {

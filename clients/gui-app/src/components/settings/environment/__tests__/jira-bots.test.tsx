@@ -22,6 +22,7 @@ import { useBotSettingsDialogStore } from "@/components/task-bots/bot-settings-d
 import { botConnectorQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
+  CONNECTOR_SERVICES_PATH,
   EMPTY_ACTION_SNAPSHOT,
   MCP_SERVERS_PATH,
   SELECTED_TOOLS_SERVER_ID,
@@ -35,6 +36,7 @@ import {
   disconnectRoute,
   mountEnvPage,
   press,
+  rereadServices,
   serverDeclaration,
   settled,
   startedOAuthAuthnServer,
@@ -88,6 +90,7 @@ const SITE = "https://acme.atlassian.net";
 const SECOND_SITE = "https://acme-labs.atlassian.net";
 const PICKER = "Which bot should be in Jira?";
 const ROW = "Atlassian (Jira, Confluence)";
+const SERVICES_ROUTE = `GET ${CONNECTOR_SERVICES_PATH}`;
 const TOOLS_ALONE = "No bot, just let chats use Jira and Confluence";
 
 /** The bots' server over `world`, for whoever the app is signed in as. */
@@ -175,7 +178,7 @@ function sharedUsage(
   };
 }
 
-type Tools = "none" | "disconnected";
+type Tools = "none" | "connected" | "disconnected";
 
 /** `ended` was disconnected on purpose; `broken` holds why it stopped. */
 type Shared = "none" | "working" | "awaiting_approval" | "broken" | "ended";
@@ -225,7 +228,7 @@ function atlassianRow(row: Atlassian): EnvironmentConnectorSummary {
     tools:
       row.tools === "none"
         ? null
-        : { status: "disconnected", serverId: SELECTED_TOOLS_SERVER_ID },
+        : { status: row.tools, serverId: SELECTED_TOOLS_SERVER_ID },
     events:
       row.shared === "none"
         ? { status: "disconnected", installs: [] }
@@ -531,40 +534,6 @@ describe("Atlassian with no bot in Jira yet", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
-  it("keeps asking without a bot while the page can't reread", async () => {
-    const world = new JiraAppWorld();
-    world.bots.length = 0;
-    const page = await mountAtlassian({
-      row: { jiraBots: NO_BOTS, tools: "disconnected", shared: "none" },
-      world,
-      role: "editor",
-    });
-    pressTile();
-    const picker = await screen.findByRole("dialog", { name: PICKER });
-    await within(picker).findByRole("button", { name: TOOLS_ALONE });
-    const { queryClient } = page.harness;
-    queryClient.setDefaultOptions({
-      ...queryClient.getDefaultOptions(),
-      queries: { ...queryClient.getDefaultOptions().queries, retryDelay: 0 },
-    });
-    page.harness.cloudResponses.set(`GET ${MCP_SERVERS_PATH}`, () => ({
-      status: 500,
-      text: JSON.stringify({ code: "server_error" }),
-    }));
-
-    await act(() => queryClient.invalidateQueries());
-    await settled(page.harness);
-
-    expect(() => connectorNamed(ROW)).toThrow();
-    expect(
-      within(picker).queryByRole("button", { name: TOOLS_ALONE }),
-    ).toBeNull();
-    expect(
-      within(picker).getByRole("button", { name: "New bot" }),
-    ).toBeTruthy();
-    expect(screen.getByRole("dialog")).toBe(picker);
-  });
-
   it("starts today's sign-in for the tools alone, the events with it", async () => {
     const page = await mountAtlassian({
       row: { jiraBots: NO_BOTS, tools: "disconnected", shared: "none" },
@@ -606,7 +575,7 @@ describe("Atlassian with no bot in Jira yet", () => {
     const world = new JiraAppWorld();
     world.bots.length = 0;
     await mountAtlassian({
-      row: { jiraBots: NO_BOTS, tools: "none", shared: "working" },
+      row: { jiraBots: NO_BOTS, tools: "connected", shared: "working" },
       world,
       role: "editor",
     });
@@ -628,30 +597,114 @@ describe("Atlassian with no bot in Jira yet", () => {
     expect(document.activeElement).toBe(add);
   });
 
-  it("asks again with the bot that was made since the list was last read", async () => {
+  it("asks with the bot that was made since the list was last read", async () => {
     const world = new JiraAppWorld();
     const made = world.bots.splice(0);
     const page = await mountAtlassian({
-      row: { jiraBots: NO_BOTS, tools: "none", shared: "working" },
+      row: { jiraBots: NO_BOTS, tools: "connected", shared: "working" },
       world,
       role: "editor",
     });
+    page.harness.queryClient.setQueryDefaults(
+      botConnectorQueryKeys.jiraAppBotsPrefix,
+      { gcTime: Infinity },
+    );
     const user = setupConnectorUser();
     await user.click(screen.getByRole("button", { name: "Add a bot" }));
     await screen.findByRole("dialog", { name: "New bot: choose a task" });
     await user.keyboard("{Escape}");
     world.bots.push(...made);
-    await act(() =>
-      page.harness.queryClient.invalidateQueries({
-        queryKey: botConnectorQueryKeys.jiraAppBotsPrefix,
-        refetchType: "none",
-      }),
-    );
+    const read = Promise.withResolvers<void>();
+    page.client.botsAfter = read.promise;
 
     await user.click(screen.getByRole("button", { name: "Add a bot" }));
 
-    await screen.findByRole("button", { name: "Add Reviewer to Jira" });
-    expect(screen.getByRole("dialog", { name: PICKER })).toBeTruthy();
+    // The empty list from before is still known, and is not trusted.
+    const picker = await screen.findByRole("dialog", { name: PICKER });
+    await within(picker).findByRole("button", { name: "New bot" });
+    await act(() => {
+      read.resolve();
+      return read.promise;
+    });
+    await within(picker).findByRole("button", { name: "Add Reviewer to Jira" });
+    expect(screen.getByRole("dialog")).toBe(picker);
+  });
+
+  it("asks when a read under way makes the tools an answer", async () => {
+    const world = new JiraAppWorld();
+    world.bots.length = 0;
+    const page = await mountAtlassian({
+      row: { jiraBots: NO_BOTS, tools: "connected", shared: "working" },
+      world,
+      role: "editor",
+    });
+    const read = Promise.withResolvers<void>();
+    page.harness.cloudResponses.set(SERVICES_ROUTE, async () => {
+      await read.promise;
+      return {
+        status: 200,
+        text: JSON.stringify({
+          connectors: [
+            atlassianRow({
+              jiraBots: NO_BOTS,
+              tools: "disconnected",
+              shared: "working",
+            }),
+          ],
+        }),
+      };
+    });
+    const reread = rereadServices(page.harness);
+    const user = setupConnectorUser();
+
+    await user.click(screen.getByRole("button", { name: "Add a bot" }));
+
+    const picker = await screen.findByRole("dialog", { name: PICKER });
+    await within(picker).findByRole("button", { name: "New bot" });
+    read.resolve();
+    await reread;
+    await within(picker).findByRole("button", { name: TOOLS_ALONE });
+    expect(screen.getByRole("dialog")).toBe(picker);
+  });
+
+  it.each([
+    ["the connectors", SERVICES_ROUTE],
+    ["the servers", `GET ${MCP_SERVERS_PATH}`],
+  ])("asks when %s couldn't be read again", async (_read, route) => {
+    const world = new JiraAppWorld();
+    world.bots.length = 0;
+    const page = await mountAtlassian({
+      row: { jiraBots: NO_BOTS, tools: "connected", shared: "working" },
+      world,
+      role: "editor",
+    });
+    const { queryClient } = page.harness;
+    queryClient.setDefaultOptions({
+      ...queryClient.getDefaultOptions(),
+      queries: { ...queryClient.getDefaultOptions().queries, retryDelay: 0 },
+    });
+    const bots = Promise.withResolvers<void>();
+    page.client.botsAfter = bots.promise;
+    const user = setupConnectorUser();
+    await user.click(screen.getByRole("button", { name: "Add a bot" }));
+    const picker = await screen.findByRole("dialog", { name: PICKER });
+    page.harness.cloudResponses.set(route, () => ({
+      status: 500,
+      text: JSON.stringify({ code: "server_error" }),
+    }));
+    await act(() =>
+      queryClient.invalidateQueries({
+        predicate: ({ queryKey }) => queryKey[0] !== "bot-connector-settings",
+      }),
+    );
+
+    await act(() => {
+      bots.resolve();
+      return bots.promise;
+    });
+
+    await within(picker).findByRole("button", { name: "New bot" });
+    expect(screen.getByRole("dialog")).toBe(picker);
   });
 
   it("offers no Add a bot to someone who can't edit", async () => {

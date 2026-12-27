@@ -1280,6 +1280,7 @@ function EnvironmentMcpServers({
     accessRefused: services.accessRefused,
     environmentId,
     listings,
+    listingsSettled: settledSequence !== undefined,
     onClose: () => setJiraAsked(null),
   };
   if (
