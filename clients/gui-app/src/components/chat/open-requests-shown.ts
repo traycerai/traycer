@@ -174,9 +174,12 @@ export function placeWords(place: OpenRequestPlace | null): string | null {
     : `${current.at + 1} of ${current.among.length}`;
 }
 
-/** Makes no request the current one: the line counts them all again. */
+/** Makes no request the current one: the line counts them all again, and a
+ *  jump still on its way to one is taken back. */
 export function leaveRequests(slot: OpenRequestsShownSlot | null): void {
-  if (slot !== null) slot.store.setState({ place: null });
+  if (slot === null) return;
+  slot.store.getState().place?.stopJump?.();
+  slot.store.setState({ place: null });
 }
 
 /** Changes what is kept about the current place, where there is one. */

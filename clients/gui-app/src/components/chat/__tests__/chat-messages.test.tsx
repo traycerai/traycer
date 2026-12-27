@@ -820,6 +820,53 @@ function holdScrollToOffsetWrites(
 }
 
 /**
+ * The first command to the target row lands short. The stale estimate agrees
+ * with that write, but cannot yet be captured: the next command reads and
+ * places the real row.
+ */
+function holdMinimapLandingAtWrongEstimate(
+  list: import("@legendapp/list/react").LegendListRef,
+  targetIndex: number,
+) {
+  const scrollNode = getScrollNode();
+  const originalGetState = list.getState.bind(list);
+  const originalScrollToIndex = list.scrollToIndex.bind(list);
+  const position = originalGetState().positionAtIndex(targetIndex);
+  if (position === undefined) throw new Error("Missing minimap target");
+  const estimate = position - 213;
+  let blocked = true;
+  const getState = vi.spyOn(list, "getState").mockImplementation(() => {
+    const state = originalGetState();
+    if (!blocked) return state;
+    return {
+      ...state,
+      readerAnchorCaptureBlocked: true,
+      positionAtIndex: (index: number) =>
+        index === targetIndex ? estimate : state.positionAtIndex(index),
+    };
+  });
+  const scrollToIndex = vi
+    .spyOn(list, "scrollToIndex")
+    .mockImplementationOnce((options) => {
+      scrollNode.scrollTop =
+        estimate + LEGEND_LIST_HEADER_PX - (options.viewOffset ?? 0);
+      return Promise.resolve();
+    })
+    .mockImplementation((options) => {
+      blocked = false;
+      return originalScrollToIndex(options);
+    });
+  return {
+    position,
+    scrollToIndex,
+    restore: (): void => {
+      scrollToIndex.mockRestore();
+      getState.mockRestore();
+    },
+  };
+}
+
+/**
  * Sets `scrollTop` and fires the
  * scroll event WITHOUT yielding an animation frame afterward - deliberately
  * leaves `scheduleActiveViewportUpdate`'s rAF-throttled reading-line mirror
@@ -3498,49 +3545,27 @@ describe("ChatMessages scroll policy", () => {
 
       const list = requireList();
       const scrollNode = getScrollNode();
-      const originalGetState = list.getState.bind(list);
-      const originalScrollToIndex = list.scrollToIndex.bind(list);
       const targetIndex = 10;
-      const position = originalGetState().positionAtIndex(targetIndex);
-      if (position === undefined) throw new Error("Missing minimap target");
-      // The stale estimate agrees with the first write, but cannot yet be
-      // captured. Let the next command read and place the real row.
-      const estimate = position - 213;
-      let blocked = true;
-      const getState = vi.spyOn(list, "getState").mockImplementation(() => {
-        const state = originalGetState();
-        if (!blocked) return state;
-        return {
-          ...state,
-          readerAnchorCaptureBlocked: true,
-          positionAtIndex: (index: number) =>
-            index === targetIndex ? estimate : state.positionAtIndex(index),
-        };
-      });
-      const scrollToIndex = vi
-        .spyOn(list, "scrollToIndex")
-        .mockImplementationOnce((options) => {
-          scrollNode.scrollTop =
-            estimate + LEGEND_LIST_HEADER_PX - (options.viewOffset ?? 0);
-          return Promise.resolve();
-        })
-        .mockImplementation((options) => {
-          blocked = false;
-          return originalScrollToIndex(options);
-        });
+      const minimapLanding = holdMinimapLandingAtWrongEstimate(
+        list,
+        targetIndex,
+      );
       try {
         await selectLastChatTurnMinimapItem();
         await settleLegendList();
 
-        expect(position + LEGEND_LIST_HEADER_PX - scrollNode.scrollTop).toBe(
-          48,
-        );
         expect(
-          scrollToIndex.mock.calls.map(([command]) => command.index),
+          minimapLanding.position +
+            LEGEND_LIST_HEADER_PX -
+            scrollNode.scrollTop,
+        ).toBe(48);
+        expect(
+          minimapLanding.scrollToIndex.mock.calls.map(
+            ([command]) => command.index,
+          ),
         ).toEqual([targetIndex, targetIndex]);
       } finally {
-        scrollToIndex.mockRestore();
-        getState.mockRestore();
+        minimapLanding.restore();
       }
     });
 
@@ -4452,6 +4477,85 @@ describe("ChatMessages scroll policy", () => {
       await advanceLegendListTime(CHAT_NAVIGATION_HIGHLIGHT_DURATION_MS);
 
       expect(scrollIntoView).not.toHaveBeenCalled();
+    });
+
+    async function landJumpForStop(key: string) {
+      const messages = [
+        ...makeTranscript(12),
+        ...Array.from({ length: 16 }, (_, index) =>
+          makeMessage(index + 12, "assistant"),
+        ),
+      ];
+      const hostId = `${key}-host`;
+      const chatId = `${key}-chat`;
+      const settled = vi.fn();
+      const view = renderChatMessages({
+        messages,
+        hostId,
+        taskId: chatId,
+        scrollStateKey: key,
+        onScrollRequestSettled: settled,
+      });
+      await settleLegendList();
+      const jump = parkJumpForScrollRequest(hostId, chatId, {
+        kind: "message",
+        messageId: messages[4].id,
+      });
+      view.rerenderWith({
+        scrollRequest: {
+          kind: "message",
+          messageId: messages[4].id,
+          blockId: null,
+          requestId: 71,
+          takenBack: jump.takenBack,
+        },
+      });
+      await waitFor(() => expect(settled).toHaveBeenCalledWith(71, "landed"));
+      await waitForNavigationSettle();
+      return jump;
+    }
+
+    it("finishes the minimap landing after taking back a landed jump", async () => {
+      const jump = await landJumpForStop("stop-jump-minimap");
+      const list = requireList();
+      const scrollNode = getScrollNode();
+      const targetIndex = 10;
+      const minimapLanding = holdMinimapLandingAtWrongEstimate(
+        list,
+        targetIndex,
+      );
+      try {
+        await selectLastChatTurnMinimapItem();
+        act(() => {
+          jump.takeBack();
+        });
+        await waitForNavigationSettle();
+
+        expect(
+          minimapLanding.position +
+            LEGEND_LIST_HEADER_PX -
+            scrollNode.scrollTop,
+        ).toBe(CHAT_TIMELINE_NAVIGATION_VIEW_OFFSET_PX);
+      } finally {
+        minimapLanding.restore();
+      }
+    });
+
+    it("does not cancel the newer end scroll when taking back a landed jump", async () => {
+      const jump = await landJumpForStop("stop-jump-end");
+      const list = requireList();
+      const cancelPendingScroll = vi.spyOn(list, "cancelPendingScroll");
+      try {
+        fireEvent.click(screen.getByRole("button", { name: "Scroll to end" }));
+        cancelPendingScroll.mockClear();
+        act(() => {
+          jump.takeBack();
+        });
+
+        expect(cancelPendingScroll).not.toHaveBeenCalled();
+      } finally {
+        cancelPendingScroll.mockRestore();
+      }
     });
 
     // New coverage: onScrollRequestSettled outcome reporting for `kind:

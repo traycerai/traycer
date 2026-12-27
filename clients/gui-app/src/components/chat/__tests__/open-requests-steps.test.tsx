@@ -1146,6 +1146,21 @@ describe("stepping through open requests", () => {
     expect(words()).toBe("1 needs you");
   });
 
+  it("takes back the picked jump when someone else settles the current request", () => {
+    renderOwn(QUESTIONS.slice(0, 3));
+    press("Next request");
+    const parked =
+      useChatTranscriptJumpStore.getState().requestsByChatId[
+        chatTranscriptJumpKey("host-a", REQUEST_IDS.chatId)
+      ];
+    if (parked === undefined) throw new Error("the picked jump was not parked");
+
+    seat([REGION, ACCOUNT]);
+
+    expect(parked.takenBack.aborted).toBe(true);
+    expect(words()).toBe("2 need you");
+  });
+
   it("drops the parked own-request jump when stepping to a worker request", () => {
     warmTreeWithWorkers();
     seedRows([
@@ -1919,8 +1934,14 @@ describe("stepping through open requests", () => {
   it("returns to the count on Escape", () => {
     renderOwn(QUESTIONS.slice(0, 3));
     press("Next request");
+    const parked =
+      useChatTranscriptJumpStore.getState().requestsByChatId[
+        chatTranscriptJumpKey("host-a", REQUEST_IDS.chatId)
+      ];
+    if (parked === undefined) throw new Error("the jump was not parked");
     const next = screen.getByRole("button", { name: "Next request" });
     fireEvent.keyDown(next, { key: "Escape" });
+    expect(parked.takenBack.aborted).toBe(true);
     expect(words()).toBe("3 need you");
   });
 

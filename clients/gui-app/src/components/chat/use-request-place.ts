@@ -271,7 +271,7 @@ export function useRequestPlaceUpkeep(
    *  where to go on from, unless it was the last. */
   const end = (): void => {
     if (slot === null || place === null) return;
-    place.takeBack?.();
+    (place.takeBack ?? place.stopJump)?.();
     const after = place.among.slice(place.at + 1);
     if (placeIndex(entries, place) !== -1 || firstOpen(entries, after) === -1) {
       leaveRequests(slot);

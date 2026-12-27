@@ -5832,20 +5832,18 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // A jump taken back once this list has its request is over at once, whatever
   // state its landing is in: a hide finds nothing to park and a show nothing to
   // land. With it go the command the list may still hold for it, and the
-  // centring of its card.
+  // centring of its card, unless a newer navigation has the list by then.
   const landingJumpRef = useRef<AbortSignal | undefined>(undefined);
   const watchTakenBack = useCallback(
     (request: ChatMessageScrollRequest): void => {
       const jump = request.kind === "message" ? request.takenBack : undefined;
       landingJumpRef.current = jump;
       jump?.addEventListener("abort", () => {
+        settleScrollRequest(request.requestId, "cancelled");
         if (landingJumpRef.current !== jump) return;
         landingJumpRef.current = undefined;
         anchorUserScrollGenerationRef.current += 1;
         blockReveal.clearReveal();
-        const pending = pendingScrollRequestLandingRef.current;
-        if (pending?.source === "owner")
-          settleScrollRequest(pending.requestId, "cancelled");
         if (inFlightNavigationSettleRef.current !== null)
           chatTimelineRef.current?.cancelPendingScroll();
       });
@@ -6031,6 +6029,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     (animated: boolean, cause: ChatEndNavigationCause): void => {
       logEndNavigation(cause);
       releaseParkedRow();
+      landingJumpRef.current = undefined;
       navigationRestoreRecoveryRef.current = null;
       activeNavigationSettleCleanupRef.current?.cancel();
       activeNavigationSettleCleanupRef.current = null;
@@ -9090,6 +9089,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     noteReaderIntent();
     releaseParkedRow();
     cancelUnissuedScrollRequest();
+    landingJumpRef.current = undefined;
     forgetPendingHydrationRestore(identity);
     pendingHydrationRestoreAnchorIdRef.current = null;
     cancelTimelineLiveFollowForUserNavigation({
