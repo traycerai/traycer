@@ -142,6 +142,7 @@ function PickerItems(props: {
   return (
     <ServiceBotList
       service="Webhook"
+      editableOrder={editable.data}
       bots={choices}
       onNewBot={
         startable.length === 0

@@ -365,7 +365,10 @@ function EpicCanvasNodeDragOverlay(props: {
       </m.div>
     );
   }
-  if (isAgentConversationTileRef(props.node)) {
+  if (
+    isAgentConversationTileRef(props.node) ||
+    props.node.type === "outside-activity"
+  ) {
     return (
       <m.div {...CHIP_MOTION} className={cn(CHIP_CLASS)}>
         <ArrowLeftRight className="size-3.5 shrink-0 text-muted-foreground" />

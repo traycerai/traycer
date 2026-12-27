@@ -949,6 +949,43 @@ export type ListGuiAgentCommandsResponse = z.infer<
   typeof listGuiAgentCommandsResponseSchema
 >;
 
+/**
+ * The chat whose agent's skills are wanted. The host works out an existing
+ * chat's bot itself, by the rule its turns use. A chat not started yet has no
+ * record there, so it names the bot it will belong to, `null` for none.
+ */
+export const listAgentSkillsRequestSchema = lazySchema(() =>
+  z.object({
+    harnessId: guiHarnessIdSchema,
+    epicId: z.string().min(1),
+    chat: z.discriminatedUnion("kind", [
+      z.object({ kind: z.literal("existing"), chatId: z.string().min(1) }),
+      z.object({
+        kind: z.literal("new"),
+        botChatId: z.string().min(1).nullable(),
+      }),
+    ]),
+  }),
+);
+export type ListAgentSkillsRequest = z.infer<
+  typeof listAgentSkillsRequestSchema
+>;
+
+/**
+ * The skills that agent has beyond those `agent.gui.listCommands` lists for
+ * everyone: its task's and its bot's, and any of them that stands over another
+ * skill of its name. A row here is used instead of a `listCommands` row of the
+ * same name, ignoring case.
+ */
+export const listAgentSkillsResponseSchema = lazySchema(() =>
+  z.object({
+    skills: z.array(guiAgentCommandOptionSchema),
+  }),
+);
+export type ListAgentSkillsResponse = z.infer<
+  typeof listAgentSkillsResponseSchema
+>;
+
 export const getGuiAgentPlanRequestSchema = lazySchema(() =>
   z.object({
     epicId: z.string(),

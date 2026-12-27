@@ -100,7 +100,7 @@ function everyPlace(
   descriptor: ConnectorBindingSchema,
 ): string {
   return provider === "traycer"
-    ? traycerPlace(triggers.at(0)?.parameters ?? {}, scopeName)
+    ? traycerPlace(triggers.at(0), scopeName)
     : allPlacesLabel(descriptor);
 }
 

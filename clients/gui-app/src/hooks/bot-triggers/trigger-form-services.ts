@@ -7,7 +7,12 @@ import type {
   ConnectorProviderId,
 } from "@traycer/protocol/environment/connector-bindings";
 import { GITHUB_BOT_COPY } from "@traycer/protocol/environment/connector-github-bot";
-import { TRAYCER_TRIGGER_KIND } from "@traycer/protocol/environment/traycer-trigger";
+import {
+  TRAYCER_TRIGGER_KIND,
+  TRAYCER_WORK_CHANGES,
+  TRAYCER_WORK_TRIGGER_KIND,
+  type TraycerWorkChange,
+} from "@traycer/protocol/environment/traycer-trigger";
 import { HOST_NOTIFICATION_CATEGORIES } from "@traycer/protocol/host/notifications/notification-category";
 import {
   ALL_SCOPE,
@@ -205,6 +210,12 @@ function inWords(items: readonly string[]): string {
     : `${rest.join(", ")} and ${last.join("")}`;
 }
 
+const WORK_CHANGE_LABELS: Readonly<Record<TraycerWorkChange, string>> = {
+  delivered: "Delivered",
+  revised: "Revised",
+  reported: "Reported",
+};
+
 const PLAIN_FORM: TriggerServiceForm = {
   start: [],
   choices: {},
@@ -379,6 +390,15 @@ const SERVICE_FORMS: Partial<Record<ConnectorProviderId, TriggerServiceForm>> =
           items: HOST_NOTIFICATION_CATEGORIES.map((value) => ({
             value,
             label: NOTIFICATION_CATEGORY_LABELS[value],
+          })),
+        },
+        changes: {
+          source: "fixed",
+          events: [TRAYCER_WORK_TRIGGER_KIND],
+          all: "All changes",
+          items: TRAYCER_WORK_CHANGES.map((value) => ({
+            value,
+            label: WORK_CHANGE_LABELS[value],
           })),
         },
       },

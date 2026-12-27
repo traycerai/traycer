@@ -1,3 +1,4 @@
+import type { ActivityItem } from "@/components/courier/outside-activity";
 import type { LegendListState } from "@legendapp/list/react";
 import { inHiddenChatRecord } from "@/components/epic-canvas/surface-host/hosted-tile-dom";
 
@@ -86,6 +87,7 @@ function renderedRowIsCurrent<
 }
 
 interface PositionalRow {
+  readonly activity?: ActivityItem;
   readonly ordinal?: number | null;
 }
 
@@ -109,7 +111,18 @@ function firstRequiredOrdinal(
     const before = rows[index].ordinal;
     if (typeof before === "number") return before + 1;
   }
-  return 0;
+  const activity = rows[start]?.activity;
+  if (!activity || activity.content.kind === "thread") return 0;
+  // A slice may begin with a line or its cards. Conversations are ordered
+  // by priority, so the first one need not contain the oldest source.
+  let first: number | null = null;
+  for (const group of activity.line.conversations) {
+    for (const { row } of group.parts) {
+      if (row.ordinal !== null && (first === null || row.ordinal < first))
+        first = row.ordinal;
+    }
+  }
+  return first ?? 0;
 }
 
 function gapIsOmitted(
