@@ -659,9 +659,12 @@ test.describe("desktop Slack channel submenu", () => {
     await editor.getByRole("button", { name: "Cancel", exact: true }).click();
   });
 
-  test("keeps the submenu inside an editor shifted right", async ({ page }) => {
+  test("keeps panels inside a shifted editor and the tabs reachable", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto(
-      `${fixture("task-panel-bot-row")}?settings-dialog&settings-channels=slack`,
+      `${fixture("task-panel-bot-row")}?settings-dialog&settings-channels=one&settings-jira-app=connected&settings-jira-panel=full&settings-jira-triggers=3&settings-mentions=jira`,
     );
     await page.waitForFunction("window.__botRowProbe?.ready === true");
     const more = page
@@ -679,6 +682,14 @@ test.describe("desktop Slack channel submenu", () => {
     const submenu = await openSlackSubmenu(editor, page);
     await expectInsideEditor(editor, submenu);
     await submenu.getByRole("button", { name: "Close Slack" }).click();
+
+    await editor.getByRole("button", { name: "Jira settings" }).click();
+    const jira = page.getByRole("dialog", { name: "Jira" });
+    await expect(jira.getByText("Status changes in SUP Support")).toBeVisible();
+    const triggers = editor.getByRole("tab", { name: "Triggers" });
+    await triggers.click();
+    await expect(triggers).toHaveAttribute("aria-selected", "true");
+    await expect(jira).toBeHidden();
   });
 
   test("keeps eight channel rules in the submenu's own scroll container", async ({

@@ -10,6 +10,8 @@ import { cn } from "@/lib/utils";
 
 const GAP = 8;
 const GUTTER = 12;
+// The row's trailing switch or menu button and its inset.
+const ROW_CONTROLS = 48;
 
 // Leave the first third of the editor free for the service names. The row
 // supplies the height and follows its scroller, even when the panel is portalled.
@@ -52,6 +54,8 @@ export function ChannelSubmenu(props: {
   const { anchor, name, onClose } = props;
   const dialog = anchor.closest<HTMLElement>('[data-slot="dialog-content"]');
   const editor = anchor.closest<HTMLElement>("[data-bot-editor]");
+  // The tab panel itself scrolls with the rows. Its enclosing tabs stay put.
+  const tabs = editor?.querySelector<HTMLElement>('[role="tablist"]');
   const reference = useMemo(
     () => submenuAnchor(anchor, editor),
     [anchor, editor],
@@ -75,8 +79,10 @@ export function ChannelSubmenu(props: {
         sideOffset={GAP}
         align="start"
         sticky="always"
-        collisionBoundary={editor ?? undefined}
-        collisionPadding={GUTTER}
+        collisionBoundary={tabs?.parentElement ?? editor ?? undefined}
+        collisionPadding={
+          tabs ? { top: tabs.offsetHeight + GAP, right: ROW_CONTROLS } : GUTTER
+        }
         className={cn(
           "w-84 max-w-(--radix-popover-content-available-width)",
           maxHeightClass(props.tall ?? false),

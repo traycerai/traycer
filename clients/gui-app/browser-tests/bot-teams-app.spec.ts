@@ -147,7 +147,7 @@ for (const phone of [false, true])
   test(`Listening in Teams opens ${phone ? "over the phone's sheet" : "inside the dialog"}`, async ({
     page,
   }) => {
-    if (phone) await page.setViewportSize(PHONE);
+    await page.setViewportSize(phone ? PHONE : { width: 600, height: 450 });
     await open(page, "on");
     await page.getByRole("button", { name: "Teams settings" }).click();
     const panel = page.getByRole("dialog", { name: "Listening in Teams" });
