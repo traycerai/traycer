@@ -136,6 +136,7 @@ describe("useOpenActivityTab", () => {
       ownerUserId: "viewer-a",
       courier: true,
       lineId: LINE.id,
+      day: LINE.day,
       place: null,
       name: LINE.name,
       filter: "unanswered",

@@ -110,6 +110,7 @@ describe("agent conversation tile icon", () => {
         chatId: "launch",
         ownerUserId: "viewer",
         lineId: "line",
+        day: 0,
         name: "#support",
         filter: "all",
         courier: true,

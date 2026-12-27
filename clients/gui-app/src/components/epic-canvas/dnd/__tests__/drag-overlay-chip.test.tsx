@@ -328,6 +328,7 @@ describe("<EpicRootDragOverlayContent />", () => {
         chatId: "launch",
         ownerUserId: "viewer",
         lineId: "line",
+        day: 0,
         name: "#support",
         filter: "all",
         courier: true,

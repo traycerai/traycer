@@ -4,7 +4,7 @@ import { ChatTranscriptPlaceholderRow } from "@/components/chat/chat-transcript-
 import { ChatMessage } from "@/components/chat/chat-message";
 import { ExternalProviderMark } from "@/components/task-bots/external-provider-mark";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
-import { useSampledNow } from "@/lib/relative-time";
+import { formatCount } from "@/lib/format-count";
 import { cn } from "@/lib/utils";
 import { A2AOpenStoreProvider } from "@/stores/chats/a2a-open-store";
 import { ActivityGroupOpenStoreContext } from "@/stores/chats/activity-group-open-store-context";
@@ -15,7 +15,7 @@ import type {
   OutsideActivityFilter,
   OutsideActivityTileRef,
 } from "@/stores/epics/canvas/types";
-import { courierDayLabel } from "./courier-time-label";
+import { useConversationTabTitle } from "@/components/epic-canvas/canvas/use-conversation-tab-title";
 import {
   conversationDemand,
   orderedConversations,
@@ -93,18 +93,22 @@ function ConversationRow(props: {
 
 function ActivityTitle({
   line,
+  node,
 }: {
+  readonly node: OutsideActivityTileRef;
   readonly line: Pick<ActivityLine, "name" | "providers" | "day">;
 }): ReactNode {
-  const day = courierDayLabel(line.day, useSampledNow());
+  const title = useConversationTabTitle({
+    ...node,
+    name: line.name,
+    day: line.day,
+  });
   return (
     <h2 className="hidden h-10 min-w-0 md:flex shrink-0 items-center gap-2 border-b px-4 text-ui-sm font-semibold">
       {line.providers.slice(0, 3).map((provider) => (
         <ExternalProviderMark key={provider} provider={provider} />
       ))}
-      <span className="truncate">
-        {line.name} · {day === "Today" ? "today" : day}
-      </span>
+      <span className="truncate">{title}</span>
     </h2>
   );
 }
@@ -183,7 +187,7 @@ export function OutsideActivityView(props: {
   );
   return (
     <div className="@container flex h-full min-h-0 min-w-0 flex-col bg-canvas">
-      <ActivityTitle line={line} />
+      <ActivityTitle line={line} node={node} />
       <div className="flex flex-wrap gap-1.5 px-4 py-3 @3xl:px-10">
         {FILTERS.map(([choice, label]) => {
           const count = choice === "all" ? line.count : line[choice];
@@ -203,7 +207,7 @@ export function OutsideActivityView(props: {
                 onFilter(choice);
               }}
             >
-              {line.complete ? `${label} ${String(count)}` : label}
+              {line.complete ? `${label} ${formatCount(count)}` : label}
             </button>
           );
         })}
@@ -223,10 +227,10 @@ export function OutsideActivityView(props: {
                   <ConversationRow
                     group={item}
                     heading={
-                      severalPlaces && !item.failed
-                        ? groups[index - 1]?.failed > 0 ||
-                          item.place !== groups[index - 1]?.place
-                        : null
+                      severalPlaces &&
+                      !item.failed &&
+                      (groups[index - 1]?.failed > 0 ||
+                        item.place !== groups[index - 1]?.place)
                     }
                     expanded={opened.has(item.id)}
                     toggle={() =>

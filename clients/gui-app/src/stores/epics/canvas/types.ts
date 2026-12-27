@@ -873,6 +873,7 @@ export interface OutsideActivityTileRef {
   readonly ownerUserId: string | undefined;
   readonly courier: boolean;
   readonly lineId: string;
+  readonly day: number;
   readonly place: string | null;
   readonly filter: OutsideActivityFilter;
 }

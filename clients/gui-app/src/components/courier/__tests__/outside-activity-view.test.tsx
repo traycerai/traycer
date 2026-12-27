@@ -22,6 +22,16 @@ import {
 import { makeOutsideActivityTileRef } from "@/stores/epics/canvas/tile-schema/outside-activity-tile";
 import type { OutsideActivityFilter } from "@/stores/epics/canvas/types";
 import type { ChatMessage } from "@/stores/composer/chat-store";
+import {
+  __getOpenEpicRegistryForTests,
+  EpicSessionContext,
+} from "@/lib/registries/epic-session-registry";
+import {
+  chatProjection,
+  coolAllEpics,
+  updateWarmEpicChat,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 
 vi.mock("@/components/chat/chat-message", () => ({
   ChatMessage: ({ message }: { readonly message: ChatMessage }) => (
@@ -39,6 +49,7 @@ const NODE = makeOutsideActivityTileRef({
   ownerUserId: "viewer-a",
   courier: true,
   lineId: "activity-line",
+  day: 0,
   place: null,
   name: "Slack",
   filter: "all",
@@ -135,6 +146,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  coolAllEpics();
   restoreLegendListTestClock();
   vi.restoreAllMocks();
 });
@@ -152,6 +164,66 @@ function renderView(view: ReactElement) {
 }
 
 describe("OutsideActivityView", () => {
+  it("shows exact large counts in each live filter label", () => {
+    const large = group({
+      id: "large-thread",
+      name: "Priya",
+      content: "The latest conversation update.",
+      ordinal: 20_000,
+      answered: 12_345,
+      unanswered: 7_655,
+    });
+    renderView(
+      <OutsideActivityView
+        node={NODE}
+        line={line([large])}
+        onFilter={vi.fn()}
+        onDemand={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: "All 20,000" })).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Answered 12,345" }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Not answered 7,655" }),
+    ).toBeTruthy();
+  });
+
+  it("renames a restored activity title from the live Epic bot record", () => {
+    const epicId = "restored-activity-title";
+    const chat = chatProjection("reviewer", {
+      chatKind: "bot",
+      hostId: "host-a",
+      userId: "viewer-a",
+      title: "Support bot",
+    });
+    const todayLine = { ...line([UNANSWERED]), day: Date.now() };
+    warmEpic(epicId, [chat]);
+    const handle = __getOpenEpicRegistryForTests().peek(epicId);
+    if (handle === null) throw new Error("activity task did not warm");
+
+    render(
+      <EpicSessionContext value={handle}>
+        <ActivityGroupOpenStoreProvider store={null}>
+          <OutsideActivityView
+            node={{ ...NODE, epicId }}
+            line={todayLine}
+            onFilter={vi.fn()}
+            onDemand={vi.fn()}
+          />
+        </ActivityGroupOpenStoreProvider>
+      </EpicSessionContext>,
+    );
+    expect(screen.getByText("Support bot · #eng · today")).toBeTruthy();
+
+    updateWarmEpicChat(epicId, { ...chat, title: "Support bot renamed" });
+
+    expect(screen.getByText("Support bot renamed · #eng · today")).toBeTruthy();
+    expect(screen.queryByText("Support bot · #eng · today")).toBeNull();
+  });
+
   it("shows counts and conversations only for the place opened from its card", async () => {
     renderView(
       <OutsideActivityView
@@ -265,7 +337,7 @@ describe("OutsideActivityView", () => {
     });
     const view = renderView(
       <OutsideActivityView
-        node={{ ...NODE, filter: "all" }}
+        node={NODE}
         line={activity}
         onFilter={vi.fn()}
         onDemand={onDemand}
@@ -304,7 +376,7 @@ describe("OutsideActivityView", () => {
     };
     view.rerender(
       <OutsideActivityView
-        node={{ ...NODE, filter: "all" }}
+        node={NODE}
         line={line([
           {
             ...conversation,

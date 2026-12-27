@@ -14,6 +14,16 @@ function isId(value: unknown): value is string {
   return typeof value === "string" && value.length > 0;
 }
 
+function isFilter(value: unknown): value is OutsideActivityTileRef["filter"] {
+  return value === "all" || value === "answered" || value === "unanswered";
+}
+
+function isDay(value: unknown): value is number {
+  return (
+    typeof value === "number" && Number.isFinite(new Date(value).getTime())
+  );
+}
+
 function activityTile(
   input: ActivityTarget,
   instanceId: string,
@@ -44,6 +54,7 @@ export const outsideActivityTileSchema: TileSchema<OutsideActivityTileRef> = {
       chatId,
       ownerUserId,
       lineId,
+      day,
       place,
       courier,
       name,
@@ -54,11 +65,12 @@ export const outsideActivityTileSchema: TileSchema<OutsideActivityTileRef> = {
       !isId(hostId) ||
       !isId(chatId) ||
       !isId(lineId) ||
+      !isDay(day) ||
       (place !== null && !isId(place)) ||
       typeof courier !== "boolean" ||
       typeof name !== "string" ||
       (ownerUserId !== undefined && !isId(ownerUserId)) ||
-      !(filter === "all" || filter === "answered" || filter === "unanswered")
+      !isFilter(filter)
     )
       return null;
     return activityTile(
@@ -68,6 +80,7 @@ export const outsideActivityTileSchema: TileSchema<OutsideActivityTileRef> = {
         chatId,
         ownerUserId,
         lineId,
+        day,
         place,
         courier,
         name,

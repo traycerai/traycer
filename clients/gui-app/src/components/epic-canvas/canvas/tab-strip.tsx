@@ -94,7 +94,7 @@ import { revealedPanelRowOf } from "@/components/task-bots/task-panel/task-panel
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { ChatsAheadScope } from "@/components/epic-canvas/chats-ahead-scope";
 import { useChatsDrawnAhead } from "@/providers/open-chat-rows-context";
-import { useThreadTabTitle } from "./use-thread-tab-title";
+import { useConversationTabTitle } from "./use-conversation-tab-title";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { DropLine } from "@/components/ui/drop-line";
@@ -1007,13 +1007,13 @@ function useTabRenameControl(args: {
     epicId,
     terminalHostClient,
   );
-  const threadTitle = useThreadTabTitle(tab);
-  const liveTitle = threadTitle ?? fallbackDisplayTitle.display;
+  const conversationTitle = useConversationTabTitle(tab);
+  const liveTitle = conversationTitle ?? fallbackDisplayTitle.display;
   useRecordTitleWriteThrough(
     tab,
     epicId,
     viewTabId,
-    threadTitle ?? fallbackDisplayTitle.saveable,
+    conversationTitle ?? fallbackDisplayTitle.saveable,
   );
   const displayTitle =
     browserPresentation?.title ??

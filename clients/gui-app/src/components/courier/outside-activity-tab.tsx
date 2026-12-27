@@ -159,6 +159,7 @@ function useOpenActivityTarget(): (
       ownerUserId: ownerUserId ?? undefined,
       courier,
       lineId: line.id,
+      day: line.day,
       name: place?.name ?? line.name,
       place: place?.place ?? null,
       filter,
