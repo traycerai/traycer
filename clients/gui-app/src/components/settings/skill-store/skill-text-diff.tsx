@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
-import { formatPatch, structuredPatch, type StructuredPatchHunk } from "diff";
+import { formatPatch, type StructuredPatchHunk } from "diff";
+import { filePatch } from "@/lib/diff/file-patch";
 import {
   DiffContentFrame,
   DiffContentPrimitive,
@@ -71,15 +72,14 @@ export function SkillTextDiff(props: {
  * equal texts give no hunk, so theirs is every line unchanged.
  */
 function wholeFilePatch(path: string, before: string, after: string): string {
-  const patch = structuredPatch(
-    `a/${path}`,
-    `b/${path}`,
+  const patch = filePatch({
+    oldFileName: `a/${path}`,
+    newFileName: `b/${path}`,
     before,
     after,
-    "",
-    "",
-    { context: Number.POSITIVE_INFINITY },
-  );
+    context: Number.POSITIVE_INFINITY,
+    ignoreWhitespace: false,
+  });
   const unchanged = patch.hunks.length === 0 && before !== "";
   return formatPatch({
     ...patch,

@@ -1,4 +1,5 @@
-import { createTwoFilesPatch } from "diff";
+import { formatPatch } from "diff";
+import { filePatch } from "@/lib/diff/file-patch";
 
 export interface SnapshotUnifiedPatchEntry {
   readonly filePath: string;
@@ -25,16 +26,15 @@ export function buildSnapshotUnifiedPatch(args: {
   readonly afterContent: string | null;
   readonly ignoreWhitespace: boolean;
 }): string {
-  const patch = createTwoFilesPatch(
-    `a/${args.filePath}`,
-    `b/${args.filePath}`,
-    args.beforeContent ?? "",
-    args.afterContent ?? "",
-    "",
-    "",
-    { context: 3, ignoreWhitespace: args.ignoreWhitespace },
-  );
-  return normalizeGitPatchHeader(patch, args.filePath);
+  const patch = filePatch({
+    oldFileName: `a/${args.filePath}`,
+    newFileName: `b/${args.filePath}`,
+    before: args.beforeContent ?? "",
+    after: args.afterContent ?? "",
+    context: 3,
+    ignoreWhitespace: args.ignoreWhitespace,
+  });
+  return normalizeGitPatchHeader(formatPatch(patch), args.filePath);
 }
 
 /** Build one parseable unified-diff string containing multiple snapshot files. */

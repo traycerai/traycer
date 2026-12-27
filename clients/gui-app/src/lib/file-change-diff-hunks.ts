@@ -1,4 +1,4 @@
-import { structuredPatch } from "diff";
+import { filePatch } from "@/lib/diff/file-patch";
 import type { BundledLanguage, SpecialLanguage } from "shiki";
 import { contentFingerprint } from "@/lib/text-hash";
 import { ownValue } from "@/lib/own-value";
@@ -37,7 +37,11 @@ function parseDiffHunks(
   const before = beforeContent ?? "";
   const after = afterContent ?? "";
   if (before === after) return null;
-  const patch = structuredPatch("a", "b", before, after, "", "", {
+  const patch = filePatch({
+    oldFileName: "a",
+    newFileName: "b",
+    before,
+    after,
     context: 3,
     ignoreWhitespace,
   });
@@ -100,7 +104,7 @@ function diffLineCountsFromHunks(
  *
  * The panel recomputes every row whenever the host replaces its accumulated
  * changes - which is every snapshot frame of an active turn - and each row
- * costs a full `structuredPatch` over both revisions of the file. The rows
+ * needs a diff of both revisions of the file. The rows
  * arrive as freshly decoded objects holding freshly decoded strings, so
  * nothing upstream can memoize them by identity, and a chat that has touched
  * dozens of files was re-diffing all of them several times a second.

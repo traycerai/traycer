@@ -100,10 +100,8 @@ export interface AccumulatedChangeRow {
  * The pre-windowed line's row: contents in hand, so count them here.
  *
  * This is the per-render diff the summaries exist to delete. It stays because
- * the old line still runs it, and because it is the definition the host's
- * `counts` was built to agree with - `diffLineCounts` there is the same
- * `structuredPatch` call with the same settings, which is what keeps the
- * panel's collapsed total equal to the sum of its rows on both lines.
+ * the old line still runs it. Both paths count exact line matches, including
+ * whitespace and line endings, so the host summary agrees with the rows.
  */
 export function rowFromAccumulatedChange(
   change: ChatAccumulatedFileChange,
