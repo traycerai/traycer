@@ -981,7 +981,11 @@ describe("deciding", () => {
   });
 
   describe("on a change of who gets the skill alone", () => {
-    const SCRIBE: Place = { kind: "bot", chatId: "chat-scribe", name: "Scribe" };
+    const SCRIBE: Place = {
+      kind: "bot",
+      chatId: "chat-scribe",
+      name: "Scribe",
+    };
     const FILES = { "SKILL.md": "Write them down.\n", "short.md": "Short.\n" };
     const MOVED = "Moves it from All of Acme to Only Scribe.";
 
@@ -1015,7 +1019,9 @@ describe("deciding", () => {
         Node.DOCUMENT_POSITION_FOLLOWING,
       );
       await expectDecidable(review);
-      await user.click(within(review).getByRole("button", { name: "short.md" }));
+      await user.click(
+        within(review).getByRole("button", { name: "short.md" }),
+      );
       expect(await within(review).findByText("Short.")).toBeTruthy();
     });
 
@@ -1028,7 +1034,9 @@ describe("deciding", () => {
       const retry = await within(review).findByRole("button", {
         name: "Retry",
       });
-      expect(within(review).getByText("Couldn't read this skill.")).toBeTruthy();
+      expect(
+        within(review).getByText("Couldn't read this skill."),
+      ).toBeTruthy();
       expect(decisionsAreOff(review)).toBe(true);
 
       shell.failing.delete("files");
