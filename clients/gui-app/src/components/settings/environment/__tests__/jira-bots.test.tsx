@@ -433,9 +433,9 @@ describe("Atlassian with no bot in Jira yet", () => {
         .getAllByRole("listitem")
         .map((item) => item.textContent),
     ).toEqual([
+      "New bot",
       expect.stringContaining("ReviewerWaiting for a Jira adminContinue"),
       expect.stringContaining("TriageInstalled in acme.atlassian.netContinue"),
-      "New bot",
       TOOLS_ALONE,
     ]);
     await user.click(reviewer);
@@ -468,7 +468,10 @@ describe("Atlassian with no bot in Jira yet", () => {
 
     await user.click(newBot);
 
-    await screen.findByRole("dialog", { name: "New bot: choose a task" });
+    const taskChooser = await screen.findByRole("dialog", {
+      name: "New bot for Jira",
+    });
+    expect(within(taskChooser).getByText("Choose a task")).toBeTruthy();
     // The window over it would hide the picker from a query by role.
     expect(picker.isConnected).toBe(false);
     await user.click(screen.getByRole("button", { name: "Ship the release" }));
@@ -591,7 +594,7 @@ describe("Atlassian with no bot in Jira yet", () => {
     await user.click(add);
 
     const newBot = await screen.findByRole("dialog", {
-      name: "New bot: choose a task",
+      name: "New bot for Jira",
     });
     // It takes presses a moment after it is drawn, and no press opened it.
     await waitFor(() => expect(newBot.style.pointerEvents).toBe("auto"));
@@ -619,7 +622,7 @@ describe("Atlassian with no bot in Jira yet", () => {
     );
     const user = setupConnectorUser();
     await user.click(screen.getByRole("button", { name: "Add a bot" }));
-    await screen.findByRole("dialog", { name: "New bot: choose a task" });
+    await screen.findByRole("dialog", { name: "New bot for Jira" });
     await user.keyboard("{Escape}");
     world.bots.push(...made);
     const read = Promise.withResolvers<void>();
@@ -705,7 +708,7 @@ describe("Atlassian with no bot in Jira yet", () => {
       servers.release(null);
       return reread;
     });
-    await screen.findByRole("dialog", { name: "New bot: choose a task" });
+    await screen.findByRole("dialog", { name: "New bot for Jira" });
   });
 
   it("asks when the servers' answer lands behind another read's", async () => {
