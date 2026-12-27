@@ -7921,9 +7921,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
               ? CHAT_TIMELINE_UNREAD_LINE_PEEK_PX + 1
               : undefined,
           );
-          // A landing at the end follows it, which a request does not.
-          if (isAtRequest()) setTimelineMode("free-scrolling", false);
         } else followLatchRef.current?.cancelOwnedFreeNavigation();
+        // A landing at the end follows it, and one the reader's press cuts
+        // short follows as before. At a request the chat does neither.
+        if (isAtRequest()) setTimelineMode("free-scrolling", false);
         return true;
       };
       const acceptLanding = (): void => {
