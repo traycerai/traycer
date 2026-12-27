@@ -20,10 +20,9 @@ import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-
 import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-store";
 import { focusOpenTab } from "./focus-open-tab";
 import { InstalledComputerPicker } from "./installed-computer-picker";
-import { InstalledReadFailed, NothingRead } from "./installed-read-failed";
+import { InstalledReadFailed } from "./installed-read-failed";
 import {
   installedSkills,
-  namesOf,
   providersWithout,
   skillsAsks,
 } from "./installed-skills";
@@ -163,9 +162,10 @@ function ComputerSkills(props: {
     );
   if (catalog.isFetched)
     return (
-      <NothingRead
+      <InstalledReadFailed
         scope={scope}
         error={catalog.error}
+        providers={null}
         isReading={catalog.isFetching}
         onRetry={() => void catalog.refetch({ cancelRefetch: false })}
       />
@@ -186,7 +186,7 @@ function FoundSkills(props: {
   // under the pointer as each one answers. One read again leaves them there.
   if (reads.some((read) => !read.isFetched)) return <Reading />;
   const found = reads.flatMap(({ data }, index) =>
-    data === undefined
+    data === undefined || data === null
       ? []
       : [{ providerId: asks[index].providerId, skills: data.skills }],
   );
@@ -196,22 +196,7 @@ function FoundSkills(props: {
       ? [{ read, providerId: asks[index].providerId }]
       : [],
   );
-  const failedProviders = [
-    ...new Set(failed.map(({ providerId }) => providerId)),
-  ];
-  const isReading = failed.some(({ read }) => read.isFetching);
-  const retry = () => {
-    for (const { read } of failed) void read.refetch({ cancelRefetch: false });
-  };
-  if (found.length === 0 && failed.length > 0)
-    return (
-      <NothingRead
-        scope={scope}
-        error={failed[0].read.error}
-        isReading={isReading}
-        onRetry={retry}
-      />
-    );
+  const failedProviders = failed.map(({ providerId }) => providerId);
   const skills = installedSkills(found);
   if (skills.length === 0 && failed.length === 0)
     return (
@@ -219,21 +204,31 @@ function FoundSkills(props: {
         Your providers have no skills here.
       </p>
     );
-  const failure =
-    failed.length === 0 ? null : (
-      <InstalledReadFailed
-        message={`Couldn't read the skills of ${namesOf(failedProviders)}.`}
-        isReading={isReading}
-        onRetry={retry}
-      />
-    );
-  if (skills.length === 0) return failure;
   return (
     <>
-      <InstalledTable skills={skills} kept={props.kept} over={failure} />
-      <ProvidersWithoutSkills
-        providers={providersWithout(found, skills, failedProviders)}
+      <InstalledTable
+        skills={skills}
+        kept={props.kept}
+        over={
+          failed.length === 0 ? null : (
+            <InstalledReadFailed
+              scope={scope}
+              error={failed[0].read.error}
+              providers={found.length === 0 ? null : failedProviders}
+              isReading={failed.some(({ read }) => read.isFetching)}
+              onRetry={() => {
+                for (const { read } of failed)
+                  void read.refetch({ cancelRefetch: false });
+              }}
+            />
+          )
+        }
       />
+      {skills.length === 0 ? null : (
+        <ProvidersWithoutSkills
+          providers={providersWithout(found, skills, failedProviders)}
+        />
+      )}
     </>
   );
 }

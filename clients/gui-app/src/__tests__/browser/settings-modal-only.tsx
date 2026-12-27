@@ -315,21 +315,16 @@ if (VARIANT.active.section === "skills") {
 }
 
 let codexAsked = 0;
+let codexWorks = Promise.withResolvers<boolean>();
+window.addEventListener("answer-codex", (event) => {
+  codexWorks.resolve(event instanceof CustomEvent && event.detail === true);
+});
 
 /** Codex's skills: refused at first, then as the next `answer-codex` says. */
 async function codexSkills() {
   codexAsked += 1;
-  const works =
-    codexAsked > 1 &&
-    (await new Promise<boolean>((resolve) => {
-      window.addEventListener(
-        "answer-codex",
-        (event) => {
-          resolve(event instanceof CustomEvent && event.detail === true);
-        },
-        { once: true },
-      );
-    }));
+  const works = codexAsked > 1 && (await codexWorks.promise);
+  codexWorks = Promise.withResolvers<boolean>();
   if (!works) throw new Error("the folder can't be read");
   return providersListResponseSchema.parse({
     providers: [],

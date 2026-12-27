@@ -1,100 +1,63 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
-import { HostReadFailure } from "@/components/settings/host-scope/host-scope-gate";
+import { unreachableNoticeTitle } from "@/components/settings/host-scope/host-scope-status";
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
-import { Button } from "@/components/ui/button";
+import { isHostTransportFailure } from "@/lib/host-error-toast";
 import { focusOpenTab } from "./focus-open-tab";
-
-interface FailedRead {
-  readonly message: string;
-  readonly isReading: boolean;
-  readonly onRetry: () => void;
-}
-
-/** What Installed could not read, on a line of its own under the bar. */
-export function InstalledReadFailed(props: FailedRead): ReactNode {
-  return (
-    <WhileReadAgain isReading={props.isReading}>
-      <FailedLine {...props} />
-    </WhileReadAgain>
-  );
-}
-
-/** In place of the table when the computer answered nothing: that it is away, or that the read failed. */
-export function NothingRead(props: {
-  readonly scope: HostScope;
-  readonly error: HostRpcError | null;
-  readonly isReading: boolean;
-  readonly onRetry: () => void;
-}): ReactNode {
-  const { scope, error, isReading, onRetry } = props;
-  // A read that starts again has forgotten why the last one failed.
-  const [lastError, setLastError] = useState(error);
-  if (error !== null && error !== lastError) setLastError(error);
-  return (
-    <WhileReadAgain isReading={isReading}>
-      <HostReadFailure
-        scope={scope}
-        error={lastError}
-        form="notice"
-        retry={
-          <span className="flex items-center gap-1.5">
-            <Button type="button" variant="outline" size="sm" onClick={onRetry}>
-              Retry
-            </Button>
-            <ReadingAgain isReading={isReading} />
-          </span>
-        }
-      >
-        <FailedLine
-          message={`Couldn't read the skills on ${scope.hostLabel}.`}
-          isReading={isReading}
-          onRetry={onRetry}
-        />
-      </HostReadFailure>
-    </WhileReadAgain>
-  );
-}
-
-function FailedLine(props: FailedRead): ReactNode {
-  return (
-    <div className="flex items-start gap-1.5">
-      <TeamReadFailed message={props.message} onRetry={props.onRetry} />
-      <ReadingAgain isReading={props.isReading} />
-    </div>
-  );
-}
+import { namesOf } from "./installed-skills";
 
 /**
- * Holds what failed, as wide as the page, for as long as it is read again: the
- * keyboard stays on its Retry. Once it goes with the answer, the keyboard goes
- * on from the open tab.
+ * What Installed could not read, on one line with its Retry. The line stays
+ * while that reads again, and only its words change when something else fails
+ * then, so the keyboard stays on Retry for as long as there is one. Once the
+ * line goes, the keyboard goes on from the open tab.
  */
-function WhileReadAgain(props: {
+export function InstalledReadFailed(props: {
+  readonly scope: HostScope;
+  /** Null while it is read again. */
+  readonly error: HostRpcError | null;
+  /** The providers that could not be read; null when nothing could. */
+  readonly providers: readonly ProviderId[] | null;
   readonly isReading: boolean;
-  readonly children: ReactNode;
+  readonly onRetry: () => void;
 }): ReactNode {
-  const box = useRef<HTMLDivElement>(null);
+  const { scope, error, providers, isReading } = props;
+  const [lastError, setLastError] = useState(error);
+  if (error !== null && error !== lastError) setLastError(error);
+  const line = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
-    const shown = box.current;
+    const shown = line.current;
     return () => {
       if (shown?.contains(document.activeElement) === true) focusOpenTab(shown);
     };
   }, []);
   return (
-    <div ref={box} aria-busy={props.isReading} className="w-full">
-      {props.children}
+    <div
+      ref={line}
+      aria-busy={isReading}
+      className="flex w-full items-start gap-1.5"
+    >
+      <TeamReadFailed
+        message={
+          providers === null
+            ? nothingRead(scope, lastError)
+            : `Couldn't read the skills of ${namesOf(providers)}.`
+        }
+        onRetry={props.onRetry}
+      />
+      {/* Its room is always there, so that nothing moves as it comes. */}
+      <span className="flex h-5 w-4 shrink-0 items-center">
+        {isReading ? <MutedAgentSpinner /> : null}
+      </span>
     </div>
   );
 }
 
-/** The dots beside a Retry. Their room is always there, so that nothing moves as they come. */
-function ReadingAgain(props: { readonly isReading: boolean }): ReactNode {
-  return (
-    <span className="flex h-5 w-4 shrink-0 items-center">
-      {props.isReading ? <MutedAgentSpinner /> : null}
-    </span>
-  );
+function nothingRead(scope: HostScope, error: HostRpcError | null): string {
+  return error !== null && isHostTransportFailure(error) && scope.host !== null
+    ? `${unreachableNoticeTitle(scope.host)}.`
+    : `Couldn't read the skills on ${scope.hostLabel}.`;
 }

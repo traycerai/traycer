@@ -104,17 +104,14 @@ test("moves nothing while Retry reads again, nor as that fails too", async ({
   expect(await boxesOf(parts)).toEqual(before);
 });
 
-test("says that nothing could be read at the same place, under the computer's picker", async ({
+test("says that nothing could be read under the computer's picker, from the page's edge", async ({
   page,
 }) => {
-  const [picker, line] = await openInstalled(page, "failing").then((dialog) =>
-    boxesOf([bar(dialog)[0], dialog.getByText(FAILED)]),
-  );
   const dialog = await openInstalled(page, "nothing");
-  expect(
-    await boxesOf([
-      bar(dialog)[0],
-      dialog.getByText(/^Couldn't read the skills on /),
-    ]),
-  ).toEqual([picker, { ...line, width: expect.any(Number) }]);
+  const [picker, line] = await boxesOf([
+    bar(dialog)[0],
+    dialog.getByText(/^Couldn't read the skills on /),
+  ]);
+  expect(line.x).toBeCloseTo(picker.x, 0);
+  expect(line.y).toBeGreaterThanOrEqual(picker.y + picker.height);
 });

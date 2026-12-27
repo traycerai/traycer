@@ -46,7 +46,10 @@ export function useHostScopeForComputers(
   });
 }
 
-export type Folders = Partial<Record<ProviderId, readonly string[] | Error>>;
+/** What a provider reads, by its folders; how that fails; or that the computer can't tell where it would read. */
+export type Folders = Partial<
+  Record<ProviderId, readonly string[] | Error | "unsupported_scope">
+>;
 
 export const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false } },
@@ -89,6 +92,7 @@ export function computer(
     readonly providers: readonly ProviderCliState[];
     readonly foldersOf: (
       account: ProviderNativeAccountSelector | null,
+      providerId: ProviderId,
     ) => Folders | Promise<Folders>;
   },
 ): MockHostMessenger<HostRpcRegistry> {
@@ -100,9 +104,17 @@ export function computer(
       "providers.list": async ({ native }) => {
         if (native === null) return { providers: [...input.providers], native };
         if (native.kind !== "skills") throw new Error("asked for no skills");
-        const folders = await input.foldersOf(native.account ?? null);
+        const folders = await input.foldersOf(
+          native.account ?? null,
+          native.providerId,
+        );
         const paths = folders[native.providerId] ?? [];
         if (paths instanceof Error) throw paths;
+        if (paths === "unsupported_scope")
+          return {
+            providers: [],
+            native: { ok: false, code: paths, detail: null },
+          };
         return {
           providers: [],
           native: {
