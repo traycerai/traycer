@@ -624,10 +624,16 @@ export function useEvictedChatSend(input: {
       !send.onOriginSignIn()
     )
       return [];
-    if (send.turn !== undefined && !send.turn.active()) return [];
+    if (send.turn !== undefined) {
+      if (!send.turn.active()) return [];
+      if (!send.turn.mayDispatch()) {
+        replaceParked([...parkedRef.current]);
+        return [];
+      }
+    }
     takenRef.current.add(send);
     return [send];
-  }, [retireEndedOrigins]);
+  }, [replaceParked, retireEndedOrigins]);
 
   const holds = useCallback(
     (send: ParkedEvictedSend): boolean => takenRef.current.has(send),

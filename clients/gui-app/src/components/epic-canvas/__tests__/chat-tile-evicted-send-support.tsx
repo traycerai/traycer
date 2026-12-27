@@ -263,7 +263,7 @@ type SendFrame = Extract<ChatSubscribeClientFrame, { readonly kind: "send" }>;
 
 interface ChatStream {
   readonly callbacks: ChatStreamCallbacks;
-  readonly sent: ChatSubscribeClientFrame[];
+  readonly sent: readonly ChatSubscribeClientFrame[];
 }
 
 export const streams: ChatStream[] = [];

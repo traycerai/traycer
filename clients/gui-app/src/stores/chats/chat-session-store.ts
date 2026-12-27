@@ -3055,6 +3055,8 @@ export interface ChatSessionState {
    * `epic.createChat`'s `initialMessage`, so the same message never double-runs.
    */
   sendSeededUserMessage: (input: {
+    /** A typed opening follow-up keeps its row position and ordinary recovery controls. */
+    readonly followUpTimestamp?: number;
     readonly browserAnnotations?: ReadonlyArray<BrowserAnnotationRecord>;
     readonly draftDeliveries?: readonly DesktopDraftDelivery[] | undefined;
     readonly deliveryPolicy?: ChatQueueDeliveryPolicy;
@@ -20033,6 +20035,8 @@ function buildChatSessionStore(
           worktreeIntent: input.worktreeIntent,
           browserAnnotations: [...restore.browserAnnotations],
         };
+        const submittedAt = Date.now();
+        const sentAt = input.followUpTimestamp ?? submittedAt;
         const sentClientActionId = sendAction({
           set,
           get,
@@ -20073,8 +20077,10 @@ function buildChatSessionStore(
             sentFromHostId: frame.sentFromHostId,
             deliveryPolicy: frame.deliveryPolicy,
             hashOnlyRetry: false,
-            wireContent: null,
-            createdAt: Date.now(),
+            wireContent:
+              input.followUpTimestamp === undefined ? null : frame.content,
+            submittedAt,
+            createdAt: sentAt,
           },
           pendingUserMessage: {
             clientActionId: input.clientActionId,
@@ -20085,7 +20091,7 @@ function buildChatSessionStore(
             settings: input.settings,
             accountContext: frame.accountContext,
             deliveryPolicy: frame.deliveryPolicy,
-            timestamp: Date.now(),
+            timestamp: sentAt,
             restore,
             // DELIBERATELY null while the pending ACTION above carries it. This
             // copy outlives the ack (it is what the accepted record restores

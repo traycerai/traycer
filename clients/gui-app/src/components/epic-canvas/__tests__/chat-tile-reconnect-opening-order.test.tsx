@@ -3,6 +3,7 @@ import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import {
   act,
   fireEvent,
+  renderHook,
   screen,
   waitFor,
   within,
@@ -14,7 +15,18 @@ import {
   fileNodeAttrs,
 } from "@/lib/composer/__tests__/file-attachment-fixtures";
 import { NO_FILES } from "@/lib/composer/message-files";
-import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
+import { useInitialChatHandoffDriver } from "@/hooks/chats/use-initial-chat-handoff-driver";
+import { plainRestoreTarget } from "@/hooks/chats/test-support/plain-restore-target";
+import { supplyWithNoComputer } from "@/lib/composer/__tests__/supply-files-fixtures";
+import { createLegacyChatSessionHarness } from "@/stores/chats/__tests__/chat-session-test-support";
+import {
+  settleLegendList,
+  setLegendListScrollContainerScrollHeightOverride,
+} from "@/components/chat/__tests__/legend-list-test-environment";
+import {
+  installFakeWebLocks,
+  nextFakeWebLocksClient,
+} from "@/lib/persist/test-support/fake-web-locks";
 import {
   readComposerDraftSnapshot,
   useComposerDraftStore,
@@ -24,6 +36,7 @@ import {
   selectSentDraftQueue,
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
+import { mountedTiles } from "./chat-tile-reconnect-duplicate-support";
 import { queueOpeningFollowUp } from "../renderers/chat-tile-opening";
 import {
   installDeliveryFixture,
@@ -38,6 +51,7 @@ import {
   acceptMessage,
   hostChatSettings,
   mountOnItsHost,
+  openStream,
   openStreamWith,
   putInComposer,
   sendFramesOf,
@@ -113,18 +127,18 @@ function pausedQueue(): ChatQueueState {
   };
 }
 
-function enter(text: string) {
+function enter(text: string, editor: HTMLElement) {
   act(() =>
     useComposerDraftStore
       .getState()
       .replaceDraft(CHAT_ADDRESS, textOnlyDraftOf(text), null),
   );
-  fireEvent.keyDown(screen.getByTestId("composer-editor"), { key: "Enter" });
+  fireEvent.keyDown(editor, { key: "Enter" });
 }
 
 async function startWithFollowUp(
   queue: ChatQueueState,
-  setup: "ordinary" | "file",
+  setup: "ordinary" | "file" | "two tiles" | "other window" | "connected",
 ) {
   const locks = installFakeWebLocks();
   onTestFinished(() => {
@@ -146,7 +160,7 @@ async function startWithFollowUp(
   });
   const text = textOnlyDraftOf(FIRST_TEXT);
   const content =
-    setup === "file"
+    setup === "file" || setup === "two tiles"
       ? {
           ...text,
           content: [
@@ -171,7 +185,24 @@ async function startWithFollowUp(
       false,
     ),
   ).toBe(true);
-  await mountOnItsHost(ADMITTED_SAVED_CREATOR_ACCESS, TEAM_CREATOR_CHAT_SOURCE);
+  if (setup === "two tiles") {
+    mountedTiles(true);
+    await waitFor(() => expect(streams).toHaveLength(1));
+    openStream(
+      streams[0],
+      ADMITTED_SAVED_CREATOR_ACCESS,
+      undefined,
+      TEAM_ENVIRONMENT_OWNER_ID,
+    );
+    await waitFor(() =>
+      expect(screen.getAllByTestId("composer-editor")).toHaveLength(2),
+    );
+  } else {
+    await mountOnItsHost(
+      ADMITTED_SAVED_CREATOR_ACCESS,
+      TEAM_CREATOR_CHAT_SOURCE,
+    );
+  }
   const stream = streams[0];
   snapshotMessages.push({
     role: "user",
@@ -196,13 +227,15 @@ async function startWithFollowUp(
       ADMITTED_SAVED_CREATOR_ACCESS,
       TEAM_ENVIRONMENT_OWNER_ID,
     );
-  // Lose the stream in the same turn as the opening proof, before the driver can drain.
+  // For the cut cases, lose the stream before the driver can drain the opening.
   act(() => {
     open(queue);
-    stream.callbacks.onConnectionStatus("reconnecting", null, null, null);
+    if (setup !== "connected")
+      stream.callbacks.onConnectionStatus("reconnecting", null, null, null);
   });
-  if (setup === "file") enter(SECOND_TEXT);
-  else {
+  if (setup === "two tiles" || setup === "file")
+    enter(SECOND_TEXT, screen.getAllByTestId("composer-editor")[0]);
+  else if (setup === "ordinary") {
     putInComposer(SECOND_TEXT);
     fireEvent.keyDown(screen.getByTestId("composer-editor"), { key: "Enter" });
   }
@@ -279,7 +312,7 @@ it.each(["accepted", "refused"] as const)(
   },
 );
 
-it("keeps later Enter behind the offline message when the queue resumes during file supply", async () => {
+async function resumeDuringFileSupply(setup: "file" | "two tiles") {
   const asked = Promise.withResolvers<void>();
   const found = Promise.withResolvers<DraftsFindFilesResponse>();
   findFilesTestState.answer = () => {
@@ -291,7 +324,7 @@ it("keeps later Enter behind the offline message when the queue resumes during f
     found.resolve({ missing: [], unread: [] });
   });
   const queue = pausedQueue();
-  const { stream, frames, open } = await startWithFollowUp(queue, "file");
+  const { stream, frames, open } = await startWithFollowUp(queue, setup);
   await screen.findByText("Sends when reconnected");
   open({
     status: "running",
@@ -299,23 +332,161 @@ it("keeps later Enter behind the offline message when the queue resumes during f
   });
   await asked.promise;
   await screen.findByText("Sends after the message above.");
-  const third = "check the build";
-  enter(third);
+  const release = async () => {
+    await act(async () => {
+      found.resolve({ missing: [], unread: [] });
+      await found.promise;
+    });
+    await waitFor(() => expect(frames()).toEqual([FIRST_TEXT]));
+    acceptMessage(stream, sendFramesOf(stream)[0]);
+    await waitFor(() => expect(frames()).toEqual([FIRST_TEXT, SECOND_TEXT]));
+    acceptMessage(stream, sendFramesOf(stream)[1]);
+  };
+  return { frames, release };
+}
+
+const third = "check the build";
+
+it("keeps later Enter behind the offline message when the queue resumes during file supply", async () => {
+  const { frames, release } = await resumeDuringFileSupply("file");
+  enter(third, screen.getByTestId("composer-editor"));
   await waitFor(() =>
     expect(textInContent(readComposerDraftSnapshot(CHAT_ADDRESS).content)).toBe(
       "",
     ),
   );
   expect(frames()).toEqual([]);
-  await act(async () => {
-    found.resolve({ missing: [], unread: [] });
-    await found.promise;
-  });
-  await waitFor(() => expect(frames()).toEqual([FIRST_TEXT]));
-  acceptMessage(stream, sendFramesOf(stream)[0]);
-  await waitFor(() => expect(frames()).toEqual([FIRST_TEXT, SECOND_TEXT]));
-  acceptMessage(stream, sendFramesOf(stream)[1]);
+  await release();
   await waitFor(() =>
     expect(frames()).toEqual([FIRST_TEXT, SECOND_TEXT, third]),
   );
 });
+
+it("keeps the other tile's draft when the opening queue resumes before the offline message", async () => {
+  const { frames, release } = await resumeDuringFileSupply("two tiles");
+  const second = within(screen.getByTestId("second-tile"));
+  const editor = second.getByTestId("composer-editor");
+  enter(third, editor);
+  const notice = "Your messages in another tab are still waiting to send.";
+  await second.findByText(notice);
+  expect(textInContent(readComposerDraftSnapshot(CHAT_ADDRESS).content)).toBe(
+    third,
+  );
+  await release();
+  await waitFor(() => expect(second.queryByText(notice)).toBeNull());
+  expect(frames()).toEqual([FIRST_TEXT, SECOND_TEXT]);
+  expect(textInContent(readComposerDraftSnapshot(CHAT_ADDRESS).content)).toBe(
+    third,
+  );
+  fireEvent.keyDown(editor, { key: "Enter" });
+  await waitFor(() =>
+    expect(frames()).toEqual([FIRST_TEXT, SECOND_TEXT, third]),
+  );
+});
+
+async function dispatchInOtherWindow() {
+  nextFakeWebLocksClient();
+  const other = createLegacyChatSessionHarness({
+    ...chat,
+    snapshotHostId: HOST_ID,
+  });
+  onTestFinished(() => other.handle.dispose());
+  const stream = { callbacks: other.callbacks(), sent: other.sent };
+  openStream(
+    stream,
+    ADMITTED_SAVED_CREATOR_ACCESS,
+    undefined,
+    TEAM_ENVIRONMENT_OWNER_ID,
+  );
+  const options = {
+    handle: other.handle,
+    nodeId: chat.chatId,
+    draftTarget: plainRestoreTarget(chat.epicId, chat.chatId),
+    scope: chat,
+    profileUserId: chat.userId,
+    getDraftBlobBridgeSupported: () => false,
+    supplyFiles: supplyWithNoComputer,
+    isQueueEditOpen: () => false,
+  };
+  renderHook(() => useInitialChatHandoffDriver(options));
+  await waitFor(() => expect(sendFramesOf(stream)).toHaveLength(1));
+  expect(textInContent(sendFramesOf(stream)[0].content)).toBe(FIRST_TEXT);
+  await waitFor(() =>
+    expect(
+      selectSentDraftQueue(
+        useInitialChatHandoffStore.getState(),
+        chat,
+        chat.chatId,
+      ),
+    ).toBeNull(),
+  );
+  nextFakeWebLocksClient();
+  return stream;
+}
+
+it.each(["before", "after"] as const)(
+  "waits for an opening follow-up dispatched in another window %s the offline press",
+  async (when) => {
+    const { frames, grant } = await startWithFollowUp(
+      pausedQueue(),
+      "other window",
+    );
+    const earlier = when === "before" ? await dispatchInOtherWindow() : null;
+    enter(SECOND_TEXT, screen.getByTestId("composer-editor"));
+    await screen.findByText("Sends when reconnected");
+    const sibling = earlier ?? (await dispatchInOtherWindow());
+    grant();
+    await settleLegendList();
+    expect(frames()).toEqual([]);
+    expect(screen.getByText("Sends after the message above.")).toBeTruthy();
+    acceptMessage(sibling, sendFramesOf(sibling)[0]);
+    await waitFor(() => expect(frames()).toEqual([SECOND_TEXT]));
+    expect(sendFramesOf(sibling)).toHaveLength(1);
+  },
+);
+
+it.each([
+  "another outage",
+  "30 seconds of silence",
+  "silence without an outage",
+] as const)(
+  "keeps a follow-up ahead of the next message through %s",
+  async (cut) => {
+    setLegendListScrollContainerScrollHeightOverride(700);
+    const connected = cut === "silence without an outage";
+    const { grant, stream, frames } = await startWithFollowUp(
+      pausedQueue(),
+      connected ? "connected" : "ordinary",
+    );
+    if (!connected) {
+      await screen.findByText("Sends when reconnected");
+      grant();
+    }
+    await waitFor(() => expect(frames()).toEqual([FIRST_TEXT]));
+    if (cut === "another outage") {
+      act(() =>
+        stream.callbacks.onConnectionStatus("reconnecting", null, null, null),
+      );
+      grant();
+    } else {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      if (connected) enter(SECOND_TEXT, screen.getByTestId("composer-editor"));
+    }
+    expect(frames()).toEqual([FIRST_TEXT]);
+    await settleLegendList();
+    await screen.findByText(FIRST_TEXT);
+    const earlier = within(rowFor(FIRST_TEXT));
+    for (const name of ["Edit", "Remove", "Send again"])
+      expect(earlier.getByRole("button", { name })).toHaveProperty(
+        "disabled",
+        false,
+      );
+    expect(
+      within(rowFor(SECOND_TEXT)).getByText("Sends after the message above."),
+    ).toBeTruthy();
+    fireEvent.click(earlier.getByRole("button", { name: "Remove" }));
+    await waitFor(() => expect(frames()).toEqual([FIRST_TEXT, SECOND_TEXT]));
+  },
+);

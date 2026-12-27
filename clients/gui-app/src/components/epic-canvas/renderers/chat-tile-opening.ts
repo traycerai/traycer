@@ -1,3 +1,4 @@
+import { createReconnectOwner } from "@/hooks/chats/reconnect-send-owner";
 import { readComposerDraftSnapshot } from "@/stores/composer/composer-draft-store";
 import { returningMessages } from "@/lib/bots-in-tasks/sent-draft-box";
 import {
@@ -403,7 +404,10 @@ export function useKeptOpeningFollowUps(
   handed: ReadonlyArray<OpeningUserRow>,
   state: Pick<
     ChatSessionState,
-    "queue" | "drainingQueueItems" | "pendingUserMessages"
+    | "queue"
+    | "drainingQueueItems"
+    | "pendingUserMessages"
+    | "unconfirmedSendActionIds"
   >,
   storedMessageIds: ReadonlyArray<string>,
 ): ReadonlyArray<OpeningUserRow> {
@@ -411,6 +415,10 @@ export function useKeptOpeningFollowUps(
   if (handed.length > 0 && handed !== kept) setKept(handed);
   const source = handed.length > 0 ? handed : kept;
   const held = new Set(storedMessageIds);
+  // A timed-out follow-up needs its transcript row with the recovery actions.
+  for (const pending of state.pendingUserMessages)
+    if (state.unconfirmedSendActionIds.has(pending.clientActionId))
+      held.add(pending.messageId);
   for (const item of queueWithDrainingPrompts(state).items)
     if (item.kind === "prompt") held.add(item.messageId);
   const rows = source.filter(
@@ -451,6 +459,16 @@ type FollowUpInput = Pick<
   | "deliveryPolicy"
 >;
 
+// A preview or a sent draft can outlive a switch to another window.
+// Recheck ownership after any wait for storage before appending there.
+function mayAppend(chat: OpeningChat): boolean {
+  const { userId, epicId, chatId } = chat;
+  return (
+    userId === null ||
+    !createReconnectOwner().blocked({ userId, epicId, chatId })
+  );
+}
+
 export function enqueueFollowUp(
   chat: OpeningChat,
   input: FollowUpInput,
@@ -485,7 +503,11 @@ export function enqueueFollowUp(
     ...(hasDraft ? { desktopDraft: true as const } : {}),
   };
   if (isBrowserOpening(handoff))
-    return appendBrowserFollowUp(handoff, item, stillEditing);
+    return appendBrowserFollowUp(
+      handoff,
+      item,
+      () => (stillEditing?.() ?? true) && mayAppend(chat),
+    );
   if (!draft)
     return appendFollowUp(chat, input, handoff, { item, first: false });
   const lifetime = captureDraftOwnerLifetime();
@@ -520,7 +542,10 @@ export function enqueueFollowUp(
       current.chatId !== chat.chatId
     )
       return false;
-    return appendFollowUp(chat, input, current, { item, first: !row });
+    return (
+      mayAppend(chat) &&
+      appendFollowUp(chat, input, current, { item, first: !row })
+    );
   }).catch(() => false);
 }
 
@@ -610,7 +635,7 @@ function isBrowserOpening(handoff: InitialChatHandoff): boolean {
 async function appendBrowserFollowUp(
   handoff: InitialChatHandoff,
   item: TaskFollowUp,
-  stillEditing: (() => boolean) | null,
+  pressStillAllowed: () => boolean,
 ): Promise<boolean> {
   if (!supportsExclusiveDraftWrites()) return false;
   const lifetime = captureDraftOwnerLifetime();
@@ -618,7 +643,7 @@ async function appendBrowserFollowUp(
   try {
     return await requireAccountStorageLock(() => {
       if (
-        (stillEditing && !stillEditing()) ||
+        !pressStillAllowed() ||
         !draftOwnerLifetimeCurrent(lifetime) ||
         signedInUserId(useAuthStore.getState()) !== handoff.userId
       )
@@ -691,6 +716,7 @@ function queueCarries(
     // Detailed view queues after the turn; an explicit steer stays in the box.
     (steer || input.deliveryPolicy !== "after_safe_point") &&
     jsonValuesEqual(input.settings, settings) &&
+    mayAppend(chat) &&
     // Only a live submit can ask for rebind consent and consume the pick.
     readStagedWorktreeIntent({
       surface: "owner",
