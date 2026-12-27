@@ -62,6 +62,7 @@ import {
 import { signalSource } from "@/lib/auth/__tests__/sign-in-moves-fixture";
 import { subscribeSignInReadsReask } from "@/lib/auth/sign-in-moves";
 import { placesPage } from "./bot-places-fixtures";
+import { removeFromConnectors } from "@/components/task-bots/bot-channels/__tests__/remove-from-connectors";
 import { setupBotChannelsHooks } from "./bot-channels-support";
 
 setupBotChannelsHooks();
@@ -295,6 +296,45 @@ describe("Linear's row", () => {
         .matches(":disabled"),
     ).toBe(true);
   });
+
+  it.each([
+    { role: "menuitem", last: "chat-services.list" },
+    { role: "button", last: "chat-services.list" },
+    { role: "menuitem", last: "linear-app.get" },
+  ])(
+    "opens Linear's menu from Connectors and focuses the Remove $role after $last",
+    async ({ role, last }) => {
+      await removeFromConnectors("linear", null);
+      if (role === "button") vi.stubGlobal("innerWidth", 390);
+      const server = linearServer(ADDED);
+      const gate = Promise.withResolvers<void>();
+      if (last === "linear-app.get") {
+        // Slack can finish the shared read before Linear has a row.
+        server.state.channels = [DISABLED_SLACK];
+        server.state.slackApp = { state: "none", refusal: null };
+        server.state.linearAppGates.push(gate.promise);
+      } else server.state.chatServicesGate = gate.promise;
+      const { queryClient } = mountReviewer(server, EDITABLE);
+      await waitFor(() => {
+        expect(opsOf(server, "linear-app.get")).toHaveLength(1);
+        expect(opsOf(server, "chat-services.list")).toHaveLength(1);
+      });
+      await waitFor(() => expect(queryClient.isFetching()).toBe(1));
+      expect(screen.queryByRole("menu")).toBeNull();
+      await act(() => {
+        gate.resolve();
+        return gate.promise;
+      });
+      const remove = await screen.findByRole(role, {
+        name: "Remove from Linear",
+      });
+      await waitFor(() => expect(document.activeElement).toBe(remove));
+      await userEvent.keyboard("{Escape}");
+      await waitFor(() => expect(remove.isConnected).toBe(false));
+      expect(opsOf(server, "linear-app.change")).toEqual([]);
+      expect(opsOf(server, "mentions.update")).toEqual([]);
+    },
+  );
 
   it("removes the app with its current ref without changing team mentions", async () => {
     const server = linearServer(ADDED);

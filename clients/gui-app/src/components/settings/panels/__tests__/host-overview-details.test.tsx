@@ -1,3 +1,20 @@
+import { useShellLocalPlaneAdmission } from "@/hooks/auth/use-shell-local-plane-admission";
+import { plainTextPromptContent } from "@traycer-clients/shared/epic/plain-text-content";
+import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { createAuthServiceTestFixture } from "@/lib/auth/__tests__/auth-service-test-support";
+import {
+  deviceSignIn,
+  expectedStored,
+  installFetch,
+  okWithProfile,
+} from "@/lib/auth/__tests__/auth-service-lifecycle.fixture";
+import type { AuthService } from "@/lib/auth/auth-service";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { localHostCredential } from "@/lib/host/test-support/local-host-credential";
 // Same boundaries as `host-overview-tabs.test.tsx`: the scoped stream binding,
 // `useHostScope` and `@/lib/host`'s `useHostBinding` are mocked so the page
 // renders without a host runtime, and everything below the page is real.
@@ -37,9 +54,17 @@ interface HostBindingMock {
 const hostBindingMock = vi.hoisted((): { current: HostBindingMock | null } => ({
   current: null,
 }));
+vi.mock("../../../../../../desktop/src/electron-main/app/logger", () => ({
+  log: vi.fn(),
+}));
+let authService: AuthService | null = null;
 vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();
-  return { ...actual, useHostBinding: () => hostBindingMock.current };
+  return {
+    ...actual,
+    useAuthService: () => authService,
+    useHostBinding: () => hostBindingMock.current,
+  };
 });
 
 vi.mock("sonner", () => ({
@@ -56,6 +81,7 @@ import {
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
   within,
@@ -63,7 +89,15 @@ import {
 import userEvent from "@testing-library/user-event";
 import type { ReactElement } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
+import {
+  afterEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+  type Mock,
+} from "vitest";
 import { HELD_PREVIOUS_ACCOUNT } from "../../../../../../shared/test-fixtures/previous-account";
 import type { HostInstallRecord } from "@traycer/protocol/config/installation-records";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
@@ -378,6 +412,8 @@ afterEach(() => {
   }
   resetNegotiatedManifests();
   resetSettingsOpenIntentForTests();
+  authService?.dispose();
+  authService = null;
   scopeOverrides.current = {};
   hostBindingMock.current = null;
   window.innerWidth = initialInnerWidth;
@@ -1074,6 +1110,201 @@ describe("Overview ▸ Host details — the background service", () => {
     ).not.toBeNull();
     // A registered service is not something to attend to.
     expect(screen.queryByTestId("host-overview-attention")).toBeNull();
+  });
+
+  it("offers sign-in for this computer only until its sign-in recovers", async () => {
+    const computer = localHostCredential(HOST_ID);
+    setReadyScope({
+      isLocalMachine: true,
+      item: registryItem({}),
+      fixture: fixtureFor(true, undefined, undefined),
+      methods: OVERVIEW_METHODS,
+    });
+    const { rerender } = mount(null);
+    await selectHostOverviewTab("overview");
+    const attention = () =>
+      screen.queryByRole("region", { name: "Needs attention" });
+    expect(attention()).toBeNull();
+    for (const state of ["missing", "team-unavailable", "active"] as const) {
+      computer.report(state, false);
+      expect(attention()).toBeNull();
+    }
+    computer.report("needs-reauth", null);
+    expect(attention()).toBeNull();
+    computer.report("needs-reauth", true);
+    expect(attention()).toBeNull();
+    computer.report("needs-reauth", false);
+    const row = within(screen.getByRole("region", { name: "Needs attention" }));
+    expect(
+      row.getByText("This computer needs you to sign in again"),
+    ).toBeTruthy();
+    expect(
+      row.getByText("Documents can't load or sync here until you do."),
+    ).toBeTruthy();
+    computer.report("active", false);
+    expect(attention()).toBeNull();
+    computer.report("needs-reauth", false);
+    expect(attention()).toBeTruthy();
+    for (const owner of [
+      { kind: "team", id: "team", name: "Team" },
+      { kind: "user", id: "another-user" },
+    ] as const) {
+      computer.local.mockReturnValue({
+        ...mockLocalHostEntry,
+        hostId: HOST_ID,
+        owner,
+      });
+      rerender();
+      expect(attention()).toBeNull();
+    }
+    computer.local.mockReturnValue(mockLocalHostEntry);
+    rerender();
+    expect(attention()).toBeNull();
+    computer.local.mockReturnValue(null);
+    rerender();
+    expect(attention()).toBeNull();
+  });
+
+  it("leaves the local warning off another computer and a sandbox", async () => {
+    const computer = localHostCredential(HOST_ID);
+    computer.report("needs-reauth", false);
+    setReadyScope({
+      isLocalMachine: true,
+      item: registryItem({}),
+      fixture: fixtureFor(true, undefined, undefined),
+      methods: OVERVIEW_METHODS,
+    });
+    const { rerender } = mount(null);
+    await selectHostOverviewTab("overview");
+    expect(screen.getByRole("button", { name: "Sign in again" })).toBeTruthy();
+    setReadyScope({
+      isLocalMachine: false,
+      item: registryItem({}),
+      fixture: fixtureFor(false, undefined, undefined),
+      methods: OVERVIEW_METHODS,
+    });
+    rerender();
+    expect(screen.queryByText("Sign in again")).toBeNull();
+    pinSandbox({
+      state: "awake",
+      frozen: false,
+      teamOwned: false,
+      summary: sandboxSummaryFixture({ hostId: HOST_ID }),
+    });
+    rerender();
+    expect(screen.queryByText("Sign in again")).toBeNull();
+  });
+
+  it("starts device sign-in from Overview, restores a denied login and saves a new one", async () => {
+    const restoreFetch = installFetch(okWithProfile);
+    onTestFinished(restoreFetch);
+    const { service, host } = createAuthServiceTestFixture();
+    authService = service;
+    await service.start();
+    await deviceSignIn(service, host, "original");
+    const context = service.getRequestContextProvider().current();
+    const address = epic1Chat("chat");
+    const words = plainTextPromptContent("Unsent");
+    const drafts = useComposerDraftStore.getState();
+    drafts.setSnapshot(address, words, null);
+    const canvas = useEpicCanvasStore.getState();
+    canvas.openEpicTabWithId("tab-a", "epic-1", "Alpha");
+    canvas.openEpicTabWithId("tab-b", "epic-2", "Beta");
+    onTestFinished(() => {
+      useEpicCanvasStore.setState(canvas, true);
+      useComposerDraftStore.setState(drafts, true);
+      useAuthStore.getState().setSignedOut();
+    });
+    const computer = localHostCredential(HOST_ID);
+    setReadyScope({
+      isLocalMachine: true,
+      item: registryItem({}),
+      fixture: fixtureFor(true, undefined, undefined),
+      methods: OVERVIEW_METHODS,
+    });
+    computer.report("needs-reauth", false);
+    mount(null);
+    await selectHostOverviewTab("overview");
+    const { result: shell } = renderHook(useShellLocalPlaneAdmission);
+    const launch = async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Sign in again" }));
+      await waitFor(() => expect(service.getDeviceProgress()).not.toBeNull());
+      expect(useAuthStore.getState().status).toBe("signing-in");
+      expect(shell.current.admitted).toBe(false);
+    };
+    await launch();
+    act(() => host.deviceFlow.emitResult({ kind: "denied" }));
+    expect(useAuthStore.getState().status).toBe("signed-in");
+    expect(shell.current.admitted).toBe(true);
+    expect(service.getCurrentSessionSnapshot().token).toBe("original");
+    await launch();
+    act(() =>
+      host.deviceFlow.emitResult({
+        kind: "authorized",
+        token: "replacement",
+        refreshToken: "replacement-refresh",
+      }),
+    );
+    await waitFor(() =>
+      expect(useAuthStore.getState().status).toBe("signed-in"),
+    );
+    expect(shell.current.admitted).toBe(true);
+    expect(await host.tokenStore.get()).toEqual(
+      expectedStored("replacement", "replacement-refresh"),
+    );
+    expect(service.getRequestContextProvider().current()).toBe(context);
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(address)]?.content,
+    ).toEqual(words);
+    expect(useEpicCanvasStore.getState().openTabOrder).toEqual([
+      "tab-a",
+      "tab-b",
+    ]);
+  });
+
+  it("keeps Register alongside sign-in and drops only sign-in on account switch", async () => {
+    const computer = localHostCredential(HOST_ID);
+    setReadyScope({
+      isLocalMachine: true,
+      item: registryItem({}),
+      fixture: fixtureFor(
+        true,
+        {
+          "host.service.status": () => ({
+            outcome: "ok" as const,
+            state: "not-installed" as const,
+            label: "ai.traycer.host",
+            manifestPath: "/tmp/ai.traycer.host.plist",
+          }),
+        },
+        undefined,
+      ),
+      methods: [...OVERVIEW_METHODS, ...SERVICE_METHODS],
+    });
+    computer.report("needs-reauth", false);
+    mount(null);
+    await selectHostOverviewTab("overview");
+    const section = within(
+      await screen.findByTestId("host-overview-attention"),
+    );
+    expect(
+      await section.findByRole("button", { name: "Register" }),
+    ).toBeTruthy();
+    expect(section.getByRole("button", { name: "Sign in again" })).toBeTruthy();
+    act(() =>
+      useAuthStore.setState({
+        contextMetadata: { userId: "other", username: "other" },
+      }),
+    );
+    expect(screen.queryByText("Sign in again")).toBeNull();
+    expect(section.getByRole("button", { name: "Register" })).toBeTruthy();
+    computer.report("needs-reauth", false);
+    act(() =>
+      useAuthStore.setState({
+        contextMetadata: { userId: "user-1", username: "user-1" },
+      }),
+    );
+    expect(screen.queryByText("Sign in again")).toBeNull();
   });
 
   it("asks for attention when nothing is registered, with the one Register there", async () => {

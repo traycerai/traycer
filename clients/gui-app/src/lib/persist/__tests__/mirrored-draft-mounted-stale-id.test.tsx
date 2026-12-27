@@ -262,32 +262,60 @@ it("refuses held and undrawn sends from a retired id, including a same-text succ
   }
 });
 
-it("refuses end typing on a retired id and preserves the live replacement", async () => {
-  const { main, one, two, projections } = await openWindows();
-  const mounted = await mountSubmit(two);
-  try {
-    projections.hold();
-    await sendBaseThenType(main, one, "new base");
-    const { view, state } = mounted.editor;
-    act(() => {
-      mounted.beginComposerInput(view);
-      view.dispatch(
-        state.tr.setSelection(Selection.atEnd(state.doc)).insertText("!"),
-      );
-      mounted.result.current.submitDraft("enter");
-    });
-    expect(mounted.sentContents.at(-1)).toBe("base!");
-    expect(mounted.results.at(-1)).toBeNull();
-    projections.release();
-    await act(async () => main.flush());
-    expectDraft(one, lines("new base!"));
-    expectDraft(two, lines("new base!"));
-    expect(mounted.box.textContent).toBe("new base!");
-  } finally {
-    projections.release();
-    cleanup();
-  }
-});
+it.each([
+  { replacement: "new base", afterRender: false },
+  { replacement: "base", afterRender: false },
+  { replacement: "base", afterRender: true },
+])(
+  "refuses the retired id and sends $replacement only on retry after projection (after render: $afterRender)",
+  async ({ replacement, afterRender }) => {
+    const { main, one, two, projections } = await openWindows();
+    const mounted = await mountSubmit(two);
+    try {
+      projections.hold();
+      await sendBaseThenType(main, one, replacement);
+      const { view, state } = mounted.editor;
+      act(() => {
+        mounted.beginComposerInput(view);
+        view.dispatch(
+          state.tr.setSelection(Selection.atEnd(state.doc)).insertText("!"),
+        );
+        if (!afterRender) mounted.result.current.submitDraft("enter");
+      });
+      if (afterRender) act(() => mounted.result.current.submitDraft("enter"));
+      expect(mounted.sentContents.at(-1)).toBe("base!");
+      expect(mounted.results.at(-1)).toBeNull();
+      if (replacement === "base") {
+        await act(async () => main.flush());
+        act(() => mounted.result.current.submitDraft("enter"));
+        expect(mounted.results).toEqual([null, null]);
+      }
+      projections.release();
+      await act(async () => main.flush());
+      expectDraft(one, lines(replacement + "!"));
+      expectDraft(two, lines(replacement + "!"));
+      expect(mounted.box.textContent).toBe(replacement + "!");
+      act(() => mounted.result.current.submitDraft("enter"));
+      const accepted = mounted.results.at(-1);
+      const attempts = replacement === "base" ? ["base!", "base!"] : ["base!"];
+      expect(mounted.results).toEqual([
+        ...attempts.map(() => null),
+        expect.any(String),
+      ]);
+      if (!accepted) throw new Error("retry was refused");
+      expect(mounted.sentContents).toEqual([...attempts, replacement + "!"]);
+      expect(
+        two.session.sent.filter((frame) => frame.kind === "send"),
+      ).toHaveLength(1);
+      confirmTaskMessage(two, accepted);
+      await act(async () => main.flush());
+      expect(mounted.box.textContent).toBe("");
+    } finally {
+      projections.release();
+      cleanup();
+    }
+  },
+);
 
 it("submits the successor content when end typing draws before Enter", async () => {
   const { main, one, two, projections } = await openWindows();
@@ -317,6 +345,42 @@ it("submits the successor content when end typing draws before Enter", async () 
     expectDraft(one, EMPTY_COMPOSER_DRAFT.content);
     expectDraft(two, EMPTY_COMPOSER_DRAFT.content);
     expect(mounted.box.textContent).toBe("");
+  } finally {
+    projections.release();
+    cleanup();
+  }
+});
+
+it("keeps typing on a retired id until the replacement arrives", async () => {
+  const { main, one, two, projections } = await openWindows();
+  const mounted = await mountSubmit(two);
+  try {
+    projections.hold();
+    await sendBaseThenType(main, one, "base");
+    const { view } = mounted.editor;
+    for (const letter of ["!", "?"]) {
+      act(() => {
+        mounted.beginComposerInput(view);
+        view.dispatch(
+          view.state.tr
+            .setSelection(Selection.atEnd(view.state.doc))
+            .insertText(letter),
+        );
+      });
+      await act(async () => main.flush());
+      act(() => mounted.result.current.submitDraft("enter"));
+    }
+    expect(mounted.results).toEqual([null, null]);
+    expect(mounted.box.textContent).toBe("base!?");
+    projections.release();
+    await act(async () => main.flush());
+    expectDraft(two, lines("base!?"));
+    act(() => mounted.result.current.submitDraft("enter"));
+    expect(mounted.results).toEqual([null, null, expect.any(String)]);
+    expect(mounted.sentContents).toEqual(["base!", "base!?", "base!?"]);
+    expect(
+      two.session.sent.filter((frame) => frame.kind === "send"),
+    ).toHaveLength(1);
   } finally {
     projections.release();
     cleanup();

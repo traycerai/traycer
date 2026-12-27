@@ -67,9 +67,6 @@ vi.mock("@/components/settings/environment/team-pick-label", () => ({
 vi.mock("@/components/settings/skill-store/skills-sidebar-count", () => ({
   SkillsSidebarCount: () => null,
 }));
-vi.mock("@/components/onboarding/getting-started-checklist", () => ({
-  useGettingStartedGuideIsComplete: () => false,
-}));
 vi.mock("@/components/settings/host-scope/add-host-dialog", () => ({
   AddHostDialog: () => null,
 }));

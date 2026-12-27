@@ -48,7 +48,7 @@ export interface AntigravityAccountSelection {
   readonly isTerminalSharedScope: boolean;
 }
 
-function accountSelectorForProfile(
+export function accountSelectorForProfile(
   profile: ProviderProfile,
 ): ProviderNativeAccountSelector {
   return profile.kind === "ambient"

@@ -5403,6 +5403,43 @@ describe("useChatTimelineFollowLatch", () => {
       return { node, listRef, result };
     }
 
+    it("keeps a focused answer in place when the list drops its padding before a reply", () => {
+      const { node, listRef, result, onFollowIntentChange } =
+        mountHeldFollowing();
+      const { content, place } = installContentLayout(node);
+      const field = content.appendChild(document.createElement("textarea"));
+      place(field, { offset: 1400, height: 40 });
+      listRef.setContentLength(1500);
+      content.style.paddingBottom = "2080px";
+      shim.setGeometry(node, { scrollHeight: 3580 });
+      field.focus();
+
+      content.style.paddingBottom = "";
+      shim.setGeometry(node, { scrollHeight: 1500 });
+      result.current.followEndIfPermitted();
+      shim.setGeometry(node, { scrollHeight: 2246 });
+      result.current.followEndIfPermitted();
+
+      expect(node.scrollTop).toBe(1000);
+      expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
+    });
+
+    it("keeps a focused answer in place when the correction recheck sees a reply first", () => {
+      const { node, result, onFollowIntentChange } = mountHeldFollowing();
+      const { content, place } = installContentLayout(node);
+      shim.setGeometry(node, { scrollHeight: 1700 });
+      result.current.followEndIfPermitted();
+      const field = content.appendChild(document.createElement("textarea"));
+      place(field, { offset: 1600, height: 40 });
+      field.focus();
+      flushAnimationFrame();
+      shim.setGeometry(node, { scrollHeight: 2446 });
+      flushAnimationFrame();
+
+      expect(node.scrollTop).toBe(1200);
+      expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
+    });
+
     it("lands at the list's end, not inside its padding", () => {
       const { node, listRef, result } = followingBeforeGrowth({
         padded: true,

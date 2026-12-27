@@ -13,6 +13,12 @@ function everyComment(teams: readonly string[]): string {
 }
 
 /** Only the title read back from Linear can be used as a mention. */
+export function linearHandle({ state, name }: Row): string | null {
+  return name === null || state === "reinstall" || state === "service"
+    ? null
+    : `@${name}`;
+}
+
 export function linearStatus(
   row: Row,
   teams: readonly string[],

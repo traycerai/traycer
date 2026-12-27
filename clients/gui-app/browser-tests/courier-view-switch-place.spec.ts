@@ -73,10 +73,9 @@ async function expectInView(page: Page, messageId: string): Promise<void> {
 }
 
 /**
- * The first message that `starts` in the view, which is the place the app
- * keeps, or the first that `shows` at all, which is where find begins. They
- * differ while a message above is cut by the top of the view. A sliver of one
- * can be left behind by what only the other view draws between the two.
+ * The first message that `starts` in the view, or the first that `shows` at all,
+ * which is where find begins. They differ while a message above is cut by
+ * the top of the view.
  */
 async function topMessageId(
   page: Page,
@@ -122,13 +121,37 @@ async function topParagraph(page: Page): Promise<string> {
   }, SCROLL);
 }
 
+/** The saved position belongs to the row crossing the 49px reading line.
+ * The next row starting in view can move by an entire intervening reply
+ * when Detailed reveals it. Check the fixture's reading row independently. */
+async function readingMessageId(page: Page): Promise<string> {
+  const { id, probe } = await page.evaluate((scroll) => {
+    const node = document.querySelector(scroll);
+    if (!node) throw new Error("missing transcript");
+    const line = node.getBoundingClientRect().top + 49;
+    const row = Array.from(
+      node.querySelectorAll<HTMLElement>("[data-message-id]"),
+    ).find((element) => {
+      const box = element.getBoundingClientRect();
+      return box.top <= line && box.bottom > line;
+    });
+    return {
+      id: row?.dataset.messageId,
+      probe: window.__chatScrollProbe.readingRow()?.messageId,
+    };
+  }, SCROLL);
+  if (!id) throw new Error("no message crosses the reading line");
+  expect(probe).toBe(id);
+  return id;
+}
+
 test("a reader scrolled up stays at the same message through both switches", async ({
   page,
 }) => {
   await openAtRest(page, "&turns=160&botSends=12&botSendLines=3&view=bots");
   await pointAtTranscript(page);
   await wheelTranscript(page, -3_000);
-  const messageId = await topMessageId(page, "starts");
+  const messageId = await readingMessageId(page);
   const before = await placeOf(page, messageId);
 
   for (const view of ["detailed", "bots"] as const) {
@@ -140,6 +163,7 @@ test("a reader scrolled up stays at the same message through both switches", asy
       Math.abs(after.top - before.top),
       `${messageId} moved in ${view}`,
     ).toBeLessThanOrEqual(before.height);
+    expect(await readingMessageId(page)).toBe(messageId);
   }
 });
 
@@ -316,7 +340,7 @@ async function readIntoUnloadedMessages(
 async function switchWhileUnloaded(
   page: Page,
   latency: number,
-  order: number | { olderFirst: string } | null,
+  order: number | { olderFirst: string; previous: number } | null,
 ): Promise<void> {
   const detailed = await page.locator(SCROLL).elementHandle();
   await page.evaluate(() => window.__burstProbe.setView("bots"));
@@ -335,7 +359,11 @@ async function switchWhileUnloaded(
           probe.releaseRangeBatch();
           requestAnimationFrame(deliver);
         };
+        // The viewport request can start at the reading line. Include the
+        // preceding question in this batch so it takes the day heading.
+        probe.holdOrdinal(order.previous);
         deliver();
+        probe.holdOrdinal(null);
       }
     },
     { latency, order },
@@ -475,7 +503,9 @@ for (const { latency, olderPageFirst } of [
     await switchWhileUnloaded(
       page,
       latency,
-      olderPageFirst ? { olderFirst: key } : next.ordinal,
+      olderPageFirst
+        ? { olderFirst: key, previous: next.ordinal - 2 }
+        : next.ordinal,
     );
     // Wait for both earlier messages, including the one that takes the
     // heading from the first predecessor.

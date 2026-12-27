@@ -10,6 +10,8 @@ import {
 } from "@/components/ui/dialog";
 import { focusReturnTarget } from "@/components/ui/overlay-focus-return";
 import { PHONE_SHEET_CLASSES } from "@/components/ui/phone-sheet";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { useIsTextTruncated } from "@/hooks/ui/use-is-text-truncated";
 import { cn } from "@/lib/utils";
 
 export interface ConfirmDestructiveDialogProps {
@@ -27,7 +29,14 @@ export interface ConfirmDestructiveDialogProps {
   onPresent?: () => void;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  title: string;
+  /** For a long name, keep the action and punctuation visible at both ends. */
+  title:
+    | string
+    | {
+        readonly prefix: string;
+        readonly name: string;
+        readonly suffix: string;
+      };
   /**
    * Text, or text with an inline link; it reads as one paragraph.
    *
@@ -51,6 +60,8 @@ export interface ConfirmDestructiveDialogProps {
   cancelLabel?: string;
   /** Label for the destructive action button (e.g. "Delete" or "Remove"). */
   actionLabel: string;
+  /** Replace only the action when a held press would confirm different targets. */
+  actionKey?: string;
   /** Omitted means "destructive"; "default" for an action that can be undone. */
   actionVariant?: "default" | "destructive";
   /**
@@ -234,7 +245,7 @@ export function ConfirmDestructiveDialog(props: ConfirmDestructiveDialogProps) {
           )}
         >
           {inLists ? null : <WarningMark />}
-          <DialogTitle className="min-w-0 wrap-anywhere">{title}</DialogTitle>
+          <ConfirmationTitle title={title} />
         </div>
         {titleOnly ? null : (
           <div className="min-h-0 overflow-y-auto">
@@ -271,6 +282,7 @@ export function ConfirmDestructiveDialog(props: ConfirmDestructiveDialogProps) {
           </Button>
           <Button
             type="button"
+            key={props.actionKey}
             variant={props.actionVariant ?? "destructive"}
             size="sm"
             disabled={blockedReason !== null}
@@ -295,6 +307,45 @@ export function ConfirmDestructiveDialog(props: ConfirmDestructiveDialogProps) {
         </div>
       </DialogContent>
     </Dialog>
+  );
+}
+
+function ConfirmationTitle({
+  title,
+}: Pick<ConfirmDestructiveDialogProps, "title">) {
+  if (typeof title === "string") {
+    return <DialogTitle className="min-w-0 wrap-anywhere">{title}</DialogTitle>;
+  }
+  return <NamedConfirmationTitle {...title} />;
+}
+
+function NamedConfirmationTitle({
+  prefix,
+  name,
+  suffix,
+}: Exclude<ConfirmDestructiveDialogProps["title"], string>) {
+  const { ref, isTruncated } = useIsTextTruncated<HTMLSpanElement>(name);
+  return (
+    <DialogTitle
+      className="flex min-w-0 whitespace-nowrap"
+      aria-label={prefix + name + suffix}
+    >
+      {prefix}
+      <TooltipWrapper
+        label={isTruncated ? name : null}
+        side="top"
+        sideOffset={4}
+        align="center"
+      >
+        <span
+          ref={ref}
+          className="truncate pointer-coarse:line-clamp-2 pointer-coarse:whitespace-normal pointer-coarse:wrap-anywhere"
+        >
+          {name}
+        </span>
+      </TooltipWrapper>
+      <span className="self-end">{suffix}</span>
+    </DialogTitle>
   );
 }
 

@@ -6,6 +6,10 @@ import {
   type ReactNode,
 } from "react";
 import type { HostCommunicationGraphCloudFeedEvent } from "@traycer/protocol/host/epic/communication-graph";
+import {
+  POOL_HOST_ID,
+  type HostDirectoryEntry,
+} from "@traycer-clients/shared/host-client/host-directory";
 import { Bot } from "lucide-react";
 import {
   ChatMessages,
@@ -26,11 +30,9 @@ import { useEnvironmentArmGraphEvents } from "@/hooks/environment/use-environmen
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { createCommGraphCloudSubscriptionOpener } from "@/lib/comm-graph/comm-graph-cloud-stream-opener";
 import { normalizeCloudEvent } from "@/lib/comm-graph/comm-graph-cloud-subscription";
-import {
-  compareCommGraphEvents,
-  type CommGraphEvent,
-} from "@/lib/comm-graph/comm-graph-events";
+import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import { getCommGraphCloudSubscriptionOpenerOverride } from "@/lib/comm-graph/comm-graph-opener-override";
+import { dialableHostEndpointFor } from "@/lib/host/transport-key";
 import { useDurableStreamTransportFactory } from "@/lib/host/use-durable-stream-transport";
 import {
   authorizesCloudCapability,
@@ -53,6 +55,7 @@ import type { AgentConversationTileRef } from "@/stores/epics/canvas/types";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import {
   agentConversation,
+  compareBySentTime,
   isConversationMessage,
   type AgentConversation,
   type AgentConversationSides,
@@ -153,25 +156,35 @@ function PairConversationGate(props: {
   const { node, sides, sidesKey, active, visible, onFallback } = props;
   const { hostIds } = useCommGraphAgents(false);
   const tabHostId = useEpicSessionHostId();
-  const { relayHostIds, directory } = useCommGraphRelayHostIds(
-    hostIds,
-    tabHostId,
-  );
+  const { relayHostIds, directory, hasReadySessionFor } =
+    useCommGraphRelayHostIds(hostIds, tabHostId);
   const cloudAuthorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
   );
-  const noRelay = directory !== undefined && relayHostIds.length === 0;
+  const [pairRelayHostId, setPairRelayHostId] = useState<string | null>(null);
+  const relayHostId = nextPairRelayHostId(
+    pairRelayHostId,
+    relayHostIds,
+    directory,
+    hasReadySessionFor,
+  );
+  if (
+    cloudAuthorized &&
+    relayHostId !== null &&
+    relayHostId !== pairRelayHostId
+  ) {
+    setPairRelayHostId(relayHostId);
+  }
+  const noRelay = directory !== undefined && relayHostId === null;
   const pairPossible = cloudAuthorized && !noRelay;
   // Before the paged read first runs, a missing verdict or relay only waits
   // (a tab opened during sign-in, or before the task's hosts are known, still
   // gets the paged read). It has run once it had a relay to page through;
-  // after that, losing either is a fallback like any other: the tab stays on
-  // the whole-feed view for its life rather than remount the paged body later.
-  const [pairStarted, setPairStarted] = useState(false);
-  if (cloudAuthorized && relayHostIds.length > 0 && !pairStarted) {
-    setPairStarted(true);
-  }
-  const lostAfterStart = pairStarted && !pairPossible;
+  // after that, losing the verdict is a fallback like any other: the tab stays
+  // on the whole-feed view for its life rather than remount the paged body
+  // later. A relay is not lost here: a started read keeps its own until
+  // another takes over, and falls back itself when that one's feed ends.
+  const lostAfterStart = pairRelayHostId !== null && !cloudAuthorized;
   useEffect(() => {
     if (lostAfterStart) onFallback();
   }, [lostAfterStart, onFallback]);
@@ -187,16 +200,46 @@ function PairConversationGate(props: {
   }
   return (
     <PairConversationBody
-      // A side that changes (a thread found later) starts the read again.
-      key={sidesKey}
+      // A side that changes (a thread found later) starts the read again, and
+      // so does another relay: it can serve another feed (a team computer its
+      // environment's), so nothing read through one is carried on to the next.
+      key={`${sidesKey}${SIDE}${pairRelayHostId ?? ""}`}
       node={node}
       sides={sides}
-      relayHostId={relayHostIds[0] ?? null}
+      relayHostId={relayHostId}
       active={active}
       visible={visible}
       onFallback={onFallback}
     />
   );
+}
+
+/**
+ * The relay the pair is read through, given the one it is read through now.
+ * That one stays until the directory lists another in its place. While the
+ * directory is unknown, or lists none to dial, `relayHostIds` holds the task's
+ * own hosts as a guess: enough to start a read, never to replace its relay.
+ */
+function nextPairRelayHostId(
+  current: string | null,
+  relayHostIds: ReadonlyArray<string>,
+  directory: readonly HostDirectoryEntry[] | undefined,
+  hasReadySessionFor: (hostId: string) => boolean,
+): string | null {
+  if (current === null) return relayHostIds.at(0) ?? null;
+  if (directory === undefined) return current;
+  const listed = relayHostIds.filter(
+    (hostId) =>
+      // The cloud is never a directory row, and is a relay only of a task it
+      // serves.
+      hostId === POOL_HOST_ID ||
+      directory.some(
+        (entry) =>
+          entry.hostId === hostId &&
+          dialableHostEndpointFor(entry, hasReadySessionFor(hostId)) !== null,
+      ),
+  );
+  return listed.includes(current) ? current : (listed.at(0) ?? current);
 }
 
 /**
@@ -275,11 +318,16 @@ function PairConversationBody(props: {
   // Whether the list's first row is in view, as the list last said.
   const [startVisible, setStartVisible] = useState(false);
   // Read back while something older is wanted: a message the tab was opened
-  // at, the place the reader left it, or the top the reader is looking at.
+  // at, the place the reader left it, the top the reader is looking at, or a
+  // first message to show, since a page can be empty before the start.
   // Asked again whenever the read can be (its relay back, a page landed), so
   // a reader resting at the top is not left waiting for a scroll.
   const { loadOlder, loadingOlder, reachedStart } = pair;
-  const wantsOlder = landing.pending || restorePending || startVisible;
+  const wantsOlder =
+    landing.pending ||
+    restorePending ||
+    startVisible ||
+    conversation.rows.length === 0;
   useEffect(() => {
     if (wantsOlder && !loadingOlder && !reachedStart) loadOlder();
   }, [loadOlder, loadingOlder, reachedStart, wantsOlder]);
@@ -290,7 +338,7 @@ function PairConversationBody(props: {
     }),
     [loadingOlder],
   );
-  // Empty is only a fact once the pair's first message and every arm are in.
+  // Empty is only a fact once no page is left and every arm is in.
   const history: CommGraphHistoryState =
     pair.status === "ready" &&
     (conversation.rows.length > 0 || (reachedStart && arm.historySettled))
@@ -399,8 +447,8 @@ function pairArmMessages(
 }
 
 /**
- * The pair's own rows with its arms' messages, each event once, in display
- * order. With no arm message it is the pair's rows as they are.
+ * The pair's own rows with its arms' messages, each event once, by when they
+ * were sent. With no arm message it is the pair's rows as they are.
  */
 function mergedPairEvents(
   pair: ReadonlyArray<CommGraphEvent>,
@@ -410,7 +458,7 @@ function mergedPairEvents(
   const seen = new Set(pair.map((event) => event.eventId));
   const added = arm.filter((event) => !seen.has(event.eventId));
   if (added.length === 0) return pair;
-  return [...pair, ...added].sort(compareCommGraphEvents);
+  return [...pair, ...added].sort(compareBySentTime);
 }
 
 /**

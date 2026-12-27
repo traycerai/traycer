@@ -6,10 +6,7 @@ import {
   type ChatAttachmentScopeValue,
 } from "@/components/chat/chat-attachment-scope-context";
 import { useEpicStore } from "@/hooks/use-epic-store";
-import {
-  projectedHtmlArtifactSelection,
-  selectedHtmlVersion,
-} from "@/hooks/epic/use-epic-html-artifact-version";
+import { projectedHtmlArtifactSelection } from "@/hooks/epic/use-epic-html-artifact-version";
 import { artifactSourcePathsFor } from "@/lib/artifacts/artifact-object-paths";
 import { useStableOutsideReferenceResolver } from "@/lib/artifacts/use-stable-outside-reference-resolver";
 import type {
@@ -22,6 +19,7 @@ import {
   artifactManifestsEqual,
   selectArtifactRowState,
   useCaptureReadSpan,
+  useCardVersion,
   useStableManifest,
   type ArtifactRowState,
   CAPTURE,
@@ -92,14 +90,18 @@ function useArtifactLocation(
 }
 
 interface ShownCardVersion {
-  /** The version as the picker reads it: `null` is the current version. */
-  readonly selected: HtmlArtifactVersionSelection | null;
+  /**
+   * The version asked for, before the history says whether it is the current
+   * one: `null` is Latest.
+   */
+  readonly pinned: HtmlArtifactVersionSelection | null;
   readonly manifest: ArtifactManifest;
   /** `null` serves the artifact's own entry page. */
   readonly entryPath: string | null;
   /**
-   * Whether the page reaches the task's other artifacts as they are now. A
-   * capture or an older version shows the page as it was, so it does not.
+   * Whether the page, where it is the current version, reaches the task's
+   * other artifacts as they are now. A capture shows the page as it was, so
+   * it does not.
    */
   readonly outsideReferences: boolean;
 }
@@ -115,7 +117,7 @@ function shownCardVersion(
   const capture: ShownCardVersion =
     state.kind === "latest"
       ? {
-          selected: null,
+          pinned: null,
           manifest: state.manifest,
           entryPath: null,
           outsideReferences: true,
@@ -124,7 +126,7 @@ function shownCardVersion(
           // A capture can hold files the task got only later, under an
           // instant of its own. So its files decide whether it is the
           // current version.
-          selected: artifactManifestsEqual(
+          pinned: artifactManifestsEqual(
             stamp.manifest,
             location.artifact.head ?? null,
           )
@@ -146,21 +148,17 @@ function shownCardVersion(
     return head === undefined
       ? capture
       : {
-          selected: null,
+          pinned: null,
           manifest: head,
           entryPath: null,
           outsideReferences: true,
         };
   }
-  const selected = selectedHtmlVersion(
-    pick.version,
-    projectedHtmlArtifactSelection(location.artifact),
-  );
   return {
-    selected,
+    pinned: pick.version,
     manifest: pick.version.manifest,
     entryPath: pick.version.entryPath,
-    outsideReferences: selected === null,
+    outsideReferences: true,
   };
 }
 
@@ -199,12 +197,21 @@ function ShownArtifact(props: {
     confirmedDeleted,
   );
   const shown = shownCardVersion(state, stamp, resolved, pick);
+  const { version, selected } = useCardVersion({
+    epicId: scope.epicId,
+    artifactId: stamp.artifactId,
+    html: record?.kind === "html",
+    live: projectedHtmlArtifactSelection(record),
+    pinned: shown?.pinned ?? null,
+    onSelect: pickVersion,
+  });
   const source = useCardSource({
     artifactId: stamp.artifactId,
     scope,
     artifacts,
     stampedManifest,
     shown,
+    outsideReferences: shown?.outsideReferences === true && selected === null,
     location: resolved,
     onCaptureMissing: setMissingManifest,
   });
@@ -217,10 +224,9 @@ function ShownArtifact(props: {
     view = {
       kind: "page",
       source,
-      selected: shown?.selected ?? null,
+      selected,
       captureMissing: state.kind === "latest",
       html: record?.kind === "html",
-      live: projectedHtmlArtifactSelection(record),
       pagePlacement: null,
       openable: true,
     };
@@ -231,7 +237,7 @@ function ShownArtifact(props: {
       scope={scope}
       view={view}
       pick={pick}
-      onPick={pickVersion}
+      version={version}
     />
   );
 }
@@ -247,6 +253,7 @@ function useCardSource(props: {
   readonly artifacts: ArtifactsSlice;
   readonly stampedManifest: ArtifactManifest | null;
   readonly shown: ShownCardVersion | null;
+  readonly outsideReferences: boolean;
   readonly location: ArtifactLocation | null;
   readonly onCaptureMissing: (manifest: ArtifactManifest | null) => void;
 }): ArtifactFrameSource | null {
@@ -256,7 +263,7 @@ function useCardSource(props: {
   const resolveOutsideReference = useStableOutsideReferenceResolver(
     props.artifacts,
     scope.epicId,
-    props.shown?.outsideReferences === true ? "live" : "none",
+    props.outsideReferences ? "live" : "none",
   );
   const treePath = props.location?.treePath;
   const entryPath = props.shown?.entryPath ?? props.location?.entryPath;

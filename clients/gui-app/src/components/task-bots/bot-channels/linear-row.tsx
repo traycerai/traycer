@@ -13,7 +13,7 @@ import { serviceUnread } from "@/hooks/bot-connectors/service-unread";
 import { useBotChatServicesQuery } from "@/hooks/bot-connectors/use-bot-chat-services";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { useOpenLink } from "@/lib/links/open-link";
-import { linearStatus } from "./linear-row-model";
+import { linearHandle, linearStatus } from "./linear-row-model";
 import { LinearTeams } from "./linear-teams";
 import { BotListeningPanel } from "./listening/bot-listening-panel";
 import { useBotListening } from "./listening/use-bot-listening";
@@ -50,6 +50,7 @@ function useLinearHearing({ bot, mentions }: RowProps, live: boolean) {
     : services.data?.services.find((entry) => entry.provider === "linear");
   return {
     teams: service?.everything,
+    offersRemoval: !unread && service?.canEdit !== false,
     retry:
       live && (unread || mentions.unread("linear")) ? (
         <ServiceRowButton
@@ -65,11 +66,8 @@ function useLinearHearing({ bot, mentions }: RowProps, live: boolean) {
 
 export function LinearChannelRow(props: RowProps): ReactNode {
   const { bot, row, mentions, disabled, sandboxRemoved } = props;
-  const { name, state } = row;
-  const handle =
-    name === null || state === "reinstall" || state === "service"
-      ? null
-      : `@${name}`;
+  const { name } = row;
+  const handle = linearHandle(row);
   const live = handle !== null;
   const hearing = useLinearHearing(props, live);
   const linear = mentions.services.find((entry) => entry.provider === "linear");
@@ -103,7 +101,11 @@ export function LinearChannelRow(props: RowProps): ReactNode {
         menu={listening.menu}
       >
         {hearing.retry}
-        <LinearControls {...props} handle={handle} />
+        <LinearControls
+          {...props}
+          handle={handle}
+          offersRemoval={hearing.offersRemoval}
+        />
       </ServiceRow>
       {listening.panel === null ? null : (
         <BotListeningPanel {...listening.panel} />
@@ -136,7 +138,10 @@ function nextPress({ app, row, onConnect, sandboxRemoved }: RowProps) {
 }
 
 function LinearControls(
-  props: RowProps & { readonly handle: string | null },
+  props: RowProps & {
+    readonly handle: string | null;
+    readonly offersRemoval: boolean;
+  },
 ): ReactNode {
   const { handle, disabled, row, app } = props;
   const { state, workspaceUrl } = row;
@@ -174,6 +179,7 @@ function LinearControls(
       label: "Remove from Linear",
       external: false,
       destructive: true,
+      offersRemoval: props.offersRemoval,
       disabled: held,
       onSelect: () => press("disconnect"),
     });

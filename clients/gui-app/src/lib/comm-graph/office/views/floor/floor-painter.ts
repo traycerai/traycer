@@ -35,7 +35,10 @@ import {
   officeSpriteFootY,
   officeSpriteSize,
 } from "@/lib/comm-graph/office/office-pixel-art";
-import { officeMonitorAlphaFor } from "@/lib/comm-graph/office/views/office-seat-alpha";
+import {
+  OFFICE_UNCLAIMED_FURNITURE_ALPHA,
+  officeMonitorAlphaFor,
+} from "@/lib/comm-graph/office/views/office-seat-alpha";
 import {
   OFFICE_CHARACTER_WIDTH,
   OFFICE_CIVIC_GROUND_ALPHA,
@@ -740,6 +743,35 @@ function envelopeStackFor(state: OfficeDeskState): OfficeEnvelopeStack | null {
   return ENVELOPE_STACKS[index];
 }
 
+/** A desk nobody is at any more: the screen and the plate went with them. */
+function emptyDesk(seat: OfficeSeat): ReadonlyArray<OfficeWorldDrawable> {
+  const deskY = seat.deskTile.row * OFFICE_TILE;
+  const chairY = seat.chairTile.row * OFFICE_TILE;
+  return [
+    {
+      drawable: {
+        kind: "sprite",
+        sprite: { name: "desk" },
+        x: seat.deskTile.col * OFFICE_TILE,
+        y: deskY,
+        alpha: OFFICE_UNCLAIMED_FURNITURE_ALPHA,
+      },
+      depth: deskY,
+      ownerAgentId: null,
+    },
+    {
+      drawable: {
+        kind: "sprite",
+        sprite: { name: "chair" },
+        x: seat.chairTile.col * OFFICE_TILE,
+        y: chairY,
+      },
+      depth: chairY,
+      ownerAgentId: null,
+    },
+  ];
+}
+
 /**
  * An archived agent's desk, once its character has left: sheeted over, its
  * chair holding a packed box, no screen and no plate. The name stays, muted,
@@ -886,6 +918,7 @@ function seatPropsOf(
   ];
   if (seat.kind === "cubby") return out;
   if (state.sheeted) return sheetedDesk(seat, state);
+  if (owner === null) return emptyDesk(seat);
   // Shares the desk's depth so it always lands ON the desk, even though it is
   // drawn above the desk's own top edge.
   const art = screenArtFor(state);

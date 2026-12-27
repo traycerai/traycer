@@ -260,6 +260,7 @@ for (const card of CARDS) threadsByArtifact[card.id] = [];
 epicHandle.store.setState({
   durabilityStatus: "local",
   recordsTransportStatus: "open",
+  hostTransportStatus: "open",
   artifacts: {
     byId: { ...projections },
     allIds: CARDS.map((card) => card.id),
@@ -472,6 +473,12 @@ window.__chatCardProbe = {
 function readObject(
   request: EpicReadArtifactObjectRequest,
 ): EpicReadArtifactObjectResponse {
+  if (
+    PARAMS.has("hold") &&
+    request.sha256 === CARDS[0].sha &&
+    !document.body.hasAttribute("data-arrived")
+  )
+    return { kind: "unavailable", reason: "not-downloaded" };
   const bytes = bytesBySha.get(request.sha256);
   if (bytes === undefined) return { kind: "unavailable", reason: "missing" };
   if (request.want.kind === "text") {

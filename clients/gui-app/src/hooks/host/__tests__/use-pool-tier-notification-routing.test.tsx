@@ -78,6 +78,7 @@ const harness = vi.hoisted(() => ({
   streams: new Map<string, FakeStreamClient>(),
 }));
 const directory = {
+  getLocalHostId: () => computer.hostId,
   list: () => Promise.resolve([]),
   onChange: () => ({ dispose: () => undefined }),
   findById: (hostId: string) =>

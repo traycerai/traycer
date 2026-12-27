@@ -1,3 +1,5 @@
+import { DocumentSignInRequired } from "@/components/host/host-sign-in-again";
+import { useHostNeedsSignIn } from "@/hooks/host/use-host-credential-status";
 import { observeMountedEditorView } from "@/editor-core/observe-mounted-editor-view";
 import { useTaskMoveFreeze } from "@/hooks/task-move/use-task-move-progress";
 import { setArtifactEditorEditable } from "@/editor-core/editor-editability";
@@ -444,6 +446,8 @@ function CollabTileSkeleton(props: {
   readonly budgetElapsed: boolean;
 }) {
   const readingWidth = useReadingWidthStyle();
+  const signIn = useHostNeedsSignIn(useTabHostId());
+  if (signIn) return <DocumentSignInRequired />;
   const testIdSuffix =
     props.subscribeAnswered && props.bodyAvailability === "unavailable"
       ? "unavailable"

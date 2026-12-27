@@ -25,6 +25,7 @@ import {
   canPauseBinding,
   removalOf,
   serviceLabels,
+  setByHand,
   type BotTriggerServiceAdvertisement,
 } from "@/hooks/bot-triggers/bot-trigger-model";
 import {
@@ -237,7 +238,7 @@ function Controls(
           }
         />
       ) : null}
-      {live ? (
+      {live && setByHand(provider) ? (
         <Button
           type="button"
           size="icon-sm-touch"

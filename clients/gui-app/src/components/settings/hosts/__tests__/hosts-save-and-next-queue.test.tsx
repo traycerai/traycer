@@ -94,7 +94,7 @@ function computerRow(hostId: string): HostListRowItem {
     displayLabel: hostId,
     kind: "computer",
     isStillLocal: false,
-    isThisMac: false,
+    localLabel: null,
     platformLabel: "macOS",
     dotTone: "online",
     isOnline: true,

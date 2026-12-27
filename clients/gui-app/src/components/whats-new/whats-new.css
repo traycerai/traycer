@@ -309,19 +309,6 @@
   overflow-wrap: anywhere;
 }
 
-/* Back after a light that came on by itself, so that a press meant for the light
-   leads nowhere. As long as `WAY_ON_RETURNS_MS`. */
-.whats-new-go[data-returns] {
-  animation: whats-new-return 2s backwards;
-}
-
-@keyframes whats-new-return {
-  from,
-  80% {
-    opacity: 0;
-  }
-}
-
 .whats-new-go:hover {
   background: #ffe6b0;
 }
@@ -385,26 +372,6 @@
 
 .whats-new-dot[aria-pressed="true"] {
   outline: 2px solid var(--tour-ink);
-}
-
-.whats-new-name {
-  display: grid;
-  width: 100%;
-  gap: 6px;
-  font-size: 14px;
-  color: var(--tour-soft);
-}
-
-.whats-new-name input {
-  width: 100%;
-  padding: 9px 12px;
-  border: 1px solid var(--tour-line);
-  border-radius: 8px;
-  background: #0d1d21cc;
-  color: var(--tour-ink);
-  font-family: var(--traycer-font-pixel);
-  font-size: 24px;
-  line-height: 1.2;
 }
 
 .whats-new-list {
@@ -591,6 +558,63 @@
   height: min(66cqi * 0.62, 59cqb - 72px);
   container-type: size;
   animation: whats-new-dock 0.4s 0.95s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+}
+
+/* The setup is done in a panel of the app's own, on the ground floor's wall. */
+.whats-new-panel.whats-new-setup {
+  --onboarding-ease: cubic-bezier(0.23, 1, 0.32, 1);
+  --onboarding-ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --step: 6px;
+  --background: #111b1e;
+  --card: #15262b;
+  --primary: var(--tour-lamp);
+  --primary-foreground: #2a1c05;
+  --ring: var(--tour-lamp);
+  position: absolute;
+  top: 60px;
+  right: 2%;
+  bottom: 19cqb;
+  left: 36%;
+  display: flex;
+  flex-direction: column;
+  width: auto;
+  min-height: 0;
+  padding: 10px 14px 12px;
+  border-color: #c98f4a;
+  border-top-color: #f0bd74;
+  color: var(--foreground);
+  font-size: 14px;
+  animation: whats-new-dock 0.4s 0.5s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+}
+
+@container (min-width: 760px) {
+  /* The words make room for the panel. */
+  .whats-new[data-step="agents"] .whats-new-copy,
+  .whats-new[data-step="work"] .whats-new-copy {
+    width: min(388px, 30cqi);
+  }
+
+  /* There are more than twenty agents, so their cards are small here. */
+  .whats-new-setup .onboarding-provider-cards {
+    grid-template-columns: repeat(auto-fill, minmax(13.5rem, 1fr));
+    gap: 0.625rem;
+  }
+
+  .whats-new-setup .onboarding-provider-card {
+    min-height: 5rem;
+  }
+}
+
+/* The way past a panel with a button of its own. */
+.whats-new-go.whats-new-go-past {
+  border: 1px solid #9eebf26b;
+  background: #0b1719f2;
+  box-shadow: none;
+  color: var(--tour-ink);
+}
+
+.whats-new-go.whats-new-go-past:hover {
+  border-color: var(--tour-ink);
 }
 
 /* The light itself: a cone from the lamp, over the picture and down to the
@@ -1889,6 +1913,16 @@
     height: calc(var(--tall) * 0.34);
   }
 
+  /* All of the wall, and the bots right under it. */
+  .whats-new-panel.whats-new-setup {
+    top: 54px;
+    right: 12px;
+    bottom: auto;
+    left: 12px;
+    height: calc(var(--tall) * 0.46);
+    padding: 6px 0 0;
+  }
+
   .whats-new-ground {
     top: calc(var(--safe-area-inset-top) + 62px + var(--tall) * 0.505);
     right: 12px;
@@ -1931,12 +1965,6 @@
 
   .whats-new-maker {
     gap: 10px;
-  }
-
-  .whats-new-name {
-    grid-template-columns: auto 1fr;
-    gap: 12px;
-    align-items: center;
   }
 
   .whats-new-copy h1 {
@@ -2085,9 +2113,38 @@
     min-width: 14px;
   }
 
+  .whats-new-floors button::before {
+    width: 6px;
+    height: 6px;
+  }
+
+  .whats-new-floors button[aria-current]::before {
+    width: 12px;
+  }
+
+  .whats-new-go {
+    padding-inline: 12px;
+  }
+
+  /* One line of agents, so the sessions keep their room. */
+  .whats-new-setup .onboarding-import-pills {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .whats-new-setup .onboarding-import-pills > * {
+    flex-shrink: 0;
+  }
+
   .whats-new-window {
     bottom: 23.5cqb;
     height: calc(76.5cqb - 58px);
+  }
+
+  .whats-new-panel.whats-new-setup {
+    top: 58px;
+    bottom: 12px;
   }
 
   .whats-new-ground {

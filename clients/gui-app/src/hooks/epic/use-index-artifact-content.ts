@@ -66,6 +66,7 @@ import type { IndexPinContentWithRefs } from "@/stores/epics/artifact-index/arti
 import {
   readArtifactPin,
   useArtifactPinOn,
+  usePinAnswerConfirmed,
   type ArtifactPinView,
 } from "@/stores/epics/artifact-index/use-artifact-pin";
 
@@ -522,10 +523,8 @@ export function useDisplayedIndexArtifactContent(
     readonly scope: string | null;
   } | null>(null);
   const kept = last !== null && last.scope === scope ? last.pair : null;
-  const confirmed =
-    active &&
-    (!TASK_STATE_SELECTION_SUPPORTED ||
-      session?.pinAnswerConfirmed(artifactId) === true);
+  const answered = usePinAnswerConfirmed(session, artifactId);
+  const confirmed = active && (!TASK_STATE_SELECTION_SUPPORTED || answered);
   const pair = view === null ? null : pairToShow(view, kept, confirmed);
   if (
     last === null ? pair !== null : last.pair !== pair || last.scope !== scope

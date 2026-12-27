@@ -12,7 +12,9 @@ import telegramMark from "@/assets/connector-marks/telegram.svg?no-inline";
 export type WhatsNewOpening = "from-v1" | "new";
 
 export type FloorIndex = 0 | 1 | 2 | 3 | 4 | 5;
-export type TourStep = "intro" | "lighting" | FloorIndex | "end";
+/** The setup of a computer, for somebody whose first launch this is. */
+export type SetupStep = "agents" | "work";
+export type TourStep = "intro" | SetupStep | "lighting" | FloorIndex | "end";
 
 export type ServiceId =
   | "slack"
@@ -56,7 +58,18 @@ export interface TourScene {
   readonly friends: readonly ChatAppearance[];
   /** The bot that rides along is being dressed, on the billboard. */
   readonly making: boolean;
+  /** A bot for each agent that is on, which the setup lets in. */
+  readonly crew: readonly ChatAppearance[];
+  /** How many earlier sessions the setup has found, a box each. */
+  readonly boxes: number;
 }
+
+export const isSetupStep = (step: TourStep | "making"): step is SetupStep =>
+  step === "agents" || step === "work";
 
 export const floorOf = (step: TourStep): FloorIndex | null =>
   typeof step === "number" ? step : null;
+
+/** The room in view. The setup is done on the ground floor. */
+export const roomOf = (step: TourStep): FloorIndex | null =>
+  isSetupStep(step) ? 0 : floorOf(step);

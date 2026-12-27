@@ -120,7 +120,13 @@ test("tabs at the top, under the mobile header of a narrow window, draw no sound
   page,
 }) => {
   await page.setViewportSize({ width: 700, height: 800 });
-  // This fixture is a development build, which offers a soundtrack.
+  // A staging desktop's source bridge, so the build offers a soundtrack.
+  await page.addInitScript(() => {
+    Reflect.set(window, "runnerHost", {
+      soundtrackSourceAvailable: true,
+      readSoundtrackSet: () => Promise.resolve({ kind: "unavailable" }),
+    });
+  });
   await open(page, "placement=top");
 
   await expect(page.getByTestId("mobile-nav-trigger")).toBeVisible();

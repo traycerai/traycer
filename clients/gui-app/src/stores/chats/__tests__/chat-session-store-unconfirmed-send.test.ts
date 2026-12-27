@@ -6,6 +6,7 @@ import type {
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import {
+  chatSendSettled,
   createChatSessionStore,
   unconfirmedSendActionIdsOf,
   type ChatSessionStoreHandle,
@@ -13,6 +14,11 @@ import {
 import { UNCONFIRMED_SEND_DISPLAY_DEADLINE_MS } from "@/stores/chats/queue-edit-custody";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
+import {
+  readUnsentMessage,
+  useUnsentMessageStore,
+} from "@/stores/chats/unsent-message-store";
+import { windowedSnapshotWith } from "./request-test-support";
 import { appLogger } from "@/lib/logger";
 import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
@@ -112,7 +118,11 @@ function createHarness(): Harness {
   };
 }
 
-function emitSnapshot(harness: Harness): void {
+function emitSnapshot(
+  harness: Harness,
+  includedId: string | null,
+  allowed: boolean,
+): void {
   harness.callbacks().onSnapshot({
     kind: "snapshot",
     hasBinaryPayload: false,
@@ -131,12 +141,20 @@ function emitSnapshot(harness: Harness): void {
         settings: SETTINGS,
         activeSessionChain: null,
         claudePendingWakes: [],
-        messages: [SEEDED_MESSAGE],
+        messages:
+          includedId === null
+            ? [SEEDED_MESSAGE]
+            : [SEEDED_MESSAGE, { ...SEEDED_MESSAGE, messageId: includedId }],
         events: [],
         archivedAt: null,
         pinnedUserProviderHandle: null,
       },
-      access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
+      access: { role: "owner", ownerUserId: OWNER_ID, canAct: allowed },
+      chatRole: { kind: "bot" },
+      accessVerdict: allowed
+        ? { kind: "allowed" }
+        : { kind: "refused", code: "not-owner" },
+      publication: { kind: "published" },
       queue: { status: "idle", items: [] },
       runStatus: "idle",
       activeTurn: null,
@@ -157,7 +175,7 @@ function emitSnapshot(harness: Harness): void {
 function openHarness(): Harness {
   const next = createHarness();
   next.callbacks().onConnectionStatus("open", null, null, null);
-  emitSnapshot(next);
+  emitSnapshot(next, null, true);
   return next;
 }
 
@@ -214,7 +232,113 @@ afterEach(() => {
   vi.restoreAllMocks();
   harness?.handle.dispose();
   harness = null;
+  useUnsentMessageStore.setState(useUnsentMessageStore.getInitialState());
   vi.useRealTimers();
+});
+
+function sendAtMaskBoundary(chat: Harness): DispatchedSend {
+  const stream = chat.callbacks();
+  // The relay is detached but the stream still reads open until the mask expires.
+  vi.advanceTimersByTime(5_000);
+  const frame = dispatchSend(chat);
+  stream.onConnectionStatus("reconnecting", null, null, "held");
+  vi.advanceTimersByTime(10_000);
+  stream.onConnectionStatus("open", null, null, "continued");
+  expect(sendFrames(chat)).toHaveLength(1);
+  stream.onConnectionStatus("reconnecting", null, null, null);
+  stream.onConnectionStatus("open", null, null, null);
+  return frame;
+}
+
+describe("a typed send at the end of the relay mask", () => {
+  it.each([
+    {
+      outcome: "missing after deletion and idle eviction",
+      present: false,
+      allowed: true,
+    },
+    { outcome: "present", present: true, allowed: true },
+    { outcome: "missing with access denied", present: false, allowed: false },
+  ])(
+    "never replays a dispatched prompt on reconnect when $outcome",
+    async ({ present, allowed }) => {
+      harness = openHarness();
+      const send = sendAtMaskBoundary(harness);
+      // The same transcript and process can outlive the host's action journal.
+      emitSnapshot(harness, present ? send.messageId : null, allowed);
+      expect(sendFrames(harness)).toHaveLength(1);
+      expect(
+        harness.handle.store.getState().pendingActions[send.clientActionId],
+      ).toBeUndefined();
+      if (present) {
+        expect(readUnsentMessage(send.messageId)).toBeNull();
+        return;
+      }
+      expect(readUnsentMessage(send.messageId)).toMatchObject({
+        content: CONTENT,
+        unconfirmedActionId: send.clientActionId,
+      });
+      const retry = () =>
+        harness?.handle.store.getState().recoverUnsentMessage(send.messageId, {
+          kind: "retry",
+          prepare: (dispatch) => dispatch(sendable(CONTENT)),
+        });
+      expect(await retry()).toBe(allowed);
+      if (!allowed) {
+        expect(sendFrames(harness)).toHaveLength(1);
+        emitSnapshot(harness, null, true);
+        expect(await retry()).toBe(true);
+      }
+      expect(sendFrames(harness)).toHaveLength(2);
+      expect(sendFrames(harness)[1]).toMatchObject(send);
+    },
+  );
+
+  it.each(["anchor", "newer", "present"])(
+    "requires a press for an absent prompt with a windowed tail ending in %s",
+    async (tail) => {
+      harness = openHarness();
+      const send = sendAtMaskBoundary(harness);
+      const frame = windowedSnapshotWith(
+        { epicId: EPIC_ID, chatId: CHAT_ID, userId: OWNER_ID },
+        { role: "owner", canAct: true },
+        [],
+      );
+      let id = "newer";
+      if (tail === "present") id = send.messageId;
+      if (tail === "anchor") id = SEEDED_MESSAGE.messageId;
+      harness.callbacks().onWindowedSnapshot({
+        ...frame,
+        snapshot: {
+          ...frame.snapshot,
+          chatRole: { kind: "bot" },
+          accessVerdict: { kind: "allowed" },
+          publication: { kind: "published" },
+          rowCount: 4,
+          tail: {
+            fromOrdinal: 3,
+            messages: [{ ...SEEDED_MESSAGE, messageId: id }],
+            events: [],
+          },
+        },
+      });
+      expect(sendFrames(harness)).toHaveLength(1);
+      expect(readUnsentMessage(send.messageId) === null).toBe(
+        tail === "present",
+      );
+      if (tail !== "present") {
+        expect(
+          await harness.handle.store
+            .getState()
+            .recoverUnsentMessage(send.messageId, {
+              kind: "retry",
+              prepare: (dispatch) => dispatch(sendable(CONTENT)),
+            }),
+        ).toBe(true);
+        expect(sendFrames(harness)[1]).toMatchObject(send);
+      }
+    },
+  );
 });
 
 describe("the deadline of a send that outlived its connection", () => {
@@ -287,6 +411,33 @@ describe("a send unanswered at the display deadline", () => {
     expect(sendFrames(harness)).toHaveLength(1);
   });
 
+  it("offers Send again on an open stream after each deadline and reuses both ids once per press", async () => {
+    harness = openHarness();
+    const send = dispatchSend(harness);
+    const { store } = harness.handle;
+    vi.advanceTimersByTime(UNCONFIRMED_SEND_DISPLAY_DEADLINE_MS);
+    const retry = () =>
+      store.getState().recoverUnsentMessage(send.messageId, {
+        kind: "retry",
+        prepare: (dispatch) => dispatch(sendable(CONTENT)),
+      });
+    expect(await retry()).toBe(true);
+    expect(await retry()).toBe(false);
+    expect(sendFrames(harness)).toHaveLength(2);
+    expect(sendFrames(harness)[1]).toMatchObject(send);
+    const waiting = chatSendSettled(store, send.messageId, "retry");
+    vi.advanceTimersByTime(UNCONFIRMED_SEND_DISPLAY_DEADLINE_MS - 1);
+    expect(unconfirmedSendActionIdsOf(store.getState()).size).toBe(0);
+    vi.advanceTimersByTime(1);
+    await waiting;
+    expect(
+      unconfirmedSendActionIdsOf(store.getState()).has(send.clientActionId),
+    ).toBe(true);
+    ackSend(harness, send, "accepted");
+    expect(await retry()).toBe(false);
+    expect(sendFrames(harness)).toHaveLength(2);
+  });
+
   it("leaves the set, with no rejection notice and no second frame, when the accepted ack arrives late", () => {
     harness = openHarness();
     const send = dispatchSend(harness);
@@ -323,13 +474,12 @@ describe("a send unanswered at the display deadline", () => {
     );
   });
 
-  it("does not mark a send whose connection dropped before the deadline", () => {
+  it("marks an unanswered send at the original deadline even across a connection change", () => {
     harness = openHarness();
     const send = dispatchSend(harness);
     const epochAtSend = harness.handle.store.getState().connectionEpoch;
     harness.callbacks().onConnectionStatus("closed", null, null, null);
     harness.callbacks().onConnectionStatus("open", null, null, null);
-    // The epoch really moved, so the timer's guard is what is being tested.
     expect(harness.handle.store.getState().connectionEpoch).toBeGreaterThan(
       epochAtSend,
     );
@@ -343,7 +493,7 @@ describe("a send unanswered at the display deadline", () => {
       harness.handle.store
         .getState()
         .unconfirmedSendActionIds.has(send.clientActionId),
-    ).toBe(false);
+    ).toBe(true);
   });
 });
 

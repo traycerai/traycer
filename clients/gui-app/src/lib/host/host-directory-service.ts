@@ -1,3 +1,4 @@
+import { useHostCredentialStatusStore } from "@/stores/host/host-credential-status-store";
 import { clearHostDoorStateOfKind } from "@/stores/host/host-door-state-store";
 import type { AuthEra } from "@traycer-clients/shared/auth/request-context-provider";
 import {
@@ -550,14 +551,23 @@ export class HostDirectoryService implements IHostDirectoryService {
     // flight on its sockets. An absent host is not an instance. The snapshot
     // carries no start time, so a pid that the same host id reuses goes unseen.
     this.localSubscription = this.runnerHost.onLocalHostChange((snapshot) => {
+      const local = this.localEntry;
+      if (
+        local !== null &&
+        (local.hostId !== snapshot?.hostId ||
+          local.websocketUrl !== snapshot.websocketUrl)
+      )
+        useHostCredentialStatusStore.getState().clear(local.hostId, null);
       if (snapshot !== null) {
         const previous = processReleasedHosts.currentInstance(snapshot.hostId);
         processReleasedHosts.observeInstance(
           snapshot.hostId,
           String(snapshot.pid),
         );
-        if (!processReleasedHosts.isCurrent(previous))
+        if (!processReleasedHosts.isCurrent(previous)) {
           clearHostDoorStateOfKind(snapshot.hostId, "local-record-stalled");
+          useHostCredentialStatusStore.getState().clear(snapshot.hostId, null);
+        }
       }
       // A shell with no local host has no local ENTRY either, whatever a
       // snapshot says: the directory answers for this launch's capability.

@@ -36,6 +36,17 @@ async function open(page: Page, size: Size, query: string): Promise<void> {
 async function expectFits(page: Page): Promise<void> {
   const window_ = page.viewportSize();
   if (window_ === null) throw new Error("no viewport");
+  await page
+    .locator(".whats-new-copy")
+    .evaluate((copy) =>
+      Promise.all(
+        [
+          ...copy.getAnimations({ subtree: true }),
+          ...(document.querySelector(".whats-new-window")?.getAnimations() ??
+            []),
+        ].map((each) => each.finished),
+      ),
+    );
   const copy = await boxOf(page.locator(".whats-new-copy"));
   expect(copy.x).toBeGreaterThanOrEqual(0);
   expect(copy.y).toBeGreaterThanOrEqual(0);
@@ -47,7 +58,9 @@ async function expectFits(page: Page): Promise<void> {
   expect(sideways).toBeLessThanOrEqual(0);
   const way = await boxOf(page.locator(".whats-new-go"));
   expect(way.y + way.height).toBeLessThanOrEqual(window_.height);
-  const pinned = page.locator(".whats-new-window, .whats-new-leave");
+  const pinned = page.locator(
+    ".whats-new-window, .whats-new-setup, .whats-new-leave",
+  );
   const boxes = [copy];
   for (const each of await pinned.all()) {
     if (await each.isVisible()) boxes.push(await boxOf(each));
@@ -116,8 +129,8 @@ for (const opening of ["from-v1", "new"] as const) {
         );
         if (opening === "from-v1") {
           await nextFrames(page, 3);
-          await expectPictureFits(page);
           await expectFits(page);
+          await expectPictureFits(page);
           await picture(page, info, `floor-${floor + 1}-in-v1`);
           await page.getByRole("button", { name: "Turn on the light" }).click();
         }
@@ -149,6 +162,46 @@ for (const opening of ["from-v1", "new"] as const) {
       await picture(page, info, "end-making");
     });
   }
+}
+
+for (const size of [
+  "desktop",
+  "phone",
+  "small-phone",
+  "phone-on-its-side",
+] as const) {
+  test(`the setup fits with every agent and many sessions: ${size}`, async ({
+    page,
+  }, info) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.setViewportSize(SIZES[size]);
+    await page.goto(fixture("first-run"));
+    await page.getByRole("button", { name: "Come in" }).click();
+    const panel = page.locator(".whats-new-setup");
+    const agents = panel.locator(
+      ".onboarding-provider-card, .onboarding-provider-row",
+    );
+    await expect(agents).toHaveCount(22);
+    await expectFits(page);
+    await picture(page, info, "agents");
+    // The last one can be reached, and turned off and on.
+    await agents.last().scrollIntoViewIfNeeded();
+    await expect(agents.last()).toBeInViewport({ ratio: 1 });
+    await page.locator(".whats-new-go").click();
+    await expect(panel.getByText("Speed up search")).toBeVisible();
+    await expectFits(page);
+    await picture(page, info, "work");
+    await panel.getByRole("button", { name: /^Import/ }).click();
+    await expect(
+      page.getByRole("button", { name: "See what bots do" }),
+    ).toBeVisible();
+    await expectFits(page);
+    await picture(page, info, "imported");
+    await page.locator(".whats-new-go").click();
+    await expect(
+      page.getByRole("heading", { name: "Give a bot a task." }),
+    ).toBeVisible();
+  });
 }
 
 test("the lamp of a floor lights it, and its switch goes back", async ({
@@ -185,7 +238,6 @@ test("covers the window from inside another dialog, and gives it back", async ({
   await expect(page.getByRole("heading", { level: 1 })).toBeFocused();
   await nextFrames(page, 3);
   await picture(page, info, "over-app");
-  // The field takes the focus and the typing, not the dialog under it.
   // The arrows ride although a dialog is open, because it is the one under it.
   await page.keyboard.press("ArrowRight");
   await page
@@ -196,11 +248,37 @@ test("covers the window from inside another dialog, and gives it back", async ({
   await page
     .getByRole("button", { name: "Make a new bot" })
     .click({ timeout: 10_000 });
-  const name = page.getByRole("textbox", { name: "Name" });
-  await name.fill("Biscuit");
-  await expect(name).toBeFocused();
+  const cat = page.getByRole("button", { name: "Cat" });
+  await cat.click();
+  await expect(cat).toHaveAttribute("aria-pressed", "true");
+  await expect(cat).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(world).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Settings" })).toBeVisible();
   await expect(openTour).toBeFocused();
+});
+
+test("a notice stands clear of the tour's words and buttons", async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 700, height: 800 });
+  await page.goto(`${fixture("whats-new-tour")}?over&notice`);
+  const notice = page.getByText("A notice that waits");
+  await expect(notice).toBeVisible();
+  await page.getByRole("button", { name: "Open the tour" }).click();
+  const expectClear = (): Promise<void> =>
+    expect(async () => {
+      const words = await boxOf(page.locator(".whats-new-copy"));
+      const { y, height } = await boxOf(
+        page.locator("[data-sonner-toast]").first(),
+      );
+      expect(y).toBeGreaterThanOrEqual(0);
+      expect(y + height).toBeLessThanOrEqual(words.y);
+    }).toPass({ timeout: 10_000 });
+  await expectClear();
+  await picture(page, info, "notice-intro");
+  await page.getByRole("button", { name: "Show me around" }).click();
+  await expect(page.locator(".whats-new")).toHaveAttribute("data-step", "0");
+  await expectClear();
+  await picture(page, info, "notice-floor");
 });

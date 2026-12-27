@@ -1,3 +1,4 @@
+import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useMutation } from "@tanstack/react-query";
 import { toast } from "sonner";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
@@ -146,8 +147,8 @@ export function useEpicAttachmentClient(
   servingClient: HostClient<HostRpcRegistry> | null,
 ): HostClient<HostRpcRegistry> | null {
   const appWideClient = useHostClient();
-  const servingHostId = servingClient?.getActiveHostId() ?? null;
-  const appWideHostId = appWideClient.getActiveHostId();
+  const servingHostId = useRequesterHostId(servingClient);
+  const appWideHostId = useRequesterHostId(appWideClient);
   const servingTeamId = useHostOwnerTeamId(servingHostId);
   const appWideTeamId = useHostOwnerTeamId(appWideHostId);
   if (servingHostId !== null && servingTeamId === null) return servingClient;

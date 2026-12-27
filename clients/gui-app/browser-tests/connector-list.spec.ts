@@ -4,6 +4,7 @@ import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
 declare global {
   interface Window {
     __connectorList?: {
+      readonly placesReads: () => number;
       readonly answer: (
         operation: string,
         answer: {
@@ -2549,3 +2550,66 @@ for (const width of [390, 1440]) {
     expect(errors).toEqual([]);
   });
 }
+
+for (const width of [1280, 390]) {
+  test(`Discord pause and resume keep the bot controls usable at ${width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 844 });
+    if (width === 390) await open(page, "discordPause");
+    else await openSettingsDialog(page, "discordPause");
+    const row = connector(page, "discord");
+    await buttonIn(page, "discord", "1 bot").click();
+    const menu = buttonIn(page, "discord", "More for Checkout Reviewer");
+    await menu.click();
+    const action = (name: string) =>
+      item(page, name).or(page.getByRole("button", { name, exact: true }));
+    await expect(action("Pause in Discord")).toBeVisible();
+    await action("Pause in Discord").click();
+    const paused = row.getByText("Paused", { exact: true });
+    const resume = buttonIn(page, "discord", "Resume Checkout Reviewer");
+    const edit = buttonIn(page, "discord", "Edit Checkout Reviewer");
+    await expect(paused).toBeVisible();
+    const title = await boxOf(
+      row.getByText("Checkout Reviewer", { exact: true }),
+    );
+    const status = await boxOf(paused);
+    if (width === 390)
+      expect(status.y).toBeGreaterThanOrEqual(title.y + title.height - 1);
+    for (const button of [resume, edit, menu]) {
+      await expect(button).toBeInViewport({ ratio: 1 });
+      expect(
+        await button.evaluate((node) => node.scrollWidth <= node.clientWidth),
+      ).toBe(true);
+    }
+    await resume.click();
+    await expect(edit).toBeFocused();
+    await menu.click();
+    await expect(action("Remove from Discord")).toBeVisible();
+  });
+}
+
+test("Discord reads places once when an expanded bot leaves and returns to view", async ({
+  page,
+}) => {
+  await open(page, "discordPause");
+  const reads = () =>
+    page.evaluate(() => window.__connectorList?.placesReads());
+  expect(await reads()).toBe(0);
+  await buttonIn(page, "discord", "1 bot").click();
+  const more = buttonIn(page, "discord", "More for Checkout Reviewer");
+  await expect(more).toBeVisible();
+  expect(await reads()).toBe(1);
+  const bot = more.locator("xpath=ancestor::li[1]");
+  await bot.evaluate((element) => {
+    element.style.transform = "translateY(200vh)";
+  });
+  await expect(bot).not.toBeInViewport();
+  await nextFrames(page, 3);
+  await bot.evaluate((element) => {
+    element.style.removeProperty("transform");
+  });
+  await expect(bot).toBeInViewport();
+  await nextFrames(page, 3);
+  expect(await reads()).toBe(1);
+});

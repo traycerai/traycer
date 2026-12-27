@@ -70,7 +70,7 @@ export async function openReview(user: UserEvent): Promise<HTMLElement> {
   await waitFor(() => {
     expect(
       within(review)
-        .getByRole("button", { name: "Accept" })
+        .getByRole("button", { name: "Approve" })
         .hasAttribute("disabled"),
     ).toBe(false);
   });
