@@ -17,3 +17,16 @@ window.addEventListener("task-notices", () => {
     );
   }
 });
+
+window.addEventListener("undo-notice", () => {
+  toast("Outline saved", { id: "saved", duration: Infinity });
+  toast("Task archived", {
+    duration: Infinity,
+    action: {
+      label: "Undo",
+      onClick: () => {
+        document.title = "Task restored";
+      },
+    },
+  });
+});

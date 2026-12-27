@@ -186,7 +186,11 @@ const Toaster = ({ ...props }: ToasterProps) => {
   // first render, which is after this module has been imported.
   const mobileApp = isMobileApp();
   const narrow = useIsMobileViewport();
-  const atTop = narrow || mobileApp;
+  // Sonner keys the list by position. Replacing it while an action has
+  // focus would send the next Enter back to the composer.
+  const [focusedAtTop, setFocusedAtTop] = useState<boolean | null>(null);
+  const preferredTop = narrow || mobileApp;
+  const atTop = focusedAtTop ?? preferredTop;
   // Reserve the expanded stack before hover so it never chases the pointer.
   // While there are no notices, scrolling a chat needs no layout reads.
   const [stackHeight, setStackHeight] = useState(0);
@@ -216,6 +220,8 @@ const Toaster = ({ ...props }: ToasterProps) => {
         toasterSizeRef.current = { width: rect.width, height: rect.height };
       }
       toastVisibleRef.current = first !== null;
+      // Removing the focused notice need not fire blur.
+      if (!section.contains(document.activeElement)) setFocusedAtTop(null);
       const cards = section.querySelectorAll<HTMLElement>(
         '[data-sonner-toast][data-visible="true"]',
       );
@@ -259,6 +265,15 @@ const Toaster = ({ ...props }: ToasterProps) => {
     <DismissableLayer.Branch
       data-slot="toaster-branch"
       data-compact-notices={narrow && !mobileApp && !expand ? "" : undefined}
+      onFocusCapture={() => setFocusedAtTop(atTop)}
+      onBlurCapture={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget))
+          setFocusedAtTop(null);
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && atTop !== preferredTop)
+          setFocusedAtTop(null);
+      }}
       onClick={activateNotificationToastSurface}
       onPointerDownCapture={allowErrorToastTextSelection}
     >

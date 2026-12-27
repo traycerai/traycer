@@ -91,14 +91,18 @@
    over it. Alt+T and tabbing into the list still reveal the other actions. */
 [data-compact-notices]
   [data-sonner-toaster]:not(:focus-within)
-  [data-sonner-toast][data-expanded="true"][data-front="false"][data-removed="false"] {
+  [data-sonner-toast][data-expanded="true"][data-removed="false"] {
+  /* Even the front card can have a nonzero measured offset after a
+     position change. Its stack index stays zero. */
   --y: translateY(calc(var(--lift-amount) * var(--toasts-before)))
     scale(calc(1 - var(--toasts-before) * 0.05));
-  height: var(--front-toast-height);
-  pointer-events: none;
-
-  & > * {
-    opacity: 0;
+  &[data-front="false"] {
+    height: var(--front-toast-height);
     pointer-events: none;
+
+    & > * {
+      opacity: 0;
+      pointer-events: none;
+    }
   }
 }

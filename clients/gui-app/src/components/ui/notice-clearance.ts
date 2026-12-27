@@ -1,3 +1,7 @@
+import {
+  HOSTED_TILE_RECORD_SELECTOR,
+  inHiddenChatRecord,
+} from "@/components/epic-canvas/surface-host/hosted-tile-dom";
 import type { ToasterAnchor } from "@/components/ui/toaster-anchor";
 
 /**
@@ -49,6 +53,11 @@ function register(element: HTMLElement | null, side: "above" | "below") {
   kept.set(element, side);
   const size = new ResizeObserver(changed);
   size.observe(element);
+  // Resting chat tabs keep their size when hidden. Only their host record
+  // changes, so a resize alone won't tell us when to place notices again.
+  const record = element.closest(HOSTED_TILE_RECORD_SELECTOR);
+  const visibility = record ? new MutationObserver(changed) : null;
+  if (record) visibility?.observe(record, { attributeFilter: ["aria-hidden"] });
   if (kept.size === 1) {
     window.addEventListener("resize", changed);
     // The bar over a list goes along with its end.
@@ -64,6 +73,7 @@ function register(element: HTMLElement | null, side: "above" | "below") {
   return () => {
     kept.delete(element);
     size.disconnect();
+    visibility?.disconnect();
     cancelAnimationFrame(placed);
     element.removeEventListener("animationend", changed);
     if (kept.size === 0) {
@@ -130,7 +140,7 @@ export function noticeLift(
   if (anchor.startsWith("top")) return null;
   const [from, to] = noticeSpan(anchor);
   const obstacles = [...kept].flatMap(([element, side]) => {
-    if (side !== "above") return [];
+    if (side !== "above" || inHiddenChatRecord(element)) return [];
     const rect = element.getBoundingClientRect();
     return rect.right <= from || rect.left >= to || rect.bottom <= rect.top
       ? []

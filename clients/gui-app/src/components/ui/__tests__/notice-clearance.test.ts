@@ -3,6 +3,7 @@ import "../../../../__tests__/test-browser-apis";
 import {
   keepNoticesAbove,
   keepNoticesBelow,
+  subscribeNoticeLift,
   noticeLift,
   noticeTop,
   leftCornerFree,
@@ -42,6 +43,37 @@ describe("how far the notices are lifted", () => {
       expect(noticeLift(anchor, 75)).toBeNull();
     },
   );
+
+  it("releases a resting chat’s space and restores it without a resize", async () => {
+    vi.stubGlobal("innerWidth", 900);
+    vi.stubGlobal("innerHeight", 420);
+    const record = document.createElement("div");
+    record.dataset.hostedTileInstanceId = "chat";
+    const composer = document.createElement("div");
+    record.append(composer);
+    const measure = vi
+      .spyOn(composer, "getBoundingClientRect")
+      .mockReturnValue(new DOMRect(0, 216, 900, 204));
+    letGo = keepNoticesAbove(composer);
+    const changed = vi.fn();
+    const unsubscribe = subscribeNoticeLift(changed);
+    try {
+      expect(noticeLift("bottom-right", 350)).toBe(212);
+      measure.mockClear();
+      record.setAttribute("aria-hidden", "true");
+      await Promise.resolve();
+      expect(noticeLift("bottom-right", 350)).toBeNull();
+      expect(measure).not.toHaveBeenCalled();
+      expect(changed).toHaveBeenCalled();
+      changed.mockClear();
+      record.removeAttribute("aria-hidden");
+      await Promise.resolve();
+      expect(changed).toHaveBeenCalled();
+      expect(noticeLift("bottom-right", 350)).toBe(212);
+    } finally {
+      unsubscribe();
+    }
+  });
 
   it("not at all at the top of the window", () => {
     footFrom([0, 1200]);

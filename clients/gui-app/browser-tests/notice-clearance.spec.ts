@@ -8,7 +8,12 @@ async function hoverNotices(page: Page) {
   await cards.first().hover();
   // Sonner opens on mouse movement, independently of the expand prop.
   await nextFrames(page, 2);
-  await cards.first().evaluate(async (front) => {
+  await settleNotices(cards.first());
+  return cards;
+}
+
+async function settleNotices(card: Locator) {
+  await card.evaluate(async (front) => {
     const list = front.closest("[data-sonner-toaster]");
     await Promise.allSettled(
       (list?.getAnimations({ subtree: true }) ?? []).map(
@@ -16,7 +21,6 @@ async function hoverNotices(page: Page) {
       ),
     );
   });
-  return cards;
 }
 
 /** A card can move out of the way once. It must keep the same node and
@@ -208,3 +212,93 @@ for (const viewport of [
     });
   });
 }
+
+test("resizing across the phone layout keeps Undo focused until the keyboard leaves the notices", async ({
+  page,
+}) => {
+  const resize = async (width: number) => {
+    await page.setViewportSize({ width, height: 844 });
+    await nextFrames(page, 3);
+  };
+  await resize(900);
+  await page.goto(fixture("chat-send-follow") + "?notices");
+  await page.waitForFunction(() => window.__followDriver?.ready);
+  await page.evaluate(() => window.__followDriver?.open("idle"));
+  const editor = page.locator("[contenteditable=true]").first();
+  const draft = "Keep this draft.";
+  await editor.fill(draft);
+  const list = page.locator("[data-sonner-toaster]");
+  const cards = list.locator("[data-sonner-toast]");
+  const undo = list.getByRole("button", { name: "Undo" });
+  for (const [start, end] of [
+    [900, 767],
+    [390, 900],
+  ] as const) {
+    await resize(start);
+    await editor.focus();
+    await page.evaluate(() => {
+      document.title = "Chat";
+      window.dispatchEvent(new Event("undo-notice"));
+    });
+    await expect(undo).toBeVisible();
+    await page.keyboard.press("Alt+t");
+    for (let i = 0; i < 3; i++) await page.keyboard.press("Tab");
+    await expect(undo).toBeFocused();
+    const original = await undo.evaluateHandle((node) => node);
+    await resize(end);
+    expect(
+      await original.evaluate((node) => node === document.activeElement),
+    ).toBe(true);
+    if (end === 767) await resize(390);
+    for (const card of await cards.all())
+      await expect(card).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveTitle("Task restored");
+    await expect(editor).toHaveText(draft);
+    await expect(cards).toHaveCount(1);
+    await expect(list).toHaveAttribute(
+      "data-y-position",
+      end === 900 ? "bottom" : "top",
+    );
+  }
+  for (const key of ["Tab", "Escape"]) {
+    await editor.focus();
+    await page.keyboard.press("Alt+t");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Tab");
+    await expect(
+      list.getByRole("button", { name: "Close toast" }),
+    ).toBeFocused();
+    await resize(390);
+    await expect(list).toHaveAttribute("data-y-position", "bottom");
+    await page.keyboard.press(key);
+    await expect(list).toHaveAttribute("data-y-position", "top");
+    await resize(900);
+  }
+  await cards.first().hover();
+  await resize(390);
+  await expect(list).toHaveAttribute("data-y-position", "top");
+});
+
+test("hover after narrowing keeps the front notice under the pointer", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 900, height: 844 });
+  await page.goto(fixture("chat-send-follow") + "?notices");
+  await page.waitForFunction(() => window.__followDriver?.ready);
+  await page.evaluate(() => window.__followDriver?.open("idle"));
+  await page.evaluate(() => window.dispatchEvent(new Event("task-notices")));
+  const cards = page.locator('[data-sonner-toast][data-mounted="true"]');
+  await expect(cards).toHaveCount(3);
+  await page.setViewportSize({ width: 500, height: 844 });
+  const front = page.locator(
+    '[data-y-position="top"][data-sonner-toast][data-mounted="true"][data-front="true"]',
+  );
+  await expect(front).toBeVisible();
+  await settleNotices(front);
+  const before = await boxOf(front);
+  await page.mouse.move(before.x + 20, before.y + 30);
+  await nextFrames(page, 2);
+  await settleNotices(front);
+  expect((await boxOf(front)).y).toBeCloseTo(before.y, 0);
+});
