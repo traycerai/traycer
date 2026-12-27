@@ -596,6 +596,8 @@ export type ChatTimelineReaderScrollDirection =
   | "indeterminate";
 
 export interface ChatTimelineReaderGestureIntent {
+  /** Distance requested by a keyboard step, before the browser clamps it. */
+  readonly stepPx?: number;
   readonly direction: ChatTimelineReaderScrollDirection;
   readonly freezeInFlightScroll: boolean;
   readonly publishesReaderPosition: boolean;
@@ -699,6 +701,10 @@ interface ReaderEndTracking {
 }
 
 interface ReaderEndCandidate {
+  /** A remeasurement invalidated the old target before the step landed. */
+  readonly lostRow?: true;
+  readonly shorterBottom?: number;
+  readonly stepPx: number | undefined;
   readonly readerGestureGeneration: number;
   readonly viewportAtGesture: number;
   readonly scrollTopAtGesture: number;
@@ -1493,6 +1499,7 @@ function readerEndOffset(
  *  end would reattach and start a correction under the finger. A contact
  *  reattaches only at the live strict end (`reconcileStrictBottom`). */
 function readerEndCandidateFor(input: {
+  readonly stepPx?: number | undefined;
   readonly direction: ChatTimelineReaderScrollDirection;
   readonly geometry: ChatTimelineScrollGeometry | null;
   readonly arm: ArmedReaderDeparture;
@@ -1514,12 +1521,68 @@ function readerEndCandidateFor(input: {
   return {
     readerGestureGeneration: input.readerGestureGeneration,
     viewportAtGesture: geometry.clientHeight,
+    stepPx: input.stepPx,
     scrollTopAtGesture: input.accountedOrigin ?? geometry.scrollTop,
     end: input.tailOutside
       ? null
       : readerEndTrackingFor(geometry, input.list, input.wheelEnds),
     reached: false,
   };
+}
+
+// The browser may clamp a wheel to a shorter range and report its
+// movement only after the next chunk has grown past that range.
+function noteShorterRange(
+  candidate: ReaderEndCandidate | null,
+  geometry: ChatTimelineScrollGeometry,
+): ReaderEndCandidate | null {
+  if (
+    !candidate?.end ||
+    candidate.stepPx === undefined ||
+    candidate.reached ||
+    geometry.clientHeight !== candidate.viewportAtGesture ||
+    geometry.scrollTop !== candidate.scrollTopAtGesture ||
+    geometry.scrollHeight >= candidate.end.targetContentEnd
+  )
+    return candidate;
+  const bottom = maxScrollTop(geometry);
+  if (
+    bottom <= geometry.scrollTop ||
+    bottom > geometry.scrollTop + candidate.stepPx ||
+    bottom === candidate.shorterBottom
+  )
+    return candidate;
+  return { ...candidate, shorterBottom: bottom };
+}
+
+function landedOnShorterRange(
+  candidate: ReaderEndCandidate,
+  geometry: ChatTimelineScrollGeometry,
+): boolean {
+  return (
+    geometry.clientHeight === candidate.viewportAtGesture &&
+    geometry.scrollTop === candidate.shorterBottom
+  );
+}
+
+// A streamed row can get shorter between input and the browser's landing.
+// At the live bottom the step must cover the original or current gap.
+// A shorter intermediate range instead needs an exact observed landing.
+function stepCoversShorterEnd(
+  candidate: ReaderEndCandidate,
+  geometry: ChatTimelineScrollGeometry,
+): boolean {
+  return (
+    candidate.end !== null &&
+    candidate.stepPx !== undefined &&
+    geometry.scrollHeight < candidate.end.targetContentEnd &&
+    isChatTimelineAtStrictBottom(geometry) &&
+    candidate.scrollTopAtGesture + candidate.stepPx >=
+      Math.min(
+        candidate.end.targetContentEnd - candidate.viewportAtGesture,
+        maxScrollTop(geometry),
+      )
+  );
 }
 
 function readerEndArrivalProven(input: {
@@ -1530,20 +1593,33 @@ function readerEndArrivalProven(input: {
   readonly travel: ReaderAnchorTravel | null;
 }): boolean {
   const { candidate, geometry, list, generation, travel } = input;
-  if (candidate === null || candidate.readerGestureGeneration !== generation)
+  if (
+    candidate === null ||
+    readerEndCandidateMet(candidate, geometry, list, generation) !== "met"
+  )
     return false;
   if (candidate.reached) return true;
-  if (readerEndCandidateMet(candidate, geometry, list, generation) !== "met")
-    return false;
   if (travel?.kind !== "gesture" || travel.accountedTop === null) return false;
-  const residual = geometry.scrollTop - travel.accountedTop;
+  return readerTravelReachedEnd(candidate, geometry, list, travel.accountedTop);
+}
+
+function readerTravelReachedEnd(
+  candidate: ReaderEndCandidate,
+  geometry: ChatTimelineScrollGeometry,
+  list: LegendListRef | null,
+  accountedTop: number,
+): boolean {
+  const residual = geometry.scrollTop - accountedTop;
+  if (stepCoversShorterEnd(candidate, geometry)) return residual > 0;
+  if (landedOnShorterRange(candidate, geometry))
+    return residual > 0 && accountedTop === candidate.scrollTopAtGesture;
   if (candidate.end === null)
     return residual > CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX;
   const shift = readerEndShift(list, candidate.end);
   if (shift === null) return false;
   // Only movement shared by the target and accounted origin translates both
   // into the same frame. Unrelated list writes cannot reduce required travel.
-  const accountedShift = travel.accountedTop - candidate.scrollTopAtGesture;
+  const accountedShift = accountedTop - candidate.scrollTopAtGesture;
   const sharedShift =
     Math.sign(shift) *
     Math.min(Math.abs(shift), Math.max(0, Math.sign(shift) * accountedShift));
@@ -1598,6 +1674,12 @@ function readerEndCandidateMet(
   if (candidate.reached) return "met";
   if (candidate.end === null)
     return isChatTimelineAtStrictBottom(geometry) ? "met" : "short";
+  if (
+    stepCoversShorterEnd(candidate, geometry) ||
+    landedOnShorterRange(candidate, geometry)
+  )
+    return "met";
+  if (candidate.lostRow) return "short";
   const shift = readerEndShift(list, candidate.end);
   if (shift === null) return "unreadable";
   return geometry.scrollTop >=
@@ -3348,6 +3430,7 @@ export function useChatTimelineFollowLatch(
     (
       intent: ChatTimelineReaderGestureIntent,
       wheel: WheelEvent | null,
+      stepPx: number | undefined,
     ): void => {
       const accountedBeforeInput = expectedScrollTopRef.current;
       const node = listRef.current?.getScrollableNode();
@@ -3416,6 +3499,7 @@ export function useChatTimelineFollowLatch(
       // gesture's travel, but only the live chat bottom can finish it.
       const origin = gestureAccountedOrigin(readerAnchorTravelRef.current);
       readerEndCandidateRef.current = readerEndCandidateFor({
+        stepPx,
         direction: intent.direction,
         geometry,
         wheelEnds: queuedWheelEnds({
@@ -3461,7 +3545,7 @@ export function useChatTimelineFollowLatch(
 
   const noteReaderGesture = useCallback(
     (intent: ChatTimelineReaderGestureIntent): void => {
-      noteReaderInput(intent, null);
+      noteReaderInput(intent, null, intent.stepPx);
     },
     [noteReaderInput],
   );
@@ -4196,13 +4280,25 @@ export function useChatTimelineFollowLatch(
 
   const tryReattachReader = useCallback(
     (node: HTMLElement, geometry: ChatTimelineScrollGeometry): boolean => {
+      readerEndCandidateRef.current = noteShorterRange(
+        readerEndCandidateRef.current,
+        geometry,
+      );
       const met = readerEndCandidateMet(
         readerEndCandidateRef.current,
         geometry,
         listRef.current,
         readerGestureGenerationRef.current,
       );
-      if (met === "unreadable") readerEndCandidateRef.current = null;
+      if (met === "unreadable") {
+        // Retire the old row even if it later returns to the same size.
+        // An outstanding wheel or key step may still reach the live end.
+        const candidate = readerEndCandidateRef.current;
+        readerEndCandidateRef.current =
+          candidate?.stepPx === undefined
+            ? null
+            : { ...candidate, lostRow: true };
+      }
       if (
         met !== "met" ||
         !readerEndArrivalProven({
@@ -4921,52 +5017,6 @@ export function useChatTimelineFollowLatch(
     ],
   );
 
-  /** A toward-end gesture whose arrival only a read can see. The reader
-   *  wheeled toward the end, the viewport then grew and brought the end up to
-   *  them, and the wheel moved the view nothing - so no scroll report is owed
-   *  and the report path never judges the candidate. Left unseen, the tail
-   *  growing past the arrival leaves them free at an end they asked for and
-   *  reached.
-   *
-   *  A recovering transcript holding reattachment off is answered as
-   *  `reconcileStrictBottom` answers it: the arrival survives as reached, and
-   *  the settle that lifts the hold follows it. */
-  const followReaderEndArrivalOnRead = useCallback(
-    (node: HTMLElement, geometry: ChatTimelineScrollGeometry): boolean => {
-      const met = readerEndCandidateMet(
-        readerEndCandidateRef.current,
-        geometry,
-        listRef.current,
-        readerGestureGenerationRef.current,
-      );
-      if (met === "unreadable") readerEndCandidateRef.current = null;
-      if (
-        met !== "met" ||
-        !readerEndArrivalProven({
-          candidate: readerEndCandidateRef.current,
-          geometry,
-          list: listRef.current,
-          generation: readerGestureGenerationRef.current,
-          travel: readerAnchorTravelRef.current,
-        })
-      )
-        return false;
-      if (
-        !permissionRef.current &&
-        (isReattachSuppressed?.() === true ||
-          isCorrectionSuppressed?.() === true)
-      ) {
-        readerEndCandidateRef.current = reachedReaderEnd(
-          readerEndCandidateRef.current,
-          readerGestureGenerationRef.current,
-        );
-        return false;
-      }
-      return tryReattachReader(node, geometry);
-    },
-    [isCorrectionSuppressed, isReattachSuppressed, listRef, tryReattachReader],
-  );
-
   const reconcileMaintenanceAtStrictBottom = useCallback(
     (
       geometry: ChatTimelineScrollGeometry,
@@ -5138,7 +5188,9 @@ export function useChatTimelineFollowLatch(
       return;
     }
     noteOwedDeparture(geometry);
-    if (followReaderEndArrivalOnRead(node, geometry)) return;
+    // A resize can bring the end to the reader without a scroll report.
+    // Judge the gesture here by the same rule as on a native scroll.
+    if (tryReattachReader(node, geometry)) return;
     if (followReachedReaderEnd(list, node)) return;
     if (followReaderMomentumArrival(node, momentumArrived)) return;
     if (isCorrectionSuppressed?.() === true) return;
@@ -5172,7 +5224,7 @@ export function useChatTimelineFollowLatch(
     startEndCorrection(list, node);
   }, [
     followReachedReaderEnd,
-    followReaderEndArrivalOnRead,
+    tryReattachReader,
     followReaderMomentumArrival,
     forgetCollapsedView,
     isCorrectionSuppressed,
@@ -5464,6 +5516,9 @@ export function useChatTimelineFollowLatch(
           publishesReaderPosition: true,
         },
         wheel,
+        wheel?.deltaMode === WheelEvent.DOM_DELTA_PIXEL
+          ? wheel.deltaY
+          : undefined,
       );
       const arm = armedReaderDepartureRef.current;
       if (arm?.source === "gesture" && direction === "away-from-end") {
