@@ -495,7 +495,10 @@ test.describe("every control of a graph tile with its bar", () => {
         await openTile(page, { mode, width: 240, height: 240, font });
         const bar = ["Try again", ...cutNotice(font), ...BAR_CONTROLS];
         await expectWhole(page, [...bar, ...CANVAS_CONTROLS[mode]]);
-        await expectForm(page, SHORT);
+        await expectForm(page, {
+          ...SHORT,
+          zoom: font === 16 ? "column" : "row",
+        });
 
         await openPanel(page, mode);
 

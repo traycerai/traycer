@@ -205,12 +205,17 @@ export function CommGraphTransportBar(props: CommGraphTransportBarProps) {
   return (
     <div
       data-testid="comm-graph-transport"
-      // The least tile a split gives is 195px high. At 20px text a notice, the
-      // canvas's upper controls and three rows here take 173px of it, which
-      // leaves 22px for the space between and around the rows: 4 x 0.25rem.
-      className="@container w-full min-w-0 shrink-0 border-t border-border/60 bg-background px-2 py-1.5 has-data-[own-row=true]:py-1"
+      className="@container w-full min-w-0 shrink-0 border-t border-border/60 bg-background px-2"
     >
-      <div className="flex items-center gap-2 has-data-[own-row=true]:gap-y-1 @max-[24rem]:flex-wrap @max-[24rem]:gap-x-1">
+      <div
+        // The least tile a split gives is 195px high. At 20px text a notice, the
+        // canvas's upper controls and three rows here take 173px of it, which
+        // leaves 22px for the space between and around the rows: 4 x 0.25rem.
+        // Every narrow bar has it, also one of two rows: a space that depends on
+        // the rows would have to be measured, and change the canvas a second
+        // time after each change of the tile.
+        className="flex items-center gap-2 py-1.5 @max-[24rem]:flex-wrap @max-[24rem]:gap-1 @max-[24rem]:py-1"
+      >
         <ButtonGroup>
           <Button
             type="button"
@@ -794,12 +799,10 @@ function CommGraphEmptyTrack(props: {
  * The time and the Live badge, which share what the other controls leave of a
  * row under a track of its own. They stay side by side, and the badge's label is
  * the one thing here that gives way. Where the time does not fit beside the
- * badge's icon either, the two have a row of their own, and the bar's rows stand
- * closer.
+ * badge's icon either, the two have a row of their own.
  *
  * Measured by copies of both texts that are always there, so the answer is the
- * same whichever of its two forms the badge has. The two have a row of their own
- * where they are as wide as the bar's rows.
+ * same whichever of its two forms the badge has.
  */
 function CommGraphTimeAndLive(props: {
   readonly transport: CommGraphTransport;
@@ -813,7 +816,6 @@ function CommGraphTimeAndLive(props: {
 }) {
   const { labelRef, labelWidth, timeRef, timeWidth, transport } = props;
   const [hasLabelRoom, setHasLabelRoom] = useState(true);
-  const [hasOwnRow, setHasOwnRow] = useState(false);
   const groupRef = useRef<HTMLDivElement | null>(null);
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   const labelBoxRef = useRef<HTMLSpanElement | null>(null);
@@ -825,9 +827,8 @@ function CommGraphTimeAndLive(props: {
       labelBoxRef.current,
       labelRef.current,
     ];
-    const rows = group?.parentElement ?? null;
     if (group === null || time === null || button === null) return;
-    if (labelBox === null || label === null || rows === null) return;
+    if (labelBox === null || label === null) return;
     const read = (): void => {
       const widthOf = (element: Element): number =>
         element.getBoundingClientRect().width;
@@ -835,23 +836,15 @@ function CommGraphTimeAndLive(props: {
       const rest = widthOf(button) - widthOf(labelBox);
       const needed = widthOf(time) + gap + rest + widthOf(label);
       setHasLabelRoom(widthOf(group) >= needed);
-      setHasOwnRow(widthOf(group) >= widthOf(rows));
     };
     read();
     const observer = new ResizeObserver(read);
-    // The tile too, as the closer rows make the canvas higher: of what changes
-    // in answer, the browser reports in that frame only what is below an element
-    // it has reported, and logs an error for the rest.
-    const tile = group.closest("[data-comm-graph-tile]") ?? rows;
-    for (const element of [tile, rows, group, time, label]) {
-      observer.observe(element);
-    }
+    for (const element of [group, time, label]) observer.observe(element);
     return () => observer.disconnect();
   }, [labelRef, timeRef]);
   return (
     <div
       ref={groupRef}
-      data-own-row={hasOwnRow}
       className="flex shrink-0 items-center justify-between gap-2 @max-[24rem]:flex-1 @max-[24rem]:gap-1"
     >
       <CommGraphCursorTime
