@@ -1337,6 +1337,7 @@ function ChatComposerImpl(
     (content: JsonContent, selection: { from: number; to: number }): void => {
       if (openingDraft?.mayEdit() === false) return;
       boxEdits.current += 1;
+      imageJobs?.cancelRemoved(content);
       if (openingDraft?.unsent !== undefined) {
         // This window's slot is all the box has: nothing is stored.
         noteUnsentEdit(content, selection);
@@ -1356,6 +1357,7 @@ function ChatComposerImpl(
       awaitsAccess,
       noteEdit,
       handleDocumentChange,
+      imageJobs,
       openingDraft,
       noteContentImages,
       deferPrestart,
