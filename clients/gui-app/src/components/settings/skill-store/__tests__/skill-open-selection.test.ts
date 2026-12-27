@@ -58,7 +58,11 @@ describe("reviewSteps", () => {
     const waitingRows = needsApproval(stillListed);
 
     expect(
-      reviewSteps(reviewPositionOf(beta, beta.waiting[0].at), waitingRows),
+      reviewSteps(
+        reviewPositionOf(beta, beta.waiting[0].at),
+        waitingRows,
+        null,
+      ),
     ).toEqual({
       position: 2,
       count: 3,
@@ -67,12 +71,14 @@ describe("reviewSteps", () => {
         skillId: "alpha",
         version: "alpha-w",
         fromSkill: false,
+        through: null,
       },
       next: {
         kind: "review",
         skillId: "gamma",
         version: "gamma-w",
         fromSkill: false,
+        through: null,
       },
     });
   });
@@ -95,7 +101,11 @@ describe("reviewSteps", () => {
     const waitingRows = needsApproval([alpha, beta]);
 
     expect(
-      reviewSteps(reviewPositionOf(beta, beta.waiting[0].at), waitingRows),
+      reviewSteps(
+        reviewPositionOf(beta, beta.waiting[0].at),
+        waitingRows,
+        null,
+      ),
     ).toEqual({
       position: 2,
       count: 2,
@@ -104,6 +114,7 @@ describe("reviewSteps", () => {
         skillId: "alpha",
         version: "alpha-newer",
         fromSkill: false,
+        through: null,
       },
       next: null,
     });
@@ -126,20 +137,29 @@ describe("reviewSteps", () => {
     ]);
     const waitingRows = needsApproval([a, b, c]);
 
-    expect(reviewSteps({ skill: a, oldestAt: 100 }, waitingRows)).toEqual({
-      position: 2,
-      count: 3,
-      previous: {
-        kind: "review",
-        skillId: "b",
-        version: "b-w1",
-        fromSkill: false,
+    expect(reviewSteps({ skill: a, oldestAt: 100 }, waitingRows, null)).toEqual(
+      {
+        position: 2,
+        count: 3,
+        previous: {
+          kind: "review",
+          skillId: "b",
+          version: "b-w1",
+          fromSkill: false,
+          through: null,
+        },
+        next: {
+          kind: "review",
+          skillId: "c",
+          version: "c-w1",
+          fromSkill: false,
+          through: null,
+        },
       },
-      next: { kind: "review", skillId: "c", version: "c-w1", fromSkill: false },
-    });
+    );
 
     expect(
-      reviewSteps({ skill: a, oldestAt: 100 }, needsApproval([a])),
+      reviewSteps({ skill: a, oldestAt: 100 }, needsApproval([a]), null),
     ).toBeNull();
   });
 });

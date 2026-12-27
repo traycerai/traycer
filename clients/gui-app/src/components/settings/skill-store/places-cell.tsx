@@ -93,7 +93,8 @@ export function PlaceName({
   return (
     <span className="flex min-w-0 items-center gap-1">
       {place.mark === null ? null : <SkillValueMark mark={place.mark} />}
-      <span className="min-w-0 truncate">{place.label}</span>
+      {/* A row has room for two lines, which the longest of the app's own names takes. */}
+      <span className="line-clamp-2 min-w-0">{place.label}</span>
     </span>
   );
 }

@@ -17,9 +17,11 @@ import {
 import { registerSettingsEscapeConsumer } from "@/components/settings/settings-escape-consumers";
 import { TruncatedTextWithTooltip } from "@/components/settings/truncated-text-with-tooltip";
 import { Checkbox } from "@/components/ui/checkbox";
+import { keepNoticesAbove } from "@/components/ui/notice-clearance";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
 import { headerCheckboxState } from "./header-checkbox-state";
+import { TICKABLE_TABLE, focusBoxOver } from "./use-focus-from-bar";
 
 /**
  * A table of the Skills page. Its heads and rows share `columns.grid`, which
@@ -106,13 +108,14 @@ export function TickableTable(props: {
   const ticked = tickAll !== null && tickAll.ticked > 0;
   const clear = () => {
     tickAll?.onPress();
-    focusBoxOver(table.current);
+    focusBoxOver(table.current, { preventScroll: false });
   };
   return (
     // Its key is the table's own only while the keyboard is in it.
     // eslint-disable-next-line jsx-a11y/no-static-element-interactions
     <div
       ref={table}
+      data-slot={TICKABLE_TABLE}
       // What the keyboard comes to stops above the bar, which can take two lines.
       className={cn(ticked && "[&_button]:scroll-mb-28")}
       onKeyDown={(press) => {
@@ -162,6 +165,10 @@ function TickedBar(props: {
       }),
     [table],
   );
+  useLayoutEffect(
+    () => (bar.current === null ? undefined : keepNoticesAbove(bar.current)),
+    [],
+  );
   // It goes with the last tick, and the button that has the keyboard with it.
   // Nothing has it just after a menu of the bar closed.
   useLayoutEffect(() => {
@@ -173,7 +180,7 @@ function TickedBar(props: {
         activeElement === document.body ||
         node?.contains(activeElement) === true
       )
-        focusBoxOver(over);
+        focusBoxOver(over, { preventScroll: true });
     };
   }, [table]);
   return (
@@ -189,13 +196,6 @@ function TickedBar(props: {
       </span>
     </SelectionBar>
   );
-}
-
-/** The box over the table's rows is the first in it. */
-function focusBoxOver(table: HTMLElement | null): void {
-  table
-    ?.querySelector<HTMLElement>("[role=checkbox]")
-    ?.focus({ preventScroll: true });
 }
 
 function TickAllBox(props: TickAll): ReactNode {

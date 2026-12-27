@@ -40,8 +40,6 @@ import {
 } from "@/hooks/skill-store/use-skill-store-writes";
 import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
-import { reportedSaveFailure } from "@/lib/environment/settings-save-follow";
-import { readErrorMessage } from "@/lib/read-error-message";
 import {
   newSkillAppliesTo,
   reachesBot,
@@ -92,6 +90,7 @@ import {
   notASkillLine,
   skillModeOptions,
 } from "./skill-dialog-words";
+import { refusalWords } from "./refusal-words";
 import { SkillFilePreview } from "./skill-files-tab";
 import { followedRepository, followedRepositoryName } from "./skill-repository";
 
@@ -451,14 +450,6 @@ function useAddWrites(props: {
   };
 }
 
-/** What failed and why, as the dialog shows it; null where nobody is left to tell. */
-function refusalWords(error: Error, said: string): string | null {
-  const reported = reportedSaveFailure(error, said);
-  if (reported === null) return null;
-  const cause = readErrorMessage(reported);
-  return cause === null || cause === said ? said : `${said} ${cause}`;
-}
-
 /** The repository a link names, looked up when asked. */
 function useRepositorySearch(props: {
   readonly environmentId: string;
@@ -556,7 +547,7 @@ function DropArea(props: {
     <div>
       <div
         className={cn(
-          "flex flex-col items-center gap-3 rounded-lg border border-dashed px-4 py-7 text-center text-muted-foreground transition-colors",
+          "flex flex-col items-center gap-3 rounded-lg border border-dashed px-4 py-7 text-center transition-colors",
           dragging && "border-primary bg-primary/10",
           !dragging &&
             (props.notASkill === null ? "border-border" : "border-destructive"),
@@ -580,8 +571,10 @@ function DropArea(props: {
           if (given.length > 0) props.onRead(readGiven(given));
         }}
       >
-        <Upload aria-hidden className="size-5" />
-        <p>Drop a skill folder, a .zip or a SKILL.md</p>
+        <Upload aria-hidden className="size-5 text-muted-foreground" />
+        <p className="text-muted-foreground">
+          Drop a skill folder, a .zip or a SKILL.md
+        </p>
         {props.notASkill === null ? null : (
           <p role="alert" className="text-ui-xs text-destructive">
             {notASkillLine(props.notASkill)}
@@ -691,7 +684,6 @@ function RepositoryInputSection(props: {
         />
         <Button
           type="submit"
-          size="sm"
           disabled={props.value.trim().length === 0 || scanning}
         >
           {scanning ? <FilledButtonSpinner /> : null}

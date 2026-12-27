@@ -152,7 +152,7 @@ export function AddSkillFooter(props: {
       <DialogFooter>
         <Button
           type="button"
-          variant="outline"
+          variant="ghost"
           size="default-touch"
           disabled={pending}
           onClick={props.onCancel}

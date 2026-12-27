@@ -14,6 +14,8 @@ export function TableSortHead<Column extends string>(props: {
   readonly runsDown: boolean;
   readonly sort: TableSort<Column>;
   readonly onSort: (column: Column) => void;
+  /** Where in its column it stands, as the values under it. */
+  readonly align: "start" | "end";
   readonly className: string;
 }): ReactNode {
   const { column, sort, words } = props;
@@ -29,7 +31,11 @@ export function TableSortHead<Column extends string>(props: {
     <div
       role="columnheader"
       aria-sort={sorted ? direction : "none"}
-      className={cn("flex min-w-0 items-center", props.className)}
+      className={cn(
+        "flex min-w-0 items-center",
+        props.align === "end" && "justify-end",
+        props.className,
+      )}
     >
       <TooltipWrapper
         label={words[reversed ? 1 : 0]}
@@ -43,7 +49,12 @@ export function TableSortHead<Column extends string>(props: {
           type="button"
           variant="muted"
           size="xs"
-          className="-ms-2"
+          // Its box hangs over the edge, border included, so the name stands on it.
+          className={
+            props.align === "end"
+              ? "-me-[calc(--spacing(2)+1px)]"
+              : "-ms-[calc(--spacing(2)+1px)]"
+          }
           onClick={() => props.onSort(column)}
         >
           {props.label}

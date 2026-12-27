@@ -84,8 +84,8 @@ export function AppliesToPopover({
     | "header"
     | {
         readonly labelledBy: string;
-        /** A `field` of a form, or a `word` of running text. */
-        readonly look: "field" | "word";
+        /** A `field` of a form, a `word` of running text, or a button of its own (`outline`). */
+        readonly look: "field" | "word" | "outline";
       };
   readonly trigger: RefObject<HTMLButtonElement | null> | null;
   readonly open: boolean;
@@ -109,8 +109,14 @@ export function AppliesToPopover({
       {places[0].kind === "bot" ? (
         <PlaceMark environment={props.environment} place={places[0]} />
       ) : null}
-      {/* The button's own baseline, also after a mark. */}
-      <span id={wordsId} className="min-w-0 self-baseline truncate">
+      <span
+        id={wordsId}
+        className={cn(
+          "min-w-0 truncate",
+          // The button's own baseline, also after a mark.
+          place !== "header" && "self-baseline",
+        )}
+      >
         {words.text}
       </span>
     </>
@@ -195,7 +201,7 @@ export function AppliesToPopover({
 /** "Who gets it" of skills not here yet: in Add skill, and in Sources for those a repository adds later. */
 export function NewSkillAppliesTo(props: {
   readonly environment: SkillsPickEnvironment;
-  readonly look: "field" | "word";
+  readonly look: "field" | "word" | "outline";
   /** The id of its name. */
   readonly labelledBy: string;
   readonly appliesTo: AppliesTo;
