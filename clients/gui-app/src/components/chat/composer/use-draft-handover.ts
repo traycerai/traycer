@@ -73,7 +73,9 @@ export function useDraftHandover(
   );
 
   const attempt = useCallback(
-    (message: ChatComposerSubmitInput): boolean | Promise<boolean> => {
+    (
+      message: ChatComposerSubmitInput,
+    ): boolean | "tab-blocked" | Promise<boolean> => {
       if (!enabled) return submit?.(message) ?? false;
       if (cancel.current !== null) return false;
       clear();
@@ -102,7 +104,8 @@ export function useDraftHandover(
           : {}),
       };
       const result = submit?.(input) ?? false;
-      if (result !== false || outcome.blocked) return result;
+      if (result !== false) return result;
+      if (outcome.blocked) return "tab-blocked";
       if (!outcome.refused) {
         refuse();
         return false;

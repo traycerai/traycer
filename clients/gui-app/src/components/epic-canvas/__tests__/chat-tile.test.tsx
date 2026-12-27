@@ -29241,9 +29241,14 @@ describe("<ChatTile />", () => {
           expect(draft).not.toBe("");
           vi.mocked(startSandboxWake).mockClear();
 
-          fireEvent.keyDown(box(), { key: "Enter", code: "Enter" });
-
-          expect(await screen.findByText(otherTabWaiting)).toBeTruthy();
+          const notice = vi.spyOn(toast, "info");
+          try {
+            fireEvent.keyDown(box(), { key: "Enter", code: "Enter" });
+            expect(await screen.findByText(otherTabWaiting)).toBeTruthy();
+            expect(notice).not.toHaveBeenCalled();
+          } finally {
+            notice.mockRestore();
+          }
           expect(chatDraftPlainText()).toBe(draft);
           expect(boxText()).toContain(draft);
           expect(usePendingSandboxSendStore.getState().sends).toEqual({});

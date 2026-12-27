@@ -684,6 +684,7 @@ export function useChatComposerSubmit(
               settings: input.settings,
             }),
             true);
+      if (accepted === "tab-blocked") return false;
       if (accepted === false) {
         noteRefusedSubmit("not-accepted");
         return false;
