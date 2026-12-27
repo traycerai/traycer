@@ -139,16 +139,18 @@ export function useGitlabChannel(args: {
       );
     });
   };
-  const connected = (): void => settle(writes.addConnected());
+  // A Settings visit can return because a teammate connected. Show that
+  // connection and let the person decide whether to add this bot to it.
+  const visit = () => openConnectors(() => void query.refetch());
   const connect = useGitlabConnect({
     bot,
     hostId: args.hostId,
     enabled: offered && unconnected && askable,
-    connected,
+    connected: (installKey) => settle(writes.addConnected(installKey)),
     refused: setRefusal,
   });
   const press = unconnected
-    ? (connect.press ?? (() => openConnectors(connected)))
+    ? (connect.press ?? visit)
     : () => settle(writes.write({ op: "add" }));
   const view = gitlabView({
     offered,
@@ -180,7 +182,7 @@ export function useGitlabChannel(args: {
           }
         : null,
     dismissRefusal: () => setRefusal(null),
-    openConnectors: () => openConnectors(() => void query.refetch()),
+    openConnectors: visit,
     environment: connect.environment,
     reading,
     retryRead,
