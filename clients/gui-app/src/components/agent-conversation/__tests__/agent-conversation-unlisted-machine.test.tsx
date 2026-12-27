@@ -19,8 +19,6 @@ import {
   tile,
 } from "./agent-conversation-tab-test-support";
 import { useCommGraphComposition } from "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot";
-import { isPersonCommGraphFeed } from "@/lib/comm-graph/comm-graph-feed";
-import { commGraphFeedOfRow } from "@/lib/comm-graph/comm-graph-feed-evidence";
 import { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { HostDirectoryTestProvider } from "@/lib/host/__tests__/host-runtime-test-provider";
 import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
@@ -134,14 +132,9 @@ describe("a signed-in person whose only computer is this one, not enrolled", () 
     });
     await publish();
 
-    const { history, log } = result.current;
+    const { history, snapshot } = result.current;
     expect(history).toBe("complete");
-    const feeds = log.events.map((row) =>
-      commGraphFeedOfRow(log.evidence, row),
-    );
-    expect(
-      feeds.map((name) => name !== null && isPersonCommGraphFeed(name)),
-    ).toEqual([true]);
+    expect(snapshot.events).toHaveLength(1);
     unmount();
   });
 });

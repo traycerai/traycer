@@ -25,9 +25,6 @@ const TEAM_FEED = "team:";
  * Each feed numbers its messages for itself. A version, a cursor and a deletion
  * boundary are good with every computer of the feed they came from, and mean
  * nothing in another.
- *
- * It is what the computers read now. What was read earlier keeps the feed it was
- * read from: a computer can change owners.
  */
 export function commGraphFeedsOf(
   directory: CommGraphDirectory,
@@ -53,16 +50,4 @@ function feedOfListed({ owner }: HostDirectoryEntry): string {
  */
 export function isPersonCommGraphFeed(feed: string): boolean {
   return feed === PERSON_FEED;
-}
-
-/** Whether `feed` is a team's that `directory`, once known, has a computer of. */
-export function isListedTeamCommGraphFeed(
-  feed: string,
-  directory: CommGraphDirectory,
-): boolean {
-  return (
-    !isPersonCommGraphFeed(feed) &&
-    (directory === null ||
-      directory.some((entry) => feedOfListed(entry) === feed))
-  );
 }

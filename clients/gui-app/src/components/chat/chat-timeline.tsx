@@ -242,10 +242,12 @@ export interface ChatTimelineProps {
    * window so hydration modestly prefetches around the reading line. The
    * windowed line turns this into ordinal-range hydration requests; on the
    * legacy line the ranges resolve to no ordinals and the report is inert.
+   * `topIndex` is the first row in view, which the buffered ones can precede.
    */
   readonly onVisibleRowRangeChange?: (
     fromIndex: number,
     toIndex: number,
+    topIndex: number,
   ) => void;
   readonly taskTitle: string;
   readonly backgroundToolBlockIds: ReadonlySet<string>;
@@ -666,7 +668,11 @@ export const ChatTimeline = memo(function ChatTimeline({
   // mount, not only the ones already on screen.
   const handleViewableItemsChanged = useCallback(
     (info: OnViewableItemsChangedInfo<TranscriptListRow>): void => {
-      onVisibleRowRangeChange?.(info.startBuffered, info.endBuffered + 1);
+      onVisibleRowRangeChange?.(
+        info.startBuffered,
+        info.endBuffered + 1,
+        info.start,
+      );
     },
     [onVisibleRowRangeChange],
   );

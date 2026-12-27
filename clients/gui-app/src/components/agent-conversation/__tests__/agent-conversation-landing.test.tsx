@@ -112,8 +112,7 @@ vi.mock(
     };
     const { personComputer, relaysThrough } =
       await import("@/lib/comm-graph/__tests__/listed-computers");
-    const { EMPTY_COMM_GRAPH_LOG } =
-      await import("@/lib/comm-graph/comm-graph-feed-evidence");
+    const NOTHING_HELD: ReadonlyArray<never> = [];
     const relays = {
       relays: relaysThrough([personComputer("host-a")]),
       awaitsList: false,
@@ -122,21 +121,15 @@ vi.mock(
     return {
       UNDELIVERABLE_STATUSES: new Set<string>(),
       useCommGraphRelays: () => relays,
-      useHeldCommGraphLog: () => EMPTY_COMM_GRAPH_LOG,
+      useHeldCommGraphEvents: () => NOTHING_HELD,
       useCommGraphComposition: () => {
         graph.fed = true;
         const rows = useSyncExternalStore(subscribe, () => graph.events);
-        const log = useMemo(
-          () => ({
-            events: rows.map(normalize),
-            evidence: {
-              ...EMPTY_COMM_GRAPH_LOG.evidence,
-              runs: [{ feed: "person", after: null }],
-            },
-          }),
-          [rows],
-        );
-        return { history: graph.pending ? "loading" : "complete", log };
+        const events = useMemo(() => rows.map(normalize), [rows]);
+        return {
+          history: graph.pending ? "loading" : "complete",
+          snapshot: { events },
+        };
       },
     };
   },

@@ -108,17 +108,19 @@ describe("a conversation that goes back to its pages", () => {
       return { replacement, handle, view };
     }
 
-    it("shows none of the old sides' messages until the new sides' page is in", async () => {
+    it("keeps the old sides' messages until the new sides' page is in, and then draws that alone", async () => {
       const { replacement } = await replacementOut();
-      expect(screen.queryByText("Page row")).toBeNull();
-      expectNotice("Loading this task's messages…");
+      expect(screen.getByText("Page row")).toBeTruthy();
+      expectNotice("");
 
       await act(async () => {
-        replacement.resolve(pageAt([sent(101, "Page row")], 101));
+        replacement.resolve(pageAt([sent(102, "New sides' row")], 102));
         await replacement.promise;
       });
+      await settleLegendList();
 
-      expect(screen.getByText("Page row")).toBeTruthy();
+      expect(screen.getByText("New sides' row")).toBeTruthy();
+      expect(screen.queryByText("Page row")).toBeNull();
       expectNotice("");
     });
 

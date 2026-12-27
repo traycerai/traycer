@@ -228,6 +228,7 @@ import {
 } from "@/lib/keybindings/chord";
 import { isMac } from "@/lib/keybindings/platform";
 import { ScrollToTopRequestEvent } from "@/lib/dom/scroll-to-top-request";
+import { accountUserId, useAuthStore } from "@/stores/auth/auth-store";
 import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 import { ActivityGroupOpenStoreProvider } from "@/stores/chats/activity-group-open-store";
 import { A2AOpenStoreProvider } from "@/stores/chats/a2a-open-store";
@@ -6426,10 +6427,13 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         );
     };
     persistCurrentScrollRef.current = persistCurrentScroll;
+    const account = accountUserId(useAuthStore.getState());
     return (): void => {
       if (persistCurrentScrollRef.current === persistCurrentScroll) {
         persistCurrentScrollRef.current = () => undefined;
       }
+      // It would be saved as the place of the account signed in since.
+      if (accountUserId(useAuthStore.getState()) !== account) return;
       persistCurrentScroll();
     };
   }, [
@@ -10028,7 +10032,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   }, [fill]);
 
   const onChatTimelineVisibleRowsChange = useCallback(
-    (fromIndex: number, toIndex: number): void => {
+    (fromIndex: number, toIndex: number, topIndex: number): void => {
       const picture = heldScreenRef.current;
       if (picture) {
         const key = picture.rows[fromIndex]?.key;
@@ -10072,7 +10076,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         extended: !sameOrdinalRange(baseRange, effectiveRange),
       };
       onVisibleOrdinalRangeChange(effectiveRange);
-      const top = currentRows.at(fromIndex);
+      const top = currentRows.at(topIndex);
       onTopMessageChangeRef.current?.(
         top?.kind === "hydrated" ? top.model.id : null,
       );

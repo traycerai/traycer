@@ -34,7 +34,6 @@ import {
   failRead,
   deliver,
 } from "./agent-conversation-tab-test-support";
-import type { HostCommunicationGraphCloudFeedEvent } from "@traycer/protocol/host/epic/communication-graph";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { CommGraphCloudSubscriptionRequest } from "@/lib/comm-graph/comm-graph-cloud-subscription";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
@@ -111,7 +110,7 @@ describe("a conversation read through changing computers", () => {
 
     expectNotice("");
     expect(screen.getByText("Whole feed row")).toBeTruthy();
-    expect(screen.queryByText("Drawn row")).toBeNull();
+    expect(screen.getByText("Drawn row")).toBeTruthy();
   });
 
   it("asks no other host and opens no feed once the cloud forbids the read", async () => {
@@ -149,66 +148,6 @@ describe("a conversation read through changing computers", () => {
     await openedFeed(0);
 
     expect(pairReadFixture.askedHosts).toEqual(["host-a"]);
-  });
-
-  /**
-   * The tab's pages drew row `id` and `others`, and an older read handed them
-   * over.
-   */
-  async function handedOver(
-    id: number,
-    others: ReadonlyArray<HostCommunicationGraphCloudFeedEvent>,
-  ): Promise<{
-    readonly whole: CommGraphCloudSubscriptionRequest;
-    readonly handle: OpenEpicStoreHandle;
-    readonly view: RenderResult;
-  }> {
-    pairReadFixture.pages = [
-      {
-        ...pageAt([sent(id, "Handed row"), ...others], id),
-        next: pairPosition(2),
-      },
-      REFUSED_PAIRS,
-    ];
-    const { handle, view } = setup(true, true);
-    // The list reports its start in view once it has settled.
-    await reads(1);
-    await reads(2);
-    const whole = await wholeFeed(1);
-    await publish();
-    expect(screen.getByText("Handed row")).toBeTruthy();
-    return { whole, handle, view };
-  }
-
-  it("drops a handed-over row below a deletion boundary before any catch-up", async () => {
-    const { whole } = await handedOver(6, [sent(12, "Later row")]);
-
-    act(() => whole.handlers.onSnapshot([], 9, 7));
-    await publish();
-
-    expect(screen.queryByText("Handed row")).toBeNull();
-    expect(screen.getByText("Later row")).toBeTruthy();
-  });
-
-  it("drops a handed-over row the feed has come past without, for good", async () => {
-    const { whole } = await handedOver(8, []);
-
-    await catchUp(whole, 9);
-    expect(screen.queryByText("Handed row")).toBeNull();
-    act(() => whole.handlers.onStatus("reconnecting"));
-    await publish();
-
-    expect(screen.queryByText("Handed row")).toBeNull();
-  });
-
-  it("keeps a handed-over row until the feed has come past it", async () => {
-    const { whole } = await handedOver(12, []);
-
-    await catchUp(whole, 9);
-    expect(screen.getByText("Handed row")).toBeTruthy();
-    await catchUp(whole, 12);
-
-    expect(screen.queryByText("Handed row")).toBeNull();
   });
 
   /** A pair tab with its feed open and an older page still out. */
@@ -413,7 +352,7 @@ describe("a conversation read through changing computers", () => {
       expect(pairReadFixture.askedHosts).toEqual(["host-a", "host-a"]);
     });
 
-    it("ends A's turn when A belongs to a team once it restarts, and reads the team's newest page then", async () => {
+    it("ends A's turn when A belongs to a team once it restarts, and starts again in the team's feed then", async () => {
       const { handle, view } = await readThroughA([onlyPage("Row from A")]);
       pairReadFixture.pages = [pageAt([sent(80, "Team row")], 80)];
 
@@ -422,6 +361,7 @@ describe("a conversation read through changing computers", () => {
       await settleLegendList();
       expect(openerCalls.closes[0]).toHaveBeenCalledOnce();
       expectUnavailable();
+      expect(screen.getByText("Row from A")).toBeTruthy();
 
       feedConfiguration.offlineHostIds = ["host-b"];
       view.rerender(tile(handle));
@@ -430,7 +370,7 @@ describe("a conversation read through changing computers", () => {
       expect(pairReadFixture.askedHosts).toEqual(["host-a", "host-a"]);
       expect(pairReadFixture.requests[1]?.before).toBeNull();
       expect(screen.getByText("Team row")).toBeTruthy();
-      expect(screen.getByText("Row from A")).toBeTruthy();
+      expect(screen.queryByText("Row from A")).toBeNull();
     });
 
     it("ends A's turn once the list of computers is withdrawn, and goes on from there once it is back", async () => {
@@ -477,57 +417,6 @@ describe("a conversation read through changing computers", () => {
       await reads(3);
 
       expect(screen.getByText("Row once back")).toBeTruthy();
-    });
-  });
-
-  describe("a team's computer replaced by one of the person's own", () => {
-    /** A, the team's, has answered `queued`, and then only B is listed. */
-    async function replaceA(queued: ReadonlyArray<PairReadQueued>) {
-      feedConfiguration.teamHostIds = ["host-a"];
-      pairReadFixture.pages = [...queued, pageAt([sent(80, "Row from B")], 80)];
-      const { handle, view } = setup(true, true);
-      await reads(1);
-      await openedFeed(0);
-      await reads(queued.length);
-      relist(handle, view, ["host-b"]);
-      await reads(queued.length + 1);
-      return openedFeed(1);
-    }
-
-    it("reads B's newest page and follows B from there, with nothing of A's place", async () => {
-      const feed = await replaceA([onlyPage("Row from A")]);
-
-      expect(pairReadFixture.requests[1]?.before).toBeNull();
-      expect(feed.hostId).toBe("host-b");
-      expect(feed.readSinceCursor()).toEqual(pairCursor(80));
-      act(() => feed.handlers.onEvent(sent(90, "Later row from B")));
-      await settleLegendList();
-      for (const row of ["Row from A", "Row from B", "Later row from B"]) {
-        expect(screen.getByText(row)).toBeTruthy();
-      }
-    });
-
-    it("stops the older page A still had out, and draws nothing of it", async () => {
-      const older = deferred<PairReadPageFixture>();
-      await replaceA([
-        { ...onlyPage("Row from A"), next: pairPosition(100) },
-        older.promise,
-      ]);
-
-      expect(pairReadFixture.signals[1]?.aborted).toBe(true);
-      await act(async () => {
-        older.resolve(pageAt([sent(70, "Late row from A")], 101));
-        await older.promise;
-      });
-      await settleLegendList();
-
-      expect(screen.getByText("Row from B")).toBeTruthy();
-      expect(screen.queryByText("Late row from A")).toBeNull();
-      expect(pairReadFixture.askedHosts).toEqual([
-        "host-a",
-        "host-a",
-        "host-b",
-      ]);
     });
   });
 
@@ -607,49 +496,23 @@ describe("a conversation read through changing computers", () => {
   });
 
   it("has no relay while hidden with nothing out", async () => {
-    pairReadFixture.pages = [onlyPage("Page row"), onlyPage("Page row")];
+    pairReadFixture.pages = [onlyPage("Page row")];
     const handle = openTask(true);
     const view = render(tabTile(handle, true));
     await reads(1);
+    await openedFeed(0);
     view.rerender(tabTile(handle, false));
 
     configureFeed(["host-b"], ["host-b"], "host-a", false);
-    // Another feed, so its turn shows as a read.
-    feedConfiguration.teamHostIds = ["host-b"];
     view.rerender(tabTile(handle, false));
     await settleLegendList();
-    expect(pairReadFixture.askedHosts).toEqual(["host-a"]);
+    expect(openerCalls.calls).toHaveLength(1);
 
     view.rerender(tabTile(handle, true));
-    await reads(2);
-    expect(pairReadFixture.askedHosts).toEqual(["host-a", "host-b"]);
-  });
-
-  it("drops a handed-over row once a newer version has come without it", async () => {
-    const { whole } = await handedOver(8, []);
-
-    act(() => whole.handlers.onSnapshot([sent(9, "Newer row")], 9, null));
-    await publish();
-
-    expect(screen.queryByText("Handed row")).toBeNull();
-    expect(screen.getByText("Newer row")).toBeTruthy();
-  });
-
-  it("keeps a handed-over row while its own version is still coming", async () => {
-    const { whole } = await handedOver(9, []);
-
-    act(() =>
-      whole.handlers.onEvent({
-        ...sent(11, "Same version row"),
-        ingestVersion: 9,
-      }),
-    );
-    await publish();
-    expect(screen.getByText("Handed row")).toBeTruthy();
-    act(() => whole.handlers.onEvent(sent(12, "Next version row")));
-    await publish();
-
-    expect(screen.queryByText("Handed row")).toBeNull();
+    const feed = await openedFeed(1);
+    expect(feed.hostId).toBe("host-b");
+    expect(feed.readSinceCursor()).toEqual(pairCursor(101));
+    expect(pairReadFixture.askedHosts).toEqual(["host-a"]);
   });
 
   describe("a turn that is over, before the tab is drawn again", () => {
@@ -783,134 +646,6 @@ describe("a conversation read through changing computers", () => {
       expectNothingOfThem();
       expect(second.readSinceCursor()).toEqual(pairCursor(101));
     });
-
-    it("applies nothing A's feed still says to the feed of B, a team's", async () => {
-      twoComputers();
-      feedConfiguration.teamHostIds = ["host-b"];
-      pairReadFixture.pages = [
-        pageAt([sent(101, "Page row")], 101),
-        pageAt([sent(102, "Team row")], 102),
-      ];
-      setup(true, true);
-      await reads(1);
-
-      lastWords(await openedFeed(0));
-      await reads(2);
-      const second = await openedFeed(1);
-      await publish();
-
-      expectNothingOfThem();
-      expect(screen.getByText("Team row")).toBeTruthy();
-      expect(second.readSinceCursor()).toEqual(pairCursor(102));
-    });
-  });
-
-  describe("a refusal by a computer that is not the person's own", () => {
-    /** The computers are now `hostIds`, A the person's and the rest a team's. */
-    function list(
-      handle: OpenEpicStoreHandle,
-      view: RenderResult,
-      hostIds: ReadonlyArray<string>,
-    ): void {
-      configureFeed(hostIds, hostIds, "host-a", false);
-      feedConfiguration.teamHostIds = ["host-b", "host-c"];
-      view.rerender(tile(handle));
-    }
-
-    /** The pair's first page in from A, the person's, its feed open. */
-    async function readFromA(queued: ReadonlyArray<PairReadQueued>) {
-      twoComputers();
-      feedConfiguration.teamHostIds = ["host-b", "host-c"];
-      pairReadFixture.pages = [pageAt([sent(101, "Page row")], 101), ...queued];
-      const rendered = setup(true, true);
-      await reads(1);
-      await openedFeed(0);
-      return rendered;
-    }
-
-    it("on a page read, passes over the team's computer and goes on from the person's own place", async () => {
-      const fromC = deferred<PairReadPageFixture>();
-      const { handle, view } = await readFromA(["denied", fromC.promise]);
-
-      list(handle, view, ["host-b", "host-c"]);
-      await reads(3);
-      expect(screen.getByText("Page row")).toBeTruthy();
-      expectNotice("");
-      list(handle, view, ["host-a", "host-b", "host-c"]);
-      await failRead(fromC);
-      const back = await openedFeed(1);
-
-      expect(back.hostId).toBe("host-a");
-      expect(back.readSinceCursor()).toEqual(pairCursor(101));
-      expect(pairReadFixture.askedHosts).toEqual([
-        "host-a",
-        "host-b",
-        "host-c",
-      ]);
-      expect(screen.getByText("Page row")).toBeTruthy();
-    });
-
-    it("on a live feed, takes the team's messages away, asks the team's other computer for its newest page, and goes on from the person's own place", async () => {
-      const fromC = deferred<PairReadPageFixture>();
-      const { handle, view } = await readFromA([
-        pageAt([sent(102, "Team row")], 102),
-        fromC.promise,
-      ]);
-
-      list(handle, view, ["host-b", "host-c"]);
-      await reads(2);
-      const refusing = await openedFeed(1);
-      expect(refusing.hostId).toBe("host-b");
-      expect(screen.getByText("Team row")).toBeTruthy();
-      act(() => refusing.handlers.onStatus("denied"));
-      await reads(3);
-      await publish();
-      expect(screen.getByText("Page row")).toBeTruthy();
-      expect(screen.queryByText("Team row")).toBeNull();
-      expect(pairReadFixture.requests[2]?.before).toBeNull();
-      expectNotice("");
-      list(handle, view, ["host-a", "host-b", "host-c"]);
-      await failRead(fromC);
-      const back = await openedFeed(2);
-
-      expect(back.hostId).toBe("host-a");
-      expect(back.readSinceCursor()).toEqual(pairCursor(101));
-      expect(pairReadFixture.askedHosts).toEqual([
-        "host-a",
-        "host-b",
-        "host-c",
-      ]);
-    });
-
-    it("on a page read, with no other computer left, goes to the whole feed with its rows", async () => {
-      const { handle, view } = await readFromA(["denied"]);
-
-      list(handle, view, ["host-b"]);
-      await reads(2);
-      const whole = await wholeFeed(1);
-      await publish();
-
-      expect(whole.hostId).toBe("host-b");
-      expect(screen.getByText("Page row")).toBeTruthy();
-      expectNotice("Loading this task's messages…");
-    });
-
-    it("on a live feed, with no other computer left, goes to the whole feed without the team's rows", async () => {
-      const { handle, view } = await readFromA([
-        pageAt([sent(102, "Team row")], 102),
-      ]);
-
-      list(handle, view, ["host-b"]);
-      await reads(2);
-      const refusing = await openedFeed(1);
-      act(() => refusing.handlers.onStatus("denied"));
-      await wholeFeed(2);
-      await publish();
-
-      expect(screen.getByText("Page row")).toBeTruthy();
-      expect(screen.queryByText("Team row")).toBeNull();
-      expectNotice("Loading this task's messages…");
-    });
   });
 
   describe("an older page on its way when its computer fails", () => {
@@ -987,58 +722,6 @@ describe("a conversation read through changing computers", () => {
 
       expect(pairReadFixture.requests).toHaveLength(3);
       expect(pairReadFixture.requests[2]).toEqual(pairReadFixture.requests[1]);
-    });
-  });
-
-  describe("a handed-over row and the feeds that relayed the shared one", () => {
-    /** The shared feed leaves computer A for B, which catches up to `head`. */
-    async function relayedByB(
-      whole: CommGraphCloudSubscriptionRequest,
-      head: number,
-    ): Promise<CommGraphCloudSubscriptionRequest> {
-      act(() => whole.handlers.onStatus("unreachable"));
-      const next = await wholeFeed(2);
-      expect(next.hostId).toBe("host-b");
-      await catchUp(next, head);
-      return next;
-    }
-
-    it("stays when a team's computer relayed past its version and then goes", async () => {
-      twoComputers();
-      feedConfiguration.teamHostIds = ["host-b"];
-      const { whole, handle, view } = await handedOver(30, []);
-      await relayedByB(whole, 500);
-
-      configureFeed(["host-a"], ["host-a", "host-b"], "host-a", false);
-      feedConfiguration.teamHostIds = ["host-b"];
-      feedConfiguration.offlineHostIds = ["host-b"];
-      view.rerender(tile(handle));
-      await publish();
-
-      expect(screen.getByText("Handed row")).toBeTruthy();
-    });
-
-    it("does not come back, once gone, when a team's computer relays afterwards", async () => {
-      twoComputers();
-      feedConfiguration.teamHostIds = ["host-b"];
-      const { whole } = await handedOver(8, []);
-      await catchUp(whole, 9);
-      expect(screen.queryByText("Handed row")).toBeNull();
-
-      await relayedByB(whole, 500);
-
-      expect(screen.queryByText("Handed row")).toBeNull();
-    });
-
-    it("goes once the shared feed has brought it and then deleted it", async () => {
-      const { whole } = await handedOver(8, []);
-      act(() => whole.handlers.onSnapshot([sent(8, "Handed row")], 8, null));
-      await publish();
-
-      act(() => whole.handlers.onSnapshot([], 20, 9));
-      await publish();
-
-      expect(screen.queryByText("Handed row")).toBeNull();
     });
   });
 });

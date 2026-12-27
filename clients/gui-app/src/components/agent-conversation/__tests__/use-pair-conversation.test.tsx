@@ -20,11 +20,12 @@ import type {
   CommGraphCloudSubscriptionRequest,
 } from "@/lib/comm-graph/comm-graph-cloud-subscription";
 import { normalizeCloudEvent } from "@/lib/comm-graph/comm-graph-cloud-subscription";
-import type { CommGraphHostStatus } from "@/lib/comm-graph/comm-graph-events";
+import type {
+  CommGraphEvent,
+  CommGraphHostStatus,
+} from "@/lib/comm-graph/comm-graph-events";
 import {
   conversationSource,
-  heldMessages,
-  NOTHING_HELD,
   openedConversation,
   type ConversationAction,
   type ConversationSource,
@@ -54,6 +55,8 @@ const SIDES: AgentConversationSides = {
   b: new Set(["bot-b", "thread-b"]),
 };
 const INITIAL_CURSOR = pairCursor(9);
+/** The feed of the person's own computers. */
+const PERSON = "person";
 
 type PairRequest = RequestOfMethod<HostRpcRegistry, typeof METHOD>;
 type PairResponse = ResponseOfMethod<HostRpcRegistry, typeof METHOD>;
@@ -205,7 +208,7 @@ function report(tail: RecordedOpener, status: "live" | "reconnecting"): void {
 }
 
 /** One host's turn. The same object for as long as the turn lasts. */
-interface Turn extends Omit<ConversationTurn, "feed"> {
+interface Turn extends ConversationTurn {
   readonly report: Mock<(status: CommGraphHostStatus) => void>;
   /** What the relay does in the call that gives the turn up. */
   readonly end: () => void;
@@ -215,6 +218,7 @@ function turn(hostId: string): Turn {
   const over = new AbortController();
   return {
     hostId,
+    feed: PERSON,
     ended: over.signal,
     isCurrent: () => !over.signal.aborted,
     report: vi.fn<(status: CommGraphHostStatus) => void>(),
@@ -224,38 +228,30 @@ function turn(hostId: string): Turn {
   };
 }
 
-/** The feed of the person's own computers. */
-const PERSON = "person";
-/** The feed of one team's computers. */
-const TEAM = "team:launch";
-
 interface Relayed {
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly turn: Turn | null;
-  /** The feed the turn's host reads. */
-  readonly feed: string;
   readonly opener: CommGraphCloudSubscriptionOpener;
   readonly visible: boolean;
   readonly sides: AgentConversationSides;
 }
 
 /** What the tab has to draw: the pair read's own, or what is left of it. */
-interface Shown extends PairConversation {
+interface Shown extends Omit<PairConversation, "drawn" | "opened"> {
   readonly status: "loading" | "ready" | "feed" | "denied";
+  readonly events: ReadonlyArray<CommGraphEvent>;
 }
 
 interface ShownRef {
   current: Shown;
 }
 
-const SIDES_KEY = "sides";
 const NOTHING_SHOWN: Shown = {
   status: "loading",
   events: [],
   replaying: false,
   complete: false,
   before: null,
-  unread: null,
   loadingOlder: false,
   loadOlder: null,
 };
@@ -267,33 +263,31 @@ function PairBody(props: {
   readonly shownRef: ShownRef;
 }): null {
   const { current, read, dispatch, shownRef } = props;
+  const { readId } = read;
   const readers = useMemo(
     (): PairReaders => ({
       onStep: (step) => {
-        dispatch({ type: "read", key: SIDES_KEY, step });
+        dispatch({ type: "read", readId, step });
       },
       onUnserved: () => {
-        dispatch({ type: "leave", key: SIDES_KEY });
+        dispatch({ type: "leave" });
       },
       onDenied: (feed) => {
         dispatch({ type: "denied", feed });
       },
     }),
-    [dispatch],
+    [dispatch, readId],
   );
-  const { client, turn: held, feed: heldFeed, ...rest } = current;
-  // Each the same object while nothing in it is another, as the tile keeps it.
-  const fed = useMemo(
-    () => (held === null ? null : { ...held, feed: heldFeed }),
-    [held, heldFeed],
-  );
+  const { client, turn: held, opener, visible } = current;
+  // The same object while nothing in it is another, as the tile keeps it.
   const relay = useMemo(
-    () => (fed === null ? null : { turn: fed, client }),
-    [client, fed],
+    () => (held === null ? null : { turn: held, client }),
+    [client, held],
   );
-  const pair = usePairConversation({
+  const { drawn, opened, ...pair } = usePairConversation({
     epicId: EPIC_ID,
-    ...rest,
+    opener,
+    visible,
     relay,
     read,
     readers,
@@ -301,7 +295,8 @@ function PairBody(props: {
   useLayoutEffect(() => {
     shownRef.current = {
       ...pair,
-      status: read.feeds.size === 0 ? "loading" : "ready",
+      events: drawn.events,
+      status: opened ? "ready" : "loading",
     };
   });
   return null;
@@ -316,7 +311,7 @@ function LeftPair(props: {
     shownRef.current = {
       ...NOTHING_SHOWN,
       status: source.kind,
-      events: heldMessages(source.read),
+      events: source.kind === "feed" ? (source.held?.events ?? []) : [],
     };
   });
   return null;
@@ -329,7 +324,15 @@ function Tab(props: {
 }) {
   const { current, shownRef } = props;
   const [source, dispatch] = useReducer(conversationSource, null, () =>
-    openedConversation(current.sides, SIDES_KEY, NOTHING_HELD),
+    openedConversation({
+      readId: 0,
+      sidesKey: "sides",
+      sides: current.sides,
+      feed: PERSON,
+      onScreen: null,
+      reach: "some",
+      refused: new Set(),
+    }),
   );
   return source.kind === "pair" ? (
     <PairBody
@@ -369,7 +372,6 @@ function relayed(
     client,
     opener,
     turn: relay,
-    feed: PERSON,
     visible: true,
     sides: SIDES,
   };
@@ -510,62 +512,6 @@ const NEWEST = page(
   pairPosition(8),
   INITIAL_CURSOR,
 );
-
-const PERSON_PAGE = page(
-  [event(9, "bot-a", "bot-b")],
-  pairPosition(8),
-  INITIAL_CURSOR,
-);
-const TEAM_PAGE = page(
-  [event(20, "bot-b", "bot-a")],
-  pairPosition(19),
-  pairCursor(30),
-);
-
-interface Reading {
-  readonly fake: HeldClient;
-  readonly tail: RecordedOpener;
-  readonly result: { readonly current: Shown };
-  readonly props: Relayed;
-  /** The turn of `hostId`, which reads the feed `next`. */
-  readonly move: (hostId: string, next: string) => Turn;
-}
-
-/** The first newest page in from a computer of `first`, its feed open. */
-async function reading(
-  first: string,
-  answerWith: PairResponse,
-): Promise<Reading> {
-  const fake = createHeldClient();
-  const tail = createOpener();
-  const props = {
-    ...relayed(fake.client, tail.opener, turn("host-a")),
-    feed: first,
-  };
-  const { result, rerender } = renderPair(props);
-  await answered(fake, 1);
-  await answer(fake.answers[0], answerWith);
-  return {
-    fake,
-    tail,
-    result,
-    props,
-    move: (hostId, next) => {
-      const moved = turn(hostId);
-      rerender({ ...props, turn: moved, feed: next });
-      return moved;
-    },
-  };
-}
-
-async function answerNext(
-  { fake }: Reading,
-  count: number,
-  response: PairResponse,
-): Promise<void> {
-  await answered(fake, count);
-  await answer(fake.answers[count - 1], response);
-}
 
 describe("usePairConversation", () => {
   it("shows the first page and becomes ready", async () => {
@@ -875,11 +821,9 @@ describe("usePairConversation", () => {
     const NEXT_TURNS: ReadonlyArray<{
       readonly of: string;
       readonly hostId: string;
-      readonly feed: string;
     }> = [
-      { of: "another host of the feed", hostId: "host-b", feed: PERSON },
-      { of: "a host of another feed", hostId: "host-b", feed: TEAM },
-      { of: "the same host", hostId: "host-a", feed: PERSON },
+      { of: "another host", hostId: "host-b" },
+      { of: "the same host", hostId: "host-a" },
     ];
     const CASES = LATE.flatMap((late) =>
       NEXT_TURNS.map((next) => ({ ...late, ...next })),
@@ -887,7 +831,7 @@ describe("usePairConversation", () => {
 
     it.each(CASES)(
       "drops $name for an older page once the turn of $of has begun",
-      async ({ arrive, hostId, feed: nextFeed }) => {
+      async ({ arrive, hostId }) => {
         const fake = createHeldClient();
         const sent = vi.spyOn(fake.spine, "requestForWithOptions");
         const first = turn("host-a");
@@ -899,20 +843,13 @@ describe("usePairConversation", () => {
         loadOlder(result);
         await answered(fake, 2);
 
-        rerender({ ...props, turn: second, feed: nextFeed });
+        rerender({ ...props, turn: second });
         expect(sent.mock.calls[1]?.[3].signal?.aborted).toBe(true);
-        // Another feed is asked for its newest page before an older one.
-        const again = nextFeed === PERSON ? 2 : 3;
-        if (again === 3) {
-          await answered(fake, 3);
-          expect(fake.requests[2]).toEqual(fake.requests[0]);
-          await answer(fake.answers[2], NEWEST);
-        }
         loadOlder(result);
-        await answered(fake, again + 1);
-        expect(fake.requests[again]).toEqual(fake.requests[1]);
+        await answered(fake, 3);
+        expect(fake.requests[2]).toEqual(fake.requests[1]);
         await answer(
-          fake.answers[again],
+          fake.answers[2],
           page([event(4, "bot-b", "bot-a")], null, null),
         );
         await arrive(fake.answers[1]);
@@ -926,7 +863,7 @@ describe("usePairConversation", () => {
 
     it.each(CASES)(
       "drops $name for a newest page once the turn of $of has begun",
-      async ({ arrive, hostId, feed: nextFeed }) => {
+      async ({ arrive, hostId }) => {
         const fake = createHeldClient();
         const sent = vi.spyOn(fake.spine, "requestForWithOptions");
         const first = turn("host-a");
@@ -935,7 +872,7 @@ describe("usePairConversation", () => {
         const { result, rerender } = renderPair(props);
         await answered(fake, 1);
 
-        rerender({ ...props, turn: second, feed: nextFeed });
+        rerender({ ...props, turn: second });
         expect(sent.mock.calls[0]?.[3].signal?.aborted).toBe(true);
         await answered(fake, 2);
         expect(fake.requests[1]).toEqual(fake.requests[0]);
@@ -1689,251 +1626,31 @@ describe("usePairConversation", () => {
     },
   );
 
-  describe("the turn of another feed's host", () => {
-    const FIRST = page(
-      [event(9, "bot-a", "bot-b")],
-      pairPosition(8),
-      INITIAL_CURSOR,
-    );
-    const SECOND = page([event(7, "bot-b", "bot-a")], pairPosition(6), null);
-
-    interface Moved {
-      readonly fake: HeldClient;
-      readonly tail: RecordedOpener;
-      readonly result: { readonly current: Shown };
-      readonly rerender: (next: Relayed) => void;
-      readonly props: Relayed;
-    }
-
-    /** Host A's first page in, its feed open, and every read held. */
-    async function onHostA(first: PairResponse): Promise<Moved> {
+  it.each([
+    { whose: "the same host's", hostId: "host-a" },
+    { whose: "another host's", hostId: "host-b" },
+  ])(
+    "goes on from its cursor and its older place in $whose next turn, asking for no newest page",
+    async ({ hostId }) => {
       const fake = createHeldClient();
       const tail = createOpener();
       const props = relayed(fake.client, tail.opener, turn("host-a"));
       const { result, rerender } = renderPair(props);
       await answered(fake, 1);
-      await answer(fake.answers[0], first);
-      return { fake, tail, result, rerender, props };
-    }
+      await answer(fake.answers[0], NEWEST);
+      act(() => feed(tail, 0).handlers.onEvent(event(11, "bot-b", "bot-a")));
+      rerender({ ...props, turn: null, visible: false });
 
-    /** The turn of B, a team's computer, whose newest page brings `newest`. */
-    async function moveToHostB(
-      moved: Moved,
-      newest: PairResponse,
-    ): Promise<void> {
-      const sent = moved.fake.requests.length;
-      moved.rerender({ ...moved.props, turn: turn("host-b"), feed: TEAM });
-      await answered(moved.fake, sent + 1);
-      expect(moved.fake.requests[sent]?.before).toBeNull();
-      await answer(moved.fake.answers[sent], newest);
-    }
+      rerender({ ...props, turn: turn(hostId) });
 
-    async function askedOlder(
-      moved: Moved,
-    ): Promise<PairPosition | null | undefined> {
-      const sent = moved.fake.requests.length;
-      loadOlder(moved.result);
-      await answered(moved.fake, sent + 1);
-      return moved.fake.requests[sent]?.before;
-    }
-
-    it("asks for the newest page first, opens the feed where that page ended, and reads on from its own place", async () => {
-      const moved = await onHostA(FIRST);
-      expect(await askedOlder(moved)).toEqual(pairPosition(8));
-      await answer(moved.fake.answers[1], SECOND);
-      act(() =>
-        feed(moved.tail, 0).handlers.onEvent(event(11, "bot-b", "bot-a")),
-      );
-
-      moved.rerender({ ...moved.props, turn: turn("host-b"), feed: TEAM });
-      await answered(moved.fake, 3);
-      expect(moved.fake.requests[2]?.before).toBeNull();
-      expect(moved.tail.calls.map((call) => call.hostId)).toEqual(["host-a"]);
-      expect(rowIds(moved.result.current.events)).toEqual([7, 9, 11]);
-      await answer(
-        moved.fake.answers[2],
-        page([event(9, "bot-a", "bot-b")], pairPosition(8), pairCursor(20)),
-      );
-
-      expect(moved.tail.calls.map((call) => call.hostId)).toEqual([
-        "host-a",
-        "host-b",
-      ]);
-      expect(feed(moved.tail, 1).readSinceCursor()).toEqual(pairCursor(20));
-      expect(rowIds(moved.result.current.events)).toEqual([7, 9, 11]);
-      expect(await askedOlder(moved)).toEqual(pairPosition(8));
-    });
-
-    it("asks for no older page that was out until it is asked for again", async () => {
-      const moved = await onHostA(FIRST);
-      expect(await askedOlder(moved)).toEqual(pairPosition(8));
-
-      await moveToHostB(moved, FIRST);
-      expect(moved.fake.requests).toHaveLength(3);
-      expect(moved.result.current.loadingOlder).toBe(false);
-      expect(await askedOlder(moved)).toEqual(pairPosition(8));
-      await answer(moved.fake.answers[3], SECOND);
-
-      expect(rowIds(moved.result.current.events)).toEqual([7, 9]);
-    });
-
-    it.each([
-      {
-        name: "a message of its own",
-        events: [event(30, "bot-a", "bot-b")],
-        shown: [9, 30],
-      },
-      { name: "nothing", events: [], shown: [9] },
-    ])(
-      "keeps what was held beside a page that reaches its first message with $name",
-      async ({ events, shown }) => {
-        const moved = await onHostA(FIRST);
-
-        await moveToHostB(moved, page(events, null, pairCursor(30)));
-
-        expect(rowIds(moved.result.current.events)).toEqual(shown);
-        expect(moved.result.current.complete).toBe(true);
-      },
-    );
-
-    it("keeps each feed's deletion boundary to its own rows", async () => {
-      const moved = await onHostA(FIRST);
-      act(() => feed(moved.tail, 0).handlers.onSnapshot([], 12, 7));
-
-      await moveToHostB(
-        moved,
-        page(
-          [event(5, "bot-a", "bot-b"), event(9, "bot-a", "bot-b")],
-          null,
-          pairCursor(9),
-        ),
-      );
-      expect(rowIds(moved.result.current.events)).toEqual([5, 9]);
-      act(() => feed(moved.tail, 1).handlers.onSnapshot([], 12, 6));
-
-      expect(rowIds(moved.result.current.events)).toEqual([9]);
-    });
-
-    it("asks the same host for no page when its turn comes again, and opens its feed where it left off", async () => {
-      const moved = await onHostA(FIRST);
-      act(() =>
-        feed(moved.tail, 0).handlers.onEvent(event(11, "bot-b", "bot-a")),
-      );
-      moved.rerender({ ...moved.props, turn: null, visible: false });
-
-      moved.rerender({ ...moved.props, turn: turn("host-a") });
-
-      expect(feed(moved.tail, 1).readSinceCursor()).toEqual(pairCursor(11));
-      expect(moved.fake.requests).toHaveLength(1);
-    });
-
-    it("asks a host that is first after the tab was hidden for its newest page", async () => {
-      const moved = await onHostA(FIRST);
-      moved.rerender({ ...moved.props, turn: null, visible: false });
-
-      await moveToHostB(moved, page([], null, pairCursor(20)));
-
-      expect(feed(moved.tail, 1).hostId).toBe("host-b");
-      expect(feed(moved.tail, 1).readSinceCursor()).toEqual(pairCursor(20));
-    });
-  });
-
-  describe("feeds", () => {
-    it("goes on from the feed's cursor and older place with another computer of it", async () => {
-      const tab = await reading(PERSON, PERSON_PAGE);
-      act(() =>
-        feed(tab.tail, 0).handlers.onEvent(event(11, "bot-b", "bot-a")),
-      );
-
-      tab.move("host-b", PERSON);
-
-      expect(tab.fake.requests).toHaveLength(1);
-      expect(feed(tab.tail, 1).hostId).toBe("host-b");
-      expect(feed(tab.tail, 1).readSinceCursor()).toEqual(pairCursor(11));
-      loadOlder(tab.result);
-      await answered(tab.fake, 2);
-      expect(tab.fake.requests[1]?.before).toEqual(pairPosition(8));
-    });
-
-    it("keeps a cursor and an older place for each feed, and draws both by time sent", async () => {
-      const tab = await reading(PERSON, PERSON_PAGE);
-      act(() =>
-        feed(tab.tail, 0).handlers.onEvent(event(40, "bot-b", "bot-a")),
-      );
-
-      tab.move("host-b", TEAM);
-      await answerNext(tab, 2, TEAM_PAGE);
-
-      expect(tab.fake.requests[1]?.before).toBeNull();
-      expect(feed(tab.tail, 1).readSinceCursor()).toEqual(pairCursor(30));
-      expect(rowIds(tab.result.current.events)).toEqual([9, 20, 40]);
-
-      tab.move("host-c", PERSON);
-
-      expect(tab.fake.requests).toHaveLength(2);
-      expect(feed(tab.tail, 2).readSinceCursor()).toEqual(pairCursor(40));
-      loadOlder(tab.result);
-      await answered(tab.fake, 3);
-      expect(tab.fake.requests[2]?.before).toEqual(pairPosition(8));
-    });
-
-    it("draws a message of two feeds once, until both have deleted it", async () => {
-      const shared = event(9, "bot-a", "bot-b");
-      const tab = await reading(PERSON, PERSON_PAGE);
-      tab.move("host-b", TEAM);
-      await answerNext(
-        tab,
-        2,
-        page([{ ...shared, ingestVersion: 25 }], null, pairCursor(30)),
-      );
-      expect(rowIds(tab.result.current.events)).toEqual([9]);
-
-      act(() => feed(tab.tail, 1).handlers.onSnapshot([], 31, 26));
-      expect(rowIds(tab.result.current.events)).toEqual([9]);
-      tab.move("host-a", PERSON);
-      act(() => feed(tab.tail, 2).handlers.onSnapshot([], 12, 10));
-
-      expect(tab.result.current.events).toEqual([]);
-    });
-
-    it("keeps the person's rows under a deletion boundary of the team's feed", async () => {
-      const tab = await reading(PERSON, PERSON_PAGE);
-      tab.move("host-b", TEAM);
-      await answerNext(tab, 2, TEAM_PAGE);
-
-      act(() => feed(tab.tail, 1).handlers.onSnapshot([], 600, 500));
-
-      expect(rowIds(tab.result.current.events)).toEqual([9]);
-    });
-  });
-
-  describe("a refusal", () => {
-    it("from a team's computer fails its turn on a page read, hiding nothing", async () => {
-      const fake = createClient(() => Promise.reject(forbidden(false)));
-      const relay = turn("host-a");
-      const { result } = renderPair({
-        ...relayed(fake.client, noFeed, relay),
-        feed: TEAM,
-      });
-      await answered(fake, 1);
-
-      expect(relay.report.mock.calls).toEqual([["unreachable"]]);
-      expect(result.current.status).toBe("loading");
-    });
-
-    it("from a team's computer on its live feed takes that feed's rows off, keeping another's", async () => {
-      const tab = await reading(PERSON, PERSON_PAGE);
-      const refused = tab.move("host-b", TEAM);
-      await answerNext(tab, 2, TEAM_PAGE);
-      expect(rowIds(tab.result.current.events)).toEqual([9, 20]);
-
-      act(() => feed(tab.tail, 1).handlers.onStatus("denied"));
-
-      expect(refused.report.mock.calls).toEqual([["unreachable"]]);
-      expect(tab.result.current.status).toBe("ready");
-      expect(rowIds(tab.result.current.events)).toEqual([9]);
-    });
-  });
+      expect(feed(tail, 1).hostId).toBe(hostId);
+      expect(feed(tail, 1).readSinceCursor()).toEqual(pairCursor(11));
+      expect(fake.requests).toHaveLength(1);
+      loadOlder(result);
+      await answered(fake, 2);
+      expect(fake.requests[1]?.before).toEqual(pairPosition(8));
+    },
+  );
 
   it("stays denied by a denial met in its turn, whatever comes after", async () => {
     const fake = createHeldClient();
@@ -1958,22 +1675,21 @@ describe("usePairConversation", () => {
 
   it("asks nothing and opens nothing in a turn that is over before it is drawn", async () => {
     const fake = createClient(() => NEWEST);
+    const sent = vi.spyOn(fake.spine, "requestForWithOptions");
     const tail = createOpener();
-    const props = relayed(fake.client, tail.opener, turn("host-a"));
-    const { result, rerender } = renderPair(props);
-    await answered(fake, 1);
     const over = turn("host-b");
     over.end();
-    const next = createClient(() => NEWEST);
-    const sent = vi.spyOn(next.spine, "requestForWithOptions");
+    const props = relayed(fake.client, tail.opener, turn("host-a"));
 
-    // A feed not read yet would be asked for its newest page.
-    rerender({ ...props, client: next.client, turn: over, feed: TEAM });
+    // With nothing read, a turn would ask for the newest page.
+    const { result, rerender } = renderPair({ ...props, turn: over });
     expect(sent).not.toHaveBeenCalled();
-    // One that has been read would be followed.
-    rerender({ ...props, client: next.client, turn: over });
+    rerender(props);
+    await answered(fake, 1);
+    // With that in, it would follow the feed.
+    rerender({ ...props, turn: over });
 
-    expect(tail.calls).toHaveLength(1);
+    expect(tail.calls.map((call) => call.hostId)).toEqual(["host-a"]);
     expect(rowIds(result.current.events)).toEqual([9]);
   });
 });

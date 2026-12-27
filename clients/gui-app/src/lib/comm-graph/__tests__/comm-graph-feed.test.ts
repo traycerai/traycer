@@ -5,7 +5,6 @@ import {
 } from "@traycer-clients/shared/host-client/host-directory";
 import {
   commGraphFeedsOf,
-  isListedTeamCommGraphFeed,
   isPersonCommGraphFeed,
 } from "@/lib/comm-graph/comm-graph-feed";
 import {
@@ -63,36 +62,5 @@ describe("isPersonCommGraphFeed", () => {
     { of: "a team's computer", feed: knownFeed("launch-1"), own: false },
   ])("answers $own for the feed of $of", ({ feed, own }) => {
     expect(isPersonCommGraphFeed(feed)).toBe(own);
-  });
-});
-
-describe("isListedTeamCommGraphFeed", () => {
-  it.each([
-    {
-      of: "a team with a computer listed",
-      feed: knownFeed("docs"),
-      directory: DIRECTORY,
-      listed: true,
-    },
-    {
-      of: "a team with none",
-      feed: knownFeed("docs"),
-      directory: [teamComputer("launch-1", "launch")],
-      listed: false,
-    },
-    {
-      of: "a team while the list of computers is not read",
-      feed: knownFeed("docs"),
-      directory: null,
-      listed: true,
-    },
-    {
-      of: "the person",
-      feed: knownFeed("mine"),
-      directory: null,
-      listed: false,
-    },
-  ])("answers $listed for the feed of $of", ({ feed, directory, listed }) => {
-    expect(isListedTeamCommGraphFeed(feed, directory)).toBe(listed);
   });
 });

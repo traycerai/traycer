@@ -8,7 +8,6 @@ import {
   NODE,
   SAVED_POSITION_IDENTITY,
   armFixture,
-  feedConfiguration,
   openerCalls,
   chatMessagesFixture,
   type PairReadPageFixture,
@@ -245,7 +244,9 @@ describe("agent conversation history states", () => {
     expectBubble("Authorized pair page");
     expectNotice("");
 
-    act(() => useAuthStore.getState().setSignedOut());
+    act(() =>
+      useAuthStore.getState().setUnverifiedSession(PROFILE, AUTH_CONTEXT),
+    );
     expectUnavailable();
     expectBubble("Authorized pair page");
   });
@@ -732,11 +733,7 @@ describe("agent conversation history states", () => {
 
   it("moves to another computer's feed when one never comes through, and draws the held row", async () => {
     configureFeed(["host-a", "host-b"], ["host-a", "host-b"], "host-a", false);
-    feedConfiguration.teamHostIds = ["host-b"];
-    pairReadFixture.pages = [
-      ...unevenReads([sent(99, "Placed row")], null),
-      ...unevenReads([sent(99, "Placed row")], null),
-    ];
+    pairReadFixture.pages = unevenReads([sent(99, "Placed row")], null);
     setupWithThreads(9);
     await reads(4);
     const first = await openedFeed(0);
@@ -745,7 +742,6 @@ describe("agent conversation history states", () => {
     expect(screen.queryByText("Held row")).toBeNull();
 
     await advanceLegendListTime(15_000);
-    await reads(8);
     const second = await openedFeed(1);
     expect(second.hostId).toBe("host-b");
     act(() => {
@@ -1011,7 +1007,7 @@ describe("agent conversation history states", () => {
     },
   );
 
-  it("reads back to the reader's row on an older page when a thread is found later", async () => {
+  it("keeps the list of a reader on an older page, asking for no page of it, until a later thread's newest page is in, and reads back to their row", async () => {
     const newest: PairReadPageFixture = {
       ...pageAt(MANY_ROWS, 99),
       next: pairPosition(60),
@@ -1022,7 +1018,13 @@ describe("agent conversation history states", () => {
       ),
       99,
     );
-    pairReadFixture.pages = [newest, older, newest, older];
+    const replacement = deferred<PairReadPageFixture>();
+    pairReadFixture.pages = [
+      newest,
+      { ...older, next: pairPosition(20) },
+      replacement.promise,
+      older,
+    ];
     const { handle } = setup(true, true);
     await reads(1);
     await openedFeed(0);
@@ -1035,10 +1037,28 @@ describe("agent conversation history states", () => {
     const top = rowTop("Row 50");
 
     act(() => addThreads(handle, 1));
+    await reads(3);
+    expect(rowTop("Row 50")).toBe(top);
+    expectNotice("");
+    // To the first row of the list there still is, and back to another row.
+    readUpFrom("Row 50", 3000);
+    await settleLegendList();
+    expect(screen.getByText("Row 20")).toBeTruthy();
+    expect(screen.queryByTestId("agent-conversation-older")).toBeNull();
+    expect(pairReadFixture.requests).toHaveLength(3);
+    readUpFrom("Row 20", -2520);
+    await settleLegendList();
+    const back = rowTop("Row 50");
+    expect(back).not.toBe(top);
+
+    await act(async () => {
+      replacement.resolve(newest);
+      await replacement.promise;
+    });
     await reads(4);
     await settleLegendList();
 
-    expect(rowTop("Row 50")).toBe(top);
+    expect(rowTop("Row 50")).toBe(back);
     expect(pairReadFixture.requests.map((request) => request.before)).toEqual([
       null,
       pairPosition(60),

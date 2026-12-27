@@ -1,39 +1,30 @@
 /**
  * Where a conversation tab reads its messages from, and what it has read.
  *
- * It is one state with one reducer, so an answer cannot be undone by another
- * that was on its way: the tab leaves the pair read in the step that says it
- * cannot go on, taking its messages along, and nothing leaves `denied`.
+ * A paged read is of one set of chats in one feed. When either becomes another
+ * the read starts again, from the newest messages, and nothing that the one
+ * before knew counts in it.
  *
- * What it has read, and what it knows to be deleted, is kept by the feed it was
- * read from, whichever way the tab reads now. So a message that has gone stays
- * gone when the tab goes back to reading another way.
+ * It is one state with one reducer, so an answer cannot be undone by another
+ * that was on its way: the tab leaves the pages in the step that says it cannot
+ * go on, taking their messages along, and nothing leaves `denied`.
  */
 import type {
   HostCommunicationGraphCloudFeedCursor,
   HostCommunicationGraphCloudFeedEvent,
   HostCommunicationGraphPairPageResponseV20,
 } from "@traycer/protocol/host/epic/communication-graph";
+import type { AgentConversationSides } from "@/components/agent-conversation/agent-conversation-rows";
+import type { CommGraphRelayReconciliation } from "@/lib/comm-graph/comm-graph-cloud-relay";
 import {
-  isConversationMessage,
-  type AgentConversationSides,
-} from "@/components/agent-conversation/agent-conversation-rows";
-import { normalizeCloudEvent } from "@/lib/comm-graph/comm-graph-cloud-subscription";
+  isCursorAfter,
+  normalizeCloudEvent,
+} from "@/lib/comm-graph/comm-graph-cloud-subscription";
 import {
   compareCommGraphEvents,
   type CommGraphEvent,
 } from "@/lib/comm-graph/comm-graph-events";
-import {
-  isListedTeamCommGraphFeed,
-  isPersonCommGraphFeed,
-  type CommGraphDirectory,
-} from "@/lib/comm-graph/comm-graph-feed";
-import {
-  commGraphFeedOfRow,
-  isCommGraphCursorAfter,
-  settledCommGraphFeed,
-  type CommGraphCloudLog,
-} from "@/lib/comm-graph/comm-graph-feed-evidence";
+import { isPersonCommGraphFeed } from "@/lib/comm-graph/comm-graph-feed";
 
 export type PairPageOf = Extract<
   HostCommunicationGraphPairPageResponseV20,
@@ -45,121 +36,64 @@ export type PairPosition = NonNullable<PairPageOf["next"]>;
 export type PairCursor = HostCommunicationGraphCloudFeedCursor;
 
 /**
- * The chat-to-chat combinations one read takes: the cloud serves 64 directed
+ * The chat-to-chat combinations one request takes: the cloud serves 64 directed
  * pairs, and a combination is two of them.
  */
 const MAX_COMBINATIONS_PER_READ = 32;
 /**
- * The most reads one conversation is split into, all sent as it opens: ten
+ * The most requests one conversation is split into, all sent as it opens: ten
  * chats a side. Past it the cloud would be asked for hundreds of pairs that
  * mostly never spoke.
  */
 const MAX_READS = 4;
-/** One paged read, of the whole conversation or a share of its chats. */
+/** What one request asks for: the whole conversation or a share of its chats. */
 export interface PairRead {
   readonly sides: { readonly a: string[]; readonly b: string[] };
   /** Where its next older page starts, `null` once its first message is in. */
   readonly before: PairPosition | null;
-  /** The pages it has brought, the newest first. */
-  readonly pages: ReadonlyArray<PageRead>;
-}
-
-/** What one page can say of a message that it does not have (`isKnownGone`). */
-interface PageRead {
-  /** Where the time it covers begins, `null` at the first message. */
-  readonly next: PairPosition | null;
-  /**
-   * Every message that had arrived by here was on it, if in its time. With
-   * `null` none had.
-   */
-  readonly cursor: PairCursor | null;
 }
 
 type Unfinished = PairRead & { readonly before: PairPosition };
 
-/** Messages, each once, by event id. */
-type Messages = ReadonlyMap<string, CommGraphEvent>;
-
-/**
- * Messages by the feed they were read from (`commGraphFeedsOf`). A message two
- * feeds hold is in both, and is held until neither has it.
- */
-type KeptMessages = ReadonlyMap<string, Messages>;
-
-/**
- * Newest pages that came in together. What is read on from them, older pages
- * and live rows, names them, by identity.
- */
+/** The newest pages, which came in together. */
 export interface PairOpening {
   /** Where the live feed goes on from them. */
   readonly cursor: PairCursor | null;
 }
 
-/**
- * Everything a tab has read of its pair in one feed, a page and a live row at a
- * time. The versions and cursors in it are the feed's own.
- */
-export interface FeedRead {
-  readonly opening: PairOpening;
-  /** Normalized on arrival. */
-  readonly events: Messages;
+/** Messages as they are drawn, and the read, chats and feed they are of. */
+export interface DrawnMessages {
+  readonly readId: number;
+  readonly sides: AgentConversationSides;
+  readonly feed: string | null;
+  readonly events: ReadonlyArray<CommGraphEvent>;
+}
+
+/** One paged read: what it is of, and what it has brought. */
+export interface PairState {
+  /** Another number for every read the tab starts. */
+  readonly readId: number;
+  readonly sidesKey: string;
+  readonly sides: AgentConversationSides;
+  /** The feed it reads (`commGraphFeedsOf`), `null` before one is known. */
+  readonly feed: string | null;
+  /**
+   * What was on screen as it started, `null` with nothing there. It stays as it
+   * is until the newest pages are in, and is then replaced as a whole.
+   */
+  readonly previous: DrawnMessages | null;
   readonly reads: ReadonlyArray<PairRead>;
+  /** `null` until the newest page of every one of `reads` is in. */
+  readonly opening: PairOpening | null;
+  /** Each once, by event id, normalized on arrival. */
+  readonly events: ReadonlyMap<string, CommGraphEvent>;
   /** Rows held back until the live feed has replayed them. */
   readonly unreplayed: Unreplayed | null;
-}
-
-/**
- * What pages say of the messages in their time: a message there that had arrived
- * and that they do not have is deleted (`isKnownGone`).
- */
-interface PagesSaid extends Pick<FeedRead, "reads"> {
-  /** The ids of the messages they have. */
-  readonly events: Pick<ReadonlySet<string>, "has">;
-}
-
-/**
- * What a tab holds of its pair, by the feed it was read from. It stays that
- * feed's, whoever the computer it was read through belongs to now.
- */
-export interface HeldMessages {
-  /** What each feed has brought, from its newest pages on. */
-  readonly feeds: ReadonlyMap<string, FeedRead>;
   /**
-   * What was shown before the sides became these. A feed's newest pages for
-   * these take the place of its own.
+   * The ingest version below which the cloud says it has deleted every message.
+   * Kept, as a page or a replay can have been read before that.
    */
-  readonly earlier: KeptMessages;
-  /**
-   * The ingest version below which the cloud has deleted every message of a
-   * feed. Kept, as a page, a replay or the task's log can have been read before
-   * the deletion.
-   */
-  readonly deletedBelow: ReadonlyMap<string, number>;
-  /**
-   * What the pages of a feed said that are not in `feeds` any more. Kept, as the
-   * task's log can hold a message from before it was deleted.
-   */
-  readonly pagesSaid: ReadonlyMap<string, ReadonlyArray<PagesSaid>>;
-  /**
-   * The teams' feeds that the cloud has refused the task's messages in. Kept
-   * until one brings its pages again, as the task's log can hold some from
-   * before.
-   */
-  readonly refused: ReadonlySet<string>;
-}
-
-export const NOTHING_HELD: HeldMessages = {
-  feeds: new Map(),
-  earlier: new Map(),
-  deletedBelow: new Map(),
-  pagesSaid: new Map(),
-  refused: new Set(),
-};
-
-/** What the pair read has brought, and what it is to read. */
-export interface PairState extends HeldMessages {
-  /** The reads that bring a feed's newest pages. */
-  readonly newest: ReadonlyArray<PairRead>;
+  readonly deletedBelow: number;
   /**
    * What an older page has been asked of and has not come back from, compared by
    * identity: once that is gone, nothing is asked for.
@@ -210,7 +144,6 @@ function pairReads(
       bChunks.map((bChunk) => ({
         sides: { a: aChunk, b: bChunk },
         before: null,
-        pages: [],
       })),
     );
     most = fewest.length - 1;
@@ -246,42 +179,18 @@ function isUnfinished(read: PairRead): read is Unfinished {
 }
 
 /**
- * Where what is held of the feeds other than `feed` breaks off: messages of one
- * of them sent before then have not been read, and only a computer of that feed
- * can bring them. The latest such place, `null` when each is read back to its
- * first message.
- */
-export function unreadInOtherFeeds(
-  { feeds, earlier, pagesSaid }: HeldMessages,
-  feed: string,
-): PairPosition | null {
-  let latest: PairPosition | null = null;
-  for (const other of new Set([...earlier.keys(), ...feeds.keys()])) {
-    if (other === feed) continue;
-    // What is held from before the sides became these was read by the pages
-    // that were let go of last.
-    const { reads } = feeds.get(other) ??
-      pagesSaid.get(other)?.at(-1) ?? { reads: [] };
-    const before = leastFarBack(reads)?.before ?? null;
-    if (before !== null && (latest === null || sentAfter(before, latest)))
-      latest = before;
-  }
-  return latest;
-}
-
-/**
- * `read` with those of `added` in that are not `deletedBelow`, keeping every
- * stored row object as it was, so a row drawn from it is built once however many
- * pages and live rows arrive.
+ * `read` with those of `added` in that are not deleted, keeping every stored row
+ * object as it was, so a row drawn from it is built once however many pages and
+ * live rows arrive.
  */
 function withEvents(
-  read: FeedRead,
+  read: PairState,
   added: ReadonlyArray<HostCommunicationGraphCloudFeedEvent>,
-  deletedBelow: number,
-): FeedRead {
+): PairState {
   const fresh = added.filter(
     (event) =>
-      event.ingestVersion >= deletedBelow && !read.events.has(event.eventId),
+      event.ingestVersion >= read.deletedBelow &&
+      !read.events.has(event.eventId),
   );
   if (fresh.length === 0) return read;
   const events = new Map(read.events);
@@ -290,69 +199,27 @@ function withEvents(
   return { ...read, events };
 }
 
-/** `messages` without those that are `gone`, itself when none is. */
-function remaining(
-  messages: Messages,
-  gone: (event: CommGraphEvent, eventId: string) => boolean,
-): Messages {
-  const left = [...messages].filter(
-    ([eventId, event]) => !gone(event, eventId),
-  );
-  return left.length === messages.size ? messages : new Map(left);
-}
-
-/** `held` without the messages of `feed` that are `gone`. */
-function withoutMessages<T extends HeldMessages>(
-  held: T,
-  feed: string,
-  gone: (event: CommGraphEvent, eventId: string) => boolean,
-): T {
-  let { feeds, earlier } = held;
-  const read = feeds.get(feed);
-  if (read !== undefined) {
-    const events = remaining(read.events, gone);
-    if (events !== read.events) {
-      feeds = new Map(feeds).set(feed, { ...read, events });
-    }
-  }
-  const shown = earlier.get(feed);
-  if (shown !== undefined) {
-    const left = remaining(shown, gone);
-    if (left !== shown) earlier = new Map(earlier).set(feed, left);
-  }
-  return feeds === held.feeds && earlier === held.earlier
-    ? held
-    : { ...held, feeds, earlier };
-}
-
 /**
- * `held` once the cloud has deleted every message of `feed` below `below`. Where
- * its reads stand says nothing of that: a message sent before one that is
- * deleted can have arrived after it. So each reads on until the cloud says it is
- * done.
+ * `read` once the cloud has deleted every message below `below`. Where the reads
+ * stand says nothing of that: a message sent before one that is deleted can have
+ * arrived after it. So each reads on until the cloud says it is done.
  */
-function withDeletion<T extends HeldMessages>(
-  held: T,
-  feed: string,
-  below: number,
-): T {
-  if (below <= (held.deletedBelow.get(feed) ?? 0)) return held;
-  return withoutMessages(
-    { ...held, deletedBelow: new Map(held.deletedBelow).set(feed, below) },
-    feed,
-    (event) => (event.ingestVersion ?? 0) < below,
+function withDeletion(read: PairState, below: number): PairState {
+  if (below <= read.deletedBelow) return read;
+  const events = new Map(
+    [...read.events].filter(([, event]) => (event.ingestVersion ?? 0) >= below),
   );
+  return { ...read, events, deletedBelow: below };
 }
 
 /** The oldest of `cursors`; `null`, the feed's own start, is older than any. */
-export function oldestCursor(
+function oldestCursor(
   cursors: ReadonlyArray<PairCursor | null>,
 ): PairCursor | null {
   let oldest: PairCursor | null = null;
   for (const cursor of cursors) {
     if (cursor === null) return null;
-    if (oldest === null || isCommGraphCursorAfter(oldest, cursor))
-      oldest = cursor;
+    if (oldest === null || isCursorAfter(oldest, cursor)) oldest = cursor;
   }
   return oldest;
 }
@@ -364,124 +231,71 @@ function unreplayedAfter(
   const after = oldestCursor(heads);
   let throughVersion: number | null = null;
   for (const head of heads) {
-    if (head === null || !isCommGraphCursorAfter(head, after)) continue;
+    if (head === null || !isCursorAfter(head, after)) continue;
     throughVersion = Math.max(throughVersion ?? 0, head.ingestVersion);
   }
   return throughVersion === null ? null : { after, throughVersion };
 }
 
-/** `read` with its next older page in, or its newest. */
-function withPage(read: PairRead, page: PairPageOf): PairRead {
-  const { next, resumeCursor: cursor } = page;
-  return { ...read, before: next, pages: [...read.pages, { next, cursor }] };
-}
-
-/** `state` with the newest page of every read in, which open the feed. */
-function withNewest(state: PairState, { feed, pages }: NewestPages): PairState {
+/** `read` with the newest page of every one of its reads in, in their order. */
+function withNewest(
+  read: PairState,
+  pages: ReadonlyArray<PairPageOf>,
+): PairState {
   const heads = pages.map((page) => page.resumeCursor);
-  const opened: FeedRead = {
-    opening: { cursor: oldestCursor(heads) },
-    events: new Map(),
-    reads: state.newest.map((share, index) => withPage(share, pages[index])),
-    unreplayed: unreplayedAfter(heads),
-  };
-  const read = withEvents(
-    opened,
+  return withEvents(
+    {
+      ...read,
+      previous: null,
+      reads: read.reads.map((share, index) => ({
+        ...share,
+        before: pages[index].next,
+      })),
+      opening: { cursor: oldestCursor(heads) },
+      unreplayed: unreplayedAfter(heads),
+    },
     pages.flatMap((page) => page.events),
-    state.deletedBelow.get(feed) ?? 0,
   );
-  const refused = new Set(state.refused);
-  refused.delete(feed);
-  return { ...state, feeds: new Map(state.feeds).set(feed, read), refused };
 }
 
 /**
- * The messages of one feed that can be shown: those sent since the oldest time
- * every read has reached, as far as they and the live feed have come. Among
- * those none is missing. One uploaded late appears at its own time: among those
- * shown, or once the reads have reached it.
+ * What `read` has brought that can be shown, in display order: the messages sent
+ * since the oldest time every one of its reads has reached, as far as they and
+ * the live feed have come. Among those none is missing. One uploaded late
+ * appears at its own time: among those shown, or once the reads have reached it.
  */
-function shownOf(read: FeedRead): Messages {
-  const { events, reads, unreplayed } = read;
+function broughtMessages({
+  events,
+  reads,
+  unreplayed,
+}: Pick<
+  PairState,
+  "events" | "reads" | "unreplayed"
+>): ReadonlyArray<CommGraphEvent> {
   const older = leastFarBack(reads);
-  const shown = new Map<string, CommGraphEvent>();
-  for (const [eventId, event] of events) {
-    const sent = { capturedAt: event.timestamp, eventId };
-    const arrived = { ingestVersion: event.ingestVersion ?? 0, eventId };
-    if (older !== null && sentAfter(older.before, sent)) continue;
-    if (
-      unreplayed !== null &&
-      isCommGraphCursorAfter(arrived, unreplayed.after)
-    )
-      continue;
-    shown.set(eventId, event);
-  }
-  return shown;
+  return [...events]
+    .filter(([eventId, event]) => {
+      const sent = { capturedAt: event.timestamp, eventId };
+      if (older !== null && sentAfter(older.before, sent)) return false;
+      const arrived = { ingestVersion: event.ingestVersion ?? 0, eventId };
+      return unreplayed === null || !isCursorAfter(arrived, unreplayed.after);
+    })
+    .map(([, event]) => event)
+    .sort(compareCommGraphEvents);
 }
 
-/** The messages of `held` that can be shown, by feed. */
-function keptPairMessages(
-  held: Pick<HeldMessages, "feeds" | "earlier">,
-): KeptMessages {
-  const kept = new Map(held.earlier);
-  for (const [feed, brought] of held.feeds) kept.set(feed, shownOf(brought));
-  return kept;
-}
-
-/** The messages in `kept`, each once whichever feeds hold it, in display order. */
-function messagesOf(kept: Iterable<Messages>): ReadonlyArray<CommGraphEvent> {
-  const messages = new Map<string, CommGraphEvent>();
-  for (const events of kept) {
-    for (const [eventId, event] of events) {
-      if (!messages.has(eventId)) messages.set(eventId, event);
-    }
-  }
-  return [...messages.values()].sort(compareCommGraphEvents);
-}
-
-/** The messages of `held` that can be shown, in display order. */
-export function heldMessages(
-  held: Pick<HeldMessages, "feeds" | "earlier">,
-): ReadonlyArray<CommGraphEvent> {
-  return messagesOf(keptPairMessages(held).values());
-}
-
-/** The messages the pair read draws: none until a feed's newest pages are in. */
-export function shownPairMessages(
-  held: Pick<HeldMessages, "feeds" | "earlier">,
-): ReadonlyArray<CommGraphEvent> {
-  return held.feeds.size === 0 ? [] : heldMessages(held);
-}
-
-/**
- * Those of `held` that a team's computer brought, while `directory` lists one of
- * that team. A refusal to the person says nothing of what the team may read.
- */
-export function heldTeamMessages(
-  held: HeldMessages,
-  directory: CommGraphDirectory,
-): ReadonlyArray<CommGraphEvent> {
-  return messagesOf(
-    [...keptPairMessages(held)].flatMap(([feed, messages]) =>
-      isListedTeamCommGraphFeed(feed, directory) ? [messages] : [],
-    ),
-  );
-}
-
-/** The newest page of every read, in their order, from one host. */
-interface NewestPages {
-  readonly feed: string;
-  readonly pages: ReadonlyArray<PairPageOf>;
+/** What the tab draws of its pages. */
+export function drawnMessages(read: PairState): DrawnMessages {
+  if (read.previous !== null) return read.previous;
+  const { readId, sides, feed } = read;
+  return { readId, sides, feed, events: broughtMessages(read) };
 }
 
 /** What a page, a live row or the reader adds to what has been read. */
 export type PairStep =
-  | (NewestPages & { readonly type: "newest" })
+  /** The newest page of every read, in their order. */
+  | { readonly type: "newest"; readonly pages: ReadonlyArray<PairPageOf> }
   | { readonly type: "askOlder"; readonly of: object }
-  | FeedStep;
-
-/** What is read on from the pages `opening` names. */
-type FeedStep = { readonly opening: PairOpening } & (
   | {
       readonly type: "older";
       readonly asked: PairRead;
@@ -494,155 +308,34 @@ type FeedStep = { readonly opening: PairOpening } & (
   /** The cloud has deleted every message below the version. */
   | { readonly type: "deleted"; readonly below: number }
   /** The live feed has brought everything through the version. */
-  | { readonly type: "caughtUp"; readonly version: number }
-);
+  | { readonly type: "caughtUp"; readonly version: number };
 
-function withStep(state: PairState, step: PairStep): PairState {
-  if (step.type === "newest") return withNewest(state, step);
-  if (step.type === "askOlder") return { ...state, olderAsked: step.of };
-  const asked = step.type === "older" ? { ...state, olderAsked: null } : state;
-  const opened = [...state.feeds].find(
-    ([, read]) => read.opening === step.opening,
-  );
-  if (opened === undefined) return asked;
-  const [feed, read] = opened;
-  if (step.type === "deleted") return withDeletion(state, feed, step.below);
-  const changed = withFeedStep(read, step, state.deletedBelow.get(feed) ?? 0);
-  return changed === read
-    ? asked
-    : { ...asked, feeds: new Map(state.feeds).set(feed, changed) };
-}
-
-function withFeedStep(
-  read: FeedRead,
-  step: Exclude<FeedStep, { readonly type: "deleted" }>,
-  deletedBelow: number,
-): FeedRead {
+function withStep(read: PairState, step: PairStep): PairState {
   switch (step.type) {
-    case "older":
+    case "newest":
+      return withNewest(read, step.pages);
+    case "askOlder":
+      return { ...read, olderAsked: step.of };
+    case "older": {
+      const { asked, page } = step;
       return {
-        ...withEvents(read, step.page.events, deletedBelow),
+        ...withEvents(read, page.events),
         reads: read.reads.map((share) =>
-          share === step.asked ? withPage(share, step.page) : share,
+          share === asked ? { ...share, before: page.next } : share,
         ),
+        olderAsked: null,
       };
+    }
     case "rows":
-      return withEvents(read, step.events, deletedBelow);
+      return withEvents(read, step.events);
+    case "deleted":
+      return withDeletion(read, step.below);
     case "caughtUp":
       return read.unreplayed !== null &&
         step.version >= read.unreplayed.throughVersion
         ? { ...read, unreplayed: null }
         : read;
   }
-}
-
-/**
- * Whether pages say that `event`, of their feed, has been deleted: the one that
- * covers the time it was sent at was read after it had arrived, and none has it.
- */
-function isKnownGone(
-  { events, reads }: PagesSaid,
-  event: CommGraphEvent,
-): boolean {
-  const eventId = event.eventId ?? "";
-  if (events.has(eventId)) return false;
-  const arrived = { ingestVersion: event.ingestVersion ?? 0, eventId };
-  const sent = { capturedAt: event.timestamp, eventId };
-  return reads.some(({ sides, pages }) => {
-    const cursor =
-      pages.find(({ next }) => next === null || !sentAfter(next, sent))
-        ?.cursor ?? null;
-    return (
-      !isCommGraphCursorAfter(arrived, cursor) &&
-      isConversationMessage({ a: new Set(sides.a), b: new Set(sides.b) }, event)
-    );
-  });
-}
-
-/** Whether any pages read of `feed` say that `event`, of it, has been deleted. */
-function isSaidGone(
-  { feeds, pagesSaid }: HeldMessages,
-  feed: string,
-  event: CommGraphEvent,
-): boolean {
-  const read = feeds.get(feed);
-  return (
-    (read !== undefined && isKnownGone(read, event)) ||
-    (pagesSaid.get(feed) ?? []).some((said) => isKnownGone(said, event))
-  );
-}
-
-/** `pagesSaid` with what the pages in `feeds` say, before those go. */
-function withPagesOf(
-  pagesSaid: HeldMessages["pagesSaid"],
-  feeds: Iterable<readonly [string, FeedRead]>,
-): HeldMessages["pagesSaid"] {
-  const kept = new Map(pagesSaid);
-  for (const [feed, { reads, events }] of feeds) {
-    const said = { reads, events: new Set(events.keys()) };
-    kept.set(feed, [...(kept.get(feed) ?? []), said]);
-  }
-  return kept;
-}
-
-/**
- * `held` with what the task's log says of it: what the cloud has deleted and,
- * when the log is followed (`settles`), each message it has come past without.
- * A log that is only looked at stands where it was left, and settles nothing.
- */
-export function withLog<T extends HeldMessages>(
-  held: T,
-  { log: { events, evidence }, settles }: LogReading,
-): T {
-  const left = [...evidence.deletedBelow].reduce(
-    (rest, [feed, below]) => withDeletion(rest, feed, below),
-    held,
-  );
-  const feed = settles ? settledCommGraphFeed(evidence) : null;
-  if (feed === null) return left;
-  const logged = new Set(events.map((event) => event.eventId));
-  return withoutMessages(
-    left,
-    feed,
-    (event, eventId) =>
-      (event.ingestVersion ?? 0) <= evidence.version && !logged.has(eventId),
-  );
-}
-
-/**
- * The log's messages between `sides`, without those that `held` knows to be
- * deleted or refused.
- */
-export function messagesInLog(
-  held: HeldMessages,
-  { events, evidence }: CommGraphCloudLog,
-  sides: AgentConversationSides,
-): ReadonlyArray<CommGraphEvent> {
-  return events.filter((event) => {
-    if (!isConversationMessage(sides, event)) return false;
-    const feed = commGraphFeedOfRow(evidence, event);
-    return (
-      feed !== null &&
-      !held.refused.has(feed) &&
-      (event.ingestVersion ?? 0) >= (held.deletedBelow.get(feed) ?? 0) &&
-      !isSaidGone(held, feed, event)
-    );
-  });
-}
-
-/** `held` without any message of `feed`. What is known to be deleted there stays. */
-function withoutFeed<T extends HeldMessages>(held: T, feed: string): T {
-  const read = held.feeds.get(feed);
-  if (read === undefined && !held.earlier.has(feed)) return held;
-  const feeds = new Map(held.feeds);
-  const earlier = new Map(held.earlier);
-  feeds.delete(feed);
-  earlier.delete(feed);
-  const pagesSaid =
-    read === undefined
-      ? held.pagesSaid
-      : withPagesOf(held.pagesSaid, [[feed, read]]);
-  return { ...held, feeds, earlier, pagesSaid };
 }
 
 /** Whom the tab can ask for the pair's pages. */
@@ -654,140 +347,159 @@ export type PairReach =
   /** Every host was asked and failed. One that comes back is asked again. */
   | "failed";
 
-export type ConversationSource =
-  /** The pair's own pages. */
-  | {
-      readonly kind: "pair";
-      /** The chats it is read for, which can be others than the task's now. */
-      readonly sides: AgentConversationSides;
-      readonly key: string;
-      readonly read: PairState;
-      /** Whom it could ask when it was last drawn. */
-      readonly reach: PairReach;
-    }
-  /**
-   * The task's whole feed, for the rest of the tab's life, over what was in when
-   * the tab left the pair read.
-   */
-  | { readonly kind: "feed"; readonly read: HeldMessages }
-  /**
-   * The cloud has said that this person may not read the task. What is left is
-   * their teams'.
-   */
-  | { readonly kind: "denied"; readonly read: HeldMessages };
-
-/** The task's log as the tab has it. */
-export interface LogReading {
-  readonly log: CommGraphCloudLog;
-  /** Whether it is read on, so that what it has come past without is deleted. */
-  readonly settles: boolean;
+/** The pair's own pages. */
+export interface PairSource {
+  readonly kind: "pair";
+  readonly read: PairState;
+  /** Whom it could ask when it was last drawn. */
+  readonly reach: PairReach;
+  /** The teams' feeds the cloud has refused the task in. None is read again. */
+  readonly refused: ReadonlySet<string>;
 }
+
+export type ConversationSource =
+  | PairSource
+  /**
+   * The task's whole feed, for the rest of the tab's life, and what was drawn
+   * when the tab left the pages.
+   */
+  | { readonly kind: "feed"; readonly held: DrawnMessages | null }
+  /** The cloud has said that this person may not read the task. */
+  | { readonly kind: "denied" };
 
 export type ConversationAction =
-  /** The chats that stand for the two sides are others now. */
+  /** The chats that stand for the two sides, or the feed, are others now. */
   | {
-      readonly type: "sides";
-      readonly key: string;
+      readonly type: "start";
+      readonly sidesKey: string;
       readonly sides: AgentConversationSides;
+      readonly feed: string | null;
     }
-  /** `key` names the sides a read was for: one for others says nothing. */
-  | { readonly type: "read"; readonly key: string; readonly step: PairStep }
-  | {
-      readonly type: "reach";
-      readonly key: string;
-      readonly reach: PairReach;
-    }
-  /** The cloud or a host does not serve the pair read. */
-  | { readonly type: "leave"; readonly key: string }
+  /** What one read brought. For any other it says nothing. */
+  | { readonly type: "read"; readonly readId: number; readonly step: PairStep }
+  | { readonly type: "reach"; readonly reach: PairReach }
+  /** The cloud or a host does not serve the pages. */
+  | { readonly type: "leave" }
   /** The cloud has refused what was asked of `feed`. */
-  | { readonly type: "denied"; readonly feed: string }
-  | { readonly type: "log"; readonly reading: LogReading };
+  | { readonly type: "denied"; readonly feed: string };
 
 /**
- * The pair read of `sides`, or the whole feed when they are too many chats, over
- * what the tab `held` before it.
+ * A read of `sides` in `feed`, over what is on screen, or the whole feed when
+ * they are too many chats.
  */
-export function openedConversation(
-  sides: AgentConversationSides,
-  key: string,
-  held: HeldMessages,
-): ConversationSource {
-  const newest = pairReads(sides);
-  const read: HeldMessages = {
-    ...heldOf(held),
-    feeds: new Map(),
-    earlier: keptPairMessages(held),
-    pagesSaid: withPagesOf(held.pagesSaid, held.feeds),
-  };
-  if (newest === null) return { kind: "feed", read };
+export function openedConversation(input: {
+  readonly readId: number;
+  readonly sidesKey: string;
+  readonly sides: AgentConversationSides;
+  readonly feed: string | null;
+  readonly onScreen: DrawnMessages | null;
+  readonly reach: PairReach;
+  readonly refused: ReadonlySet<string>;
+}): ConversationSource {
+  const { readId, sidesKey, sides, feed, onScreen, reach, refused } = input;
+  const reads = pairReads(sides);
+  if (reads === null) return { kind: "feed", held: onScreen };
   return {
     kind: "pair",
-    sides,
-    key,
-    read: { ...read, newest, olderAsked: null },
-    reach: "some",
+    reach,
+    refused,
+    read: {
+      readId,
+      sidesKey,
+      sides,
+      feed,
+      previous: onScreen?.events.length === 0 ? null : onScreen,
+      reads,
+      opening: null,
+      events: new Map(),
+      unreplayed: null,
+      deletedBelow: 0,
+      olderAsked: null,
+    },
   };
 }
 
-/** `source` with what `change` makes of the messages it holds. */
-function withHeld(
-  source: ConversationSource,
-  change: <T extends HeldMessages>(held: T) => T,
-): ConversationSource {
-  if (source.kind === "pair") {
-    const read = change(source.read);
-    return read === source.read ? source : { ...source, read };
-  }
-  const read = change(source.read);
-  return read === source.read ? source : { ...source, read };
-}
-
-/** What `read` holds, for a tab that has left the pair read. */
-function heldOf(read: HeldMessages): HeldMessages {
-  const { feeds, earlier, deletedBelow, pagesSaid, refused } = read;
-  return { feeds, earlier, deletedBelow, pagesSaid, refused };
+/**
+ * The feed the conversation is read from. It stays the one it is, `current`,
+ * while a computer that reads it is listed, also one that has just failed: a
+ * failure passes. Only then does the first computer in the list that no refusal
+ * rules out name another. With nobody known to be there (`noneDialable`) the
+ * list is a guess, good enough to start with and not to change by.
+ */
+export function feedToRead(input: {
+  readonly current: string | null;
+  readonly relays: CommGraphRelayReconciliation;
+  readonly noneDialable: boolean;
+  readonly refused: ReadonlySet<string>;
+}): string | null {
+  const { current, relays, noneDialable, refused } = input;
+  if (current !== null && noneDialable) return current;
+  const listed = relays.hostIds.flatMap((hostId) => {
+    const feed = relays.feeds.get(hostId);
+    return feed === undefined || refused.has(feed) ? [] : [feed];
+  });
+  if (current !== null && listed.includes(current)) return current;
+  return listed.at(0) ?? current;
 }
 
 /**
- * A refusal ends what is read of its own feed, and takes that feed's messages
- * off the screen. The person's ends the pair read with it: no other computer is
- * asked.
+ * A refusal takes the messages of its feed off the screen. The person's ends the
+ * reading: no other computer is asked. A team's says only that no computer of
+ * that team can help.
  */
 function withRefusal(
   source: ConversationSource,
   feed: string,
 ): ConversationSource {
-  const left = withHeld(source, (held) => withoutFeed(held, feed));
-  if (!isPersonCommGraphFeed(feed)) {
-    return withHeld(left, (held) => ({
-      ...held,
-      refused: new Set(held.refused).add(feed),
-    }));
+  if (source.kind === "denied") return source;
+  if (isPersonCommGraphFeed(feed)) return { kind: "denied" };
+  // A read and the live feed can both be told of the one refusal, the second
+  // after the tab has left the pages.
+  if (source.kind === "feed") {
+    return source.held?.feed === feed ? { kind: "feed", held: null } : source;
   }
-  return left.kind === "denied"
-    ? left
-    : { kind: "denied", read: heldOf(left.read) };
+  if (source.refused.has(feed)) return source;
+  const { read, reach, refused } = source;
+  const drawn = drawnMessages(read);
+  return openedConversation({
+    readId: read.readId + 1,
+    sidesKey: read.sidesKey,
+    sides: read.sides,
+    feed: null,
+    onScreen: drawn.feed === feed ? null : drawn,
+    reach,
+    refused: new Set(refused).add(feed),
+  });
 }
 
 export function conversationSource(
   source: ConversationSource,
   action: ConversationAction,
 ): ConversationSource {
-  if (action.type === "log") {
-    return withHeld(source, (held) => withLog(held, action.reading));
-  }
   if (action.type === "denied") return withRefusal(source, action.feed);
   if (source.kind !== "pair") return source;
-  if (action.type === "sides") {
-    return openedConversation(action.sides, action.key, source.read);
+  const { read, reach, refused } = source;
+  switch (action.type) {
+    case "start": {
+      const { sidesKey, sides, feed } = action;
+      return openedConversation({
+        readId: read.readId + 1,
+        sidesKey,
+        sides,
+        feed,
+        onScreen: drawnMessages(read),
+        reach,
+        refused,
+      });
+    }
+    case "read": {
+      if (action.readId !== read.readId) return source;
+      const next = withStep(read, action.step);
+      return next === read ? source : { ...source, read: next };
+    }
+    case "reach":
+      return { ...source, reach: action.reach };
+    case "leave":
+      return { kind: "feed", held: drawnMessages(read) };
   }
-  if (action.key !== source.key) return source;
-  if (action.type === "leave") {
-    return { kind: "feed", read: heldOf(source.read) };
-  }
-  if (action.type === "reach") {
-    return { ...source, reach: action.reach };
-  }
-  const read = withStep(source.read, action.step);
-  return read === source.read ? source : { ...source, read };
 }

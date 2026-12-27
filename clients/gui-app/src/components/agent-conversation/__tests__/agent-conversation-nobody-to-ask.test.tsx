@@ -202,7 +202,9 @@ describe("a conversation with nobody to ask", () => {
     setup(true, true);
     await reads(1);
 
-    act(() => useAuthStore.getState().setSignedOut());
+    act(() =>
+      useAuthStore.getState().setUnverifiedSession(PROFILE, AUTH_CONTEXT),
+    );
     await settleLegendList();
 
     expect(screen.queryByText("Shared row")).toBeNull();

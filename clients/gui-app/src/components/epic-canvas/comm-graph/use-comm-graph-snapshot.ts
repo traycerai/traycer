@@ -10,6 +10,7 @@
  * redial through an unmounted component's stale transport dependencies.
  */
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -20,6 +21,7 @@ import { admittedHostKeyIdentity } from "@traycer-clients/shared/host-client/hos
 import { useDurableStreamTransportFactory } from "@/lib/host/use-durable-stream-transport";
 import {
   EMPTY_COMM_GRAPH_SNAPSHOT,
+  type CommGraphEvent,
   type CommGraphHostStatus,
   type CommGraphSnapshot,
 } from "@/lib/comm-graph/comm-graph-events";
@@ -30,12 +32,7 @@ import {
   type CommGraphDirectory,
 } from "@/lib/comm-graph/comm-graph-feed";
 import {
-  EMPTY_COMM_GRAPH_LOG,
-  type CommGraphCloudLog,
-} from "@/lib/comm-graph/comm-graph-feed-evidence";
-import {
   acquireCommGraphCloudSubscription,
-  commGraphCloudFeedWatch,
   getCommGraphCloudSubscriptionManager,
   releaseCommGraphCloudSubscription,
   observeCommGraphCloudSubscription,
@@ -257,8 +254,6 @@ export function useCommGraphComposition(
   readonly isWhole: boolean;
   /** No event is on its way that is not here yet. */
   readonly isComplete: boolean;
-  /** The snapshot without the team environments' events, and what is known of it. */
-  readonly log: CommGraphCloudLog;
 } {
   // Stable for this component's lifetime, and reads every host dependency live
   // on each dial - but only while this component is mounted to keep refreshing
@@ -356,11 +351,6 @@ export function useCommGraphComposition(
     () => cloudManager.getPublishedRelayStatus(),
     (): CommGraphHostStatus => "connecting",
   );
-  const log = useSyncExternalStore(
-    (listener) => cloudManager.subscribe(listener),
-    () => cloudManager.getLog(),
-    () => EMPTY_COMM_GRAPH_LOG,
-  );
   const historyRead = useSyncExternalStore(
     (listener) => cloudManager.subscribe(listener),
     () => cloudManager.isHistoryRead(),
@@ -411,21 +401,33 @@ export function useCommGraphComposition(
     !cloudAuthorized || noRelay || UNDELIVERABLE_STATUSES.has(relayStatus),
   );
   return useMemo(
-    () => ({ snapshot, history, isComplete, isWhole, log }),
-    [history, isComplete, isWhole, log, snapshot],
+    () => ({ snapshot, history, isComplete, isWhole }),
+    [history, isComplete, isWhole, snapshot],
   );
 }
 
 /**
- * What the task's shared feed already holds, for a reader that cannot read for
- * itself: it opens nothing (`commGraphCloudFeedWatch`).
+ * The events the task's shared feed already holds, for a reader that cannot
+ * read for itself. It opens nothing.
  */
-export function useHeldCommGraphLog(epicId: string): CommGraphCloudLog {
-  const watch = useMemo(() => commGraphCloudFeedWatch(epicId), [epicId]);
+export function useHeldCommGraphEvents(
+  epicId: string,
+): ReadonlyArray<CommGraphEvent> {
+  const [observer] = useState<object>(() => ({}));
+  useEffect(() => {
+    observeCommGraphCloudSubscription(epicId, observer);
+    return () => {
+      releaseCommGraphCloudObserver(epicId, observer);
+    };
+  }, [epicId, observer]);
   return useSyncExternalStore(
-    watch.subscribe,
-    watch.getLog,
-    () => EMPTY_COMM_GRAPH_LOG,
+    useCallback(
+      (listener) =>
+        getCommGraphCloudSubscriptionManager(epicId).subscribe(listener),
+      [epicId],
+    ),
+    () => getCommGraphCloudSubscriptionManager(epicId).getSnapshot().events,
+    () => EMPTY_COMM_GRAPH_SNAPSHOT.events,
   );
 }
 

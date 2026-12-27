@@ -16,7 +16,6 @@ import {
   useCommGraphComposition,
   useCommGraphSnapshot,
 } from "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot";
-import { isPersonCommGraphFeed } from "@/lib/comm-graph/comm-graph-feed";
 import { listedComputer } from "@/lib/comm-graph/__tests__/listed-computers";
 import { __setCommGraphCloudSubscriptionOpenerForTests } from "@/lib/comm-graph/comm-graph-opener-override";
 import {
@@ -607,7 +606,7 @@ describe("useCommGraphSnapshot cloud authority", () => {
     expect(result.current.history).toBe("unavailable");
   });
 
-  it("asks this machine while it names no owner, and reads the person's messages from it", async () => {
+  it("asks this machine while it names no owner, and draws what it brings", async () => {
     directoryEntries.current = [listedComputer("this-machine", null)];
     const cloudRequests: CommGraphCloudSubscriptionRequest[] = [];
     __setCommGraphCloudSubscriptionOpenerForTests((request) => {
@@ -625,11 +624,7 @@ describe("useCommGraphSnapshot cloud authority", () => {
       cloudRequests[0].handlers.onSnapshot([cloudEvent({})], 20, null);
     });
 
-    expect(
-      result.current.log.evidence.runs.map((run) =>
-        isPersonCommGraphFeed(run.feed),
-      ),
-    ).toEqual([true]);
+    expect(result.current.snapshot.events).toHaveLength(1);
   });
 
   it("retries a rejected fallback relay when that same host publishes its endpoint", async () => {

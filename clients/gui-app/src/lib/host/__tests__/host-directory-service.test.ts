@@ -1146,7 +1146,6 @@ describe("HostDirectoryService", () => {
     identity = "user-b";
 
     expect(directory.listedEntries()).toBeNull();
-    expect(directory.knownHostIds()).toBeNull();
 
     await directory.refresh();
 

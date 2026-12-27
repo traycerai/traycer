@@ -1,7 +1,6 @@
 import {
   useEffect,
   useReducer,
-  useRef,
   useState,
   type Dispatch,
   type ReactNode,
@@ -13,7 +12,10 @@ import type {
   ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { agentConversation } from "@/components/agent-conversation/agent-conversation-rows";
-import { AgentConversationView } from "@/components/agent-conversation/agent-conversation-tile";
+import {
+  AgentConversationView,
+  PairConversationView,
+} from "@/components/agent-conversation/agent-conversation-tile";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TileMinimapScope } from "@/components/epic-canvas/tile-minimap/tile-minimap-scope";
@@ -40,7 +42,6 @@ import {
 } from "@/components/agent-conversation/use-pair-conversation";
 import {
   conversationSource,
-  NOTHING_HELD,
   openedConversation,
   type ConversationAction,
   type PairState,
@@ -52,7 +53,6 @@ import { createPageQueryClient } from "./page-query-client";
 
 declare global {
   interface Window {
-    __pairPageLoadOlder?: () => void;
     __pairPageReleaseOlder?: () => void;
     __pairPageRequests?: ReadonlyArray<PairRequest["before"]>;
     __pairPageSelect?: (selected: boolean) => void;
@@ -64,8 +64,9 @@ declare global {
  * `AgentConversationView` over messages two bots of an open task sent each
  * other, as the task's communication log holds them, yesterday and today, one
  * with a code block and one from a thread of the other bot. `?theme=light` or
- * `dark`; `?pair` drives the real pair paging hook with deferred older reads,
- * and can put the tab behind another one, which hides it as `TabGroupView` does.
+ * `dark`; `?pair` draws the tab's real paged view, whose older reads wait to be
+ * released, and can put the tab behind another one, which hides it as
+ * `TabGroupView` does.
  */
 
 const EPIC_ID = "agent-conversation-epic";
@@ -230,7 +231,7 @@ const LANDING = {
   readerMoved: () => undefined,
 };
 const ALL_READ = {
-  notice: null,
+  loading: false,
   onTopMessageChange: () => undefined,
 };
 const SIDES = {
@@ -366,11 +367,18 @@ const PAIR_RELAY = {
   client: pairBrowserClient,
 };
 const PAIR_FEED = () => ({ close: () => undefined });
-const SIDES_KEY = "browser-sides";
 
 function PairConversationBrowserFixture(): ReactNode {
   const [source, dispatch] = useReducer(conversationSource, null, () =>
-    openedConversation(SIDES, SIDES_KEY, NOTHING_HELD),
+    openedConversation({
+      readId: 0,
+      sidesKey: "browser-sides",
+      sides: SIDES,
+      feed: PAIR_RELAY.turn.feed,
+      onScreen: null,
+      reach: "some",
+      refused: new Set(),
+    }),
   );
   if (source.kind !== "pair") return null;
   return <PairBrowserBody read={source.read} dispatch={dispatch} />;
@@ -379,10 +387,10 @@ function PairConversationBrowserFixture(): ReactNode {
 function pairReaders(dispatch: Dispatch<ConversationAction>): PairReaders {
   return {
     onStep: (step) => {
-      dispatch({ type: "read", key: SIDES_KEY, step });
+      dispatch({ type: "read", readId: 0, step });
     },
     onUnserved: () => {
-      dispatch({ type: "leave", key: SIDES_KEY });
+      dispatch({ type: "leave" });
     },
     onDenied: (feed) => {
       dispatch({ type: "denied", feed });
@@ -399,25 +407,17 @@ function PairBrowserBody(props: {
   const [readers] = useState(() => pairReaders(dispatch));
   const pair = usePairConversation({
     epicId: EPIC_ID,
-    sides: SIDES,
     read,
     relay: PAIR_RELAY,
     opener: PAIR_FEED,
     visible: selected,
     readers,
   });
-  const conversation = agentConversation(pair.events, SIDES, null);
-  const loadOlderRef = useRef(pair.loadOlder);
-  useEffect(() => {
-    loadOlderRef.current = pair.loadOlder;
-  }, [pair.loadOlder]);
   useEffect(() => {
     window.__pairPageRequests = pairPageRequests;
-    window.__pairPageLoadOlder = () => loadOlderRef.current?.();
     window.__pairPageSelect = setSelected;
     return () => {
       delete window.__pairPageRequests;
-      delete window.__pairPageLoadOlder;
       delete window.__pairPageSelect;
       delete window.__pairPageReleaseOlder;
     };
@@ -425,23 +425,18 @@ function PairBrowserBody(props: {
   return (
     <>
       <output data-testid="pair-fixture-row-count">
-        {String(pair.events.length)} rows
+        {String(pair.drawn.events.length)} rows
       </output>
       <div
         className={cn("flex min-h-0 flex-1 flex-col", !selected && "hidden")}
       >
-        <AgentConversationView
+        <PairConversationView
           node={NODE}
-          tileId={NODE.instanceId}
+          sides={pair.drawn.sides}
           active={selected}
           visible={selected}
-          conversation={conversation}
-          history={read.feeds.size > 0 ? "complete" : "loading"}
-          landing={LANDING}
-          older={{
-            notice: pair.loadingOlder ? "loading" : null,
-            onTopMessageChange: () => undefined,
-          }}
+          pair={pair}
+          undeliverable={false}
         />
       </div>
     </>
