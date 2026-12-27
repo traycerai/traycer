@@ -162,23 +162,6 @@ function openPlan(
   };
 }
 
-function markdownFromSeed(
-  entry: ExportBodyIdentity,
-  bytes: Uint8Array | null,
-  seededFromOffer: true | undefined,
-): string | null {
-  if (bytes === null || seededFromOffer === true) return null;
-  const doc = new Y.Doc();
-  try {
-    Y.applyUpdate(doc, bytes);
-    return serializeArtifactMarkdown(
-      doc.getXmlFragment(artifactBodyFragmentName(entry.artifactId)),
-    );
-  } finally {
-    doc.destroy();
-  }
-}
-
 async function readBody(
   client: ExportStreamClient,
   epicId: string,
@@ -213,6 +196,53 @@ function waitForBody(
   signal: AbortSignal,
 ): Promise<BodyRead> {
   const result = Promise.withResolvers<BodyRead>();
+  let doc: Y.Doc | null = null;
+  let sync: "syncing" | "synced" | null = null;
+  let pings = 0;
+  let pongs = 0;
+  const finish = () => {
+    if (doc === null || sync === "syncing" || pongs !== pings) return;
+    try {
+      result.resolve(
+        serializeArtifactMarkdown(
+          doc.getXmlFragment(artifactBodyFragmentName(entry.artifactId)),
+        ),
+      );
+    } catch {
+      result.resolve(null);
+    }
+  };
+  const clearBody = () => {
+    doc?.destroy();
+    doc = null;
+  };
+  const useSeed = (
+    docGuid: string,
+    bytes: Uint8Array | null,
+    seededFromOffer: true | undefined,
+  ) => {
+    if (bytes === null || seededFromOffer === true) {
+      result.resolve(null);
+      return;
+    }
+    clearBody();
+    doc = new Y.Doc({ guid: docGuid });
+    Y.applyUpdate(doc, bytes);
+    // The host can send bodySync immediately after the seed. Its pong
+    // comes after those initial frames even for a local-only body.
+    pings++;
+    session.sendClientFrame({ kind: "ping", hasBinaryPayload: false }, null);
+  };
+  const applyDelta = (docGuid: string, bytes: Uint8Array | null) => {
+    if (bytes !== null && doc?.guid === docGuid) Y.applyUpdate(doc, bytes);
+  };
+  const unavailable = (code: string, terminal: boolean) => {
+    clearBody();
+    sync = null;
+    if (code === "staleAuthorityEpoch") result.reject(interrupted());
+    else if (code === "bodyMoved") result.resolve(BODY_MOVED);
+    else if (terminal) result.resolve(null);
+  };
   const onAbort = (): void => result.reject(signal.reason);
   signal.addEventListener("abort", onAbort, { once: true });
   session.onStatusChange((status, reason) => {
@@ -243,7 +273,11 @@ function waitForBody(
       return;
     }
     const frame = parsed.data;
-    if (frame.kind === "pong") return;
+    if (frame.kind === "pong") {
+      if (pongs < pings) pongs++;
+      finish();
+      return;
+    }
     if (frame.artifactId !== entry.artifactId) {
       result.resolve(null);
       return;
@@ -253,13 +287,18 @@ function waitForBody(
       return;
     }
     if (frame.kind === "unavailable") {
-      if (frame.code === "staleAuthorityEpoch") result.reject(interrupted());
-      else result.resolve(frame.code === "bodyMoved" ? BODY_MOVED : null);
+      unavailable(frame.code, frame.terminal);
       return;
     }
-    if (frame.kind !== "doc") return;
+    if (frame.kind === "bodySync") {
+      sync = frame.state;
+      finish();
+      return;
+    }
     try {
-      result.resolve(markdownFromSeed(entry, bytes, frame.seededFromOffer));
+      if (frame.kind === "doc")
+        useSeed(frame.docGuid, bytes, frame.seededFromOffer);
+      else if (frame.kind === "docUpdate") applyDelta(frame.docGuid, bytes);
     } catch {
       result.resolve(null);
     }
@@ -267,6 +306,7 @@ function waitForBody(
   if (signal.aborted) onAbort();
   return result.promise.finally(() => {
     signal.removeEventListener("abort", onAbort);
+    clearBody();
     session.close();
   });
 }

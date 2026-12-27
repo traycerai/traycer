@@ -12,6 +12,8 @@ import {
   captureArtifactExportPeer,
   readArtifactExportWithRetry,
   waitForArtifactExportEdits,
+  waitForArtifactExportStructure,
+  hasPendingExportStructureWrites,
   readWhileArtifactExportReady,
 } from "@/lib/artifacts/fresh-artifact-export";
 import {
@@ -180,6 +182,7 @@ async function exportLatestFromHost({
     const artifacts = await readArtifactExportWithRetry(
       abort.signal,
       async (signal) => {
+        await waitForArtifactExportStructure(handle, signal);
         const state = handle.store.getState();
         if (
           state.artifactRecordMode?.pair !== "state1" ||
@@ -190,6 +193,8 @@ async function exportLatestFromHost({
           throw new ArtifactExportReadDeferred();
         signal.throwIfAborted();
         const latest = handle.store.getState();
+        if (hasPendingExportStructureWrites(latest))
+          throw new ArtifactExportReadDeferred();
         const picks = input.artifacts.flatMap(({ id }) => {
           const row = Object.hasOwn(latest.artifacts.byId, id)
             ? latest.artifacts.byId[id]
@@ -245,7 +250,9 @@ async function exportLatestFromHost({
       artifacts,
       format: input.format,
       archive: input.archive,
-      archiveTitle: input.archiveTitle ?? first.title,
+      archiveTitle: input.includeNested
+        ? first.title
+        : (input.archiveTitle ?? first.title),
     });
     check();
     return {

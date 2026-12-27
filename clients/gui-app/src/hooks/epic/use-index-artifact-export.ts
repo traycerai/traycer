@@ -25,7 +25,6 @@ import {
   INDEX_EXPORT_METHOD,
   ArtifactExportReadDeferred,
   readIndexedArtifactExport,
-  readSingleIndexedArtifactExport,
   supportsCurrentExportBody,
 } from "@/lib/artifacts/index-artifact-export";
 import {
@@ -43,9 +42,9 @@ import {
   captureArtifactExportPeer,
   readArtifactExportWithRetry,
   waitForArtifactExportEdits,
+  waitForArtifactExportStructure,
   readWhileArtifactExportReady,
 } from "@/lib/artifacts/fresh-artifact-export";
-import { displayTitle } from "@/lib/display-title";
 import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 import { toastFromRunnerError } from "@/lib/runner-error-toast";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
@@ -68,12 +67,6 @@ interface IndexExportInput extends ExportOutput {
   readonly request: EpicIndexExportSelectionOpenRequestV10;
   readonly minimumPlanned: 1 | 2;
   readonly rowId: string | null;
-}
-
-interface SingleExportInput extends ExportOutput {
-  readonly epicId: string;
-  readonly artifactId: string;
-  readonly title: string;
 }
 
 interface ExportAuthority {
@@ -148,12 +141,9 @@ function planSupported(stream: ExportClient): boolean {
 }
 
 /** Read capabilities from the serving stream where an export action is mounted. */
-export function useIndexArtifactExportAvailability(
+export function useIndexArtifactExportAvailable(
   session: ArtifactIndexSession,
-): {
-  readonly body: boolean;
-  readonly plan: boolean;
-} {
+): boolean {
   const stream = handleStreamClients.get(useOpenEpicHandle()) ?? null;
   const support = useStreamMethodSupportFor(stream, INDEX_EXPORT_METHOD);
   const bodySupport = useStreamMethodSupportFor(stream, BODY_METHOD);
@@ -167,17 +157,11 @@ export function useIndexArtifactExportAvailability(
     stream !== null &&
     bodySupport !== "unsupported" &&
     (version === null || supportsCurrentExportBody(version));
-  return { body, plan: body && support !== "unsupported" };
-}
-
-export function useIndexArtifactExportAvailable(
-  session: ArtifactIndexSession,
-): boolean {
-  return useIndexArtifactExportAvailability(session).plan;
+  return body && support !== "unsupported";
 }
 
 interface IndexExportMutation {
-  readonly input: IndexExportInput | SingleExportInput;
+  readonly input: IndexExportInput;
   readonly authority: ExportAuthority;
 }
 
@@ -196,6 +180,7 @@ async function exportWithAuthority(
           authority.watchReadiness,
           authority.ready,
           async (signal) => {
+            await waitForArtifactExportStructure(handle, signal);
             const { stream, authorityEpoch } = authority;
             if (stream.getMethodSupport(BODY_METHOD) === "unsupported")
               throw new Error("The export is unavailable.");
@@ -208,28 +193,20 @@ async function exportWithAuthority(
               beforeBody: (id: string, bodySignal: AbortSignal) =>
                 waitForArtifactExportEdits(handle, id, bodySignal),
             };
-            if ("request" in input) {
-              if (stream.getMethodSupport(INDEX_EXPORT_METHOD) === "unknown")
-                throw new ArtifactExportReadDeferred();
-              if (!planSupported(stream))
-                throw new Error("The export is unavailable.");
-              return readIndexedArtifactExport({
-                ...options,
-                request: input.request,
-              });
-            }
-            return readSingleIndexedArtifactExport({
+            if (stream.getMethodSupport(INDEX_EXPORT_METHOD) === "unknown")
+              throw new ArtifactExportReadDeferred();
+            if (!planSupported(stream))
+              throw new Error("The export is unavailable.");
+            return readIndexedArtifactExport({
               ...options,
-              epicId: input.epicId,
-              artifactId: input.artifactId,
-              title: input.title,
+              request: input.request,
             });
           },
         ),
       );
     abort.signal.throwIfAborted();
     if (!authority.isCurrent()) throw new Error("The export was interrupted.");
-    if ("request" in input && input.minimumPlanned === 2 && planned < 2) {
+    if (input.minimumPlanned === 2 && planned < 2) {
       throw new Error("Select at least two Markdown artifacts to export.");
     }
     const first = artifacts.at(0);
@@ -282,7 +259,6 @@ export function useIndexArtifactExport(session: ArtifactIndexSession) {
         format: input.format,
         artifact_count: written,
         include_nested:
-          "request" in input &&
           input.request.selection.kind === "selection" &&
           input.request.selection.includeNested,
       });
@@ -316,47 +292,22 @@ export function useIndexArtifactExport(session: ArtifactIndexSession) {
     run({ input: { ...input, request: request.data }, authority });
   }
 
-  function startSingle(
+  function startRow(
     artifactId: string,
     format: ArtifactExportFormat,
-    title: string,
+    includeNested: boolean,
   ): void {
-    if (running.current) return;
-    const authority = captureAuthority(handle, session, requester, artifactId);
-    if (authority === null || !authority.isCurrent()) {
-      toast.error("Failed to export artifacts");
-      return;
-    }
-    const row = readArtifactPin(session, artifactId, "row");
-    const exportTitle =
-      row.state === "live"
-        ? displayTitle(row.row.artifact.title, row.row.artifact.kind)
-        : title;
-    run({
-      input: {
-        epicId: session.epicId,
-        artifactId,
-        title: exportTitle,
-        format,
-        archive: false,
-        archiveTitle: null,
-      },
-      authority,
-    });
-  }
-
-  function startNested(artifactId: string, format: ArtifactExportFormat): void {
     start({
       request: {
         epicId: session.epicId,
         selection: {
           kind: "selection",
           selection: { positions: [], include: [artifactId], exclude: [] },
-          includeNested: true,
+          includeNested,
         },
       },
       format,
-      archive: true,
+      archive: includeNested,
       archiveTitle: null,
       minimumPlanned: 1,
       rowId: artifactId,
@@ -373,5 +324,5 @@ export function useIndexArtifactExport(session: ArtifactIndexSession) {
       });
   }
 
-  return { start, startSingle, startNested, isPending: mutation.isPending };
+  return { start, startRow, isPending: mutation.isPending };
 }

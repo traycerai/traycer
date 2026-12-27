@@ -1739,7 +1739,7 @@ describe("epic sidebar selection mode", () => {
     });
   });
 
-  it("offers no nested export on a row with nothing under it", () => {
+  it("offers nested export on a row with nothing under it", () => {
     seedArtifactTree();
 
     render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
@@ -1747,7 +1747,7 @@ describe("epic sidebar selection mode", () => {
 
     expect(
       screen.queryByTestId("epic-sidebar-export-nested-pdf-ticket-child"),
-    ).toBeNull();
+    ).toBeTruthy();
   });
 
   it("bulk-exports every selected visible artifact, including descendants", () => {

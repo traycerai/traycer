@@ -159,12 +159,15 @@ export interface FakeBodyRead {
   /** How many reads of this artifact opened before this one. */
   readonly attempt: number;
   readonly emitPong: () => void;
-  readonly emitDoc: (markdown: string) => void;
+  readonly pongSent: boolean;
+  readonly emitSync: (state: "syncing" | "synced") => void;
+  readonly emitDoc: (markdown: string) => Uint8Array;
+  readonly emitUpdate: (update: Uint8Array) => void;
   readonly emitDocFor: (
     artifactId: string,
     authorityEpoch: string,
     markdown: string,
-  ) => void;
+  ) => Uint8Array;
   readonly emitUnavailable: (code: string, terminal: boolean) => void;
   readonly closeWith: (reason: StreamCloseReason) => void;
 }
@@ -217,6 +220,7 @@ export function createFakeIndexExportStreamClient(): FakeIndexExportStreamClient
   }
   interface BodyRecord extends FakeBodyRead {
     closed: boolean;
+    pongSent: boolean;
   }
 
   function openPlan(raw: unknown): IStreamSession {
@@ -326,7 +330,9 @@ export function createFakeIndexExportStreamClient(): FakeIndexExportStreamClient
         stateVectorBase64: "AA==",
         hasBinaryPayload: true,
       });
-      handlers.frame?.(envelope, bodySeed(artifactId, markdown));
+      const bytes = bodySeed(artifactId, markdown);
+      handlers.frame?.(envelope, bytes);
+      return bytes;
     };
     const record: BodyRecord = {
       artifactId: request.artifactId,
@@ -334,7 +340,9 @@ export function createFakeIndexExportStreamClient(): FakeIndexExportStreamClient
       version,
       closed: false,
       attempt,
+      pongSent: false,
       emitPong: () => {
+        record.pongSent = true;
         handlers.frame?.(
           frameSchema.parse({
             kind: "pong",
@@ -346,6 +354,30 @@ export function createFakeIndexExportStreamClient(): FakeIndexExportStreamClient
       emitDoc: (markdown) =>
         emitDocFor(request.artifactId, request.authorityEpoch, markdown),
       emitDocFor,
+      emitUpdate: (update) => {
+        handlers.frame?.(
+          frameSchema.parse({
+            kind: "docUpdate",
+            authorityEpoch: request.authorityEpoch,
+            artifactId: request.artifactId,
+            docGuid: `doc-${request.artifactId}-${attempt}`,
+            hasBinaryPayload: true,
+          }),
+          update,
+        );
+      },
+      emitSync: (state) => {
+        handlers.frame?.(
+          frameSchema.parse({
+            kind: "bodySync",
+            authorityEpoch: request.authorityEpoch,
+            artifactId: request.artifactId,
+            state,
+            hasBinaryPayload: false,
+          }),
+          null,
+        );
+      },
       emitUnavailable: (code, terminal) => {
         const envelope = frameSchema.parse({
           kind: "unavailable",
@@ -366,7 +398,11 @@ export function createFakeIndexExportStreamClient(): FakeIndexExportStreamClient
     const serve = bodyServer;
     if (serve !== null) queueMicrotask(() => serve(record));
     return {
-      sendClientFrame: () => undefined,
+      sendClientFrame: (frame) => {
+        if (frame.kind !== "ping")
+          throw new Error("Unexpected export body request.");
+        queueMicrotask(record.emitPong);
+      },
       onServerFrame: (handler) => {
         handlers.frame = handler;
       },
