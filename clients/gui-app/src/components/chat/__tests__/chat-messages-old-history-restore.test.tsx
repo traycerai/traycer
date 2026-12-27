@@ -1015,6 +1015,27 @@ it.each([1, 10])(
       );
     };
     const y = top();
+    // The first slice names the old line. The later one will identify
+    // the arrivals placed between that line and the already loaded tail.
+    const start = prefix.length + 1;
+    view.update({
+      transcriptWindow: {
+        ...windowOf({
+          rowCount: next.length,
+          skeleton: completeIndex(prior).skeleton.slice(0, start),
+          skeletonComplete: false,
+          invalidated: false,
+          spans: [
+            span(0, prior.slice(0, start).map((row) => row.id)),
+            span(next.length - 1, [tail.id]),
+          ],
+        }),
+        screenScope,
+      },
+    });
+    await settle();
+    expect(firstRender.currentRowCount).toBe(before);
+    expect(Math.abs(top() - y)).toBeLessThanOrEqual(2);
     for (const complete of [false, true]) {
       view.update({
         messages: next,
