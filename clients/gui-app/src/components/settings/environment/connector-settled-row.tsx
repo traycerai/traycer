@@ -1002,6 +1002,7 @@ function RowMenu(props: {
     service?.catalogueId === "linear" &&
     listing.standing === "connected" &&
     page.canEdit &&
+    takesBots(service) &&
     listing.need === null;
   return (
     <ConnectorMenu
