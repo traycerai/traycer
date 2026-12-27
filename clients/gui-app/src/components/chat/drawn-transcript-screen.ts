@@ -1,3 +1,4 @@
+import { drawActivity } from "./held-activity";
 import { rowBeforeRowBetweenTurns } from "@/components/chat/worker-skill-changes";
 import type { ChatTabPersistenceIdentity } from "@/stores/chats/chat-tab-persistence-key";
 import {
@@ -129,32 +130,6 @@ function tailChanges(
   return { before, appended: appended.reverse() };
 }
 
-// A provisional interval can have the same key and empty message content
-// as a complete line. It can also split into several new keys. Neither is
-// evidence of a change to the picture the reader has already seen.
-function drawActivity(
-  screen: DrawnScreen,
-  window: TranscriptWindow,
-  rows: readonly TranscriptListRow[],
-): readonly TranscriptListRow[] {
-  const unavailable = new Set(window.unavailableRowIds);
-  const picture = unavailable.size
-    ? screen.rows.filter((row) => !unavailable.has(row.model.id))
-    : screen.rows;
-  if (!screen.atEnd) return picture;
-
-  const suffix: TranscriptListRow[] = [];
-  const live = liveBackingLookup(window, inListOrder(screen, rows));
-  for (const row of rows) {
-    if (row.kind !== "hydrated" || screen.ids.has(row.model.id)) continue;
-    const { model } = row;
-    if (unavailable.has(model.id) || screen.retiredIds.has(model.id)) continue;
-    if (model.createdAt <= screen.tailTime && !live(model)) continue;
-    suffix.push({ ...row, ordinal: null });
-  }
-  return suffix.length ? [...picture, ...suffix] : picture;
-}
-
 function draw(
   screen: DrawnScreen,
   rendered: readonly ChatMessage[],
@@ -165,7 +140,7 @@ function draw(
     screen.rows.some((row) => row.activity) ||
     rows.some((row) => row.kind === "hydrated" && row.activity)
   )
-    return drawActivity(screen, window, rows);
+    return drawActivity(screen, window, rows, rendered);
   return drawMessages(screen, rendered, window, rows);
 }
 

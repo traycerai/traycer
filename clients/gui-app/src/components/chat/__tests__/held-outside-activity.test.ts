@@ -1,3 +1,4 @@
+import type { ChatMessage } from "@/stores/composer/chat-store";
 import { stampOf } from "@/stores/chats/__tests__/request-test-support";
 import { afterEach, expect, it } from "vitest";
 import { cleanup } from "@testing-library/react";
@@ -18,6 +19,7 @@ import {
   rememberDrawnScreen,
 } from "@/stores/chats/drawn-screen";
 import {
+  model,
   skeletonEntry,
   windowOf,
 } from "@/stores/chats/__tests__/transcript-list-rows-fixtures";
@@ -188,4 +190,65 @@ it.each([
   replay(split, false);
   replay(split, true);
   expect(replay(prior.rows, true)).toBeNull();
+});
+
+function replacing(rows: readonly TranscriptListRow[]) {
+  const owner = {};
+  rememberDrawnScreen({
+    owner, identity, rows, epoch: 1, first: 0, last: rows.length - 1, atEnd: true,
+  });
+  const window = windowOf({
+    rowCount: 80, skeleton: [], spans: [], skeletonComplete: false, invalidated: true,
+  });
+  const frame = (next: readonly TranscriptListRow[]) => {
+    const held = heldPresentation({
+      owner, identity, window, rows: next,
+      rendered: next.flatMap(row => row.kind === "hydrated" ? [row.model] : []),
+    });
+    if (!held) throw new Error("Lost the held screen");
+    return held;
+  };
+  return { frame, owner, window };
+}
+
+it("grows the saved last line from new arrivals even when the prefix and line key are lost", () => {
+  const old = [outsideRow(priya("earlier", 1)), outsideRow(priya("previous", 2))];
+  const prior = draw([ownerRow("before", 0), ...old], [], asListed);
+  const { frame } = replacing(prior.rows);
+  const arrival = outsideRow(priya("latest", 3));
+  const expected = [prior.rows[0].key, [prior.rows[1].key, "head", 3]];
+  for (const source of [[arrival], [old[1], arrival], [...old, arrival]]) {
+    const next = draw(source, [], asListed);
+    const picture = frame(next.rows);
+    expect(visible(picture.rows)).toEqual(expected);
+    const last = picture.rows.at(-1);
+    expect(last?.kind === "hydrated" && last.activity?.line.counts).toContain("3 messages");
+  }
+});
+
+it("shows a local send, question and approval, then the stopped reply during a restream", () => {
+  const pending = { ...model("send"), role: "user", createdAt: 5, persistentMessageId: null, statusLabel: "Sending" } satisfies ChatMessage;
+  const asking = {
+    ...model("reply"), createdAt: 6, runState: "running",
+    question: { requestId: "question", questions: [{ text: "Where?", options: [], settlement: null, allowFreeText: true }] },
+  } satisfies ChatMessage;
+  const stopped = {
+    ...asking, runState: null, stopped: { stoppedAt: 8, reason: null, turnHadOutput: true, turnReplySegments: [] },
+  };
+  const opening = draw([outsideRow(priya("ask", 1))], [], asListed);
+  const next = (messages: ChatMessage[]) => transcriptListRows({window: null, rendered: messages, splitLongTurns: true, oldHistory: null});
+  const {frame} = replacing(opening.rows);
+  const live = next([pending, asking]);
+  expect(visible(frame(live).rows)).toEqual(visible([...opening.rows, ...live]));
+  const approval = draw(supportHistory(1, 1, 1), [], asListed).rows[1];
+  expect(frame([...live, approval]).rows.at(-1)).toMatchObject({model: {segments: [{kind:"approval"}]}});
+  const running = replacing([...opening.rows, ...live]);
+  expect(running.frame(next([pending, stopped])).rows.at(-1)).toMatchObject({model:{runState:null,stopped:{stoppedAt:8}}});
+});
+
+it("retains only the newest twenty live rows beyond the saved picture", () => {
+  const prior = draw([outsideRow(priya("start", 1))], [], asListed);
+  const { frame } = replacing(prior.rows);
+  const live = draw(Array.from({length: 22}, (_, i) => ownerRow("send-" + i, i + 2)), [], asListed);
+  expect(visible(frame(live.rows).rows)).toEqual(visible([...prior.rows, ...live.rows.slice(2)]));
 });
