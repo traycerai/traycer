@@ -149,6 +149,20 @@ const NOTHING_PENDING: ChildPending = {
   pendingFileEditApprovals: [],
 };
 
+const noPending = create<ChildPending>()(() => NOTHING_PENDING);
+
+/** Whether a chat's session holds a permission the person can answer. */
+function holdsPermission(held: ChildPending): boolean {
+  return (
+    held.pendingRequests.some(
+      (request) =>
+        request.kind === "permission" && request.settlement === null,
+    ) ||
+    humanActionableApprovals(held.pendingApprovals).length > 0 ||
+    held.pendingFileEditApprovals.length > 0
+  );
+}
+
 function samePending(a: ChildPending, b: ChildPending): boolean {
   return (
     a.pendingRequests === b.pendingRequests &&
@@ -287,6 +301,22 @@ export function useChatsAskingPermission(epicId: string): ReadonlySet<string> {
 }
 
 /**
+ * Whether the chat above `chatId` lists it as asking for a permission, as
+ * {@link useChildChatRequests} does: a notification names it, or its session,
+ * open in this window, holds what it asks, which is known seconds earlier.
+ */
+export function useChatAsksPermission(
+  epicId: string,
+  chatId: string,
+  hostId: string | null,
+): boolean {
+  const named = useChatsAskingPermission(epicId).has(chatId);
+  const handle = useExistingChatSessionHandle(epicId, chatId, hostId);
+  const store = handle === null ? noPending : handle.store;
+  return useStore(store, holdsPermission) || named;
+}
+
+/**
  * What the agents under this tile's chat wait on the person's permission for,
  * answered from here: their open permission requests, and the approvals their
  * turns have stopped for. A child's questions go to its parent agent, so only
@@ -294,9 +324,10 @@ export function useChatsAskingPermission(epicId: string): ReadonlySet<string> {
  *
  * `asking` is the children an unresolved `request.opened` or
  * `approval.requested` notification names for a permission, in any feed this
- * window holds: only those get a session (`ChildRequestSessions`), never every
- * child. What they ask is read from the child's own session, which a child
- * tile shown elsewhere shares.
+ * window holds, and those whose session is open here already and holds one:
+ * only those get a session (`ChildRequestSessions`), never every child. What
+ * they ask is read from the child's own session, which a child tile shown
+ * elsewhere shares.
  */
 export function useChildChatRequests(): {
   readonly asking: ReadonlyArray<ChildRequestChat>;
@@ -311,19 +342,17 @@ export function useChildChatRequests(): {
     (state) => state.chats,
   );
   const named = useChatsAskingPermission(epicId);
-  const asking = useMemo(() => {
-    if (chatId === null || named.size === 0) return NO_CHATS;
-    return descendantAgentChats(chats, chatId).filter((chat) =>
-      named.has(chat.id),
-    );
-  }, [chatId, chats, named]);
+  const children = useMemo(
+    () => (chatId === null ? NO_CHATS : descendantAgentChats(chats, chatId)),
+    [chatId, chats],
+  );
   const subscribe = useCallback(
     (onChange: () => void) => {
       const registry = getChatSessionRegistry();
       const subscriptions = new Map<ChatSessionStoreHandle, () => void>();
       const reconcile = (): void => {
         reconcileStoreSubscriptions(
-          asking.flatMap((chat) => {
+          children.flatMap((chat) => {
             const handle = registry.peek(epicId, chat.id, chat.hostId);
             return handle === null ? [] : [handle];
           }),
@@ -345,13 +374,23 @@ export function useChildChatRequests(): {
         subscriptions.clear();
       };
     },
-    [asking, epicId],
+    [children, epicId],
   );
   const getSnapshot = useMemo(
-    () => childPendingReader(epicId, asking),
-    [asking, epicId],
+    () => childPendingReader(epicId, children),
+    [children, epicId],
   );
-  const pending = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  const held = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  const { asking, pending } = useMemo(() => {
+    const listed = children.flatMap((chat, index) => {
+      const its = held.at(index) ?? NOTHING_PENDING;
+      return named.has(chat.id) || holdsPermission(its) ? [{ chat, its }] : [];
+    });
+    return {
+      asking: listed.map(({ chat }) => chat),
+      pending: listed.map(({ its }) => its),
+    };
+  }, [children, held, named]);
   const requests = useMemo(
     () =>
       asking.flatMap((chat, index) =>

@@ -723,7 +723,10 @@ describe("the approvals a turn waits on", () => {
     expect(screen.queryByRole("button", { name: /approve/i })).toBeNull();
   });
 
-  it("are answered in one place as the bot's chat closes and opens", () => {
+  it.each([
+    { label: "", noticed: true },
+    { label: ", before the notice arrives", noticed: false },
+  ])("are answered in one place as the bot's chat closes and opens$label", ({ noticed }) => {
     coolAllEpics();
     warmTaskServedBy("host-a", [
       chatProjection(PARENT, { title: "Lead", chatKind: "bot" }),
@@ -734,7 +737,7 @@ describe("the approvals a turn waits on", () => {
         hostId: "host-a",
       }),
     ]);
-    seedRows([approvalRow("child")]);
+    if (noticed) seedRows([approvalRow("child")]);
     const approval = waitingCommand("a-1", {});
     setApprovals(holdSession("child", "host-a", []), [approval], []);
     const bot = holdSession(PARENT, "host-a", []);
