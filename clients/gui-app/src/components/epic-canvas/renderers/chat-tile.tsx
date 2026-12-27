@@ -9507,9 +9507,13 @@ function useChatTileSessionViewModel(
     "live",
   );
   const showingCopy = isCopy || isPoolAtRest;
+  // If the host sets the chat aside, keep the space the copy had already
+  // reserved. A chat that opened set aside has no composer to make room for.
+  const copyWithInput = showingCopy && !inputClosed;
+  const showedCopyWithInput = useShownOnce(copyWithInput);
   const reserveComposer =
-    showingCopy &&
-    !inputClosed &&
+    (copyWithInput ||
+      (showedCopyWithInput && readOnlyReason === "set-aside")) &&
     (qualifiedRecord?.ownedByViewer === true ||
       (currentUserId !== null && sourceOwnerUserId === currentUserId));
   const lowerAccess = useMemo(

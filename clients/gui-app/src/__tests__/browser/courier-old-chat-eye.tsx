@@ -81,6 +81,7 @@ import type {
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { saveChatTabState } from "@/stores/chats/chat-tab-state-cache";
 import { chatViewPersistenceIdentity } from "@/stores/chats/chat-tab-persistence-key";
+import { plainTextParagraphs } from "@/lib/composer/plain-text-paragraphs";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import {
   setDefaultDetailedView,
@@ -142,8 +143,9 @@ interface EyeProbe {
   readonly answer: () => void;
   /** The chat ahead of that answer, with `?ahead`. */
   readonly sendText: () => void;
-  /** Bring the original computer back with a saved draft. */
-  readonly restoreComputer: (text: string) => void;
+  /** Bring the original computer back independently of the local draft. */
+  readonly restoreComputer: () => void;
+  readonly saveDraft: (text: string) => void;
   /** The host's no in place of that answer. */
   readonly refuse: () => void;
   /** What the tile has sent its host, by kind. */
@@ -1559,7 +1561,7 @@ window.__eyeProbe = {
   gapPending: () => sendGap !== null,
   finishIndex: () => finishIndex?.(),
   sendGap: () => sendGap?.(),
-  restoreComputer: (text) => {
+  restoreComputer: () => {
     // The live subscription replaces the one that served the copy.
     liveCallbacks = null;
     transportEvidenceRelay.sessionEstablished(
@@ -1568,11 +1570,13 @@ window.__eyeProbe = {
       "local-ws",
       null,
     );
+  },
+  saveDraft: (text) => {
     useComposerDraftStore.getState().replaceDraft(
       ADDRESS,
       {
         type: "doc",
-        content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+        content: plainTextParagraphs(text),
       },
       null,
     );
