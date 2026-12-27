@@ -1,3 +1,4 @@
+import { Session } from "node:inspector/promises";
 import { render } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ComponentType, ReactNode } from "react";
@@ -134,4 +135,39 @@ describe("MarkdownBlock memo bail during streaming", () => {
       headingRenders.filter((text) => text.includes("Settled")),
     ).toHaveLength(0);
   });
+});
+
+// Count executions of the busiest block in the table extension. Scanning all
+// earlier edits for each new cell takes about 16× the work for 4× the rows.
+it("keeps parsing a growing Markdown table near linear", async () => {
+  const session = new Session();
+  session.connect();
+  async function work(rows: number): Promise<number> {
+    const table = "|a|b|\n|-|-|\n" + "|x|y|\n".repeat(rows);
+    const view = render(<StreamHarness content={table} />);
+    const { result } = await session.post("Profiler.takePreciseCoverage");
+    expect(view.container.querySelectorAll("tbody tr")).toHaveLength(rows);
+    view.unmount();
+    const counts = result
+      .filter((script) =>
+        script.url.includes("/micromark-extension-gfm-table/"),
+      )
+      .flatMap((script) => script.functions)
+      .flatMap((fn) => fn.ranges.map((range) => range.count));
+    const busiest = Math.max(0, ...counts);
+    expect(busiest).toBeGreaterThan(rows);
+    return busiest;
+  }
+
+  try {
+    await session.post("Profiler.enable");
+    await session.post("Profiler.startPreciseCoverage", {
+      callCount: true,
+      detailed: true,
+    });
+    const small = await work(50);
+    expect(await work(200)).toBeLessThan(6 * small);
+  } finally {
+    session.disconnect();
+  }
 });
