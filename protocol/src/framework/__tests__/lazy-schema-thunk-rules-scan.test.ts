@@ -152,7 +152,7 @@ const ALLOWED_UNANALYSED: ReadonlyMap<
     },
   ],
   [
-    "parse-runs-callbacks listeningLevelSchema.safeParse (protocol/src/environment/connector-places.ts)",
+    "parse-runs-callbacks placeLevelSchema.safeParse (protocol/src/environment/connector-places.ts)",
     {
       count: 1,
       reason:
