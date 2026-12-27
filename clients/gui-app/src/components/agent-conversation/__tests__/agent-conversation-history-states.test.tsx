@@ -69,7 +69,10 @@ const feedConfiguration = vi.hoisted(
   (): {
     hostIds: ReadonlyArray<string>;
     directoryHosts: ReadonlyArray<string> | undefined;
-    /** Rows of `directoryHosts` that are listed but cannot be dialled. */
+    /**
+     * Rows of `directoryHosts` listed with no endpoint and not dialable, as
+     * this computer is while it restarts.
+     */
     offlineHostIds: ReadonlyArray<string>;
     tabHostId: string | null;
     openerThrows: boolean;
@@ -187,17 +190,17 @@ vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
     data:
       feedConfiguration.directoryHosts === undefined
         ? undefined
-        : feedConfiguration.directoryHosts.map((hostId) => ({
-            ...mockLocalHostEntry,
-            hostId,
-            label: hostId,
-            version: null,
-            transportDialability: feedConfiguration.offlineHostIds.includes(
+        : feedConfiguration.directoryHosts.map((hostId) => {
+            const offline = feedConfiguration.offlineHostIds.includes(hostId);
+            return {
+              ...mockLocalHostEntry,
               hostId,
-            )
-              ? "not-dialable"
-              : "dialable",
-          })),
+              label: hostId,
+              version: null,
+              websocketUrl: offline ? null : mockLocalHostEntry.websocketUrl,
+              transportDialability: offline ? "not-dialable" : "dialable",
+            };
+          }),
   }),
 }));
 vi.mock("@/hooks/host/use-remote-sessions-poll-readiness", () => ({
@@ -1049,38 +1052,55 @@ describe("agent conversation history states", () => {
     expect(pairReadFixture.requests[0]?.before).toBeNull();
   });
 
-  it("keeps the whole-feed fallback after a started pair read loses its relay", async () => {
+  it("keeps a restarting relay's rows until its feed ends, then stays on the whole feed", async () => {
     pairReadFixture.pages = [
-      {
-        result: "page",
-        events: [
-          pairEvent({
-            id: 101,
-            from: CHAT_A,
-            to: CHAT_B,
-            messageText: "Pair-only first page",
-            originRefId: "receipt-pair-first",
-          }),
-        ],
-        next: null,
-        resumeCursor: pairCursor(101),
-      },
+      firstPage(100, "Row from host-a"),
+      firstPage(80, "Row from a second pair read"),
     ];
+    configureFeed([], ["host-a"], "host-a", false);
     const { handle, view } = setup(true, true);
-    await waitFor(() => expectBubble("Pair-only first page"));
-    expect(pairReadFixture.requests).toHaveLength(1);
+    await waitFor(() => expectBubble("Row from host-a"));
+    const row = screen.getByText("Row from host-a");
+    const pairFeed = openerCalls.calls.at(0);
+    if (pairFeed === undefined) throw new Error("pair feed was not opened");
 
-    configureFeed([], [], "host-a", false);
+    feedConfiguration.offlineHostIds = ["host-a"];
     view.rerender(tile(handle));
+    await act(async () => {});
+    expectStillReadThroughHostA(row);
+
+    act(() => pairFeed.handlers.onStatus("unreachable"));
     await waitFor(() => expectNotice("Messages can't be loaded right now."));
-    expect(screen.queryByText("Pair-only first page")).toBeNull();
+    expect(screen.queryByText("Row from host-a")).toBeNull();
 
-    configureFeed(["host-a"], ["host-a"], "host-a", false);
+    feedConfiguration.offlineHostIds = [];
     view.rerender(tile(handle));
-    await waitFor(() => expect(openerCalls.calls.length).toBeGreaterThan(1));
+    await waitFor(() =>
+      expect(openerCalls.calls.at(-1)?.readSinceCursor()).toBeNull(),
+    );
+    expect(openerCalls.calls.at(-1)?.hostId).toBe("host-a");
+    expect(pairReadFixture.askedHostIds).toEqual(["host-a"]);
+    expect(screen.queryByText("Row from host-a")).toBeNull();
+  });
 
-    expect(pairReadFixture.requests).toHaveLength(1);
-    expect(screen.queryByText("Pair-only first page")).toBeNull();
+  it("stays on the whole feed after a started pair read's person signs out and back in", async () => {
+    pairReadFixture.pages = [
+      firstPage(100, "Row from host-a"),
+      firstPage(80, "Row from a second pair read"),
+    ];
+    setup(true, true);
+    await waitFor(() => expectBubble("Row from host-a"));
+
+    act(() => useAuthStore.getState().setSignedOut());
+    await waitFor(() => expectNotice("Messages can't be loaded right now."));
+    expect(screen.queryByText("Row from host-a")).toBeNull();
+
+    act(() => useAuthStore.getState().setSignedIn(PROFILE, AUTH_CONTEXT, []));
+    await waitFor(() =>
+      expect(openerCalls.calls.at(-1)?.readSinceCursor()).toBeNull(),
+    );
+    expect(pairReadFixture.askedHostIds).toEqual(["host-a"]);
+    expect(screen.queryByText("Row from host-a")).toBeNull();
   });
 
   it("starts the pair read when authorization arrives before the first page", async () => {
@@ -1133,6 +1153,7 @@ describe("agent conversation history states", () => {
     configureFeed([], [], "host-a", false);
     view.rerender(tile(handle));
     expect(pairReadFixture.requests).toHaveLength(0);
+    expectNotice("Messages can't be loaded right now.");
 
     configureFeed(["host-a"], ["host-a"], "host-a", false);
     view.rerender(tile(handle));

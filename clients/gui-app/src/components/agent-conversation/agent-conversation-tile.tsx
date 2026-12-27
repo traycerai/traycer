@@ -161,13 +161,6 @@ function PairConversationGate(props: {
   const cloudAuthorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
   );
-  const noRelay = directory !== undefined && relayHostIds.length === 0;
-  const pairPossible = cloudAuthorized && !noRelay;
-  // Before the paged read first runs, a missing verdict or relay only waits
-  // (a tab opened during sign-in, or before the task's hosts are known, still
-  // gets the paged read). It has run once it had a relay to page through;
-  // after that, losing either is a fallback like any other: the tab stays on
-  // the whole-feed view for its life rather than remount the paged body later.
   const [pairRelayHostId, setPairRelayHostId] = useState<string | null>(null);
   const relayHostId = nextPairRelayHostId(
     pairRelayHostId,
@@ -182,7 +175,16 @@ function PairConversationGate(props: {
   ) {
     setPairRelayHostId(relayHostId);
   }
-  const lostAfterStart = pairRelayHostId !== null && !pairPossible;
+  const noRelay = directory !== undefined && relayHostId === null;
+  const pairPossible = cloudAuthorized && !noRelay;
+  // Before the paged read first runs, a missing verdict or relay only waits
+  // (a tab opened during sign-in, or before the task's hosts are known, still
+  // gets the paged read). It has run once it had a relay to page through;
+  // after that, losing the verdict is a fallback like any other: the tab stays
+  // on the whole-feed view for its life rather than remount the paged body
+  // later. A relay is not lost here: a started read keeps its own until
+  // another takes over, and falls back itself when that one's feed ends.
+  const lostAfterStart = pairRelayHostId !== null && !cloudAuthorized;
   useEffect(() => {
     if (lostAfterStart) onFallback();
   }, [lostAfterStart, onFallback]);
