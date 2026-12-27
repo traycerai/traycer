@@ -1,5 +1,9 @@
+import { useRefreshArtifactMembership } from "@/hooks/epic/use-refresh-artifact-membership";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
-import { projectionDisplaysArtifactRecords } from "@/lib/registries/artifact-index-seam";
+import {
+  projectionDisplaysArtifactRecords,
+  projectionHasCurrentArtifactMembership,
+} from "@/lib/registries/artifact-index-seam";
 import { useShallow } from "zustand/react/shallow";
 import { LaneArtifactDeleteDialog } from "@/components/epic-canvas/sidebar/lane-artifact-delete-dialog";
 import { LazySidebarConfirmDialog } from "@/components/epic-canvas/sidebar/lazy-sidebar-confirm-dialog";
@@ -7,6 +11,7 @@ import { useDeletedArtifactsAvailable } from "@/hooks/epic/use-deleted-artifacts
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import {
+  ARTIFACT_DELETE_WAITING_FOR_LIST,
   describeTreeDeleteDisclosure,
   selectionDescendantCounts,
 } from "@/lib/epic-tree-cascade";
@@ -27,6 +32,8 @@ interface ArtifactRowDeleteDialogProps {
 /** What deleting the row also deletes, counted off the projected tree. */
 function TreeArtifactDeleteDialog(props: ArtifactRowDeleteDialogProps) {
   const { nodeId } = props;
+  useRefreshArtifactMembership(props.open);
+  const currentList = useEpicStore(projectionHasCurrentArtifactMembership);
   const restoreAvailable = useDeletedArtifactsAvailable(useEpicSessionHostId());
   // `useShallow` is required, not decorative: a deriving selector returns a
   // fresh object each call, so without it `useSyncExternalStore` sees a change
@@ -43,7 +50,7 @@ function TreeArtifactDeleteDialog(props: ArtifactRowDeleteDialogProps) {
   );
   return (
     <LazySidebarConfirmDialog
-      blockedReason={null}
+      blockedReason={currentList ? null : ARTIFACT_DELETE_WAITING_FOR_LIST}
       open={props.open}
       onOpenChange={props.onOpenChange}
       title={props.titleOf(props.name)}

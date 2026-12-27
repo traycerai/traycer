@@ -1,5 +1,5 @@
 import type { LaneWriteBaseline } from "@/stores/epics/open-epic/runtime/epic-write-command";
-import { projectionDisplaysArtifactRecords } from "@/lib/registries/artifact-index-seam";
+import { projectionHasCurrentArtifactMembership } from "@/lib/registries/artifact-index-seam";
 import {
   useCallback,
   useRef,
@@ -229,7 +229,7 @@ export function useArtifactRenameDelete(args: {
     // The confirm button is disabled then; a keyboard submit is not the button.
     if (
       deleteBlocked ||
-      !projectionDisplaysArtifactRecords(epicHandle.store.getState())
+      !projectionHasCurrentArtifactMembership(epicHandle.store.getState())
     )
       return;
     const selfDeletedIds = artifactSubtreeIds(

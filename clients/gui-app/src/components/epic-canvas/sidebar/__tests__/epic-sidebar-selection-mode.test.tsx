@@ -1861,7 +1861,7 @@ describe("epic sidebar selection mode", () => {
       { name: "after the next render", rerender: true },
       { name: "without a render", rerender: false },
     ])(
-      "keeps a whole-list task's confirmation while its records are held, and sends it when confirmed $name",
+      "keeps the confirmation and blocks a held-list delete $name",
       async ({ rerender }) => {
         const opened = openConfirmation();
 
@@ -1875,7 +1875,11 @@ describe("epic sidebar selection mode", () => {
           expect(screen.getByTestId("confirm-action")).toBe(opened.confirm);
         }
         fireEvent.click(opened.confirm);
+        expect(opened.submittedDeletes).toEqual([]);
 
+        testState.artifactRecordMode = STATE_1;
+        opened.rerender();
+        fireEvent.click(opened.confirm);
         await waitFor(() =>
           expect(opened.submittedDeletes).toEqual([SPEC_ROOT_DELETE]),
         );

@@ -1056,8 +1056,17 @@ export function createEpicReplicaRuntime(
   function prepareWriteSend(
     command: CommandRecord<EpicWriteCommandIntent>,
   ): boolean {
-    const { commandId } = command;
+    const { commandId, intent } = command;
     if (!adoptedBeforeSend.has(commandId) && attemptedAdoptedId !== commandId) {
+      if (
+        installedArm === "lanes" &&
+        intent.kind === "delete-artifact" &&
+        intent.confirmedWitness !== undefined &&
+        command.mayHaveRun !== true &&
+        (intent.confirmedWitness === null ||
+          !records.validateDeleteConfirmation(intent, intent.confirmedWitness))
+      )
+        return false;
       // A lane write's proof stays until it settles: its commit passes the
       // values it was confirmed on to the writes behind it.
       if (writeAdoptionBaselines.get(commandId)?.kind !== "lane") {

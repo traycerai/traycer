@@ -206,6 +206,7 @@ export type MetadataMutationSource = "queue" | "standalone";
 export interface MetadataOverlayStore {
   /** The map the projector folds in. Live reference, read at projection time. */
   overlay(): PendingMetadataOverlay;
+  acknowledgedReparents(): PendingMetadataOverlay;
   /** Retained collections, including rename tombstones and timers. */
   retainedSize(): RetainedValueSize;
   /** Capture provenance for every retained mutation the record plane backs. */
@@ -829,6 +830,15 @@ export function createMetadataOverlayStore(
     interruptWriteSend,
     hasHeldWrite: () => writeSend !== null && writeSend.phase !== "sending",
     overlay: () => pending,
+    acknowledgedReparents: () =>
+      new Map(
+        [...pending.entries()].filter(
+          ([id, entry]) =>
+            entry.kind === "reparent" &&
+            entry.landed &&
+            !unknownOutcomeRequestIds.has(id),
+        ),
+      ),
     retainedSize,
 
     markRegistryBacked,

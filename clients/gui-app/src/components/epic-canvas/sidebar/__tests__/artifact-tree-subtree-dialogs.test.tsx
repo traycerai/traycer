@@ -1043,6 +1043,30 @@ describe("confirming the delete of an artifact row", () => {
     expect(mutations.deletes).toEqual([]);
   });
 
+  it("keeps an open delete dialog from confirming while its whole list is held", () => {
+    const view = rowDelete(
+      withStore((props) => (
+        <QueryClientProvider client={new QueryClient()}>
+          {props.children}
+        </QueryClientProvider>
+      )),
+    );
+    act(() => view.result.current.performDelete());
+    expect(view.result.current.confirmDeleteOpen).toBe(true);
+
+    if (handle === null) throw new Error("no store");
+    const { store } = handle;
+    act(() => {
+      store.setState((state) => ({
+        artifactRecordDisplayMode: state.artifactRecordMode,
+        artifactRecordMode: null,
+      }));
+    });
+    act(() => view.result.current.confirmDelete());
+
+    expect(mutations.deletes).toEqual([]);
+  });
+
   it("sends the delete without an index session", () => {
     const view = rowDelete(
       withStore((props) => (

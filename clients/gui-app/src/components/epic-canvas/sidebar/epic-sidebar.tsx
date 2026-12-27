@@ -1,3 +1,4 @@
+import { useRefreshArtifactMembership } from "@/hooks/epic/use-refresh-artifact-membership";
 import { useFirstChatPending } from "@/components/epic-canvas/first-chat-pending";
 import {
   useSnapshotLoading,
@@ -196,13 +197,17 @@ import {
   type EpicTreeRecord,
 } from "@/lib/epic-selectors";
 import {
+  ARTIFACT_DELETE_WAITING_FOR_LIST,
   describeTreeDeleteDisclosure,
   selectionDescendantCounts,
 } from "@/lib/epic-tree-cascade";
 import { useHasOpenCommentThread } from "@/hooks/comments/use-frame-comment-threads";
 import { useArtifactCommentTarget } from "@/hooks/epic/use-artifact-comment-target";
 import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
-import { projectionDisplaysArtifactRecords } from "@/lib/registries/artifact-index-seam";
+import {
+  projectionDisplaysArtifactRecords,
+  projectionHasCurrentArtifactMembership,
+} from "@/lib/registries/artifact-index-seam";
 import { artifactSubtreeIds } from "@/stores/epics/open-epic/artifact-record";
 import { captureDeleteConfirmation } from "@/stores/epics/open-epic/runtime/epic-write-adoption-baseline";
 import { isEditableRole, mutationDisabledHint } from "@/lib/epic-permissions";
@@ -1925,7 +1930,18 @@ function SidebarBulkDeleteController(props: {
     });
     return describeBlockedChatWrites(blockedTitles);
   }, [chatsById, pendingDeleteIds, recordById, tree]);
-  const blockedDeleteReason = botBlockedReason ?? routeBlockedReason;
+  const currentList = useEpicStore(projectionHasCurrentArtifactMembership);
+  const includesArtifact = pendingBulkDeleteIds?.some(
+    (id) =>
+      sidebarDeleteTargetForRecord(recordById.get(id))?.kind === "artifact",
+  );
+  useRefreshArtifactMembership(includesArtifact === true);
+  const blockedDeleteReason =
+    botBlockedReason ??
+    routeBlockedReason ??
+    (includesArtifact && !currentList
+      ? ARTIFACT_DELETE_WAITING_FOR_LIST
+      : null);
 
   const confirmedArtifacts = useEpicStore((state) =>
     pendingDeleteIds !== null ? state.artifacts : null,
@@ -1939,7 +1955,12 @@ function SidebarBulkDeleteController(props: {
     }
     // The dialog's confirm is already disabled while this is non-null; the
     // check is here too because a keyboard submit is not the button.
-    if (blockedDeleteReason !== null || readUnavailable()) return;
+    if (
+      blockedDeleteReason !== null ||
+      readUnavailable() ||
+      (includesArtifact && !projectionHasCurrentArtifactMembership(now))
+    )
+      return;
     const deleteIds = sidebarBulkDeleteIds({
       ids: pendingDeleteIds,
       tree,
@@ -2167,6 +2188,7 @@ function SidebarBulkDeleteController(props: {
     deleteChat,
     deletePending,
     epicHandle,
+    includesArtifact,
     markArtifactSelfDeleted,
     navigateNested,
     pendingDeleteIds,
