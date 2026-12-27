@@ -800,9 +800,15 @@ export function EpicAccessCoordinator() {
         const verdict = readPoolTaskContexts(queryClient, [epicId], uuidv4());
         const result = (await verdict)?.[epicId];
         if (!current()) return;
+        // A missing task can still be racing its first cloud write. Outside
+        // that window, absence settles the tab but cannot authorize a draft purge.
+        const missing =
+          result?.status === "confirmed-absent" ||
+          (result?.status === "unknown" &&
+            result.reason === "not-found-or-not-permitted");
         if (
           isDeniedTaskContext(result) ||
-          result?.status === "confirmed-absent"
+          (missing && !wasEpicCreatedRecentlyThisSession(epicId))
         ) {
           stop();
           runClose(epicId, { kind: "revoked" }, verdict);

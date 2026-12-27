@@ -20,6 +20,10 @@ import {
   __setAgentActivityPlaneAnsweringForTests,
   __resetAgentActivityStoreForTests,
 } from "@/stores/agent-activity-store";
+import {
+  markEpicCreatedThisSession,
+  unmarkEpicCreatedThisSession,
+} from "@/lib/epics/session-created-epics";
 import { setEpicSurfaceVisibility } from "@/lib/browser-view/tiles/surface-host-opened-tab";
 import { __syncEpicParkingOpenTabsForTests } from "@/lib/epics/epic-parking-open-tabs";
 import { PARK_HIDDEN_EPIC_AFTER_MS } from "@/stores/replica-memory/retention-profile";
@@ -416,7 +420,7 @@ describe("the notice when a computer closes a task", () => {
       opensPersonal,
     };
   }
-  const found = () => Promise.resolve(FOUND);
+  const found = (): Promise<TaskContextResult> => Promise.resolve(FOUND);
   it.each(["restored tab", "History"] as const)(
     "opens a personal task from %s on its own computer after a cold start",
     async (source) => {
@@ -641,6 +645,55 @@ describe("the notice when a computer closes a task", () => {
     });
     await task.opensPersonal();
   });
+  const missingOrDenied = {
+    status: "unknown",
+    reason: "not-found-or-not-permitted",
+  } as const;
+  it.each(["restored tab", "History"] as const)(
+    "closes a deleted or inaccessible task opened from %s after a personal cloud answer",
+    async (source) => {
+      const task = await coldOpen(source, "ready", () =>
+        Promise.resolve(missingOrDenied),
+      );
+      await waitFor(() =>
+        expect(useEpicCanvasStore.getState().openTabOrder).toEqual([]),
+      );
+      expect(task.calls).toEqual([COMPUTER_ID]);
+      expect(task.asked).toHaveBeenCalledTimes(1);
+      expect(mocks.toastInfo).toHaveBeenCalledWith(LOST, TOAST_OPTIONS);
+    },
+  );
+  it.each(["transport", "server", "auth", "unexpected-response"] as const)(
+    "keeps the tab and retries an inconclusive %s answer",
+    async (reason) => {
+      const first = Promise.withResolvers<TaskContextResult>();
+      const task = await coldOpen(
+        "restored tab",
+        "ready",
+        vi.fn(found).mockReturnValueOnce(first.promise),
+      );
+      await deliver(first, { status: "unknown", reason });
+      expect(useEpicCanvasStore.getState().openTabOrder).toContain(task.tabId);
+      act(() => getEpicSessionController().retry(EPIC_ID));
+      await task.opensPersonal();
+    },
+  );
+  it.each([missingOrDenied, { status: "confirmed-absent" }] as const)(
+    "keeps a just-created task after a $status answer until the cloud sees the create",
+    async (answer) => {
+      markEpicCreatedThisSession(EPIC_ID, COMPUTER_ID);
+      onTestFinished(() => unmarkEpicCreatedThisSession(EPIC_ID));
+      const task = await coldOpen(
+        "restored tab",
+        "ready",
+        vi.fn(found).mockResolvedValueOnce(answer),
+      );
+      await waitFor(() => expect(task.asked).toHaveBeenCalledTimes(2), {
+        timeout: 3000,
+      });
+      await task.opensPersonal();
+    },
+  );
   it("closes a real access loss without trying the person's computer", async () => {
     const task = await coldOpen("History", "ready", () =>
       Promise.resolve({ status: "unknown", reason: "denied" }),
