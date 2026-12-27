@@ -10,6 +10,8 @@ import {
   applyArtifactPageNotice,
   applyArtifactPageRead,
   artifactPageIdIsReusable,
+  artifactPageReadIsCoherent,
+  artifactPageRevealIsReusable,
   artifactPageWindowIsReusable,
   coversRevision,
   emptyArtifactPageCache,
@@ -80,16 +82,17 @@ function plannedRead(
   force: boolean,
 ): ArtifactPageDemand {
   if (force) return demand;
+  const reveal = artifactPageRevealIsReusable(cache)
+    ? undefined
+    : demand.reveal;
   return {
     windows: demand.windows.filter(
       (window) => !artifactPageWindowIsReusable(cache, window),
     ),
     ids: demand.ids.filter(
-      (id) =>
-        demand.reveal?.artifactId === id ||
-        !artifactPageIdIsReusable(cache, id),
+      (id) => reveal?.artifactId === id || !artifactPageIdIsReusable(cache, id),
     ),
-    ...(demand.reveal === undefined ? {} : { reveal: demand.reveal }),
+    ...(reveal === undefined ? {} : { reveal }),
   };
 }
 
@@ -178,85 +181,111 @@ export function createArtifactPageSession(
     schedule(scope);
   }
 
+  function hasMissingData(cache: ArtifactPageCache): boolean {
+    const missing = plannedRead(cache, demand, false);
+    return missing.windows.length > 0 || missing.ids.length > 0;
+  }
+
+  function publish(cache: ArtifactPageCache): void {
+    store.setState({
+      cache,
+      status: hasMissingData(cache) ? "loading" : "ready",
+    });
+  }
+
+  function prepareRead(force: boolean) {
+    const { cache } = store.getState();
+    const planned = plannedRead(cache, demand, force && hasMissingData(cache));
+    if (planned.windows.length === 0 && planned.ids.length === 0) return null;
+    return {
+      planned,
+      noticedRevision: cache.noticedRevision,
+      refreshGeneration: cache.refreshGeneration,
+    };
+  }
+
   function accept(
     scope: ActiveReadSource,
+    input: EpicIndexReadRequest,
     response: EpicIndexReadResponse,
     flight: {
-      readonly input: EpicIndexReadRequest;
-      readonly before: ArtifactPageCache;
-      readonly partial: boolean;
+      readonly noticedRevision: ArtifactPageRevision | null;
+      readonly refreshGeneration: number;
       readonly deletions: ReadDeletions;
     },
-  ): void {
-    const { input, before, partial, deletions } = flight;
+  ): boolean {
     if (
       response.authorityEpoch !== scope.source.authorityEpoch ||
       !epicIndexReadAnswersRequest(input, response)
-    ) {
-      store.setState({ status: "unavailable" });
-      return;
-    }
+    )
+      return false;
     const { cache } = store.getState();
     const revision = response.revision;
     if (
       !coversRevision(revision, cache.revision) ||
-      !coversRevision(revision, before.noticedRevision) ||
+      !coversRevision(revision, flight.noticedRevision) ||
       !coversRevision(revision, scope.overflowedAt)
     )
-      return;
-    // An extension can share the held rows only while they describe the
-    // same snapshot. A newer partial reply needs one full visible read.
-    if (partial && !sameArtifactPageRevision(revision, cache.revision)) {
-      request(scope, true);
-      return;
-    }
+      return false;
+
     const deleted = new Set<string>();
-    for (const [id, published] of deletions.ids)
+    for (const [id, published] of flight.deletions.ids)
       if (published > revision.published) deleted.add(id);
-    store.setState({
-      status: "ready",
-      cache: applyArtifactPageRead(cache, response, {
-        demand,
-        maxCachedRows,
-        deleted,
-        started: input,
-      }),
+    const next = applyArtifactPageRead(cache, response, {
+      demand,
+      maxCachedRows,
+      deleted,
+      started: input,
+      refreshGeneration: flight.refreshGeneration,
     });
+    if (next === cache) return true;
+    if (
+      !sameArtifactPageRevision(revision, cache.revision) &&
+      !artifactPageReadIsCoherent(cache, next, demand, revision)
+    ) {
+      request(scope, true);
+      return true;
+    }
+    publish(next);
+    if (hasMissingData(next)) request(scope, false);
+    return true;
+  }
+
+  function refuseRead(scope: ActiveReadSource, dispatchedFor: string): void {
+    if (
+      isCurrent(scope) &&
+      dispatchedFor === demandKey &&
+      !scope.pending &&
+      hasMissingData(store.getState().cache)
+    )
+      store.setState({ status: "unavailable" });
   }
 
   async function read(scope: ActiveReadSource): Promise<void> {
     if (!isCurrent(scope) || !scope.pending) return;
-    const before = store.getState().cache;
-    const planned = plannedRead(before, demand, scope.forceRead);
+    const flight = prepareRead(scope.forceRead);
     scope.pending = false;
     scope.forceRead = false;
-    if (planned.windows.length === 0 && planned.ids.length === 0) return;
+    if (flight === null) return;
 
     const input: EpicIndexReadRequest = {
       epicId,
       authorityEpoch: scope.source.authorityEpoch,
-      ...planned,
+      ...flight.planned,
     };
-    const partial =
-      planned.windows.length < demand.windows.length ||
-      planned.ids.length < demand.ids.length;
     const dispatchedFor = demandKey;
-    const previousOverflow = scope.overflowedAt;
     const deletions: ReadDeletions = { ids: new Map(), bytes: 0, newest: null };
     scope.reading = deletions;
+    let accepted = false;
     try {
       const response = await scope.source.read(input, scope.abort.signal);
-      if (isCurrent(scope) && dispatchedFor === demandKey)
-        accept(scope, response, { input, before, partial, deletions });
+      if (isCurrent(scope))
+        accepted = accept(scope, input, response, { ...flight, deletions });
     } catch {
-      if (
-        isCurrent(scope) &&
-        dispatchedFor === demandKey &&
-        previousOverflow === scope.overflowedAt
-      )
-        store.setState({ status: "unavailable" });
+      // A failed RPC has the same standing as a refused reply.
     } finally {
       scope.reading = null;
+      if (!accepted) refuseRead(scope, dispatchedFor);
       schedule(scope);
     }
   }
@@ -274,18 +303,18 @@ export function createArtifactPageSession(
     };
     active = scope;
     previous?.abort.abort();
-    store.setState({ status: "loading", cache: emptyArtifactPageCache() });
-    request(scope, true);
+    publish(emptyArtifactPageCache());
+    request(scope, false);
 
     return {
       notice(frame) {
         if (!isCurrent(scope) || frame.authorityEpoch !== source.authorityEpoch)
           return;
         const notice = recordNotice(scope, frame);
-        store.setState(({ cache }) => ({
-          cache: applyArtifactPageNotice(cache, demand, notice),
-        }));
-        request(scope, true);
+        publish(
+          applyArtifactPageNotice(store.getState().cache, demand, notice),
+        );
+        request(scope, false);
       },
       close() {
         if (active !== scope) return;
@@ -305,13 +334,22 @@ export function createArtifactPageSession(
       const previous = demand;
       demand = plan;
       demandKey = key;
-      store.setState(({ cache }) => ({
-        cache: releaseArtifactPageDemand(cache, previous, plan, maxCachedRows),
-      }));
-      if (active !== null) request(active, false);
+      if (active === null) return;
+      publish(
+        releaseArtifactPageDemand(
+          store.getState().cache,
+          previous,
+          plan,
+          maxCachedRows,
+        ),
+      );
+      request(active, false);
     },
     refresh() {
-      if (active !== null) request(active, true);
+      if (active === null) return;
+      const { cache } = store.getState();
+      publish({ ...cache, refreshGeneration: cache.refreshGeneration + 1 });
+      request(active, false);
     },
     shedCache(bytes) {
       if (!(bytes > 0)) return 0;

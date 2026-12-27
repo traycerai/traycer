@@ -38,8 +38,14 @@ interface HeldArtifactPage {
   readonly offset: number;
   readonly revision: ArtifactPageRevision;
   readonly receivedAt: number;
+  readonly refreshGeneration: number;
   /** A null slot is a named deletion pending the next authoritative layout. */
   readonly rows: readonly (EpicIndexLevelRow | null)[];
+}
+
+interface HeldArtifactPoint {
+  readonly offset: number | null;
+  readonly refreshGeneration: number;
 }
 
 interface HeldArtifactLevel {
@@ -47,9 +53,9 @@ interface HeldArtifactLevel {
   readonly folderCount: number;
   readonly revision: ArtifactPageRevision;
   readonly usedAt: number;
-  readonly receivedAt: number;
+  readonly refreshGeneration: number;
   readonly pages: readonly HeldArtifactPage[];
-  readonly points: ReadonlyMap<string, number | null>;
+  readonly points: ReadonlyMap<string, HeldArtifactPoint>;
 }
 
 type HeldArtifactId =
@@ -57,16 +63,18 @@ type HeldArtifactId =
       readonly kind: "answer";
       readonly revision: ArtifactPageRevision;
       readonly answer: HeldIdAnswer;
-      readonly receivedAt: number;
+      readonly refreshGeneration: number;
     }
   | {
       readonly kind: "announced-deletion";
       readonly revision: ArtifactPageRevision;
+      readonly refreshGeneration: number;
     };
 
 interface HeldArtifactReveal {
   readonly answer: NonNullable<EpicIndexReadResponse["reveal"]>;
   readonly revision: ArtifactPageRevision;
+  readonly refreshGeneration: number;
 }
 
 export interface ArtifactPageCache {
@@ -76,8 +84,8 @@ export interface ArtifactPageCache {
   readonly ids: ReadonlyMap<string, HeldArtifactId>;
   readonly reveal: HeldArtifactReveal | null;
   readonly received: number;
-  /** Pages dating from before an overflow can remain painted during refresh. */
-  readonly firstReusableRead: number;
+  /** The refresh is owed until each wanted part has a reply from this generation. */
+  readonly refreshGeneration: number;
 }
 
 function sameReveal(
@@ -104,7 +112,7 @@ export function emptyArtifactPageCache(): ArtifactPageCache {
     ids: new Map(),
     reveal: null,
     received: 0,
-    firstReusableRead: 0,
+    refreshGeneration: 0,
   };
 }
 
@@ -149,7 +157,7 @@ function pointOffset(
   level: HeldArtifactLevel,
   point: Point,
 ): number | null | undefined {
-  return level.points.get(artifactPagePointKey(point));
+  return level.points.get(artifactPagePointKey(point))?.offset;
 }
 
 function endOf(page: HeldArtifactPage): number {
@@ -242,12 +250,12 @@ function retainedPoints(
   windows: readonly ArtifactPageWindow[],
 ): HeldArtifactLevel["points"] {
   if (level.points.size === 0) return level.points;
-  const points = new Map<string, number | null>();
+  const points = new Map<string, HeldArtifactPoint>();
   for (const window of windows) {
     for (const point of window.points ?? []) {
       const key = artifactPagePointKey(point);
-      const offset = level.points.get(key);
-      if (offset !== undefined) points.set(key, offset);
+      const held = level.points.get(key);
+      if (held !== undefined) points.set(key, held);
     }
   }
   if (points.size === level.points.size) return level.points;
@@ -262,7 +270,8 @@ function retainedPoints(
           : { row: "folder", path: row.path },
       );
       const offset = page.offset + index;
-      if (level.points.get(key) === offset) points.set(key, offset);
+      const held = level.points.get(key);
+      if (held?.offset === offset) points.set(key, held);
     }
   }
   return points.size === level.points.size ? level.points : points;
@@ -321,11 +330,11 @@ function evictions(
   );
   for (const { page, anchors } of candidates) {
     const keep = anchors.map((offset) => slicePage(page, offset, offset + 1));
-    if (target.bytes > 0)
-      freedBytes += Math.max(
-        0,
-        estimatedHeapBytes(page) - estimatedHeapBytes(keep),
-      );
+    if (target.bytes > 0 || anchors.length > 0) {
+      const savings = estimatedHeapBytes(page) - estimatedHeapBytes(keep);
+      if (savings <= 0) continue;
+      freedBytes += savings;
+    }
     removed.set(page, keep);
     cachedRows -= page.rows.length - anchors.length;
     if (fits()) break;
@@ -409,60 +418,101 @@ export function releaseArtifactPageDemand(
   };
 }
 
+interface ArtifactPageReadOptions {
+  readonly started: ArtifactPageDemand;
+  readonly demand: ArtifactPageDemand;
+  readonly maxCachedRows: number;
+  readonly deleted: ReadonlySet<string>;
+  readonly refreshGeneration: number;
+}
+
+function applyWantedPage(
+  held: readonly HeldArtifactPage[],
+  page: HeldArtifactPage,
+  wanted: readonly ArtifactPageWindow[],
+  total: number,
+): readonly HeldArtifactPage[] {
+  let pages = held;
+  for (const { offset, limit } of wanted) {
+    const start = Math.max(offset, page.offset);
+    const end = Math.min(offset + limit, endOf(page));
+    if (start < end) {
+      const slice =
+        start === page.offset && end === endOf(page)
+          ? page
+          : slicePage(page, start, end);
+      pages = pagesAfterRead(pages, slice, total);
+    }
+  }
+  return pages === held
+    ? pagesAfterRead(held, { ...page, rows: [] }, total)
+    : pages;
+}
+
 function levelsAfterRead(
   cache: ArtifactPageCache,
-  windows: readonly ArtifactPageWindow[],
+  protection: ArtifactPageProtection,
   response: EpicIndexReadResponse,
-  deleted: ReadonlySet<string>,
-): Map<string, HeldArtifactLevel> {
-  const levels = new Map(cache.levels);
+  { started, deleted, refreshGeneration }: ArtifactPageReadOptions,
+): ReadonlyMap<string, HeldArtifactLevel> {
+  let levels: Map<string, HeldArtifactLevel> | null = null;
   const revision = response.revision;
   const received = cache.received + 1;
-  for (const [index, window] of windows.entries()) {
+  for (const [index, window] of started.windows.entries()) {
     const key = canonicalIndexLevelKey(window);
-    const held = levels.get(key);
+    const wanted = protection.get(key);
+    if (wanted === undefined) continue;
+    const held = (levels ?? cache.levels).get(key);
     const answer = response.windows[index];
-    const sameRevision =
-      held?.revision.published === revision.published &&
-      held.revision.edits === revision.edits;
-    const points = sameRevision
-      ? new Map(held.points)
-      : new Map<string, number | null>();
+    const points =
+      held !== undefined && sameArtifactPageRevision(revision, held.revision)
+        ? new Map(held.points)
+        : new Map<string, HeldArtifactPoint>();
+    const wantedPoints = new Set(
+      wanted.flatMap(({ points }) => (points ?? []).map(artifactPagePointKey)),
+    );
     for (const [pointIndex, point] of (window.points ?? []).entries()) {
+      const pointKey = artifactPagePointKey(point);
+      if (!wantedPoints.has(pointKey)) continue;
       const offset =
         point.row === "artifact" && deleted.has(point.artifactId)
           ? null
           : answer.points[pointIndex];
-      points.set(artifactPagePointKey(point), offset);
+      points.set(pointKey, { offset, refreshGeneration });
     }
     const page: HeldArtifactPage = {
       offset: window.offset,
       rows: withoutDeletedRows(answer.rows, deleted),
       revision,
       receivedAt: received,
+      refreshGeneration,
     };
+    levels ??= new Map(cache.levels);
     levels.set(key, {
       total: answer.total,
       folderCount: answer.folderCount,
       revision,
       usedAt: received,
-      receivedAt: received,
+      refreshGeneration,
       points,
-      pages: pagesAfterRead(held?.pages ?? [], page, answer.total),
+      pages: applyWantedPage(held?.pages ?? [], page, wanted, answer.total),
     });
   }
 
-  return levels;
+  return levels ?? cache.levels;
 }
 
 function idsAfterRead(
   cache: ArtifactPageCache,
-  demand: ArtifactPageDemand,
   response: EpicIndexReadResponse,
-  deleted: ReadonlySet<string>,
-): Map<string, HeldArtifactId> {
+  { demand, deleted, refreshGeneration }: ArtifactPageReadOptions,
+): ReadonlyMap<string, HeldArtifactId> {
   const revision = response.revision;
-  const received = cache.received + 1;
+  const wantedIds = new Set(demand.ids);
+  const answers = response.ids.filter(({ artifactId }) =>
+    wantedIds.has(artifactId),
+  );
+  if (answers.length === 0) return cache.ids;
   // Retain the reachable parents of each held row. One released by-ID answer
   // can then drop its branch even when a sibling from the same reply stays held.
   const ancestors: HeldArtifactAncestor[] = [];
@@ -473,18 +523,18 @@ function idsAfterRead(
     });
 
   const ids = retainIds(cache, demand);
-  const wantedIds = new Set(demand.ids);
-  for (const answer of response.ids) {
-    if (!wantedIds.has(answer.artifactId) || deleted.has(answer.artifactId))
-      continue;
+  for (const answer of answers) {
+    if (deleted.has(answer.artifactId)) continue;
     const held = ids.get(answer.artifactId);
     // A missing row never disproves an explicit deletion.
     if (
       answer.result === "unknown" &&
       (held?.kind === "announced-deletion" ||
         (held?.kind === "answer" && held.answer.result === "deleted"))
-    )
+    ) {
+      ids.set(answer.artifactId, { ...held, revision, refreshGeneration });
       continue;
+    }
     const retained: HeldIdAnswer =
       answer.result === "live"
         ? {
@@ -502,7 +552,7 @@ function idsAfterRead(
       kind: "answer",
       revision,
       answer: retained,
-      receivedAt: received,
+      refreshGeneration,
     });
   }
   return ids;
@@ -511,28 +561,32 @@ function idsAfterRead(
 export function applyArtifactPageRead(
   cache: ArtifactPageCache,
   response: EpicIndexReadResponse,
-  options: {
-    readonly started: ArtifactPageDemand;
-    readonly demand: ArtifactPageDemand;
-    readonly maxCachedRows: number;
-    readonly deleted: ReadonlySet<string>;
-  },
+  options: ArtifactPageReadOptions,
 ): ArtifactPageCache {
-  const { started, demand, maxCachedRows, deleted } = options;
-  const levels = levelsAfterRead(cache, started.windows, response, deleted);
+  const { started, demand, maxCachedRows, deleted, refreshGeneration } =
+    options;
+  const protection = protectionFor(demand);
+  const levels = levelsAfterRead(cache, protection, response, options);
+  const ids = idsAfterRead(cache, response, options);
   const reveal =
     response.reveal !== null &&
     !deleted.has(response.reveal.artifactId) &&
     sameReveal(started.reveal, demand.reveal)
-      ? { answer: response.reveal, revision: response.revision }
+      ? {
+          answer: response.reveal,
+          revision: response.revision,
+          refreshGeneration,
+        }
       : cache.reveal;
+  if (levels === cache.levels && ids === cache.ids && reveal === cache.reveal)
+    return cache;
   return {
     ...cache,
-    levels: boundPages(levels, protectionFor(demand), {
+    levels: boundPages(levels, protection, {
       rows: maxCachedRows,
       bytes: 0,
     }).levels,
-    ids: idsAfterRead(cache, demand, response, deleted),
+    ids,
     revision: response.revision,
     reveal,
     received: cache.received + 1,
@@ -571,12 +625,12 @@ function removeDeletionsFromLevels(
       if (rows === page.rows) return page;
       return { ...page, rows };
     });
-    let points: Map<string, number | null> | null = null;
+    let points: Map<string, HeldArtifactPoint> | null = null;
     if (level.revision.published < published) {
-      for (const [point, offset] of level.points) {
-        if (offset === null || !keys.has(point)) continue;
+      for (const [point, held] of level.points) {
+        if (held.offset === null || !keys.has(point)) continue;
         points ??= new Map(level.points);
-        points.set(point, null);
+        points.set(point, { ...held, offset: null });
       }
     }
     if (
@@ -617,6 +671,7 @@ export function applyArtifactPageNotice(
       updatedIds.set(id, {
         kind: "announced-deletion",
         revision: notice.revision,
+        refreshGeneration: previous.refreshGeneration,
       });
     }
     ids = updatedIds;
@@ -637,9 +692,7 @@ export function applyArtifactPageNotice(
       cache.noticedRevision,
       notice.revision,
     ),
-    firstReusableRead: notice.deletionsOverflowed
-      ? cache.received + 1
-      : cache.firstReusableRead,
+    refreshGeneration: cache.refreshGeneration + 1,
   };
 }
 
@@ -651,14 +704,16 @@ export function artifactPageWindowIsReusable(
   const level = cache.levels.get(canonicalIndexLevelKey(window));
   if (
     level === undefined ||
-    level.receivedAt < cache.firstReusableRead ||
+    level.refreshGeneration < cache.refreshGeneration ||
     !coversRevision(level.revision, cache.revision) ||
     !coversRevision(level.revision, cache.noticedRevision)
   )
     return false;
   if (
     (window.points ?? []).some(
-      (point) => pointOffset(level, point) === undefined,
+      (point) =>
+        level.points.get(artifactPagePointKey(point))?.refreshGeneration !==
+        cache.refreshGeneration,
     )
   )
     return false;
@@ -670,7 +725,7 @@ export function artifactPageWindowIsReusable(
     if (pageEnd <= next) continue;
     if (
       page.offset > next ||
-      page.receivedAt < cache.firstReusableRead ||
+      page.refreshGeneration < cache.refreshGeneration ||
       !coversRevision(page.revision, cache.revision) ||
       !coversRevision(page.revision, cache.noticedRevision)
     )
@@ -687,9 +742,59 @@ export function artifactPageIdIsReusable(
 ): boolean {
   const held = cache.ids.get(id);
   return (
-    held?.kind === "answer" &&
-    held.receivedAt >= cache.firstReusableRead &&
+    held !== undefined &&
+    held.refreshGeneration >= cache.refreshGeneration &&
     coversRevision(held.revision, cache.revision) &&
     coversRevision(held.revision, cache.noticedRevision)
+  );
+}
+export function artifactPageRevealIsReusable(
+  cache: ArtifactPageCache,
+): boolean {
+  const { reveal } = cache;
+  return (
+    reveal !== null &&
+    reveal.refreshGeneration >= cache.refreshGeneration &&
+    coversRevision(reveal.revision, cache.revision) &&
+    coversRevision(reveal.revision, cache.noticedRevision)
+  );
+}
+
+/** A later reply must replace every older part that would still be visible. */
+export function artifactPageReadIsCoherent(
+  previous: ArtifactPageCache,
+  next: ArtifactPageCache,
+  demand: ArtifactPageDemand,
+  revision: ArtifactPageRevision,
+): boolean {
+  for (const window of demand.windows) {
+    const key = canonicalIndexLevelKey(window);
+    const held = previous.levels.get(key);
+    const level = next.levels.get(key);
+    if (held === undefined || level === undefined) continue;
+    if (!sameArtifactPageRevision(revision, level.revision)) return false;
+    if (
+      level.pages.some(
+        (page) =>
+          !sameArtifactPageRevision(revision, page.revision) &&
+          protectsPage(page, [window]),
+      )
+    )
+      return false;
+    for (const point of window.points ?? []) {
+      const pointKey = artifactPagePointKey(point);
+      if (held.points.has(pointKey) && !level.points.has(pointKey))
+        return false;
+    }
+  }
+  for (const held of next.ids.values())
+    if (
+      held.kind === "answer" &&
+      !sameArtifactPageRevision(revision, held.revision)
+    )
+      return false;
+  return (
+    next.reveal === null ||
+    sameArtifactPageRevision(revision, next.reveal.revision)
   );
 }

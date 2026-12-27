@@ -253,7 +253,14 @@ describe("artifact page store", () => {
     expect(rootRows(corrected)).toEqual([artifactRow("b", null), row]);
     expect(
       corrected.cache.levels.get(canonicalIndexLevelKey(ROOT_LEVEL))?.points,
-    ).toEqual(new Map([[JSON.stringify(["artifact", "a"]), 1]]));
+    ).toEqual(
+      new Map([
+        [
+          JSON.stringify(["artifact", "a"]),
+          { offset: 1, refreshGeneration: 0 },
+        ],
+      ]),
+    );
     expect(corrected.cache.ids.get("a")?.revision).toEqual(revision);
     attachment.close();
   });
@@ -323,6 +330,257 @@ describe("artifact page store", () => {
     attachment.close();
   });
 
+  it("refreshes a still-wanted file when its equal-revision reply also contains a released window", async () => {
+    const host = simulatedHost("epoch-1");
+    const session = createArtifactPageSession("epic", undefined);
+    const attachment = session.attach(host.source);
+    const revision = { published: 1, edits: 1 };
+    const demand = { windows: [root(0, 1), root(1, 1)], ids: ["file"] };
+    const rows = [artifactRow("other", null), artifactRow("file", null)];
+    const windows = rows.map((row) => ({
+      total: 2,
+      folderCount: 0,
+      rows: [row],
+      points: [],
+    }));
+    const file = idRow("file", null, null);
+    if (file.result !== "live" || file.row.refs?.refs !== "object")
+      throw new Error("Expected object refs");
+    const refs = file.row.refs;
+    const withSha = (sha256: string) => ({
+      ...file,
+      row: {
+        ...file.row,
+        refs: { ...refs, object: { ...refs.object, sha256 } },
+      },
+    });
+
+    session.setDemand(demand);
+    (await host.nextRead()).answer(
+      answer(revision, { windows, ids: [withSha("a".repeat(64))] }),
+    );
+    await stateMatching(session, ({ status }) => status === "ready");
+
+    attachment.notice(notice(revision, [], false));
+    const held = await host.nextRead();
+    session.setDemand({ windows: [root(1, 1)], ids: ["file"] });
+    held.answer(answer(revision, { windows, ids: [withSha("b".repeat(64))] }));
+    await Promise.resolve();
+    expect(session.store.getState().cache.ids.get("file")).toMatchObject({
+      answer: { row: { refs: { object: { sha256: "b".repeat(64) } } } },
+    });
+    expect(session.store.getState().status).toBe("ready");
+    expect(host.read).toHaveBeenCalledTimes(2);
+    attachment.close();
+  });
+
+  it("draws fixed windows on the first valid reply while an extra ID changes", async () => {
+    const host = simulatedHost("epoch-1");
+    const session = createArtifactPageSession("epic", undefined);
+    const attachment = session.attach(host.source);
+    const windows = [root(0, 1), root(1, 1)];
+    const rows = [artifactRow("a", null), artifactRow("b", null)];
+    const revision = { published: 1, edits: 1 };
+    session.setDemand({ windows, ids: ["a", "discarded"] });
+    const held = await host.nextRead();
+    session.setDemand({ windows, ids: ["a", "next"] });
+    held.answer(
+      answer(revision, {
+        windows: rows.map((row) => ({
+          total: 2,
+          folderCount: 0,
+          rows: [row],
+          points: [],
+        })),
+        ids: [idRow("a", null, null), idRow("discarded", null, null)],
+      }),
+    );
+    const next = await host.nextRead();
+    expect(rootRows(session.store.getState())).toEqual(rows);
+    expect([...session.store.getState().cache.ids.keys()]).toEqual(["a"]);
+    expect(session.store.getState().status).toBe("loading");
+    expect(next.request).toMatchObject({ windows: [], ids: ["next"] });
+    next.answer(answer(revision, { ids: [idRow("next", null, null)] }));
+    await stateMatching(session, ({ status }) => status === "ready");
+    attachment.close();
+  });
+
+  it("reads a visible range again when the reply would leave an older visible range beside it", async () => {
+    const host = simulatedHost("epoch-1");
+    const session = createArtifactPageSession("epic", undefined);
+    const attachment = session.attach(host.source);
+    const first = { windows: [root(0, 1)], ids: [] };
+    const a = artifactRow("a", null);
+    session.setDemand(first);
+    (await host.nextRead()).answer(
+      answer(
+        { published: 1, edits: 1 },
+        {
+          windows: [{ total: 2, folderCount: 0, rows: [a], points: [] }],
+        },
+      ),
+    );
+    await stateMatching(session, ({ status }) => status === "ready");
+
+    session.setDemand({ windows: [root(1, 1)], ids: [] });
+    const held = await host.nextRead();
+    const both = { windows: [root(0, 1), root(1, 1)], ids: [] };
+    session.setDemand(both);
+    const revised = { published: 2, edits: 1 };
+    const b = artifactRow("b", null);
+    held.answer(
+      answer(revised, {
+        windows: [{ total: 2, folderCount: 0, rows: [a], points: [] }],
+      }),
+    );
+    const full = await host.nextRead();
+    expect(rootRows(session.store.getState())).toEqual([a]);
+    expect(full.request).toMatchObject(both);
+    full.answer(
+      answer(revised, {
+        windows: [b, a].map((row) => ({
+          total: 2,
+          folderCount: 0,
+          rows: [row],
+          points: [],
+        })),
+      }),
+    );
+    expect(
+      rootRows(
+        await stateMatching(session, ({ status }) => status === "ready"),
+      ),
+    ).toEqual([b, a]);
+    attachment.close();
+  });
+
+  it("recovers ready standing when a failed current viewport returns to held rows", async () => {
+    const host = simulatedHost("epoch-1");
+    const session = createArtifactPageSession("epic", undefined);
+    const attachment = session.attach(host.source);
+    const home = { windows: [root(0, 1)], ids: [] };
+    const away = { windows: [root(1, 1)], ids: [] };
+    session.setDemand(home);
+    const a = artifactRow("a", null);
+    const revision = { published: 1, edits: 1 };
+    (await host.nextRead()).answer(
+      answer(revision, {
+        windows: [{ total: 2, folderCount: 0, rows: [a], points: [] }],
+      }),
+    );
+    await stateMatching(session, ({ status }) => status === "ready");
+
+    session.setDemand(away);
+    await (await host.nextRead()).fail();
+    expect(session.store.getState().status).toBe("unavailable");
+    session.setDemand(home);
+    await Promise.resolve();
+    expect(session.store.getState().status).toBe("ready");
+    expect(host.read).toHaveBeenCalledTimes(2);
+
+    session.setDemand(away);
+    const retry = await host.nextRead();
+    expect(retry.request).toMatchObject(away);
+    await retry.fail();
+    expect(session.store.getState().status).toBe("unavailable");
+    attachment.close();
+  });
+
+  it("keeps an anchored page whole when its one-row slices would use more memory", async () => {
+    const host = simulatedHost("epoch-1");
+    const session = createArtifactPageSession("epic", undefined);
+    const attachment = session.attach(host.source);
+    const rows = Array.from({ length: 67 }, (_, i) =>
+      artifactRow(String(i), null),
+    );
+    const points = Array.from({ length: 64 }, (_, i) => ({
+      row: "artifact" as const,
+      artifactId: String(i),
+    }));
+    session.setDemand({
+      windows: [{ ...root(0, 65), points }, root(65, 1), root(66, 1)],
+      ids: [],
+    });
+    const revision = { published: 1, edits: 1 };
+    (await host.nextRead()).answer(
+      answer(revision, {
+        windows: [
+          {
+            total: 67,
+            folderCount: 0,
+            rows: rows.slice(0, 65),
+            points: Array.from({ length: 64 }, (_, i) => i),
+          },
+          { total: 67, folderCount: 0, rows: rows.slice(65, 66), points: [] },
+          { total: 67, folderCount: 0, rows: rows.slice(66), points: [] },
+        ],
+      }),
+    );
+    await stateMatching(session, ({ status }) => status === "ready");
+    session.setDemand({ windows: [{ ...root(66, 1), points }], ids: [] });
+    expect(session.shedCache(Number.MAX_SAFE_INTEGER)).toBeGreaterThan(0);
+    expect(rootRows(session.store.getState())).toEqual([
+      ...rows.slice(0, 65),
+      rows[66],
+    ]);
+    expect(host.read).toHaveBeenCalledTimes(1);
+    attachment.close();
+  });
+
+  it.runIf(typeof globalThis.gc === "function")(
+    "releases shed pages while a refresh is held",
+    async () => {
+      const host = simulatedHost("epoch-1");
+      const session = createArtifactPageSession("epic", undefined);
+      const attachment = session.attach(host.source);
+      async function warmPages() {
+        session.setDemand({ windows: [root(0, 1), root(1, 1)], ids: [] });
+        (await host.nextRead()).answer(
+          answer(
+            { published: 1, edits: 1 },
+            {
+              windows: ["a", "b"].map((id) => ({
+                total: 2,
+                folderCount: 0,
+                rows: [artifactRow(id, null)],
+                points: [],
+              })),
+            },
+          ),
+        );
+        await stateMatching(session, ({ status }) => status === "ready");
+      }
+      await warmPages();
+      host.read.mockClear();
+      session.setDemand({ windows: [root(1, 1)], ids: [] });
+      session.refresh();
+      await host.nextRead();
+
+      function shedAndObserve() {
+        const { cache } = session.store.getState();
+        const page = cache.levels.get(canonicalIndexLevelKey(ROOT_LEVEL))
+          ?.pages[0];
+        const row = page?.rows[0];
+        if (!page || !row) throw new Error("Expected a page to shed");
+        const refs = [new WeakRef(cache), new WeakRef(page), new WeakRef(row)];
+        expect(session.shedCache(Number.MAX_SAFE_INTEGER)).toBeGreaterThan(0);
+        return refs;
+      }
+
+      const refs = shedAndObserve();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      const collect = globalThis.gc;
+      if (collect === undefined) throw new Error("Run with Node --expose-gc");
+      collect();
+      expect(refs.map((ref) => ref.deref())).toEqual([
+        undefined,
+        undefined,
+        undefined,
+      ]);
+      attachment.close();
+    },
+  );
+
   it("coalesces rapid demand into one request and applies its windows, IDs and reveal together", async () => {
     const host = simulatedHost("epoch-1");
     const session = createArtifactPageSession("epic", undefined);
@@ -384,7 +642,14 @@ describe("artifact page store", () => {
     expect(rootRows(next)).toEqual([requestedRow]);
     expect(
       next.cache.levels.get(canonicalIndexLevelKey(ROOT_LEVEL))?.points,
-    ).toEqual(new Map([[JSON.stringify(["folder", "docs"]), 2]]));
+    ).toEqual(
+      new Map([
+        [
+          JSON.stringify(["folder", "docs"]),
+          { offset: 2, refreshGeneration: 0 },
+        ],
+      ]),
+    );
     expect(
       next.cache.levels.get(canonicalIndexLevelKey(openFolder))?.total,
     ).toBe(5);
@@ -470,7 +735,7 @@ describe("artifact page store", () => {
     obsolete.answer(beforeDelete);
     const replacement = await host.nextRead();
     expect(rootRows(session.store.getState())).toEqual([null]);
-    expect(session.store.getState().cache.ids.get("x")).toEqual({
+    expect(session.store.getState().cache.ids.get("x")).toMatchObject({
       kind: "announced-deletion",
       revision,
     });
@@ -485,7 +750,7 @@ describe("artifact page store", () => {
       (current) => current.cache.revision?.published === 4,
     );
     expect(rootRows(state)).toEqual([]);
-    expect(state.cache.ids.get("x")).toEqual({
+    expect(state.cache.ids.get("x")).toMatchObject({
       kind: "announced-deletion",
       revision,
     });
@@ -522,7 +787,7 @@ describe("artifact page store", () => {
     );
     const next = await host.nextRead();
     const read = session.store.getState();
-    expect(read.status).toBe("ready");
+    expect(read.status).toBe("loading");
     expect(rootRows(read)).toEqual([null, z]);
     expect(read.cache.ids.has("y")).toBe(false);
     expect(read.cache.ids.get("z")).toMatchObject({
@@ -530,7 +795,14 @@ describe("artifact page store", () => {
     });
     expect(
       read.cache.levels.get(canonicalIndexLevelKey(ROOT_LEVEL))?.points,
-    ).toEqual(new Map([[JSON.stringify(["artifact", "y"]), null]]));
+    ).toEqual(
+      new Map([
+        [
+          JSON.stringify(["artifact", "y"]),
+          { offset: null, refreshGeneration: 0 },
+        ],
+      ]),
+    );
     expect(next.request.ids).toEqual(["y", "z"]);
     attachment.close();
   });
@@ -574,7 +846,14 @@ describe("artifact page store", () => {
     expect(rootRows(held)).toEqual([rows[0], rows[2]]);
     expect(
       held.cache.levels.get(canonicalIndexLevelKey(ROOT_LEVEL))?.points,
-    ).toEqual(new Map([[JSON.stringify(["artifact", "a"]), 0]]));
+    ).toEqual(
+      new Map([
+        [
+          JSON.stringify(["artifact", "a"]),
+          { offset: 0, refreshGeneration: 0 },
+        ],
+      ]),
+    );
     expect(host.read).toHaveBeenCalledTimes(1);
     attachment.close();
   });
