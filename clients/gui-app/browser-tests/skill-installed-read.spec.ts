@@ -93,7 +93,9 @@ test("moves nothing while Retry reads again, nor as that fails too", async ({
   const before = await boxesOf(parts);
 
   await retry.click();
-  const line = dialog.locator("[aria-busy]").filter({ has: retry });
+  const line = dialog
+    .locator("[aria-busy]")
+    .filter({ has: page.getByRole("button", { name: "Retry" }) });
   await expect(line).toHaveAttribute("aria-busy", "true");
   await nextFrames(page, 2);
   expect(await boxesOf(parts)).toEqual(before);
