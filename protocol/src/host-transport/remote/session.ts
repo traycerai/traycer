@@ -340,6 +340,8 @@ function qosForStreamMethod(method: string): QosClassValue {
  *    was rejected, a known host-leg peer loss arrived, or a phase deadline
  *    elapsed with the host silent. The host's own transport plane answered (or
  *    failed to), so this is `confirmed-refusal` evidence.
+ *  - `relay-before-open` - a live grant failed to upgrade. Only the shared
+ *    authority knows whether this is first contact or a returning computer.
  *  - `not-host-evidence` - we tore the connection down ourselves (a caller's
  *    reconnect nudge), could not present a credential (no bearer), or the
  *    relay killed only its client leg for a policy/future reason. The host
@@ -349,7 +351,10 @@ function qosForStreamMethod(method: string): QosClassValue {
  * it was written: `confirmed-refusal` requires evidence from the HOST's
  * transport plane, and a client's own teardown request is self-evidence.
  */
-type ConnectionLossProvenance = "host-transport-plane" | "not-host-evidence";
+type ConnectionLossProvenance =
+  | "host-transport-plane"
+  | "not-host-evidence"
+  | "relay-before-open";
 
 /**
  * What armed a backoff wait: the loss of a connection the host's door had
@@ -472,6 +477,7 @@ export interface RemoteSessionEvidence<
     hostId: string,
     attemptId: string,
     transportKind: Kind,
+    beforeRelayOpen: boolean,
   ): void;
   /**
    * A refusal the relay gave by answering that it holds no leg for the host
@@ -809,7 +815,11 @@ interface BoundSessionEvidence {
     attemptId: string,
     hostInstanceId: string | undefined,
   ): void;
-  dialRefusal(hostId: string, attemptId: string): void;
+  dialRefusal(
+    hostId: string,
+    attemptId: string,
+    beforeRelayOpen: boolean,
+  ): void;
   dialHostAbsent(hostId: string, attemptId: string, parkId: string): void;
   hostAbsenceEnded(hostId: string, parkId: string): void;
   dialIndeterminate(hostId: string, attemptId: string): void;
@@ -834,8 +844,8 @@ function bindSessionEvidence<Kind extends RemoteSessionTransportKind>(
     lost: (hostId, sessionId) => evidence.sessionLost(hostId, sessionId, kind),
     dialSuccess: (hostId, attemptId, hostInstanceId) =>
       evidence.reportDialSuccess(hostId, attemptId, kind, hostInstanceId),
-    dialRefusal: (hostId, attemptId) =>
-      evidence.reportDialRefusal(hostId, attemptId, kind),
+    dialRefusal: (hostId, attemptId, beforeRelayOpen) =>
+      evidence.reportDialRefusal(hostId, attemptId, kind, beforeRelayOpen),
     dialHostAbsent: (hostId, attemptId, parkId) =>
       evidence.reportDialHostAbsent(hostId, attemptId, parkId, kind),
     hostAbsenceEnded: (hostId, parkId) =>
@@ -4152,7 +4162,7 @@ export class RemoteSession<
           }
           const provenance = this.legEndProvenance(socket());
           const cause =
-            provenance === "host-transport-plane"
+            provenance !== "not-host-evidence"
               ? describeSocketClose(this.phase, info)
               : `${describeSocketClose(this.phase, info)} after its attach grant expired`;
           if (immediateRedialEarned) {
@@ -4265,8 +4275,10 @@ export class RemoteSession<
    */
   private legEndProvenance(socket: RelaySocket): ConnectionLossProvenance {
     const expiresAt = this.connection?.attachGrantExpiresAt ?? null;
-    if (!socket.hasOpened() && expiresAt !== null && Date.now() >= expiresAt) {
-      return "not-host-evidence";
+    if (!socket.hasOpened() && this.dial.kind === "relay") {
+      return expiresAt !== null && Date.now() >= expiresAt
+        ? "not-host-evidence"
+        : "relay-before-open";
     }
     return "host-transport-plane";
   }
@@ -7364,7 +7376,11 @@ export class RemoteSession<
     // faithful one-attempt-one-outcome report.
     this.reportEvidenceOutcome(
       lostAttempt,
-      provenance === "host-transport-plane" ? "refusal" : "indeterminate",
+      provenance === "not-host-evidence"
+        ? "indeterminate"
+        : provenance === "relay-before-open"
+          ? provenance
+          : "refusal",
     );
   }
 
@@ -9768,7 +9784,7 @@ export class RemoteSession<
   /** The caller classifies a failed dial from its own transport evidence. */
   private reportEvidenceOutcome(
     attemptId: string,
-    outcome: "refusal" | "indeterminate",
+    outcome: "refusal" | "indeterminate" | "relay-before-open",
   ): void {
     const hostId = this.options.hostId;
     const evidence = this.evidence;
@@ -9779,7 +9795,7 @@ export class RemoteSession<
       evidence.dialIndeterminate(hostId, attemptId);
       return;
     }
-    evidence.dialRefusal(hostId, attemptId);
+    evidence.dialRefusal(hostId, attemptId, outcome === "relay-before-open");
   }
 
   /**

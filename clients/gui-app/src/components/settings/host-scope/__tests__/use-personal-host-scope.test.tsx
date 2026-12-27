@@ -800,7 +800,7 @@ describe("Settings page across a real relay return", () => {
         kernel.sessionEstablished(c, "c-ready", "remote-relay", undefined);
         kernel.sessionLost(b, "b-ready", "remote-relay");
         for (let n = 0; n < CONFIRMED_DEATH_REFUSAL_STREAK; n += 1)
-          kernel.reportDialRefusal(b, `refusal-${n}`, "remote-relay");
+          kernel.reportDialRefusal(b, `refusal-${n}`, "remote-relay", false);
         clock.advance(90_000);
       });
       expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe(c);

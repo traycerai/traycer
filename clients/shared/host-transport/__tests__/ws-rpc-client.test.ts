@@ -3024,10 +3024,10 @@ describe("WsRpcClient", () => {
         // dials contributed nothing, so one short of the threshold survives
         // and the threshold itself kills.
         for (let n = 0; n < CONFIRMED_DEATH_REFUSAL_STREAK - 1; n += 1) {
-          kernel.reportDialRefusal(hostId, `refusal-${n}`, "local-ws");
+          kernel.reportDialRefusal(hostId, `refusal-${n}`, "local-ws", false);
         }
         expect(leaseStatus()).toBe("connecting");
-        kernel.reportDialRefusal(hostId, "refusal-last", "local-ws");
+        kernel.reportDialRefusal(hostId, "refusal-last", "local-ws", false);
         expect(leaseStatus()).toBe("dead");
       } finally {
         kernel.dispose();
@@ -7196,7 +7196,7 @@ it.each([
       await first;
       clock.advance(90_000);
       for (let n = 0; n < CONFIRMED_DEATH_REFUSAL_STREAK; n += 1)
-        kernel.reportDialRefusal(hostId, `refusal-${n}`, "local-ws");
+        kernel.reportDialRefusal(hostId, `refusal-${n}`, "local-ws", false);
       if (managedStop) kernel.reportFinalStop(hostId, "old-instance");
       expect(authority.engine.snapshot().servingPeer).toEqual({ kind: "pool" });
       const second = rpc

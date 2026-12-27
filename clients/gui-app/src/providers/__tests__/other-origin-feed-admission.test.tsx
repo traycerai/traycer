@@ -311,6 +311,7 @@ describe("other-origin copy-delta feed admission", () => {
         "origin-00",
         "attempt-00",
         "remote-relay",
+        false,
       );
     });
     expect(admissionNotes).toBe(notesBeforeEvidence);
