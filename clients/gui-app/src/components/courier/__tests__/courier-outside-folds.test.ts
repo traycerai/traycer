@@ -17,7 +17,10 @@ import {
   type ContentBlock,
   type Outside,
 } from "@/components/courier/__tests__/courier-outside-folds-support";
-import { previewConversations } from "@/components/courier/outside-activity";
+import {
+  previewConversations,
+  type ActivityLine,
+} from "@/components/courier/outside-activity";
 import {
   event,
   steer,
@@ -27,6 +30,7 @@ import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import { conversationId } from "@/components/courier/outside-fold-open";
 import type { ExternalReplyStamp } from "@traycer/protocol/persistence/epic/content-blocks";
+import { formatCount } from "@/lib/format-count";
 
 function draw(messages: ReadonlyArray<Message>): Drawn {
   return drawRun(messages, { events: [], activeTurn: null }, [], asListed);
@@ -59,6 +63,12 @@ function drawInterrupted(
 
 function lines(drawn: Drawn) {
   return [...drawn.lines.values()];
+}
+
+function lineAt(drawn: Drawn, index: number): ActivityLine {
+  const line = lines(drawn).at(index);
+  if (line === undefined) throw new Error("expected an activity line");
+  return line;
 }
 
 function providerMessage(
@@ -275,24 +285,20 @@ describe("outside activity intervals", () => {
     });
     const messages: Message[] = [
       ...arrivals,
-      turn(
-        "answers",
-        DAY_ONE + 10,
-        [
-          post("preview-failed", DAY_ONE + 10, "conversation-1", {
-            status: "failed",
-            cause: "no_answer",
-            dismissed: false,
-          }),
-          post("preview-checking", DAY_ONE + 11, "conversation-2", {
-            status: "checking",
-            cause: null,
-            dismissed: false,
-          }),
-          posted("preview-post-3", DAY_ONE + 12, "conversation-3"),
-          posted("preview-post-4", DAY_ONE + 13, "conversation-4"),
-        ],
-      ),
+      turn("answers", DAY_ONE + 10, [
+        post("preview-failed", DAY_ONE + 10, "conversation-1", {
+          status: "failed",
+          cause: "no_answer",
+          dismissed: false,
+        }),
+        post("preview-checking", DAY_ONE + 11, "conversation-2", {
+          status: "checking",
+          cause: null,
+          dismissed: false,
+        }),
+        posted("preview-post-3", DAY_ONE + 12, "conversation-3"),
+        posted("preview-post-4", DAY_ONE + 13, "conversation-4"),
+      ]),
     ];
     const line = lines(draw(messages))[0];
 
@@ -300,32 +306,109 @@ describe("outside activity intervals", () => {
 
     expect(line.conversations).toHaveLength(6);
     expect(cards).toHaveLength(1);
-    expect(
-      cards[0]?.rows.map((row) => row.latest.arrival?.messageId),
-    ).toEqual(["conversation-1", "conversation-2", "conversation-6"]);
+    expect(cards[0]?.rows.map((row) => row.latest.arrival?.messageId)).toEqual([
+      "conversation-1",
+      "conversation-2",
+      "conversation-6",
+    ]);
   });
 
   it("shows one newest-first card per place, capped at four", () => {
     const messages = Array.from({ length: 6 }, (_, index) => {
       const id = `place-${String(index + 1)}`;
+      const place =
+        index === 0 ? { id: "C-eng", name: "#eng" } : { id, name: `#${id}` };
       return outsideRow(
-        providerMessage(priya(id, DAY_ONE + index), "slack", id, `#${id}`),
+        providerMessage(
+          priya(id, DAY_ONE + index),
+          "slack",
+          place.id,
+          place.name,
+        ),
       );
     });
-    const line = lines(draw(messages))[0];
-    if (!line) throw new Error("expected an activity line");
+    const checking = post("old-place-checking", DAY_ONE + 20, "place-2", {
+      status: "checking",
+      cause: null,
+      dismissed: false,
+    });
+    const stamp = checking.connectorPost;
+    if (!stamp) throw new Error("expected the checking post stamp");
+    const multiPlace = [
+      ...messages,
+      turn("post-results", DAY_ONE + 20, [
+        post("old-place-failed", DAY_ONE + 19, "place-1", {
+          status: "failed",
+          cause: "no_answer",
+          dismissed: false,
+        }),
+        {
+          ...checking,
+          connectorPost: {
+            ...stamp,
+            place: { id: "place-2", name: "#place-2", kind: "public" },
+          },
+        },
+      ]),
+    ];
+    const line = lineAt(draw(multiPlace), 0);
 
     const cards = previewConversations(line);
 
     expect(cards.map((card) => card.group.name)).toEqual([
+      "#eng",
       "#place-6",
       "#place-5",
       "#place-4",
-      "#place-3",
     ]);
     expect(cards.map((card) => card.rows).map((rows) => rows.length)).toEqual([
       1, 1, 1, 1,
     ]);
+  });
+
+  it("keeps the named recipient for a failed answer from the previous day", () => {
+    const drawn = draw([
+      outsideRow(priya("yesterday-message", DAY_ONE)),
+      turn("today-failure", DAY_TWO, [
+        post("failed-yesterday-answer", DAY_TWO, "yesterday-message", {
+          status: "failed",
+          cause: "no_answer",
+          dismissed: false,
+        }),
+      ]),
+    ]);
+    const today = lineAt(drawn, 1);
+    const recipient =
+      previewConversations(today)[0]?.rows[0]?.failure?.recipient;
+    if (recipient?.row.kind !== "hydrated")
+      throw new Error("expected the failed post's recipient row");
+
+    expect(recipient.row.model.externalMessage?.sender.displayName).toBe(
+      "Priya Shah",
+    );
+  });
+
+  it("formats large preview counts with the app count formatter", () => {
+    const event = eventRow("large-batch", DAY_ONE, {
+      title: "Many changes",
+      reference: null,
+    });
+    if (event.message.kind !== "external" || !event.message.event)
+      throw new Error("expected an external event message");
+    const count = 20_000;
+    const batched = {
+      ...event,
+      message: {
+        ...event.message,
+        event: {
+          ...event.message.event,
+          batch: { count, firstAt: DAY_ONE, lastAt: DAY_ONE },
+        },
+      },
+    };
+    const line = lineAt(draw([batched]), 0);
+
+    expect(line.counts).toEqual([`${formatCount(count)} issues`]);
   });
 
   it("groups 300 arrivals across three services and counts 100 confirmed answers", () => {

@@ -55,7 +55,7 @@ function outsideMessage(
         threadTitle: "Build status",
         message: `vendor-${String(index)}`,
         asked: true,
-        url: null,
+        url: `https://slack.example/messages/${String(index)}`,
         botsInARow: null,
       },
       ended: true,
@@ -116,12 +116,14 @@ describe("outside activity in the list", () => {
     await press(divider());
     const preview = screen.getByRole("button", { name: /Priya Shah/ });
     expect(screen.getByText(QUESTION)).toBeTruthy();
-    expect(screen.getByText(ANSWER)).toBeTruthy();
+    expect(screen.queryByText(ANSWER)).toBeNull();
 
     await press(preview);
-    expect(screen.getAllByText(ANSWER).length).toBeGreaterThan(1);
+    expect(screen.getAllByText(ANSWER).length).toBeGreaterThan(0);
+    expect(screen.getByRole("button", { name: /Open in Slack/ })).toBeTruthy();
     expect(rowOf("assistant:turn-1")).not.toBeNull();
-    expect(screen.getAllByTestId("outside-fold-box").length).toBeGreaterThan(0);
+    expect(screen.getByTestId("outside-activity-cards")).toBeTruthy();
+    expect(screen.queryByTestId("outside-fold-box")).toBeNull();
   });
 
   it("retains an opened thread as another message arrives", async () => {
@@ -130,7 +132,7 @@ describe("outside activity in the list", () => {
     await settle();
     await press(divider());
     await press(screen.getByRole("button", { name: /Priya Shah/ }));
-    expect(screen.getAllByText(ANSWER).length).toBeGreaterThan(1);
+    expect(screen.getAllByText(ANSWER).length).toBeGreaterThan(0);
 
     mounted.update({
       messages: [
@@ -146,10 +148,12 @@ describe("outside activity in the list", () => {
         .getByRole("button", { name: /Priya Shah/ })
         .getAttribute("aria-expanded"),
     ).toBe("true");
-    expect(screen.getByText("The rebuild finished too.")).toBeTruthy();
+    expect(
+      screen.getAllByText("The rebuild finished too.").length,
+    ).toBeGreaterThan(0);
   });
 
-  it("shows a failed post and its not-sent count in the expanded activity box", async () => {
+  it("shows a failed answer in a read-only place card without post actions", async () => {
     const failedPost: ChatMessage = {
       ...makeMessageAt(1, "assistant", 110),
       id: "assistant:failed-post",
@@ -185,6 +189,10 @@ describe("outside activity in the list", () => {
 
     expect(divider().textContent).toContain("not sent");
     await press(divider());
-    expect(screen.getByRole("alert").textContent).toContain("didn’t answer");
+    expect(screen.getByRole("alert").textContent).toContain(
+      "The answer to Priya Shah was not sent",
+    );
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
   });
 });
