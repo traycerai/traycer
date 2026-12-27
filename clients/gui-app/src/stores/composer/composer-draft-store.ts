@@ -2163,22 +2163,24 @@ export function persistClaimedCanvas(
 export function projectClaimedComposerDraft(
   claim: ChatDraftRestoreClaim,
   extras: ClaimedDraftExtras | null,
-): boolean {
+): "shown" | "taken" | "waiting" | "unread" | "saved" {
   const key = writableChatDraftKey(claim);
   const lifetime = captureDraftOwnerLifetime();
-  if (!key || lifetime?.owner !== claim.accountId) return false;
+  if (!key || lifetime?.owner !== claim.accountId) return "unread";
 
   const original = readComposerDraftSnapshot(claim);
   if (original.draftId) claimedDocuments.set(original.content, lifetime);
   for (let attempt = 0; attempt < RESTORE_ATTEMPTS; attempt += 1) {
     const before = readComposerDraftSnapshot(claim);
     const slot = readClaimedDesktopDraft(claim);
-    if (!slot || !draftOwnerLifetimeCurrent(lifetime)) return false;
+    if (!slot || !draftOwnerLifetimeCurrent(lifetime)) return "unread";
     if (readComposerDraftSnapshot(claim) !== before) continue;
+    if (slot.kind === "claimed-draft-taken") return "taken";
+    if (slot.kind === "draft-take-waiting") return "waiting";
     const saved = draftFromSlot(key, slot, before);
-    if (!saved?.draftEditId) return false;
+    if (saved === null) return "saved";
     const row = claimedDraftToShow(key, original, before, saved);
-    if (!row) return false;
+    if (!row) return "saved";
     const next = withClaimedExtras(row, slot.acknowledged ? null : extras);
     claimedDocuments.set(next.content, lifetime);
     if (next !== before) {
@@ -2188,9 +2190,9 @@ export function projectClaimedComposerDraft(
       }));
       publishRestoredComposerDraft(claim, next.draftId);
     }
-    return true;
+    return "shown";
   }
-  return false;
+  return "unread";
 }
 
 function claimedDraftToShow(
@@ -2199,6 +2201,7 @@ function claimedDraftToShow(
   before: DraftState,
   saved: DraftState,
 ): DraftState | null {
+  if (!saved.draftEditId) return null;
   // If the editor advanced during the read, only verify its newer
   // document against main. Never install a read over that edit.
   if (
