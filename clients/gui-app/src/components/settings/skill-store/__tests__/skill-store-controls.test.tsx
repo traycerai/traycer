@@ -6,8 +6,9 @@ import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
 import {
   SkillStoreShell,
   answered,
+  binOf,
   chooseSkillMode,
-  expectRemoveOffForWaiting,
+  expectBinOffForWaiting,
   findNotice,
   historyVersion,
   listedSkill,
@@ -16,13 +17,14 @@ import {
   findListRow,
   mountSkillsPage,
   needsApprovalRowButton,
-  openMoreMenu,
   tooltipOf,
   UNAVAILABLE_WHILE_WAITING,
   unmountSkillsPage,
   waitingChange,
   type SkillMode,
   openNeedsApproval,
+  REVIEW_ALL_NAME,
+  selectionBar,
 } from "./skill-store-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
@@ -127,7 +129,10 @@ describe("a skill's setting dropdown follows its reviewer flag alone", () => {
       expect(tooltipTextNear(select)).toBe(
         reviewer ? null : MEMBER_SETTING_TOOLTIP,
       );
-      expect(within(dialog).getByRole("button", { name: "More" })).toBeTruthy();
+      // Anyone but a viewer may ask to delete it.
+      expect(binOf(dialog, "release-notes").getAttribute("aria-disabled")).toBe(
+        role === "viewer" ? "true" : null,
+      );
 
       await chooseOlderVersion(user, dialog);
       expect(
@@ -169,7 +174,9 @@ describe("a skill's setting dropdown follows its reviewer flag alone", () => {
       name: "Restore this version",
     });
     expect(refused.getAttribute("aria-disabled")).toBe("true");
-    expect(await tooltipOf(refused)).toBe("Unavailable while it is Frozen.");
+    expect(await tooltipOf(refused)).toBe(
+      "Frozen. Change the mode to restore it.",
+    );
     await user.click(refused);
     expect(shell.writes()).toEqual([]);
 
@@ -191,23 +198,6 @@ describe("a skill's setting dropdown follows its reviewer flag alone", () => {
       version: "v1",
       reason: "Restored",
     });
-  });
-
-  it("offers Remove in the menu to the reviewer", async () => {
-    const shell = shellWithOneSkill({
-      reviewer: true,
-      mode: "self_evolving",
-      waiting: false,
-    });
-    mountSkillsPage(shell, "team", "admin");
-    const user = userEvent.setup();
-
-    const dialog = await openSkill(user);
-    await user.click(within(dialog).getByRole("button", { name: "More" }));
-
-    expect(
-      await screen.findByRole("menuitem", { name: "Remove" }),
-    ).toBeTruthy();
   });
 
   it("has no Restore this version on the current version, even for the reviewer", async () => {
@@ -234,7 +224,7 @@ describe("a skill's setting dropdown follows its reviewer flag alone", () => {
     ).toBeNull();
   });
 
-  it("leaves a reviewer the setting and Review, Remove in the menu off and Restore this version off, each saying why, while a change waits", async () => {
+  it("leaves a reviewer the setting and Review, and Delete and Restore this version off, each saying why, while a change waits", async () => {
     const shell = shellWithOneSkill({
       reviewer: true,
       mode: "self_evolving",
@@ -245,14 +235,10 @@ describe("a skill's setting dropdown follows its reviewer flag alone", () => {
 
     const dialog = await openSkill(user);
 
-    expect(
-      within(dialog).getByText("Scribe wants to change this."),
-    ).toBeTruthy();
+    expect(within(dialog).getByText("Scribe wants to edit this.")).toBeTruthy();
     expect(within(dialog).getByRole("button", { name: "Review" })).toBeTruthy();
     expect(modeSelectOf(dialog).hasAttribute("disabled")).toBe(false);
-    expectRemoveOffForWaiting(await openMoreMenu(user, dialog));
-    await user.keyboard("{Escape}");
-    expect(screen.queryByRole("menu")).toBeNull();
+    expectBinOffForWaiting(binOf(dialog, "release-notes"));
     await chooseOlderVersion(user, dialog);
     const restore = within(dialog).getByRole("button", {
       name: "Restore this version",
@@ -268,69 +254,63 @@ describe("a skill's setting dropdown follows its reviewer flag alone", () => {
   });
 });
 
-describe("a waiting change on the Needs approval strip", () => {
-  it.each([{ reviewer: true }, { reviewer: false }])(
-    "shows the right controls for a skill with reviewer $reviewer",
-    async ({ reviewer }) => {
+describe("a waiting change on Needs approval", () => {
+  const AN_ADMIN_DECIDES = "An admin decides on these.";
+
+  it.each([
+    {
+      whose: "a team's admin",
+      environment: "team",
+      role: "admin",
+      owner: { kind: "team", name: "Acme" },
+    },
+    // A change to a team's skill is the team's to decide, so Personal lists
+    // only the person's own.
+    {
+      whose: "the person in their own environment",
+      environment: "personal",
+      role: "owner",
+      owner: { kind: "user", name: null },
+    },
+  ] as const)(
+    "gives $whose a box to tick, and what to do with what is ticked",
+    async ({ environment, role, owner }) => {
       const shell = shellWithOneSkill({
-        reviewer,
+        reviewer: true,
         mode: "supervised",
         waiting: true,
       });
-      mountSkillsPage(shell, "team", "editor");
+      shell.skills = shell.skills.map((skill) => ({ ...skill, owner }));
+      mountSkillsPage(shell, environment, role);
+      const user = userEvent.setup();
 
-      const strip = await openNeedsApproval();
-
-      expect(
-        needsApprovalRowButton(strip, "release-notes", false),
-      ).toBeTruthy();
-      expect(
-        within(strip).queryByRole("checkbox", {
-          name: "Select release-notes",
-        }) !== null,
-      ).toBe(reviewer);
-      expect(
-        within(strip).queryByRole("button", { name: "Accept" }) !== null,
-      ).toBe(reviewer);
-      expect(
-        within(strip).queryByRole("button", { name: "Decline" }) !== null,
-      ).toBe(reviewer);
-      expect(
-        within(strip).queryByRole("button", {
-          name: "Review with an agent",
-        }) !== null,
-      ).toBe(reviewer);
-      expect(within(strip).queryByText("An admin decides.") !== null).toBe(
-        !reviewer,
+      const table = await openNeedsApproval();
+      await user.click(
+        within(table).getByRole("checkbox", { name: "Select release-notes" }),
       );
+
+      for (const name of ["Review with an agent", "Decline", "Approve"])
+        expect(
+          within(selectionBar()).getByRole("button", { name }),
+        ).toBeTruthy();
+      expect(screen.queryByText(AN_ADMIN_DECIDES)).toBeNull();
     },
   );
 
-  it("gives the person selection checkboxes and header actions in their own environment", async () => {
+  it("gives a member who decides nothing the row alone, and says who decides", async () => {
     const shell = shellWithOneSkill({
-      reviewer: true,
+      reviewer: false,
       mode: "supervised",
       waiting: true,
     });
-    // A change to a team's skill is the team's to decide, so Personal lists
-    // only the person's own.
-    shell.skills = shell.skills.map((skill) => ({
-      ...skill,
-      owner: { kind: "user", name: null },
-    }));
-    mountSkillsPage(shell, "personal", "owner");
+    mountSkillsPage(shell, "team", "editor");
 
-    const strip = await openNeedsApproval();
+    const table = await openNeedsApproval();
 
-    expect(
-      within(strip).getByRole("checkbox", { name: "Select release-notes" }),
-    ).toBeTruthy();
-    expect(within(strip).getByRole("button", { name: "Accept" })).toBeTruthy();
-    expect(within(strip).getByRole("button", { name: "Decline" })).toBeTruthy();
-    expect(
-      within(strip).getByRole("button", { name: "Review with an agent" }),
-    ).toBeTruthy();
-    expect(within(strip).queryByText("An admin decides.")).toBeNull();
+    expect(needsApprovalRowButton(table, "release-notes", false)).toBeTruthy();
+    expect(within(table).queryByRole("checkbox")).toBeNull();
+    expect(screen.queryByRole("button", { name: REVIEW_ALL_NAME })).toBeNull();
+    expect(screen.getByText(AN_ADMIN_DECIDES)).toBeTruthy();
   });
 });
 
@@ -344,11 +324,13 @@ describe("the review of a waiting change", () => {
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
 
-    const strip = await openNeedsApproval();
-    await user.click(needsApprovalRowButton(strip, "release-notes", false));
+    const table = await openNeedsApproval();
+    await user.click(needsApprovalRowButton(table, "release-notes", false));
     const review = await screen.findByRole("dialog");
 
-    expect(within(review).getByRole("button", { name: "Accept" })).toBeTruthy();
+    expect(
+      within(review).getByRole("button", { name: "Approve" }),
+    ).toBeTruthy();
     expect(
       within(review).getByRole("button", { name: "Decline" }),
     ).toBeTruthy();
@@ -359,7 +341,7 @@ describe("the review of a waiting change", () => {
     expect(shell.writes()).toEqual([]);
     expect(
       needsApprovalRowButton(
-        screen.getByRole("region", { name: "Needs approval" }),
+        screen.getByRole("table", { name: "Needs approval" }),
         "release-notes",
         false,
       ),
@@ -367,7 +349,7 @@ describe("the review of a waiting change", () => {
   });
 
   it("shows anyone else the same change with no Accept or Decline and no notes about a decision", async () => {
-    // Self-evolving: a reviewer would see the "Already in use" note; a member does not.
+    // Self-evolving: a reviewer would see the "already use" note; a member does not.
     const shell = shellWithOneSkill({
       reviewer: false,
       mode: "self_evolving",
@@ -376,20 +358,24 @@ describe("the review of a waiting change", () => {
     mountSkillsPage(shell, "team", "editor");
     const user = userEvent.setup();
 
-    const strip = await openNeedsApproval();
-    await user.click(needsApprovalRowButton(strip, "release-notes", false));
+    const table = await openNeedsApproval();
+    await user.click(needsApprovalRowButton(table, "release-notes", false));
     const review = await screen.findByRole("dialog");
 
     expect(
       within(review).getByText("Change from Scribe", { exact: false }),
     ).toBeTruthy();
     expect(within(review).getByText("Tightened the steps.")).toBeTruthy();
-    expect(within(review).getByText("Waiting for an admin")).toBeTruthy();
-    expect(within(review).queryByRole("button", { name: "Accept" })).toBeNull();
+    expect(
+      within(review).getByText("Waiting for an admin of Acme."),
+    ).toBeTruthy();
+    expect(
+      within(review).queryByRole("button", { name: "Approve" }),
+    ).toBeNull();
     expect(
       within(review).queryByRole("button", { name: "Decline" }),
     ).toBeNull();
-    expect(within(review).queryByText(/Already in use/)).toBeNull();
+    expect(within(review).queryByText(/already use/)).toBeNull();
 
     const closes = within(review).getAllByRole("button", { name: "Close" });
     await user.click(closes[closes.length - 1]);

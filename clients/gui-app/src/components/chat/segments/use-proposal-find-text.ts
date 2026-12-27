@@ -29,7 +29,6 @@ export type ReadProposalFindText = (
     | "triggerProposal"
     | "webhook"
   >,
-  isBotConversation: boolean,
 ) => string | null;
 
 /** Read the same lists as the cards at search time, without starting a read. */
@@ -71,9 +70,8 @@ export function useProposalFindText(
       ? null
       : (findWebhookOfCard(webhooks, bindingId) ?? null);
   };
-  return (segment, isBotConversation) => {
-    const original = () =>
-      proposalFindText(segment, isBotConversation, webhookWords);
+  return (segment) => {
+    const original = () => proposalFindText(segment, webhookWords);
     const proposal = segment.triggerProposal;
     if (!proposal || proposal.dismissed || !bot || !canEdit || !viewer.ready)
       return original();

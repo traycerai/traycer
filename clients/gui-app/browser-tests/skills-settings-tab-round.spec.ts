@@ -1,125 +1,147 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { fixture } from "./support/fixtures.ts";
+import { boxOf } from "./support/fixtures.ts";
+import {
+  openSkillsSettings,
+  PERSONAL_ENVIRONMENT,
+} from "./support/skills-settings.ts";
 
-// SETTINGS > SKILLS, IN REAL CHROME: where Tab goes on the page's Settings tab.
+// SETTINGS > SKILLS, IN REAL CHROME: the page's Sources tab, where Tab goes on
+// it and how the answer of Check now stands in a narrow window.
 //
-// With skills off, everything after the switch is `inert`, so the switch is
-// the window's last stop. The folder field goes away as Tab leaves it. Only a
-// real browser moves the keyboard by itself, so the fixture is the real
-// Settings modal (`settings-modal-only`) on its real Skills page.
+// While agents can't add or edit skills, "Agents add no skills right now."
+// stands in place of the sentence of "Made here", which stays in the page,
+// only invisible, with its picker in it. Neither that picker nor the tab's
+// panel may be a stop. Both hang on CSS and on the browser's own Tab, which
+// jsdom doesn't have, so the fixture is the real Settings modal
+// (`settings-modal-only`) on its real Skills page.
 
 test.use({ viewport: { width: 1280, height: 800 } });
 
-/** Opens the page's Settings tab in Personal, which holds `list` and `repositories`. */
-async function openSkillsSettings(
-  page: Page,
-  held: { readonly list: object; readonly repositories: readonly object[] },
-): Promise<void> {
-  await page.goto(
-    `${fixture("settings-modal-only")}?kind=settings&section=skills&theme=dark`,
-  );
-  await page.waitForFunction("window.__settingsModalOnly?.ready === true");
-  await page.evaluate(`(async () => {
-    const { getHostBindingSnapshot } = await import("/src/lib/host/runtime.ts");
-    const { useAuthStore } = await import("/src/stores/auth/auth-store.ts");
-    const { fakeEnvironmentCloud } = await import("/src/components/settings/host-scope/__tests__/host-access-test-support.ts");
-    const { useSettingsEnvironmentPickStore } = await import("/src/stores/settings/settings-environment-pick-store.ts");
-    const { auth } = getHostBindingSnapshot();
-    const userId = "keyboard-viewer";
-    const { cloud } = fakeEnvironmentCloud(() => ({ status: 404, body: {} }));
-    auth.environmentCloud = () => cloud;
-    auth.listEnvironments = async () => ({ kind: "ok", list: { environments: [
-      { environmentId: "env-personal", ownerKind: "user", ownerId: userId, roomId: "room-personal", label: "Personal" },
-    ] } });
-    const answers = {
-      list: { skills: [], reviewer: true, newSkillsMode: "self_evolving", ...${JSON.stringify(held.list)} },
-      "repository/list": { repositories: ${JSON.stringify(held.repositories)} },
+const HANDLE = "acme/skills";
+
+/** A skill made here, so that "Made here" has a count to press. */
+const MADE_HERE = {
+  skillId: "notes",
+  owner: { kind: "user", name: null },
+  mode: "self_evolving",
+  reviewer: true,
+  shared: "notes-v1",
+  inUse: {
+    version: "notes-v1",
+    name: "notes",
+    description: null,
+    places: [{ kind: "environment" }],
+    changedAt: 1,
+  },
+  waiting: [],
+};
+
+const FOLLOWED = {
+  sourceId: "repo-skills",
+  owner: "acme",
+  repo: "skills",
+  refKind: "branch",
+  ref: "main",
+  subpath: "",
+  follow: { places: [{ kind: "environment" }] },
+  mayPropose: true,
+  skills: [],
+  lastCheckedAt: null,
+  failure: null,
+};
+
+/** Opens the page's Sources tab in Personal, where agents can't add or edit skills and one repository is followed. */
+async function openSkillSources(page: Page): Promise<void> {
+  await openSkillsSettings(page, {
+    query: "",
+    environments: [PERSONAL_ENVIRONMENT],
+    pick: { kind: "personal" },
+    answers: {
+      list: {
+        skills: [MADE_HERE],
+        reviewer: true,
+        newSkillsMode: "self_evolving",
+        agentsChangeSkills: false,
+      },
+      "repository/list": { repositories: [FOLLOWED] },
+      "repository/check": {
+        added: 1,
+        updated: 2,
+        removed: 0,
+        waiting: 1,
+        failures: [],
+      },
       deleted: { skills: [] },
-      activity: { skills: [], readAt: 1, seenUpTo: null },
-    };
-    auth.skillsRequest = async (route) =>
-      route in answers
-        ? { kind: "answered", status: 200, text: JSON.stringify(answers[route]) }
-        : { kind: "no_response" };
-    useAuthStore.setState({
-      status: "signed-in",
-      contextMetadata: { userId, username: "Keyboard" },
-    });
-    useSettingsEnvironmentPickStore.getState().setPick({ kind: "personal" });
-  })()`);
+    },
+  });
   await page
     .getByRole("dialog")
-    .getByRole("tab", { name: "Settings", exact: true })
+    .getByRole("tab", { name: "Sources", exact: true })
     .click();
 }
 
-test("Tab goes round the Settings window past what is locked while skills are off", async ({
+test("Tab goes from the Sources tab to the switch and through the table, past the sentence that is out of sight", async ({
   page,
 }) => {
-  await openSkillsSettings(page, {
-    list: { skillsOn: false },
-    repositories: [],
-  });
+  await openSkillSources(page);
   const dialog = page.getByRole("dialog");
-  const skills = dialog.getByRole("switch", { name: "Skills" });
-  const firstControl = page
-    .locator('[data-slot="dialog-content"] > header button:visible')
-    .first();
-  await skills.focus();
-  await expect(skills).toBeFocused();
-
-  await page.keyboard.press("Tab");
-  await expect(firstControl).toBeFocused();
-
-  await page.keyboard.press("Shift+Tab");
-  await expect(skills).toBeFocused();
-
-  // The open tab comes before the switch: the panel between them is no stop.
-  await page.keyboard.press("Shift+Tab");
+  const tab = dialog.getByRole("tab", { name: "Sources", exact: true });
   await expect(
-    dialog.getByRole("tab", { name: "Settings", exact: true }),
-  ).toBeFocused();
+    dialog.getByText("Agents add no skills right now."),
+  ).toBeVisible();
+  await expect(tab).toBeFocused();
+
+  // The panel between the tab and the switch is no stop, and nor is the picker
+  // of "Made here", which is out of sight.
+  const stops = [
+    dialog.getByRole("switch", { name: "Agents can add and edit skills" }),
+    dialog.getByRole("button", { name: "1 skill", exact: true }),
+    dialog.getByRole("combobox", {
+      name: `What becomes of new skills from ${HANDLE}`,
+    }),
+    dialog.getByRole("button", {
+      name: `Who gets it, new skills from ${HANDLE}`,
+    }),
+    dialog.getByRole("button", { name: `More for ${HANDLE}` }),
+    dialog.getByRole("combobox", {
+      name: "What becomes of new skills from Traycer",
+    }),
+  ];
+  for (const next of stops) {
+    await page.keyboard.press("Tab");
+    await expect(next).toBeFocused();
+  }
+
+  for (const before of [...stops].reverse().slice(1).concat(tab)) {
+    await page.keyboard.press("Shift+Tab");
+    await expect(before).toBeFocused();
+  }
 });
 
-test("Tab goes on from the folder field, both ways, also when nothing was typed in it", async ({
+test("shows the whole answer of Check now in a narrow window, under the facts where it has no room", async ({
   page,
 }) => {
-  await openSkillsSettings(page, {
-    list: { newSkillsIn: { sourceId: "repo-skills", folder: null } },
-    repositories: [
-      {
-        sourceId: "repo-skills",
-        owner: "acme",
-        repo: "skills",
-        refKind: "branch",
-        ref: "main",
-        subpath: "",
-        follow: { newSkillsFolder: "skills" },
-        mayPropose: true,
-        skills: [],
-        lastCheckedAt: null,
-        failure: null,
-      },
-    ],
-  });
+  await page.setViewportSize({ width: 400, height: 800 });
+  await openSkillSources(page);
   const dialog = page.getByRole("dialog");
-  const change = dialog.getByRole("button", { name: "Change the folder" });
-  const field = dialog.getByRole("textbox", { name: "Folder" });
+  await dialog.getByRole("button", { name: `More for ${HANDLE}` }).click();
+  await page.getByRole("menuitem", { name: /^Check now/ }).click();
 
-  await change.click();
-  await expect(field).toBeFocused();
-  await page.keyboard.press("Tab");
-  await expect(field).toHaveCount(0);
-  await expect(
-    dialog.getByRole("combobox", { name: "From a followed repository" }),
-  ).toBeFocused();
-
-  await change.click();
-  await expect(field).toBeFocused();
-  await page.keyboard.press("Shift+Tab");
-  await expect(field).toHaveCount(0);
-  await expect(
-    dialog.getByRole("combobox", { name: "Made here" }),
-  ).toBeFocused();
+  const answer = dialog.getByRole("status").filter({ hasText: "to approve" });
+  const words = answer.getByText("1 added, 2 applied, 1 to approve", {
+    exact: true,
+  });
+  await expect(words).toBeInViewport({ ratio: 1 });
+  // Nothing of it is cut off.
+  expect(
+    await words.evaluate(
+      (element) => element.scrollWidth - element.clientWidth,
+    ),
+  ).toBeLessThanOrEqual(0);
+  const [wordsBox, factBox] = await Promise.all([
+    boxOf(words),
+    boxOf(answer.locator("xpath=preceding-sibling::*[1]")),
+  ]);
+  expect(wordsBox.y).toBeGreaterThanOrEqual(factBox.y + factBox.height - 1);
 });

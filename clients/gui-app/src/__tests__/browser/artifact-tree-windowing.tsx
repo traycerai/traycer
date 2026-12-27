@@ -36,6 +36,7 @@ import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { requestSidebarNodeReveal } from "@/stores/epics/sidebar-node-reveal-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
+import { attachFixtureTab } from "./attach-fixture-tab";
 import {
   createFixtureMessengerFactory,
   createFixtureRunnerHost,
@@ -278,6 +279,8 @@ handleHostIds.set(SESSION, HOST_ID);
 
 const VIEW_TAB_ID = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
 useTabsStore.getState().ensurePresent({ kind: "epic", id: VIEW_TAB_ID });
+if (!INDEX)
+  attachFixtureTab(EPIC_ID, VIEW_TAB_ID, HOST_ID, SESSION_HOST_CLIENT);
 useLeftPanelStore.getState().setActivePanelId(VIEW_TAB_ID, "artifacts");
 
 function expandFolders(open: boolean): void {

@@ -1,4 +1,7 @@
-import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import {
+  guardHostDispatch,
+  onHostHandoff,
+} from "@traycer/protocol/host-transport/dispatch-lifetime";
 import {
   createFakeAuthorityClock,
   createTestAuthority,
@@ -985,6 +988,8 @@ describe("WsRpcClient", () => {
         initialToken: null,
         outcomes: [unavailable, unavailable],
       });
+      const handedOff = vi.fn<() => void>();
+      onHostHandoff(rig.callerSignal, handedOff);
 
       const first = await rig.start(undefined);
       expect(first.open.token).toBe(NO_HOST_TOKEN_PROBE);
@@ -1009,7 +1014,9 @@ describe("WsRpcClient", () => {
       expect((await openRecordedSocket(invited)).open.token).toBe(
         RELEASED_TEST_SIGN_IN,
       );
+      expect(handedOff).not.toHaveBeenCalled();
       await completeReleasedStatusCall(invited, first.pending);
+      expect(handedOff).toHaveBeenCalledTimes(1);
       expect(rig.doorRefusals()).toBe(0);
       expect(
         rig.sockets.map(({ sent }) => expectOpenFrame(sent[0] ?? "").token),
@@ -1033,6 +1040,8 @@ describe("WsRpcClient", () => {
         });
         let cleared = false;
         guardHostDispatch(rig.callerSignal, () => !cleared);
+        const handedOff = vi.fn<() => void>();
+        onHostHandoff(rig.callerSignal, handedOff);
 
         const first = await rig.start(undefined);
         const outcome = first.pending.catch((error: unknown) => error);
@@ -1062,6 +1071,7 @@ describe("WsRpcClient", () => {
         await Promise.race([outcome, nextFrame]);
         expect(invited.sent.map(({ kind }) => kind)).toEqual(["open"]);
         expect(await outcome).toBeInstanceOf(HostRequestAbortedError);
+        expect(handedOff).not.toHaveBeenCalled();
       },
     );
 
@@ -2904,10 +2914,10 @@ describe("WsRpcClient", () => {
         // dials contributed nothing, so one short of the threshold survives
         // and the threshold itself kills.
         for (let n = 0; n < CONFIRMED_DEATH_REFUSAL_STREAK - 1; n += 1) {
-          kernel.reportDialRefusal(hostId, `refusal-${n}`, "local-ws");
+          kernel.reportDialRefusal(hostId, `refusal-${n}`, "local-ws", false);
         }
         expect(leaseStatus()).toBe("connecting");
-        kernel.reportDialRefusal(hostId, "refusal-last", "local-ws");
+        kernel.reportDialRefusal(hostId, "refusal-last", "local-ws", false);
         expect(leaseStatus()).toBe("dead");
       } finally {
         kernel.dispose();
@@ -4735,6 +4745,37 @@ describe("WsRpcClient", () => {
     });
   });
 
+  it("tells the caller once that its own socket took the request, after the dial and the openAck", async () => {
+    const { factory, sockets } = makeFactory();
+    const handedOff = vi.fn<() => void>();
+    const client = new BoundWsRpcClient(
+      new WsRpcClient<typeof testRegistry>({
+        clientIdentity: TEST_CLIENT_IDENTITY,
+        registry: testRegistry,
+        requestId: () => "req-taken",
+        webSocketFactory: factory,
+        dialTimeoutMs: 1000,
+        frameTimeoutMs: 1000,
+        hostAttestationWindowMs: 0,
+        evidence: NO_TRANSPORT_EVIDENCE,
+      }),
+      {
+        ...authorityForToken("t"),
+        abortSignal: onHostHandoff(new AbortController().signal, handedOff),
+      },
+    );
+
+    const pending = client.request("host.status", {});
+    const recorded = await socketAfter(sockets, 0);
+    expect(handedOff).not.toHaveBeenCalled();
+    await openRecordedSocket(recorded);
+    expect(handedOff).not.toHaveBeenCalled();
+    await completeReleasedStatusCall(recorded, pending);
+
+    expect(recorded.sent.map(({ kind }) => kind)).toEqual(["open", "request"]);
+    expect(handedOff).toHaveBeenCalledTimes(1);
+  });
+
   it("falls back to a floor method when an optional method is absent", async () => {
     const fallbackV10 = defineRpcContract({
       method: "host.syntheticFallback",
@@ -4779,6 +4820,7 @@ describe("WsRpcClient", () => {
     );
     const { factory, sockets } = makeFactory();
     const ctx = makeRequestContext("t");
+    const handedOff = vi.fn<() => void>();
     const client = new BoundWsRpcClient(
       new WsRpcClient<typeof fallbackRegistry>({
         clientIdentity: TEST_CLIENT_IDENTITY,
@@ -4790,7 +4832,10 @@ describe("WsRpcClient", () => {
         hostAttestationWindowMs: 0,
         evidence: NO_TRANSPORT_EVIDENCE,
       }),
-      authorityForBearer(ctx.credentials),
+      {
+        ...authorityForBearer(ctx.credentials),
+        abortSignal: onHostHandoff(new AbortController().signal, handedOff),
+      },
     );
 
     const pending = client.request("host.syntheticFallback", { label: "x" });
@@ -4809,6 +4854,7 @@ describe("WsRpcClient", () => {
       },
     });
 
+    expect(handedOff).not.toHaveBeenCalled();
     sockets[0].socket.fireMessage({
       kind: "openAck",
       manifest: {
@@ -4838,6 +4884,7 @@ describe("WsRpcClient", () => {
     });
 
     await expect(pending).resolves.toEqual({ summary: "ready" });
+    expect(handedOff).toHaveBeenCalledTimes(1);
     expect(sockets[0].socket.closed).toEqual({ code: 1000, reason: "ok" });
   });
 
@@ -7063,7 +7110,7 @@ it.each([
       await first;
       clock.advance(90_000);
       for (let n = 0; n < CONFIRMED_DEATH_REFUSAL_STREAK; n += 1)
-        kernel.reportDialRefusal(hostId, `refusal-${n}`, "local-ws");
+        kernel.reportDialRefusal(hostId, `refusal-${n}`, "local-ws", false);
       if (managedStop) kernel.reportFinalStop(hostId, "old-instance");
       expect(authority.engine.snapshot().servingPeer).toEqual({ kind: "pool" });
       const second = rpc

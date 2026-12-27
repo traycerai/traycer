@@ -13,6 +13,9 @@ export function useArtifactIndexSession(): ArtifactIndexSession | null {
   return useContext(ArtifactIndexSessionContext);
 }
 
+/** The tab's index lane awaits its first standing for its selected task. */
+export const ArtifactIndexAcquiringContext = createContext(false);
+
 /** For drawing already confirmed rows while the active session is withheld. */
 export const ArtifactIndexDisplaySessionContext =
   createContext<ArtifactIndexSession | null>(null);

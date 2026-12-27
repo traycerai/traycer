@@ -1,25 +1,52 @@
-import { act, screen } from "@testing-library/react";
-import type { UserEvent } from "@testing-library/user-event";
-import { notifyManager } from "@tanstack/react-query";
+import { screen, within } from "@testing-library/react";
+import { writableRepository } from "./skill-repository-world";
+import { type UserEvent } from "@testing-library/user-event";
 import type {
   SkillsRequestResult,
   SkillsRoute,
 } from "@traycer-clients/shared/host-client/skills-request";
-import { writableRepository } from "./skill-repository-world";
 import {
+  ACME_PLACE,
+  PICKER_NAME,
   SkillStoreShell,
+  botRow,
+  environmentRow,
+  listedSkill,
   modeTooltipTriggerOf,
   mountSkillsPage,
-  openSettingsTab,
+  openSourcesTab,
   tooltipOf,
+  type ListedSkill,
   type MountedSkillsPage,
+  type RepositoryRow,
 } from "./skill-store-test-support";
+
+// What the Sources tab's controls are called, and the few sentences a case
+// looks for. A change of words changes these lines and no case.
+export const AGENTS_SWITCH = "Agents can add and edit skills";
+export const AGENTS_OFF_LINE =
+  "Agents can use skills, but not add or edit them.";
+export const AGENTS_ADD_NONE = "Agents add no skills right now.";
+export const NEW_FROM_AGENTS = "How new skills from agents start";
+export const NEW_FROM_TRAYCER = "What becomes of new skills from Traycer";
+export const newFrom = (repository: string): string =>
+  `What becomes of new skills from ${repository}`;
+export const moreFor = (repository: string): string => `More for ${repository}`;
+export const FOLDER = "Folder for new skills";
+export const PROPOSING = "Auto-update, agents open PRs";
+export const TRAYCER_SOURCE = "Traycer built-in";
+export const OFF_UNTIL = "Off until you turn them on";
+export const NO_NEW_ARRIVE = "New skills don't arrive by themselves.";
 
 export const ADMINS_ONLY = "Only admins change this.";
 export const NO_ANSWER: SkillsRequestResult = { kind: "no_response" };
-/** The second option of "From a followed repository", with its line. */
-export const PROPOSING_OPTION =
-  "Auto-update, agents proposeAn agent's change becomes a pull request.";
+/** The store's refusal of somebody who is no admin any more. */
+export const REFUSED: SkillsRequestResult = {
+  kind: "answered",
+  status: 403,
+  text: JSON.stringify({ code: "skill_reviewer_only" }),
+};
+export const UNREACHABLE = "Couldn't reach Traycer. Try again in a moment.";
 
 /** Calls that change nothing about a skill or a setting: the reads, and the seen moment. */
 const READS: ReadonlySet<SkillsRoute> = new Set<SkillsRoute>([
@@ -29,40 +56,78 @@ const READS: ReadonlySet<SkillsRoute> = new Set<SkillsRoute>([
   "version",
   "files",
   "traycer-files",
-  "activity",
+  "log",
   "places",
   "seen",
   "repository/list",
   "repository/scan",
 ]);
 
-/** What the page asked the store to change, in order. */
+/** What the page asked the server to change, by route, in order. */
 export function changesAsked(shell: SkillStoreShell): SkillsRoute[] {
   return shell.calls
     .map(({ route }) => route)
     .filter((route) => !READS.has(route));
 }
 
-type Setting = "Made here" | "From a followed repository";
-
-export function select(setting: Setting): HTMLElement {
-  return screen.getByRole("combobox", { name: setting });
+/** What each `settings` call asked to change, in order. */
+export function settingsSent(shell: SkillStoreShell): unknown[] {
+  return shell.callsTo("settings").map(({ body }) => body.change);
 }
 
-export function querySelect(setting: Setting): HTMLElement | null {
-  return screen.queryByRole("combobox", { name: setting });
+/** The press each `settings` call was sent under, in order. */
+export function pressesSent(shell: SkillStoreShell): unknown[] {
+  return shell.callsTo("settings").map(({ body }) => body.press);
 }
 
-export function button(name: string): HTMLElement {
-  return screen.getByRole("button", { name });
+export async function openSources(
+  shell: SkillStoreShell,
+  role: "admin" | "editor" | "viewer",
+): Promise<MountedSkillsPage> {
+  const page = mountSkillsPage(shell, "team", role);
+  await openSourcesTab();
+  return page;
 }
 
-export function queryChangeFolder(): HTMLElement | null {
-  return screen.queryByRole("button", { name: "Change the folder" });
+export function sourcesTable(): HTMLElement {
+  return screen.getByRole("table", { name: "Sources" });
 }
 
-export function skillsSwitch(): HTMLElement {
-  return screen.getByRole("switch", { name: "Skills" });
+/** The names of the table's rows, top to bottom. */
+export function sourceNames(): string[] {
+  return within(sourcesTable())
+    .getAllByRole("row")
+    .map((row) => within(row).getAllByRole("cell")[0].firstElementChild)
+    .map((mark) => mark?.nextElementSibling?.textContent ?? "");
+}
+
+/** The row of the source called `name`. */
+export function sourceRow(name: string): HTMLElement {
+  const at = sourceNames().indexOf(name);
+  if (at === -1) throw new Error(`No source is called ${name}.`);
+  return within(sourcesTable()).getAllByRole("row")[at];
+}
+
+/** Drawn, and said to a screen reader: not the one of two sentences that waits. */
+export function isDrawn(element: HTMLElement): boolean {
+  return element.closest('[aria-hidden="true"]') === null;
+}
+
+export function agentsSwitch(): HTMLElement {
+  return screen.getByRole("switch", { name: AGENTS_SWITCH });
+}
+
+export function picker(name: string): HTMLElement {
+  return screen.getByRole("combobox", { name });
+}
+
+export function queryPicker(name: string): HTMLElement | null {
+  return screen.queryByRole("combobox", { name });
+}
+
+/** A spinner is in it: its frames are the only braille dots on the page. */
+export function isSpinning(element: HTMLElement): boolean {
+  return element.textContent.includes("⠋");
 }
 
 export function isOn(control: HTMLElement): boolean {
@@ -73,33 +138,43 @@ export function isDisabled(control: HTMLElement): boolean {
   return control.hasAttribute("disabled");
 }
 
-export function newSkillsBlock(): HTMLElement {
-  return screen.getByTestId("skills-settings-new");
+/** An option of the open picker by the start of its words. */
+function optionCalled(label: string): HTMLElement {
+  const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return within(screen.getByRole("listbox")).getByRole("option", {
+    name: new RegExp(`^${escaped}(?!, agents)`),
+  });
 }
 
-export async function openSettings(
-  shell: SkillStoreShell,
-  role: "admin" | "editor",
-): Promise<MountedSkillsPage> {
-  const page = mountSkillsPage(shell, "team", role);
-  await openSettingsTab();
-  return page;
-}
-
-export async function choose(
+export async function pick(
   user: UserEvent,
-  setting: Setting,
-  option: string,
+  name: string,
+  label: string,
 ): Promise<void> {
-  await user.click(select(setting));
-  await user.click(await screen.findByRole("option", { name: option }));
+  await user.click(picker(name));
+  await user.click(optionCalled(label));
 }
 
-/** Lets the page draw what the last read brought, which may look no different. */
-export async function drawn(): Promise<void> {
-  await act(
-    () => new Promise<void>((resolve) => notifyManager.schedule(resolve)),
-  );
+export interface Offered {
+  /** Its words and the line under them, run together. */
+  readonly words: string;
+  readonly off: boolean;
+}
+
+/** What a picker offers, top to bottom, closed again. */
+export async function offered(
+  user: UserEvent,
+  name: string,
+): Promise<Offered[]> {
+  await user.click(picker(name));
+  const options = within(screen.getByRole("listbox"))
+    .getAllByRole("option")
+    .map((option) => ({
+      words: option.textContent,
+      off: option.getAttribute("aria-disabled") === "true",
+    }));
+  await user.keyboard("{Escape}");
+  return options;
 }
 
 /** What hovering a control that is off says. */
@@ -109,28 +184,72 @@ export async function onHover(control: HTMLElement): Promise<string> {
   return tooltipOf(trigger);
 }
 
-/** A team whose new skills go to `acme/skills` as pull requests, into `folder`. */
-export function shellRaisingIn(folder: string | null): SkillStoreShell {
+export async function openMore(
+  user: UserEvent,
+  repository: string,
+): Promise<HTMLElement> {
+  await user.click(screen.getByRole("button", { name: moreFor(repository) }));
+  return screen.findByRole("menu");
+}
+
+export async function pickMore(
+  user: UserEvent,
+  repository: string,
+  item: "Check now" | "Folder for new skills…" | "Stop following…",
+): Promise<void> {
+  const menu = await openMore(user, repository);
+  await user.click(
+    within(menu).getByRole("menuitem", {
+      // "Check now" says when it was last checked beside its name.
+      name: new RegExp(`^${item.replace("…", "")}`),
+    }),
+  );
+}
+
+export function shellWith(repositories: RepositoryRow[]): SkillStoreShell {
   const shell = new SkillStoreShell();
-  shell.repositories = [writableRepository()];
-  shell.newSkillsIn = { sourceId: "repo-writable", folder };
+  shell.repositories = repositories;
   return shell;
 }
 
-export async function openFolderField(
-  user: UserEvent,
-): Promise<HTMLInputElement> {
-  await user.click(button("Change the folder"));
-  const field = screen.getByRole("textbox", { name: "Folder" });
-  if (!(field instanceof HTMLInputElement)) throw new Error("Not a field.");
-  return field;
+/** A skill of a followed repository's branch `main`, in its folder `subpath` ("" for all of it), as the list has it. */
+export function followedSkill(
+  skillId: string,
+  mode: ListedSkill["mode"],
+  repository: string,
+  subpath: string,
+): ListedSkill {
+  return listedSkill({
+    skillId,
+    mode,
+    source: {
+      label: repository,
+      home: "git",
+      refKind: "branch",
+      ref: "main",
+      commitSha: "4f2a9c1000000000000000000000000000000000",
+      subpath,
+      settled: `${skillId}-v1`,
+    },
+  });
 }
 
-export async function typeFolder(
-  user: UserEvent,
-  typed: string,
-): Promise<void> {
-  const field = screen.getByRole("textbox", { name: "Folder" });
-  await user.clear(field);
-  await user.paste(typed);
+/** The repository the team of {@link teamShell} follows. */
+export const HANDLE = "acme/skills";
+
+/** The button that says who gets the skills that `acme/skills` adds later. */
+export function reach(): HTMLElement {
+  return within(sourceRow(HANDLE)).getByRole("button", {
+    name: new RegExp(`^${PICKER_NAME}`),
+  });
+}
+
+/** A team following `acme/skills`, with every setting a control can show, and a bot to pick. */
+export function teamShell(): SkillStoreShell {
+  const shell = shellWith([writableRepository()]);
+  shell.places = [
+    environmentRow(ACME_PLACE),
+    botRow("task-release", "chat-release", "Release bot", ACME_PLACE),
+  ];
+  return shell;
 }

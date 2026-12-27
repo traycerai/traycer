@@ -101,6 +101,58 @@ async function shownOrder(page: Page): Promise<readonly string[]> {
   });
 }
 
+for (const width of [PHONE_WIDTH, 630, 1280]) {
+  test(`New bot spells out the permission beside its icon at ${String(width)}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: PHONE_HEIGHT });
+    await openWindow(page);
+    await page.getByRole("button", { name: TASK }).click();
+
+    const checkPermission = async (mode: string) => {
+      const picker = page.getByRole("button", { name: mode });
+      const label = picker.getByText(mode, { exact: true });
+      await expect(label).toBeVisible();
+      // The dialog widens as the task opens. Compare both boxes in one frame.
+      const fits = await label.evaluate((text) => {
+        const icon = text.closest("button")?.querySelector("svg");
+        if (!icon) return false;
+        const shield = icon.getBoundingClientRect();
+        return (
+          shield.width > 0 &&
+          shield.right <= text.getBoundingClientRect().left &&
+          text.scrollWidth <= text.clientWidth
+        );
+      });
+      expect(fits).toBe(true);
+      await expect(page.getByRole("button", { name: "Back" })).toBeInViewport();
+      await expect(page.getByRole("button", { name: "Send" })).toBeInViewport();
+      return picker;
+    };
+    const full = await checkPermission("Full access");
+    await full.click();
+    await page.getByRole("menuitemradio", { name: /^Auto/ }).click();
+    await checkPermission("Auto");
+  });
+}
+
+test("a narrow New bot footer names its shield on hover and restores the words when widened", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: PHONE_WIDTH, height: PHONE_HEIGHT });
+  await openWindow(page);
+  await page.getByRole("button", { name: TASK }).click();
+  const picker = page.getByRole("button", { name: "Full access" });
+  const label = picker.getByText("Full access", { exact: true });
+  await page.setViewportSize({ width: 210, height: PHONE_HEIGHT });
+  await expect(picker).toBeInViewport();
+  await expect(label).toBeHidden();
+  await picker.hover();
+  await expect(page.getByRole("tooltip")).toHaveText("Full access");
+  await page.setViewportSize({ width: PHONE_WIDTH, height: PHONE_HEIGHT });
+  await expect(label).toBeVisible();
+});
+
 test("Send in an existing task closes Settings, shows the task, then opens the bot's chat with the message and the chosen permission", async ({
   page,
 }) => {

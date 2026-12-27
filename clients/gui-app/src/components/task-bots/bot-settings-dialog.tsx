@@ -1785,7 +1785,7 @@ function useProfileSave(input: {
       };
       writes.push({
         field: NAME_FIELD,
-        write: () => renameTab(tile, sent.name),
+        write: () => renameTab(tile, sent.name, null),
       });
     }
     const target = { epicId, chatId: chat.id, hostId };

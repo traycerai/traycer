@@ -961,6 +961,11 @@ describe("a connection that can't be read", () => {
   it("leaves Teams out, says so, and reads again on Retry", async () => {
     const reads = await unread([]);
     expect(connectorsNamed("Teams")).toEqual([]);
+    fireEvent.change(
+      screen.getByRole("searchbox", { name: "Search connectors" }),
+      { target: { value: "Teams" } },
+    );
+    expect(screen.queryByText("No matches")).toBeNull();
     const before = reads();
 
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));

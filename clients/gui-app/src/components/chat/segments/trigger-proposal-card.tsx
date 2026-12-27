@@ -1,5 +1,8 @@
 import type { ReactNode } from "react";
-import type { RenderProposalRequest } from "./request-shell";
+import {
+  ProposalRequestShell,
+  type RenderProposalRequest,
+} from "./request-shell";
 import { Zap } from "lucide-react";
 import type {
   DeferredTriggerProposalStamp,
@@ -73,9 +76,9 @@ function TriggerDetails(props: {
   const eventSkipped = text.findEvent ? undefined : "";
   return (
     <>
-      <div className="flex min-w-0 items-center gap-2.5">
+      <div className="flex min-w-0 items-center gap-2.5 @max-[8rem]:flex-col @max-[8rem]:items-start @max-[8rem]:gap-1">
         <ConnectorMark name={name} catalogueId={proposal.catalogueId} />
-        <div className="min-w-0 flex-1 wrap-anywhere">
+        <div className="min-w-0 flex-1 wrap-anywhere @max-[8rem]:w-full">
           <div className="font-medium">{name}</div>
           <div className="text-ui-xs text-muted-foreground">
             {scope}
@@ -194,6 +197,7 @@ export function TriggerFrame(props: {
 export interface TriggerProposalCardProps {
   readonly blockId: string;
   readonly verdict?: string | null;
+  readonly reopen?: ReactNode;
   readonly renderRequest?: RenderProposalRequest | undefined;
   readonly proposal: TriggerProposalStamp | DeferredTriggerProposalStamp;
   readonly eventLabel: string;
@@ -213,7 +217,6 @@ export interface TriggerProposalCardProps {
 export function TriggerProposalCard(props: TriggerProposalCardProps) {
   const { proposal, eventLabel, disconnected, status, actions } = props;
   const { dismissed, readOnly } = proposalState(proposal, actions);
-  if (dismissed && props.renderRequest === undefined) return null;
   const text = triggerProposalText(proposal, eventLabel, props.edited);
   const { chips, name, scope } = text;
   const resumes = resumesTrigger(proposal);
@@ -230,9 +233,19 @@ export function TriggerProposalCard(props: TriggerProposalCardProps) {
     />
   );
   const statusLine = renderTriggerStatus(status, name);
-  if (props.renderRequest !== undefined) {
+  if (props.renderRequest !== undefined || dismissed) {
     const verdict = dismissed ? "Dismissed" : (props.verdict ?? null);
-    return props.renderRequest({
+    const render: RenderProposalRequest =
+      props.renderRequest ??
+      ((request) => (
+        <ProposalRequestShell
+          blockId={props.blockId}
+          request={request}
+          askedAt={null}
+        />
+      ));
+    return render({
+      link: props.reopen,
       kind: resumes ? "Resume trigger" : "Trigger",
       readOnly,
       subject: words

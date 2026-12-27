@@ -120,7 +120,7 @@ describe("the marks beside an opened skill's name", () => {
     const team = within(inPersonal).getByText("Acme");
     expect(
       team.compareDocumentPosition(
-        within(inPersonal).getByText("From acme/skills"),
+        within(inPersonal).getByText("Imported from acme/skills"),
       ),
     ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
 
@@ -128,7 +128,7 @@ describe("the marks beside an opened skill's name", () => {
     mountSkillsPage(shellOf(imported), "team", "admin");
     await user.click(await findListRow("imported"));
     const inTeam = await screen.findByRole("dialog", { name: "imported" });
-    expect(within(inTeam).getByText("From acme/skills")).toBeTruthy();
+    expect(within(inTeam).getByText("Imported from acme/skills")).toBeTruthy();
     expect(within(inTeam).queryByText("Acme")).toBeNull();
   });
 
@@ -140,12 +140,58 @@ describe("the marks beside an opened skill's name", () => {
     await within(dialog).findByRole("tab", { name: "History" });
 
     expect(within(dialog).queryByText(/^Derived from/)).toBeNull();
-    expect(within(dialog).queryByText("Built-in")).toBeNull();
-    expect(within(dialog).queryByText("Customized")).toBeNull();
+    expect(within(dialog).queryByText("Traycer built-in")).toBeNull();
+    expect(within(dialog).queryByText("Edited here")).toBeNull();
   });
 });
 
 describe("the line under an opened skill's name when a change waits", () => {
+  it.each([
+    {
+      changed: "only who gets it",
+      changes: { text: false, places: true },
+      line: "Scribe wants to change who gets it.",
+      isNew: false,
+    },
+    {
+      changed: "its text and who gets it",
+      changes: { text: true, places: true },
+      line: "Scribe wants to edit this.",
+      isNew: false,
+    },
+    {
+      changed: "nothing here, where a new skill is used already,",
+      changes: { text: true, places: true },
+      line: "Scribe wants to add this to everyone's Personal.",
+      isNew: true,
+    },
+  ])(
+    "says what is wanted where $changed changes",
+    async ({ changes, line, isNew }) => {
+      const shell = shellOf(
+        skill("notes", {
+          mode: "supervised",
+          ...(isNew ? { shared: null } : {}),
+          waiting: [
+            waitingChange({
+              version: "w1",
+              name: "notes",
+              by: byAgent({}),
+              changes,
+            }),
+          ],
+        }),
+      );
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+
+      await user.click(await findListRow("notes"));
+      const dialog = await screen.findByRole("dialog", { name: "notes" });
+
+      expect(within(dialog).getByText(line)).toBeTruthy();
+    },
+  );
+
   function withWaitingChange(reviewer: boolean): SkillStoreShell {
     const shell = shellOf(
       skill("notes", {
@@ -177,7 +223,7 @@ describe("the line under an opened skill's name when a change waits", () => {
       const dialog = await screen.findByRole("dialog", { name: "notes" });
 
       expect(
-        within(dialog).getByText("Scribe wants to change this."),
+        within(dialog).getByText("Scribe wants to edit this."),
       ).toBeTruthy();
       expect(
         within(dialog).queryByRole("button", {
@@ -191,7 +237,8 @@ describe("the line under an opened skill's name when a change waits", () => {
       if (!(reviewDialog instanceof HTMLElement))
         throw new Error("the change did not open in a dialog");
       expect(
-        within(reviewDialog).queryByRole("button", { name: "Accept" }) !== null,
+        within(reviewDialog).queryByRole("button", { name: "Approve" }) !==
+          null,
       ).toBe(decides);
       expect(
         within(reviewDialog).queryByRole("button", { name: "Decline" }) !==

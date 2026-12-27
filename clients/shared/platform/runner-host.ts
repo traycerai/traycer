@@ -45,6 +45,8 @@ import type {
   ListUserSessionsFetchResult,
   MintHostCredentialFetchResult,
   RevokeAllSessionsFetchResult,
+  WhatsNewClaimFetchResult,
+  WhatsNewRelease,
   RevokeUserSessionFetchResult,
   StepUpChallengeFetchResult,
   RetainedStepUpVerifyFetchResult,
@@ -423,6 +425,12 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    * credential internally.
    */
   revokeAllSessions(bearerToken: string): Promise<RevokeAllSessionsFetchResult>;
+
+  /** Whether this sign-in may show the release's What's new tour. */
+  claimWhatsNew(
+    bearerToken: string,
+    release: WhatsNewRelease,
+  ): Promise<WhatsNewClaimFetchResult>;
 
   /**
    * Mints a device credential for a connected host, so the host can keep

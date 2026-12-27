@@ -68,6 +68,7 @@ export const RunnerHostInvoke = {
   listUserSessions: "runnerHost:auth:sessions:list",
   revokeUserSession: "runnerHost:auth:sessions:revoke",
   revokeAllSessions: "runnerHost:auth:sessions:revokeAll",
+  claimWhatsNew: "runnerHost:auth:whatsNew:claim",
   // Delegated host-credential mint. Same main-process placement as the revoke
   // calls, with the added reason that the retained step-up bearer must never
   // reach the renderer.

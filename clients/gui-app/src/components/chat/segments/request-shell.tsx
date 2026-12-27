@@ -225,6 +225,17 @@ function RequestBody(props: {
   );
 }
 
+function reopenLayout(settled: RequestSettledHead) {
+  if (settled.verdict !== "Dismissed" || settled.answerLink === null)
+    return { row: "", toggle: "", verdict: "", action: "" };
+  return {
+    row: "@max-[18rem]:flex-wrap",
+    toggle: "@max-[18rem]:flex-wrap @max-[18rem]:[&>:last-child]:basis-full",
+    verdict: "@max-[18rem]:max-w-full",
+    action: "@max-[18rem]:order-last @max-[18rem]:w-full",
+  };
+}
+
 /**
  * The settled bubble. Closed it is one row, faded by colour rather than
  * opacity so its text keeps its contrast, and full strength on hover, focus
@@ -245,6 +256,7 @@ function SettledShell(props: {
   const [open, setOpen] = useOpenedByFind(find, useState(false));
   const bodyId = useId();
   const Icon = settled.icon;
+  const layout = reopenLayout(settled);
   const trigger = props.kind === "Trigger" || props.kind === "Resume trigger";
   return (
     <section
@@ -263,7 +275,10 @@ function SettledShell(props: {
     >
       <div
         data-find-skip=""
-        className="relative flex min-h-6 min-w-0 items-center gap-2"
+        className={cn(
+          "relative flex min-h-6 min-w-0 items-center gap-2",
+          layout.row,
+        )}
       >
         <button
           type="button"
@@ -272,7 +287,10 @@ function SettledShell(props: {
           aria-controls={bodyId}
           onClick={() => setOpen(!open)}
           // The hit area is the whole row; the answer link sits above it.
-          className="flex min-w-0 flex-1 items-center gap-2 text-left outline-none after:absolute after:inset-0 after:content-['']"
+          className={cn(
+            "flex min-w-0 flex-1 items-center gap-2 text-left outline-none after:absolute after:inset-0 after:content-['']",
+            layout.toggle,
+          )}
         >
           <Icon
             className={cn(
@@ -287,6 +305,7 @@ function SettledShell(props: {
             className={cn(
               // A verdict that names who answered gives way to a long name.
               "max-w-2/3 shrink-0 truncate font-medium transition-colors",
+              layout.verdict,
               // The trigger notice spells out the verdict below the toggle.
               trigger && settled.notice !== null && "sr-only",
               open
@@ -318,7 +337,11 @@ function SettledShell(props: {
             {props.aside}
           </span>
         ) : null}
-        <SettledEnd answerLink={settled.answerLink} at={settled.at} />
+        <SettledEnd
+          answerLink={settled.answerLink}
+          at={settled.at}
+          actionClass={layout.action}
+        />
         <ChevronDown
           aria-hidden
           className={cn(
@@ -350,12 +373,15 @@ function SettledShell(props: {
 
 /** The row's end: the link to the answer, else the time. */
 function SettledEnd(props: {
+  readonly actionClass: string;
   readonly answerLink: ReactNode;
   readonly at: number | null;
 }): ReactNode {
   if (props.answerLink !== null) {
     return (
-      <span className="relative z-10 flex shrink-0">{props.answerLink}</span>
+      <span className={cn("relative z-10 flex shrink-0", props.actionClass)}>
+        {props.answerLink}
+      </span>
     );
   }
   return props.at === null ? null : <RequestTime at={props.at} />;

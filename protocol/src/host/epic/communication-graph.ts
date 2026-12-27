@@ -779,7 +779,7 @@ export const hostCommunicationGraphCloudFeedSubscribeV11 =
  *   from the first page's `resumeCursor`, brings it. The same message can come
  *   from both, so go by `eventId`. One that becomes readable only after a page
  *   has passed it is not given to a caller who goes on from there.
- * - The newest picked message that can still be given is in the page whatever
+ * - The newest picked message that can still be given always comes, whatever
  *   its size. Two or more never exceed `maxBytes`.
  * - Every page returns `resumeCursor`, a position in the live feed's order and
  *   never one to page from. It is of the snapshot in which the page's messages

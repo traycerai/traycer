@@ -84,13 +84,21 @@ export type AlertRule = {
 export function rulesAnswer(
   rules: readonly AlertRule[],
 ): BotConnectorSettingsResult {
+  return rulesPage(rules, null);
+}
+
+/** One page of the rules; `nextCursor` asks for the one after it. */
+export function rulesPage(
+  rules: readonly AlertRule[],
+  nextCursor: string | null,
+): BotConnectorSettingsResult {
   return {
     kind: "ok",
     answer: {
       op: "options.list",
       page: connectorBindingOptionsResponseReaderSchema.parse({
         options: rules.map((rule) => ({ ...rule, key: `id:${rule.key}` })),
-        nextCursor: null,
+        nextCursor,
         manageUrl: MANAGE_URL,
       }),
     },

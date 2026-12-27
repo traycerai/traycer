@@ -11,6 +11,7 @@ import {
   BOT_ID,
   EPIC_ID,
   HOST_ID,
+  KEY,
   OWNER_ID,
   dialogState,
   deferred,
@@ -532,8 +533,7 @@ describe("X with no webhook text typed", () => {
     delete server.state.webhooks.holds["webhooks.create"];
     act(() => {
       openBotTriggers(
-        EPIC_ID,
-        OTHER_BOT_ID,
+        { ...KEY, botChatId: OTHER_BOT_ID },
         document.createElement("button"),
         null,
       );

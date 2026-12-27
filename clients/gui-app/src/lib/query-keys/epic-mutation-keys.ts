@@ -37,6 +37,7 @@ export const epicMutationKeys = {
   prepareArtifactImage: () => ["epic.prepareArtifactImage"] as const,
   finishArtifactImage: () => ["epic.finishArtifactImage"] as const,
   archiveChats: () => ["epic.archiveChats"] as const,
+  saveMigrationLessonTick: () => ["epic.migrationLessonSettings.set"] as const,
   saveBotSettings: () => ["epic.saveBotSettings"] as const,
   removeBot: () => ["epic.removeBot"] as const,
   loadOlderArtifactVersions: () => ["epic.loadOlderArtifactVersions"] as const,

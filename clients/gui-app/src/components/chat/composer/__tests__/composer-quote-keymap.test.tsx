@@ -4,6 +4,7 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import { buildComposerExtensions } from "../editor/editor-config";
 import { createComposerPickerStore } from "../picker/composer-picker-store";
+import { skillReviewNode } from "@/lib/composer/skill-review";
 
 const editors: Editor[] = [];
 const elements: HTMLElement[] = [];
@@ -338,5 +339,65 @@ describe("composer quote keymap with nested block structures", () => {
     expect(blockquote?.childCount).toBe(1);
     expect(blockquote?.firstChild?.type.name).toBe("codeBlock");
     expect(blockquote?.firstChild?.textContent).toBe("code");
+  });
+});
+
+describe("ArrowDown in a code block of a message with a review attached", () => {
+  const CODE = "one\ntwo";
+
+  /** A code block, the last thing written, with the review after it. */
+  function codeThenReview(): JsonContent {
+    return {
+      type: "doc",
+      content: [
+        { type: "codeBlock", content: [{ type: "text", text: CODE }] },
+        skillReviewNode({
+          environmentId: "env-acme",
+          environmentName: "Acme",
+          skills: [
+            {
+              skillId: "deploy",
+              name: "deploy",
+              what: "change",
+              kind: "Change",
+              changes: 1,
+              included: true,
+            },
+          ],
+        }),
+      ],
+    };
+  }
+
+  /** A real key press: `keyboardShortcut` keeps a command's steps and drops where it puts the caret. */
+  function pressArrowDown(editor: Editor): void {
+    editor.view.dom.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }),
+    );
+  }
+
+  it("goes from the block's end to a new line after it, the review staying last", () => {
+    const { editor } = makeFixture(codeThenReview());
+    setCaretAtTextEnd(editor, CODE);
+
+    pressArrowDown(editor);
+
+    expect(topLevelTypes(editor)).toEqual([
+      "codeBlock",
+      "paragraph",
+      "skillReview",
+    ]);
+    const { $from } = editor.state.selection;
+    expect($from.parent.type.name).toBe("paragraph");
+    expect($from.parent).toBe(editor.state.doc.child(1));
+  });
+
+  it("leaves the message as it was from the middle of the block", () => {
+    const { editor } = makeFixture(codeThenReview());
+    setCaretAtTextStart(editor, CODE);
+
+    pressArrowDown(editor);
+
+    expect(topLevelTypes(editor)).toEqual(["codeBlock", "skillReview"]);
   });
 });

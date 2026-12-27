@@ -64,6 +64,7 @@ import {
   offeredBy,
   rowButton,
   standingOf,
+  waitForConnectorList,
   waitForOffer,
 } from "./connector-list-test-support";
 import { negotiateMethods } from "./mcp-skills-test-support";
@@ -162,13 +163,18 @@ let unlinks: (string | null)[];
 /** What answers an unlink in place of `discord`. */
 let unlinkAnswer: EnvironmentTransportAnswer | null;
 /** What the page's read of all services says about Discord. */
-let summary: Pick<EnvironmentConnectorSummary, "events" | "actionSnapshot">;
+let summary: Pick<
+  EnvironmentConnectorSummary,
+  "events" | "actionSnapshot"
+> | null;
+let failTeamsConnection: boolean;
 
 beforeEach(() => {
   summary = {
     events: { status: "disconnected", installs: [] },
     actionSnapshot: EMPTY_ACTION_SNAPSHOT,
   };
+  failTeamsConnection = false;
   resetDiscordPage();
   unlinks = [];
   unlinkAnswer = null;
@@ -192,15 +198,23 @@ async function mountPage(role: "editor" | "viewer"): Promise<DiscordClient> {
   harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
     status: 200,
     text: JSON.stringify({
-      connectors: [
-        {
-          catalogueId: "discord",
-          tools: null,
-          ...summary,
-        },
-      ],
+      connectors:
+        summary === null
+          ? []
+          : [
+              {
+                catalogueId: "discord",
+                tools: null,
+                ...summary,
+              },
+            ],
     }),
   }));
+  if (failTeamsConnection)
+    harness.cloudResponses.set(
+      "GET /api/v3/environments/env-a/connector-installs/teams/connection",
+      () => ({ status: 500, text: "{}" }),
+    );
   harness.cloudResponses.set(`POST ${DISCORD_ADMIN_LINK_USER_PATH}`, () => ({
     status: 200,
     text: JSON.stringify({
@@ -232,7 +246,7 @@ async function mountPage(role: "editor" | "viewer"): Promise<DiscordClient> {
     </BotConnectorSettingsClientContext>,
     { wrapper: harness.Wrapper },
   );
-  await screen.findByRole("region", { name: "Connectors" });
+  await waitForConnectorList();
   if (!client.holds) await settled(harness);
   return client;
 }
@@ -994,6 +1008,43 @@ describe("the bots to add to Discord", () => {
     await waitFor(() => expect(document.activeElement).toBe(addBot));
   });
 
+  it("returns to Add a bot when Discord refuses the name after the picker closes", async () => {
+    discord.join(ACME, 1, {});
+    discord.join("Pixel Club", 1, {});
+    discord.refusal = "name_taken";
+    const user = userEvent.setup();
+    const client = await mountPage("editor");
+    const release = client.hold("discord.add");
+    const row = await rowSaying(ONE);
+    const other = await rowSaying("Connected · Pixel Club · 1 bot");
+    const addBot = (server: HTMLElement): HTMLElement =>
+      within(server).getByRole("button", { name: "Add a bot" });
+    addBot(row).focus();
+    await user.keyboard("{Enter}");
+    const dialog = await opened("Which bot should be in Discord?");
+    const bot = await within(dialog).findByRole("button", {
+      name: /^Release Notes/u,
+    });
+    bot.focus();
+
+    // The dialog leaves the DOM before it gives focus back to the row.
+    const returned = Promise.withResolvers<void>();
+    row.addEventListener("focusin", () => returned.resolve(), { once: true });
+    await user.keyboard("{Enter}");
+    await returned.promise;
+    expect(addBot(row).getAttribute("aria-busy")).toBe("true");
+    expect(addBot(other).getAttribute("aria-busy")).toBeNull();
+
+    // A second Enter while Discord is answering cannot reopen the picker.
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    release();
+
+    const refused = await rowSaying("Acme HQ already has @Release Notes");
+    expect(addBot(refused).getAttribute("aria-busy")).toBeNull();
+    expect(document.activeElement).toBe(addBot(refused));
+  });
+
   it("leave focus in the row when the add fails", async () => {
     discord.join(ACME, 1, {});
     discord.fail("discord.add");
@@ -1247,6 +1298,46 @@ describe("searching Discord's rows", () => {
     await userEvent.clear(search);
     await userEvent.type(search, "discord");
     await waitFor(() => expect(shownStandings()).toHaveLength(2));
+  });
+
+  it("keeps search open until Discord's servers can be read", async () => {
+    const answer = client.hold("discord.servers");
+    await mountPage("editor");
+    const search = screen.getByRole("searchbox");
+    await userEvent.type(search, "Pixel Club");
+
+    expect(screen.queryByText("No matches", { exact: true })).toBeNull();
+    discord.fail("discord.servers");
+    answer();
+
+    const failed = await rowSaying("Couldn't load Discord.");
+    expect(offeredBy(failed)).toEqual(["Retry"]);
+    expect(screen.queryByText("No matches", { exact: true })).toBeNull();
+
+    discord.fail(null);
+    await userEvent.click(
+      within(failed).getByRole("button", { name: "Retry" }),
+    );
+
+    await rowSaying("Connected · Pixel Club · 1 bot");
+    expect(shownStandings()).toEqual(["Connected · Pixel Club"]);
+  });
+
+  it("offers a custom connector when Discord and Teams aren't listed", async () => {
+    summary = null;
+    failTeamsConnection = true;
+    discord.fail("discord.servers");
+    await mountPage("editor");
+    const search = screen.getByRole("searchbox");
+    await userEvent.type(search, "https://missing.example/mcp");
+
+    expect(await screen.findByText("No matches", { exact: true })).toBeTruthy();
+    expect(
+      await screen.findByRole("button", {
+        name: "Add “https://missing.example/mcp” as custom",
+      }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 });
 

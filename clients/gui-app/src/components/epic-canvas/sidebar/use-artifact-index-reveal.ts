@@ -184,6 +184,7 @@ export function useArtifactIndexReveal(
   useEffect(() => {
     if (nodeId === null) return;
     const controller = new AbortController();
+    const purpose = `sidebar:${tabId}`;
     const holds: IndexLevelHold[] = [];
     const release = (): void => {
       for (const hold of holds.splice(0)) hold.release();
@@ -224,7 +225,7 @@ export function useArtifactIndexReveal(
       let rejectedStep: string | null = null;
       const cancelled = (): boolean => controller.signal.aborted;
       while (!cancelled()) {
-        const outcome = await session.locate(`sidebar:${tabId}`, target, sort);
+        const outcome = await session.locate(purpose, target, sort);
         if (cancelled() || outcome.kind !== "answer") return false;
         if (outcome.answer.result !== "found") {
           if (revealRequest !== null)
@@ -266,6 +267,7 @@ export function useArtifactIndexReveal(
     });
     return () => {
       controller.abort();
+      session.cancelLocate(purpose);
       release();
     };
   }, [session, sort, tabId, expand, nodeId, revealRequest, requestAttempt]);

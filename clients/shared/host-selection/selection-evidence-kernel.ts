@@ -494,8 +494,9 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
     hostId: string,
     attemptId: string,
     transportKind: SelectionTransportKind,
+    beforeRelayOpen: boolean,
   ): void {
-    this.reportRefusal(hostId, attemptId, transportKind, null);
+    this.reportRefusal(hostId, attemptId, transportKind, null, beforeRelayOpen);
   }
 
   /**
@@ -508,7 +509,7 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
     parkId: string,
     transportKind: SelectionTransportKind,
   ): void {
-    this.reportRefusal(hostId, attemptId, transportKind, parkId);
+    this.reportRefusal(hostId, attemptId, transportKind, parkId, false);
   }
 
   /**
@@ -552,6 +553,7 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
     attemptId: string,
     transportKind: SelectionTransportKind,
     absentParkId: string | null,
+    beforeRelayOpen: boolean,
   ): void {
     const report = (): void => {
       void this.options.client.reportEvidence({
@@ -559,6 +561,7 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
         hostId,
         attemptId,
         outcome: "confirmed-refusal",
+        ...(beforeRelayOpen ? { beforeRelayOpen } : {}),
         absentParkId,
         transportKind,
         at: this.options.now(),
