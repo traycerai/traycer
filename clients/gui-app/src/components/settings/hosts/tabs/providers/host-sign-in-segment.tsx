@@ -1,6 +1,5 @@
 import { useState, type ReactNode } from "react";
 import { LogIn } from "lucide-react";
-import { anyAbortSignal } from "@traycer-clients/shared/auth/request-abort";
 import { AMBIENT_PROFILE_ID_SENTINEL } from "@traycer/protocol/host/agent/shared";
 import { providerSupportsManagedProfiles } from "@traycer/protocol/host/provider-profile-inheritance";
 import {
@@ -8,10 +7,6 @@ import {
   type ProviderId,
   type ProviderProfile,
 } from "@traycer/protocol/host/provider-schemas";
-import {
-  guardHostDispatch,
-  hostDispatchIsCurrent,
-} from "@traycer/protocol/host-transport/dispatch-lifetime";
 import {
   mayChangeConfiguration,
   useConfigurationSource,
@@ -22,6 +17,7 @@ import {
   computerProviderState,
   type ComputerProviderState,
 } from "@/components/settings/environment/environment-provider-accounts";
+import { admitWhileLive } from "@/components/settings/environment/live-dispatch-admission";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { TeamViewingHostBinding } from "@/components/settings/environment/team-viewing-host-binding";
 import {
@@ -296,21 +292,11 @@ function useAgentsSwitch(input: {
   const setEnabled = useProvidersSetProfileEnabledForClient(
     useHostClientForHostId(computer.hostId),
     state.providerId,
-    async () => {
-      const admission = await computer.authorizeWrite(
-        state.providerId,
-        false,
-        undefined,
-      );
-      // The permission can go while the computer is asked, or while this queues.
-      return {
-        ...admission,
-        signal: guardHostDispatch(
-          anyAbortSignal([admission.signal]),
-          () => mayWrite() && hostDispatchIsCurrent(admission.signal),
-        ),
-      };
-    },
+    async () =>
+      admitWhileLive(
+        await computer.authorizeWrite(state.providerId, false, undefined),
+        mayWrite,
+      ),
   );
   const enabled = state.localSignIn?.status !== "disabled";
   if (

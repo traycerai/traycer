@@ -7,7 +7,9 @@ import {
 } from "@/components/settings/panels/use-local-provider-sign-in-mode";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useRequesterHost } from "@/hooks/host/use-requester-host-id";
+import { useLiveFlag } from "./configuration-source";
 import { computerProviderState } from "./environment-provider-accounts";
+import { admitWhileLive } from "./live-dispatch-admission";
 import type { EnvironmentProviderComputer } from "./use-environment-provider-computers";
 
 export function EnvironmentLocalSignInDialog(props: {
@@ -36,6 +38,8 @@ export function EnvironmentLocalSignInDialog(props: {
   if (mode === null && openMode !== null) setMode(openMode);
   const standingLost =
     mode !== null && (computer === undefined || state === undefined);
+  // False once closed: a start still asking the computer then sends nothing.
+  const isOpen = useLiveFlag(true);
   useEffect(() => {
     if (standingLost) onClose();
   }, [standingLost, onClose]);
@@ -50,8 +54,15 @@ export function EnvironmentLocalSignInDialog(props: {
       mode={mode}
       canRetry={!computer.offline && availableMode === mode}
       admitScopedStart={null}
-      beforeWrite={(requireSignIn, checkingLifetime) =>
-        computer.authorizeWrite(providerId, requireSignIn, checkingLifetime)
+      beforeWrite={async (requireSignIn, checkingLifetime) =>
+        admitWhileLive(
+          await computer.authorizeWrite(
+            providerId,
+            requireSignIn,
+            checkingLifetime,
+          ),
+          isOpen,
+        )
       }
       onClose={onClose}
     />

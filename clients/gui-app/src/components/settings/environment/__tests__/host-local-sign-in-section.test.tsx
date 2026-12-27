@@ -505,6 +505,15 @@ async function openWithChangingRole(
   return harness;
 }
 
+/** Holds every later provider list until the returned function is called. */
+function holdNextList(heldList: { current: Promise<void> }): () => void {
+  let answer = (): void => undefined;
+  heldList.current = new Promise((resolve) => {
+    answer = resolve;
+  });
+  return answer;
+}
+
 async function changeRole(
   harness: TeamBoundaryPageHarness,
   role: TeamPageRole,
@@ -539,6 +548,30 @@ describe("a role that changes while the Local sign-in section is open", () => {
     expect(starts()).toBe(1);
   });
 
+  it("sends no sign-in that was still being checked when the permission went", async () => {
+    const heldList = { current: Promise.resolve() };
+    const harness = await openWithChangingRole(signedOut, heldList);
+    const signIn = await screen.findByRole("button", { name: "Sign in" });
+    const answer = holdNextList(heldList);
+    const reads = harness.paramsOf("providers.list").length;
+
+    await userEvent.click(signIn);
+    await screen.findByRole("dialog", { name: "Sign in on Mac mini" });
+    await waitFor(() => {
+      expect(harness.paramsOf("providers.list").length).toBeGreaterThan(reads);
+    });
+    await changeRole(harness, "viewer");
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    answer();
+
+    await waitFor(() => {
+      expect(harness.queryClient.isMutating()).toBe(0);
+    });
+    expect(harness.paramsOf("providers.startLogin")).toEqual([]);
+  });
+
   it("sends no switch change once the permission is gone", async () => {
     const heldList = { current: Promise.resolve() };
     const harness = await openWithChangingRole(
@@ -547,10 +580,7 @@ describe("a role that changes while the Local sign-in section is open", () => {
     );
     const toggle = await screen.findByRole("switch", { name: SWITCH });
     const reads = harness.paramsOf("providers.list").length;
-    let answer = (): void => undefined;
-    heldList.current = new Promise((resolve) => {
-      answer = resolve;
-    });
+    const answer = holdNextList(heldList);
 
     await userEvent.click(toggle);
     await waitFor(() => {
