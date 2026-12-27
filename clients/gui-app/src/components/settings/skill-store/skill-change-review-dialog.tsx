@@ -38,7 +38,6 @@ import { useCompactRelativeTime } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import {
   isNewSkill,
-  skillIsCustomized,
   skillName,
   skillSourceOf,
   type ListedSkill,
@@ -59,13 +58,10 @@ import {
   sourceUpdateName,
 } from "@/lib/skill-store/skill-store-words";
 import { authorValue } from "./author-value";
+import { changeReviewCompareContext } from "./change-review-context";
+import { ChangeSummary, DecisionNotes } from "./change-summary";
 import {
-  ACCEPTING_RESTORES,
   READ_CHANGE_FAILED,
-  REVIEW_DIFF_HEADINGS,
-  acceptingStopsFollowingNotice,
-  alreadyInUseLine,
-  alreadyRemovedLine,
   changeFrom,
   customizedMark,
   skillModeOptions,
@@ -77,11 +73,7 @@ import { SkillFilesTab } from "./skill-files-tab";
 import { orderedWaitingChanges } from "./skill-list-model";
 import { SkillModeSelect } from "./skill-mode-select";
 import { SkillPlaceChip } from "./skill-place-chip";
-import {
-  movesOnly,
-  useComparedChange,
-  type VersionChange,
-} from "./skill-version-change";
+import { useComparedChange } from "./skill-version-change";
 import { SkillValueMark } from "./skill-value-mark";
 import { SkillVersionComparison } from "./skill-version-comparison";
 import type { OpenOverList, ReviewSteps } from "./skill-open-selection";
@@ -893,50 +885,6 @@ function CompetingFooter(props: {
   );
 }
 
-function changeReviewHeadings(
-  source: string | null,
-  customized: boolean,
-  sourceChanges: boolean,
-): { readonly before: string; readonly after: string } {
-  if (source === null) return REVIEW_DIFF_HEADINGS;
-  if (!customized) return { before: "Now", after: source };
-  if (sourceChanges) return { before: "Before", after: "Now" };
-  return { before: "Yours", after: source };
-}
-
-function changeReviewCompareContext(
-  skill: ListedSkill,
-  change: WaitingChange,
-  sourceChanges: boolean,
-): {
-  readonly source: string | null;
-  /** The repository, when its update would replace edits made here. */
-  readonly replacedBy: string | null;
-  /** That update can also be compared with the repository's own version before it. */
-  readonly canCompareSource: boolean;
-  readonly effectiveSourceChanges: boolean;
-  readonly beforeVersion: string | null;
-  readonly headings: { readonly before: string; readonly after: string };
-} {
-  const source = sourceUpdateName(change);
-  const replacedBy = skillIsCustomized(skill) ? source : null;
-  const settledMarker = skill.source?.settled ?? null;
-  const canCompareSource = replacedBy !== null && settledMarker !== null;
-  const effectiveSourceChanges = canCompareSource && sourceChanges;
-  return {
-    source,
-    replacedBy,
-    canCompareSource,
-    effectiveSourceChanges,
-    beforeVersion: effectiveSourceChanges ? settledMarker : skill.shared,
-    headings: changeReviewHeadings(
-      source,
-      replacedBy !== null,
-      effectiveSourceChanges,
-    ),
-  };
-}
-
 /** A change against the skill's shared copy: Now on the left, Proposed on the right. */
 function ChangeReview(props: {
   readonly environmentId: string;
@@ -1045,53 +993,6 @@ function RequestReach(props: {
       places={[first, ...places.slice(1)]}
       owner={props.skill.owner}
     />
-  );
-}
-
-/** Accepting edits on a skill that takes its repository's updates stops that: it moves to Supervised. */
-function acceptingStopsFollowing(
-  skill: ListedSkill,
-  change: WaitingChange,
-): boolean {
-  return (
-    skill.mode === "auto_update" &&
-    sourceUpdateName(change) === null &&
-    change.changes.text &&
-    !change.gone
-  );
-}
-
-function ChangeSummary(props: {
-  readonly skill: ListedSkill;
-  readonly change: WaitingChange;
-  readonly compared: VersionChange | null;
-}): ReactNode {
-  const isSource = sourceUpdateName(props.change) !== null;
-  const inUseWhereMade =
-    props.skill.mode === "self_evolving" &&
-    !isSource &&
-    props.compared !== null &&
-    !movesOnly(props.compared);
-  return (
-    <>
-      {isSource ? null : (
-        <p className="max-h-[20dvh] overflow-y-auto wrap-anywhere whitespace-pre-wrap">
-          {props.change.reason}
-        </p>
-      )}
-      {/* What a choice does, before the person makes it. Only the reviewer
-          has a choice. Source updates wait even on a self-evolving skill: they
-          are only filed, and in use nowhere until accepted. */}
-      {props.skill.reviewer ? (
-        <DecisionNotes
-          change={props.change}
-          inUseWhereMade={inUseWhereMade}
-          restores={props.compared?.restores === true}
-          stopsFollowing={acceptingStopsFollowing(props.skill, props.change)}
-          personal={props.skill.owner.kind === "user"}
-        />
-      ) : null}
-    </>
   );
 }
 
@@ -1281,38 +1182,6 @@ function NewSkillReviewSummary(props: {
         </span>
       </div>
     </div>
-  );
-}
-
-/** A decision settles every change waiting on the skill, not only this one. */
-function DecisionNotes(props: {
-  readonly change: WaitingChange;
-  /** The change is already in use where it was made, or already removed there. */
-  readonly inUseWhereMade: boolean;
-  /** Accepting it brings back a skill that was removed. */
-  readonly restores: boolean;
-  /** Accepting a text change on a skill that takes its source's updates moves it to Supervised. */
-  readonly stopsFollowing: boolean;
-  readonly personal: boolean;
-}): ReactNode {
-  return (
-    <>
-      {props.inUseWhereMade ? (
-        <p className="text-muted-foreground">
-          {props.change.gone
-            ? alreadyRemovedLine(props.change.environment)
-            : alreadyInUseLine(props.change.environment)}
-        </p>
-      ) : null}
-      {props.restores ? (
-        <p className="text-muted-foreground">{ACCEPTING_RESTORES}</p>
-      ) : null}
-      {props.stopsFollowing ? (
-        <p className="text-muted-foreground">
-          {acceptingStopsFollowingNotice(props.personal)}
-        </p>
-      ) : null}
-    </>
   );
 }
 

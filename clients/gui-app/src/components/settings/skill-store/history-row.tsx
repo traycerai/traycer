@@ -4,7 +4,6 @@ import { TruncatedTextWithTooltip } from "@/components/settings/truncated-text-w
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useOpenLink } from "@/lib/links/open-link";
-import { useCompactRelativeTime } from "@/lib/relative-time";
 import type { Author } from "@/lib/skill-store/skill-store-answers";
 import { authorName, authorWhere } from "@/lib/skill-store/skill-store-words";
 import { cn } from "@/lib/utils";
@@ -15,6 +14,7 @@ import {
   type HistoryEntry,
   type LinkedPullRequest,
 } from "./history-entries";
+import { RowAge } from "./row-age";
 import {
   RowOpener,
   TableRow,
@@ -96,7 +96,7 @@ export function HistoryRow(props: {
         role="cell"
         className="whitespace-nowrap text-muted-foreground tabular-nums @max-xl/skills:col-start-2 @max-xl/skills:row-start-1 @max-xl/skills:text-end"
       >
-        <Age at={entry.at} />
+        <RowAge at={entry.at} />
       </span>
     </TableRow>
   );
@@ -147,9 +147,4 @@ export function DoneBy(props: { readonly author: Author }): ReactNode {
       </span>
     </TooltipWrapper>
   );
-}
-
-/** Apart from its row, so that each minute draws only the ages again. */
-export function Age(props: { readonly at: number }): ReactNode {
-  return useCompactRelativeTime(props.at);
 }
