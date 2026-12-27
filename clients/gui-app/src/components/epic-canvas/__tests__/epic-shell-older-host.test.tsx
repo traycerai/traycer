@@ -170,7 +170,11 @@ const seams = vi.hoisted(() => ({
   updateHostVersionPolicy: vi.fn((hostId: string, _input: unknown) =>
     Promise.resolve({
       kind: "ok",
-      result: { hostId, updatePolicy: "manual", desiredVersion: "latest" },
+      result: {
+        hostId,
+        updatePolicy: "manual",
+        desiredVersion: "2.0.0",
+      },
     }),
   ),
 }));
@@ -1699,7 +1703,11 @@ describe("a task tab whose computer falls below the minimum host version", () =>
     expect(seams.updateHostVersionPolicy.mock.calls).toEqual([
       [
         TAB_HOST_ID,
-        { desiredVersion: "latest", updatePolicy: undefined, force: undefined },
+        {
+          desiredVersion: seams.minimumHostVersion,
+          updatePolicy: undefined,
+          force: undefined,
+        },
       ],
     ]);
   });
