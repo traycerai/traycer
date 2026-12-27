@@ -412,13 +412,13 @@ async function pressCancel(): Promise<void> {
   );
 }
 
-/** Opens the bots under Telegram's row, for its "Add to a bot". */
+/** Opens the bots under Telegram's row, for its "Add a bot". */
 async function addButton(count: string): Promise<HTMLElement> {
   const row = connectorNamed("Telegram");
   await setupConnectorUser().click(
     within(row).getByRole("button", { name: count }),
   );
-  return within(row).getByRole("button", { name: "Add to a bot" });
+  return within(row).getByRole("button", { name: "Add a bot" });
 }
 
 /** Whether the Telegram tile was drawn at all from here on. */
@@ -739,7 +739,7 @@ describe("Telegram in the list of connectors", () => {
     },
   );
 
-  it("ignores setups started elsewhere and keeps its count and Add to a bot", async () => {
+  it("ignores setups started elsewhere and keeps its count and Add a bot", async () => {
     const server = telegramServer();
     server.states.set(BUILD.botChatId, OTHER);
     const page = await openPage(server, "editor");

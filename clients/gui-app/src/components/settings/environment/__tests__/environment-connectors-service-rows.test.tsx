@@ -896,7 +896,9 @@ describe("GitHub servers beside the generic sign-in", () => {
       const line = (await screen.findByText("Old GitHub")).closest("li");
       if (line === null) throw new Error("Old GitHub has no line.");
 
-      await waitForOffer(() => expect(offeredBy(line)).toEqual(["Disconnect"]));
+      await waitForOffer(() =>
+        expect(offeredBy(line)).toEqual(["Disconnect for Acme"]),
+      );
       expect(screen.queryByLabelText("Secret value")).toBeNull();
       expect(screen.queryByRole("dialog")).toBeNull();
       expectNothingStarted(harness, wire);

@@ -656,7 +656,7 @@ describe("Teams with a sign-in missing", () => {
       bots: BOTS,
     });
 
-    expect(rowButton(row(), "Add to a bot")).toBeUndefined();
+    expect(rowButton(row(), "Add a bot")).toBeUndefined();
     expect(rowButton(row(), "Copy request")).toBeDefined();
   });
 
@@ -695,7 +695,7 @@ describe("Teams that is connected", () => {
     await connectedRow({});
 
     expect(standingOf(row())).toBe("Connected · Acme Corp · No bots yet");
-    await pickReviewer(rowButtonNamed("Add to a bot"));
+    await pickReviewer(rowButtonNamed("Add a bot"));
 
     expect(openedSettings).toEqual([{ bot: "Reviewer", tab: "channels" }]);
     expect(beingAdded()).toEqual(REVIEWER_ADDING);
@@ -704,7 +704,7 @@ describe("Teams that is connected", () => {
   it("offers New bot beside the environment's bots, with a first message about Teams", async () => {
     await connectedRow({});
 
-    await setupConnectorUser().click(rowButtonNamed("Add to a bot"));
+    await setupConnectorUser().click(rowButtonNamed("Add a bot"));
     expect(
       await screen.findByRole("menuitem", { name: /Reviewer/ }),
     ).toBeTruthy();
@@ -731,7 +731,7 @@ describe("Teams that is connected", () => {
       bots: BOTS,
     });
 
-    await pickReviewer(rowButtonNamed("Add to a bot"));
+    await pickReviewer(rowButtonNamed("Add a bot"));
 
     expect(openedSettings).toEqual([{ bot: "Reviewer", tab: "channels" }]);
     expect(beingAdded()).toEqual(REVIEWER_ADDING);
@@ -739,14 +739,14 @@ describe("Teams that is connected", () => {
 
   it("counts its bots, lists them, and adds another under the list", async () => {
     await connectedRow({ bots: BOTS });
-    expect(rowButton(row(), "Add to a bot")).toBeUndefined();
+    expect(rowButton(row(), "Add a bot")).toBeDefined();
 
     await setupConnectorUser().click(rowButtonNamed("3 bots"));
     for (const { title } of BOTS)
       expect(
         within(row()).getByRole("button", { name: `Edit ${title}` }),
       ).toBeTruthy();
-    await pickReviewer(rowButtonNamed("Add to a bot"));
+    await pickReviewer(rowButtonNamed("Add a bot"));
 
     expect(openedSettings).toEqual([{ bot: "Reviewer", tab: "channels" }]);
     expect(beingAdded()).toEqual(REVIEWER_ADDING);
@@ -849,7 +849,7 @@ describe("Teams that is connected", () => {
 
     expect(within(row()).getAllByText("2 bots")).toHaveLength(2);
     expect(within(row()).queryByRole("button", { name: /^Edit / })).toBeNull();
-    expect(rowButton(row(), "Add to a bot")).toBeDefined();
+    expect(rowButton(row(), "Add a bot")).toBeDefined();
   });
 
   it("counts the bots the server doesn't name, in the list and in the question", async () => {
@@ -979,7 +979,7 @@ describe("the shared app with no connection for own apps", () => {
     await act(() => page.harness.queryClient.resetQueries());
     await waitFor(() => expect(standingOf(row())).toBe("Connected · Acme"));
     await settled(page.harness);
-    expect(offeredBy(row())).toEqual(["Add to a team", "Disconnect"]);
+    expect(offeredBy(row())).toEqual(["Add to a team", "Disconnect for Acme"]);
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
@@ -987,7 +987,7 @@ describe("the shared app with no connection for own apps", () => {
     const page = await ready({ service: SHARED_APP });
 
     expect(standingOf(row())).toBe("Connected · Acme");
-    expect(offeredBy(row())).toEqual(["Reconnect", "Disconnect"]);
+    expect(offeredBy(row())).toEqual(["Reconnect", "Disconnect for Acme"]);
 
     await press("Teams", "Reconnect");
 
@@ -1026,7 +1026,7 @@ describe("the shared app with no connection for own apps", () => {
     await setupConnectorUser().click(rowButtonNamed("3 bots"));
     expect(screen.getByRole("button", { name: "Edit Support" })).toBeTruthy();
     // The new connection isn't there yet to add a bot to.
-    expect(rowButton(row(), "Add to a bot")).toBeUndefined();
+    expect(rowButton(row(), "Add a bot")).toBeUndefined();
     await press("Teams", "Disconnect for Acme");
 
     expect(

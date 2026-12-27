@@ -699,7 +699,8 @@ test("closing the list GitHub came back with leaves your connectors open", async
   page,
 }) => {
   await open(page, "githubTripBeside");
-  await buttonIn(page, "github", "Add account").click();
+  await buttonIn(page, "github", "More for GitHub").click();
+  await item(page, "Add account").click();
   await expect(connector(page, "github")).toContainText("Waiting for GitHub");
   await addTab(page).click();
   await expect(addTab(page)).toBeFocused();
@@ -733,7 +734,7 @@ test("an account's windows give focus back to what opened them", async ({
   await page.keyboard.press("Escape");
   await expect(names).toBeFocused();
 
-  const more = buttonIn(page, "github", "More for acme");
+  const more = buttonIn(page, "github", "More for GitHub");
   await more.press("Enter");
   await expect(item(page, "Change repositories")).toBeFocused();
   await page.keyboard.press("ArrowDown");
@@ -1672,7 +1673,7 @@ test("a bot picked for a connector leaves focus off the page body", async ({
 }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await open(page, "noBots");
-  await buttonIn(page, "sentry", "Add to a bot").click();
+  await buttonIn(page, "sentry", "Add a bot").click();
 
   await page
     .getByRole("menu", { name: "Add Sentry to a bot" })
@@ -1699,7 +1700,7 @@ for (const { surface, width, row, search: field } of [
     const edit = await box(buttonIn(page, "pagerduty", "Edit Incident triage"));
     const botBox = await box(botRow);
     expect(botBox.bottom - edit.bottom).toBeCloseTo(edit.top - botBox.top);
-    await buttonIn(page, "pagerduty", "Add to a bot").click();
+    await buttonIn(page, "pagerduty", "Add a bot").click();
     const picker = page.getByRole("dialog", { name: "Add PagerDuty to a bot" });
     const has = picker.getByRole(row, { name: /^Incident triage/u });
     const newBot = picker.getByRole(row, { name: "New bot" });
@@ -1743,7 +1744,7 @@ for (const { surface, width, row } of [
     const before = pagerDuty.getByText("Incident triage", { exact: true });
     const added = pagerDuty.getByText("Code review", { exact: true });
     await buttonIn(page, "pagerduty", "1 bot").click();
-    await buttonIn(page, "pagerduty", "Add to a bot").click();
+    await buttonIn(page, "pagerduty", "Add a bot").click();
     await page
       .getByRole("dialog", { name: "Add PagerDuty to a bot" })
       .getByRole(row, { name: /^Code review/u })
@@ -2103,14 +2104,19 @@ test("a row that fits a phone keeps its bots beside its name", async ({
   const menu = await box(buttonIn(page, "slack", "More for Slack"));
   expect(menu.top + menu.bottom).toBe(bots.top + bots.bottom);
 
-  // GitHub shows the repository count beneath the account name.
-  const account = await box(
-    connector(page, "github").getByText("acme", { exact: true }),
-  );
-  const accountMenu = await box(buttonIn(page, "github", "More for acme"));
+  // One healthy account sits under GitHub's name, with its repositories in
+  // the status line and actions under the service's menu.
+  const github = connector(page, "github");
+  const githubName = await box(github.locator("[data-connector-name]"));
+  const githubStatus = await box(github.locator("[data-connector-status]"));
+  expect(githubStatus.top).toBeGreaterThanOrEqual(githubName.bottom - 1);
+  await expect(
+    github.getByRole("button", { name: /^\d+ repositories$/u }),
+  ).toBeVisible();
+  const accountMenu = await box(buttonIn(page, "github", "More for GitHub"));
   expect(
     Math.abs(
-      accountMenu.top + accountMenu.bottom - account.top - account.bottom,
+      accountMenu.top + accountMenu.bottom - githubName.top - githubName.bottom,
     ),
   ).toBeLessThanOrEqual(2);
 });

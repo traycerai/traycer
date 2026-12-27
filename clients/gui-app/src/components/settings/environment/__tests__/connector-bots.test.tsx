@@ -71,7 +71,6 @@ function ConnectorBots(props: {
     <>
       <ConnectorBotsButton
         usedBy={usedBy}
-        whenNone={null}
         expanded={open}
         onToggle={() => setOpen(!open)}
       />

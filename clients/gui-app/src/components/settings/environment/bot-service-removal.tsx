@@ -1,0 +1,161 @@
+import { useState, type ReactNode } from "react";
+import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
+import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
+import type { ConnectorWebhook } from "@traycer/protocol/environment/connector-webhooks";
+import { TelegramRemoveQuestion } from "@/components/task-bots/bot-channels/telegram-row";
+import { useWebhookActions } from "@/components/task-bots/bot-triggers/webhook/use-webhook-actions";
+import { WebhookRemoveQuestion } from "@/components/task-bots/bot-triggers/webhook/webhook-dialogs";
+import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { useBotTelegram } from "@/hooks/bot-connectors/use-bot-telegram";
+import { useBotWebhooksQuery } from "@/hooks/bot-connectors/use-bot-webhooks";
+
+/** Both services belong to a bot. There is no team install to disconnect. */
+export function BotServiceRemoval(props: {
+  readonly bot: ConnectorUsageBot;
+  readonly service: "telegram" | "webhook";
+}): ReactNode {
+  const { taskId, botOwnerKey, botChatId, title } = props.bot;
+  const bot = { taskId, botOwnerKey, botChatId };
+  if (props.bot.canEdit === false) return null;
+  return props.service === "telegram" ? (
+    <RemoveTelegram bot={bot} name={title} />
+  ) : (
+    <RemoveWebhook bot={bot} />
+  );
+}
+
+function RemoveTelegram(props: {
+  readonly bot: ConnectorBotKey;
+  readonly name: string;
+}): ReactNode {
+  const [opener, setOpener] = useState<HTMLButtonElement | null>(null);
+  const [question, setQuestion] = useState<"closed" | "asked" | "confirmed">(
+    "closed",
+  );
+  const telegram = useBotTelegram({
+    bot: props.bot,
+    canEdit: true,
+    offered: question !== "closed",
+    listedLook: null,
+  });
+  const { standing, canEdit, removing, reading } = telegram;
+  if (question === "confirmed" && !removing) setQuestion("closed");
+  const connected = standing?.kind === "connected" && canEdit ? standing : null;
+  const unavailable = question === "asked" && !reading && connected === null;
+  return (
+    <>
+      <Button
+        ref={setOpener}
+        type="button"
+        variant="outline"
+        size="sm"
+        disabled={removing}
+        onClick={() => setQuestion(unavailable ? "closed" : "asked")}
+      >
+        Remove from Telegram
+        {question === "asked" && reading ? <MutedAgentSpinner /> : null}
+      </Button>
+      {unavailable ? <span role="alert">Couldn’t load Telegram.</span> : null}
+      {connected === null ? null : (
+        <TelegramRemoveQuestion
+          botName={props.name}
+          connected={connected}
+          telegram={telegram}
+          opener={opener}
+          question={question}
+          setQuestion={setQuestion}
+        />
+      )}
+    </>
+  );
+}
+
+/** A bot may have several webhooks. Ask about just the one pressed. */
+function RemoveWebhook({ bot }: { readonly bot: ConnectorBotKey }): ReactNode {
+  const [opener, setOpener] = useState<HTMLButtonElement | null>(null);
+  const [open, setOpen] = useState(false);
+  const [chosen, setChosen] = useState<ConnectorWebhook | null>(null);
+  const read = useBotWebhooksQuery(bot, open || chosen !== null);
+  const editable =
+    read.data?.filter((webhook) => webhook.address !== null) ?? [];
+  const current = editable.find(
+    (webhook) => webhook.bindingId === chosen?.bindingId,
+  );
+  if (chosen !== null && current === undefined) setChosen(null);
+  return (
+    <>
+      <DropdownMenu open={open} onOpenChange={setOpen}>
+        <DropdownMenuTrigger asChild>
+          <Button ref={setOpener} type="button" variant="outline" size="sm">
+            Remove webhook
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent
+          align="end"
+          onCloseAutoFocus={(event) => {
+            if (chosen !== null) event.preventDefault();
+          }}
+        >
+          {read.isPending ? (
+            <DropdownMenuItem disabled>
+              <MutedAgentSpinner />
+            </DropdownMenuItem>
+          ) : null}
+          {read.isError ? (
+            <DropdownMenuItem onSelect={() => void read.refetch()}>
+              Couldn’t load webhooks. Try again
+            </DropdownMenuItem>
+          ) : null}
+          {read.isSuccess && editable.length === 0 ? (
+            <DropdownMenuItem disabled>
+              No webhooks you can remove
+            </DropdownMenuItem>
+          ) : null}
+          {editable.map((webhook) => (
+            <DropdownMenuItem
+              key={webhook.bindingId}
+              onSelect={() => setChosen(webhook)}
+            >
+              {webhook.name}
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
+      {current === undefined ? null : (
+        <RemoveChosenWebhook
+          bot={bot}
+          webhook={current}
+          opener={opener}
+          close={() => setChosen(null)}
+        />
+      )}
+    </>
+  );
+}
+
+function RemoveChosenWebhook(props: {
+  readonly bot: ConnectorBotKey;
+  readonly webhook: ConnectorWebhook;
+  readonly opener: HTMLElement | null;
+  readonly close: () => void;
+}): ReactNode {
+  const actions = useWebhookActions(props.bot, props.webhook, true);
+  return (
+    <WebhookRemoveQuestion
+      webhook={props.webhook}
+      open
+      actions={actions}
+      opener={props.opener}
+      onCancel={props.close}
+      onDone={props.close}
+      onCloseAutoFocus={undefined}
+    />
+  );
+}

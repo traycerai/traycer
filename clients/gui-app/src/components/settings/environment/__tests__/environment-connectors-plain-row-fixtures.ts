@@ -262,11 +262,9 @@ export function moreOf(row: string): HTMLElement {
   return buttonIn(row, `More for ${row}`);
 }
 
-/** The "⋯" entry that disconnects `row`: Slack's, Linear's and GitLab's name the environment. */
-export function disconnectEntry(row: string): string {
-  return ["Slack", "Linear", "GitLab"].includes(row)
-    ? "Disconnect for Acme"
-    : "Disconnect";
+/** The "⋯" entry names the team the row disconnects. */
+export function disconnectEntry(_row: string): string {
+  return "Disconnect for Acme";
 }
 
 export async function offersDisconnect(row: string): Promise<void> {

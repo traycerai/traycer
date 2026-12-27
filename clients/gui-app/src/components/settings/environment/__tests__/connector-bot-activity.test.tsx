@@ -42,7 +42,7 @@ import {
 } from "@/stores/settings/connectors-page-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import {
-  AddToFirstBotButton,
+  AddConnectorBotButton,
   ConnectorBotList,
   ConnectorBotsButton,
 } from "../connector-bots";
@@ -236,17 +236,15 @@ function Row(props: RowProps): ReactNode {
     <section aria-label={catalogueId}>
       <ConnectorBotsButton
         usedBy={props.usedBy}
-        whenNone={
-          <AddToFirstBotButton
-            usedBy={props.usedBy}
-            catalogueId={catalogueId}
-            canEdit={canEdit}
-            adding={null}
-            held={false}
-          />
-        }
         expanded={open}
         onToggle={() => setOpen(!open)}
+      />
+      <AddConnectorBotButton
+        usedBy={props.usedBy}
+        catalogueId={catalogueId}
+        canEdit={canEdit}
+        adding={null}
+        held={false}
       />
       {listed === null ? null : (
         <ConnectorBotList
@@ -904,7 +902,7 @@ describe("adding a connector no bot uses to one", () => {
     catalogueId: "sentry",
     canEdit: true,
   };
-  const addButton = () => screen.getByRole("button", { name: "Add to a bot" });
+  const addButton = () => screen.getByRole("button", { name: "Add a bot" });
 
   /** The ask a link makes once the environment's connectors are read. */
   const askFor = (catalogueId: string) =>
@@ -1022,7 +1020,7 @@ describe("adding a connector no bot uses to one", () => {
       </>,
     );
     const [first, second] = screen.getAllByRole("button", {
-      name: "Add to a bot",
+      name: "Add a bot",
     });
     const spinner = (button: HTMLElement) =>
       within(button).queryByTestId("add-to-bot-opening");
@@ -1045,7 +1043,7 @@ describe("adding a connector no bot uses to one", () => {
       await pickFrom(picked);
 
       expectHeld(picked);
-      expect(picked.textContent).toContain("Add to a bot");
+      expect(picked.textContent).toContain("Add a bot");
       expect(spinner(picked)).not.toBeNull();
       expectHeld(other);
       expect(spinner(other)).toBeNull();

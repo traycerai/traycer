@@ -33,7 +33,7 @@ import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-envi
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { AddToBotButton } from "../add-to-bot-button";
 import {
-  AddToFirstBotButton,
+  AddConnectorBotButton,
   ConnectorBotList,
   ConnectorBotsButton,
 } from "../connector-bots";
@@ -171,7 +171,7 @@ function usedBy(
 }
 
 const addButton = (): HTMLElement =>
-  screen.getByRole("button", { name: "Add to a bot" });
+  screen.getByRole("button", { name: "Add a bot" });
 
 const firstMessage = (): HTMLTextAreaElement =>
   screen.getByRole<HTMLTextAreaElement>("textbox", { name: "First message" });
@@ -202,38 +202,47 @@ afterEach(() => {
   });
 });
 
-describe("making a new bot from Add to a bot", () => {
+describe("making a new bot from Add a bot", () => {
   it.each([
     {
       site: "an unused Sentry row",
       environmentId: "env-sentry-unused",
       renderRow: (environmentId: string): ReactNode => (
-        <ConnectorBotsButton
-          usedBy={usedBy(environmentId, [])}
-          whenNone={
-            <AddToFirstBotButton
-              usedBy={usedBy(environmentId, [])}
-              catalogueId="sentry"
-              canEdit
-              adding={null}
-              held={false}
-            />
-          }
-          expanded={false}
-          onToggle={() => undefined}
-        />
+        <>
+          <ConnectorBotsButton
+            usedBy={usedBy(environmentId, [])}
+            expanded={false}
+            onToggle={() => undefined}
+          />
+          <AddConnectorBotButton
+            usedBy={usedBy(environmentId, [])}
+            catalogueId="sentry"
+            canEdit
+            adding={null}
+            held={false}
+          />
+        </>
       ),
     },
     {
       site: "a Sentry row's bot list",
       environmentId: "env-sentry-listed",
       renderRow: (environmentId: string): ReactNode => (
-        <ConnectorBotList
-          usedBy={usedBy(environmentId, [USING_BOT])}
-          catalogueId="sentry"
-          canEdit
-          adding={null}
-        />
+        <>
+          <ConnectorBotList
+            usedBy={usedBy(environmentId, [USING_BOT])}
+            catalogueId="sentry"
+            canEdit
+            adding={null}
+          />
+          <AddConnectorBotButton
+            usedBy={usedBy(environmentId, [USING_BOT])}
+            catalogueId="sentry"
+            canEdit
+            adding={null}
+            held={false}
+          />
+        </>
       ),
     },
   ])(
@@ -271,8 +280,6 @@ describe("making a new bot from Add to a bot", () => {
           environmentId="env-linear"
           catalogueId="linear"
           triggersOn={null}
-          variant="default"
-          size="default"
           using={[]}
           adding={null}
           held={false}
@@ -340,19 +347,12 @@ describe("making a new bot from Add to a bot", () => {
   it("skips the picker and opens NewBotWindow immediately when the environment has no editable bots", async () => {
     const { server } = await draw([], () => (
       <NewBotWindowHost>
-        <ConnectorBotsButton
+        <AddConnectorBotButton
           usedBy={usedBy("env-empty", [])}
-          whenNone={
-            <AddToFirstBotButton
-              usedBy={usedBy("env-empty", [])}
-              catalogueId="sentry"
-              canEdit
-              adding={null}
-              held={false}
-            />
-          }
-          expanded={false}
-          onToggle={() => undefined}
+          catalogueId="sentry"
+          canEdit
+          adding={null}
+          held={false}
         />
       </NewBotWindowHost>
     ));
@@ -375,7 +375,7 @@ describe("making a new bot from Add to a bot", () => {
 
   it("stays shown and focusable while its row is held, and opens nothing", async () => {
     await draw([EDITABLE_BOT], () => (
-      <AddToFirstBotButton
+      <AddConnectorBotButton
         usedBy={usedBy("env-held", [])}
         catalogueId="sentry"
         canEdit
@@ -394,7 +394,7 @@ describe("making a new bot from Add to a bot", () => {
     expect(document.activeElement).toBe(button);
   });
 
-  it("returns focus to the pressed Add to a bot button when Escape closes NewBotWindow", async () => {
+  it("returns focus to the pressed Add a bot button when Escape closes NewBotWindow", async () => {
     await draw([EDITABLE_BOT], () => (
       <NewBotWindowHost>
         <ConnectorBotList
@@ -480,17 +480,15 @@ describe("making a new bot from Add to a bot", () => {
         <div key={row.era}>
           <ConnectorBotsButton
             usedBy={usedBy("env-redraw", row.bots)}
-            whenNone={
-              <AddToFirstBotButton
-                usedBy={usedBy("env-redraw", row.bots)}
-                catalogueId="sentry"
-                canEdit
-                adding={null}
-                held={false}
-              />
-            }
             expanded={false}
             onToggle={() => undefined}
+          />
+          <AddConnectorBotButton
+            usedBy={usedBy("env-redraw", row.bots)}
+            catalogueId="sentry"
+            canEdit
+            adding={null}
+            held={false}
           />
         </div>
       );
@@ -516,7 +514,7 @@ describe("making a new bot from Add to a bot", () => {
     });
 
     expect(
-      screen.queryByRole("button", { name: "Add to a bot", hidden: true }),
+      screen.queryByRole("button", { name: "Add a bot", hidden: true }),
     ).toBeNull();
     expect(
       screen.getByRole("button", { name: "1 bot", hidden: true }),

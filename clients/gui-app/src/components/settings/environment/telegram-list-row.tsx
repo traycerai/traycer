@@ -114,11 +114,24 @@ function TelegramConnectedRow(props: TelegramEntryProps): ReactNode {
           </ConnectorStatus>
         }
         actions={
-          <BotCountButton
-            count={props.telegram.connected}
-            expanded={open}
-            onToggle={() => setOpen(!open)}
-          />
+          <>
+            <BotCountButton
+              count={props.telegram.connected}
+              expanded={open}
+              onToggle={() => setOpen(!open)}
+            />
+            <TelegramBotPicker {...props} onPicked={null}>
+              <Button
+                data-connector-add=""
+                type="button"
+                variant="outline"
+                aria-disabled={props.held || undefined}
+                className="aria-disabled:opacity-50"
+              >
+                {COPY.addBot}
+              </Button>
+            </TelegramBotPicker>
+          </>
         }
       />
       {open ? (
@@ -130,9 +143,9 @@ function TelegramConnectedRow(props: TelegramEntryProps): ReactNode {
   );
 }
 
-/** The bots in Telegram that this person may change, and the way to add one. */
+/** The bots in Telegram that this person may change. */
 function TelegramBots(props: TelegramEntryProps): ReactNode {
-  const { environmentId, held, telegram } = props;
+  const { environmentId, telegram } = props;
   const bots = editableBots(
     useEditableBots(environmentId, true),
     telegram.read,
@@ -145,20 +158,6 @@ function TelegramBots(props: TelegramEntryProps): ReactNode {
         connected={telegram.connected}
         bots={bots}
       />
-      <div className="flex min-w-0 justify-end py-2">
-        <TelegramBotPicker {...props} onPicked={null}>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            // Not `disabled`, which would drop the focus while it is held.
-            aria-disabled={held || undefined}
-            className="aria-disabled:opacity-50"
-          >
-            Add to a bot
-          </Button>
-        </TelegramBotPicker>
-      </div>
     </div>
   );
 }

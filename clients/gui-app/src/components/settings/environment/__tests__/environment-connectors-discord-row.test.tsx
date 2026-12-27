@@ -508,10 +508,20 @@ describe("connecting Discord from the list", () => {
     await finishPage(ACME);
 
     const row = await rowSaying("Connected · Acme HQ · 1 bot");
-    // A name wider than the row is cut short, inside it.
+    await userEvent.click(
+      within(row).getByRole("button", { name: "More for Discord" }),
+    );
+    // A name wider than the row is cut short, inside the menu item.
     expect(
-      (await within(row).findByText("Open Checkout Reviewer")).className,
+      (
+        await within(row).findByRole("menuitem", {
+          name: "Open Checkout Reviewer",
+        })
+      ).className,
     ).toContain("truncate");
+    expect(
+      within(row).getByRole("menuitem", { name: "Open in Discord" }),
+    ).toBeTruthy();
     await waitForOffer(() =>
       expect(offeredBy(row)).toEqual([
         "Open Checkout Reviewer",

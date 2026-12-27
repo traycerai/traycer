@@ -334,7 +334,11 @@ describe("Sentry's row while its admin has to approve", () => {
     const settledRow = await sentryRow("Setup not finished");
     await settled(harness);
     expect(isTile(settledRow)).toBe(false);
-    expect(offeredBy(settledRow)).toEqual(["Reconnect", "Tools", "Disconnect"]);
+    expect(offeredBy(settledRow)).toEqual([
+      "Reconnect",
+      "Tools",
+      "Disconnect for Acme",
+    ]);
     expect(authnWritesSince(harness, before)).toEqual([
       {
         method: "POST",
@@ -801,7 +805,7 @@ describe("Sentry's row once Sentry ended the connection or its approval", () => 
     fireEvent.click(await within(row).findByRole("button", { name: "1 bot" }));
     expect(within(row).getByText("sentry bot")).toBeTruthy();
     expect(isTile(row)).toBe(false);
-    expect(menuOf(row)).toContain("Disconnect");
+    expect(menuOf(row)).toContain("Disconnect for Acme");
 
     choose(row, "Reconnect");
     await waitFor(() =>
@@ -922,7 +926,7 @@ async function rowWithUsageRead(
 }
 
 function addToBot(row: HTMLElement): HTMLElement | null {
-  return within(row).queryByRole("button", { name: "Add to a bot" });
+  return within(row).queryByRole("button", { name: "Add a bot" });
 }
 
 describe("Adding Sentry to a bot from its row", () => {
@@ -933,6 +937,9 @@ describe("Adding Sentry to a bot from its row", () => {
       new NoBotUsageClient("sentry"),
     );
 
+    const count = within(row).getByRole("button", { name: "0 bots" });
+    fireEvent.click(count);
+    expect(within(row).getByText("No bots yet")).toBeTruthy();
     expect(addToBot(row)).not.toBeNull();
   });
 

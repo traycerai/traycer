@@ -454,7 +454,6 @@ function useAttemptBots({ bots, catalogueId }: AttemptProps): {
     button: (
       <ConnectorBotsButton
         usedBy={bots}
-        whenNone={null}
         expanded={open === "bots"}
         onToggle={() => setOpen(open === "bots" ? null : "bots")}
       />
