@@ -29,6 +29,7 @@ import {
   openOffice,
   type DrawnOffice,
 } from "@/lib/comm-graph/office/__tests__/office-drawn";
+import { travel } from "@/lib/comm-graph/office/__tests__/office-drawn-trips";
 import {
   INDEXES,
   inputFor,
@@ -59,6 +60,7 @@ import type {
   OfficeSceneInput,
   OfficeSeat,
   OfficeSize,
+  OfficeViewId,
 } from "@/lib/comm-graph/office/office-types";
 import { frozenOf } from "@/lib/comm-graph/office/views/mission-control/mission-control-plan";
 import {
@@ -809,6 +811,27 @@ describe("Mission control: two computers", () => {
     expect(new Set(Object.values(marks)).size).toBeGreaterThan(1);
   });
 
+  it("marks no console of a computer whose people have all left, as if they had never been there", () => {
+    const office = through(view, [[...home, ...elsewhere(5)], home]);
+
+    expect(marksAndSigns(office)).toBe(marksAndSigns(through(view, [home])));
+  });
+
+  it("marks no row where all a computer has is the console its team keeps free", () => {
+    // The team takes the hall's first row, and its free console opens the next.
+    const team = teamOf("t", 12, 100).map((one) => onHost("second", one));
+    const layout = layoutOf(through(view, [[HQ, ...team]]).scene);
+
+    const rows = team.flatMap(({ id }) => {
+      const row = layout.desks.get(id)?.deskTile.row ?? 0;
+      return [row, row + 1];
+    });
+    const marked = Object.keys(frozenOf(layout)?.bandByTile ?? {}).map((tile) =>
+      Number(tile.split(",")[1]),
+    );
+    expect(new Set(marked)).toEqual(new Set(rows));
+  });
+
   it("marks the floor and letters it as an office opened there does", () => {
     const position = [...home, ...elsewhere(1)];
     const office = through(view, [[...home, ...elsewhere(5)], position]);
@@ -1139,6 +1162,76 @@ describe("Building view: a place in what is now a team's room", () => {
     const roomOf = (agentId: string): string | null | undefined =>
       layout.seats.get(seatIdIn(layout, agentId))?.roomId;
     expect(roomOf(p.id)).not.toBe(roomOf(member.id));
+  });
+});
+
+/** Who goes to a head's desk or leaves it on the way, and who is at one then. */
+function roleMoves(
+  viewId: OfficeViewId,
+  positions: ReadonlyArray<ReadonlyArray<OfficeAgentInput>>,
+) {
+  const { byRole, office, strayed } = travel(
+    viewId,
+    positions.map((people) => inputOfPeople(people, USUAL)),
+  );
+  const heads = [...office.layout.desks.values()].filter(
+    ({ agentId, manager }) =>
+      manager && office.input.visibleAgentIds.has(agentId),
+  );
+  return { byRole, strayed, atIt: heads.map(({ agentId }) => agentId) };
+}
+
+describe.each(["building", "towers", "city", "mission-control"] as const)(
+  "%s view: the desk of a computer's head",
+  (viewId) => {
+    const [first, second, ...others] = ["a", "b", "c", "d", "e"].map(
+      (id, index) => agent(id, null, 100 + index),
+    );
+
+    it("is the next one's as soon as the head has left the task", () => {
+      expect(
+        roleMoves(viewId, [
+          [first, second, ...others],
+          [second, ...others],
+        ]),
+      ).toEqual({
+        byRole: [`${second.id} is the head`],
+        strayed: [],
+        atIt: [second.id],
+      });
+    });
+
+    it("is left for another one by a head who is it no more", () => {
+      expect(
+        roleMoves(viewId, [
+          [second, ...others],
+          [first, second, ...others],
+        ]),
+      ).toEqual({
+        byRole: [`${second.id} is no longer the head`],
+        strayed: [],
+        atIt: [first.id],
+      });
+    });
+  },
+);
+
+describe("Mission control: the one head's desk of all computers", () => {
+  it("is for the next of their heads once the first has left the task", () => {
+    const head = onHost("first", agent("a", null, 100));
+    const elder = onHost("second", agent("b", null, 101));
+    const younger = onHost("first", agent("c", null, 102));
+
+    expect(
+      roleMoves("mission-control", [
+        [head, elder, younger],
+        [elder, younger],
+      ]),
+    ).toEqual({
+      byRole: [`${elder.id} is the head`],
+      strayed: [],
+      atIt: [elder.id],
+    });
   });
 });
 

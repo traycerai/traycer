@@ -455,6 +455,17 @@ describe("commGraphCursorAtEnd", () => {
     ).toBe(false);
   });
 
+  it("is true at a tie on the last row by event id alone", () => {
+    const tied = [
+      event({ id: 9, timestamp: 4_000, hostId: "host-b", eventId: "event-1" }),
+      event({ id: 1, timestamp: 4_000, hostId: "host-a", eventId: "event-2" }),
+    ];
+    const isAtEnd = (row: CommGraphEvent): boolean =>
+      commGraphCursorAtEnd([...EVENTS, ...tied], commGraphCursorForEvent(row));
+
+    expect(tied.map(isAtEnd)).toEqual([false, true]);
+  });
+
   it("leaves a cursor DETACHED when a newer row lands under it", () => {
     // The user sat at what was then the end; a new arrival must not silently
     // drag them forward into live.

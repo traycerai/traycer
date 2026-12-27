@@ -3,13 +3,13 @@
  * the kinds in `office-drawn-kinds.ts`.
  */
 import { describe, expect, it } from "vitest";
-import { stopsAlong } from "@/lib/comm-graph/office/__tests__/office-drawn";
 import {
   faultsAfter,
   officeMiscounts,
   openedAt,
   type OpenedOffice,
 } from "@/lib/comm-graph/office/__tests__/office-drawn-checks";
+import { stopsAlong } from "@/lib/comm-graph/office/__tests__/office-drawn-trips";
 import {
   INDEXES,
   inputFor,

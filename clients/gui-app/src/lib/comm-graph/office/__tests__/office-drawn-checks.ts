@@ -4,7 +4,8 @@
  * `office-drawn-kinds.ts` gives it.
  *
  * `officeMiscounts` compares with nothing: two offices can be wrong in the same
- * way, so what a sign counts is worked out from the picture and the window.
+ * way, so what each sign has to say is worked out from the picture and the
+ * window, in `office-drawn-signs.ts`.
  */
 import {
   emptyDesksOf,
@@ -17,7 +18,6 @@ import {
   placesOf,
   type DrawnOffice,
   type OfficeDrawing,
-  type OfficeTrip,
   type Tally,
 } from "@/lib/comm-graph/office/__tests__/office-drawn";
 import {
@@ -28,15 +28,14 @@ import {
   type OfficePlaceRule,
 } from "@/lib/comm-graph/office/__tests__/office-drawn-kinds";
 import {
+  readPlate,
+  signFaults,
+} from "@/lib/comm-graph/office/__tests__/office-drawn-signs";
+import type { OfficeTrip } from "@/lib/comm-graph/office/__tests__/office-drawn-trips";
+import {
   officeShownGroupOf,
   type OfficeGroupId,
 } from "@/lib/comm-graph/office/office-room-plates";
-import {
-  compareHeat,
-  OFFICE_SIGN_PLATE_MAX_CHARS,
-  officePlateRungs,
-  type OfficeSignToDraw,
-} from "@/lib/comm-graph/office/office-signs";
 import type {
   OfficeDesk,
   OfficeLayout,
@@ -87,240 +86,6 @@ function roomUnder(layout: OfficeLayout, sign: OfficeSign): string | null {
   return null;
 }
 
-/** The desks a plate speaks of: under it, or in the room it is hung in. */
-function desksAt(
-  office: DrawnOffice,
-  sign: OfficeSign,
-): ReadonlyArray<OfficeDesk> {
-  const desks = desksShown(office);
-  if (isOblique(office)) {
-    return desks.filter(
-      (desk) => desk.deskTile.row === sign.tile.row + 1 && isUnder(sign, desk),
-    );
-  }
-  if (office.viewId === "mission-control") {
-    return desks.filter(
-      (desk) =>
-        Math.abs(desk.deskTile.row - sign.tile.row) <= 2 && isUnder(sign, desk),
-    );
-  }
-  const isHere = ({ col, row }: OfficeSign["tile"]): boolean =>
-    col === sign.tile.col && row === sign.tile.row;
-  const room = office.layout.rooms.find(
-    ({ rootAgentId, signTile }) =>
-      isHere(signTile) ||
-      desks.some((one) => one.roomId === rootAgentId && isHere(one.chairTile)),
-  );
-  return desks.filter((desk) => desk.roomId === room?.rootAgentId);
-}
-
-function nameOf(office: DrawnOffice, agentId: string): string {
-  return office.input.agents.find((one) => one.id === agentId)?.name ?? agentId;
-}
-
-const SOLO_NAMES: ReadonlyArray<string> = [
-  "Bullpen",
-  "BP",
-  "Solo desks",
-  "Solos",
-  "SD",
-];
-
-interface PlateReading {
-  /** The form of its name a plate says, or `null` for one that says none. */
-  readonly name: string | null;
-  /** What it says besides, `""` for nothing. */
-  readonly rest: string;
-}
-
-/** A plate taken apart. The canvas cuts a plate's text to its longest length. */
-function readPlate(
-  office: DrawnOffice,
-  { sign, text }: OfficeSignToDraw,
-): PlateReading {
-  const owner = sign.ownerAgentId;
-  const names =
-    owner === null
-      ? SOLO_NAMES
-      : [nameOf(office, owner), ...officePlateRungs(nameOf(office, owner))];
-  const said =
-    text.length <= OFFICE_SIGN_PLATE_MAX_CHARS
-      ? text
-      : `${text.slice(0, OFFICE_SIGN_PLATE_MAX_CHARS - 1)}…`;
-  const name =
-    names.find((one) => said === one || said.startsWith(`${one} `)) ?? null;
-  const rest = name === null ? said : said.slice(name.length);
-  return { name, rest: rest.replace(/^ (?:· )?/, "") };
-}
-
-/** Whether `said` is how many these are, or how many in each state. */
-function countsAll(
-  office: DrawnOffice,
-  said: string,
-  agentIds: ReadonlyArray<string>,
-): boolean {
-  const counts = { doing: 0, waiting: 0, idle: 0, archived: 0 };
-  for (const agentId of agentIds) {
-    const status = office.input.statusById.get(agentId) ?? "idle";
-    if (status === "working" || status === "background") counts.doing += 1;
-    else if (status === "idle" || status === "archived") counts[status] += 1;
-    else counts.waiting += 1;
-  }
-  const states = Object.entries(counts).filter(
-    ([state, count]) => state !== "archived" || count > 0,
-  );
-  const spelled = states.map(([state, count]) => `${count} ${state}`);
-  const short = states.map(
-    ([state, count]) => `${count}${state.slice(0, 1).toUpperCase()}`,
-  );
-  return [
-    `${agentIds.length}`,
-    spelled.join(" · "),
-    ...[" · ", " ", ""].map((between) => short.join(between)),
-  ].includes(said);
-}
-
-/** One group in one room of Building or Towers. */
-interface GroupHere {
-  readonly roomId: string | null;
-  readonly group: OfficeGroupId;
-  /** Whoever of it has a desk in this room. */
-  readonly here: ReadonlyArray<string>;
-  /** Everybody of the team, and of the solos the ones in this room. */
-  readonly all: ReadonlyArray<string>;
-  /** Whether an office opened now has two desks side by side for it. */
-  readonly isDue: boolean;
-}
-
-function groupsHere(office: DrawnOffice): ReadonlyArray<GroupHere> {
-  const { input, viewId } = office;
-  const { partition } = input;
-  const desks = desksShown(office);
-  const rooms = new Map<string | null, Map<OfficeGroupId, string[]>>();
-  for (const { agentId, roomId } of desks) {
-    const groups = rooms.get(roomId) ?? new Map<OfficeGroupId, string[]>();
-    const group = groupOf(office, agentId);
-    rooms.set(roomId, groups);
-    groups.set(group, [...(groups.get(group) ?? []), agentId]);
-  }
-  const solosOn = (hostId: string | null): number =>
-    desks.filter(
-      (desk) =>
-        desk.hostId === hostId && groupOf(office, desk.agentId) === null,
-    ).length;
-  const reserve = viewId === "building" ? 1 : 0;
-  return [...rooms].flatMap(([roomId, groups]) =>
-    [...groups].map(([group, here]): GroupHere => {
-      if (group === null) {
-        const { hostId } = desks.find((one) => one.agentId === here[0]) ?? {
-          hostId: null,
-        };
-        return { roomId, group, here, all: here, isDue: solosOn(hostId) > 1 };
-      }
-      const all = [...partition.members.keys()].filter(
-        (agentId) => officeShownGroupOf(partition, agentId) === group,
-      );
-      const isTeam = partition.classOf(group) === "team";
-      const isDue = isTeam && all.length + reserve > 1;
-      return { roomId, group, here, all, isDue };
-    }),
-  );
-}
-
-/** What a board or a plate counts, or `null` for a plate that only names. */
-function countOn(office: DrawnOffice, entry: OfficeSignToDraw): string | null {
-  if (entry.sign.kind === "board") return entry.text;
-  const said = readPlate(office, entry).rest.replace(/ live solos$/, "");
-  return said === "" ? null : said;
-}
-
-/** What the boards and the plates of a group's room count, at one zoom. */
-function groupMiscounts(
-  office: DrawnOffice,
-  signs: ReadonlyArray<OfficeSignToDraw>,
-  one: GroupHere,
-): ReadonlyArray<string> {
-  const { all, group, here, isDue, roomId } = one;
-  const who = `${group ?? "the solos"} in ${roomId}`;
-  const counts = signs.flatMap((entry) => {
-    const { kind, ownerAgentId } = entry.sign;
-    const isOwn = kind === "board" || kind === "plate";
-    const said =
-      isOwn && ownerAgentId === group ? countOn(office, entry) : null;
-    if (said === null) return [];
-    const isHere = roomUnder(office.layout, entry.sign) === roomId;
-    return [{ isBoard: kind === "board", isHere, said }];
-  });
-  const inRoom = counts.filter(({ isHere }) => isHere);
-  const wrong = inRoom
-    .filter(({ isBoard, said }) =>
-      isBoard || here.length === all.length
-        ? !countsAll(office, said, all)
-        : said !== `${here.length}/${all.length}`,
-    )
-    .map(
-      ({ said }) => `${who} reads ${said} for ${here.length} of ${all.length}`,
-    );
-  // A team is counted once at least, wherever its people sit. A room of solos
-  // speaks for itself alone.
-  const isSaid = (group === null ? inRoom : counts).length > 0;
-  if (isDue && !isSaid) wrong.push(`${who} says nothing of ${all.length}`);
-  if (!isDue && group !== null && isSaid) {
-    wrong.push(`${who} counts, and is due none`);
-  }
-  return wrong;
-}
-
-/** The head's board: the five hottest by name, or how many there are. */
-function headBoardMiscounts(
-  office: DrawnOffice,
-  signs: ReadonlyArray<OfficeSignToDraw>,
-): ReadonlyArray<string> {
-  const { input, viewId } = office;
-  const isHall = viewId === "mission-control";
-  const shown = input.agents.filter((one) => input.visibleAgentIds.has(one.id));
-  const hosts = isHall ? [null] : [...new Set(shown.map((one) => one.hostId))];
-  if (shown.length === 0) return [];
-  return hosts.flatMap((hostId) => {
-    const roster = shown
-      .filter((one) => isHall || one.hostId === hostId)
-      .map((one) => one.id)
-      .sort((left, right) => compareHeat(left, right, input.statusById));
-    const names = roster.slice(0, 5).map((agentId) => nameOf(office, agentId));
-    const said = signs
-      .filter(({ sign }) => sign.kind === "hq-board")
-      .filter(({ sign }) => isHall || sign.hostId === hostId)
-      .map(({ text }) => text);
-    const isRight =
-      said.length === 1 &&
-      (countsAll(office, said[0], roster) ||
-        said[0] === names.join(" · ") ||
-        said[0] === names.map((name) => name.split(" ")[0]).join(" · "));
-    return isRight
-      ? []
-      : [`the head's board reads ${said.join(" and ")} for ${roster.length}`];
-  });
-}
-
-/** A cabin of solos in the other views, which says how many it has. */
-function bullpenMiscounts(
-  office: DrawnOffice,
-  signs: ReadonlyArray<OfficeSignToDraw>,
-): ReadonlyArray<string> {
-  return signs.flatMap((entry) => {
-    if (entry.sign.kind !== "plate" || entry.sign.ownerAgentId !== null) {
-      return [];
-    }
-    const solos = desksAt(office, entry.sign).filter(
-      ({ agentId }) => groupOf(office, agentId) === null,
-    );
-    const { rest } = readPlate(office, entry);
-    return rest === `${solos.length}`
-      ? []
-      : [`a cabin of ${solos.length} solos reads ${entry.text}`];
-  });
-}
-
 /** A computer with empty desks, none of which says that it is one. */
 function silentSpares(office: DrawnOffice): ReadonlyArray<string> {
   const drawn = emptyDesksOf(office);
@@ -331,24 +96,13 @@ function silentSpares(office: DrawnOffice): ReadonlyArray<string> {
 }
 
 /**
- * Every count that is due is there and reads as the picture has it: each board
- * and each plate for itself, at every zoom that letters them. Where the empty
- * desks have words, some of them do on each computer.
+ * Every sign of who is where hangs at its place and says how many there are,
+ * and the canvas letters it. Where the empty desks have words, some of them do
+ * on each computer.
  */
 export function officeMiscounts(office: DrawnOffice): ReadonlyArray<string> {
-  const groups = isOblique(office) ? groupsHere(office) : [];
-  const hasHeadBoard = isOblique(office) || office.viewId === "mission-control";
-  const silent = hasHeadBoard ? silentSpares(office) : [];
-  const miscounts = LETTERED_ZOOMS.flatMap((zoom) => {
-    const { signs } = lettersAt(office, zoom);
-    const wrong = [
-      ...groups.flatMap((one) => groupMiscounts(office, signs, one)),
-      ...(hasHeadBoard ? headBoardMiscounts(office, signs) : []),
-      ...(isOblique(office) ? [] : bullpenMiscounts(office, signs)),
-    ];
-    return wrong.map((text) => `at ${zoom.toFixed(2)} ${text}`);
-  });
-  return [...silent, ...miscounts];
+  const hasReserve = isOblique(office) || office.viewId === "mission-control";
+  return [...(hasReserve ? silentSpares(office) : []), ...signFaults(office)];
 }
 
 function platesOf({ layout }: DrawnOffice): ReadonlyArray<OfficeSign> {
@@ -361,9 +115,8 @@ function teamsPlated(office: DrawnOffice): string {
 }
 
 /**
- * The teams with a plate are the ones that have one in an office opened now.
- * Each hangs by a desk of its own people, over nobody that another one hangs
- * over, and says a form of the name; in Building and Towers nobody at a desk is
+ * The teams with a plate are the ones that have one in an office opened now, and
+ * each says a form of the name. In Building and Towers nobody at a desk is
  * without one.
  */
 const plates: PlaceCheck = ({ office }, opened) => {
@@ -371,21 +124,10 @@ const plates: PlaceCheck = ({ office }, opened) => {
   if (teamsPlated(office) !== teamsPlated(opened)) {
     wrong.push(`plates ${teamsPlated(office)}, opened ${teamsPlated(opened)}`);
   }
-  const all = platesOf(office);
-  const under = new Map(all.map((sign) => [sign, desksAt(office, sign)]));
-  for (const [sign, desks] of under) {
-    const isOwn = ({ agentId }: OfficeDesk): boolean =>
-      groupOf(office, agentId) === sign.ownerAgentId;
-    if (!desks.some(isOwn)) {
-      wrong.push(`the plate of ${sign.ownerAgentId} hangs by nobody of it`);
-    }
-  }
   if (isOblique(office)) {
     for (const desk of desksShown(office)) {
-      const over = all.filter((sign) => under.get(sign)?.includes(desk));
-      if (over.length > 1) wrong.push(`two plates hang over ${desk.agentId}`);
       const group = groupOf(office, desk.agentId);
-      const isNamed = all.some(
+      const isNamed = platesOf(office).some(
         (sign) =>
           sign.ownerAgentId === group &&
           (group !== null || roomUnder(office.layout, sign) === desk.roomId),
@@ -409,7 +151,8 @@ const WARDS = { infirmary: "failure", "waiting-room": "awaiting" } as const;
 
 /**
  * As many beds and chairs are taken as there are people who want one, or all of
- * them, and the sign says so.
+ * them, and the sign says so. Where no ambulance can come, the ward has a beacon,
+ * lit while somebody is in bed.
  */
 const bedsAndChairs: PlaceCheck = ({ office }) => {
   const { input, layout, scene, viewId } = office;
@@ -417,7 +160,11 @@ const bedsAndChairs: PlaceCheck = ({ office }) => {
   const wrong: string[] = [];
   const taken = scene.civicTally().occupiedByRoom;
   const rooms = layout.floors.flatMap((floor) =>
-    floor.civic.map((room) => ({ hostId: isHall ? null : floor.hostId, room })),
+    floor.civic.map((room) => ({
+      hostId: isHall ? null : floor.hostId,
+      hasBeacon: room.kind === "infirmary" && floor.road === null,
+      room,
+    })),
   );
   for (const [kind, status] of Object.entries(WARDS)) {
     const wards = rooms.filter(({ room }) => room.kind === kind);
@@ -439,13 +186,17 @@ const bedsAndChairs: PlaceCheck = ({ office }) => {
     }
   }
   const signs = LETTERED_ZOOMS.flatMap((zoom) => lettersAt(office, zoom).signs);
-  for (const { sign, subtext, text } of signs) {
+  for (const { sign, sirenFrame, subtext, text } of signs) {
     if (sign.kind !== "civic") continue;
     const room = rooms.find((one) => one.room.civicRoomId === sign.civicRoomId);
     const count = taken.get(sign.civicRoomId ?? "") ?? 0;
     const counted = `${sign.text} · ${count} of ${room?.room.seatIds.length}`;
     if ((text !== sign.text && text !== counted) || subtext !== null) {
       wrong.push(`${sign.text} reads ${text}, not ${counted}`);
+    }
+    const lit = count > 0 ? 1 : 0;
+    if (sirenFrame !== (room?.hasBeacon === true ? lit : null)) {
+      wrong.push(`${sign.text} shows ${sirenFrame} for ${count} in bed`);
     }
   }
   return wrong;
@@ -511,11 +262,11 @@ function placeNames({
 }
 
 /**
- * Everybody has a seat, on their own computer. Their name tag is as wide as the
- * seat, their body faces as it does, and the hover card names a place that is
- * there.
+ * Everybody has a seat, on their own computer, and came to no desk but their own
+ * on the way. Their name tag is as wide as the seat, their body faces as it does,
+ * and the hover card names a place that is there.
  */
-const seats: PlaceCheck = ({ office }) => {
+const seats: PlaceCheck = ({ office, strayed }) => {
   const { input, layout, scene, viewId } = office;
   const held = seatsHeld(office);
   const places = placesOf(office);
@@ -537,7 +288,7 @@ const seats: PlaceCheck = ({ office }) => {
       sprite?.name === "character" ? [[agentId, sprite.facing] as const] : [],
     ),
   );
-  return input.agents.flatMap(({ hostId, id }) => {
+  const misseated = input.agents.flatMap(({ hostId, id }) => {
     if (!input.visibleAgentIds.has(id)) return [];
     const seat = held.get(id);
     if (seat === undefined) return [`${id} has no seat`];
@@ -556,6 +307,7 @@ const seats: PlaceCheck = ({ office }) => {
     if (facing !== seat.facing) wrong.push(`${id} faces ${facing}`);
     return wrong;
   });
+  return [...strayed, ...misseated];
 };
 
 function tally(keys: ReadonlyArray<string>): string {
@@ -614,6 +366,30 @@ function hallColours(office: DrawnOffice): ReadonlyArray<string> {
   });
 }
 
+/**
+ * A strip of floor stands beside each computer's first console in a row, of those
+ * that somebody shown is at, two tiles of its own colour.
+ */
+function hallStrips({ input, layout }: DrawnOffice): ReadonlyArray<string> {
+  const firsts = new Map<string, OfficeDesk>();
+  for (const desk of layout.desks.values()) {
+    const member = input.partition.members.get(desk.agentId);
+    if (desk.kind !== "console" || desk.manager) continue;
+    if (member?.shown !== true || member.hostId === null) continue;
+    const key = JSON.stringify([member.hostId, desk.deskTile.row]);
+    const first = firsts.get(key) ?? desk;
+    firsts.set(key, desk.deskTile.col < first.deskTile.col ? desk : first);
+  }
+  const wanted = [...firsts.values()].flatMap(({ deskTile: { col, row } }) => [
+    `${col - 1},${row}`,
+    `${col - 1},${row + 1}`,
+  ]);
+  const drawn = Object.keys(frozenOf(layout)?.bandByTile ?? {});
+  return tally(drawn) === tally([...new Set(wanted)])
+    ? []
+    : [`strips at ${tally(drawn)}, due at ${tally([...new Set(wanted)])}`];
+}
+
 /** Everything a plan stands on the floor, by what it is and where. */
 function planned(layout: OfficeLayout): string {
   return tally([
@@ -633,7 +409,9 @@ function planned(layout: OfficeLayout): string {
  */
 const rooms: PlaceCheck = ({ office }) => {
   if (isOblique(office)) return obliqueFurniture(office);
-  if (office.viewId === "mission-control") return hallColours(office);
+  if (office.viewId === "mission-control") {
+    return [...hallColours(office), ...hallStrips(office)];
+  }
   const { layout, planned: input, viewId } = office;
   const wrong =
     planned(layout) === planned(OFFICE_VIEWS[viewId].plan(input))

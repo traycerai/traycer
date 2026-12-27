@@ -60,6 +60,7 @@ export type OfficeDrawnKind =
   | "where the hover card says somebody is"
   | "lettering on the floor"
   | "name of a floor"
+  | "beacon of a ward"
   | "people in a bed"
   | "people in a chair"
   | "people at the counter"
@@ -123,6 +124,7 @@ export const OFFICE_DRAWN_KINDS: Readonly<
   "sign plate": "plates",
   "sign board": "counts",
   "sign civic": "beds and chairs",
+  "beacon of a ward": "beds and chairs",
   "bed-occupied": "beds and chairs",
   "people in a bed": "beds and chairs",
   "people in a chair": "beds and chairs",

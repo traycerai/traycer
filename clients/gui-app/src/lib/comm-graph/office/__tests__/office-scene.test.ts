@@ -17701,6 +17701,57 @@ describe("the empty desks as somebody arrives, in a live office", () => {
     expect(onEveryTick(office)).toEqual([desksAndLabels(opened)]);
   });
 
+  it.each([
+    { how: "with no sync in between", isSyncedBetween: false },
+    { how: "after a sync in between", isSyncedBetween: true },
+  ])(
+    "wakes somebody at the desk they got on a tick: $how",
+    ({ isSyncedBetween }) => {
+      const crowd = solos("c", 30, 100);
+      const [sleeper] = crowd;
+      const base: OfficeSceneInput = {
+        ...inputAt({ ...here(HQ, ...crowd), quiet: crowd }, null),
+        reducedMotion: false,
+        playing: false,
+      };
+      const office = sceneDrawing(view);
+      const deskOfSleeper = (): string | undefined =>
+        [...office.drawnSeats()].find(
+          ([seatId, agentId]) =>
+            agentId === sleeper.id &&
+            layoutOf(office.scene).seats.get(seatId)?.kind === "desk",
+        )?.[0];
+      const syncAndWalk = (
+        statusById: ReadonlyMap<string, OfficeAgentStatus>,
+      ): void => {
+        office.scene.sync({ ...base, statusById });
+        for (let step = 0; step < 300; step += 1) office.scene.tick(100);
+      };
+      const allWork = new Map<string, OfficeAgentStatus>(
+        crowd.map((one) => [one.id, "working"]),
+      );
+      syncAndWalk(new Map());
+      syncAndWalk(new Map(allWork).set(sleeper.id, "failure"));
+      office.scene.sync({ ...base, statusById: allWork });
+      // Still in bed, so there is no desk for them until they are out of it.
+      expect(deskOfSleeper()).toBeUndefined();
+      for (let step = 0; step < 300; step += 1) office.scene.tick(100);
+      const given = deskOfSleeper();
+      expect(given).not.toBeUndefined();
+
+      if (isSyncedBetween) {
+        office.scene.sync({ ...base, statusById: allWork });
+      }
+      syncAndWalk(new Map());
+      office.scene.sync({
+        ...base,
+        statusById: new Map([[sleeper.id, "working"]]),
+      });
+
+      expect(deskOfSleeper()).toBe(given);
+    },
+  );
+
   it("does no seating on a tick on which nobody arrives", () => {
     const { office, base, working } = borrowers(loners);
     const statusById = new Map(working).set(walker.id, "attention");

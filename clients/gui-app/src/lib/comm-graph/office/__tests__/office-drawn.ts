@@ -1,19 +1,26 @@
 /**
- * What an office draws, listed by kind, and what a trip through it takes away.
- * `office-drawn-kinds.ts` has the kinds and what holds each, and
- * `office-drawn-checks.ts` holds an office to it.
+ * What an office draws, listed by kind. `office-drawn-kinds.ts` has the kinds and
+ * what holds each, and `office-drawn-checks.ts` holds an office to it.
  */
 import {
   layoutOf,
   sceneDrawing,
   wholeOf,
 } from "@/lib/comm-graph/office/__tests__/office-scene-fixtures";
-import {
-  officeDrawnRule,
-  type OfficeDrawnKind,
-  type OfficeMeasure,
+import type {
+  OfficeDrawnKind,
+  OfficeMeasure,
 } from "@/lib/comm-graph/office/__tests__/office-drawn-kinds";
+import {
+  drawFloorSigns,
+  drawSignLabels,
+} from "@/components/epic-canvas/comm-graph/office/office-lettering";
+import {
+  createLabelSpace,
+  OFFICE_LABEL_FONT_PX,
+} from "@/components/epic-canvas/comm-graph/office/office-label-space";
 import { officeLodForZoom } from "@/lib/comm-graph/office/office-lod";
+import { officePalette } from "@/lib/comm-graph/office/office-pixel-art";
 import type { OfficeScene } from "@/lib/comm-graph/office/office-scene";
 import {
   OFFICE_SIGN_FONT_PX,
@@ -32,6 +39,7 @@ import type {
   OfficeSceneInput,
   OfficeSeatKind,
   OfficeViewId,
+  OfficeWorldDrawable,
 } from "@/lib/comm-graph/office/office-types";
 import {
   OFFICE_VIEWS,
@@ -58,6 +66,8 @@ const LODS: ReadonlyArray<OfficeLod> = [0, 1, 2];
 
 /** The advance of the plate's face, its tracking included. */
 const CHAR_PX = OFFICE_SIGN_FONT_PX * (0.6 + OFFICE_SIGN_LETTER_SPACING_EM);
+/** The advance of the face that a storey's name is in. */
+const LABEL_CHAR_PX = OFFICE_LABEL_FONT_PX * 0.6;
 /** As wide as the canvas measures a plate of this text, its padding included. */
 export function plateWidthPx(text: string): number {
   return text.length * CHAR_PX + OFFICE_SIGN_PADDING_X * 2;
@@ -186,6 +196,61 @@ export const lettersAt = readOnce((office, zoom: number): OfficeLetters => {
   };
 });
 
+/** A canvas that notes each text it is given, and where, and paints nothing. */
+function notingCanvas(note: (text: string, x: number) => void) {
+  const blank = {} as CanvasRenderingContext2D;
+  const face = { isBold: false };
+  return new Proxy(blank, {
+    get: (_target, key): unknown => {
+      if (key === "measureText") {
+        return (text: string) => ({
+          width: text.length * (face.isBold ? CHAR_PX : LABEL_CHAR_PX),
+        });
+      }
+      if (key === "fillText") return note;
+      return () => undefined;
+    },
+    set: (_target, key, value): boolean => {
+      if (key === "font") face.isBold = String(value).startsWith("bold");
+      return true;
+    },
+  });
+}
+
+/**
+ * The texts that the canvas really letters, each with the middle of it and how
+ * many times: two signs that want the same pixels do not both get them.
+ */
+export const writtenAt = readOnce((office, zoom: number): Tally => {
+  const written = new Map<string, number>();
+  const ctx = notingCanvas((text, x) => {
+    const key = `${text} at ${x.toFixed(1)}`;
+    written.set(key, (written.get(key) ?? 0) + 1);
+  });
+  const { floors, signs } = lettersAt(office, zoom);
+  const camera = { x: 0, y: 0, zoom };
+  const space = createLabelSpace();
+  const palette = officePalette("dark");
+  drawFloorSigns({
+    ctx,
+    camera,
+    signs: floors,
+    color: palette.text,
+    backing: palette.background,
+    space,
+  });
+  drawSignLabels({
+    ctx,
+    camera,
+    signs,
+    palette,
+    lod: officeLodForZoom(zoom),
+    theme: "dark",
+    space,
+  });
+  return written;
+});
+
 export type Tally = ReadonlyMap<string, number>;
 export type OfficeDrawing = ReadonlyMap<OfficeDrawnKind, Tally>;
 
@@ -263,24 +328,53 @@ function listDrawable(
       return;
     case "vehicle":
       listing.add("vehicle", [lod, drawable.vehicleKind]);
+      return;
   }
+  // A kind of drawable that is not listed above does not compile here.
+  drawable satisfies never;
 }
 
-function listFrame(listing: Listing, lod: OfficeLod, frame: OfficeFrame): void {
+type FramePainting = (
+  frame: OfficeFrame,
+) => ReadonlyArray<OfficeWorldDrawable | OfficeDrawable>;
+
+const NOTHING_PAINTED: FramePainting = () => [];
+
+/** What each part of a frame has to paint. One that is added needs an answer. */
+const FRAME_PAINTINGS: Readonly<Record<keyof OfficeFrame, FramePainting>> = {
+  floor: ({ floor }) => floor,
   // A view draws its props and actors either as two passes or as one stream.
-  const passes = frame.world === null ? [frame.props, frame.actors] : [];
-  for (const drawable of [frame.floor, ...passes, frame.overlay].flat()) {
-    listDrawable(listing, lod, drawable, null);
-  }
-  for (const { drawable, ownerAgentId } of frame.world ?? []) {
-    listDrawable(listing, lod, drawable, ownerAgentId);
+  props: ({ props, world }) => (world === null ? props : []),
+  actors: ({ actors, world }) => (world === null ? actors : []),
+  world: ({ world }) => world ?? [],
+  overlay: ({ overlay }) => overlay,
+  // Listed by whom they are about: `officeDrawing`.
+  hitRegions: NOTHING_PAINTED,
+  awayAgentIds: NOTHING_PAINTED,
+  // Beside an envelope in flight, which is a drawable.
+  envelopeHitRegions: NOTHING_PAINTED,
+  // The size is a measure, and the others are for the camera and the cache.
+  size: NOTHING_PAINTED,
+  focus: NOTHING_PAINTED,
+  staticVersion: NOTHING_PAINTED,
+};
+
+function listFrame(listing: Listing, lod: OfficeLod, frame: OfficeFrame): void {
+  for (const painting of Object.values(FRAME_PAINTINGS)) {
+    for (const painted of painting(frame)) {
+      if ("drawable" in painted) {
+        listDrawable(listing, lod, painted.drawable, painted.ownerAgentId);
+      } else {
+        listDrawable(listing, lod, painted, null);
+      }
+    }
   }
 }
 
 function listLetters(listing: Listing, office: DrawnOffice): void {
   for (const zoom of LETTERED_ZOOMS) {
     const { floors, signs } = lettersAt(office, zoom);
-    for (const { sign, subtext, text } of signs) {
+    for (const { sign, sirenFrame, subtext, text } of signs) {
       listing.add(`sign ${sign.kind}`, [
         zoom,
         sign.hostId,
@@ -288,6 +382,7 @@ function listLetters(listing: Listing, office: DrawnOffice): void {
         subtext,
         sign.ownerAgentId,
       ]);
+      if (sirenFrame !== null) listing.add("beacon of a ward", sirenFrame);
     }
     for (const { text } of floors) {
       listing.add("name of a floor", [zoom, text]);
@@ -296,7 +391,7 @@ function listLetters(listing: Listing, office: DrawnOffice): void {
 }
 
 /** All that is painted in one band, the lettering of the signs apart. */
-const paintedAt = readOnce((office, lod: OfficeLod): OfficeDrawing => {
+export const paintedAt = readOnce((office, lod: OfficeLod): OfficeDrawing => {
   const listing = new Listing();
   listFrame(listing, lod, frameOf(office, lod));
   return listing.kinds;
@@ -379,7 +474,9 @@ export function officeDrawing(office: DrawnOffice): OfficeDrawing {
   return listing.kinds;
 }
 
-function peopledHosts(input: OfficeSceneInput): ReadonlySet<string | null> {
+export function peopledHosts(
+  input: OfficeSceneInput,
+): ReadonlySet<string | null> {
   return new Set(input.agents.map((one) => one.hostId));
 }
 
@@ -391,7 +488,11 @@ const MEASURE_OF_SEAT: Readonly<Record<OfficeSeatKind, OfficeMeasure>> = {
   cubby: "cubbies there are",
 };
 
-/** How many of each seat each computer has, whether or not it is drawn. */
+/**
+ * How many of each seat each computer has, whether or not it is drawn. Mission
+ * control is one hall for all of them: a console is for anybody, and says whose
+ * computer whoever has it is on.
+ */
 export function capacityOf(
   layout: OfficeLayout,
 ): ReadonlyMap<OfficeMeasure, Tally> {
@@ -406,128 +507,4 @@ export function capacityOf(
       listing.kinds.get(measure) ?? new Map<string, number>(),
     ]),
   );
-}
-
-function sum(tally: Tally | undefined): number {
-  return [...(tally?.values() ?? [])].reduce((all, count) => all + count, 0);
-}
-
-/** An office that was travelled to, and what went missing on the way. */
-export interface OfficeTrip {
-  readonly office: DrawnOffice;
-  /** Every area that has stood in the office, by computer and name. */
-  readonly areasStood: ReadonlySet<string>;
-  /** What became less though it may not. */
-  readonly lost: ReadonlyMap<OfficeDrawnKind, ReadonlyArray<string>>;
-  /** Whether there was a first settle, and whether the height came down on it. */
-  readonly firstSettle: "none" | "as high" | "lower";
-}
-
-/** An office at one step, and what was painted then: a scene is not kept. */
-interface Standing {
-  readonly office: DrawnOffice;
-  readonly painted: OfficeDrawing;
-}
-
-function standingAt(office: DrawnOffice): Standing {
-  return { office, painted: paintedAt(office, 2) };
-}
-
-interface Step {
-  readonly before: Standing;
-  readonly after: Standing;
-  readonly isFirstSettle: boolean;
-}
-
-type Loss = readonly [OfficeDrawnKind, string];
-
-/** Rule 5 on one step: the size and the capacity, computer by computer. */
-function shellLosses(step: Step): ReadonlyArray<Loss> {
-  const { after, before, isFirstSettle } = step;
-  const { layout: now, viewId } = after.office;
-  const { input, layout: had } = before.office;
-  const losses: Loss[] = [];
-  if (now.cols < had.cols || (now.rows < had.rows && !isFirstSettle)) {
-    const sizes = `${had.cols}x${had.rows} to ${now.cols}x${now.rows}`;
-    losses.push(["size", sizes]);
-  }
-  // Mission control is one hall, whatever computers its people are on.
-  if (viewId !== "mission-control") {
-    const hosts = new Set(now.floors.map((floor) => floor.hostId));
-    for (const hostId of peopledHosts(input)) {
-      if (!hosts.has(hostId)) losses.push(["computers", `${hostId} is gone`]);
-    }
-  }
-  const there = capacityOf(now);
-  for (const [measure, tally] of capacityOf(had)) {
-    if (officeDrawnRule(viewId, measure) !== "monotone") continue;
-    // The quiet stack is none of the capacities rule 5 names.
-    if (isFirstSettle && measure === "cubbies there are") continue;
-    for (const [host, count] of tally) {
-      const left = there.get(measure)?.get(host) ?? 0;
-      if (left < count) {
-        losses.push([measure, `${count} to ${left} on ${host}`]);
-      }
-    }
-  }
-  return losses;
-}
-
-/** What is painted of the building itself, less than a step before. */
-function paintLosses(step: Step): ReadonlyArray<Loss> {
-  const { after, before, isFirstSettle } = step;
-  if (isFirstSettle) return [];
-  return [...before.painted].flatMap(([kind, tally]): ReadonlyArray<Loss> => {
-    if (officeDrawnRule(after.office.viewId, kind) !== "monotone") return [];
-    const had = sum(tally);
-    const left = sum(after.painted.get(kind));
-    return left < had ? [[kind, `${had} to ${left}`]] : [];
-  });
-}
-
-/**
- * Takes one office through `inputs`, and holds it to rule 5 on each step. Each
- * stop is to be looked at before the next is asked for.
- */
-export function* stopsAlong(
-  viewId: OfficeViewId,
-  inputs: ReadonlyArray<OfficeSceneInput>,
-): Generator<OfficeTrip> {
-  const sync = openOffice(viewId);
-  const lost = new Map<OfficeDrawnKind, string[]>();
-  const areasStood = new Set<string>();
-  let after = standingAt(sync(inputs[0]));
-  let isSettled = inputs[0].feedSettled;
-  let firstSettle: OfficeTrip["firstSettle"] = "none";
-  yield { office: after.office, lost, areasStood, firstSettle };
-  for (const [index, input] of inputs.slice(1).entries()) {
-    const before = after;
-    for (const { areaSigns, hostId } of before.office.layout.floors) {
-      for (const { name } of areaSigns) areasStood.add(`${hostId} ${name}`);
-    }
-    after = standingAt(sync(input));
-    const isFirstSettle = input.feedSettled && !isSettled;
-    isSettled ||= input.feedSettled;
-    if (isFirstSettle) {
-      const isLower = after.office.layout.rows < before.office.layout.rows;
-      firstSettle = isLower ? "lower" : "as high";
-    }
-    const step: Step = { before, after, isFirstSettle };
-    const when = `step ${index + 1}${isFirstSettle ? " (first settle)" : ""}`;
-    for (const [kind, text] of [...shellLosses(step), ...paintLosses(step)]) {
-      lost.set(kind, [...(lost.get(kind) ?? []), `${when}: ${text}`]);
-    }
-    yield { office: after.office, lost, areasStood, firstSettle };
-  }
-}
-
-/** The office at the end of a trip. */
-export function travel(
-  viewId: OfficeViewId,
-  inputs: ReadonlyArray<OfficeSceneInput>,
-): OfficeTrip {
-  let end: OfficeTrip | null = null;
-  for (const trip of stopsAlong(viewId, inputs)) end = trip;
-  if (end === null) throw new Error("expected a trip with a stop");
-  return end;
 }

@@ -2014,8 +2014,8 @@ function hostPalette(index: number): {
 function hostBandsOf(packing: Packing): ReadonlyArray<MissionControlHostBand> {
   const byHost = new Map<string, OfficeTilePos[]>();
   for (let i = 0; i < packing.slots.length; i += 1) {
-    const hostId = packing.fills[i].hostId;
-    if (hostId === null) continue;
+    const { agentId, hostId } = packing.fills[i];
+    if (agentId === null || hostId === null) continue;
     const tiles = byHost.get(hostId) ?? [];
     tiles.push(packing.slots[i].deskTile);
     byHost.set(hostId, tiles);

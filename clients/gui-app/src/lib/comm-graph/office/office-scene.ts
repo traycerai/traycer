@@ -1950,11 +1950,7 @@ export class OfficeScene {
     // scrub back off a reserve ends at the cubby rather than on a seat the
     // agent no longer holds.
     this.rehomeCharacters([...unclaimed, ...reclaimed]);
-    this.updateClaims(input.agents);
-    this.seats.noteWhoIsThere(input.visibleAgentIds);
-    // Again, because a desk that somebody has woken at or left counts among them.
-    this.countSpareDesks(this.factsAbout(input.agents));
-    this.isSeatFreed = false;
+    this.settleSeats();
     // An errand ends on the sync that ends it, not on the tick after: playback
     // starting or an agent picking work back up are both seen here first.
     for (const character of this.characters.values()) {
@@ -2028,7 +2024,9 @@ export class OfficeScene {
     for (const character of this.characters.values()) {
       this.advanceCharacter(character, dtMs);
     }
-    if (this.isSeatFreed) this.settleFreedSeats();
+    // Whoever waited for a seat that has come free takes it now: no other sync
+    // need ever come to say so.
+    if (this.isSeatFreed) this.settleSeats();
     this.updateErrandStarts();
     this.advanceEnvelopes(dtMs);
     this.advanceVehicles(dtMs);
@@ -2771,12 +2769,14 @@ export class OfficeScene {
   }
 
   /**
-   * Whoever waited for a seat that has come free takes it now, and a desk is one
-   * more to spare. No other sync need ever come to say so.
+   * The one way a seat is given, on a sync as on a tick: whoever needs one takes
+   * it, everybody's place is noted as they now have it, and the desks to spare
+   * are counted, one that somebody has woken at or left among them.
    */
-  private settleFreedSeats(): void {
+  private settleSeats(): void {
     const agents = [...this.agentById.values()];
     this.updateClaims(agents);
+    this.seats.noteWhoIsThere(this.visibleAgentIds);
     this.countSpareDesks(this.factsAbout(agents));
     this.isSeatFreed = false;
   }
