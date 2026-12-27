@@ -1675,6 +1675,50 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     };
   }
 
+  it("keeps the draft quote and selection between distant edits on replacement", async () => {
+    // A coarse diff can treat everything between edits over 2,500 positions apart as deleted.
+    const padding = "Unchanged text. ".repeat(80);
+    const middle = `${padding}quoted words and selected words. ${padding}`;
+    const before = `Old start. ${middle}Old end.`;
+    const after = `Updated start. ${middle}Updated end.`;
+    const { editor, handoff, view } = await prepareBoundDraft(before);
+    const from = before.indexOf("selected words") + 1;
+    act(() => {
+      editor.commands.setTextSelection({
+        from,
+        to: from + "selected words".length,
+      });
+    });
+
+    const doc = new Y.Doc();
+    const awareness = new Awareness(doc);
+    try {
+      const fragment = doc.getXmlFragment(artifactBodyFragmentName(NODE_A.id));
+      insertParagraphAtStart(fragment, after);
+      const prepared = handoff.current?.prepareInstall({
+        doc,
+        fragment,
+        awareness,
+      });
+      if (!prepared) throw new Error("Successor refused");
+      act(() => prepared.install());
+
+      const draft = useCommentThreadsStore.getState().draftByEpicId[EPIC_ID];
+      const { selection, doc: body } = editor.state;
+      expect({
+        quote:
+          draft?.bodyDoc === doc
+            ? body.textBetween(draft.from, draft.to)
+            : null,
+        selection: body.textBetween(selection.from, selection.to),
+      }).toEqual({ quote: "quoted words", selection: "selected words" });
+    } finally {
+      view.unmount();
+      awareness.destroy();
+      doc.destroy();
+    }
+  });
+
   it("retains the composer when the successor updates before prop adoption", async () => {
     const args = await prepareBoundDraft("quoted words");
     const seed = makeBodySeed("synthetic-before-props", "quoted words");
