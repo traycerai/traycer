@@ -423,6 +423,11 @@
     max-width: none;
     margin-inline-start: 0;
   }
+  /* Over an import that runs or is done there is no bar around it. */
+  .onboarding-import-stage > .onboarding-import-host {
+    align-self: flex-start;
+    margin-inline: 1rem;
+  }
 
   /* Selection: one 36pt line, its own gutters, and the hairline the list
      starts under. */
@@ -544,6 +549,7 @@
   /* Scan, run, result, error and empty: full width inside the act's gutters,
      still centred in the region (`margin-block: auto` is what centres it). */
   .onboarding-import-card {
+    width: auto;
     max-width: none;
     margin-block: auto;
     margin-inline: 1rem;
