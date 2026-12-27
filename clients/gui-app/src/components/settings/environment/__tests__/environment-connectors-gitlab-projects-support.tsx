@@ -1,3 +1,8 @@
+import {
+  answerPlaces,
+  isPlacesRequest,
+  NO_PLACES,
+} from "@/components/task-bots/bot-channels/__tests__/bot-places-fixtures";
 import { json, requestsTo } from "./environment-connectors-github-test-support";
 import {
   fireEvent,
@@ -181,6 +186,7 @@ export const GITLAB_CONNECTED = {
 
 /** The bot settings' calls of a page over GitLab. */
 export class GitlabBotsClient implements BotConnectorSettingsClient {
+  readonly listening = { ...NO_PLACES };
   private readonly signInValue: BotConnectorSignIn = {
     identity: TEAM_TEST_VIEWER,
     session: 1,
@@ -233,6 +239,8 @@ export class GitlabBotsClient implements BotConnectorSettingsClient {
     request: BotConnectorSettingsRequest,
   ): Promise<BotConnectorSettingsResult> {
     this.sent.push(request);
+    if (isPlacesRequest(request))
+      return Promise.resolve(answerPlaces(this.listening, request));
     if (request.op === "bots.list") return this.list();
     if (request.op === "gitlab.add") return this.add();
     if (request.op === "gitlab.get")
