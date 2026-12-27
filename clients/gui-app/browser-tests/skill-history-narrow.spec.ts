@@ -13,8 +13,6 @@ import { underItsHeading } from "./support/table-headings.ts";
 // what its other switches do.
 
 const HEADS = ["Skill", "What happened", "Who", "When"] as const;
-const LONG_BOT_NAME =
-  "Quarterly release notes and compliance documentation coordinator";
 const NARROW_WIDTHS = [276, 360] as const;
 
 async function openHistory(page: Page, query: string): Promise<Locator> {

@@ -30,7 +30,6 @@ import {
   historyVersion,
   minutesAgo,
   mountSkillsPage,
-  noticeIsShown,
   signInAsPerson,
   tooltipOf,
   unmountSkillsPage,

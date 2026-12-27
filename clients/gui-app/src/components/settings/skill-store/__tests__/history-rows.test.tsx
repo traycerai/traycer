@@ -353,110 +353,117 @@ describe("History's rows", () => {
       number: 41,
       url: "https://github.com/acme/playbook/pull/41",
     });
-    const settings: readonly (readonly [LogLine, string])[] = (
+    const changedSettings: readonly (readonly [
+      Extract<LogLine, { readonly about: "setting" }>["change"],
+      string,
+    ])[] = [
       [
-        [
-          { setting: "agents_change_skills", on: true },
-          "Agents can add and edit skills",
-        ],
-        [
-          { setting: "agents_change_skills", on: false },
-          "Agents can't add or edit skills",
-        ],
-        [
-          { setting: "new_skills", start: { as: "self_evolving" } },
-          "New skills from agents start as Self-evolving",
-        ],
-        [
-          { setting: "new_skills", start: { as: "supervised" } },
-          "New skills from agents start as Supervised",
-        ],
-        [
-          {
-            setting: "new_skills",
-            start: {
-              as: "pull_request",
-              repository: "acme/playbook",
-              folder: null,
-            },
-          },
-          "New skills from agents start as Pull request in acme/playbook",
-        ],
-        [
-          {
-            setting: "new_skills",
-            start: {
-              as: "pull_request",
-              repository: "acme/playbook",
-              folder: "team/skills",
-            },
-          },
-          "Folder for new skills in acme/playbook: team/skills",
-        ],
-        [
-          { setting: "later_traycer_skills", on: true },
-          "New skills from Traycer are used right away",
-        ],
-        [
-          { setting: "later_traycer_skills", on: false },
-          "New skills from Traycer stay off until you turn them on",
-        ],
-        [
-          {
-            setting: "later_repository_skills",
+        { setting: "agents_change_skills", on: true },
+        "Agents can add and edit skills",
+      ],
+      [
+        { setting: "agents_change_skills", on: false },
+        "Agents can't add or edit skills",
+      ],
+      [
+        { setting: "new_skills", start: { as: "self_evolving" } },
+        "New skills from agents start as Self-evolving",
+      ],
+      [
+        { setting: "new_skills", start: { as: "supervised" } },
+        "New skills from agents start as Supervised",
+      ],
+      [
+        {
+          setting: "new_skills",
+          start: {
+            as: "pull_request",
             repository: "acme/playbook",
-            to: { set: "on", on: true },
+            folder: null,
           },
-          "New skills from acme/playbook are used right away",
-        ],
-        [
-          {
-            setting: "later_repository_skills",
+        },
+        "New skills from agents start as Pull request in acme/playbook",
+      ],
+      [
+        {
+          setting: "new_skills",
+          start: {
+            as: "pull_request",
             repository: "acme/playbook",
-            to: { set: "on", on: false },
+            folder: "team/skills",
           },
-          "New skills from acme/playbook stay off until you turn them on",
-        ],
-        [
-          {
-            setting: "later_repository_skills",
-            repository: "acme/playbook",
-            to: { set: "agents_propose", agentsPropose: false },
+        },
+        "Folder for new skills in acme/playbook: team/skills",
+      ],
+      [
+        { setting: "later_traycer_skills", on: true },
+        "New skills from Traycer are used right away",
+      ],
+      [
+        { setting: "later_traycer_skills", on: false },
+        "New skills from Traycer stay off until you turn them on",
+      ],
+      [
+        {
+          setting: "later_repository_skills",
+          repository: "acme/playbook",
+          to: { set: "on", on: true },
+        },
+        "New skills from acme/playbook are used right away",
+      ],
+      [
+        {
+          setting: "later_repository_skills",
+          repository: "acme/playbook",
+          to: { set: "on", on: false },
+        },
+        "New skills from acme/playbook stay off until you turn them on",
+      ],
+      [
+        {
+          setting: "later_repository_skills",
+          repository: "acme/playbook",
+          to: { set: "agents_propose", agentsPropose: false },
+        },
+        "New skills from acme/playbook start as Auto-update",
+      ],
+      [
+        {
+          setting: "later_repository_skills",
+          repository: "acme/playbook",
+          to: { set: "agents_propose", agentsPropose: true },
+        },
+        "New skills from acme/playbook start as Auto-update, agents open PRs",
+      ],
+      [
+        {
+          setting: "later_repository_skills",
+          repository: "acme/playbook",
+          to: {
+            set: "applies_to",
+            places: [
+              { kind: "factory", taskId: "t1", name: "Support desk" },
+              { kind: "bot", chatId: "c1", name: "Pixel" },
+            ],
           },
-          "New skills from acme/playbook start as Auto-update",
-        ],
-        [
-          {
-            setting: "later_repository_skills",
-            repository: "acme/playbook",
-            to: { set: "agents_propose", agentsPropose: true },
-          },
-          "New skills from acme/playbook start as Auto-update, agents open PRs",
-        ],
-        [
-          {
-            setting: "later_repository_skills",
-            repository: "acme/playbook",
-            to: {
-              set: "applies_to",
-              places: [
-                { kind: "factory", taskId: "t1", name: "Support desk" },
-                { kind: "bot", chatId: "c1", name: "Pixel" },
-              ],
-            },
-          },
-          "New skills from acme/playbook reach Support desk, Pixel",
-        ],
-        [
-          {
-            setting: "later_repository_skills",
-            repository: "acme/playbook",
-            to: { set: "applies_to", places: [{ kind: "environment" }] },
-          },
-          "New skills from acme/playbook reach All of Acme",
-        ],
-      ] as const
-    ).map(([change, words]) => [{ about: "setting", change }, words]);
+        },
+        "New skills from acme/playbook reach Support desk, Pixel",
+      ],
+      [
+        {
+          setting: "later_repository_skills",
+          repository: "acme/playbook",
+          to: { set: "applies_to", places: [{ kind: "environment" }] },
+        },
+        "New skills from acme/playbook reach All of Acme",
+      ],
+    ];
+    const settings = changedSettings.map(
+      ([change, words]): readonly [LogLine, string] => [
+        { about: "setting", change },
+        words,
+      ],
+    );
     const lines: readonly (readonly [LogLine, string, string])[] = [
       ...changes.map(
         ([name, happened, words]) =>
