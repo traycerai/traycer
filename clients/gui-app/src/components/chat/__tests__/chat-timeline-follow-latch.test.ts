@@ -1942,7 +1942,7 @@ describe("useChatTimelineFollowLatch", () => {
   // A lifted finger's momentum travels across an unobserved viewport
   // clamp and still arrives, because the clamp's own delta is carried into
   // `liftScrollTop` exactly as it is into every other reference
-  // (`noteViewportGrowthClamp`). Deleting that one carry leaves the lift
+  // (`noteViewportResizeClamp`). Deleting that one carry leaves the lift
   // point stale: the clamp's own relocation of the view then reads as
   // partial progress toward the end, and the real travel afterwards falls
   // short of what the stale, unabsorbed lift point demands.
@@ -6483,9 +6483,40 @@ describe("useChatTimelineFollowLatch", () => {
     expect(listRef.scrollToEnd).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    { scrollTop: 1228, follows: true },
+    { scrollTop: 1200, follows: false },
+  ])(
+    "after content shrinks before its viewport, follows at $scrollTop only for the browser clamp",
+    ({ scrollTop, follows }) => {
+      const node = shim.makeNode({
+        scrollTop: 1232,
+        scrollHeight: 2130,
+        clientHeight: 898,
+      });
+      const listRef = makeFakeListRef(node);
+      const onFollowIntentChange = vi.fn();
+      const { result } = renderHook(() =>
+        useChatTimelineFollowLatch(listRef, true, true, {
+          ...DEFAULT_FOLLOW_LATCH_OPTIONS,
+          onFollowIntentChange,
+        }),
+      );
+      fireNativeScroll(node);
+
+      // A responsive header loses 4px while the old viewport is still in effect.
+      shim.setGeometry(node, { scrollHeight: 2126, scrollTop: 1228 });
+      shim.setGeometry(node, { clientHeight: 764, scrollTop });
+      result.current.followEndIfPermitted();
+
+      expect(listRef.scrollToEnd).toHaveBeenCalledTimes(follows ? 1 : 0);
+      if (!follows) expect(onFollowIntentChange).toHaveBeenCalledWith(false);
+    },
+  );
+
   // N1 - a reader who really scrolled through the same unobserved window must
   // still be departed: absorption is refused whenever the observed offset
-  // does not land exactly on the clamp `viewportGrowthClamp` predicts, so a
+  // does not land exactly on the clamp `viewportResizeClamp` predicts, so a
   // real scroll alongside the growth is never swallowed.
   it("departs an armless reader whose own scroll landed off the clamp's predicted offset, observed by a native scroll report", () => {
     const node = shim.makeNode({
@@ -6845,7 +6876,7 @@ describe("useChatTimelineFollowLatch", () => {
     expect(onFollowIntentChange).not.toHaveBeenCalledWith(false);
   });
 
-  // N4 - an iOS bounce settle is not this path's clamp: `viewportGrowthClamp`
+  // N4 - an iOS bounce settle is not this path's clamp: `viewportResizeClamp`
   // must refuse to treat a mid-bounce overscrolled reference as evidence of
   // a viewport that grew. `clientHeight` never changes here - nothing about
   // the viewport does - so the growth guard is the only thing standing
@@ -6950,7 +6981,7 @@ describe("useChatTimelineFollowLatch", () => {
 
   // The maintenance read defers to the finger (`armBlocksAutomaticCorrection`)
   // and never calls `touchStep` itself, but it still runs
-  // `noteViewportGrowthClamp` first - so the absorption (or its refusal)
+  // `noteViewportResizeClamp` first - so the absorption (or its refusal)
   // happens here, before the touch arm is ever read; the departure (or its
   // absence) only surfaces at the lift, through `clearTouch`'s own catch-up.
   it("departs a resting finger through an iOS bounce settling with no viewport change, observed by a maintenance read", () => {
