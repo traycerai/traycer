@@ -39,6 +39,8 @@ export const BOT = {
   botChatId: "bot-chat",
 };
 export const WORKER_ID = "worker-chat";
+/** A thread of the bot, as the thread's own tile keys it. */
+export const THREAD = { ...BOT, botChatId: "thread-chat" };
 export const HOUR_MS = 3_600_000;
 
 type Told = (request: ChatTriggerProposalRequest) => Promise<unknown>;
@@ -85,7 +87,14 @@ vi.mock("@/hooks/use-epic-store", async (importOriginal) => ({
       chats: {
         byId: {
           [WORKER_ID]: chatProjection(WORKER_ID, { title: "Alert watcher" }),
-          [BOT.botChatId]: chatProjection(BOT.botChatId, { title: "The bot" }),
+          [BOT.botChatId]: chatProjection(BOT.botChatId, {
+            title: "The bot",
+            userId: BOT.botOwnerKey,
+          }),
+          [THREAD.botChatId]: chatProjection(THREAD.botChatId, {
+            title: "The thread",
+            threadOf: BOT.botChatId,
+          }),
         },
       },
     }),
@@ -153,6 +162,8 @@ interface Scene {
   /** Whether they may change the bot's connectors; "unread" never answers. */
   readonly right: "may" | "may_not" | "unread" | "failed";
   readonly session: boolean;
+  /** The chat the card is in. */
+  readonly chat: typeof BOT;
   /** Drawn as the chat's published copy does. */
   readonly copy: boolean;
   readonly startedAt: number;
@@ -167,6 +178,7 @@ const SCENE: Scene = {
   canEdit: true,
   right: "may",
   session: true,
+  chat: BOT,
   copy: false,
   startedAt: 0,
   turnId: null,
@@ -210,7 +222,7 @@ export function mount(changes: Partial<Scene>) {
     },
   };
   const session: TriggerProposalSession = {
-    bot: BOT,
+    bot: scene.chat,
     hostId: "host-1",
     canEdit: scene.canEdit,
     publishedCopy: scene.copy,

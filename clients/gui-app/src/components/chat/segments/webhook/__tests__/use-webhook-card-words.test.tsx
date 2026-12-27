@@ -2,6 +2,14 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { describe, expect, it } from "vitest";
+// First: it replaces the task's store before anything below reads it.
+import {
+  BOT,
+  queryClient,
+  server,
+  stamp,
+  THREAD,
+} from "./webhook-card-live-test-support";
 import {
   secondWebhookBindingId,
   type ConnectorWebhook,
@@ -19,15 +27,12 @@ import {
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import { useBotWebhooksQuery } from "@/hooks/bot-connectors/use-bot-webhooks";
 import { useWebhookCardWords } from "../use-webhook-card-words";
-import {
-  BOT,
-  queryClient,
-  server,
-  stamp,
-} from "./webhook-card-live-test-support";
 
 /** What find reads of a card, with the bot's list read as its cards read it. */
-async function foundIn(webhooks: ReadonlyArray<ConnectorWebhook>) {
+async function foundIn(
+  webhooks: ReadonlyArray<ConnectorWebhook>,
+  chat: typeof BOT,
+) {
   server.webhooks = webhooks;
   const client: BotConnectorSettingsClient = {
     signIn: () => ({ identity: "user-1", session: 1, credential: 1 }),
@@ -40,7 +45,7 @@ async function foundIn(webhooks: ReadonlyArray<ConnectorWebhook>) {
       <BotConnectorSettingsClientContext value={client}>
         <TriggerProposalContext
           value={{
-            bot: BOT,
+            bot: chat,
             hostId: "host-1",
             canEdit: true,
             publishedCopy: false,
@@ -76,25 +81,34 @@ async function foundIn(webhooks: ReadonlyArray<ConnectorWebhook>) {
 
 describe("find in a webhook's card", () => {
   it("reads the name the bot's list has now", async () => {
-    const found = await foundIn([{ ...ALERTS, name: "Renamed" }]);
+    const found = await foundIn([{ ...ALERTS, name: "Renamed" }], BOT);
+
+    expect(found).toBe(`Renamed\n${ALERTS.instruction}`);
+  });
+
+  it("reads the bot's list in a thread of it", async () => {
+    const found = await foundIn([{ ...ALERTS, name: "Renamed" }], THREAD);
 
     expect(found).toBe(`Renamed\n${ALERTS.instruction}`);
   });
 
   it("reads the name of a webhook added under the card's second id", async () => {
-    const found = await foundIn([
-      {
-        ...ALERTS,
-        bindingId: secondWebhookBindingId(ALERTS_ID),
-        name: "Renamed",
-      },
-    ]);
+    const found = await foundIn(
+      [
+        {
+          ...ALERTS,
+          bindingId: secondWebhookBindingId(ALERTS_ID),
+          name: "Renamed",
+        },
+      ],
+      BOT,
+    );
 
     expect(found).toBe(`Renamed\n${ALERTS.instruction}`);
   });
 
   it("reads the card's own words where the list does not hold it", async () => {
-    const found = await foundIn([]);
+    const found = await foundIn([], BOT);
 
     expect(found).toBe(`${ALERTS.name}\n${ALERTS.instruction}`);
   });

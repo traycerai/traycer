@@ -7,6 +7,7 @@ import {
 import { TriggerProposalContext } from "@/components/chat/segments/trigger-proposal-context";
 import { useBotConnectorViewer } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { botConnectorQueryKeys } from "@/lib/query-keys";
+import { useWebhookCardBot } from "./use-webhook-card-bot";
 
 /** What a webhook's card says it is called and does. */
 export interface WebhookCardWords {
@@ -27,7 +28,7 @@ export function useWebhookCardWords(): ReadWebhookCardWords {
   const session = use(TriggerProposalContext);
   const viewer = useBotConnectorViewer();
   const queries = use(QueryClientContext);
-  const bot = session === null ? null : session.bot;
+  const bot = useWebhookCardBot(session === null ? null : session.bot);
   return (bindingId) => {
     if (bot === null) return null;
     const webhooks = queries?.getQueryData<ReadonlyArray<ConnectorWebhook>>(

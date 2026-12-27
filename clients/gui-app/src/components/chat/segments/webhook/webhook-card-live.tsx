@@ -52,6 +52,7 @@ import {
   useWebhookCardAnswer,
   type WebhookCardAnswer,
 } from "./use-webhook-card-answer";
+import { useWebhookCardBot } from "./use-webhook-card-bot";
 import { useWebhookCardRunning } from "./use-webhook-card-chat";
 import { useWebhookSettledAgain } from "./use-webhook-settled-again";
 import {
@@ -81,8 +82,13 @@ interface CardProps {
  */
 export function WebhookCardLive(props: CardProps): ReactNode {
   const session = use(TriggerProposalContext);
+  const bot = useWebhookCardBot(session === null ? null : session.bot);
   const running = useWebhookCardRunning();
-  if (session === null || props.stamp.forkedWithoutAnswer === true) {
+  if (
+    session === null ||
+    bot === null ||
+    props.stamp.forkedWithoutAnswer === true
+  ) {
     return (
       <PlainCard
         blockId={props.blockId}
@@ -102,6 +108,7 @@ export function WebhookCardLive(props: CardProps): ReactNode {
     <BotWebhookCard
       key={session.hostId}
       {...props}
+      bot={bot}
       session={session}
       running={running}
     />
@@ -110,16 +117,19 @@ export function WebhookCardLive(props: CardProps): ReactNode {
 
 function BotWebhookCard(
   props: CardProps & {
+    readonly bot: ConnectorBotKey;
     readonly session: TriggerProposalSession;
     readonly running: boolean;
   },
 ): ReactNode {
-  const { blockId, session } = props;
-  const { bot, hostId, publishedCopy } = session;
+  const { blockId, bot, session } = props;
+  const { hostId, publishedCopy } = session;
+  const { botChatId: chatId } = session.bot;
   const canEditProposals = useCanEditProposals();
   const canEdit = publishedCopy ? session.canEdit : canEditProposals;
   const answer = useWebhookCardAnswer({
     bot,
+    chatId,
     hostId,
     publishedCopy,
     blockId,
@@ -150,7 +160,13 @@ function BotWebhookCard(
   });
   const { section, pressed } = useKeptFocus(view.body.kind);
   const computer = useComputerName(hostId);
-  const receiver = useReceiverLink(session, view.receiverChatId);
+  const receiver = useReceiverLink(
+    bot.taskId,
+    chatId,
+    view.body.kind === "removed"
+      ? chatId
+      : (view.receiverChatId ?? bot.botChatId),
+  );
   const shared = { blockId, view, section, receiver };
   if (view.body.kind === "live") {
     const { webhook } = view.body;
@@ -159,7 +175,8 @@ function BotWebhookCard(
       <EditedCard
         {...shared}
         webhook={webhook}
-        session={session}
+        bot={bot}
+        publishedCopy={publishedCopy}
         computer={computer}
         toCopy={stamp.kind !== "shown"}
       />
@@ -379,14 +396,14 @@ function Answers(props: {
 function EditedCard(
   props: SharedCardProps & {
     readonly webhook: ConnectorWebhook;
-    readonly session: TriggerProposalSession;
+    readonly bot: ConnectorBotKey;
+    readonly publishedCopy: boolean;
     readonly computer: string | null;
     /** Whether its address and key are new, to be copied from here. */
     readonly toCopy: boolean;
   },
 ): ReactNode {
-  const { view, webhook, section, computer } = props;
-  const { bot, publishedCopy } = props.session;
+  const { view, webhook, section, computer, bot, publishedCopy } = props;
   const { bindingId } = webhook;
   const actions = useWebhookActions(bot, webhook, true);
   useValuesToCopy(webhook, props.toCopy);
@@ -599,25 +616,26 @@ function useComputerName(hostId: string): string | null {
   return host === null ? null : computerNameFromLabel(host.label, hostId);
 }
 
-/** The worker or thread that gets the requests; nothing for the bot itself. */
+/** The chat that gets the requests; nothing for the one the card is in. */
 function useReceiverLink(
-  { bot }: TriggerProposalSession,
-  chatId: string | null,
+  taskId: string,
+  cardChatId: string,
+  chatId: string,
 ): ReactNode {
   const name = useMaybeEpicStore(
     (state) =>
-      chatId === null || chatId === bot.botChatId
+      chatId === cardChatId
         ? null
         : (chatRow(state.chats.byId, chatId)?.title ?? null),
     null,
   );
-  if (chatId === null || name === null) return null;
+  if (name === null) return null;
   return (
     <button
       type="button"
       // Its line is thinner than a finger, and nothing beside it is pressed.
       className="relative min-w-0 rounded-sm outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-3.5"
-      onClick={() => openTaskChat(bot.taskId, chatId, null)}
+      onClick={() => openTaskChat(taskId, chatId, null)}
     >
       <span className="block truncate underline underline-offset-3">
         {name}

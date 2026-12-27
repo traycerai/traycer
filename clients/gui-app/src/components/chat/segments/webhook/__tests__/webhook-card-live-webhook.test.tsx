@@ -14,6 +14,7 @@ import {
   ADDED,
   BOT,
   HOUR_MS,
+  THREAD,
   WORKER_ID,
   button,
   calls,
@@ -570,6 +571,24 @@ describe("WebhookCardLive, without the list", () => {
     await user.click(await findButton("Alert watcher"));
 
     expect(state.openedChats).toEqual([WORKER_ID]);
+  });
+
+  it("names the bot that gets the requests on a card in its thread", async () => {
+    const user = userEvent.setup();
+    mount({ chat: THREAD });
+
+    await user.click(await findButton("The bot"));
+
+    expect(state.openedChats).toEqual([BOT.botChatId]);
+  });
+
+  it("names no receiver on a card in the thread that gets the requests", () => {
+    mount({
+      chat: THREAD,
+      stamp: stamp({ receiverChatId: THREAD.botChatId }),
+    });
+
+    expect(screen.queryByText("goes to")).toBeNull();
   });
 
   it("names no receiver when the requests go to the bot", () => {
