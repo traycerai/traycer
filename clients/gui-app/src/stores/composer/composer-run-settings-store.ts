@@ -134,20 +134,25 @@ export const useComposerRunSettingsStore = create<ComposerRunSettingsStore>()(
       legacyEpicRunSettingsByEpicId: {},
       landingRunSettingsByDraftId: {},
       releaseLandingDraftProfile: (draftKey) => {
-        const pick = selectLandingDraftRunSelection(get(), draftKey);
-        if (!pick?.followsDefault || pick.settings.profileId === null) return;
+        // Even an unchanged projection must send the key: main may still be
+        // reading a named profile that this window hasn't seen.
         withPreferenceOperation(
           { kind: "run-release-draft-profile", draftKey },
           () =>
-            set((state) => ({
-              landingRunSettingsByDraftId: {
-                ...state.landingRunSettingsByDraftId,
-                [draftKey]: {
-                  ...pick,
-                  settings: { ...pick.settings, profileId: null },
+            set((state) => {
+              const pick = selectLandingDraftRunSelection(state, draftKey);
+              if (!pick?.followsDefault || pick.settings.profileId === null)
+                return state;
+              return {
+                landingRunSettingsByDraftId: {
+                  ...state.landingRunSettingsByDraftId,
+                  [draftKey]: {
+                    ...pick,
+                    settings: { ...pick.settings, profileId: null },
+                  },
                 },
-              },
-            })),
+              };
+            }),
         );
       },
       setLandingDraftRunSelection: (

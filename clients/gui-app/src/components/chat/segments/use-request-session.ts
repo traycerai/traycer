@@ -303,15 +303,19 @@ export interface FieldDraft {
 
 /** A request's choices in this window, by field id, and whether they went out. */
 interface RequestDraft {
+  readonly page: number;
+  readonly highlight: string | null;
   readonly fields: Readonly<Record<string, FieldDraft>>;
-  readonly sent: boolean;
+  readonly sent: "send" | "skip" | null;
   /** A permission's reason for a Deny, and whether its field is open. */
   readonly denial: { readonly open: boolean; readonly note: string };
 }
 
 const UNTOUCHED: RequestDraft = {
+  page: 0,
+  highlight: null,
   fields: {},
-  sent: false,
+  sent: null,
   denial: { open: false, note: "" },
 };
 
@@ -324,6 +328,11 @@ const UNTOUCHED: RequestDraft = {
 const useRequestDraftStore = create<{
   readonly drafts: Readonly<Record<string, RequestDraft>>;
 }>()(() => ({ drafts: {} }));
+
+export function readRequestDraft(requestId: string): RequestDraft | null {
+  const { drafts } = useRequestDraftStore.getState();
+  return Object.hasOwn(drafts, requestId) ? drafts[requestId] : null;
+}
 
 function dropRequestDraft(requestId: string): void {
   useRequestDraftStore.setState((state) => {
@@ -508,6 +517,8 @@ export interface RequestSession<K extends ChatRequest["kind"]> {
   readonly running: boolean;
   readonly supported: boolean;
   readonly requestAnswer: ChatSessionState["requestAnswer"];
+  /** Delayed answers must re-check a request even when its row no longer exists. */
+  readonly canStillAnswer: () => boolean;
   readonly decideRequest: ChatSessionState["decideRequest"];
   /**
    * Sends a permission decision only while the request is still open in the
@@ -543,10 +554,10 @@ function useRequestDraftUpkeep(input: {
 }): void {
   const { store, requestId, draft, busy, live } = input;
   const refused =
-    draft !== null && draft.sent && !busy && live?.settlement === null;
+    draft !== null && draft.sent !== null && !busy && live?.settlement === null;
   useEffect(() => {
     if (refused) {
-      updateRequestDraft(requestId, (current) => ({ ...current, sent: false }));
+      updateRequestDraft(requestId, (current) => ({ ...current, sent: null }));
     }
   }, [refused, requestId]);
   useEffect(
@@ -644,6 +655,22 @@ export function useRequestSession<K extends ChatRequest["kind"]>(
     running,
     supported,
     requestAnswer,
+    canStillAnswer: () => {
+      const state = store.getState();
+      const current = state.pendingRequests.find(
+        (item) => item.id === requestId,
+      );
+      return (
+        live !== null &&
+        current?.kind === "input" &&
+        current.blockId === live.blockId &&
+        current.settlement === null &&
+        !state.settledRequests.has(requestId) &&
+        state.requestsProtocolSupported &&
+        existingRequestActionId(state, requestId) === null &&
+        (state.access?.role === "owner" || current.responders === "members")
+      );
+    },
     decideRequest,
     confirmDecision: (targetRequestId, decision) =>
       confirmDecisionInStore(store, targetRequestId, decision),

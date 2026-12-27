@@ -389,7 +389,20 @@ Reflect.set(window, "__needYou", {
   },
   ask: (): string => {
     questions += 1;
-    const { request, exchange } = askedQuestions(questions)[questions - 1];
+    const { request: single, exchange } =
+      askedQuestions(questions)[questions - 1];
+    // A click on a single choice sends it. Here the choices are ticked and
+    // sent with the button, so an answer can stand picked and not yet sent.
+    const request = {
+      ...single,
+      payload: {
+        ...single.payload,
+        fields: single.payload.fields.map((field) => ({
+          ...field,
+          type: "multiChoice" as const,
+        })),
+      },
+    };
     replies.push({ at: Date.now(), text: exchange.bot, asked: request });
     requestsByChat.set(BOT_ID, [
       ...(requestsByChat.get(BOT_ID) ?? []),
