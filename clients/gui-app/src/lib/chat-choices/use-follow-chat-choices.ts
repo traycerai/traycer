@@ -39,8 +39,9 @@ export function useFollowChatChoices(often: boolean): void {
     [binding, hostId, queryClient],
   );
   useEffect(() => {
-    if (client === null || hostId === null || personId === "" || !keepsChoices)
-      return;
+    // Without a connection to watch nothing would tell it of the next one.
+    if (client === null || hostId === null || binding === null) return;
+    if (personId === "" || !keepsChoices) return;
     return followChatChoices({ epicId, hostId, client }, often);
-  }, [client, epicId, hostId, keepsChoices, often, personId, session]);
+  }, [binding, client, epicId, hostId, keepsChoices, often, personId, session]);
 }
