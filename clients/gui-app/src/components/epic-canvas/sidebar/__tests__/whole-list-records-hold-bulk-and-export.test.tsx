@@ -4,7 +4,7 @@ import {
   serveWholeListTask,
   ARTIFACT_ID,
   queuedWrites,
-  expectQueued,
+  expectOneQueuedDelete,
   openRowMenu,
   exporting,
   openHandle,
@@ -12,7 +12,13 @@ import {
   type ServedTask,
   storeReaches,
 } from "./whole-list-records-hold-test-support";
-import { act, fireEvent, screen, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
@@ -38,7 +44,7 @@ describe.each([
 ])(
   "a whole-list task's sidebar while its $stream stream reopens",
   ({ hold }) => {
-    it("keeps the bulk selection and its open confirmation, and queues the delete", async () => {
+    it("keeps the bulk selection and confirms after membership recovers", async () => {
       const task = await serveWholeListTask();
       fireEvent.pointerDown(
         await screen.findByRole("button", { name: "More artifact actions" }),
@@ -55,7 +61,7 @@ describe.each([
       );
       const dialog = await screen.findByRole("dialog");
 
-      await hold(task);
+      const recover = await hold(task);
 
       expect(screen.getByRole("dialog")).toBe(dialog);
       expect(screen.getByTestId("epic-sidebar-artifact-selection-count")).toBe(
@@ -65,12 +71,15 @@ describe.each([
       const confirm = within(dialog).getByRole<HTMLButtonElement>("button", {
         name: "Delete",
       });
-      expect(confirm.disabled).toBe(false);
+      expect(confirm.disabled).toBe(true);
+      fireEvent.click(confirm);
       expect(queuedWrites()).toBe("[]");
 
+      await recover();
+      await waitFor(() => expect(confirm.disabled).toBe(false));
       fireEvent.click(confirm);
 
-      await expectQueued(ARTIFACT_ID);
+      await expectOneQueuedDelete();
     });
   },
 );

@@ -2,8 +2,8 @@
  * A task served as a whole list (`epic.state.subscribe@1`) by a computer that
  * names no artifact pair. While either its records or its status stream is
  * being reopened, the list already drawn keeps its row menu, Delete dialog,
- * Rename draft and bulk selection, and what they confirm still reaches the
- * write queue. A refusal for good replaces the panel with the task's error.
+ * Rename draft and bulk selection. Rename can queue during the hold, while
+ * Delete confirmation waits for current membership. A refusal for good replaces the panel with the task's error.
  */
 import {
   act,
@@ -46,6 +46,7 @@ import type {
   OpenEpicStoreHandle,
 } from "@/stores/epics/open-epic/store";
 import type { RuntimeWorkerLike } from "@/stores/epics/open-epic/runtime/worker/spawn-epic-runtime-worker";
+import { projectionHasCurrentArtifactMembership } from "@/lib/registries/artifact-index-seam";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
@@ -152,6 +153,10 @@ interface SubscribeWatch {
   readonly count: (method: string) => number;
   /** Ask before the act that causes it. */
   readonly next: (method: string) => Promise<ServedSubscription>;
+  readonly onNext: (
+    method: string,
+    answer: (subscription: ServedSubscription) => void,
+  ) => void;
 }
 
 /** The subscribes the pool receives, as it receives them. */
@@ -163,14 +168,18 @@ function watchSubscribes(endpoint: FakePoolEndpoint): SubscribeWatch {
       const method = json.method;
       if (typeof method !== "string") return;
       methods.push(method);
-      waiting.get(method)?.({ socket, streamId, method });
+      const answer = waiting.get(method);
       waiting.delete(method);
+      answer?.({ socket, streamId, method });
     },
     onClientStreamFrame: () => undefined,
   };
   endpoint.observer = observer;
   return {
     count: (method) => methods.filter((seen) => seen === method).length,
+    onNext: (method, answer) => {
+      waiting.set(method, answer);
+    },
     next: (method) =>
       new Promise((resolve) => {
         waiting.set(method, resolve);
@@ -296,7 +305,7 @@ function retryableRefusal(socket: PoolEndpointSocket, streamId: number): void {
 }
 
 /** Ends the records stream alone and leaves its replacement unanswered. */
-async function holdRecords(task: ServedTask): Promise<void> {
+async function holdRecords(task: ServedTask): Promise<() => Promise<void>> {
   const reopened = task.wire.next("epic.state.subscribe");
   act(() => retryableRefusal(task.records.socket, task.records.streamId));
   const replacement = await act(() => reopened);
@@ -304,10 +313,20 @@ async function holdRecords(task: ServedTask): Promise<void> {
   // A build that names no mode for this status has none to withdraw.
   await act(() => storeReaches((state) => state.artifactRecordMode === null));
   expect(task.wire.count("epic.status.subscribe")).toBe(1);
+  return async () => {
+    await act(async () => {
+      replacement.socket.sendStreamFrame(
+        replacement.streamId,
+        wholeList(),
+        null,
+      );
+      await storeReaches(projectionHasCurrentArtifactMembership);
+    });
+  };
 }
 
 /** Ends the status stream alone and leaves its replacement unanswered. */
-async function holdStatus(task: ServedTask): Promise<void> {
+async function holdStatus(task: ServedTask): Promise<() => Promise<void>> {
   const reopened = task.wire.next("epic.status.subscribe");
   act(() => retryableRefusal(task.status.socket, task.status.streamId));
   const replacement = await act(() => reopened);
@@ -317,6 +336,19 @@ async function holdStatus(task: ServedTask): Promise<void> {
   );
   await act(() => storeReaches((state) => state.artifactRecordMode === null));
   expect(task.wire.count("epic.state.subscribe")).toBe(1);
+  return async () => {
+    task.wire.onNext("epic.state.subscribe", ({ socket, streamId }) =>
+      socket.sendStreamFrame(streamId, wholeList(), null),
+    );
+    act(() =>
+      replacement.socket.sendStreamFrame(
+        replacement.streamId,
+        poolStatusLaneSnapshot(AUTHORITY_EPOCH),
+        null,
+      ),
+    );
+    await act(() => storeReaches(projectionHasCurrentArtifactMembership));
+  };
 }
 
 function openRowMenu(): void {
@@ -334,6 +366,16 @@ async function expectQueued(written: string): Promise<void> {
     ),
   );
   expect(queuedWrites()).toContain(written);
+}
+
+export async function expectOneQueuedDelete(): Promise<void> {
+  const isDelete = (command: OpenEpicState["writeCommands"][number]) =>
+    command.intent.kind === "delete-artifact" &&
+    command.intent.artifactId === ARTIFACT_ID;
+  await act(() => storeReaches((state) => state.writeCommands.some(isDelete)));
+  expect(
+    openHandle().store.getState().writeCommands.filter(isDelete),
+  ).toHaveLength(1);
 }
 
 beforeEach(() => {

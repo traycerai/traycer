@@ -1018,6 +1018,12 @@ vi.mock("@/hooks/epics/use-epic-collaborators-query", () => ({
 
 vi.mock("@/lib/epic-selectors", async () => {
   const { useSyncExternalStore } = await import("react");
+  const subscribeRecords = (listener: () => void): (() => void) => {
+    storeListeners.add(listener);
+    return () => {
+      storeListeners.delete(listener);
+    };
+  };
   const subscribeActivityTiers = (listener: () => void): (() => void) => {
     testState.activityTierListeners.add(listener);
     return () => {
@@ -1070,7 +1076,8 @@ vi.mock("@/lib/epic-selectors", async () => {
       };
     },
     useEpicArchivedNodeIds: () => testState.archivedIds,
-    useEpicArtifactRecords: () => testState.records,
+    useEpicArtifactRecords: () =>
+      useSyncExternalStore(subscribeRecords, () => testState.records),
     // Dedup input for the cloud-chat section. Empty: this suite is about the
     // LOCAL tree, and the section hides itself when the cloud list has nothing
     // to add - which, with no host client bound here, it never does.
@@ -1110,7 +1117,8 @@ vi.mock("@/lib/epic-selectors", async () => {
     useRegisteredEpicPermissionRole: () => testState.permissionRole,
     useEpicShown: () => testState.snapshotLoaded,
     useEpicSnapshotMeta: () => ({ epicLight: { title: "Test epic" } }),
-    useEpicTreeIndex: () => testState.tree,
+    useEpicTreeIndex: () =>
+      useSyncExternalStore(subscribeRecords, () => testState.tree),
     useEpicTreeNode: (nodeId: string) =>
       testState.tree.nodeById[nodeId] ?? null,
     useRootIds: () => testState.tree.rootIds,
@@ -2626,7 +2634,7 @@ describe("epic sidebar selection mode", () => {
       Promise.reject(forbidden("epic.deleteArtifact")),
     );
 
-    const view = render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
 
     fireEvent.click(screen.getByRole("menuitem", { name: "Select artifacts" }));
     fireEvent.click(screen.getByRole("button", { name: "Select all" }));
@@ -2634,8 +2642,11 @@ describe("epic sidebar selection mode", () => {
       screen.getByTestId("epic-sidebar-delete-selected-artifacts"),
     );
     expect(screen.getByText("Delete 2 selected artifacts?")).toBeTruthy();
-    vanishRecord("ticket-child");
-    view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    act(() => {
+      vanishRecord("ticket-child");
+      const snapshot = handleState();
+      for (const listener of storeListeners) listener(snapshot);
+    });
     fireEvent.click(screen.getByTestId("confirm-action"));
 
     await waitFor(() => {
