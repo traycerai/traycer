@@ -837,27 +837,41 @@ describe("Needs approval bulk Accept and Decline", () => {
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const strip = await openNeedsApproval();
-    const decline = async (): Promise<HTMLElement> => {
+    const decline = async (title: string): Promise<HTMLElement> => {
       await user.click(
         within(selectionBar()).getByRole("button", { name: "Decline" }),
       );
-      return screen.findByRole("dialog", { name: "Decline selected changes?" });
+      return screen.findByRole("dialog", { name: title });
+    };
+    const cancel = async (question: HTMLElement): Promise<void> => {
+      await user.click(
+        within(question).getByRole("button", { name: "Cancel" }),
+      );
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     };
 
     await tickSkill(user, strip, "greet");
-    const ofOne = await decline();
+    const ofOne = await decline("Decline greet?");
     expect(
       within(ofOne).getByText(
+        "Agents in Acme already use this change. Declining takes it back there.",
+      ),
+    ).toBeTruthy();
+    expect(within(ofOne).queryByText(/^Declining:/)).toBeNull();
+    expect(within(ofOne).getByRole("button", { name: "Decline" })).toBeTruthy();
+    await cancel(ofOne);
+
+    await tickSkill(user, strip, "triage");
+    const ofTwo = await decline("Decline selected changes?");
+    expect(
+      within(ofTwo).getByText(
         "1 of these already counts in Acme. Declining takes it back there.",
       ),
     ).toBeTruthy();
-    expect(within(ofOne).getByRole("button", { name: "Decline" })).toBeTruthy();
-    await user.click(within(ofOne).getByRole("button", { name: "Cancel" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await cancel(ofTwo);
 
     await tickSkill(user, strip, "reply");
-    await tickSkill(user, strip, "triage");
-    const ofThree = await decline();
+    const ofThree = await decline("Decline selected changes?");
     expect(
       within(ofThree).getByText(
         "2 of these already count in Acme. Declining takes them back there.",
