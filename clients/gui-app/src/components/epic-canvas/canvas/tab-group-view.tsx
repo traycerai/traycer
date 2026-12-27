@@ -100,6 +100,7 @@ import {
   useChatTileSessionBinding,
   useExistingChatSessionClosure,
   type ChatSessionClosure,
+  type CopyOwnerRead,
   useChatHostCannotOpen,
   useExistingChatSessionHandle,
   useTileSessionAddress,
@@ -2668,6 +2669,7 @@ function usePublishedChatFallbackRef(args: PublishedChatFallbackOptions): {
   readonly isRemoteDeleted: boolean;
   /** Why the chat is catching up, shown above a substituted copy. */
   readonly catchingUp: ChatCatchingUpReason | null;
+  readonly ownerRead: CopyOwnerRead;
   readonly probePoolCopyOwner: boolean;
   readonly retryUpgradedOwner: (() => void) | null;
   readonly poolProbeHandshake: PoolChatStreamHandshake | null;
@@ -2855,6 +2857,7 @@ function assemblePublishedFallbackResult(input: {
     isRemoteDeleted: input.isRemoteDeleted,
     catchingUp: input.tabServing.catchingUp,
     ...poolCopySurface,
+    ownerRead: identity.ownerRead,
     retryUpgradedOwner: identity.scoped.retryUpgradedOwner,
     ...(poolCopy.identityMismatch
       ? { poolProbeHandshake: null, probePoolCopyOwner: false }
@@ -2876,6 +2879,7 @@ interface FallbackIdentityResult {
   readonly expectedOwner: string | null;
   readonly fatalClose: FatalErrorDetails | null;
   readonly poolIdentityMismatch: boolean;
+  readonly ownerRead: CopyOwnerRead;
   readonly confirmedAbsent: boolean;
   readonly cloudChatRecord: CloudChatSummary | null;
   readonly cloudChats: {
@@ -2931,7 +2935,7 @@ function useFallbackIdentity(
   });
   const expectedOwner =
     addressEntry?.expected.ownerUserId ?? ownerScope.ownerUserId;
-  const { fatalClose, poolIdentityMismatch } = useTabSessionClosure(
+  const { fatalClose, poolIdentityMismatch, ownerRead } = useTabSessionClosure(
     epicId,
     activeTab,
     addressEntry,
@@ -2990,6 +2994,7 @@ function useFallbackIdentity(
     expectedOwner,
     fatalClose,
     poolIdentityMismatch,
+    ownerRead,
     confirmedAbsent,
     cloudChatRecord,
     cloudChats,
@@ -3307,6 +3312,7 @@ function PublishedFallbackBody(props: {
   readonly sourceListing: CloudChatSummary | null;
   readonly catchingUp: ChatCatchingUpReason | null;
   readonly qualifiedCopy: boolean;
+  readonly ownerRead: CopyOwnerRead;
   readonly probePoolCopyOwner: boolean;
   readonly retryUpgradedOwner: (() => void) | null;
 }): ReactNode {
@@ -3324,6 +3330,7 @@ function PublishedFallbackBody(props: {
     catchingUp,
     qualifiedCopy,
     probePoolCopyOwner,
+    ownerRead,
     retryUpgradedOwner,
   } = props;
   const recovery = (inBanner: boolean) => (
@@ -3373,7 +3380,12 @@ function PublishedFallbackBody(props: {
           />
         ) : null}
         <QualifiedPublishedCopyContext value={qualifiedCopy}>
-          <SubstitutedChatOccurrenceContext value={activeTab.instanceId}>
+          <SubstitutedChatOccurrenceContext
+            value={{
+              instanceId: activeTab.instanceId,
+              ownerRead,
+            }}
+          >
             <EpicNodeTile
               key={poolCopyEpisodeId}
               node={publishedFallbackRef}
@@ -3509,6 +3521,7 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
     isRemoteDeleted: projectedRemoteDeleted,
     catchingUp,
     probePoolCopyOwner,
+    ownerRead,
     retryUpgradedOwner,
     poolProbeHandshake,
     poolRecoveryOwner,
@@ -3735,6 +3748,7 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
           sourceListing={sourceListing}
           catchingUp={catchingUp}
           qualifiedCopy={qualifiedCopy}
+          ownerRead={ownerRead}
           probePoolCopyOwner={probePoolCopyOwner}
           retryUpgradedOwner={retryUpgradedOwner}
         />
