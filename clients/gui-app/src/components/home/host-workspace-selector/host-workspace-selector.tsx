@@ -83,6 +83,7 @@ import {
 } from "@/hooks/workspace/use-workspace-folder-actions";
 import { useWorkspaceRecordRecentWorkspace } from "@/hooks/workspace/use-workspace-record-recent-workspace-mutation";
 import {
+  releaseAutomaticDraftProfile,
   useLandingDraftNamedHostId,
   useLandingDraftStore,
   type LandingDraftWorkspaceSnapshot,
@@ -615,6 +616,8 @@ export function ActiveHostWorkspaceControls(
       props.stagingKey.surface === "landing" &&
       props.stagingKey.draftId !== null
     ) {
+      if (hostId !== activeHostId)
+        releaseAutomaticDraftProfile(props.stagingKey.draftId);
       useLandingDraftStore
         .getState()
         .restoreDraftWorkspaceForHost(props.stagingKey.draftId, hostId);

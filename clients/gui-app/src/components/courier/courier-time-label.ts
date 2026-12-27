@@ -1,4 +1,9 @@
-const DAY_MS = 24 * 60 * 60 * 1000;
+import { useSyncExternalStore } from "react";
+import { sampledMinuteNow, subscribeMinuteClock } from "@/lib/relative-time";
+
+const MINUTE_MS = 60 * 1000;
+const HOUR_MS = 60 * MINUTE_MS;
+const DAY_MS = 24 * HOUR_MS;
 
 const clockFormat = new Intl.DateTimeFormat(undefined, {
   hour: "numeric",
@@ -89,4 +94,50 @@ export function courierDayLabel(at: number, now: number): string {
   if (days <= 6) return longWeekdayFormat.format(at);
   const sameYear = new Date(at).getFullYear() === new Date(now).getFullYear();
   return (sameYear ? shortDateFormat : yearDateFormat).format(at);
+}
+
+/**
+ * Day and clock together: "Today at 1:33 AM", "Yesterday at 3:21 PM",
+ * "Tomorrow at 12:02 AM", "Friday at 3:21 PM", or "Dec 20 at 3:21 PM".
+ */
+export function courierDayClockLabel(at: number, now: number): string {
+  const days = localDaysAgo(at, now);
+  if (days < 0) {
+    const sameYear = new Date(at).getFullYear() === new Date(now).getFullYear();
+    const day =
+      days === -1
+        ? "Tomorrow"
+        : (sameYear ? shortDateFormat : yearDateFormat).format(at);
+    return `${day} at ${courierClockLabel(at)}`;
+  }
+  return `${courierDayLabel(at, now)} at ${courierClockLabel(at)}`;
+}
+
+/**
+ * Slack-style message timestamp: relative under an hour ("Just now",
+ * "1 minute ago", "4 minutes ago"), then day and clock ("Today at 1:33 AM",
+ * "Yesterday at 3:21 PM", "Friday at 3:21 PM", "Dec 20 at 3:21 PM").
+ */
+export function courierBubbleTimeLabel(at: number, now: number): string {
+  const diffMs = now - at;
+  if (diffMs >= -MINUTE_MS && diffMs < HOUR_MS) {
+    const minutes = Math.floor(Math.max(0, diffMs) / MINUTE_MS);
+    if (minutes < 1) return "Just now";
+    return minutes === 1 ? "1 minute ago" : `${minutes} minutes ago`;
+  }
+  return courierDayClockLabel(at, now);
+}
+
+/**
+ * {@link courierBubbleTimeLabel} bound to the shared 60s clock. Because
+ * `useSyncExternalStore` compares the returned string with `Object.is`, only
+ * timestamps whose visible label changes (under an hour old, or crossing
+ * midnight) re-render on a tick.
+ */
+export function useCourierBubbleTimeLabel(at: number | null): string | null {
+  return useSyncExternalStore(
+    subscribeMinuteClock,
+    () => (at === null ? null : courierBubbleTimeLabel(at, sampledMinuteNow())),
+    () => (at === null ? null : courierBubbleTimeLabel(at, sampledMinuteNow())),
+  );
 }

@@ -50,10 +50,8 @@ function claimOptions(auth: AuthService, userId: string | null) {
 /** Opens the tour, or leaves the window to the app. */
 async function settle(userId: string, claim: WhatsNewClaim): Promise<void> {
   const announcements = useFeatureAnnouncementsStore.getState();
-  recordWhatsNewOpening(
-    userId,
-    openingFor(claim, useOnboardingStore.getState().completedAt),
-  );
+  const { completedAt } = useOnboardingStore.getState();
+  recordWhatsNewOpening(userId, openingFor(claim, completedAt));
   if (!claim.show) {
     announcements.consume(WHATS_NEW_ANNOUNCEMENT);
     useWhatsNewStore.getState().close();
@@ -61,7 +59,9 @@ async function settle(userId: string, claim: WhatsNewClaim): Promise<void> {
   }
   // Two windows of one install get the same yes, and one of them shows it.
   if (!useWhatsNewStore.getState().beginClaim(userId)) return;
-  const won = await announcements.claim(WHATS_NEW_ANNOUNCEMENT);
+  // With the setup in it, the tour counts as seen once that is done.
+  const won =
+    completedAt === null || (await announcements.claim(WHATS_NEW_ANNOUNCEMENT));
   const tour = useWhatsNewStore.getState();
   // Another account took the window in the meantime.
   if (tour.userId !== userId) return;

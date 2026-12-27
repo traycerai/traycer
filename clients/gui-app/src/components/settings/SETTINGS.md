@@ -2566,7 +2566,7 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   Settings surfaces (`soundtrack/soundtrack-playback-controls.tsx`); then its volume and what it follows, which stay
   editable while it is off. Pause is a setting (`soundtrackPaused`), so it holds
   across windows and restarts. Music cannot be left silent with no way back:
-  turning Music on, or these controls off, clears it. Last, on a dev or staging
+  turning Music on, or these controls off, clears it. Last, on a staging
   desktop build (its bridge carries `soundtrackRecording`), **Record session**
   (`panels/soundtrack-recording-row.tsx`): a switch that saves this window's
   music and a log of what the engine decided into the desktop's own folder, with

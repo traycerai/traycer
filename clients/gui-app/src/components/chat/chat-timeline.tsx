@@ -62,6 +62,7 @@ import {
   TranscriptShownContext,
   type TranscriptShownListener,
 } from "@/components/chat/transcript-shown-context";
+import { CourierCardRunTime } from "@/components/courier/courier-bubble-stamp";
 import { CourierRowAuthor } from "@/components/courier/courier-row-author";
 import {
   CourierSkinContext,
@@ -1551,7 +1552,10 @@ function CourierTimelineRow({
         activity={activity}
       />
       {cardRunTime === null ? null : (
-        <span className={COURIER_CARD_RUN_TIME_CLASSNAME}>{cardRunTime}</span>
+        <CourierCardRunTime
+          time={cardRunTime}
+          className={COURIER_CARD_RUN_TIME_CLASSNAME}
+        />
       )}
     </div>
   );

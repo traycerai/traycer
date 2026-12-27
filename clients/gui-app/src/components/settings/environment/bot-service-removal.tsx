@@ -71,6 +71,7 @@ function RemoveTelegram(props: {
         <TelegramRemoveQuestion
           botName={props.name}
           connected={connected}
+          showSwitch={false}
           telegram={telegram}
           opener={opener}
           question={question}

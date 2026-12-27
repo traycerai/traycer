@@ -5,22 +5,31 @@ import {
   type ReactNode,
 } from "react";
 import type { CourierBubbleTime } from "@/components/courier/courier-thread-marks";
-import { courierWidestClockLabel } from "@/components/courier/courier-time-label";
+import {
+  courierClockLabel,
+  courierWidestClockLabel,
+  useCourierBubbleTimeLabel,
+} from "@/components/courier/courier-time-label";
 import { CourierWaitingBar } from "@/components/courier/courier-waiting-bar";
 import { useTimestampsShown } from "@/components/chat/use-timestamp-drawn";
-import { hasRenderableMessageTime } from "@/lib/relative-time";
+import {
+  formatFullTimestamp,
+  hasRenderableMessageTime,
+} from "@/lib/relative-time";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
 import "./courier-bubble-stamp.css";
 
 /**
  * The least room the person's bubble keeps for its time, in the time's own
- * em: wider than the widest clock the app's typeface writes in this app's
- * locales, so the room does not change when that typeface replaces a
- * fallback one, whose clock is a different width. A label wider than this
- * (another locale's) widens the room to itself.
+ * em: wider than the widest relative label ("59 minutes ago") in this app's
+ * typeface and fallback fonts, so the room does not change when that typeface
+ * replaces a fallback one nor as a recent message ages from "Just now" through
+ * "59 minutes ago". A label wider than this (a day-and-clock label or another
+ * locale's) widens the room to itself.
  */
-const PERSON_STAMP_MIN = "5.75em";
+const PERSON_STAMP_MIN = "9em";
+const WIDEST_RELATIVE_LABEL = "59 minutes ago";
 
 /**
  * A bubble's content with its time in the bubble's bottom-right corner, in
@@ -66,8 +75,9 @@ export function CourierStampedBubble(props: {
     props.time !== null && timesShown && hasRenderableMessageTime(props.time.at)
       ? props.time
       : null;
+  const liveLabel = useCourierBubbleTimeLabel(time === null ? null : time.at);
   const stamped = time !== null || props.waiting !== null;
-  const room = stamped ? roomLabel(props.side, time) : null;
+  const room = stamped ? roomLabel(props.side, time, liveLabel) : null;
   const frameRef = useRef<HTMLDivElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   // Whether the copy is drawn on the last line decides where the time goes,
@@ -113,7 +123,12 @@ export function CourierStampedBubble(props: {
         {props.children}
       </div>
       {stamped ? (
-        <BubbleStamp side={props.side} time={time} waiting={props.waiting} />
+        <BubbleStamp
+          side={props.side}
+          time={time}
+          label={liveLabel}
+          waiting={props.waiting}
+        />
       ) : null}
     </div>
   );
@@ -148,12 +163,19 @@ const WAITING_LABEL = "Waiting";
 function roomLabel(
   side: "bot" | "person",
   time: CourierBubbleTime | null,
+  liveLabel: string | null,
 ): string {
-  return time === null ? WAITING_LABEL : clockRoom(side, time);
+  if (time === null || liveLabel === null) return WAITING_LABEL;
+  return clockRoom(side, time.at, liveLabel);
 }
 
-function clockRoom(side: "bot" | "person", time: CourierBubbleTime): string {
-  return side === "person" ? courierWidestClockLabel() : time.label;
+function clockRoom(side: "bot" | "person", at: number, label: string): string {
+  if (side === "bot") return label;
+  const clock = courierClockLabel(at);
+  if (label.endsWith(` at ${clock}`)) {
+    return `${label.slice(0, -clock.length)}${courierWidestClockLabel()}`;
+  }
+  return WIDEST_RELATIVE_LABEL;
 }
 
 /** How far down `courier-bubble-stamp.css` writes the copy. */
@@ -218,9 +240,10 @@ const STAMP_TONE = {
 function BubbleStamp(props: {
   readonly side: "bot" | "person";
   readonly time: CourierBubbleTime | null;
+  readonly label: string | null;
   readonly waiting: CourierBubbleWaiting | null;
 }): ReactNode {
-  const { time, waiting } = props;
+  const { time, label, waiting } = props;
   return (
     <span
       data-testid="courier-bubble-stamp"
@@ -229,10 +252,41 @@ function BubbleStamp(props: {
     >
       <span>
         {waiting !== null ? <WaitingWord waiting={waiting} /> : null}
-        {waiting === null && time !== null ? (
-          <time dateTime={new Date(time.at).toISOString()}>{time.label}</time>
+        {waiting === null && time !== null && label !== null ? (
+          <TooltipWrapper
+            label={formatFullTimestamp(time.at)}
+            side="top"
+            sideOffset={6}
+            align="end"
+          >
+            <time dateTime={new Date(time.at).toISOString()}>{label}</time>
+          </TooltipWrapper>
         ) : null}
       </span>
+    </span>
+  );
+}
+
+/**
+ * The time under a bot run that ends on a card rather than a bubble. Its own
+ * leaf so only stamps whose relative label changes re-render on the 60s tick.
+ */
+export function CourierCardRunTime(props: {
+  readonly time: CourierBubbleTime;
+  readonly className: string;
+}): ReactNode {
+  const label = useCourierBubbleTimeLabel(props.time.at);
+  if (label === null || !hasRenderableMessageTime(props.time.at)) return null;
+  return (
+    <span className={props.className}>
+      <TooltipWrapper
+        label={formatFullTimestamp(props.time.at)}
+        side="top"
+        sideOffset={6}
+        align="start"
+      >
+        <time dateTime={new Date(props.time.at).toISOString()}>{label}</time>
+      </TooltipWrapper>
     </span>
   );
 }
