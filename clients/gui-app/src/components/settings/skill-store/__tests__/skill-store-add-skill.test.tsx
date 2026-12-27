@@ -184,9 +184,7 @@ describe("Add skill dialog", () => {
       ),
     ]);
 
-    expect(
-      await within(dialog).findByText(NAME_IN_USE),
-    ).toBeTruthy();
+    expect(await within(dialog).findByText(NAME_IN_USE)).toBeTruthy();
     expect(
       within(dialog)
         .getByRole("button", { name: "Add" })
@@ -216,9 +214,7 @@ describe("Add skill dialog", () => {
           "Names that start with traycer- are Traycer's. Rename it in the file.",
         ),
       ).toBeTruthy();
-      expect(
-        within(dialog).queryByText(NAME_IN_USE),
-      ).toBeNull();
+      expect(within(dialog).queryByText(NAME_IN_USE)).toBeNull();
       expect(
         within(dialog)
           .getByRole("button", { name: "Add" })
@@ -247,9 +243,7 @@ describe("Add skill dialog", () => {
         .getByRole("button", { name: "Add" })
         .hasAttribute("disabled"),
     ).toBe(true);
-    expect(
-      within(dialog).queryByText(NAME_IN_USE),
-    ).toBeNull();
+    expect(within(dialog).queryByText(NAME_IN_USE)).toBeNull();
 
     releaseList();
 
@@ -260,9 +254,7 @@ describe("Add skill dialog", () => {
           .hasAttribute("disabled"),
       ).toBe(false);
     });
-    expect(
-      within(dialog).queryByText(NAME_IN_USE),
-    ).toBeNull();
+    expect(within(dialog).queryByText(NAME_IN_USE)).toBeNull();
   });
 
   it("creates the skill on live, says Added, closes, marks the new skill id for its tint, and does not flash Already here while pending", async () => {
@@ -297,9 +289,7 @@ describe("Add skill dialog", () => {
 
     // Wait for the list refresh to render the new row while Add is still pending.
     expect(await findListRow("deploy-notes")).toBeTruthy();
-    expect(
-      within(dialog).queryByText(NAME_IN_USE),
-    ).toBeNull();
+    expect(within(dialog).queryByText(NAME_IN_USE)).toBeNull();
 
     if (deletedGate.release === null) throw new Error("expected deleted hold");
     deletedGate.release();
@@ -442,9 +432,7 @@ describe("Add skill dialog", () => {
         await user.click(
           within(panel).getByRole("radio", { name: /everyone's Personal/ }),
         );
-        await user.click(
-          within(panel).getByRole("button", { name: "Apply" }),
-        );
+        await user.click(within(panel).getByRole("button", { name: "Apply" }));
       }
       expect(
         within(dialog).queryByRole("combobox", { name: "Mode" }),
@@ -454,9 +442,7 @@ describe("Add skill dialog", () => {
         within(dialog).queryByText(/once an admin approves/) !== null,
       ).toBe(label === "Ask to add");
 
-      await user.click(
-        within(dialog).getByRole("button", { name: label }),
-      );
+      await user.click(within(dialog).getByRole("button", { name: label }));
 
       expect(await findNotice(notice)).toBeTruthy();
       expect(shell.writes()).toMatchObject([{ kind: "create", mode: null }]);

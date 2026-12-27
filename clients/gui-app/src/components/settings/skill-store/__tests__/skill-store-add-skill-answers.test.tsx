@@ -117,9 +117,7 @@ describe("Add skill while new skills become pull requests", () => {
 
       releaseRepositories();
       expect(
-        await within(dialog).findByText(
-          opensPullRequest("acme/skills", false),
-        ),
+        await within(dialog).findByText(opensPullRequest("acme/skills", false)),
       ).toBeTruthy();
       const button = await openPullRequestButton(dialog);
 

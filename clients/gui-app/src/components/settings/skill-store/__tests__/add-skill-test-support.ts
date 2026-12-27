@@ -8,7 +8,10 @@ export const encoder = new TextEncoder();
 export const NAME_IN_USE = "This name is in use. Rename it in the file.";
 
 /** What Add skill says while new skills go to `repository` as pull requests, and whether everyone can read it. */
-export function opensPullRequest(repository: string, isPublic: boolean): string {
+export function opensPullRequest(
+  repository: string,
+  isPublic: boolean,
+): string {
   return `Opens a pull request in ${repository}. The skill arrives once it merges.${isPublic ? " The repository is public." : ""}`;
 }
 

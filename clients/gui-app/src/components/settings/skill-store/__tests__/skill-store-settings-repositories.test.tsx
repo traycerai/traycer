@@ -1,6 +1,6 @@
 import "../../../../../__tests__/test-browser-apis";
 import { act, screen, waitFor, within } from "@testing-library/react";
-import userEvent, { type UserEvent } from "@testing-library/user-event";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   BRANCH_GONE,
@@ -65,9 +65,7 @@ function said(name: string): string {
 /** The names of the skills Shared shows. */
 async function shownInShared(all: readonly string[]): Promise<string[]> {
   await screen.findByRole("table", { name: "Skills" });
-  return all.filter(
-    (name) => screen.queryByRole("button", { name }) !== null,
-  );
+  return all.filter((name) => screen.queryByRole("button", { name }) !== null);
 }
 
 describe("SO4: how many skills came from each source", () => {
@@ -116,10 +114,7 @@ describe("SO4: how many skills came from each source", () => {
 
     expect(counted("Made here")).toEqual(["1 skill", null]);
     expect(counted(HANDLE)).toEqual(["2 skills", "1 off"]);
-    expect(counted("acme/library")).toEqual([
-      "1 of 40 skills imported",
-      null,
-    ]);
+    expect(counted("acme/library")).toEqual(["1 of 40 skills imported", null]);
     expect(counted(TRAYCER_SOURCE)).toEqual(["2 skills", "1 off"]);
   });
 
@@ -200,8 +195,9 @@ describe("SO10 and SO11: what each source says", () => {
 
     expect(within(sentence).queryAllByRole("button")).toEqual([]);
     expect(within(sentence).queryByRole("combobox")).toBeNull();
-    expect(screen.queryByRole("combobox", { name: newFrom("acme/library") }))
-      .toBeNull();
+    expect(
+      screen.queryByRole("combobox", { name: newFrom("acme/library") }),
+    ).toBeNull();
   });
 
   it("offers Stop following on a followed one, Check now on any branch, and no menu on a tag or a commit", async () => {
@@ -435,8 +431,9 @@ describe("SO5: Check now", () => {
       expect(within(notice).getByText(cause)).toBeTruthy();
       await waitFor(() => {
         expect(said(HANDLE)).toBe("");
-        expect(within(sourceRow(HANDLE)).queryByText("Couldn't check") === null)
-          .toBe(mark === null);
+        expect(
+          within(sourceRow(HANDLE)).queryByText("Couldn't check") === null,
+        ).toBe(mark === null);
       });
       expect(noticeIsShown("Nothing new")).toBe(false);
     },

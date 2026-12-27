@@ -130,7 +130,9 @@ describe("Add skill from a bot's table", () => {
     addsDeployNotesOn(shell, releaseBot);
     const user = await openBotTable(shell, "admin");
     await groupBy(user, "Inherited from");
-    await user.click(box(await openFilter(user), "Acme and everyone's Personal"));
+    await user.click(
+      box(await openFilter(user), "Acme and everyone's Personal"),
+    );
     await user.keyboard("{Escape}");
     await user.type(searchBox(), "gam");
 
@@ -314,9 +316,7 @@ describe("Add skill from a bot's table", () => {
       await user.click(choice(dialog, "Import"));
       // None is ticked at first.
       for (const name of names)
-        await user.click(
-          within(dialog).getByRole("checkbox", { name }),
-        );
+        await user.click(within(dialog).getByRole("checkbox", { name }));
       expect(appliesTo(dialog, "Only Release bot")).toBeTruthy();
       await pressInAppliesTo(user, dialog, ["Review bot", "Release bot"]);
       await user.click(importButton(dialog));

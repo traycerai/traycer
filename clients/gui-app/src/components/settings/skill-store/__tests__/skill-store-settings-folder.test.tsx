@@ -2,10 +2,7 @@ import "../../../../../__tests__/test-browser-apis";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
-import {
-  folderRepository,
-  writableRepository,
-} from "./skill-repository-world";
+import { folderRepository, writableRepository } from "./skill-repository-world";
 import {
   FOLDER,
   NO_ANSWER,

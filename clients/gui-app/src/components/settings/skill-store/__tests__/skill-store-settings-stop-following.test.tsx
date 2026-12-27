@@ -44,10 +44,7 @@ function shellFollowing(): SkillStoreShell {
 }
 
 /** The question asked before a repository is no longer followed. */
-async function askToStop(
-  user: UserEvent,
-  name: string,
-): Promise<HTMLElement> {
+async function askToStop(user: UserEvent, name: string): Promise<HTMLElement> {
   await pickMore(user, name, "Stop following…");
   return screen.findByRole("dialog", { name: `Stop following ${name}?` });
 }

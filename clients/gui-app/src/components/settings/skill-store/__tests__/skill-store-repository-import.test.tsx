@@ -2,7 +2,6 @@ import "../../../../../__tests__/test-browser-apis";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
 import {
   BRANCH_COMMIT,
   BRANCH_SCAN_SOURCE,
@@ -221,9 +220,7 @@ describe("Add skill from a repository", () => {
       "2 picked",
     );
     await user.click(box("pr-checklist"));
-    await user.click(
-      within(dialog).getByRole("button", { name: "Import 1" }),
-    );
+    await user.click(within(dialog).getByRole("button", { name: "Import 1" }));
 
     await findNotice("Added 1 skill.");
     await waitFor(() => {
@@ -342,12 +339,13 @@ describe("Add skill from a repository", () => {
       within(dialog).queryByRole("radiogroup", { name: "Follow or import" }),
     ).toBeNull();
     expect(modeOf(dialog).textContent).toBe("Frozen");
-    expect((await optionsOfField(user, modeOf(dialog))).map((o) => o.words))
-      .toEqual([
-        expect.stringMatching(/^Self-evolving/),
-        expect.stringMatching(/^Supervised/),
-        expect.stringMatching(/^Frozen/),
-      ]);
+    expect(
+      (await optionsOfField(user, modeOf(dialog))).map((o) => o.words),
+    ).toEqual([
+      expect.stringMatching(/^Self-evolving/),
+      expect.stringMatching(/^Supervised/),
+      expect.stringMatching(/^Frozen/),
+    ]);
 
     await user.click(
       within(dialog).getByRole("checkbox", { name: "pinned-lint" }),

@@ -26,8 +26,7 @@ export const NEW_FROM_AGENTS = "How new skills from agents start";
 export const NEW_FROM_TRAYCER = "What becomes of new skills from Traycer";
 export const newFrom = (repository: string): string =>
   `What becomes of new skills from ${repository}`;
-export const moreFor = (repository: string): string =>
-  `More for ${repository}`;
+export const moreFor = (repository: string): string => `More for ${repository}`;
 export const FOLDER = "Folder for new skills";
 export const PROPOSING = "Auto-update, agents open PRs";
 export const TRAYCER_SOURCE = "Traycer built-in";
@@ -179,9 +178,7 @@ export async function openMore(
   user: UserEvent,
   repository: string,
 ): Promise<HTMLElement> {
-  await user.click(
-    screen.getByRole("button", { name: moreFor(repository) }),
-  );
+  await user.click(screen.getByRole("button", { name: moreFor(repository) }));
   return screen.findByRole("menu");
 }
 

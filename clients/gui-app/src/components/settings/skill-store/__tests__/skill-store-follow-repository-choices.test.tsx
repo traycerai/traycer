@@ -1,5 +1,5 @@
 import "../../../../../__tests__/test-browser-apis";
-import { screen, waitFor, within } from "@testing-library/react";
+import { waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -59,10 +59,7 @@ describe("AD10: the mode, one for all of them", () => {
         expect.stringMatching(/^Auto-update(?!, agents)/),
         expect.stringMatching(/^Auto-update, agents open PRs/),
       ]);
-      expect(options.map((option) => option.off)).toEqual([
-        false,
-        !mayPropose,
-      ]);
+      expect(options.map((option) => option.off)).toEqual([false, !mayPropose]);
       // Off, it says why and of which repository.
       expect(options[1].words.includes("acme/skills")).toBe(!mayPropose);
     },
@@ -147,7 +144,8 @@ describe("AD10: who gets them, one for all", () => {
         way === "Follow" ? followButton(dialog) : importButton(dialog),
       );
 
-      const route = way === "Follow" ? "repository/follow" : "repository/import";
+      const route =
+        way === "Follow" ? "repository/follow" : "repository/import";
       await waitFor(() => {
         expect(shell.callsTo(route)).toHaveLength(1);
       });
@@ -220,9 +218,7 @@ describe("AD13: a member importing", () => {
       expect(
         within(dialog).queryByText(/once an admin approves/) !== null,
       ).toBe(waits);
-      expect(
-        within(dialog).getByRole("button", { name: words }),
-      ).toBeTruthy();
+      expect(within(dialog).getByRole("button", { name: words })).toBeTruthy();
 
       await user.click(importButton(dialog));
 

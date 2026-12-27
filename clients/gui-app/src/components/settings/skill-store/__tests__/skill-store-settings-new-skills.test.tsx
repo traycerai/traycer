@@ -57,10 +57,7 @@ function reach(name: string): HTMLElement {
   return button;
 }
 
-async function openReach(
-  user: UserEvent,
-  name: string,
-): Promise<HTMLElement> {
+async function openReach(user: UserEvent, name: string): Promise<HTMLElement> {
   await user.click(reach(name));
   return screen.findByRole("dialog", { name: PICKER_NAME });
 }
@@ -105,11 +102,7 @@ describe("SO2: how agents' new skills start", () => {
         { ...writableRepository(), sourceId: "repo-next", ref: "next" },
         { ...writableRepository(), sourceId: "repo-docs", subpath: "docs" },
       ],
-      offers: [
-        "acme/skills · main",
-        "acme/skills · next",
-        "acme/skills/docs",
-      ],
+      offers: ["acme/skills · main", "acme/skills · next", "acme/skills/docs"],
     },
   ])(
     "offers Self-evolving, Supervised and a pull request in each repository Traycer can write to, following $following",
@@ -129,9 +122,7 @@ describe("SO2: how agents' new skills start", () => {
         expect(rest[0].off).toBe(true);
         return;
       }
-      expect(rest.map((option) => option.off)).toEqual(
-        offers.map(() => false),
-      );
+      expect(rest.map((option) => option.off)).toEqual(offers.map(() => false));
       for (const [index, name] of offers.entries())
         expect(rest[index].words.startsWith(`Pull request in ${name}`)).toBe(
           true,
