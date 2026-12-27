@@ -30,7 +30,8 @@ import {
 import {
   activityId,
   conversationId,
-  activityPartKey,
+  activityPartTargetKey,
+  activitySourceId,
   activityTargetKey,
 } from "./outside-fold-open";
 import {
@@ -192,12 +193,6 @@ interface Walk {
   uncertain: boolean;
 }
 
-// A single indexed row can become several list rows. A post keeps the
-// same identity across that split and across Focused and Detailed.
-function sourceId(row: ActivitySource): string {
-  return row.kind === "hydrated" ? row.model.id : (row.entry?.rowId ?? row.key);
-}
-
 function addPart(walk: Walk, part: OutsidePart): void {
   const day = courierLocalDay(part.at);
   if (!walk.current || day !== walk.day) {
@@ -205,7 +200,7 @@ function addPart(walk: Walk, part: OutsidePart): void {
       const previous = walk.current.parts[walk.current.parts.length - 1];
       // At a day change the preceding source row survives hydration even
       // when its last part is split off or hidden by the reader's view.
-      walk.after = sourceId(previous.row);
+      walk.after = activitySourceId(previous.row);
     }
     walk.current = {
       id: activityId(day, walk.after),
@@ -270,7 +265,7 @@ function cold(
     row:
       index === 0
         ? row
-        : { ...row, key: activityTargetKey(sourceId(row), post.blockId) },
+        : { ...row, key: activityTargetKey(activitySourceId(row), post.blockId) },
     at: post.at,
     post,
     answers: post.answers,
@@ -556,7 +551,7 @@ function linkPart(
     if (part.send) closedOver.set(part.send.blockId, target.line);
   }
   if (!targets.has(row.key)) targets.set(row.key, target);
-  targets.set(activityTargetKey(sourceId(row), activityPartKey(part)), target);
+  targets.set(activityPartTargetKey(part), target);
   if (part.post) targets.set(part.post.blockId, target);
   if (part.arrival) targets.set(part.arrival.messageId, target);
   if (row.kind === "hydrated") {

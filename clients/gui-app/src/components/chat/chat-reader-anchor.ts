@@ -21,7 +21,11 @@ import {
   type SavedChatTabScrollState,
 } from "@/stores/chats/chat-tab-state-cache";
 import type { FoldedOutsideRows } from "@/components/courier/courier-outside-folds";
-import { activityPartKey } from "@/components/courier/outside-fold-open";
+import {
+  activityPartKey,
+  activitySourceId,
+  activityTargetKey,
+} from "@/components/courier/outside-fold-open";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
 import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
 import { isPersonReactionEntry } from "@/lib/chat/person-reaction-rows";
@@ -387,8 +391,7 @@ function activityAnchorFor(row: TranscriptListRow | null) {
   if (!activity || activity.content.kind === "thread") return undefined;
   const source = activity.line.conversations[0].parts[0];
   return {
-    rowId:
-      source.row.kind === "hydrated" ? source.row.model.id : source.row.key,
+    rowId: activitySourceId(source.row),
     part: activityPartKey(source),
     cards: activity.content.kind === "preview",
   };
@@ -401,7 +404,7 @@ export function placeInActivityLine(
 ): SavedChatTabScrollState | null {
   const anchor = saved?.activityAnchor;
   if (!saved || !anchor || saved.mode !== "free-scrolling") return null;
-  const target = targets.get(anchor.part);
+  const target = targets.get(activityTargetKey(anchor.rowId, anchor.part));
   if (!target) return null;
   const cards = target.line + ":cards";
   const key = anchor.cards && keys.includes(cards) ? cards : target.line;

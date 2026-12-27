@@ -2,7 +2,7 @@ import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import type { StoreApi } from "zustand/vanilla";
 import type { ActivityGroupOpenState } from "@/stores/chats/activity-group-open-store-context";
-import type { OutsidePart } from "./outside-activity";
+import type { ActivitySource, OutsidePart } from "./outside-activity";
 
 const PREFIX = "outside-activity:";
 
@@ -22,6 +22,16 @@ export function activityPartKey(part: OutsidePart): string {
 
 export function activityTargetKey(rowId: string, part: string): string {
   return rowId === part ? rowId : JSON.stringify([rowId, part]);
+}
+
+// A single indexed row can become several list rows. A post keeps the
+// same identity across that split and across Focused and Detailed.
+export function activitySourceId(row: ActivitySource): string {
+  return row.kind === "hydrated" ? row.model.id : (row.entry?.rowId ?? row.key);
+}
+
+export function activityPartTargetKey(part: OutsidePart): string {
+  return activityTargetKey(activitySourceId(part.row), activityPartKey(part));
 }
 
 export function conversationId(line: string, conversation: string): string {

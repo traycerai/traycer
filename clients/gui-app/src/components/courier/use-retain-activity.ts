@@ -7,7 +7,7 @@ import type {
 import type { FoldedOutsideRows } from "./courier-outside-folds";
 import type { ActivityLine } from "./outside-activity";
 import {
-  activityPartKey,
+  activityPartTargetKey,
   conversationId,
   useOpenActivity,
 } from "./outside-fold-open";
@@ -28,7 +28,7 @@ function replacementKeys(
     const chosen = choices.openIds.has(key) || choices.closedIds.has(key);
     if (destination && !chosen) continue;
     for (const part of group.parts) {
-      const next = targets.get(activityPartKey(part));
+      const next = targets.get(activityPartTargetKey(part));
       if (!next) continue;
       if (!destination) {
         destination = next.line;

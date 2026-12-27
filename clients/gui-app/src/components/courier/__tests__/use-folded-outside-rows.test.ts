@@ -22,13 +22,17 @@ import {
 } from "./courier-outside-folds-support";
 import { activityArrival } from "@/components/chat/__tests__/chat-activity-navigation-fixtures";
 import { userRow } from "@/components/chat/__tests__/chat-messages-old-history-helpers";
-import { placeChatReaderAnchor } from "@/components/chat/chat-reader-anchor";
+import {
+  placeChatReaderAnchor,
+  placeInActivityLine,
+} from "@/components/chat/chat-reader-anchor";
 import { readHeldActivity } from "@/components/chat/held-activity";
 import type { ChatTimelineReaderAnchorCapture } from "@/components/chat/chat-timeline-follow-latch";
 import { outsideTurnEvents } from "@/components/courier/outside-events";
 import { useFoldedOutsideRows } from "@/components/courier/use-folded-outside-rows";
 import { useRetainActivity } from "@/components/courier/use-retain-activity";
 import { createActivityGroupOpenStore } from "@/stores/chats/activity-group-open-store-core";
+import type { SavedChatTabScrollState } from "@/stores/chats/chat-tab-state-cache";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 
@@ -280,6 +284,42 @@ describe("keeping an activity line open and the reader in place", () => {
     view.rerender(loaded);
     expect(view.result.current).toContain(first.conversation);
     expect(view.result.current).not.toContain(second.conversation);
+  });
+
+  it("restores the second line when two turns use the same block id", () => {
+    const rows = [
+      ownerRow("first", DAY_ONE),
+      turn("tr1", DAY_ONE + 1, [posted("dup", DAY_ONE + 2, null)]),
+      ownerRow("other", DAY_ONE + 3),
+      turn("tr2", DAY_ONE + 4, [posted("dup", DAY_ONE + 5, null)]),
+    ];
+    const prior = draw(rows, [], asListed);
+    const key = prior.rows[3].key;
+    const saved = {
+      mode: "free-scrolling",
+      anchorMessageId: key,
+      anchorIndex: 3,
+      offset: -12,
+      activityAnchor: { rowId: "assistant:tr2", part: "dup", cards: false },
+    } satisfies SavedChatTabScrollState;
+    const place = placeInActivityLine(
+      saved,
+      prior.targets,
+      prior.rows.map((row) => row.key),
+    );
+    expect(place).toMatchObject({
+      anchorMessageId: key,
+      anchorIndex: 3,
+      offset: -12,
+    });
+    const erased = draw(rows.slice(0, 3), [], asListed);
+    expect(
+      placeInActivityLine(
+        saved,
+        erased.targets,
+        erased.rows.map((row) => row.key),
+      ),
+    ).toBeNull();
   });
 
   it("replaces a hydrated placeholder with its line at the captured position", () => {
