@@ -16002,6 +16002,64 @@ describe("RemoteSession subscription lifetime", () => {
     TEST_BUDGET_MS,
   );
 
+  it.each(["request in frame", "force in frame", "force in reconnecting"])(
+    "leaves the reopen to the handshake after a handler triggers a full rebuild (%s)",
+    async (where) => {
+      const finishNoise = beginFakeNoiseClock();
+      vi.spyOn(Math, "random").mockReturnValue(1);
+      const log = vi
+        .spyOn(console, "error")
+        .mockImplementation(() => undefined);
+      const { relay, session } = startSession();
+      onTestFinished(() => {
+        session.close();
+        return finishNoise();
+      });
+      const stream = session.subscribe(
+        "host.notifications.cloudFeed.subscribe",
+        {},
+      );
+      let forced = false;
+      stream.onStatusChange((status) => {
+        if (
+          where === "force in reconnecting" &&
+          status === "reconnecting" &&
+          !forced
+        ) {
+          forced = true;
+          session.forceReconnect("user-retry");
+        }
+      });
+      const receive = vi.fn().mockImplementationOnce(() => {
+        if (where === "request in frame") stream.requestReconnect();
+        if (where === "force in frame") session.forceReconnect("user-retry");
+        throw new Error("bad snapshot");
+      });
+      stream.onServerFrame(receive);
+      const ids = relay.subscribeStreamIds;
+      const send = (id: number) =>
+        relay.sendStreamFrame(
+          id,
+          { kind: "snapshot", hasBinaryPayload: false },
+          null,
+          QosClass.INTERACTIVE,
+        );
+      await advanceNoiseUntil(() => ids.length === 1, 1000, 10);
+      await send(ids[0]);
+      await advanceNoiseUntil(() => ids.length === 2, 2000, 10);
+      await send(ids[1]);
+      await advanceNoiseClock(0);
+      expect(receive).toHaveBeenCalledTimes(2);
+      expect(log).toHaveBeenCalledOnce();
+      expect(relay.openBearers).toHaveLength(2);
+      await advanceNoiseClock(RECONNECT_INITIAL_BACKOFF_MS);
+      expect(ids).toHaveLength(2);
+      expect(session.streamReopenStateForTests().timers).toBe(0);
+      expect(relay.errors).toEqual([]);
+    },
+    TEST_BUDGET_MS,
+  );
+
   it("does not arm a reopen if the owner closes from a reconnecting callback", async () => {
     const { relay, session } = startSession();
     const log = vi.spyOn(console, "error").mockImplementation(() => undefined);

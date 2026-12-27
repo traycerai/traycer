@@ -10311,6 +10311,10 @@ export class RemoteSession<
     stream: LogicalStream,
     retryCause: FatalErrorDetails | null,
   ): void {
+    // A handler can start a rebuild before it throws. The next handshake
+    // owns replay then. A host hold keeps this connection and needs the timer.
+    const connection = this.connection;
+    if (connection === null || this.phase !== "ready") return;
     const streamId = stream.streamId;
     const attempt = this.streamReopenAttempts.get(streamId) ?? 0;
     this.streamReopenAttempts.set(streamId, attempt + 1);
@@ -10319,8 +10323,12 @@ export class RemoteSession<
     // The host's details ride as the transition's `retryCause` instead, so a
     // consumer counting failed attempts can name the code.
     stream.notifyStatus("reconnecting", null, retryCause);
-    // The owner can synchronously close in response to that notification.
-    if (this.subscriptions.get(streamId) !== stream) return;
+    // A callback can synchronously close the stream or replace its connection.
+    const stillCurrent = () =>
+      this.connection === connection &&
+      this.phase === "ready" &&
+      this.subscriptions.get(streamId) === stream;
+    if (!stillCurrent()) return;
     const existing = this.streamReopenTimers.get(streamId);
     if (existing !== null && existing !== undefined) {
       clearTimeout(existing);
@@ -10337,22 +10345,7 @@ export class RemoteSession<
     );
     const timer = setTimeout(() => {
       this.streamReopenTimers.delete(streamId);
-      // Anything that closed the stream or the session in the meantime wins:
-      // `subscriptions` no longer holding it is exactly that signal.
-      if (this.phase === "closed") {
-        return;
-      }
-      if (this.subscriptions.get(streamId) !== stream) {
-        return;
-      }
-      const connection = this.connection;
-      // Not ready: the session is between sockets and will replay every
-      // subscription itself once the next `open` is accepted. The stream
-      // already carries its fresh, never-tombstoned id (re-keyed at the
-      // FATAL), so returning here cannot strand it.
-      if (connection === null || this.phase !== "ready") {
-        return;
-      }
+      if (!stillCurrent()) return;
       this.openSubscription(connection, stream);
     }, delay);
     this.streamReopenTimers.set(streamId, timer);
