@@ -28,6 +28,7 @@ import {
 } from "react";
 import { useDraggable, useDroppable } from "@dnd-kit/core";
 import {
+  type LucideIcon,
   FileDiff,
   FilePlus,
   Eye,
@@ -93,7 +94,7 @@ import { revealedPanelRowOf } from "@/components/task-bots/task-panel/task-panel
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { ChatsAheadScope } from "@/components/epic-canvas/chats-ahead-scope";
 import { useChatsDrawnAhead } from "@/providers/open-chat-rows-context";
-import { useThreadTabTitle } from "./use-thread-tab-title";
+import { useConversationTabTitle } from "./use-conversation-tab-title";
 import { useTabRenameEditor } from "./use-rename-canvas-tab";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
@@ -1013,13 +1014,13 @@ function useTabRenameControl(args: {
     epicId,
     terminalHostClient,
   );
-  const threadTitle = useThreadTabTitle(tab);
-  const liveTitle = threadTitle ?? fallbackDisplayTitle.display;
+  const conversationTitle = useConversationTabTitle(tab);
+  const liveTitle = conversationTitle ?? fallbackDisplayTitle.display;
   useRecordTitleWriteThrough(
     tab,
     epicId,
     viewTabId,
-    threadTitle ?? fallbackDisplayTitle.saveable,
+    conversationTitle ?? fallbackDisplayTitle.saveable,
   );
   const displayTitle =
     browserPresentation?.title ??
@@ -1928,26 +1929,32 @@ function TabStripEndDropIndicator(props: { readonly visible: boolean }) {
   );
 }
 
+const FIXED_TAB_ICONS: Partial<Record<EpicCanvasTileRef["type"], LucideIcon>> =
+  {
+    "git-diff": FileDiff,
+    "snapshot-diff": FileDiff,
+    "pr-diff": FileDiff,
+    "pr-detail": GitPullRequest,
+    blank: FilePlus,
+    "bots-depth": BotMessageSquare,
+    "published-chat": Lock,
+    dashboard: LayoutDashboard,
+    "deleted-artifacts": Trash2,
+    "outside-activity": ArrowLeftRight,
+    "agent-conversation": ArrowLeftRight,
+    simulator: Smartphone,
+  };
+
 function renderFixedTabIcon(
   tab: EpicCanvasTileRef,
   managedCommandMonitoring: boolean,
 ): ReactNode {
   switch (tab.type) {
-    case "git-diff":
-    case "snapshot-diff":
-    case "pr-diff":
-      return <FileDiff className="size-3.5 shrink-0 text-muted-foreground" />;
-    case "pr-detail":
-      return (
-        <GitPullRequest className="size-3.5 shrink-0 text-muted-foreground" />
-      );
     case "chat-draft":
       return <ChatDraftMark draftId={tab.id} />;
     case "chat-opening":
       // The mark its chat's own tab will wear.
       return <BotMascot chatId={tab.id} appearance={null} taskId={null} />;
-    case "blank":
-      return <FilePlus className="size-3.5 shrink-0 text-muted-foreground" />;
     case "managed-command-output":
       return (
         <ManagedCommandMonitorIcon
@@ -1958,26 +1965,12 @@ function renderFixedTabIcon(
       );
     case "comm-graph":
       return <CommGraphTileIcon className="size-3.5" />;
-    case "bots-depth":
-      return (
-        <BotMessageSquare className="size-3.5 shrink-0 text-muted-foreground" />
-      );
-    case "published-chat":
-      return <Lock className="size-3.5 shrink-0 text-muted-foreground" />;
-    case "dashboard":
-      return (
-        <LayoutDashboard className="size-3.5 shrink-0 text-muted-foreground" />
-      );
-    case "deleted-artifacts":
-      return <Trash2 className="size-3.5 shrink-0 text-muted-foreground" />;
-    case "agent-conversation":
-      return (
-        <ArrowLeftRight className="size-3.5 shrink-0 text-muted-foreground" />
-      );
-    case "simulator":
-      return <Smartphone className="size-3.5 shrink-0 text-muted-foreground" />;
-    default:
-      return null;
+    default: {
+      const Icon = FIXED_TAB_ICONS[tab.type];
+      return Icon ? (
+        <Icon className="size-3.5 shrink-0 text-muted-foreground" />
+      ) : null;
+    }
   }
 }
 

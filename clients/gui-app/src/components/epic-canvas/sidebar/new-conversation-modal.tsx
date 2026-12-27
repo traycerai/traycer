@@ -319,6 +319,7 @@ import { isHostSwitcherListInteraction } from "@/components/settings/host-scope/
 import type { HostWorkspaceControlsHostScope } from "@/components/home/host-workspace-selector/host-workspace-controls-scope";
 import { modalWorkspaceHostScope } from "./new-conversation-modal-host-scope";
 import { CHAT_FORK_NEEDS_UPDATE_WORD } from "@/components/chat/chat-fork-target";
+import type { AgentSkillsScope } from "@/hooks/harnesses/use-agent-skills-query";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
 import { useOlderTraycerHostIds } from "@/lib/bots-in-tasks/older-computer";
 import { CHAT_EDITOR_CLASS } from "@/components/chat/composer/composer-frame";
@@ -1713,6 +1714,17 @@ function ComputerNewConversationModalBody(
     false,
     resolvedHostId,
   );
+  // A child belongs to the bot of the chat it is started under.
+  const agentSkills = useMemo<AgentSkillsScope>(
+    () => ({
+      epicId,
+      chat:
+        parentId === null
+          ? { kind: "new", botChatId: null }
+          : { kind: "existing", chatId: parentId },
+    }),
+    [epicId, parentId],
+  );
   useComposerPickerItems({
     pickerStore,
     stagedSurfaceKey: newConversationSurfaceKey(epicId),
@@ -1724,6 +1736,7 @@ function ComputerNewConversationModalBody(
     currentEpicId: epicId,
     // The conversation is not created yet: it has no bot to leave out.
     currentChatId: null,
+    agentSkills,
     isActive: true,
     // No chat exists yet, so there is nothing a `/btw` could fork.
     localSlashCommands: NO_LOCAL_SLASH_COMMANDS,

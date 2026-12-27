@@ -67,12 +67,16 @@ export function SettingsPanelShell(props: SettingsPanelShellProps) {
   } = props;
   const compact = useSettingsDensity() === "compact";
   const hasTabs = tabs !== undefined;
+  // Beside a search field only the title should take horizontal space.
+  // Let the environment line use the full width below the controls.
+  const shareHeader = Boolean(headerControls) && props.descriptionIncludesScope;
   const content = (
     <>
       <header
         className={cn(
           // Wraps so a long title + trailing action don't overflow a phone.
           "flex flex-wrap items-start justify-between gap-4",
+          { "sm:gap-x-2 sm:gap-y-1": shareHeader },
           compact ? "mb-4" : "mb-8",
           hasTabs && (compact ? "mb-2" : "mb-6"),
         )}
@@ -81,11 +85,13 @@ export function SettingsPanelShell(props: SettingsPanelShellProps) {
           className={cn(
             "min-w-0 space-y-2",
             headerControls !== undefined && "mr-auto",
+            { "sm:contents sm:space-y-0": shareHeader },
           )}
         >
           <h1
             className={cn(
               "font-semibold text-foreground",
+              { "sm:mr-auto": shareHeader },
               compact ? "text-title-md" : "text-title-lg",
             )}
           >
@@ -93,7 +99,12 @@ export function SettingsPanelShell(props: SettingsPanelShellProps) {
           </h1>
           {props.descriptionIncludesScope ? null : <SettingsPhoneScopeLine />}
           {description ? (
-            <p className="max-w-[72ch] wrap-anywhere text-ui-sm text-muted-foreground">
+            <p
+              className={cn(
+                "max-w-[72ch] wrap-anywhere text-ui-sm text-muted-foreground",
+                { "sm:order-last sm:max-w-none sm:basis-full": shareHeader },
+              )}
+            >
               {description}
             </p>
           ) : null}

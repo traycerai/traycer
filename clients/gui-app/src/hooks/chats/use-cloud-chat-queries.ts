@@ -32,9 +32,15 @@ import type {
   ListCloudChatsResponseV17,
 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
-import { useHostQuery } from "@/hooks/host/use-host-query";
+import {
+  useHostQuery,
+  useHostQueryWithResponseMap,
+} from "@/hooks/host/use-host-query";
 import { useEnvironmentArmChats } from "@/hooks/environment/use-environment-arms";
-import { uniteTaskChats } from "@/lib/chats/compose-task-chat-list";
+import {
+  retainKnownCloudChatPublicIds,
+  uniteTaskChats,
+} from "@/lib/chats/compose-task-chat-list";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import { cloudChatListCacheKeyIdentity } from "@/lib/chats/cloud-chat-list-cache";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
@@ -155,21 +161,21 @@ export function useCloudChatList(
   const cloudAuthorized = useCloudChatHasCloudAuthorization();
   const params = useMemo(() => ({ taskId: args.taskId }), [args.taskId]);
   const deletions = useCloudChatDeletions();
-  const armRows = useEnvironmentArmChats(args.enabled ? args.taskId : "");
-  // The arm's rows are read without their public id.
-  const armChats = useMemo(
-    () => armRows.map((chat) => ({ ...chat, publicId: null })),
-    [armRows],
-  );
+  const armChats = useEnvironmentArmChats(args.enabled ? args.taskId : "");
   const select = useCallback(
     (data: ListCloudChatsResponseV17): ListCloudChatsResponseV17 => {
-      const united = uniteTaskChats<CloudChatSummaryV17>(data.chats, armChats);
+      const viewer = retainKnownCloudChatPublicIds(data.chats, armChats);
+      const united = uniteTaskChats<CloudChatSummaryV17>(viewer, armChats);
       const chats = filterDeletedCloudChats(united, deletions);
       return chats === data.chats ? data : { ...data, chats: [...chats] };
     },
     [armChats, deletions],
   );
-  const viewerList = useHostQuery<HostRpcRegistry, "epic.listCloudChats">({
+  const viewerList = useHostQueryWithResponseMap<
+    HostRpcRegistry,
+    "epic.listCloudChats",
+    ListCloudChatsResponseV17
+  >({
     // The one shared spelling of this key's viewer component -
     // `cloudChatListQueryKey` (the imperative reader's builder) appends the
     // same call to the same base, which is what keeps the two sides of that
@@ -181,6 +187,17 @@ export function useCloudChatList(
     // The verdict is re-read at DISPATCH, as the head, part and payload reads
     // do (see `cloudVerdictPreflight`).
     preflight: cloudVerdictPreflight("epic.listCloudChats"),
+    mapResponse: ({ response, queryClient, queryKey }) => {
+      const held =
+        queryClient.getQueryData<ListCloudChatsResponseV17>(queryKey);
+      const chats = retainKnownCloudChatPublicIds(
+        response.chats,
+        held?.chats ?? [],
+      );
+      return chats === response.chats
+        ? response
+        : { ...response, chats: [...chats] };
+    },
     options: {
       select,
       enabled:

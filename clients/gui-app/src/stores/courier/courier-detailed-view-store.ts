@@ -1,5 +1,5 @@
 import { useStoreWhen } from "@/hooks/use-store-when";
-import { use, useState } from "react";
+import { use, useCallback, useLayoutEffect, useRef, useState } from "react";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import type { ChatHistoryFact } from "@traycer/protocol/host/epic/chat-records";
@@ -242,6 +242,50 @@ export function setCourierDetailedView(
   });
 }
 
+/** Watch only the switch we start, until a later pick takes it over. */
+function beginLinkedSwitch(
+  chatId: string,
+  onPick: () => void,
+): (() => void) | null {
+  const current = useCourierDetailedViewStore.getState();
+  if (viewChoiceOf(current, chatId) === "detailed") return null;
+  setCourierDetailedView(chatId, true);
+  return useCourierDetailedViewStore.subscribe((state, before) => {
+    if (
+      (state.pick !== before.pick && state.pick?.chatId === chatId) ||
+      viewChoiceOf(state, chatId) !== "detailed"
+    )
+      onPick();
+  });
+}
+
+/**
+ * Until Detailed reaches the screen, reader movement can withdraw a switch
+ * started by a link. Replacing the landing leaves the switch alone. An
+ * explicit pick for this chat takes over even if it picks Detailed again.
+ */
+export function useDetailedViewForLink(chatId: string, focused: boolean) {
+  const pending = useRef<(() => void) | null>(null);
+  const release = useCallback(() => {
+    pending.current?.();
+    pending.current = null;
+  }, []);
+  useLayoutEffect(() => release, [chatId, focused, release]);
+
+  const open = useCallback(() => {
+    if (pending.current === null) {
+      pending.current = beginLinkedSwitch(chatId, release);
+    }
+  }, [chatId, release]);
+
+  const cancel = useCallback(() => {
+    if (pending.current === null) return;
+    release();
+    setCourierDetailedView(chatId, false);
+  }, [chatId, release]);
+  return { open, cancel };
+}
+
 /**
  * This device's default view: what every bot chat and thread the person has
  * not switched shows. Set in Settings, on the New task screen, and in a bot
@@ -284,6 +328,27 @@ function viewChoiceOf(
   return null;
 }
 
+/** Which view to prepare even while history is pending. A transcript
+ * already drawn before the cloud identified the chat stays in Detailed
+ * unless the reader chose a view for this chat. */
+export function useCourierViewPreference(
+  chatId: string,
+  enabled: boolean,
+): {
+  choice: ViewChoice | null;
+  preference: ViewChoice;
+} {
+  const choice = useCourierViewChoiceWhen(chatId, enabled);
+  const byDefault = useDefaultDetailedViewWhen(enabled && choice === null);
+  const cloudChat = use(PublishedCloudChatHistoryContext);
+  const drawnBefore = cloudChat?.chatId === chatId && cloudChat.drawnBefore;
+  return {
+    choice,
+    preference:
+      choice ?? (drawnBefore || byDefault ? "detailed" : "conversation"),
+  };
+}
+
 /**
  * Whether this chat shows the Detailed view on this device: the person's own
  * choice when they made one, even while its history is `pending`; else
@@ -295,16 +360,11 @@ function viewChoiceOf(
  * (`useIsCourierChat`), so a worker's chat is the same whatever this says.
  */
 export function useCourierDetailedView(chatId: string): boolean {
-  const choice = useCourierViewChoice(chatId);
-  const byDefault = useDefaultDetailedView();
+  const { choice, preference } = useCourierViewPreference(chatId, true);
   const history = useResolvedChatHistoryFact(chatId);
-  const cloudChat = use(PublishedCloudChatHistoryContext);
   if (history?.state === "unavailable") return false;
-  if (choice !== null) return choice === "detailed";
-  if (history?.state === "pending") return false;
-  if (cloudChat?.chatId === chatId && cloudChat.drawnBefore === true)
-    return true;
-  return byDefault;
+  if (history?.state === "pending" && choice === null) return false;
+  return preference === "detailed";
 }
 
 /**

@@ -22,27 +22,27 @@ export function alert(id: string, at: number, title: string | null): Request {
 }
 
 export function requestRow(request: Request): UserRow {
+  const message: Extract<UserRow["message"], { kind: "external" }> = {
+    kind: "external",
+    content: { type: "doc", content: [] },
+    sender: { displayName: null, provider: "webhook" },
+    replyable: false,
+    late: false,
+    webhook: {
+      bindingId: request.bindingId,
+      name: "Alerts",
+      title: request.title,
+      fields: [{ label: "Host", value: "quince-7" }],
+      raw: "{}",
+      cut: false,
+      test: false,
+    },
+  };
   return {
     role: "user",
     messageId: request.id,
     sender: { type: "user", userId: "owner-1" },
-    message: {
-      kind: "external",
-      content: { type: "doc", content: [] },
-      sender: { displayName: null, provider: "webhook" },
-      replyable: false,
-      late: false,
-      ...(request.ended ? { ended: true as const } : {}),
-      webhook: {
-        bindingId: request.bindingId,
-        name: "Alerts",
-        title: request.title,
-        fields: [{ label: "Host", value: "quince-7" }],
-        raw: "{}",
-        cut: false,
-        test: false,
-      },
-    },
+    message: request.ended ? { ...message, ended: true } : message,
     timestamp: request.at,
     sessionAnchor: null,
   };

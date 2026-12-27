@@ -1,5 +1,6 @@
 import { keepNoticesAbove } from "@/components/ui/notice-clearance";
 import type { ShowTabBlocked } from "./use-draft-handover";
+import { ChatModelContext } from "@/components/chat/chat-model-label";
 import { useUnconfirmedDraft } from "@/hooks/chats/reconnect-draft-notice";
 import type { DesktopDraftAttempt } from "@/lib/persist/landing-sends-port";
 import { useHoldChatPaint } from "@/components/chat/chat-first-paint";
@@ -236,6 +237,7 @@ import {
 import { useProviderPackGateForClient } from "@/hooks/providers/use-provider-pack-gate";
 import { useProfileRateLimitSwitchPrompt } from "./use-profile-rate-limit-switch-prompt";
 import { useRefreshProvidersListOnTurn } from "@/hooks/providers/use-refresh-providers-list-on-turn";
+import { useChatAgentSkillsScope } from "@/hooks/harnesses/use-agent-skills-query";
 import { ComposerPickerItems } from "./picker/composer-picker-items";
 import { commitProfileSelection } from "@/stores/composer/commit-selection";
 import { useTaskProfileRateLimitSwitch } from "./use-task-profile-rate-limit-switch";
@@ -939,6 +941,7 @@ function ChatComposerImpl(
     () => ({ epicId: currentEpicId, chatId: taskId }),
     [currentEpicId, taskId],
   );
+  const agentSkills = useChatAgentSkillsScope(currentEpicId, taskId);
   const readingWidth = useReadingWidthStyle();
   const focusLayout = use(ComposerFocusLayoutContext);
   const shortKeyboard = useShortKeyboardViewport();
@@ -1547,8 +1550,10 @@ function ChatComposerImpl(
   // full-screen editor over a reply that just started is the wrong thing to
   // be looking at. Gated the way the send button is, so a submit the composer
   // refuses outright leaves the draft where the user is looking at it.
+  const dismissLastSignIn = use(ChatModelContext)?.dismissLastSignIn;
   const handleSubmitDraft = useCallback(
     (source: ChatComposerSubmitSource): void => {
+      dismissLastSignIn?.();
       if (repeatsRefusal()) return;
       if (startsSandboxOnly && maySubmit) {
         onStartSandbox?.("send");
@@ -1564,6 +1569,7 @@ function ChatComposerImpl(
       if (maySubmit) setComposerExpanded(false);
     },
     [
+      dismissLastSignIn,
       maySubmit,
       onStartSandbox,
       repeatsRefusal,
@@ -1608,6 +1614,7 @@ function ChatComposerImpl(
         mentionRoots={resolvedMentionRoots}
         currentEpicId={currentEpicId}
         currentChatId={taskId}
+        agentSkills={agentSkills}
         isActive={focused}
         localSlashCommands={localSlashCommands}
       />
@@ -1853,6 +1860,7 @@ function ChatComposerImpl(
         awaitsAccess={awaitsAccess}
         runWorkingDirectory={runWorkingDirectory}
         mentionRoots={resolvedMentionRoots}
+        agentSkills={agentSkills}
       />
     </>
   );

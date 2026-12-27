@@ -23,7 +23,7 @@ type ToolCallBlock = Extract<OpenContentBlock, { readonly type: "tool_call" }>;
 /** The parts of a tool call a message to the person is read from. */
 export interface PersonMessageCall extends Pick<
   ToolCallBlock,
-  "status" | "error"
+  "status" | "error" | "reading"
 > {
   /** Absent on a record written before sends were stamped. */
   readonly agentMessageSend?: AgentMessageSend | null;
@@ -37,6 +37,7 @@ export interface PersonMessage {
   /** The person's message it answers. */
   readonly quote: ToolCallQuotedPersonMessage | undefined;
   readonly nextSteps: readonly string[] | undefined;
+  readonly reading: ToolCallBlock["reading"];
   /** Where its copy to a conversation outside Traycer stands. */
   readonly externalReply: ExternalReplyStamp | undefined;
   /**
@@ -56,12 +57,17 @@ export function isSendToPerson(send: AgentMessageSend): boolean {
 export function personMessageOf(call: PersonMessageCall): PersonMessage | null {
   const send = call.agentMessageSend ?? null;
   if (send === null || !isSendToPerson(send)) return null;
+  const reached = call.status === "completed" && call.error === null;
   return {
     text: send.message,
     quote: call.quotedPersonMessage,
     nextSteps: call.nextSteps,
+    reading:
+      reached && call.externalReply?.status !== "refused"
+        ? call.reading
+        : undefined,
     externalReply: call.externalReply,
-    reached: call.status === "completed" && call.error === null,
+    reached,
   };
 }
 

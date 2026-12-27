@@ -230,22 +230,57 @@ for (const view of ["bots", "detailed"]) {
   });
 }
 
-test("a press lands on the closed issue over the first unread reply, then New follows the reply when opened", async ({
+test("New moves from a closed outside line to its first unread reply on a chip press", async ({
   page,
 }) => {
   await open(page, TALL + "&foldFirstUnread=1");
   await expect(chip(page)).toHaveText("5 new");
+  const header = page
+    .locator("[data-row-key]")
+    .filter({ has: page.getByTestId("outside-fold") })
+    .first();
+  const outsideFold = header.getByTestId("outside-fold");
+  await expect(outsideFold).toBeVisible();
+  await expect(outsideFold.getByRole("button")).toHaveAttribute(
+    "aria-expanded",
+    "false",
+  );
+  await expect(header.locator("[data-unread-divider]")).toBeVisible();
   await chip(page).click();
   await expectLandedOnNewLine(page);
-  const header = page.locator('[data-row-key="issue-2"]');
-  await expect(header.locator("[data-unread-divider]")).toBeVisible();
-  await header.getByTestId("outside-fold").getByRole("button").click();
+  await expect(outsideFold.getByRole("button")).toHaveAttribute(
+    "aria-expanded",
+    "true",
+  );
+  await expect(
+    page
+      .getByTestId("outside-activity-cards")
+      .locator('button[aria-expanded="true"]'),
+  ).toHaveCount(1);
   await expect(
     page.locator(
       '[data-row-key="assistant:turn-bot-send-3"] [data-unread-divider]',
     ),
   ).toBeVisible();
   await expect(page.locator("[data-unread-divider]")).toHaveCount(1);
+});
+
+test("New stays on an unmarked reply beneath a closed outside line", async ({
+  page,
+}) => {
+  await open(page, TALL + "&foldFirstUnread=plain");
+  await expect(chip(page)).toHaveText("5 new");
+  await chip(page).click();
+  await expectLandedOnNewLine(page);
+  expect(await unreadDividerRowKey(page)).toBe("assistant:turn-bot-send-3");
+  const outsideHeader = page
+    .locator("[data-row-key]")
+    .filter({ has: page.getByTestId("outside-fold") });
+  await expect(outsideHeader.last().getByRole("button")).toHaveAttribute(
+    "aria-expanded",
+    "false",
+  );
+  await expect(outsideHeader.locator("[data-unread-divider]")).toHaveCount(0);
 });
 
 test("new replies that fit on one screen leave the view at the end", async ({
@@ -612,6 +647,17 @@ test("a reply seen in Detailed stays seen under the closed issue Focused draws f
   await page.evaluate(() => window.__burstProbe.setView("bots"));
   await settle(page, 12);
   await expect(chip(page)).toHaveCount(0);
+  await expect(
+    page.locator('[data-row-key="assistant:turn-bot-send-3"]'),
+  ).toHaveCount(0);
+  const foldedIssue = page
+    .locator("[data-row-key]")
+    .filter({ has: page.getByTestId("outside-fold") })
+    .first();
+  await expect(foldedIssue.getByTestId("outside-fold")).toBeVisible();
+  await expect(
+    foldedIssue.getByTestId("outside-fold").getByRole("button"),
+  ).toHaveAttribute("aria-expanded", "false");
   await answerUnread(page);
   await expect(chip(page)).toHaveCount(0);
 });
@@ -925,6 +971,12 @@ for (const view of ["bots", "detailed"]) {
         "__chatScrollProbe" in window &&
         window.__chatScrollProbe.windowState()?.skeletonComplete,
     );
+    // The list mounts inside the recording. Load its face first so the
+    // measurement isolates the earlier page from a fallback font reflow.
+    await page.evaluate(async () => {
+      await document.fonts.load('400 16px "Figtree Variable"');
+      await document.fonts.ready;
+    });
     await installFrameReader(page);
     const recording = await page.evaluateHandle(() => {
       const probe = window.__chatScrollProbe;
@@ -1155,16 +1207,35 @@ test("a press before the count arrives waits for the first unread reply", async 
   await expectLandedOnNewLine(page);
 });
 
-test("an unknown host answer keeps the loaded count and its plus sign", async ({
-  page,
-}) => {
-  await open(
+for (const view of ["bots", "detailed"]) {
+  test(`one press reaches the first of 450 unseen replies in ${view} when the host cannot count them`, async ({
     page,
-    "exactUnread=1&unknownUnread=1&focusedIndex=1&botSends=500&botSendLines=3&unseenSends=450&tailBytes=22000",
-  );
-  await expect(chip(page)).toBeVisible();
-  await settle(page, 12);
-  await expectChipCountsLoaded(page, { first: 50, last: 499 });
+  }) => {
+    await page.goto(
+      `${fixture("chat-scroll-model")}?line=windowed&view=${view}&turns=20&${COLD_UNREAD}&unknownUnread=1`,
+    );
+    await expect(chip(page)).toHaveText("New");
+    await chip(page).click();
+    await expectLandedOnNewLine(page);
+    expect(await unreadDividerRowKey(page)).toBe(COLD_ROW);
+    await expect(chip(page)).toHaveCount(0);
+  });
+}
+
+test.describe("touch navigation", () => {
+  test.use({ hasTouch: true, viewport: { width: 1427, height: 1004 } });
+  test("one tap before an unknown count still finds the first reply", async ({
+    page,
+  }) => {
+    await open(page, COLD_UNREAD + "&unknownUnread=1&holdUnread=1");
+    await expect(chip(page)).toBeVisible();
+    await page.waitForFunction(() => window.__unreadProbe.queued() === 1);
+    await chip(page).tap();
+    await page.evaluate(() => window.__unreadProbe.answer(0));
+    await expectLandedOnNewLine(page);
+    expect(await unreadDividerRowKey(page)).toBe(COLD_ROW);
+    await expect(chip(page)).toHaveCount(0);
+  });
 });
 
 test("switching views before the answer keeps the opening receipt", async ({

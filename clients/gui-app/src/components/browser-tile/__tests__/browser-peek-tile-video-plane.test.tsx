@@ -1,4 +1,12 @@
 import "../../../../__tests__/test-browser-apis";
+import {
+  runnerOpenExternalLinkModule,
+  epicNestedFocusNavigationModule,
+  fakeMediaPeerModule,
+  hostDirectoryEntryModule,
+  streamAuthRevalidatorModule,
+  tabHostIdModule,
+} from "@/components/browser-tile/__tests__/browser-peek-tile-module-mocks";
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import { renderPeekTile } from "@/components/browser-tile/__tests__/browser-peek-tile-render";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -6,17 +14,11 @@ import { useEffect } from "react";
 import {
   CURRENT_SCREENCAST_LINE,
   FakeStreamClient,
-  runnerOpenExternalLinkModule,
   type FakeStreamSession,
   clearScreencastOwner,
-  epicNestedFocusNavigationModule,
-  fakeMediaPeerModule,
   fakeMediaStream,
-  hostDirectoryEntryModule,
   liveStream as fixtureLiveStream,
   makeFreshPeekNode,
-  streamAuthRevalidatorModule,
-  tabHostIdModule,
   ScreencastLineStreamClient,
   pointerAim,
 } from "@/components/browser-tile/__tests__/browser-peek-tile-stream-fixture";

@@ -37,6 +37,32 @@ const everyoneKnown: MemberResolver = (userId) => ({
 });
 
 describe("resolvePersonIdentity", () => {
+  it("keeps the empty chat sender list stable until a collaborator arrives", () => {
+    const empty = {
+      viewer: VIEWER,
+      collaborators: [],
+      resolveMember: everyoneKnown,
+    };
+    const before = sources(empty);
+    const loaded = sources({ ...empty, collaborators: [] });
+    expect(loaded.collaborators).toBe(before.collaborators);
+    expect(resolvePersonIdentity(loaded, "user-2")?.displayName).toBe(
+      "Member user-2",
+    );
+    const joined = sources({
+      ...empty,
+      collaborators: [
+        collaboratorEntry("user-2", {
+          displayName: "Teammate",
+          avatarUrl: "https://example.com/teammate.png",
+        }),
+      ],
+    });
+    expect(resolvePersonIdentity(joined, "user-2")?.displayName).toBe(
+      "Teammate",
+    );
+  });
+
   it("answers the viewer from their own profile before any list", () => {
     const resolved = resolvePersonIdentity(
       sources({

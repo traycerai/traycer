@@ -380,11 +380,10 @@ interface TileOpenProbe {
 }
 
 /**
- * Whether an open by address finds a tile at its address tagged with another
- * owner than the one its answer verified: it then lands on nothing and opens
+ * Whether an open by address finds a different chat at the same storage address: it then lands on nothing and opens
  * nothing beside it ({@link openTileHit}, {@link resolveTileOpen}).
  */
-export function addressHeldByOtherOwner(
+export function addressHeldByOtherChat(
   open: TileOpenProbe,
   canvas: EpicCanvasState,
 ): boolean {
@@ -451,7 +450,7 @@ export function resolveTileOpen(input: {
 
   // 3. Dedupe. An open by address whose address another owner's tile holds
   // places nothing.
-  if (addressHeldByOtherOwner(intent, canvas)) return { kind: "noop" };
+  if (addressHeldByOtherChat(intent, canvas)) return { kind: "noop" };
   const hit = resolveDedupeHit({
     intent,
     canvas,

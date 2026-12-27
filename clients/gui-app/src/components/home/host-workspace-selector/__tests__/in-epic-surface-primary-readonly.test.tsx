@@ -109,6 +109,7 @@ const toastMocks = vi.hoisted(() => ({
 /** What the chat chip's sandbox picker is handed; `null` is the suite's default. */
 const chipMocks = vi.hoisted(() => ({
   loading: null as "directory" | "registry" | null,
+  directoryLabel: null as string | null,
   hosts: null as HostScopeOption[] | null,
   task: null as SandboxStagingTask | null,
   user: null as AuthenticatedUser | null,
@@ -132,18 +133,19 @@ vi.mock("@/hooks/host/use-host-client-for", () => ({
 vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
   useHostDirectoryList: () => ({
     isLoading: chipMocks.loading === "directory",
-    data: chipMocks.loading
-      ? []
-      : [
-          {
-            hostId: "host-test",
-            label: "Test host",
-            kind: "local",
-            websocketUrl: null,
-            version: null,
-            transportDialability: "dialable",
-          },
-        ],
+    data:
+      chipMocks.loading && chipMocks.directoryLabel === null
+        ? []
+        : [
+            {
+              hostId: "host-test",
+              label: chipMocks.directoryLabel ?? "Test host",
+              kind: "local",
+              websocketUrl: null,
+              version: null,
+              transportDialability: "dialable",
+            },
+          ],
   }),
 }));
 vi.mock("@/hooks/worktree/use-worktree-list-by-workspace-paths-query", () => ({
@@ -1181,6 +1183,19 @@ it("keeps the bound computer distinct from the active computer while names arriv
       screen.getByRole("button", { name: "Host: Connecting…" }),
     ).toBeTruthy();
 
+    // A directory entry without a name carries its own id as the label.
+    chipMocks.directoryLabel = "host-test";
+    rerenderSurface();
+    expect(
+      screen.getByRole("button", { name: "Host: Connecting…" }),
+    ).toBeTruthy();
+
+    chipMocks.directoryLabel = "Build box";
+    rerenderSurface();
+    expect(
+      screen.getByRole("button", { name: "Host: Build box" }),
+    ).toBeTruthy();
+
     chipMocks.loading = null;
     chipMocks.hosts = [
       local,
@@ -1192,6 +1207,7 @@ it("keeps the bound computer distinct from the active computer while names arriv
     ).toBeTruthy();
   } finally {
     chipMocks.loading = null;
+    chipMocks.directoryLabel = null;
     chipMocks.hosts = null;
   }
 });
