@@ -1,6 +1,7 @@
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { CONNECTOR_LIST_COPY as COPY } from "@traycer/protocol/environment/connector-list";
+import type { CommandStart } from "@traycer/protocol/environment/custom-connector-form-body";
 import type { ProviderMcpServer } from "@traycer/protocol/host/provider-native-schemas";
 import type { EnvironmentMcpServer } from "@/hooks/environment/team/use-mcp-servers";
 import type { McpListData } from "@/hooks/providers/native-response-map";
@@ -40,6 +41,33 @@ export function connectionReason(server: ProviderMcpServer): string {
   return COPY.notConnected;
 }
 
+const ASKS_FOR_KEY =
+  /(?:api|access|secret|auth|bearer)[\s_-]?(?:key|token)|[A-Z]_(?:KEY|TOKEN|SECRET)\b/i;
+const ASKS_FOR_SIGN_IN =
+  /\b(?:unauthori[sz]ed|unauthenticated|not (?:logged|signed) in|(?:log|sign)[\s-]?in)\b/i;
+
+/**
+ * What a computer's answer about a command it was asked to start means. Null:
+ * it couldn't start it. The program's own text is only read here, never shown.
+ */
+export function commandStart(server: ProviderMcpServer): CommandStart | null {
+  const { status, statusDetail, tools } = server;
+  if (status === "connected") return { kind: "started", tools: tools.length };
+  if (status === "needs_auth") return { kind: "needs-sign-in" };
+  // Without a reason it is still starting, or nothing could ask it.
+  if (statusDetail === null)
+    return status === "error" ? null : { kind: "not-checked" };
+  // The system's own refusal names the program, whatever that is called.
+  if (/\b(?:ENOENT|EACCES|ENOEXEC)\b/.test(statusDetail)) return null;
+  if (
+    (status !== "disconnected" && status !== "error") ||
+    /\b(?:timed out|timeout|ETIMEDOUT)\b/i.test(statusDetail)
+  )
+    return { kind: "not-checked" };
+  if (ASKS_FOR_KEY.test(statusDetail)) return { kind: "needs-key" };
+  return ASKS_FOR_SIGN_IN.test(statusDetail) ? { kind: "needs-sign-in" } : null;
+}
+
 /** How the agents of this computer reach a server, as far as they can tell. */
 export type ServerReach =
   | { readonly kind: "connected" }
@@ -73,7 +101,7 @@ function reportedAddress(url: string | null): string | null {
 }
 
 /** After an edit an agent can still hold the server at its earlier address. */
-function isServer(
+export function isServer(
   { name, transport }: ProviderMcpServer,
   server: EnvironmentMcpServer,
 ): boolean {

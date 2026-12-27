@@ -1780,6 +1780,16 @@ export function saveRefused(
   };
 }
 
+/** The command was saved, and a computer could not start it. */
+export function commandNotStarted(
+  form: CustomConnectorForm,
+): CustomConnectorForm {
+  return {
+    ...form,
+    formError: "Couldn’t start this command. Check it and try again.",
+  };
+}
+
 /** The browser sign-in ended without connecting. */
 export function signInNotFinished(
   form: CustomConnectorForm,
