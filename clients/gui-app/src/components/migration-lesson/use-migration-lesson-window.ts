@@ -1,23 +1,37 @@
-import { use, useEffect, useSyncExternalStore } from "react";
+import { use, useEffect, useState, useSyncExternalStore } from "react";
 import type { EpicMigrationLesson } from "@traycer/protocol/host/epic/migration-lesson";
 import { useMigrationLesson } from "@/components/epic-canvas/use-migration-lesson";
 import {
   changeLesson,
   dropLesson,
+  endWait,
+  keepWait,
   openLesson,
   settleLessonSave,
   startLessonSave,
   useLessonPlace,
   useLessonWasClosed,
+  useMigrationWait,
   useOpenLessonVisit,
   type LessonVisit,
+  type MigrationWait,
 } from "@/components/migration-lesson/lesson-visits";
+import {
+  migrationWindow,
+  type MigrationMoment,
+} from "@/components/migration-lesson/migration-window";
 import { useFirstLaunchWindowIsOpen } from "@/components/migration-lesson/use-first-launch-window-is-open";
 import {
   forgetLessonRows,
   keepLessonRows,
   wholeChatList,
 } from "@/components/migration-lesson/use-lesson-rows";
+import {
+  FIRST_STEP,
+  furthest,
+  progressOf,
+  type WaitProgress,
+} from "@/components/migration-lesson/wait-progress";
 import {
   openDialogSurfaces,
   subscribeDialogSurfaces,
@@ -28,12 +42,17 @@ import { isUnavailableEpicCode } from "@/lib/epics/unavailable-epic";
 import { useIsWritingInTask } from "@/lib/epics/writing-in-task";
 import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
-import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import type {
+  EpicMigrationSlice,
+  OpenEpicState,
+} from "@/stores/epics/open-epic/store";
 
 /** A save without an answer by then counts as not saved. */
 const SAVE_ANSWER_WITHIN_MS = 10_000;
 
 export interface MigrationLessonWindow {
+  readonly shows: "lesson";
   readonly visit: LessonVisit;
   /** Saves that it was seen, with the box, and closes once that is saved. */
   readonly proceed: () => void;
@@ -43,20 +62,35 @@ export interface MigrationLessonWindow {
   readonly close: () => void;
 }
 
+export interface MigrationWaitWindow {
+  readonly shows: "wait";
+  readonly progress: WaitProgress;
+  readonly connectionIsLost: boolean;
+}
+
+export type MigrationWindow =
+  | MigrationLessonWindow
+  | MigrationWaitWindow
+  | { readonly shows: "failure" };
+
 /**
- * The migration lesson over the task in front, `null` while it does not show.
- * It opens on the host's fresh word alone, with a list that is whole, and over
+ * What the big window of a migration shows over the task in front, `null` while
+ * there is none: a migration then has the small window. It shows the wait when
+ * the host expects a lesson, and turns into that lesson at the end. The lesson
+ * alone opens on the host's fresh word, with a list that is whole, and over
  * nobody who is writing. Mount it once, with the task that is in front.
  */
 export function useMigrationLessonWindow(
-  waiting: boolean,
-): MigrationLessonWindow | null {
+  tabId: string,
+  migration: EpicMigrationSlice,
+): MigrationWindow | null {
   const handle = useOpenEpicHandle();
   const { epicId } = handle;
   const session = useEpicStore((state) => state.ingestFenceIdentity);
-  const visit = useOpenLessonVisit(useLessonPlace());
+  const place = useLessonPlace();
+  const visit = useOpenLessonVisit(place);
   const failed = useFailureIsShown();
-  const covered = waiting || failed;
+  const covered = migration.status !== "idle" || failed;
   const closeLesson = useEpicCloseMigrationLessonMutation();
 
   const isOver = useLessonIsOver(visit);
@@ -65,13 +99,37 @@ export function useMigrationLessonWindow(
     dropLesson(visit);
     forgetLessonRows(handle);
   }, [visit, isOver, handle]);
-  useOpenWhenDue(session, covered || visit?.openIn === session);
 
-  if (visit === null || visit.openIn !== session) return null;
-  if (isOver || covered) return null;
+  const wait = useWaitOfSession(place, session);
+  const next = migrationWindow({
+    ...useTaskMoment(place),
+    migration: migration.status,
+    waitIsOn: wait !== null,
+    cannotLoad: failed,
+  });
+  useOpenWhenDue(
+    session,
+    covered || visit?.openIn === session,
+    next === "lesson",
+  );
+
+  const lessonShows =
+    visit !== null && visit.openIn === session && !isOver && !covered;
+  // The wait stays in sight until the lesson is there to take its place.
+  const waitWindow = useWaitWindow(migration, wait?.progress ?? null);
+  const waitShows = next !== null && !lessonShows;
+  useKeepWait(tabId, place, {
+    shows: waitShows,
+    session,
+    progress: waitWindow.shows === "wait" ? waitWindow.progress : null,
+  });
+
+  if (waitShows) return waitWindow;
+  if (!lessonShows) return null;
 
   const seen = { epicId, migratedAt: visit.migratedAt };
   return {
+    shows: "lesson",
     visit,
     proceed: () => {
       const press = startLessonSave(visit);
@@ -106,6 +164,104 @@ export function useMigrationLessonWindow(
   };
 }
 
+/** The part of the moment that the task's own state decides. */
+function useTaskMoment(
+  place: string | null,
+): Omit<MigrationMoment, "migration" | "waitIsOn" | "cannotLoad"> {
+  const word = useMigrationLesson();
+  const lessonWasClosed = useLessonWasClosed(
+    place,
+    word?.state === "due" ? word.migratedAt : null,
+  );
+  return {
+    word: word?.state ?? null,
+    settled: useEpicStore((state) => state.hasCurrentStatusSnapshot),
+    list: useEpicStore(chatList),
+    lessonWasClosed,
+    firstLaunchWindowIsOpen: useFirstLaunchWindowIsOpen(),
+    gone: useEpicStore(taskIsGone),
+  };
+}
+
+/**
+ * The wait that is on in this session. A task that starts a new session on the
+ * screen, as a retry does, takes its wait along. One that comes back to the
+ * screen in a new session does not: the host says again what is to come.
+ */
+function useWaitOfSession(
+  place: string | null,
+  session: number,
+): MigrationWait | null {
+  const wait = useMigrationWait(place);
+  const [sessions, setSessions] = useState({ now: session, before: session });
+  if (sessions.now !== session) {
+    setSessions({ now: session, before: sessions.now });
+  }
+  if (wait === null) return null;
+  const { before } = sessions;
+  return wait.session === session || wait.session === before ? wait : null;
+}
+
+/** What the wait shows of a migration that was `held` far when last drawn. */
+function useWaitWindow(
+  migration: EpicMigrationSlice,
+  held: WaitProgress | null,
+): MigrationWaitWindow | { readonly shows: "failure" } {
+  const reconnecting = useEpicStore(
+    (state) => state.controlTransportStatus === "reconnecting",
+  );
+  const session = use(EpicSessionPresentationContext);
+  if (migration.status === "running") {
+    const now = progressOf(migration);
+    return {
+      shows: "wait",
+      progress: held === null ? now : furthest(held, now),
+      connectionIsLost: migration.waitingForConnection === true,
+    };
+  }
+  // A failed session keeps its last state until the new one is there.
+  if (migration.status === "error" && session?.kind !== "establishing") {
+    return { shows: "failure" };
+  }
+  return {
+    shows: "wait",
+    progress: held ?? FIRST_STEP,
+    connectionIsLost: reconnecting,
+  };
+}
+
+/**
+ * Keeps the wait while it shows, so it goes on after a look at another task. It
+ * ends as soon as it does not show any more, and with the tab of its task.
+ */
+function useKeepWait(
+  tabId: string,
+  place: string | null,
+  wait: MigrationWait & { readonly shows: boolean },
+): void {
+  const { shows, session, progress } = wait;
+  const step = progress?.step ?? null;
+  const percent = progress?.percent ?? null;
+  useEffect(() => {
+    if (place === null) return;
+    if (!shows) {
+      endWait(place);
+      return;
+    }
+    keepWait(place, {
+      session,
+      progress: step === null ? null : { step, percent },
+    });
+  }, [place, session, shows, step, percent]);
+  useEffect(
+    () => () => {
+      const { openTabOrder } = useEpicCanvasStore.getState();
+      if (place !== null && !openTabOrder.includes(tabId)) endWait(place);
+    },
+    [place, tabId],
+  );
+}
+
 function useDueLesson(): Extract<
   EpicMigrationLesson,
   { readonly state: "due" }
@@ -119,7 +275,7 @@ function useDueLesson(): Extract<
  * on this connection, or about this state of the task, ends nothing.
  */
 function useLessonIsOver(visit: LessonVisit | null): boolean {
-  const gone = useEpicStore(taskIsGone);
+  const gone = useEpicStore(lessonIsGone);
   const heardNone = useEpicStore(
     (state) => state.hasCurrentStatusSnapshot && state.lesson === null,
   );
@@ -129,8 +285,15 @@ function useLessonIsOver(visit: LessonVisit | null): boolean {
   return gone || heardNone || isOfAnother;
 }
 
-/** Opens the lesson in this session, once nothing speaks against it. */
-function useOpenWhenDue(session: number, held: boolean): void {
+/**
+ * Opens the lesson in this session, once nothing speaks against it. One that
+ * takes the place of the wait asks for less: its window is open already.
+ */
+function useOpenWhenDue(
+  session: number,
+  held: boolean,
+  takesOver: boolean,
+): void {
   const handle = useOpenEpicHandle();
   const place = useLessonPlace();
   const due = useDueLesson();
@@ -138,11 +301,13 @@ function useOpenWhenDue(session: number, held: boolean): void {
   const hideForOthers = due?.hideForOtherTasks === "unset";
   const wasClosed = useLessonWasClosed(place, migratedAt);
   const listIsWhole = useEpicStore((state) => wholeChatList(state) !== null);
-  const gone = useEpicStore(taskIsGone);
+  const gone = useEpicStore(lessonIsGone);
   const writing = useIsWritingInTask(handle.epicId);
   const windowIsOpen = useOtherWindowIsOpen();
   const mayOpen =
-    listIsWhole && !(held || gone || wasClosed || writing || windowIsOpen);
+    listIsWhole &&
+    !(held || gone || wasClosed) &&
+    (takesOver || !(writing || windowIsOpen));
   useEffect(() => {
     if (!mayOpen || place === null || migratedAt === null) return;
     const rows = wholeChatList(handle.store.getState());
@@ -161,15 +326,27 @@ function useOtherWindowIsOpen(): boolean {
   return firstLaunch || dialog;
 }
 
-/** The person cannot see the task any more, or another session takes over. */
+function chatList(state: OpenEpicState): MigrationMoment["list"] {
+  if (wholeChatList(state) !== null) return "whole";
+  return state.chatRecordListFailed ? "failed" : "on-its-way";
+}
+
+/** The person cannot see the task any more. */
 function taskIsGone(state: OpenEpicState): boolean {
   return (
     state.accessLost ||
     state.epicDeleted !== null ||
-    state.poolTaskStatus === "replace" ||
     (state.snapshotFetchError !== null &&
       isUnavailableEpicCode(state.snapshotFetchError.code))
   );
+}
+
+/**
+ * Whether this session can show no lesson: the task is gone, or another session
+ * takes it over. A wait goes on in that one.
+ */
+function lessonIsGone(state: OpenEpicState): boolean {
+  return taskIsGone(state) || state.poolTaskStatus === "replace";
 }
 
 function useFailureIsShown(): boolean {

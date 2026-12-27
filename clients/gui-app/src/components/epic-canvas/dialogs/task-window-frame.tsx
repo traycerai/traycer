@@ -1,4 +1,9 @@
-import { useRef, type ComponentProps, type ReactNode } from "react";
+import {
+  useLayoutEffect,
+  useRef,
+  type ComponentProps,
+  type ReactNode,
+} from "react";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { useBlockingLayerClaim } from "@/components/layout/shell/blocking-layer-claim";
 import { BackdropDimSource } from "@/components/ui/backdrop-dim-source";
@@ -16,6 +21,7 @@ import { useInertEpicShell } from "./use-inert-epic-shell";
 export function TaskWindowFrame({
   tabId,
   open,
+  view,
   onEscape,
   className,
   children,
@@ -25,10 +31,13 @@ export function TaskWindowFrame({
   readonly tabId: string;
   readonly open: boolean;
   /**
-   * `null` for a window Escape does not close, and that puts the focus on its
-   * first button. Else the focus starts on the window itself, so a key pressed
-   * by chance answers nothing, and comes back to it from the task's chats.
+   * Names what the window shows. The focus goes to the window itself as it opens
+   * and each time this changes, so a key pressed by chance answers nothing, and
+   * comes back to it from the task's chats. `null` for a window that puts the
+   * focus on its first button.
    */
+  readonly view: string | null;
+  /** `null` for a window Escape does not close. */
   readonly onEscape: (() => void) | null;
 }): ReactNode {
   const surfaceRef = useDialogSurfaceRef<HTMLDivElement>(null);
@@ -46,6 +55,19 @@ export function TaskWindowFrame({
   // answer. Mounting the primitive with `modal={false}` is what makes this
   // necessary - the barrier every ordinary dialog raises is never raised here.
   useBlockingLayerClaim(open);
+  const focusWindow = (): void => {
+    rootRef.current
+      ?.querySelector<HTMLElement>('[role="dialog"]')
+      ?.focus({ preventScroll: true });
+  };
+  useLayoutEffect(() => {
+    if (view === null) return;
+    // A button that went away with the last view left the focus on the body.
+    const { activeElement, body } = document;
+    if (activeElement === body || rootRef.current?.contains(activeElement)) {
+      focusWindow();
+    }
+  }, [view]);
 
   if (!open) return null;
 
@@ -75,23 +97,19 @@ export function TaskWindowFrame({
           data-slot="dialog-content"
           data-testid="epic-migration-modal"
           onOpenAutoFocus={(event) => {
-            if (onEscape === null) return;
+            if (view === null) return;
             event.preventDefault();
-            if (event.currentTarget instanceof HTMLElement) {
-              event.currentTarget.focus({ preventScroll: true });
-            }
+            focusWindow();
           }}
           onFocusOutside={({ target }) => {
             // A chat is drawn beside the shell, so `inert` does not reach it,
             // and its message box takes the focus by itself as it opens.
             if (
-              onEscape !== null &&
+              view !== null &&
               target instanceof Element &&
               resolveHostedTileOwningTab(target)?.id === tabId
             ) {
-              rootRef.current
-                ?.querySelector<HTMLElement>('[role="dialog"]')
-                ?.focus({ preventScroll: true });
+              focusWindow();
             }
           }}
           onEscapeKeyDown={(event) => {
