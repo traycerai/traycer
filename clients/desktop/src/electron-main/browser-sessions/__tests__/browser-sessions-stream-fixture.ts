@@ -465,7 +465,6 @@ export function createTabRecorder(): TabRecorder {
 }
 
 export const LOCAL_HOST_ENTRY: HostDirectoryEntry = {
-  owner: { kind: "user", id: "user-1" },
   hostId: "host-1",
   label: "host-1",
   kind: "local",

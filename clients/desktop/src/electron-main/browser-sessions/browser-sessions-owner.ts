@@ -159,19 +159,6 @@ interface CaptureAckSlot {
  */
 const MAX_STREAMS_PER_WINDOW = 12;
 
-// An offline directory can stay silent for the life of the app. Only
-// recent pictures wait in memory. The removal journal is independent.
-const MAX_WAITING_PRIMARY_DELTAS = 256;
-
-interface PrimaryChange {
-  readonly userId: string;
-  readonly hostId: string;
-  readonly delta: BrowserPrimaryProfileDelta;
-  readonly sessionCookieRemovals: readonly BrowserPrimaryProfileRemovedCookieKey[];
-  readonly removalId: string | null;
-  readonly justUsed: boolean;
-}
-
 /**
  * How a capture's jar read is ordered against the whole-jar barriers: main's
  * own push reads `now` (it may be the barrier holder); a host's ask and the
@@ -481,8 +468,6 @@ export class BrowserSessionsRegistry {
   private readonly homesAtLastDeparture = new Map<string, readonly string[]>();
   private readonly stopDirectoryChanges: () => void;
   private readonly primaryProfileDeltas: { dispose: () => void };
-  private waitingPrimary: PrimaryChange[] = [];
-  private readonly forgetChanges: { dispose(): void };
   private forgetLedgerAckOrder = 0;
   private disposed = false;
   private cachedDeviceLabel: {
@@ -504,28 +489,7 @@ export class BrowserSessionsRegistry {
         return label;
       });
     this.stopDirectoryChanges = deps.directory.subscribe(() => {
-      this.waitingPrimary = this.waitingPrimary.filter(({ hostId }) =>
-        allowsBrowserLoginSync(deps.directory.peek(hostId)),
-      );
       for (const stream of this.streams.values()) stream.retireIfOwnerChanged();
-    });
-    this.forgetChanges = deps.jar.onForgetLedgerChanged(() => {
-      this.waitingPrimary = this.waitingPrimary.filter(
-        ({ userId, hostId, delta }) => {
-          const ledger = deps.jar.readForgetLedger(userId, hostId);
-          if (ledger === null) return true;
-          if (
-            ledger.forgetAllAt !== null &&
-            ledger.forgetAllAt >= delta.issuedAt
-          )
-            return false;
-          return !ledger.domains.some(
-            ({ domain, forgottenAt }) =>
-              domain === removalSiteOf(delta.domain) &&
-              forgottenAt >= delta.issuedAt,
-          );
-        },
-      );
     });
     this.primaryProfileDeltas = deps.jar.onPrimaryProfileDelta(
       (delta, userId, sessionCookieRemovals, justUsed) => {
@@ -548,7 +512,6 @@ export class BrowserSessionsRegistry {
       // Read while the streams still carry the account that is leaving, and
       // before the directory they are checked against is reset.
       if (departed) {
-        this.waitingPrimary = [];
         const homes = new Set<string>();
         for (const stream of this.streams.values()) {
           if (stream.carriesAnsweredRemovalsOf(previous)) {
@@ -637,7 +600,6 @@ export class BrowserSessionsRegistry {
           ? this.cachedDeviceLabel.value
           : this.deviceLabelPromise,
       () => ++this.forgetLedgerAckOrder,
-      (ready, userId) => this.releaseWaitingPrimary(ready, userId),
       (removal) => {
         for (const candidate of this.streams.values()) {
           candidate.noteUnansweredRemoval(removal);
@@ -968,8 +930,6 @@ export class BrowserSessionsRegistry {
   dispose(): void {
     this.disposed = true;
     this.primaryProfileDeltas.dispose();
-    this.forgetChanges.dispose();
-    this.waitingPrimary = [];
     this.stopLocalHostChanges();
     this.stopBearerRotations();
     this.stopDirectoryChanges();
@@ -987,93 +947,34 @@ export class BrowserSessionsRegistry {
     const streams = [...this.streams.values()].filter(
       (stream) => stream.primaryProfileReady && stream.isOpenedFor(userId),
     );
-    // A disconnected home cannot receive this replacement snapshot.
-    // Never release the obsolete values when it comes back.
-    if (this.waitingPrimary.length > 0) {
-      this.waitingPrimary = this.waitingPrimary.filter(
-        (held) =>
-          held.userId !== userId ||
-          held.delta.domain !== delta.domain ||
-          streams.some((stream) => stream.hostId === held.hostId),
-      );
-    }
     if (streams.length === 0) {
       this.keepUncarriedRemovals(delta, userId);
       return;
     }
-    const carriers = new Map<string, BrowserSessionsStream[]>();
+    const carriers = new Map<string, BrowserSessionsStream>();
     for (const stream of streams) {
-      const siblings = carriers.get(stream.hostId);
-      if (siblings) siblings.push(stream);
-      else carriers.set(stream.hostId, [stream]);
+      if (!stream.ackReceived) continue;
+      const carrier = carriers.get(stream.hostId);
+      if (carrier === undefined || stream.lastAckOrder > carrier.lastAckOrder) {
+        carriers.set(stream.hostId, stream);
+      }
     }
+    // One id for the delta's removals, the same at every home it reaches.
     const removalId = delta.removedKeys.length > 0 ? randomUUID() : null;
-    for (const [hostId, siblings] of carriers) {
-      // A ledger ack never authorizes values. Prefer a connection that
-      // can already send the whole change, even before its first ack.
-      const permitted = siblings.filter((stream) => stream.maySharePrimary);
-      const routes = permitted.length > 0 ? permitted : siblings;
-      const carrier = routes.reduce((best, stream) =>
-        stream.lastAckOrder > best.lastAckOrder ? stream : best,
-      );
-      const change = {
-        userId,
-        hostId,
+    const named: BrowserPrimaryUnansweredRemoval[] = [];
+    for (const stream of streams) {
+      const carrier = carriers.get(stream.hostId);
+      // Until an ack proves authorization, preserve delivery on every ready stream.
+      if (carrier !== undefined && carrier !== stream) continue;
+      const sent = stream.sendPrimaryProfileDelta(
         delta,
         sessionCookieRemovals,
         removalId,
         justUsed,
-      };
-      if (permitted.length === 0) {
-        if (delta.cookies.length === 0 && carrier.mayShareRemovals) {
-          // A real empty snapshot supersedes held values for this domain.
-          this.waitingPrimary = this.waitingPrimary.filter(
-            (held) =>
-              held.userId !== userId ||
-              held.hostId !== hostId ||
-              held.delta.domain !== delta.domain,
-          );
-        } else {
-          this.waitingPrimary.push(change);
-          if (this.waitingPrimary.length > MAX_WAITING_PRIMARY_DELTAS) {
-            this.waitingPrimary.shift();
-          }
-        }
-      }
-      // Keep pre-ack fan-out, but journal just once per home. All its
-      // connections must fence incoming seeds even while delivery waits.
-      let named: BrowserPrimaryUnansweredRemoval | null = null;
-      for (const stream of carrier.lastAckOrder > 0 ? [carrier] : routes) {
-        named = stream.sendPrimaryProfileDelta(change) ?? named;
-      }
-      if (named !== null) this.keepUnansweredPrimaryRemoval(named);
+      );
+      if (sent !== null) named.push(sent);
     }
-  }
-
-  private releaseWaitingPrimary(
-    stream: BrowserSessionsStream,
-    userId: string,
-  ): void {
-    if (!stream.primaryProfileReady || !stream.mayShareRemovals) return;
-    const waiting = this.waitingPrimary.filter(
-      (change) => change.userId === userId && change.hostId === stream.hostId,
-    );
-    stream.resendUnansweredPrimaryRemovals(waiting);
-    if (!stream.maySharePrimary) return;
-    for (const change of waiting) {
-      if (
-        !stream.primaryProfileReady ||
-        !stream.maySharePrimary ||
-        !stream.isOpenedFor(userId)
-      )
-        break;
-      const index = this.waitingPrimary.indexOf(change);
-      if (index < 0) continue;
-      this.waitingPrimary.splice(index, 1);
-      // Keep the original claims, even after an early removal ack. A claim
-      // can protect a different, newer value against deletion by absence.
-      stream.sendPrimaryProfileDelta(change);
-    }
+    for (const sent of named) this.keepUnansweredPrimaryRemoval(sent);
   }
 
   /**
@@ -1172,10 +1073,6 @@ class BrowserSessionsStream {
     | null
     | Promise<string | null>;
   private readonly nextForgetLedgerAckOrder: () => number;
-  private readonly onPrimaryReady: (
-    stream: BrowserSessionsStream,
-    userId: string,
-  ) => void;
   /** Tells every stream to the same home, this one too. */
   private readonly onRemovalSent: (removal: SentRemotePartitionRemoval) => void;
   /** What every stream to the same home holds back in its attach, this one's too. */
@@ -1271,14 +1168,7 @@ class BrowserSessionsStream {
    * without one: a new incarnation has been told nothing, whatever its
    * predecessor heard.
    */
-  private sentForgetLedgerRevision: number | null = null;
-  private jarGranted = false;
-  private pendingKeyRequest: Extract<
-    BrowserSessionsServerFrame,
-    {
-      kind: "storeKeyWrapRequest" | "storeKeyUnwrapRequest";
-    }
-  > | null = null;
+  private sentForgetLedgerRevision = 0;
   /**
    * Whether every digest this connection was sent carried what the shared
    * ledger owes this home, so its next ack is for one that did. Armed only by
@@ -1286,7 +1176,14 @@ class BrowserSessionsStream {
    * connection that becomes owed after its attach waits for its next one.
    */
   private legacyForgetsSent = false;
-  /** An ack ranks carriers, but cannot grant permission to send values. */
+  /**
+   * This connection's attach digest was refused because `primary` was still
+   * another account's jar: its next digest, once the switch lands, goes as
+   * the attach digest.
+   */
+  private forgetLedgerAttachOwed = false;
+  /** Any ack, including revision zero, authorizes this incarnation as a carrier. */
+  ackReceived = false;
   lastAckOrder = 0;
   /**
    * The `requestId` this host issued as its STANDING capture request.
@@ -1323,19 +1220,21 @@ class BrowserSessionsStream {
   private openedTransportKey: string | null = null;
   /** Whether that owner is this machine's own host. */
   private openedLocally: boolean | null = null;
-  /** Whether this machine's host can start a jar handshake. */
+  /** Whether the row is this machine's own and may hold its person's logins. */
   private openedLocalJar = false;
   /** Whether the row is a cloud sandbox's. */
   private openedSandbox = false;
   /**
    * Whether this user owns that host: this machine's own, or a remote whose
-   * owner is the signed-in user or unnamed. A collaborator's personal host is
+   * owner is the signed-in user. A collaborator's personal host is
    * personal, but hears this user's forget digest only once its jar plane is
    * ready.
    */
   private openedOwnedByUser = false;
-  /** Whether the route targets a personal remote host/sandbox eligible for remote-partition write-back. */
+  /** Remote placement and its own partition can negotiate while the owner is unknown. */
   private openedPersonalRemote = false;
+  /** The desktop's saved sign-ins require a confirmed personal remote. */
+  private openedRemoteJar = false;
   private remotePartitionAttachSyncStartedConnectionId: string | null = null;
   private remotePartitionAttachSyncedConnectionId: string | null = null;
   /**
@@ -1349,9 +1248,7 @@ class BrowserSessionsStream {
 
   /** A registry refresh retires the old owner before another frame is used. */
   retireIfOwnerChanged(): void {
-    if (this.ownerIsCurrent() && this.localLifecycleReadySent) {
-      this.releasePrimaryIfReady();
-    }
+    if (this.openedOwnerKey !== null) this.ownerIsCurrent();
   }
 
   private ownerIsCurrent(): boolean {
@@ -1359,27 +1256,27 @@ class BrowserSessionsStream {
     const entry = this.deps.directory.peek(this.hostId);
     if (
       entry !== null &&
-      !hostDirectoryEntryNeedsUpdate(entry, MINIMUM_HOST_VERSION) &&
-      browserSessionsOwnerKey(entry) === this.openedOwnerKey
+      !hostDirectoryEntryNeedsUpdate(entry, MINIMUM_HOST_VERSION)
     ) {
-      if (browserSessionsTransportKey(entry) !== this.openedTransportKey) {
+      if (browserSessionsOwnerKey(entry) === this.openedOwnerKey) {
+        if (browserSessionsTransportKey(entry) === this.openedTransportKey)
+          return true;
         this.restart();
         return false;
       }
-      return true;
-    }
-    // A remote's principal is part of its route. Re-resolve a newly
-    // identified personal home rather than sending on the anonymous route.
-    if (
-      this.openedLocally === false &&
-      entry !== null &&
-      isRemoteHostDirectoryEntry(entry) &&
-      entry.owner?.kind === "user" &&
-      entry.owner.id === this.openedUserId &&
-      browserSessionsOwnerKey({ ...entry, owner: null }) === this.openedOwnerKey
-    ) {
-      this.restart();
-      return false;
+      // Start a normal attach on discovery. Never upgrade the old stream in place.
+      if (
+        this.openedPersonalRemote &&
+        !this.openedRemoteJar &&
+        isRemoteHostDirectoryEntry(entry) &&
+        entry.hostId === this.hostId &&
+        entry.owner?.kind === "user" &&
+        entry.owner.id === this.openedUserId &&
+        this.deps.userId() === this.openedUserId
+      ) {
+        this.restart();
+        return false;
+      }
     }
     this.failToOpen("This host cannot be dialed.");
     return false;
@@ -1427,7 +1324,6 @@ class BrowserSessionsStream {
     demandOnly: boolean,
     readCachedDeviceLabel: () => string | null | Promise<string | null>,
     nextForgetLedgerAckOrder: () => number,
-    onPrimaryReady: (stream: BrowserSessionsStream, userId: string) => void,
     onRemovalSent: (removal: SentRemotePartitionRemoval) => void,
     bufferedRemovalSitesOfHome: (
       userId: string,
@@ -1442,7 +1338,6 @@ class BrowserSessionsStream {
     this.demandOnly = demandOnly;
     this.readCachedDeviceLabel = readCachedDeviceLabel;
     this.nextForgetLedgerAckOrder = nextForgetLedgerAckOrder;
-    this.onPrimaryReady = onPrimaryReady;
     this.onRemovalSent = onRemovalSent;
     this.bufferedRemovalSitesOfHome = bufferedRemovalSitesOfHome;
     this.onReleaseRequested = onReleaseRequested;
@@ -1544,15 +1439,14 @@ class BrowserSessionsStream {
         this.openedLocalJar =
           target.kind === "local" && allowsBrowserLoginSync(target);
         this.openedSandbox = isSandboxHostDirectoryEntry(target);
-        // A missing owner permits the handshake, including on older
-        // directories. It does not itself permit saved sign-in values.
-        const owner = target.owner ?? null;
+        const owner = target.owner;
         this.openedOwnedByUser =
           target.kind === "local" ||
-          owner === null ||
-          (owner.kind === "user" && owner.id === userId);
+          (owner?.kind === "user" && owner.id === userId);
         this.openedPersonalRemote =
           isRemoteHostDirectoryEntry(target) && allowsBrowserLoginSync(target);
+        this.openedRemoteJar =
+          this.openedPersonalRemote && owner?.kind === "user";
         if (!this.ownerIsCurrent()) return;
         const transport = this.deps.openTransport(target, userId);
         if (transport === null) {
@@ -1629,7 +1523,6 @@ class BrowserSessionsStream {
     // it. Every stream pushes its host's fresh digest.
     this.forgetLedgerChanges = this.deps.jar.onForgetLedgerChanged(() => {
       this.pushForgetLedger("forget");
-      this.releasePrimaryIfReady();
     });
     try {
       this.client = new BrowserSessionsStreamClient({
@@ -2008,35 +1901,6 @@ class BrowserSessionsStream {
     });
   }
 
-  // The local transport stays up when the directory fills in its owner.
-  // A host can also prove this connection's grant while the directory is offline.
-  get maySharePrimary(): boolean {
-    return (
-      this.deps.directory.peek(this.hostId)?.owner?.kind === "user" ||
-      (this.jarGranted && this.sentForgetLedgerRevision !== null)
-    );
-  }
-
-  get mayShareRemovals(): boolean {
-    return (
-      this.openedLocally === true || this.jarGranted || this.maySharePrimary
-    );
-  }
-
-  private releasePrimaryIfReady(): void {
-    if (!this.mayShareRemovals) return;
-    if (this.sentForgetLedgerRevision === null) this.pushForgetLedger("attach");
-    if (this.openedUserId !== null && this.sentForgetLedgerRevision !== null)
-      this.onPrimaryReady(this, this.openedUserId);
-    const pending = this.pendingKeyRequest;
-    if (pending && this.maySharePrimary && this.jarRouteOpen) {
-      this.pendingKeyRequest = null;
-      if (pending.kind === "storeKeyWrapRequest")
-        this.answerStoreKeyWrap(pending.requestId, pending.rawKey);
-      else this.answerStoreKeyUnwrap(pending.requestId, pending.wrappedKey);
-    }
-  }
-
   get primaryProfileReady(): boolean {
     return this.jarRouteOpen && this.localLifecycleReadySent;
   }
@@ -2050,7 +1914,7 @@ class BrowserSessionsStream {
   private get openedJarAuthorized(): boolean {
     return (
       this.openedLocalJar ||
-      (this.openedPersonalRemote &&
+      (this.openedRemoteJar &&
         (!this.openedSandbox ||
           this.remoteDesktopAcceptance?.accepted === true))
     );
@@ -2081,7 +1945,7 @@ class BrowserSessionsStream {
    * jar is not authorized for still hears it.
    */
   private get hearsForgetLedger(): boolean {
-    return this.openedJarAuthorized || this.openedPersonalRemote;
+    return this.openedLocalJar || this.openedRemoteJar;
   }
 
   /** An open or held route whose home {@link hearsForgetLedger}. */
@@ -2115,12 +1979,12 @@ class BrowserSessionsStream {
    * removal, so it is not sent `sessionCookieRemovals`: it learns that a
    * session cookie has gone by its absence, as every home did before 2.7.
    */
-  sendPrimaryProfileDelta({
-    delta,
-    sessionCookieRemovals,
-    removalId,
-    justUsed,
-  }: PrimaryChange): BrowserPrimaryUnansweredRemoval | null {
+  sendPrimaryProfileDelta(
+    delta: BrowserPrimaryProfileDelta,
+    sessionCookieRemovals: readonly BrowserPrimaryProfileRemovedCookieKey[],
+    removalId: string | null,
+    justUsed: boolean,
+  ): BrowserPrimaryUnansweredRemoval | null {
     if (!this.primaryProfileReady) return null;
     const answered = this.client?.supportsRemovalAnswers() === true;
     const removedKeys = answered
@@ -2131,25 +1995,16 @@ class BrowserSessionsStream {
               sameRemovalClaim(removal, key),
             ),
         );
-    const onlyRemovals = !this.maySharePrimary && delta.cookies.length > 0;
-    // Older peers read an empty picture as absence of every cookie at
-    // this site. They cannot represent the removal half on its own.
-    if (
-      this.mayShareRemovals &&
-      (!onlyRemovals || (answered && removalId !== null))
-    ) {
-      this.sendClientFrame({
-        kind: "primaryProfileDelta",
-        hasBinaryPayload: false,
-        ...delta,
-        cookies: onlyRemovals ? [] : delta.cookies,
-        removedKeys,
-        // A delta names its removals' id exactly when it names a removal.
-        removalId: removedKeys.length > 0 ? removalId : null,
-        removalsOnly: onlyRemovals,
-        justUsed,
-      });
-    }
+    this.sendClientFrame({
+      kind: "primaryProfileDelta",
+      hasBinaryPayload: false,
+      ...delta,
+      removedKeys,
+      // A delta names its removals' id exactly when it names a removal.
+      removalId: removedKeys.length > 0 ? removalId : null,
+      removalsOnly: false,
+      justUsed,
+    });
     const userId = this.openedUserId;
     if (removalId === null || userId === null || !answered) return null;
     return {
@@ -2165,12 +2020,10 @@ class BrowserSessionsStream {
    * under its own id and time, marked as carrying its removals alone. The
    * home answers each on this connection too.
    */
-  resendUnansweredPrimaryRemovals(waiting: readonly PrimaryChange[]): void {
-    const connectionId = this.connectionId;
+  private resendUnansweredPrimaryRemovals(connectionId: string): void {
     if (
       !this.primaryProfileReady ||
       this.client?.supportsRemovalAnswers() !== true ||
-      connectionId === null ||
       this.primaryRemovalsResentConnectionId === connectionId
     ) {
       return;
@@ -2180,11 +2033,6 @@ class BrowserSessionsStream {
       removalId,
       delta,
     } of this.unansweredPrimaryRemovals.values()) {
-      if (
-        this.maySharePrimary &&
-        waiting.some((change) => change.removalId === removalId)
-      )
-        continue;
       this.sendClientFrame({
         kind: "primaryProfileDelta",
         hasBinaryPayload: false,
@@ -2435,6 +2283,7 @@ class BrowserSessionsStream {
     this.openedSandbox = false;
     this.openedOwnedByUser = false;
     this.openedPersonalRemote = false;
+    this.openedRemoteJar = false;
     this.retireConnection();
     this.resolveCaptureAckWaiters();
     this.forgetLedgerChanges?.dispose();
@@ -2559,18 +2408,20 @@ class BrowserSessionsStream {
       this.connectionId = randomUUID();
       // A new incarnation has been told nothing yet, so it can ack nothing
       // yet either.
-      this.sentForgetLedgerRevision = null;
-      this.jarGranted = false;
-      this.pendingKeyRequest = null;
-      this.standingCaptureRequestId = null;
-      this.lastAckOrder = 0;
+      this.sentForgetLedgerRevision = 0;
       this.legacyForgetsSent = false;
+      this.forgetLedgerAttachOwed = false;
       this.holdUnansweredOnOpen();
       this.electronTabs?.connect();
+      const heldReady = this.localLifecycleReadySent;
       this.sendLifecycleReadyIfReady();
-      // The readiness path handles the jar routes, including a fresh
-      // connection after a held drop. A refused sandbox still gets erases.
-      if (this.openedLocally === false && !this.openedJarAuthorized) {
+      // The readiness burst carries the digest only on a route the jar is
+      // authorized for, and a connection held through the drop sends none, so
+      // every other eligible remote route is told here.
+      if (
+        this.openedLocally === false &&
+        (!this.openedJarAuthorized || heldReady)
+      ) {
         this.pushForgetLedger("attach");
       }
     } else if (status === "open") {
@@ -2583,10 +2434,7 @@ class BrowserSessionsStream {
         userId === null
           ? null
           : this.deps.jar.readForgetLedger(userId, this.hostId);
-      if (
-        ledger !== null &&
-        ledger.revision > (this.sentForgetLedgerRevision ?? -1)
-      ) {
+      if (ledger !== null && ledger.revision > this.sentForgetLedgerRevision) {
         this.pushForgetLedger("forget");
       }
     } else if (continuity !== "held") {
@@ -2617,12 +2465,12 @@ class BrowserSessionsStream {
     this.remoteLifecycleReadyInFlightConnectionId = null;
     this.nativeGuestReleaseSentConnectionId = null;
     this.remoteDesktopAcceptance = null;
-    this.sentForgetLedgerRevision = null;
-    this.jarGranted = false;
-    this.pendingKeyRequest = null;
-    this.standingCaptureRequestId = null;
+    this.sentForgetLedgerRevision = 0;
     this.legacyForgetsSent = false;
+    this.forgetLedgerAttachOwed = false;
+    this.ackReceived = false;
     this.lastAckOrder = 0;
+    this.standingCaptureRequestId = null;
     this.unansweredRemovals.clear();
     this.heldForgetAt = null;
     this.retireRemotePartitionAttach();
@@ -2680,9 +2528,7 @@ class BrowserSessionsStream {
         this.electronTabs?.handleFrame(frame);
         return;
       case "capturePrimaryProfile":
-        if (!this.openedJarAuthorized || this.connectionId === null) return;
-        this.jarGranted = true;
-        this.releasePrimaryIfReady();
+        if (!this.openedJarAuthorized) return;
         if (frame.standing) {
           this.standingCaptureRequestId = frame.requestId;
           return;
@@ -2706,13 +2552,12 @@ class BrowserSessionsStream {
         this.applyObservedProfile(frame.domain, frame.cookies);
         return;
       case "storeKeyWrapRequest":
+        if (!this.openedJarAuthorized) return;
+        this.answerStoreKeyWrap(frame.requestId, frame.rawKey);
+        return;
       case "storeKeyUnwrapRequest":
-        if (!this.openedJarAuthorized || this.connectionId === null) return;
-        // The host grants this subscriber before asking for its key. A
-        // successful answer can start replay, so release the ledger first.
-        this.jarGranted = true;
-        this.pendingKeyRequest = frame;
-        this.releasePrimaryIfReady();
+        if (!this.openedJarAuthorized) return;
+        this.answerStoreKeyUnwrap(frame.requestId, frame.wrappedKey);
         return;
       case "desktopIdentityChallenge":
         if (!this.openedJarAuthorized) return;
@@ -2794,16 +2639,6 @@ class BrowserSessionsStream {
       const awaited = this.awaitsSandboxAnswer;
       this.remoteDesktopAcceptance = frame;
       if (!frame.accepted) {
-        this.jarGranted = false;
-        this.pendingKeyRequest = null;
-        if (!this.maySharePrimary) {
-          // The next grant must lead with everything removed while this
-          // route could not hear the ledger, even at revision zero.
-          this.sentForgetLedgerRevision = null;
-          this.standingCaptureRequestId = null;
-          this.lastAckOrder = 0;
-          this.legacyForgetsSent = false;
-        }
         this.retireRemotePartitionAttach();
       }
       // Without a readiness burst to come, the digest it held goes out now.
@@ -2928,7 +2763,7 @@ class BrowserSessionsStream {
     }
     // Ahead of any delta or sign-in this connection carries: a connection
     // held through a drop that comes back as a new one sends no burst.
-    if (this.localLifecycleReadySent) this.releasePrimaryIfReady();
+    this.resendUnansweredPrimaryRemovals(connectionId);
   }
 
   private emitRemoteDesktopLifecycleReady(
@@ -3391,19 +3226,26 @@ class BrowserSessionsStream {
    * and the revision only - never a domain, which would put the user's sites
    * in a log that gets pasted into support threads.
    *
-   * This names sites. A local removal must work offline, even while
-   * ownership is unknown. A remote needs a personal owner or its own
-   * grant. A personal sandbox that refused placement still needs erases.
-   * Another person's home must first have its jar route ready.
+   * Pushed on any route to a personal home, ready or not (see
+   * {@link forgetLedgerRouteOpen}): an erase discloses nothing and unseals
+   * nothing, and a home this desktop never enrolled still keeps a copy of the
+   * person's sign-ins. A team host is never told: the digest names sites.
+   * Nor, before its jar plane is ready, is another person's host: it would
+   * refuse a digest from a desktop it never granted, so sending one would
+   * only show it this user's sites.
    */
   private pushForgetLedger(pushed: "attach" | "forget"): void {
-    if (!this.forgetLedgerRouteOpen || !this.mayShareRemovals) return;
+    if (!this.forgetLedgerRouteOpen) return;
     // The digest that goes out with the answer carries this one's forgets.
     if (this.awaitsSandboxAnswer) return;
     if (!this.primaryProfileReady && !this.openedOwnedByUser) return;
-    const stage = this.sentForgetLedgerRevision === null ? "attach" : pushed;
+    const stage = this.forgetLedgerAttachOwed ? "attach" : pushed;
     const ledger = this.forgetLedgerDigest(stage);
-    if (ledger === null) return;
+    if (ledger === null) {
+      this.forgetLedgerAttachOwed = stage === "attach";
+      return;
+    }
+    this.forgetLedgerAttachOwed = false;
     this.sendClientFrame({
       kind: "primaryProfileForgetLedger",
       hasBinaryPayload: false,
@@ -3412,7 +3254,7 @@ class BrowserSessionsStream {
     // After acceptance by the live or held FIFO: an ACK can only price a
     // digest this subscription accepted, whether it had to queue or not.
     this.sentForgetLedgerRevision = Math.max(
-      this.sentForgetLedgerRevision ?? 0,
+      this.sentForgetLedgerRevision,
       ledger.revision,
     );
     log.info("[browser-sessions] pushed the forget ledger", {
@@ -3477,7 +3319,6 @@ class BrowserSessionsStream {
     const connectionId = this.connectionId;
     const userId = this.openedUserId;
     if (connectionId === null || userId === null) return;
-    const sentRevision = this.sentForgetLedgerRevision ?? 0;
     if (this.legacyForgetsSent) {
       this.legacyForgetsSent = false;
       log.info("[browser-sessions] host acked the shared ledger's forgets", {
@@ -3493,13 +3334,12 @@ class BrowserSessionsStream {
           });
         });
     }
-    if (this.sentForgetLedgerRevision !== null) {
-      this.lastAckOrder = this.nextForgetLedgerAckOrder();
-    }
+    this.ackReceived = true;
+    this.lastAckOrder = this.nextForgetLedgerAckOrder();
     log.info("[browser-sessions] host acked the forget ledger", {
       hostId: this.hostId,
       revision,
-      sent: sentRevision,
+      sent: this.sentForgetLedgerRevision,
     });
     void this.deps.jar
       .recordForgetLedgerAck({
@@ -3510,7 +3350,7 @@ class BrowserSessionsStream {
         // What this connection was told, which is all its ack can be worth.
         // The clamp itself happens in the ledger, where the connection gate
         // and the durable watermark are both set from one value.
-        sentRevision,
+        sentRevision: this.sentForgetLedgerRevision,
       })
       .catch((cause: unknown) => {
         log.warn("[browser-sessions] could not record a forget-ledger ack", {
@@ -3549,9 +3389,8 @@ class BrowserSessionsStream {
     importedSites: readonly string[],
   ): Promise<"not-sent" | "sent" | "sent-no-jar"> {
     const generation = this.generation;
-    const connectionId = this.connectionId;
     const userId = this.openedUserId;
-    if (userId === null || connectionId === null) return "not-sent";
+    if (userId === null) return "not-sent";
     let frame: BrowserSessionsClientFrame;
     let carriesJar = false;
     try {
@@ -3605,15 +3444,7 @@ class BrowserSessionsStream {
         importedSites: [],
       };
     }
-    if (
-      generation !== this.generation ||
-      connectionId !== this.connectionId ||
-      userId !== this.openedUserId ||
-      userId !== this.deps.userId() ||
-      !this.maySharePrimary ||
-      !stillWanted()
-    )
-      return "not-sent";
+    if (generation !== this.generation || !stillWanted()) return "not-sent";
     if (!this.sendPrimaryProfileFrame(frame)) return "not-sent";
     return carriesJar ? "sent" : "sent-no-jar";
   }
