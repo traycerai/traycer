@@ -254,7 +254,7 @@ describe("the region registry covers every region", () => {
       "Auto: appears when this task has pull requests.",
     );
     expect(regionFacts("railComments").hint).toBe(
-      "Auto: appears after you open or start a comment on the active artifact.",
+      "Auto: appears when the active artifact has an open thread, or after you open or start one.",
     );
     for (const id of ["railBots", "railTerminals", "railFileTree"] as const) {
       expect(regionFacts(id).hint, id).toBeNull();
