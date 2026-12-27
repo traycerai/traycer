@@ -954,17 +954,10 @@ function carriedSendOrdinal(
   );
 }
 
-function displacedSendLookup(
-  window: TranscriptWindow,
-  isLiveBacked: (model: ChatMessageModel) => boolean,
-) {
+function displacedSendLookup(window: TranscriptWindow) {
   const holdsRow = heldRowLookup(window);
   return (model: ChatMessageModel): boolean => {
     if (window.rowCount === 0) return false;
-    // An accepted outside message can precede history already on screen.
-    // Use the same time order as the index until it names the arrival.
-    if (window.outsideView && model.externalMessage && isLiveBacked(model))
-      return true;
     // No index names it either: it is seated after the row it follows.
     if (rowBeforeRowBetweenTurns(model.id) !== null) return true;
     if (
@@ -1657,7 +1650,7 @@ function invalidatedTranscriptListRows(
     suppressedOrdinals: new Set(splitOrdinals),
     excludedRowIds: heldPreSplitRows,
   });
-  const isDisplacedSend = displacedSendLookup(window, isLiveBacked);
+  const isDisplacedSend = displacedSendLookup(window);
   const displaced: ChatMessageModel[] = [];
   const live: ChatMessageModel[] = [];
   const heldByOrdinal = new Map<number, ChatMessageModel[]>();
@@ -2177,7 +2170,7 @@ function unplacedRenderedRows(input: {
   const { window } = input;
   const isStaleBacked = staleBackingLookup(window);
   const heldByOrdinal = new Map<number, ChatMessageModel[]>();
-  const isDisplacedSend = displacedSendLookup(window, input.isLiveBacked);
+  const isDisplacedSend = displacedSendLookup(window);
   const displaced: ChatMessageModel[] = [];
   const unplaced: ChatMessageModel[] = [];
   const rowIds = new Set<string>();
