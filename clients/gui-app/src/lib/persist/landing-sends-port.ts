@@ -300,21 +300,33 @@ const restoreStamps = new WeakMap<
 
 export function claimedDesktopDraftSettled(
   claim: ChatDraftRestoreClaim,
-  current: { readonly draftId: string | null; readonly draftEditId?: string | undefined },
+  current: {
+    readonly draftId: string | null;
+    readonly draftEditId?: string | undefined;
+  },
 ): boolean {
   const stamp = restoreStamps.get(claim);
   if (!stamp) return false;
-  return (stamp.draftId === current.draftId && stamp.editId === current.draftEditId) ||
-    desktopLandingDraftAdmission(stamp.draftId) === "retired";
+  return (
+    (stamp.draftId === current.draftId &&
+      stamp.editId === current.draftEditId) ||
+    desktopLandingDraftAdmission(stamp.draftId) === "retired"
+  );
 }
 
 export function readClaimedDesktopDraft(claim: ChatDraftRestoreClaim) {
   const answer = callLandingRetirement({ kind: "read-claimed-draft", claim });
   if (answer.kind === "claimed-draft") {
-    restoreStamps.set(claim, { draftId: answer.draftId, editId: answer.restoredEditId });
+    restoreStamps.set(claim, {
+      draftId: answer.draftId,
+      editId: answer.restoredEditId,
+    });
     return answer;
   }
-  if (answer.kind === "claimed-draft-taken" || answer.kind === "draft-take-waiting")
+  if (
+    answer.kind === "claimed-draft-taken" ||
+    answer.kind === "draft-take-waiting"
+  )
     return answer;
   return null;
 }

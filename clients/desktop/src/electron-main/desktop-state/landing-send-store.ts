@@ -1675,9 +1675,10 @@ export class LandingSendStore {
       return unchanged({
         kind: "draft-restore-claimed",
         acknowledged: saved.acknowledged,
-        ...(saved.claim.kind === "refused-send" && saved.claim.id.startsWith(UNSENT_EDIT_PREFIX) && {
-          restored: { draftId: saved.draftId, editId: saved.editId },
-        }),
+        ...(saved.claim.kind === "refused-send" &&
+          saved.claim.id.startsWith(UNSENT_EDIT_PREFIX) && {
+            restored: { draftId: saved.draftId, editId: saved.editId },
+          }),
       });
     const prepared = this.options.ledger.prepareDraftRestore?.(edit, expected);
     if (prepared == null) return refused;
@@ -1730,18 +1731,29 @@ export class LandingSendStore {
   // Missing receipts can also mean eviction. Only the original open take
   // under the same account and chat establishes that Edit did not win.
   private originalTakeWaiting(claim: ChatDraftRestoreClaim): boolean {
-    if (claim.kind !== "refused-send" || !claim.id.startsWith(UNSENT_EDIT_PREFIX))
+    if (
+      claim.kind !== "refused-send" ||
+      !claim.id.startsWith(UNSENT_EDIT_PREFIX)
+    )
       return false;
     const id = claim.id.slice(UNSENT_EDIT_PREFIX.length);
     const send = this.chatSendsWithHeldChanges().find(
-      (item) => !item.queueEdit && item.messageId === id && sameChatDraftScope(item, claim),
+      (item) =>
+        !item.queueEdit &&
+        item.messageId === id &&
+        sameChatDraftScope(item, claim),
     );
     if (!send || send.returned !== undefined) return false;
-    const takes = send.drafts.flatMap(({ take }) => take ? [take] : []);
-    return takes.length > 0 && takes.every((take) =>
-      !this.readyState().retirements.entries.has(take.draftId) &&
-      !this.chatDraftTakeWasCleared(take) &&
-      !this.heldConfirmedChatDraftIds().has(take.draftId),
+    const takes = send.drafts.flatMap(({ take }) => (take ? [take] : []));
+    return (
+      takes.length > 0 &&
+      takes.every(
+        (take) =>
+          !this.readyState().retirements.entries.has(take.draftId) &&
+          !this.takenDraftReceipts.has(take.draftId) &&
+          !this.chatDraftTakeWasCleared(take) &&
+          !this.heldConfirmedChatDraftIds().has(take.draftId),
+      )
     );
   }
 
