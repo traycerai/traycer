@@ -16,7 +16,6 @@ import {
   SIGNED_IN_USER,
   SkillStoreShell,
   answered,
-  findNotice,
   listedSkill,
   mountSkillsPage,
   noticeIsShown,

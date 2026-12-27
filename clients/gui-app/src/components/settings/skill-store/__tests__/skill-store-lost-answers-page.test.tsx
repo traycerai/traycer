@@ -6,7 +6,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   AGENTS_SWITCH,
   PROPOSING,
-  followedSkill,
   newFrom,
   openSources,
   pick,
