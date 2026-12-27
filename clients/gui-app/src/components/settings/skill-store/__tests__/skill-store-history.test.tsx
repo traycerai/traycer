@@ -31,8 +31,8 @@ import {
   historyVersion,
   minutesAgo,
   mountSkillsPage,
-  noticeIsShown,
   signInAsPerson,
+  tooltipOf,
   unmountSkillsPage,
   type Place,
   type SkillDerivation,
@@ -722,8 +722,8 @@ describe("Restore this version", () => {
   });
 });
 
-describe("Restore this version for a member on a supervised skill", () => {
-  it("sends the restore, says Sent for approval and not Restored, and leaves the current version as it was", async () => {
+describe("Restore this version for a member", () => {
+  it("is greyed with its reason, and a press sends nothing", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [skillInUse("v2", { reviewer: false, mode: "supervised" })];
     shell.histories.set("notes", [
@@ -732,8 +732,6 @@ describe("Restore this version for a member on a supervised skill", () => {
     ]);
     shell.addVersion("v1", { "SKILL.md": "first line\n" }, {});
     shell.addVersion("v2", { "SKILL.md": "second line\n" }, {});
-    shell.onWrite = () =>
-      answered({ outcome: "waiting", skillId: "notes", version: "w1" });
     mountSkillsPage(shell, "team", "editor");
     const user = userEvent.setup();
     const dialog = await openHistory(user);
@@ -741,24 +739,14 @@ describe("Restore this version for a member on a supervised skill", () => {
     await user.click(
       await within(dialog).findByRole("button", { name: /First draft/ }),
     );
-    await user.click(
-      await within(dialog).findByRole("button", {
-        name: "Restore this version",
-      }),
-    );
+    const restore = await within(dialog).findByRole("button", {
+      name: "Restore this version",
+    });
 
-    await findNotice("Sent for approval");
-    expect(noticeIsShown("Restored")).toBe(false);
-    expect(shell.writes()).toEqual([
-      {
-        kind: "restore",
-        skillId: "notes",
-        base: "v2",
-        version: "v1",
-        reason: "Restored",
-      },
-    ]);
-    expect(entryNamed(dialog, "Second draft").textContent).toContain("Current");
+    expect(restore.getAttribute("aria-disabled")).toBe("true");
+    expect(await tooltipOf(restore)).toBe("Only admins change this.");
+    await user.click(restore);
+    expect(shell.writes()).toEqual([]);
   });
 });
 

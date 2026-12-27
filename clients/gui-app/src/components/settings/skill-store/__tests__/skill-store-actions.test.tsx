@@ -9,10 +9,12 @@ import {
   SkillStoreShell,
   answered,
   chooseSkillMode,
-  deletedSkill,
+  byPerson,
   findListRow,
   findNotice,
   historyVersion,
+  logEntry,
+  minutesAgo,
   modeLabelOf,
   mountSkillsPage,
   unmountSkillsPage,
@@ -28,7 +30,7 @@ import {
   openSkill,
   openReview,
 } from "./skill-store-actions-test-support";
-import { openRow } from "./skill-activity-test-support";
+import { deletion, openRow, skillLine } from "./history-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
   const { DiffStandIn, DiffFrameStandIn } = await import("./diff-stand-in");
@@ -39,6 +41,20 @@ vi.mock("@/components/diff/diff-content-primitive", async () => {
 });
 
 afterEach(unmountSkillsPage);
+
+/** The press that deleted `notes`, as History reads it. */
+function notesDeleted() {
+  return logEntry({
+    at: minutesAgo(1),
+    by: byPerson("Dana"),
+    lines: [
+      skillLine(
+        "notes",
+        deletion("v1", { state: "open", base: "gone-1", version: "v1" }),
+      ),
+    ],
+  });
+}
 
 /** History's row for a deleted skill. */
 async function deletedRow(name: string): Promise<HTMLElement> {
@@ -217,7 +233,7 @@ describe("deleting and restoring", () => {
     const shell = shellWith(notes({}));
     shell.onWrite = () => {
       shell.skills = [];
-      shell.deleted = [deletedSkill({ skillId: "notes", restore: "v1" })];
+      shell.log = [notesDeleted()];
       return answered({ outcome: "live", skillId: "notes", version: "gone-1" });
     };
     mountSkillsPage(shell, "team", "admin");
@@ -360,7 +376,7 @@ describe("every failure is said with what failed and why", () => {
 
   it("Restore in History names its own failure and keeps the skill deleted", async () => {
     const shell = new SkillStoreShell();
-    shell.deleted = [deletedSkill({ skillId: "notes", restore: "v1" })];
+    shell.log = [notesDeleted()];
     failWith(shell, { status: 404, body: { code: "skill_version_not_found" } });
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();

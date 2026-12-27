@@ -174,7 +174,9 @@ describe("a skill's setting dropdown follows its reviewer flag alone", () => {
       name: "Restore this version",
     });
     expect(refused.getAttribute("aria-disabled")).toBe("true");
-    expect(await tooltipOf(refused)).toBe("Unavailable while it is Frozen.");
+    expect(await tooltipOf(refused)).toBe(
+      "Frozen. Change the mode to restore it.",
+    );
     await user.click(refused);
     expect(shell.writes()).toEqual([]);
 

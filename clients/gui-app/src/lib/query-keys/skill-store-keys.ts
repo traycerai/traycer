@@ -1,4 +1,3 @@
-import type { SkillActivitySince } from "@/lib/skill-store/skill-activity";
 import type { SkillLogView } from "@/lib/skill-store/skill-store-answers";
 import type { SkillPlacesSearch } from "@/lib/skill-store/skills-pick";
 
@@ -27,17 +26,6 @@ export const skillStoreQueryKeys = {
       ...skillStoreQueryKeys.changing(userId, environmentId),
       "history",
       skillId,
-    ] as const,
-  /** What changed after the person's seen moment, or over one of Activity's periods. */
-  activity: (
-    userId: string | null,
-    environmentId: string,
-    since: SkillActivitySince,
-  ) =>
-    [
-      ...skillStoreQueryKeys.changing(userId, environmentId),
-      "activity",
-      since.kind === "seen" ? "seen" : since.hours,
     ] as const,
   /** What happened in the environment's skills, for History, or what of it the person's bell tells. */
   log: (userId: string | null, environmentId: string, view: SkillLogView) =>
@@ -118,8 +106,8 @@ export function isSkillListOf(
   );
 }
 
-/** Whether `queryKey` is one of the person's activity reads, in any environment. */
-export function isSkillActivityOf(
+/** Whether `queryKey` is one of the person's reads of what happened, in any environment. */
+export function isSkillLogOf(
   userId: string | null,
   queryKey: readonly unknown[],
 ): boolean {
@@ -127,7 +115,7 @@ export function isSkillActivityOf(
     queryKey[0] === "skillStore" &&
     queryKey[1] === userId &&
     queryKey[3] === "changing" &&
-    queryKey[4] === "activity"
+    queryKey[4] === "log"
   );
 }
 

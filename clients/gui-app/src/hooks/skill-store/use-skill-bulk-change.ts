@@ -35,9 +35,10 @@ import {
   skillWriteOnItsWay,
   turnOperation,
   type ChangeableSkill,
+  type SkillRestore,
 } from "./use-skill-store-writes";
 
-/** One press on several ticked skills. Traycer's own have names and no ids. */
+/** One press on several skills. Traycer's own have names and no ids. */
 export type SkillBulkChange =
   | {
       readonly kind: "set_mode";
@@ -45,6 +46,10 @@ export type SkillBulkChange =
       readonly skillIds: readonly string[];
     }
   | { readonly kind: "delete"; readonly skills: readonly ChangeableSkill[] }
+  | {
+      readonly kind: "restore";
+      readonly skills: readonly (SkillRestore & { readonly skillId: string })[];
+    }
   | {
       readonly kind: "turn";
       readonly on: boolean;
@@ -57,7 +62,7 @@ interface SkillsChanged extends SentEach<string> {
   readonly forApproval: number;
 }
 
-/** Changes the ticked skills, each with a write of its own, and reads the lists again. */
+/** Changes several skills, each with a write of its own, and reads the lists again. */
 export function useSkillBulkChange(
   environmentId: string,
 ): UseMutationResult<SkillsChanged, Error, SkillBulkChange> {
@@ -158,6 +163,26 @@ async function sendChange(
       );
       return { ...rest, done: done.map(({ skillId }) => skillId), forApproval };
     }
+    case "restore": {
+      const { done, ...rest } = await sendEachSkillWrite(
+        write,
+        change.skills,
+        async ({ skillId, base, version }, press) => {
+          const result = await writeSkillStore(
+            caller,
+            { kind: "restore", skillId, base, version, reason: "Restored" },
+            press,
+          );
+          if (result.kind === "stale") return "stale";
+          return result.answer.outcome === "live" ? "done" : "failed";
+        },
+      );
+      return {
+        ...rest,
+        done: done.map(({ skillId }) => skillId),
+        forApproval: 0,
+      };
+    }
     case "turn": {
       const { done, ...rest } = await sendEachSkillWrite(
         write,
@@ -189,6 +214,7 @@ export function countOf(change: SkillBulkChange): number {
     case "set_mode":
       return change.skillIds.length;
     case "delete":
+    case "restore":
       return change.skills.length;
     case "turn":
       return change.skillIds.length + change.traycers.length;
@@ -212,6 +238,8 @@ function doneWords(
       return forApproval === done.length
         ? `Asked an admin to delete ${skills}.`
         : `Deleted ${skillsWord(done.length - forApproval)}. An admin decides on ${String(forApproval)}.`;
+    case "restore":
+      return `Restored ${skills}.`;
     case "turn":
       return `Turned ${change.on ? "on" : "off"} ${skills}.`;
   }
@@ -223,6 +251,8 @@ function failureWords(change: SkillBulkChange): string {
       return "Couldn't set the mode of these skills.";
     case "delete":
       return "Couldn't delete these skills.";
+    case "restore":
+      return "Couldn't restore these skills.";
     case "turn":
       return `Couldn't turn these skills ${change.on ? "on" : "off"}.`;
   }

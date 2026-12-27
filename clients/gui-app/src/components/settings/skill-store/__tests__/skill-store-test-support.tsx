@@ -20,7 +20,9 @@ import type {
   TaskAppearance,
   TaskKind,
 } from "@traycer/protocol/host/epic/task-kind";
+import type { z } from "zod";
 import type {
+  skillLogSchema,
   TraycerSkill,
   WorkerSkillChange,
 } from "@/lib/skill-store/skill-store-answers";
@@ -439,159 +441,20 @@ export function byBotChat(
   return { person: null, bot: { chatId, name, appearance } };
 }
 
-/** One change that took effect, as `activity` sends it. */
-type ActivityChangeEntry = {
-  /** The version it made; null when it left nothing of the skill here. */
-  readonly version: string | null;
-  readonly before: string | null;
-  readonly at: number;
-  readonly change:
-    | { readonly kind: "created" | "removed" | "restored" }
-    | {
-        readonly kind: "changed";
-        readonly text: boolean;
-        readonly places: boolean;
-      };
-  readonly by: Author;
-  readonly told: boolean;
-};
+/** One press as `log` sends it, newest line's time first. */
+export type LogEntry = z.input<typeof skillLogSchema>["entries"][number];
+export type LogLine = LogEntry["lines"][number];
 
-/**
- * One change that took effect, as `activity` sends it. `told` is the server's
- * fact about the bell; a case sets it rather than re-deciding who is told.
- */
-export function activityChange(fields: {
+/** One press of the log. Its id goes by its time and its lines' skills, so the same press read again keeps it. */
+export function logEntry(fields: {
   readonly at: number;
-  readonly version?: string | null;
-  readonly before?: string | null;
-  readonly kind?: "created" | "removed" | "restored" | "changed";
-  readonly text?: boolean;
-  readonly places?: boolean;
-  readonly by?: Author;
-  readonly told?: boolean;
-}): ActivityChangeEntry {
-  const kind = fields.kind ?? "changed";
-  // A removal leaves nothing here, so the store names no version for it.
-  const made = kind === "removed" ? null : "after";
-  return {
-    version: fields.version === undefined ? made : fields.version,
-    before: fields.before === undefined ? "before" : fields.before,
-    at: fields.at,
-    change:
-      kind === "changed"
-        ? { kind, text: fields.text ?? true, places: fields.places ?? false }
-        : { kind },
-    by: fields.by ?? byBot("Integration head"),
-    told: fields.told ?? true,
-  };
-}
-
-/**
- * One decision on a proposed change, as `activity` sends it: unless a case says
- * otherwise, Ada's on Scout's. A skill's name is its id.
- */
-export function skillDecision(fields: {
-  readonly at: number;
-  readonly kind: "new" | "change" | "removal" | "restore" | "update";
-  readonly outcome: "accepted" | "declined";
-  readonly skillId: string;
-  readonly request?: string;
-  readonly before?: string | null;
-  readonly version?: string | null;
-  readonly by?: Author;
-  readonly askedBy?: Author;
-}) {
-  const held = fields.kind === "new" ? null : "before";
-  // A removal has no text of its own, accepted or declined.
-  const made = fields.kind === "removal" ? null : "after";
-  return {
-    request:
-      fields.request ?? `${fields.skillId}:${fields.kind}:${fields.outcome}`,
-    at: fields.at,
-    outcome: fields.outcome,
-    kind: fields.kind,
-    skillId: fields.skillId,
-    name: fields.skillId,
-    owner: { kind: "team", name: "Acme" },
-    before: fields.before === undefined ? held : fields.before,
-    version: fields.version === undefined ? made : fields.version,
-    by: fields.by ?? byPerson("Ada"),
-    askedBy: fields.askedBy ?? byBot("Scout"),
-  };
-}
-
-/** One thing that happened to pull request `number` of `acme/skills`, as `activity` sends it. */
-export function pullRequestEvent(fields: {
-  readonly at: number;
-  readonly kind: "raised" | "merged" | "closed";
-  readonly number: number;
-  readonly skillId: string | null;
-  readonly name: string;
   readonly by: Author;
-}): {
-  readonly at: number;
-  readonly kind: "raised" | "merged" | "closed";
-  readonly number: number;
-  readonly skillId: string | null;
-  readonly name: string;
-  readonly by: Author;
-  readonly repository: string;
-  readonly url: string;
-} {
-  return {
-    ...fields,
-    repository: "acme/skills",
-    url: `https://github.com/acme/skills/pull/${String(fields.number)}`,
-  };
-}
-
-/** A change a later bot put on pull request `number` of `acme/skills`, as `activity` sends it. */
-export function laterSave(fields: {
-  readonly at: number;
-  readonly number: number;
-  readonly skillId: string;
-  readonly name: string;
-  readonly by: Author;
-}): {
-  readonly at: number;
-  readonly number: number;
-  readonly skillId: string;
-  readonly name: string;
-  readonly by: Author;
-  readonly repository: string;
-  readonly url: string;
-} {
-  return {
-    ...fields,
-    repository: "acme/skills",
-    url: `https://github.com/acme/skills/pull/${String(fields.number)}`,
-  };
-}
-
-/** One skill in an `activity` answer. Changes are newest first, and at least one. */
-export function activitySkill(fields: {
-  readonly skillId: string;
-  readonly name?: string;
-  readonly owner?: Owner;
-  readonly now?: string | null;
-  readonly places?: readonly Place[];
-  readonly changes: readonly [ActivityChangeEntry, ...ActivityChangeEntry[]];
-}): {
-  readonly skillId: string;
-  readonly name: string;
-  readonly owner: Owner;
-  readonly now: string | null;
-  readonly places: readonly Place[];
-  readonly changes: typeof fields.changes;
-} {
-  return {
-    skillId: fields.skillId,
-    name: fields.name ?? fields.skillId,
-    owner: fields.owner ?? { kind: "team", name: "traycerai" },
-    now: fields.now === undefined ? `${fields.skillId}-now` : fields.now,
-    places: fields.places ?? [WHOLE_ENVIRONMENT],
-    changes: fields.changes,
-  };
+  readonly lines: LogEntry["lines"];
+}): LogEntry {
+  const about = fields.lines
+    .map((line) => ("name" in line ? line.name : line.about))
+    .join("+");
+  return { id: `${String(fields.at)}:${about}`, ...fields };
 }
 
 /**
@@ -813,8 +676,8 @@ export class SkillStoreShell {
   /** `null` answers the route as the field holds it; a result answers instead of it. */
   failing = new Map<SkillsRoute, SkillsRequestResult>();
   /** The entries `log` answers for History, and for the bell, as the server sends them. */
-  log: readonly object[] = [];
-  unseenLog: readonly object[] = [];
+  log: readonly LogEntry[] = [];
+  unseenLog: readonly LogEntry[] = [];
   /** Fails reads of one specific `version` while other versions still answer. */
   failingVersions = new Map<string, SkillsRequestResult>();
   /**
@@ -861,30 +724,6 @@ export class SkillStoreShell {
   };
   onRepositoryFollow: (body: Record<string, unknown>) => ShellAnswer = () =>
     answered({ added: 0, sourceId: "source-1" });
-  /**
-   * What `activity` answers for one environment. The default is that nothing
-   * changed. A case replaces it to answer the period, or the read after the
-   * seen moment, that its screen needs.
-   */
-  activityAnswer: (
-    _environmentId: string,
-    _since: { readonly kind: string; readonly hours?: number },
-  ) => {
-    readonly readAt: number;
-    readonly seenUpTo: number | null;
-    readonly skills: readonly unknown[];
-    /** What happened to pull requests; a case that leaves it out has none. */
-    readonly pullRequests?: readonly unknown[];
-    /** What later bots put on them; a case that leaves it out has none. */
-    readonly laterSaves?: readonly unknown[];
-    /** What admins decided; a case that leaves it out has none. */
-    readonly decisions?: readonly unknown[];
-  } = () => ({
-    readAt: Date.now(),
-    seenUpTo: null,
-    skills: [],
-  });
-
   private readonly held = new Map<SkillsRoute, Promise<void>>();
 
   /** Holds every call to `route` unanswered until the returned function is called. */
@@ -1156,7 +995,6 @@ export class SkillStoreShell {
       | "version"
       | "files"
       | "traycer-files"
-      | "activity"
       | "log",
     body: Record<string, unknown>,
   ): ShellAnswer {
@@ -1202,16 +1040,6 @@ export class SkillStoreShell {
           seenUpTo: null,
           entries: body.view === "unseen" ? this.unseenLog : this.log,
         });
-      case "activity": {
-        const since = recordOf(body.since);
-        const hours = since.hours;
-        return answered(
-          this.activityAnswer(String(recordOf(body.caller).environmentId), {
-            kind: String(since.kind),
-            ...(typeof hours === "number" ? { hours } : {}),
-          }),
-        );
-      }
     }
   }
 }

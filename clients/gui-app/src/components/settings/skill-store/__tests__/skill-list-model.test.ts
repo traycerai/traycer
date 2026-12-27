@@ -1,5 +1,11 @@
+import {
+  QueryClient,
+  queryOptions,
+  type QueryState,
+} from "@tanstack/react-query";
 import { describe, expect, it } from "vitest";
 import {
+  deletedSkillsSchema,
   skillListSchema,
   skillName,
   type SkillList,
@@ -9,6 +15,7 @@ import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import {
   listRows,
   orderedWaitingChanges,
+  skillListsForActions,
   waitingRows,
   type WaitingRow,
 } from "../skill-list-model";
@@ -31,6 +38,7 @@ import {
 import {
   byBot,
   bySource,
+  deletedSkill,
   listedSkill,
   minutesAgo,
   traycerSkill,
@@ -283,5 +291,46 @@ describe("what Needs approval holds", () => {
         ),
       ]),
     ).toEqual(["my-notes:w-mine"]);
+  });
+});
+
+describe("who a deleted skill's Restore is for", () => {
+  /** A read as the query cache holds it while `answer` is out, or once it ended. */
+  async function readOf<T>(
+    answer: Promise<T>,
+  ): Promise<QueryState<T> | undefined> {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const read = queryOptions({ queryKey: ["read"], queryFn: () => answer });
+    void client.prefetchQuery(read);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    return client.getQueryState(read.queryKey);
+  }
+
+  it("is nobody's until the list has answered, an admin's while the list can't be read, and then what the list says", async () => {
+    const deleted = await readOf(
+      Promise.resolve(
+        deletedSkillsSchema.parse({
+          skills: [deletedSkill({ skillId: "gone" })],
+        }).skills,
+      ),
+    );
+    const listed = (reviewer: boolean): Promise<SkillList> =>
+      Promise.resolve({ ...answered([], []), reviewer });
+    const lists = [
+      await readOf(new Promise<SkillList>(() => undefined)),
+      await readOf(Promise.reject<SkillList>(new Error("unreachable"))),
+      await readOf(listed(true)),
+      await readOf(listed(false)),
+    ];
+
+    expect(
+      lists.map((list) =>
+        skillListsForActions(list, deleted).deletedRows?.map(
+          (row) => row.admin,
+        ),
+      ),
+    ).toEqual([[null], [true], [true], [false]]);
   });
 });

@@ -8,11 +8,11 @@ import { SupersededAuthEraError } from "@/lib/auth/auth-service";
 import { skillStoreMutationKeys } from "@/lib/query-keys";
 import { writeSkillsSeen } from "@/lib/skill-store/skill-store-call";
 import {
-  skillActivitySeenQueryOptions,
+  skillLogUnseenQueryOptions,
   useSkillStoreViewer,
 } from "./use-skill-store-reads";
 
-/** Where the seen moment moves: an environment, up to an activity answer's `readAt`. */
+/** Where the seen moment moves: an environment, up to a log answer's `readAt`. */
 export interface SkillSeenMove {
   readonly environmentId: string;
   readonly upTo: number;
@@ -48,7 +48,7 @@ export function useSkillSeenMutation(
       await writeSkillsSeen({ auth, environmentId, userId }, upTo);
     },
     onSuccess: async (_written, { environmentId }) => {
-      const seen = skillActivitySeenQueryOptions(auth, userId, environmentId);
+      const seen = skillLogUnseenQueryOptions(auth, userId, environmentId);
       // A read sent before the move would answer with what it cleared. The
       // read runs whoever is watching: the bell only holds the entry.
       await queryClient.cancelQueries({ queryKey: seen.queryKey, exact: true });

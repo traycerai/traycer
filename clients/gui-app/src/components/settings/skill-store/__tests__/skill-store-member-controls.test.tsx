@@ -19,11 +19,9 @@ import {
   binOf,
   ENVIRONMENT_ID,
   SIGNED_IN_USER,
-  RESTORE_NAME,
   SkillStoreShell,
   answered,
   byPerson,
-  deletedSkill,
   findListRow,
   findNotice,
   historyVersion,
@@ -32,7 +30,6 @@ import {
   mountSkillsPage,
   needsApprovalRowButton,
   noticeIsShown,
-  rowAround,
   traycerSkill,
   unmountSkillsPage,
   waitingChange,
@@ -40,7 +37,6 @@ import {
   openNeedsApproval,
   whoGetsItButtonName,
 } from "./skill-store-test-support";
-import { openRow } from "./skill-activity-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
   const { DiffStandIn, DiffFrameStandIn } = await import("./diff-stand-in");
@@ -359,146 +355,6 @@ describe("what Delete tells a member, and what the store's answer says afterward
   );
 });
 
-describe("a restore's notice follows the store, and a waiting one leaves no Restore", () => {
-  it("says a restore is waiting in Restore's place once one does", async () => {
-    const shell = new SkillStoreShell();
-    const removed = {
-      version: "g1",
-      by: byPerson("Dana"),
-      at: minutesAgo(60),
-    };
-    shell.deleted = [
-      deletedSkill({ skillId: "notes", restore: "v1", deleted: removed }),
-    ];
-    shell.onWrite = () => {
-      shell.deleted = [
-        deletedSkill({ skillId: "notes", restore: null, deleted: removed }),
-      ];
-      shell.skills = [
-        listedSkill({
-          skillId: "notes",
-          mode: "supervised",
-          shared: removed.version,
-          inUse: null,
-          waiting: [waitingChange({ version: "v3", reason: "Restored" })],
-        }),
-      ];
-      return answered({ outcome: "waiting", skillId: "notes", version: "v3" });
-    };
-    mountSkillsPage(shell, "team", "admin");
-    const user = userEvent.setup();
-    await user.click(await screen.findByRole("tab", { name: /^History/ }));
-    const history = await screen.findByRole("table", { name: "History" });
-    const dialog = await openRow(
-      user,
-      rowAround(await within(history).findByText("notes")),
-    );
-    await user.click(
-      within(dialog).getByRole("button", { name: RESTORE_NAME }),
-    );
-
-    await findNotice("Sent for approval");
-    expect(noticeIsShown("Restored")).toBe(false);
-    expect(shell.writes()).toEqual([
-      {
-        kind: "restore",
-        skillId: "notes",
-        base: "g1",
-        version: "v1",
-        reason: "Restored",
-      },
-    ]);
-    expect(
-      await within(dialog).findByText("A restore is waiting."),
-    ).toBeTruthy();
-    expect(
-      within(dialog).queryByRole("button", {
-        name: RESTORE_NAME,
-        hidden: true,
-      }),
-    ).toBeNull();
-  });
-
-  it("says a History restore took effect here and still waits, and the skill stays in use", async () => {
-    const shell = shellOf(
-      everywhere({
-        shared: "v2",
-        inUse: {
-          version: "v2",
-          name: "notes",
-          description: null,
-          places: [{ kind: "all_users" }],
-          changedAt: minutesAgo(10),
-        },
-      }),
-    );
-    shell.addVersion("v3", { "SKILL.md": "old line\n" }, { name: "notes" });
-    shell.onWrite = () => {
-      shell.skills = [
-        everywhere({
-          shared: "v2",
-          inUse: {
-            version: "v3",
-            name: "notes",
-            description: null,
-            places: [{ kind: "all_users" }],
-            changedAt: minutesAgo(0),
-          },
-          waiting: [
-            waitingChange({
-              version: "v3",
-              name: "notes",
-              reason: "Restored",
-              by: byPerson("Me"),
-            }),
-          ],
-        }),
-      ];
-      shell.histories.set("notes", [
-        ...(shell.histories.get("notes") ?? []),
-        historyVersion({ version: "v3", reason: "Restored", at: Date.now() }),
-      ]);
-      return answered({
-        outcome: "live_here",
-        skillId: "notes",
-        version: "v3",
-      });
-    };
-    mountSkillsPage(shell, "team", "editor");
-    const user = userEvent.setup();
-    const dialog = await openNotes(user);
-    await user.click(within(dialog).getByRole("tab", { name: "History" }));
-    await user.click(
-      await within(dialog).findByRole("button", { name: /First draft/ }),
-    );
-    // Restore is drawn with the comparison, once that version has been read.
-    await within(dialog).findByText("This version");
-    await user.click(
-      within(dialog).getByRole("button", { name: "Restore this version" }),
-    );
-
-    await findNotice("Restored. Sent for approval.");
-    expect(noticeIsShown("Restored")).toBe(false);
-    expect(shell.writes()).toEqual([
-      {
-        kind: "restore",
-        skillId: "notes",
-        base: "v2",
-        version: "v1",
-        reason: "Restored",
-      },
-    ]);
-    expect(screen.getByRole("dialog", { name: "notes" })).toBeTruthy();
-    expect(
-      screen.queryByText("This changed while you were looking."),
-    ).toBeNull();
-    await user.click(within(dialog).getByRole("button", { name: "Close" }));
-    expect(await findListRow("notes")).toBeTruthy();
-    const table = await openNeedsApproval();
-    expect(needsApprovalRowButton(table, "notes", false)).toBeTruthy();
-  });
-});
-
 describe("a viewer whose team cannot be read again", () => {
   it("is told so above the page, and not that they can only see", async () => {
     const failed = { current: false };
@@ -568,12 +424,9 @@ function shellHeldApart(reviewer: boolean): SkillStoreShell {
 }
 
 /** Restores an older version, then deletes the skill, and returns both writes. */
-async function restoreThenDelete(
-  role: "admin" | "editor",
-  reviewer: boolean,
-): Promise<Record<string, unknown>[]> {
-  const shell = shellHeldApart(reviewer);
-  mountSkillsPage(shell, "team", role);
+async function restoreThenDelete(): Promise<Record<string, unknown>[]> {
+  const shell = shellHeldApart(true);
+  mountSkillsPage(shell, "team", "admin");
   const user = userEvent.setup();
   const dialog = await openNotes(user);
   await user.click(within(dialog).getByRole("tab", { name: "History" }));
@@ -592,15 +445,15 @@ async function restoreThenDelete(
 }
 
 describe("Delete and Restore this version start from the copy the list is showing", () => {
-  it("sends a member's held version", async () => {
-    expect(await restoreThenDelete("editor", false)).toEqual([
-      {
-        kind: "restore",
-        skillId: "notes",
-        base: "own-v",
-        version: "older-v",
-        reason: "Restored",
-      },
+  it("sends a member's held version with Delete", async () => {
+    const shell = shellHeldApart(false);
+    mountSkillsPage(shell, "team", "editor");
+    const user = userEvent.setup();
+    const dialog = await openNotes(user);
+    const question = await askToDelete(user, dialog);
+    await user.click(within(question).getByRole("button", { name: "Delete" }));
+    await findNotice("Deleted");
+    expect(shell.writes()).toEqual([
       {
         kind: "delete",
         skillId: "notes",
@@ -611,7 +464,7 @@ describe("Delete and Restore this version start from the copy the list is showin
   });
 
   it("sends a reviewer's shared version", async () => {
-    expect(await restoreThenDelete("admin", true)).toEqual([
+    expect(await restoreThenDelete()).toEqual([
       {
         kind: "restore",
         skillId: "notes",

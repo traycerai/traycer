@@ -7,8 +7,9 @@ import type {
 import { credentialsIdentityFromAuthenticatedUser } from "@traycer-clients/shared/auth/auth-validation";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { HistoryChangeDialog } from "@/components/settings/skill-store/history-change-dialog";
-import { HISTORY_DIFF_HEADINGS } from "@/components/settings/skill-store/skill-dialog-words";
+import { historyEntries } from "@/components/settings/skill-store/history-entries";
 import { useHostBinding } from "@/lib/host";
+import { skillLogSchema } from "@/lib/skill-store/skill-store-answers";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { TestRouterProvider } from "../with-test-router";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
@@ -25,7 +26,7 @@ import { createPageQueryClient } from "./page-query-client";
  *
  * The real `HistoryChangeDialog` on an edit of three files: `SKILL.md`, a much
  * longer one and a one-line one. `?view=deleted` is a deleted skill instead,
- * which has only the text before. Whether the box keeps its place and size as
+ * which has only the text before, and a Restore. Whether the box keeps its place and size as
  * the text arrives is layout, which jsdom does not do.
  *
  * NOTHING IS ANSWERED UNTIL THE SPEC SAYS SO, so that each state of the box is
@@ -38,9 +39,9 @@ import { createPageQueryClient } from "./page-query-client";
 
 const NOW = Date.now();
 const MINUTE = 60_000;
-const SIGN_IN_TOKEN = "skill-activity-box-token";
+const SIGN_IN_TOKEN = "skill-history-box-token";
 const VIEWER_ID = "user-viewer";
-const ENVIRONMENT_ID = "env-skill-activity-box";
+const ENVIRONMENT_ID = "env-skill-history-box";
 const DELETED = new URLSearchParams(window.location.search).has("view");
 
 function lines(count: number, line: (index: number) => string): string {
@@ -142,13 +143,51 @@ const runnerHost = new StoreRunnerHost({
 });
 
 await runnerHost.tokenStore.signIn(
-  { token: SIGN_IN_TOKEN, refreshToken: "skill-activity-box-refresh" },
+  { token: SIGN_IN_TOKEN, refreshToken: "skill-history-box-refresh" },
   credentialsIdentityFromAuthenticatedUser(fixtureUser),
 );
 
 function noop(): void {
   // The box is only looked at.
 }
+
+/** The press whose row was opened, as `log` sends it. */
+const LOG = skillLogSchema.parse({
+  readAt: NOW,
+  seenUpTo: NOW,
+  entries: [
+    {
+      id: "press",
+      at: NOW - 5 * MINUTE,
+      by: { person: null, bot: { name: "Scribe" } },
+      lines: [
+        {
+          about: "skill",
+          skillId: "release-notes",
+          name: "release-notes",
+          owner: { kind: "team", name: "Acme" },
+          happened: DELETED
+            ? {
+                kind: "deleted",
+                before: "before",
+                version: "gone",
+                askedBy: null,
+                undo: { state: "open", base: "gone", version: "before" },
+              }
+            : {
+                kind: "changed",
+                before: "before",
+                version: "after",
+                what: "text",
+                places: null,
+                restored: false,
+              },
+        },
+      ],
+    },
+  ],
+});
+const [ENTRY] = historyEntries(LOG.entries, "Acme");
 
 function SignedInBox(): ReactNode {
   const auth = useHostBinding()?.auth ?? null;
@@ -172,23 +211,8 @@ function SignedInBox(): ReactNode {
   return (
     <HistoryChangeDialog
       environmentId={ENVIRONMENT_ID}
-      viewed={{
-        skill: {
-          skillId: "release-notes",
-          name: "release-notes",
-          owner: { kind: "team", name: "Acme", environmentId: null },
-        },
-        said: DELETED ? "Deleted · Scribe" : "Edited · Scribe",
-        at: NOW - 5 * MINUTE,
-        view: DELETED
-          ? { before: "before", after: null }
-          : { before: "before", after: "after" },
-        headings: HISTORY_DIFF_HEADINGS,
-        deletion: DELETED ? "gone" : null,
-      }}
-      stillDeleted={null}
-      opens={{ kind: "skill", skillId: "release-notes" }}
-      onOpen={noop}
+      entry={ENTRY}
+      openerOf={() => null}
       onClose={noop}
     />
   );
@@ -196,7 +220,7 @@ function SignedInBox(): ReactNode {
 
 const queryClient = createPageQueryClient();
 const messengerFactory = createFixtureMessengerFactory({
-  requestIdPrefix: "skill-activity-box",
+  requestIdPrefix: "skill-history-box",
   extra: {},
 });
 

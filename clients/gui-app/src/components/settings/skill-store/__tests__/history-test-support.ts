@@ -1,23 +1,43 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import { type UserEvent } from "@testing-library/user-event";
 import { expect } from "vitest";
-import {
-  SkillStoreShell,
-  said,
-  type ShellCall,
-} from "./skill-store-test-support";
+import { said, type LogLine, type Owner } from "./skill-store-test-support";
 
-function environmentOf(call: ShellCall): string {
-  const caller = call.body.caller;
-  if (typeof caller !== "object" || caller === null) return "";
-  if (!("environmentId" in caller)) return "";
-  return typeof caller.environmentId === "string" ? caller.environmentId : "";
+export type Happened = Extract<
+  LogLine,
+  { readonly about: "skill" }
+>["happened"];
+
+const ACME: Owner = { kind: "team", name: "Acme" };
+
+/** What one press did to one skill of the store; a skill's id is its name. */
+export function skillLine(name: string, happened: Happened): LogLine {
+  return { about: "skill", skillId: name, name, owner: ACME, happened };
 }
 
-function postedSeen(shell: SkillStoreShell, environmentId: string): boolean {
-  return shell
-    .callsTo("seen")
-    .some((call) => environmentOf(call) === environmentId);
+/** An edit of a skill's text, from version `before` to `version`. */
+export function textEdit(before: string, version: string): Happened {
+  return {
+    kind: "changed",
+    before,
+    version,
+    what: "text",
+    places: null,
+    restored: false,
+  };
+}
+
+type Deleted = Extract<Happened, { readonly kind: "deleted" }>;
+
+/** A deletion, and what a restore of it can do now. */
+export function deletion(before: string, undo: Deleted["undo"]): Deleted {
+  return {
+    kind: "deleted",
+    before,
+    version: `${before}-gone`,
+    askedBy: null,
+    undo,
+  };
 }
 
 export function clock(): {
@@ -26,29 +46,6 @@ export function clock(): {
 } {
   const readAt = Date.now();
   return { readAt, at: (minutes) => readAt - minutes * 60_000 };
-}
-
-/**
- * The 30 days keep everything. After seen is posted, the bell's read is empty.
- */
-export function answerActivity(
-  shell: SkillStoreShell,
-  answer: {
-    readonly readAt: number;
-    readonly seenUpTo: number | null;
-    readonly skills: readonly unknown[];
-    readonly pullRequests: readonly unknown[];
-    readonly laterSaves?: readonly unknown[];
-    readonly decisions?: readonly unknown[];
-  },
-): void {
-  shell.activityAnswer = (environmentId, since) => {
-    const seen = postedSeen(shell, environmentId);
-    if (since.kind === "seen" && seen) {
-      return { readAt: answer.readAt, seenUpTo: answer.readAt, skills: [] };
-    }
-    return { ...answer, seenUpTo: seen ? answer.readAt : answer.seenUpTo };
-  };
 }
 
 export async function openHistory(user: UserEvent): Promise<HTMLElement> {

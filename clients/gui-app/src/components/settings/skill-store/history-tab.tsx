@@ -1,53 +1,51 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useSkillSeenMutation } from "@/hooks/skill-store/use-skill-seen-mutation";
-import { useSkillActivityQuery } from "@/hooks/skill-store/use-skill-store-reads";
-import { endsRemoved, whatHappened } from "@/lib/skill-store/skill-activity";
-import type { ActivitySkill } from "@/lib/skill-store/skill-store-answers";
+import { useSkillLogQuery } from "@/hooks/skill-store/use-skill-store-reads";
+import { useOpenLink } from "@/lib/links/open-link";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
-import {
-  HistoryChangeDialog,
-  type ViewedChange,
-} from "./history-change-dialog";
+import { HistoryChangeDialog } from "./history-change-dialog";
 import {
   BY_DAY,
+  BY_SKILL,
   HISTORY_FILTERS,
+  entriesBySkill,
   historyEntries,
   historyGroupings,
+  isAlone,
   wordsOf,
   type HistoryEntry,
+  type HistoryItem,
 } from "./history-entries";
 import { HistoryRow } from "./history-row";
-import type {
-  DeletedRow,
-  DeletedSkillsView,
-  ListRow,
-} from "./skill-list-model";
+import type { ListRow } from "./skill-list-model";
 import { SkillListRead } from "./skill-list-read";
 import type { OpenOverList } from "./skill-open-selection";
-import { TableBox, TableHeads, type TableColumns } from "./skill-table-parts";
+import {
+  TableBox,
+  TableHeads,
+  type OpenRow,
+  type TableColumns,
+} from "./skill-table-parts";
 import { TableRowsBody, TableRowsTools } from "./table-rows";
 import { useTableRows } from "./use-table-rows";
 
-const NONE_DELETED: readonly DeletedRow[] = [];
-
 /**
- * The History tab: a row for each thing that happened to the environment's
- * skills in the last 30 days, newest first: a change to a skill, whoever made
- * it, one an admin accepted or declined, and a pull request raised, changed,
- * merged or closed. A skill that is still deleted is there however long ago
- * that was, and opened, the row has what brings it back.
+ * The History tab: a row for each press that did something to the environment's
+ * skills or to a setting in Sources in the last 30 days, newest first, whoever
+ * made it. A skill that is still deleted is there however long ago that was. A
+ * row opens what it stands for: the change, the skills it was about, the skill,
+ * its pull request, or Sources.
  */
 export function HistoryTab(props: {
   readonly environment: SkillsPickEnvironment;
-  /** The list's rows, for what Open skill opens; undefined until read. */
+  /** The list's rows, for the skills that can be opened; undefined until read. */
   readonly rows: readonly ListRow[] | undefined;
-  readonly deleted: DeletedSkillsView;
-  readonly onRetryDeleted: () => void;
   readonly onOpen: (selection: OpenOverList) => void;
+  readonly onSources: () => void;
 }): ReactNode {
-  const { deleted } = props;
+  const { rows, onOpen } = props;
   const { environmentId, name } = props.environment;
-  const read = useSkillActivityQuery(environmentId);
+  const read = useSkillLogQuery(environmentId);
   const shown = read.data ?? null;
   // What is on screen has been looked at, which clears the bell's line about it.
   const { mutate: markSeen } = useSkillSeenMutation("activity");
@@ -55,45 +53,50 @@ export function HistoryTab(props: {
   useEffect(() => {
     if (readAt !== null) markSeen({ environmentId, upTo: readAt });
   }, [environmentId, markSeen, readAt]);
-  const [viewing, setViewing] = useState<ViewedChange | null>(null);
-  const deletedRows = deleted.rows ?? NONE_DELETED;
+  const openLink = useOpenLink();
+  const [pressed, setPressed] = useState<HistoryEntry | null>(null);
+  const entries = historyEntries(shown?.entries ?? [], name);
+  // As it is by now: one that was restored has no Restore any more.
+  const opened =
+    [...entries, ...entriesBySkill(entries)].find(
+      ({ key }) => key === pressed?.key,
+    ) ?? pressed;
+  const openerOf = (item: HistoryItem): (() => void) | null => {
+    const opens = rows?.find(({ skill, name: listed }) =>
+      item.skill === null
+        ? skill === null && listed === item.name
+        : skill?.skillId === item.skill.skillId,
+    )?.opens;
+    if (opens === undefined) return null;
+    return () => {
+      setPressed(null);
+      onOpen(opens);
+    };
+  };
+  const opens = (entry: HistoryEntry): OpenRow | null => {
+    if (entry.items.length === 0) return props.onSources;
+    const [item] = entry.items;
+    if (!isAlone(entry) || item.change !== null) return () => setPressed(entry);
+    const { pullRequest } = item;
+    return pullRequest === null
+      ? openerOf(item)
+      : (press) => void openLink(pullRequest.url, "github", press);
+  };
   return (
     <SkillListRead
       environmentName={name}
-      failed={read.data === null || read.isError || deleted.failed}
-      onRetry={() => {
-        void read.refetch();
-        if (deleted.failed) props.onRetryDeleted();
-      }}
+      failed={read.data === null || read.isError}
+      onRetry={() => void read.refetch()}
     >
       {shown === null ? null : (
         <>
-          <HistoryTable
-            environment={props.environment}
-            now={shown.readAt}
-            entries={historyEntries(whatHappened(shown), deletedRows)}
-            onView={setViewing}
-          />
-          {viewing === null ? null : (
+          <HistoryTable now={shown.readAt} entries={entries} opens={opens} />
+          {opened === null ? null : (
             <HistoryChangeDialog
               environmentId={environmentId}
-              viewed={viewing}
-              stillDeleted={
-                // Not one that was deleted anew meanwhile: Restore would then
-                // undo a deletion that is not the one on screen.
-                deletedRows.find(
-                  ({ skill }) =>
-                    skill.skillId === viewing.skill.skillId &&
-                    skill.deleted.version === viewing.deletion,
-                ) ?? null
-              }
-              opens={listedOpens(
-                props.rows ?? [],
-                shown.skills,
-                viewing.skill.skillId,
-              )}
-              onOpen={props.onOpen}
-              onClose={() => setViewing(null)}
+              entry={opened}
+              openerOf={openerOf}
+              onClose={() => setPressed(null)}
             />
           )}
         </>
@@ -102,40 +105,24 @@ export function HistoryTab(props: {
   );
 }
 
-/**
- * What Open skill opens: the skill's row in Shared. A listing read before a
- * deletion can still hold the skill, so one that history leaves deleted opens
- * nothing.
- */
-function listedOpens(
-  rows: readonly ListRow[],
-  changed: readonly ActivitySkill[],
-  skillId: string,
-): OpenOverList | null {
-  if (changed.some((skill) => skill.skillId === skillId && endsRemoved(skill)))
-    return null;
-  return rows.find(({ skill }) => skill?.skillId === skillId)?.opens ?? null;
-}
-
-// What happened and when have room for the words they mostly hold, and a row is
-// one line: longer words give up their lead or are cut, and the names share the
-// rest. The skill's has more of it than who did it.
 const COLUMNS: TableColumns = {
-  grid: "@xl/skills:grid-cols-[minmax(0,1.35fr)_minmax(8.25rem,1.1fr)_minmax(0,1fr)_minmax(2.25rem,0.15fr)]",
+  grid: "@xl/skills:grid-cols-[minmax(0,1.1fr)_minmax(0,1.6fr)_minmax(0,1fr)_2.5rem]",
   count: 4,
 };
 
 const HEADS = ["Skill", "What happened", "Who", "When"];
 
 function HistoryTable(props: {
-  readonly environment: SkillsPickEnvironment;
   /** When it was read: what "Today" is. */
   readonly now: number;
   readonly entries: readonly HistoryEntry[];
-  readonly onView: (viewed: ViewedChange) => void;
+  /** What a press on the row does; null where there is nothing to open. */
+  readonly opens: (entry: HistoryEntry) => OpenRow | null;
 }): ReactNode {
+  const { entries } = props;
   const table = useTableRows({
-    rows: props.entries,
+    rows: (groupBy) =>
+      groupBy === BY_SKILL ? entriesBySkill(entries) : entries,
     wordsOf,
     filterBy: HISTORY_FILTERS,
     groupings: historyGroupings(props.now),
@@ -175,17 +162,17 @@ function HistoryTable(props: {
               <HistoryRow
                 key={entry.key}
                 columns={COLUMNS}
-                environment={props.environment}
                 entry={entry}
+                search={table.search}
                 rowIndex={rowIndex}
-                onView={props.onView}
+                onOpen={props.opens(entry)}
               />
             )}
           />
         </div>
       </TableBox>
       <p className="text-ui-xs text-muted-foreground">
-        Goes back 30 days. A deleted skill stays longer, so you can restore it.
+        Shows 30 days. Deleted skills can still be restored.
       </p>
     </>
   );

@@ -226,7 +226,7 @@ function answerTo(route: SkillsRoute, body: object): object {
   if (route === "write" && "operation" in body) return settle(body.operation);
   if (route === "history") return { versions: [] };
   if (route === "deleted") return { skills: [] };
-  if (route === "activity") return { readAt: NOW, seenUpTo: NOW, skills: [] };
+  if (route === "log") return { readAt: NOW, seenUpTo: NOW, entries: [] };
   if (route === "seen") return { seenUpTo: NOW };
   throw new Error(`The page does not ask for ${route}.`);
 }

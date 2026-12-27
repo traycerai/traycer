@@ -1,5 +1,5 @@
-import type { ReactNode } from "react";
-import { XIcon } from "lucide-react";
+import { useState, type ReactNode } from "react";
+import { ChevronRight, XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -9,49 +9,44 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useSkillVersionQuery } from "@/hooks/skill-store/use-skill-store-reads";
-import { useCompactRelativeTime } from "@/lib/relative-time";
-import type { ChangeView } from "@/lib/skill-store/skill-activity";
-import type { ActivitySkill } from "@/lib/skill-store/skill-store-answers";
-import { RestoreSkill } from "./restore-skill";
+import type { SkillOwner } from "@/lib/skill-store/skill-store-answers";
+import { cn } from "@/lib/utils";
+import {
+  isAlone,
+  isGone,
+  nameOf,
+  type HistoryEntry,
+  type HistoryItem,
+} from "./history-entries";
+import { Age, DoneBy, OpenPullRequest } from "./history-row";
+import { RestoreAll, RestoreDeleted, type Restorable } from "./restore-skill";
 import { READ_CHANGE_FAILED, type DiffHeadings } from "./skill-dialog-words";
 import { SkillFilesTab } from "./skill-files-tab";
-import type { DeletedRow } from "./skill-list-model";
-import type { OpenOverList } from "./skill-open-selection";
-import { useComparedChange } from "./skill-version-change";
+import {
+  useComparedChange,
+  useComparedChangesReadAhead,
+} from "./skill-version-change";
 import { MovedChips, SkillVersionComparison } from "./skill-version-comparison";
 
-type ViewedSkill = Pick<ActivitySkill, "skillId" | "name" | "owner">;
-
-/** The row that was pressed, and what it opens on. */
-export interface ViewedChange {
-  readonly skill: ViewedSkill;
-  /** What happened and who did it, said beside the skill's name. */
-  readonly said: string;
-  readonly at: number;
-  readonly view: ChangeView;
-  readonly headings: DiffHeadings;
-  /** The deletion that kept the skill away when it was pressed, by its version; null where the row was not that. */
-  readonly deletion: string | null;
-}
+/** How many of an entry's skills have their change read before it is opened: about what the list shows without scrolling. */
+const CHANGES_READ_AHEAD = 6;
 
 /**
- * One row: the skill just before it beside the skill as it left it, or only
- * the skill before one that left nothing of it here. Nothing waits, so there is
- * nothing to decide; Open skill opens it while Shared lists it, and Restore
- * brings it back while it is deleted.
+ * What a row of History stands for: the change it made, or the skills it was
+ * about, each with its own. Nothing here waits, so there is nothing to decide;
+ * Restore brings back what is still deleted.
  */
 export function HistoryChangeDialog(props: {
   readonly environmentId: string;
-  readonly viewed: ViewedChange;
-  /** The skill, while what is viewed is why it is not here; else null. */
-  readonly stillDeleted: DeletedRow | null;
-  readonly opens: OpenOverList | null;
-  readonly onOpen: (selection: OpenOverList) => void;
+  readonly entry: HistoryEntry;
+  /** Opens the skill as it is now; null where it is no longer here. */
+  readonly openerOf: (item: HistoryItem) => (() => void) | null;
   readonly onClose: () => void;
 }): ReactNode {
-  const { opens, stillDeleted } = props;
-  const { skill, view, headings } = props.viewed;
-  const age = useCompactRelativeTime(props.viewed.at);
+  const { environmentId, entry } = props;
+  const { items } = entry;
+  const alone = isAlone(entry);
+  const deleted = items.flatMap((item) => restorable(item) ?? []);
   return (
     <Dialog
       open
@@ -59,23 +54,36 @@ export function HistoryChangeDialog(props: {
         if (!open) props.onClose();
       }}
     >
-      {/* One height, as the review of a change, which shows the same comparison.
-          Else the box moves under the pointer when the text arrives and with
-          each file chosen. */}
       <DialogContent
         layout="banded"
         showCloseButton={false}
         aria-describedby={undefined}
-        className="flex h-[min(86dvh,calc(100dvh-2rem),calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)))] w-[min(92vw,52rem,var(--safe-area-width))] flex-col overflow-hidden sm:max-w-[min(92vw,52rem,var(--safe-area-width))]"
+        className={cn(
+          "flex flex-col overflow-hidden",
+          items.some(({ change }) => change !== null)
+            ? // One height, as the review of a change, which shows the same
+              // comparison. Else the box moves under the pointer when the text
+              // arrives and with each file chosen.
+              "h-[min(86dvh,calc(100dvh-2rem),calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)))] w-[min(92vw,52rem,var(--safe-area-width))] sm:max-w-[min(92vw,52rem,var(--safe-area-width))]"
+            : "max-h-[min(86dvh,44rem)] w-[min(92vw,36rem,var(--safe-area-width))] sm:max-w-[min(92vw,36rem,var(--safe-area-width))]",
+        )}
       >
-        <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1 py-3 ps-4 pe-3">
-          <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
-            <DialogTitle className="max-w-full min-w-0 truncate">
-              {skill.name}
+        <div className="flex min-w-0 shrink-0 items-start gap-x-2.5 py-3 ps-4 pe-3">
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <DialogTitle className="wrap-anywhere">
+              {nameOf(entry, "")}
             </DialogTitle>
-            <span className="max-w-full text-muted-foreground wrap-anywhere">
-              {props.viewed.said} · {age}
-            </span>
+            <p className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-muted-foreground">
+              <span className="text-foreground wrap-anywhere">
+                {entry.said}
+              </span>
+              <span aria-hidden>·</span>
+              <DoneBy author={entry.by} />
+              <span aria-hidden>·</span>
+              <span className="tabular-nums">
+                <Age at={entry.at} />
+              </span>
+            </p>
           </div>
           <DialogClose asChild>
             <Button
@@ -88,56 +96,197 @@ export function HistoryChangeDialog(props: {
             </Button>
           </DialogClose>
         </div>
-        <div className="flex min-h-0 flex-1 flex-col px-4 pb-4">
-          {view.after === null ? (
-            <WasHere
-              environmentId={props.environmentId}
-              skill={skill}
-              version={view.before}
-              heading={headings.before}
-            />
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 pb-4">
+          {alone ? (
+            <Change environmentId={environmentId} item={items[0]} />
           ) : (
-            <ChangeComparison
-              environmentId={props.environmentId}
-              skill={skill}
-              before={view.before}
-              after={view.after}
-              headings={headings}
+            <SkillsOfEntry
+              environmentId={environmentId}
+              entry={entry}
+              openerOf={props.openerOf}
             />
           )}
         </div>
-        <DialogFooter className="flex-row items-center justify-end">
-          {stillDeleted === null ? null : (
-            <RestoreSkill
-              environmentId={props.environmentId}
-              row={stillDeleted}
-            />
-          )}
-          {opens === null ? null : (
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => {
-                props.onClose();
-                props.onOpen(opens);
-              }}
-            >
-              Open skill
-            </Button>
-          )}
-          <DialogClose asChild>
-            <Button type="button">Close</Button>
-          </DialogClose>
-        </DialogFooter>
+        {deleted.length > (alone ? 0 : 1) ? (
+          <DialogFooter className="flex-row items-center justify-end">
+            {alone ? (
+              <RestoreDeleted
+                environmentId={environmentId}
+                deleted={deleted[0]}
+                amongOthers={false}
+              />
+            ) : (
+              <RestoreAll environmentId={environmentId} deleted={deleted} />
+            )}
+          </DialogFooter>
+        ) : null}
       </DialogContent>
     </Dialog>
   );
 }
 
+/** Null for what is not deleted, or not any more. */
+function restorable(item: HistoryItem): Restorable | null {
+  if (item.skill === null || !isGone(item)) return null;
+  const { undo } = item;
+  return { ...item.skill, restore: undo?.state === "open" ? undo : null };
+}
+
+function SkillsOfEntry(props: {
+  readonly environmentId: string;
+  readonly entry: HistoryEntry;
+  readonly openerOf: (item: HistoryItem) => (() => void) | null;
+}): ReactNode {
+  const { environmentId, entry } = props;
+  useComparedChangesReadAhead(
+    environmentId,
+    entry.items.slice(0, CHANGES_READ_AHEAD).flatMap(({ skill, change }) =>
+      skill === null || change === null || change.view.after === null
+        ? []
+        : [
+            {
+              skillId: skill.skillId,
+              beforeVersion: change.view.before,
+              version: change.view.after,
+            },
+          ],
+    ),
+  );
+  return (
+    <ul className="shrink-0 overflow-hidden rounded-lg border border-border/60 text-ui-sm">
+      {entry.items.map((item) => (
+        <SkillOfEntry
+          key={item.key}
+          environmentId={environmentId}
+          item={item}
+          became={becameOf(item, entry, props.openerOf(item) !== null)}
+          onOpenSkill={props.openerOf(item)}
+        />
+      ))}
+    </ul>
+  );
+}
+
+/** What became of one of the skills; empty where it is said over the list, the same for all. */
+function becameOf(
+  { among, undo }: HistoryItem,
+  { said }: HistoryEntry,
+  isHere: boolean,
+): string {
+  if (undo?.state === "done" && isHere) return "Restored";
+  return among === said ? "" : among;
+}
+
+/** One of several skills: its change opens below it, and the skill itself where no text and no place changed. */
+function SkillOfEntry(props: {
+  readonly environmentId: string;
+  readonly item: HistoryItem;
+  /** What became of it, where that is not said over the list. */
+  readonly became: string;
+  readonly onOpenSkill: (() => void) | null;
+}): ReactNode {
+  const { environmentId, item, became, onOpenSkill } = props;
+  const [shown, setShown] = useState(false);
+  const deleted = restorable(item);
+  const onPress =
+    item.change === null ? onOpenSkill : () => setShown((was) => !was);
+  return (
+    <li className="border-t border-border/60 first:border-t-0">
+      <div
+        className={cn(
+          "relative flex min-h-10 min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 px-3 py-1",
+          onPress !== null && "hover:bg-foreground/5",
+        )}
+      >
+        <span className="flex min-w-0 flex-1 basis-40 items-center gap-1.5 font-medium">
+          {item.change === null ? null : (
+            <ChevronRight
+              aria-hidden
+              className={cn(
+                "size-3.5 shrink-0 text-muted-foreground transition-transform",
+                shown && "rotate-90",
+              )}
+            />
+          )}
+          {onPress === null ? (
+            <span className="min-w-0 truncate">{item.name}</span>
+          ) : (
+            // Its press area is the whole row.
+            <button
+              type="button"
+              aria-expanded={item.change === null ? undefined : shown}
+              onClick={onPress}
+              className="min-w-0 truncate text-left outline-none after:absolute after:inset-0 focus-visible:after:ring-2 focus-visible:after:ring-ring/50 focus-visible:after:ring-inset"
+            >
+              {item.name}
+            </button>
+          )}
+        </span>
+        {became === "" ? null : (
+          <span className="min-w-0 wrap-anywhere text-muted-foreground">
+            {became}
+          </span>
+        )}
+        {item.pullRequest === null && deleted === null ? null : (
+          <span className="relative z-10 flex items-center gap-1.5">
+            {item.pullRequest === null ? null : (
+              <OpenPullRequest pullRequest={item.pullRequest} />
+            )}
+            {deleted === null ? null : (
+              <RestoreDeleted
+                environmentId={environmentId}
+                deleted={deleted}
+                amongOthers
+              />
+            )}
+          </span>
+        )}
+      </div>
+      {shown ? (
+        // One height, or what is below moves with each file chosen.
+        <div className="flex h-[min(60dvh,28rem)] flex-col border-t border-border/60 p-3">
+          <Change environmentId={environmentId} item={item} />
+        </div>
+      ) : null}
+    </li>
+  );
+}
+
+/** The skill just before the change beside the version the change made, or only as it was where nothing of it is left. */
+function Change(props: {
+  readonly environmentId: string;
+  readonly item: HistoryItem;
+}): ReactNode {
+  const { skill, change } = props.item;
+  if (skill === null || change === null) return null;
+  const { view, headings } = change;
+  return view.after === null ? (
+    <WasHere
+      environmentId={props.environmentId}
+      skill={skill}
+      version={view.before}
+      heading={headings.before}
+    />
+  ) : (
+    <ChangeComparison
+      environmentId={props.environmentId}
+      skill={skill}
+      before={view.before}
+      after={view.after}
+      headings={headings}
+    />
+  );
+}
+
+interface ChangedSkill {
+  readonly skillId: string;
+  readonly owner: SkillOwner;
+}
+
 /** The skill just before the change beside the version the change made. */
 function ChangeComparison(props: {
   readonly environmentId: string;
-  readonly skill: ViewedSkill;
+  readonly skill: ChangedSkill;
   readonly before: string | null;
   readonly after: string;
   readonly headings: DiffHeadings;
@@ -167,7 +316,7 @@ function ChangeComparison(props: {
 /** A skill removed or moved away: where it applied, and its text as it was. */
 function WasHere(props: {
   readonly environmentId: string;
-  readonly skill: ViewedSkill;
+  readonly skill: ChangedSkill;
   readonly version: string;
   readonly heading: string;
 }): ReactNode {

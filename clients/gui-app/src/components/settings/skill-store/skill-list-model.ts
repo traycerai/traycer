@@ -23,18 +23,14 @@ export type SkillListsStatus = "reading" | "ready" | "failed";
 /**
  * A deleted skill: `restore`, the version Restore brings back, null where
  * Restore is not offered; `admin`, the person decides on the environment's
- * skills, which restoring one is; `waiting`, a change waits on it.
+ * skills, which restoring one is, null until the list has said so; `waiting`, a
+ * change waits on it.
  */
 export interface DeletedRow {
   readonly skill: DeletedSkill;
   readonly restore: string | null;
-  readonly admin: boolean;
+  readonly admin: boolean | null;
   readonly waiting: boolean;
-}
-
-export interface DeletedSkillsView {
-  readonly rows: readonly DeletedRow[] | undefined;
-  readonly failed: boolean;
 }
 
 /** Reconcile the two reads once for the Deleted rows, their count and what a decided review does next. */
@@ -46,7 +42,8 @@ export function skillListsForActions(
   readonly status: SkillListsStatus;
   /** Deleted has a current answer: what is under it, or that this person may not read it. */
   readonly deletedRead: boolean;
-  readonly deletedView: DeletedSkillsView;
+  /** Undefined until read, and where this person may not. */
+  readonly deletedRows: readonly DeletedRow[] | undefined;
 } {
   const listData = list?.data;
   const deletedData = deleted?.data;
@@ -54,7 +51,7 @@ export function skillListsForActions(
     return {
       status: "failed",
       deletedRead: true,
-      deletedView: { rows: undefined, failed: true },
+      deletedRows: undefined,
     };
 
   const knownSkills = new Map(
@@ -68,19 +65,17 @@ export function skillListsForActions(
     );
   });
   const listFailed = list?.status === "error";
-  const deletedFailed = deleted?.status === "error";
   return {
     status: skillListsStatus(currentSkillRead(list), listFailed),
     deletedRead: currentSkillRead(deleted),
-    deletedView: {
-      failed: deletedFailed || (removedHere !== undefined && listFailed),
-      rows: removedHere?.map((skill) => ({
-        skill,
-        restore: skill.restore,
-        admin: listData?.reviewer ?? true,
-        waiting: (knownSkills.get(skill.skillId)?.waiting.length ?? 0) > 0,
-      })),
-    },
+    deletedRows: removedHere?.map((skill) => ({
+      skill,
+      restore: skill.restore,
+      // An admin has to be able to restore while the list can't be read. The
+      // store refuses anybody else.
+      admin: listData?.reviewer ?? (listFailed ? true : null),
+      waiting: (knownSkills.get(skill.skillId)?.waiting.length ?? 0) > 0,
+    })),
   };
 }
 

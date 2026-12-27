@@ -68,20 +68,23 @@ const NOTHING_TICKED: ReadonlyMap<string, ReadonlySet<string>> = new Map();
 
 /** `rows` in the order they are to stand, and what the person set on them. */
 export function useTableRows<Row>(input: {
-  readonly rows: readonly Row[];
+  /** Or what they are under a grouping, by its id, where one row can be several. */
+  readonly rows: readonly Row[] | ((groupBy: string | null) => readonly Row[]);
   /** The words of a row that the search looks in. */
   readonly wordsOf: (row: Row) => string;
   readonly filterBy: readonly RowColumn<Row>[];
   readonly groupings: readonly RowColumn<Row>[];
   readonly opensGroupedBy: string | null;
 }): TableRows<Row> {
-  const { rows, wordsOf, groupings } = input;
+  const { wordsOf, groupings } = input;
   const [view, setView] = useState<RowsView>({
     search: "",
     ticks: NOTHING_TICKED,
     groupBy: input.opensGroupedBy,
     folding: AS_GROUPED,
   });
+  const rows =
+    typeof input.rows === "function" ? input.rows(view.groupBy) : input.rows;
   const searchField = useRef<HTMLInputElement>(null);
   const focusSearch = () => {
     // On a touch screen this would open the keyboard over the table.

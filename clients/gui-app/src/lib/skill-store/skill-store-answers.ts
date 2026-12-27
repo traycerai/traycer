@@ -647,116 +647,6 @@ export const skillNameTakenSchema = z.object({
   details: z.object({ name: z.string(), repository: z.string().optional() }),
 });
 
-/** One change that took effect here: never a decline, nor one still waiting. */
-const activityChangeSchema = z.object({
-  /**
-   * The version it made; null when it left nothing of the skill here (a
-   * removal, or a move to where this environment is not). A server from before
-   * it was sent leaves it out.
-   */
-  version: z.string().nullable().optional(),
-  /** The version used here just before it; null for a creation. */
-  before: z.string().nullable(),
-  at: z.number(),
-  change: z.discriminatedUnion("kind", [
-    z.object({ kind: z.literal("created") }),
-    z.object({ kind: z.literal("removed") }),
-    z.object({ kind: z.literal("restored") }),
-    /** `text`: its name or files changed; `places`: where it applies changed. */
-    z.object({
-      kind: z.literal("changed"),
-      text: z.boolean(),
-      places: z.boolean(),
-    }),
-  ]),
-  /** Who made it; for an accepted change, who asked for it. */
-  by: authorSchema,
-  /** It counts for the person's bell line. */
-  told: z.boolean(),
-});
-export type ActivityChange = z.infer<typeof activityChangeSchema>;
-
-const activitySkillSchema = z.object({
-  skillId: z.string(),
-  /** The name it has now, or had when it was removed. */
-  name: z.string(),
-  owner: ownerSchema,
-  /** The version used here now; null when it is removed or no longer here. */
-  now: z.string().nullable(),
-  /** Where it applies here now; for a removed skill, where it applied before. */
-  places: z.array(placeSchema),
-  /** Newest first, only those after the read's start. */
-  changes: z.tuple([activityChangeSchema], activityChangeSchema),
-});
-export type ActivitySkill = z.infer<typeof activitySkillSchema>;
-
-/**
- * One thing that happened to a pull request proposed for a skill: it was
- * raised, then perhaps merged or closed.
- */
-const pullRequestEventSchema = z.object({
-  at: z.number(),
-  kind: z.enum(["raised", "merged", "closed"]),
-  /** Null for a new skill that is not here yet. */
-  skillId: z.string().nullable(),
-  /** The name the pull request gives the skill. */
-  name: z.string(),
-  /** `owner/repo`; with the number, which pull request it is. */
-  repository: z.string(),
-  number: z.number(),
-  url: z.string(),
-  /** Who proposed it, on every event: who merged or closed it is not known. */
-  by: authorSchema,
-});
-export type PullRequestEvent = z.infer<typeof pullRequestEventSchema>;
-
-/** A change another agent put on such a pull request after it was raised. */
-const pullRequestSaveSchema = pullRequestEventSchema.omit({ kind: true });
-export type PullRequestSave = z.infer<typeof pullRequestSaveSchema>;
-
-/**
- * An admin's decision on a change that waited. One press can settle several,
- * each a decision of its own at the same moment. An accepted one that changed
- * what is used here is also among its skill's `changes`, at that moment.
- */
-const skillDecisionSchema = z.object({
-  /** The version that was asked for. */
-  request: z.string(),
-  at: z.number(),
-  outcome: z.enum(["accepted", "declined"]),
-  kind: z.enum(["new", "change", "removal", "restore", "update"]),
-  skillId: z.string(),
-  name: z.string(),
-  owner: ownerSchema,
-  /** The version the admin decided against; null when nothing of the skill was here. */
-  before: z.string().nullable(),
-  /** What accepting it made, or the text that was declined; null for a removal. */
-  version: z.string().nullable(),
-  /** The admin, with their agent when it carried the decision. */
-  by: authorSchema,
-  askedBy: authorSchema,
-});
-export type SkillDecision = z.infer<typeof skillDecisionSchema>;
-
-/**
- * `activity`: each skill changed after the read's start, newest change first,
- * and what happened to pull requests and what admins decided since then, each
- * newest first.
- * `readAt` is the store's clock when it read, what the person's seen moment
- * moves to once they have looked; `seenUpTo` is that moment, null when they
- * never looked.
- */
-export const skillActivitySchema = z.object({
-  readAt: z.number(),
-  seenUpTo: z.number().nullable(),
-  skills: z.array(activitySkillSchema),
-  pullRequests: z.array(pullRequestEventSchema).default([]),
-  /** Newest first. */
-  laterSaves: z.array(pullRequestSaveSchema).default([]),
-  decisions: z.array(skillDecisionSchema).default([]),
-});
-export type SkillActivity = z.infer<typeof skillActivitySchema>;
-
 /** `settings`: the change was made. */
 export const skillSettingSavedSchema = z.object({});
 
@@ -777,7 +667,7 @@ const settingSetSchema = z
 
 /**
  * One setting in Sources that was changed. A repository is named, since it can
- * be followed no longer, and who gets its later skills is told as changed only.
+ * be followed no longer.
  */
 const settingChangedSchema = z.discriminatedUnion("setting", [
   z.object({
@@ -800,7 +690,10 @@ const settingChangedSchema = z.discriminatedUnion("setting", [
     setting: z.literal("later_repository_skills"),
     repository: repositoryNameSchema,
     to: z.discriminatedUnion("set", [
-      z.object({ set: z.literal("applies_to") }),
+      z.object({
+        set: z.literal("applies_to"),
+        places: z.array(placeSchema),
+      }),
       z.object({
         set: z.literal("agents_propose"),
         agentsPropose: z.boolean(),
@@ -836,8 +729,11 @@ function decidedSchemas<Kind extends "accepted" | "declined">(kind: Kind) {
  * What one press did to one skill of the store.
  *
  * - `created`: `from` is the repository it was imported from, or that added it
- *   as one that is followed; null for one made here. `on`: whether it came in on.
- * - `changed`: its text, who gets it (`places`), or both.
+ *   as one that is followed; null for one made here. `on` and `mode` are how it
+ *   came in.
+ * - `changed`: its text, who gets it (`places`), or both. `places` are those that
+ *   apply here since, none where nobody here gets it any more, and null where who
+ *   gets it stayed. `restored`: the text is an earlier version's.
  * - `updated`: its repository's new text, with the pull request that brought it.
  * - `accepted`, `declined`: `version` is what was made of it, or what was turned
  *   down; a declined removal has none. An accepted removal is `deleted`, with who
@@ -854,12 +750,15 @@ const skillHappenedSchema = z.discriminatedUnion("kind", [
     kind: z.literal("created"),
     version: z.string(),
     on: z.boolean(),
+    mode: settingSetSchema,
     from: repositoryNameSchema.nullable(),
   }),
   z.object({
     kind: z.literal("changed"),
     ...versionsSchema,
     what: z.enum(["text", "places", "both"]),
+    places: z.array(placeSchema).nullable(),
+    restored: z.boolean(),
   }),
   z.object({
     kind: z.literal("updated"),
@@ -907,8 +806,8 @@ export type SkillHappened = z.infer<typeof skillHappenedSchema>;
  * One thing a press did. A press can leave several lines for one skill, which
  * stand together in the order they happened: skills are counted by `skillId`.
  *
- * - `pull_request`: `proposedBy` raised it. `added_to`: somebody else's change
- *   went on it. `skillId` is null for a new skill that is not here yet.
+ * - `pull_request`: `added_to` is somebody else's change that went on it.
+ *   `skillId` is null for a new skill that is not here yet.
  */
 const skillLogLineSchema = z.discriminatedUnion("about", [
   z.object({
@@ -931,7 +830,6 @@ const skillLogLineSchema = z.discriminatedUnion("about", [
     repository: repositoryNameSchema,
     number: z.number(),
     url: z.string(),
-    proposedBy: authorSchema,
   }),
   z.object({
     about: z.literal("followed"),

@@ -1474,17 +1474,18 @@ steps through. Accept and Decline come with the first tick; an agent can go
 through what is ticked, or through all that is shown. Its tab says its name and
 how many wait, so the tab itself says neither.
 
-History (`skill-store/history-tab.tsx`) is one table: a row for each thing that
-happened in the last 30 days, a change to a skill, a change an admin accepted or
-declined, or a pull request raised, merged or closed, newest first
-(`whatHappened`, `history-entries.ts`). It opens under a heading for each day. A
-skill that is still deleted is there however long ago that was. Saves one bot or
-person made of one skill in a row on one day are one row. A row opens what
-changed, or its pull request on GitHub; one with nothing to compare opens
-nothing. A deletion opens what it took away, with Restore, which is off for
-whoever is not an admin and says so. A decision names the admin, and muted
-behind its words whose change it was. Every row of a pull request names who
-proposed it, since nobody knows who merged or closed it.
+History (`skill-store/history-tab.tsx`) is one table: a row for each press that
+did something in the last 30 days, newest first, from the store's log
+(`history-entries.ts`). It opens under a heading for each day. A skill that is
+still deleted is there however long ago that was. A press about several skills is
+one row, "3 skills" or its repository's name, and a row for each skill only while
+grouped by skill. Edits one bot or person made of one skill in a row on one day
+are one row too. A row opens what it stands for (`history-change-dialog.tsx`): the
+change, the skills it was about, the skill as it is, its pull request on GitHub,
+or Sources. A deletion is restored from there, all of one press at once if need
+be, and off with its reason for whoever may not. A decision names the admin, and
+whose change it was. `/deleted` is read only for a deleted skill that a chat's
+card opens.
 
 Sources (`skill-store/sources-tab.tsx`) says where skills come from and what a
 new one starts as. What a skill already here does is set on the skill, never
