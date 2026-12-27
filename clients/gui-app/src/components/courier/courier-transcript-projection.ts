@@ -989,7 +989,7 @@ function projectRow(
   );
   // A turn with nothing to show is not drawn, running or not: the line above
   // the message box says the bot is working.
-  if (segments.length === 0) return null;
+  if (segments.length === 0 && row.stopped === null) return null;
   const runState = row.segments.some((segment) =>
     waitsOnPerson(segment, decision.judging),
   )
@@ -1293,6 +1293,7 @@ function projectPersonSend(
           id: segment.id,
           kind: "text",
           markdown: message.text,
+          ...(segment.reading === undefined ? {} : {reading: segment.reading}),
           isStreaming: false,
           ...(message.externalReply === undefined
             ? {}

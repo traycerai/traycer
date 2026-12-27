@@ -1,135 +1,121 @@
-import type { ReactNode } from "react";
-import { ChevronDown, ChevronRight, UnfoldVertical } from "lucide-react";
-import { ConversationWords } from "@/components/chat/conversation-words";
-import { Collapsible, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { useSetActivityGroupOpen } from "@/stores/chats/activity-group-open-store-context";
-import type {
-  OutsideFoldBox,
-  OutsideFoldEdges,
-  OutsideFoldHead,
-} from "@/stores/chats/transcript-list-rows";
-import { OUTSIDE_FOLD_END_PX } from "@/components/courier/new-fold-lines";
-import { OutsideFoldBoxContext } from "@/components/courier/outside-fold-box";
-import { outsideFoldOpenId } from "@/components/courier/outside-fold-open";
-import { NumberedPlace } from "@/components/chat/numbered-place";
-import { cn } from "@/lib/utils";
+import type { ChatMessage } from "@/stores/composer/chat-store";
+import {Fragment,type ReactNode} from "react";
+import {ChevronDown,ChevronRight,ArrowUpRight} from "lucide-react";
+import {connectorProviderLabel} from "@traycer/protocol/environment/connector-provider-labels";
+import {ExternalProviderMark} from "@/components/task-bots/external-provider-mark";
+import {ConnectorPostMark} from "@/components/chat/segments/connector-post-mark";
+import {externalSenderName,slackSenderName} from "@/components/chat/external-sender-label";
+import {computeInitials} from "@/lib/auth/compute-initials";
+import {useOpenLink} from "@/lib/links/open-link";
+import {cn} from "@/lib/utils";
+import {useSetActivityGroupOpen} from "@/stores/chats/activity-group-open-store-context";
+import {courierClockLabel} from "./courier-time-label";
+import {OutsideFoldBoxContext} from "./outside-fold-box";
+import {conversationId} from "./outside-fold-open";
+import type {ActivityItem,Conversation,OutsidePart} from "./outside-activity";
+import {useOpenActivityTab} from "./outside-activity-tab";
 
-/**
- * The divider an outside exchange folds into, drawn like the transcript's
- * other markers: who wrote and where, or the issue, between two rules, and how
- * many messages it stands for when it is more than one. Opened, the messages
- * and what the bot did with them follow it.
- */
-export function OutsideFoldDivider(props: {
-  readonly head: OutsideFoldHead;
-}): ReactNode {
-  const { events, label, number, count, noun, requests, open } = props.head;
-  const unit = requests === true ? "requests" : noun;
-  const setOpen = useSetActivityGroupOpen();
-  const Chevron = open ? ChevronDown : ChevronRight;
-  const counted =
-    count > 1 ? (
-      <span className="shrink-0 whitespace-pre text-muted-foreground/80">{` · ${String(count)}${unit === undefined ? "" : ` ${unit}`}`}</span>
-    ) : null;
-  return (
-    <Collapsible
-      open={open}
-      onOpenChange={(next) => {
-        if (next) setOpen(outsideFoldOpenId(events[0]), true);
-        else
-          for (const event of events) setOpen(outsideFoldOpenId(event), false);
-      }}
-      asChild
-    >
-      <div
-        data-testid="outside-fold"
-        data-find-skip=""
-        className="flex items-center gap-3"
-      >
-        <OutsideFoldRule />
-        <CollapsibleTrigger
-          variant="quiet"
-          className="flex min-w-0 shrink items-center text-ui-xs pointer-coarse:min-h-11"
-        >
-          <UnfoldVertical className="size-3.5 shrink-0" aria-hidden />
-          <span className="flex min-w-0">
-            <NumberedPlace number={number}>
-              {number === null ? (
-                <ConversationWords lead={null} text={label} tail={counted} />
-              ) : (
-                label
-              )}
-            </NumberedPlace>
-            {number === null ? null : counted}
-          </span>
-          <Chevron className="size-3 shrink-0" aria-hidden />
-        </CollapsibleTrigger>
-        <OutsideFoldRule />
-      </div>
-    </Collapsible>
-  );
+function ActivityHeader({item}:{readonly item:ActivityItem}):ReactNode {
+  const {open,line}=item;
+  const setOpen=useSetActivityGroupOpen();
+  const Chevron=open?ChevronDown:ChevronRight;
+  return <div data-testid="outside-fold" data-find-skip="" className="relative isolate flex items-center gap-3">
+    <span aria-hidden className="h-px min-w-3 flex-1 bg-border/60"/>
+    <button type="button" aria-expanded={open} onClick={()=>setOpen(line.id,!open)}
+      className="flex min-w-0 items-center gap-2 rounded-sm p-0.5 text-ui-xs text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring pointer-coarse:min-h-11">
+      {line.providers.slice(0,3).map(provider=><ExternalProviderMark key={provider} provider={provider}/>)}
+      <span className="flex min-w-0 flex-wrap items-center gap-x-1.5">
+        <span className="min-w-0 truncate font-medium text-foreground">{line.name}</span>
+        {line.counts.map(count=>{
+          const status=count.endsWith("not sent") || count.endsWith("in progress");
+          return <Fragment key={count}><span aria-hidden>·</span><span className={cn("inline-flex items-center gap-1 whitespace-nowrap",status && (count.endsWith("not sent")?"text-destructive":"text-info-foreground"))}>{status?<span className="size-1.5 rounded-full bg-current"/>:null}{count}</span></Fragment>;
+        })}
+      </span>
+      <Chevron className="size-3 shrink-0" aria-hidden/>
+    </button>
+    <span aria-hidden className="h-px min-w-3 flex-1 bg-border/60"/>
+  </div>;
 }
 
-function OutsideFoldRule(): ReactNode {
-  return <span aria-hidden className="h-px flex-1 bg-border/60" />;
+function postOf(part:OutsidePart) {
+  if(!part.post || part.row.kind!=="hydrated") return null;
+  const segment=part.row.model.segments.find(s=>s.id===part.post?.blockId);
+  return segment?.kind==="tool" || segment?.kind==="text" ? segment.connectorPost ?? null : null;
 }
 
-/**
- * One item's share of the box a webhook's open fold draws: the time, the
- * fields and the bot's answer stand in it as one, whatever rows they come from.
- */
-export function OutsideFoldBoxPart(props: {
-  readonly box: OutsideFoldBox;
-  readonly underDivider: boolean;
-  readonly children: ReactNode;
-}): ReactNode {
-  const { first, last } = props.box;
-  return (
-    <OutsideFoldBoxContext value={props.box}>
-      <div
-        data-testid="outside-fold-box"
-        className={cn(
-          "flex w-full min-w-0 flex-col border-x border-input px-3",
-          props.underDivider && "mt-2",
-          first ? "rounded-t-md border-t pt-2.5" : "pt-2",
-          last && "rounded-b-md border-b pb-2.5",
-        )}
-      >
-        {props.children}
-      </div>
-    </OutsideFoldBoxContext>
-  );
+function preview(group:Conversation) {
+  const first=group.parts.find(part=>part.arrival) ?? group.parts[0];
+  const model=first.row.kind==="hydrated"?first.row.model:null;
+  const incoming=model?.externalMessage;
+  const writer=incoming ? incoming.webhook?.name ?? externalSenderName(incoming.sender) : model?.slackMessage ? slackSenderName(model.slackMessage) : group.name;
+  const sent=group.parts.findLast(part=>part.post?.status==="posted");
+  const post=postOf(first);
+  const text=incoming?.webhook?.title ?? incoming?.event?.title ?? post?.text ?? post?.files.join(", ") ?? model?.content;
+  const answer=sent && sent!==first?postOf(sent):null;
+  const url=incoming?.place?.url ?? incoming?.event?.url ?? post?.url;
+  return {writer,text,answer:answer?.text ?? answer?.files.join(", "),url:url && URL.canParse(url) && new URL(url).protocol==="https:" ? url:null,at:first.at};
 }
 
-/** A worker's row under a fold: the divider over it, and its share of an open box. */
-export function OutsideFoldRow(props: {
-  readonly fold: OutsideFoldEdges;
-  readonly children: ReactNode;
-}): ReactNode {
-  const { head, box } = props.fold;
-  return (
-    <>
-      {head === null ? null : <OutsideFoldDivider head={head} />}
-      {box === undefined ? null : (
-        <OutsideFoldBoxPart box={box} underDivider={head !== null}>
-          {props.children}
-        </OutsideFoldBoxPart>
-      )}
-    </>
-  );
+export function ConversationPreview(props:{readonly group:Conversation;readonly expanded:boolean;readonly toggle:()=>void;readonly heading:boolean}):ReactNode {
+  const {group,expanded,heading,toggle}=props;
+  const {writer,text,answer,url,at}=preview(group);
+  const Chevron=expanded?ChevronDown:ChevronRight;
+  const openLink=useOpenLink();
+  return <div data-find-skip="" className="min-w-0 text-ui-sm">
+    {heading?<div className="flex items-center gap-1.5 px-1.5 pt-1.5 pb-1 text-ui-xs text-muted-foreground">
+      <ExternalProviderMark provider={group.provider}/><span className="truncate font-semibold text-foreground">{group.name}</span>
+      {url?<button type="button" className="ml-auto" aria-label={`Open in ${connectorProviderLabel(group.provider)}`} onClick={event=>void openLink(url,"app",event)}><ArrowUpRight className="size-3.5"/></button>:null}
+    </div>:null}
+    <button type="button" onClick={toggle} aria-expanded={expanded} className="grid w-full min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-px rounded-md p-1.5 text-left hover:bg-foreground/5 focus-visible:ring-1 focus-visible:ring-ring">
+      <span aria-hidden className="grid size-5 place-items-center rounded-full bg-info/30 text-overline font-semibold">{computeInitials(writer,"")}</span>
+      <span className="truncate"><b className="font-semibold">{writer}</b> {text}</span>
+      <span className="flex items-center gap-1.5 text-ui-xs text-muted-foreground">{courierClockLabel(at)}<Chevron aria-hidden className="size-3"/></span>
+      {answer || group.active ? <span className={cn("col-start-2 truncate",group.active?"text-info-foreground":"text-muted-foreground")}>{group.active?"In progress":answer}</span>:null}
+    </button>
+    {expanded?null:group.parts.map(part=>{
+      const post=postOf(part);
+      return post?.status==="failed" && !post.dismissed && part.post ? <div key={part.post.blockId} className="pl-7"><ConnectorPostMark post={post} blockId={part.post.blockId}/></div>:null;
+    })}
+  </div>;
 }
 
-/** The rule under the last item of an open fold, which a box closes by itself. */
-export function OutsideFoldEnd(props: {
-  readonly fold: OutsideFoldEdges | null;
-}): ReactNode {
-  const { fold } = props;
-  if (fold?.end !== true || fold.box !== undefined) return null;
-  return (
-    <div
-      aria-hidden
-      className="w-full border-b border-border/60"
-      style={{ height: OUTSIDE_FOLD_END_PX }}
-    />
-  );
+function MoreActivity({item}:{readonly item:ActivityItem}):ReactNode {
+  const open=useOpenActivityTab();
+  const {line,content}=item;
+  if(content.kind!=="more") return null;
+  const button="flex w-full items-center gap-1.5 rounded-md p-1.5 text-ui-sm text-muted-foreground hover:bg-foreground/5 hover:text-foreground";
+  return <div data-find-skip="">
+    {content.all?<button type="button" className={button} onClick={()=>open(line,line.answered?"answered":"all")}>
+      {line.answered && line.complete ? `Show all ${String(line.answered)} answered`:"Show all"}<ChevronRight className="size-3" aria-hidden/>
+    </button>:null}
+    {line.unanswered?<button type="button" className={button} onClick={()=>open(line,"unanswered")}>
+      {line.complete?`${String(line.unanswered)} not answered`:"Not answered"}<ChevronRight className="size-3" aria-hidden/>
+    </button>:null}
+  </div>;
+}
+
+export function OutsideActivityRow({item,children,message}:{readonly item:ActivityItem;readonly message:ChatMessage;readonly children:ReactNode}):ReactNode {
+  const setOpen=useSetActivityGroupOpen();
+  const {content,first,last,line}=item;
+  if(content.kind==="head") return <ActivityHeader item={item}/>;
+  return <div data-testid="outside-fold-box" className={cn("flex min-w-0 flex-col border-x border-border/60 bg-muted/30 px-2",first && "mt-1 rounded-t-lg border-t pt-2",last && "rounded-b-lg border-b pb-2")}>
+    {content.kind==="preview"?<ConversationPreview group={content.group} heading={content.heading} expanded={content.expanded} toggle={()=>setOpen(conversationId(line.id,content.group.id),!content.expanded)}/>:null}
+    {content.kind==="more"?<MoreActivity item={item}/>:null}
+    {content.kind==="thread"?<OutsideConversationMessage message={message}>{children}</OutsideConversationMessage>:null}
+  </div>;
+}
+
+export function OutsideConversationMessage({message,children}:{readonly message:ChatMessage;readonly children:ReactNode}):ReactNode {
+  const external=message.externalMessage;
+  const url=external?.place?.url;
+  const openLink=useOpenLink();
+  return <OutsideFoldBoxContext value={{first:true,last:true,titled:true}}>
+    <div className="mr-1.5 ml-9 flex min-w-0 flex-col gap-1 border-l py-1 pl-3">
+      {children}
+      {url && URL.canParse(url) && new URL(url).protocol==="https:" ?
+        <button type="button" className="flex w-fit items-center gap-1 text-ui-xs text-muted-foreground hover:text-foreground" onClick={event=>void openLink(url,"app",event)}>
+          Open in {connectorProviderLabel(external.sender.provider)}<ArrowUpRight aria-hidden className="size-3"/>
+        </button>:null}
+    </div>
+  </OutsideFoldBoxContext>;
 }

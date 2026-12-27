@@ -172,6 +172,13 @@ export function openingScreenOrdinals(
     height < screenHeightPx && ordinals.length < EAGER_TAIL_ROW_COUNT;
   const place = (ordinal: number): void => {
     const entry = window.skeleton[ordinal] ?? null;
+    const outside = entry?.outside?.kind;
+    if (
+      index === "focused" &&
+      ordinal !== row.needed &&
+      (outside === "arrival" || outside === "work")
+    )
+      return;
     // A full index can stand in for Focused during a switch. Its loaded
     // work rows have bodies but disappear when the view changes.
     if (

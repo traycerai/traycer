@@ -89,6 +89,7 @@ import {
   omitsReactionPlaceholder,
   transcriptListRows,
   transcriptRowsForView,
+  activityOrdinalRange,
   visibleOrdinalRange,
   type HeldRowStart,
   type TranscriptListRow,
@@ -106,6 +107,7 @@ import {
   MAX_HISTORY_READ_ROWS,
   focusedIndexLeavesOut,
   planTranscriptHydration,
+  sameOrdinalDemand,
   skeletonOrdinalByRowId,
   transcriptTailEnd,
   unhydratedRowCount,
@@ -354,10 +356,7 @@ import {
   holdsTranscriptEnd,
   joinFailuresAcrossRows,
 } from "@/components/courier/courier-failures";
-import {
-  joinIncidentsAcrossRows,
-  newestIncidentNews,
-} from "@/components/courier/courier-incidents";
+import { newestIncidentNews } from "@/components/courier/courier-incidents";
 import {
   IncidentNewsContext,
   sameIncidentNews,
@@ -372,14 +371,9 @@ import {
   projectCourierTranscript,
   withoutRowsLeftOut,
 } from "@/components/courier/courier-transcript-projection";
-import { waitingOutsideEvents } from "@/components/courier/courier-outside-folds";
+import { ActivityTabContext } from "@/components/courier/outside-activity-context";
 import { outsideTurnEvents } from "@/components/courier/outside-events";
 import { loadedUnreadKey } from "@/components/courier/unread-reply";
-import { outsideFoldOpenId } from "@/components/courier/outside-fold-open";
-import {
-  linesHeightFrom,
-  newFoldLines,
-} from "@/components/courier/new-fold-lines";
 import { useFoldedOutsideRows } from "@/components/courier/use-folded-outside-rows";
 import {
   createCourierOmittedRowMemory,
@@ -710,9 +704,7 @@ function sameOrdinalRange(
   if (left === right) return true;
   if (left === null || right === null) return false;
   return (
-    left.fromOrdinal === right.fromOrdinal &&
-    left.toOrdinal === right.toOrdinal &&
-    left.readAheadFrom === right.readAheadFrom
+    sameOrdinalDemand(left, right) && left.readAheadFrom === right.readAheadFrom
   );
 }
 
@@ -3870,10 +3862,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     const sandboxesJoined = joinSandboxesAcrossRows(shown, adjacentNow);
     return {
       renderedMessages: joinFailuresAcrossRows(
-        joinIncidentsAcrossRows(
-          joinCourierLinesAcrossRows(sandboxesJoined.rows, adjacent),
-          adjacentNow,
-        ),
+        joinCourierLinesAcrossRows(sandboxesJoined.rows, adjacent),
         adjacentNow,
       ),
       movedSandboxes: sandboxesJoined.moved,
@@ -4023,57 +4012,36 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       transcriptWindow,
     ],
   );
-  const waitingEvents = useMemo(
-    () =>
-      waitingOutsideEvents({
-        messages,
-        turnEvents: outsideEvents,
-        judgingApprovalIds,
-      }),
-    [judgingApprovalIds, messages, outsideEvents],
-  );
   const chatTimelineRef = useRef<LegendListRef | null>(null);
   const endInset = composerOverlayHeight;
   const committedEndInsetRef = useRef(endInset);
   useLayoutEffect(() => {
     committedEndInsetRef.current = endInset;
   }, [endInset]);
-  const isRowOnScreen = useCallback((rowKey: string): boolean => {
-    const scrollNode = chatTimelineRef.current?.getScrollableNode();
-    if (scrollNode === undefined) return false;
-    const row = queryMountedChatRowRoot(scrollNode, rowKey);
-    if (row === null) return false;
-    const view = scrollNode.getBoundingClientRect();
-    const box = row.getBoundingClientRect();
-    // Under the message box nothing is in view.
-    const viewBottom = view.bottom - committedEndInsetRef.current;
-    return box.bottom > view.top && box.top < viewBottom;
-  }, []);
-  const readerFollowsEndRef = useRef<() => boolean>(() => true);
-  const readerFollowsEnd = useCallback(() => readerFollowsEndRef.current(), []);
-  const workerFolds =
-    useChatTitleKind(taskId) === "agent" ? "requests" : "nothing";
+  const worker = useChatTitleKind(taskId) === "agent";
   const {
     rows: projectedRows,
     closedOver: closedOutsideRows,
-    hiddenRowIds: foldedOutsideRowIds,
+    targets: activityTargets,
   } = useFoldedOutsideRows({
-    folds: projectBotRows ? "exchanges" : workerFolds,
+    enabled: projectBotRows || worker,
     rows: unfoldedChatRows,
     turnEvents: outsideEvents,
-    waitingEvents,
+    skeleton: transcriptWindow?.skeleton,
     openStore: activityGroupOpenStore,
-    visible,
-    isOnScreen: isRowOnScreen,
-    followsEnd: readerFollowsEnd,
   });
-  const dependentOmittedRowIds = useMemo(
-    () =>
-      foldedOutsideRowIds.size === 0
-        ? joinedRowIds
-        : new Set([...joinedRowIds, ...foldedOutsideRowIds]),
-    [foldedOutsideRowIds, joinedRowIds],
-  );
+  const outsideIndex =
+    projectBotRows || worker ? transcriptWindow?.skeleton : undefined;
+  useEffect(() => {
+    if (!outsideIndex || !holdTranscriptOrdinal) return;
+    const release = outsideIndex.flatMap((entry, i) =>
+      entry?.outside?.kind === "mixed" ? [holdTranscriptOrdinal(i)] : [],
+    );
+    return () => {
+      for (const drop of release) drop();
+    };
+  }, [outsideIndex, holdTranscriptOrdinal]);
+  const dependentOmittedRowIds = joinedRowIds;
   const screenOwner =
     transcriptWindow?.screenScope ?? onVisibleOrdinalRangeChange;
   useLayoutEffect(() => {
@@ -4844,10 +4812,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     : "free-scrolling";
   const timelineScrollModeRef =
     useRef<ChatTimelineScrollMode>(initialScrollMode);
-  useLayoutEffect(() => {
-    readerFollowsEndRef.current = () =>
-      timelineScrollModeRef.current === "following-end";
-  }, []);
   const logMount = useEffectEvent((): void => {
     appLogger.info("[transcript] mounted", {
       epicId,
@@ -5049,7 +5013,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       afterRowSliceCommitRef.current = pending;
       setRowSlice(next);
     },
-    [cancelPendingRowSliceCommit],
+    [cancelPendingRowSliceCommit, setRowSlice],
   );
   // A row with a fullscreen MCP App, expanded artifact, or open anchored
   // comment draft must stay mounted (`overlay-owner.ts`), so neither automatic
@@ -5415,7 +5379,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // visibility handoff through `readIntactConcealedGeometry`.
   const lastVisibleScrollTopRef = useRef<number | null>(null);
   const wasSurfaceVisibleRef = useRef(visible);
-  const lastVisibleRowsRef = useRef(chatRows);
   // The scroll node's raw geometry at the moment it was concealed, or `null`
   // when the hide had already collapsed it (a `display:none` top-level tab;
   // `readIntactConcealedGeometry` says how that is read). A retained in-pane
@@ -6079,6 +6042,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
 
   const visibleTailTranscriptRef = useRef(transcriptWindow);
   const dependentOmittedRowIdsRef = useRef(dependentOmittedRowIds);
+  const activityTargetsRef = useRef(activityTargets);
   const closedOutsideRowsRef = useRef(closedOutsideRows);
   const exchangePeersRef = useRef(exchangePeers);
   const lineEndsRef = useRef(lineEnds);
@@ -6093,11 +6057,13 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     listStartRef.current = resolvedRowSlice.start;
     visibleTailTranscriptRef.current = transcriptWindow;
     dependentOmittedRowIdsRef.current = dependentOmittedRowIds;
+    activityTargetsRef.current = activityTargets;
     closedOutsideRowsRef.current = closedOutsideRows;
     exchangePeersRef.current = exchangePeers;
     lineEndsRef.current = lineEnds;
   }, [
     chatRows,
+    activityTargets,
     closedOutsideRows,
     dependentOmittedRowIds,
     exchangePeers,
@@ -6120,11 +6086,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
    */
   const openOutsideFoldOver = useCallback(
     (rowKey: string): boolean => {
-      const eventId = closedOutsideRowsRef.current.get(rowKey);
-      if (eventId === undefined) return false;
-      activityGroupOpenStore
-        .getState()
-        .setOpen(outsideFoldOpenId(eventId), true);
+      const target = activityTargetsRef.current.get(rowKey);
+      if (!target || !closedOutsideRowsRef.current.has(target.key))
+        return false;
+      const state = activityGroupOpenStore.getState();
+      state.setOpen(target.line, true);
+      state.setOpen(target.conversation, true);
       return true;
     },
     [activityGroupOpenStore],
@@ -8284,10 +8251,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     (
       keptInPlace: boolean,
       concealed: ConcealedScrollGeometry | null,
-      newLine: boolean,
     ): boolean => {
-      // A line that came in over an issue meanwhile moved what stands under it.
-      if (newLine || restorePersistencePendingRef.current) return false;
+      if (restorePersistencePendingRef.current) return false;
       if (keptInPlace) return true;
 
       const node = chatTimelineRef.current?.getScrollableNode();
@@ -8541,8 +8506,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     ) {
       return;
     }
-    const lines = newFoldLines(lastVisibleRowsRef.current, chatRowsRef.current);
-    if (showsUndisturbedList(keptInPlace, concealed, lines.lined.size > 0)) {
+    if (showsUndisturbedList(keptInPlace, concealed)) {
       return;
     }
     const replay = restoreChatTabState(
@@ -8577,19 +8541,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       lastVisibleCourierBodyInsetRef.current,
       replay.anchorMessageId,
       replay.offset,
-      wasCollapsedHide || lines.lined.size > 0,
+      wasCollapsedHide,
     );
-    const newLines = linesHeightFrom({
-      anchorKey: replay.anchorMessageId,
-      // A restore by the row's body allows for the line over that row itself.
-      withAnchorLine: courierBodyInset === null,
-      lines,
-      rows: chatRowsRef.current,
-      list: chatTimelineRef.current,
-    });
     const issued = restorePersistedTimelineLocation(
       replay.anchorMessageId,
-      replay.offset - newLines,
+      replay.offset,
       {
         reading: null,
         courierBodyInset,
@@ -8617,11 +8573,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     suspendScrollRequestLandingForCollapse,
     visible,
   ]);
-  // After the effect above, which compares with the rows the tab was left on.
-  useLayoutEffect(() => {
-    if (visible) lastVisibleRowsRef.current = chatRows;
-  }, [chatRows, visible]);
-
   useLayoutEffect(() => {
     const recovery = navigationRestoreRecoveryRef.current;
     if (
@@ -9883,6 +9834,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       if (canFill && !visible) return null;
       if (
         !range ||
+        range.runs !== undefined ||
         !canFill ||
         scrollMode !== "following-end" ||
         !isAtEndRef.current ||
@@ -9921,6 +9873,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     fillRef.current = fill;
   }, [fill]);
 
+  const visibleDemand =
+    activityTargets.size > 0 ? activityOrdinalRange : visibleOrdinalRange;
   const onChatTimelineVisibleRowsChange = useCallback(
     (fromIndex: number, toIndex: number): void => {
       const picture = heldScreenRef.current;
@@ -9938,7 +9892,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       }
       rememberScreenRef.current();
       const currentRows = listRowsRef.current;
-      const baseRange = visibleOrdinalRange(currentRows, fromIndex, toIndex);
+      const baseRange = visibleDemand(currentRows, fromIndex, toIndex);
       const demand = extendVisibleOrdinalRangeForHydratedOmittedRows({
         range: baseRange,
         nextDrawnOrdinal: nextDrawnOrdinal(
@@ -9972,14 +9926,17 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       );
       checkRowSlice(false);
     },
-    [checkRowSlice, onVisibleOrdinalRangeChange],
+    [checkRowSlice, onVisibleOrdinalRangeChange, setMovedReader, visibleDemand],
   );
 
   const usedDrawnScreen = useRef(false);
-  const mayExtendRange = dependentOmittedRowIds.size > 0 || lineEnds.size > 0;
+  const mayExtendRange =
+    activityTargets.size > 0 ||
+    dependentOmittedRowIds.size > 0 ||
+    lineEnds.size > 0;
   // When a newly hydrated row collapses into the last drawn row before it
   // (`joinSandboxesAcrossRows` / `joinCourierLinesAcrossRows` /
-  // `joinIncidentsAcrossRows` / `joinFailuresAcrossRows` /
+  // `joinFailuresAcrossRows` /
   // `withoutHiddenRequestAnswers`), `listRows` keeps the same keys so
   // LegendList fires no viewability callback. Re-publish the extended visible
   // range from the committed list's current buffered bounds (or remapped
@@ -10014,11 +9971,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       fallback: last.boundaryKeys,
     });
     if (bounds === null) return;
-    const baseRange = visibleOrdinalRange(
-      listRows,
-      bounds.fromIndex,
-      bounds.toIndex,
-    );
+    const baseRange = visibleDemand(listRows, bounds.fromIndex, bounds.toIndex);
     const demand = extendVisibleOrdinalRangeForHydratedOmittedRows({
       range: baseRange,
       nextDrawnOrdinal: nextDrawnOrdinal(
@@ -10066,6 +10019,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     onVisibleOrdinalRangeChange(effectiveRange);
   }, [
     mayExtendRange,
+    visibleDemand,
     canFill,
     fill,
     chatRows,
@@ -10609,31 +10563,35 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                   className="contents"
                   inert={subagentDrillIn.openId !== null}
                 >
-                  {courierSkin ? (
-                    <CourierThreadProvider
-                      rowStartRef={rowStartRef}
-                      closedOver={closedOutsideRows}
-                      rows={chatRows}
-                      chatId={taskId}
-                      onUnreadLineChange={setUnreadReport}
-                    >
-                      <CourierTouchLayer holdView={holdCourierView}>
-                        {transcript}
-                      </CourierTouchLayer>
-                    </CourierThreadProvider>
-                  ) : (
-                    <DetailedUnreadRowContext
-                      value={unreadLine?.rowKey ?? null}
-                    >
-                      <DetailedUnreadReport
+                  <ActivityTabContext
+                    value={{ epicId, chatId: taskId, instanceId, hostId }}
+                  >
+                    {courierSkin ? (
+                      <CourierThreadProvider
+                        rowStartRef={rowStartRef}
                         closedOver={closedOutsideRows}
                         rows={chatRows}
-                        project={projectForBotView}
+                        chatId={taskId}
                         onUnreadLineChange={setUnreadReport}
-                      />
-                      {transcript}
-                    </DetailedUnreadRowContext>
-                  )}
+                      >
+                        <CourierTouchLayer holdView={holdCourierView}>
+                          {transcript}
+                        </CourierTouchLayer>
+                      </CourierThreadProvider>
+                    ) : (
+                      <DetailedUnreadRowContext
+                        value={unreadLine?.rowKey ?? null}
+                      >
+                        <DetailedUnreadReport
+                          closedOver={closedOutsideRows}
+                          rows={chatRows}
+                          project={projectForBotView}
+                          onUnreadLineChange={setUnreadReport}
+                        />
+                        {transcript}
+                      </DetailedUnreadRowContext>
+                    )}
+                  </ActivityTabContext>
                   {/* The minimap rail is untappable on touch and its hover-expand
                 never fires; hide it below md and reclaim the right edge.
                 `contents` keeps the absolutely-positioned rail's layout
