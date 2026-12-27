@@ -1,4 +1,7 @@
-import type { SkillRepository } from "@/lib/skill-store/skill-store-answers";
+import type {
+  ListedSkillSource,
+  SkillRepository,
+} from "@/lib/skill-store/skill-store-answers";
 
 /** Where in GitHub skills are: also for a repository just found, which the environment has nothing from yet. */
 type SkillRepositoryPlace = Pick<
@@ -50,6 +53,20 @@ export function repositoryNameAmong(
 }
 
 /**
+ * The path in the repository that agents' new skills go to. `folder` is counted
+ * from the folder followed; null until one is chosen, when they go where most
+ * of its skills lie.
+ */
+export function newSkillsPath(
+  { subpath, follow }: SkillRepository,
+  folder: string | null,
+): string {
+  return [subpath, folder ?? follow?.newSkillsFolder ?? ""]
+    .filter((part) => part !== "")
+    .join("/");
+}
+
+/**
  * What tells a followed repository, or one about to be, apart from the others
  * followed: its folder is named only where another of the same repository is
  * among them, and its branch only where they have the same folder too.
@@ -69,35 +86,33 @@ export function followedRepositoryName(
     : repositoryNameAmong(others, repository);
 }
 
-/** Whether the environment follows this branch, and this folder in it. */
-export function isFollowed(
+/** The repository among `repositories` that follows this branch, and this folder in it; null when none does. */
+export function followedRepository(
   source: SkillRepositoryPlace,
   repositories: readonly SkillRepository[],
-): boolean {
+): SkillRepository | null {
+  if (source.refKind !== "branch") return null;
   return (
-    source.refKind === "branch" &&
-    repositories.some(
+    repositories.find(
       (repository) =>
         repository.follow !== null &&
         isSameRepository(repository, source) &&
         repository.ref === source.ref &&
         repository.subpath === source.subpath,
-    )
+    ) ?? null
   );
 }
 
-/** The repository on GitHub, at the branch, tag or commit and the folder its skills come from. */
-export function repositoryLink({
-  owner,
-  repo,
-  ref,
-  subpath,
-}: SkillRepository): string {
-  const path = [...ref.split("/"), ...subpath.split("/")]
-    .filter((segment) => segment !== "")
-    .map(encodeURIComponent)
-    .join("/");
-  return `https://github.com/${owner}/${repo}/tree/${path}`;
+/** The names of the skills that came from the repository already, whichever branch or folder of it. */
+export function skillsHereFrom(
+  source: SkillRepositoryPlace,
+  repositories: readonly SkillRepository[],
+): ReadonlySet<string> {
+  return new Set(
+    repositories
+      .filter((repository) => isSameRepository(repository, source))
+      .flatMap(({ skills }) => skills.map(({ name }) => name)),
+  );
 }
 
 /** Its branch or its tag; the commit it was taken at in short. */
@@ -136,4 +151,19 @@ export function takesPullRequests(repository: SkillRepository): boolean {
     repositoryRead(repository) !== "no_access" &&
     repository.failure?.kind !== "ref_not_found"
   );
+}
+
+/**
+ * Where a file of a followed skill is edited: on GitHub, on the branch that is
+ * followed. The repository itself while no check has seen where the skill is.
+ */
+export function gitHubEditUrl(
+  { label, ref, file }: ListedSkillSource,
+  path: string,
+): string {
+  const repository = `https://github.com/${label}`;
+  if (ref === null || file === null) return repository;
+  // `file` is the skill's `SKILL.md`, which the other paths are beside.
+  const at = [ref, ...file.split("/").slice(0, -1), path].join("/");
+  return `${repository}/edit/${at.split("/").map(encodeURIComponent).join("/")}`;
 }
