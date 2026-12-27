@@ -389,6 +389,29 @@ for (const { name, use } of VIEWPORTS) {
         expect(Math.abs(reading.timeRightGap)).toBeLessThanOrEqual(0.5);
       }
     });
+
+    test("a waiting bubble queued yesterday keeps the same width as when sending", async ({
+      page,
+    }) => {
+      await openLoaded(page, "?status=Sending&text=Please%20check");
+      await drawFrames(page, 6);
+      const sending = await sizeOf(personBubble(page));
+
+      await openLoaded(page, "?status=Sent&text=Please%20check");
+      await page.evaluate(() => {
+        const yesterday = Date.now() - 24 * 60 * 60 * 1000;
+        window.__bubbleTime?.setLastAt(yesterday);
+      });
+      await expect(
+        personBubble(page).getByTestId("courier-waiting-bar"),
+      ).toBeVisible();
+      await expect(personBubble(page).locator("time")).toHaveCount(0);
+      await drawFrames(page, 6);
+      const waiting = await sizeOf(personBubble(page));
+
+      expect(waiting.width).toBeCloseTo(sending.width, 1);
+      expect(waiting.height).toBeCloseTo(sending.height, 1);
+    });
   });
 }
 

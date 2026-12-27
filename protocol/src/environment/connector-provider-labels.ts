@@ -11,6 +11,7 @@ export const CONNECTOR_PROVIDER_LABELS: Readonly<Record<string, string>> = {
   gitlab: "GitLab",
   jira: "Jira",
   webhook: "Webhook",
+  traycer: "Traycer",
 };
 
 export function connectorProviderLabel(id: string): string {
