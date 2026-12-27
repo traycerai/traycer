@@ -28,6 +28,7 @@ import {
 } from "@/stores/chats/chat-session-store";
 import {
   type ClaimedDraftExtras,
+  persistClaimedCanvas,
   projectClaimedComposerDraft,
   readComposerDraftSnapshot,
   restoreComposerDraft,
@@ -166,7 +167,10 @@ function restoreWaiting(batch: DraftReturn): boolean {
   return true;
 }
 
-function writeWaiting(batch: DraftReturn, messages: readonly ChatSendRestore[]): boolean {
+function writeWaiting(
+  batch: DraftReturn,
+  messages: readonly ChatSendRestore[],
+): boolean {
   const { address, refusedHead } = batch;
   const take = messages
     .map((message) => desktopTakes.get(message))
@@ -193,7 +197,8 @@ function writeWaiting(batch: DraftReturn, messages: readonly ChatSendRestore[]):
       address,
       messages.flatMap((message) => message.browserAnnotations),
     );
-    const { browserAnnotations, returnedDraftDeliveries } = readComposerDraftSnapshot(address);
+    const { browserAnnotations, returnedDraftDeliveries } =
+      readComposerDraftSnapshot(address);
     extras = { browserAnnotations, returnedDraftDeliveries };
   };
   // Main saves the claim with the merged row. Ask once more under that
@@ -206,6 +211,7 @@ function writeWaiting(batch: DraftReturn, messages: readonly ChatSendRestore[]):
     // Keep Edit and Remove on a failed read, but never dispatch a prompt
     // already committed to the draft. A later Edit only reads the slot.
     take.saved = { claim, extras: result === "unacknowledged" ? extras : null };
+    persistClaimedCanvas(claim, take.saved.extras);
     const shown = projectClaimedComposerDraft(claim, take.saved.extras);
     // A closing window only needs proof of custody. Finish every take in
     // the batch now, even if this window never receives the saved row.

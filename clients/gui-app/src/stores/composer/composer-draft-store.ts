@@ -46,6 +46,7 @@ import {
 } from "@/lib/persist/draft-owner";
 import {
   desktopDraftDeliverySchema,
+  UNSENT_EDIT_PREFIX,
   parseMirroredDraftRow,
   serializeUnstampedMirroredDraft,
   type PendingComposerSave,
@@ -1944,6 +1945,16 @@ export function restoreComposerDraft(
   return restored;
 }
 
+function rowForDraftRestore(written: DraftState, claim: ChatDraftRestoreClaim | null) {
+  const saved = persistedDraftRow(written);
+  // A waiting Edit can lose both its reply and its read before quit.
+  // Keep its outstanding deliveries with the document main commits.
+  if (claim?.kind === "refused-send" && claim.id.startsWith(UNSENT_EDIT_PREFIX))
+    return saved;
+  const { returnedDraftDeliveries: _debts, ...row } = saved;
+  return row;
+}
+
 function admitComposerDraftRestore(
   address: ChatDraftAddress,
   write: () => void | boolean,
@@ -1963,8 +1974,7 @@ function admitComposerDraftRestore(
     });
     if (result.refused) return "refused";
     const written = ensureDraft(useComposerDraftStore.getState().drafts, key);
-    const { returnedDraftDeliveries: _debts, ...row } =
-      persistedDraftRow(written);
+    const row = rowForDraftRestore(written, claim);
     const answer =
       written.draftId === null
         ? null
@@ -2095,7 +2105,11 @@ function keepClaimedDocument(key: string, current: DraftState): boolean {
   const lifetime = claimedDocuments.get(current.content);
   if (!lifetime || !current.draftId || !draftOwnerLifetimeCurrent(lifetime))
     return false;
-  const slot = pendingDesktopComposerSaves(lifetime.owner, key, current.draftId);
+  const slot = pendingDesktopComposerSaves(
+    lifetime.owner,
+    key,
+    current.draftId,
+  );
   return slot === null || slot.row !== null;
 }
 
@@ -2115,11 +2129,33 @@ function withClaimedExtras(
     row.browserAnnotations,
     extras.browserAnnotations.filter((card) => card.source.kind !== "browser"),
   );
-  const returnedDraftDeliveries = row.returnedDraftDeliveries ?? extras.returnedDraftDeliveries;
+  const returnedDraftDeliveries =
+    row.returnedDraftDeliveries ?? extras.returnedDraftDeliveries;
   return browserAnnotations === row.browserAnnotations &&
     returnedDraftDeliveries === row.returnedDraftDeliveries
     ? row
     : { ...row, browserAnnotations, returnedDraftDeliveries };
+}
+
+/** Save only this window's cards, independently of the slot read. */
+export function persistClaimedCanvas(
+  claim: ChatDraftRestoreClaim,
+  extras: ClaimedDraftExtras | null,
+): void {
+  if (!extras || draftHome.kind !== "desktop" || draftHome.windowId === null ||
+      currentDraftOwner() !== claim.accountId)
+    return;
+  const key = chatDraftKey(claim);
+  const { windowId } = draftHome;
+  const stamped = stampDraftKey(claim.accountId, key);
+  const value = windowCanvasAnnotationsProjection(
+    { [key]: extras }, windowId, claim.accountId,
+  )[windowId]?.[stamped];
+  if (value !== undefined) {
+    sendDraftFieldEdits(COMPOSER_DRAFTS_KEY, [
+      { kind: "set", path: ["canvasByWindow", windowId, stamped], value },
+    ]);
+  }
 }
 
 /** A receipt proves the handoff, not that this window has drawn the draft. */
@@ -2164,10 +2200,21 @@ function claimedDraftToShow(
 ): DraftState | null {
   // If the editor advanced during the read, only verify its newer
   // document against main. Never install a read over that edit.
-  if (before.draftId === saved.draftId && before.draftEditId === saved.draftEditId)
+  if (
+    before.draftId === saved.draftId &&
+    before.draftEditId === saved.draftEditId
+  )
     return jsonValuesEqual(before.content, saved.content) ? before : null;
-  if (before !== original ||
-      staleOwnDraftProjection({ kind: "chat-composer", key }, before, saved))
+  // An editor transaction whose admission failed can have a provisional
+  // id unrelated to the slot. Keep that local work across later reads too.
+  if (before[TYPED_ON] !== undefined) {
+    noteUnansweredComposerSave(before);
+    return null;
+  }
+  if (
+    before !== original ||
+    staleOwnDraftProjection({ kind: "chat-composer", key }, before, saved)
+  )
     return null;
   return { ...saved, resetEpoch: before.resetEpoch + 1 };
 }

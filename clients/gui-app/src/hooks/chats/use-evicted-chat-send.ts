@@ -434,7 +434,8 @@ export function useEvictedChatSend(input: {
         editing.current.delete(send);
         if (!waiting()) return false;
         // A lost read keeps the controls, never a pending file or consent send.
-        if (ok || reconnectEditSaved(send.input.restore)) takenRef.current.delete(send);
+        if (ok || reconnectEditSaved(send.input.restore))
+          takenRef.current.delete(send);
         if (!ok) {
           replaceParked([...parkedRef.current]);
           return false;
