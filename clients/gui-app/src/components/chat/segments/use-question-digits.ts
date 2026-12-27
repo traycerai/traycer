@@ -11,6 +11,11 @@ const PAGE = "[data-open-question]";
 const OVERLAY =
   'dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]';
 
+// A click on a message focuses its bubble, and some cards and lines take focus
+// the same way. They are boxes around text, with no use for a digit.
+const TEXT_BOX =
+  ':is(div, section, article, h2)[tabindex="-1"]:is(:not([role]), [role="group"])';
+
 /** Read the current bounds at keydown. A scroll may have just moved a mounted
  * card off the transcript before an intersection observer can report it. */
 function onScreen(node: Element, whole: boolean): boolean {
@@ -74,7 +79,13 @@ function mayAnswer(
     )
   )
     return false;
-  return card.contains(active) || numberedPage(chat) === page;
+  // Clicking a question's text focuses its bubble. Keep the digit there
+  // even if the reader has since scrolled that question out of view.
+  const scope =
+    active && chat.contains(active) && active.querySelector(PAGE)
+      ? active
+      : chat;
+  return card.contains(active) || numberedPage(scope) === page;
 }
 
 function bareDigit(event: KeyboardEvent): boolean {
@@ -94,14 +105,13 @@ function ownsFocus(node: EventTarget | null, card: Element): boolean {
   if (!(node instanceof Element)) return true;
   if (
     isEditableEventTarget(node) ||
-    node.closest('[contenteditable], [role="textbox"], select, .xterm')
+    node.closest(
+      '[contenteditable], [role="textbox"], select, .xterm, [data-testid="interview-card"]',
+    )
   )
     return false;
-  return (
-    card.contains(node) ||
-    node === document.body ||
-    node === document.documentElement
-  );
+  if (card.contains(node) || node.contains(card)) return true;
+  return node.matches(TEXT_BOX) && card.closest(CHAT)?.contains(node) === true;
 }
 
 /** Only an explicit choice (including Other) may move focus. A digit activates

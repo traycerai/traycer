@@ -2710,13 +2710,15 @@ function InlineUserMessageEditor(props: {
     // ComposerMenu is now caret-anchored (portal'd to body, positioned by
     // floating-ui), so it picks the best direction at open-time on its own.
     // No headroom-reserving scroll needed.
-    const scrollSnapshot = captureScrollSnapshot(containerRef.current);
     let attempt = 0;
     const focusWhenReady = (): void => {
       if (!focusedRef.current) {
         focusFrameRef.current = null;
         return;
       }
+      // Loading older messages can move the list between frames. Undo
+      // only the movement caused by this focus attempt.
+      const scrollSnapshot = captureScrollSnapshot(containerRef.current);
       editorRef.current?.focusAtEnd("hold-view");
       restoreScrollSnapshot(scrollSnapshot);
       attempt += 1;
