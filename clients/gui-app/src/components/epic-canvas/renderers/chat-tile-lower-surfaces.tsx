@@ -344,6 +344,8 @@ export interface ChatLowerAccessState {
   readonly awayDraft?: string | null;
   /** The serving host has a copy, not authority over the owner's workspace. */
   readonly isCopy: boolean;
+  /** The owner's published copy can give way to a live message box. */
+  readonly reserveComposer?: boolean;
   readonly isViewer: boolean;
   /**
    * The chat's sandboxes offer this person Open only. Unlike `isViewer`, a
@@ -1615,6 +1617,7 @@ function composerStandIn(
   }
   if (showPoolActions) {
     const explanation = poolActionsExplanation(model, layout);
+    const actions = <PoolChatActions model={model} />;
     return (
       <>
         {explanation}
@@ -1622,7 +1625,11 @@ function composerStandIn(
           topSpacing={explanation === null ? layout.topSpacing : "connected"}
           bottomSpacing="normal"
         >
-          <PoolChatActions model={model} />
+          {explanation === null && model.access.reserveComposer ? (
+            <ComposerPlaceholder reserve>{actions}</ComposerPlaceholder>
+          ) : (
+            actions
+          )}
         </ComposerSlotShell>
       </>
     );
@@ -2028,6 +2035,28 @@ function useStartupKeysOnRefusal(model: ComposerSurfaceModel): void {
   }, [tile, refused]);
 }
 
+// Keep the last reply above the editor from the first frame, before it
+// mounts. The empty box takes 24.5 spacing units, the gap 3 and the
+// workspace row 7 plus two borders. Longer notices can still grow.
+function ComposerPlaceholder(props: {
+  readonly reserve: boolean;
+  readonly children: ReactNode;
+}) {
+  const focusLayout = useContext(ComposerFocusLayoutContext);
+  return (
+    <div
+      className={cn(
+        "flex flex-col gap-3",
+        props.reserve &&
+          !focusLayout &&
+          "min-h-[calc(--spacing(34.5)+2px)] justify-end",
+      )}
+    >
+      {props.children}
+    </div>
+  );
+}
+
 /**
  * The composer slot of a chat that takes no person's message: an agent's chat,
  * one read-only while the task's chats are updated, or one on an older
@@ -2057,19 +2086,10 @@ function AgentChatNotice(props: {
       readOnlyChatNotice(migrationReason, chatKind)
     );
   const olderHostId = olderNoticeHostId(migrationReason);
-  const focusLayout = useContext(ComposerFocusLayoutContext);
-  // Keep the last message in place when an update unlocks the composer.
-  // Its empty box takes 24.5 spacing units, the gap 3 and the workspace
-  // row 7 plus two borders. Never mount an editor to measure it here.
-  const reserveComposer =
-    migrationReason === "updating" && props.workspace !== null && !focusLayout;
   return (
     <ComposerSlotShell topSpacing={props.topSpacing} bottomSpacing="normal">
-      <div
-        className={cn(
-          "flex flex-col gap-3",
-          reserveComposer && "min-h-[calc(--spacing(34.5)+2px)] justify-end",
-        )}
+      <ComposerPlaceholder
+        reserve={migrationReason === "updating" && props.workspace !== null}
       >
         <ReadOnlyComposerNotice
           notice={notice}
@@ -2102,7 +2122,7 @@ function AgentChatNotice(props: {
         {props.workspace === null ? null : (
           <ComposerReadonlyWorkspaceModeRow workspaceSlot={props.workspace} />
         )}
-      </div>
+      </ComposerPlaceholder>
     </ComposerSlotShell>
   );
 }
@@ -2398,7 +2418,7 @@ function ViewerComposerSurface(props: {
   }
   return (
     <ComposerSlotShell topSpacing={layout.topSpacing} bottomSpacing="normal">
-      <div className="flex flex-col gap-3">
+      <ComposerPlaceholder reserve={model.access.reserveComposer === true}>
         <ReadOnlyComposerNotice
           notice={model.access.readOnlyNotice}
           actions={
@@ -2421,7 +2441,7 @@ function ViewerComposerSurface(props: {
             workspaceSlot={model.composer.workspaceControls}
           />
         )}
-      </div>
+      </ComposerPlaceholder>
     </ComposerSlotShell>
   );
 }

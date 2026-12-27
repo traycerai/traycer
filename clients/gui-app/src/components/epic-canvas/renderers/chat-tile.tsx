@@ -9465,11 +9465,18 @@ function useChatTileSessionViewModel(
       : null,
     "live",
   );
+  const showingCopy = isCopy || isPoolAtRest;
+  const reserveComposer =
+    showingCopy &&
+    !inputClosed &&
+    (qualifiedRecord?.ownedByViewer === true ||
+      (currentUserId !== null && sourceOwnerUserId === currentUserId));
   const lowerAccess = useMemo(
     () => ({
       ownerHostId: props.ownerHostId,
       ownerUserId: sourceOwnerUserId,
-      isCopy: isCopy || isPoolAtRest,
+      isCopy: showingCopy,
+      reserveComposer,
       awayDraft,
       isViewer: readsOnly,
       sandboxesReadOnly,
@@ -9485,8 +9492,8 @@ function useChatTileSessionViewModel(
         !sendingPausedForAccess && (captureConnection || evictedSend?.parks),
     }),
     [
-      isCopy,
-      isPoolAtRest,
+      showingCopy,
+      reserveComposer,
       awayDraft,
       readsOnly,
       sandboxesReadOnly,

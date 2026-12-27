@@ -13,6 +13,7 @@ interface Window {
     readonly gapPending: () => boolean;
     readonly answer: () => void;
     readonly sendText: () => void;
+    readonly restoreComputer: (text: string) => void;
     readonly refuse: () => void;
     readonly sent: () => readonly string[];
     readonly setWorking: (turnId: string | null) => void;

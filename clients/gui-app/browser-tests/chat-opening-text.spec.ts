@@ -1,3 +1,4 @@
+import { installFrameReader } from "./support/painted-frames";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import {
   centreOf,
@@ -12,6 +13,7 @@ import {
   expectTextStays,
   fontsLoaded,
   framesOfOpening,
+  SAME_PLACE_PX,
   TILE,
   WATCHED_FRAMES,
 } from "./support/opening-frames";
@@ -122,6 +124,78 @@ const PRESSES: readonly {
     opens: (page) => page.getByRole("dialog", { name: "Fork bot" }),
   },
 ];
+
+test("the last reply stays above a saved draft when the computer replaces a published copy", async ({
+  page,
+}) => {
+  await openTile(page, "&history=new&fromCopy");
+  await installFrameReader(page);
+  const film = await page.evaluateHandle(() => {
+    const frames = new Map<number, { top: number; overlap: number } | null>();
+    const stop = window.__inEveryFrame((frame) => {
+      const reply = document.querySelector(
+        '[data-row-key="assistant:message-new-reply-turn"]',
+      );
+      const editor = document.querySelector('[data-testid="composer-editor"]');
+      if (
+        !reply?.checkVisibility({
+          opacityProperty: true,
+          visibilityProperty: true,
+        })
+      ) {
+        frames.set(frame, null);
+        return;
+      }
+      // The retry row changes the top of the pane. Measure against the window.
+      const { top, bottom } = reply.getBoundingClientRect();
+      frames.set(frame, {
+        top,
+        overlap: bottom - (editor?.getBoundingClientRect().top ?? innerHeight),
+      });
+    });
+    return () => {
+      stop();
+      const values = [...frames.values()];
+      return values.slice(values.findIndex((value) => value !== null));
+    };
+  });
+  await sendText(page);
+  const editor = page.getByTestId("composer-editor");
+  await expect(
+    page.getByText(/Showing the last published copy/i),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Retry", exact: true }),
+  ).toBeVisible();
+  await expect(editor).toHaveCount(0);
+  await expect(page.getByText("Noted: Now add a tag to it")).toBeInViewport();
+  // Keep the computer offline for two seconds of painted frames.
+  await page.waitForFunction(
+    (start) => performance.now() - start >= 2000,
+    await page.evaluate(() => performance.now()),
+  );
+  const draft = "Review the notes at https://example.test/notes";
+  await page.evaluate(
+    (text) => window.__eyeProbe?.restoreComputer(text),
+    draft,
+  );
+  await expect(page.getByText(/Reconnecting to your computer/)).toBeVisible();
+  await answer(page);
+  await expect(editor).toHaveText(draft);
+  await expect(editor).toBeVisible();
+  const frames = await film.evaluate((read) => read());
+  expect(frames).not.toContain(null);
+  const seen = frames.filter((value) => value !== null);
+  expect(seen.length).toBeGreaterThan(WATCHED_FRAMES);
+  expect
+    .soft(
+      Math.max(...seen.map((frame) => frame.overlap)),
+      "reply pixels under the editor",
+    )
+    .toBeLessThanOrEqual(0);
+  const tops = seen.map((frame) => frame.top);
+  expect(Math.max(...tops) - Math.min(...tops)).toBeLessThan(SAME_PLACE_PX);
+});
 
 for (const { device, size } of DEVICES) {
   test.describe(device, () => {
