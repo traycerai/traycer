@@ -328,7 +328,7 @@ async function expectDenialProbeToStay(probe: DenialProbe): Promise<void> {
   expect(Math.abs(box.y - probe.top)).toBeLessThanOrEqual(1);
 }
 
-async function selectNewQuestionFromList(
+async function selectRequestFromList(
   page: Page,
   requestId: string,
 ): Promise<Locator> {
@@ -927,10 +927,7 @@ test.describe("open request stepping on desktop", () => {
     await expect(page.locator(CHIP).locator("[data-segment-words]")).toHaveText(
       "5 need you",
     );
-    await page.getByRole("button", { name: "Previous request" }).click();
-    const worker = page.locator('[data-block-id="block-worker-restore"]');
-    await expect(worker).toHaveAttribute("data-current-request", "");
-    await waitForCurrentInPane(page);
+    const worker = await selectRequestFromList(page, "worker-restore");
     await expect(worker).toBeInViewport();
 
     await wheelConversation(page, -900);
@@ -1023,7 +1020,7 @@ test.describe("reply streaming keeps a newly asked current card visible", () => 
   for (const answer of ["picked", "typed"] as const) {
     test(`keeps the current card in view while replies stream for a ${answer} answer`, async () => {
       const requestId = await sharedPage.evaluate(() => window.__needYou.ask());
-      const card = await selectNewQuestionFromList(sharedPage, requestId);
+      const card = await selectRequestFromList(sharedPage, requestId);
       if (answer === "typed") {
         await card.getByRole("button", { name: /Other/ }).click();
         await card
