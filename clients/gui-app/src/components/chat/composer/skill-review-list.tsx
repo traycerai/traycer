@@ -1,10 +1,16 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import {
+  lazy,
+  Suspense,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { ChevronRight, Search, Sparkles } from "lucide-react";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { RowAge } from "@/components/settings/skill-store/row-age";
 import { READ_CHANGE_FAILED } from "@/components/settings/skill-store/skill-dialog-words";
 import { WaitingAuthors } from "@/components/settings/skill-store/waiting-authors";
-import { WaitingChangesInPlace } from "@/components/settings/skill-store/waiting-change-in-place";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -19,6 +25,13 @@ import {
   counted,
   type AttachedSkill,
 } from "./attached-skills";
+
+/** Apart, so that a message box does not load what draws a comparison. */
+const WaitingChangesInPlace = lazy(() =>
+  import("@/components/settings/skill-store/waiting-change-in-place").then(
+    (module) => ({ default: module.WaitingChangesInPlace }),
+  ),
+);
 
 const SEARCH = "Search these skills";
 
@@ -247,19 +260,21 @@ function OpenedChange(props: {
     );
   const { skill, changes } = standing;
   return (
-    <div className="flex min-w-0 flex-col gap-2">
-      <WaitingChangesInPlace
-        environmentId={props.environmentId}
-        skill={skill}
-        changes={changes}
-      />
-      {changes.length > 1 ? (
-        <p className="text-ui-xs text-muted-foreground">
-          The agent goes through{" "}
-          {changes.length === 2 ? "both" : `all ${String(changes.length)}`}. You
-          choose one.
-        </p>
-      ) : null}
-    </div>
+    <Suspense fallback={<MutedAgentSpinner />}>
+      <div className="flex min-w-0 flex-col gap-2">
+        <WaitingChangesInPlace
+          environmentId={props.environmentId}
+          skill={skill}
+          changes={changes}
+        />
+        {changes.length > 1 ? (
+          <p className="text-ui-xs text-muted-foreground">
+            The agent goes through{" "}
+            {changes.length === 2 ? "both" : `all ${String(changes.length)}`}.
+            You choose one.
+          </p>
+        ) : null}
+      </div>
+    </Suspense>
   );
 }
