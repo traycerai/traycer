@@ -211,11 +211,6 @@ type OpenTask = {
   readonly deleted: (gone: Entry) => Promise<void>;
   /** A records restore: the journal rotates and the new snapshot lacks the row. */
   readonly restored: (back: Entry) => Promise<void>;
-  /**
-   * A records restore delivered outside `act`, so React commits what it
-   * renders on its own schedule, apart from the delivery.
-   */
-  readonly restoredUnbatched: (back: Entry) => Promise<void>;
   /** The journal rotates with the same tombstones. */
   readonly replaced: () => Promise<void>;
   /** A commit that changes only the task's title. */
@@ -255,11 +250,6 @@ async function openTask(deleted: readonly Entry[]): Promise<OpenTask> {
     [...tombstones.values()]
       .map((gone) => [gone.artifactId, new Date(gone.deletedAt).toISOString()])
       .sort();
-  const deliverUnbatched = async (frames: () => void): Promise<void> => {
-    frames();
-    await settle();
-    expect(held()).toEqual(expected());
-  };
   const deliver = async (frames: () => void): Promise<void> => {
     await act(async () => {
       frames();
@@ -313,11 +303,6 @@ async function openTask(deleted: readonly Entry[]): Promise<OpenTask> {
       }),
     restored: (back) =>
       deliver(() => {
-        tombstones.delete(back.artifactId);
-        rotate();
-      }),
-    restoredUnbatched: (back) =>
-      deliverUnbatched(() => {
         tombstones.delete(back.artifactId);
         rotate();
       }),
@@ -1385,7 +1370,7 @@ describe("the Deleted tile on records, past empty pages", () => {
 });
 
 describe("the Deleted tile on records, off the index lane", () => {
-  it("reads the loaded pages again in order after a projection change, though a later page's first read resolves as the list is invalidated", async () => {
+  it("reads the loaded pages again in order after a projection change, once the read of a later page it started before the change has answered", async () => {
     const [newest, gone, stale, staleTail, fresh, freshTail] = [
       entry("Newest", 1, "spec"),
       entry("Gone", 2, "spec"),
@@ -1415,17 +1400,6 @@ describe("the Deleted tile on records, off the index lane", () => {
       expect(state.listCursors).toEqual([null, "after-newest", "after-second"]),
     );
 
-    // The held answer arrives right after the tile invalidates, before React
-    // has committed anything for the change.
-    const invalidate = queryClient.invalidateQueries.bind(queryClient);
-    vi.spyOn(queryClient, "invalidateQueries").mockImplementation(
-      (filters, options) => {
-        const invalidated = invalidate(filters, options);
-        release.resolve();
-        return invalidated;
-      },
-    );
-    state.holdPage = null;
     state.pages.set("after-newest", {
       entries: [fresh],
       nextCursor: "after-second",
@@ -1435,32 +1409,37 @@ describe("the Deleted tile on records, off the index lane", () => {
       nextCursor: null,
     });
     state.listCursors = [];
-    const actEnvironment: unknown = Reflect.get(
-      globalThis,
-      "IS_REACT_ACT_ENVIRONMENT",
-    );
-    Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", false);
-    try {
-      await task.restoredUnbatched(gone);
-      await waitFor(() =>
-        expect(state.listCursors).toEqual([null, "after-newest"]),
-      );
-    } finally {
-      Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", actEnvironment);
-    }
-    await find("Fresh");
-    await waitFor(() =>
-      expect(loadMoreButton().hasAttribute("disabled")).toBe(false),
-    );
+    await task.restored(gone);
     await idle();
-    // The held answer for the third page is neither shown nor read on past.
-    expect(listedTitles()).toEqual(["Newest", "Fresh"]);
-    expect(state.listCursors).toEqual([null, "after-newest"]);
+    // The read on its way is left to finish: nothing is asked beside it.
+    expect(state.listCursors).toEqual([]);
 
-    fireEvent.click(loadMoreButton());
+    const first = Promise.withResolvers<void>();
+    state.holdFirstPage = first.promise;
+    state.holdPage = null;
+    await act(async () => {
+      release.resolve();
+      await release.promise;
+    });
+    await waitFor(() => expect(state.listCursors).toEqual([null]));
+    await idle();
+    expect(state.listCursors).toEqual([null]);
+
+    state.holdFirstPage = null;
+    await act(async () => {
+      first.resolve();
+      await first.promise;
+    });
     await find("Fresh tail");
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    await idle();
     expect(listedTitles()).toEqual(["Newest", "Fresh", "Fresh tail"]);
     expect(state.listCursors).toEqual([null, "after-newest", "after-second"]);
+    for (const title of listedTitles()) {
+      expect((await find(title)).hasAttribute("disabled")).toBe(false);
+      expect(restoreIn(await row(title)).hasAttribute("disabled")).toBe(false);
+    }
+    expect(loadMore()).toBeNull();
   });
 
   it("refuses Load more while a projection change reads the first page again, then sends the cursor the new page names", async () => {
@@ -2210,6 +2189,273 @@ describe("the Deleted tile across a whole-list refresh", () => {
     await find("Latest");
     await idle();
     expect(state.listCursors).toEqual([null]);
+  });
+
+  /** Lets the held list read answer, leaving the next one unheld. */
+  async function answerHeldRead(held: {
+    readonly promise: Promise<void>;
+    readonly resolve: () => void;
+  }): Promise<void> {
+    await act(async () => {
+      held.resolve();
+      await held.promise;
+    });
+  }
+
+  async function settled(): Promise<void> {
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    await idle();
+  }
+
+  async function expectActionable(titles: readonly string[]): Promise<void> {
+    await waitFor(() => expect(listedTitles()).toEqual(titles));
+    for (const title of titles) {
+      expect((await find(title)).hasAttribute("disabled")).toBe(false);
+      expect(restoreIn(await row(title)).hasAttribute("disabled")).toBe(false);
+    }
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  }
+
+  it("reads again after the read a Restore started, when the restore reaches the task while it is on its way", async () => {
+    state.answerAtCall = true;
+    state.pages.set(null, { entries: [newest, older], nextCursor: "c1" });
+    state.answerRevive = () => Promise.resolve(answer(older, "queued"));
+    await renderTile([newest, older]);
+    const release = Promise.withResolvers<void>();
+    state.holdFirstPage = release.promise;
+    state.listCursors = [];
+    fireEvent.click(restoreIn(await row("Older")));
+    await waitFor(() => expect(state.listCursors).toEqual([null]));
+
+    state.pages.set(null, { entries: [newest], nextCursor: "c2" });
+    await task.restored(older);
+    await idle();
+    expect(state.listCursors).toEqual([null]);
+
+    state.holdFirstPage = null;
+    await answerHeldRead(release);
+    await settled();
+
+    expect(state.listCursors).toEqual([null, null]);
+    await expectActionable(["Newest"]);
+    expect(loadMoreButton().hasAttribute("disabled")).toBe(false);
+  });
+
+  it("says there are no deleted artifacts when the last Restore reaches the task while the read it started is on its way", async () => {
+    state.answerAtCall = true;
+    state.pages.set(null, { entries: [older], nextCursor: null });
+    state.answerRevive = () => Promise.resolve(answer(older, "queued"));
+    await renderTile([older]);
+    const release = Promise.withResolvers<void>();
+    state.holdFirstPage = release.promise;
+    state.listCursors = [];
+    fireEvent.click(restoreIn(await row("Older")));
+    await waitFor(() => expect(state.listCursors).toEqual([null]));
+
+    state.pages.set(null, { entries: [], nextCursor: null });
+    await task.restored(older);
+    await idle();
+    expect(state.listCursors).toEqual([null]);
+
+    state.holdFirstPage = null;
+    await answerHeldRead(release);
+
+    await screen.findByText("No deleted artifacts");
+    await settled();
+    expect(screen.queryByText("Loading deleted artifacts…")).toBeNull();
+    expect(state.listCursors).toEqual([null, null]);
+  });
+
+  it("reads again when the first snapshot arrives while an earlier read is on its way", async () => {
+    state.answerAtCall = true;
+    state.pages.set(null, { entries: [newest, older], nextCursor: null });
+    deferSnapshot = true;
+    await renderTile([newest, older]);
+    await find("Older");
+    const release = Promise.withResolvers<void>();
+    state.holdFirstPage = release.promise;
+    state.listCursors = [];
+    act(() => {
+      void queryClient.invalidateQueries({
+        queryKey: hostQueryKeys.methodScope(
+          "host-a",
+          "epic.deletedArtifacts.list",
+        ),
+      });
+    });
+    await waitFor(() => expect(state.listCursors).toEqual([null]));
+
+    await task.loadSnapshot();
+    await idle();
+    expect(state.listCursors).toEqual([null]);
+
+    state.holdFirstPage = null;
+    await answerHeldRead(release);
+    await settled();
+
+    expect(state.listCursors).toEqual([null, null]);
+    await expectActionable(["Newest", "Older"]);
+  });
+
+  it("keeps one read on its way through ten changes that each overtake it, then shows the last", async () => {
+    state.answerAtCall = true;
+    state.pages.set(null, { entries: [newest, older], nextCursor: null });
+    await renderTile([newest, older]);
+    await find("Older");
+    let held = Promise.withResolvers<void>();
+    state.holdFirstPage = held.promise;
+    state.listCursors = [];
+    let listed = [newest, older];
+    const deleteOneMore = async (number: number): Promise<void> => {
+      const gone = entry(`Gone ${String(number)}`, 0, "spec");
+      listed = [gone, ...listed];
+      state.pages.set(null, { entries: listed, nextCursor: null });
+      await task.deleted(gone);
+      await idle();
+    };
+    await deleteOneMore(0);
+    await waitFor(() => expect(state.listCursors).toEqual([null]));
+
+    for (let change = 1; change <= 10; change += 1) {
+      await deleteOneMore(change);
+      expect(state.listCursors).toHaveLength(change);
+
+      const answering = held;
+      held = Promise.withResolvers<void>();
+      state.holdFirstPage = held.promise;
+      await answerHeldRead(answering);
+      await waitFor(() => expect(state.listCursors).toHaveLength(change + 1));
+      await idle();
+      expect(restoreIn(await row("Older")).hasAttribute("disabled")).toBe(true);
+    }
+
+    state.holdFirstPage = null;
+    await answerHeldRead(held);
+    await settled();
+
+    expect(state.listCursors).toHaveLength(11);
+    await expectActionable(listed.map((gone) => gone.title));
+  });
+
+  it("shares one read at a time between two tiles of the task, and brings both up to date", async () => {
+    state.answerAtCall = true;
+    state.pages.set(null, { entries: [newest, older], nextCursor: null });
+    const views = [await renderTile([newest, older]), mountTile()];
+    const previews = (view: RenderResult): HTMLElement[] =>
+      within(view.container).getAllByRole("button", { name: previewName });
+    for (const view of views)
+      await waitFor(() => expect(previews(view)).toHaveLength(2));
+    await settled();
+    const release = Promise.withResolvers<void>();
+    state.holdFirstPage = release.promise;
+    state.listCursors = [];
+
+    const latest = entry("Latest", 0, "spec");
+    state.pages.set(null, {
+      entries: [latest, newest, older],
+      nextCursor: null,
+    });
+    await task.deleted(latest);
+    await waitFor(() => expect(state.listCursors).toEqual([null]));
+    state.pages.set(null, { entries: [latest, newest], nextCursor: null });
+    await task.restored(older);
+    await idle();
+    expect(state.listCursors).toEqual([null]);
+
+    state.holdFirstPage = null;
+    await answerHeldRead(release);
+    await settled();
+
+    expect(state.listCursors).toEqual([null, null]);
+    for (const view of views) {
+      expect(
+        previews(view).map((button) => button.getAttribute("aria-label")),
+      ).toEqual([
+        "Preview deleted artifact Latest",
+        "Preview deleted artifact Newest",
+      ]);
+      for (const button of within(view.container).getAllByRole("button", {
+        name: /^(Preview deleted artifact |Restore artifact$)/,
+      }))
+        expect(button.hasAttribute("disabled")).toBe(false);
+    }
+  });
+
+  it("stops asking when a middle page fails to refresh, and reads every page in order on Retry", async () => {
+    const oldest = entry("Oldest", 3, "spec");
+    const gone = entry("Gone", 4, "spec");
+    state.pages.set(null, { entries: [newest], nextCursor: "c1" });
+    state.pages.set("c1", { entries: [older], nextCursor: "c2" });
+    state.pages.set("c2", { entries: [oldest], nextCursor: null });
+    await renderTile([gone]);
+    await find("Newest");
+    fireEvent.click(loadMoreButton());
+    await find("Older");
+    fireEvent.click(loadMoreButton());
+    await find("Oldest");
+    await settled();
+
+    state.failingCursors.add("c1");
+    state.listCursors = [];
+    await task.restored(gone);
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    await settled();
+    expect(state.listCursors).toContain("c1");
+    expect(state.listCursors).not.toContain("c2");
+    const asked = state.listCursors.length;
+    await idle();
+    expect(state.listCursors).toHaveLength(asked);
+    await expectRowNotActionable("Older");
+
+    state.failingCursors.clear();
+    state.listCursors = [];
+    fireEvent.click(retry);
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull(),
+    );
+    await settled();
+
+    expect(state.listCursors).toEqual([null, "c1", "c2"]);
+    await expectActionable(["Newest", "Older", "Oldest"]);
+  });
+
+  it("ends current after a snapshot, a deletion, a restore and a new authority all overtake the same read", async () => {
+    const latest = entry("Latest", 0, "spec");
+    state.answerAtCall = true;
+    state.pages.set(null, { entries: [newest, older], nextCursor: null });
+    deferSnapshot = true;
+    await renderTile([newest, older]);
+    await find("Older");
+    const release = Promise.withResolvers<void>();
+    state.holdFirstPage = release.promise;
+    state.listCursors = [];
+
+    await task.loadSnapshot();
+    await waitFor(() => expect(state.listCursors).toEqual([null]));
+    state.pages.set(null, {
+      entries: [latest, newest, older],
+      nextCursor: null,
+    });
+    await task.deleted(latest);
+    state.pages.set(null, { entries: [latest, newest], nextCursor: null });
+    await task.restored(older);
+    await idle();
+    expect(state.listCursors).toEqual([null]);
+    const mode = { ...WHOLE_LIST_MODE, authorityEpoch: "epoch-2" };
+    act(() => {
+      task.handle.store.setState({
+        artifactRecordMode: mode,
+        artifactRecordDisplayMode: mode,
+      });
+    });
+    await waitFor(() => expect(state.listCursors).toEqual([null, null]));
+
+    state.holdFirstPage = null;
+    await answerHeldRead(release);
+    await settled();
+
+    await expectActionable(["Latest", "Newest"]);
+    expect(screen.queryByText("Loading deleted artifacts…")).toBeNull();
   });
 });
 

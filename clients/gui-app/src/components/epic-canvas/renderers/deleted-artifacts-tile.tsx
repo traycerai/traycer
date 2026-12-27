@@ -778,23 +778,24 @@ function useDeletedPages(props: {
     subscribed: visible,
     freshness: {},
   });
-  const firstProjection = deleted.data?.pages[0]?.projected;
   const outdated =
     projected !== null &&
     deleted.data?.pages.some(
       (page) =>
         page.projected === null || !sameDeletions(page.projected, projected),
     ) === true;
+  const { isFetching, isError } = deleted;
   useEffect(() => {
-    if (!outdated || !visible) return;
+    if (!visible || !outdated || isFetching || isError) return;
     const entry = queryClient.getQueryCache().get(entryHash);
     if (entry === undefined) return;
-    // A second tile can observe the same change while this refresh is running.
-    if (entry.state.isInvalidated && entry.state.fetchStatus !== "idle") return;
-    const filter = { queryKey: entry.queryKey, exact: true } as const;
-    void queryClient.cancelQueries(filter);
-    void queryClient.invalidateQueries(filter);
-  }, [queryClient, entryHash, visible, outdated, projected, firstProjection]);
+    // A read that started before a projection change can finish with the
+    // earlier data. React sees that it settled and asks again if it is stale.
+    void queryClient.invalidateQueries(
+      { queryKey: entry.queryKey, exact: true },
+      { cancelRefetch: false },
+    );
+  }, [queryClient, entryHash, visible, outdated, isFetching, isError]);
   const refreshFailed = useHeldDeletedRefreshFailure(
     deleted,
     hashKey([hostId, ...identity]),
