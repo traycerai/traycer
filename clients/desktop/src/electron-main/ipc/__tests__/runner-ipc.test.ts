@@ -1234,6 +1234,7 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.browserViewSessionsOpen,
           RunnerHostInvoke.browserViewSessionsClose,
           RunnerHostInvoke.browserViewSessionsSend,
+          RunnerHostInvoke.browserViewDirectRemoval,
           RunnerHostInvoke.browserViewGuestViewportResult,
           RunnerHostInvoke.browserViewGuestDrawHoldApplied,
           RunnerHostInvoke.browserViewGuestFrameRehideResult,

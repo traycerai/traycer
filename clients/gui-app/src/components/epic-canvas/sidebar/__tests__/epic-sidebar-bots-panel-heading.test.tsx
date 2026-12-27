@@ -103,6 +103,7 @@ const sources = vi.hoisted(() => ({
   cloud: "ready",
 }));
 function cloudError() {
+  if (sources.cloud === "computer-needed") return { code: "E_COMPUTER_NEEDED" };
   if (sources.cloud === "legacy") return { code: "E_HOST_UNSUPPORTED" };
   if (sources.cloud === "refused") return { code: "E_FORBIDDEN" };
   return null;
@@ -113,7 +114,7 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (original) => ({
   useCloudChatList: () => ({
     isEnabled: sources.authorized,
     isSuccess: sources.cloud === "ready",
-    isError: sources.cloud === "refused" || sources.cloud === "legacy",
+    isError: cloudError() !== null,
     error: cloudError(),
     data: sources.cloud === "ready" ? { chats: teammateRows.value } : undefined,
   }),
@@ -328,6 +329,37 @@ afterEach(() => {
 });
 
 describe("the task column's Bots panel", () => {
+  it("uses the pool bot list even when only a computer could answer listCloudChats", () => {
+    handleHostIds.set(handle, "pool");
+    sources.cloud = "computer-needed";
+    handle.store.setState({
+      poolChatList: { viewerUserId: OWNER_ID, chats: [TEAMMATE_BOT] },
+    });
+    const section = renderColumnPanel("bots");
+    expect(headerTitleRow(section, "Bots")).toBe("Bots2");
+    expect(within(section).getByText("Release helper")).toBeTruthy();
+    expect(within(section).getByText("Dana's helper")).toBeTruthy();
+    expect(within(section).queryByText("Couldn’t load all bots.")).toBeNull();
+  });
+
+  it.each(["records", "directory"])(
+    "still reports a failed %s read on the pool",
+    (source) => {
+      handleHostIds.set(handle, "pool");
+      sources.cloud = "computer-needed";
+      handle.store.setState({
+        poolChatList: { viewerUserId: OWNER_ID, chats: [] },
+        chatRecordListFailed: source === "records",
+      });
+      if (source === "directory")
+        publishEnvironmentArmScope(null, "failed", false);
+      const section = renderColumnPanel("bots");
+      expect(within(section).getByText("Release helper")).toBeTruthy();
+      expect(within(section).getByText("Couldn’t load all bots.")).toBeTruthy();
+      expect(headerTitleRow(section, "Bots")).toBe("Bots");
+    },
+  );
+
   it("waits for a team environment even after the own and cloud lists answered empty", () => {
     publishEnvironmentArmScope(null, "directory", false);
     putBots([]);

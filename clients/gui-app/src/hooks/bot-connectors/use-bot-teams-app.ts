@@ -61,9 +61,10 @@ function pollOf(app: TeamsAppState | undefined): number | false {
     case "submitted":
       return WAITING_POLL_MS;
     case "connected":
-      if (app.teams.some((team) => team.state === "adding"))
-        return WORKING_POLL_MS;
-      return app.teams.length === 0 || !app.reached || app.change !== null
+      return app.teams.length === 0 ||
+        !app.reached ||
+        app.change !== null ||
+        app.teams.some((team) => team.state === "adding")
         ? WAITING_POLL_MS
         : false;
     case undefined:

@@ -355,6 +355,7 @@ describe("host RPC routing table", () => {
       "environment.chats.subscribe",
       "environment.communicationGraph.readDetails",
       "environment.communicationGraph.readPage",
+      "environment.communicationGraph.readPairPage",
       "environment.communicationGraph.subscribe",
       "environment.configuration.guide.get",
       "environment.configuration.guide.reset",

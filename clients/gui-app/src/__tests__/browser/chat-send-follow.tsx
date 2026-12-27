@@ -11,6 +11,7 @@ import {
   type ParkedEvictedSend,
 } from "@/hooks/chats/use-evicted-chat-send";
 import { useMeasuredElementHeight } from "@/hooks/ui/use-measured-element-height";
+import { Toaster } from "@/components/ui/sonner";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -1632,6 +1633,7 @@ const rootRoute = createRootRoute({
                 <EpicSessionContext value={EPIC_SESSION}>
                   <TabHostContext.Provider value={HOST_ID}>
                     <Fixture />
+                    <Toaster />
                   </TabHostContext.Provider>
                 </EpicSessionContext>
               </TooltipProvider>

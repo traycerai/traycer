@@ -400,6 +400,7 @@ import {
   worktreeBindingIsFolderless,
 } from "@/hooks/composer/use-workspace-mention-roots";
 import {
+  type CopyOwnerRead,
   useChatTileSessionBinding,
   useOwnerStreamVerdict,
   useRecordTileSession,
@@ -880,11 +881,11 @@ import {
 } from "./chat-tile-runtime-gate";
 import { PublishedChatNotice } from "./published-chat-notice";
 import {
+  CHAT_COMPUTER_RETURN,
   hostCannotOpenReason,
   publishedChatLockReason,
 } from "./published-chat-lock-reason";
 import {
-  CHAT_COMPUTER_RETURN,
   useChatAccessDenial,
   useChatComputerReturn,
   useComputerLeaseAllowsReturn,
@@ -1374,6 +1375,7 @@ function useChatTileTranscript(
     retryOwnerProbe,
     hostRefuses,
     hostCannotOpen,
+    ownerRead,
   } = useChatTileSessionBinding(chatId, hostId, {
     enabled: enabled && canAcquire,
     instanceId: node.instanceId,
@@ -1448,6 +1450,7 @@ function useChatTileTranscript(
       hostRefuses: hostRefuses && !arriving,
     },
     hostCannotOpen: cannotOpen,
+    ownerRead,
     ...streamEvidence,
   };
 }
@@ -2235,6 +2238,7 @@ function LiveChatTile(props: ChatTileProps) {
     routingOwnerUserId,
     eviction,
     hostCannotOpen,
+    ownerRead,
     identityMismatch,
     hostLetsAct,
     proposalOwnerId,
@@ -2289,6 +2293,7 @@ function LiveChatTile(props: ChatTileProps) {
       // A dropped chat is read from the cloud, so nothing arrives for it.
       arrival: eviction.served ? null : arrival,
       hostCannotOpen,
+      ownerRead,
       tabHostId,
       projectedOwnerUserId: chatRecord?.userId,
     });
@@ -2665,6 +2670,7 @@ function useChatTileSandboxPresentation(input: {
   readonly snapshotLoaded: boolean;
   readonly arrival: SandboxArrival;
   readonly hostCannotOpen: boolean;
+  readonly ownerRead: CopyOwnerRead;
   readonly tabHostId: string;
   readonly projectedOwnerUserId: string | null | undefined;
 }) {
@@ -2715,6 +2721,7 @@ function useChatTileSandboxPresentation(input: {
     ownerHostId: tabHostId,
     ownerReachability,
     ownerCannotOpen: input.hostCannotOpen,
+    ownerRead: input.ownerRead,
     copyFacts,
   });
   const { line } = sandbox;
@@ -2844,6 +2851,7 @@ function usePoolChatReadOnlyNotice(input: {
   readonly ownerHostId: string;
   readonly ownerReachability: HostReachability;
   readonly ownerCannotOpen: boolean;
+  readonly ownerRead: CopyOwnerRead;
   readonly copyFacts: {
     readonly ownedByViewer: boolean;
     readonly environmentOwned: boolean;
@@ -2874,7 +2882,10 @@ function usePoolChatReadOnlyNotice(input: {
     epicId,
   );
   const ownerReportsCurrent = useHostReportsCurrentTraycer(ownerHostId);
-  const returning = useChatComputerReturn(input, ownerRefusesStore);
+  const { returning, ownerRead } = useChatComputerReturn(
+    input,
+    ownerRefusesStore,
+  );
   if (ownerUserId === undefined) return null;
   if (input.ownerCannotOpen)
     return hostCannotOpenReason({
@@ -2894,6 +2905,7 @@ function usePoolChatReadOnlyNotice(input: {
     ownerIsReachable: ownerReachability.status === "reachable",
     ownerRefusesStore,
     ownerIsThisHost: appHostId === ownerHostId,
+    ownerRead,
     unreadableCount: 0,
     fidelityNotice: null,
     // Each source can be ahead: the record is pushed, the list is re-read.

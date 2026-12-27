@@ -507,6 +507,7 @@ export const hostSandboxUsageSummaryResponseSchema = lazySchema(() =>
         awakeMinutes: nonNegativeIntSchema.nullable(),
         suspendedMinutes: nonNegativeIntSchema.nullable(),
         lifetimeAwakeMinutes: nonNegativeIntSchema.nullable(),
+        /** Its charge on each day of the request's timezone. Empty on a page. */
         days: z.array(
           z.object({
             date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),

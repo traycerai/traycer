@@ -16,6 +16,7 @@ import type {
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
+import { ComposerImageJobs } from "@/lib/composer/composer-image-jobs";
 import { createComposerPickerStore } from "../picker/composer-picker-store";
 import type { ComposerPromptEditorHandle } from "../composer-prompt-editor";
 import { useChatComposerSubmit } from "../use-chat-composer-submit";
@@ -338,6 +339,37 @@ describe("chat-composer submit gate (editor readiness)", () => {
       "hello",
     );
   });
+
+  it.each(["picture first", "picture last"] as const)(
+    "keeps just one Enter across picture, model and editor readiness (%s)",
+    async (order) => {
+      const { pending, finish } = pressDuringPicture();
+      if (order === "picture first") await finish();
+      pending.signalEditorReady();
+      expect(pending.onSubmitMessage).not.toHaveBeenCalled();
+      pending.selectModel("claude-sonnet", null);
+      if (order === "picture last") {
+        expect(pending.onSubmitMessage).not.toHaveBeenCalled();
+        await finish();
+      }
+      pending.rerenderCurrent();
+      expect(pending.onSubmitMessage).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(["edit", "clear", "switch"] as const)(
+    "a picture finishing after a %s cannot revive Enter",
+    async (change) => {
+      const { pending, finish } = pressDuringPicture();
+      if (change === "switch") pending.switchTask("other");
+      else if (change === "clear") pending.editor.clear();
+      else pending.boxEdits.current++;
+      await finish();
+      pending.signalEditorReady();
+      pending.selectModel("claude-sonnet", null);
+      expect(pending.onSubmitMessage).not.toHaveBeenCalled();
+    },
+  );
 
   it("delivers a typed message once when an unresolved model becomes available", () => {
     const pending = mountPendingSubmit({ ready: true, modelSlug: "" });
@@ -1119,10 +1151,43 @@ function mountSubmitHookWith(args: {
   );
 }
 
+function pressDuringPicture() {
+  const imageJobs = new ComposerImageJobs();
+  const release = Promise.withResolvers<void>();
+  const job = imageJobs.run(
+    new AbortController().signal,
+    async (_signal, apply) => {
+      await release.promise;
+      apply(() => {
+        pending.boxEdits.current++;
+        return true;
+      });
+    },
+  );
+  const pending = mountPendingSubmit({
+    ready: false,
+    modelSlug: "",
+    imageJobs,
+  });
+  act(() => {
+    pending.result.current.submitDraft("enter");
+    pending.result.current.submitDraft("enter");
+  });
+  return {
+    pending,
+    finish: async () => {
+      release.resolve();
+      await job;
+      pending.rerenderCurrent();
+    },
+  };
+}
+
 function mountPendingSubmit(args: {
   readonly taskId?: string;
   readonly ready: boolean;
   readonly modelSlug?: string;
+  readonly imageJobs?: ComposerImageJobs;
 }) {
   let taskId = args.taskId ?? "chat-pending-submit";
   let editorReadyTick = 0;
@@ -1186,7 +1251,9 @@ function mountPendingSubmit(args: {
         sendNoticeRef: null,
         workspaceBlocked: false,
         imagesUnsupported: false,
-        attachmentPreparationPending: false,
+        imageJobs: args.imageJobs,
+        isIngestingImages: args.imageJobs?.pending ?? false,
+        attachmentPreparationPending: args.imageJobs?.pending ?? false,
         onSubmitMessage,
         onSideChat: null,
         targetHostId: "host-tab",
@@ -1206,6 +1273,7 @@ function mountPendingSubmit(args: {
 
   return {
     ...mounted,
+    rerenderCurrent,
     editor,
     toolbarStore,
     onSubmitMessage,

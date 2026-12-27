@@ -36,6 +36,17 @@ async function open(page: Page, size: Size, query: string): Promise<void> {
 async function expectFits(page: Page): Promise<void> {
   const window_ = page.viewportSize();
   if (window_ === null) throw new Error("no viewport");
+  await page
+    .locator(".whats-new-copy")
+    .evaluate((copy) =>
+      Promise.all(
+        [
+          ...copy.getAnimations({ subtree: true }),
+          ...(document.querySelector(".whats-new-window")?.getAnimations() ??
+            []),
+        ].map((each) => each.finished),
+      ),
+    );
   const copy = await boxOf(page.locator(".whats-new-copy"));
   expect(copy.x).toBeGreaterThanOrEqual(0);
   expect(copy.y).toBeGreaterThanOrEqual(0);
@@ -116,8 +127,8 @@ for (const opening of ["from-v1", "new"] as const) {
         );
         if (opening === "from-v1") {
           await nextFrames(page, 3);
-          await expectPictureFits(page);
           await expectFits(page);
+          await expectPictureFits(page);
           await picture(page, info, `floor-${floor + 1}-in-v1`);
           await page.getByRole("button", { name: "Turn on the light" }).click();
         }
@@ -140,11 +151,6 @@ for (const opening of ["from-v1", "new"] as const) {
         }),
       ).toBeVisible();
       await nextFrames(page, 3);
-      await page
-        .locator(".whats-new-copy")
-        .evaluate((copy) =>
-          Promise.all(copy.getAnimations().map((each) => each.finished)),
-        );
       await expectFits(page);
       await picture(page, info, "end");
       if (opening === "new") return;

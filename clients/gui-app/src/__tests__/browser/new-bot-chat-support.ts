@@ -43,6 +43,7 @@ interface NewBotProbe {
   readonly listBot: () => void;
   readonly finish: () => void;
   readonly createRequested: () => boolean;
+  readonly createDelivered: () => boolean;
   /** The create request's permission mode, once it is asked for. */
   readonly createdWithPermission: () => string | null;
   /** The text of the message the create request sends first. */
@@ -333,6 +334,10 @@ export function newBotMessengerFactory(
 
 export const newBotProbe: NewBotProbe = {
   createRequested: () => createRequest !== null,
+  createDelivered: () =>
+    Array.from(useInitialChatHandoffStore.getState().sentDrafts.values()).some(
+      (draft) => draft.status === "sending",
+    ),
   createdWithPermission: () => createRequest?.settings?.permissionMode ?? null,
   createdWithText: () => {
     const initial = createRequest?.initialMessage;
