@@ -3499,6 +3499,9 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
     (s) =>
       activeTab.type === "chat" && s.selfDeletedArtifactIds.has(activeTab.id),
   );
+  const hideOwnDeletionCard = useEpicCanvasStore((s) =>
+    s.ownArtifactDeletionTabs.has(activeTab.instanceId),
+  );
   const isPendingCreate = useEpicCanvasStore((s) =>
     activeTab.type === "terminal"
       ? hasTerminalPendingCreate(
@@ -3664,12 +3667,13 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
   ]);
   if (artifactTabAnswer === "pending")
     return <PendingArtifactTabBody hostId={activeHostIdForRecordGate} />;
-  if (removal !== null) {
+  const removalCard = visibleArtifactRemoval(removal, hideOwnDeletionCard);
+  if (removalCard !== null) {
     return (
       <>
         <MobileDrawerVisibleTilePaintReporter ready />
         <DeletedArtifactBody
-          removal={removal}
+          removal={removalCard}
           onClose={() => {
             if (!mayCloseTiles(tabId, [activeTab.instanceId])) return;
             navigateNested(
@@ -3808,6 +3812,13 @@ interface DeletedArtifactBodyProps {
    */
   readonly removal: "deleted" | "missing";
   readonly onClose: () => void;
+}
+
+function visibleArtifactRemoval(
+  removal: DeletedArtifactBodyProps["removal"] | null,
+  hideOwnDeletionCard: boolean,
+): DeletedArtifactBodyProps["removal"] | null {
+  return removal === "deleted" && hideOwnDeletionCard ? null : removal;
 }
 
 function DeletedArtifactBody(props: DeletedArtifactBodyProps): ReactNode {

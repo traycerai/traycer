@@ -3,8 +3,8 @@
  * (`epic.state.subscribe@1`) by a computer that names no artifact pair, while
  * its status stream is held and its records stream stays open. The list keeps
  * New artifact and the row's actions. A create goes to the computer at once; a
- * rename or delete waits in the write queue until the status answers, and no
- * longer: a records stream the app reopens is never answered here.
+ * rename waits for the status answer. Delete needs a fresh artifact list
+ * before the confirmation can send.
  */
 import {
   act,
@@ -452,9 +452,10 @@ describe("the phone artifact list through a whole-list status hold", () => {
     expect(sentMethods(task)).toEqual(["epic.renameArtifact"]);
   });
 
-  it("sends a queued delete on the status answer alone", async () => {
+  it("opens Delete during the hold and waits for a fresh list before sending", async () => {
     const task = await serveWholeListTask();
     const hold = await holdStatus(task);
+    const refreshedRecords = task.wire.nextSubscribe("epic.state.subscribe");
 
     await openMenu(screen.getByTestId(`switcher-more-${ARTIFACT_ID}`));
     fireEvent.click(screen.getByTestId(`switcher-delete-${ARTIFACT_ID}`));
@@ -462,12 +463,43 @@ describe("the phone artifact list through a whole-list status hold", () => {
       "button",
       { name: "Delete" },
     );
-    expect(isDisabled(confirm)).toBe(false);
+    expect(isDisabled(confirm)).toBe(true);
     fireEvent.click(confirm);
+    expect(queuedKinds()).toEqual([]);
 
-    await expectQueued("delete-artifact");
+    act(() =>
+      task.records.socket.sendFatal(task.records.streamId, {
+        code: "TASK_READ_UNAVAILABLE",
+        reason: "Artifact membership could not be read",
+        retryable: true,
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+      }),
+    );
+    act(() =>
+      hold.replacement.socket.sendStreamFrame(
+        hold.replacement.streamId,
+        poolStatusLaneSnapshot(AUTHORITY_EPOCH),
+        null,
+      ),
+    );
+    const refreshed = await act(() => refreshedRecords);
+    expect(refreshed.streamId).not.toBe(task.records.streamId);
+    expect(isDisabled(confirm)).toBe(true);
     expect(sentMethods(task)).toEqual([]);
-    const sent = await recover(task, hold, "epic.deleteArtifact");
+
+    act(() =>
+      refreshed.socket.sendStreamFrame(
+        refreshed.streamId,
+        wholeListFrame(WHOLE_LIST),
+        null,
+      ),
+    );
+    await waitFor(() => expect(isDisabled(confirm)).toBe(false));
+
+    const deleteSent = task.wire.nextRequest("epic.deleteArtifact");
+    fireEvent.click(confirm);
+    const sent = await act(() => deleteSent);
     expect(sent.params).toMatchObject({
       epicId: EPIC_ID,
       artifactId: ARTIFACT_ID,

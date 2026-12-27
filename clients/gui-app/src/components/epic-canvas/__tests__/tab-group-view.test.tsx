@@ -7833,7 +7833,7 @@ describe("<TabGroupView /> reading an artifact tab through the index lane", () =
     expect(screen.queryByText("Sign in again")).toBeNull();
   });
 
-  it("draws the tile for a live pin, and says deleted when the pin turns deleted though the projection still holds the artifact", async () => {
+  it("shows a collaborator’s deletion when the pin confirms it and the projection still holds the artifact", async () => {
     const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
     lane.upsert([entryOf(SPEC.id, {})]);
     seedCanvas([SPEC], SPEC.instanceId);
@@ -8123,11 +8123,14 @@ describe("<TabGroupView /> reading an artifact tab through the index lane", () =
     expect(after?.tilesByInstanceId[SPEC.instanceId]).toBeUndefined();
   });
 
-  it("keeps the tile where this device deleted the artifact", async () => {
+  it("keeps the tile while this window closes its own deletion", async () => {
     const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
     lane.remove([markerOf(SPEC.id)]);
     seedCanvas([SPEC], SPEC.instanceId);
-    act(() => useEpicCanvasStore.getState().markArtifactSelfDeleted(SPEC.id));
+    act(() => {
+      useEpicCanvasStore.setState({ activeTabId: VIEW_TAB_ID });
+      useEpicCanvasStore.getState().markArtifactSelfDeleted(SPEC.id);
+    });
     const { container } = render(laneGroupView(laneSession(lane)));
 
     await waitFor(() =>
@@ -8139,6 +8142,32 @@ describe("<TabGroupView /> reading an artifact tab through the index lane", () =
       container.querySelector('[data-testid="deleted-node-body"]'),
     ).toBeNull();
   });
+  it("shows a later deletion when a restored artifact reuses its old tab instance", async () => {
+    const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+    lane.remove([markerOf(SPEC.id)]);
+    seedCanvas([SPEC], SPEC.instanceId);
+    act(() => {
+      useEpicCanvasStore.setState({ activeTabId: VIEW_TAB_ID });
+      const canvas = useEpicCanvasStore.getState();
+      canvas.markArtifactSelfDeleted(SPEC.id);
+      canvas.closeCanvasTab(VIEW_TAB_ID, "group-1", SPEC.instanceId);
+      lane.upsert([entryOf(SPEC.id, {})]);
+      seedCanvas([SPEC], SPEC.instanceId);
+    });
+    const { container } = render(laneGroupView(laneSession(lane)));
+    await waitFor(() =>
+      expect(
+        container.querySelector(`[data-testid="tile-${SPEC.id}"]`),
+      ).not.toBeNull(),
+    );
+    expect(
+      useEpicCanvasStore.getState().selfDeletedArtifactIds.has(SPEC.id),
+    ).toBe(true);
+    act(() => lane.remove([markerOf(SPEC.id)]));
+
+    expect(await screen.findByTestId("deleted-node-body")).toBeTruthy();
+  });
+
   describe("a body held for the current user", () => {
     const HELD_USER = "user-1";
     const opened: OpenedStoreForTest[] = [];

@@ -714,7 +714,7 @@ describe("the Delete dialog of an artifact row on the index lane", () => {
     );
   });
 
-  it("retires a closed preview of the deleted artifact in another tab of the same task when no matching tile is open in the acting tab, and keeps the same id's closed preview in another task", async () => {
+  it("keeps saved previews of the deleted artifact in both the same task and another task", async () => {
     const { sameTaskTabId, otherTaskTabId } = tiles.seedClosedPreviews(TARGET);
     expect(tiles.stateOf(TARGET).openInActingTab).toBe(false);
     expect(tiles.keepsClosedPreview(sameTaskTabId, TARGET)).toBe(true);
@@ -733,7 +733,7 @@ describe("the Delete dialog of an artifact row on the index lane", () => {
 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(deleteRequests()).toHaveLength(1);
-    expect(tiles.keepsClosedPreview(sameTaskTabId, TARGET)).toBe(false);
+    expect(tiles.keepsClosedPreview(sameTaskTabId, TARGET)).toBe(true);
     expect(tiles.keepsClosedPreview(otherTaskTabId, TARGET)).toBe(true);
     expect(tiles.stateOf(TARGET).globalDeleteMark).toBe(false);
   });
