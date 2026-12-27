@@ -12,6 +12,11 @@ import {
 } from "@/stores/chats/chat-transcript-jump-store";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import {
+  chatProjection,
+  coolAllEpics,
+  warmEpicAtHost,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import {
   SkillStoreShell,
   byAgent,
   byPerson,
@@ -52,11 +57,11 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
   useRouterState: () => false,
 }));
 
-// A task's session and its chat list are live state, so the two calls that
-// reach them are stood in: the wait hands over the chat as the task's list
-// holds it (its owner and the computer serving the task), and the open
-// answers whether the task's session took it. The tile the chat opens as, and
-// the jump parked for it, are the app's own.
+// The task is open and holds the chat. The two calls that wait for its session
+// and open the chat there are stood in: the wait hands over the chat as the
+// task's list holds it (its owner and the computer serving the task), and the
+// open answers whether the task's session took it. The tile the chat opens as,
+// and the jump parked for it, are the app's own.
 vi.mock("@/components/task-bots/task-panel/when-task-chat-ready", () => ({
   whenTaskChatReady: (
     taskId: string,
@@ -100,12 +105,18 @@ beforeEach(() => {
   chatOpening.opened.length = 0;
   chatOpening.taskOpensIt = true;
   useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
+  warmEpicAtHost(
+    TASK_ID,
+    [chatProjection(CHAT_ID, { hostId: OWNER_HOST, userId: "user-owner" })],
+    SESSION_HOST,
+  );
 });
 
 afterEach(() => {
   unmountSkillsPage();
   __resetTabNavigationControllerForTesting();
   resetHostOlderThanDataRefusalsForTests();
+  coolAllEpics();
 });
 
 function shellWithAWorkersSave(): SkillStoreShell {
