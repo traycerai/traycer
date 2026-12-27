@@ -18,11 +18,11 @@ function activityTile(
   input: ActivityTarget,
   instanceId: string,
 ): OutsideActivityTileRef {
-  const { epicId, hostId, chatId, ownerUserId, lineId } = input;
+  const { epicId, hostId, chatId, ownerUserId, lineId, place } = input;
   return {
     ...input,
     type: TILE_KIND_OUTSIDE_ACTIVITY,
-    id: `outside-activity:${JSON.stringify([epicId, hostId, chatId, ownerUserId, lineId])}`,
+    id: `outside-activity:${JSON.stringify([epicId, hostId, chatId, ownerUserId, lineId, place])}`,
     instanceId,
   };
 }
@@ -44,6 +44,7 @@ export const outsideActivityTileSchema: TileSchema<OutsideActivityTileRef> = {
       chatId,
       ownerUserId,
       lineId,
+      place,
       courier,
       name,
       filter,
@@ -53,14 +54,25 @@ export const outsideActivityTileSchema: TileSchema<OutsideActivityTileRef> = {
       !isId(hostId) ||
       !isId(chatId) ||
       !isId(lineId) ||
+      (place !== null && !isId(place)) ||
       typeof courier !== "boolean" ||
       typeof name !== "string" ||
-      (ownerUserId !== null && !isId(ownerUserId)) ||
+      (ownerUserId !== undefined && !isId(ownerUserId)) ||
       !(filter === "all" || filter === "answered" || filter === "unanswered")
     )
       return null;
     return activityTile(
-      { epicId, hostId, chatId, ownerUserId, lineId, courier, name, filter },
+      {
+        epicId,
+        hostId,
+        chatId,
+        ownerUserId,
+        lineId,
+        place,
+        courier,
+        name,
+        filter,
+      },
       readTileInstanceId(value.instanceId),
     );
   },

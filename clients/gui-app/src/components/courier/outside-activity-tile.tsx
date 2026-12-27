@@ -1,4 +1,5 @@
 import {
+  use,
   useCallback,
   useEffect,
   useMemo,
@@ -7,6 +8,12 @@ import {
 } from "react";
 import { useStore, type StoreApi } from "zustand";
 import { useShallow } from "zustand/react/shallow";
+import {
+  courierRowView,
+  useChatDrawing,
+} from "@/components/chat/chat-messages";
+import { WorkerSkillChangesContext } from "@/components/chat/worker-skill-changes-context";
+import { oldHistoryCut } from "@/lib/chat/old-history-cut";
 import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
 import { ChatTileSessionContext } from "@/components/chat/chat-tile-session-context";
 import {
@@ -44,16 +51,21 @@ import {
   useRenderedMessages,
   type RenderedMessagesInput,
 } from "@/stores/chats/rendered-messages";
-import { transcriptListRows } from "@/stores/chats/transcript-list-rows";
+import {
+  transcriptListRows,
+  transcriptRowsForView,
+} from "@/stores/chats/transcript-list-rows";
 import { TranscriptOnScreenContext } from "@/stores/chats/use-transcript-on-screen";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { OutsideActivityTileRef } from "@/stores/epics/canvas/types";
 import { foldOutsideActivity } from "./courier-outside-folds";
 import { CourierChatScopeContext } from "./courier-chat-scope";
 import { useCourierChatScopeValue } from "./use-courier-chat-scope";
-import { CourierSkinContext } from "./courier-skin-context";
-import { projectCourierTranscript } from "./courier-transcript-projection";
-import { outsideTurnEvents } from "./outside-events";
+import {
+  CourierSkinContext,
+  useCourierJudgingApprovals,
+} from "./courier-skin-context";
+import { useDrawnOldHistory } from "./use-courier-chat";
 import { useVisibleActivityLine } from "./outside-activity-tab";
 import { ActivityGone, OutsideActivityView } from "./outside-activity-view";
 import { useChatExchangePeers } from "./use-courier-exchange-peers";
@@ -72,15 +84,14 @@ export function OutsideActivityTile(props: TileProps): ReactNode {
   const { chatId, ownerUserId, instanceId } = node;
   const hostId = useTabHostId();
   const peer = useChatPeer({ epicId, chatId, hostId });
-  const ownerPoolState = ownerUserId === null ? "legacy" : peer.state;
+  const ownerPoolState = ownerUserId === undefined ? "legacy" : peer.state;
   const { binding, hostCannotOpen } = useChatTileSessionBinding(
     chatId,
     hostId,
     {
       enabled: epicId === node.epicId,
       instanceId,
-      ownerUserId:
-        ownerPoolState === "legacy" ? undefined : (ownerUserId ?? undefined),
+      ownerUserId: ownerPoolState === "legacy" ? undefined : ownerUserId,
       ownerPoolState,
     },
   );
@@ -147,7 +158,7 @@ function ActivitySession(
     handle.store,
     (s) =>
       s.fatalClose !== null ||
-      (ownerUserId !== null &&
+      (ownerUserId !== undefined &&
         s.chat !== null &&
         s.chat.userId !== ownerUserId),
   );
@@ -179,7 +190,7 @@ function ActivitySession(
 
   return (
     <ChatTileSessionContext value={{ epicId, address, hostId }}>
-      <ChatOwnerContext value={ownerUserId}>
+      <ChatOwnerContext value={ownerUserId ?? null}>
         <ChatTranscriptProvider value={{ chatId, hostId, payerHostId: hostId }}>
           <TranscriptOnScreenContext value={store}>
             <ChatAttachmentScopeContext value={attachmentScope}>
@@ -245,23 +256,57 @@ function RestoredActivity({
   );
   const hold = useStore(store, (s) => s.holdTranscriptOrdinals);
   const exchangePeers = useChatExchangePeers(chatId);
-  const rows = useMemo(
-    () =>
+  const workerChanges = use(WorkerSkillChangesContext);
+  const oldHistory = useDrawnOldHistory(chatId, courier);
+  const cut = useMemo(
+    () => oldHistoryCut({ oldHistory, messages, window }),
+    [oldHistory, messages, window],
+  );
+  const { renderedMessages, outsideEvents, omittedRowMemory, projectBotRows } =
+    useChatDrawing({
+      messages,
+      transcriptWindow: window,
+      courierSkin: courier,
+      exchangePeers,
+      oldHistoryCutNow: cut,
+      judgingApprovalIds: useCourierJudgingApprovals(),
+      workerChanges,
+    });
+  const rows = useMemo(() => {
+    const rowView = projectBotRows
+      ? courierRowView({
+          messages,
+          drawn: renderedMessages,
+          cut,
+          transcript: window,
+          tailStart: window?.rowCount ?? 0,
+          fetchStart: window?.rowCount ?? 0,
+          saved: null,
+          exchangePeers,
+          workerChanges,
+          omittedRowMemory,
+        })
+      : null;
+    return transcriptRowsForView(
       transcriptListRows({
         window,
         projected: messages,
         splitLongTurns: true,
-        oldHistory: null,
-        rendered: courier
-          ? projectCourierTranscript({
-              messages,
-              judgingApprovalIds: NONE,
-              exchangePeers,
-            })
-          : messages,
+        oldHistory: cut?.kind === "fold" ? { cut, open: false } : null,
+        rendered: renderedMessages,
       }),
-    [window, messages, courier, exchangePeers],
-  );
+      rowView,
+    );
+  }, [
+    window,
+    messages,
+    renderedMessages,
+    cut,
+    projectBotRows,
+    exchangePeers,
+    workerChanges,
+    omittedRowMemory,
+  ]);
   // Keep mixed rows held even after hydration. Evicting one could move a line boundary.
   const skeleton = window?.skeleton;
   const mixed = useMemo(
@@ -287,11 +332,11 @@ function RestoredActivity({
     () =>
       foldOutsideActivity({
         rows,
-        turnEvents: outsideTurnEvents(messages),
+        turnEvents: outsideEvents,
         skeleton: window?.skeleton ?? [],
         opened: NONE,
       }).lines.get(lineId),
-    [rows, messages, window, lineId],
+    [rows, outsideEvents, window, lineId],
   );
   const setFilter = useEpicCanvasStore(
     (s) => s.updateOutsideActivityFilterInTab,

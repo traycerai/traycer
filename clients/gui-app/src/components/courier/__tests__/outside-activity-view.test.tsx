@@ -5,6 +5,10 @@ import type {
   Conversation,
   OutsidePart,
 } from "@/components/courier/outside-activity";
+import type {
+  OutsideArrival,
+  OutsidePost,
+} from "@traycer/protocol/persistence/chat-transcript/outside-activity";
 import { OutsideActivityView } from "@/components/courier/outside-activity-view";
 import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
 import {
@@ -33,6 +37,7 @@ const NODE = makeOutsideActivityTileRef({
   ownerUserId: "viewer-a",
   courier: true,
   lineId: "activity-line",
+  place: null,
   name: "Slack",
   filter: "all",
 });
@@ -74,6 +79,7 @@ function group(input: {
     count: input.answered + input.unanswered,
     answered: input.answered,
     unanswered: input.unanswered,
+    resolved: 0,
     active: 0,
     failed: 0,
   };
@@ -132,6 +138,24 @@ afterEach(() => {
 });
 
 describe("OutsideActivityView", () => {
+  it("shows counts and conversations only for the place opened from its card", async () => {
+    render(
+      <OutsideActivityView
+        node={{ ...NODE, place: UNANSWERED.place }}
+        line={line([ANSWERED, UNANSWERED])}
+        onFilter={vi.fn()}
+        onDemand={vi.fn()}
+      />,
+    );
+    await settleLegendList();
+    expect(
+      screen
+        .getByRole("button", { name: "All 3" })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect(screen.getByRole("button", { name: /Priya/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Alex/ })).toBeNull();
+  });
   it("explains when a restored line no longer exists", () => {
     render(
       <OutsideActivityView
@@ -144,6 +168,148 @@ describe("OutsideActivityView", () => {
     expect(screen.getByRole("status").textContent).toBe(
       "This activity is no longer available.",
     );
+  });
+
+  it("requests edge rows first, then all disjoint rows on expansion and draws a hydrated middle row", async () => {
+    const arrival = (messageId: string, at: number): OutsideArrival => ({
+      kind: "arrival",
+      provider: "slack",
+      placeId: "C-eng",
+      name: "#eng",
+      conversation: "thread-1",
+      messageId,
+      category: "message",
+      count: 1,
+      replyable: true,
+      activity: "ended",
+      at,
+    });
+    const placeholderPart = (
+      ordinal: number,
+      incoming: OutsideArrival | null,
+      post: OutsidePost | null,
+    ): OutsidePart => ({
+      row: {
+        kind: "placeholder",
+        key: `row-${String(ordinal)}`,
+        ordinal,
+        entry: null,
+        provenance: "index",
+      },
+      at: ordinal,
+      arrival: incoming,
+      post,
+      answers: post?.answers,
+      send: null,
+    });
+    const first = placeholderPart(10, arrival("arrival-1", 10), null);
+    const middle = placeholderPart(20, arrival("arrival-2", 20), null);
+    const latest = placeholderPart(30, arrival("arrival-3", 30), null);
+    const answerPost: OutsidePost = {
+      provider: "slack",
+      placeId: "C-eng",
+      name: "#eng",
+      conversation: "thread-1",
+      blockId: "answer-3",
+      status: "posted",
+      answers: "arrival-3",
+      at: 40,
+    };
+    const answer = placeholderPart(40, null, answerPost);
+    const failurePost: OutsidePost = {
+      provider: "slack",
+      placeId: "C-eng",
+      name: "#eng",
+      conversation: "thread-1",
+      blockId: "failed-2",
+      status: "failed",
+      answers: "arrival-2",
+      at: 50,
+    };
+    const failure = placeholderPart(50, null, failurePost);
+    const parts = [first, middle, latest, answer, failure];
+    const conversation: Conversation = {
+      id: "thread-1",
+      place: JSON.stringify(["slack", "C-eng"]),
+      name: "Priya",
+      provider: "slack",
+      parts,
+      at: 50,
+      count: 3,
+      answered: 1,
+      unanswered: 2,
+      active: 0,
+      resolved: 0,
+      failed: 1,
+    };
+    const activity = line([conversation]);
+    const release = vi.fn();
+    const demands: Array<ReadonlyArray<number>> = [];
+    const onDemand = vi.fn((ordinals: readonly number[]) => {
+      demands.push([...ordinals]);
+      return release;
+    });
+    const view = render(
+      <OutsideActivityView
+        node={{ ...NODE, filter: "all" }}
+        line={activity}
+        onFilter={vi.fn()}
+        onDemand={onDemand}
+      />,
+    );
+
+    await settleLegendList();
+    expect(demands).toEqual([[10, 40, 50]]);
+
+    fireEvent.click(screen.getByRole("button", { name: /Priya/ }));
+    await settleLegendList();
+    expect(demands).toEqual([
+      [10, 40, 50],
+      [10, 20, 30, 40, 50],
+    ]);
+    expect(
+      screen
+        .getAllByTestId("chat-transcript-placeholder-row")
+        .map((row) => row.getAttribute("data-ordinal")),
+    ).toEqual(["10", "20", "30", "40", "50"]);
+
+    const hydratedMessage: ChatMessage = {
+      ...makeMessage(20, "user"),
+      id: "row-20",
+      content: "The middle thread message is now loaded.",
+    };
+    const hydratedMiddle: OutsidePart = {
+      ...middle,
+      row: {
+        kind: "hydrated",
+        key: "row-20",
+        ordinal: 20,
+        model: hydratedMessage,
+        part: null,
+      },
+    };
+    view.rerender(
+      <OutsideActivityView
+        node={{ ...NODE, filter: "all" }}
+        line={line([
+          {
+            ...conversation,
+            parts: [first, hydratedMiddle, latest, answer, failure],
+          },
+        ])}
+        onFilter={vi.fn()}
+        onDemand={onDemand}
+      />,
+    );
+    await settleLegendList();
+    expect(screen.getByTestId("expanded-message").textContent).toBe(
+      "The middle thread message is now loaded.",
+    );
+    expect(
+      screen
+        .getAllByTestId("chat-transcript-placeholder-row")
+        .map((row) => row.getAttribute("data-ordinal")),
+    ).toEqual(["10", "30", "40", "50"]);
   });
 
   it("filters live conversations and keeps an expanded row open as activity arrives", async () => {

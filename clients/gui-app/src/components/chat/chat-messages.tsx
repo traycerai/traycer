@@ -648,6 +648,151 @@ function courierRenderedMessages(input: {
   ];
 }
 
+/** The source chat and a restored activity tab must agree on every line boundary. */
+export function useChatDrawing(input: {
+  readonly messages: readonly ChatMessageModel[];
+  readonly transcriptWindow: TranscriptWindow | null;
+  readonly courierSkin: boolean;
+  readonly exchangePeers: CourierExchangePeers;
+  readonly oldHistoryCutNow: OldHistoryCut | null;
+  readonly judgingApprovalIds: ReadonlySet<string>;
+  readonly workerChanges: WorkerSkillChangesByTurn;
+}) {
+  const {
+    messages,
+    transcriptWindow,
+    courierSkin,
+    exchangePeers,
+    oldHistoryCutNow,
+    judgingApprovalIds,
+    workerChanges,
+  } = input;
+  const projectForBotView = useCallback(
+    () =>
+      courierRenderedMessages({
+        messages,
+        judgingApprovalIds,
+        exchangePeers,
+        cut: oldHistoryCutNow,
+      }),
+    [exchangePeers, judgingApprovalIds, messages, oldHistoryCutNow],
+  );
+  // The rows this view draws, before the answers that draw nothing are taken
+  // out: a bot view draws its projection, the detailed view every row. A
+  // person's reaction leaves only here, after the projection has read it as
+  // the end of a turn: it is never drawn, but it is still a boundary.
+  const projectedMessages = useMemo(
+    () =>
+      withholdPersonReactionRows(courierSkin ? projectForBotView() : messages),
+    [courierSkin, messages, projectForBotView],
+  );
+  const heldMessages = useHeldCourierRows(
+    courierSkin ? projectedMessages : NO_COURIER_ROWS,
+  );
+  const viewMessages = courierSkin ? heldMessages : projectedMessages;
+  // Where each person's answer to a request sits against the request in what
+  // this view draws, which decides whether the answer draws and whether the
+  // request links to it.
+  const requestAnswers = useMemo(
+    () =>
+      requestAnswerPlacements(
+        viewMessages,
+        transcriptWindow === null
+          ? null
+          : skeletonOrdinalByRowId(transcriptWindow.skeleton).keys(),
+      ),
+    [viewMessages, transcriptWindow],
+  );
+  const rowsInView = useMemo(
+    () =>
+      courierSkin
+        ? withoutRowsLeftOut(viewMessages, transcriptWindow)
+        : viewMessages,
+    [courierSkin, transcriptWindow, viewMessages],
+  );
+  // What the list draws. Every part-key lookup (the reader anchor, block
+  // jumps, activity-group reveal) reads this same sequence so a bot view's
+  // split turns resolve to the parts the list actually built.
+  // A bot view joins its lines last, once the answers it does not draw have
+  // left, so a hidden answer between two lines does not keep them apart.
+  // Sandboxes join first: a turn that leaves nothing behind no longer stands
+  // between two lines. An old chat's old part is drawn classic, so none joins
+  // there.
+  // Nothing done for one outside message joins what stands outside its fold.
+  const outsideEvents = useMemo(() => outsideTurnEvents(messages), [messages]);
+  const { renderedMessages, movedSandboxes } = useMemo(() => {
+    const shown = withoutHiddenRequestAnswers(rowsInView, requestAnswers);
+    if (!courierSkin) {
+      return { renderedMessages: shown, movedSandboxes: NO_MOVED_SANDBOXES };
+    }
+    const loadedNextToEachOther = courierRowsAdjacent(
+      messages,
+      transcriptWindow,
+      exchangePeers,
+    );
+    const adjacent = (earlier: ChatMessageModel, later: ChatMessageModel) =>
+      outsideEvents.get(earlier.id)?.at(-1) ===
+        outsideEvents.get(later.id)?.at(-1) &&
+      loadedNextToEachOther(earlier, later);
+    const adjacentNow = (earlier: ChatMessageModel, later: ChatMessageModel) =>
+      (oldHistoryCutNow === null ||
+        !isOldHistoryRow(oldHistoryCutNow, earlier)) &&
+      adjacent(earlier, later);
+    const sandboxesJoined = joinSandboxesAcrossRows(shown, adjacentNow);
+    return {
+      renderedMessages: joinFailuresAcrossRows(
+        joinCourierLinesAcrossRows(sandboxesJoined.rows, adjacent),
+        adjacentNow,
+      ),
+      movedSandboxes: sandboxesJoined.moved,
+    };
+  }, [
+    courierSkin,
+    exchangePeers,
+    messages,
+    oldHistoryCutNow,
+    outsideEvents,
+    requestAnswers,
+    rowsInView,
+    transcriptWindow,
+  ]);
+  const [omittedRowMemory] = useState<CourierOmittedRowMemory>(() =>
+    createCourierOmittedRowMemory(),
+  );
+  const projectBotRows = courierSkin && oldHistoryCutNow?.kind !== "whole";
+  useLayoutEffect(() => {
+    if (!projectBotRows) return;
+    omittedRowMemory.observe({
+      transcript: transcriptWindow,
+      messages,
+      keptBeforeJoin: viewMessages,
+      exchangePeers,
+      workerChanges,
+      cut: oldHistoryCutNow,
+    });
+  }, [
+    exchangePeers,
+    messages,
+    oldHistoryCutNow,
+    omittedRowMemory,
+    projectBotRows,
+    transcriptWindow,
+    viewMessages,
+    workerChanges,
+  ]);
+  return {
+    projectForBotView,
+    viewMessages,
+    rowsInView,
+    requestAnswers,
+    outsideEvents,
+    renderedMessages,
+    movedSandboxes,
+    omittedRowMemory,
+    projectBotRows,
+  };
+}
+
 /**
  * Only a new tail can skip loading rows. A refresh can extend the range the
  * store fetches back over existing placeholders. Removing those would shrink
@@ -822,7 +967,7 @@ function resolveCommittedVisibleRowBounds(input: {
  * and the index's word on a row not loaded yet. An old chat's old part is
  * drawn classic, so every row of it is drawn.
  */
-function courierRowView({
+export function courierRowView({
   messages,
   drawn,
   cut,
@@ -3778,95 +3923,25 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       isOldHistoryRow(oldHistoryCutNow, message),
     [oldHistoryCutNow, oldHistoryOpen],
   );
-  const projectForBotView = useCallback(
-    () =>
-      courierRenderedMessages({
-        messages,
-        judgingApprovalIds,
-        exchangePeers,
-        cut: oldHistoryCutNow,
-      }),
-    [exchangePeers, judgingApprovalIds, messages, oldHistoryCutNow],
-  );
-  // The rows this view draws, before the answers that draw nothing are taken
-  // out: a bot view draws its projection, the detailed view every row. A
-  // person's reaction leaves only here, after the projection has read it as
-  // the end of a turn: it is never drawn, but it is still a boundary.
-  const projectedMessages = useMemo(
-    () =>
-      withholdPersonReactionRows(courierSkin ? projectForBotView() : messages),
-    [courierSkin, messages, projectForBotView],
-  );
-  const heldMessages = useHeldCourierRows(
-    courierSkin ? projectedMessages : NO_COURIER_ROWS,
-  );
-  const viewMessages = courierSkin ? heldMessages : projectedMessages;
-  // Where each person's answer to a request sits against the request in what
-  // this view draws, which decides whether the answer draws and whether the
-  // request links to it.
-  const requestAnswers = useMemo(
-    () =>
-      requestAnswerPlacements(
-        viewMessages,
-        transcriptWindow === null
-          ? null
-          : skeletonOrdinalByRowId(transcriptWindow.skeleton).keys(),
-      ),
-    [viewMessages, transcriptWindow],
-  );
-  const rowsInView = useMemo(
-    () =>
-      courierSkin
-        ? withoutRowsLeftOut(viewMessages, transcriptWindow)
-        : viewMessages,
-    [courierSkin, transcriptWindow, viewMessages],
-  );
-  // What the list draws. Every part-key lookup (the reader anchor, block
-  // jumps, activity-group reveal) reads this same sequence so a bot view's
-  // split turns resolve to the parts the list actually built.
-  // A bot view joins its lines last, once the answers it does not draw have
-  // left, so a hidden answer between two lines does not keep them apart.
-  // Sandboxes join first: a turn that leaves nothing behind no longer stands
-  // between two lines. An old chat's old part is drawn classic, so none joins
-  // there.
-  // Nothing done for one outside message joins what stands outside its fold.
-  const outsideEvents = useMemo(() => outsideTurnEvents(messages), [messages]);
-  const { renderedMessages, movedSandboxes } = useMemo(() => {
-    const shown = withoutHiddenRequestAnswers(rowsInView, requestAnswers);
-    if (!courierSkin) {
-      return { renderedMessages: shown, movedSandboxes: NO_MOVED_SANDBOXES };
-    }
-    const loadedNextToEachOther = courierRowsAdjacent(
-      messages,
-      transcriptWindow,
-      exchangePeers,
-    );
-    const adjacent = (earlier: ChatMessageModel, later: ChatMessageModel) =>
-      outsideEvents.get(earlier.id)?.at(-1) ===
-        outsideEvents.get(later.id)?.at(-1) &&
-      loadedNextToEachOther(earlier, later);
-    const adjacentNow = (earlier: ChatMessageModel, later: ChatMessageModel) =>
-      (oldHistoryCutNow === null ||
-        !isOldHistoryRow(oldHistoryCutNow, earlier)) &&
-      adjacent(earlier, later);
-    const sandboxesJoined = joinSandboxesAcrossRows(shown, adjacentNow);
-    return {
-      renderedMessages: joinFailuresAcrossRows(
-        joinCourierLinesAcrossRows(sandboxesJoined.rows, adjacent),
-        adjacentNow,
-      ),
-      movedSandboxes: sandboxesJoined.moved,
-    };
-  }, [
+  const {
+    projectForBotView,
+    viewMessages,
+    rowsInView,
+    requestAnswers,
+    outsideEvents,
+    renderedMessages,
+    movedSandboxes,
+    omittedRowMemory,
+    projectBotRows,
+  } = useChatDrawing({
+    messages,
+    transcriptWindow,
     courierSkin,
     exchangePeers,
-    messages,
     oldHistoryCutNow,
-    outsideEvents,
-    requestAnswers,
-    rowsInView,
-    transcriptWindow,
-  ]);
+    judgingApprovalIds,
+    workerChanges,
+  });
   const lineEnds = useMemo(
     () =>
       transcriptWindow === null || movedSandboxes.size === 0
@@ -3898,30 +3973,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       savedPlace &&
       (placeInDrawnPart(savedPlace, renderedMessages) ?? savedPlace),
   );
-  const [omittedRowMemory] = useState<CourierOmittedRowMemory>(() =>
-    createCourierOmittedRowMemory(),
-  );
-  const projectBotRows = courierSkin && oldHistoryCutNow?.kind !== "whole";
-  useLayoutEffect(() => {
-    if (!projectBotRows) return;
-    omittedRowMemory.observe({
-      transcript: transcriptWindow,
-      messages,
-      keptBeforeJoin: viewMessages,
-      exchangePeers,
-      workerChanges,
-      cut: oldHistoryCutNow,
-    });
-  }, [
-    exchangePeers,
-    messages,
-    oldHistoryCutNow,
-    omittedRowMemory,
-    projectBotRows,
-    transcriptWindow,
-    viewMessages,
-    workerChanges,
-  ]);
   const joinedRowIds = useMemo((): ReadonlySet<string> => {
     if (!projectBotRows || renderedMessages.length === viewMessages.length) {
       return EMPTY_DEPENDENT_OMITTED_ROW_IDS;

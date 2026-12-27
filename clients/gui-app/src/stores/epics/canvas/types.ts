@@ -870,9 +870,10 @@ export interface OutsideActivityTileRef {
   readonly hostId: string;
   readonly epicId: string;
   readonly chatId: string;
-  readonly ownerUserId: string | null;
+  readonly ownerUserId: string | undefined;
   readonly courier: boolean;
   readonly lineId: string;
+  readonly place: string | null;
   readonly filter: OutsideActivityFilter;
 }
 

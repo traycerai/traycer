@@ -15,6 +15,7 @@ const TILE = {
   ownerUserId: "viewer-a",
   courier: true,
   lineId: "line-a",
+  place: null,
   name: "Slack",
   filter: FILTER,
 };

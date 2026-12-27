@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { LegendList } from "@legendapp/list/react";
 import { ChatTranscriptPlaceholderRow } from "@/components/chat/chat-transcript-placeholder-row";
 import { ChatMessage } from "@/components/chat/chat-message";
@@ -15,7 +15,12 @@ import type {
   OutsideActivityTileRef,
 } from "@/stores/epics/canvas/types";
 import { courierDayLabel } from "./courier-time-label";
-import type { ActivityLine, Conversation } from "./outside-activity";
+import {
+  conversationDemand,
+  orderedConversations,
+  type ActivityLine,
+  type Conversation,
+} from "./outside-activity";
 import {
   ConversationPreview,
   OutsideConversationMessage,
@@ -40,13 +45,7 @@ function ConversationRow(props: {
   const { group, expanded, onDemand } = props;
   // Only mounted previews hold rows. A thread can span disjoint parts of the chat.
   const ordinals = useStableValue(
-    [
-      ...new Set(
-        group.parts.flatMap(({ row }) =>
-          row.ordinal === null ? [] : [row.ordinal],
-        ),
-      ),
-    ],
+    conversationDemand(group, expanded),
     (a, b) => a.length === b.length && a.every((value, i) => value === b[i]),
   );
   useEffect(
@@ -64,7 +63,11 @@ function ConversationRow(props: {
       {expanded
         ? group.parts.map(({ row }) =>
             row.kind === "hydrated" ? (
-              <OutsideConversationMessage key={row.key} message={row.model} group={group}>
+              <OutsideConversationMessage
+                key={row.key}
+                group={group}
+                message={row.model}
+              >
                 <ChatMessage
                   message={row.model}
                   part={row.part}
@@ -87,7 +90,11 @@ function ConversationRow(props: {
   );
 }
 
-function ActivityTitle({ line }: { readonly line: ActivityLine }): ReactNode {
+function ActivityTitle({
+  line,
+}: {
+  readonly line: Pick<ActivityLine, "name" | "providers" | "day">;
+}): ReactNode {
   const day = courierDayLabel(line.day, useSampledNow());
   return (
     <h2 className="hidden h-10 min-w-0 md:flex shrink-0 items-center gap-2 border-b px-4 text-ui-sm font-semibold">
@@ -109,20 +116,65 @@ export function ActivityGone(): ReactNode {
   );
 }
 
+function atPlace(
+  line: ActivityLine | null,
+  place: string | null,
+): Pick<
+  ActivityLine,
+  | "name"
+  | "providers"
+  | "day"
+  | "complete"
+  | "conversations"
+  | "answered"
+  | "unanswered"
+  | "count"
+> | null {
+  if (!line || place === null) return line;
+  const conversations = line.conversations.filter(
+    (group) => group.place === place,
+  );
+  if (!conversations.length) return null;
+  const [first] = conversations;
+  const sum = (key: "answered" | "unanswered" | "count") =>
+    conversations.reduce((n, group) => n + group[key], 0);
+  return {
+    day: line.day,
+    complete: line.complete,
+    name: first.name,
+    providers: [first.provider],
+    conversations,
+    count: sum("count"),
+    answered: sum("answered"),
+    unanswered: sum("unanswered"),
+  };
+}
+
 export function OutsideActivityView(props: {
   readonly node: OutsideActivityTileRef;
   readonly line: ActivityLine | null;
   readonly onFilter: (filter: OutsideActivityFilter) => void;
   readonly onDemand: HoldRows;
 }): ReactNode {
-  const { node, line, onFilter, onDemand } = props;
+  const { node, onFilter, onDemand } = props;
+  const line = useMemo(
+    () => atPlace(props.line, node.place),
+    [props.line, node.place],
+  );
   const { filter, instanceId } = node;
   const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
-  if (line === null) return <ActivityGone />;
   // Keep an open thread in sight when its pending reply arrives.
-  const groups = line.conversations.filter(
-    (group) => filter === "all" || group[filter] > 0 || opened.has(group.id),
+  const groups = useMemo(
+    () =>
+      orderedConversations(
+        line?.conversations.filter(
+          (group) =>
+            filter === "all" || group[filter] > 0 || opened.has(group.id),
+        ) ?? [],
+      ),
+    [filter, line, opened],
   );
+  if (line === null) return <ActivityGone />;
   const severalPlaces = line.conversations.some(
     (group) => group.place !== line.conversations[0].place,
   );
@@ -176,7 +228,10 @@ export function OutsideActivityView(props: {
                     <ConversationRow
                       group={item}
                       heading={
-                        severalPlaces && item.place !== groups[index - 1]?.place
+                        severalPlaces &&
+                        !item.failed &&
+                        (groups[index - 1]?.failed > 0 ||
+                          item.place !== groups[index - 1]?.place)
                       }
                       expanded={opened.has(item.id)}
                       toggle={() => toggle(item.id)}
