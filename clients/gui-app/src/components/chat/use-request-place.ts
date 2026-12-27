@@ -94,8 +94,12 @@ function paneOf(mark: HTMLElement | null): HTMLElement | null {
 
 const LOWER_SURFACES = "[data-chat-lower-surfaces-overlay]";
 
-/** Whether any of a request's card shows between the pane's top and what
- *  stands over the conversation's foot. */
+/** The most of a card that can show while it still counts as out of view:
+ *  its edge and padding, with nothing on them to read or press. */
+const CARD_EDGE_PX = 24;
+
+/** Whether a request's card shows between the pane's top and what stands over
+ *  the conversation's foot. */
 function isRequestInView(pane: HTMLElement, entry: OpenRequestEntry): boolean {
   const box = queryMountedChatBlock(
     pane,
@@ -106,7 +110,9 @@ function isRequestInView(pane: HTMLElement, entry: OpenRequestEntry): boolean {
   const foot =
     pane.querySelector(LOWER_SURFACES)?.getBoundingClientRect().top ??
     view.bottom;
-  return box.bottom > view.top && box.top < foot;
+  return (
+    Math.min(box.bottom, foot) - Math.max(box.top, view.top) > CARD_EDGE_PX
+  );
 }
 
 /**
