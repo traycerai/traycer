@@ -7888,7 +7888,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           !lastSettleTimedOut &&
           // A reindexed reply can be aligned against the old row sizes.
           // Hand it to the reader only when the list can take its anchor.
-          (!request.unread || !list.getState().readerAnchorCaptureBlocked) &&
+          (request.source !== "new-line" ||
+            !list.getState().readerAnchorCaptureBlocked) &&
           (landedOnHydratedRow() || landedOnGlideBlock()),
         reissue: () => {
           glideSuperseded = true;
