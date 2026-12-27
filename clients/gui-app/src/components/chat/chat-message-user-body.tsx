@@ -242,9 +242,7 @@ import {
 } from "./segments/reply-expected";
 import { SegmentCard } from "./segments/segment-card";
 import { TraycerNotices } from "./segments/traycer-notices";
-import { TriggerProposalContext } from "./segments/trigger-proposal-context";
 import { WebhookRequest } from "./segments/webhook/webhook-request";
-import { WebhookRequestArrival } from "./segments/webhook/webhook-request-arrival";
 import {
   webhookRequestCopyText,
   webhookRequestParts,
@@ -816,7 +814,6 @@ function WebhookMessageDisplayView(props: {
   const courierSkin = useCourierSkin();
   const scoped = useCourierChatScope() !== null;
   const touch = useCourierTouchLine();
-  const session = use(TriggerProposalContext);
   const parts = useMemo(() => webhookRequestParts(request), [request]);
   const boxed = useOutsideFoldBox() !== null;
   const shownSentAt = userMessageShownSentAt(message);
@@ -843,9 +840,6 @@ function WebhookMessageDisplayView(props: {
         data-user-message-display=""
         data-courier-bubble-group=""
       >
-        {session === null ? null : (
-          <WebhookRequestArrival bot={session.bot} receivedAt={shownSentAt} />
-        )}
         <UserMessageSteerBadgeRow badge={visibleUserSteerBadge(message)} />
         <div
           ref={setBox}
