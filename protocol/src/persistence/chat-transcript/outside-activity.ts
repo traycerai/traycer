@@ -5,6 +5,7 @@ import {
 import {
   assistantSliceRowId,
   planAssistantTurnRows,
+  type AssistantTurnRowPlan,
   type TranscriptRowDescriptor,
   type TranscriptRowSource,
 } from "./row-projection";
@@ -69,6 +70,16 @@ function incidentService(facts: readonly string[]): string {
     : last;
 }
 
+function endsLine({ webhook, note }: Arrival): boolean {
+  return (
+    webhook?.test === true ||
+    note?.kind === "missed" ||
+    note?.kind === "events_ended" ||
+    note?.kind === "account_changed" ||
+    note?.kind === "paused"
+  );
+}
+
 /** Null means a service or account notice that must stay in the transcript. */
 export function outsideArrival(
   message: Arrival,
@@ -82,13 +93,7 @@ export function outsideArrival(
     webhook,
     sender: { provider },
   } = message;
-  if (
-    webhook?.test ||
-    note?.kind === "events_ended" ||
-    note?.kind === "account_changed" ||
-    note?.kind === "paused"
-  )
-    return null;
+  if (endsLine(message)) return null;
   const category = categoryOf(message);
   const incident = category === "incident";
   const service =
@@ -195,6 +200,7 @@ export function outsideBlockDisposition(
 ): "fold" | "quiet" | "end" {
   if (block.request != null || block.providerNotice != null) return "end";
   switch (block.type) {
+    case "plan":
     case "approval":
     case "interview":
     case "error":
@@ -235,13 +241,18 @@ export function outsideBlockDisposition(
 type Lookup = TranscriptRecordLookup<OpenMessage, OpenChatEvent>;
 type Slice = Extract<TranscriptRowSource, { kind: "assistant-slice" }>;
 type Inputs = { outsideOnly: boolean; target?: string };
-type Turn = { inputs: Map<number, Inputs>; stopped: boolean; homed: boolean };
+type Turn = {
+  inputs: ReadonlyMap<number, Inputs>;
+  stopped: boolean;
+  homed: boolean;
+};
 
 function fromOutside(input: OpenMessage | undefined): boolean {
   return (
     input?.role === "user" &&
     input.message.kind === "external" &&
-    input.message.webhook?.test !== true
+    input.providerHistory !== "excluded" &&
+    !endsLine(input.message)
   );
 }
 
@@ -276,45 +287,64 @@ export function outsideBlockRows(
   return result;
 }
 
+export function outsideTurnInputs(
+  first: string | null,
+  blocks: readonly OpenContentBlock[],
+  users: ReadonlyMap<string, OpenMessage>,
+): ReadonlyMap<number, Inputs> {
+  return sliceInputs(first, blocks, users, planAssistantTurnRows(blocks));
+}
+
+function sliceInputs(
+  first: string | null,
+  blocks: readonly OpenContentBlock[],
+  users: ReadonlyMap<string, OpenMessage>,
+  plan: AssistantTurnRowPlan,
+): ReadonlyMap<number, Inputs> {
+  const exclusive =
+    first != null &&
+    first.length > 0 &&
+    first.length <= 255 &&
+    fromOutside(users.get(first));
+  let facts: Inputs = exclusive
+    ? { outsideOnly: true, target: first }
+    : { outsideOnly: false };
+  const inputs = new Map<number, Inputs>();
+  inputs.set(0, facts);
+  for (const entry of plan.entries) {
+    if (entry.kind === "slice") inputs.set(entry.chunkIndex, facts);
+    else {
+      const block = blocks[entry.blockIndex];
+      const outsideOnly =
+        facts.outsideOnly &&
+        block.type === "steer" &&
+        fromOutside(users.get(block.messageId));
+      facts = { outsideOnly };
+    }
+  }
+  return inputs;
+}
+
 function turnOf(source: Slice, lookup: Lookup): Turn {
   const events = source.decoratingEventIds.map((id) =>
     lookup.eventsById.get(id),
   );
   const starts = events.filter((event) => event?.type === "turn.started");
   const first = starts[0]?.messageId;
-  const exclusive =
-    first != null &&
-    first.length > 0 &&
-    first.length <= 255 &&
-    starts.every((event) => event?.messageId === first) &&
-    fromOutside(lookup.messagesById.get(first));
-  let facts: Inputs = exclusive
-    ? { outsideOnly: true, target: first }
-    : { outsideOnly: false };
-  const inputs = new Map<number, Inputs>();
-  let homed = false;
-  if (source.split) {
-    const blocks = source.messageIds.flatMap((id) => {
-      const record = lookup.messagesById.get(id);
-      return record?.role === "assistant" ? record.blocks : [];
-    });
-    const plan = planAssistantTurnRows(blocks);
-    homed = sliceBlockIndicesHomedToCards(plan, blocks).size > 0;
-    for (const entry of plan.entries) {
-      if (entry.kind === "slice") inputs.set(entry.chunkIndex, facts);
-      else {
-        const block = blocks[entry.blockIndex];
-        const outsideOnly =
-          facts.outsideOnly &&
-          block.type === "steer" &&
-          fromOutside(lookup.messagesById.get(block.messageId));
-        facts = { outsideOnly };
-      }
-    }
-  } else inputs.set(0, facts);
+  const starter =
+    first != null && starts.every((event) => event?.messageId === first)
+      ? first
+      : null;
+  const blocks = source.split
+    ? source.messageIds.flatMap((id) => {
+        const record = lookup.messagesById.get(id);
+        return record?.role === "assistant" ? record.blocks : [];
+      })
+    : [];
+  const plan = planAssistantTurnRows(blocks);
   return {
-    inputs,
-    homed,
+    inputs: sliceInputs(starter, blocks, lookup.messagesById, plan),
+    homed: sliceBlockIndicesHomedToCards(plan, blocks).size > 0,
     stopped: outsideTurnStopped(events.filter((event) => event !== undefined)),
   };
 }
@@ -333,18 +363,29 @@ function workOf(
   let quiet = false;
   let at: number | undefined;
   let mixed = turn.homed;
+  let nonPost = false;
+  let spansBoundary = false;
   for (const id of source.blockIds) {
     const block = blocks.get(id);
     if (block === undefined) {
       mixed = true;
       continue;
     }
+    const time =
+      block.type === "tool_call"
+        ? (block.startedAt ?? block.timestamp)
+        : block.timestamp;
     const disposition = outsideBlockDisposition(block, inputs.outsideOnly);
     if (disposition === "end") end = true;
     else if (disposition === "quiet") quiet = true;
     else {
       fold = true;
-      at ??= block.timestamp;
+      at ??= time;
+      // The reader's local midnight can fall on any quarter hour in UTC.
+      if (block.type !== "tool_call" || block.connectorPost === undefined)
+        nonPost = true;
+      if (Math.floor(time / 900_000) !== Math.floor(at / 900_000))
+        spansBoundary = true;
     }
     if (
       (block.type === "tool_call" || block.type === "text") &&
@@ -364,13 +405,14 @@ function workOf(
           outsidePost(
             block.connectorPost,
             id,
-            block.timestamp,
+            time,
             block.answersEvent?.messageId ?? inputs.target,
           ),
         );
     }
   }
-  if (mixed || (fold && (end || quiet))) return { kind: "mixed", ...inputs };
+  if (mixed || (nonPost && spansBoundary) || (fold && (end || quiet)))
+    return { kind: "mixed", ...inputs };
   if (end) return { kind: "end" };
   if (!fold && (!inputs.outsideOnly || quiet)) return undefined;
   return {

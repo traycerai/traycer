@@ -15,7 +15,11 @@ import type {
   OutsideActivityTileRef,
 } from "@/stores/epics/canvas/types";
 import { courierDayLabel } from "./courier-time-label";
-import type { ActivityLine, Conversation } from "./outside-activity";
+import {
+  conversationDemand,
+  type ActivityLine,
+  type Conversation,
+} from "./outside-activity";
 import {
   ConversationPreview,
   OutsideConversationMessage,
@@ -40,13 +44,7 @@ function ConversationRow(props: {
   const { group, expanded, onDemand } = props;
   // Only mounted previews hold rows. A thread can span disjoint parts of the chat.
   const ordinals = useStableValue(
-    [
-      ...new Set(
-        group.parts.flatMap(({ row }) =>
-          row.ordinal === null ? [] : [row.ordinal],
-        ),
-      ),
-    ],
+    conversationDemand(group, expanded),
     (a, b) => a.length === b.length && a.every((value, i) => value === b[i]),
   );
   useEffect(
@@ -64,7 +62,11 @@ function ConversationRow(props: {
       {expanded
         ? group.parts.map(({ row }) =>
             row.kind === "hydrated" ? (
-              <OutsideConversationMessage key={row.key} message={row.model}>
+              <OutsideConversationMessage
+                key={row.key}
+                group={group}
+                message={row.model}
+              >
                 <ChatMessage
                   message={row.model}
                   part={row.part}
