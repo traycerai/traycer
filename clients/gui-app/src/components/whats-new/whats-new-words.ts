@@ -43,10 +43,10 @@ const SANDBOX_TEXT =
 export const FLOORS: Readonly<Record<FloorIndex, Floor>> = {
   [FLOOR.bots]: {
     label: "Bots",
-    before: "Agents could start agents, but each was just a line in a list.",
+    before: "Agents could start agents, and you found them all in one list.",
     upgraded: {
       heading: "Your chats are bots now.",
-      text: "The same agent and history, now with a face. Agents it starts work for it, as workers. Ask a side question in a thread, and the work goes on.",
+      text: "The same agent and history, now with a face. When your bot starts other agents, they appear under it as workers. Ask a side question in a thread, and the work goes on.",
       start: "Your bots are already here. Open any task.",
     },
     fresh: {
