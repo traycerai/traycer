@@ -146,6 +146,12 @@ function SkillRow(props: {
   const opened = props.opened && !settled;
   const row = useRef<HTMLLIElement>(null);
   const line = useRef<HTMLDivElement>(null);
+  const toggle = useRef<HTMLButtonElement>(null);
+  const under = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (under.current === null || toggle.current === null) return undefined;
+    return returnKeyboard(under.current, toggle.current);
+  }, [opened]);
   useLayoutEffect(() => {
     const list = row.current?.parentElement ?? null;
     if (!opened || row.current === null || list === null) return undefined;
@@ -183,6 +189,7 @@ function SkillRow(props: {
           </div>
         ) : (
           <button
+            ref={toggle}
             type="button"
             aria-expanded={opened}
             className={cn(
@@ -216,7 +223,9 @@ function SkillRow(props: {
         )}
       </div>
       {opened ? (
-        <div className="px-3 pb-3 @xl:ps-10">{props.children}</div>
+        <div ref={under} className="px-3 pb-3 @xl:ps-10">
+          {props.children}
+        </div>
       ) : null}
     </li>
   );
@@ -242,6 +251,33 @@ function keepInViewUntilUsed(row: HTMLElement, list: HTMLElement): () => void {
   for (const act of ["wheel", "touchmove", "pointerdown", "keydown"])
     list.addEventListener(act, stop, { signal: used.signal, passive: true });
   return stop;
+}
+
+/**
+ * Gives the keyboard to `toggle` when what has it `under` the row goes away, as
+ * Retry does once it is pressed. The browser would leave it on nothing.
+ */
+function returnKeyboard(under: HTMLElement, toggle: HTMLElement): () => void {
+  let last: Element | null = null;
+  const listening = new AbortController();
+  under.addEventListener(
+    "focusin",
+    ({ target }) => {
+      last = target instanceof Element ? target : null;
+    },
+    { signal: listening.signal },
+  );
+  const observer = new MutationObserver(() => {
+    if (last === null || last.isConnected) return;
+    last = null;
+    if (document.activeElement === document.body)
+      toggle.focus({ preventScroll: true });
+  });
+  observer.observe(under, { childList: true, subtree: true });
+  return () => {
+    observer.disconnect();
+    listening.abort();
+  };
 }
 
 function OpenedChange(props: {

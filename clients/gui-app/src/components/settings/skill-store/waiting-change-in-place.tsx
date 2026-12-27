@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { useSkillVersionQuery } from "@/hooks/skill-store/use-skill-store-reads";
 import {
   isNewSkill,
@@ -9,12 +9,13 @@ import {
   changeReviewCompareContext,
   competingHeadings,
 } from "./change-review-context";
-import { ChangeSummary } from "./change-summary";
+import { ChangeSummary, DecisionNotes } from "./change-summary";
 import { READ_CHANGE_FAILED, whyLine } from "./skill-dialog-words";
 import { RowAge } from "./row-age";
 import { SkillFilesTab } from "./skill-files-tab";
 import { useComparedChange } from "./skill-version-change";
 import { SkillVersionComparison } from "./skill-version-comparison";
+import { SourceCompare } from "./source-compare";
 import { WaitingAuthors } from "./waiting-authors";
 
 /**
@@ -68,11 +69,14 @@ function Change(props: {
   readonly competes: boolean;
 }): ReactNode {
   const { environmentId, skill, change } = props;
-  const { source, beforeVersion, headings } = changeReviewCompareContext(
-    skill,
-    change,
-    false,
-  );
+  const [sourceChanges, setSourceChanges] = useState(false);
+  const {
+    source,
+    canCompareSource,
+    effectiveSourceChanges,
+    beforeVersion,
+    headings,
+  } = changeReviewCompareContext(skill, change, sourceChanges);
   const compared = useComparedChange({
     environmentId,
     skillId: skill.skillId,
@@ -89,7 +93,14 @@ function Change(props: {
         competes={props.competes}
         takesBackSaid={false}
       />
+      {canCompareSource && !props.competes ? (
+        <SourceCompare
+          sourceChanges={effectiveSourceChanges}
+          onChange={setSourceChanges}
+        />
+      ) : null}
       <SkillVersionComparison
+        key={beforeVersion}
         environmentId={environmentId}
         skill={skill}
         compared={compared}
@@ -111,14 +122,24 @@ function NewSkill(props: {
   readonly skill: ListedSkill;
   readonly change: WaitingChange;
 }): ReactNode {
-  const { environmentId, change } = props;
-  const { skillId } = props.skill;
+  const { environmentId, skill, change } = props;
+  const { skillId } = skill;
   const version = useSkillVersionQuery(environmentId, skillId, change.version);
   return (
     <>
       <p className="text-muted-foreground wrap-anywhere whitespace-pre-wrap">
         {whyLine(change.reason)}
       </p>
+      {skill.reviewer ? (
+        <DecisionNotes
+          skill={skill}
+          change={change}
+          inUseWhereMade={skill.mode === "self_evolving"}
+          restores={false}
+          stopsFollowing={false}
+          personal={skill.owner.kind === "user"}
+        />
+      ) : null}
       <div className="overflow-hidden rounded-md border border-border/60">
         <SkillFilesTab
           environmentId={environmentId}

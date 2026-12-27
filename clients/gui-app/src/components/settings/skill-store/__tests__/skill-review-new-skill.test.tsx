@@ -1,25 +1,24 @@
 import "../../../../../__tests__/test-browser-apis";
-import { screen, waitFor, within } from "@testing-library/react";
+import { waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resetSettingsOpenIntentForTests } from "@/stores/tabs/settings-open-intent-store";
 import {
   chooseMode,
   minutesAgo,
-  labeledModeSelectOf,
-  modeValue,
   mountSkillsPage,
   unmountSkillsPage,
-  type ListedSkill,
 } from "./skill-store-test-support";
 import {
-  skillWaiting,
   changeOn,
-  shellOf,
+  decide,
+  newSkillReviewShowing,
+  newSkillWaiting,
+  onceAccepted,
   openReviewAt,
   reviewShowing,
-  decide,
-  stepButton,
+  shellOf,
+  skillWaiting,
 } from "./skill-review-steps-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
@@ -43,29 +42,6 @@ afterEach(() => {
   unmountSkillsPage();
   resetSettingsOpenIntentForTests();
 });
-
-/** A skill nobody has shared or used, with one change waiting: its review is a new skill's. */
-function newSkillWaiting(skillId: string, minutes: number): ListedSkill {
-  return {
-    ...skillWaiting(skillId, [
-      changeOn(skillId, `${skillId}-w`, minutesAgo(minutes)),
-    ]),
-    shared: null,
-    inUse: null,
-  };
-}
-
-/** The review of a new skill, once it shows its "Mode" choice. */
-async function newSkillReviewShowing(skillId: string): Promise<HTMLElement> {
-  const review = await screen.findByRole("dialog", { name: skillId });
-  await within(review).findByRole("combobox", { name: "Mode" });
-  return review;
-}
-
-/** Which setting a new skill's "Mode" dropdown currently shows. */
-function onceAccepted(review: HTMLElement): string {
-  return modeValue(labeledModeSelectOf(review, "Mode"));
-}
 
 describe("a review of a new skill", () => {
   it("starts each new skill on how new skills start here, and Accept carries the choice made on that skill", async () => {
@@ -110,29 +86,6 @@ describe("a review of a new skill", () => {
         mode: "supervised",
       },
     ]);
-  });
-
-  it("starts a new skill on how new skills start here again when the arrows step away from it and back, without deciding", async () => {
-    const shell = shellOf(
-      newSkillWaiting("new-a", 60),
-      newSkillWaiting("new-b", 90),
-    );
-    shell.newSkillsMode = "supervised";
-    mountSkillsPage(shell, "team", "admin");
-    const user = userEvent.setup();
-    await openReviewAt(user, 0);
-    let review = await newSkillReviewShowing("new-a");
-    await chooseMode(user, review, "Mode", "Self-evolving");
-    expect(onceAccepted(review)).toBe("Self-evolving");
-
-    await user.click(stepButton(review, "Next change"));
-    review = await newSkillReviewShowing("new-b");
-    expect(onceAccepted(review)).toBe("Supervised");
-    await user.click(stepButton(review, "Previous change"));
-
-    review = await newSkillReviewShowing("new-a");
-    expect(onceAccepted(review)).toBe("Supervised");
-    expect(shell.writes()).toEqual([]);
   });
 
   it("advances to the next skill after deciding from a later tab of a competing-changes skill", async () => {

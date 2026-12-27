@@ -12,9 +12,15 @@ import {
 } from "@/components/chat/__tests__/chat-message-user-body-fixtures";
 import { UserMessageBody } from "@/components/chat/chat-message-user-body";
 import {
+  branchSkillSource,
+  importedSkill,
+} from "@/components/settings/skill-store/__tests__/skill-repository-import-test-support";
+import {
+  bySource,
   diffLines,
   listedSkill,
   unmountSkillsPage,
+  waitingChange,
 } from "@/components/settings/skill-store/__tests__/skill-store-test-support";
 import {
   REVIEW,
@@ -57,6 +63,11 @@ function rowOf(list: HTMLElement, name: string): HTMLElement {
 /** Opens what waits on `name`, under its row. */
 function toggleOf(list: HTMLElement, name: string): HTMLElement {
   return within(rowOf(list, name)).getByRole("button", { expanded: false });
+}
+
+/** The same of one that is open, which folds it in again. */
+function openedToggleOf(list: HTMLElement, name: string): HTMLElement {
+  return within(rowOf(list, name)).getByRole("button", { expanded: true });
 }
 
 function selectedSaid(list: HTMLElement): string {
@@ -170,6 +181,11 @@ describe("the list of the skills attached to a message", () => {
       await within(deploy).findByRole("heading", { name: "Deploying" }),
     ).toBeTruthy();
     expect(within(deploy).getByText("Why: Tightened the steps.")).toBeTruthy();
+    expect(
+      within(deploy).getByText(
+        "Agents in Acme already use it. Declining takes it away from them.",
+      ),
+    ).toBeTruthy();
     expect(within(deploy).queryByTestId("diff-patch")).toBeNull();
     await user.click(within(deploy).getByRole("button", { expanded: true }));
     expect(within(deploy).queryByText("Why: Tightened the steps.")).toBeNull();
@@ -232,6 +248,61 @@ describe("the list of the skills attached to a message", () => {
     expect(within(row).queryByTestId("diff-patch")).toBeNull();
   });
 
+  it("compares an update with the edits it would replace, and with what the repository had before it", async () => {
+    const shell = shellFor(REVIEW);
+    shell.skills = shell.skills.map((skill) =>
+      skill.skillId === "triage"
+        ? importedSkill({
+            skillId: "triage",
+            name: "triage",
+            version: "triage-v1",
+            mode: "supervised",
+            customized: true,
+            source: branchSkillSource("settled"),
+            waiting: [
+              waitingChange({
+                version: "triage-w1",
+                name: "triage",
+                by: bySource("acme/skills"),
+                reason: "",
+              }),
+            ],
+          })
+        : skill,
+    );
+    for (const [version, text] of [
+      ["settled", "their old line"],
+      ["triage-v1", "our edit"],
+      ["triage-w1", "their new line"],
+    ])
+      shell.addVersion(version, { "SKILL.md": `${text}\n` }, {});
+    await mountBoxOn(shell, withAttached(REVIEW), false);
+    const user = userEvent.setup();
+    const list = await openList(user);
+    await within(list).findAllByText("acme/skills");
+    await user.click(toggleOf(list, "triage"));
+    const compare = await within(rowOf(list, "triage")).findByRole("group", {
+      name: "Compare",
+    });
+    await waitFor(() => {
+      expect(diffLines()).toEqual({
+        removed: ["our edit"],
+        added: ["their new line"],
+      });
+    });
+
+    await user.click(
+      within(compare).getByRole("button", { name: "Their changes" }),
+    );
+
+    await waitFor(() => {
+      expect(diffLines()).toEqual({
+        removed: ["their old line"],
+        added: ["their new line"],
+      });
+    });
+  });
+
   it("says that a change can't be read, with Retry, and keeps the rows and what is sent where the list can't be read", async () => {
     const shell = shellFor(REVIEW);
     shell.addVersion("triage-v1", { "SKILL.md": "old triage\n" }, {});
@@ -248,6 +319,7 @@ describe("the list of the skills attached to a message", () => {
       within(rowOf(list, "triage")).getByRole("button", { name: "Retry" }),
     );
     await within(rowOf(list, "triage")).findByTestId("diff-patch");
+    expect(document.activeElement).toBe(openedToggleOf(list, "triage"));
     unmountSkillsPage();
 
     shell.failing.set("list", { kind: "no_response" });
@@ -266,6 +338,7 @@ describe("the list of the skills attached to a message", () => {
       within(rowOf(list, "triage")).getByRole("button", { name: "Retry" }),
     );
     await within(rowOf(list, "triage")).findByTestId("diff-patch");
+    expect(document.activeElement).toBe(openedToggleOf(list, "triage"));
     expect(within(list).getByText("Scribe, Linter")).toBeTruthy();
   });
 

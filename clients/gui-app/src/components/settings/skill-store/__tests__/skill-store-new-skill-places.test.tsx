@@ -3,6 +3,11 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  applyButton,
+  openPicker,
+  whoGetsIt,
+} from "./skill-review-steps-test-support";
+import {
   RELEASE_BOT,
   ROADMAP,
   pickedChoices,
@@ -21,7 +26,6 @@ import {
   unmountSkillsPage,
   waitingChange,
   whoChoice,
-  whoGetsItButtonName,
   PICKER_NAME,
   type Place,
 } from "./skill-store-test-support";
@@ -96,22 +100,6 @@ async function openReview(
   const table = await openNeedsApproval();
   await user.click(needsApprovalRowButton(table, "pr-review", false));
   return screen.findByRole("dialog", { name: "pr-review" });
-}
-
-function whoGetsIt(review: HTMLElement): Promise<HTMLElement> {
-  return within(review).findByRole("button", { name: whoGetsItButtonName() });
-}
-
-async function openPicker(
-  user: UserEvent,
-  review: HTMLElement,
-): Promise<HTMLElement> {
-  await user.click(await whoGetsIt(review));
-  return screen.findByRole("dialog", { name: PICKER_NAME });
-}
-
-function applyButton(panel: HTMLElement): HTMLElement {
-  return within(panel).getByRole("button", { name: "Apply" });
 }
 
 /** Approves, and the change the store is sent. */
