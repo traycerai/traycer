@@ -67,6 +67,7 @@ import {
 import { SkillRepositoryUnreadableError } from "@/lib/skill-store/skill-store-call";
 import {
   NAME_ALREADY_HERE,
+  nameFormLine,
   type BotPlace,
 } from "@/lib/skill-store/skill-store-words";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
@@ -86,10 +87,12 @@ import {
   type AddRefusal,
 } from "./found-repository-form";
 import {
+  addedForLine,
   NAME_IS_TRAYCERS,
   notASkillLine,
   skillModeOptions,
   tooLargeLine,
+  type AddedFor,
 } from "./skill-dialog-words";
 import { refusalWords } from "./refusal-words";
 import { SkillFilePreview } from "./skill-files-tab";
@@ -136,8 +139,11 @@ export function AddSkillDialog(props: {
   const repositoriesRead = useSkillRepositoriesQuery(environmentId);
   const repositories = repositoriesRead.data ?? [];
   const { reviewer, newSkillsMode } = settingsOf(list, environment);
-  const waits = (to: AppliesTo): boolean =>
-    !reviewer && (newSkillsMode === "supervised" || to.kind === "all_users");
+  const addedFor = (to: AppliesTo): AddedFor => {
+    if (reviewer) return "at_once";
+    if (newSkillsMode === "supervised") return "once_approved";
+    return to.kind === "all_users" ? "here_first" : "at_once";
+  };
   const writes = useAddWrites({
     environmentId,
     onAdded: props.onAdded,
@@ -201,7 +207,7 @@ export function AddSkillDialog(props: {
             repositoriesUnread={repositoriesRead.isError}
             appliesTo={appliesTo}
             reviewer={reviewer}
-            waits={waits(appliesTo)}
+            addedFor={addedFor(appliesTo)}
             pending={busy}
             refusal={writes.refusal}
             onAppliesTo={setAppliesTo}
@@ -218,6 +224,7 @@ export function AddSkillDialog(props: {
                 mode: reviewer ? mode : null,
                 becomesPullRequest,
                 missedBot: missedBot(bot, appliesTo),
+                environmentName: environment.name,
               })
             }
           />
@@ -229,7 +236,7 @@ export function AddSkillDialog(props: {
             bot={bot}
             reviewer={reviewer}
             newSkillsMode={newSkillsMode}
-            waits={waits}
+            addedFor={addedFor}
             repositories={repositories}
             writes={writes}
             onChangeSource={() => {
@@ -300,7 +307,7 @@ function RepositoryForm(props: {
   readonly bot: BotPlace | null;
   readonly reviewer: boolean;
   readonly newSkillsMode: NewSkillsMode;
-  readonly waits: (appliesTo: AppliesTo) => boolean;
+  readonly addedFor: (appliesTo: AppliesTo) => AddedFor;
   readonly repositories: readonly SkillRepository[];
   readonly writes: AddWrites;
   readonly onChangeSource: () => void;
@@ -329,7 +336,7 @@ function RepositoryForm(props: {
       repositories={repositories}
       bot={bot}
       reviewer={props.reviewer}
-      waits={props.waits}
+      addedFor={props.addedFor}
       pending={writes.busy}
       refusal={writes.refusal}
       onForgetRefusal={writes.forgetRefusal}
@@ -347,6 +354,10 @@ function RepositoryForm(props: {
         writes.importSkills({
           source,
           missedBot: missedBot(bot, choice.appliesTo),
+          usedHereFirstIn:
+            props.addedFor(choice.appliesTo) === "here_first"
+              ? environment.name
+              : null,
           mode: mode ?? props.newSkillsMode,
           ...choice,
         })
@@ -540,14 +551,16 @@ function whyNameRefused(name: string, list: SkillList | null): string | null {
 }
 
 /** Why nothing can be done with what was given; null where it can. */
-function problemLine({ kind, label }: SkillDrop): string | null {
-  switch (kind) {
+function problemLine(drop: SkillDrop): string | null {
+  switch (drop.kind) {
     case "skill":
       return null;
     case "not-a-skill":
-      return notASkillLine(label);
+      return notASkillLine(drop.label);
+    case "name-refused":
+      return nameFormLine(drop.name);
     case "too-large":
-      return tooLargeLine(label);
+      return tooLargeLine(drop.label);
   }
 }
 
@@ -805,8 +818,7 @@ function ReadSkillForm(props: {
   readonly repositoriesUnread: boolean;
   readonly appliesTo: AppliesTo;
   readonly reviewer: boolean;
-  /** What this person adds waits for an admin. */
-  readonly waits: boolean;
+  readonly addedFor: AddedFor;
   readonly pending: boolean;
   readonly refusal: AddRefusal | null;
   readonly onAppliesTo: (appliesTo: AppliesTo) => void;
@@ -822,6 +834,9 @@ function ReadSkillForm(props: {
     props.repositories.find(
       ({ sourceId }) => sourceId === list?.newSkillsIn?.sourceId,
     ) ?? null;
+  const waitsLine = proposes
+    ? null
+    : addedForLine(props.addedFor, props.environment.name, 1);
   // Once added, the skill is itself in the list.
   const nameRefused = pending ? null : whyNameRefused(skill.name, list);
   return (
@@ -864,11 +879,11 @@ function ReadSkillForm(props: {
             />
           )}
         </Fields>
-        {props.waits && !proposes ? (
-          <p className="text-ui-sm text-muted-foreground">
-            Agents use it once an admin approves it.
+        {waitsLine === null ? null : (
+          <p className="text-ui-sm text-muted-foreground wrap-anywhere">
+            {waitsLine}
           </p>
-        ) : null}
+        )}
         {proposes ? (
           <PullRequestLine
             repository={repository}
@@ -879,7 +894,7 @@ function ReadSkillForm(props: {
       </div>
       <AddSkillFooter
         refusal={props.refusal?.words ?? null}
-        label={addWords(proposes, props.waits)}
+        label={addWords(proposes, props.addedFor)}
         ready={
           list !== null &&
           nameRefused === null &&
@@ -899,9 +914,9 @@ function entryText({ files }: DroppedSkill): string | null {
   return entry === undefined ? null : utf8Text(entry.bytes);
 }
 
-function addWords(proposes: boolean, waits: boolean): string {
+function addWords(proposes: boolean, addedFor: AddedFor): string {
   if (proposes) return "Open pull request";
-  return waits ? "Ask to add" : "Add";
+  return addedFor === "once_approved" ? "Ask to add" : "Add";
 }
 
 /** Where the pull request goes, or why that is not known, which keeps "Open pull request" off. */

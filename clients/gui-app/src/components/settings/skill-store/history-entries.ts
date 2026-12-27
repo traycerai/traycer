@@ -20,7 +20,7 @@ import {
   taskOrBotName,
   WHO_GETS_IT,
 } from "@/lib/skill-store/skill-store-words";
-import { authorValue } from "./author-value";
+import { makerValue } from "./author-value";
 import {
   DECLINED_DIFF_HEADINGS,
   type DiffHeadings,
@@ -698,12 +698,13 @@ export function nameParts(
     : { name: hit.name, others: `and ${String(items.length - 1)} more` };
 }
 
-/** What the search looks in: the skills, what happened to them and who did it. */
+/** What the search looks in: the skills, what happened to them and who did it, a worker's bot too. */
 export function wordsOf(entry: HistoryEntry): string {
   return [
     nameOf(entry, ""),
     entry.said,
     ...entry.items.flatMap(({ name, said }) => [name, said]),
+    makerValue(entry.by).label,
     authorName(entry.by),
   ].join("\n");
 }
@@ -718,7 +719,7 @@ const WHAT: RowColumn<HistoryEntry> = {
 const WHO: RowColumn<HistoryEntry> = {
   id: "who",
   label: "Who",
-  valuesOf: ({ by }) => [authorValue(by)],
+  valuesOf: ({ by }) => [makerValue(by)],
   inOrder: null,
 };
 

@@ -5,9 +5,13 @@ import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useOpenLink } from "@/lib/links/open-link";
 import type { Author } from "@/lib/skill-store/skill-store-answers";
-import { authorName, authorWhere } from "@/lib/skill-store/skill-store-words";
+import {
+  authorWhere,
+  workerName,
+  workerWhere,
+} from "@/lib/skill-store/skill-store-words";
 import { cn } from "@/lib/utils";
-import { authorValue } from "./author-value";
+import { makerValue } from "./author-value";
 import {
   canBeRestored,
   nameParts,
@@ -141,9 +145,9 @@ export function OpenPullRequest(props: {
 /** Who did it, on one line, and on hover also where. */
 export function DoneBy(props: { readonly author: Author }): ReactNode {
   const { author } = props;
-  const { mark } = authorValue(author);
-  const name = authorName(author);
-  const where = authorWhere(author);
+  const { mark, label: name } = makerValue(author);
+  const where =
+    workerName(author) === null ? authorWhere(author) : workerWhere(author);
   return (
     <TooltipWrapper
       label={where === null ? name : `${name}. ${where}`}

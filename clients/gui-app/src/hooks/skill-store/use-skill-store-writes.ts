@@ -74,6 +74,7 @@ import {
   addedOutsideTable,
   sayChangedWhileLooking,
   skillModeLabel,
+  usedHereFirst,
   whyNotRaised,
   type BotPlace,
 } from "@/lib/skill-store/skill-store-words";
@@ -969,6 +970,7 @@ export interface SkillAdd {
   readonly becomesPullRequest: boolean;
   /** The bot whose table shows no row for it, since it does not reach that bot; null otherwise. */
   readonly missedBot: BotPlace | null;
+  readonly environmentName: string;
 }
 
 /**
@@ -992,7 +994,13 @@ export function useSkillAdd(
           ? "Couldn't open the pull request."
           : `Couldn't add ${skill.name}.`,
       showFailure,
-      prepare: ({ skill, appliesTo, mode, missedBot }: SkillAdd) => ({
+      prepare: ({
+        skill,
+        appliesTo,
+        mode,
+        missedBot,
+        environmentName,
+      }: SkillAdd) => ({
         operation: {
           kind: "create",
           places: createPlaces(appliesTo, environmentId),
@@ -1012,6 +1020,8 @@ export function useSkillAdd(
           }
           if (answer.outcome === "not_raised")
             throw new Error(whyNotRaised(answer, skill.name));
+          if (answer.outcome === "live_here")
+            return usedHereFirst(environmentName, 1);
           return liveOrSentNotice(
             missedBot === null
               ? "Added"
@@ -1058,6 +1068,8 @@ export interface SkillRepositoryImportInput {
   readonly mode: SkillMode;
   /** The bot whose table shows no row for them, since they do not reach that bot; null otherwise. */
   readonly missedBot: BotPlace | null;
+  /** The environment whose agents use them at once, while the rest waits for an admin; null where nothing does. */
+  readonly usedHereFirstIn: string | null;
 }
 
 /** Imports selected skills from a scanned GitHub repository commit. */
@@ -1102,7 +1114,7 @@ export function useSkillRepositoryImport(
           ),
         );
       }),
-    onSuccess: ({ skills, tooLarge }, { missedBot }) => {
+    onSuccess: ({ skills, tooLarge }, { missedBot, usedHereFirstIn }) => {
       const leftOut = {
         description:
           tooLarge.length === 0
@@ -1122,6 +1134,8 @@ export function useSkillRepositoryImport(
       const anyWaiting = skills.some((s) => s.status === "waiting");
       if (anyWaiting) {
         toast.success("Sent for approval", leftOut);
+      } else if (usedHereFirstIn !== null) {
+        toast.success(usedHereFirst(usedHereFirstIn, count), leftOut);
       } else {
         const added = count === 1 ? "1 skill" : `${String(count)} skills`;
         toast.success(

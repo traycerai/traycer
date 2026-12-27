@@ -24,6 +24,7 @@ import {
   ownerEnvironmentName,
   possessive,
   sourceUpdateName,
+  usedHereFirst,
   type BotPlace,
 } from "@/lib/skill-store/skill-store-words";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
@@ -77,6 +78,30 @@ export const NO_CHANGES = "No changes.";
 
 /** In place of a diff, under a move that changes no file. */
 export const NO_FILE_CHANGES = "No file changes.";
+
+/**
+ * When agents get what a person adds: at once, in the environment at once and
+ * in everyone's Personal once an admin approves, or all of them only then.
+ */
+export type AddedFor = "at_once" | "here_first" | "once_approved";
+
+/** Under the fields of Add skill; null where there is nothing to wait for. */
+export function addedForLine(
+  usedFrom: AddedFor,
+  environment: string,
+  count: number,
+): string | null {
+  switch (usedFrom) {
+    case "at_once":
+      return null;
+    case "here_first":
+      return usedHereFirst(environment, count);
+    case "once_approved":
+      return count === 1
+        ? "Agents use it once an admin approves it."
+        : "Agents use them once an admin approves them.";
+  }
+}
 
 /** Under Add skill's drop area, for anything given that is not one skill. */
 export function notASkillLine(label: string): string {
