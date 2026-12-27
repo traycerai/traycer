@@ -334,11 +334,14 @@ function NamedConfirmationTitle({
         sideOffset={4}
         align="center"
       >
-        <span ref={ref} className="truncate">
+        <span
+          ref={ref}
+          className="truncate pointer-coarse:line-clamp-2 pointer-coarse:whitespace-normal pointer-coarse:wrap-anywhere"
+        >
           {name}
         </span>
       </TooltipWrapper>
-      {suffix}
+      <span className="self-end">{suffix}</span>
     </DialogTitle>
   );
 }
