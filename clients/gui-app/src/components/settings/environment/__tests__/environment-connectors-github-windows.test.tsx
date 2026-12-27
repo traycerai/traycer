@@ -366,11 +366,13 @@ describe("the person's GitHub user on GitHub's row", () => {
     "has its menu with a %s sign-in",
     async (status) => {
       const { github } = await withUser(status);
+      expect(
+        within(github).getByRole("button", { name: "Add a bot" }),
+      ).toBeTruthy();
 
       expect(menuOf(github)).toEqual([
         "Add account",
         "Change repositories",
-        "New bot",
         "Switch GitHub user",
         "Unlink my account",
         "Disconnect for Acme",
@@ -382,11 +384,13 @@ describe("the person's GitHub user on GitHub's row", () => {
     "has no menu with a %s sign-in",
     async (status) => {
       const { github } = await withUser(status);
+      expect(
+        within(github).getByRole("button", { name: "Add a bot" }),
+      ).toBeTruthy();
 
       expect(menuOf(github)).toEqual([
         "Add account",
         "Change repositories",
-        "New bot",
         "Disconnect for Acme",
       ]);
     },

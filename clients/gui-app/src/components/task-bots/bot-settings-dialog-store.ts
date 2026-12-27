@@ -56,6 +56,13 @@ export type BotSettingsView = "settings" | "archive" | "delete";
 export type TriggersOpening =
   /** One the bot has. Where it is gone by now, the tab opens without a form. */
   | { readonly kind: "trigger"; readonly bindingId: string }
+  /** Several GitHub accounts can be connected. Let the person choose. */
+  | {
+      readonly kind: "new";
+      readonly provider: "github";
+      readonly installKey: null;
+      readonly start?: never;
+    }
   /** A new one of a connected service. */
   | {
       readonly kind: "new";
