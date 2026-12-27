@@ -144,10 +144,12 @@ test("a change longer than the window is scrolled from the keyboard, its text a 
   await expect(text.getByText("Line 1 of before.")).toBeVisible();
 
   // On from the file that was chosen, past what stands between.
-  await expect(async () => {
+  for (let press = 0; press < 12; press += 1) {
+    if (await text.evaluate((element) => element === document.activeElement))
+      break;
     await page.keyboard.press("Tab");
-    await expect(text).toBeFocused({ timeout: 100 });
-  }).toPass();
+  }
+  await expect(text).toBeFocused();
   const scrolled = () => text.evaluate((element) => element.scrollTop);
   expect(await scrolled()).toBe(0);
   await page.keyboard.press("PageDown");
