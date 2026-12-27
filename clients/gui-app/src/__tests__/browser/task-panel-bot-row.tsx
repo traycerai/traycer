@@ -1562,7 +1562,7 @@ function connectorAppAnswer(
               : null,
             workspaceName: connected ? "Traycer" : null,
             workspaceUrl: connected ? "https://linear.app/traycer" : null,
-            name: connected ? IDLE_TITLE : null,
+            name: connected ? "Release reviewer" : null,
             number: null,
             expiresAt: null,
             actions: connected ? ["disconnect"] : [],

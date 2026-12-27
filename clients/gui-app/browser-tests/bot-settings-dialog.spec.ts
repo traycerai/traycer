@@ -244,7 +244,7 @@ for (const viewport of [
       await dialog.getByRole("button", { name: "More for Linear" }).click();
       await expect(
         page.getByRole(viewport.kind === "sheet" ? "button" : "menuitem", {
-          name: "Copy @Release helper",
+          name: "Copy @Release reviewer",
           exact: true,
         }),
       ).toBeVisible();
