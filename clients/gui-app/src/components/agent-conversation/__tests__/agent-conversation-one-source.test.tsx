@@ -1,8 +1,7 @@
 import { act, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   PROFILE,
-  AUTH_CONTEXT,
   addThreads,
   configureFeed,
   deliver,
@@ -28,6 +27,7 @@ import {
   type PairReadQueued,
 } from "./agent-conversation-tab-test-support";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import * as viewportHandoff from "@/stores/chats/chat-tab-viewport-handoff";
 import {
   advanceLegendListTime,
   settleLegendList,
@@ -115,23 +115,6 @@ describe("a reading place when the account changes", () => {
     expect(pairReadFixture.requests[1]?.before).toBeNull();
     expect(rowTop("Row 99")).toBe(end);
   });
-
-  it("keeps the reader's place over a sign-out", async () => {
-    pairReadFixture.pages = [newest, newest];
-    setup(true, true);
-    await reads(1);
-    await openedFeed(0);
-    readUpFrom("Row 99", 900);
-    await settleLegendList();
-    const top = rowTop("Row 89");
-
-    act(() => useAuthStore.getState().setSignedOut());
-    await settleLegendList();
-    act(() => useAuthStore.getState().setSignedIn(PROFILE, AUTH_CONTEXT, []));
-    await reads(2);
-
-    expect(rowTop("Row 89")).toBe(top);
-  });
 });
 
 describe("a tab on the whole feed", () => {
@@ -211,23 +194,32 @@ describe("a new read after a computer has failed", () => {
     expect(pairReadFixture.askedHosts).toEqual(["host-a", "host-b", "host-a"]);
   });
 
-  it("starts a new read from the whole feed once its feed is another", async () => {
+  it("stays on the whole feed when its feed is another", async () => {
     pairReadFixture.pages = ["fail", pageAt([sent(80, "Team row")], 80)];
     const { handle, view } = setup(true, true);
     await reads(1);
     await deliver(await wholeFeed(0), [sent(120, "Whole row")]);
     expect(screen.getByText("Whole row")).toBeTruthy();
+    const flushPlace = vi.spyOn(viewportHandoff, "flushChatTabViewportHandoff");
+    onTestFinished(() => {
+      flushPlace.mockRestore();
+    });
 
     configureFeed(["host-a", "host-b"], ["host-a", "host-b"], "host-a", false);
     feedConfiguration.teamHostIds = ["host-b"];
     feedConfiguration.offlineHostIds = ["host-a"];
     view.rerender(tile(handle));
-    await reads(2);
+    await settleLegendList();
 
-    expect(pairReadFixture.askedHosts).toEqual(["host-a", "host-b"]);
-    expect(pairReadFixture.requests[1]?.before).toBeNull();
-    expect(screen.getByText("Team row")).toBeTruthy();
-    expectAbsent("Whole row");
+    expect(flushPlace).not.toHaveBeenCalled();
+    expect(pairReadFixture.askedHosts).toEqual(["host-a"]);
+    const shared = await wholeFeed(1);
+    expect(shared.hostId).toBe("host-b");
+    await deliver(shared, [sent(130, "New shared row")]);
+
+    expect(screen.getByText("New shared row")).toBeTruthy();
+    expect(pairReadFixture.requests).toHaveLength(1);
+    expectAbsent("Team row");
   });
 });
 

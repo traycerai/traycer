@@ -30,15 +30,40 @@ interface Choice extends Omit<ConnectorEditableBot, "taskTitle"> {
 const ROW =
   "flex min-h-11 w-full min-w-0 items-center gap-3 px-3 py-2.5 text-left text-ui-sm outline-none hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:bg-foreground/8 disabled:pointer-events-none disabled:opacity-50";
 
+/** Telegram, Discord and Add to bot already follow the environment's editable
+ * bot list. Jira and Webhook also have their own sources. Keep their choices
+ * and append any bots the environment hasn't listed yet in their original order. */
+function inPickerOrder(
+  choices: readonly Choice[],
+  editable: readonly ConnectorEditableBot[] | undefined,
+): readonly Choice[] {
+  if (!editable?.length) return choices;
+  const remaining = new Map(
+    choices.map((choice) => [usageBotKey(choice), choice]),
+  );
+  const ordered: Choice[] = [];
+  for (const bot of editable) {
+    const key = usageBotKey(bot);
+    const choice = remaining.get(key);
+    if (choice) {
+      ordered.push(choice);
+      remaining.delete(key);
+    }
+  }
+  return [...ordered, ...remaining.values()];
+}
+
 /** One list for the services that start by asking which bot to use. */
 export function ServiceBotList(props: {
   readonly service: "Telegram" | "Discord" | "Jira" | "Webhook";
   readonly bots: readonly Choice[];
+  readonly editableOrder?: readonly ConnectorEditableBot[] | undefined;
   readonly onNewBot: (() => void) | null;
   readonly notice?: ReactNode;
   readonly other?: ReactNode;
 }): ReactNode {
-  const { service, bots, onNewBot, notice, other } = props;
+  const { service, onNewBot, notice, other } = props;
+  const bots = inPickerOrder(props.bots, props.editableOrder);
   const [search, setSearch] = useState("");
   const searchable = bots.length >= 10;
   const query = searchable ? search.trim().toLowerCase() : "";

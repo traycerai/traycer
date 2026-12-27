@@ -235,6 +235,6 @@ for (const scenario of ["unchanged", "changed", "current", "wheel"] as const) {
         .poll(() => page.evaluate(() => window.__chatScrollProbe.mode()))
         .toBe("following-end");
     }
-    expect(grants.length).toBeGreaterThan(0);
+    expect(grants).toHaveLength(1);
   });
 }

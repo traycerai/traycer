@@ -355,7 +355,7 @@ export interface PairSource {
 /** The task's whole feed. */
 interface FeedSource {
   readonly kind: "feed";
-  readonly read: ConversationRead;
+  readonly read: Omit<ConversationRead, "feed">;
   readonly refused: ReadonlySet<string>;
 }
 
@@ -371,8 +371,10 @@ interface FeedSource {
  *   the chats are too many, the cloud or a host does not serve them, or every
  *   computer of the feed has failed. Only a tab that has read nothing yet, with
  *   nobody to ask and no team refused, draws the shared feed until it can ask.
- * - Another feed starts a new read, and so do other chats while it is on its
- *   pages. Another account, or the tab opened again, starts from nothing.
+ * - Another feed or set of chats starts a new read only from the pages. The
+ *   whole feed follows the shared snapshot. A team refusal the tab handles
+ *   starts a read without that team's feed. Another account or reopening
+ *   starts from nothing.
  */
 export type ConversationSource =
   | PairSource
@@ -408,7 +410,10 @@ export function openedConversation(input: {
 }): ConversationSource {
   const { read, onScreen, waits, refused } = input;
   const reads = pairReads(read.sides);
-  if (reads === null) return { kind: "feed", read, refused };
+  if (reads === null) {
+    const { readId, sidesKey, sides } = read;
+    return { kind: "feed", read: { readId, sidesKey, sides }, refused };
+  }
   return {
     kind: "pair",
     waits,
@@ -449,11 +454,6 @@ export function feedToRead(input: {
   return listed.at(0) ?? current;
 }
 
-/** What the tab draws of its pages, `null` when it is on none. */
-function drawnOf(source: PairSource | FeedSource): DrawnMessages | null {
-  return source.kind === "pair" ? drawnMessages(source.read) : null;
-}
-
 /**
  * A refusal takes the messages of its feed off the screen. The person's ends the
  * reading: no other computer is asked. A team's says only that no computer of
@@ -468,7 +468,7 @@ function withRefusal(
   // A read and the live feed can both be told of the one refusal.
   if (refused.has(feed)) return source;
   const { readId, sidesKey, sides } = read;
-  const drawn = drawnOf(source);
+  const drawn = source.kind === "pair" ? drawnMessages(source.read) : null;
   return openedConversation({
     read: { readId: readId + 1, sidesKey, sides, feed: null },
     onScreen: drawn?.feed === feed ? null : drawn,
@@ -483,16 +483,16 @@ export function conversationSource(
 ): ConversationSource {
   if (source.kind === "denied") return source;
   if (action.type === "denied") return withRefusal(source, action.feed);
+  if (source.kind !== "pair") return source;
   if (action.type === "start") {
     const { sidesKey, sides, feed } = action;
     return openedConversation({
       read: { readId: source.read.readId + 1, sidesKey, sides, feed },
-      onScreen: drawnOf(source),
-      waits: source.kind === "pair" && source.waits,
+      onScreen: drawnMessages(source.read),
+      waits: source.waits,
       refused: source.refused,
     });
   }
-  if (source.kind !== "pair") return source;
   const { read, refused } = source;
   switch (action.type) {
     case "read": {
@@ -503,9 +503,9 @@ export function conversationSource(
     case "wait":
       return { ...source, waits: action.waits };
     case "leave": {
-      const { readId, sidesKey, sides, feed } = read;
+      const { readId, sidesKey, sides } = read;
       if (action.readId !== readId) return source;
-      return { kind: "feed", read: { readId, sidesKey, sides, feed }, refused };
+      return { kind: "feed", read: { readId, sidesKey, sides }, refused };
     }
   }
 }

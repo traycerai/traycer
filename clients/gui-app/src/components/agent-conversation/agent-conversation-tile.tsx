@@ -214,7 +214,7 @@ function useConversationSource(args: {
     [instanceId],
   );
   const feed =
-    source.kind === "denied"
+    source.kind !== "pair"
       ? null
       : feedToRead({
           current: source.read.feed,
@@ -223,9 +223,8 @@ function useConversationSource(args: {
           refused: source.refused,
         });
   const outdated =
-    source.kind !== "denied" &&
-    (source.read.feed !== feed ||
-      (source.kind === "pair" && source.read.sidesKey !== sidesKey));
+    source.kind === "pair" &&
+    (source.read.feed !== feed || source.read.sidesKey !== sidesKey);
   useLayoutEffect(() => {
     if (outdated) changeSource({ type: "start", sidesKey, sides, feed });
   }, [changeSource, feed, outdated, sides, sidesKey]);

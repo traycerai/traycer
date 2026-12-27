@@ -319,7 +319,7 @@ export function DetailedUnreadReport(props: {
     const byId = new Map(project().map((message) => [message.id, message]));
     const projected: TranscriptListRow[] = [];
     for (const row of rows) {
-      if (row.kind !== "hydrated") {
+      if (row.kind !== "hydrated" || row.activity !== undefined) {
         projected.push(row);
         continue;
       }

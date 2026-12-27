@@ -20,6 +20,7 @@ import { RequestPermissionCard } from "./segments/request-permission-card";
 import { ChannelRequest } from "./segments/channel-request";
 import { ConnectorPlaceLine } from "./segments/connector-place-line";
 import {
+  ConnectorPostDisclosure,
   ConnectorPostFiles,
   ConnectorPostMark,
 } from "./segments/connector-post-mark";
@@ -147,7 +148,7 @@ import { useCourierChatScope } from "@/components/courier/courier-chat-scope";
 import { CourierMessageDetailsButton } from "@/components/courier/courier-message-details";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { CourierThreadChip } from "@/components/courier/courier-thread-chips";
-import { useOutsideFoldBox } from "@/components/courier/outside-fold-box";
+import { useOutsideConversation } from "@/components/courier/outside-conversation-context";
 import type { ChatMessageForkAction } from "./chat-message";
 import type { InterviewDeliveryRetryAction } from "./segments/interview-delivery-retry-action";
 import { ActivityGroupSegment } from "./segments/activity-group-segment";
@@ -1085,9 +1086,9 @@ function CourierTextBubble({
   const scope = useCourierChatScope();
   const scrollToBlock = useScrollToChatBlock();
   const key = courierSegmentKey(messageId, segment.id);
-  // An open fold's box says one time, the message's own.
-  const boxed = useOutsideFoldBox() !== null;
-  const time = boxed ? null : (marks?.botBubbleTime.get(key) ?? null);
+  // The conversation already shows the time beside the bot.
+  const inConversation = useOutsideConversation();
+  const time = inConversation ? null : (marks?.botBubbleTime.get(key) ?? null);
   const quote = courierSegmentQuote(segment);
   const nextSteps = segment.nextSteps ?? [];
   const hasNextSteps = nextSteps.length > 0;
@@ -1178,6 +1179,7 @@ function CourierTextBubble({
                     imageContext={segment.assistantImageContext}
                   />
                   <ConnectorPostFiles
+                    blockId={segment.id}
                     files={segment.connectorPost?.files ?? NO_FILES}
                   />
                 </CourierStampedBubble>
@@ -1191,17 +1193,10 @@ function CourierTextBubble({
             />
           </CourierBubbleWithNextSteps>
         </div>
-        {segment.externalReply === undefined ? null : (
-          <div className="self-start">
-            <ExternalReplyStatus status={segment.externalReply.status} />
-          </div>
-        )}
-        {segment.connectorPost === undefined ? null : (
-          <ConnectorPostMark
-            blockId={segment.id}
-            post={segment.connectorPost}
-          />
-        )}
+        <CourierTextDelivery
+          segment={segment}
+          inConversation={inConversation}
+        />
         <CourierSendReactions blockId={segment.id} />
         {scope === null ? null : (
           <CourierThreadChip
@@ -1212,6 +1207,28 @@ function CourierTextBubble({
         )}
       </div>
     </div>
+  );
+}
+
+function CourierTextDelivery({
+  segment,
+  inConversation,
+}: {
+  readonly segment: CourierTextItemProps["segment"];
+  readonly inConversation: boolean;
+}): ReactNode {
+  return (
+    <>
+      {segment.externalReply === undefined ? null : (
+        <div className="self-start">
+          <ExternalReplyStatus status={segment.externalReply.status} />
+        </div>
+      )}
+      {segment.connectorPost === undefined ||
+      (inConversation && segment.connectorPost.status === "posted") ? null : (
+        <ConnectorPostMark blockId={segment.id} post={segment.connectorPost} />
+      )}
+    </>
   );
 }
 
@@ -1257,9 +1274,6 @@ function AssistantTurnEnding({
   boundaryReplySegments: ReadonlyArray<MessageSegment> | null;
   forkAction: ChatMessageForkAction | null;
 }) {
-  // A bot's conversation ends a turn with the group's time alone: no elapsed
-  // line and no reply actions under its bubbles.
-  const courierSkin = useCourierSkin();
   return (
     <>
       {/* Trailing indicator keeps the in-progress cue visible for the whole
@@ -1275,7 +1289,7 @@ function AssistantTurnEnding({
         />
       ) : null}
       {stoppedBeforeResponding ? <StoppedBeforeResponding /> : null}
-      {showElapsedFooter && !courierSkin ? (
+      {showElapsedFooter ? (
         <AssistantElapsedFooter
           messageId={messageId}
           createdAt={elapsedStartedAt}
@@ -1506,7 +1520,9 @@ function AssistantElapsedFooter({
   boundaryReplySegments: ReadonlyArray<MessageSegment> | null;
   forkAction: ChatMessageForkAction | null;
 }) {
-  if (completedAt === null) return null;
+  // In Focused the stop can be all that remains after hiding a turn's tools.
+  const courierSkin = useCourierSkin();
+  if (completedAt === null || (courierSkin && stopped === null)) return null;
   // One rule for both endings: a Stop gets no separate truncated-at-click
   // timer, it uses the same `completedAt - createdAt - pausedDurationMs` as a
   // natural finish. It still READS as truncated at the click, because the
@@ -1567,6 +1583,7 @@ function AssistantElapsedFooter({
       {elapsed}
     </TooltipWrapper>
   );
+  if (courierSkin) return elapsedWithTooltip;
   return (
     <div className="flex items-center gap-1">
       {elapsedWithTooltip}
@@ -2194,14 +2211,14 @@ function PromotedSubagentItem(props: {
   );
 }
 
-/** A message the bot posted into a service, as the Detailed view draws it: its text, then what became of it. */
 function PostedMessage(props: {
   readonly blockId: string;
   readonly post: ConnectorPostStamp;
   readonly findUnitId: string;
 }): ReactNode {
   const { post } = props;
-  return (
+  const inConversation = useOutsideConversation();
+  const body = (
     <div className="flex min-w-0 flex-col gap-1">
       <TextSegment
         findUnitId={props.findUnitId}
@@ -2210,9 +2227,22 @@ function PostedMessage(props: {
         nextStepActions={null}
         imageContext={undefined}
       />
-      <ConnectorPostFiles files={post.files} />
-      <ConnectorPostMark blockId={props.blockId} post={post} />
+      <ConnectorPostFiles blockId={props.blockId} files={post.files} />
+      {inConversation || post.status !== "posted" ? (
+        <ConnectorPostMark blockId={props.blockId} post={post} />
+      ) : null}
     </div>
+  );
+  return !inConversation ? (
+    <ConnectorPostDisclosure
+      blockId={props.blockId}
+      post={post}
+      findUnitId={props.findUnitId}
+    >
+      {body}
+    </ConnectorPostDisclosure>
+  ) : (
+    body
   );
 }
 

@@ -168,10 +168,10 @@ describe("conversationSource", () => {
     );
   });
 
-  it("goes to the whole feed with which read and feed it was on", () => {
+  it("keeps the read that went to the whole feed for a refusal", () => {
     expect(FEED).toEqual({
       kind: "feed",
-      read: { readId: 0, sidesKey: "sides", sides: SIDES, feed: PERSON },
+      read: { readId: 0, sidesKey: "sides", sides: SIDES },
       refused: new Set(),
     });
   });
@@ -187,12 +187,11 @@ describe("conversationSource", () => {
     expect(conversationSource(FEED, action)).toBe(FEED);
   });
 
-  it("opens the pages with nothing on screen for a start from the whole feed", () => {
-    const { read } = pairOf(after(FEED, startAgain(SIDES, TEAM)));
-
-    expect(read.readId).toBe(1);
-    expect(drawnMessages(read).events).toEqual([]);
-    expect(read.previous).toBeNull();
+  it.each([
+    { what: "the feed", action: startAgain(SIDES, TEAM) },
+    { what: "the chats", action: startAgain(OTHER_SIDES, PERSON) },
+  ])("keeps the whole feed when $what change", ({ action }) => {
+    expect(after(FEED, action)).toBe(FEED);
   });
 
   it("starts a read without the team's feed when it refuses on the whole feed", () => {
@@ -222,7 +221,7 @@ describe("conversationSource", () => {
 
     expect(left).toEqual({
       kind: "feed",
-      read: { readId: 1, sidesKey: "others", sides, feed: PERSON },
+      read: { readId: 1, sidesKey: "others", sides },
       refused: new Set(),
     });
   });

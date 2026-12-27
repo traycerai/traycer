@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { chatProposalRights } from "@/components/epic-canvas/renderers/chat-tile-session-state";
+import {
+  chatMoveActiveHere,
+  chatProposalRights,
+} from "@/components/epic-canvas/renderers/chat-tile-session-state";
 
 const OWN = { ownedByViewer: true, pendingMove: false, archivedAt: null };
 const TEAM = { ...OWN, ownedByViewer: false };
@@ -11,6 +14,7 @@ function rights(
     chat: OWN,
     hostLetsAct: true,
     confirmedOwner: true,
+    liveMoveActiveHere: false,
     canEditTask: true,
     readOnlyNotice: null,
     ...over,
@@ -25,6 +29,35 @@ describe("chatProposalRights", () => {
       canDismissConnect: true,
     });
   });
+
+  it.each([
+    ["source", false, false],
+    ["target", false, false],
+    ["remote", true, false],
+    ["other", false, true],
+  ] as const)(
+    "checks an unlisted owner's proposal controls on %s during a transfer",
+    (hostId, catchingUp, canEdit) => {
+      const move = {
+        phase: "moving",
+        sourceHostId: "source",
+        targetHostId: "target",
+      } as const;
+      const liveMoveActiveHere = chatMoveActiveHere(
+        hostId,
+        catchingUp ? null : move,
+        catchingUp,
+      );
+      const input = rights({ chat: null, liveMoveActiveHere });
+      expect(chatProposalRights(input).canEdit).toBe(canEdit);
+      expect(
+        chatProposalRights({
+          ...input,
+          liveMoveActiveHere: chatMoveActiveHere(hostId, null, false),
+        }).canEdit,
+      ).toBe(true);
+    },
+  );
 
   it("lets a teammate write in a team bot's chat, whose cards stay its owner's", () => {
     expect(chatProposalRights(rights({ chat: TEAM }))).toEqual({

@@ -2848,6 +2848,28 @@ describe("botConnectorSettingsViaHttp service names", () => {
     });
   });
 
+  it("treats a Linear 400 as unsupported only for the read and preserves a refused write", async () => {
+    const linear = { ...query, provider: "linear" as const };
+    const { transport } = transportAnswering(
+      json(400, { code: "SERVICE_NAME_INVALID" }),
+    );
+    expect(
+      await call(transport, { op: "service-name.get", query: linear }),
+    ).toEqual({
+      kind: "ok",
+      answer: { op: "service-name.get", name: null },
+    });
+    expect(
+      await call(transport, {
+        op: "service-name.update",
+        write: { ...linear, version: "v1", name: "Bad" },
+      }),
+    ).toMatchObject({
+      kind: "service_name_refused",
+      code: "SERVICE_NAME_INVALID",
+    });
+  });
+
   it("sends a GitHub rename to all account revisions in one write", async () => {
     const write = {
       ...BOT,

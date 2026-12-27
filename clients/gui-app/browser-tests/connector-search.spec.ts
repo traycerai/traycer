@@ -206,3 +206,49 @@ test("the Connectors page result remains while connector data is pending", async
   );
   await page.evaluate("window.__connectorList?.release()");
 });
+
+/** In one frame: the window can still be moving after it opens or is resized. */
+async function boxesTogether(page: Page, locators: readonly Locator[]) {
+  const nodes = await Promise.all(
+    locators.map((locator) => locator.elementHandle()),
+  );
+  return page.evaluate(
+    (elements) =>
+      elements.map((element) => {
+        const { x, y, height } = element.getBoundingClientRect();
+        return { x, y, height };
+      }),
+    nodes,
+  );
+}
+
+test("a long environment name leaves the typed search readable beside Add custom", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 800, height: 820 });
+  await page.goto(
+    fixture("connector-settings-dialog") +
+      "?scene=settled&environment=Team-design-27dec",
+  );
+  const field = connectorSearch(page);
+  await field.fill("connproof-685-remove");
+  const environment = page.getByText(/in Team-design-27dec/).first();
+  await expect(environment).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  const title = page.getByRole("heading", { name: "Connectors", exact: true });
+  const add = page.getByRole("button", { name: "Add custom", exact: true });
+  const [input, ...beside] = await boxesTogether(page, [field, title, add]);
+  for (const rect of beside) expect(Math.abs(rect.y - input.y)).toBeLessThan(8);
+  expect(
+    await field.evaluate((input) => input.scrollWidth - input.clientWidth),
+  ).toBeLessThanOrEqual(1);
+
+  // The environment still belongs under the title, even when a wide
+  // window could fit all four items on one line.
+  for (const width of [800, 1440]) {
+    await page.setViewportSize({ width, height: 820 });
+    const [heading, scope] = await boxesTogether(page, [title, environment]);
+    expect(scope.y).toBeGreaterThanOrEqual(heading.y + heading.height - 1);
+    expect(scope.x).toBeCloseTo(heading.x, 0);
+  }
+});
