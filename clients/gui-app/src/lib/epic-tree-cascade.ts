@@ -253,8 +253,7 @@ export function selectNestedAgentsKnown(
  *
  * It reads the FULL tree, never the panel's filtered view: the delete acts on
  * the records, so an agent an archive or interface filter is hiding is still
- * promoted and still counted. The sentence stays true - the row is kept and
- * moved to the top level, and the filter is what hides it.
+ * promoted and still counted.
  */
 export function describeTreeDeleteDisclosure(
   input: TreeDeleteDisclosureInput,
@@ -273,11 +272,12 @@ export function describeTreeDeleteDisclosure(
     const allIds = new Set(
       [...nodeIds].flatMap((id) => agentSubtreeDeleteIds(input.tree, id)),
     );
-    const nestedCount = [...allIds].filter((id) => !nodeIds.has(id)).length;
+    const nestedIds = [...allIds].filter((id) => !nodeIds.has(id));
+    const nestedCount = nestedIds.length;
     return {
       description:
         input.kind === "thread"
-          ? `This will delete 1 thread and ${nestedCount} ${nestedCount === 1 ? "worker" : "workers"}. ${DELETE_UNDONE}`
+          ? describeThreadDeletion(input.tree, nestedIds)
           : `This will delete ${nodeIds.size} ${nodeIds.size === 1 ? "agent" : "agents"} and ${nestedCount} nested ${nestedCount === 1 ? "agent" : "agents"}. ${DELETE_UNDONE}`,
       cascadeSummary: null,
       cascadeNestedUnder: nestedUnder,
@@ -295,6 +295,19 @@ export function describeTreeDeleteDisclosure(
 }
 
 const DELETE_UNDONE = "This action cannot be undone.";
+
+function describeThreadDeletion(
+  tree: TreeSlice,
+  workerIds: readonly string[],
+): string {
+  if (workerIds.length === 1) {
+    const name = tree.nodeById[workerIds[0]].title.trim();
+    if (name)
+      return `This will delete the thread and the worker "${name}". ${DELETE_UNDONE}`;
+    return `This will delete 1 thread and 1 worker. ${DELETE_UNDONE}`;
+  }
+  return `This will delete 1 thread and ${workerIds.length} workers. ${DELETE_UNDONE}`;
+}
 
 /**
  * The opening sentence: what the delete costs the rows the reader picked.
@@ -360,7 +373,7 @@ function describeNestedRows(
   // what it describes is a row being KEPT.
   if (!input.nestedAgentsKnown) {
     return {
-      sentence: `Any agents nested under ${nestedUnder} will be kept and moved to the top level.`,
+      sentence: `Any agents nested under ${nestedUnder} will be kept.`,
       cascadeSummary: null,
     };
   }
@@ -368,13 +381,13 @@ function describeNestedRows(
   if (promoted === 0) return NOTHING_NESTED;
   if (input.kind === "thread") {
     return {
-      sentence: `${promoted} ${promoted === 1 ? "worker" : "workers"} will be kept and moved to the top level.`,
+      sentence: `${promoted} ${promoted === 1 ? "worker" : "workers"} will be kept.`,
       cascadeSummary: null,
     };
   }
   const agents = promoted === 1 ? "agent" : "agents";
   return {
-    sentence: `${promoted} ${agents} nested under ${nestedUnder} will be kept and moved to the top level.`,
+    sentence: `${promoted} ${agents} nested under ${nestedUnder} will be kept.`,
     cascadeSummary: null,
   };
 }

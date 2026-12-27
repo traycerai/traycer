@@ -106,7 +106,7 @@ describe("describeTreeDeleteDisclosure", () => {
   }
 
   function promotionSentence(nested: string, under: string): string {
-    return `${UNDONE} ${nested} nested under ${under} will be kept and moved to the top level.`;
+    return `${UNDONE} ${nested} nested under ${under} will be kept.`;
   }
 
   describe("agents a delete promotes to the top level", () => {
@@ -376,7 +376,7 @@ describe("describeTreeDeleteDisclosure", () => {
     it("names the promotion without a count, even for a row the tree shows as a leaf", () => {
       const tree = treeFromRecords([makeRecord("a", "chat", null)]);
       expect(pendingAgentDelete(tree, ["a"])).toEqual({
-        description: `${UNDONE} Any agents nested under it will be kept and moved to the top level.`,
+        description: `${UNDONE} Any agents nested under it will be kept.`,
         cascadeSummary: null,
         cascadeNestedUnder: "it",
       });
@@ -388,7 +388,7 @@ describe("describeTreeDeleteDisclosure", () => {
         makeRecord("t", "chat", null),
       ]);
       expect(pendingAgentDelete(tree, ["a", "t"]).description).toBe(
-        `${UNDONE} Any agents nested under them will be kept and moved to the top level.`,
+        `${UNDONE} Any agents nested under them will be kept.`,
       );
     });
 
