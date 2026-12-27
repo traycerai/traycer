@@ -224,6 +224,8 @@ const BOT: ConnectorBotKey = {
   botOwnerKey: "owner-1",
   botChatId: "bot-chat-1",
 };
+const THREAD: ConnectorBotKey = { ...BOT, botChatId: "thread-chat" };
+const THREAD_BOT = { key: BOT, hostId: "bot-host" };
 const HOST_ID = "host-1";
 const BLOCK_ID = "proposal-block-1";
 const SIGN_IN: BotConnectorSignIn = {
@@ -478,6 +480,7 @@ function mountForBlock(
       <ChatViewerContext value={options.viewer ?? false}>
         <TriggerProposalProvider
           bot={bot}
+          threadBot={bot === THREAD ? THREAD_BOT : null}
           hostId={HOST_ID}
           canEdit={options.canEdit}
           canWrite={options.canEdit}
@@ -860,101 +863,119 @@ describe("TriggerProposalLive", () => {
     view.unmount();
   });
 
-  it("keeps an edited Sentry trigger in its chat card with its saved row and Manage", async () => {
-    state.installKeys = ["sentry-install-1"];
-    const edited = {
-      ...bindingFor("sentry-install-1", false, "chat", BLOCK_ID),
-      scopeKey: "project:456",
-      scopeName: "Billing",
-      triggers: [
-        { kind: "issue.regressed", parameters: { levels: ["error"] } },
-      ],
-    };
-    state.binding = edited;
-    state.decision = {
-      state: "removed",
-      edited: { bindingId: edited.id, createdAt: edited.createdAt },
-    };
-    const view = mount(PROPOSAL, { canEdit: true });
+  it.each([
+    { place: "bot chat", chat: BOT },
+    { place: "thread", chat: THREAD },
+  ])(
+    "keeps an edited Sentry trigger in its $place with its saved rule, Manage and Find",
+    async ({ chat }) => {
+      state.installKeys = ["sentry-install-1"];
+      const edited = {
+        ...bindingFor("sentry-install-1", false, "chat", BLOCK_ID),
+        scopeKey: "project:456",
+        scopeName: "Billing",
+        triggers: [
+          { kind: "issue.regressed", parameters: { levels: ["error"] } },
+        ],
+      };
+      state.binding = edited;
+      state.decision = {
+        state: "removed",
+        edited: { bindingId: edited.id, createdAt: edited.createdAt },
+      };
+      const view = mountForBlock(PROPOSAL, { canEdit: true }, BLOCK_ID, chat);
 
-    await screen.findByRole("button", { name: "Manage" });
-    const viewer = state.viewer;
-    if (viewer === null) throw new Error("Expected the connector viewer");
-    const changed = vi.fn();
-    const find = renderHook(() => useProposalFindText(changed), {
-      wrapper: ({ children }: { readonly children: ReactNode }) => (
-        <QueryClientProvider client={view.queryClient}>
-          <TriggerProposalProvider
-            bot={BOT}
-            hostId={HOST_ID}
-            canEdit
-            canWrite
-            canDismissConnect
-          >
-            {children}
-          </TriggerProposalProvider>
-        </QueryClientProvider>
-      ),
-    });
-    const readFind = find.result.current;
-    const findSegment = { id: BLOCK_ID, triggerProposal: PROPOSAL };
+      const manage = await pressable("Manage");
+      expect(
+        state.requests.find((request) => request.op === "bindings.list"),
+      ).toMatchObject({
+        bot: { ...BOT, proposalRef: BLOCK_ID },
+      });
+      fireEvent.click(manage);
+      expect(useBotSettingsDialogStore.getState().target).toMatchObject({
+        taskId: BOT.taskId,
+        botChatId: BOT.botChatId,
+        initialTab: "triggers",
+      });
+      const viewer = state.viewer;
+      if (viewer === null) throw new Error("Expected the connector viewer");
+      const changed = vi.fn();
+      const find = renderHook(() => useProposalFindText(changed), {
+        wrapper: ({ children }: { readonly children: ReactNode }) => (
+          <QueryClientProvider client={view.queryClient}>
+            <TriggerProposalProvider
+              bot={chat}
+              threadBot={chat === THREAD ? THREAD_BOT : null}
+              hostId={HOST_ID}
+              canEdit
+              canWrite
+              canDismissConnect
+            >
+              {children}
+            </TriggerProposalProvider>
+          </QueryClientProvider>
+        ),
+      });
+      const readFind = find.result.current;
+      const findSegment = { id: BLOCK_ID, triggerProposal: PROPOSAL };
 
-    screen.getByText("Trigger added");
-    expect(screen.getByText(/Billing/)).toBeTruthy();
-    expect(screen.getByText(/Issue regressed/)).toBeTruthy();
-    expect(screen.getByText(/Error/)).toBeTruthy();
+      screen.getByText("Trigger added");
+      expect(screen.getByText(/Billing/)).toBeTruthy();
+      expect(screen.getByText(/Issue regressed/)).toBeTruthy();
+      expect(screen.getByText(/Error/)).toBeTruthy();
 
-    expect(readFind(findSegment, false)).toBe(
-      "Sentry\nBilling\nIssue regressed\nError",
-    );
+      expect(readFind(findSegment, false)).toBe(
+        "Sentry\nBilling\nIssue regressed\nError",
+      );
 
-    state.binding = {
-      ...edited,
-      scopeKey: "project:999",
-      scopeName: null,
-      triggers: [
-        { kind: "issue.created", parameters: { levels: ["fatal"] } },
-        { kind: "issue.regressed", parameters: { levels: ["error"] } },
-      ],
-      updatedAt: "2026-12-19T10:00:00.000Z",
-    };
-    await view.queryClient.invalidateQueries({
-      queryKey: botConnectorQueryKeys.bindings(viewer, BOT),
-    });
+      state.binding = {
+        ...edited,
+        scopeKey: "project:999",
+        scopeName: null,
+        triggers: [
+          { kind: "issue.created", parameters: { levels: ["fatal"] } },
+          { kind: "issue.regressed", parameters: { levels: ["error"] } },
+        ],
+        updatedAt: "2026-12-19T10:00:00.000Z",
+      };
+      await view.queryClient.invalidateQueries({
+        queryKey: botConnectorQueryKeys.bindings(viewer, BOT),
+      });
 
-    await screen.findByText("1 project");
-    expect(screen.queryByText(/Billing/)).toBeNull();
-    expect(changed).toHaveBeenCalled();
-    expect(screen.getByText(/Issue created/)).toBeTruthy();
-    expect(screen.getByText(/Issue regressed/)).toBeTruthy();
-    expect(screen.getByText(/Fatal/)).toBeTruthy();
-    expect(screen.getByText(/Error/)).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Manage" })).toBeTruthy();
-    expect(readFind(findSegment, false)).toBe(
-      "Sentry\n1 project\nIssue created\nFatal\nIssue regressed\nError",
-    );
+      await screen.findByText("1 project");
+      expect(screen.queryByText(/Billing/)).toBeNull();
+      expect(changed).toHaveBeenCalled();
+      expect(screen.getByText(/Issue created/)).toBeTruthy();
+      expect(screen.getByText(/Issue regressed/)).toBeTruthy();
+      expect(screen.getByText(/Fatal/)).toBeTruthy();
+      expect(screen.getByText(/Error/)).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Manage" })).toBeTruthy();
+      expect(readFind(findSegment, false)).toBe(
+        "Sentry\n1 project\nIssue created\nFatal\nIssue regressed\nError",
+      );
 
-    state.decision = {
-      state: "bound",
-      bindingId: edited.id,
-      createdAt: edited.createdAt,
-    };
-    state.binding = {
-      ...state.binding,
-      scopeKey: PROPOSAL.scopeKey,
-      scopeName: null,
-      triggers: [{ kind: PROPOSAL.eventKind, parameters: PROPOSAL.filters }],
-      updatedAt: "2026-12-20T10:00:00.000Z",
-    };
-    await view.queryClient.invalidateQueries({
-      queryKey: botConnectorQueryKeys.bindings(viewer, BOT),
-    });
-    await screen.findByText("checkout-web");
-    expect(screen.queryByText("Error")).toBeNull();
-    expect(readFind(findSegment, false)).toBe("Sentry\ncheckout-web\nFatal");
-    view.unmount();
-    find.unmount();
-  });
+      state.decision = {
+        state: "bound",
+        bindingId: edited.id,
+        createdAt: edited.createdAt,
+      };
+      state.binding = {
+        ...state.binding,
+        scopeKey: PROPOSAL.scopeKey,
+        scopeName: null,
+        triggers: [{ kind: PROPOSAL.eventKind, parameters: PROPOSAL.filters }],
+        updatedAt: "2026-12-20T10:00:00.000Z",
+      };
+      await view.queryClient.invalidateQueries({
+        queryKey: botConnectorQueryKeys.bindings(viewer, BOT),
+      });
+      await screen.findByText("checkout-web");
+      expect(screen.queryByText("Error")).toBeNull();
+      expect(readFind(findSegment, false)).toBe("Sentry\ncheckout-web\nFatal");
+      view.unmount();
+      find.unmount();
+    },
+  );
 
   it("shows a Sentry trigger paused after its edit with Manage", async () => {
     state.installKeys = ["sentry-install-1"];

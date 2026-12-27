@@ -211,15 +211,22 @@ interface SessionProps extends CardProps {
 
 function ViewerCard(props: SessionProps) {
   const viewer = useBotConnectorViewer();
-  const key = botConnectorQueryKeys.proposal(
-    viewer,
-    props.session.bot,
-    props.blockId,
+  // The trigger belongs to the bot. Dismissal still goes to the chat
+  // that contains the proposal, on that chat's computer.
+  const bot = props.session.threadBot?.key ?? props.session.bot;
+  const key = botConnectorQueryKeys.proposal(viewer, bot, props.blockId);
+  return (
+    <EditableCard
+      key={hashAppQueryKey(key)}
+      {...props}
+      bot={bot}
+      viewer={viewer}
+    />
   );
-  return <EditableCard key={hashAppQueryKey(key)} {...props} viewer={viewer} />;
 }
 
 interface EditableProps extends SessionProps {
+  readonly bot: ConnectorBotKey;
   readonly viewer: BotConnectorViewer;
 }
 
@@ -246,12 +253,7 @@ function useProposalRead(
   confirmed: ProposalConfirmation | null,
   duplicateId: string | null,
 ) {
-  const {
-    session: { bot },
-    proposal,
-    viewer,
-    blockId,
-  } = props;
+  const { bot, proposal, viewer, blockId } = props;
   const provider = connectorCatalogueProvider(proposal.catalogueId);
   const list = useQuery(
     queryOptions({
@@ -359,8 +361,8 @@ function useProposalWrites(
   client: HostClient<HostRpcRegistry> | null,
   confirmed: ProposalConfirmation | null,
 ) {
-  const { session, proposal, blockId, viewer } = props;
-  const { bot, hostId } = session;
+  const { session, bot, proposal, blockId, viewer } = props;
+  const { hostId } = session;
   const queries = useQueryClient();
   const reference = { ...bot, proposalRef: blockId };
   const mutationKey = botConnectorMutationKeys.proposal(viewer, bot, blockId);
@@ -660,7 +662,7 @@ function allowLabel(proposal: TriggerProposalStamp): "Allow" | "Resume" {
  * account chosen, a trigger to turn on again, or a service without such a form.
  */
 function editsProposed(
-  { session: { bot }, proposal, blockId }: EditableProps,
+  { bot, proposal, blockId }: EditableProps,
   chosen: ProposedAccount | undefined,
   replaces: ConnectorBindingDetails | undefined,
 ): ((opener: HTMLElement) => void) | null {
@@ -720,8 +722,7 @@ function AddedCard({
 }
 
 function EditableCard(props: EditableProps) {
-  const { session, proposal, blockId, viewer } = props;
-  const { bot } = session;
+  const { session, bot, proposal, blockId, viewer } = props;
   const { placement, connect, confirmed, client } = useConnection(props);
   const {
     allow,
@@ -807,7 +808,7 @@ function EditableCard(props: EditableProps) {
       void dismiss
         .mutateAsync({
           epicId: bot.taskId,
-          chatId: bot.botChatId,
+          chatId: session.bot.botChatId,
           blockId,
           action: "dismiss",
         })
@@ -826,7 +827,9 @@ function EditableCard(props: EditableProps) {
   return (
     <ProposalCard
       bot={bot}
-      installKey={askedInstallKey(proposal, chosen)}
+      // The decision may already be a live trigger, with no proposal counts
+      // or priorities to read.
+      installKey={loading ? null : askedInstallKey(proposal, chosen)}
       replaced={replacedOnCard(view, proposal, replaces)}
       blockId={props.blockId}
       renderRequest={props.renderRequest}

@@ -190,9 +190,8 @@ export function chatProjectionsEq(
 }
 
 /**
- * The mascot, the description and the parent's kind change on a live row, so
- * they are in the gate; the thread facts are fixed at creation but arrive with
- * the first row that states them, which may follow one that did not.
+ * All of these change on a live row, so they are in the gate: the chat's kind,
+ * its thread bot and its anchor change together when it is given another place.
  */
 function chatBotFactsEq(a: ChatProjection, b: ChatProjection): boolean {
   return (

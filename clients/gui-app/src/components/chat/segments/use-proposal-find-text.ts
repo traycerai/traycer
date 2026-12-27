@@ -40,7 +40,7 @@ export function useProposalFindText(
   const canEdit = useCanEditProposals();
   const viewer = useBotConnectorViewer();
   const queries = use(QueryClientContext);
-  const bot = session?.bot;
+  const bot = session?.threadBot?.key ?? session?.bot;
   // A save changes the words in a mounted card without changing the transcript.
   useEffect(() => {
     if (!bot || !canEdit || !viewer.ready || !queries) return;

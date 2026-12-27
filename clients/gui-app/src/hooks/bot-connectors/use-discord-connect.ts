@@ -23,6 +23,7 @@ import type {
 } from "@/hooks/bot-connectors/use-discord-page";
 
 export interface DiscordAddRequest {
+  readonly priorServers?: ReadonlyMap<string, boolean>;
   readonly bot: ConnectorBotKey;
   /** The bot's name in Traycer, which Discord's page shows. */
   readonly botName: string;
@@ -204,6 +205,7 @@ export function useDiscordConnect(
       trip: {
         bot,
         waitingId: rowId,
+        priorServers: request.priorServers,
         botName: name ?? botName,
         serverId: server?.serverId ?? null,
       },
