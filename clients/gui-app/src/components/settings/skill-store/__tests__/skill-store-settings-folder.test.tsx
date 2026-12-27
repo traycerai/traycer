@@ -3,6 +3,7 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { toast } from "sonner";
 import { afterEach, describe, expect, it } from "vitest";
+import { openSkillsNeedsApproval } from "@/components/settings/skill-store/open-skills-page";
 import { folderRepository, writableRepository } from "./skill-repository-world";
 import {
   FOLDER,
@@ -17,6 +18,7 @@ import {
   shellWith,
 } from "./skill-settings-test-support";
 import {
+  ENVIRONMENT_ID,
   findNotice,
   noticeIsShown,
   unmountSkillsPage,
@@ -306,6 +308,35 @@ describe("SO3: the folder new skills go to", () => {
       await closed();
     },
   );
+
+  it("tells of a refused folder in a notice where its window has gone by then", async () => {
+    const shell = shellRaisingIn(null);
+    await openSources(shell, "admin");
+    const user = userEvent.setup();
+    const dialog = await openFolder(user);
+    await typeFolder(user, dialog, ".github");
+    const release = shell.hold("settings");
+    shell.failing.set("settings", {
+      kind: "answered",
+      status: 400,
+      text: JSON.stringify({ code: "skill_new_skills_folder_refused" }),
+    });
+    await user.click(apply(dialog));
+
+    // The bell's press takes the page elsewhere while the save is on its way.
+    act(() =>
+      openSkillsNeedsApproval({
+        environmentId: ENVIRONMENT_ID,
+        name: "Acme",
+        personal: false,
+      }),
+    );
+    await closed();
+    release();
+
+    const notice = await findNotice("Couldn't change how new skills start.");
+    expect(within(notice).getByText(".github can't hold skills.")).toBeTruthy();
+  });
 
   it("closes and says nothing where the folder arrived and only its answer was lost", async () => {
     const shell = shellRaisingIn(null);
