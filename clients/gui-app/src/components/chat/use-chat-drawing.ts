@@ -22,7 +22,7 @@ import {
   courierHidesUnloadedRow,
   courierRowsAdjacent,
   joinCourierLinesAcrossRows,
-  projectCourierTranscript,
+  projectActivityTranscript,
   withoutRowsLeftOut,
 } from "@/components/courier/courier-transcript-projection";
 import { outsideTurnEvents } from "@/components/courier/outside-events";
@@ -64,7 +64,7 @@ function courierRenderedMessages(input: {
 }): readonly ChatMessageModel[] {
   const { messages, judgingApprovalIds, exchangePeers, cut } = input;
   const project = (rows: readonly ChatMessageModel[]) =>
-    projectCourierTranscript({
+    projectActivityTranscript({
       messages: rows,
       judgingApprovalIds,
       exchangePeers,

@@ -18,7 +18,7 @@ import {
 } from "@/components/courier/courier-thread-marks";
 import { outsideTurnEvents } from "@/components/courier/outside-events";
 import type { OutsideTurnEvents } from "@/components/courier/outside-events";
-import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
+import { projectActivityTranscript } from "@/components/courier/courier-transcript-projection";
 import {
   useRenderedMessages,
   type RenderedMessagesDisplayContext,
@@ -180,12 +180,15 @@ export function agentRow(id: string, at: number): UserRow {
       inReplyTo: null,
     },
     message: {
-      kind: "user",
+      kind: "agent",
       content: {
         type: "doc",
         content: [{ type: "paragraph", content: [{ type: "text", text: id }] }],
       },
-      browserAnnotations: [],
+      fromAgentId: "parent-agent",
+      senderTitle: "Parent agent",
+      senderHarnessId: "claude",
+      reply: { expectsReply: false },
     },
     timestamp: at,
     sessionAnchor: null,
@@ -427,7 +430,7 @@ export function drawAs(
     transcriptRowsForView(
       transcriptListRows({
         window: null,
-        rendered: projectCourierTranscript({
+        rendered: projectActivityTranscript({
           exchangePeers: NO_EXCHANGE_PEERS,
           messages: rendered,
           judgingApprovalIds: new Set(),
@@ -463,6 +466,29 @@ export function drawWithTurnEvents(
       opened: new Set(opened),
     }),
   };
+}
+
+export function drawWorker(
+  messages: ReadonlyArray<Message>,
+  opened: ReadonlyArray<string>,
+): Drawn {
+  const rendered = renderRows(messages, IDLE);
+  const listed = transcriptRowsForView(
+    transcriptListRows({
+      window: null,
+      rendered,
+      projected: rendered,
+      splitLongTurns: true,
+      oldHistory: null,
+    }),
+    null,
+  );
+  return drawWithTurnEvents(
+    rendered,
+    listed,
+    outsideTurnEvents(rendered),
+    opened,
+  );
 }
 
 export function asListed(

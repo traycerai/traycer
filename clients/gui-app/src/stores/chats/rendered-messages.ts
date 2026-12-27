@@ -4792,6 +4792,9 @@ function renderUserMessage(
           // clock. `sentAt` is an admission-ordered instant (a steer), and
           // Courier's day dividers, floor and seen-watermark read it as one.
           externalMessage: message.message,
+          ...(message.providerHistory === "excluded"
+            ? { excludedOutside: true }
+            : {}),
         }
       : {}),
   };

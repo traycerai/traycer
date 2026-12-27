@@ -954,7 +954,6 @@ export interface ChatMessage {
    * Absent on every other row.
    */
   slackMessage?: SlackUserMessage;
-  /** Attributed vendor sender, present only on an external message. */
   outsideInputs?: {
     readonly origins: ReadonlyMap<string, string> | undefined;
     readonly byRow: ReadonlyMap<
@@ -962,6 +961,8 @@ export interface ChatMessage {
       { outsideOnly: boolean; target?: string }
     >;
   };
+  excludedOutside?: true;
+  /** Attributed vendor sender, present only on an external message. */
   externalMessage?: Pick<
     ExternalUserMessage,
     | "sender"

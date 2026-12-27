@@ -192,9 +192,18 @@ export type CourierTranscriptProjection = (
   input: CourierTranscriptInput,
 ) => ReadonlyArray<ChatMessage>;
 
-export const projectCourierTranscript: CourierTranscriptProjection = (
-  input,
-) => {
+export const projectCourierTranscript: CourierTranscriptProjection = (input) =>
+  projectRows(input, false);
+
+// The focused index leaves pending controls to the dock. The activity walk
+// still needs their positions, even between two posts in one assistant row.
+export const projectActivityTranscript: CourierTranscriptProjection = (input) =>
+  projectRows(input, true);
+
+function projectRows(
+  input: CourierTranscriptInput,
+  retainBoundaries: boolean,
+): ReadonlyArray<ChatMessage> {
   const { exchangePeers } = input;
   const judging = input.judgingApprovalIds;
   const unpostedTexts = unpostedOutsideTexts(input.messages);
@@ -203,11 +212,18 @@ export const projectCourierTranscript: CourierTranscriptProjection = (
   let inGreetingTurn = false;
   for (const row of input.messages) {
     if (row.role === "user") inGreetingTurn = isBotGreetingRow(row);
-    const decisionKey = rowDecisionKey(row, judging, unpostedTexts);
+    const decisionKey =
+      (retainBoundaries ? "activity:" : "") +
+      rowDecisionKey(row, judging, unpostedTexts);
     let entry = projectedRows.get(row);
     if (entry === undefined || entry.decisionKey !== decisionKey) {
       entry = {
-        row: projectRow(row, { judging, exchangePeers, unpostedTexts }),
+        row: projectRow(row, {
+          judging,
+          exchangePeers,
+          unpostedTexts,
+          retainBoundaries,
+        }),
         decisionKey,
       };
       projectedRows.set(row, entry);
@@ -217,7 +233,7 @@ export const projectCourierTranscript: CourierTranscriptProjection = (
     if (shown !== null) projected.push(shown);
   }
   return projected;
-};
+}
 
 /**
  * `rows` (projected) with lines one right after another, with nothing drawn
@@ -842,6 +858,7 @@ export function withoutRowsLeftOut(
 
 /** What a row's projection reads beyond the row itself. */
 interface RowDecision {
+  readonly retainBoundaries: boolean;
   readonly judging: ReadonlySet<string>;
   readonly exchangePeers: CourierExchangePeers;
   readonly unpostedTexts: ReadonlySet<string>;
@@ -1133,7 +1150,8 @@ function projectCard(
   segment: InterviewSegment | ApprovalSegment,
   decision: RowDecision,
 ): ReadonlyArray<MessageSegment> {
-  if (waitsOnPerson(segment, decision.judging)) return [segment];
+  if (decision.retainBoundaries && waitsOnPerson(segment, decision.judging))
+    return [segment];
   const settled =
     segment.kind === "interview"
       ? isSettledQuestion(segment)
@@ -1296,8 +1314,7 @@ function projectPersonSend(
   segment: ToolSegment,
   message: PersonMessage,
 ): ReadonlyArray<MessageSegment> {
-  if (!isReplySend(message, false))
-    return segment.status === "errored" ? [segment] : [];
+  if (!isReplySend(message, false)) return [];
   const sent = answering(
     quoting(
       timed(
