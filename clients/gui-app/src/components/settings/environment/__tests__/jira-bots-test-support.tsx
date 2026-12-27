@@ -89,7 +89,10 @@ class JiraClient implements BotConnectorSettingsClient {
   jiraUsage: Pick<ConnectorUsageResponse, "jiraDisconnectTriggers"> | null =
     null;
 
-  constructor(readonly world: JiraAppWorld) {}
+  constructor(
+    readonly world: JiraAppWorld,
+    readonly usageAfter: Promise<void> | undefined,
+  ) {}
 
   subscribe(): () => void {
     return () => undefined;
@@ -107,6 +110,14 @@ class JiraClient implements BotConnectorSettingsClient {
     _origin: BotConnectorSignIn,
   ): Promise<BotConnectorSettingsResult> {
     this.requests.push(request);
+    if (request.op === "usage.list" && this.usageAfter !== undefined)
+      return this.usageAfter.then(() => ({
+        kind: "ok",
+        answer: {
+          op: "usage.list",
+          usage: { environmentId: request.environmentId, installs: [] },
+        },
+      }));
     if (this.botsFail && request.op === "jira-apps.list")
       return Promise.resolve({ kind: "unavailable" });
     if (this.jiraUsage !== null && request.op === "usage.list")
@@ -235,6 +246,7 @@ export async function mountAtlassian(options: {
   readonly role: "editor" | "viewer";
   /** Makes the Jira app list answer unavailable before its first read. */
   readonly botsFail?: boolean;
+  readonly usageAfter?: Promise<void> | undefined;
   /** The shared Jira connection's bots, before the first usage read. */
   readonly sharedBots?: readonly ConnectorUsageBot[];
 }): Promise<{
@@ -276,7 +288,7 @@ export async function mountAtlassian(options: {
   harness.queryClient.setQueryDefaults(["bot-connector-settings"], {
     retryDelay: 0,
   });
-  const client = new JiraClient(options.world);
+  const client = new JiraClient(options.world, options.usageAfter);
   client.botsFail = options.botsFail ?? false;
   client.onShared = options.sharedBots ?? null;
   const source: ConfigurationSource = poolSource(options.role);
@@ -289,7 +301,7 @@ export async function mountAtlassian(options: {
     { wrapper: withRouter(harness) },
   );
   await waitFor(() => expect(() => connectorNamed(ROW)).not.toThrow());
-  await settled(harness);
+  if (options.usageAfter === undefined) await settled(harness);
   return { harness, client, prepares: wire.prepares };
 }
 

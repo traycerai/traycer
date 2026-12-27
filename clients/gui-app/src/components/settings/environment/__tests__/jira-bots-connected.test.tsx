@@ -36,46 +36,63 @@ function worldWithBots(sites: readonly [string, string]): JiraAppWorld {
 }
 
 describe("Atlassian with bots in Jira", () => {
-  it("keeps the Jira count while its open list retries and recovers in place", async () => {
-    const world = new JiraAppWorld();
-    world.move("Reviewer", "connected");
-    const page = await mountAtlassian({
-      row: {
-        jiraBots: { count: 1, siteUrls: [SITE] },
-        tools: "none",
-        shared: "none",
-      },
-      world,
-      role: "editor",
-      botsFail: true,
-    });
-    const jiraAppReads = () =>
-      page.client.requests.filter(({ op }) => op === "jira-apps.list").length;
+  it.each(["before", "after"])(
+    "keeps the Jira count when the open list recovers %s shared usage settles",
+    async (order) => {
+      const usage =
+        order === "before" ? Promise.withResolvers<void>() : undefined;
+      const world = new JiraAppWorld();
+      world.move("Reviewer", "connected");
+      const page = await mountAtlassian({
+        row: {
+          jiraBots: { count: 1, siteUrls: [SITE] },
+          tools: "none",
+          shared: "none",
+        },
+        world,
+        role: "editor",
+        botsFail: true,
+        usageAfter: usage?.promise,
+      });
+      const jiraAppReads = () =>
+        page.client.requests.filter(({ op }) => op === "jira-apps.list").length;
 
-    await waitFor(() => expect(jiraAppReads()).toBe(3));
-    const row = connectorNamed(ROW);
-    const count = within(row).getByRole("button", { name: "1 bot" });
-    expect(count).toBeTruthy();
+      await waitFor(() => expect(jiraAppReads()).toBe(3));
+      const row = connectorNamed(ROW);
+      const count = within(row).getByRole("button", { name: "1 bot" });
+      expect(count).toBeTruthy();
 
-    await setupConnectorUser().click(count);
+      await setupConnectorUser().click(count);
 
-    await waitFor(() => expect(jiraAppReads()).toBe(6));
-    expect(within(row).getByText("Couldn't load your bots.")).toBeTruthy();
-    expect(within(row).getByRole("button", { name: "Retry" })).toBeTruthy();
-    expect(within(row).getByRole("button", { name: "1 bot" })).toBe(count);
-    expect(count.getAttribute("aria-expanded")).toBe("true");
+      await waitFor(() => expect(jiraAppReads()).toBe(6));
+      expect(within(row).getByText("Couldn't load your bots.")).toBeTruthy();
+      expect(within(row).getByRole("button", { name: "Retry" })).toBeTruthy();
+      expect(within(row).getByRole("button", { name: "1 bot" })).toBe(count);
+      expect(count.getAttribute("aria-expanded")).toBe("true");
 
-    page.client.botsFail = false;
-    await setupConnectorUser().click(
-      within(row).getByRole("button", { name: "Retry" }),
-    );
+      page.client.botsFail = false;
+      await setupConnectorUser().click(
+        within(row).getByRole("button", { name: "Retry" }),
+      );
 
-    expect(
-      await within(row).findByRole("button", { name: "Edit Reviewer" }),
-    ).toBeTruthy();
-    expect(within(row).getByRole("button", { name: "1 bot" })).toBe(count);
-    expect(count.getAttribute("aria-expanded")).toBe("true");
-  });
+      expect(
+        await within(row).findByRole("button", { name: "Edit Reviewer" }),
+      ).toBeTruthy();
+      expect(within(row).getByRole("button", { name: "1 bot" })).toBe(count);
+      expect(count.getAttribute("aria-expanded")).toBe("true");
+      if (usage !== undefined) {
+        expect(page.client.requests.some(({ op }) => op === "usage.list")).toBe(
+          true,
+        );
+        usage.resolve();
+        await settled(page.harness);
+        expect(within(row).getByRole("button", { name: "1 bot" })).toBe(count);
+        expect(
+          within(row).getByRole("button", { name: "Edit Reviewer" }),
+        ).toBeTruthy();
+      }
+    },
+  );
 
   it("doesn't show a partial count when Jira apps fail beside shared-connection bots", async () => {
     const page = await mountAtlassian({

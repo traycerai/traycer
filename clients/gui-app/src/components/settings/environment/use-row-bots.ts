@@ -22,14 +22,14 @@ export function useRowBots(
   const environmentId = count > 0 ? currentEnvironmentId : null;
   const { data, isError, isFetched } = useJiraAppBotsQuery(environmentId);
   if (environmentId === null) return shared;
-  // Without a shared install the service summary already counts every
-  // connected bot. Keep that count while the failed list is asked for again.
+  // Without a shared install only Jira apps count. Keep the summary after a
+  // failed read and show recovered names even if shared usage is still loading.
   if (
-    data === undefined &&
-    isFetched &&
     service?.events?.status === "disconnected" &&
     service.events.installs.length === 0
   ) {
+    if (data !== undefined) return withJiraBots(null, environmentId, data);
+    if (!isFetched) return null;
     return {
       environmentId,
       installKey: null,

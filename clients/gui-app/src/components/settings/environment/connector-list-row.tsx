@@ -240,7 +240,7 @@ export function ConnectorLine(props: {
 }
 
 /** Wrap at spaces, keeping a site such as "my-team" together even at its hyphen.
- * Ellipsis applies only to a line with a word wider than the whole line. */
+ * On touch screens wrap even long words so the full label needs no hover. */
 export function ConnectorText({
   children: text,
   className,
@@ -262,7 +262,7 @@ export function ConnectorText({
       <Text
         {...attributes}
         className={cn(
-          "inline-block max-w-full cursor-default overflow-hidden text-left align-bottom text-ellipsis wrap-normal focus-visible:ring-1 focus-visible:ring-ring",
+          "inline-block max-w-full cursor-default overflow-hidden text-left align-bottom text-ellipsis wrap-normal pointer-coarse:wrap-anywhere focus-visible:ring-1 focus-visible:ring-ring",
           className,
         )}
         ref={ref}
@@ -271,7 +271,10 @@ export function ConnectorText({
           ? text
           : Array.from(text.matchAll(/\S+|\s+/gu), (part) =>
               /[-/]/u.test(part[0]) ? (
-                <span key={part.index} className="whitespace-nowrap">
+                <span
+                  key={part.index}
+                  className="whitespace-nowrap pointer-coarse:whitespace-normal"
+                >
                   {part[0]}
                 </span>
               ) : (

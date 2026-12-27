@@ -2551,3 +2551,46 @@ for (const colorScheme of ["light", "dark"] as const) {
     await expect(account).not.toHaveJSProperty("tabIndex", 0);
   });
 }
+
+test.describe("connector labels on touch screens", () => {
+  test.use({ hasTouch: true });
+
+  for (const colorScheme of ["light", "dark"] as const) {
+    test(`shows the whole connector name and account without a tooltip, ${colorScheme}`, async ({
+      page,
+    }) => {
+      await page.emulateMedia({ colorScheme });
+      await page.setViewportSize({ width: 390, height: 850 });
+      await open(
+        page,
+        "narrowRows&jira=connected&jira-second=none&failJiraList",
+      );
+      await page.addStyleTag({ content: "#root { width: 50% }" });
+      await page.evaluate(() => document.fonts.ready);
+      const name = connector(page, "atlassian").locator(
+        "[data-connector-name]",
+      );
+      const account = connector(page, "slack").locator(
+        "[data-connector-status]",
+      );
+      await expect(name).toHaveText("Atlassian (Jira, Confluence)");
+      await expect(account).toHaveText(
+        "Connected · one-atlas-z8n1l-production",
+      );
+      for (const width of [390, 640, 1280]) {
+        await page.setViewportSize({ width, height: 850 });
+        for (const label of [name, account]) {
+          await expect(label).toBeVisible();
+          await expect(label).not.toHaveJSProperty("tabIndex", 0);
+          expect(
+            await label.evaluate(
+              (el) =>
+                el.scrollWidth > el.clientWidth ||
+                el.scrollHeight > el.clientHeight,
+            ),
+          ).toBe(false);
+        }
+      }
+    });
+  }
+});
