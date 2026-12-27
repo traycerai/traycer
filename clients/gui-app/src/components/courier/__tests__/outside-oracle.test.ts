@@ -730,3 +730,97 @@ it("indexes ten Discord arrivals steered into one turn without loading their tex
   expect(focused.lines).toHaveLength(1);
   expect(worker.lines).toHaveLength(1);
 });
+
+it.each(["connector", "trigger"])(
+  "keeps the same boundary when a %s proposal is dismissed and reopened",
+  (kind) => {
+    const store = new RowFoldStore("proposal");
+    const events = [
+      event("turn.started", "request", "ask", 11),
+      event("turn.completed", "request", null, 13),
+    ];
+    const run = { events, activeTurn: null };
+    const hook = renderHook(
+      (input: RenderedMessagesInput) => useRenderedMessages(input, DISPLAY),
+      { initialProps: renderedInput([], run) },
+    );
+    const before = outsideRow(priya("ask", 10));
+    const after = outsideRow(priya("next", 14));
+    let previous: readonly string[] | null = null;
+    for (const [index, dismissed] of [false, true, false].entries()) {
+      const stamp =
+        kind === "connector"
+          ? {
+              connectorProposal: {
+                catalogueId: "github",
+                reason: "Read issues",
+                dismissed,
+              },
+            }
+          : {
+              triggerProposal: {
+                catalogueId: "sentry",
+                scopeKey: "project:checkout-web",
+                scopeLabel: "checkout-web",
+                eventKind: "issue.created",
+                filters: { levels: ["fatal"] },
+                reason: "Check new issues",
+                installSnapshot: {
+                  state: "connected",
+                  installKeys: ["install-1"],
+                },
+                dismissed,
+              },
+            };
+      const block = contentBlockSchema.parse({
+        ...call("choose", 12),
+        toolName: "traycer_propose_" + kind,
+        ...stamp,
+      });
+      const row = { ...turn("request", 11, [block]), blocksVersion: index + 1 };
+      store.apply({
+        upserts: index === 0 ? [before, row, after] : [row],
+        events: index === 0 ? events : [],
+        activeTurnId: null,
+        removes: [],
+      });
+      const input = store.projectionInput();
+      const skeleton = buildRowSkeleton(
+        input,
+        transcriptPreviewProjection,
+        null,
+      );
+      expect(store.skeletonSorted()).toEqual(skeleton);
+      const { classes } = focusedRowClasses(
+        projectTranscriptRows(input),
+        input.messages,
+        events,
+        null,
+      );
+      hook.rerender(renderedInput(input.messages, run));
+      const proposal = hook.result.current.find(
+        (m) => m.id === "assistant:request",
+      );
+      expect(proposal?.segments).toMatchObject([
+        { id: "choose", kind: "tool", ...stamp },
+      ]);
+      const focused = compare(
+        skeleton.map((entry, i) => ({ ...entry, focusedClass: classes[i] })),
+        hook.result.current,
+        true,
+        index,
+      );
+      const worker = compare(skeleton, hook.result.current, false, index);
+      expect(focused.lines.map((line) => line.count)).toEqual([1, 1]);
+      expect(focused.rows).toEqual([
+        focused.lines[0].id,
+        "assistant:request",
+        focused.lines[1].id,
+      ]);
+      expect(worker.rows).toEqual(focused.rows);
+      if (previous) expect(focused.rows).toEqual(previous);
+      previous = focused.rows;
+    }
+    hook.unmount();
+  },
+);

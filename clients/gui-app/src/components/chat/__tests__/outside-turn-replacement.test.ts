@@ -583,7 +583,13 @@ function requestFrames(request: string) {
     blockType: "approval",
     request: stampOf(permission.id, null, null),
   });
-  return { deltas, pending: { pendingRequests: [permission] } };
+  return {
+    deltas,
+    pending: {
+      pendingRequests: [permission],
+      pendingApprovals: request === "live approval" ? [card] : [],
+    },
+  };
 }
 
 const starters = [
@@ -676,7 +682,7 @@ it.each(cases)(
               userMessageId: starter.messageId,
               startedAt: 11,
             },
-            ...pending,
+            ...(epoch === 1 || epoch === 2 ? pending : {}),
             tail: {
               ...base.snapshot.tail,
               events: input.events,
@@ -709,6 +715,18 @@ it.each(cases)(
         historyOf(initial, 0)();
         for (const delta of deltas)
           cb.onBlockDelta({ ...ids, kind: "blockDelta", event: delta });
+        for (const approval of pending.pendingApprovals ?? [])
+          cb.onApprovalRequested({
+            ...ids,
+            kind: "approvalRequested",
+            approval,
+          });
+        for (const openedRequest of pending.pendingRequests ?? [])
+          cb.onRequestFrame({
+            ...ids,
+            kind: "requestOpened",
+            request: openedRequest,
+          });
         if (request === "live interview")
           cb.onInterviewRequested({
             ...ids,
@@ -737,7 +755,7 @@ it.each(cases)(
       const snapshotRows = picture();
       publish();
       const indexed = picture();
-      const first = expect.objectContaining({ count: 1 });
+      const first: unknown = expect.objectContaining({ count: 1 });
       const prefix = starter.messageId === "owner" ? [first, "owner"] : [first];
       expect(before).toEqual(prefix);
       for (const rows of [accepted, snapshotRows, indexed]) {
@@ -748,6 +766,35 @@ it.each(cases)(
         ]);
         expect(rows.at(-1)).toEqual(accepted.at(-1));
       }
+      const resolved: RuntimeEvent = request.endsWith("interview")
+        ? {
+            type: "interview.resolved",
+            blockId: "Q2",
+            timestamp: 40,
+            answers: [
+              {
+                questionId: null,
+                question: "Which database?",
+                values: ["SQLite"],
+                notes: null,
+                selection: null,
+              },
+            ],
+          }
+        : {
+            type: "approval.resolved",
+            blockId: "Q2",
+            timestamp: 40,
+            decision: { approved: true },
+          };
+      const answered = {
+        ...row,
+        blocks: accumulateEvent(row.blocks, resolved),
+        blocksVersion: 2,
+        timestamp: 40,
+      };
+      historyOf([...initial, answered, incoming, continued], 3)();
+      expect(picture()).toEqual(indexed);
     } finally {
       handle.dispose();
     }
