@@ -402,6 +402,69 @@ describe("the notes before a decision", () => {
     },
   );
 
+  /** What Decline takes back, beside it; none where nothing says so. */
+  function takesBack(review: HTMLElement): readonly (string | null)[] {
+    const decline = within(review).getByRole("button", {
+      name: "Decline both",
+    });
+    return within(decline.parentElement ?? review)
+      .queryAllByText(/already count/)
+      .map((line) => line.textContent);
+  }
+
+  const UPDATE = waitingChange({
+    version: "w2",
+    name: "notes",
+    by: bySource("acme/skills"),
+    reason: "",
+    at: minutesAgo(5),
+  });
+
+  it.each(["acme/skills", "Scribe"])(
+    "says once, beside Decline both, that it takes back the one in use already, also on the tab of %s",
+    async (tab) => {
+      const shell = shellWaiting([CHANGE, UPDATE], {});
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+      const review = await openReview(user);
+
+      await user.click(
+        within(review).getByRole("tab", { name: new RegExp(`^${tab}`) }),
+      );
+
+      await within(review).findByRole("button", {
+        name: `Approve ${tab}'s`,
+      });
+      expect(takesBack(review)).toEqual([
+        "1 of these already counts in Acme. Declining takes it back there.",
+      ]);
+      expect(within(review).queryByText(/already use/)).toBeNull();
+    },
+  );
+
+  it("says it of two new skills that compete, and nothing where none is in use yet", async () => {
+    const asked = [CHANGE, { ...CHANGE, version: "w2" }];
+    const isNew = { shared: null, inUse: null };
+    const user = userEvent.setup();
+    mountSkillsPage(shellWaiting(asked, isNew), "team", "admin");
+    let review = await openReview(user);
+    await within(review).findByText(/^Why: /);
+    expect(takesBack(review)).toEqual([
+      "2 of these already count in Acme. Declining takes them back there.",
+    ]);
+    expect(within(review).queryByText(/already use/)).toBeNull();
+    unmountSkillsPage();
+
+    mountSkillsPage(
+      shellWaiting(asked, { ...isNew, mode: "supervised" }),
+      "team",
+      "admin",
+    );
+    review = await openReview(user);
+    await within(review).findByText(/^Why: /);
+    expect(takesBack(review)).toEqual([]);
+  });
+
   it("says nothing of use where the skill is supervised, because the change is used nowhere", async () => {
     const shell = shellWaiting([CHANGE], { mode: "supervised" });
     mountSkillsPage(shell, "team", "admin");

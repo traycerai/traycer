@@ -624,7 +624,7 @@ describe("Needs approval bulk Accept and Decline", () => {
     ).toBeTruthy();
   });
 
-  it("asks one confirmation for 2 changes alongside straightforward rows and accepts the unambiguous ones while skipping the competing row", async () => {
+  it("asks one confirmation for 2 changes alongside straightforward rows and accepts the unambiguous ones while the competing row is skipped and stays ticked", async () => {
     const shell = shellWithSettlement([
       newSkillProposal("deploy", "deploy-w1", "Ship releases.", minutesAgo(10)),
       ordinaryChangeSkill("triage", "triage-w1", "Sort bugs.", minutesAgo(20)),
@@ -665,7 +665,7 @@ describe("Needs approval bulk Accept and Decline", () => {
       expect(queryNeedsApprovalRowButton(strip, "triage", false)).toBeNull();
     });
     expect(needsApprovalRowButton(strip, "review-rules", false)).toBeTruthy();
-    expect(querySelectionBar()).toBeNull();
+    expect(within(selectionBar()).getByText("1 selected")).toBeTruthy();
   });
 
   it("shows one combined confirmation covering both Customized and 2 changes warnings, never two sequential dialogs", async () => {
