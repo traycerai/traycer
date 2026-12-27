@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { create } from "zustand";
+import { useCountedMigrationLesson } from "@/components/epic-canvas/use-migration-lesson";
 import {
   NOTHING_LIT_OR_OPEN,
   type BeforeNowState,
@@ -102,7 +103,7 @@ export function useLessonComesFirst(wantsToShow: boolean): boolean {
   const session = useEpicStore((state) => state.ingestFenceIdentity);
   const visit = useOpenLessonVisit(place);
   const wait = useMigrationWait(place);
-  const word = useEpicStore((state) => state.lesson);
+  const word = useCountedMigrationLesson();
   const wasClosed = useLessonWasClosed(
     place,
     word?.state === "due" ? word.migratedAt : null,
