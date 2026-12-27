@@ -58,12 +58,12 @@ export function usePersonIdentityResolver(): (
 /**
  * Whether a person is known to have no access to the surrounding task, as a
  * reader of a shared artifact may not. False while that is not known: before
- * the list is loaded, and while it lacks the members of a team.
+ * the list is loaded, and while it lacks the members of a team. Being in the
+ * environment's directory is not access to the task.
  */
 export function useIsOutsideTask(userId: string): boolean {
   const viewerUserId = useAuthStore((state) => state.profile?.userId ?? null);
   const access = useLoadedTaskCollaborators();
-  const resolveMember = use(PersonMembersContext);
   if (access === null || userId === "" || userId === SYSTEM_ACTOR_ID)
     return false;
   const teams =
@@ -76,8 +76,7 @@ export function useIsOutsideTask(userId: string): boolean {
   return (
     complete &&
     userId !== viewerUserId &&
-    !access.flatRows.some((row) => row.userId === userId) &&
-    resolveMember(userId) === null
+    !access.flatRows.some((row) => row.userId === userId)
   );
 }
 

@@ -306,11 +306,6 @@ function selectPanel(
       ...state.commentsActiveByTabId,
       [tabId]: comments,
     },
-    // An open thread puts the panel on the rail. Once opened it stays, so
-    // resolving that thread does not close it.
-    commentsPanelRevealedByTabId: comments
-      ? { ...state.commentsPanelRevealedByTabId, [tabId]: true }
-      : state.commentsPanelRevealedByTabId,
   };
 }
 

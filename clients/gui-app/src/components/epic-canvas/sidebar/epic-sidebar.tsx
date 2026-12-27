@@ -1587,15 +1587,25 @@ function CommentsPanelBodyLive(props: {
   readonly epicId: string;
   readonly tabId: string;
 }) {
-  const activeArtifactRef = useActiveEpicArtifactRef(props.tabId);
+  const { epicId, tabId } = props;
+  const activeRef = useActiveEpicArtifactRef(tabId);
   // A pinned Comments panel stays visible when the active tile is a chat.
-  if (activeArtifactRef === null || activeArtifactRef.type === "chat")
-    return <EmptyTaskComments />;
+  const artifact = activeRef?.type === "chat" ? null : activeRef;
+  const drawsThreads = artifact !== null;
+  const revealCommentsPanel = useEpicLeftPanelStore(
+    (s) => s.revealCommentsPanel,
+  );
+  // An open thread alone puts the panel on the rail. Once drawn it stays, so
+  // resolving that thread does not take it away.
+  useEffect(() => {
+    if (drawsThreads) revealCommentsPanel(tabId);
+  }, [drawsThreads, revealCommentsPanel, tabId]);
+  if (artifact === null) return <EmptyTaskComments />;
   return (
     <CommentSidebarPanel
-      epicId={props.epicId}
-      activeArtifactId={activeArtifactRef.id}
-      activeArtifactType={activeArtifactRef.type}
+      epicId={epicId}
+      activeArtifactId={artifact.id}
+      activeArtifactType={artifact.type}
     />
   );
 }
