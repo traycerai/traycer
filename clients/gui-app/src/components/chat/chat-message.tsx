@@ -304,7 +304,6 @@ function ChatMessageImpl(props: ChatMessageProps) {
   const userActions = actions?.type === "user" ? actions : null;
   const senderLabel = message.senderLabel ?? ROLE_LABELS[message.role];
   const { status, belowBubble } = rowStatusLabel(
-    courierSkin,
     held !== undefined,
     unsent,
     userRowStatusLabel(message, userActions, waitingFor),
@@ -372,7 +371,6 @@ function ChatMessageImpl(props: ChatMessageProps) {
 }
 
 function rowStatusLabel(
-  courierSkin: boolean,
   held: boolean,
   unsent: LocalSend | undefined,
   label: string | null,
@@ -392,11 +390,7 @@ function rowStatusLabel(
       };
     return { status: "Not sent", belowBubble: false };
   }
-  // In a bot conversation there is no sender line to carry the status.
-  return {
-    status: held ? "Held" : label,
-    belowBubble: courierSkin && !held && label === "Sending",
-  };
+  return { status: held ? "Held" : label, belowBubble: false };
 }
 
 /**
