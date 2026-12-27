@@ -330,7 +330,7 @@ const outsidePostSchema = lazySchema(() =>
 export type OutsidePost = z.infer<typeof outsidePostSchema>;
 
 /** Join answers by chat message id. Confirmation changes only the post's row. */
-const outsideArrivalSchema = lazySchema(() =>
+export const outsideArrivalSchema = lazySchema(() =>
   z.object({
     kind: z.literal("arrival"),
     ...destination,

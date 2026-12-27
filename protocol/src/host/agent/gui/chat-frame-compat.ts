@@ -2671,7 +2671,7 @@ function projectOutsideIndex(
       : { ...frame, changes };
   }
   if (frame.kind === "snapshot" && isRecord(frame.snapshot)) {
-    const { openingRows, ...withoutRows } = frame.snapshot;
+    const { openingRows, compactIndexSuffix, ...withoutRows } = frame.snapshot;
     const suffix = withoutRows.indexSuffix;
     // A long 1.76 primer is optional. Earlier readers get the same rows
     // from the index stream and cannot decode more than 256 here.
@@ -2686,7 +2686,8 @@ function projectOutsideIndex(
     const indexSuffix = projectIndexEntries(suffix);
     if (indexSuffix !== suffix)
       return { ...frame, snapshot: { ...withoutRows, indexSuffix } };
-    if (openingRows !== undefined) return { ...frame, snapshot: withoutRows };
+    if (openingRows !== undefined || compactIndexSuffix !== undefined)
+      return { ...frame, snapshot: withoutRows };
   }
   return frame;
 }

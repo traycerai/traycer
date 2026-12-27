@@ -1,3 +1,4 @@
+import { expandCompactIndexSuffix } from "@traycer/protocol/persistence/chat-transcript/compact-index-suffix";
 import {
   chatSubscribeFullSnapshotSchemaVersion,
   chatSubscribeServerFrameSchema,
@@ -995,7 +996,16 @@ export class ChatStreamClient {
     const frame: OpenChatSubscribeWindowedServerFrame = parsed.data;
     switch (frame.kind) {
       case "snapshot": {
-        this.callbacks.onWindowedSnapshot(frame);
+        if (frame.snapshot.compactIndexSuffix) {
+          const { compactIndexSuffix, ...snapshot } = frame.snapshot;
+          this.callbacks.onWindowedSnapshot({
+            ...frame,
+            snapshot: {
+              ...snapshot,
+              indexSuffix: expandCompactIndexSuffix(compactIndexSuffix),
+            },
+          });
+        } else this.callbacks.onWindowedSnapshot(frame);
         return;
       }
       case "openingTranscript": {

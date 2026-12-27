@@ -1,3 +1,9 @@
+import {
+  createCompactIndexSuffix,
+  expandCompactIndexSuffix,
+  compactIndexSuffixSchema,
+} from "@traycer/protocol/persistence/chat-transcript/compact-index-suffix";
+import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import { describe, expect, it } from "vitest";
 import { hostStreamRpcRegistry } from "@traycer/protocol/host/index";
 import {
@@ -270,4 +276,155 @@ it("serves named first-screen runs only to 1.76 and bounds their total", () => {
     expect(projected).not.toHaveProperty("snapshot.openingRows");
     expect(method.serverFrameSchema.safeParse(projected).success).toBe(true);
   }
+});
+
+it("accepts a compact opening only as a complete suffix on 1.76", () => {
+  const frame = snapshotFrame(undefined, null);
+  const compactIndexSuffix = {
+    fromOrdinal: 2,
+    indexRevision: 2,
+    places: [
+      [
+        "slack",
+        "eng",
+        "#eng",
+        "message",
+        1,
+        true,
+        "unknown",
+        "drawn",
+        "hi",
+        false,
+      ],
+    ],
+    rows: [["m", 123, 54, "digest", 0, "thread"]],
+  };
+  const served = {
+    ...frame,
+    snapshot: { ...frame.snapshot, compactIndexSuffix },
+  };
+  for (const schema of [
+    chatSubscribeV176.serverFrameSchema,
+    openChatSubscribeWindowedServerFrameSchema,
+    chatSubscribeWindowedServerFrameSchema,
+  ]) {
+    expect(schema.parse(served)).toHaveProperty(
+      "snapshot.compactIndexSuffix",
+      compactIndexSuffix,
+    );
+    for (const change of [
+      { indexSuffix: priming },
+      { rowCount: 4 },
+      { compactIndexSuffix: { ...compactIndexSuffix, places: [] } },
+    ]) {
+      expect(
+        schema.safeParse({
+          ...served,
+          snapshot: { ...served.snapshot, ...change },
+        }).success,
+      ).toBe(false);
+    }
+  }
+  for (const method of [
+    chatSubscribeV173,
+    chatSubscribeV174,
+    chatSubscribeV175,
+  ]) {
+    const projected = projectChatServerFrameForVersion(
+      served,
+      method.schemaVersion,
+    );
+    expect(projected).not.toHaveProperty("snapshot.compactIndexSuffix");
+    expect(method.serverFrameSchema.safeParse(projected).success).toBe(true);
+  }
+});
+function arrivalEntry(rowId: string, createdAt: number): RowSkeletonEntry {
+  return {
+    rowId,
+    createdAt,
+    role: "user",
+    byteLength: 712,
+    bodyDigest: "digest-1",
+    focusedClass: "drawn",
+    preview: 'Use the "café" 🧁',
+    outside: {
+      kind: "arrival",
+      messageId: rowId,
+      provider: "slack",
+      placeId: "eng",
+      name: "#eng",
+      conversation: "thread-" + rowId,
+      category: "message",
+      count: 1,
+      replyable: true,
+      activity: "unknown",
+    },
+  };
+}
+
+it("round trips every newest-first prefix with exact UTF-8 costs and full exceptional rows", () => {
+  const latest = arrivalEntry("m1", 5000);
+  if (latest.outside?.kind !== "arrival")
+    throw new Error("Expected an arrival");
+  const arrival = latest.outside;
+  const rows: RowSkeletonEntry[] = [
+    latest,
+    arrivalEntry("m2", 4980),
+    { ...latest, preview: "different", outside: { ...arrival, at: 5000 } },
+    { ...entry, focusedExchangeAgentIds: ["abc"] },
+    { ...latest, sentByAgent: true },
+    { ...latest, outside: { ...arrival, messageId: "other" } },
+    { ...latest, outside: { ...arrival, at: 4990 } },
+    {
+      ...latest,
+      outside: { ...arrival, incidents: [{ id: "i", resolved: true, at: 31 }] },
+    },
+    arrivalEntry("fractional", 3.5),
+    arrivalEntry("whole", 3),
+    {
+      rowId: "system",
+      role: "system",
+      createdAt: 4,
+      byteLength: 0,
+      bodyDigest: "empty",
+    },
+    arrivalEntry("older", 2),
+  ];
+  const builder = createCompactIndexSuffix(109, 9);
+  for (const row of rows) builder.append(row);
+  expect(builder.result(2).places).toHaveLength(1);
+  for (let count = 1; count <= rows.length; count++) {
+    const wire = JSON.stringify(builder.result(count));
+    expect(builder.byteLength(count)).toBe(
+      new TextEncoder().encode(wire).byteLength,
+    );
+    const decoded = compactIndexSuffixSchema.parse(JSON.parse(wire));
+    expect(expandCompactIndexSuffix(decoded)).toStrictEqual({
+      fromOrdinal: 109 - count,
+      indexRevision: 9,
+      base: null,
+      entries: rows.slice(0, count).reverse(),
+    });
+  }
+});
+
+it("bounds the compact reader and rejects unsafe times", () => {
+  const builder = createCompactIndexSuffix(8193, 7);
+  for (let i = 0; i < 8192; i++)
+    builder.append(arrivalEntry(String(i), 9000 - i));
+  const all = builder.result(8192);
+  expect(compactIndexSuffixSchema.safeParse(all).success).toBe(true);
+  expect(() => builder.append(arrivalEntry("too-many", 0))).toThrow(RangeError);
+  expect(
+    compactIndexSuffixSchema.safeParse({
+      ...all,
+      rows: [...all.rows, all.rows[0]],
+    }).success,
+  ).toBe(false);
+  const one = builder.result(1);
+  const newer = ["a", Number.MAX_SAFE_INTEGER, 5, "d", 0, "a"];
+  expect(
+    compactIndexSuffixSchema.safeParse({ ...one, rows: [newer, one.rows[0]] })
+      .success,
+  ).toBe(false);
 });

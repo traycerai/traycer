@@ -1,4 +1,8 @@
 import {
+  compactIndexSuffixSchema,
+  type CompactIndexSuffix,
+} from "@traycer/protocol/persistence/chat-transcript/compact-index-suffix";
+import {
   rowSkeletonEntrySchemaV172,
   rowSkeletonEntrySchemaV176,
 } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
@@ -9634,7 +9638,23 @@ function orderedOpeningRows(
 }
 
 const indexSuffixFieldsV173 = indexSuffixFor(rowSkeletonEntrySchemaV172);
-const indexSuffixFields = indexSuffixFor(rowSkeletonEntrySchemaV176);
+const indexSuffixFields = {
+  ...indexSuffixFor(rowSkeletonEntrySchemaV176),
+  compactIndexSuffix: lazySchema(() => compactIndexSuffixSchema.optional()),
+};
+
+function validOpeningSuffix(snapshot: {
+  readonly rowCount: number;
+  readonly indexSuffix?: unknown;
+  readonly compactIndexSuffix?: CompactIndexSuffix | undefined;
+}): boolean {
+  const compact = snapshot.compactIndexSuffix;
+  return (
+    !compact ||
+    (snapshot.indexSuffix === undefined &&
+      compact.fromOrdinal + compact.rows.length === snapshot.rowCount)
+  );
+}
 
 /**
  * `chat.subscribe@1.75`: the chat before its first snapshot, sent at most once
@@ -9768,33 +9788,35 @@ export const openChatSnapshotSchema = lazySchema(() =>
   }),
 );
 export const chatWindowedSnapshotSchema = lazySchema(() =>
-  chatWindowedSnapshotSchemaPreUltracode.extend({
-    tail: chatTranscriptWindowSchema,
-    derived: chatTranscriptDerivedSchema,
-    chat: chatRecordSchemaLive,
-    queue: chatQueueStateSchema,
-    managedCommands: z.array(chatManagedCommandSchema).default([]),
-    ...ultracodeFallbackFields,
-    ...deliverySenderFieldsV169,
-    ...pendingRequestsFields,
-    ...personWriteFieldsV152,
-    ...retirementHoldFieldsV155,
-    ...accessPublicationFieldsOptionalV163,
-    ...historyFieldsV164,
-    ...portForwardsFieldsV166,
-    ...codexGoalFieldsV167,
-    ...environmentSecretsFieldsV170,
-    ...focusedIndexFieldsV172,
-    ...indexSuffixFields,
-    openingRows: lazySchema(() =>
-      z
-        .array(chatTranscriptWindowSchema)
-        .min(1)
-        .max(MAX_OPENING_ROWS)
-        .refine(orderedOpeningRows)
-        .optional(),
-    ),
-  }),
+  chatWindowedSnapshotSchemaPreUltracode
+    .extend({
+      tail: chatTranscriptWindowSchema,
+      derived: chatTranscriptDerivedSchema,
+      chat: chatRecordSchemaLive,
+      queue: chatQueueStateSchema,
+      managedCommands: z.array(chatManagedCommandSchema).default([]),
+      ...ultracodeFallbackFields,
+      ...deliverySenderFieldsV169,
+      ...pendingRequestsFields,
+      ...personWriteFieldsV152,
+      ...retirementHoldFieldsV155,
+      ...accessPublicationFieldsOptionalV163,
+      ...historyFieldsV164,
+      ...portForwardsFieldsV166,
+      ...codexGoalFieldsV167,
+      ...environmentSecretsFieldsV170,
+      ...focusedIndexFieldsV172,
+      ...indexSuffixFields,
+      openingRows: lazySchema(() =>
+        z
+          .array(chatTranscriptWindowSchema)
+          .min(1)
+          .max(MAX_OPENING_ROWS)
+          .refine(orderedOpeningRows)
+          .optional(),
+      ),
+    })
+    .refine(validOpeningSuffix),
 );
 const openChatWindowedSnapshotSchemaV141 = lazySchema(() =>
   openChatWindowedSnapshotSchemaPreUltracode.extend({
@@ -9857,26 +9879,28 @@ const openChatWindowedSnapshotSchemaPreAccessPublication = lazySchema(() =>
   }),
 );
 export const openChatWindowedSnapshotSchema = lazySchema(() =>
-  openChatWindowedSnapshotSchemaPreAccessPublication.extend({
-    queue: openChatQueueStateSchema,
-    ...deliverySenderFieldsV169,
-    ...accessPublicationFieldsOptionalV163,
-    ...historyFieldsV164,
-    ...activeTurnFieldsV165,
-    ...portForwardsFieldsV166,
-    ...codexGoalFieldsV167,
-    ...environmentSecretsFieldsV170,
-    ...focusedIndexFieldsV172,
-    ...indexSuffixFields,
-    openingRows: lazySchema(() =>
-      z
-        .array(openChatTranscriptWindowSchema)
-        .min(1)
-        .max(MAX_OPENING_ROWS)
-        .refine(orderedOpeningRows)
-        .optional(),
-    ),
-  }),
+  openChatWindowedSnapshotSchemaPreAccessPublication
+    .extend({
+      queue: openChatQueueStateSchema,
+      ...deliverySenderFieldsV169,
+      ...accessPublicationFieldsOptionalV163,
+      ...historyFieldsV164,
+      ...activeTurnFieldsV165,
+      ...portForwardsFieldsV166,
+      ...codexGoalFieldsV167,
+      ...environmentSecretsFieldsV170,
+      ...focusedIndexFieldsV172,
+      ...indexSuffixFields,
+      openingRows: lazySchema(() =>
+        z
+          .array(openChatTranscriptWindowSchema)
+          .min(1)
+          .max(MAX_OPENING_ROWS)
+          .refine(orderedOpeningRows)
+          .optional(),
+      ),
+    })
+    .refine(validOpeningSuffix),
 );
 const chatSubscribeCommonServerFrameSchemasOpenHarnessV141 =
   buildChatSubscribeCommonServerFrameSchemas({
@@ -11074,29 +11098,31 @@ const openChatSubscribeWindowedServerFrameSchemaV175 = lazySchema(() =>
 const openChatSubscribeWindowedServerFrameSchemaV176 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...composeOpenChatWindowedServerFrameSchema({
-      snapshot: openChatWindowedSnapshotSchemaPreAccessPublication.extend({
-        ...accountWaitFieldsV146,
-        queue: openChatQueueStateSchema,
-        tail: openChatTranscriptWindowSchema,
-        ...pendingRequestsFields,
-        ...accessPublicationFieldsRequiredV163,
-        ...historyFieldsV164,
-        ...activeTurnFieldsV165,
-        ...portForwardsFieldsV166,
-        ...codexGoalFieldsV167,
-        ...deliverySenderFieldsV169,
-        ...environmentSecretsFieldsV170,
-        ...focusedIndexFieldsV172,
-        ...indexSuffixFields,
-        openingRows: lazySchema(() =>
-          z
-            .array(openChatTranscriptWindowSchema)
-            .min(1)
-            .max(MAX_OPENING_ROWS)
-            .refine(orderedOpeningRows)
-            .optional(),
-        ),
-      }),
+      snapshot: openChatWindowedSnapshotSchemaPreAccessPublication
+        .extend({
+          ...accountWaitFieldsV146,
+          queue: openChatQueueStateSchema,
+          tail: openChatTranscriptWindowSchema,
+          ...pendingRequestsFields,
+          ...accessPublicationFieldsRequiredV163,
+          ...historyFieldsV164,
+          ...activeTurnFieldsV165,
+          ...portForwardsFieldsV166,
+          ...codexGoalFieldsV167,
+          ...deliverySenderFieldsV169,
+          ...environmentSecretsFieldsV170,
+          ...focusedIndexFieldsV172,
+          ...indexSuffixFields,
+          openingRows: lazySchema(() =>
+            z
+              .array(openChatTranscriptWindowSchema)
+              .min(1)
+              .max(MAX_OPENING_ROWS)
+              .refine(orderedOpeningRows)
+              .optional(),
+          ),
+        })
+        .refine(validOpeningSuffix),
       turnState:
         chatSubscribeTurnStateChangedServerFrameSchemaV155.extend(
           activeTurnFieldsV165,
@@ -11125,7 +11151,7 @@ const openChatSubscribeWindowedServerFrameSchemaV176 = lazySchema(() =>
 export const openChatSubscribeWindowedServerFrameSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...composeOpenChatWindowedServerFrameSchema({
-      snapshot: openChatWindowedSnapshotSchema.extend({
+      snapshot: openChatWindowedSnapshotSchema.safeExtend({
         tail: openChatTranscriptWindowSchema,
         ...pendingRequestsFields,
       }),
