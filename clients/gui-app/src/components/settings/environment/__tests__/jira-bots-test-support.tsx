@@ -233,6 +233,10 @@ export async function mountAtlassian(options: {
   readonly row: Atlassian;
   readonly world: JiraAppWorld;
   readonly role: "editor" | "viewer";
+  /** Makes the Jira app list answer unavailable before its first read. */
+  readonly botsFail?: boolean;
+  /** The shared Jira connection's bots, before the first usage read. */
+  readonly sharedBots?: readonly ConnectorUsageBot[];
 }): Promise<{
   readonly harness: TeamPageHarness;
   readonly client: JiraClient;
@@ -273,6 +277,8 @@ export async function mountAtlassian(options: {
     retryDelay: 0,
   });
   const client = new JiraClient(options.world);
+  client.botsFail = options.botsFail ?? false;
+  client.onShared = options.sharedBots ?? null;
   const source: ConfigurationSource = poolSource(options.role);
   render(
     <BotConnectorSettingsClientContext value={client}>

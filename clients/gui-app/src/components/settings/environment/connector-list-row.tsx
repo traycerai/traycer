@@ -30,6 +30,8 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { useIsTextTruncated } from "@/hooks/ui/use-is-text-truncated";
 import { cn } from "@/lib/utils";
 import { connectorAnchor } from "@/stores/settings/connectors-page-store";
 import { ConnectorListMark } from "./connector-mark";
@@ -82,7 +84,7 @@ export function ConnectorRow(props: {
  * has the row's width. It stays where it is in the document, so the keyboard
  * reaches it after the buttons. It is level with the name, and small enough
  * that its box and focus ring end above the letters of a long line under it.
- * Its hit area is larger. Plain text like "Unknown" leaves ⋯ beside the name.
+ * Its hit area is larger. A count that is unavailable leaves ⋯ beside the name.
  * Only a button or link beside it calls for centering ⋯ on the whole row.
  * Once those controls wrap, the taller row brings it back up to the name.
  */
@@ -128,12 +130,12 @@ export function ConnectorRowHead(props: {
       >
         <ConnectorListMark name={name} catalogueId={props.catalogueId} />
         <span className="flex min-w-0 flex-col">
-          <span
+          <ConnectorText
             data-connector-name=""
-            className="text-ui-sm font-semibold wrap-break-word"
+            className="text-ui-sm font-semibold"
           >
             {name}
-          </span>
+          </ConnectorText>
           {props.status}
         </span>
       </div>
@@ -237,6 +239,49 @@ export function ConnectorLine(props: {
   );
 }
 
+/** Wrap at spaces, keeping a site such as "my-team" together even at its hyphen.
+ * Ellipsis applies only to a line with a word wider than the whole line. */
+export function ConnectorText({
+  children: text,
+  className,
+  ...attributes
+}: {
+  readonly children: string;
+  readonly id?: string | undefined;
+  readonly className?: string;
+}): ReactNode {
+  const { ref, isTruncated } = useIsTextTruncated<HTMLSpanElement>(text);
+  const Text = isTruncated ? "button" : "span";
+  return (
+    <TooltipWrapper
+      label={isTruncated ? text : null}
+      side="top"
+      sideOffset={undefined}
+      align={undefined}
+    >
+      <Text
+        {...attributes}
+        type={isTruncated ? "button" : undefined}
+        className={cn(
+          "inline-block max-w-full cursor-default overflow-hidden text-left align-bottom text-ellipsis wrap-normal focus-visible:ring-1 focus-visible:ring-ring",
+          className,
+        )}
+        ref={ref}
+      >
+        {Array.from(text.matchAll(/\S+|\s+/gu), (part) =>
+          /[-/]/u.test(part[0]) ? (
+            <span key={part.index} className="whitespace-nowrap">
+              {part[0]}
+            </span>
+          ) : (
+            part[0]
+          ),
+        )}
+      </Text>
+    </TooltipWrapper>
+  );
+}
+
 /** A connector's standing, spoken with its name whenever it changes. */
 export function ConnectorStatus(props: {
   readonly name: string;
@@ -246,7 +291,9 @@ export function ConnectorStatus(props: {
 }): ReactNode {
   return (
     <ConnectorLine tone={props.tone}>
-      <span data-connector-status={props.name}>{props.line}</span>
+      <ConnectorText data-connector-status={props.name}>
+        {props.line}
+      </ConnectorText>
       {props.children}
     </ConnectorLine>
   );

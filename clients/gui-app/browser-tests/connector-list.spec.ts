@@ -294,13 +294,15 @@ test("Add custom restores keyboard-visible focus for Escape and Cancel only", as
   expect(await keyboardVisible(addCustom)).toBe(true);
 });
 
-test("bots that couldn't be read show as unknown, with nothing to open", async ({
+test("bots that couldn't be read show the count as unavailable, with nothing to open", async ({
   page,
 }) => {
   await open(page, "unreadBots");
 
   await expect(
-    connector(page, "slack").getByText("Unknown", { exact: true }),
+    connector(page, "slack").getByText("Bot count unavailable", {
+      exact: true,
+    }),
   ).toBeVisible();
   await expect(
     connector(page, "slack").getByRole("button", { name: /bots/iu }),
@@ -2327,7 +2329,7 @@ for (const [width, scene, beside] of [
 
 for (const [scene, id, name, beside] of [
   ["slackOnly", "slack", "Slack", "3 bots"],
-  ["unreadBots", "slack", "Slack", "Unknown"],
+  ["unreadBots", "slack", "Slack", "Bot count unavailable"],
   ["one", "notion", "Notion", null],
   ["services", "notion", "Notion", "Differs on Sam's Mac"],
 ] as const) {
@@ -2335,7 +2337,7 @@ for (const [scene, id, name, beside] of [
     page,
   }) => {
     await open(page, scene);
-    // At the app's root size, "Unknown" fits beside Slack even at 320.
+    // At the app's root size, the unavailable count fits beside Slack at 320.
     await page.addStyleTag({ content: "html { font-size: 15px }" });
     const row = connector(page, id);
     const menu = buttonIn(page, id, `More for ${name}`);
@@ -2496,5 +2498,48 @@ for (const after of ["waits", "scrolls"] as const) {
     await nextFrames(page, 4);
     if (after === "waits") await expect(row).toBeInViewport({ ratio: 1 });
     else await expect(row).not.toBeInViewport();
+  });
+}
+
+for (const colorScheme of ["light", "dark"] as const) {
+  test(`connector words in a split Settings pane, ${colorScheme}`, async ({
+    page,
+  }) => {
+    await page.emulateMedia({ colorScheme });
+    await page.setViewportSize({ width: 390, height: 850 });
+    await open(page, "narrowRows&jira=connected&jira-second=none&failJiraList");
+    // Settings occupies half the window when another pane is open.
+    await page.addStyleTag({ content: "#root { width: 50% }" });
+    const jira = connector(page, "atlassian");
+    const slack = connector(page, "slack");
+    const name = jira.locator("[data-connector-name]");
+    const account = slack.locator("[data-connector-status]");
+    await expect(name).toHaveText("Atlassian (Jira, Confluence)");
+    await expect(account).toHaveText("Connected · one-atlas-z8n1l-production");
+    await page.evaluate(() => document.fonts.ready);
+    for (const label of [name, account]) {
+      await expect(label).toHaveCSS("text-overflow", "ellipsis");
+      await expect(label).toHaveJSProperty("tabIndex", 0);
+      if (label === name) await label.hover();
+      else await label.focus();
+      await expect(page.getByRole("tooltip")).toHaveText(
+        await label.innerText(),
+      );
+      await page.keyboard.press("Escape");
+      await page.mouse.move(0, 0);
+      await expect(page.getByRole("tooltip")).toHaveCount(0);
+    }
+    await expect(buttonIn(page, "atlassian", "1 bot")).toBeVisible();
+    await expect(slack.getByText("Bot count unavailable")).toBeVisible();
+    for (const width of [390, 640, 1280]) {
+      await page.setViewportSize({ width, height: 850 });
+      for (const row of [jira, slack]) {
+        expect(
+          await row.evaluate((el) => el.scrollWidth - el.clientWidth),
+        ).toBe(0);
+      }
+    }
+    await expect(name).not.toHaveJSProperty("tabIndex", 0);
+    await expect(account).not.toHaveJSProperty("tabIndex", 0);
   });
 }

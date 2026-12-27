@@ -306,12 +306,12 @@ describe("The MCP servers page", () => {
     }
   });
 
-  it("says Unknown for bots that can't be read", async () => {
+  it("says the bot count is unavailable when bots can't be read", async () => {
     const client = new ChangingUsageClient();
     client.answer = "unreadable";
     mountLinearBots(client);
 
-    expect(await screen.findByText("Unknown")).toBeTruthy();
+    expect(await screen.findByText("Bot count unavailable")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /bots?$/u })).toBeNull();
   });
 
@@ -377,10 +377,10 @@ describe("The MCP servers page", () => {
         edit,
       );
       expect(document.activeElement).toBe(edit);
-      expect(screen.queryByText("Unknown")).toBeNull();
+      expect(screen.queryByText("Bot count unavailable")).toBeNull();
       client.gate.resolve();
       await act(() => done);
-      expect(await screen.findByText("Unknown")).toBeTruthy();
+      expect(await screen.findByText("Bot count unavailable")).toBeTruthy();
       expect(screen.queryByRole("button", { name: "1 bot" })).toBeNull();
       await waitFor(() =>
         expect(list.contains(document.activeElement)).toBe(true),
