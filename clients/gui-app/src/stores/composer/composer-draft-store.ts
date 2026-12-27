@@ -2150,97 +2150,6 @@ function replacementRows(
   return rows;
 }
 
-// Only this window's failed edit needs protection. A caret move or a title
-// update replaces the row object without changing the document it owns.
-const unansweredSaves = new WeakMap<
-  JsonContent,
-  { readonly edit: DraftState; displaced: boolean }
->();
-
-export function noteUnansweredComposerSave(edit: DraftState): void {
-  if (
-    (edit[EDIT_START] === undefined && edit[TYPED_ON] === undefined) ||
-    !contentIsSubmittable(edit.content)
-  )
-    return;
-  if (!unansweredSaves.has(edit.content))
-    unansweredSaves.set(edit.content, {
-      edit,
-      displaced: edit[TYPED_ON] !== undefined,
-    });
-}
-
-function keepUnansweredEdit(
-  key: string,
-  current: DraftState,
-  incoming: DraftState | undefined,
-): DraftState | null {
-  const failed = unansweredSaves.get(current.content);
-  if (
-    failed === undefined ||
-    failed.edit.draftId !== current.draftId ||
-    failed.edit.draftEditId !== current.draftEditId ||
-    failed.edit.revision !== current.revision ||
-    current.generation <= current.syncedGeneration
-  )
-    return null;
-  if (incoming !== undefined && incoming.draftId !== null) {
-    if (
-      incoming.draftId === current.draftId &&
-      incoming.draftEditId === current.draftEditId &&
-      jsonValuesEqual(incoming.content, current.content)
-    )
-      return null;
-    failed.displaced = true;
-    return current;
-  }
-  // The same edit can still have been sent by a second window. Only
-  // recover a local-only edit or one displaced by a different draft.
-  if (
-    !failed.displaced &&
-    current.draftId !== null &&
-    desktopLandingDraftAdmission(current.draftId) === "retired"
-  )
-    return null;
-  const successor = {
-    ...detachedSubmittedRow(current),
-    draftId: mintDraftId(),
-    draftEditId: undefined,
-    generation: 1,
-    syncedGeneration: 0,
-    ...editFrom(EMPTY_COMPOSER_CONTENT),
-  };
-  const { returnedDraftDeliveries: _debts, ...row } =
-    persistedDraftRow(successor);
-  const answer = restoredDesktopDraft(
-    { kind: "chat-composer", key },
-    { ...row, draftId: successor.draftId },
-    { kind: "empty" },
-    null,
-  );
-  if (answer.kind !== "restored") return current;
-  unansweredSaves.delete(current.content);
-  return { ...successor, draftId: answer.draftId, draftEditId: answer.editId };
-}
-
-// A pending projection with the same edit sequence cannot restart an acknowledged save.
-function alreadyAcknowledgedEdit(
-  current: DraftState,
-  incoming: DraftState,
-): boolean {
-  return Boolean(
-    current.draftEditId &&
-    current.draftEditId === incoming.draftEditId &&
-    current.draftId === incoming.draftId &&
-    current.generation === current.syncedGeneration &&
-    incoming.generation > incoming.syncedGeneration &&
-    current.hostRevision >= incoming.hostRevision &&
-    (incoming.ownerHostId === null ||
-      current.ownerHostId === incoming.ownerHostId) &&
-    sameDraftNumbering(current, incoming),
-  );
-}
-
 function rowsPreservedOverStaleOwnProjection(
   persisted: Partial<Record<string, DraftState>>,
   held: Partial<Record<string, DraftState>>,
@@ -2250,13 +2159,20 @@ function rowsPreservedOverStaleOwnProjection(
   for (const [key, current] of Object.entries(held)) {
     if (current === undefined) continue;
     const incoming = persisted[key];
-    const local = keepUnansweredEdit(key, current, incoming);
-    if (local !== null) {
-      kept[key] = local;
-      continue;
-    }
     if (incoming === undefined) continue;
-    if (alreadyAcknowledgedEdit(current, incoming)) {
+    // An acknowledgement and the pending projection can have the same
+    // edit sequence. The earlier dirty copy must not restart that save.
+    if (
+      current.draftEditId &&
+      current.draftEditId === incoming.draftEditId &&
+      current.draftId === incoming.draftId &&
+      current.generation === current.syncedGeneration &&
+      incoming.generation > incoming.syncedGeneration &&
+      current.hostRevision >= incoming.hostRevision &&
+      (incoming.ownerHostId === null ||
+        current.ownerHostId === incoming.ownerHostId) &&
+      sameDraftNumbering(current, incoming)
+    ) {
       kept[key] = current;
       continue;
     }

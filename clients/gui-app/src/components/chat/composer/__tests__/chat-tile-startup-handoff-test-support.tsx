@@ -170,36 +170,31 @@ vi.mock("@/lib/reportable-error-toast", () => ({
   reportableErrorToast: (message: string) => answers.signedOutToast(message),
 }));
 
-vi.mock("../use-chat-composer-submit", async () => {
-  const { IDLE_HANDOVER } =
-    await import("./chat-composer-submit-mock-fixtures");
-  return {
-    useChatComposerSubmit: (args: {
-      readonly sendDisabled: boolean;
-      readonly sendDisabledHint: string | null;
-      readonly toolbarStore: ComposerToolbarStore;
-      readonly editorRef: RefObject<ComposerPromptEditorHandle | null>;
-    }) => {
-      answers.submit = {
-        editorRef: args.editorRef,
-        sendDisabled: args.sendDisabled,
-        sendDisabledHint: args.sendDisabledHint,
-        toolbarStore: args.toolbarStore,
-      };
-      return {
-        handover: IDLE_HANDOVER,
-        submitDraft: () => answers.submitDraft(),
-        steerConflict: {
-          open: false,
-          onOpenChange: () => undefined,
-          onRestart: () => undefined,
-          changed: null,
-        },
-        annotationPreparationPending: false,
-      };
-    },
-  };
-});
+vi.mock("../use-chat-composer-submit", () => ({
+  useChatComposerSubmit: (args: {
+    readonly sendDisabled: boolean;
+    readonly sendDisabledHint: string | null;
+    readonly toolbarStore: ComposerToolbarStore;
+    readonly editorRef: RefObject<ComposerPromptEditorHandle | null>;
+  }) => {
+    answers.submit = {
+      editorRef: args.editorRef,
+      sendDisabled: args.sendDisabled,
+      sendDisabledHint: args.sendDisabledHint,
+      toolbarStore: args.toolbarStore,
+    };
+    return {
+      submitDraft: () => answers.submitDraft(),
+      steerConflict: {
+        open: false,
+        onOpenChange: () => undefined,
+        onRestart: () => undefined,
+        changed: null,
+      },
+      annotationPreparationPending: false,
+    };
+  },
+}));
 vi.mock("../provider-reauth-banner", () => ({
   ProviderReauthBanner: () => <div data-testid="provider-reauth-banner" />,
 }));
