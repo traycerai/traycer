@@ -123,7 +123,7 @@ export interface EvictedChatSend {
   ) => boolean | Promise<boolean>;
   readonly awaitingAck: boolean;
   readonly maySubmit: (
-    message: ChatComposerSubmitInput,
+    message: Pick<ChatComposerSubmitInput, "onTabBlocked">,
     userId: string,
   ) => boolean;
   readonly returnWaiting: (reason: string) => void;
@@ -290,7 +290,10 @@ export function useEvictedChatSend(input: {
   });
   const [owner] = useState(createReconnectOwner);
   const maySubmit = useCallback(
-    (message: ChatComposerSubmitInput, userId: string): boolean => {
+    (
+      message: Pick<ChatComposerSubmitInput, "onTabBlocked">,
+      userId: string,
+    ): boolean => {
       const key = { userId, epicId, chatId };
       if (!owner.blocked(key)) return true;
       message.onTabBlocked?.((clear) =>

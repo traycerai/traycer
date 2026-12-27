@@ -10,13 +10,19 @@ import type { ChatComposerSubmitInput } from "./chat-composer";
 
 type Submit = (input: ChatComposerSubmitInput) => boolean | Promise<boolean>;
 const REFUSED = "Not sent. Try again.";
-const OTHER_TAB = "Your messages in another tab are still waiting to send.";
+export const OTHER_TAB_WAITING =
+  "Your messages in another tab are still waiting to send.";
 
 function resetRefusal(outcome: { refused: boolean }): void {
   outcome.refused = false;
 }
 
+export type ShowTabBlocked = NonNullable<
+  ChatComposerSubmitInput["onTabBlocked"]
+>;
+
 export interface HandoverStatus {
+  readonly onTabBlocked: ShowTabBlocked;
   readonly busy: boolean;
   readonly notice: string | null;
   readonly clear: () => void;
@@ -40,6 +46,14 @@ export function useDraftHandover(
     unsubscribe.current = null;
     setNotice(null);
   }, []);
+  const onTabBlocked = useCallback<ShowTabBlocked>(
+    (subscribe) => {
+      unsubscribe.current?.();
+      setNotice(OTHER_TAB_WAITING);
+      unsubscribe.current = subscribe(clear);
+    },
+    [clear],
+  );
   const refuse = useCallback(() => {
     unsubscribe.current?.();
     const before = readComposerDraftSnapshot(address);
@@ -73,8 +87,7 @@ export function useDraftHandover(
         ...message,
         onTabBlocked: (subscribe: (listener: () => void) => () => void) => {
           outcome.blocked = true;
-          setNotice(OTHER_TAB);
-          unsubscribe.current = subscribe(clear);
+          onTabBlocked(subscribe);
         },
         ...(desktopLandingSends()
           ? {
@@ -144,7 +157,7 @@ export function useDraftHandover(
         timer = window.setTimeout(retry, 250);
       });
     },
-    [address, clear, enabled, refuse, submit, takePress],
+    [address, clear, enabled, onTabBlocked, refuse, submit, takePress],
   );
-  return { busy, notice, clear, refuse, attempt };
+  return { busy, notice, clear, refuse, attempt, onTabBlocked };
 }
