@@ -123,7 +123,7 @@ export function SetModeQuestionDialog(props: {
         <DialogFooter>
           <Button
             type="button"
-            variant="outline"
+            variant="ghost"
             size="default-touch"
             disabled={props.pending}
             onClick={props.onCancel}

@@ -26,6 +26,7 @@ import {
   waitingAction,
 } from "@/lib/skill-store/skill-store-words";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
+import { cn } from "@/lib/utils";
 import { authorValue } from "./author-value";
 import { focusOpenTab } from "./focus-open-tab";
 import { BulkSettleConfirmDialog } from "./needs-approval-confirm";
@@ -71,7 +72,11 @@ import { useTableRows, type RowColumn } from "./use-table-rows";
 import { WaitingAuthors } from "./waiting-authors";
 
 const COLUMNS: TableColumns = {
-  grid: "@xl/skills:grid-cols-[1rem_minmax(0,1.9fr)_minmax(0,0.8fr)_minmax(0,1.1fr)_minmax(0,1fr)_3.5rem]",
+  grid: cn(
+    // At medium width the names keep their room, and descriptions end earlier.
+    "@xl/skills:gap-x-3 @xl/skills:grid-cols-[1rem_minmax(0,1.6fr)_4.5rem_minmax(0,1.05fr)_minmax(0,1.1fr)_3.5rem]",
+    "@3xl/skills:gap-x-4 @3xl/skills:grid-cols-[1rem_minmax(0,1.9fr)_minmax(0,0.8fr)_minmax(0,1.1fr)_minmax(0,1fr)_3.5rem]",
+  ),
   count: 6,
 };
 
@@ -265,6 +270,7 @@ function WaitingTable(props: {
       words={column === "when" ? NEWEST_THEN_OLDEST : A_TO_Z}
       runsDown={column === "when"}
       sort={sort}
+      align={column === "when" ? "end" : "start"}
       className=""
       onSort={(pressed) =>
         kept.onSort(sortAfterPress(sort, pressed, LONGEST_WAITING))
@@ -631,7 +637,7 @@ function WaitingTableRow(props: {
       </span>
       <span
         role="cell"
-        className="col-start-3 row-start-1 text-ui-xs whitespace-nowrap text-muted-foreground tabular-nums @xl/skills:col-start-6"
+        className="col-start-3 row-start-1 text-end text-ui-xs whitespace-nowrap text-muted-foreground tabular-nums @xl/skills:col-start-6"
       >
         <RowAge at={row.latestAt} />
       </span>

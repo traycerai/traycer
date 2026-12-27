@@ -134,6 +134,8 @@ export function SkillsFrom(props: {
             type="button"
             variant="underlined"
             size="inline-xs"
+            // Its border would push the words off the edge of the name over them.
+            className="-mx-px"
             onClick={props.onShow}
           >
             {props.words}

@@ -17,9 +17,9 @@ export function SkillsOffNote(props: {
   return (
     <div
       role="status"
-      className="flex flex-wrap items-center gap-x-3 gap-y-2 text-ui-sm text-muted-foreground"
+      className="flex flex-wrap items-center gap-x-3 gap-y-2 text-ui-sm"
     >
-      <span className="inline-flex items-center gap-2">
+      <span className="inline-flex items-center gap-2 text-muted-foreground">
         <PausedMark hangs={false} />
         Agents can use skills, but not add or edit them.
       </span>
