@@ -135,6 +135,7 @@ import type {
   ArchivedTaskBot,
   TaskBotState,
   TaskBotSummary,
+  OpenedChatRow,
   TaskChatRow,
   TaskThreadSummary,
 } from "./task-bots-model";
@@ -251,6 +252,12 @@ export function TaskPanelBotsTab(props: {
       </OpenBotSkillsContext>
     </SidebarChatSharingContext.Provider>
   );
+}
+
+/** `chat` as its row's press and drag open it. */
+function useOpenedChatRow(chat: TaskChatRow): OpenedChatRow {
+  const { publishedIdOf } = use(SidebarChatSharingContext);
+  return { ...chat, publishedChatId: publishedIdOf(chat) };
 }
 
 /** Opens a bot's skills. One for all rows, so of two bots pressed in turn the last one opens. */
@@ -1361,6 +1368,7 @@ function ArchivedBotRow(props: {
   readonly bot: ArchivedTaskBot;
 }): ReactNode {
   const { epicId, sessionHostId, bot } = props;
+  const opened = useOpenedChatRow(bot.chat);
   const mobileTarget = use(MobileTileOpenTargetContext);
   const opens = useChatRowPowers(bot.chat.id, bot.chat.hostId) !== "set-aside";
   const inFront = useChatInFrontOnCanvas([
@@ -1415,7 +1423,7 @@ function ArchivedBotRow(props: {
               data-slot="task-panel-bot-open"
               className="text-start text-ui-sm wrap-anywhere text-muted-foreground outline-none before:absolute before:inset-0 before:rounded-lg before:content-[''] focus-visible:before:ring-3 focus-visible:before:ring-ring/50"
               onClick={() => {
-                openBotTab(epicId, bot.chat, sessionHostId, mobileTarget);
+                openBotTab(epicId, opened, sessionHostId, mobileTarget);
               }}
             >
               {title}
@@ -1616,6 +1624,7 @@ function TaskBotRow(props: {
         "group-hover/bot:text-foreground group-focus-within/bot:text-foreground",
       );
   const { epicId, bot, revealed } = props;
+  const opened = useOpenedChatRow(bot.chat);
   const startsThreads = useBotStartsThreads(
     epicId,
     bot.chat.hostId,
@@ -1669,7 +1678,7 @@ function TaskBotRow(props: {
     epicId,
     viewTabId: props.tabId,
     sessionHostId: props.sessionHostId,
-    chat: bot.chat,
+    chat: opened,
     rowKind: "bot",
     // As its title button: a set-aside bot shows none, and `openBotTab`
     // opens nothing for a bot the host is still moving.
@@ -1759,7 +1768,7 @@ function TaskBotRow(props: {
                         if (!preview(bot.chat.id))
                           openBotTab(
                             epicId,
-                            bot.chat,
+                            opened,
                             props.sessionHostId,
                             mobileTarget,
                           );
@@ -1944,6 +1953,7 @@ function TaskThreadRow(props: {
 }): ReactNode {
   const mobileTarget = use(MobileTileOpenTargetContext);
   const { thread } = props;
+  const opened = useOpenedChatRow(thread.chat);
   const preview = use(AttentionPreviewContext);
   const title = useThreadDisplayTitle(thread.chat);
   const inFront = useChatInFrontOnCanvas([
@@ -1977,7 +1987,7 @@ function TaskThreadRow(props: {
     epicId: props.epicId,
     viewTabId: props.tabId,
     sessionHostId: props.sessionHostId,
-    chat: thread.chat,
+    chat: opened,
     rowKind: "thread",
     opens: powers !== "set-aside",
   });
@@ -2050,7 +2060,7 @@ function TaskThreadRow(props: {
         )}
         onClick={() => {
           if (!preview(thread.chat.id))
-            openThread(props.epicId, thread.chat.id, mobileTarget);
+            openThread(props.epicId, opened, mobileTarget);
         }}
       >
         <ThreadMark className="size-3.5" />
@@ -2210,6 +2220,7 @@ function ArchivedThreadRow(props: {
   readonly first: boolean;
 }): ReactNode {
   const { thread } = props;
+  const opened = useOpenedChatRow(thread);
   const title = useThreadDisplayTitle(thread);
   const mobileTarget = use(MobileTileOpenTargetContext);
   const inFront = useChatInFrontOnCanvas([
@@ -2265,7 +2276,7 @@ function ArchivedThreadRow(props: {
           inFront && "bg-foreground/6",
         )}
         onClick={() => {
-          openThread(props.epicId, thread.id, mobileTarget);
+          openThread(props.epicId, opened, mobileTarget);
         }}
       >
         <ThreadMark className="size-3.5" />

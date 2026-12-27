@@ -84,7 +84,7 @@ vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
   useEpicTileNavigation: () => ({ openTile: () => undefined }),
 }));
 vi.mock("@/hooks/epic/use-epic-agent-open-ref", () => ({
-  useEpicAgentOpenRef: () => () => ({}),
+  useEpicAgentOpenRef: () => () => ({ node: {}, chatOwnerUserId: null }),
 }));
 vi.mock("@/hooks/epics/use-collaborator-display-name", () => ({
   useCollaboratorDisplayName: () => "Priya",

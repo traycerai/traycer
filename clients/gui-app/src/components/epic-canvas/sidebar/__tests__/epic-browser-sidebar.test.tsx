@@ -20,7 +20,12 @@ import {
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { coolAllEpics } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import {
+  chatProjection,
+  coolAllEpics,
+  holdChatRecordRefs,
+  warmEpicAtHost,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import {
   BOT_ID,
   BOT_MARK,
@@ -969,6 +974,56 @@ describe("BrowsersPanelBody", () => {
       useEpicCanvasStore.getState().canvasByTabId["view-tab-1"]
         ?.tilesByInstanceId[opened.instanceId],
     ).toMatchObject({ hostId: "host-2" });
+  });
+
+  it("lands on the one tab at the driving chat's address, with two owners recorded", () => {
+    vi.useFakeTimers();
+    onTestFinished(coolAllEpics);
+    warmEpicAtHost(
+      "epic-1",
+      [
+        chatProjection("chat-driver", {
+          userId: "owner-b",
+          hostId: "host-1",
+          ownedByViewer: false,
+        }),
+      ],
+      "host-1",
+    );
+    holdChatRecordRefs("epic-1", "chat-driver", "host-1", ["owner-a"]);
+    const store = useEpicCanvasStore.getState();
+    const theirs = {
+      id: "chat-driver",
+      instanceId: "inst-a",
+      type: "chat",
+      name: "Checkout agent",
+      hostId: "host-1",
+      ownerUserId: "owner-a",
+    } as const;
+    store.openTileInTab("view-tab-1", theirs);
+    store.openTileInTab("view-tab-1", {
+      ...theirs,
+      id: "chat-front",
+      instanceId: "inst-front",
+    });
+    render(wrapper(<BrowsersPanelBody epicId="epic-1" tabId="view-tab-1" />));
+    act(() => {
+      vi.advanceTimersByTime(400);
+    });
+    vi.useRealTimers();
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Open driving agent: Checkout agent",
+      }),
+    );
+
+    const canvas = useEpicCanvasStore.getState().canvasByTabId["view-tab-1"];
+    if (canvas === undefined) throw new Error("expected the task's canvas");
+    expect(
+      findPaneById(canvas.root, canvas.activePaneId ?? "")?.activeTabId,
+    ).toBe(theirs.instanceId);
+    expect(Object.keys(canvas.tilesByInstanceId)).toHaveLength(2);
   });
 
   it("closes the named tab and its pointer tile only after closeTab succeeds", async () => {

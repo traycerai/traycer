@@ -80,6 +80,7 @@ import {
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import {
   describeTreeDeleteDisclosure,
   selectNestedAgentsKnown,
@@ -117,6 +118,7 @@ import {
 import {
   cloudRowIsViewersOwn,
   indexOwnCloudChatsByLocalId,
+  publishedIdOfListedChat,
 } from "@/lib/chats/unified-chat-list";
 
 import { type SidebarRowMenuEntry } from "@/components/epic-canvas/sidebar/sidebar-row-menu-items";
@@ -138,7 +140,11 @@ export interface SidebarChatSharingValue {
    */
   readonly privacyHierarchy: boolean;
   readonly hasCollaborators: boolean;
+  /** The id a row's chat is published under, where that is known. */
+  readonly publishedIdOf: (chat: PublishingChat) => string | undefined;
 }
+
+type PublishingChat = Pick<ChatProjection, "id" | "hostId" | "ownedByViewer">;
 
 const EMPTY_OWN_CLOUD_CHATS: ReadonlyMap<string, CloudChatSummaryV16> =
   new Map();
@@ -155,6 +161,7 @@ export const SidebarChatSharingContext = createContext<SidebarChatSharingValue>(
     ownCloudChatByCloudId: EMPTY_OWN_CLOUD_CHATS,
     privacyHierarchy: false,
     hasCollaborators: false,
+    publishedIdOf: () => undefined,
   },
 );
 
@@ -170,6 +177,7 @@ const NO_CLOUD_CHATS: readonly CloudChatSummaryV16[] = [];
 export function useChatSharingValue(epicId: string): SidebarChatSharingValue {
   const hostVisibilitySupport = useCloudChatVisibilitySupport();
   const sessionHostClient = useEpicSessionHostClient();
+  const sessionHostId = useEpicSessionHostId();
   // A cloud read waits on a verdict; while there is none the task reads as
   // solo, so the shared glyph stays hidden rather than claiming anything.
   const cloudAuthorized = useAuthStore((state) =>
@@ -215,16 +223,27 @@ export function useChatSharingValue(epicId: string): SidebarChatSharingValue {
   // The redirect map is host-local (only the epic's host knows C1→C2), so the
   // session host's pair of reads is the only identity-safe source for a local
   // row's cloud facts.
+  const publicationChatIdByChatId = useMemo(
+    () => publicationTargetMap(publicationTargets.data),
+    [publicationTargets.data],
+  );
+  const publishedIdOf = useCallback(
+    (chat: PublishingChat) =>
+      publishedIdOfListedChat(
+        chat,
+        sessionHostId,
+        publicationChatIdByChatId.get(chat.id),
+      ),
+    [publicationChatIdByChatId, sessionHostId],
+  );
   const ownCloudChatByLocalId = useMemo(
     () =>
       indexOwnCloudChatsByLocalId({
         chats: cloudChats.data?.chats ?? NO_CLOUD_CHATS,
         localChatIds,
-        publicationChatIdByChatId: publicationTargetMap(
-          publicationTargets.data,
-        ),
+        publicationChatIdByChatId,
       }),
-    [cloudChats.data, localChatIds, publicationTargets.data],
+    [cloudChats.data, localChatIds, publicationChatIdByChatId],
   );
   const privacyHierarchy =
     visibilitySupport === "available" &&
@@ -246,12 +265,14 @@ export function useChatSharingValue(epicId: string): SidebarChatSharingValue {
       ownCloudChatByCloudId,
       privacyHierarchy,
       hasCollaborators,
+      publishedIdOf,
     }),
     [
       hasCollaborators,
       ownCloudChatByCloudId,
       ownCloudChatByLocalId,
       privacyHierarchy,
+      publishedIdOf,
       visibilitySupport,
     ],
   );

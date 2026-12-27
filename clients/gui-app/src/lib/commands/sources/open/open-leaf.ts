@@ -14,10 +14,8 @@ import type {
   CommandItem,
   CommandSubpage,
 } from "@/lib/commands/types";
-import type {
-  EpicArtifactRef,
-  TileRefButChat,
-} from "@/stores/epics/canvas/types";
+import type { RequestedChatTile } from "@/lib/canvas/tile-open/intent";
+import type { TileRefButChat } from "@/stores/epics/canvas/types";
 
 /**
  * Cap on rows handed to the renderer for a large two-step list (Files / Diff).
@@ -110,14 +108,14 @@ export function openerExistingLeaf(
   return existingTileLeaf(categoryId, ctx, { ref }, hostBadge);
 }
 
-/** {@link openerExistingLeaf} for a chat, of the owner its row names. */
+/** {@link openerExistingLeaf} for a chat, as its row requests it. */
 export function openerExistingChatLeaf(
   ctx: CommandContext,
-  ref: EpicArtifactRef,
-  chatOwnerUserId: string | null,
+  requested: RequestedChatTile,
   hostBadge: string | null,
 ): CommandItem {
-  return existingTileLeaf("chats", ctx, { ref, chatOwnerUserId }, hostBadge);
+  const { node: ref, ...chat } = requested;
+  return existingTileLeaf("chats", ctx, { ref, ...chat }, hostBadge);
 }
 
 function existingTileLeaf(

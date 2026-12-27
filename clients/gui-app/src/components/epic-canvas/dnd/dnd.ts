@@ -125,6 +125,8 @@ export interface EpicCanvasSidebarNodeDragData {
    * source's id).
    */
   readonly ownerUserId: string | null;
+  /** `RequestedChatTile`'s, where the row's list knows it. */
+  readonly publishedChatId?: string;
   /**
    * A chat of the task, dragged from its task panel row or from its name
    * anywhere else: on a message box it becomes the chip the box's @-menu gives
@@ -802,6 +804,9 @@ function readSidebarNodeSource(
     hostId: value.hostId,
     nodeId: value.nodeId,
     ownerUserId: isNonEmptyString(value.ownerUserId) ? value.ownerUserId : null,
+    publishedChatId: isNonEmptyString(value.publishedChatId)
+      ? value.publishedChatId
+      : undefined,
     chatRow: value.chatRow === true,
     mentionOnly: value.mentionOnly === true,
     rowKind: readTaskPanelDragRowKind(value.rowKind),

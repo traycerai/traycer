@@ -25,19 +25,21 @@ import {
   MANUAL_TILE_OPEN,
   openTileWithNavigation,
 } from "@/lib/canvas/tile-open/open-tile";
+import type { RequestedChatTile } from "@/lib/canvas/tile-open/intent";
 import type { NavigateNestedFocus } from "@/lib/epic-nested-focus-navigation";
 import type {
   EpicCanvasTileRef,
   TileRefButChat,
 } from "@/stores/epics/canvas/types";
 
-/** The tile to open, and for one that may be a chat, whose (`RequestedTile`). */
+/** The tile to open: a `RequestedTile` whose `node` is `ref`. */
 export type TargetGroupTile =
-  | { readonly ref: TileRefButChat; readonly chatOwnerUserId?: undefined }
   | {
-      readonly ref: EpicCanvasTileRef;
-      readonly chatOwnerUserId: string | null;
-    };
+      readonly ref: TileRefButChat;
+      readonly chatOwnerUserId?: undefined;
+      readonly publishedChatId?: undefined;
+    }
+  | ({ readonly ref: EpicCanvasTileRef } & Omit<RequestedChatTile, "node">);
 
 export type OpenTileIntoTargetGroupArgs = TargetGroupTile & {
   /** Active header (epic-view) tab that owns the canvas. */
@@ -69,6 +71,7 @@ export function openTileIntoTargetGroup(
     {
       node: args.ref,
       chatOwnerUserId: args.chatOwnerUserId ?? null,
+      publishedChatId: args.publishedChatId,
       target: { tabId: args.tabId },
       // The opener's own pane IS the placement.
       gesture: "explicit",

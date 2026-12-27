@@ -1,6 +1,7 @@
 import { openTaskChat } from "@/components/task-bots/task-panel/task-panel-open";
 import { whenTaskChatReady } from "@/components/task-bots/task-panel/when-task-chat-ready";
 import { taskChatTileRef } from "@/lib/bots-in-tasks/open-task-pane";
+import { listedChatOwner } from "@/lib/canvas/tile-open/listed-chat-owner";
 import { retireStaleTerminalTiles } from "@/lib/canvas/tile-open/retire-stale-terminal-tiles";
 import type { NotificationNavigate } from "@/lib/notifications";
 import {
@@ -55,12 +56,15 @@ export function openChatInTaskAt(
     // from before it became one would take the open and never the jump.
     retireStaleTerminalTiles(taskId, chatId, chat.hostId);
     if (!openTaskChat(taskId, chatId, null)) return;
-    const tile = taskChatTileRef({
+    const { node: tile } = taskChatTileRef({
       taskId,
       chatId,
       name: chat.title,
       ownerHostId: chat.hostId,
-      ownerUserId: chat.userId,
+      ownerUserId: listedChatOwner(taskId, {
+        id: chatId,
+        hostId: chat.hostId ?? handle.hostId,
+      }),
       sessionHostId: handle.hostId,
     });
     useChatTranscriptJumpStore

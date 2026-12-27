@@ -5,6 +5,7 @@ import {
   type NodeComparator,
   type SortableNode,
 } from "@/lib/epic-sort";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 /**
  * One agents list per task, across every host - the sidebar's whole ordering
@@ -218,6 +219,24 @@ export function publishedCloudChatIds(
       (chatId) => publicationChatIdByChatId.get(chatId) ?? chatId,
     ),
   );
+}
+
+/**
+ * The id a listed chat is published under, given the one the task's own
+ * computer named for its id (`publicationTargetMap`). That computer answers for
+ * the chats it keeps of the viewer's: one of another person, or on another
+ * computer, can share the id and is published under its own.
+ */
+export function publishedIdOfListedChat(
+  chat: Pick<ChatProjection, "hostId" | "ownedByViewer">,
+  sessionHostId: string | null,
+  publicationChatId: string | undefined,
+): string | undefined {
+  return chat.ownedByViewer &&
+    chat.hostId !== null &&
+    chat.hostId === sessionHostId
+    ? publicationChatId
+    : undefined;
 }
 
 /**

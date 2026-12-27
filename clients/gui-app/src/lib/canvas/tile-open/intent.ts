@@ -80,18 +80,34 @@ export type TileOpenTarget =
   | { readonly epicId: string };
 
 /**
- * The tile an open asks for and, where it may be a chat, whose chat that is:
- * the owner of the row, record or message it opens from, `null` where the
- * opener knows none. People's chats can share an address, and a tile names no
- * owner for a chat with nothing in Traycer cloud. Only the chat open gate reads
- * it; it is never written on the tile.
+ * A tile that may be a chat, with what its row says of the chat beyond the
+ * tile. What makes a tile from a row gives them as one value. Only the chat
+ * open gate reads the rest; it is never written on the tile.
  */
+export interface RequestedChatTile {
+  readonly node: EpicCanvasTileRef;
+  /**
+   * Whose chat it is, on evidence alone: the owner of the row it opens from.
+   * People's chats can share an address, and a tile names no owner for a chat
+   * with nothing in Traycer cloud. `null` for an opener that holds an address:
+   * the gate reads whose chat that is from the task's records.
+   */
+  readonly chatOwnerUserId: string | null;
+  /**
+   * The id the chat is published under in Traycer cloud, set by an opener that
+   * knows it carried on there under another one than `node`'s.
+   */
+  readonly publishedChatId?: string;
+}
+
+/** The tile an open asks for: one that is no chat, or a {@link RequestedChatTile}. */
 export type RequestedTile =
-  | { readonly node: TileRefButChat; readonly chatOwnerUserId?: undefined }
   | {
-      readonly node: EpicCanvasTileRef;
-      readonly chatOwnerUserId: string | null;
-    };
+      readonly node: TileRefButChat;
+      readonly chatOwnerUserId?: undefined;
+      readonly publishedChatId?: undefined;
+    }
+  | RequestedChatTile;
 
 export type TileOpenIntent = RequestedTile & TileOpenManner;
 
@@ -151,12 +167,9 @@ export function tileIntent(
   };
 }
 
-/** {@link tileIntent} for a tile that may be a chat of `chatOwnerUserId`. */
+/** {@link tileIntent} for a tile that may be a chat. */
 export function chatTileIntent(
-  requested: {
-    readonly node: EpicCanvasTileRef;
-    readonly chatOwnerUserId: string | null;
-  },
+  requested: RequestedChatTile,
   target: TileOpenTarget,
   gesture: TileOpenGesture,
   source: AnalyticsSource,

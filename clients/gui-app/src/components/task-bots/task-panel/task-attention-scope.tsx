@@ -1,11 +1,20 @@
 import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { notificationEntityFromPayload } from "@/lib/notifications/notification-entity";
+import type {
+  RequestedChatTile,
+  RequestedTile,
+} from "@/lib/canvas/tile-open/intent";
+import { recordedChatOwner } from "@/lib/canvas/tile-open/listed-chat-owner";
 import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import { useRouter } from "@tanstack/react-router";
 import { routeNotificationForHost } from "@/lib/notifications/payload";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import { chatFailureKey } from "@/stores/notifications/notification-indicator-state";
+import type {
+  OpenEpicState,
+  OpenEpicStoreHandle,
+} from "@/stores/epics/open-epic/store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import {
   use,
@@ -145,6 +154,27 @@ function useTaskAttention(epicId: string) {
   }, [entities, epicId, local, candidates, prompts, failures, unread]);
 }
 
+/** The tile of a chat the attention list names by its id alone. */
+function attentionChatTile(
+  handle: OpenEpicStoreHandle,
+  state: OpenEpicState,
+  chat: ChatProjection,
+): RequestedChatTile {
+  const { epicId: taskId, hostId: sessionHostId } = handle;
+  const { id, hostId: ownerHostId } = chat;
+  return taskChatTileRef({
+    taskId,
+    chatId: id,
+    name: chat.title,
+    ownerHostId,
+    ownerUserId: recordedChatOwner(state, {
+      id,
+      hostId: ownerHostId ?? sessionHostId,
+    }),
+    sessionHostId,
+  });
+}
+
 interface Props {
   readonly epicId: string;
   readonly tabId: string;
@@ -187,8 +217,7 @@ export function TaskAttentionScope({ epicId, tabId, children }: Props) {
       }
       if (handle === null) return false;
       const state = handle.store.getState();
-      let node;
-      let chatOwnerUserId: string | null = null;
+      let tile: RequestedTile;
       if (item.kind === "artifact") {
         const artifact = state.artifacts.byId[id];
         if (
@@ -196,26 +225,21 @@ export function TaskAttentionScope({ epicId, tabId, children }: Props) {
           !isOpenableEpicNodeKind(artifact.kind)
         )
           return false;
-        node = makeOpenableNodeRef({
-          id,
-          instanceId: uuidv4(),
-          type: artifact.kind,
-          name: artifact.title,
-          hostId: handle.hostId,
-        });
+        tile = {
+          node: makeOpenableNodeRef({
+            id,
+            instanceId: uuidv4(),
+            type: artifact.kind,
+            name: artifact.title,
+            hostId: handle.hostId,
+          }),
+          chatOwnerUserId: null,
+        };
       } else {
         const chat = state.chats.byId[id];
         if (!Object.hasOwn(state.chats.byId, id) || chat.pendingMove)
           return false;
-        node = taskChatTileRef({
-          taskId: epicId,
-          chatId: id,
-          name: chat.title,
-          ownerHostId: chat.hostId,
-          ownerUserId: chat.userId,
-          sessionHostId: handle.hostId,
-        });
-        chatOwnerUserId = chat.userId;
+        tile = attentionChatTile(handle, state, chat);
         if (!assistantTask && isTaskBotOrThread(state, id))
           revealListedChat(tabId, id);
       }
@@ -223,8 +247,7 @@ export function TaskAttentionScope({ epicId, tabId, children }: Props) {
         useEpicCanvasStore.getState().canvasByTabId[tabId]?.activePaneId;
       openTileWithNavigation(
         {
-          node,
-          chatOwnerUserId,
+          ...tile,
           target: { tabId },
           gesture: "single",
           modifiers: null,
@@ -239,7 +262,7 @@ export function TaskAttentionScope({ epicId, tabId, children }: Props) {
       close?.();
       return true;
     },
-    [assistantTask, close, epicId, handle, tabId, router, mobileTarget],
+    [assistantTask, close, handle, tabId, router, mobileTarget],
   );
   useActivePaneEffect(
     useCallback(() => {

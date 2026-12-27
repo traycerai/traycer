@@ -65,6 +65,7 @@ import {
   teamComputer,
   VIEWER_ID,
 } from "@/hooks/chats/__tests__/chat-move-hosts-fixture";
+import type { ChatOfferSource } from "../use-chat-clone-offer";
 
 /**
  * The Change host dialog over the real destinations and the real move. The
@@ -233,7 +234,7 @@ function threadRow(id: string): ChatProjection {
 
 /** Holds the dialog open until it closes itself, as its callers do. */
 function Opener(props: {
-  readonly chat: typeof CHAT;
+  readonly chat: ChatOfferSource;
   readonly pickedHostId: string | null;
 }): ReactNode {
   const [open, setOpen] = useState(true);
@@ -251,7 +252,7 @@ function Opener(props: {
   );
 }
 
-function openDialogOn(chat: typeof CHAT, pickedHostId: string | null) {
+function openDialogOn(chat: ChatOfferSource, pickedHostId: string | null) {
   return render(
     <QueryClientProvider client={queryClient}>
       <Opener chat={chat} pickedHostId={pickedHostId} />
@@ -381,6 +382,14 @@ describe("choosing a computer", () => {
       hostId: TARGET_HOST_ID,
     });
     expect(closed).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens the moved chat as its owner's, as the surface that offers the move states it", async () => {
+    openDialogOn({ ...CHAT, sourceOwnerUserId: "owner-a" }, TARGET_HOST_ID);
+    fireEvent.click(button("Move"));
+
+    await waitFor(() => expect(harness.openTile).toHaveBeenCalledTimes(1));
+    expect(harness.openTile.mock.calls[0][0].chatOwnerUserId).toBe("owner-a");
   });
 
   it("stays open, with Move busy and Cancel off, while the request is out", async () => {

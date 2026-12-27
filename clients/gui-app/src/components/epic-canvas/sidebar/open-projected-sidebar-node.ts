@@ -6,6 +6,7 @@
  * the `onBeforeOpen` handoff (e.g. one-shot editor focus) stay in lockstep.
  */
 import { v4 as uuidv4 } from "uuid";
+import { recordedChatOwner } from "@/lib/canvas/tile-open/listed-chat-owner";
 import { displayTitle } from "@/lib/display-title";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { subscribeToRegisteredEpics } from "@/lib/registries/subscribe-to-registered-epics";
@@ -34,7 +35,7 @@ export interface ProjectedSidebarNodeOpenArgs {
   readonly fallbackHostId: string;
   /** Opens the resolved node - the caller builds the whole `openTile` intent
    * (gesture, placement, target tab) and closes over it. `chatOwnerUserId`
-   * is the owner of a chat, `null` for an artifact. */
+   * is the owner the task's records name for a chat, `null` for an artifact. */
   readonly openNode: (
     node: EpicNodeRef,
     chatOwnerUserId: string | null,
@@ -195,6 +196,7 @@ function resolveProjectedSidebarNode(
 ): ProjectedSidebarNodeResolution {
   if (Object.hasOwn(state.chats.byId, nodeId)) {
     const chat = state.chats.byId[nodeId];
+    const hostId = chat.hostId ?? fallbackHostId;
     return {
       kind: "open",
       node: {
@@ -203,8 +205,8 @@ function resolveProjectedSidebarNode(
         // An untitled chat is named by its kind: "New bot", "New thread",
         // "Untitled agent".
         name: displayTitle(chat.title, chatTitleKindIn(state, nodeId)),
-        hostId: chat.hostId ?? fallbackHostId,
-        chatOwnerUserId: chat.userId,
+        hostId,
+        chatOwnerUserId: recordedChatOwner(state, { id: chat.id, hostId }),
       },
     };
   }

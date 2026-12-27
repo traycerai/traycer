@@ -119,10 +119,7 @@ describe("opening a chat with a tab that names no owner and another owner's tab 
     openTheirs(TASK_ID, { node: THEIRS, chatOwnerUserId: "someone-else" });
 
     expect(taskChatOpensPublishedCopy(MINE)).toBe(true);
-    openInSidePane(TASK_ID, {
-      node: taskChatTileRef(MINE),
-      chatOwnerUserId: MINE.ownerUserId,
-    });
+    openInSidePane(TASK_ID, taskChatTileRef(MINE));
 
     const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
     if (canvas === undefined || canvas.activePaneId === null)
@@ -176,10 +173,7 @@ describe("a saved copy of a chat beside the owner's own live tab", () => {
     expect(tiles()).toEqual([SAVED.instanceId, OWN.instanceId, "inst-front"]);
 
     expect(taskChatOpensPublishedCopy(MINE)).toBe(false);
-    openInSidePane(TASK_ID, {
-      node: taskChatTileRef(MINE),
-      chatOwnerUserId: MINE.ownerUserId,
-    });
+    openInSidePane(TASK_ID, taskChatTileRef(MINE));
 
     const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
     if (canvas === undefined || canvas.activePaneId === null)

@@ -11,7 +11,7 @@
 import { useMemo } from "react";
 import { chatTreeFrontOf } from "@/components/epic-canvas/sidebar/chat-tree-bot-scope";
 import { taskPanelChatList } from "@/components/task-bots/chat-rows";
-import { openTaskChat } from "@/components/task-bots/task-panel/task-panel-open";
+import { openTaskChatRow } from "@/components/task-bots/task-panel/task-panel-open";
 import { useActiveEpicProjection } from "@/lib/commands/sources/open/use-active-epic-projection";
 import { displayTitle } from "@/lib/display-title";
 import type {
@@ -68,7 +68,7 @@ function taskBotItems(
         appearance: chat.appearance ?? null,
       },
       run: () => {
-        openTaskChat(taskId, chatId, null);
+        openTaskChatRow(taskId, chat, null);
       },
       subpage: null,
     });

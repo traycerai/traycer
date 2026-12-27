@@ -230,8 +230,10 @@ import {
   withTerminalPendingCreate,
   withoutTerminalPendingCreate,
 } from "@/lib/terminals/pending-create-identity";
-import type { CopyReplacement } from "@/lib/canvas/tile-open/chat-open-gate";
-import { isMadeByGate } from "@/stores/epics/canvas/copy-replacement-check";
+import {
+  isIssuedCopyReplacement,
+  type CopyReplacement,
+} from "@/stores/epics/canvas/copy-replacement";
 import type { PaneTileOpenOptions } from "@/lib/canvas/tile-open/intent";
 export { parseEpicNodeRef as parseArtifactRef } from "@/stores/epics/canvas/tile-schema/artifact-tile";
 
@@ -3903,7 +3905,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           const { instanceId } = copy;
           const held =
             get().canvasByTabId[tabId]?.tilesByInstanceId[instanceId];
-          if (held !== copy || !isMadeByGate(replacement)) return;
+          if (held !== copy || !isIssuedCopyReplacement(replacement)) return;
           swapTile({ tabId, paneId, instanceId, node });
         },
 

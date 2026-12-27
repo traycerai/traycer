@@ -1252,6 +1252,47 @@ const SAMPLE_APPEARANCE = {
   color: "teal",
 };
 
+/**
+ * Runs the Bots row `itemId` with `held` open behind another tab, hands what it
+ * asks to the real canvas, and gives the task's tiles after.
+ */
+function pressBotRowWithOpen(input: {
+  readonly itemId: string;
+  readonly chatId: string;
+  readonly held: EpicCanvasTileRef | null;
+}) {
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  const store = useEpicCanvasStore.getState();
+  store.openEpicTabWithId("tab-1", "epic-1", "Task");
+  if (input.held !== null) store.openTileInTab("tab-1", input.held);
+  store.openTileInTab("tab-1", {
+    id: "front",
+    instanceId: "front-tab",
+    type: "chat",
+    name: "In front",
+    hostId: "default-host",
+  });
+  runById(renderItems(useBotsOpenerItems), input.itemId);
+  const [pane] = collectPanes(
+    useEpicCanvasStore.getState().canvasByTabId["tab-1"]?.root ?? null,
+  );
+  openTileIntoTargetGroup({
+    ...lastTileOpen(),
+    groupId: pane.id,
+    navigateNestedFocus: commitWithoutNavigation,
+  });
+  const canvas = useEpicCanvasStore.getState().canvasByTabId["tab-1"];
+  const [after] = collectPanes(canvas?.root ?? null);
+  const tiles = canvas?.tilesByInstanceId ?? {};
+  return {
+    front: tiles[after.activeTabId ?? ""],
+    theirs: input.held === null ? undefined : tiles[input.held.instanceId],
+    liveAtAddress: Object.values(tiles).filter(
+      (tile) => tile?.type === "chat" && tile.id === input.chatId,
+    ),
+  };
+}
+
 describe("Bots opener sub-page", () => {
   it("forwards projection revision and readiness to publication targets", () => {
     activeEpicProjectionMock.current = {
@@ -2425,38 +2466,8 @@ describe("Workers opener sub-page", () => {
         hostId,
         ownerUserId: "someone-else",
       };
-      /** Runs the row with `held` open, and gives the task's tiles after. */
-      const press = (held: EpicCanvasTileRef | null) => {
-        useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
-        const store = useEpicCanvasStore.getState();
-        store.openEpicTabWithId("tab-1", "epic-1", "Task");
-        if (held !== null) store.openTileInTab("tab-1", held);
-        store.openTileInTab("tab-1", {
-          id: "front",
-          instanceId: "front-tab",
-          type: "chat",
-          name: "In front",
-          hostId: "default-host",
-        });
-        runById(renderItems(useBotsOpenerItems), itemId);
-        const [pane] = collectPanes(
-          useEpicCanvasStore.getState().canvasByTabId["tab-1"]?.root ?? null,
-        );
-        openTileIntoTargetGroup({
-          ...lastTileOpen(),
-          groupId: pane.id,
-          navigateNestedFocus: commitWithoutNavigation,
-        });
-        const canvas = useEpicCanvasStore.getState().canvasByTabId["tab-1"];
-        const [after] = collectPanes(canvas?.root ?? null);
-        return {
-          front: canvas?.tilesByInstanceId[after.activeTabId ?? ""],
-          theirs: canvas?.tilesByInstanceId[theirs.instanceId],
-          liveAtAddress: Object.values(canvas?.tilesByInstanceId ?? {}).filter(
-            (tile) => tile?.type === "chat" && tile.id === chatId,
-          ),
-        };
-      };
+      const press = (held: EpicCanvasTileRef | null) =>
+        pressBotRowWithOpen({ itemId, chatId, held });
 
       const beside = press(theirs);
 
@@ -2474,6 +2485,79 @@ describe("Workers opener sub-page", () => {
         id: chatId,
         hostId,
       });
+    },
+  );
+
+  it.each([
+    {
+      chat: "the viewer's chat on the computer serving the task",
+      hostId: "default-host",
+      userId: "user-test",
+      publishedUnder: "c:colon-carried-on",
+    },
+    {
+      chat: "the viewer's chat on another computer",
+      hostId: "chat-host",
+      userId: "user-test",
+      publishedUnder: "c:colon",
+    },
+    {
+      chat: "another person's chat",
+      hostId: "default-host",
+      userId: "teammate",
+      publishedUnder: "c:colon",
+    },
+  ])(
+    "opens the copy of $chat, carried on under a second id, as $publishedUnder",
+    ({ hostId, userId, publishedUnder }) => {
+      onTestFinished(() => {
+        coolAllEpics();
+        useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+      });
+      const row = chatProjection("c:colon", { userId, hostId });
+      warmEpicAtHost("epic-1", [row], "session-host");
+      activeEpicProjectionMock.current = {
+        ...FAKE_PROJECTION,
+        chats: {
+          ...FAKE_PROJECTION.chats,
+          byId: {
+            ...FAKE_PROJECTION.chats.byId,
+            "c:colon": {
+              ...FAKE_PROJECTION.chats.byId["c:colon"],
+              userId,
+              hostId,
+              ownedByViewer: userId === "user-test",
+            },
+          },
+        },
+      };
+      publicationTargetsMock.current = {
+        redirected: [
+          { chatId: "c:colon", publicationChatId: "c:colon-carried-on" },
+        ],
+      };
+      const theirs: EpicCanvasTileRef = {
+        id: "c:colon",
+        instanceId: "their-tab",
+        type: "chat",
+        name: "Another owner's",
+        hostId,
+        ownerUserId: "someone-else",
+      };
+
+      const after = pressBotRowWithOpen({
+        itemId: "open:chats:c:colon",
+        chatId: "c:colon",
+        held: theirs,
+      });
+
+      expect(after.front).toMatchObject({
+        type: "published-chat",
+        chatId: publishedUnder,
+        ownerUserId: userId,
+        ownerHostId: hostId,
+      });
+      expect(after.theirs).toEqual(theirs);
     },
   );
 

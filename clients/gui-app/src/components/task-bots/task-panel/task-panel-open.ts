@@ -16,6 +16,7 @@ import {
   taskChatDropTileRef,
   taskChatTileRef,
 } from "@/lib/bots-in-tasks/open-task-pane";
+import { recordedChatOwner } from "@/lib/canvas/tile-open/listed-chat-owner";
 import type { ChatPowers } from "@/lib/bots-in-tasks/chat-powers";
 import { readChatPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import type { RequestedTile } from "@/lib/canvas/tile-open/intent";
@@ -62,7 +63,11 @@ import {
   type TaskPanelView,
   type TaskThreadFilter,
 } from "@/stores/task-bots/task-panel-store";
-import { taskChatRowOf, type TaskChatRow } from "./task-bots-model";
+import {
+  taskChatRowOf,
+  type OpenedChatRow,
+  type TaskChatRow,
+} from "./task-bots-model";
 
 /**
  * Opens a bot's chat as its tab in the task: focused where it already is,
@@ -77,20 +82,20 @@ import { taskChatRowOf, type TaskChatRow } from "./task-bots-model";
  */
 export function openBotTab(
   taskId: string,
-  bot: TaskChatRow,
+  bot: OpenedChatRow,
   sessionHostId: string,
   mobileTarget: MobileTileOpenTarget | null,
 ): void {
   if (bot.pendingMove) return;
-  const node = taskChatTileRef({
+  const tile = taskChatTileRef({
     taskId,
     chatId: bot.id,
     name: displayTitle(bot.title, "bot"),
     ownerHostId: bot.hostId,
     ownerUserId: bot.userId,
     sessionHostId,
+    publishedChatId: bot.publishedChatId,
   });
-  const tile = { node, chatOwnerUserId: bot.userId };
   if (openInMobileTile(taskId, tile, mobileTarget)) return;
   openInBotsPane(taskId, tile);
 }
@@ -98,7 +103,13 @@ export function openBotTab(
 /** A chat's drag (`chatRow`), as its payload names the chat. */
 type DraggedTaskChat = Pick<
   EpicCanvasSidebarNodeDragData,
-  "epicId" | "viewTabId" | "nodeId" | "hostId" | "ownerUserId" | "rowKind"
+  | "epicId"
+  | "viewTabId"
+  | "nodeId"
+  | "hostId"
+  | "ownerUserId"
+  | "publishedChatId"
+  | "rowKind"
 >;
 
 /**
@@ -204,6 +215,7 @@ function dropTileRef(
     ownerHostId: live.chat.hostId,
     ownerUserId: live.chat.userId,
     sessionHostId: live.handle.hostId,
+    publishedChatId: dragged.publishedChatId,
   });
 }
 
@@ -327,18 +339,19 @@ export function openTaskArtifact(
 export function openAgentChat(
   taskId: string,
   sessionHostId: string,
-  chat: TaskChatRow,
+  chat: OpenedChatRow,
   mobileTarget: MobileTileOpenTarget | null,
 ): void {
-  const node = taskChatTileRef({
+  const tile = taskChatTileRef({
     taskId,
     chatId: chat.id,
     name: displayTitle(chat.title, "agent"),
     ownerHostId: chat.hostId,
     ownerUserId: chat.userId,
     sessionHostId,
+    publishedChatId: chat.publishedChatId,
   });
-  openChatTile(taskId, { node, chatOwnerUserId: chat.userId }, mobileTarget);
+  openChatTile(taskId, tile, mobileTarget);
 }
 
 /**
@@ -361,22 +374,39 @@ export function openTaskChat(
   const state = handle.store.getState();
   const chat = chatRow(state.chats.byId, chatId);
   if (chat === null) return false;
-  const role = taskChatRole(state, chatId);
+  const address = { id: chatId, hostId: chat.hostId ?? handle.hostId };
+  return openTaskChatRow(
+    taskId,
+    { ...chat, userId: recordedChatOwner(state, address) },
+    mobileTarget,
+  );
+}
+
+/** {@link openTaskChat} for a row of the chat, which says whose it is. */
+export function openTaskChatRow(
+  taskId: string,
+  chat: ChatProjection,
+  mobileTarget: MobileTileOpenTarget | null,
+): boolean {
+  const handle = getOpenEpicRegistry().peek(taskId);
+  if (handle === null) return false;
+  const state = handle.store.getState();
+  const role = taskChatRole(state, chat.id);
   if (role === null) return false;
   if (role === "bot") {
     const bot = taskChatRowOf(chat, state.chatRecordStarters);
     openBotTab(taskId, bot, handle.hostId, null);
     return true;
   }
-  const node = taskChatTileRef({
+  const tile = taskChatTileRef({
     taskId,
-    chatId,
+    chatId: chat.id,
     name: chatTitleIn(role, chat.title),
     ownerHostId: chat.hostId,
     ownerUserId: chat.userId,
     sessionHostId: handle.hostId,
   });
-  openChatTile(taskId, { node, chatOwnerUserId: chat.userId }, mobileTarget);
+  openChatTile(taskId, tile, mobileTarget);
   return true;
 }
 
@@ -398,7 +428,7 @@ export function openListedTaskChat(
 ): boolean {
   const handle = getOpenEpicRegistry().peek(taskId);
   if (handle === null) return false;
-  const node = taskChatTileRef({
+  const tile = taskChatTileRef({
     taskId,
     chatId: chat.chatId,
     name: displayTitle(chat.name, "chat"),
@@ -406,11 +436,7 @@ export function openListedTaskChat(
     ownerUserId: chat.ownerUserId,
     sessionHostId: handle.hostId,
   });
-  openChatTile(
-    taskId,
-    { node, chatOwnerUserId: chat.ownerUserId },
-    mobileTarget,
-  );
+  openChatTile(taskId, tile, mobileTarget);
   return true;
 }
 

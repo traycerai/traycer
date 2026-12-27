@@ -5,11 +5,12 @@ import { makeChatOpenTileRef } from "@/lib/chats/chat-open-tile-ref";
 import { useChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
 import { usePublishedChatOwner } from "@/lib/chats/published-chat-owner";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
-import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import type { RequestedChatTile } from "@/lib/canvas/tile-open/intent";
 
 /**
- * The tile ref an agent row opens: the Agents tree's rows and the strip's live
- * agents list (D9) both open through it, so a row means the same tile on both.
+ * The tile an agent row opens, with the row's owner: the Agents tree's rows and
+ * the strip's live agents list (D9) both open through it, so a row means the
+ * same tile on both.
  *
  * The tab must bind to the chat's OWNER host, not whichever host happens to
  * be active: a connected peer host's chat reaches the tree through the shared
@@ -28,7 +29,7 @@ export function useChatRowOpenRef(args: {
   readonly ownerHostId: string | null;
   readonly ownerUserId: string | null;
   readonly sessionHostId: string | null;
-}): () => EpicCanvasTileRef {
+}): () => RequestedChatTile {
   const { epicId, nodeId, nodeName, ownerHostId, ownerUserId, sessionHostId } =
     args;
   // The host that SERVES a published copy's read (the owner is unreachable by

@@ -29,7 +29,7 @@ import { taskChatRole } from "@/components/task-bots/chat-rows";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useMaybeOpenEpicId } from "@/lib/epic-selectors";
-import type { TaskChatRow } from "./task-bots-model";
+import type { OpenedChatRow } from "./task-bots-model";
 
 /** A Bots list row's drag: a mouse's press, or a finger's hold. */
 export interface RowDragSource extends PointerDragSource {
@@ -114,7 +114,7 @@ export function useTaskPanelChatDrag(input: {
   readonly epicId: string;
   readonly viewTabId: string;
   readonly sessionHostId: string;
-  readonly chat: TaskChatRow;
+  readonly chat: OpenedChatRow;
   readonly rowKind: "bot" | "thread";
   /** Whether a click on the row opens its chat. */
   readonly opens: boolean;
@@ -129,6 +129,7 @@ export function useTaskPanelChatDrag(input: {
       hostId: chat.hostId ?? sessionHostId,
       nodeId: chat.id,
       ownerUserId: chat.userId,
+      publishedChatId: chat.publishedChatId,
       chatRow: true,
       mentionOnly: !opens,
       rowKind,
@@ -137,6 +138,7 @@ export function useTaskPanelChatDrag(input: {
     [
       chat.hostId,
       chat.id,
+      chat.publishedChatId,
       chat.userId,
       epicId,
       opens,

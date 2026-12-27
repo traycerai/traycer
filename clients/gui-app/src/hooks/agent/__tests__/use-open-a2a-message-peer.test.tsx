@@ -4,10 +4,20 @@ import type { AgentMessagePeer } from "@traycer/protocol/host/agent/message-peer
 import {
   chatProjection,
   coolAllEpics,
+  holdChatRecordRefs,
   warmEpicAtHost,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { useOpenA2AMessagePeer } from "@/hooks/agent/use-open-a2a-message-peer";
+import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
+import {
+  MANUAL_TILE_OPEN,
+  commitWithoutNavigation,
+  openTileWithNavigation,
+} from "@/lib/canvas/tile-open/open-tile";
 import type { TabNavigationIntent } from "@/lib/tab-navigation/intents";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { findPaneById } from "@/stores/epics/canvas/tile-tree";
+import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
@@ -136,6 +146,83 @@ describe("useOpenA2AMessagePeer", () => {
     );
     expect(mocks.activateTabIntent.mock.calls[0][1]).toMatchObject({
       preparation: { chatOwnerUserId: "owner-b" },
+    });
+  });
+});
+
+describe("a message peer's link to an id two people's chats share", () => {
+  const A_TAB: EpicCanvasTileRef = {
+    id: "agent-1",
+    instanceId: "inst-a",
+    type: "chat",
+    name: "A's bot",
+    hostId: "host-1",
+    ownerUserId: "owner-a",
+  };
+
+  /** B's chat is the task's row, and A's tab is open behind another one. */
+  function openTask(recordedBeside: readonly string[]): string {
+    mocks.openTile.mockImplementation((intent: TileOpenIntent) => {
+      openTileWithNavigation(intent, commitWithoutNavigation, {
+        ...MANUAL_TILE_OPEN,
+        provenance: "user",
+      });
+    });
+    onTestFinished(() => {
+      mocks.openTile.mockReset();
+      coolAllEpics();
+      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    });
+    warmEpicAtHost(
+      "epic-current",
+      [chatProjection("agent-1", { userId: "owner-b", hostId: "host-1" })],
+      "host-1",
+    );
+    holdChatRecordRefs("epic-current", "agent-1", "host-1", recordedBeside);
+    const store = useEpicCanvasStore.getState();
+    const tabId = store.openEpicTab("epic-current", "Task");
+    store.openTileInTab(tabId, A_TAB);
+    store.openTileInTab(tabId, {
+      ...A_TAB,
+      id: "agent-front",
+      instanceId: "inst-front",
+    });
+    return tabId;
+  }
+
+  function canvasOf(tabId: string) {
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    if (canvas === undefined) throw new Error("the task has no canvas");
+    return canvas;
+  }
+
+  function frontTile(tabId: string): EpicCanvasTileRef | undefined {
+    const canvas = canvasOf(tabId);
+    const pane = findPaneById(canvas.root, canvas.activePaneId ?? "");
+    return canvas.tilesByInstanceId[pane?.activeTabId ?? ""];
+  }
+
+  it("brings the one tab at the address to the front, with both owners recorded", () => {
+    const tabId = openTask(["owner-a"]);
+    const theirs = canvasOf(tabId).tilesByInstanceId[A_TAB.instanceId];
+    const { result } = renderHook(() => useOpenA2AMessagePeer());
+
+    result.current(peer({}), "Agent One");
+
+    expect(frontTile(tabId)).toBe(theirs);
+    expect(Object.keys(canvasOf(tabId).tilesByInstanceId)).toHaveLength(2);
+  });
+
+  it("opens the copy of the one owner recorded, beside another owner's tab", () => {
+    const tabId = openTask([]);
+    const { result } = renderHook(() => useOpenA2AMessagePeer());
+
+    result.current(peer({}), "Agent One");
+
+    expect(frontTile(tabId)).toMatchObject({
+      type: "published-chat",
+      chatId: "agent-1",
+      ownerUserId: "owner-b",
     });
   });
 });

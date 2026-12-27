@@ -184,8 +184,8 @@ vi.mock("@/stores/agent-activity-store", async (importOriginal) => ({
 }));
 vi.mock("@/hooks/epic/use-epic-agent-open-ref", () => ({
   useEpicAgentOpenRef: (input: { nodeId: string; name: string }) => () => ({
-    id: input.nodeId,
-    name: input.name,
+    node: { id: input.nodeId, name: input.name },
+    chatOwnerUserId: null,
   }),
 }));
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({

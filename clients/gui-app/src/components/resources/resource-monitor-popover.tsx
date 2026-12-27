@@ -4870,6 +4870,7 @@ function prepareResourceTarget(
         {
           node: preparation.node,
           chatOwnerUserId: preparation.chatOwnerUserId ?? null,
+          publishedChatId: preparation.publishedChatId,
         },
         { tabId },
         preparation.gesture,

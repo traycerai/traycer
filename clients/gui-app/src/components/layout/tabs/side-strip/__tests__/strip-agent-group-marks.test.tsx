@@ -32,9 +32,8 @@ vi.mock("../strip-agent-on-screen", () => ({
 vi.mock("@/components/epic-canvas/sidebar/use-chat-row-open-ref", () => ({
   useChatRowOpenRef:
     (args: { readonly nodeId: string; readonly nodeName: string }) => () => ({
-      type: "chat",
-      id: args.nodeId,
-      name: args.nodeName,
+      node: { type: "chat", id: args.nodeId, name: args.nodeName },
+      chatOwnerUserId: null,
     }),
 }));
 

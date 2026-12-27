@@ -29,6 +29,7 @@ import {
   usePanelHeaderSearchStore,
 } from "@/stores/epics/panel-header-search-store";
 import { chatTileIntent, tileIntent } from "@/lib/canvas/tile-open/intent";
+import { listedChatOwner } from "@/lib/canvas/tile-open/listed-chat-owner";
 import {
   clearSidebarNodeRevealRequest,
   useSidebarNodeRevealRequest,
@@ -130,7 +131,10 @@ function BrowsersPanelList(props: LeftPanelSlotProps) {
       });
       openTile(
         chatTileIntent(
-          { node: chatTile, chatOwnerUserId: chat.userId },
+          {
+            node: chatTile,
+            chatOwnerUserId: listedChatOwner(props.epicId, chatTile),
+          },
           { tabId: props.tabId },
           // No double-click gesture exists on these rows, so `single` would
           // leave nothing that pins the tile: the next preview would evict it.
@@ -140,7 +144,7 @@ function BrowsersPanelList(props: LeftPanelSlotProps) {
         "user",
       );
     },
-    [chatById, openTile, props.tabId],
+    [chatById, openTile, props.epicId, props.tabId],
   );
 
   return (

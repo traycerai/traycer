@@ -66,7 +66,6 @@ import { mentionRootsFromWorktreeBinding } from "@/hooks/composer/use-workspace-
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { useSetAsideChat } from "@/lib/bots-in-tasks/use-set-aside-chat";
 import { modifiersFromMouseEvent } from "@/lib/canvas/tile-open/intent";
-import { useEpicNodeOwnerUserId } from "@/lib/epic-selectors";
 import { shownPath } from "@traycer/protocol/host/agent/gui/path-display";
 import { useChatSessionHandle } from "@/lib/registries/chat-session-registry";
 import { cn } from "@/lib/utils";
@@ -431,7 +430,6 @@ function ChildRequestCard(props: {
     nodeId: chat.id,
     name: chat.name,
   });
-  const chatOwnerUserId = useEpicNodeOwnerUserId(chat.id);
   const childScope = useMemo(() => {
     if (scope === null) return null;
     if (chat.hostId === scope.hostId) return { ...scope, chatId: chat.id };
@@ -487,8 +485,7 @@ function ChildRequestCard(props: {
           onOpen: (event) => {
             openTile(
               {
-                node: buildOpenRef(),
-                chatOwnerUserId,
+                ...buildOpenRef(),
                 target: { epicId },
                 gesture: "explicit",
                 modifiers: modifiersFromMouseEvent(event),

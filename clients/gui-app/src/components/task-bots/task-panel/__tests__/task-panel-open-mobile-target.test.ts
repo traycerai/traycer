@@ -226,7 +226,12 @@ const OPENERS: ReadonlyArray<OpenerCase> = [
       { role: "bots", tabs: [BASE_BOT_ID] },
       { role: "threads", tabs: [BASE_THREAD_ID, PICKED_THREAD_ID] },
     ],
-    open: (target) => openThread(TASK_ID, PICKED_THREAD_ID, target),
+    open: (target) =>
+      openThread(
+        TASK_ID,
+        { ...botRow, id: PICKED_THREAD_ID, title: "Picked thread" },
+        target,
+      ),
   },
   {
     name: "useOpenCloudTaskChat",

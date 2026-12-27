@@ -47,7 +47,7 @@ export function useOpenCloudTaskChat(
   const directory = useHostBinding()?.directory ?? null;
   return useCallback(
     (chat, name, pane) => {
-      const ref =
+      const requested =
         poolChatOpenerRef({
           chat,
           name,
@@ -64,17 +64,12 @@ export function useOpenCloudTaskChat(
         });
       const { ownerUserId } = chat.identity;
       const tabId = useEpicCanvasStore.getState().resolveTabIdForEpic(epicId);
-      const opened = chatTileToOpen({
-        tabId,
-        node: ref,
-        ownerUserId,
-        fresh: false,
-      });
+      const opened = chatTileToOpen({ ...requested, tabId, fresh: false });
       if (tabId !== null) {
-        tagTabsOpenedBeforeTheirCopy(epicId, tabId, ref);
+        tagTabsOpenedBeforeTheirCopy(epicId, tabId, requested.node);
         replaceCopiesOfListedChat(tabId, opened, ownerUserId);
       }
-      const tile = { node: opened, chatOwnerUserId: ownerUserId };
+      const tile = { ...requested, node: opened };
       if (openInMobileTile(epicId, tile, mobileTarget)) return;
       if (pane === "bots") openInBotsPane(epicId, tile);
       else openInSidePane(epicId, tile);

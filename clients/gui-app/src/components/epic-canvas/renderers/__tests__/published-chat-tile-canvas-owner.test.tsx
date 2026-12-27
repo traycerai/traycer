@@ -54,10 +54,16 @@ import { PARK_HIDDEN_EPIC_AFTER_MS } from "@/stores/replica-memory/retention-pro
 import { __setAgentActivityPlaneAnsweringForTests } from "@/stores/agent-activity-store";
 
 import { publishTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import { chatTileIntent } from "@/lib/canvas/tile-open/intent";
+import {
+  commitWithoutNavigation,
+  MANUAL_TILE_OPEN,
+  openTileWithNavigation,
+} from "@/lib/canvas/tile-open/open-tile";
 
 // The task of the second-id case never lists the harness's published chat.
 installPublishedChatTileHooks((testName) =>
-  testName.includes("chat's second id") ? { seedOwnerRecord: false } : {},
+  testName.includes("under a second id") ? { seedOwnerRecord: false } : {},
 );
 
 /** A completed tool call on a published copy; `overrides` sets the stamp under test. */
@@ -601,84 +607,125 @@ describe("TabGroupView with the live and published chat renderers", () => {
     });
   });
 
-  it("shows the copy published under a chat's second id beside another owner's tab", async () => {
+  describe("a chat that carried on under a second id, beside another owner's tab", () => {
     // The harness's published chat is the second id; the task lists the chat
     // under its first, which Traycer cloud holds nothing for.
     const firstId = "chat-before-it-carried-on";
     const secondId = OWNER_NODE.id;
-    createCanvasAuthority("dead");
-    await clearChatPartCache(undefined);
-    canvas.session.store.setState({
-      chats: {
-        allIds: [firstId],
-        byId: {
-          [firstId]: chatProjection(firstId, {
-            userId: "u-1",
-            hostId: OWNER_NODE.hostId,
-          }),
-        },
-      },
-    });
-    // The open asks the task's registered session whose chat it opens.
-    __getOpenEpicRegistryForTests().acquire(TASK_ID, () => canvas.session);
-    onTestFinished(() => {
-      __getOpenEpicRegistryForTests().disposeAll();
-    });
-    const messenger = runtime.messenger;
-    if (messenger === null) throw new Error("expected the test host");
-    const request = messenger.request.bind(messenger);
-    const spy = vi
-      .spyOn(messenger, "request")
-      .mockImplementation((method, params, options) => {
-        if (method === "epic.listChatPublicationTargets") {
-          return Promise.resolve({
-            redirected: [{ chatId: firstId, publicationChatId: secondId }],
-          });
-        }
-        if (
-          method === "epic.resolveCloudChatHead" &&
-          "chatId" in params &&
-          params.chatId === firstId
-        ) {
-          return Promise.resolve({
-            chat: null,
-            outcome: { status: "unpublished" },
-          });
-        }
-        return request(method, params, options);
-      });
-    onTestFinished(() => spy.mockRestore());
-    const theirs: EpicCanvasTileRef = {
-      ...OWNER_NODE,
-      id: firstId,
-      instanceId: "their-tab-at-the-first-id",
-      ownerUserId: "u-2",
-    };
-    const live: EpicCanvasTileRef = {
-      ...OWNER_NODE,
-      instanceId: "live-tab-under-the-second-id",
-    };
-    // The session is at a computer the test directory lists: it answers the
-    // lookup and serves the copy.
-    Object.assign(canvas.session, { hostId: "host-1" });
-    canvas.sessionClientHostId = "host-1";
-    openCanvasChat(theirs);
-    openCanvasChat(live);
-    renderCanvas();
-    await advanceLegendListTime(0);
 
-    await waitFor(() => {
-      const tiles = useEpicCanvasStore.getState().canvasByTabId[TAB_ID];
-      expect(
-        Object.values(tiles?.tilesByInstanceId ?? {}).map((tile) => tile?.type),
-      ).toEqual(["chat", "published-chat"]);
+    /** Their tab at the first id, on a task that lists the chat under it. */
+    async function openTheirTabAtTheFirstId(): Promise<void> {
+      createCanvasAuthority("dead");
+      await clearChatPartCache(undefined);
+      canvas.session.store.setState({
+        chats: {
+          allIds: [firstId],
+          byId: {
+            [firstId]: chatProjection(firstId, {
+              userId: "u-1",
+              hostId: OWNER_NODE.hostId,
+            }),
+          },
+        },
+      });
+      // The open asks the task's registered session whose chat it opens.
+      __getOpenEpicRegistryForTests().acquire(TASK_ID, () => canvas.session);
+      onTestFinished(() => {
+        __getOpenEpicRegistryForTests().disposeAll();
+      });
+      const messenger = runtime.messenger;
+      if (messenger === null) throw new Error("expected the test host");
+      const request = messenger.request.bind(messenger);
+      const spy = vi
+        .spyOn(messenger, "request")
+        .mockImplementation((method, params, options) => {
+          if (method === "epic.listChatPublicationTargets") {
+            return Promise.resolve({
+              redirected: [{ chatId: firstId, publicationChatId: secondId }],
+            });
+          }
+          if (
+            method === "epic.resolveCloudChatHead" &&
+            "chatId" in params &&
+            params.chatId === firstId
+          ) {
+            return Promise.resolve({
+              chat: null,
+              outcome: { status: "unpublished" },
+            });
+          }
+          return request(method, params, options);
+        });
+      onTestFinished(() => spy.mockRestore());
+      // The session is at a computer the test directory lists: it answers the
+      // lookup and serves the copy.
+      Object.assign(canvas.session, { hostId: "host-1" });
+      canvas.sessionClientHostId = "host-1";
+      openCanvasChat({
+        ...OWNER_NODE,
+        id: firstId,
+        instanceId: "their-tab-at-the-first-id",
+        ownerUserId: "u-2",
+      });
+    }
+
+    async function expectTheOwnersTranscriptBesideTheirTab(): Promise<void> {
+      await waitFor(() => {
+        const tiles = useEpicCanvasStore.getState().canvasByTabId[TAB_ID];
+        expect(
+          Object.values(tiles?.tilesByInstanceId ?? {}).map(
+            (tile) => tile?.type,
+          ),
+        ).toEqual(["chat", "published-chat"]);
+      });
+      await advanceLegendListTime(0);
+      expect(await screen.findByText("here is the change")).not.toBeNull();
+      expect(cloudResolverRequests).toContainEqual({
+        taskId: TASK_ID,
+        chatId: secondId,
+        ownerUserId: "u-1",
+      });
+    }
+
+    it("shows the copy for the chat's second id's live tab", async () => {
+      await openTheirTabAtTheFirstId();
+      openCanvasChat({
+        ...OWNER_NODE,
+        instanceId: "live-tab-under-the-second-id",
+      });
+      renderCanvas();
+      await advanceLegendListTime(0);
+
+      await expectTheOwnersTranscriptBesideTheirTab();
     });
-    await advanceLegendListTime(0);
-    expect(await screen.findByText("here is the change")).not.toBeNull();
-    expect(cloudResolverRequests).toContainEqual({
-      taskId: TASK_ID,
-      chatId: secondId,
-      ownerUserId: "u-1",
+
+    it("shows the transcript for an open that states the chat's second id", async () => {
+      await openTheirTabAtTheFirstId();
+      renderCanvas();
+      await advanceLegendListTime(0);
+
+      act(() => {
+        openTileWithNavigation(
+          chatTileIntent(
+            {
+              node: {
+                ...OWNER_NODE,
+                id: firstId,
+                instanceId: "asked-under-the-first-id",
+              },
+              chatOwnerUserId: "u-1",
+              publishedChatId: secondId,
+            },
+            { tabId: TAB_ID },
+            "explicit",
+            "direct_ui",
+          ),
+          commitWithoutNavigation,
+          { ...MANUAL_TILE_OPEN, provenance: "user" },
+        );
+      });
+
+      await expectTheOwnersTranscriptBesideTheirTab();
     });
   });
 

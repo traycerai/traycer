@@ -218,20 +218,19 @@ function OpenAgentRow(props: {
   const [live, opened] = useRegisteredEpicLiveAgents(refs);
   // The row opens its waiting worker, under that worker's own name and host.
   const opensOwn = agent.openId === agent.id;
-  const chatOwnerUserId = opened?.userId ?? null;
   const sessionHostId = useRegisteredEpicSessionHostId(epicId);
   const openRef = useChatRowOpenRef({
     epicId,
     nodeId: agent.openId,
     nodeName: (opensOwn ? agent.title : opened?.title) ?? "",
     ownerHostId: opened?.hostId ?? null,
-    ownerUserId: chatOwnerUserId,
+    ownerUserId: opened?.userId ?? null,
     sessionHostId,
   });
   const { openTile } = useEpicTileNavigation();
   const navigate = useNavigate();
   const requestJump = useChatTranscriptJumpStore((state) => state.requestJump);
-  const identity = useMemo(() => openRef(), [openRef]);
+  const identity = useMemo(() => openRef().node, [openRef]);
   const onScreen = useAgentOnScreen(tabId, identity);
   const [hovering, setHovering] = useState(false);
   const outlinedInstanceId =
@@ -270,15 +269,11 @@ function OpenAgentRow(props: {
           onNeedsYou(prompt);
           return;
         }
-        const node = openRef();
+        const requested = openRef();
+        const { node } = requested;
         if (active) {
           openTile(
-            chatTileIntent(
-              { node, chatOwnerUserId },
-              { tabId },
-              "single",
-              "direct_ui",
-            ),
+            chatTileIntent(requested, { tabId }, "single", "direct_ui"),
             "user",
           );
         } else {
@@ -292,8 +287,7 @@ function OpenAgentRow(props: {
               focus: NO_FOCUS,
               preparation: {
                 kind: "open-tile",
-                node,
-                chatOwnerUserId,
+                ...requested,
                 gesture: "single",
               },
               includeNestedFocus: true,

@@ -70,6 +70,7 @@ import { publishedChatOwner } from "@/lib/chats/published-chat-owner";
 import {
   cloudChatLastActiveAt,
   cloudChatRowKey,
+  publishedIdOfListedChat,
   selectUnfoldedCloudChats,
 } from "@/lib/chats/unified-chat-list";
 import { openTileIntoTargetGroup } from "@/lib/commands/actions";
@@ -97,7 +98,7 @@ import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
-import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import type { RequestedChatTile } from "@/lib/canvas/tile-open/intent";
 import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import { projectTreeSlice } from "@/stores/epics/open-epic/projection-helpers";
@@ -344,6 +345,7 @@ function classifyLocalChats(
     ctx,
     projection,
     collaboratorRows,
+    publicationChatIdByChatId,
     activeHostId,
     defaultHostId,
     activity,
@@ -366,15 +368,22 @@ function classifyLocalChats(
     const baseItem = openerExistingChatLeaf(
       ctx,
       {
-        id: chat.id,
-        instanceId: uuidv4(),
-        type: "chat",
-        // Preserve existing tile ref name contract regardless of picker display fallback.
-        name: refName,
-        hostId: chat.hostId ?? defaultHostId,
-        ...(publishedOwner === null ? {} : { ownerUserId: publishedOwner }),
+        node: {
+          id: chat.id,
+          instanceId: uuidv4(),
+          type: "chat",
+          // Preserve existing tile ref name contract regardless of picker display fallback.
+          name: refName,
+          hostId: chat.hostId ?? defaultHostId,
+          ...(publishedOwner === null ? {} : { ownerUserId: publishedOwner }),
+        },
+        chatOwnerUserId: chat.userId,
+        publishedChatId: publishedIdOfListedChat(
+          chat,
+          activeHostId,
+          publicationChatIdByChatId.get(chat.id),
+        ),
       },
-      chat.userId,
       hostBadge,
     );
     classified.push({
@@ -459,31 +468,33 @@ function classifyCloudChats(
       id: `open:chats:${nodeId}`,
       label: displayLabel,
       keywords: [displayLabel],
-      run: () =>
+      run: () => {
+        // Decided when the leaf RUNS, not when the list was built: the
+        // owner can come or go while the palette is open.
+        const { node: ref, ...requested } =
+          poolChatOpenerRef({
+            chat,
+            name: refName,
+            directory,
+            readingHostId: defaultHostId,
+          }) ??
+          makeCloudChatOpenTileRef({
+            chat,
+            name: refName,
+            opensLive: cloudChatOpensLive(
+              readHostDirectoryEntry(chat.ownerHostId),
+            ),
+            sessionHostId: defaultHostId,
+          });
         openTileIntoTargetGroup({
           tabId: ctx.activeTabId,
           groupId: ctx.targetGroupId,
-          // Decided when the leaf RUNS, not when the list was built: the
-          // owner can come or go while the palette is open.
-          ref:
-            poolChatOpenerRef({
-              chat,
-              name: refName,
-              directory,
-              readingHostId: defaultHostId,
-            }) ??
-            makeCloudChatOpenTileRef({
-              chat,
-              name: refName,
-              opensLive: cloudChatOpensLive(
-                readHostDirectoryEntry(chat.ownerHostId),
-              ),
-              sessionHostId: defaultHostId,
-            }),
-          chatOwnerUserId: chat.identity.ownerUserId,
+          ref,
+          ...requested,
           dedupe: false,
           navigateNestedFocus: ctx.router.navigateNestedFocus,
-        }),
+        });
+      },
     });
     const baseItem = hostBadge === null ? leaf : { ...leaf, hostBadge };
     classified.push({
@@ -980,7 +991,7 @@ export function poolChatOpenerRef(args: {
   readonly name: string;
   readonly directory: HostDirectoryService | null;
   readonly readingHostId: string;
-}): EpicCanvasTileRef | null {
+}): RequestedChatTile | null {
   const { chat, name, directory, readingHostId } = args;
   if (chat.headSha256 === null) return null;
   const ownerPoolState = readChatOwnerPoolState(chat.ownerHostId, directory);

@@ -114,7 +114,10 @@ vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
   useEpicTileNavigation: () => ({ openTile: vi.fn() }),
 }));
 vi.mock("@/components/epic-canvas/sidebar/use-chat-row-open-ref", () => ({
-  useChatRowOpenRef: () => () => ({ type: "chat" }),
+  useChatRowOpenRef: () => () => ({
+    node: { type: "chat" },
+    chatOwnerUserId: null,
+  }),
 }));
 // The list asks which computer a new task starts on; the real hook needs the
 // runner host and readiness providers.

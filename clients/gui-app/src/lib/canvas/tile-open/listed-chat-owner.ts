@@ -1,16 +1,44 @@
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+
+/** A chat's address: people's chats can share an id on one computer. */
+export interface ChatAddress {
+  readonly id: string;
+  readonly hostId: string;
+}
 
 /**
- * The owner on the row the open task lists for the chat at `chat`'s address,
- * for an opener that shows that row and holds its id alone. `null` for an
- * artifact, and where the listed chat of this id is on another computer.
+ * The owner the task's records name for the chat at an address. `null` when
+ * they name none, or several: nothing then says whose chat is meant. A record
+ * that names no computer is at no address.
+ */
+export function recordedChatOwner(
+  state: Pick<OpenEpicState, "chats" | "chatRecordRefs">,
+  chat: ChatAddress,
+): string | null {
+  const owners = new Set<string>();
+  if (Object.hasOwn(state.chats.byId, chat.id)) {
+    const { hostId, userId } = state.chats.byId[chat.id];
+    if (hostId === chat.hostId && userId !== null) owners.add(userId);
+  }
+  for (const ref of Object.values(state.chatRecordRefs.byKey)) {
+    if (ref.chatId === chat.id && ref.hostId === chat.hostId)
+      owners.add(ref.ownerUserId);
+  }
+  const [owner] = owners;
+  return owners.size === 1 ? owner : null;
+}
+
+/**
+ * {@link recordedChatOwner} in the open task, for an opener that holds a chat's
+ * address and no row of it. `null` for an artifact.
  */
 export function listedChatOwner(
   taskId: string,
-  chat: { readonly id: string; readonly hostId: string },
+  chat: ChatAddress,
 ): string | null {
-  const byId = getOpenEpicRegistry().peek(taskId)?.store.getState().chats.byId;
-  if (byId === undefined || !Object.hasOwn(byId, chat.id)) return null;
-  const { hostId, userId } = byId[chat.id];
-  return hostId === null || hostId === chat.hostId ? userId : null;
+  const session = getOpenEpicRegistry().peek(taskId);
+  return session === null
+    ? null
+    : recordedChatOwner(session.store.getState(), chat);
 }

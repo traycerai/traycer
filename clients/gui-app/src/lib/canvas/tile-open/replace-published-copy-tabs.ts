@@ -15,11 +15,16 @@ import {
 /**
  * Settles the chat's other tabs in the header tab `tabId` before an ordinary
  * open places `node`: the live chat takes its open copy's tab, and an open
- * copy asks once more whether it can turn live.
+ * copy asks once more whether it can turn live. `publishedChatId` is the
+ * request's.
  */
-export function settleChatTabs(tabId: string, node: EpicCanvasTileRef): void {
+export function settleChatTabs(
+  tabId: string,
+  node: EpicCanvasTileRef,
+  publishedChatId: string | undefined,
+): void {
   if (isPublishedChatTileRef(node)) noteCopyOpenedAgain(node.instanceId);
-  else replacePublishedCopyTabs(tabId, node);
+  else replacePublishedCopyTabs(tabId, node, publishedChatId);
 }
 
 /**
@@ -37,9 +42,11 @@ export function settleChatTabs(tabId: string, node: EpicCanvasTileRef): void {
 function replacePublishedCopyTabs(
   tabId: string,
   node: EpicCanvasTileRef,
+  publishedChatId: string | undefined,
 ): void {
   if (node.type !== "chat" || node.ownerUserId === undefined) return;
   replaceCopiesOf(tabId, node, {
+    chatId: publishedChatId ?? node.id,
     userId: node.ownerUserId,
     hostId: node.hostId,
   });
@@ -57,6 +64,7 @@ export function replaceCopiesOfListedChat(
 ): void {
   if (node.type !== "chat") return;
   replaceCopiesOf(tabId, node, {
+    chatId: node.id,
     userId: ownerUserId,
     hostId: node.hostId,
   });
@@ -65,14 +73,18 @@ export function replaceCopiesOfListedChat(
 function replaceCopiesOf(
   tabId: string,
   node: EpicArtifactRef,
-  owner: { readonly userId: string; readonly hostId: string },
+  copied: {
+    readonly chatId: string;
+    readonly userId: string;
+    readonly hostId: string;
+  },
 ): void {
   const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
   if (canvas === undefined) return;
   for (const pane of collectPanes(canvas.root)) {
     for (const instanceId of pane.tabInstanceIds) {
       const tile = canvas.tilesByInstanceId[instanceId];
-      if (!isPublishedCopyOf(tile, { chatId: node.id, ...owner })) continue;
+      if (!isPublishedCopyOf(tile, copied)) continue;
       putChatInItsCopysTab({
         tabId,
         paneId: pane.id,
@@ -96,6 +108,6 @@ export function closeCopiesBesideTheirChat(tabId: string): void {
   if (canvas === undefined) return;
   for (const tile of Object.values(canvas.tilesByInstanceId)) {
     if (tile?.type === "chat" && tile.ownerUserId !== undefined)
-      replacePublishedCopyTabs(tabId, tile);
+      replacePublishedCopyTabs(tabId, tile, undefined);
   }
 }

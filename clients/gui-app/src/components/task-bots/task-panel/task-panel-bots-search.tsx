@@ -37,6 +37,7 @@ import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { SidebarChatSharingContext } from "@/components/epic-canvas/sidebar/chat-row-actions";
 import type { ChatSearchBaseRequest } from "@/hooks/chats/use-chat-search-query";
 import { useOpenTaskChatSearchHit } from "@/hooks/chats/use-open-task-chat-search-hit";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
@@ -69,6 +70,7 @@ import {
   CHAT_ARCHIVE_VISIBILITY,
   useChatArchiveVisibility,
 } from "@/stores/epics/left-panel-store";
+import { isPublishedChatTileRef } from "@/stores/epics/canvas/types";
 import { useShownChord } from "@/stores/settings/keybinding-store";
 import type { TaskBotSummary, TaskChatRow } from "./task-bots-model";
 import {
@@ -302,6 +304,7 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
   const openHit = useOpenTaskChatSearchHit(sessionHostId);
   const mobileTarget = use(MobileTileOpenTargetContext);
   const openCloud = useOpenCloudTaskChat(epicId, mobileTarget);
+  const { publishedIdOf } = use(SidebarChatSharingContext);
   const closeDrawer = useTaskPanelDrawerClose();
   const isSetAside = usePanelSetAside();
   const open = ({
@@ -344,15 +347,6 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
   const openSubject = useCallback(
     (subject: TaskSearchSubject, hit: ChatSearchMessageHit | null) => {
       switch (subject.kind) {
-        case "bot":
-          openBotTab(epicId, subject.chat, sessionHostId, mobileTarget);
-          break;
-        case "thread":
-          openThread(epicId, subject.chat.id, mobileTarget);
-          break;
-        case "agent":
-          openAgentChat(epicId, sessionHostId, subject.chat, mobileTarget);
-          break;
         case "teammate-bot":
           openCloud(subject.chat, titleOf(subject), "bots");
           return;
@@ -365,22 +359,40 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
           );
           return;
       }
+      const publishedChatId = publishedIdOf(subject.chat);
+      const chat = { ...subject.chat, publishedChatId };
+      switch (subject.kind) {
+        case "bot":
+          openBotTab(epicId, chat, sessionHostId, mobileTarget);
+          break;
+        case "thread":
+          openThread(epicId, chat, mobileTarget);
+          break;
+        case "agent":
+          openAgentChat(epicId, sessionHostId, chat, mobileTarget);
+          break;
+      }
       if (hit === null) return;
-      // Parked under the host the chat's tile reads its jumps under: its owner's
-      // for a live tile, the session host's for a published copy.
-      const tileHostId = taskChatTileRef({
+      // Parked where the chat's tile reads its jumps: under its owner's host for
+      // a live tile, the session host's and the copy's id for a published copy.
+      const { node: tile } = taskChatTileRef({
         taskId: epicId,
-        chatId: subject.chat.id,
-        name: subject.chat.title,
-        ownerHostId: subject.chat.hostId,
-        ownerUserId: subject.chat.userId,
+        chatId: chat.id,
+        name: chat.title,
+        ownerHostId: chat.hostId,
+        ownerUserId: chat.userId,
         sessionHostId,
-      }).hostId;
+        publishedChatId,
+      });
       useChatTranscriptJumpStore
         .getState()
-        .requestJump(tileHostId, subject.chat.id, chatSearchHitJumpTarget(hit));
+        .requestJump(
+          tile.hostId,
+          isPublishedChatTileRef(tile) ? tile.chatId : tile.id,
+          chatSearchHitJumpTarget(hit),
+        );
     },
-    [epicId, mobileTarget, openCloud, openHit, sessionHostId],
+    [epicId, mobileTarget, openCloud, openHit, publishedIdOf, sessionHostId],
   );
   // A stale row's key can resolve only after its title and message request
   // identities both belong to the pending query.

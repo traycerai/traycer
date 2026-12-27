@@ -309,9 +309,12 @@ vi.mock("@/hooks/epic/use-epic-tile-navigation", async (importOriginal) => {
 
 vi.mock("@/hooks/epic/use-epic-agent-open-ref", () => ({
   useEpicAgentOpenRef: (args: { readonly nodeId: string }) => () => ({
-    id: args.nodeId,
-    type: "chat",
-    hostId: hoistedServing.openRefHostId ?? HOST_ID,
+    node: {
+      id: args.nodeId,
+      type: "chat",
+      hostId: hoistedServing.openRefHostId ?? HOST_ID,
+    },
+    chatOwnerUserId: null,
   }),
 }));
 

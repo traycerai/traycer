@@ -70,7 +70,8 @@ vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
 }));
 vi.mock("@/hooks/epic/use-epic-agent-open-ref", () => ({
   useEpicAgentOpenRef: (input: { readonly nodeId: string }) => () => ({
-    openedFor: input.nodeId,
+    node: { openedFor: input.nodeId },
+    chatOwnerUserId: null,
   }),
 }));
 vi.mock("@/hooks/epics/use-collaborator-display-name", () => ({

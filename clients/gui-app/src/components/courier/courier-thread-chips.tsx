@@ -115,7 +115,7 @@ function ThreadChip(props: {
         data-find-include="true"
         aria-current={inFront ? "true" : undefined}
         onClick={() => {
-          openThread(scope.taskId, thread.id, null);
+          openThread(scope.taskId, thread, null);
         }}
       >
         <span className="flex min-w-0 flex-1 flex-col gap-1">

@@ -107,7 +107,7 @@ export function usePublishedChatLiveConversion(input: {
   useEffect(() => {
     if (!converts || tried.current === openedAgain) return;
     tried.current = openedAgain;
-    const chat = makeChatOpenTileRef({
+    const { node: chat } = makeChatOpenTileRef({
       taskId: node.taskId,
       chatId: node.chatId,
       name: node.name,

@@ -210,6 +210,8 @@ export function useChatMove(args: {
   readonly epicId: string;
   readonly chatId: string;
   readonly sourceHostId: string;
+  /** The chat's owner as the surface that offers the move holds it. */
+  readonly sourceOwnerUserId: string | undefined;
   readonly name: string;
   readonly target: HostScopeOption | null;
   /** A refusal's words, for a move whose dialog is gone when it is refused. */
@@ -225,6 +227,7 @@ export function useChatMove(args: {
     epicId,
     chatId,
     sourceHostId,
+    sourceOwnerUserId,
     name,
     target,
     refusalMessage,
@@ -258,7 +261,10 @@ export function useChatMove(args: {
   const mutation = useHostMutation({
     client: targetClient,
     method: "chat.continueHere",
-    mapVariables: (variables: { readonly operationId: string }) => ({
+    mapVariables: (variables: {
+      readonly operationId: string;
+      readonly chatOwnerUserId: string | null;
+    }) => ({
       epicId,
       chatId,
       operationId: variables.operationId,
@@ -326,10 +332,6 @@ export function useChatMove(args: {
         ) {
           return;
         }
-        // The row may still name the computer the chat moved from.
-        const chatOwnerUserId =
-          listedChatOwner(epicId, { id: chatId, hostId: ownerHostId }) ??
-          listedChatOwner(epicId, { id: chatId, hostId: sourceHostId });
         openTile(
           {
             node: {
@@ -339,7 +341,7 @@ export function useChatMove(args: {
               name,
               hostId: ownerHostId,
             },
-            chatOwnerUserId,
+            chatOwnerUserId: variables.chatOwnerUserId,
             target: { epicId },
             gesture: "explicit",
             modifiers: null,
@@ -431,8 +433,22 @@ export function useChatMove(args: {
           : null,
       retry: () => startRef.current?.(),
     });
-    mutate({ operationId });
-  }, [chatId, epicId, mutate, sourceHostId, targetHostId, targetLabel]);
+    // Read before the move: by its answer the source's tab and row can be
+    // gone, and the destination can hold another person's chat of the same id.
+    const chatOwnerUserId =
+      sourceOwnerUserId === undefined || sourceOwnerUserId === ""
+        ? listedChatOwner(epicId, { id: chatId, hostId: sourceHostId })
+        : sourceOwnerUserId;
+    mutate({ operationId, chatOwnerUserId });
+  }, [
+    chatId,
+    epicId,
+    mutate,
+    sourceHostId,
+    sourceOwnerUserId,
+    targetHostId,
+    targetLabel,
+  ]);
   useLayoutEffect(() => {
     startRef.current = start;
   }, [start]);

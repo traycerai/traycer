@@ -3,11 +3,12 @@
  * replacement the chat open gate made, of the very copy the gate saw.
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { CopyReplacement } from "@/stores/epics/canvas/copy-replacement";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
-import { putChatInItsCopysTab, type CopyReplacement } from "../chat-open-gate";
+import { putChatInItsCopysTab } from "../chat-open-gate";
 
 const TASK_ID = "task-copy-replacement";
 
@@ -88,18 +89,28 @@ describe("replacing a published copy's tab with its live chat", () => {
     expect(Object.values(tilesOf(target.tabId) ?? {})).toEqual([LIVE]);
   });
 
-  it("changes nothing for the same replacement without the gate's mark", () => {
+  it.each([
+    { what: "a copy of it", changed: {} },
+    {
+      what: "a copy of it with another chat",
+      changed: { chat: { ...LIVE, ownerUserId: "owner-b" } },
+    },
+  ])("changes nothing for $what", ({ changed }) => {
     const target = replacementOfOpenCopy();
     const before = tilesOf(target.tabId);
-    // A structured clone drops symbol keys, the mark among them.
-    const unmarked = {
-      ...structuredClone(target.replacement),
-      copy: target.replacement.copy,
-    };
 
-    replace(target, unmarked);
+    replace(target, { ...target.replacement, ...changed });
 
     expect(tilesOf(target.tabId)).toBe(before);
+  });
+
+  it("cannot be changed once the gate made it", () => {
+    const { replacement } = replacementOfOpenCopy();
+
+    expect(() => Object.assign(replacement, { chat: COPY })).toThrow(TypeError);
+    expect(() =>
+      Object.assign(replacement.chat, { ownerUserId: "owner-b" }),
+    ).toThrow(TypeError);
   });
 
   it("changes nothing where the tab's tile changed since the gate saw it", () => {

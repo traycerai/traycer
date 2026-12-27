@@ -36,7 +36,7 @@ const BASE_INPUT = {
 
 describe("makeChatOpenTileRef", () => {
   it("binds a reachable chat to its persisted owner host", () => {
-    const ref = makeChatOpenTileRef({
+    const { node: ref } = makeChatOpenTileRef({
       ...BASE_INPUT,
       ownerIsUnreachable: false,
     });
@@ -49,7 +49,7 @@ describe("makeChatOpenTileRef", () => {
   });
 
   it("opens a published copy through the session host when the owner is unreachable", () => {
-    const ref = makeChatOpenTileRef({
+    const { node: ref } = makeChatOpenTileRef({
       ...BASE_INPUT,
       ownerIsUnreachable: true,
     });
@@ -67,7 +67,7 @@ describe("makeChatOpenTileRef", () => {
   it.each(["offline", "connecting"] as const)(
     "keeps the complete offline chat identity live at click time while the pool is %s",
     (ownerPoolState) => {
-      const ref = makeChatOpenTileRef({
+      const { node: ref } = makeChatOpenTileRef({
         ...BASE_INPUT,
         ownerIsUnreachable: true,
         ownerPoolState,
@@ -82,7 +82,7 @@ describe("makeChatOpenTileRef", () => {
   );
 
   it("keeps the published copy when a returned owner refuses the store", () => {
-    const ref = makeChatOpenTileRef({
+    const { node: ref } = makeChatOpenTileRef({
       ...BASE_INPUT,
       ownerIsUnreachable: false,
       ownerRefusesStore: true,
@@ -97,7 +97,7 @@ describe("makeChatOpenTileRef", () => {
   });
 
   it("routes a formerly refusing owner's chat to the pool once its lease is dead", () => {
-    const ref = makeChatOpenTileRef({
+    const { node: ref } = makeChatOpenTileRef({
       ...BASE_INPUT,
       ownerIsUnreachable: true,
       ownerRefusesStore: true,
@@ -112,7 +112,7 @@ describe("makeChatOpenTileRef", () => {
   });
 
   it("keeps the live owner tile while the pool verdict is inconclusive", () => {
-    const ref = makeChatOpenTileRef({
+    const { node: ref } = makeChatOpenTileRef({
       ...BASE_INPUT,
       ownerIsUnreachable: false,
       ownerRefusesStore: false,
@@ -143,13 +143,13 @@ describe("makeChatOpenTileRef", () => {
           ...BASE_INPUT,
           ownerIsUnreachable: true,
           ownerPoolState: "holding",
-        }),
+        }).node,
       ).toMatchObject(ref);
     },
   );
 
   it("keeps the owner-bound live fallback when a published identity is incomplete", () => {
-    const ref = makeChatOpenTileRef({
+    const { node: ref } = makeChatOpenTileRef({
       ...BASE_INPUT,
       ownerUserId: null,
       ownerIsUnreachable: true,
@@ -162,7 +162,7 @@ describe("makeChatOpenTileRef", () => {
   });
 
   it("uses the session host for a legacy chat with no persisted owner", () => {
-    const ref = makeChatOpenTileRef({
+    const { node: ref } = makeChatOpenTileRef({
       ...BASE_INPUT,
       ownerHostId: null,
       ownerIsUnreachable: true,
@@ -175,7 +175,7 @@ describe("makeChatOpenTileRef", () => {
   });
 
   it("opens a published copy through the session host when a reachable owner refuses the epic's store", () => {
-    const ref = makeChatOpenTileRef({
+    const { node: ref } = makeChatOpenTileRef({
       ...BASE_INPUT,
       ownerIsUnreachable: false,
       ownerRefusesStore: true,
@@ -191,8 +191,25 @@ describe("makeChatOpenTileRef", () => {
     });
   });
 
+  it.each([
+    { opens: "its copy", refuses: true, node: { chatId: "chat-2" } },
+    { opens: "live", refuses: false, node: { id: "chat-1" } },
+  ])(
+    "opens $opens a chat published under another id, and says that id",
+    ({ refuses, node }) => {
+      const requested = makeChatOpenTileRef({
+        ...BASE_INPUT,
+        ownerIsUnreachable: false,
+        ownerRefusesStore: refuses,
+        publishedChatId: "chat-2",
+      });
+
+      expect(requested).toMatchObject({ publishedChatId: "chat-2", node });
+    },
+  );
+
   it("keeps the owner-bound live ref when the refusing owner has no persisted cloud user id", () => {
-    const ref = makeChatOpenTileRef({
+    const { node: ref } = makeChatOpenTileRef({
       ...BASE_INPUT,
       ownerUserId: null,
       ownerIsUnreachable: false,

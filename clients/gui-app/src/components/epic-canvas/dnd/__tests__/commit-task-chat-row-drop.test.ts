@@ -310,6 +310,55 @@ describe("committing a task chat row onto the canvas", () => {
     ).toEqual(["first", "second", CHAT_ID]);
   });
 
+  it("drops the copy under the second id the row carries, beside another owner's tab", () => {
+    const canvasStore = useEpicCanvasStore.getState();
+    const tabId = canvasStore.openEpicTab(EPIC_ID, "Task");
+    canvasStore.openTileInTab(tabId, {
+      id: CHAT_ID,
+      instanceId: "their-tab",
+      type: "chat",
+      name: "Build runner",
+      hostId: HOST_ID,
+      ownerUserId: "different-owner",
+    });
+    const pane = paneAt(tabId, 0);
+
+    expect(
+      commitResolvedCanvasDrop(
+        {
+          source: {
+            ...chatSource(tabId),
+            publishedChatId: `${CHAT_ID}-carried-on`,
+          },
+          target: {
+            kind: "artifact-tab-group-body",
+            viewTabId: tabId,
+            groupId: pane.id,
+            tabCount: 1,
+          },
+          preview: {
+            kind: "artifact-tab-group-body",
+            groupId: pane.id,
+            position: "center",
+          },
+        },
+        rawNestedFocus,
+      ),
+    ).toBe(true);
+
+    expect(
+      paneAt(tabId, 0).tabInstanceIds.map((id) => tileForInstance(tabId, id)),
+    ).toMatchObject([
+      { instanceId: "their-tab", type: "chat" },
+      {
+        type: "published-chat",
+        chatId: `${CHAT_ID}-carried-on`,
+        ownerUserId: OWNER_ID,
+        ownerHostId: HOST_ID,
+      },
+    ]);
+  });
+
   it("opens at the preview index on a tab strip", () => {
     const canvasStore = useEpicCanvasStore.getState();
     const tabId = canvasStore.openEpicTab(EPIC_ID, "Task");

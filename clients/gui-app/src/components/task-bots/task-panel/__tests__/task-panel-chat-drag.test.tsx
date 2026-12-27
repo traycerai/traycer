@@ -68,7 +68,7 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
-import type { TaskChatRow } from "../task-bots-model";
+import type { OpenedChatRow, TaskChatRow } from "../task-bots-model";
 import {
   useTaskChatNameDrag,
   useTaskPanelChatDrag,
@@ -112,7 +112,10 @@ function taskChatRow(
 }
 
 const BOT_ROW = taskChatRow(BOT_ID, "Builder", null);
-const THREAD_ROW = taskChatRow(THREAD_ID, "Fix the login", BOT_ID);
+const THREAD_ROW: OpenedChatRow = {
+  ...taskChatRow(THREAD_ID, "Fix the login", BOT_ID),
+  publishedChatId: "thread-1-carried-on",
+};
 
 afterEach(() => {
   cleanup();
@@ -219,7 +222,7 @@ async function renderHarness(): Promise<Harness> {
 const queryClient = new QueryClient();
 
 function Panel(): ReactNode {
-  const [rows, setRows] = useState<ReadonlyMap<string, TaskChatRow>>(
+  const [rows, setRows] = useState<ReadonlyMap<string, OpenedChatRow>>(
     () =>
       new Map([
         [BOT_ID, BOT_ROW],
@@ -252,7 +255,7 @@ function Panel(): ReactNode {
 }
 
 function Row(props: {
-  readonly chat: TaskChatRow;
+  readonly chat: OpenedChatRow;
   readonly rowKind: "bot" | "thread";
 }): ReactNode {
   const powers = useChatRowPowers(props.chat.id, props.chat.hostId);
@@ -493,6 +496,7 @@ describe("a task panel row dragged to a message box", () => {
     expect(keptSourceForLastActive()).toMatchObject({
       kind: SIDEBAR_NODE_DND_TYPE,
       nodeId: THREAD_ID,
+      publishedChatId: "thread-1-carried-on",
       chatRow: true,
       rowKind: "thread",
       title: null,

@@ -62,6 +62,12 @@ export interface TaskChatRow {
   readonly originThreadId?: string | null | undefined;
 }
 
+/** A row's chat as a press opens it. */
+export type OpenedChatRow = TaskChatRow & {
+  /** `RequestedChatTile`'s, where the row's list knows it. */
+  readonly publishedChatId?: string;
+};
+
 /** One chat that goes with a bot, and the host it is on. */
 export interface BotGroupMember {
   readonly id: string;

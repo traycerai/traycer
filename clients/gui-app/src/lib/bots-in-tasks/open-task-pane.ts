@@ -11,7 +11,10 @@ import {
 } from "@/lib/canvas/tile-open/chat-open-gate";
 import { settleChatTabs } from "@/lib/canvas/tile-open/replace-published-copy-tabs";
 import { mayCloseTiles } from "@/lib/canvas/may-close-tiles";
-import type { RequestedTile } from "@/lib/canvas/tile-open/intent";
+import type {
+  RequestedChatTile,
+  RequestedTile,
+} from "@/lib/canvas/tile-open/intent";
 import type { MobileTileOpenTarget } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import {
   chatOpensPublishedCopy,
@@ -43,11 +46,23 @@ export interface TaskChatOpen {
   readonly ownerHostId: string | null;
   readonly ownerUserId: string | null;
   readonly sessionHostId: string;
+  /** `RequestedChatTile`'s, for a row that knows it. */
+  readonly publishedChatId?: string;
+}
+
+/** A thread as the row that opens it names it. */
+export interface ThreadToOpen {
+  readonly id: string;
+  readonly title: string;
+  readonly hostId: string | null;
+  readonly userId: string | null;
+  readonly publishedChatId?: string;
 }
 
 /**
- * Open the thread `chatId` as a tab in the task's side pane, creating that
- * pane when the task has none.
+ * Open `thread` as a tab in the task's side pane, creating that pane when the
+ * task has none. It opens as its row names it: by its id alone, the task may
+ * hold another person's chat.
  *
  * No-op when the task has no open header tab, or its session is not live.
  * Does not activate a different header tab. `mobileTarget` is the phone's tile
@@ -55,25 +70,20 @@ export interface TaskChatOpen {
  */
 export function openThread(
   taskId: string,
-  chatId: string,
+  thread: ThreadToOpen,
   mobileTarget: MobileTileOpenTarget | null,
 ): void {
   const handle = getOpenEpicRegistry().peek(taskId);
   if (handle === null) return;
-  const chats = handle.store.getState().chats.byId;
-  const chat = Object.hasOwn(chats, chatId) ? chats[chatId] : undefined;
-  const node = taskChatTileRef({
+  const tile = taskChatTileRef({
     taskId,
-    chatId,
-    name:
-      chat === undefined || chat.title.length === 0
-        ? NEW_THREAD_TITLE
-        : chat.title,
-    ownerHostId: chat === undefined ? null : chat.hostId,
-    ownerUserId: chat === undefined ? null : chat.userId,
+    chatId: thread.id,
+    name: thread.title.length === 0 ? NEW_THREAD_TITLE : thread.title,
+    ownerHostId: thread.hostId,
+    ownerUserId: thread.userId,
     sessionHostId: handle.hostId,
+    publishedChatId: thread.publishedChatId,
   });
-  const tile = { node, chatOwnerUserId: chat?.userId ?? null };
   if (openInMobileTile(taskId, tile, mobileTarget)) return;
   openInSidePane(taskId, tile);
 }
@@ -92,13 +102,13 @@ const CREATED_THREAD_WAIT_MS = 30_000;
  */
 export function openCreatedThread(created: TaskChatOpen): void {
   const open = (): void => {
-    openInSidePane(created.taskId, {
-      node: taskChatTileRef({
+    openInSidePane(
+      created.taskId,
+      taskChatTileRef({
         ...created,
         name: created.name.length === 0 ? NEW_THREAD_TITLE : created.name,
       }),
-      chatOwnerUserId: created.ownerUserId,
-    });
+    );
   };
   const registry = getOpenEpicRegistry();
   const projected = (): boolean | null => {
@@ -135,25 +145,24 @@ export function openCreatedThread(created: TaskChatOpen): void {
  * live: reachability is a mounted read, and the live tab shows the published
  * copy itself for an owner it cannot reach.
  *
- * Asks the open gate here, where the chat's owner is known: a live tile that
- * names none does not carry it on.
+ * The tile is the open gate's answer already, for a caller that reads where the
+ * chat shows before it opens.
  */
-export function taskChatTileRef(input: TaskChatOpen): EpicCanvasTileRef {
-  return chatTileToOpen({
-    tabId: useEpicCanvasStore.getState().resolveTabIdForEpic(input.taskId),
-    node:
-      openTabOfChat(input) ??
-      makeChatOpenTileRef({
-        ...input,
-        ownerIsUnreachable: false,
-        ownerRefusesStore: readHostRefusesEpicStore(
-          input.ownerHostId,
-          input.taskId,
-        ),
-      }),
-    ownerUserId: input.ownerUserId,
-    fresh: false,
+export function taskChatTileRef(input: TaskChatOpen): RequestedChatTile {
+  const made = makeChatOpenTileRef({
+    ...input,
+    ownerIsUnreachable: false,
+    ownerRefusesStore: readHostRefusesEpicStore(
+      input.ownerHostId,
+      input.taskId,
+    ),
   });
+  const requested = { ...made, node: openTabOfChat(input) ?? made.node };
+  const tabId = useEpicCanvasStore.getState().resolveTabIdForEpic(input.taskId);
+  return {
+    ...requested,
+    node: chatTileToOpen({ ...requested, tabId, fresh: false }),
+  };
 }
 
 /**
@@ -203,7 +212,7 @@ export function taskChatDropTileRef(
       input.ownerHostId,
       input.taskId,
     ),
-  });
+  }).node;
 }
 
 /** The chat's live tab where it has one, else its published copy's. */
@@ -223,11 +232,7 @@ function openTabOfChatInView(
   const ownerHostId = input.ownerHostId ?? input.sessionHostId;
   let copy: EpicCanvasTileRef | null = null;
   for (const ref of Object.values(canvas.tilesByInstanceId)) {
-    if (
-      ref === undefined ||
-      !isTabOfChat(ref, input.chatId, ownerHostId, input.ownerUserId)
-    )
-      continue;
+    if (ref === undefined || !isTabOfChat(ref, input, ownerHostId)) continue;
     if (!isPublishedChatTileRef(ref)) return ref;
     copy ??= ref;
   }
@@ -235,19 +240,19 @@ function openTabOfChatInView(
 }
 
 /**
- * Whether `ref` is a tab of the chat `chatId` on `ownerHostId`. A tab whose
- * owner is known and differs from a known `ownerUserId` is another person's
- * chat under the same id, never this one.
+ * Whether `ref` is a tab of `chat` on `ownerHostId`. A tab whose owner is known
+ * and differs from a known one of `chat` is another person's chat under the
+ * same id, never this one.
  */
 function isTabOfChat(
   ref: EpicCanvasTileRef,
-  chatId: string,
+  chat: Pick<TaskChatOpen, "chatId" | "ownerUserId" | "publishedChatId">,
   ownerHostId: string,
-  ownerUserId: string | null,
 ): boolean {
+  const { chatId, ownerUserId } = chat;
   if (isPublishedChatTileRef(ref)) {
     return (
-      ref.chatId === chatId &&
+      ref.chatId === (chat.publishedChatId ?? chatId) &&
       ref.ownerHostId === ownerHostId &&
       knownOwnersAgree(ref.ownerUserId, ownerUserId)
     );
@@ -301,13 +306,8 @@ export function openInMobileTile(
 
 /** The open gate's tile for a pane's own open, which reuses an open tab. */
 function tileToPlace(tabId: string, tile: RequestedTile): EpicCanvasTileRef {
-  const placed = chatTileToOpen({
-    tabId,
-    node: tile.node,
-    ownerUserId: tile.chatOwnerUserId ?? null,
-    fresh: false,
-  });
-  settleChatTabs(tabId, placed);
+  const placed = chatTileToOpen({ ...tile, tabId, fresh: false });
+  settleChatTabs(tabId, placed, tile.publishedChatId);
   return placed;
 }
 

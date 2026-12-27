@@ -39,8 +39,14 @@ import type {
   ChatSearchMessageMatch,
   ChatSearchResponse,
 } from "@traycer/protocol/host/chat-search/schemas";
-import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
-import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import {
+  chatProjection,
+  holdChatRecordRefs,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import {
+  __getOpenEpicRegistryForTests,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
 import { useChatSearchStore } from "@/stores/chat-search/chat-search-store";
 import {
   chatTranscriptJumpKey,
@@ -57,11 +63,39 @@ import {
 } from "@/lib/bots-in-tasks/created-here";
 import { revealChatInTaskPanel } from "../task-panel-reveal";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { TaskPanelBotsTab } from "../task-panel-bots-tab";
 import { teammateTaskBots } from "../teammate-task-chats";
 import { useOpenTaskBots } from "../use-task-bots";
 import type { TaskBotState } from "../task-bots-model";
+
+/** The ids the task's computer says its chats carried on under; `null` asks it. */
+const publicationTargets = vi.hoisted<{
+  current: {
+    redirected: Array<{ chatId: string; publicationChatId: string }>;
+  } | null;
+}>(() => ({ current: null }));
+vi.mock(
+  "@/hooks/chats/use-chat-publication-targets",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/hooks/chats/use-chat-publication-targets")
+      >();
+    return {
+      ...actual,
+      useChatPublicationTargets: (
+        args: Parameters<typeof actual.useChatPublicationTargets>[0],
+      ) => {
+        const asked = actual.useChatPublicationTargets(args);
+        return publicationTargets.current === null
+          ? asked
+          : { ...asked, data: publicationTargets.current };
+      },
+    };
+  },
+);
 
 afterEach(() => {
   act(() => deferredSearch.setHeldQuery(null));
@@ -280,6 +314,92 @@ describe("a search result whose chat another owner's tab holds the address of", 
       expect(
         jumps[chatTranscriptJumpKey(OTHER_HOST_ID, SHARED_ID)],
       ).toBeUndefined();
+    },
+  );
+
+  it.each([{ press: "row in the Bots tab" }, { press: "search result" }])(
+    "opens the pressed thread's owner's copy from its $press, where the records name the other tab's owner too",
+    async ({ press }) => {
+      const user = userEvent.setup();
+      recordSharedChat("thread");
+      holdChatRecordRefs(EPIC_ID, SHARED_ID, OTHER_HOST_ID, ["someone-else"]);
+      openInPaneOf("thread", sharedAddressTab("someone-else"));
+      openInPaneOf("thread", FRONT_TAB);
+      const theirs = canvasTiles().find(
+        (tile) => tile.instanceId === "address-tab",
+      );
+      // Draws every thread row, whoever the viewer is.
+      useTaskPanelStore.getState().setThreadFilter(tabId, "all");
+      render(<SearchPanel />);
+      if (press === "search result") {
+        await user.type(searchInput(), "Shared");
+        await pressSharedRow(user);
+      } else {
+        const row = screen
+          .getAllByTestId("task-panel-thread-row")
+          .find((element) => element.dataset.sidebarNodeId === SHARED_ID);
+        if (row === undefined) throw new Error("no row for the shared thread");
+        await user.click(row);
+      }
+
+      expect(frontTileOf("thread")).toMatchObject({
+        type: "published-chat",
+        chatId: SHARED_ID,
+        ownerUserId: OWNER_ID,
+        ownerHostId: OTHER_HOST_ID,
+      });
+      expect(
+        canvasTiles().find((tile) => tile.instanceId === "address-tab"),
+      ).toBe(theirs);
+    },
+  );
+
+  it.each([
+    { kind: "bot", press: "row in the Bots tab" },
+    { kind: "bot", press: "search result" },
+    { kind: "thread", press: "row in the Bots tab" },
+    { kind: "thread", press: "search result" },
+  ] as const)(
+    "opens the copy under the second id a $kind carried on under, from its $press",
+    async ({ kind, press }) => {
+      onTestFinished(() => {
+        publicationTargets.current = null;
+      });
+      publicationTargets.current = {
+        redirected: [
+          { chatId: SHARED_ID, publicationChatId: `${SHARED_ID}-carried-on` },
+        ],
+      };
+      const user = userEvent.setup();
+      recordSharedChat(kind);
+      // Only a chat of the computer serving the task takes its redirect.
+      const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+      if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+      handleHostIds.set(handle, OTHER_HOST_ID);
+      panel.sessionHostId = OTHER_HOST_ID;
+      openInPaneOf(kind, sharedAddressTab("someone-else"));
+      openInPaneOf(kind, FRONT_TAB);
+      // Draws every thread row, whoever the viewer is.
+      useTaskPanelStore.getState().setThreadFilter(tabId, "all");
+      render(<SearchPanel />);
+
+      if (press === "search result") {
+        await user.type(searchInput(), "Shared");
+        await pressSharedRow(user);
+      } else {
+        const row = screen
+          .getAllByTestId(`task-panel-${kind}-row`)
+          .find((element) => element.dataset.sidebarNodeId === SHARED_ID);
+        if (row === undefined) throw new Error(`no row for the shared ${kind}`);
+        await user.click(within(row).getByText("Shared helper"));
+      }
+
+      expect(frontTileOf(kind)).toMatchObject({
+        type: "published-chat",
+        chatId: `${SHARED_ID}-carried-on`,
+        ownerUserId: OWNER_ID,
+        ownerHostId: OTHER_HOST_ID,
+      });
     },
   );
 

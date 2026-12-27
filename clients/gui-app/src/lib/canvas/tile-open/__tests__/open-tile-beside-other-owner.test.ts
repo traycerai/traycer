@@ -27,6 +27,7 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import { collectPanes, findPaneById } from "@/stores/epics/canvas/tile-tree";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { type TileOpenIntent, chatTileIntent } from "../intent";
 import { expectChatTabStanding, showChatTabAs } from "./chat-tab-shown-as";
 import {
@@ -228,10 +229,20 @@ const WAYS: ReadonlyArray<Way> = [
       }),
   },
   {
-    way: "a thread opened by its id",
+    way: "a thread's row",
     inFront: true,
     hold: inSidePane,
-    press: () => openThread(TASK_ID, CHAT_ID, null),
+    press: () =>
+      openThread(
+        TASK_ID,
+        {
+          id: CHAT_ID,
+          title: "Shared chat",
+          hostId: CHAT_HOST_ID,
+          userId: OWNER_ID,
+        },
+        null,
+      ),
   },
 ];
 
@@ -343,18 +354,72 @@ describe("an open with the chat's owner's tab or copy already open", () => {
 });
 
 describe("what the task's records say of the chat's owner", () => {
-  it("is a limit for an open that states no owner: with two recorded at the address, the other owner's tab comes to the front", () => {
-    holdRecord();
-    holdChatRecordRefs(TASK_ID, CHAT_ID, CHAT_HOST_ID, [OTHER_OWNER_ID]);
-    const tabId = openTaskTab();
-    inActivePane(tabId, THEIR_TAB);
-    inActivePane(tabId, FRONT_TAB);
+  it.each<{
+    readonly records: string;
+    readonly row: Partial<ChatProjection> | null;
+    readonly refs: readonly string[];
+    readonly opensCopy: boolean;
+  }>([
+    {
+      records: "the owner alone, as a row",
+      row: { userId: OWNER_ID, hostId: CHAT_HOST_ID },
+      refs: [],
+      opensCopy: true,
+    },
+    {
+      records: "the owner alone, as a record reference",
+      row: null,
+      refs: [OWNER_ID],
+      opensCopy: true,
+    },
+    {
+      records: "a row of the owner that names no computer",
+      row: { userId: OWNER_ID, hostId: null },
+      refs: [],
+      opensCopy: false,
+    },
+    {
+      records: "a row of the owner on another computer",
+      row: { userId: OWNER_ID, hostId: "another-host" },
+      refs: [],
+      opensCopy: false,
+    },
+    {
+      records:
+        "a row of the owner on another computer, and the other at the address",
+      row: { userId: OWNER_ID, hostId: "another-host" },
+      refs: [OTHER_OWNER_ID],
+      opensCopy: false,
+    },
+    {
+      records: "both owners at the address",
+      row: { userId: OWNER_ID, hostId: CHAT_HOST_ID },
+      refs: [OTHER_OWNER_ID],
+      opensCopy: false,
+    },
+  ])(
+    "holding $records, opens the owner's copy for an open that states no owner: $opensCopy",
+    ({ row, refs, opensCopy }) => {
+      warmEpicAtHost(
+        TASK_ID,
+        row === null ? [] : [chatProjection(CHAT_ID, row)],
+        SESSION_HOST_ID,
+      );
+      holdChatRecordRefs(TASK_ID, CHAT_ID, CHAT_HOST_ID, refs);
+      const tabId = openTaskTab();
+      inActivePane(tabId, THEIR_TAB);
+      inActivePane(tabId, FRONT_TAB);
+      const theirs = canvasOf(tabId).tilesByInstanceId[THEIR_TAB.instanceId];
 
-    openAsked(tabId, UNSTATED);
+      openAsked(tabId, UNSTATED);
 
-    expect(frontTile(tabId)).toEqual(THEIR_TAB);
-    expect(tilesOf(tabId)).toHaveLength(2);
-  });
+      expect(frontTile(tabId)).toMatchObject(opensCopy ? COPY : THEIR_TAB);
+      expect(canvasOf(tabId).tilesByInstanceId[THEIR_TAB.instanceId]).toBe(
+        theirs,
+      );
+      expect(tilesOf(tabId)).toHaveLength(opensCopy ? 3 : 2);
+    },
+  );
 
   it("gives way to the owner an open states, with two recorded at the address", () => {
     holdRecord();
@@ -399,18 +464,6 @@ describe("what the task's records say of the chat's owner", () => {
       ...COPY,
       ownerUserId: OTHER_OWNER_ID,
     });
-  });
-
-  it("is read from a record reference alone: the copy opens", () => {
-    warmEpicAtHost(TASK_ID, [], SESSION_HOST_ID);
-    holdChatRecordRefs(TASK_ID, CHAT_ID, CHAT_HOST_ID, [OWNER_ID]);
-    const tabId = openTaskTab();
-    inActivePane(tabId, THEIR_TAB);
-    inActivePane(tabId, FRONT_TAB);
-
-    openAsked(tabId, UNSTATED);
-
-    expect(frontTile(tabId)).toMatchObject(COPY);
   });
 });
 
@@ -661,6 +714,37 @@ describe("a single click into a pane whose preview is at the chat's address", ()
     expect(canvasOf(tabId).tilesByInstanceId[THEIR_TAB.instanceId]).toEqual(
       THEIR_TAB,
     );
+  });
+
+  it("gives the live chat the tab of the copy under its second id, once no other tab holds the address", () => {
+    holdRecord();
+    const tabId = openTaskTab();
+    useEpicCanvasStore.getState().openTileInTab(
+      tabId,
+      makePublishedChatTileRef({
+        taskId: TASK_ID,
+        chatId: `${CHAT_ID}-carried-on`,
+        ownerUserId: OWNER_ID,
+        ownerHostId: CHAT_HOST_ID,
+        name: "Published",
+        hostId: SESSION_HOST_ID,
+      }),
+    );
+
+    openAsked(tabId, (intent) => ({
+      ...intent,
+      node: OWN_TAB,
+      chatOwnerUserId: OWNER_ID,
+      publishedChatId: `${CHAT_ID}-carried-on`,
+    }));
+
+    expect(tilesOf(tabId)).toHaveLength(1);
+    expect(frontTile(tabId)).toMatchObject({
+      type: "chat",
+      id: CHAT_ID,
+      hostId: CHAT_HOST_ID,
+      ownerUserId: OWNER_ID,
+    });
   });
 
   it.each(PLACEMENTS)(

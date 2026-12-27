@@ -30,6 +30,7 @@ import { appLogger } from "@/lib/logger";
 import { createReportIssueContext } from "@/lib/report-issue-context";
 import { deriveWorkspaceMode } from "@/lib/worktree/workspace-mode";
 import type { ExplicitTilePlacement } from "@/lib/canvas/tile-open/intent";
+import { recordedChatOwner } from "@/lib/canvas/tile-open/listed-chat-owner";
 import {
   commitWithoutNavigation,
   MANUAL_TILE_OPEN,
@@ -380,7 +381,7 @@ function openProjectedChat(
   const opened = openTileWithNavigation(
     {
       node,
-      chatOwnerUserId: chat.userId,
+      chatOwnerUserId: recordedChatOwner(state, node),
       target: { tabId: intent.tabId },
       gesture: "explicit",
       modifiers: null,

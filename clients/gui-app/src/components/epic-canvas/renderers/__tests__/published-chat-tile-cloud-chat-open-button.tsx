@@ -33,14 +33,12 @@ export function CloudChatOpenButton(props: {
       onClick={(event) =>
         openTile(
           {
-            chatOwnerUserId: chat.identity.ownerUserId,
-            node:
-              poolChatOpenerRef({
-                chat,
-                name,
-                directory,
-                readingHostId: sessionHostId,
-              }) ??
+            ...(poolChatOpenerRef({
+              chat,
+              name,
+              directory,
+              readingHostId: sessionHostId,
+            }) ??
               makeCloudChatOpenTileRef({
                 chat,
                 name,
@@ -48,7 +46,7 @@ export function CloudChatOpenButton(props: {
                   readHostDirectoryEntry(chat.ownerHostId),
                 ),
                 sessionHostId,
-              }),
+              })),
             target: { tabId },
             gesture: "single",
             modifiers: modifiersFromMouseEvent(event),

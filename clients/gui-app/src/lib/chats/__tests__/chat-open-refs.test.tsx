@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import { useChatRowOpenRef } from "@/components/epic-canvas/sidebar/use-chat-row-open-ref";
 import { useEpicAgentOpenRef } from "@/hooks/epic/use-epic-agent-open-ref";
+import type { RequestedChatTile } from "@/lib/canvas/tile-open/intent";
 import {
   CHAT_HOST_KINDS,
   chatHostEntry,
@@ -72,7 +73,7 @@ vi.mock(
 /** The two places a listed chat is clicked. */
 const CLICKS: ReadonlyArray<{
   readonly click: string;
-  readonly useOpenRef: () => () => EpicCanvasTileRef;
+  readonly useOpenRef: () => () => RequestedChatTile;
 }> = [
   {
     click: "the sidebar's row",
@@ -95,7 +96,7 @@ const CLICKS: ReadonlyArray<{
 
 /** The tile a click on the chat opens, in a task that `published` it or not. */
 function clicked(
-  useOpenRef: () => () => EpicCanvasTileRef,
+  useOpenRef: () => () => RequestedChatTile,
   published: boolean,
 ): EpicCanvasTileRef {
   const epic = openListedEpic(EPIC_ID, SESSION_HOST_ID);
@@ -134,7 +135,7 @@ function clicked(
     wrapper: ({ children }: { readonly children: ReactNode }) => (
       <EpicSessionContext value={epic}>{children}</EpicSessionContext>
     ),
-  }).result.current();
+  }).result.current().node;
 }
 
 describe.each(CLICKS)("the tile $click opens", ({ useOpenRef }) => {

@@ -29,6 +29,7 @@ import { useTaskMoveDestinationSetup } from "@/hooks/task-move/use-task-move-des
 import { useTaskMoveQuery } from "@/hooks/task-move/use-task-move-calls";
 import { useTaskMoveFreeze } from "@/hooks/task-move/use-task-move-progress";
 import { taskChatTileRef } from "@/lib/bots-in-tasks/open-task-pane";
+import { listedChatOwner } from "@/lib/canvas/tile-open/listed-chat-owner";
 import { displayTitle } from "@/lib/display-title";
 import { taskMoveQueryKeys } from "@/lib/query-keys/task-move-query-keys";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
@@ -559,7 +560,10 @@ function resolveBotHostAndTitle(input: {
     name: displayTitle(rawTitle, "bot"),
     ownerHostId,
     ownerUserId:
-      chat?.userId ?? ownerKeyFromCompleted(input.completed, input.record),
+      listedChatOwner(input.epicId, {
+        id: input.chatId,
+        hostId: ownerHostId ?? sessionHostId,
+      }) ?? ownerKeyFromCompleted(input.completed, input.record),
     sessionHostId,
   };
 }
@@ -574,15 +578,14 @@ function openBotTile(input: {
 }): void {
   const resolved = resolveBotHostAndTitle(input);
   if (resolved === null) return;
-  const node = taskChatTileRef({
+  const tile = taskChatTileRef({
     taskId: input.epicId,
     chatId: input.chatId,
     ...resolved,
   });
   input.openTile(
     {
-      node,
-      chatOwnerUserId: resolved.ownerUserId,
+      ...tile,
       target: { epicId: input.epicId },
       gesture: "explicit",
       modifiers: null,

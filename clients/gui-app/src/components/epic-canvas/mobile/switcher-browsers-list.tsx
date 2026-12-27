@@ -26,6 +26,7 @@ import {
 import { useBrowserListTabClose } from "@/components/epic-canvas/sidebar/use-browser-list-tab-close";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { modifiersFromMouseEvent } from "@/lib/canvas/tile-open/intent";
+import { listedChatOwner } from "@/lib/canvas/tile-open/listed-chat-owner";
 import {
   useEpicChatRecords,
   type EpicChatProjection,
@@ -272,6 +273,7 @@ function SwitcherBrowserRowActions(props: {
       <SwitcherBrowserDriverButton
         row={row}
         chatById={props.chatById}
+        epicId={props.epicId}
         tabId={tabId}
         onClose={onClose}
       />
@@ -307,10 +309,11 @@ function SwitcherBrowserDriverButton(props: {
     string,
     Pick<EpicChatProjection, "id" | "title" | "userId">
   >;
+  readonly epicId: string;
   readonly tabId: string;
   readonly onClose: () => void;
 }) {
-  const { row, tabId, onClose } = props;
+  const { row, epicId, tabId, onClose } = props;
   const drivers = useCoalescedBrowserTabDrivers(row.tab.drivenBy);
   const { chatById } = props;
   const { openTile } = useEpicTileNavigation();
@@ -321,16 +324,17 @@ function SwitcherBrowserDriverButton(props: {
   const onSelect = useCallback(
     (event: MouseEvent<HTMLButtonElement>) => {
       if (chat === undefined) return;
+      const node = makeOpenableNodeRef({
+        id: chat.id,
+        instanceId: crypto.randomUUID(),
+        type: "chat",
+        name: chat.title,
+        hostId: row.session.hostId,
+      });
       openTile(
         {
-          node: makeOpenableNodeRef({
-            id: chat.id,
-            instanceId: crypto.randomUUID(),
-            type: "chat",
-            name: chat.title,
-            hostId: row.session.hostId,
-          }),
-          chatOwnerUserId: chat.userId,
+          node,
+          chatOwnerUserId: listedChatOwner(epicId, node),
           target: { tabId },
           gesture: "explicit",
           modifiers: modifiersFromMouseEvent(event),
@@ -342,7 +346,7 @@ function SwitcherBrowserDriverButton(props: {
       );
       onClose();
     },
-    [chat, onClose, openTile, row.session.hostId, tabId],
+    [chat, epicId, onClose, openTile, row.session.hostId, tabId],
   );
   // A driver whose chat this epic's records cannot resolve has nowhere to jump
   // to, so it stays a state the row reports rather than an action it offers.

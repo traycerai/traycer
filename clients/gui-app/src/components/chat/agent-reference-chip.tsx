@@ -105,15 +105,14 @@ function useDirectAgentOpen(
   });
   return useCallback(
     (event) => {
-      const node = buildOpenRef();
-      if (node.type !== "chat") {
+      const requested = buildOpenRef();
+      if (requested.node.type !== "chat") {
         toast.error(AGENT_MATCH_UNAVAILABLE_NOTICE);
         return;
       }
       const { placement } = openTileReportingPlacement(
         {
-          node,
-          chatOwnerUserId: null,
+          ...requested,
           target: { epicId },
           gesture: "explicit",
           modifiers: modifiersFromMouseEvent(event),

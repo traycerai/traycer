@@ -39,6 +39,7 @@ import { usePresentPrOwners } from "@/hooks/pr/use-present-pr-owners";
 import { displayTitle } from "@/lib/display-title";
 import { cn } from "@/lib/utils";
 import { chatTileIntent } from "@/lib/canvas/tile-open/intent";
+import { listedChatOwner } from "@/lib/canvas/tile-open/listed-chat-owner";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 
@@ -75,7 +76,6 @@ function usePrOwnerResolution(args: {
   const hostId = nodeHostId ?? args.fallbackHostId;
   const { openTile } = useEpicTileNavigation();
   const label = resolvePrOwnerLabel(chat, titleKind);
-  const chatOwnerUserId = chat?.userId ?? null;
   const { epicId } = args;
   const { ownerId } = args.owner;
   const openOwner = useCallback((): void => {
@@ -90,7 +90,7 @@ function usePrOwnerResolution(args: {
             name: label,
             hostId,
           },
-          chatOwnerUserId,
+          chatOwnerUserId: listedChatOwner(epicId, { id: ownerId, hostId }),
         },
         { epicId },
         "explicit",
@@ -98,7 +98,7 @@ function usePrOwnerResolution(args: {
       ),
       "user",
     );
-  }, [chatOwnerUserId, epicId, hostId, label, openTile, ownerId]);
+  }, [epicId, hostId, label, openTile, ownerId]);
 
   return { label, hostId, openOwner };
 }

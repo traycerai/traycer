@@ -57,7 +57,7 @@ const BOT = "eye-bot";
 const OTHER_BOT = "eye-other-bot";
 
 beforeEach(() => {
-  const tile = taskChatTileRef({
+  const { node: tile } = taskChatTileRef({
     taskId: EPIC_ID,
     chatId: BOT,
     name: "Bot",

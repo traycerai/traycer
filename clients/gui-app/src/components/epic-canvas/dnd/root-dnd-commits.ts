@@ -49,7 +49,10 @@ import { computeTabDropIndex } from "@/components/epic-canvas/dnd/tab-strip-drop
 import { notePersonTileOpening } from "@/lib/browser-view/tiles/person-tile-opening";
 import { adoptIntentHtmlVersion } from "@/lib/canvas/tile-open/execute-tile-open";
 import { chatTileToOpen } from "@/lib/canvas/tile-open/chat-open-gate";
-import type { ExplicitTilePlacement } from "@/lib/canvas/tile-open/intent";
+import type {
+  ExplicitTilePlacement,
+  RequestedChatTile,
+} from "@/lib/canvas/tile-open/intent";
 import { listedChatOwner } from "@/lib/canvas/tile-open/listed-chat-owner";
 import {
   MANUAL_TILE_OPEN,
@@ -581,8 +584,7 @@ function commitArtifactTabDrop(
 function placeResolvedCanvasTile(
   resolved: {
     readonly epicId: string;
-    readonly tile: EpicCanvasTileRef;
-    readonly chatOwnerUserId: string | null;
+    readonly requested: RequestedChatTile;
     readonly target: EpicCanvasDropTargetData;
     readonly preview: NonNullable<EpicCanvasDropPreview>;
     /** The open-tile move's {@link TileOpenIntent.adoptHtmlVersion}. */
@@ -590,8 +592,8 @@ function placeResolvedCanvasTile(
   },
   navigateNested: NavigateNestedFocus,
 ): boolean {
-  const { epicId, tile, chatOwnerUserId, target, preview, adoptHtmlVersion } =
-    resolved;
+  const { epicId, requested, target, preview, adoptHtmlVersion } = resolved;
+  const { node: tile } = requested;
   // A Bots list's own drop is its own (`TaskBotOrderDropTargetData.drop`).
   if (
     preview.kind === "left-panel-rail" ||
@@ -658,8 +660,7 @@ function placeResolvedCanvasTile(
     }
     openTileWithNavigation(
       {
-        node: tile,
-        chatOwnerUserId,
+        ...requested,
         target: { tabId: viewTabId },
         gesture: "explicit",
         modifiers: null,
@@ -737,22 +738,27 @@ export function commitResolvedCanvasDrop(
   const dropped = droppedTileRef(drop.source);
   if (dropped !== null) {
     const { source } = drop;
-    const chatOwnerUserId =
+    const requested: RequestedChatTile =
       source.kind === SIDEBAR_NODE_DND_TYPE
-        ? source.ownerUserId
-        : listedChatOwner(source.epicId, dropped);
+        ? {
+            node: dropped,
+            chatOwnerUserId: source.ownerUserId,
+            publishedChatId: source.publishedChatId,
+          }
+        : {
+            node: dropped,
+            chatOwnerUserId: listedChatOwner(source.epicId, dropped),
+          };
     // Before a tab that is already open is looked for, to be moved.
     const tile = chatTileToOpen({
+      ...requested,
       tabId: source.viewTabId,
-      node: dropped,
-      ownerUserId: chatOwnerUserId,
       fresh: false,
     });
     const placed = placeResolvedCanvasTile(
       {
         epicId: drop.source.epicId,
-        tile,
-        chatOwnerUserId,
+        requested: { ...requested, node: tile },
         target: drop.target,
         preview: drop.preview,
         adoptHtmlVersion:

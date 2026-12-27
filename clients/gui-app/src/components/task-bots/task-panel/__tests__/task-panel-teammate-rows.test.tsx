@@ -39,10 +39,7 @@ import {
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
-import {
-  makeOpenableNodeRef,
-  type EpicCanvasTileRef,
-} from "@/stores/epics/canvas/types";
+import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import {
   CHAT_ARCHIVE_VISIBILITY,
@@ -140,7 +137,11 @@ vi.mock("@/lib/chats/chat-open-tile-ref", async (importOriginal) => ({
       chatId: input.chat.identity.chatId,
       name: input.name,
     });
-    return { kind: "published-copy", chatId: input.chat.identity.chatId };
+    const { chatId, ownerUserId } = input.chat.identity;
+    return {
+      node: { kind: "published-copy", chatId },
+      chatOwnerUserId: ownerUserId,
+    };
   },
 }));
 
@@ -487,18 +488,16 @@ describe("a teammate's bot in the Bots list", () => {
   });
 
   it("opens with the pool's ref when the pool serves it", () => {
-    const poolRef: EpicCanvasTileRef = { kind: "pool-chat" } as never;
+    const poolRef = {
+      node: { kind: "pool-chat" },
+      chatOwnerUserId: "dana-user",
+    };
     opened.poolRef = poolRef;
     renderTab("bots", [THEIR_BOT]);
 
     fireEvent.click(screen.getByTestId("task-panel-teammate-bot-row"));
 
-    expect(opened.inBotsPane).toEqual([
-      {
-        epicId: EPIC_ID,
-        ref: { node: poolRef, chatOwnerUserId: "dana-user" },
-      },
-    ]);
+    expect(opened.inBotsPane).toEqual([{ epicId: EPIC_ID, ref: poolRef }]);
     expect(opened.cloudRefFor).toEqual([]);
   });
 
@@ -516,13 +515,16 @@ describe("a teammate's bot in the Bots list", () => {
         hostId: HOST,
       }),
     );
-    opened.poolRef = makeOpenableNodeRef({
-      id: "their-bot",
-      instanceId: "their-bot-tab",
-      type: "chat",
-      name: "Their bot",
-      hostId: "dana-host",
-    });
+    opened.poolRef = {
+      node: makeOpenableNodeRef({
+        id: "their-bot",
+        instanceId: "their-bot-tab",
+        type: "chat",
+        name: "Their bot",
+        hostId: "dana-host",
+      }),
+      chatOwnerUserId: "dana-user",
+    };
     renderTab("bots", [THEIR_BOT]);
 
     fireEvent.click(screen.getByTestId("task-panel-teammate-bot-row"));

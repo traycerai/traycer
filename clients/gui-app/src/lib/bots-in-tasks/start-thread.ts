@@ -516,7 +516,7 @@ export function createBotThreadWithDraft(
         ? null
         : viewersThreadAt(chats, botChatId, anchor.messageId);
     if (existing !== null) {
-      openThread(taskId, existing.id, null);
+      openThread(taskId, existing, null);
       return;
     }
   }
@@ -656,8 +656,9 @@ export function openAskedThread(input: {
   const handle = getOpenEpicRegistry().peek(input.taskId);
   if (handle === null) return;
   useEpicCanvasStore.getState().markArtifactPendingCreate(input.chatId);
-  openInSidePane(input.taskId, {
-    node: taskChatTileRef({
+  openInSidePane(
+    input.taskId,
+    taskChatTileRef({
       taskId: input.taskId,
       chatId: input.chatId,
       name: input.name.length === 0 ? NEW_THREAD_TITLE : input.name,
@@ -665,8 +666,7 @@ export function openAskedThread(input: {
       ownerUserId: input.ownerUserId,
       sessionHostId: handle.hostId,
     }),
-    chatOwnerUserId: input.ownerUserId,
-  });
+  );
 }
 
 /**

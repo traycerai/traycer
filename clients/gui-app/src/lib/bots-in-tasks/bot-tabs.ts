@@ -45,7 +45,7 @@ export function landingBotTiles(args: {
       ownerHostId: chat.hostId,
       ownerUserId: chat.userId,
       sessionHostId: args.sessionHostId,
-    }),
+    }).node,
   ];
 }
 

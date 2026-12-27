@@ -12,11 +12,8 @@ import {
   isStartedHostEntry,
   type ChatOwnerPoolState,
 } from "@/lib/chats/chat-owner-pool-state";
+import type { RequestedChatTile } from "@/lib/canvas/tile-open/intent";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
-import type {
-  EpicArtifactRef,
-  PublishedChatTileRef,
-} from "@/stores/epics/canvas/types";
 
 export interface ChatOpenTileInput {
   readonly taskId: string;
@@ -39,6 +36,8 @@ export interface ChatOpenTileInput {
    * Present for a chat with a copy in Traycer cloud (`publishedChatOwner`).
    */
   readonly ownerPoolState?: ChatOwnerPoolState;
+  /** `RequestedChatTile`'s: a copy opens under it. */
+  readonly publishedChatId?: string;
 }
 
 /**
@@ -80,7 +79,8 @@ function staysOnItsHost(ownerHostId: string | null): boolean {
 }
 
 /**
- * Chooses a chat tile once, at open time.
+ * Chooses a chat tile once, at open time, and gives it with the chat's owner,
+ * whom the tile of a chat with no copy does not name.
  *
  * Live chat tiles bind to their persisted owner for the tile's lifetime. A
  * tile with a complete cloud identity can read the pool's windows while its
@@ -91,8 +91,9 @@ function staysOnItsHost(ownerHostId: string | null): boolean {
  */
 export function makeChatOpenTileRef(
   input: ChatOpenTileInput,
-): EpicArtifactRef | PublishedChatTileRef {
-  const { ownerPoolState = "legacy" } = input;
+): RequestedChatTile {
+  const { ownerPoolState = "legacy", publishedChatId } = input;
+  const chat = { chatOwnerUserId: input.ownerUserId, publishedChatId };
   const opensInPool =
     ownerPoolState === "offline" || ownerPoolState === "connecting";
   if (
@@ -106,27 +107,31 @@ export function makeChatOpenTileRef(
     input.ownerHostId !== null &&
     input.ownerUserId !== null
   ) {
-    return makePublishedChatTileRef({
+    const node = makePublishedChatTileRef({
       taskId: input.taskId,
-      chatId: input.chatId,
+      chatId: publishedChatId ?? input.chatId,
       ownerUserId: input.ownerUserId,
       ownerHostId: input.ownerHostId,
       name: input.name,
       hostId: input.sessionHostId,
     });
+    return { ...chat, node };
   }
 
   return {
-    id: input.chatId,
-    instanceId: uuidv4(),
-    type: "chat",
-    name: input.name,
-    hostId: input.ownerHostId ?? input.sessionHostId,
-    ...(input.ownerHostId !== null &&
-    input.ownerUserId !== null &&
-    ownerPoolState !== "legacy"
-      ? { ownerUserId: input.ownerUserId }
-      : {}),
+    ...chat,
+    node: {
+      id: input.chatId,
+      instanceId: uuidv4(),
+      type: "chat",
+      name: input.name,
+      hostId: input.ownerHostId ?? input.sessionHostId,
+      ...(input.ownerHostId !== null &&
+      input.ownerUserId !== null &&
+      ownerPoolState !== "legacy"
+        ? { ownerUserId: input.ownerUserId }
+        : {}),
+    },
   };
 }
 
@@ -157,7 +162,8 @@ export function hostStartsForItsChats(entry: HostDirectoryEntry): boolean {
 
 /**
  * The same two refs the sidebar's cloud row opens, for a chat with no copy in
- * Traycer cloud or a build that does not read them there. A reachable owner
+ * Traycer cloud or a build that does not read them there, with the row's owner:
+ * another person's chat can be at the same address. A reachable owner
  * gets the ordinary live chat ref bound to that host: the tile subscribes
  * against it directly and does not need the chat in this device's projection.
  * So does any owner in a build with a pool, where no copy could show instead.
@@ -174,23 +180,30 @@ export function makeCloudChatOpenTileRef(input: {
   readonly opensLive: boolean;
   /** Host serving the Epic projection and the published-copy cloud read. */
   readonly sessionHostId: string;
-}): EpicArtifactRef | PublishedChatTileRef {
+}): RequestedChatTile {
   const { chat, name } = input;
+  const { ownerUserId: chatOwnerUserId } = chat.identity;
   if (input.opensLive || staysOnItsHost(chat.ownerHostId)) {
     return {
-      id: chat.identity.chatId,
-      instanceId: uuidv4(),
-      type: "chat",
-      name,
-      hostId: chat.ownerHostId,
+      node: {
+        id: chat.identity.chatId,
+        instanceId: uuidv4(),
+        type: "chat",
+        name,
+        hostId: chat.ownerHostId,
+      },
+      chatOwnerUserId,
     };
   }
-  return makePublishedChatTileRef({
-    taskId: chat.identity.taskId,
-    chatId: chat.identity.chatId,
-    ownerUserId: chat.identity.ownerUserId,
-    ownerHostId: chat.ownerHostId,
-    name,
-    hostId: input.sessionHostId,
-  });
+  return {
+    node: makePublishedChatTileRef({
+      taskId: chat.identity.taskId,
+      chatId: chat.identity.chatId,
+      ownerUserId: chatOwnerUserId,
+      ownerHostId: chat.ownerHostId,
+      name,
+      hostId: input.sessionHostId,
+    }),
+    chatOwnerUserId,
+  };
 }

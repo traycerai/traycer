@@ -709,7 +709,16 @@ describe("the projected header path", () => {
     const paneId = expectOwnCopyInFront();
 
     useEpicCanvasStore.setState(startingCanvas, true);
-    openThread("task-1", "ancestor-a", null);
+    openThread(
+      "task-1",
+      {
+        id: "ancestor-a",
+        title: "Ancestor A",
+        hostId: "host-a",
+        userId: "user-1",
+      },
+      null,
+    );
     expect(expectOwnCopyInFront()).toBe(paneId);
   });
 

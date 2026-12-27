@@ -328,7 +328,7 @@ describe("the agents list across an in-place session swap", () => {
           </QueryClientProvider>
         ),
       });
-      expect(live.result.current()).toMatchObject({
+      expect(live.result.current().node).toMatchObject({
         type: "chat",
         hostId: "test-host",
       });
@@ -349,7 +349,7 @@ describe("the agents list across an in-place session swap", () => {
           </QueryClientProvider>
         ),
       });
-      expect(published.result.current()).toMatchObject({
+      expect(published.result.current().node).toMatchObject({
         type: "published-chat",
         ownerHostId: "test-host",
         hostId: direction.to,

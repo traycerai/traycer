@@ -1472,6 +1472,7 @@ export class TabNavigationController {
             {
               node: preparation.node,
               chatOwnerUserId: preparation.chatOwnerUserId ?? null,
+              publishedChatId: preparation.publishedChatId,
             },
             { tabId },
             preparation.gesture,

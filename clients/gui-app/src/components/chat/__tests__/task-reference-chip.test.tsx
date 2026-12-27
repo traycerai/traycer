@@ -261,7 +261,10 @@ vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
 }));
 
 vi.mock("@/hooks/epic/use-epic-agent-open-ref", () => ({
-  useEpicAgentOpenRef: () => () => ({ id: "agent", type: "chat" }),
+  useEpicAgentOpenRef: () => () => ({
+    node: { id: "agent", type: "chat" },
+    chatOwnerUserId: null,
+  }),
 }));
 
 /** The window's task list holds `tasks`, as History's first page would. */

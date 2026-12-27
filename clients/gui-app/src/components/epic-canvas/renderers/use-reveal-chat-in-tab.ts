@@ -6,6 +6,7 @@ import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { chatTileIntent } from "@/lib/canvas/tile-open/intent";
+import { recordedChatOwner } from "@/lib/canvas/tile-open/listed-chat-owner";
 import { displayTitle } from "@/lib/display-title";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 
@@ -49,7 +50,7 @@ export function useRevealChatInTab(args: {
               name: displayTitle(chat.title, chatTitleKindIn(state, chat.id)),
               hostId,
             },
-            chatOwnerUserId: chat.userId,
+            chatOwnerUserId: recordedChatOwner(state, { id: chatId, hostId }),
           },
           { tabId: viewTabId },
           "explicit",

@@ -732,7 +732,7 @@ function openChatInDraftTabs(input: AdoptChatInput): void {
     for (const pane of collectPanes(canvas.root)) {
       for (const instanceId of pane.tabInstanceIds) {
         if (canvas.tilesByInstanceId[instanceId]?.id !== draft.id) continue;
-        const live = makeChatOpenTileRef({
+        const { node: live } = makeChatOpenTileRef({
           taskId: draft.epicId,
           chatId,
           name: displayTitle(title, draft.thread ? "thread" : "bot"),

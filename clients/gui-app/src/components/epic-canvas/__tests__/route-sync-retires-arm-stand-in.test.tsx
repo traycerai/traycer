@@ -302,11 +302,12 @@ function mountRouteSync(handle: OpenedStoreForTest) {
   return renderHook(
     (intent: EpicRouteFocusIntent) => {
       useEpicRouteSynchronization(intent);
-      return useEpicAgentOpenRef({
+      const openRef = useEpicAgentOpenRef({
         epicId: EPIC_ID,
         nodeId: CHAT_ID,
         name: "Created chat",
       });
+      return () => openRef().node;
     },
     { initialProps: INTENT, wrapper },
   );

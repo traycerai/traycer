@@ -146,6 +146,7 @@ import {
   cloudRowKeepsChatTileLive,
   landingCloudChat,
   landingCloudChatKey,
+  publishedIdOfListedChat,
 } from "@/lib/chats/unified-chat-list";
 import {
   cloudChatOpensLive,
@@ -163,6 +164,7 @@ import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
 import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { projectionHasArtifactRecords } from "@/lib/registries/artifact-index-seam";
 import {
   collectPanes,
@@ -226,9 +228,11 @@ import { shouldYieldPaneActivationRouteFocus } from "@/components/epic-canvas/pa
 import { findHostedTileElement } from "@/components/epic-canvas/surface-host/hosted-tile-resolver";
 import {
   chatTileIntent,
+  type RequestedChatTile,
   type TileOpenIntent,
 } from "@/lib/canvas/tile-open/intent";
-import { listedChatOwner } from "@/lib/canvas/tile-open/listed-chat-owner";
+import { isAnotherOwnersTab } from "@/lib/canvas/tile-open/chat-open-gate";
+import { recordedChatOwner } from "@/lib/canvas/tile-open/listed-chat-owner";
 import {
   classifiableChat,
   isSettledBot,
@@ -1194,11 +1198,14 @@ export function useEpicRouteSynchronization(
       session: {
         epicId,
         chats: epicState.chats,
+        chatRecordRefs: epicState.chatRecordRefs,
         chatRecordHeads: epicState.chatRecordHeads,
         evictedChatIds: epicState.evictedChatIds,
         sessionHostId,
         directory,
       },
+      continued: continuedRequest(focusArtifactId, namedFocus),
+      agentAnswer,
     });
     // The person acted while this request was waiting, so it is theirs to lose
     // rather than ours to honour over whatever they moved to. Spend the key so
@@ -1252,7 +1259,7 @@ export function useEpicRouteSynchronization(
       }
       return;
     }
-    const intent = routeOpenIntent(epicId, target, tabId, agentAnswer);
+    const intent = routeOpenIntent(target, tabId, agentAnswer);
     // Otherwise the request decides again as a new open, and the key stays
     // unspent so that answer opens.
     const decision = {
@@ -1287,7 +1294,7 @@ export function useEpicRouteSynchronization(
     };
     // A bound request names a chat (`findRequestedRecord`): a stale terminal
     // tile of it on that host gives the chat its place, as the notice does.
-    retireStaleTerminalTiles(epicId, target.id, requestedBoundHostId);
+    retireStaleTerminalTiles(epicId, target.node.id, requestedBoundHostId);
     const previousCanvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
     const alreadyActive = routeTargetPlaced({
       target,
@@ -1298,6 +1305,7 @@ export function useEpicRouteSynchronization(
       hasExplicitFocus,
       landingAwaitsFirstRecords,
       tabId,
+      canvas: previousCanvas,
       epicState: handle.store.getState(),
     });
     const placed = placeRouteAutoOpen({
@@ -2099,6 +2107,7 @@ function landingBotNodes(
   const session = {
     ...lane,
     chats: epicState.chats,
+    chatRecordRefs: epicState.chatRecordRefs,
     chatRecordHeads: epicState.chatRecordHeads,
     evictedChatIds: epicState.evictedChatIds,
   };
@@ -2111,8 +2120,9 @@ function landingBotNodes(
     (node) =>
       poolChatLandingTileRef(
         { id: node.id, type: node.type, name: node.name, hostId: node.hostId },
+        epicState.chats.byId[node.id]?.userId ?? null,
         session,
-      ) ?? node,
+      )?.node ?? node,
   );
 }
 
@@ -2549,7 +2559,8 @@ function useLandingDirectory(): HostDirectoryService | null {
 }
 
 /** The task's records a landing reads: its chats, and which have a saved copy. */
-type LandingChatRecords = Pick<OpenEpicState, "chats"> & PublishedChatRecords;
+type LandingChatRecords = Pick<OpenEpicState, "chats" | "chatRecordRefs"> &
+  PublishedChatRecords;
 
 /** What a landing reads to choose how a chat opens. */
 interface LandingSession extends LandingChatRecords {
@@ -2558,10 +2569,27 @@ interface LandingSession extends LandingChatRecords {
   readonly directory: HostDirectoryService | null;
 }
 
+/** The chat a link named by its second cloud id, and that id. */
+interface ContinuedRequest {
+  readonly chatId: string;
+  readonly publishedChatId: string;
+}
+
+/** `null` for a link that names the chat `chatId` by that id. */
+function continuedRequest(
+  chatId: string | undefined,
+  namedId: string | undefined,
+): ContinuedRequest | null {
+  return chatId === undefined || namedId === undefined || namedId === chatId
+    ? null
+    : { chatId, publishedChatId: namedId };
+}
+
 /**
  * A chat record's tile in a pool-served task: bound to its owner while the
  * owner is live here, its published copy otherwise. `null` outside the pool,
- * and for a record that is not a chat or whose chat names no owner.
+ * and for a record that is not a chat or whose chat names no owner. The live
+ * tile names `namedOwnerUserId`, and nobody where that is `null`.
  */
 function poolChatLandingTileRef(
   record: {
@@ -2570,8 +2598,9 @@ function poolChatLandingTileRef(
     readonly name: string;
     readonly hostId: string;
   },
+  namedOwnerUserId: string | null,
   session: LandingSession,
-): EpicCanvasTileRef | null {
+): RequestedChatTile | null {
   if (session.sessionHostId !== POOL_HOST_ID || record.type !== "chat") {
     return null;
   }
@@ -2590,7 +2619,7 @@ function poolChatLandingTileRef(
       publishedChatOwner(session, session.sessionHostId, {
         chatId: record.id,
         hostId: record.hostId,
-        userId: ownerUserId,
+        userId: namedOwnerUserId,
       }) === null
         ? "legacy"
         : readChatOwnerPoolState(record.hostId, session.directory),
@@ -2599,18 +2628,50 @@ function poolChatLandingTileRef(
   });
 }
 
-/** Bind a live chat to its owner, and read a published copy on the session host. */
+/**
+ * What a route says of the record it opens beyond its tile. A record is found
+ * by its id alone, which another person's chat can share, so it is the open
+ * gate that reads whose the task's records say it is. A link to the chat's
+ * second cloud id means the person's own chat on the task's computer, whose
+ * lookup answered for it.
+ */
+function requestedRecordChat(
+  chat: ChatProjection | null,
+  session: LandingSession,
+  continued: ContinuedRequest | null,
+): Omit<RequestedChatTile, "node"> {
+  const publishedChatId =
+    chat === null || continued?.chatId !== chat.id
+      ? undefined
+      : publishedIdOfListedChat(
+          chat,
+          session.sessionHostId,
+          continued.publishedChatId,
+        );
+  return chat === null || publishedChatId === undefined
+    ? { chatOwnerUserId: null }
+    : { chatOwnerUserId: chat.userId, publishedChatId };
+}
+
+/**
+ * Bind a live chat to its owner, and read a published copy on the session host.
+ * A cloud row's tile comes with the row's owner.
+ */
 function landingTileRef(
   landing: AutoOpenLanding<CloudChatSummary>,
   session: LandingSession,
-): EpicCanvasTileRef {
+  continued: ContinuedRequest | null,
+): RequestedChatTile {
   if (landing.kind === "record") {
     const { record } = landing;
-    const poolTile = poolChatLandingTileRef(record, session);
-    if (poolTile !== null) return poolTile;
     const projected = Object.hasOwn(session.chats.byId, record.id)
       ? session.chats.byId[record.id]
       : null;
+    const requested = requestedRecordChat(projected, session, continued);
+    const namedOwnerUserId =
+      requested.chatOwnerUserId ?? recordedChatOwner(session, record);
+    const poolTile = poolChatLandingTileRef(record, namedOwnerUserId, session);
+    if (poolTile !== null) return { ...requested, node: poolTile.node };
     const publishedOwner =
       record.type === "chat" &&
       projected !== null &&
@@ -2618,13 +2679,16 @@ function landingTileRef(
         ? publishedChatOwner(session, session.sessionHostId, {
             chatId: record.id,
             hostId: record.hostId,
-            userId: projected.userId,
+            userId: namedOwnerUserId,
           })
         : null;
     return {
-      ...record,
-      instanceId: uuidv4(),
-      ...(publishedOwner === null ? {} : { ownerUserId: publishedOwner }),
+      ...requested,
+      node: {
+        ...record,
+        instanceId: uuidv4(),
+        ...(publishedOwner === null ? {} : { ownerUserId: publishedOwner }),
+      },
     };
   }
   const { chat } = landing;
@@ -3048,9 +3112,14 @@ function routeAutoOpenTarget(args: {
   /** The cloud's chats a request may name when no record answers it. */
   readonly requestableCloudChats: readonly CloudChatSummaryV13[];
   readonly session: LandingSession;
-}): EpicCanvasTileRef | AutoOpenAwaitingIndex | null {
+  readonly continued: ContinuedRequest | null;
+  readonly agentAnswer: AgentFocusOpen | null;
+}): RequestedChatTile | AutoOpenAwaitingIndex | null {
   if (args.agentTarget !== null) {
-    return { ...args.agentTarget, instanceId: uuidv4() };
+    return {
+      node: { ...args.agentTarget, instanceId: uuidv4() },
+      chatOwnerUserId: args.agentAnswer?.ownerUserId ?? null,
+    };
   }
   const request =
     args.focusArtifactId === undefined
@@ -3080,10 +3149,14 @@ function routeAutoOpenTarget(args: {
     const chat = requestedCloudChat(args.requestableCloudChats, request);
     return chat === null
       ? null
-      : landingTileRef({ kind: "cloud-chat", chat }, args.session);
+      : landingTileRef(
+          { kind: "cloud-chat", chat },
+          args.session,
+          args.continued,
+        );
   }
   if (landing.kind === "awaiting-index") return landing;
-  return landingTileRef(landing, args.session);
+  return landingTileRef(landing, args.session, args.continued);
 }
 
 /**
@@ -3228,20 +3301,11 @@ function showRoutedComment(args: {
 
 /** The route's open, carrying the owner an agent answer verified. */
 function routeOpenIntent(
-  epicId: string,
-  target: EpicCanvasTileRef,
+  target: RequestedChatTile,
   tabId: string,
   answer: AgentFocusOpen | null,
 ): TileOpenIntent {
-  const intent = chatTileIntent(
-    {
-      node: target,
-      chatOwnerUserId: answer?.ownerUserId ?? listedChatOwner(epicId, target),
-    },
-    { tabId },
-    "single",
-    "deep_link",
-  );
+  const intent = chatTileIntent(target, { tabId }, "single", "deep_link");
   return answer === null
     ? intent
     : { ...intent, addressOwnerUserId: answer.ownerUserId };
@@ -3564,7 +3628,6 @@ function routeTargetPlaced(
   args: Parameters<typeof routeTargetActive>[0] & {
     readonly hasExplicitFocus: boolean;
     readonly landingAwaitsFirstRecords: boolean;
-    readonly tabId: string;
     readonly epicState: OpenEpicState;
   },
 ): boolean {
@@ -3575,7 +3638,7 @@ function routeTargetPlaced(
       hasExplicitFocus: args.hasExplicitFocus,
       landingAwaitsFirstRecords: args.landingAwaitsFirstRecords,
       tabId: args.tabId,
-      target: args.target,
+      target: args.target.node,
       epicState: args.epicState,
     })
   );
@@ -3594,7 +3657,9 @@ function routeRequestsFocus(
 }
 
 function routeTargetActive(args: {
-  readonly target: EpicCanvasTileRef;
+  readonly target: RequestedChatTile;
+  readonly tabId: string;
+  readonly canvas: EpicCanvasState | undefined;
   readonly agentTarget: AgentFocusTarget | null;
   readonly activeArtifactId: string | null;
   readonly activeSatisfiesRequest: boolean;
@@ -3605,9 +3670,18 @@ function routeTargetActive(args: {
   readonly boundHostId: string | null;
 }): boolean {
   if (args.agentTarget !== null) return args.activeSatisfiesRequest;
+  if (
+    args.activeArtifactId !== args.target.node.id ||
+    (args.boundHostId !== null && !args.activeSatisfiesRequest)
+  )
+    return false;
+  const active =
+    args.canvas === undefined
+      ? undefined
+      : getCurrentNestedFocusTarget(args.canvas)?.tileInstanceId;
   return (
-    args.activeArtifactId === args.target.id &&
-    (args.boundHostId === null || args.activeSatisfiesRequest)
+    active === undefined ||
+    !isAnotherOwnersTab(args.tabId, active, args.target.chatOwnerUserId)
   );
 }
 

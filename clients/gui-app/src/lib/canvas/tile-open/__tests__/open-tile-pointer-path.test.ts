@@ -80,7 +80,11 @@ function rowTilesOn(tabId: string): ReadonlyArray<string> {
 }
 
 function clickRow(task: Task): void {
-  const leaf = openerExistingChatLeaf(task.ctx, ROW_REF, null, null);
+  const leaf = openerExistingChatLeaf(
+    task.ctx,
+    { node: ROW_REF, chatOwnerUserId: null },
+    null,
+  );
   void leaf.run(task.ctx);
 }
 

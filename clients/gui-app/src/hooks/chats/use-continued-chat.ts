@@ -3,7 +3,7 @@ import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import {
-  continuedChatTileToOpen,
+  chatTileToOpen,
   putChatInItsCopysTab,
 } from "@/lib/canvas/tile-open/chat-open-gate";
 import { makeChatOpenTileRef } from "@/lib/chats/chat-open-tile-ref";
@@ -107,7 +107,7 @@ export function useReopenContinuedChatTab(tab: {
       : chatTabStanding({ ...source, ownerUserId }, chat.userId ?? "") !==
         "other";
     if (!isOfThisChat) return;
-    const tile = makeChatOpenTileRef({
+    const requested = makeChatOpenTileRef({
       taskId: handle.epicId,
       chatId: firstId,
       name: chat.title,
@@ -122,7 +122,7 @@ export function useReopenContinuedChatTab(tab: {
         tabId: viewTabId,
         paneId,
         copyInstanceId: instanceId,
-        chat: tile,
+        chat: requested.node,
       });
       return;
     }
@@ -130,12 +130,11 @@ export function useReopenContinuedChatTab(tab: {
       viewTabId,
       paneId,
       instanceId,
-      continuedChatTileToOpen({
-        tabId: viewTabId,
-        node: tile,
-        ownerUserId: chat.userId,
-        fresh: false,
+      chatTileToOpen({
+        ...requested,
         publishedChatId: chatId,
+        tabId: viewTabId,
+        fresh: false,
       }),
     );
   }, [

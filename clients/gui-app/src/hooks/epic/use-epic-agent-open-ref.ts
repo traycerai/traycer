@@ -10,10 +10,9 @@ import {
   useEpicNodeOwnerUserId,
 } from "@/lib/epic-selectors";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
-import type {
-  EpicArtifactRef,
-  PublishedChatTileRef,
-} from "@/stores/epics/canvas/types";
+import type { RequestedChatTile } from "@/lib/canvas/tile-open/intent";
+import { recordedChatOwner } from "@/lib/canvas/tile-open/listed-chat-owner";
+import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 
 interface EpicAgentOpenInput {
   readonly epicId: string;
@@ -22,7 +21,9 @@ interface EpicAgentOpenInput {
 }
 
 /**
- * Mints the tile ref for an agent reference at click time.
+ * Mints the tile for an agent reference at click time. A reference names an
+ * agent by its id alone, so it names the owner only where the task's records
+ * hold one at the agent's address, on the live tile too.
  *
  * This hook samples reachability for the decision but never follows it after
  * the tile opens. Live refs remain bound to their owner host for life;
@@ -30,8 +31,9 @@ interface EpicAgentOpenInput {
  */
 export function useEpicAgentOpenRef(
   input: EpicAgentOpenInput,
-): () => EpicArtifactRef | PublishedChatTileRef {
+): () => RequestedChatTile {
   const { epicId, nodeId, name } = input;
+  const handle = useOpenEpicHandle();
   const projectedOwnerHostId = useEpicNodeHostId(nodeId);
   const ownerUserId = useEpicNodeOwnerUserId(nodeId);
   const sessionHostId = useEpicSessionHostId() ?? UNKNOWN_HOST_PLACEHOLDER;
@@ -55,29 +57,33 @@ export function useEpicAgentOpenRef(
     publishedOwner === null ? null : projectedOwnerHostId,
   );
 
-  return useCallback(
-    () =>
-      makeChatOpenTileRef({
-        taskId: epicId,
-        chatId: nodeId,
-        name,
-        ownerHostId: projectedOwnerHostId,
-        ownerUserId,
-        ownerIsUnreachable,
-        ownerRefusesStore,
-        ownerPoolState,
-        sessionHostId,
-      }),
-    [
-      epicId,
-      nodeId,
+  return useCallback(() => {
+    const chatOwnerUserId = recordedChatOwner(handle.store.getState(), {
+      id: nodeId,
+      hostId: projectedOwnerHostId ?? sessionHostId,
+    });
+    const { node } = makeChatOpenTileRef({
+      taskId: epicId,
+      chatId: nodeId,
       name,
+      ownerHostId: projectedOwnerHostId,
+      ownerUserId,
       ownerIsUnreachable,
       ownerRefusesStore,
-      ownerPoolState,
-      ownerUserId,
-      projectedOwnerHostId,
+      ownerPoolState: chatOwnerUserId === null ? "legacy" : ownerPoolState,
       sessionHostId,
-    ],
-  );
+    });
+    return { node, chatOwnerUserId };
+  }, [
+    handle,
+    epicId,
+    nodeId,
+    name,
+    ownerIsUnreachable,
+    ownerRefusesStore,
+    ownerPoolState,
+    ownerUserId,
+    projectedOwnerHostId,
+    sessionHostId,
+  ]);
 }

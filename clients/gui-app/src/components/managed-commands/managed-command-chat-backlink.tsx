@@ -6,6 +6,8 @@ import { displayTitle } from "@/lib/display-title";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { modifiersFromMouseEvent } from "@/lib/canvas/tile-open/intent";
+import { listedChatOwner } from "@/lib/canvas/tile-open/listed-chat-owner";
+import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
@@ -34,26 +36,28 @@ export function ManagedCommandChatBacklink(
     Object.hasOwn(state.chats.byId, chatId) ? state.chats.byId[chatId] : null,
   );
   const titleKind = useChatTitleKind(chatId);
+  const { epicId } = useOpenEpicHandle();
   const { openTile } = useEpicTileNavigation();
 
   if (chat === null) return null;
   const label = displayTitle(chat.title, titleKind);
 
   const open = (event: MouseEvent<HTMLButtonElement>) => {
+    // The chat's OWN host when the projection knows it, else the surface's
+    // bound host. `dedupe` matches on that pair, so a clone that holds two
+    // tabs for one copied chat id activates the one this window actually
+    // belongs to rather than whichever came first.
+    const node = makeOpenableNodeRef({
+      id: chatId,
+      instanceId: uuidv4(),
+      type: "chat",
+      name: label,
+      hostId: chat.hostId ?? props.fallbackHostId,
+    });
     openTile(
       {
-        // The chat's OWN host when the projection knows it, else the surface's
-        // bound host. `dedupe` matches on that pair, so a clone that holds two
-        // tabs for one copied chat id activates the one this window actually
-        // belongs to rather than whichever came first.
-        node: makeOpenableNodeRef({
-          id: chatId,
-          instanceId: uuidv4(),
-          type: "chat",
-          name: label,
-          hostId: chat.hostId ?? props.fallbackHostId,
-        }),
-        chatOwnerUserId: chat.userId,
+        node,
+        chatOwnerUserId: listedChatOwner(epicId, node),
         target: { tabId },
         gesture: "explicit",
         modifiers: modifiersFromMouseEvent(event),

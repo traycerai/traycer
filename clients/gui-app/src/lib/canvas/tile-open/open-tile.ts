@@ -240,14 +240,9 @@ function tileToPlace(
   // another owner's.
   const placed =
     intent.addressOwnerUserId === undefined
-      ? chatTileToOpen({
-          tabId,
-          node,
-          ownerUserId: intent.chatOwnerUserId ?? null,
-          fresh,
-        })
+      ? chatTileToOpen({ ...intent, tabId, fresh })
       : node;
-  if (!fresh) settleChatTabs(tabId, placed);
+  if (!fresh) settleChatTabs(tabId, placed, intent.publishedChatId);
   return placed;
 }
 

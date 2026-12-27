@@ -2,9 +2,14 @@ import {
   chatTabStanding,
   type ChatTabStanding,
 } from "@/lib/chats/known-chat-tile-owner";
+import type { RequestedTile } from "@/lib/canvas/tile-open/intent";
+import {
+  recordedChatOwner,
+  type ChatAddress,
+} from "@/lib/canvas/tile-open/listed-chat-owner";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { findPaneTabForRef } from "@/stores/epics/canvas/actions";
-import { checkCopyReplacementsWith } from "@/stores/epics/canvas/copy-replacement-check";
+import { issueCopyReplacement } from "@/stores/epics/canvas/copy-replacement";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import {
@@ -13,41 +18,13 @@ import {
   type EpicCanvasTileRef,
   type PublishedChatTileRef,
 } from "@/stores/epics/canvas/types";
-import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 
-const FROM_GATE: unique symbol = Symbol("from the chat open gate");
-
-/**
- * The gate's leave to put `chat` in the tab of its owner's published copy, as
- * the canvas held that copy when it was asked. The canvas store takes nothing
- * else for that, and only this module can make one: the mark is not exported,
- * and the store has it checked here at the write.
- */
-export interface CopyReplacement {
-  readonly [FROM_GATE]: true;
-  readonly copy: PublishedChatTileRef;
-  readonly chat: EpicCanvasTileRef;
-}
-
-checkCopyReplacementsWith((replacement) =>
-  Object.hasOwn(replacement, FROM_GATE),
-);
-
-/** A chat's address: people's chats can share an id on one computer. */
-interface ChatAddress {
-  readonly id: string;
-  readonly hostId: string;
-}
-
-interface ChatOpening {
+type ChatOpening = RequestedTile & {
   /** The header tab it opens in, or `null` for a task that has none. */
   readonly tabId: string | null;
-  readonly node: EpicCanvasTileRef;
-  /** The chat's owner where the opener knows it and `node` may not name it. */
-  readonly ownerUserId: string | null;
   /** Asked as a second view of the chat (`dedupe` off, a middle-click). */
   readonly fresh: boolean;
-}
+};
 
 /**
  * The tile to open for `node`. Every open of a chat asks it before the canvas
@@ -57,7 +34,9 @@ interface ChatOpening {
  *
  * - The chat's owner's own tab is open: that tab.
  * - Else another owner's tab is: the chat's published copy. One owner's tab
- *   holds an address, and another owner's chat opens beside it read-only.
+ *   holds an address, and another owner's chat opens beside it read-only. The
+ *   copy is the one under the id the chat is published under, where the request
+ *   says that is another than its own.
  * - Else `node` as it is, and also where the owner or the task's session is
  *   not known.
  *
@@ -74,24 +53,6 @@ interface ChatOpening {
  * Asking again with the answer gives the same answer.
  */
 export function chatTileToOpen(opening: ChatOpening): EpicCanvasTileRef {
-  return tileToOpen(opening, opening.node.id);
-}
-
-/**
- * {@link chatTileToOpen} for a chat that carried on under another id in
- * Traycer cloud. Its live tabs are at `node`'s address, and its copy is the one
- * published under `publishedChatId`.
- */
-export function continuedChatTileToOpen(
-  opening: ChatOpening & { readonly publishedChatId: string },
-): EpicCanvasTileRef {
-  return tileToOpen(opening, opening.publishedChatId);
-}
-
-function tileToOpen(
-  opening: ChatOpening,
-  publishedChatId: string,
-): EpicCanvasTileRef {
   const { tabId, node, fresh } = opening;
   if (tabId === null || node.type !== "chat") return node;
   const { tabsById } = useEpicCanvasStore.getState();
@@ -101,24 +62,21 @@ function tileToOpen(
   if (session === null) return node;
   const ownerUserId =
     node.ownerUserId ??
-    opening.ownerUserId ??
-    recordedOwner(session.store.getState(), node);
+    opening.chatOwnerUserId ??
+    recordedChatOwner(session.store.getState(), node);
   if (ownerUserId === null) return node;
   const own = fresh ? null : ownTabAt(tabId, node, ownerUserId);
   if (own !== null) return own;
   if (!otherOwnersTabAt(tabId, node, ownerUserId)) return node;
-  const chat = {
-    chatId: publishedChatId,
-    hostId: node.hostId,
-    userId: ownerUserId,
-  };
+  const chatId = opening.publishedChatId ?? node.id;
+  const chat = { chatId, hostId: node.hostId, userId: ownerUserId };
   const openCopy = fresh
     ? undefined
     : tilesOf(tabId).find((tile) => isPublishedCopyOf(tile, chat));
   if (openCopy !== undefined) return openCopy;
   return makePublishedChatTileRef({
     taskId,
-    chatId: publishedChatId,
+    chatId,
     ownerUserId,
     ownerHostId: node.hostId,
     name: node.name,
@@ -162,11 +120,31 @@ export function putChatInItsCopysTab(input: {
   if (copy === undefined || !isPublishedChatTileRef(copy)) return;
   if (chat.type === "chat" && otherOwnersTabAt(tabId, chat, copy.ownerUserId))
     return;
-  store.replacePublishedChatTileInTab(tabId, paneId, {
-    [FROM_GATE]: true,
-    copy,
-    chat,
-  });
+  store.replacePublishedChatTileInTab(
+    tabId,
+    paneId,
+    issueCopyReplacement(copy, chat),
+  );
+}
+
+/**
+ * Whether the chat tab `instanceId` is known to be another owner's than
+ * `ownerUserId`, whom `null` leaves open.
+ */
+export function isAnotherOwnersTab(
+  tabId: string,
+  instanceId: string,
+  ownerUserId: string | null,
+): boolean {
+  const { canvasByTabId } = useEpicCanvasStore.getState();
+  const tile = canvasByTabId[tabId]?.tilesByInstanceId[instanceId];
+  return (
+    tile?.type === "chat" &&
+    ownerUserId !== null &&
+    tabsAt(tabId, tile, ownerUserId).some(
+      (tab) => tab.tile.instanceId === instanceId && tab.standing === "other",
+    )
+  );
 }
 
 /** Whether a tab at the address is another owner's. */
@@ -252,25 +230,4 @@ export function isPublishedCopyOf(
     tile.ownerHostId === chat.hostId &&
     tile.ownerUserId === chat.userId
   );
-}
-
-/**
- * The owner the task's records name for the chat at an address. `null` when
- * they name none, or several: nothing then says whose chat is being opened.
- */
-function recordedOwner(
-  state: Pick<OpenEpicState, "chats" | "chatRecordRefs">,
-  chat: ChatAddress,
-): string | null {
-  const owners = new Set<string>();
-  if (Object.hasOwn(state.chats.byId, chat.id)) {
-    const { hostId, userId } = state.chats.byId[chat.id];
-    if (hostId === chat.hostId && userId !== null) owners.add(userId);
-  }
-  for (const ref of Object.values(state.chatRecordRefs.byKey)) {
-    if (ref.chatId === chat.id && ref.hostId === chat.hostId)
-      owners.add(ref.ownerUserId);
-  }
-  const [owner] = owners;
-  return owners.size === 1 ? owner : null;
 }

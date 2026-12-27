@@ -72,6 +72,13 @@ import {
   flattenLayoutRefs,
   tabItemId,
 } from "@/stores/tabs/layout";
+import {
+  chatProjection,
+  coolAllEpics,
+  holdChatRecordRefs,
+  warmEpicAtHost,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { cloudRowOwnedBy } from "@/lib/chats/__tests__/cloud-row-fixtures";
 
 /**
  * The real-store suite for opening a requested artifact from the route.
@@ -142,6 +149,16 @@ const persistentHistoryState = vi.hoisted(() => ({
 // mid-test, matching `useEpicArtifactRecords`'s own controllable-store
 // pattern above.
 const snapshotLoadedState = vi.hoisted(() => ({ loaded: true }));
+
+// What the cloud lists, the computers the directory lists and the task's own
+// computer: empty, none and unnamed unless a case sets them.
+const elsewhere = vi.hoisted(
+  (): {
+    cloudChats: ReadonlyArray<CloudChatSummary>;
+    dialableHostIds: ReadonlySet<string>;
+    sessionHostId: string | null;
+  } => ({ cloudChats: [], dialableHostIds: new Set(), sessionHostId: null }),
+);
 
 // Whether the epic's chat record list has answered; a case starts it unanswered
 // and answers it together with the record it pushes.
@@ -227,7 +244,7 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => {
   return {
     ...actual,
     useCloudChatList: () => ({
-      data: { chats: [] as ReadonlyArray<CloudChatSummary> },
+      data: { chats: elsewhere.cloudChats },
       isEnabled: true,
       isSuccess: true,
       isError: false,
@@ -238,6 +255,31 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => {
     useCloudChatHasCloudAuthorization: () => true,
   };
 });
+
+vi.mock("@/hooks/epic/use-epic-session-host-id", () => ({
+  useEpicSessionHostId: () => elsewhere.sessionHostId,
+}));
+
+vi.mock(
+  import("@traycer-clients/shared/host-client/host-connection-registry"),
+  async (importOriginal) => {
+    const actual = await importOriginal();
+    return {
+      ...actual,
+      readHostDirectoryEntry: (hostId: string) =>
+        elsewhere.dialableHostIds.has(hostId)
+          ? {
+              hostId,
+              label: "Their computer",
+              kind: "remote" as const,
+              websocketUrl: "ws://their-host.test",
+              version: null,
+              transportDialability: "dialable" as const,
+            }
+          : actual.readHostDirectoryEntry(hostId),
+    };
+  },
+);
 
 // The first id of a route that names a chat's second cloud id, once the host
 // has answered; `null` before, and for every other route.
@@ -2184,6 +2226,139 @@ describe("route focus opens the requested artifact", () => {
 
       await waitFor(() => {
         expect(openArtifactIds(TAB_ID)).toContain(CHAT_ID);
+      });
+    });
+  });
+});
+
+describe("a link to a chat whose address another person's tab holds", () => {
+  const CHAT_ID = "chat-shared";
+  const OTHER_HOST_ID = "their-host";
+  const B_TAB: EpicCanvasTileRef = {
+    id: CHAT_ID,
+    instanceId: "inst-b",
+    type: "chat",
+    name: "B's chat",
+    hostId: OTHER_HOST_ID,
+    ownerUserId: "owner-b",
+  };
+
+  beforeEach(() => {
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    useEpicCanvasStore
+      .getState()
+      .openEpicTabWithId(TAB_ID, EPIC_ID, "Route focus");
+    seedActiveHeaderTab(TAB_ID);
+    recordsStore.set([]);
+    continuedChat.set(null);
+    snapshotLoadedState.loaded = true;
+    chatListState.authoritative = true;
+    resetNestedFocusNavigationIntentsForTests();
+  });
+
+  afterEach(() => {
+    elsewhere.cloudChats = [];
+    elsewhere.dialableHostIds = new Set();
+    elsewhere.sessionHostId = null;
+    Object.assign(openEpicHandleState, {
+      chats: { byId: {}, allIds: [] },
+      chatRecordRefs: { byKey: {} },
+    });
+    coolAllEpics();
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    useTabsStore.setState({ ...emptyTabStripLayout(), stripOrder: [] });
+    __resetTabNavigationControllerForTesting();
+    __resetTabSyncCoordinatorForTesting();
+  });
+
+  function frontTile(): EpicCanvasTileRef | undefined {
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[TAB_ID];
+    if (canvas === undefined) throw new Error("expected the task's canvas");
+    const pane = collectPanes(canvas.root).find(
+      (candidate) => candidate.id === canvas.activePaneId,
+    );
+    return canvas.tilesByInstanceId[pane?.activeTabId ?? ""];
+  }
+
+  it.each([{ theirs: "in front" }, { theirs: "behind another tab" }])(
+    "opens the listed chat of the link's owner, with the other person's tab $theirs",
+    async ({ theirs }) => {
+      // The task holds no record of A's chat; its only record at the address
+      // is a reference to B's.
+      warmEpicAtHost(EPIC_ID, [], HOST_ID);
+      holdChatRecordRefs(EPIC_ID, CHAT_ID, OTHER_HOST_ID, ["owner-b"]);
+      elsewhere.cloudChats = [
+        {
+          ...cloudRowOwnedBy({
+            taskId: EPIC_ID,
+            chatId: CHAT_ID,
+            ownerUserId: "owner-a",
+            isOwnedByViewer: false,
+            ownerHostId: OTHER_HOST_ID,
+          }),
+          headSha256: "a".repeat(64),
+        },
+      ];
+      elsewhere.dialableHostIds = new Set([OTHER_HOST_ID]);
+      const store = useEpicCanvasStore.getState();
+      store.openTileInTab(TAB_ID, B_TAB);
+      if (theirs === "behind another tab") {
+        store.openTileInTab(
+          TAB_ID,
+          makeOpenableNodeRef({
+            id: "artifact-front",
+            instanceId: "inst-front",
+            type: "spec",
+            name: "In front",
+            hostId: HOST_ID,
+          }),
+        );
+      }
+      const held = openTiles(TAB_ID).find(
+        (tile) => tile.instanceId === B_TAB.instanceId,
+      );
+
+      mountHook(baseIntent({ focusArtifactId: CHAT_ID, focusedAt: 1 }));
+
+      await waitFor(() => {
+        expect(frontTile()).toMatchObject({
+          type: "published-chat",
+          chatId: CHAT_ID,
+          ownerUserId: "owner-a",
+          ownerHostId: OTHER_HOST_ID,
+        });
+      });
+      expect(
+        openTiles(TAB_ID).find((tile) => tile.instanceId === B_TAB.instanceId),
+      ).toBe(held);
+    },
+  );
+
+  it("opens the copy under the second id a link names", async () => {
+    const SECOND_ID = "chat-shared-second";
+    warmEpicAtHost(EPIC_ID, [], HOST_ID);
+    const chat = chatProjection(CHAT_ID, {
+      userId: "owner-a",
+      hostId: HOST_ID,
+    });
+    Object.assign(openEpicHandleState, {
+      chats: { byId: { [CHAT_ID]: chat }, allIds: [CHAT_ID] },
+    });
+    elsewhere.sessionHostId = HOST_ID;
+    recordsStore.set([record({ id: CHAT_ID, type: "chat" })]);
+    useEpicCanvasStore
+      .getState()
+      .openTileInTab(TAB_ID, { ...B_TAB, hostId: HOST_ID });
+    continuedChat.set(CHAT_ID);
+
+    mountHook(baseIntent({ focusArtifactId: SECOND_ID, focusedAt: 1 }));
+
+    await waitFor(() => {
+      expect(frontTile()).toMatchObject({
+        type: "published-chat",
+        chatId: SECOND_ID,
+        ownerUserId: "owner-a",
+        ownerHostId: HOST_ID,
       });
     });
   });

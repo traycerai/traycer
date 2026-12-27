@@ -46,9 +46,8 @@ vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
 
 vi.mock("@/hooks/epic/use-epic-agent-open-ref", () => ({
   useEpicAgentOpenRef: () => () => ({
-    id: AGENT_ID,
-    instanceId: "inst-1",
-    type: "chat",
+    node: { id: AGENT_ID, instanceId: "inst-1", type: "chat" },
+    chatOwnerUserId: null,
   }),
 }));
 
