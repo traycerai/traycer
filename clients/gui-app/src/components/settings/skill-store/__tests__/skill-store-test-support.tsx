@@ -526,6 +526,12 @@ export function listedSkill(
   };
 }
 
+/** `skill`, on or off, as it is listed to who may turn it. */
+export function turnable(skill: ListedSkill, on: boolean): ListedSkill {
+  if (skill.inUse === null) throw new Error(`${skill.skillId} has no copy`);
+  return { ...skill, inUse: { ...skill.inUse, on, mayTurn: true } };
+}
+
 /** A change waiting on a skill, as the list sends it. */
 export function waitingChange(
   fields: Partial<WaitingChange> & { readonly version: string },
@@ -688,6 +694,17 @@ export class SkillStoreShell {
   onWrite: (operation: Record<string, unknown>) => ShellAnswer = (
     operation,
   ) => {
+    if (operation.kind === "turn") {
+      const on = operation.on === true;
+      this.skills = this.skills.map((skill) =>
+        skill.skillId === operation.skillId ? turnable(skill, on) : skill,
+      );
+      return answered({
+        outcome: "turned",
+        skillId: String(operation.skillId),
+        on,
+      });
+    }
     if (operation.kind === "set_mode") {
       return answered({
         outcome: "mode_set",
@@ -1433,8 +1450,7 @@ export function diffLines(): {
   readonly removed: string[];
   readonly added: string[];
 } {
-  const lines = screen
-    .getByTestId("diff-patch")
+  const lines = shownOne(screen.getAllByTestId("diff-patch"))
     .textContent.split("\n")
     .filter((line) => !line.startsWith("---") && !line.startsWith("+++"));
   return {
@@ -1445,6 +1461,17 @@ export function diffLines(): {
       .filter((line) => line.startsWith("+"))
       .map((line) => line.slice(1)),
   };
+}
+
+/**
+ * The one of `drawn` that the person sees: a change a review is on its way to
+ * is drawn out of sight, inert.
+ */
+export function shownOne(drawn: readonly HTMLElement[]): HTMLElement {
+  const seen = drawn.filter((element) => element.closest("[inert]") === null);
+  if (seen.length !== 1)
+    throw new Error(`${String(seen.length)} of them are on screen`);
+  return seen[0];
 }
 
 /** A skill's row in Shared. A press anywhere on it but on its controls opens the skill. */
