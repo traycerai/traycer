@@ -49,7 +49,7 @@ export type MoveReviewSection =
       readonly rows: readonly MoveReviewReplacedRow[];
     }
   | {
-      readonly kind: "gain" | "same";
+      readonly kind: "lost_skills" | "gain" | "same";
       readonly title: string;
       readonly names: readonly MoveReviewName[];
     }
@@ -312,14 +312,15 @@ interface MoveReviewBase {
   readonly confirmLabel: string;
 }
 
-function gainSection(
-  from: string,
-  gains: readonly MoveRow[],
+function namesSection(
+  kind: "lost_skills" | "gain" | "same",
+  title: string,
+  rows: readonly MoveRow[],
 ): MoveReviewSection {
   return {
-    kind: "gain",
-    title: `From ${from} · ${String(gains.length)}`,
-    names: plainNames(gains),
+    kind,
+    title: `${title} · ${String(rows.length)}`,
+    names: plainNames(rows),
   };
 }
 
@@ -339,7 +340,8 @@ function buildLocalMoveReview(
         : null,
     });
     const gains = rowsIn(plan, "gain");
-    if (gains.length > 0) sections.push(gainSection("Personal", gains));
+    if (gains.length > 0)
+      sections.push(namesSection("gain", "From Personal", gains));
     return { ...base, subtitle: null, sections };
   }
   sections.push({
@@ -421,7 +423,9 @@ export function buildMoveReview(input: {
     return buildLocalMoveReview(plan, hostName, base, sections);
   }
 
-  const replaced = rowsIn(plan, "replaced");
+  const isSkill = (row: MoveRow) => row.settingKind === "skill";
+  const lostSkills = rowsIn(plan, "replaced").filter(isSkill);
+  const replaced = rowsIn(plan, "replaced").filter((row) => !isSkill(row));
   const gains = rowsIn(plan, "gain");
   const stays = groupsOf(rowsIn(plan, "stay"), OWN_ORDER);
   const stayCount = shownCount(stays);
@@ -443,7 +447,12 @@ export function buildMoveReview(input: {
         afterDetail: row.afterDetail,
       })),
     });
-  if (gains.length > 0) sections.push(gainSection(dn, gains));
+  if (lostSkills.length > 0)
+    sections.push(
+      namesSection("lost_skills", `Skills not in ${dn}`, lostSkills),
+    );
+  if (gains.length > 0)
+    sections.push(namesSection("gain", `From ${dn}`, gains));
   if (stays.length > 0)
     sections.push({
       kind: "stay",
@@ -459,11 +468,7 @@ export function buildMoveReview(input: {
       note: null,
     });
   if (same.length > 0)
-    sections.push({
-      kind: "same",
-      title: `Already the same · ${String(same.length)}`,
-      names: plainNames(same),
-    });
+    sections.push(namesSection("same", "Already the same", same));
   return {
     ...base,
     subtitle: cloudReviewSubtitle({

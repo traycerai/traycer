@@ -985,6 +985,137 @@ describe("Move review", () => {
     },
   );
 
+  function renderCloudReview(
+    rows: OnePlanMovePlan["rows"],
+    destination: { readonly kind: "team"; readonly label: string },
+  ) {
+    const review = buildMoveReview({
+      plan: planOfRows("local_to_team", rows),
+      hostName: TEST_HOST_NAME,
+      destination,
+    });
+    render(
+      <Dialog open>
+        <DialogContent>
+          <OnePlanMoveReviewView
+            review={review}
+            destination={destination}
+            staleNotice={false}
+            confirmPending={false}
+            confirmDisabled={false}
+            confirmError={null}
+            extraContent={null}
+            footerWarning={null}
+            onBack={null}
+            onClose={vi.fn()}
+            onConfirm={vi.fn()}
+          />
+        </DialogContent>
+      </Dialog>,
+    );
+    return {
+      review,
+      sectionIds: screen
+        .getAllByTestId(/^one-plan-move-section-/u)
+        .map((section) => section.dataset.testid),
+    };
+  }
+
+  function replacedRow(
+    settingKind: OnePlanMovePlan["rows"][number]["settingKind"],
+    label: string,
+  ): OnePlanMovePlan["rows"][number] {
+    return {
+      ...makeMoveRow({
+        id: label,
+        category: "replaced",
+        settingKind,
+        harnessId: null,
+        label,
+        before: "On",
+      }),
+      after: "Not in Acme",
+    };
+  }
+
+  it("lists the skills a computer loses on a card of their own, apart from the replaced settings", () => {
+    const { review, sectionIds } = renderCloudReview(
+      [
+        replacedRow("variable", "API_KEY"),
+        replacedRow("skill", "zeta-review"),
+        replacedRow("connector", "docs"),
+        replacedRow("skill", "alpha-review"),
+        makeMoveRow({
+          id: "gained",
+          category: "gain",
+          settingKind: "skill",
+          harnessId: null,
+          label: "team-skill",
+          before: null,
+        }),
+      ],
+      { kind: "team", label: "Acme" },
+    );
+
+    expect(sectionIds).toEqual([
+      "one-plan-move-section-replaced",
+      "one-plan-move-section-lost-skills",
+      "one-plan-move-section-gain",
+    ]);
+    expect(
+      review.sections.flatMap((section) =>
+        section.kind === "replaced" ? section.rows.map((row) => row.label) : [],
+      ),
+    ).toEqual(["API_KEY", "docs"]);
+    const card = screen.getByTestId("one-plan-move-section-lost-skills");
+    expect(within(card).getByText("Skills not in Acme · 2")).toBeTruthy();
+    expect(
+      within(card)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual(["zeta-review", "alpha-review"]);
+    expect(review.subtitle).toBe("2 settings replaced");
+  });
+
+  it("shows no table and counts nothing as replaced when only skills are lost", () => {
+    const { review, sectionIds } = renderCloudReview(
+      [replacedRow("skill", "review")],
+      { kind: "team", label: "Acme" },
+    );
+
+    expect(sectionIds).toEqual(["one-plan-move-section-lost-skills"]);
+    expect(review.subtitle).toBeNull();
+  });
+
+  it("folds a long list of lost skills until Show all", async () => {
+    const names = Array.from(
+      { length: 80 },
+      (_, index) => `skill-${String(index + 1).padStart(2, "0")}`,
+    );
+    renderCloudReview(
+      names.map((name) => replacedRow("skill", name)),
+      { kind: "team", label: "Acme" },
+    );
+    const card = screen.getByTestId("one-plan-move-section-lost-skills");
+
+    expect(
+      within(card).getByText(
+        "skill-01, skill-02, skill-03, skill-04, skill-05 and 75 more",
+      ),
+    ).toBeTruthy();
+    expect(within(card).queryAllByRole("listitem")).toEqual([]);
+
+    await userEvent.click(
+      within(card).getByRole("button", { name: "Show all 80" }),
+    );
+
+    expect(
+      within(card)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual(names);
+  });
+
   it("dedupes connector copies across providers, computes details and section counts, and never merges non-copy rows", () => {
     const baseSummary = {
       replacedCount: 0,
