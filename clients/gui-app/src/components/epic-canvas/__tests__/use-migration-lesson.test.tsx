@@ -11,6 +11,7 @@ import {
   lessonSnapshot,
   lessonSync,
   makeRig,
+  openRigWithoutRecords,
   parsed,
 } from "@/stores/epics/open-epic/test-support/migration-lesson-stream-rig";
 import { useMigrationLesson } from "../use-migration-lesson";
@@ -51,6 +52,84 @@ describe("useMigrationLesson", () => {
 
     await act(async () => {
       transport.reconnect(6, lessonSnapshot(undefined, "lesson-epoch-2", null));
+      await rig.handle.flush();
+    });
+    expect(hook.result.current).toBeNull();
+  });
+
+  it("shows a word that follows the first grant of access", async () => {
+    const { rig, transport } = await openRigWithoutRecords(6);
+    const { hook } = renderLesson(rig.handle);
+    await act(async () => {
+      transport.send({
+        ...lessonSnapshot(undefined, "lesson-epoch-1", null),
+        permissionRole: null,
+        securityEpoch: 0,
+        artifactPair: null,
+      });
+      await rig.handle.flush();
+    });
+    expect(hook.result.current).toBeNull();
+
+    await act(async () => {
+      transport.send(
+        parsed({
+          kind: "permissionChanged",
+          authorityEpoch: "lesson-epoch-1",
+          securityEpoch: 1,
+          permissionRole: "editor",
+        }),
+      );
+      await rig.handle.flush();
+    });
+    expect(hook.result.current).toBeNull();
+
+    await act(async () => {
+      transport.send(lessonSync(EXPECTED_LESSON, "lesson-epoch-1"));
+      await rig.handle.flush();
+    });
+    expect(hook.result.current).toEqual(EXPECTED_LESSON);
+
+    for (const frame of [
+      parsed({
+        kind: "migrationProgress",
+        authorityEpoch: "lesson-epoch-1",
+        phase: "upload",
+        chunksDone: 1,
+        chunksTotal: 2,
+      }),
+      parsed({
+        kind: "migrationFailed",
+        authorityEpoch: "lesson-epoch-1",
+        reason: "failed",
+      }),
+    ]) {
+      await act(async () => {
+        transport.send(frame);
+        await rig.handle.flush();
+      });
+      expect(hook.result.current).toEqual(EXPECTED_LESSON);
+    }
+  });
+
+  it("hides the word when access changes", async () => {
+    const { rig, transport } = await openRigWithoutRecords(6);
+    const { hook } = renderLesson(rig.handle);
+    await act(async () => {
+      transport.send(lessonSnapshot(DUE_LESSON, "lesson-epoch-1", null));
+      await rig.handle.flush();
+    });
+    expect(hook.result.current).toEqual(DUE_LESSON);
+
+    await act(async () => {
+      transport.send(
+        parsed({
+          kind: "permissionChanged",
+          authorityEpoch: "lesson-epoch-1",
+          securityEpoch: 2,
+          permissionRole: null,
+        }),
+      );
       await rig.handle.flush();
     });
     expect(hook.result.current).toBeNull();

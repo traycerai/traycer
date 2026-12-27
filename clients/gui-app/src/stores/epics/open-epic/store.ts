@@ -820,10 +820,10 @@ export interface OpenEpicState {
    */
   readonly lesson: EpicMigrationLesson | null;
   /**
-   * Whether a status snapshot has arrived on this connection under the epoch
-   * the host last named. Until then, what an earlier connection or epoch said
-   * is kept but is not the host's word now. A connection that is held and
-   * resumed is still the same one.
+   * Whether the status held here is the host's word now: said on this
+   * connection, under the epoch of its status snapshot, and after the last
+   * change of access. An earlier one is kept but does not count. A connection
+   * that is held and resumed is still the same one.
    */
   readonly hasCurrentStatusSnapshot: boolean;
   /**

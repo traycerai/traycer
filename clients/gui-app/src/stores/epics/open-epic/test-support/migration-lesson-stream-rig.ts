@@ -112,6 +112,10 @@ function streamHarness(minor: number) {
       if (stream === null) throw new Error("status stream was not created");
       return stream.deliverServerFrame(frame, null);
     },
+    open: () => {
+      if (stream === null) throw new Error("status stream was not created");
+      stream.notifyStatus("open", null, null);
+    },
     reconnect: (nextMinor: number, frame: StreamFrameEnvelope) => {
       if (stream === null) throw new Error("status stream was not created");
       stream.notifyStatus("reconnecting", null, null);
@@ -133,7 +137,7 @@ function streamHarness(minor: number) {
   };
 }
 
-export async function makeRig(minor: number) {
+export async function openRigWithoutRecords(minor: number) {
   const transport = streamHarness(minor);
   const rig = openLaneRigOverStatusStream(
     { unaries: absentLaneUnaries() },
@@ -141,8 +145,16 @@ export async function makeRig(minor: number) {
   );
   onTestFinished(() => rig.handle.dispose());
   rig.openStateLaneSocket();
+  transport.open();
+  await rig.handle.flush();
+  return { rig, transport };
+}
+
+export async function makeRig(minor: number) {
+  const opened = await openRigWithoutRecords(minor);
+  const { rig, transport } = opened;
   transport.send(lessonSnapshot(undefined, "lesson-epoch-1", null));
   rig.deliverStateSnapshot("lesson-epoch-1", "cold", 1);
   await rig.handle.flush();
-  return { rig, transport };
+  return opened;
 }
