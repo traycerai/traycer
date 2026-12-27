@@ -3308,6 +3308,7 @@ function WindowedFixtureBody(): ReactElement {
       openLastEditor: (): void => flushSync(() => setEditLast("active")),
       askQuestion: (requestId: string): void => host.askQuestion(requestId),
       sendToPerson: (text: string): void => host.appendToolTurn(text),
+      reportVisibleRange,
       // Ranges requested from now on wait; `releaseRangesIn` answers them all
       // on the page's own clock, so a caller outside the page can time input
       // against the commit they cause.
