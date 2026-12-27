@@ -132,11 +132,20 @@ export function resolveEligibleHistoryTarget(
   const controller = getHistoryController(router.history);
   if (controller === null) return null;
   const index = controller.getIndex();
+  const state = useEpicCanvasStore.getState();
   const offset = findEligibleOffset(
     controller.getEntries(),
     index,
     direction,
-    (href) => isHistoryEntryEligible(href, useEpicCanvasStore.getState()),
+    (href) => {
+      if (!isHistoryEntryEligible(href, state)) return false;
+      const closed = closedTileAt(href);
+      return (
+        closed === null ||
+        state.selfDeletedArtifactIds.has(closed.preserved.node.id) ||
+        !artifactAnswerWithheld(closed.preserved, closed.epicId)
+      );
+    },
   );
   if (offset === null) return null;
   const target = index + offset;

@@ -14,7 +14,11 @@ import { ChatUserMessageContent } from "@/components/chat/chat-user-message-cont
 import { ArtifactCardSegment } from "@/components/chat/segments/artifact-card-segment";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { goBack } from "@/lib/commands/actions/history-navigation";
+import {
+  goBack,
+  goForward,
+  resolveEligibleHistoryTarget,
+} from "@/lib/commands/actions/history-navigation";
 import {
   createIndexLaneRig,
   disposeIndexLaneRig,
@@ -339,7 +343,11 @@ function specTile(id: string): EpicCanvasTileRef {
 }
 
 /** Closes the tab of `artifactId` and leaves its payload on the Back stack. */
-async function closeTab(artifactId: string, mode: "held" | "current") {
+async function closeTab(
+  artifactId: string,
+  mode: "held" | "current",
+  earlier: boolean,
+) {
   const task = await holdWholeList(null, mode);
   const closed = specTile(artifactId);
   const store = useEpicCanvasStore.getState();
@@ -350,15 +358,17 @@ async function closeTab(artifactId: string, mode: "held" | "current") {
     useEpicCanvasStore.getState().canvasByTabId[tabId]?.activePaneId ?? null;
   if (paneId === null) throw new Error("no active pane");
   store.closeCanvasTab(tabId, paneId, closed.instanceId);
+  const base = `/epics/${EPIC_ID}/${tabId}`;
+  const entries = [
+    ...(earlier
+      ? [`${base}?focusPaneId=${paneId}&focusTileInstanceId=inst-other`]
+      : []),
+    `${base}?focusPaneId=${paneId}&focusTileInstanceId=${closed.instanceId}`,
+    base,
+  ];
   window.localStorage.setItem(
     `traycer-gui-app:last-route:${WINDOW_ID}`,
-    JSON.stringify({
-      entries: [
-        `/epics/${EPIC_ID}/${tabId}?focusPaneId=${paneId}&focusTileInstanceId=${closed.instanceId}`,
-        `/epics/${EPIC_ID}/${tabId}`,
-      ],
-      index: 1,
-    }),
+    JSON.stringify({ entries, index: entries.length - 1 }),
   );
   const history = createPersistentMemoryHistory(null, WINDOW_ID);
   const controller = getHistoryController(history);
@@ -370,6 +380,9 @@ async function closeTab(artifactId: string, mode: "held" | "current") {
   await waitFor(() => expect(saved()).toEqual(closed));
   return {
     back: () => act(() => goBack({ history })),
+    forward: () => act(() => goForward({ history })),
+    swipeTarget: () => resolveEligibleHistoryTarget({ history }, -1),
+    entryCount: () => controller.getEntries().length,
     historyIndex: () => controller.getIndex(),
     task,
     closed,
@@ -383,7 +396,7 @@ async function closeTab(artifactId: string, mode: "held" | "current") {
 
 describe("going back to a closed tab on a held whole list", () => {
   it("preserves the saved tab of an artifact missing from the held list", async () => {
-    const tab = await closeTab("missing", "held");
+    const tab = await closeTab("missing", "held", false);
     tab.back();
 
     expect(tab.openTile()).toBeUndefined();
@@ -391,7 +404,7 @@ describe("going back to a closed tab on a held whole list", () => {
   });
 
   it("drops the saved tab once a current whole list can establish absence", async () => {
-    const tab = await closeTab("missing", "current");
+    const tab = await closeTab("missing", "current", false);
     tab.back();
 
     expect(tab.openTile()).toBeUndefined();
@@ -399,22 +412,42 @@ describe("going back to a closed tab on a held whole list", () => {
   });
 
   it("preserves the saved tab on resume and reopens it once creation replays", async () => {
-    const tab = await closeTab("missing", "held");
+    const tab = await closeTab("missing", "held", false);
     expect(tab.historyIndex()).toBe(1);
     publishResume(tab.task);
+    expect(tab.swipeTarget()).toBeNull();
     tab.back();
     expect(tab.historyIndex()).toBe(1);
     expect(tab.openTile()).toBeUndefined();
     expect(tab.saved()).toEqual(tab.closed);
 
     replayCreation(tab.task, "missing");
+    expect(tab.swipeTarget()?.index).toBe(0);
     tab.back();
     expect(tab.historyIndex()).toBe(0);
     expect(tab.openTile()).toEqual(tab.closed);
   });
 
+  it("skips an unanswered entry with no missed updates and reaches the older page", async () => {
+    const tab = await closeTab("missing", "held", true);
+    publishResume(tab.task);
+    expect(tab.swipeTarget()?.index).toBe(0);
+    tab.back();
+    expect(tab.historyIndex()).toBe(0);
+    expect(tab.entryCount()).toBe(3);
+    expect(tab.saved()).toEqual(tab.closed);
+
+    tab.forward();
+    expect(tab.historyIndex()).toBe(2);
+    replayCreation(tab.task, "missing");
+    expect(tab.swipeTarget()?.index).toBe(1);
+    tab.back();
+    expect(tab.historyIndex()).toBe(1);
+    expect(tab.openTile()).toEqual(tab.closed);
+  });
+
   it("discards a peer-deleted tab while the list is held", async () => {
-    const tab = await closeTab("missing", "held");
+    const tab = await closeTab("missing", "held", false);
     publishDeletion(tab.task, "missing");
     tab.back();
     expect(tab.openTile()).toBeUndefined();
@@ -422,7 +455,7 @@ describe("going back to a closed tab on a held whole list", () => {
   });
 
   it("reopens the tab of one in the list", async () => {
-    const tab = await closeTab("present", "held");
+    const tab = await closeTab("present", "held", false);
     tab.back();
 
     expect(tab.openTile()).toEqual(tab.closed);
