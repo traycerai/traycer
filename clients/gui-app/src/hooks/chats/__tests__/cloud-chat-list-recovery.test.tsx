@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
-import { act, cleanup, renderHook } from "@testing-library/react";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
@@ -185,7 +185,9 @@ describe("useCloudChatList recovery", () => {
     });
 
     expect(nextSession.value).toBeGreaterThan(askedIn);
-    expect(rendered.result.current.data?.lastRead?.askedIn).toBe(askedIn);
+    await waitFor(() =>
+      expect(rendered.result.current.data?.lastRead?.askedIn).toBe(askedIn),
+    );
     expect(rendered.result.current.data?.lastRead?.askedIn).not.toBe(
       nextSession.value,
     );
