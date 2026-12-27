@@ -9681,6 +9681,56 @@ describe("useChatTimelineFollowLatch", () => {
       },
     );
 
+    it.each([
+      ["lands during recovery", true, "land", true],
+      ["lands after recovery", false, "land", true],
+      ["settles short", false, "settle", false],
+      ["is replaced by a short wheel", false, "wheel", false],
+    ] as const)(
+      "smooth Space %s before the stream grows again",
+      (_, suppressed, action, follows) => {
+        const mounted = mountSuppressibleLatch();
+        detachThenSuppress(mounted);
+        mounted.setSuppressed(suppressed);
+        const { node } = mounted;
+        const report = (scrollTop: number): void => {
+          shim.setGeometry(node, { scrollTop });
+          fireNativeScroll(node);
+        };
+        const settle = (): void => {
+          node.dispatchEvent(
+            new CustomEvent("legend-list-scroller-settled", {
+              detail: "scroll",
+            }),
+          );
+        };
+        report(500);
+        mounted.latch().noteReaderGesture({
+          direction: "toward-end",
+          freezeInFlightScroll: true,
+          publishesReaderPosition: true,
+          stepPx: 437,
+          smooth: true,
+        });
+        for (const top of [520, 600, 730, 850, 925]) report(top);
+        if (action === "settle") settle();
+        if (action === "wheel") {
+          node.dispatchEvent(new WheelEvent("wheel", { deltaY: 5 }));
+          report(930);
+        }
+        shim.setGeometry(node, { scrollHeight: 1437 });
+        mounted.latch().followEndIfPermitted();
+        report(937);
+        settle();
+        shim.setGeometry(node, { scrollHeight: 1600 });
+        mounted.setSuppressed(false);
+        mounted.latch().followEndIfPermitted();
+        expect(mounted.onFollowIntentChange.mock.calls).toEqual(
+          follows ? [[true]] : [],
+        );
+      },
+    );
+
     it("remembers End when maintenance sees the shorter landing first", () => {
       const mounted = mountSuppressibleLatch();
       detachThenSuppress(mounted);

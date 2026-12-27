@@ -6068,6 +6068,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         cancelTimelineLiveFollowForUserNavigation({
           direction: towardEnd ? "toward-end" : "away-from-end",
           stepPx: chatKeyboardScrollDelta(scroller, scrollAction),
+          smooth: isSmoothKeyboardScroll(scrollAction),
           freezeInFlightScroll: true,
           publishesReaderPosition: true,
         });
