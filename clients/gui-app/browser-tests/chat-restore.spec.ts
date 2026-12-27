@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { fixture, nextFrames } from "./support/fixtures.ts";
 import { installFrameReader } from "./support/painted-frames.ts";
 
@@ -7,6 +7,7 @@ declare global {
     __restoreChat?: {
       stop: () => void;
       arrive: () => void;
+      question: () => void;
       directory: () => void;
       folders: () => void;
       models: () => void;
@@ -18,8 +19,279 @@ declare global {
       saved: () => string;
       actions: () => string;
     };
+    __taskReady?: () => void;
+    __chatReturn?: {
+      change: (kind: "establishing" | "ready", targetHostId: string) => void;
+      blurToBody: () => void;
+      openDialog: () => void;
+      closeDialog: () => void;
+      blurWindow: () => void;
+      switchAway: () => void;
+      switchBack: () => void;
+    };
+    __chatReturnFilm?: { stop: () => void };
+    __chatReturnFrames?: Array<{
+      visible: boolean;
+      mounted: boolean;
+      draft: string;
+      scrollTop: number;
+    }>;
+    __chatReturnClicks?: number;
   }
 }
+
+async function openReturnChat(page: Page): Promise<void> {
+  await page.goto(
+    fixture("chat-unlabelled-closed") +
+      "?restore&shell&known&long&sibling&returnFocus",
+  );
+  await page.waitForFunction(() => window.__taskReady !== undefined);
+  await page.evaluate(() => window.__taskReady?.());
+  await page.waitForFunction(() => window.__restoreChat !== undefined);
+  await page.evaluate(() => window.__restoreChat?.arrive());
+  await expect(page.getByText("An earlier message")).toBeVisible();
+  await expect(
+    page.locator("[data-chat-composer] [contenteditable=true]"),
+  ).toBeVisible();
+}
+
+async function establishReturn(
+  page: Page,
+  targetHostId: string,
+): Promise<void> {
+  await page.evaluate((hostId) => {
+    window.__chatReturn?.change("establishing", hostId);
+  }, targetHostId);
+  await nextFrames(page, 3);
+}
+
+async function finishReturn(page: Page, targetHostId: string): Promise<void> {
+  await page.evaluate((hostId) => {
+    window.__chatReturn?.change("ready", hostId);
+  }, targetHostId);
+  await nextFrames(page, 6);
+}
+
+async function expectCaret(
+  box: Locator,
+  expected: { text: string; offset: number },
+): Promise<void> {
+  await expect(box).toBeFocused();
+  expect(
+    await box.evaluate((element) => {
+      const selection = document.getSelection();
+      return {
+        focused: element.contains(document.activeElement),
+        text: selection?.anchorNode?.textContent ?? "",
+        offset: selection?.anchorOffset ?? -1,
+      };
+    }),
+  ).toEqual({ focused: true, ...expected });
+}
+
+test("one and two computer changes keep the same chat, draft, caret, and scroll in every frame", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1100, height: 760 });
+  await openReturnChat(page);
+  const box = page.locator("[data-chat-composer] [contenteditable=true]");
+  await box.click();
+  const draft = "Keep this draft through each computer change.";
+  await page.keyboard.type(draft);
+  const caret = await box.evaluate((element) => {
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    const text = walker.nextNode();
+    if (!(text instanceof Text) || text.data.length < 4)
+      throw new Error("composer text node missing");
+    const offset = Math.floor(text.data.length / 2);
+    document.getSelection()?.collapse(text, offset);
+    return { text: text.data, offset };
+  });
+  const scroller = page.getByTestId("chat-messages-scroll");
+  const rect = await scroller.boundingBox();
+  if (rect === null) throw new Error("chat scroller has no box");
+  await page.mouse.move(rect.x + rect.width / 2, rect.y + rect.height / 2);
+  await page.mouse.wheel(0, -520);
+  await expect
+    .poll(async () =>
+      scroller.evaluate(
+        (element) =>
+          element.scrollHeight - element.clientHeight - element.scrollTop,
+      ),
+    )
+    .toBeGreaterThan(100);
+
+  await page.evaluate((expectedDraft) => {
+    const tile = document.querySelector("[data-node-id]");
+    const box = document.querySelector(
+      "[data-chat-composer] [contenteditable=true]",
+    );
+    const scroller = document.querySelector(
+      '[data-testid="chat-messages-scroll"]',
+    );
+    if (
+      !(tile instanceof HTMLElement) ||
+      !(box instanceof HTMLElement) ||
+      !(scroller instanceof HTMLElement)
+    )
+      throw new Error("chat return fixture is incomplete");
+    let running = true;
+    const sample = () => {
+      window.__chatReturnFrames?.push({
+        visible: tile.checkVisibility({
+          opacityProperty: true,
+          visibilityProperty: true,
+        }),
+        mounted:
+          tile.isConnected &&
+          box.isConnected &&
+          tile === document.querySelector("[data-node-id]") &&
+          box ===
+            document.querySelector(
+              "[data-chat-composer] [contenteditable=true]",
+            ),
+        draft: box.textContent,
+        scrollTop: scroller.scrollTop,
+      });
+      if (running) requestAnimationFrame(sample);
+    };
+    window.__chatReturnFilm = {
+      stop: () => {
+        running = false;
+      },
+    };
+    if (box.textContent !== expectedDraft)
+      throw new Error("typed draft was not retained before the return");
+    window.__chatReturnFrames = [];
+    requestAnimationFrame(sample);
+  }, draft);
+  const baseline = await page.evaluate(() => {
+    const box = document.querySelector(
+      "[data-chat-composer] [contenteditable=true]",
+    );
+    const scroller = document.querySelector(
+      '[data-testid="chat-messages-scroll"]',
+    );
+    if (!(box instanceof HTMLElement) || !(scroller instanceof HTMLElement))
+      throw new Error("chat return fixture is incomplete");
+    return { scrollTop: scroller.scrollTop, draft: box.textContent };
+  });
+
+  await establishReturn(page, "peer-b");
+  await expect(box).not.toBeFocused();
+  await finishReturn(page, "peer-b");
+  await expectCaret(box, caret);
+  await expect(box).toHaveText(draft);
+  await establishReturn(page, "peer-c");
+  await expect(box).not.toBeFocused();
+  await page.evaluate(() =>
+    window.__chatReturn?.change("establishing", "peer-d"),
+  );
+  await nextFrames(page, 3);
+  await finishReturn(page, "peer-d");
+  await expectCaret(box, caret);
+  await expect(box).toHaveText(draft);
+  await nextFrames(page, 2);
+  await page.evaluate(() => window.__chatReturnFilm?.stop());
+  const frames = await page.evaluate(() => window.__chatReturnFrames);
+  expect(frames?.length).toBeGreaterThan(5);
+  for (const frame of frames ?? []) {
+    expect(frame).toMatchObject({
+      visible: true,
+      mounted: true,
+      draft: baseline.draft,
+      scrollTop: baseline.scrollTop,
+    });
+  }
+});
+
+test("a press elsewhere, body blur, dialog, or real tile-tab switch cancels focus return", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1100, height: 760 });
+  await openReturnChat(page);
+  await page.getByRole("textbox").click();
+  await page.keyboard.type("Do not take focus back.");
+
+  await establishReturn(page, "peer-b");
+  const interrupt = page.getByRole("button", { name: "Interrupt chat focus" });
+  await interrupt.click();
+  await finishReturn(page, "peer-b");
+  await expect(interrupt).toBeFocused();
+
+  await page.getByRole("textbox").click();
+  await establishReturn(page, "peer-c");
+  await interrupt.click();
+  await page.evaluate(() => window.__chatReturn?.blurToBody());
+  await expect
+    .poll(() => page.evaluate(() => document.activeElement === document.body))
+    .toBe(true);
+  await finishReturn(page, "peer-c");
+  await expect(page.getByRole("textbox")).not.toBeFocused();
+  await expect
+    .poll(() => page.evaluate(() => document.activeElement === document.body))
+    .toBe(true);
+
+  await page.getByRole("textbox").click();
+  await establishReturn(page, "peer-d");
+  await page.evaluate(() => window.__chatReturn?.blurWindow());
+  await finishReturn(page, "peer-d");
+  await expect(page.getByRole("textbox")).not.toBeFocused();
+
+  await page.getByRole("textbox").click();
+  await establishReturn(page, "peer-e");
+  await page.evaluate(() => window.__chatReturn?.openDialog());
+  const dialogButton = page.getByRole("button", {
+    name: "Close interrupt dialog",
+  });
+  await expect(dialogButton).toBeFocused();
+  await finishReturn(page, "peer-e");
+  await expect(dialogButton).toBeFocused();
+  await page.evaluate(() => window.__chatReturn?.closeDialog());
+
+  await page.getByRole("textbox").click();
+  await establishReturn(page, "peer-f");
+  await page.evaluate(() => window.__chatReturn?.switchAway());
+  await expect(page.getByText("The previous conversation")).toBeVisible();
+  // The surface host keeps the inactive tab mounted for a later return.
+  const inactiveChat = page
+    .locator('[aria-hidden="true"]')
+    .getByText("An earlier message");
+  await expect(inactiveChat).toBeAttached();
+  await nextFrames(page, 2);
+  await page.evaluate(() => window.__chatReturn?.switchBack());
+  await expect(inactiveChat).not.toBeAttached();
+  await expect(page.getByText("An earlier message")).toBeVisible();
+  await finishReturn(page, "peer-f");
+  await expect(page.getByRole("textbox")).not.toBeFocused();
+});
+
+test("the changing chat guard stays inert and ignores a click", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1100, height: 760 });
+  await openReturnChat(page);
+  await page.getByRole("textbox").click();
+  await establishReturn(page, "peer-b");
+  const box = page.locator("[data-chat-composer] [contenteditable=true]");
+  await expect(box).not.toBeFocused();
+  await expect
+    .poll(() => box.evaluate((element) => element.closest("[inert]") !== null))
+    .toBe(true);
+  await box.evaluate((element) => {
+    window.__chatReturnClicks = 0;
+    element.addEventListener("click", () => {
+      window.__chatReturnClicks = (window.__chatReturnClicks ?? 0) + 1;
+    });
+  });
+  const rect = await box.boundingBox();
+  if (rect === null) throw new Error("inert composer has no box");
+  await page.mouse.click(rect.x + rect.width / 2, rect.y + rect.height / 2);
+  expect(await page.evaluate(() => window.__chatReturnClicks)).toBe(0);
+  await expect(box).not.toBeFocused();
+  await finishReturn(page, "peer-b");
+  await expect(box).not.toBeFocused();
+});
 
 function launchCase(variant: string, hold: boolean) {
   const saved = variant.includes("saved");
@@ -699,4 +971,193 @@ test("split panes show one spinner each on the same frame", async ({
   );
   expect(glyphs[0]).toHaveLength(1);
   expect(glyphs[1]).toBe(glyphs[0]);
+});
+
+test("the first switch to a prewarmed bot paints no loading line", async ({
+  page,
+}) => {
+  await page.goto(fixture("chat-unlabelled-closed") + "?restore&sibling&long");
+  await expect(page.getByText("The previous conversation")).toBeVisible();
+  await page.evaluate(() => window.__restoreChat?.arrive());
+  await page.evaluate(() => document.fonts.ready);
+  await nextFrames(page, 15);
+  await installFrameReader(page);
+  const film = await page.evaluateHandle(() => {
+    const frames: {
+      bot: string | undefined;
+      previous: boolean;
+      loading: boolean;
+      covered: boolean;
+      message: number | null;
+      editor: number[] | null;
+    }[] = [];
+    const visible = (selector: string) =>
+      Array.from(document.querySelectorAll(selector)).find((el) =>
+        el.checkVisibility({ opacityProperty: true, visibilityProperty: true }),
+      );
+    const cover = '[data-testid="chat-tile-preparing"]';
+    const waits = [
+      cover + " > *",
+      '[data-testid^="chat-tile-pre-content-"]',
+      '[data-testid="first-chat-cover"]',
+      '[data-testid="chat-transcript-placeholder-row"]',
+      '[data-testid="canvas-skeleton"]',
+    ].join(",");
+    const stop = window.__inEveryFrame((frame) => {
+      const editor = visible(
+        "[data-chat-composer] [contenteditable=true]",
+      )?.getBoundingClientRect();
+      const centre = document.elementFromPoint(innerWidth / 2, innerHeight / 2);
+      frames[frame - 1] = {
+        bot: document.querySelector<HTMLElement>('[data-testid="chat-tile"]')
+          ?.dataset.nodeId,
+        previous: !!visible('[data-message-id="other-message"]'),
+        loading: !!visible(waits),
+        covered:
+          !!visible(cover) &&
+          !!centre?.closest(".bg-canvas") &&
+          !visible("[data-row-key]"),
+        message:
+          visible('[data-message-id="message-35"]')?.getBoundingClientRect()
+            .top ?? null,
+        editor: editor
+          ? [editor.left, editor.top, editor.width, editor.height]
+          : null,
+      };
+    });
+    return { frames, stop };
+  });
+  await nextFrames(page, 2);
+  await page.getByRole("button", { name: "Switch bot" }).click();
+  await expect(page.getByText("An earlier message")).toBeVisible();
+  await nextFrames(page, 15);
+  const frames = await film.evaluate(({ frames, stop }) => {
+    stop();
+    return frames;
+  });
+  const first = frames.findIndex(
+    (frame) => frame.bot === "chat-unlabelled-closed",
+  );
+  expect(first).toBeGreaterThan(0);
+  expect(frames[first - 1].previous).toBe(true);
+  const arriving = frames.slice(first);
+  const last = arriving.at(-1);
+  expect(last?.editor).toBeTruthy();
+  expect(last?.message).toBeGreaterThan(0);
+  expect(arriving.filter((frame) => frame.previous || frame.loading)).toEqual(
+    [],
+  );
+  // Until the rows are ready only the tile background and the final message
+  // box can show. The first visible message must already be at rest.
+  const seen = arriving.findIndex((frame) => frame.message !== null);
+  for (const [index, frame] of arriving.entries()) {
+    expect(frame.editor).toEqual(last?.editor);
+    if (index < seen) expect(frame.covered).toBe(true);
+    else expect(frame.message).toBe(last?.message);
+  }
+});
+
+test("a message sent while the first rows settle goes to the selected bot", async ({
+  page,
+}) => {
+  await page.goto(fixture("chat-unlabelled-closed") + "?restore&sibling&long");
+  await expect(page.getByText("The previous conversation")).toBeVisible();
+  await page.evaluate(() => window.__restoreChat?.arrive());
+  await nextFrames(page, 15);
+  const resume = await holdFrames(page);
+  await page
+    .getByRole("button", { name: "Switch bot" })
+    .evaluate((button: HTMLElement) => button.click());
+  const input = page.getByTestId("composer-editor");
+  await expect(page.getByTestId("chat-tile-preparing")).toBeVisible();
+  await expect(page.getByText("An earlier message")).toBeHidden();
+  const transcript = page.locator("[data-chat-transcript]");
+  expect(await transcript.evaluate((el) => !!el.closest("[inert]"))).toBe(true);
+  await input.click();
+  await page.keyboard.type("New bot only");
+  await expect(input).toHaveText("New bot only");
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await expect
+    .poll(() => page.evaluate(() => window.__restoreChat?.actions()))
+    .toContain("New bot only");
+  const frames = await page.evaluate(() => window.__restoreChat?.actions());
+  expect(JSON.parse(frames ?? "[]")).toEqual([
+    expect.objectContaining({ kind: "send", chatId: "chat-unlabelled-closed" }),
+  ]);
+  await expect(page.getByTestId("chat-tile-preparing")).toBeVisible();
+  await resume.evaluate((play) => play());
+  await expect(page.getByText("An earlier message")).toBeVisible();
+});
+
+async function freezeBeforeLayout(page: Page) {
+  // A retrying assertion must never wait through the very blank it checks.
+  await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+  await page.clock.pauseAt(new Date("2026-01-01T00:00:01Z"));
+}
+
+test("a prewarmed interview keeps a line while the card replaces the message box", async ({
+  page,
+}) => {
+  await freezeBeforeLayout(page);
+  await page.goto(
+    fixture("chat-unlabelled-closed") + "?restore&sibling&long&interview",
+  );
+  await page.clock.runFor(160);
+  await expect(page.getByText("The previous conversation")).toBeVisible();
+  await page.evaluate(() => window.__restoreChat?.arrive());
+  await page.clock.runFor(400);
+  await page
+    .getByRole("button", { name: "Switch bot" })
+    .evaluate((button: HTMLElement) => button.click());
+  await expect(page.getByTestId("interview-card")).toBeAttached();
+  await expect(page.getByTestId("chat-tile-preparing")).toBeVisible();
+  expect(await page.getByText("Loading conversation…").isVisible()).toBe(true);
+  await expect(page.getByTestId("interview-card")).toBeHidden();
+  await page.clock.resume();
+  await expect(page.getByTestId("interview-card")).toBeVisible();
+  await expect(page.getByTestId("chat-tile-preparing")).toHaveCount(0);
+});
+
+test("a restore that receives its snapshot off screen keeps a line until the rows are ready", async ({
+  page,
+}) => {
+  await freezeBeforeLayout(page);
+  await page.goto(
+    fixture("chat-unlabelled-closed") + "?restore&background&long&saved",
+  );
+  await page.clock.runFor(160);
+  await page.evaluate(() => window.__restoreChat?.arrive());
+  await page.clock.runFor(400);
+  await page.evaluate(() => window.__restoreChat?.present());
+  await expect(page.getByTestId("chat-tile-preparing")).toBeVisible();
+  expect(await page.getByText("Loading conversation…").isVisible()).toBe(true);
+  await expect(page.getByTestId("composer-editor")).toBeHidden();
+  await page.clock.resume();
+  await expect(page.getByText("Earlier request 10")).toBeVisible();
+});
+
+test("a chat questioned during first layout never shows controls for the withdrawn text", async ({
+  page,
+}) => {
+  await page.goto(
+    fixture("chat-unlabelled-closed") + "?restore&sibling&long&ahead",
+  );
+  await expect(page.getByText("The previous conversation")).toBeVisible();
+  await page.evaluate(() => window.__restoreChat?.arrive());
+  await nextFrames(page, 15);
+  const resume = await holdFrames(page);
+  await page
+    .getByRole("button", { name: "Switch bot" })
+    .evaluate((button: HTMLElement) => button.click());
+  const input = page.getByTestId("composer-editor");
+  await expect(page.getByTestId("chat-tile-preparing")).toContainText(
+    "Loading conversation…",
+  );
+  await expect(page.getByText("An earlier message")).toBeAttached();
+  await expect(input).toBeHidden();
+  await page.evaluate(() => window.__restoreChat?.question());
+  await expect(page.getByText("An earlier message")).toHaveCount(0);
+  await resume.evaluate((play) => play());
+  await nextFrames(page, 4);
+  await expect(input).toBeHidden();
 });

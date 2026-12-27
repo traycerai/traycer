@@ -9,6 +9,7 @@ import {
   commGraphMarkerIndexNearFraction,
   commGraphPlaybackPace,
   commGraphPlayheadFraction,
+  commGraphPositionOf,
   commGraphTrackFraction,
   commGraphTransportMarkers,
   commGraphTransportTrack,
@@ -454,6 +455,17 @@ describe("commGraphCursorAtEnd", () => {
     ).toBe(false);
   });
 
+  it("is true at a tie on the last row by event id alone", () => {
+    const tied = [
+      event({ id: 9, timestamp: 4_000, hostId: "host-b", eventId: "event-1" }),
+      event({ id: 1, timestamp: 4_000, hostId: "host-a", eventId: "event-2" }),
+    ];
+    const isAtEnd = (row: CommGraphEvent): boolean =>
+      commGraphCursorAtEnd([...EVENTS, ...tied], commGraphCursorForEvent(row));
+
+    expect(tied.map(isAtEnd)).toEqual([false, true]);
+  });
+
   it("leaves a cursor DETACHED when a newer row lands under it", () => {
     // The user sat at what was then the end; a new arrival must not silently
     // drag them forward into live.
@@ -491,5 +503,44 @@ describe("commGraphCursorIndex", () => {
 
   it("is -1 only for an empty log", () => {
     expect(commGraphCursorIndex([], null)).toBe(-1);
+  });
+});
+
+/** A position at `timestamp` that no held row is at. */
+function between(timestamp: number) {
+  return { timestamp, hostId: "host-a", id: 99 };
+}
+
+describe("a position before every held row", () => {
+  it("has no row", () => {
+    expect(commGraphCursorIndex(EVENTS, between(500))).toBe(-1);
+  });
+});
+
+describe("commGraphPositionOf", () => {
+  it.each([
+    { where: "live", cursor: null, position: null },
+    {
+      where: "held on a row",
+      cursor: commGraphCursorForEvent(EVENTS[1]),
+      position: commGraphCursorForEvent(EVENTS[1]),
+    },
+    {
+      where: "held on the newest row",
+      cursor: commGraphCursorForEvent(EVENTS[2]),
+      position: commGraphCursorForEvent(EVENTS[2]),
+    },
+    {
+      where: "held on a row that is gone",
+      cursor: between(2_500),
+      position: commGraphCursorForEvent(EVENTS[1]),
+    },
+    {
+      where: "before every row",
+      cursor: between(500),
+      position: between(500),
+    },
+  ])("is, $where", ({ cursor, position }) => {
+    expect(commGraphPositionOf(EVENTS, cursor)).toEqual(position);
   });
 });

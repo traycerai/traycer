@@ -14,7 +14,10 @@ import {
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
-import { createHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
+import {
+  createHostRpcTierPlan,
+  isTeamComputer,
+} from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
@@ -51,6 +54,12 @@ export interface AccountWidePeerOptions {
   readonly computerServes: boolean;
   readonly computerManifest: Record<string, SchemaVersion> | null;
   readonly poolManifest: Record<string, SchemaVersion>;
+  /** Other computers a window may move to during an identity-change case. */
+  readonly additionalComputers?: ReadonlyArray<{
+    readonly hostId: string;
+    readonly entry?: HostDirectoryEntry;
+    readonly manifest: Record<string, SchemaVersion>;
+  }>;
   readonly handlers: ConstructorParameters<
     typeof MockHostMessenger<HostRpcRegistry>
   >[0]["handlers"];
@@ -77,22 +86,37 @@ export function mountAccountWidePeers(
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
   mountTestSelectionAuthority({
-    hosts: options.computerServes
-      ? [
-          {
-            hostId: COMPUTER_HOST_ID,
-            kind: "local",
-            teamOwned: false,
-            route: "relay",
-          },
-        ]
-      : [],
-    readyComputers: options.computerServes ? [COMPUTER_HOST_ID] : [],
+    hosts: [
+      ...(options.computerServes
+        ? [
+            {
+              hostId: COMPUTER_HOST_ID,
+              kind: "local" as const,
+              teamOwned: false,
+              route: "relay" as const,
+            },
+          ]
+        : []),
+      ...(options.additionalComputers ?? []).map(({ hostId, entry }) => ({
+        hostId,
+        kind: "remote" as const,
+        teamOwned: entry !== undefined && isTeamComputer(entry),
+        route: "relay" as const,
+      })),
+    ],
+    readyComputers: [
+      ...(options.computerServes ? [COMPUTER_HOST_ID] : []),
+      ...(options.additionalComputers ?? []).map(({ hostId }) => hostId),
+    ],
     pool: "ready",
   });
   const plan = createHostRpcTierPlan(poolEntry);
   const findHostById = (hostId: string): HostDirectoryEntry | null => {
     if (hostId === COMPUTER_HOST_ID) return mockLocalHostEntry;
+    const other = options.additionalComputers?.find(
+      (host) => host.hostId === hostId,
+    );
+    if (other) return other.entry ?? { ...mockLocalHostEntry, hostId };
     return hostId === poolEntry.hostId ? poolEntry : null;
   };
   const messenger = new MockHostMessenger<HostRpcRegistry>({
@@ -127,6 +151,9 @@ export function mountAccountWidePeers(
   recordNegotiatedHostManifest(poolEntry.hostId, options.poolManifest);
   if (options.computerManifest !== null) {
     recordNegotiatedHostManifest(COMPUTER_HOST_ID, options.computerManifest);
+  }
+  for (const computer of options.additionalComputers ?? []) {
+    recordNegotiatedHostManifest(computer.hostId, computer.manifest);
   }
   return {
     queryClient,

@@ -1,3 +1,4 @@
+import { ChannelDestination, useChannelOpening } from "./channel-destination";
 import {
   Fragment,
   useEffect,
@@ -34,6 +35,7 @@ import { useBotListening } from "@/components/task-bots/bot-channels/listening/u
 import {
   inChatService,
   chatMembershipUnread,
+  offersNoChatService,
   type BotChannelsForm,
   type SlackChannelRow,
 } from "@/components/task-bots/bot-channels/use-bot-channels-form";
@@ -75,12 +77,17 @@ import {
 } from "./channel-row";
 import { MentionDetails, MentionPanel } from "./mention-panel";
 import type { BotMentionsForm } from "./use-bot-mentions";
-import { useLinearChannel } from "./use-linear-channel";
+import {
+  useBotLinearApp,
+  type BotLinearApp,
+} from "@/hooks/bot-connectors/use-bot-linear-app";
+import { linearChannel } from "./use-linear-channel";
 import type { MentionProvider, MentionService } from "./mention-model";
 import { GitlabRow } from "./gitlab/gitlab-channel";
 import { hasGitlabRow, isGitlabUnsettled } from "./gitlab/gitlab-channel-model";
 import type { GitlabChannel } from "./gitlab/use-gitlab-channel";
 import { ChannelSubmenu } from "./channel-submenu";
+import { LocalBotServices, type LocalBotMove } from "../local-bot-services";
 import { AddServices, type AddableService } from "./add-services";
 import { DiscordServerDialog } from "./discord/discord-choice-dialog";
 import { UnreadServiceRow } from "./unread-service-row";
@@ -96,7 +103,12 @@ import type { GithubInChannels } from "./github/use-github-channel";
 import { useKeyboardStays } from "./use-keyboard-stays";
 import { useAskedSlackAdd } from "./use-asked-slack-add";
 import type { SlackRow } from "./use-slack-row";
-import { teamsRowShown, useTeamsAppReach, useTeamsRow } from "./use-teams-row";
+import {
+  teamsRowShown,
+  useTeamsAppReach,
+  useTeamsRow,
+  type TeamsAppReach,
+} from "./use-teams-row";
 import {
   settleBotTeamsList,
   useBotSettingsDialogStore,
@@ -538,6 +550,7 @@ interface ChannelSectionProps {
   readonly sandboxRemoved?: boolean;
   /** Whether the bot's computer is known to take connectors. */
   readonly takesConnectors: boolean;
+  readonly localMove?: LocalBotMove | null;
   readonly form: BotChannelsForm;
   readonly disabled: boolean;
   /** Opens the bot's name, for a service that can't take the one it has. */
@@ -567,16 +580,6 @@ function ChannelsReadStatus(props: {
       variant={undefined}
     />
   ) : null;
-}
-
-function offersNothing(form: BotChannelsForm): boolean {
-  const { channels, slackApp, teamsApp } = form;
-  return (
-    !slackApp.own &&
-    !teamsApp.own &&
-    !channels.data?.failed?.length &&
-    channels.data?.channels.length === 0
-  );
 }
 
 function jiraAppOutage({ query }: BotChannelsForm["jiraApp"]): boolean {
@@ -642,12 +645,17 @@ function jiraUnreadRow(
   };
 }
 
-/** Whether a read other than the channels one has something to draw. */
+/** Whether the section has something to draw besides the channels read. */
 function drawsOtherChats(
-  { form, discord, gitlab, mentions }: ChannelSectionProps,
+  { form, discord, gitlab, mentions, localMove }: ChannelSectionProps,
   mentionsUnread: boolean,
+  linear: BotLinearApp,
+  telegram: TelegramChannel,
 ): boolean {
   return (
+    Boolean(localMove) ||
+    telegramDraws(telegram) ||
+    offersLinear(linear) ||
     discord.read.kind === "answered" ||
     discord.read.kind === "failed" ||
     gitlab.view.kind !== "none" ||
@@ -661,6 +669,13 @@ function drawsOtherChats(
   );
 }
 
+function offersLinear({ query }: BotLinearApp): boolean {
+  return (
+    query.isError ||
+    (query.data !== undefined && query.data.state !== "unavailable")
+  );
+}
+
 export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
   const { form, mentions } = props;
   const { channels } = form;
@@ -670,6 +685,7 @@ export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
     !props.disabled && mentions.installed.length > 0 && !mentions.pending,
   );
   const { sandboxRemoved } = channelLocks(props);
+  const linearApp = useBotLinearApp(form.bot, form.editsBot);
   const telegram = useTelegramChannel({
     bot: form.bot,
     botName: props.profile ?? "",
@@ -683,6 +699,8 @@ export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
         then();
       }),
   });
+  const reach = useTeamsAppReach(form.teamsApp);
+  const opening = useChannelOpening({ ...props, linearApp, reach }, telegram);
   // Slack draws from the channels read, and the rest from reads of their own:
   // none hides another by failing.
   const chats = channels.isSuccess
@@ -698,10 +716,9 @@ export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
   // server said of this person still stands.
   const keepsTeams = form.teamsApp.own && channels.data !== undefined;
   if (
-    !drawsOtherChats(props, mentionsUnread) &&
-    !telegramDraws(telegram) &&
+    !drawsOtherChats(props, mentionsUnread, linearApp, telegram) &&
     !keepsTeams &&
-    (chats === null || offersNothing(form))
+    (chats === null || offersNoChatService(form))
   )
     return (
       <div className="flex min-w-0 flex-col gap-3 empty:hidden">
@@ -714,13 +731,17 @@ export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
       </div>
     );
   return (
-    <ChannelList
-      {...props}
-      telegram={telegram}
-      mentionsUnread={mentionsUnread}
-      channels={chats ?? []}
-      chatsRead={chats !== null}
-    />
+    <ChannelDestination value={opening}>
+      <ChannelList
+        {...props}
+        linearApp={linearApp}
+        telegram={telegram}
+        reach={reach}
+        mentionsUnread={mentionsUnread}
+        channels={chats ?? []}
+        chatsRead={chats !== null}
+      />
+    </ChannelDestination>
   );
 }
 
@@ -911,6 +932,8 @@ function useChatListening(args: {
 }
 
 type ChannelListProps = ChannelSectionProps & {
+  readonly linearApp: BotLinearApp;
+  readonly reach: TeamsAppReach;
   readonly telegram: TelegramChannel;
   /** The mentions read failed, and may answer when it is tried again. */
   readonly mentionsUnread: boolean;
@@ -955,6 +978,14 @@ function unreadChats({ form, mentions, slack }: ChannelListProps) {
   return { slackUnread, teamsUnread };
 }
 
+function servicesToAdd(
+  { localMove, gitlab }: ChannelListProps,
+  services: readonly (ListedService | AddableService)[],
+): AddableService[] {
+  if (localMove || isGitlabUnsettled(gitlab.view)) return [];
+  return services.filter((service) => "onPress" in service);
+}
+
 function ChannelList(props: ChannelListProps): ReactNode {
   const { form, slack, github, discord, gitlab, telegram } = props;
   const { channels, mentions, chatsRead, mentionsUnread } = props;
@@ -974,7 +1005,7 @@ function ChannelList(props: ChannelListProps): ReactNode {
     locked: mentionRowLocked || mentions.names.pending,
     form: mentions,
   };
-  const reach = useTeamsAppReach(form.teamsApp);
+  const { reach } = props;
   const chatListening = useChatListening({
     makerMissing: reach.makerMissing,
     form,
@@ -991,6 +1022,7 @@ function ChannelList(props: ChannelListProps): ReactNode {
   const teams = useTeamsRow({
     reach,
     teamsApp: form.teamsApp,
+    nameEditorDisabled: props.disabled,
     bot: form.bot,
     named: form.named,
     // Nothing is offered or sent until the server has said this person may.
@@ -1006,15 +1038,12 @@ function ChannelList(props: ChannelListProps): ReactNode {
     onPick: null,
     onRename: props.onRename,
   });
-  const linear = useLinearChannel({
+  const linear = linearChannel({
+    app: props.linearApp,
     bot: form.bot,
     botName,
-    hostId: props.hostId,
     mentions,
     disabled: props.disabled,
-    connectLocked,
-    locked,
-    removeLocked,
     sandboxRemoved,
     leaveOthers: (then) =>
       mentions.leave(() => {
@@ -1023,7 +1052,8 @@ function ChannelList(props: ChannelListProps): ReactNode {
         teams.closePanel();
         then();
       }),
-    onConnect: () => props.onConnect("linear", mentions.retry),
+    onConnect: () =>
+      props.onConnect("linear", () => void props.linearApp.query.refetch()),
   });
   function setPanel(next: BotChannelProvider | null) {
     mentions.leave(() => {
@@ -1130,7 +1160,7 @@ function ChannelList(props: ChannelListProps): ReactNode {
     offer: ReactNode,
   ): ListedService | AddableService | null {
     const { provider, choice } = service;
-    if (provider === "linear") return linear;
+    if (provider === "linear") return null;
     if (provider === "github") return githubEntry();
     // A bot that answers through the app all bots share keeps this row. The
     // shared app isn't offered to any other bot.
@@ -1194,6 +1224,12 @@ function ChannelList(props: ChannelListProps): ReactNode {
       provider: "slack",
       row: (
         <SlackServiceRow
+          bot={form.bot}
+          connected={
+            form.slackApp.query.data?.state === "connected"
+              ? form.slackApp.query.data
+              : null
+          }
           slack={slack}
           state={slack.state}
           locked={ownAppLocked}
@@ -1296,7 +1332,7 @@ function ChannelList(props: ChannelListProps): ReactNode {
           botName={botName}
           disabled={props.disabled}
           locked={locked}
-          removeLocked={removeLocked}
+          removeLocked={removeLocked || discord.reading}
           leaveOthers={leaveOthers}
         />
       )),
@@ -1338,7 +1374,6 @@ function ChannelList(props: ChannelListProps): ReactNode {
         ? unreadRow("teams")
         : null,
       mentions.unread("github") ? unreadRow("github") : null,
-      mentions.unread("linear") ? linear : null,
     ];
   }
   const others = [
@@ -1356,6 +1391,7 @@ function ChannelList(props: ChannelListProps): ReactNode {
       .map((service) =>
         service.provider === "jira" ? null : mentionRow(service, null),
       ),
+    linear,
     jiraRow(),
     onGitlab(),
   ].filter((service) => service !== null);
@@ -1391,17 +1427,20 @@ function ChannelList(props: ChannelListProps): ReactNode {
         />
       )}
       <AddServices
-        services={
-          isGitlabUnsettled(gitlab.view)
-            ? []
-            : services.filter((service) => "onPress" in service)
-        }
+        services={servicesToAdd(props, services)}
         inChatService={inAnyChat(props, ownApps)}
       >
         {rows.map(({ key, row }) => (
           <Fragment key={key}>{row}</Fragment>
         ))}
       </AddServices>
+      {props.localMove ? (
+        <LocalBotServices
+          {...props.localMove}
+          tab="channels"
+          listed={new Set(rows.map(({ provider }) => provider))}
+        />
+      ) : null}
       {mentions.active ? (
         <MentionPanel
           {...mentionProps}

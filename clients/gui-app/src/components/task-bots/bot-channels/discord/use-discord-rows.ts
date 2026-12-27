@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { DiscordServer } from "@traycer/protocol/environment/connector-discord-bots";
+import { normalizeConnectorMentionName } from "@traycer/protocol/environment/connector-mention-text";
 import { attemptPhase } from "@/components/settings/environment/connector-attempt-status";
 import {
   returnActions,
@@ -9,6 +10,7 @@ import {
 } from "@/components/settings/environment/connector-return-broker";
 import {
   useBotDiscordQuery,
+  useMayRemoveDiscordBot,
   type DiscordRead,
 } from "@/hooks/bot-connectors/use-bot-discord";
 import {
@@ -18,6 +20,10 @@ import {
 import { useDiscordPage } from "@/hooks/bot-connectors/use-discord-page";
 import { useConnectorServices } from "@/hooks/environment/use-connector-services";
 import { useOpenLink } from "@/lib/links/open-link";
+import {
+  useBotRenameStore,
+  useRecentBotRename,
+} from "@/stores/task-bots/bot-rename-store";
 import {
   botInServer,
   discordRowState,
@@ -56,6 +62,7 @@ export function discordRowsRead(
 }
 
 export interface DiscordRows {
+  readonly reading: boolean;
   readonly read: DiscordRowsRead;
   readonly rows: readonly DiscordRow[];
   /** The first add: asks which server only where there is one to choose. */
@@ -131,6 +138,8 @@ function draftOf(
   if (work?.kind === "add") {
     const { botName, name, rowId, server } = work.request;
     return {
+      canEdit: true,
+      installKey: null,
       id: rowId ?? NEW_ROW,
       server,
       name: name ?? botName,
@@ -143,6 +152,8 @@ function draftOf(
   return trip === null
     ? null
     : {
+        canEdit: true,
+        installKey: null,
         id: trip.id,
         server: null,
         name: trip.botName,
@@ -169,6 +180,10 @@ export function useDiscordRows(args: {
 }): DiscordRows {
   const { bot, botName, canEdit } = args;
   const query = useBotDiscordQuery(bot);
+  const mayRemove = useMayRemoveDiscordBot(bot);
+  const rename = useRecentBotRename(bot.taskId, bot.botChatId);
+  const namedSince = useBotRenameStore((state) => state.namedSince);
+  const noteRowName = useBotRenameStore((state) => state.noteRowName);
   const read = query.data ?? null;
   const environmentId = read?.environmentId ?? null;
   const services = useConnectorServices(environmentId);
@@ -193,6 +208,8 @@ export function useDiscordRows(args: {
       : unlisted;
   const entries = draft === null ? listed : [...listed, draft];
 
+  const editable = (entry: BotInDiscord) =>
+    canEdit && entry.canEdit && !query.isError;
   const workOn = (entry: BotInDiscord): DiscordWork | null =>
     work !== null && isRowOf(entry, refOf(work)) ? work : null;
   /** The name that the row's last add asked for. */
@@ -209,6 +226,10 @@ export function useDiscordRows(args: {
     name,
     onAnswered: null,
   });
+  const newName = (entry: BotInDiscord): string | null =>
+    rename === null || namedSince.get(entry.id) === rename
+      ? null
+      : normalizeConnectorMentionName(rename.title);
   /** A bot keeps the name it was given in a server. */
   const again = (entry: BotInDiscord) =>
     request(
@@ -230,7 +251,7 @@ export function useDiscordRows(args: {
   const press = (entry: BotInDiscord, pressed: DiscordPress): void => {
     const { state } = entry;
     if (pressed === "open") {
-      if (state.kind === "live") void openLink(state.openUrl, "app", null);
+      if (state.kind === "live") void openLink(state.openUrl, "service", null);
       return;
     }
     if (
@@ -277,6 +298,7 @@ export function useDiscordRows(args: {
     ({ serverId, state }) => state === "connected" && !held.has(serverId),
   );
   return {
+    reading: query.isFetching || query.isPending,
     read: discordRowsRead(query),
     rows: entries.map((entry) => {
       const mine = workOn(entry);
@@ -284,10 +306,11 @@ export function useDiscordRows(args: {
       const pending = pendingOf(mine, onTrip);
       const state = discordRowState({
         entry,
-        canEdit,
+        canEdit: editable(entry),
         pending,
         failed: mine?.state === "failed" ? mine.kind : null,
         askedName: askedName(entry),
+        newName: newName(entry),
         attempt: onTrip ? attempt : null,
       });
       const heard = hearing.find(({ id }) => id === entry.id);
@@ -297,6 +320,7 @@ export function useDiscordRows(args: {
         name: entry.name,
         server: entry.server?.name ?? null,
         serverId: entry.server?.serverId ?? null,
+        installKey: entry.installKey,
         hears:
           heard === undefined || pending === "remove"
             ? null
@@ -315,7 +339,10 @@ export function useDiscordRows(args: {
             : null,
         busy,
         press: (pressed) => press(entry, pressed),
-        addAs: (name) => connect.add(request(entry, name)),
+        addAs: (name) => {
+          if (rename !== null) noteRowName(entry.id, rename);
+          connect.add(request(entry, name));
+        },
         leave: () => leave(entry),
         anotherServer: (menu) => {
           if (servers.length === 0) {
@@ -325,7 +352,10 @@ export function useDiscordRows(args: {
           setOpener(menu);
           setPicking(true);
         },
-        remove: () => connect.remove(bot, entry.id),
+        remove: () =>
+          editable(entry) && mayRemove(entry.id)
+            ? connect.remove(bot, entry.id)
+            : Promise.resolve(false),
       };
     }),
     tile: {

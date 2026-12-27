@@ -36,6 +36,16 @@ async function changeSkills(page: Page, change: SkillsChange): Promise<void> {
   }, change);
 }
 
+/** Whose row the keyboard is in. */
+function skillOfFocusedRow(page: Page): Promise<string | undefined> {
+  return page
+    .locator(":focus")
+    .evaluate(
+      (element) =>
+        /skill-\d+/.exec(element.closest("[role=row]")?.textContent ?? "")?.[0],
+    );
+}
+
 function scrolledBy(pane: Locator): Promise<number> {
   return pane.evaluate((element) => element.scrollTop);
 }
@@ -77,24 +87,38 @@ test("keeps the heading of the rows on screen at the top, far down the list", as
     .toBeCloseTo(0, -1);
 });
 
-test("never leaves the row Shift+Tab goes up to under its group's heading", async ({
-  page,
-}) => {
-  const { table, pane } = await openTable(page, "?group=who");
-  await pane.evaluate((element) => {
-    element.scrollTop = element.scrollHeight;
-  });
-  await table.getByRole("button", { name: /^skill-299/ }).focus();
+for (const size of ["wide", "narrow"]) {
+  test(`keeps Shift+Tab clear of the group heading in a ${size} pane`, async ({
+    page,
+  }) => {
+    const { table, pane } = await openTable(page, "?group=who");
+    if (size === "narrow") {
+      await pane.evaluate((element) => {
+        element.style.width = "88px";
+      });
+    }
+    const last = table.getByRole("button", { name: /^skill-299/ });
+    // The list revises its height as the narrower rows come into view.
+    await expect
+      .poll(async () => {
+        await pane.evaluate((element) => {
+          element.scrollTop = element.scrollHeight;
+        });
+        return last.isVisible();
+      })
+      .toBe(true);
+    await last.focus();
 
-  for (let press = 1; press <= 30; press += 1) {
-    await page.keyboard.press("Shift+Tab");
-    await nextFrames(page, 2);
-    expect(
-      await underItsHeading(page),
-      `press ${String(press)}`,
-    ).toBeLessThanOrEqual(1);
-  }
-});
+    for (let press = 1; press <= 30; press += 1) {
+      await page.keyboard.press("Shift+Tab");
+      await nextFrames(page, 2);
+      expect(
+        await underItsHeading(page),
+        `press ${String(press)}`,
+      ).toBeLessThanOrEqual(1);
+    }
+  });
+}
 
 test("keeps the heading in view when its long group is folded from the middle", async ({
   page,
@@ -140,9 +164,13 @@ test("passes no row over as Tab goes from one to the next", async ({
   const { first } = await openTable(page, "");
   await first.focus();
 
-  for (let index = 1; index <= 90; index += 1) {
+  // A row has several controls: Tab stays in it or goes on to the next one.
+  for (let index = 0; index < 60;) {
     await page.keyboard.press("Tab");
-    await expect(page.locator(":focus")).toContainText(skillName(index));
+    const skill = await skillOfFocusedRow(page);
+    if (skill === skillName(index)) continue;
+    index += 1;
+    expect(skill).toBe(skillName(index));
   }
 });
 
@@ -239,8 +267,9 @@ for (const { what, change } of CHANGES) {
 test("goes on with Tab from a row that has left the screen", async ({
   page,
 }) => {
-  const { table, first, pane } = await openTable(page, "");
-  await first.focus();
+  const { table, pane } = await openTable(page, "");
+  // The row's last control, after which Tab leaves it.
+  await table.getByRole("button", { name: "Delete skill-000" }).focus();
   await pane.evaluate((element) => {
     element.scrollTop = 6000;
   });
@@ -250,7 +279,9 @@ test("goes on with Tab from a row that has left the screen", async ({
 
   await page.keyboard.press("Tab");
 
-  await expect(page.locator(":focus")).toContainText("skill-001");
+  await expect(
+    table.getByRole("checkbox", { name: "Select skill-001" }),
+  ).toBeFocused();
   await expect(page.locator(":focus")).toBeInViewport();
 });
 

@@ -1,3 +1,4 @@
+import { hostOsOfPlatform } from "@traycer/protocol/host/environment/host-os";
 import { useState, type ReactNode } from "react";
 import { ChevronDown, Monitor } from "lucide-react";
 import type {
@@ -14,15 +15,15 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
-import { isMac } from "@/lib/keybindings/platform";
 import {
   computerProviderState,
   matchedHostProfileForRow,
 } from "./environment-provider-accounts";
-import { thisComputerLabel } from "./environment-host-controls-model";
+import { thisComputerLabel } from "@/components/settings/host-scope/this-computer-label";
 import type { EnvironmentProviderComputer } from "./use-environment-provider-computers";
 
 interface LaunchCommandHost {
+  readonly platform: string | null;
   readonly hostId: string;
   readonly name: string;
   /** Null while Traycer is not connected to the host. */
@@ -74,15 +75,18 @@ function launchCommandHosts(input: {
   readonly computers: readonly EnvironmentProviderComputer[];
 }): readonly LaunchCommandHost[] {
   return input.computers.flatMap((computer): readonly LaunchCommandHost[] => {
-    const { hostId, name } = computer;
-    if (computer.offline) return [{ hostId, name, launchCommand: null }];
+    const { hostId, name, platform } = computer;
+    if (computer.offline)
+      return [{ hostId, name, platform, launchCommand: null }];
     const launchCommand =
       matchedHostProfileForRow(
         computerProviderState(computer, input.providerId),
         input.rowKey,
         input.profileRowsById,
       )?.launchCommand ?? null;
-    return launchCommand === null ? [] : [{ hostId, name, launchCommand }];
+    return launchCommand === null
+      ? []
+      : [{ hostId, name, platform, launchCommand }];
   });
 }
 
@@ -125,6 +129,7 @@ function LaunchCommandHostPicker(props: {
               <LaunchCommandHostNote
                 connected={host.launchCommand !== null}
                 local={host.hostId === props.localHostId}
+                platform={host.platform}
               />
             </DropdownMenuRadioItem>
           ))}
@@ -136,12 +141,15 @@ function LaunchCommandHostPicker(props: {
 
 function LaunchCommandHostNote(props: {
   readonly connected: boolean;
+  readonly platform: string | null;
   readonly local: boolean;
 }): ReactNode {
   if (props.connected && !props.local) return null;
   return (
     <span className="shrink-0 text-ui-xs text-muted-foreground">
-      {props.connected ? thisComputerLabel(isMac()) : "Not connected"}
+      {props.connected
+        ? thisComputerLabel(hostOsOfPlatform(props.platform))
+        : "Not connected"}
     </span>
   );
 }

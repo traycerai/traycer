@@ -176,8 +176,7 @@ function storeSkillList(): SkillList {
     reviewer: false,
     newSkillsMode: "self_evolving",
     newSkillsIn: null,
-    followedSkillsPropose: false,
-    skillsOn: true,
+    agentsChangeSkills: true,
     laterTraycerSkillsOn: true,
     traycerSkills: [],
     skills: [
@@ -186,6 +185,8 @@ function storeSkillList(): SkillList {
         owner: { kind: "team", name: "Acme", environmentId: "env-a" },
         mode: "self_evolving",
         agentsPropose: false,
+        agentsStoppedBy: null,
+        moreWaits: false,
         pullRequests: [],
         source: null,
         reviewer: false,
@@ -198,6 +199,8 @@ function storeSkillList(): SkillList {
           places: [{ kind: "environment" }],
           changedAt: 1,
           by: null,
+          on: true,
+          mayTurn: false,
         },
         waiting: [],
       },
@@ -266,7 +269,7 @@ function seedOverridesEndpoint(
   );
 }
 
-describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online discovery, and focus transfer", () => {
+describe("HostProvidersTab & HostVariablesTab offline safety, 8 segments, online discovery, and focus transfer", () => {
   it("uses the enabled provider rail in list layout and keeps a compatible segment", async () => {
     const hostId = "host-provider-list";
     const items = [
@@ -404,7 +407,7 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
     expect(screen.getByRole("navigation", { name: "Providers" })).toBeTruthy();
   });
 
-  it("never dials or wakes offline computers or suspended sandboxes across all 7 segments and HostVariablesTab", async () => {
+  it("never dials or wakes offline computers or suspended sandboxes across all 8 segments and HostVariablesTab", async () => {
     let rpcCalls = 0;
     const countRpc = () => {
       rpcCalls += 1;
@@ -573,7 +576,7 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
 
     // OpenCode is on via the environment's provider_enabled item. The segment
     // row follows that item, which arrives after the offline note. Offline,
-    // with zero dials, the menu lists OpenCode and its segments are the seven,
+    // with zero dials, the menu lists OpenCode and its segments are the eight,
     // including Model Providers.
     await waitFor(() => {
       const segmentTabs = within(
@@ -582,6 +585,7 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
       expect(
         segmentTabs.map((tab) => tab.querySelector("span")?.textContent.trim()),
       ).toEqual([
+        "Local sign-in",
         "CLI & Args",
         "Env",
         "Permissions",
@@ -613,6 +617,7 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
 
     async function walkRemainingSegments(variable: string) {
       for (const segment of [
+        "sign-in",
         "env",
         "permissions",
         "model-providers",
@@ -725,7 +730,7 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
     });
   });
 
-  it("renders 7 ordered segments with badges, menu search > 8 providers, Antigravity bar, combined skills, OpenCode model providers, and Cloud vs Local labels", async () => {
+  it("renders 8 ordered segments with badges, menu search > 8 providers, Antigravity bar, combined skills, OpenCode model providers, and Cloud vs Local labels", async () => {
     const nineEnabled: EnvironmentConfigurationItem[] = [
       "opencode",
       "codex",
@@ -1013,15 +1018,16 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
     const user = userEvent.setup();
     render(<LiveHostHarness />, { wrapper: harness.Wrapper });
 
-    // 7 segments in exact product order on OpenCode with override count badges.
+    // 8 segments in exact product order on OpenCode with override count badges.
     const segmentBar = await screen.findByTestId("host-provider-segments");
     await waitFor(() => {
-      expect(within(segmentBar).getAllByRole("tab")).toHaveLength(7);
+      expect(within(segmentBar).getAllByRole("tab")).toHaveLength(8);
     });
     const tabs = within(segmentBar).getAllByRole("tab");
     expect(
       tabs.map((tab) => tab.querySelector("span")?.textContent.trim()),
     ).toEqual([
+      "Local sign-in",
       "CLI & Args",
       "Env",
       "Permissions",
@@ -2433,7 +2439,6 @@ async function renderOverviewLinks(
       scope={minimalHostScope(hostId, "Studio")}
       hostId={hostId}
       hostName="Studio"
-      hostHealthState="online"
       usable={false}
       connecting={false}
       shownFromRow
@@ -2445,9 +2450,10 @@ async function renderOverviewLinks(
       isLocalSettingsHost={isLocalSettingsHost}
       retryInventory={null}
       sandbox={sandbox}
-      sessions={null}
-      inventoryBinding={null}
-      about={null}
+      overrides={null}
+      running={{ kind: "offline" }}
+      onOpenRunning={() => undefined}
+      createdAt={null}
       installInfoDegrade={null}
       record={null}
       recordLoading={false}
@@ -2459,13 +2465,13 @@ async function renderOverviewLinks(
 }
 
 describe("Hosts overview settings links", () => {
-  it("ends each settings row with Manage for the host and omits the Differs section", async () => {
+  it("opens a host's own settings from a row that claims nothing while its differences aren't known", async () => {
     await renderOverviewLinks(false, null);
     const providers = screen.getByTestId("host-settings-link-providers");
     const variables = screen.getByTestId("host-settings-link-variables");
-    expect(providers.textContent).toContain("Manage for Studio");
-    expect(variables.textContent).toContain("Manage for Studio");
-    expect(screen.queryByText(/Differs from/)).toBeNull();
+    expect(screen.getByText("Settings for Studio")).toBeTruthy();
+    expect(providers.textContent).toBe("Providers");
+    expect(variables.textContent).toBe("Variables & shells");
 
     await userEvent.click(providers);
     expect(useHostsPageStore.getState().tab).toBe("providers");

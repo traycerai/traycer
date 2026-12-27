@@ -1,3 +1,4 @@
+import { removeFromConnectors } from "@/components/task-bots/bot-channels/__tests__/remove-from-connectors";
 import {
   act,
   fireEvent,
@@ -6,7 +7,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ReturnView } from "@/components/settings/environment/connector-return-broker";
 import type {
   EnvironmentCloud,
@@ -43,14 +44,22 @@ import {
   useBotSettingsDialogStore,
 } from "@/components/task-bots/bot-settings-dialog-store";
 import { savedChatAppearance } from "@/lib/task-bots/mascot-mark";
+import { isDiscordServersRead } from "@/lib/query-keys";
+import { useBotRenameStore } from "@/stores/task-bots/bot-rename-store";
 import {
   placeRow,
   placesPage,
 } from "@/components/task-bots/bot-channels/__tests__/bot-places-fixtures";
 import { setupBotChannelsHooks } from "./bot-channels-support";
 import { discordPage } from "./discord-page-mock";
+import { followDiscordRename } from "@/hooks/bot-connectors/bot-connector-settings-read";
 
 setupBotChannelsHooks();
+
+afterEach(() => {
+  vi.useRealTimers();
+  useBotRenameStore.setState({ renames: new Map(), namedSince: new Map() });
+});
 
 /** How Traycer cloud is asked; null where a test needs none. */
 const cloudSource = vi.hoisted<{ value: (() => EnvironmentCloud) | null }>(
@@ -132,6 +141,8 @@ interface Discord {
   addGate: Promise<void> | null;
   /** Holds each `remove` until it settles. */
   removeGate: Promise<void> | null;
+  /** Holds a Discord list read until the stand-in releases its answer. */
+  readGate: Promise<void> | null;
   readFails: boolean;
 }
 
@@ -140,7 +151,7 @@ function answerDiscord(
   request: DiscordRequest,
 ): Promise<BotConnectorSettingsResult> {
   if (request.op === "discord.servers") {
-    return Promise.resolve(
+    return (discord.readGate ?? Promise.resolve()).then(() =>
       discord.readFails
         ? { kind: "unavailable" }
         : { kind: "ok", answer: { op: request.op, discord: discord.list } },
@@ -178,6 +189,7 @@ function discordWith(
     onAdd: null,
     addGate: null,
     removeGate: null,
+    readGate: null,
     readFails: false,
   };
   const server = createServer({
@@ -513,7 +525,7 @@ describe("the picture a bot takes into a server", () => {
 describe("a bot's row for a server", () => {
   it.each([
     {
-      name: "Discord Helper",
+      name: "Team-dIsCoRdOps",
       line: "Discord doesn’t allow “Discord” in a sender name. Answers come from Traycer.",
     },
     {
@@ -537,6 +549,212 @@ describe("a bot's row for a server", () => {
       ).not.toBeNull();
     },
   );
+
+  it("shows Discord's updated name after a bot rename without focus or remount", async () => {
+    vi.useFakeTimers();
+    const { discord, server } = discordWith(
+      [discordServer("1", "Alpha", [botThere({})])],
+      [],
+    );
+    const view = mount(server, EDITABLE);
+    const advance = (ms: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    await advance(20);
+    expect(screen.getByText("@Triage Bot · Alpha")).not.toBeNull();
+    followDiscordRename(view.queryClient, BOT.taskId, BOT.botChatId);
+
+    await advance(4_000);
+    discord.list = {
+      ...discord.list,
+      servers: [
+        discordServer("1", "Alpha", [botThere({ name: "Triage Ops" })]),
+      ],
+    };
+    await advance(2_000);
+
+    expect(opsOf(server, "discord.servers")).toHaveLength(3);
+    await advance(50);
+    expect(screen.getByText("@Triage Ops · Alpha")).not.toBeNull();
+    expect(screen.queryByText("@Triage Bot · Alpha")).toBeNull();
+  });
+
+  it("shows the rename as pending until Discord's reread returns the new name", async () => {
+    vi.useFakeTimers();
+    const { discord, server } = discordWith(
+      [discordServer("1", "Alpha", [botThere({})])],
+      [],
+    );
+    const view = mount(server, EDITABLE);
+    const advance = (ms: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    await advance(20);
+    expect(screen.getByText("@Triage Bot · Alpha")).not.toBeNull();
+
+    act(() => {
+      useBotRenameStore
+        .getState()
+        .note(BOT.taskId, BOT.botChatId, "Triage Ops");
+    });
+    expect(screen.getByText("Renaming in Discord…")).not.toBeNull();
+    const row = discordRows()[0];
+    expect(
+      within(row).getByRole("button", { name: "Open in Discord" }),
+    ).not.toBeNull();
+    expect(
+      within(row).getByRole("button", { name: "More for Discord" }),
+    ).not.toBeNull();
+
+    followDiscordRename(view.queryClient, BOT.taskId, BOT.botChatId);
+    await advance(4_000);
+    discord.list = {
+      ...discord.list,
+      servers: [
+        discordServer("1", "Alpha", [botThere({ name: "Triage Ops" })]),
+      ],
+    };
+    await advance(2_050);
+
+    expect(screen.queryByText("Renaming in Discord…")).toBeNull();
+    expect(screen.getByText("@Triage Ops · Alpha")).not.toBeNull();
+  });
+
+  it("clears the pending rename line when Discord keeps the old name", async () => {
+    vi.useFakeTimers();
+    const { server } = discordWith(
+      [discordServer("1", "Alpha", [botThere({})])],
+      [],
+    );
+    const view = mount(server, EDITABLE);
+    const advance = (ms: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    await advance(20);
+    act(() => {
+      useBotRenameStore
+        .getState()
+        .note(BOT.taskId, BOT.botChatId, "Triage Ops");
+    });
+    expect(screen.getByText("Renaming in Discord…")).not.toBeNull();
+    followDiscordRename(view.queryClient, BOT.taskId, BOT.botChatId);
+
+    await advance(15_000);
+
+    expect(screen.queryByText("Renaming in Discord…")).toBeNull();
+    expect(screen.getByText("@Triage Bot · Alpha")).not.toBeNull();
+  });
+
+  it("keeps a Discord read in flight at the first rename turn", async () => {
+    vi.useFakeTimers();
+    const { discord, server } = discordWith(
+      [discordServer("1", "Alpha", [botThere({})])],
+      [],
+    );
+    const view = mount(server, EDITABLE);
+    const advance = (ms: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    await advance(20);
+    expect(screen.getByText("@Triage Bot · Alpha")).not.toBeNull();
+    const readGate = Promise.withResolvers<void>();
+    discord.readGate = readGate.promise;
+    followDiscordRename(view.queryClient, BOT.taskId, BOT.botChatId);
+
+    const inFlight = view.queryClient.refetchQueries({
+      predicate: ({ queryKey }) => isDiscordServersRead(queryKey),
+    });
+    await advance(0);
+    expect(opsOf(server, "discord.servers")).toHaveLength(2);
+    await advance(3_000);
+    expect(opsOf(server, "discord.servers")).toHaveLength(2);
+
+    discord.list = {
+      ...discord.list,
+      servers: [
+        discordServer("1", "Alpha", [botThere({ name: "Triage Ops" })]),
+      ],
+    };
+    await act(async () => {
+      readGate.resolve();
+      await inFlight;
+    });
+    await advance(50);
+    expect(screen.getByText("@Triage Ops · Alpha")).not.toBeNull();
+    await advance(2_949);
+    expect(opsOf(server, "discord.servers")).toHaveLength(3);
+  });
+
+  it("re-reads after the first Discord read settles, including a waiting bot", async () => {
+    vi.useFakeTimers();
+    const { discord, server } = discordWith([], []);
+    const readGate = Promise.withResolvers<void>();
+    discord.readGate = readGate.promise;
+    discord.list = { ...discord.list, waiting: [adminWait()] };
+    const view = mount(server, EDITABLE);
+    const advance = (ms: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    followDiscordRename(view.queryClient, BOT.taskId, BOT.botChatId);
+
+    await advance(0);
+    expect(opsOf(server, "discord.servers")).toHaveLength(1);
+    await advance(3_000);
+    expect(opsOf(server, "discord.servers")).toHaveLength(1);
+
+    discord.readGate = null;
+    await act(async () => {
+      readGate.resolve();
+      await Promise.resolve();
+    });
+    await advance(50);
+
+    expect(opsOf(server, "discord.servers")).toHaveLength(2);
+    expect(screen.getByText(ADMIN_PENDING)).not.toBeNull();
+  });
+
+  it("shows the refreshed name when its row opens again within a minute", async () => {
+    vi.useFakeTimers();
+    const { discord, server } = discordWith(
+      [discordServer("1", "Alpha", [botThere({})])],
+      [],
+    );
+    const view = mount(server, EDITABLE);
+    const advance = (ms: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    await advance(20);
+    expect(screen.getByText("@Triage Bot · Alpha")).not.toBeNull();
+    view.queryClient.setDefaultOptions({
+      queries: {
+        ...view.queryClient.getDefaultOptions().queries,
+        staleTime: 60_000,
+      },
+    });
+    followDiscordRename(view.queryClient, BOT.taskId, BOT.botChatId);
+
+    await advance(2_000);
+    view.unmount();
+    await advance(2_000);
+    discord.list = {
+      ...discord.list,
+      servers: [
+        discordServer("1", "Alpha", [botThere({ name: "Triage Ops" })]),
+      ],
+    };
+    await advance(1_000);
+    view.reopen();
+    await advance(50);
+
+    expect(screen.getByText("@Triage Ops · Alpha")).not.toBeNull();
+    expect(screen.queryByText("@Triage Bot · Alpha")).toBeNull();
+  });
 
   it("shows the sender name note only in its server row for someone who may only look", async () => {
     const { server } = discordWith(
@@ -632,6 +850,138 @@ describe("a bot's row for a server", () => {
         addOf({ serverId: "1", name: "Sorter" }),
       ]),
     );
+  });
+
+  it("renames a live bot under the typed name and returns to its ordinary line", async () => {
+    const taken = discordServer("1", "Alpha", [
+      botThere({
+        name: "Release Notes",
+        refusal: {
+          kind: "name_taken",
+          name: "Release Notes",
+          suggestion: "Release Notes 2",
+          serverName: "Alpha",
+        },
+      }),
+    ]);
+    const renamed = discordServer("1", "Alpha", [
+      botThere({ name: "Release Notes 3" }),
+    ]);
+    const { discord, server } = discordWith([taken], [added(renamed)]);
+    discord.onAdd = () => {
+      discord.list = { ...discord.list, servers: [renamed] };
+    };
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+
+    await screen.findByText("Alpha already has @Release Notes");
+    expect(
+      screen.getByRole("button", { name: "Open in Discord" }),
+    ).not.toBeNull();
+    expect(inputNamed("Name in Discord").value).toBe("Release Notes 2");
+    await user.clear(inputNamed("Name in Discord"));
+    await user.type(inputNamed("Name in Discord"), "Release Notes 3");
+    await user.click(buttonNamed("Rename"));
+
+    await screen.findByText("@Release Notes 3 · Alpha");
+    expect(opsOf(server, "discord.add")).toEqual([
+      addOf({ serverId: "1", name: "Release Notes 3" }),
+    ]);
+  });
+
+  it("lets a bot rename again after Discord takes the first new name", async () => {
+    vi.useFakeTimers();
+    const original = discordServer("1", "Alpha", [botThere({ name: "Alpha" })]);
+    const gamma = discordServer("1", "Alpha", [botThere({ name: "Gamma" })]);
+    const { discord, server } = discordWith([original], [added(gamma)]);
+    const betaTaken = discordServer("1", "Alpha", [
+      botThere({
+        name: "Alpha",
+        refusal: {
+          kind: "name_taken",
+          name: "Beta",
+          suggestion: "Beta 2",
+          serverName: "Alpha",
+        },
+      }),
+    ]);
+    discord.onAdd = () => {
+      discord.list = { ...discord.list, servers: [gamma] };
+    };
+    const view = mount(server, EDITABLE);
+    const advance = (ms: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    await advance(20);
+    act(() => {
+      useBotRenameStore.getState().note(BOT.taskId, BOT.botChatId, "Beta");
+    });
+    followDiscordRename(view.queryClient, BOT.taskId, BOT.botChatId);
+    await advance(2_000);
+    discord.list = { ...discord.list, servers: [betaTaken] };
+    await advance(1_050);
+
+    expect(screen.getByText("Alpha already has @Beta")).not.toBeNull();
+    fireEvent.change(inputNamed("Name in Discord"), {
+      target: { value: "Gamma" },
+    });
+    fireEvent.click(buttonNamed("Rename"));
+    await advance(50);
+
+    expect(screen.getByText("@Gamma · Alpha")).not.toBeNull();
+    expect(screen.queryByText("Alpha already has @Beta")).toBeNull();
+    expect(opsOf(server, "discord.add")).toEqual([
+      addOf({ serverId: "1", name: "Gamma" }),
+    ]);
+  });
+
+  it("keeps the second rename's settled line after closing and reopening settings", async () => {
+    vi.useFakeTimers();
+    const original = discordServer("1", "Alpha", [botThere({ name: "Alpha" })]);
+    const gamma = discordServer("1", "Alpha", [botThere({ name: "Gamma" })]);
+    const { discord, server } = discordWith([original], [added(gamma)]);
+    const betaTaken = discordServer("1", "Alpha", [
+      botThere({
+        name: "Alpha",
+        refusal: {
+          kind: "name_taken",
+          name: "Beta",
+          suggestion: "Beta 2",
+          serverName: "Alpha",
+        },
+      }),
+    ]);
+    discord.onAdd = () => {
+      discord.list = { ...discord.list, servers: [gamma] };
+    };
+    const view = mount(server, EDITABLE);
+    const advance = (ms: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    await advance(20);
+    act(() => {
+      useBotRenameStore.getState().note(BOT.taskId, BOT.botChatId, "Beta");
+    });
+    followDiscordRename(view.queryClient, BOT.taskId, BOT.botChatId);
+    await advance(2_000);
+    discord.list = { ...discord.list, servers: [betaTaken] };
+    await advance(1_050);
+    expect(screen.getByText("Alpha already has @Beta")).not.toBeNull();
+
+    fireEvent.change(inputNamed("Name in Discord"), {
+      target: { value: "Gamma" },
+    });
+    fireEvent.click(buttonNamed("Rename"));
+    await advance(50);
+    expect(screen.getByText("@Gamma · Alpha")).not.toBeNull();
+    view.unmount();
+    await advance(1_000);
+    view.reopen();
+
+    expect(screen.getByText("@Gamma · Alpha")).not.toBeNull();
+    expect(screen.queryByText("Renaming in Discord…")).toBeNull();
   });
 
   it("keeps the keyboard in the second row after Add there", async () => {
@@ -770,7 +1120,7 @@ describe("a bot's row for a server", () => {
     await waitFor(() => expect(settings()).toEqual([false, false, false]));
   });
 
-  it("puts the keyboard back on Having trouble? from the return code form", async () => {
+  it("puts the keyboard back on the first wait action from the return code form", async () => {
     discordPage.attempt = waitingAtDiscord();
     const { server } = discordWith([], []);
     const user = userEvent.setup();
@@ -787,7 +1137,7 @@ describe("a bot's row for a server", () => {
     await user.click(back);
 
     await waitFor(() =>
-      expect(document.activeElement).toBe(buttonNamed("Having trouble?")),
+      expect(document.activeElement).toBe(buttonNamed("Open the page again")),
     );
   });
 
@@ -910,6 +1260,98 @@ describe("a bot's row for a server", () => {
         addOf({ waitingId: ROW_ID }),
       ]),
     );
+  });
+
+  it.each(["read-only", "absent"])(
+    "uses up the request from Connectors when Discord membership is %s",
+    async (kind) => {
+      await removeFromConnectors("discord", installOf("2").installKey);
+      const gate = Promise.withResolvers<void>();
+      const members =
+        kind === "read-only" ? [botThere({ canEdit: false })] : [];
+      const { discord, server } = discordWith(
+        [discordServer("2", "Beta", members)],
+        [],
+      );
+      discord.readGate = gate.promise;
+      const { queryClient } = mount(server, EDITABLE);
+      await waitFor(() =>
+        expect(opsOf(server, "discord.servers")).toHaveLength(1),
+      );
+      await waitFor(() => expect(queryClient.isFetching()).toBe(1));
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(
+        useBotSettingsDialogStore.getState().target?.removeFrom,
+      ).toBeDefined();
+      await act(() => {
+        gate.resolve();
+        return gate.promise;
+      });
+      if (kind === "read-only") await screen.findByText("@Triage Bot · Beta");
+      else await screen.findByRole("button", { name: "Add to Discord" });
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(
+        screen.queryByRole("button", { name: "More for Discord" }),
+      ).toBeNull();
+      discord.list = {
+        ...discord.list,
+        servers: [discordServer("2", "Beta", [botThere({ id: OTHER_ROW_ID })])],
+      };
+      await act(() => queryClient.invalidateQueries());
+      await screen.findByRole("button", { name: "More for Discord" });
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(opsOf(server, "discord.remove")).toEqual([]);
+      expect(
+        useBotSettingsDialogStore.getState().target?.removeFrom,
+      ).toBeUndefined();
+    },
+  );
+
+  it("withdraws the question from Connectors if Discord revokes this membership's right", async () => {
+    await removeFromConnectors("discord", installOf("2").installKey);
+    const { discord, server } = discordWith(
+      [discordServer("2", "Beta", [botThere({})])],
+      [],
+    );
+    const { queryClient } = mount(server, EDITABLE);
+    const question = await screen.findByRole("dialog", {
+      name: "Remove Triage Bot from Discord?",
+    });
+    const gate = Promise.withResolvers<void>();
+    discord.readGate = gate.promise;
+    const pending = queryClient.refetchQueries({
+      predicate: ({ queryKey }) => isDiscordServersRead(queryKey),
+    });
+    await waitFor(() =>
+      expect(opsOf(server, "discord.servers")).toHaveLength(2),
+    );
+    discord.list = {
+      ...discord.list,
+      servers: [discordServer("2", "Beta", [botThere({ canEdit: false })])],
+    };
+    await act(async () => {
+      gate.resolve();
+      await pending;
+    });
+    await waitFor(() => expect(question.isConnected).toBe(false));
+    expect(opsOf(server, "discord.remove")).toEqual([]);
+  });
+
+  it("opens the question from Connectors for just the chosen Discord server", async () => {
+    await removeFromConnectors("discord", installOf("2").installKey);
+    const { server } = discordWith(
+      [
+        discordServer("1", "Alpha", [botThere({})]),
+        discordServer("2", "Beta", [botThere({ id: OTHER_ROW_ID })]),
+      ],
+      [],
+    );
+    mount(server, EDITABLE);
+    const question = await screen.findByRole("dialog", {
+      name: "Remove Triage Bot from Discord?",
+    });
+    expect(question.textContent).toContain("in Beta");
+    expect(opsOf(server, "discord.remove")).toEqual([]);
   });
 
   it("asks before removing, and has no controls while the removal runs", async () => {
@@ -1258,5 +1700,144 @@ describe("reading Discord", () => {
 
     await waitFor(() => expect(buttonNamed("Retry").disabled).toBe(true));
     expect(buttonNamed("Retry").childElementCount).toBeGreaterThan(0);
+  });
+});
+
+describe("Discord's service name", () => {
+  const discordName = {
+    name: "Triage Bot",
+    followsDisplayName: false,
+    version: "service-name-v1",
+    workspaceLabel: "Alpha",
+    maxLength: 100,
+    username: "triage_bot",
+  } as const;
+
+  function namedDiscord(): {
+    readonly server: Server;
+    readonly installKey: string;
+  } {
+    const discordServerState = discordServer("1", "Alpha", [botThere({})]);
+    const { server } = discordWith([discordServerState], []);
+    const installKey = discordServerState.install.installKey;
+    server.state.serviceNameByInstall[`discord:${installKey}`] = discordName;
+    return { server, installKey };
+  }
+
+  async function openNameEditor(user: UserEvent) {
+    await screen.findByText("@Triage Bot · Alpha");
+    await user.click(buttonNamed("More for Discord"));
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Change name" }),
+    );
+    return screen.findByRole("dialog", { name: "Name in Discord" });
+  }
+
+  it("sends a typed title as an explicit reset even when it matches the saved name", async () => {
+    const { server } = namedDiscord();
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+
+    const dialog = await openNameEditor(user);
+    const field = within(dialog).getByRole("textbox", {
+      name: "Name in Discord",
+    });
+    expect(field).toHaveProperty("value", "Triage Bot");
+    await user.clear(field);
+    await user.type(field, "Triage Bot");
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+
+    await waitFor(() =>
+      expect(opsOf(server, "service-name.update")).toEqual([
+        {
+          op: "service-name.update",
+          write: {
+            ...BOT,
+            provider: "discord",
+            installKey: installOf("1").installKey,
+            version: "service-name-v1",
+            name: "Triage Bot",
+          },
+        },
+      ]),
+    );
+  });
+
+  it("keeps a refused draft and refreshes the Discord lease before retry", async () => {
+    const { server, installKey } = namedDiscord();
+    server.state.serviceNameUpdateFailure = {
+      kind: "service_name_refused",
+      code: "SERVICE_NAME_CONFLICT",
+    };
+    server.state.onServiceNameUpdateFailure = () => {
+      server.state.serviceNameByInstall[`discord:${installKey}`] = {
+        ...discordName,
+        version: "service-name-v2",
+      };
+    };
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+
+    const dialog = await openNameEditor(user);
+    const field = within(dialog).getByRole("textbox", {
+      name: "Name in Discord",
+    });
+    await user.clear(field);
+    await user.type(field, "Sorter");
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+
+    const error = await screen.findByRole("alert");
+    expect(error.textContent).toBe("Alpha already has @Sorter.");
+    expect(field).toHaveProperty("value", "Sorter");
+    await waitFor(() =>
+      expect(opsOf(server, "service-name.get")).toHaveLength(2),
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+
+    await waitFor(() =>
+      expect(
+        opsOf(server, "service-name.update").map(({ write }) => write),
+      ).toEqual([
+        {
+          ...BOT,
+          provider: "discord",
+          installKey,
+          version: "service-name-v1",
+          name: "Sorter",
+        },
+        {
+          ...BOT,
+          provider: "discord",
+          installKey,
+          version: "service-name-v2",
+          name: "Sorter",
+        },
+      ]),
+    );
+  });
+
+  it("keeps the refusal visible until the person edits the draft", async () => {
+    const { server } = namedDiscord();
+    server.state.serviceNameUpdateFailure = {
+      kind: "service_name_refused",
+      code: "SERVICE_NAME_INVALID",
+    };
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+
+    const dialog = await openNameEditor(user);
+    const field = within(dialog).getByRole("textbox", {
+      name: "Name in Discord",
+    });
+    await user.clear(field);
+    await user.type(field, "Sorter");
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+
+    const error = await screen.findByRole("alert");
+    expect(error.textContent).toBe("Discord doesn't allow this name.");
+    expect(field).toHaveProperty("value", "Sorter");
+    await user.type(field, "2");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(field).toHaveProperty("value", "Sorter2");
   });
 });

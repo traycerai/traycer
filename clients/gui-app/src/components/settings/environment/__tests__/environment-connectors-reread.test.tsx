@@ -34,7 +34,7 @@ import {
   wireRefusal,
 } from "./connector-return-runtime-test-support";
 import type { TeamPageHarness } from "./team-configuration-test-support";
-import { connectorNamed } from "./connector-list-test-support";
+import { connectorNamed, standingOf } from "./connector-list-test-support";
 
 const SERVERS_READ = `GET ${MCP_SERVERS_PATH}`;
 const SAVED_ATTEMPT_ID = "66666666-6666-4666-8666-666666666666";
@@ -110,9 +110,9 @@ describe("the reread before a changed connector's line", () => {
       expectRereading(row);
 
       late.release(null);
-      expect(
-        await within(connectorNamed(row)).findByText(LIST_CHANGED_LINE),
-      ).toBeTruthy();
+      await waitFor(() =>
+        expect(standingOf(connectorNamed(row))).toMatch(LIST_CHANGED_LINE),
+      );
       expect(spinners(connectorNamed(row))).toEqual([]);
       expect(wire.attemptCalls()).toEqual([]);
 
@@ -122,7 +122,7 @@ describe("the reread before a changed connector's line", () => {
         { actionSnapshot: { tools: { updatedAt: FIRST_AT } } },
         { actionSnapshot: { tools: { updatedAt: MOVED_AT } } },
       ]);
-      expect(screen.queryByText(LIST_CHANGED_LINE)).toBeNull();
+      expect(standingOf(connectorNamed(row))).not.toMatch(LIST_CHANGED_LINE);
     },
   );
 
@@ -138,14 +138,14 @@ describe("the reread before a changed connector's line", () => {
       await press("Discord", "Connect");
       await newer.asked();
       servers.release(null);
-      await screen.findByText("Waiting for Discord");
+      await screen.findByText("Finish connecting in your browser");
       await waitFor(() => expect(harness.queryClient.isFetching()).toBe(1));
       expectRereading(row);
 
       newer.release(null);
-      expect(
-        await within(connectorNamed(row)).findByText(LIST_CHANGED_LINE),
-      ).toBeTruthy();
+      await waitFor(() =>
+        expect(standingOf(connectorNamed(row))).toMatch(LIST_CHANGED_LINE),
+      );
       await press(row, "Try again");
       await waitFor(() => expect(runtime.opened).toHaveLength(2));
       expect(
@@ -205,7 +205,9 @@ describe("the reread before a changed connector's line", () => {
 
       page.reopen();
 
-      expect(await screen.findByText(LIST_CHANGED_LINE)).toBeTruthy();
+      await waitFor(() =>
+        expect(standingOf(connectorNamed(row))).toMatch(LIST_CHANGED_LINE),
+      );
       await press(row, "Try again");
       await waitFor(() => expect(runtime.opened).toHaveLength(1));
     },
@@ -267,7 +269,7 @@ describe("the reread before a changed connector's line", () => {
     await press("Discord", "Connect");
     await waitFor(() => expect(runtime.opened).toHaveLength(1));
     const { attemptId } = wire.starts()[0];
-    await screen.findByText("Waiting for Discord");
+    await screen.findByText("Finish connecting in your browser");
     act(() =>
       runtime.receive({ attemptId: attemptId ?? "", receipt: RECEIPT }),
     );

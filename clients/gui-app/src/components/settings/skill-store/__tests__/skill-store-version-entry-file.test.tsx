@@ -4,20 +4,21 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { NO_PREVIEW } from "@/components/settings/skill-store/skill-dialog-words";
 import {
-  answerPeriod,
   clock,
-  openActivity,
+  openHistory,
   openRow,
   rowSaying,
-} from "./skill-activity-test-support";
+  skillLine,
+  textEdit,
+} from "./history-test-support";
 import { TEAM_PICK } from "./skill-list-world";
 import {
   SkillStoreShell,
-  activityChange,
-  activitySkill,
+  byPerson,
   diffLines,
   keepSkillReads,
   listedSkill,
+  logEntry,
   mountSkillsPage,
   mountSkillsPageForPick,
   needsApprovalRowButtons,
@@ -72,31 +73,23 @@ async function openReview(
 }
 
 describe("a version that brings its SKILL.md", () => {
-  it("is drawn in an Activity row's change, on both sides, with no file asked for", async () => {
+  it("is drawn in a History row's change, on both sides, with no file asked for", async () => {
     const shell = new SkillStoreShell();
     shell.entryFile = "sent";
     shell.addVersion("made", { "SKILL.md": "first steps" }, {});
     shell.addVersion("edited", { "SKILL.md": "better steps" }, {});
-    const { readAt, at } = clock();
-    answerPeriod(shell, {
-      readAt,
-      seenUpTo: readAt,
-      skills: [
-        activitySkill({
-          skillId: "release",
-          now: "edited",
-          changes: [
-            activityChange({ at: at(5), version: "edited", before: "made" }),
-          ],
-        }),
-      ],
-      pullRequests: [],
-    });
+    shell.log = [
+      logEntry({
+        at: clock().at(5),
+        by: byPerson("Dana"),
+        lines: [skillLine("release", textEdit("made", "edited"))],
+      }),
+    ];
     keepSkillReads(
       mountSkillsPageForPick(shell, TEAM_PICK, "admin", {}).harness,
     );
     const user = userEvent.setup();
-    const table = await openActivity(user);
+    const table = await openHistory(user);
 
     const dialog = await openRow(user, rowSaying(table, "Edited"));
     await within(dialog).findByTestId("diff-patch");

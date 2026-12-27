@@ -322,12 +322,16 @@ export interface ServerState extends PlacesState {
   closedOnCursor: readonly string[];
   bindingsFailure: BotConnectorSettingsFailure | null;
   writeFailure: BotConnectorSettingsFailure | null;
+  /** The trigger is stored, but the write answer does not reach the app. */
+  bindingCreateAnswerLost: boolean;
   bindingUpdateFailure: BotConnectorSettingsFailure | null;
   bindingStateFailure: BotConnectorSettingsFailure | null;
   listHold: Promise<void> | null;
   removeHold: Promise<void> | null;
   /** Holds bindings.update until it settles, so a late failure can be aimed. */
   writeHold: Promise<void> | null;
+  /** Holds bindings.create until the test releases it. */
+  bindingCreateGate: Promise<void> | null;
   /** Holds a bindings.update acknowledgement after the server has stored it. */
   writeAnswerHold: Promise<void> | null;
   /** Holds a bindings.list answer, read when the request arrives. */
@@ -468,11 +472,13 @@ export function createServer(init: Partial<ServerState>): Server {
     closedOnCursor: [],
     bindingsFailure: null,
     writeFailure: null,
+    bindingCreateAnswerLost: false,
     bindingUpdateFailure: null,
     bindingStateFailure: null,
     listHold: null,
     removeHold: null,
     writeHold: null,
+    bindingCreateGate: null,
     writeAnswerHold: null,
     listAnswerHold: null,
     optionsHolds: [],
@@ -545,6 +551,7 @@ export function createServer(init: Partial<ServerState>): Server {
     if (request.op === "bindings.update" && state.writeHold !== null) {
       await state.writeHold;
     }
+    await waitForBindingCreate(request, state);
     if (request.op === "bindings.update" && state.writeAnswerHold !== null) {
       const committed = answer(request);
       await state.writeAnswerHold;
@@ -589,6 +596,10 @@ function answerBindingCreate(
     origin: "manual",
   };
   state.bindings = [...state.bindings, created];
+  if (state.bindingCreateAnswerLost) {
+    state.bindingCreateAnswerLost = false;
+    return { kind: "unavailable" };
+  }
   return {
     kind: "ok",
     answer: { op: "bindings.create", binding: created },
@@ -639,6 +650,13 @@ function optionsForPage(
     return state.options;
   }
   return state.laterOptions;
+}
+
+async function waitForBindingCreate(
+  request: BotConnectorSettingsRequest,
+  state: ServerState,
+): Promise<void> {
+  if (request.op === "bindings.create") await state.bindingCreateGate;
 }
 
 export function readScope(client: FakeClient) {

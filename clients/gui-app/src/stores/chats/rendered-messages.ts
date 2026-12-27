@@ -126,7 +126,10 @@ import type {
   ToolSegment,
 } from "@/stores/composer/chat-store";
 import { WAITING_STATUS_LABEL } from "@/stores/composer/chat-store";
-import { optimisticQueuedItemClientActionId } from "@/stores/chats/optimistic-queue";
+import {
+  isOptimisticQueuedItem,
+  optimisticQueuedItemClientActionId,
+} from "@/stores/chats/optimistic-queue";
 import type { AgentSenderDisplay } from "@/lib/chat/sender-display";
 import { manualRungAnchorSegmentId } from "@/stores/chats/manual-rung-anchor";
 import { routingSettledNoticeSegmentId } from "@/stores/chats/routing-settled-notice";
@@ -235,6 +238,7 @@ export interface RenderedMessagesInput {
    */
   readonly setupCardWindows: SetupCardWindows;
   readonly pendingUserMessages: ReadonlyArray<PendingUserMessage>;
+  readonly reconnectOrder?: readonly string[];
   readonly pendingTurn?: PendingTurn | null;
   readonly turnObservedAt?: number;
   /**
@@ -2096,13 +2100,24 @@ export function useRenderedMessages(
         : row,
     );
 
+    const ordered = (rows: ChatMessageModel[]) =>
+      placeReconnectRows(
+        rows.sort(compareCanonicalRowOrder),
+        input.reconnectOrder,
+        {
+          pending: dedupedPending,
+          waiting: waitingPersonSends,
+          persisted: persistedIds,
+        },
+      );
+
     // Overwhelmingly common case - this chat has no worktree setup card: a plain
     // `createdAt` sort. Skips the per-render anchor Set/Map/weave entirely. This
     // memo re-runs on every streamed delta, so the no-card path must stay cheap.
     if (setupCardEntries.length === 0) {
       return pinImportedChatMarkers(
         importedChatMarkerMessages,
-        baseRows.sort(compareCanonicalRowOrder),
+        ordered(baseRows),
       );
     }
 
@@ -2142,9 +2157,7 @@ export function useRenderedMessages(
       }
     });
 
-    const sorted = [...baseRows, ...floatingCards].sort(
-      compareCanonicalRowOrder,
-    );
+    const sorted = ordered([...baseRows, ...floatingCards]);
 
     // Weave each anchored card in immediately above its message. A push loop
     // (not flatMap) avoids allocating a wrapper array per transcript row.
@@ -2177,6 +2190,8 @@ export function useRenderedMessages(
     setupCardRows,
     setupCardEntries,
     queuedPromptMessageIds,
+    input.reconnectOrder,
+    waitingPersonSends,
     opening,
     openingId,
     hiddenWithdrawnMessageId,
@@ -4919,6 +4934,64 @@ export function renderOpeningRows(
 }
 
 /**
+ * A host copy can be stamped later than the next local press. A local row
+ * (including this device's queue echo) may follow its predecessor, never
+ * overtake it. Move only those rows, before weaving in their setup cards.
+ * Host order, timestamps and transcript ordinals stay as supplied.
+ */
+function placeReconnectRows(
+  rows: readonly ChatMessageModel[],
+  order: readonly string[] | undefined,
+  sources: {
+    readonly pending: readonly ChatMessageModel[];
+    readonly waiting: readonly OpenChatQueuedPromptItem[];
+    readonly persisted: ReadonlySet<string>;
+  },
+): readonly ChatMessageModel[] {
+  const { pending, waiting, persisted } = sources;
+  if (
+    !order ||
+    order.length < 2 ||
+    (pending.length === 0 && waiting.length === 0)
+  )
+    return rows;
+  const local = new Set(pending.map((row) => row.id));
+  for (const item of waiting) {
+    if (isOptimisticQueuedItem(item) && !persisted.has(item.messageId))
+      local.add(item.messageId);
+  }
+  if (!order.some((id) => local.has(id))) return rows;
+
+  const batch = new Set(order);
+  const positions = new Map<string, number>();
+  rows.forEach((row, index) => {
+    if (batch.has(row.id)) positions.set(row.id, index);
+  });
+  let last = -1;
+  const moved = new Set<number>();
+  const after = new Map<number, ChatMessageModel[]>();
+  for (const id of order) {
+    const index = positions.get(id);
+    if (index === undefined) continue;
+    if (index > last) last = index;
+    else if (local.has(id)) {
+      const group = after.get(last) ?? [];
+      group.push(rows[index]);
+      after.set(last, group);
+      moved.add(index);
+    }
+  }
+  if (moved.size === 0) return rows;
+  const placed: ChatMessageModel[] = [];
+  rows.forEach((row, index) => {
+    if (!moved.has(index)) placed.push(row);
+    const group = after.get(index);
+    if (group) placed.push(...group);
+  });
+  return placed;
+}
+
+/**
  * The host can timestamp the first prompt after the person queued its replies.
  * Only the temporary rows move. Keep the host's own timestamps untouched.
  */
@@ -4988,9 +5061,7 @@ function renderPendingRows(
       : [renderUnstoredUserRow(opening.message, null, ctx)]),
     ...opening.followUps
       .filter((message) => !drawn.has(message.messageId))
-      .map((message) =>
-        renderUnstoredUserRow(message, WAITING_STATUS_LABEL, ctx),
-      ),
+      .map((message) => renderUnstoredUserRow(message, "Sending", ctx)),
   ];
   return undrawn.length === 0 ? rows : [...rows, ...undrawn];
 }

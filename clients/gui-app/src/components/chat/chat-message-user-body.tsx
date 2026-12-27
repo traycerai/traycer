@@ -56,6 +56,7 @@ import {
   type ReactNode,
 } from "react";
 import type { WebhookRequestDrawing } from "@traycer/protocol/environment/connector-webhooks";
+import { connectorHeaderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import type { KeyboardEvent } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ExternalMessageNote } from "@traycer/protocol/persistence/epic/outside-conversation";
@@ -70,6 +71,11 @@ import { createComposerPickerStore } from "@/components/chat/composer/picker/com
 import { useComposerPickerItems } from "@/components/chat/composer/picker/use-composer-picker-items";
 import { NO_LOCAL_SLASH_COMMANDS } from "@/hooks/composer/use-slash-commands";
 import { Button } from "@/components/ui/button";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -210,6 +216,8 @@ import {
 import { useSentMessageSelection } from "./sent-message-selection";
 import {
   type HeldSend,
+  type LocalSend,
+  type ReconnectingSend,
   type UnsentSend,
   useHeldSend,
   useUnsentSend,
@@ -244,6 +252,7 @@ import { SegmentCard } from "./segments/segment-card";
 import { TraycerNotices } from "./segments/traycer-notices";
 import { TriggerProposalContext } from "./segments/trigger-proposal-context";
 import { WebhookRequest } from "./segments/webhook/webhook-request";
+import { webhookBotOf } from "./segments/webhook/use-thread-bot";
 import { WebhookRequestArrival } from "./segments/webhook/webhook-request-arrival";
 import {
   webhookRequestCopyText,
@@ -660,43 +669,61 @@ function DetailedOutsideWriter(props: {
 function ExternalMessageHead(props: {
   readonly external: NonNullable<ChatMessageModel["externalMessage"]>;
 }): ReactNode {
-  const { place, isReference, number, detail } = externalHead(props.external);
+  const { sender } = props.external;
+  const { place, isReference, number } = externalHead(props.external);
   const writer = (
-    <ExternalWriter name={externalSenderName(props.external.sender)} />
+    <ExternalWriter name={externalSenderName(sender)} detail={sender.detail} />
   );
   if (isReference)
     return (
-      <>
-        <span className="min-w-0 truncate">{writer}</span>
-        <span className="shrink-0 whitespace-pre">{place}</span>
-        <span className="min-w-0 shrink-9999 truncate whitespace-pre">
-          {detail}
+      <span className="min-w-0 truncate">
+        <span className="inline-flex max-w-full align-bottom">
+          <span className="min-w-0 truncate">{writer}</span>
+          <span className="shrink-0 whitespace-pre">{place}</span>
         </span>
-      </>
+      </span>
     );
   if (number === null)
     return (
       <span className="min-w-0 truncate">
-        <ConversationWords lead={writer} text={place + detail} tail={null} />
+        <ConversationWords lead={writer} text={place} tail={null} />
       </span>
     );
   return (
-    <>
-      <NumberedPlace number={number}>
-        {writer}
-        {place}
-      </NumberedPlace>
-      {detail === "" ? null : (
-        <span className="min-w-0 overflow-hidden text-ellipsis whitespace-pre">
-          {detail}
-        </span>
-      )}
-    </>
+    <NumberedPlace number={number}>
+      {writer}
+      {place}
+    </NumberedPlace>
   );
 }
 
-function ExternalWriter(props: { readonly name: string }): ReactNode {
-  return <span className="font-medium text-foreground">{props.name}</span>;
+function ExternalWriter(props: {
+  readonly name: string;
+  readonly detail: string | undefined;
+}): ReactNode {
+  const detail = connectorHeaderLabel(props.detail ?? "");
+  if (detail === "")
+    return <span className="font-medium text-foreground">{props.name}</span>;
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <Button
+          type="button"
+          variant="name-link"
+          size="inline"
+          className="max-w-full"
+          data-find-include="true"
+        >
+          <span className="truncate font-medium text-foreground">
+            {props.name}
+          </span>
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent side="top" align="start" aria-label={props.name}>
+        <p className="wrap-anywhere">{detail}</p>
+      </PopoverContent>
+    </Popover>
+  );
 }
 
 /** A note's sentence. Find reads who did it, not the words around them. */
@@ -718,7 +745,7 @@ function ExternalNoteWords(props: {
       {who === null ? null : (
         <>
           <span data-chat-find-unit={props.findUnitId}>
-            <ExternalWriter name={who} />
+            <ExternalWriter name={who} detail={props.external.sender.detail} />
           </span>{" "}
         </>
       )}
@@ -844,7 +871,10 @@ function WebhookMessageDisplayView(props: {
         data-courier-bubble-group=""
       >
         {session === null ? null : (
-          <WebhookRequestArrival bot={session.bot} receivedAt={shownSentAt} />
+          <WebhookRequestArrival
+            bot={webhookBotOf(session).key}
+            receivedAt={shownSentAt}
+          />
         )}
         <UserMessageSteerBadgeRow badge={visibleUserSteerBadge(message)} />
         <div
@@ -937,7 +967,9 @@ function RequestAnswerBubble(props: {
       data-user-message-display=""
       data-request-answer=""
     >
-      <div className={userBubbleFrameClass(courierSkin, false)}>{words}</div>
+      <div className={userBubbleFrameClass(courierSkin, false, undefined)}>
+        {words}
+      </div>
     </div>
   );
 }
@@ -1035,7 +1067,7 @@ function ActionableRequestAnswer(props: {
         ref={setBubble}
         data-courier-bubble-box=""
         tabIndex={courierBubbleTabIndex(touch)}
-        className={userBubbleFrameClass(true, !touch)}
+        className={userBubbleFrameClass(true, !touch, undefined)}
       >
         {props.children}
         {otherPerson ? (
@@ -1604,6 +1636,8 @@ function UserMessageDisplayView({
   const held = useHeldSend(message.id);
   const unsent = useUnsentSend(message.id);
   const status = bubbleStatus(message, actions, held, unsent);
+  // A replacement can cross the clamp in the same row. Waiting for
+  // ResizeObserver would paint the new text with the old disclosure.
   useLayoutEffect(() => {
     const el = contentRef.current;
     if (el === null) return;
@@ -1614,8 +1648,18 @@ function UserMessageDisplayView({
     const observer = new ResizeObserver(check);
     observer.observe(el);
     check();
-    return () => observer.disconnect();
-  }, [timesShown, batch]);
+    // A font swap can make the text fit exactly at the cap. The box
+    // then stays the same height, so ResizeObserver sees no change.
+    const doc = el.ownerDocument;
+    const fonts = "fonts" in doc ? doc.fonts : null;
+    if (fonts?.status === "loading") {
+      fonts.addEventListener("loadingdone", check, { once: true });
+    }
+    return () => {
+      observer.disconnect();
+      fonts?.removeEventListener("loadingdone", check);
+    };
+  }, [timesShown, batch, message.content, message.structuredContent]);
 
   const displayContent = useMemo(() => {
     const content = userMessageDisplayContent(message);
@@ -1683,7 +1727,7 @@ function UserMessageDisplayView({
           copyText,
           touch,
         })}
-        className={userBubbleFrameClass(courierSkin, pointerBubbles)}
+        className={userBubbleFrameClass(courierSkin, pointerBubbles, unsent)}
       >
         <UserMessageBubble onItsWay={status !== null}>
           <UserMessageStamp
@@ -1756,7 +1800,6 @@ function UserMessageDisplayView({
         <UserMessageCourierLine place="edge" {...courierLine} />
       </div>
       <HeldSendActions held={held} />
-      <UnsentSendActions unsent={unsent} />
       <CourierPersonMessageReaction messageId={message.id} />
       <UserMessageCourierLine place="below" {...courierLine} />
       <UserMessageTombstonedProfileSlot sessionAnchor={message.sessionAnchor} />
@@ -1768,7 +1811,7 @@ function bubbleStatus(
   message: ChatMessageModel,
   actions: ChatMessageUserActions | null,
   held: HeldSend | undefined,
-  unsent: UnsentSend | undefined,
+  unsent: LocalSend | undefined,
 ): UserRowStatus | null {
   return held || unsent ? null : userRowStatus(message, actions);
 }
@@ -1797,54 +1840,104 @@ function HeldSendActions({
   );
 }
 
-function UnsentSendActions({
+function RetryUnsentMessage({
   unsent,
 }: {
-  readonly unsent: UnsentSend | undefined;
+  readonly unsent: UnsentSend;
 }): ReactNode {
-  if (!unsent) return null;
   return (
-    <div className="flex max-w-full flex-wrap items-center justify-end gap-1 text-xs">
-      <span
-        aria-hidden={unsent.reason === null}
-        className="min-w-0 text-destructive [overflow-wrap:anywhere]"
-      >
-        {unsent.reason === null ? "Not sent" : `Not sent: ${unsent.reason}`}
-      </span>
+    <Button
+      type="button"
+      variant="muted"
+      size="xs"
+      aria-label={unsent.deliveryUnknown ? undefined : "Retry unsent message"}
+      disabled={unsent.retry === null || unsent.retrying}
+      onClick={unsent.retry ?? undefined}
+    >
+      {unsent.retrying ? (
+        <AgentSpinningDots
+          className={undefined}
+          testId="unsent-retry-spinner"
+          variant={undefined}
+        />
+      ) : null}
+      {unsent.deliveryUnknown ? "Send again" : "Retry"}
+    </Button>
+  );
+}
+
+function EditReconnectingMessage({
+  send,
+}: {
+  readonly send: ReconnectingSend;
+}): ReactNode {
+  const [editFailed, setEditFailed] = useState(false);
+  return (
+    <>
+      {editFailed ? (
+        <span
+          role="alert"
+          className="min-w-0 text-destructive [overflow-wrap:anywhere]"
+        >
+          Couldn’t open it to edit. Try again.
+        </span>
+      ) : null}
       <Button
         type="button"
         variant="muted"
         size="xs"
-        aria-label="Retry unsent message"
-        disabled={unsent.retry === null || unsent.retrying}
-        onClick={unsent.retry ?? undefined}
-      >
-        {unsent.retrying ? (
-          <AgentSpinningDots
-            className={undefined}
-            testId="unsent-retry-spinner"
-            variant={undefined}
-          />
-        ) : null}
-        Retry
-      </Button>
-      <Button
-        type="button"
-        variant="muted"
-        size="xs"
-        aria-label="Edit unsent message"
-        onClick={unsent.edit}
+        onClick={() => {
+          void Promise.resolve(send.edit()).then((ok) => setEditFailed(!ok));
+        }}
       >
         Edit
       </Button>
+    </>
+  );
+}
+
+export function UnsentSendActions({
+  unsent,
+}: {
+  readonly unsent: LocalSend | undefined;
+}): ReactNode {
+  if (!unsent) return null;
+  const waiting = "waiting" in unsent;
+  const failed = !waiting && !unsent.deliveryUnknown;
+  return (
+    <div className="flex max-w-full flex-wrap items-center justify-end gap-1 text-xs">
+      {failed ? (
+        <span
+          aria-hidden={unsent.reason === null}
+          className="min-w-0 text-destructive [overflow-wrap:anywhere]"
+        >
+          {unsent.reason === null ? "Not sent" : `Not sent: ${unsent.reason}`}
+        </span>
+      ) : null}
+      {waiting ? (
+        <EditReconnectingMessage send={unsent} />
+      ) : (
+        <RetryUnsentMessage unsent={unsent} />
+      )}
+      {!waiting ? (
+        <Button
+          type="button"
+          variant="muted"
+          size="xs"
+          aria-label={failed ? "Edit unsent message" : undefined}
+          onClick={unsent.edit}
+        >
+          Edit
+        </Button>
+      ) : null}
       <Button
         type="button"
         variant="muted"
         size="xs"
-        aria-label="Delete unsent message"
+        aria-label={failed ? "Delete unsent message" : undefined}
         onClick={unsent.remove}
       >
-        Delete
+        {failed ? "Delete" : "Remove"}
       </Button>
     </div>
   );
@@ -1914,12 +2007,18 @@ const USER_BUBBLE_QUOTE =
 function userBubbleFrameClass(
   courierSkin: boolean,
   pointerBubbles: boolean,
+  unsent: LocalSend | undefined,
 ): string {
-  if (!courierSkin) return "relative min-w-0 max-w-full";
   return cn(
-    "relative min-w-0 outline-none",
-    pointerBubbles ? COURIER_PERSON_BUBBLE_WIDTH : "max-w-[86%]",
-    USER_BUBBLE_QUOTE,
+    "relative min-w-0",
+    unsent && "waiting" in unsent && "opacity-70",
+    courierSkin
+      ? [
+          "outline-none",
+          pointerBubbles ? COURIER_PERSON_BUBBLE_WIDTH : "max-w-[86%]",
+          USER_BUBBLE_QUOTE,
+        ]
+      : "max-w-full",
   );
 }
 
@@ -2893,12 +2992,15 @@ function MessageActionButton(props: {
   readonly tooltip: boolean;
   readonly disabled: boolean;
   readonly className: string | undefined;
+  /** It works while the chat's host still asks for access (`HeldPresses`). */
+  readonly beforeAccess?: boolean;
   readonly onClick: () => void;
   readonly children: ReactNode;
 }) {
   const button = (
     <Button
       type="button"
+      data-before-access={props.beforeAccess === true ? "" : undefined}
       variant={props.variant}
       size={props.size}
       disabled={props.disabled}
@@ -3066,6 +3168,7 @@ function MessageCopyButton({
       size={size}
       tooltip={false}
       disabled={false}
+      beforeAccess
       className={undefined}
       onClick={onCopy}
     >

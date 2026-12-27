@@ -1,5 +1,10 @@
+import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import type { UseMutationResult } from "@tanstack/react-query";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  useMutation,
+  useQueryClient,
+  type Mutation,
+} from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION } from "@traycer/protocol/host";
 import type {
@@ -21,6 +26,7 @@ import {
   providersNativeQueryKeys,
 } from "@/lib/query-keys/providers-native-query-keys";
 import { toastFromHostError } from "@/lib/host-error-toast";
+import { useMutationStateOf } from "@/hooks/use-mutation-state-of";
 
 export type McpDiscoverVariables = {
   readonly providerId: ProviderId;
@@ -130,6 +136,12 @@ export function useProvidersMcpDiscover(): UseMutationResult<
             )
           : [...previous.servers, data.server],
         refreshError,
+        ...(refreshError !== null && {
+          answeredSince: [
+            ...(error === null ? (previous.answeredSince ?? []) : []),
+            data.server.name,
+          ],
+        }),
       });
       if (refreshError !== null) {
         // Manual writes clear Query's error and invalidation. Preserve both
@@ -159,4 +171,34 @@ export function useProvidersMcpDiscover(): UseMutationResult<
       toastFromHostError(error, "Couldn't refresh MCP server tools.");
     },
   });
+}
+
+function askedAgain({ state }: Mutation) {
+  const variables = state.variables as McpDiscoverVariables | undefined;
+  const context = state.context as McpDiscoverContext | undefined;
+  return {
+    hostId: context?.hostId ?? null,
+    providerId: variables?.providerId,
+    scope: variables?.scope,
+    serverName: variables?.serverName,
+  };
+}
+
+/** The providers of this computer asked again about a server, until they answer. */
+export function useProvidersAskedAgain(
+  serverName: string | undefined,
+): readonly ProviderId[] {
+  const hostId = useRequesterHostId(useHostClient());
+  const asked = useMutationStateOf(
+    { mutationKey: providersMutationKeys.mcpDiscover(), status: "pending" },
+    askedAgain,
+  );
+  return asked.flatMap((ask) =>
+    ask.providerId !== undefined &&
+    ask.hostId === hostId &&
+    ask.scope === "global" &&
+    ask.serverName === serverName
+      ? [ask.providerId]
+      : [],
+  );
 }

@@ -1,5 +1,6 @@
 import { expect, test, type Browser, type Page } from "@playwright/test";
 
+import { pasteHeldPicture } from "./support/held-picture.ts";
 import { fixture, nextFrames, recordTileCrashes } from "./support/fixtures.ts";
 
 /**
@@ -259,18 +260,268 @@ test("one more part in a message does not have the whole chat styled again", asy
   expect(styled, `of ${String(inChat)} elements`).toBeLessThan(inChat / 2);
 });
 
-test("text typed while the bot is being created is in the running bot's box", async ({
+test("a draft typed after four seconds stays unsent through the first snapshot", async ({
   page,
 }) => {
   await openNewBot(page);
   await page.keyboard.press("Enter");
   await expect(page.locator(EDITOR)).toHaveText("");
+  await page.waitForTimeout(4_000);
   await page.keyboard.type(LATER_TEXT);
   await answerCreate(page);
   await deliverFirstSnapshot(page);
 
   await expect(page.locator(BUBBLE)).toHaveCount(1);
   await expect(page.locator(EDITOR)).toHaveText(LATER_TEXT);
+  expect(await page.evaluate("window.__newBotProbe.streamSendCount()")).toBe(0);
+});
+
+for (const delayMs of [0, 2_000, 4_000]) {
+  test(`Enter during first-send startup at +${String(delayMs / 1_000)}s queues the follow-up once`, async ({
+    page,
+  }) => {
+    await openNewBot(page);
+    await page.keyboard.press("Enter");
+    await expect(page.locator(EDITOR)).toHaveText("");
+    await page.waitForFunction("window.__newBotProbe.createRequested()");
+    if (delayMs > 0) await page.waitForTimeout(delayMs);
+
+    await page.locator(EDITOR).click();
+    await page.keyboard.type(LATER_TEXT);
+    await page.keyboard.press("Enter");
+    await expect(page.locator(EDITOR)).toHaveText("");
+    await expect(page.getByText(LATER_TEXT, { exact: true })).toBeVisible();
+    await answerCreate(page);
+    await deliverFirstSnapshot(page);
+    await expect
+      .poll(() => page.evaluate("window.__newBotProbe.streamSendCount()"))
+      .toBe(1);
+    expect(
+      await page.evaluate(
+        `window.__newBotProbe.streamSentText(${JSON.stringify(LATER_TEXT)})`,
+      ),
+    ).toBe(true);
+  });
+}
+
+test("consecutive follow-ups remain as two queued messages after the first snapshot", async ({
+  page,
+}) => {
+  const nextText = "Verify the repair";
+  await openNewBot(page);
+  await page.keyboard.press("Enter");
+  await page.waitForFunction("window.__newBotProbe.createRequested()");
+
+  for (const text of [LATER_TEXT, nextText]) {
+    await page.locator(EDITOR).click();
+    await page.keyboard.type(text);
+    await page.keyboard.press("Enter");
+    await expect(page.locator(EDITOR)).toHaveText("");
+  }
+  await answerCreate(page);
+  await deliverFirstSnapshot(page);
+
+  await expect(page.locator(EDITOR)).toHaveText("");
+  await expect
+    .poll(() => page.evaluate("window.__newBotProbe.streamSendCount()"))
+    .toBe(2);
+  expect(
+    await page.evaluate(
+      `window.__newBotProbe.streamSentAt(0,${JSON.stringify(LATER_TEXT)}) && window.__newBotProbe.streamSentAt(1,${JSON.stringify(nextText)})`,
+    ),
+  ).toBe(true);
+});
+
+test("a follow-up entered after creation and before the first snapshot is delivered once", async ({
+  page,
+}) => {
+  await openNewBot(page);
+  await page.keyboard.press("Enter");
+  await answerCreate(page);
+  await page.locator(EDITOR).click();
+  await page.keyboard.type(LATER_TEXT);
+  await page.keyboard.press("Enter");
+  await expect(page.locator(EDITOR)).toHaveText("");
+  await deliverFirstSnapshot(page);
+  await expect
+    .poll(() => page.evaluate("window.__newBotProbe.streamSendCount()"))
+    .toBe(1);
+});
+
+test("a refused create keeps the follow-up separate through Retry", async ({
+  page,
+}) => {
+  await openNewBot(page);
+  await page.keyboard.press("Enter");
+  await page.waitForFunction("window.__newBotProbe.createRequested()");
+  await page.locator(EDITOR).click();
+  await page.keyboard.type(LATER_TEXT);
+  await page.keyboard.press("Enter");
+  await expect(page.locator(EDITOR)).toHaveText("");
+  await page.evaluate("window.__newBotProbe.refuseCreate()");
+  await expect(page.locator(EDITOR)).toHaveText(FIRST_MESSAGE);
+  await expect(page.getByText(LATER_TEXT, { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Retry", exact: true }).click();
+  await answerCreate(page);
+  await deliverFirstSnapshot(page);
+  await expect
+    .poll(() => page.evaluate("window.__newBotProbe.streamSendCount()"))
+    .toBe(1);
+  await expect(page.locator(EDITOR)).toHaveText("");
+});
+
+test("reloading before the create answer keeps the queued message for Retry", async ({
+  page,
+}) => {
+  await openNewBot(page);
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await page.waitForFunction("window.__newBotProbe.createRequested()");
+  await page.locator(EDITOR).click();
+  await page.keyboard.type(LATER_TEXT);
+  await page.keyboard.press("Enter");
+  await expect(page.locator(EDITOR)).toHaveText("");
+  await page.reload();
+  await expect(page.locator(EDITOR)).toHaveText(FIRST_MESSAGE);
+  await expect(page.getByText(LATER_TEXT, { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Retry", exact: true }).click();
+  await answerCreate(page);
+  await deliverFirstSnapshot(page);
+  await expect
+    .poll(() => page.evaluate("window.__newBotProbe.streamSendCount()"))
+    .toBe(1);
+  await expect(page.locator(EDITOR)).toHaveText("");
+});
+
+test("a changed model goes with the follow-up only", async ({ page }) => {
+  await openNewBot(page);
+  await page.keyboard.press("Enter");
+  await answerCreate(page);
+  await page.getByRole("button", { name: "Sonnet", exact: true }).click();
+  await page.getByRole("option", { name: "Opus" }).click({ timeout: 6000 });
+  await page.keyboard.press("Escape");
+  await page.locator(EDITOR).click();
+  await page.keyboard.type(LATER_TEXT);
+  await page.keyboard.press("Enter");
+  await expect(page.locator(EDITOR)).toHaveText("");
+  await deliverFirstSnapshot(page);
+  await expect
+    .poll(() =>
+      page.evaluate('window.__newBotProbe.streamSentAt(0,"claude-opus-4-5")'),
+    )
+    .toBe(true);
+  expect(await page.evaluate("window.__newBotProbe.streamSendCount()")).toBe(1);
+});
+
+for (const createFirst of [true, false]) {
+  test(`New bot keeps Enter while reading a follow-up picture (${createFirst ? "create first" : "picture first"})`, async ({
+    page,
+  }) => {
+    await openNewBot(page);
+    await page.keyboard.press("Enter");
+    await page.waitForFunction("window.__newBotProbe.createRequested()");
+    const editor = page.locator(EDITOR);
+    await editor.click();
+    await page.keyboard.type(LATER_TEXT);
+    const finish = await pasteHeldPicture(editor, 1);
+    await page.keyboard.press("Enter");
+    await expect(editor).toHaveText(LATER_TEXT);
+    if (createFirst) {
+      await page.evaluate("window.__newBotProbe.answerCreate()");
+      await page.waitForFunction(
+        "window.__newBotProbe.createDelivered() || window.__newBotProbe.streamConnected()",
+      );
+    }
+    await finish("ready");
+    await expect(editor).toHaveText("");
+    if (createFirst)
+      await page.waitForFunction("window.__newBotProbe.streamConnected()");
+    else await answerCreate(page);
+    await deliverFirstSnapshot(page);
+    await expect
+      .poll(() =>
+        page.evaluate('window.__newBotProbe.streamSentAt(0,"image/png")'),
+      )
+      .toBe(true);
+    expect(await page.evaluate("window.__newBotProbe.streamSendCount()")).toBe(
+      1,
+    );
+  });
+}
+
+async function pastePicture(page: Page): Promise<void> {
+  const editor = page.locator(EDITOR);
+  await editor.evaluate(async (node) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 96;
+    canvas.height = 96;
+    const pen = canvas.getContext("2d");
+    if (!pen) throw new Error("No canvas");
+    pen.fillStyle = "#194458";
+    pen.fillRect(0, 0, 96, 96);
+    pen.fillStyle = "#fbce5a";
+    pen.beginPath();
+    pen.arc(48, 48, 28, 0, Math.PI * 2);
+    pen.fill();
+    const image = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve),
+    );
+    if (!image) throw new Error("No test picture");
+    const data = new DataTransfer();
+    data.items.add(new File([image], "test.png", { type: "image/png" }));
+    node.dispatchEvent(
+      new ClipboardEvent("paste", {
+        clipboardData: data,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+  await expect(
+    page.getByRole("button", { name: /Remove Image#1/ }),
+  ).toBeVisible();
+}
+
+test("the first picture stays visible while the computer only has the message", async ({
+  page,
+}) => {
+  await openNewBot(page);
+  await pastePicture(page);
+  await page.keyboard.press("Enter");
+  await answerCreate(page);
+  await page.evaluate("window.__newBotProbe.deliverPictureSnapshot()");
+  await page.waitForFunction("window.__newBotProbe.openingRetired()");
+  const thumb = page.locator("[data-user-message-image-thumb]");
+  await expect(thumb).toHaveCount(1);
+  await nextFrames(page, 6);
+  const picture = thumb.locator("img");
+  await expect(picture).toBeVisible();
+  await expect(picture).toHaveAttribute("src", /^blob:/);
+  await expect(picture).toHaveJSProperty("naturalWidth", 96);
+  await thumb.click();
+  await expect(page.getByRole("dialog").getByRole("img")).toHaveJSProperty(
+    "naturalWidth",
+    96,
+  );
+});
+
+test("a pasted picture goes with its follow-up", async ({ page }) => {
+  await openNewBot(page);
+  await page.keyboard.press("Enter");
+  await page.waitForFunction("window.__newBotProbe.createRequested()");
+  const editor = page.locator(EDITOR);
+  await editor.click();
+  await page.keyboard.type(LATER_TEXT);
+  await pastePicture(page);
+  await page.keyboard.press("Enter");
+  await expect(editor).toHaveText("");
+  await answerCreate(page);
+  await deliverFirstSnapshot(page);
+  await expect
+    .poll(() =>
+      page.evaluate('window.__newBotProbe.streamSentAt(0,"image/png")'),
+    )
+    .toBe(true);
+  expect(await page.evaluate("window.__newBotProbe.streamSendCount()")).toBe(1);
 });
 
 test("a message whose bot could not be created goes back in the box", async ({
@@ -288,7 +539,9 @@ test("a message whose bot could not be created goes back in the box", async ({
   await answerCreate(page);
   await deliverFirstSnapshot(page);
   await expect(page.locator(BUBBLE)).toContainText(FIRST_MESSAGE);
+  await expect(page.locator(BUBBLE)).toHaveCount(1);
   await expect(page.locator(EDITOR)).toHaveText("");
+  expect(await page.evaluate("window.__newBotProbe.streamSendCount()")).toBe(0);
 });
 
 test("a long message's sheet opens over the whole tab, and stays inside it", async ({

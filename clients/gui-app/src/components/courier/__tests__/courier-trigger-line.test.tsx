@@ -33,23 +33,39 @@ import {
   stored,
   type Server,
 } from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
+import { withTriggerTask } from "@/components/chat/segments/__tests__/trigger-task-fixture";
+import { coolAllEpics } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import { computer } from "@/hooks/chats/__tests__/chat-move-hosts-fixture";
 import { HostDirectoryReadingContext } from "@/hooks/host/use-host-directory-reading";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 
 const SESSION: TriggerProposalSession = {
-  bot: {
-    taskId: "task-1",
-    botOwnerKey: "owner-1",
-    botChatId: "bot-chat-1",
-  },
+  bot: BOT,
   hostId: "host-1",
   canEdit: true,
   publishedCopy: false,
   connecting: false,
   connect: () => undefined,
   confirmation: () => null,
+};
+
+const THREAD_SESSION: TriggerProposalSession = {
+  ...SESSION,
+  bot: { ...SESSION.bot, botChatId: "thread-chat-1" },
+  threadBot: {
+    key: SESSION.bot,
+    hostId: "host-1",
+  },
+};
+const PUBLISHED_THREAD_SESSION: TriggerProposalSession = {
+  ...THREAD_SESSION,
+  publishedCopy: true,
+  bot: { ...THREAD_SESSION.bot, botOwnerKey: "teammate-owner" },
+  threadBot: {
+    key: { ...BOT, botOwnerKey: "teammate-owner" },
+    hostId: "host-1",
+  },
 };
 
 const WATCHING: DrawnConnectorLine = {
@@ -76,26 +92,33 @@ function draw(
   session: TriggerProposalSession | null,
 ): void {
   render(
-    <DetailedBotContext.Provider
-      value={{
-        chatId: "bot-chat-1",
-        botChatId: "bot-chat-1",
-        botName: "Incident triage",
-      }}
-    >
-      <TriggerProposalContext.Provider value={session}>
-        <CourierConnectorLine segmentId="segment-1" line={line} />
-      </TriggerProposalContext.Provider>
-    </DetailedBotContext.Provider>,
+    <QueryClientProvider client={new QueryClient()}>
+      <DetailedBotContext.Provider
+        value={{
+          chatId: session?.bot.botChatId ?? BOT.botChatId,
+          botChatId: BOT.botChatId,
+          botName: "Incident triage",
+        }}
+      >
+        <TriggerProposalContext.Provider value={session}>
+          <CourierConnectorLine segmentId="segment-1" line={line} />
+        </TriggerProposalContext.Provider>
+      </DetailedBotContext.Provider>
+    </QueryClientProvider>,
+    { wrapper: withTriggerTask(BOT) },
   );
 }
 
 afterEach(() => {
   cleanup();
   closeBotSettings();
+  coolAllEpics();
 });
 
-describe("the line about a trigger", () => {
+describe.each([
+  { place: "a bot chat", session: SESSION },
+  { place: "a thread", session: THREAD_SESSION },
+])("the line about a trigger in $place", ({ session }) => {
   it.each([
     {
       line: WATCHING,
@@ -105,16 +128,17 @@ describe("the line about a trigger", () => {
     { line: RECEIVER, words: "Sentry › Sentry triage", opensOn: null },
     { line: BOT_RECEIVER, words: "Sentry › Incident triage", opensOn: null },
   ])(
-    "says “$words” and opens the bot's triggers where it points",
+    "says “$words” and opens the owning bot's Triggers tab where it points",
     ({ line, words, opensOn }) => {
-      draw(line, SESSION);
+      draw(line, session);
 
       const button = screen.getByRole("button", { name: words });
       fireEvent.click(button);
 
       expect(useBotSettingsDialogStore.getState().target).toMatchObject({
-        taskId: "task-1",
-        botChatId: "bot-chat-1",
+        taskId: BOT.taskId,
+        botOwnerKey: BOT.botOwnerKey,
+        botChatId: BOT.botChatId,
         view: "settings",
         initialTab: "triggers",
         triggersOn: opensOn,
@@ -122,6 +146,15 @@ describe("the line about a trigger", () => {
       });
     },
   );
+});
+
+describe("a trigger line without a matching bot", () => {
+  it("leaves a published thread's Sentry watching line plain when its parent owner differs from the local fork", () => {
+    draw(WATCHING, PUBLISHED_THREAD_SESSION);
+
+    expect(screen.getByText(WATCHING.line)).toBeTruthy();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
 
   it("is only its words where there is no bot to open", () => {
     draw(WATCHING, null);
@@ -152,7 +185,11 @@ type Lines = Readonly<Record<string, DrawnConnectorLine>>;
  * Each line in the chat where it was written, over the bot's one list. Answers
  * how to draw the chat with other lines.
  */
-function drawCards(server: Server, lines: Lines): (next: Lines) => void {
+function drawCardsInSession(
+  server: Server,
+  lines: Lines,
+  session: TriggerProposalSession,
+): (next: Lines) => void {
   const queryClient = new QueryClient({
     defaultOptions: {
       queries: {
@@ -169,7 +206,7 @@ function drawCards(server: Server, lines: Lines): (next: Lines) => void {
         <HostDirectoryReadingContext
           value={{ entries: [computer("host-1", "Old Mac")], loading: false }}
         >
-          <TriggerProposalContext value={{ ...SESSION, bot: BOT }}>
+          <TriggerProposalContext value={session}>
             <ProposalEditContext value>
               {Object.entries(drawn).map(([segmentId, line]) => (
                 <CourierConnectorLine
@@ -184,8 +221,14 @@ function drawCards(server: Server, lines: Lines): (next: Lines) => void {
       </BotConnectorSettingsClientContext>
     </QueryClientProvider>
   );
-  const { rerender } = render(chat(lines));
+  const { rerender } = render(chat(lines), {
+    wrapper: withTriggerTask(BOT),
+  });
   return (next) => rerender(chat(next));
+}
+
+function drawCards(server: Server, lines: Lines): (next: Lines) => void {
+  return drawCardsInSession(server, lines, SESSION);
 }
 
 describe("the line about a PagerDuty trigger", () => {
@@ -195,6 +238,9 @@ describe("the line about a PagerDuty trigger", () => {
     endTriggersTest();
   });
 
+  const WATCHING_ALL =
+    "Watching all PagerDuty services. New incidents appear here.";
+
   it("is the card of the running trigger, with Edit and Pause", async () => {
     drawCards(createServer({ bindings: [PAGERDUTY_TRIGGER] }), {
       first: PAGERDUTY,
@@ -202,11 +248,37 @@ describe("the line about a PagerDuty trigger", () => {
 
     await screen.findByRole("button", { name: "Pause" });
     screen.getByText("PagerDuty");
-    screen.getByText(
-      "All services · Incident triggered · High and low urgency",
-    );
+    screen.getByText(WATCHING_ALL);
     screen.getByRole("button", { name: "Edit" });
     expect(connectorLineText(PAGERDUTY, "Incident triage")).toBe("PagerDuty");
+  });
+
+  it("reads and opens the parent bot's trigger from a thread card", async () => {
+    const server = createServer({ bindings: [PAGERDUTY_TRIGGER] });
+    drawCardsInSession(server, { first: PAGERDUTY }, THREAD_SESSION);
+
+    await screen.findByRole("button", { name: "Edit" });
+
+    expect(only(server, "bindings.list")).toMatchObject([{ bot: BOT }]);
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+
+    expect(useBotSettingsDialogStore.getState().target).toMatchObject({
+      taskId: BOT.taskId,
+      botOwnerKey: BOT.botOwnerKey,
+      botChatId: BOT.botChatId,
+      view: "settings",
+      initialTab: "triggers",
+      triggersOn: { kind: "trigger", bindingId: "pd-1" },
+    });
+  });
+
+  it("omits Edit when a published thread's parent key differs from the local fork", async () => {
+    const server = createServer({ bindings: [PAGERDUTY_TRIGGER] });
+    drawCardsInSession(server, { first: PAGERDUTY }, PUBLISHED_THREAD_SESSION);
+
+    await screen.findByRole("button", { name: "Pause" });
+
+    expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
   });
 
   it("keeps the words it was set with, and no button, once the trigger is gone", () => {
@@ -225,7 +297,6 @@ describe("the line about a PagerDuty trigger", () => {
     origin: "chat" as const,
     originRef: "call-2",
   };
-  const NARROWER_WORDS = "All services · Incident triggered · High urgency";
 
   it("leaves the words of one that another took the place of, with nothing to press", async () => {
     drawCards(createServer({ bindings: [NARROWER] }), {
@@ -240,9 +311,9 @@ describe("the line about a PagerDuty trigger", () => {
       "Pause",
     ]);
     expect(
-      screen.getAllByText(/^All services/).map((w) => w.textContent),
-    ).toEqual([PAGERDUTY.line, NARROWER_WORDS]);
-    expect(screen.getAllByText(/^I only answer while/)).toHaveLength(1);
+      screen.getAllByText(/^(All services|Watching)/).map((w) => w.textContent),
+    ).toEqual([PAGERDUTY.line, WATCHING_ALL]);
+    expect(screen.queryByText(/^I only answer while/)).toBeNull();
   });
 
   it("leaves them too where a person's Allow of a card did that", async () => {
@@ -265,7 +336,7 @@ describe("the line about a PagerDuty trigger", () => {
     );
 
     await screen.findByRole("button", { name: "Pause" });
-    screen.getByText(NARROWER_WORDS);
+    screen.getByText(WATCHING_ALL);
   });
 
   /** The trigger as the bot's `call` set it, and that call's line. */
@@ -288,34 +359,24 @@ describe("the line about a PagerDuty trigger", () => {
   /** What each card says, with its buttons. */
   function cards(): (string | null)[] {
     return screen
-      .getAllByText(/^(All services|Set by|Edit$|Pause$)/)
+      .getAllByText(/^(Watching|Set by|Edit$|Pause$)/)
       .map((part) => part.textContent);
   }
-  const running = (urgency: string) => [
-    `All services · Incident triggered · ${urgency} urgency`,
-    "Edit",
-    "Pause",
-  ];
+  const running = [WATCHING_ALL, "Edit", "Pause"];
 
   it("moves the buttons to the newest card each time the bot changes its trigger", async () => {
     const server = createServer({ bindings: [ONE.trigger] });
     const drawNext = drawCards(server, { one: ONE.line });
-    await waitFor(() => expect(cards()).toEqual(running("Low")));
+    await waitFor(() => expect(cards()).toEqual(running));
 
     server.state.bindings = [TWO.trigger];
     drawNext({ one: ONE.line, two: TWO.line });
-    await waitFor(() =>
-      expect(cards()).toEqual(["Set by call-1", ...running("High")]),
-    );
+    await waitFor(() => expect(cards()).toEqual(["Set by call-1", ...running]));
 
     server.state.bindings = [THREE.trigger];
     drawNext({ one: ONE.line, two: TWO.line, three: THREE.line });
     await waitFor(() =>
-      expect(cards()).toEqual([
-        "Set by call-1",
-        "Set by call-2",
-        ...running("Low"),
-      ]),
+      expect(cards()).toEqual(["Set by call-1", "Set by call-2", ...running]),
     );
     expect(only(server, "bindings.list")).toHaveLength(3);
   });
@@ -323,17 +384,13 @@ describe("the line about a PagerDuty trigger", () => {
   it("reads the list once for two changes that are drawn together", async () => {
     const server = createServer({ bindings: [ONE.trigger] });
     const drawNext = drawCards(server, { one: ONE.line });
-    await waitFor(() => expect(cards()).toEqual(running("Low")));
+    await waitFor(() => expect(cards()).toEqual(running));
 
     server.state.bindings = [THREE.trigger];
     drawNext({ one: ONE.line, two: TWO.line, three: THREE.line });
 
     await waitFor(() =>
-      expect(cards()).toEqual([
-        "Set by call-1",
-        "Set by call-2",
-        ...running("Low"),
-      ]),
+      expect(cards()).toEqual(["Set by call-1", "Set by call-2", ...running]),
     );
     expect(only(server, "bindings.list")).toHaveLength(2);
   });
@@ -341,7 +398,7 @@ describe("the line about a PagerDuty trigger", () => {
   it("reads it again for a change made while it was being read", async () => {
     const server = createServer({ bindings: [ONE.trigger] });
     const drawNext = drawCards(server, { one: ONE.line });
-    await waitFor(() => expect(cards()).toEqual(running("Low")));
+    await waitFor(() => expect(cards()).toEqual(running));
 
     const answer = Promise.withResolvers<void>();
     server.state.bindings = [TWO.trigger];
@@ -354,11 +411,7 @@ describe("the line about a PagerDuty trigger", () => {
     answer.resolve();
 
     await waitFor(() =>
-      expect(cards()).toEqual([
-        "Set by call-1",
-        "Set by call-2",
-        ...running("Low"),
-      ]),
+      expect(cards()).toEqual(["Set by call-1", "Set by call-2", ...running]),
     );
     expect(only(server, "bindings.list")).toHaveLength(3);
   });
@@ -371,7 +424,7 @@ describe("the line about a PagerDuty trigger", () => {
     const server = createServer({ bindings: [ONE.trigger] });
     const drawNext = drawCards(server, { one: ONE.line });
     await settled();
-    expect(cards()).toEqual(running("Low"));
+    expect(cards()).toEqual(running);
 
     server.state.bindings = [];
     drawNext({ two: TWO.line });
@@ -391,7 +444,7 @@ describe("the line about a PagerDuty trigger", () => {
     const server = createServer({ bindings: [ONE.trigger] });
     const drawNext = drawCards(server, { one: ONE.line });
     await settled();
-    expect(cards()).toEqual(running("Low"));
+    expect(cards()).toEqual(running);
 
     const answer = Promise.withResolvers<void>();
     server.state.listAnswerHold = answer.promise;
@@ -401,6 +454,6 @@ describe("the line about a PagerDuty trigger", () => {
     answer.resolve();
     await settled();
     expect(only(server, "bindings.list")).toHaveLength(2);
-    expect(cards()).toEqual([...running("Low"), "Set by call-2"]);
+    expect(cards()).toEqual([...running, "Set by call-2"]);
   });
 });

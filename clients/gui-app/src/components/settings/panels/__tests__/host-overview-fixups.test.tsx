@@ -292,7 +292,7 @@ describe("<HostSettingsPanel /> Overview updates region — sticky vs transient 
     fireEvent.click(await waitForButton(/^Install \d/));
 
     expect(
-      await screen.findByTestId("host-overview-update-attempt-failed"),
+      await screen.findByTestId("host-overview-update-failure"),
     ).toBeTruthy();
     expect(screen.queryByTestId("host-overview-updates-degraded")).toBeNull();
     expect(screen.getByTestId("host-overview-updates")).toBeTruthy();

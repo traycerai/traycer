@@ -24,6 +24,11 @@ export interface ChatScrollProbe {
   /** Grows the last reply by a whole paragraph each tick. */
   readonly startParagraphStream: (intervalMs: number) => void;
   readonly stopStream: () => void;
+  /** An open question card at the end of the last reply. Windowed line only,
+   *  with `?question=`. */
+  readonly askQuestion: (requestId: string) => void;
+  /** The bot sends the person a message. Windowed line only. */
+  readonly sendToPerson: (text: string) => void;
   readonly appendTurn: () => void;
   /** A turn whose reply opens with a collapsible reasoning card. */
   readonly appendCardTurn: () => void;
@@ -124,7 +129,11 @@ export interface ChatScrollProbe {
   readonly reindex: () => void;
   /** Ranges requested from now on wait for `releaseRanges`. */
   readonly holdRanges: () => void;
+  /** Resume replies starting at or below this row, keeping earlier pages back. */
+  readonly resumeRangesFrom: (ordinal: number) => void;
   readonly holdOrdinal: (ordinal: number | null) => void;
+  /** Answer the current batch and keep subsequent requests on hold. */
+  readonly releaseRangeBatch: () => void;
   readonly releaseRangesIn: (ms: number) => void;
   /** Answers every held range at once, and stops holding. */
   readonly releaseRanges: () => void;

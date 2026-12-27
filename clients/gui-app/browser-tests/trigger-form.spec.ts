@@ -6,7 +6,13 @@ import {
   type TestInfo,
 } from "@playwright/test";
 
-import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
+import {
+  boxOf,
+  fixture,
+  nextFrames,
+  settledLayer,
+  waitForFiniteAnimations,
+} from "./support/fixtures.ts";
 
 const SETTINGS = { name: "Release helper settings" };
 const BOT_ID = "bot-row-idle";
@@ -53,7 +59,7 @@ async function openTriggers(
       )
       .toBe(true);
   }
-  await nextFrames(page, 3);
+  await waitForFiniteAnimations(page);
   return dialog;
 }
 
@@ -205,10 +211,7 @@ function placeList(page: Page): Locator {
 
 async function openPlaces(page: Page, form: Locator): Promise<Locator> {
   await placeControl(form).click();
-  const list = placeList(page);
-  await expect(list).toBeVisible();
-  await nextFrames(page, 3);
-  return list;
+  return settledLayer(page, placeList(page));
 }
 
 async function expectAsWideAsItsControl(
@@ -259,6 +262,7 @@ async function chooseRuleFirst(
   await filter(form, filterName).click();
   const menu = page.getByRole("menu");
   await expect(menu.getByRole("menuitem", { name: "Refresh" })).toBeVisible();
+  await waitForFiniteAnimations(page);
   return menu;
 }
 
@@ -295,7 +299,7 @@ for (const size of [WIDE, PHONE]) {
       await expect(list).toHaveCount(0);
 
       await filter(form, "Level").click();
-      const levels = page.getByRole("menu");
+      const levels = await settledLayer(page, page.getByRole("menu"));
       await expect(levels.getByText("27")).toBeVisible();
       await shoot(page, info, `${prefix}-level`);
       await expectInside(levels);
@@ -834,14 +838,24 @@ for (const size of [WIDE, PHONE]) {
     test("Add makes the trigger at once", async ({ page }, info) => {
       const dialog = await openTriggers(page, size, "pagerduty");
       await dialog.getByRole("button", { name: "Add by hand" }).click();
-      const add = dialog.getByRole("button", { name: "Add PagerDuty" });
-      await expect(add).toBeVisible();
+      const pagerDuty = dialog.getByRole("button", { name: /^PagerDuty/u });
+      await expect(pagerDuty).toBeVisible();
       await shoot(page, info, `${prefix}-add`);
-      if (size.touch) await expectTouchHeights(add);
-      await add.click();
+      if (size.touch) await expectTouchHeights(pagerDuty);
+      await pagerDuty.click();
+      const picker = dialog.getByRole("listbox");
+      await expect(dialog.getByText("Which service?")).toBeVisible();
+      await expect(picker.getByRole("option").last()).toHaveText(
+        "All services",
+      );
+      const checkout = picker.getByRole("option", { name: "checkout-api" });
+      await shoot(page, info, `${prefix}-which-service`);
+      if (size.touch) await expectTouchHeights(picker.getByRole("option"));
+      await checkout.click();
       const row = dialog
         .getByRole("list", { name: "Event triggers" })
         .getByRole("listitem");
+      await expect(row).toContainText("checkout-api");
       await expect(row.getByText("High and low urgency")).toBeVisible();
       if (!size.touch)
         await expect(
@@ -854,12 +868,21 @@ for (const size of [WIDE, PHONE]) {
     test("the list stays while Add is saved", async ({ page }, info) => {
       const dialog = await openTriggers(page, size, "pagerduty-adding");
       await dialog.getByRole("button", { name: "Add by hand" }).click();
-      const add = dialog.getByRole("button", { name: "Add PagerDuty" });
-      await add.click();
+      await dialog.getByRole("button", { name: /^PagerDuty/u }).click();
+      const checkout = dialog.getByRole("option", { name: "checkout-api" });
+      await shoot(page, info, `${prefix}-which-service-pending`);
+      await checkout.click();
       await expect(dialog.getByTestId("bot-trigger-adding")).toBeVisible();
-      await expect(add).toBeDisabled();
+      await expect(dialog.getByRole("option").first()).toHaveAttribute(
+        "aria-disabled",
+        "true",
+      );
+      await expect(dialog.getByRole("option").last()).toHaveAttribute(
+        "aria-disabled",
+        "true",
+      );
       await shoot(page, info, `${prefix}-adding`);
-      await expectInside(dialog.getByRole("list", { name: "Services" }));
+      await expectInside(dialog.getByRole("listbox"));
     });
 
     for (const [scene, line] of [

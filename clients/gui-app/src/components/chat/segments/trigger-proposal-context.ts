@@ -20,8 +20,18 @@ export interface ProposalConfirmation {
   readonly environmentId: string;
 }
 
+/** The bot that a thread belongs to. */
+export interface ThreadBot {
+  readonly key: ConnectorBotKey;
+  /** Its computer, which can differ from the thread's; null while unknown. */
+  readonly hostId: string | null;
+}
+
 export interface TriggerProposalSession {
+  /** The chat itself, as a bot's key. */
   readonly bot: ConnectorBotKey;
+  /** Set in a thread, whose triggers and webhooks belong to its bot. */
+  readonly threadBot?: ThreadBot | null;
   readonly hostId: string;
   /** The task tab that draws the chat. */
   readonly tabId?: string | undefined;
@@ -42,6 +52,12 @@ export interface TriggerProposalSession {
 
 export const TriggerProposalContext =
   createContext<TriggerProposalSession | null>(null);
+
+/** Trigger settings belong to the bot even when the line is in a thread. */
+export function useTriggerBot(): ConnectorBotKey | null {
+  const session = useContext(TriggerProposalContext);
+  return session?.threadBot?.key ?? session?.bot ?? null;
+}
 
 /** Connectors can be proposed in a worker chat, without a bot key. */
 export const ProposalEditContext = createContext(false);

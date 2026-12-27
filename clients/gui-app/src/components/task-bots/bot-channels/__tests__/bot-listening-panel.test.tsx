@@ -597,6 +597,107 @@ describe("picking a level", () => {
     },
   );
 
+  it.each([
+    {
+      name: "#eng",
+      row: placeRow({ place: "C1", name: "#eng", level: "mentions" }),
+      off: true,
+    },
+    {
+      name: "Deploy failed",
+      row: placeRow({
+        place: "C1",
+        thread: "T1",
+        name: "Deploy failed",
+        inPlace: "#eng",
+        level: "mentions",
+      }),
+      off: false,
+    },
+    {
+      name: "Ari",
+      row: placeRow({
+        place: "D1",
+        name: "Ari",
+        kind: "direct",
+        level: "mentions",
+      }),
+      off: false,
+    },
+  ])(
+    "offers Off only for a listed channel, not $name",
+    async ({ name, row, off }) => {
+      const server = createServer({
+        channels: [DISABLED_SLACK],
+        slackApp: CONNECTED,
+        places: placesPage({
+          places: row.thread === null ? [row] : [],
+          threads: row.thread === null ? [] : [row],
+          levels: {
+            place: ["everything", "mentions", "off"],
+            thread: ["everything", "mentions", "off"],
+          },
+        }),
+      });
+      const user = setupConnectorUser();
+      mount(server, EDITABLE);
+      await loadedPanel(user);
+
+      openCombobox(`What it hears in ${name}`);
+
+      const options = screen
+        .getAllByRole("option")
+        .map((option) => option.textContent);
+      expect(options.includes("Off")).toBe(off);
+      expect(opsOf(server, "places.update")).toEqual([]);
+    },
+  );
+
+  it("saves Off for a channel and restores its prior level after a refused save", async () => {
+    const row = placeRow({ place: "C1", name: "#eng", level: "everything" });
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      slackApp: CONNECTED,
+      places: placesPage({
+        places: [row],
+        levels: {
+          place: ["everything", "mentions", "off"],
+          thread: ["everything", "mentions"],
+        },
+      }),
+    });
+    const user = setupConnectorUser();
+    const { queryClient } = mount(server, EDITABLE);
+    await loadedPanel(user);
+
+    pick("#eng", "Off");
+    await saveSettled("#eng");
+    expect(levelOf("#eng").textContent).toBe("Off");
+    expect(opsOf(server, "places.update").at(-1)?.write.level).toBe("off");
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        predicate: (query) => query.queryKey.includes("places"),
+      });
+    });
+    await waitFor(() => expect(levelOf("#eng").textContent).toBe("Off"));
+
+    server.state.placeUpdateFailure = {
+      kind: "place_refused",
+      message: "Invite the bot to #eng first.",
+    };
+    pick("#eng", "Mentions");
+
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Invite the bot to #eng first.",
+    );
+    expect(levelOf("#eng").textContent).toBe("Off");
+    expect(opsOf(server, "places.update").at(-1)?.write.level).toBe("mentions");
+    server.state.placeUpdateFailure = null;
+    pick("#eng", "Mentions");
+    await saveSettled("#eng");
+    expect(levelOf("#eng").textContent).toBe("Mentions");
+  });
+
   it("closes an open list of levels once the window takes every control", async () => {
     const server = slackServer([ENG]);
     const user = setupConnectorUser();

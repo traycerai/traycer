@@ -14,6 +14,7 @@ import {
   CHAT_SUBSCRIBE_DEFERRED_TRIGGER_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR,
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
+  CHAT_SUBSCRIBE_OPENING_TRANSCRIPT_MINOR,
 } from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
 import {
   chatSubscribeSupportsAccessPublication,
@@ -26,7 +27,10 @@ import {
 import type { ChatSkeletonResume } from "@traycer/protocol/persistence/chat-transcript/skeleton-resume";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
+  awaitHostHandoff,
   guardHostDispatch,
+  hostWithdrawal,
+  withHostWithdrawal,
   hostDispatchIsCurrent,
 } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import {
@@ -347,6 +351,42 @@ export interface ChatStreamCallbacks {
    * on a line that carries the ask. OPTIONAL: absent asks for the full index.
    */
   readonly readFocusedIndex?: () => ChatFocusedIndexAsk | null;
+
+  /**
+   * The chat before its first snapshot (`chat.subscribe@1.75`). OPTIONAL and
+   * one member: a reader that cannot draw it does not ask for it.
+   */
+  readonly openingTranscript?: ChatOpeningTranscriptReader;
+}
+
+export type ChatOpeningTranscriptFrame = Extract<
+  OpenChatSubscribeWindowedServerFrame,
+  { readonly kind: "openingTranscript" }
+>;
+
+export type ChatOpeningTranscriptStateFrame = Extract<
+  OpenChatSubscribeWindowedServerFrame,
+  { readonly kind: "openingTranscriptState" }
+>;
+
+export interface ChatOpeningTranscriptReader {
+  /**
+   * Whether the chat has nothing of its transcript on screen. Read with
+   * {@link ChatStreamCallbacks.readSkeletonResume}, under the same rules, on a
+   * line that carries the ask.
+   */
+  readonly wanted: () => boolean;
+  /**
+   * The chat a host sent ahead of the first snapshot, to be drawn and not
+   * acted on. Its index follows in {@link ChatStreamCallbacks.onSkeletonChunk},
+   * and rows asked for meanwhile in {@link ChatStreamCallbacks.onRange}.
+   */
+  readonly onFrame: (frame: ChatOpeningTranscriptFrame) => void;
+  /**
+   * What the host may still show of that frame. `frozen`: what is on screen
+   * stays, and nothing more of it is drawn. `ended`: none of it is.
+   */
+  readonly onState: (frame: ChatOpeningTranscriptStateFrame) => void;
 }
 
 /** Which rule's Focused index a chat is opened in. */
@@ -393,6 +433,23 @@ function focusedIndexAsk(
   }
   const focused = callbacks.readFocusedIndex?.() ?? null;
   return focused === null ? {} : { focused };
+}
+
+/** What an open says of the chat before its first snapshot: nothing, unless it wants it. */
+function openingTranscriptAsk(
+  version: SchemaVersion | null,
+  callbacks: ChatStreamCallbacks,
+): { readonly openingTranscript?: true } {
+  if (
+    version !== null &&
+    (version.major !== 1 ||
+      version.minor < CHAT_SUBSCRIBE_OPENING_TRANSCRIPT_MINOR)
+  ) {
+    return {};
+  }
+  return callbacks.openingTranscript?.wanted() === true
+    ? { openingTranscript: true }
+    : {};
 }
 
 /**
@@ -543,6 +600,7 @@ export class ChatStreamClient {
           ? this.callbacks.readSkeletonResume()
           : null,
         ...focusedIndexAsk(onWireVersion, this.callbacks),
+        ...openingTranscriptAsk(onWireVersion, this.callbacks),
         expected: expectation.expected,
       };
     };
@@ -591,6 +649,8 @@ export class ChatStreamClient {
    * exactly what a pre-`1.7` peer receives.
    */
   sendAction(frame: ChatSubscribeClientFrame): void {
+    const withdrawal = hostWithdrawal(frame);
+    if (withdrawal !== undefined) awaitHostHandoff(withdrawal);
     if (this.closed || !hostDispatchIsCurrent(frame)) return;
     let projected: ProjectedChatSubscribeClientFrame;
     try {
@@ -604,7 +664,10 @@ export class ChatStreamClient {
     this.session.sendClientFrame(
       projected === frame
         ? projected
-        : guardHostDispatch(projected, () => hostDispatchIsCurrent(frame)),
+        : withHostWithdrawal(
+            guardHostDispatch(projected, () => hostDispatchIsCurrent(frame)),
+            withdrawal,
+          ),
       null,
     );
   }
@@ -941,6 +1004,14 @@ export class ChatStreamClient {
     switch (frame.kind) {
       case "snapshot": {
         this.callbacks.onWindowedSnapshot(frame);
+        return;
+      }
+      case "openingTranscript": {
+        this.callbacks.openingTranscript?.onFrame(frame);
+        return;
+      }
+      case "openingTranscriptState": {
+        this.callbacks.openingTranscript?.onState(frame);
         return;
       }
       case "skeletonChunk": {

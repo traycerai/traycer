@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import {
   queryOptions,
   useQuery,
@@ -30,6 +31,7 @@ import {
   type BotConnectorSettingsClient,
   type BotConnectorSignIn,
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
+import type { ServiceNames } from "@/hooks/bot-connectors/use-bot-service-name";
 import { useMutationStateOf } from "@/hooks/use-mutation-state-of";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { useRefetchOnWindowFocus } from "@/hooks/use-refetch-on-window-focus";
@@ -49,10 +51,7 @@ const WORKING_POLL_MS = 3_000;
 /** While an administrator, a teammate or Teams has the next step. */
 const WAITING_POLL_MS = 60_000;
 
-function pollOf(
-  app: TeamsAppState | undefined,
-  botName: string,
-): number | false {
+function pollOf(app: TeamsAppState | undefined): number | false {
   switch (app?.state) {
     case "creating":
       return WORKING_POLL_MS;
@@ -62,12 +61,10 @@ function pollOf(
     case "submitted":
       return WAITING_POLL_MS;
     case "connected":
-      if (app.teams.some((team) => team.state === "adding"))
-        return WORKING_POLL_MS;
       return app.teams.length === 0 ||
         !app.reached ||
         app.change !== null ||
-        app.name !== botName
+        app.teams.some((team) => team.state === "adding")
         ? WAITING_POLL_MS
         : false;
     case undefined:
@@ -261,13 +258,11 @@ export interface BotTeamsApp {
 /** `GET` and `POST /api/connector-bindings/channels/teams-app`. */
 export function useBotTeamsApp(args: {
   readonly bot: ConnectorBotKey;
-  /** The bot's name as saved, to poll while Teams still shows an older one. */
-  readonly botName: string;
   readonly canEdit: boolean;
   /** Stores the bot's picture, which a new app starts with. Never fails. */
   readonly connectPicture: () => Promise<void>;
 }): BotTeamsApp {
-  const { bot, botName, canEdit, connectPicture } = args;
+  const { bot, canEdit, connectPicture } = args;
   const viewer = useBotConnectorViewer();
   const queryClient = useQueryClient();
   const queryKey = botConnectorQueryKeys.teamsApp(viewer, bot);
@@ -275,18 +270,50 @@ export function useBotTeamsApp(args: {
     queryOptions<TeamsAppResponse>({
       queryKey,
       meta: signInReadMeta(viewer.userId, null),
-      queryFn: async () =>
-        kept(await sendBotConnectorRead(viewer, { op: "teams-app.get", bot })),
+      queryFn: async ({ client, queryKey: key }) => {
+        const answer = kept(
+          await sendBotConnectorRead(viewer, { op: "teams-app.get", bot }),
+        );
+        const before = client.getQueryData<TeamsAppResponse>(key)?.teamsApp;
+        const next = answer.teamsApp;
+        if (
+          before?.state === "connected" &&
+          next.state === "connected" &&
+          before.installKey === next.installKey
+        ) {
+          const queryKey = botConnectorQueryKeys.serviceName(
+            viewer,
+            bot,
+            "teams",
+            [next.installKey],
+          );
+          const choice = client.getQueryData<ServiceNames | null>(
+            queryKey,
+          )?.[0];
+          // A request may be denied between polls without ever showing as
+          // pending. Also check the choice while the applied name lags.
+          if (
+            before.name !== next.name ||
+            (before.change !== null && before.change !== next.change) ||
+            (next.change === null &&
+              choice &&
+              !choice.refusal &&
+              choice.name !== next.name)
+          )
+            void refreshBotConnectorReads(client, { queryKey, exact: true });
+        }
+        return answer;
+      },
       enabled: viewer.ready,
       retry: retryBotConnectorRead,
-      refetchInterval: (read) => pollOf(read.state.data?.teamsApp, botName),
+      refetchInterval: (read) => pollOf(read.state.data?.teamsApp),
       refetchOnWindowFocus: (read) =>
-        pollOf(read.state.data?.teamsApp, botName) === false ? false : "always",
+        pollOf(read.state.data?.teamsApp) === false ? false : "always",
     }),
   );
   // An administrator answers in a browser that can stand beside this window.
   useRefetchOnWindowFocus(async () => {
-    if (pollOf(query.data?.teamsApp, botName) !== false)
+    if (pollOf(query.data?.teamsApp) !== false)
       await query.refetch({ cancelRefetch: false });
   });
   const mutationKey = botConnectorMutationKeys.writeTeamsApp(viewer, bot);
@@ -343,6 +370,31 @@ export function useBotTeamsApp(args: {
       }
     },
   };
+}
+
+/** Only the editor knows whether a publication is still owed. While the
+ * normal Teams poll is idle, check for a queued name until it settles. */
+export function useTeamsNamePoll(
+  query: BotTeamsApp["query"],
+  wanted: string | null,
+): void {
+  const app = query.data?.teamsApp;
+  const waiting =
+    app?.state === "connected" &&
+    pollOf(app) === false &&
+    wanted !== null &&
+    app.name !== wanted;
+  const { refetch } = query;
+  useRefetchOnWindowFocus(async () => {
+    if (waiting) await refetch({ cancelRefetch: false });
+  });
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void refetch({ cancelRefetch: false });
+    }, WAITING_POLL_MS);
+    return () => window.clearInterval(timer);
+  }, [waiting, refetch]);
 }
 
 /** The teams a person can tick, read anew for each opening of the list. */

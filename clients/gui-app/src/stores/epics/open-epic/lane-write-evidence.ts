@@ -1,29 +1,32 @@
 /**
  * What main gives the write queue to settle this device's lane writes on: the
  * row pins of the artifacts a pending lane write names, heard and forwarded
- * raw, and a mark for each attempt main hands to the transport. The queue
- * judges; main never settles a write from here.
+ * raw, and a mark for each attempt the transport takes. The queue judges what
+ * became of an attempt that may have run on them. Main alone judges a write
+ * not yet sent, as it asks to go out.
  *
  * - **Holds.** A write holds its artifact's pin, and a move each pin on its
  *   destination path, from the moment it goes to the queue while the queue
- *   may still judge it: while it is pending, and once committed for 30 s, the
- *   queue's own bound for a committed chain, since sending the queue an
- *   answer is no proof it took it. Any other outcome, or the queue no longer
+ *   may still judge it: while it is pending, and once committed for 30 s, as
+ *   long as the queue still looks for an answer that shows it, since sending
+ *   the queue an answer is no proof it took it. Any other outcome, or the queue no longer
  *   listing it, releases them, after what was heard last has been sent.
  *   A committed move's veto that an answer may yet show (made on a known
  *   artifact, marked, and not shown) holds its artifact's pin, and keeps
  *   what main heard of it and that answer's number, past its hold and its
  *   command, so a later write naming the artifact cannot number an answer
- *   heard before the move went out as newer than its mark. Drawing holds pins
- *   of its own.
+ *   heard before the transport took the move as newer than its mark. Drawing
+ *   holds pins of its own.
  * - **Order.** Main numbers each answer when it first hears it, and notes
  *   the record mode current then. A resend keeps both, across record-mode
- *   cycles too, so an answer heard before an attempt went out never reads as
+ *   cycles too, so an answer heard before an attempt was taken never reads as
  *   newer than that attempt's mark, and one heard while no mode was current,
  *   or under an earlier one, never reads as heard under the current one.
- * - **Marks.** An attempt is marked once it passes main's last check, just
- *   before its request goes out, with the newest number main had heard then.
- *   An attempt refused before that has no mark.
+ * - **Marks.** An attempt is marked as the transport takes its request, with
+ *   the newest number main had heard then: from there on it may run. Until
+ *   then, wherever the request waits, and for good once it is stopped there,
+ *   the attempt has no mark. A transport retry keeps its attempt's first
+ *   mark, since the earlier try may have run.
  * - **Coverage.** Answers go only under the current state@2 record mode;
  *   while the pins answer for another authority, every named artifact is sent
  *   as unanswered.
@@ -38,14 +41,30 @@
  *   its own artifact live. That sighting rides the reply, so the queue judges
  *   the move on it too. A move not yet answered cannot undo one already
  *   committed.
- * - **The last check.** A move goes out only while current raw rows still
- *   show every link of its path: a live pin that matches, or, while the pin
- *   has no answer, a current listed row that matches. A write whose artifact
- *   is deleted or replaced, or whose authority the pins no longer answer for,
- *   does not go out either. The request names only the artifact's id, so the
- *   host applies it to whatever artifact holds the id when it lands: one
- *   that replaced the write's artifact after this check is renamed, restated
- *   or moved on the host, not just drawn so.
+ * - **The last check.** A write whose authority the pins no longer answer for
+ *   does not go out, nor one a current answer refutes: its artifact deleted,
+ *   no artifact's id or another artifact under it, or for a move a link of its
+ *   path gone, replaced or under another parent. Current means given under the
+ *   index confirmation that holds now. For Rename and Move, a present level
+ *   can refute the creation while its pin is silent. No write waits
+ *   for an answer: the host judges it on what it holds. The request names only
+ *   the artifact's id, so the host applies it to whatever artifact holds the
+ *   id when it lands.
+ * - **A peer's edit.** The queue says what the written field may show with no
+ *   peer's edit: what the person started from, and what this device's earlier
+ *   writes may have set. The write's own target counts among those only while
+ *   an attempt of it may have run: one the transport took, unless it ended as
+ *   one that did not run. A current answer showing the write's artifact with
+ *   any other value supersedes the write, whatever else of the artifact has
+ *   changed and whether or not the queue has heard that answer. With no
+ *   current answer, or where nobody knows what the person started from, the
+ *   write goes out.
+ * - **Standing.** A request can wait after that check: behind another in the
+ *   host coordinator, on a dial, or before a transport retry. `standing` is
+ *   read again as it leaves each of them. While the record mode is not current
+ *   or the index is not confirmed the write is held, unsent. Once they are, the
+ *   last check decides. An artifact deleted and restored with its kind and
+ *   creation time unchanged reads as the same one.
  * - **Carried writes.** A write carried unsent from a replaced pool session
  *   keeps the evidence it was made on, in its intent, and executes under the
  *   authority this session bound it to as it was adopted: its hold, marks
@@ -57,8 +76,8 @@
  *   depends on that ended uncommitted.
  *
  * The server does not say who wrote a value. An answer equal to a write's
- * target, heard after the write went out, may be a peer's write of the same
- * value, and the queue takes it as the write's echo.
+ * target, heard after the transport took the write, may be a peer's write of
+ * the same value, and the queue takes it as the write's echo.
  */
 import type { EpicIndexArtifact } from "@traycer/protocol/host/epic/index-subscribe";
 import type {
@@ -84,6 +103,7 @@ import {
   type LaneChainLink,
   type LaneWriteAdmission,
   type LaneWriteIntent,
+  type LaneWriteStanding,
 } from "./runtime/epic-write-command";
 import { createMoveVetoes, type MoveVeto } from "./runtime/lane-move-vetoes";
 
@@ -151,7 +171,7 @@ interface SentEvidence {
 
 /**
  * How long a committed write keeps its evidence while the pin has not shown
- * its value: the write queue's own bound for judging a committed chain.
+ * its value: as long as the write queue still looks for one that does.
  */
 const COMMITTED_EVIDENCE_MS = 30_000;
 
@@ -194,7 +214,7 @@ interface CarriedWrite {
   readonly confirmed: readonly (string | number | null)[];
 }
 
-/** The attempt of a write main last handed to the transport. */
+/** The attempt of a write the transport took last. */
 interface MarkedWrite {
   readonly mark: LaneDispatchMark;
   readonly intent: LaneWriteIntent;
@@ -257,15 +277,28 @@ interface LaneWriteEvidence {
     commands: readonly CommandRecord<EpicWriteCommandIntent>[],
   ): void;
   /**
-   * The last check before `attempt` of a lane write goes out: `true` marks
-   * the attempt and lets it go, `false` sends nothing.
+   * Whether the lane write may go out now. `fieldValues` is every value its
+   * field may show with no peer's edit, `null` where that is not known. It
+   * marks nothing.
    */
-  dispatch(
+  standing(
+    commandId: string,
+    intent: LaneWriteIntent,
+    lane: LaneWriteAdmission,
+    fieldValues: readonly (string | number | null)[] | null,
+  ): LaneWriteStanding;
+  /** The transport took `attempt` of a lane write: marks it. */
+  handedOff(
     commandId: string,
     attempt: number,
     intent: LaneWriteIntent,
     lane: LaneWriteAdmission,
-  ): boolean;
+  ): void;
+  /**
+   * An attempt of a lane write failed, and `mayRun` says whether it may have
+   * run. Answers whether any attempt of the write may have.
+   */
+  failed(commandId: string, mayRun: boolean): boolean;
   /**
    * The host applied `attempt` of a lane write: what main's pin shows of its
    * artifact now, for the reply to carry to the queue. `null` for an attempt
@@ -296,8 +329,13 @@ export function createLaneWriteEvidence(
   const holds = new Map<string, EvidenceHold>();
   const heard = new Map<string, Heard>();
   let heardThrough = 0;
-  /** Each write's last marked attempt. */
+  /**
+   * Each write's last marked attempt, until it, or one begun since, ends as
+   * one that did not run.
+   */
   const marks = new Map<string, MarkedWrite>();
+  /** The pending writes a failed attempt of which may have run. */
+  const possiblyRun = new Set<string>();
   let commandsById: ReadonlyMap<
     string,
     CommandRecord<EpicWriteCommandIntent>
@@ -319,17 +357,17 @@ export function createLaneWriteEvidence(
 
   /**
    * Whether an earlier move from this device on the current authority puts
-   * `row`'s artifact under another parent than the row shows: any not yet
+   * the link's artifact under another parent than the drop showed: any not yet
    * answered, stamped or still on its way to the queue, since its request
    * names only the id, or the latest committed one's veto.
    */
-  function earlierMovesConflict(row: EpicIndexArtifact): boolean {
+  function earlierMovesConflict(link: LaneChainLink): boolean {
     const authorityEpoch = records.authorityEpoch();
     const movesAway = (hold: EvidenceHold): boolean =>
       hold.intent.kind === "reparent-artifact" &&
-      hold.intent.artifactId === row.id &&
+      hold.intent.artifactId === link.artifactId &&
       hold.authorityEpoch === authorityEpoch &&
-      hold.intent.parentId !== row.parentId;
+      hold.intent.parentId !== link.parentId;
     for (const [commandId, hold] of holds) {
       if (
         commandsById.get(commandId)?.state !== "committed" &&
@@ -342,12 +380,7 @@ export function createLaneWriteEvidence(
       if (movesAway(hold)) return true;
     }
     return (
-      authorityEpoch !== null &&
-      moveVetoes.conflicts(authorityEpoch, {
-        artifactId: row.id,
-        identity: identityOf(row),
-        parentId: row.parentId,
-      })
+      authorityEpoch !== null && moveVetoes.conflicts(authorityEpoch, link)
     );
   }
 
@@ -485,51 +518,52 @@ export function createLaneWriteEvidence(
     return identity;
   }
 
-  /** A link's raw row for a path being taken, `null` where it cannot be. */
-  function rawRowForPath(artifactId: string): EpicIndexArtifact | null {
-    const row = rawRowOf(artifactId);
-    return row === null || earlierMovesConflict(row) ? null : row;
+  /** A present row for a move that has no sidebar path of its own. */
+  function presentPathRow(artifactId: string): EpicIndexArtifact | null {
+    const answer = records.identityAnswer(artifactId, null);
+    return answer === "refuted" ? null : answer;
   }
 
-  /** The artifact as its live pin shows it, else as a current level lists it. */
-  function rawRowOf(artifactId: string): EpicIndexArtifact | null {
-    const pinned = records.pinnedRow(artifactId);
-    if (pinned !== null) return pinned.artifact;
-    const state = records.read(artifactId)?.state;
-    return state === "deleted" || state === "unknown"
-      ? null
-      : records.listedArtifact(artifactId);
+  /** A present pin or level can disprove a drawn link. Silence does not. */
+  function destinationRefuted(link: LaneChainLink): boolean {
+    const { artifactId, identity, parentId } = link;
+    const answer = liveMoveAnswerOf(artifactId, identity);
+    return (
+      answer === "refuted" ||
+      (answer !== "pending" && answer.parentId !== parentId)
+    );
   }
 
   function destinationChainOf(
     intent: LaneWriteIntent,
   ): readonly LaneChainLink[] | null | "unproven" {
     if (intent.kind !== "reparent-artifact") return null;
+    const drawn = intent.drawnMove?.destination;
+    if (drawn !== undefined) {
+      return drawn.some(
+        (link) => earlierMovesConflict(link) || destinationRefuted(link),
+      )
+        ? "unproven"
+        : drawn;
+    }
     const chain: LaneChainLink[] = [];
     const visited = new Set([intent.artifactId]);
     let next = intent.parentId;
     while (next !== null) {
       if (visited.has(next)) return "unproven";
       visited.add(next);
-      const row = rawRowForPath(next);
+      const row = presentPathRow(next);
       if (row === null) return "unproven";
-      chain.push({
+      const link = {
         artifactId: next,
         identity: identityOf(row),
         parentId: row.parentId,
-      });
+      };
+      if (earlierMovesConflict(link)) return "unproven";
+      chain.push(link);
       next = row.parentId;
     }
     return chain;
-  }
-
-  function linkStands(link: LaneChainLink): boolean {
-    const row = rawRowOf(link.artifactId);
-    return (
-      row !== null &&
-      sameLaneIdentity(identityOf(row), link.identity) &&
-      row.parentId === link.parentId
-    );
   }
 
   /**
@@ -638,6 +672,16 @@ export function createLaneWriteEvidence(
       : "refuted";
   }
 
+  /** For an ordinary move a present level can answer when the pin is silent. */
+  function liveMoveAnswerOf(
+    artifactId: string,
+    identity: LaneArtifactIdentity | null,
+  ): LiveAnswer | "pending" | "refuted" {
+    const answer = records.identityAnswer(artifactId, identity);
+    if (answer === null) return "pending";
+    return answer === "refuted" ? answer : liveArtifactAnswer(answer);
+  }
+
   /**
    * The field values the carried write at `index` may find its artifact at:
    * its own enqueue baseline, the targets earlier writes of the field had
@@ -694,34 +738,94 @@ export function createLaneWriteEvidence(
   }
 
   /** Main's last check of a write made in this session. */
-  function passesLastCheck(
+  function isRefuted(
     intent: LaneWriteIntent,
     lane: LaneWriteAdmission,
   ): boolean {
-    if (records.authorityEpoch() !== lane.authorityEpoch) return false;
-    if (records.read(intent.artifactId)?.state === "deleted") return false;
-    // Another artifact under the id, as any current row shows it, whether
-    // the write's artifact came from its baseline or an earlier write.
-    const row = rawRowOf(intent.artifactId);
-    if (
-      row !== null &&
-      lane.identity !== null &&
-      !sameLaneIdentity(identityOf(row), lane.identity)
-    ) {
-      return false;
+    if (records.authorityEpoch() !== lane.authorityEpoch) return true;
+    const { artifactId } = intent;
+    if (intent.kind !== "update-artifact-status") {
+      if (records.identityAnswer(artifactId, lane.identity) === "refuted") {
+        return true;
+      }
+    } else if (liveAnswerOf(artifactId, lane.identity) === "refuted") {
+      // A live pin supplies no veto for a status write with no known creation.
+      if (lane.identity !== null || answerOf(artifactId).state !== "live") {
+        return true;
+      }
     }
+    return lane.destinationChain?.some(destinationRefuted) === true;
+  }
+
+  /**
+   * Whether the artifact's pin shows a peer's edit of the written field now:
+   * a value not of `fieldValues`, nor the write's own where an attempt of it
+   * may have run and set it.
+   */
+  function showsPeerEdit(
+    commandId: string,
+    intent: LaneWriteIntent,
+    lane: LaneWriteAdmission,
+    fieldValues: readonly (string | number | null)[] | null,
+  ): boolean {
+    if (fieldValues === null) return false;
+    const answer =
+      intent.kind === "reparent-artifact"
+        ? liveMoveAnswerOf(intent.artifactId, lane.identity)
+        : liveAnswerOf(intent.artifactId, lane.identity);
+    if (answer === "pending" || answer === "refuted") return false;
+    const value = answerField(intent, answer);
+    const mayHaveRun = marks.has(commandId) || possiblyRun.has(commandId);
     return (
-      lane.destinationChain === null || lane.destinationChain.every(linkStands)
+      !fieldValues.includes(value) &&
+      !(mayHaveRun && value === laneWriteTarget(intent))
     );
   }
 
+  function standingOf(
+    commandId: string,
+    intent: LaneWriteIntent,
+    lane: LaneWriteAdmission,
+    fieldValues: readonly (string | number | null)[] | null,
+  ): LaneWriteStanding {
+    const listed = commandsById.get(commandId);
+    // The queue can settle the write while its request waits.
+    if (disposed || (listed !== undefined && listed.state !== "pending")) {
+      return "refuse";
+    }
+    const hold = holds.get(commandId);
+    const isCarried = hold?.carried === true;
+    const executesOn = isCarried ? hold.authorityEpoch : lane.authorityEpoch;
+    const answersFor = records.authorityEpoch();
+    if (answersFor === null) return "hold";
+    if (answersFor !== executesOn) return "refuse";
+    // The queue settles a write whose record mode is gone for good.
+    if (sources.scope()?.authorityEpoch !== executesOn) return "hold";
+    if (!records.indexConfirmed()) return "hold";
+    if (showsPeerEdit(commandId, intent, lane, fieldValues)) {
+      return "superseded";
+    }
+    if (!isCarried) return isRefuted(intent, lane) ? "refuse" : "send";
+    const proof = carriedVerdicts(commandId).get(commandId);
+    if (proof === "pending") return "hold";
+    return proof === "proven" ? "send" : "refuse";
+  }
+
+  /**
+   * The answer the artifact's pin gave under the index confirmation that holds
+   * now. One kept from before is no answer: the lane is asked again.
+   */
   function answerOf(artifactId: string): PinAnswer {
+    if (!records.answerConfirmed(artifactId)) return { state: "unanswered" };
     const record = records.read(artifactId);
     if (record?.state === "deleted") return { state: "deleted" };
     if (record?.state === "unknown") return { state: "unknownId" };
     const pinned = records.pinnedRow(artifactId);
     if (pinned === null) return { state: "unanswered" };
-    const { artifact } = pinned;
+    return liveArtifactAnswer(pinned.artifact);
+  }
+
+  function liveArtifactAnswer(artifact: EpicIndexArtifact): LiveAnswer {
     return {
       state: "live",
       identity: identityOf(artifact),
@@ -833,6 +937,7 @@ export function createLaneWriteEvidence(
   function release(commandId: string, hold: EvidenceHold): void {
     holds.delete(commandId);
     marks.delete(commandId);
+    possiblyRun.delete(commandId);
     sent?.marks.delete(commandId);
     hold.timer?.cancel();
     for (const releaseOne of hold.releases) releaseOne();
@@ -936,7 +1041,7 @@ export function createLaneWriteEvidence(
         carried: false,
       };
       starting.add(hold);
-      // Numbered now, so an attempt sent before the queue's answer arrives
+      // Numbered now, so an attempt taken before the queue's answer arrives
       // is marked after what was already showing.
       hear();
       // Settled once: a late call, after the other or after disposal, is
@@ -1019,20 +1124,13 @@ export function createLaneWriteEvidence(
       noteCarriedEnds();
       flush();
     },
-    dispatch(commandId, attempt, intent, lane) {
+    standing: standingOf,
+    handedOff(commandId, attempt, intent, lane) {
+      if (disposed || marks.get(commandId)?.mark.attempt === attempt) return;
       const hold = holds.get(commandId);
       // A carried write executes under the authority this session bound it
       // to; its intent keeps the one it was made on.
       const bound = hold?.carried === true ? hold.authorityEpoch : null;
-      if (
-        disposed ||
-        (hold?.carried === true
-          ? bound === null ||
-            carriedVerdicts(commandId).get(commandId) !== "proven"
-          : !passesLastCheck(intent, lane))
-      ) {
-        return false;
-      }
       hear();
       marks.set(commandId, {
         mark: { commandId, attempt, observedThrough: heardThrough },
@@ -1042,7 +1140,11 @@ export function createLaneWriteEvidence(
         ownAtReply: false,
       });
       send();
-      return true;
+    },
+    failed(commandId, mayRun) {
+      if (mayRun) possiblyRun.add(commandId);
+      else marks.delete(commandId);
+      return possiblyRun.has(commandId);
     },
     applied(commandId, attempt) {
       const marked = marks.get(commandId);
@@ -1075,6 +1177,7 @@ export function createLaneWriteEvidence(
       moveVetoes.dispose();
       heard.clear();
       marks.clear();
+      possiblyRun.clear();
     },
   };
 }

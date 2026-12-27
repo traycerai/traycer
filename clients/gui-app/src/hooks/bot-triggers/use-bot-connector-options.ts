@@ -35,6 +35,7 @@ import {
   useBotConnectorViewer,
   type BotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
+import { useReadOnReturn } from "@/hooks/bot-connectors/use-read-on-return";
 import { isBotKey, isIdentifier } from "@/hooks/bot-triggers/bot-trigger-model";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { botConnectorQueryKeys } from "@/lib/query-keys";
@@ -433,12 +434,14 @@ type ScopeOptionPages = InfiniteData<
 >;
 
 function everyPageQuery(input: {
+  readonly opening?: string;
   readonly viewer: BotConnectorViewer;
   readonly bot: ConnectorBotKey;
   readonly provider: ConnectorProviderId;
   readonly installKey: string;
   readonly scopeKind: string;
   readonly enabled: boolean;
+  readonly rereads: boolean;
 }) {
   const { viewer, bot, provider, installKey, scopeKind, enabled } = input;
   return infiniteQueryOptions<
@@ -448,11 +451,13 @@ function everyPageQuery(input: {
     readonly unknown[],
     string | null
   >({
-    queryKey: botConnectorQueryKeys.everyOption(viewer, bot, {
-      provider,
-      installKey,
-      scopeKind,
-    }),
+    queryKey: botConnectorQueryKeys.everyOption(
+      viewer,
+      bot,
+      { provider, installKey, scopeKind },
+      input.opening,
+    ),
+    ...(input.opening === undefined ? {} : { gcTime: 0 }),
     meta: signInReadMeta(viewer.userId, null),
     queryFn: async ({ pageParam }) =>
       (
@@ -474,7 +479,8 @@ function everyPageQuery(input: {
       isBotKey(bot) &&
       isIdentifier(installKey) &&
       isIdentifier(scopeKind),
-    retry: retryBotConnectorRead,
+    retry: input.opening === undefined ? retryBotConnectorRead : false,
+    refetchOnMount: input.rereads ? "always" : true,
     refetchOnWindowFocus: false,
     staleTime: Number.POSITIVE_INFINITY,
   });
@@ -512,15 +518,38 @@ function pagesRead(
  * every row that names from it share one read of it, a page after another.
  */
 export function useBotTriggerWholeOptions(input: {
+  /** A pick that can write on its own needs an answer to this opening alone. */
+  readonly opening?: string;
   readonly bot: ConnectorBotKey;
   readonly provider: ConnectorProviderId;
   readonly installKey: string;
   readonly scopeKind: string;
   readonly enabled: boolean;
+  /**
+   * Reads the list again as the surface opens and when the person comes back,
+   * for one they are sent away from to change it in the service.
+   */
+  readonly rereads: boolean;
 }): BotTriggerScopeOptions {
   const viewer = useBotConnectorViewer();
   const enabled = input.enabled && viewer.ready;
   const query = useInfiniteQuery(everyPageQuery({ ...input, viewer, enabled }));
+  // A read still running may have been asked before the person's change, so one
+  // more follows it, unless the surface is gone by then.
+  const owesReadRef = useRef(false);
+  const { refetch } = query;
+  // Also between two pages: the read of the next one and a read of them all
+  // would join each other, and one of the two would be lost.
+  const reading = query.isFetching || (query.hasNextPage && !query.isError);
+  useReadOnReturn(async (options) => {
+    if (reading) owesReadRef.current = true;
+    else await refetch(options);
+  }, enabled && input.rereads);
+  useEffect(() => {
+    if (reading || !owesReadRef.current) return;
+    owesReadRef.current = false;
+    void refetch({ cancelRefetch: false });
+  }, [reading, refetch]);
   const status = wholeStatus(enabled, query);
   const refreshing =
     query.isFetching && !query.isPending && !query.isFetchingNextPage;

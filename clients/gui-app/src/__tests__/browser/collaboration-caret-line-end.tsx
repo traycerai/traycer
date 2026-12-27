@@ -20,6 +20,7 @@ import "@/editor-core/styles/editor.css";
 interface SelectionSnapshot {
   readonly from: number;
   readonly to: number;
+  readonly headBlock: number;
   readonly headOffset: number;
   readonly anchorOffset: number;
   readonly domSelectionText: string;
@@ -168,6 +169,7 @@ export function Fixture(): ReactElement {
         return {
           from: selection.from,
           to: selection.to,
+          headBlock: selection.$head.index(0),
           headOffset: selection.$head.parentOffset,
           anchorOffset: selection.$anchor.parentOffset,
           domSelectionText: window.getSelection()?.toString() ?? "",

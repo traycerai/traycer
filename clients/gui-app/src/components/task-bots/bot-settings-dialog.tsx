@@ -1,3 +1,5 @@
+import { LocalBotServices } from "./local-bot-services";
+import { invalidateBotConnectorSettings } from "@/hooks/environment/use-direct-connector-action";
 import {
   lazy,
   Suspense,
@@ -13,12 +15,17 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
-import { useMutation, type UseQueryResult } from "@tanstack/react-query";
+import {
+  useMutation,
+  useQueryClient,
+  type UseQueryResult,
+} from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { toast } from "sonner";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import { CHAT_DESCRIPTION_MAX_LENGTH } from "@traycer/protocol/host/epic/chat-description";
+import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { ArchiveBotDialog } from "@/components/task-bots/archive-bot-dialog";
 import { BotPrivacyField } from "@/components/task-bots/bot-privacy";
 import {
@@ -59,7 +66,7 @@ import {
 import {
   HANDLE_FIELD,
   inChatService,
-  chatMembershipUnread,
+  offersNoChatService,
   useBotChannelsForm,
   type BotChannelsForm,
   type BotSettingsFieldWrite as FieldWrite,
@@ -124,6 +131,7 @@ import {
   closeBotSettings,
   openBotView,
   requestUsage,
+  takeBotWebhookOpening,
   takeWaitingBotView,
   type BotViewRequest,
   settleUsageBotSettings,
@@ -187,8 +195,11 @@ import { isEditableRole } from "@/lib/epic-permissions";
 import { useEpicPermissionRole } from "@/lib/epic-selectors";
 import { epicMutationKeys } from "@/lib/query-keys";
 import {
+  readBotAppearance,
+  useBotAppearance,
+} from "@/lib/task-bots/bot-appearance";
+import {
   MASCOT_DEFAULT_COLORS,
-  chatMascot,
   chatMascotColor,
   drawsSameMascot,
   savedChatAppearance,
@@ -500,6 +511,7 @@ function BotLeaveConfirm(props: {
 
 /** One presented surface owns one independent hold through its focus return. */
 function BotSettingsSurface(props: {
+  readonly choosingTab: boolean;
   readonly sheet: boolean;
   readonly opener: HTMLElement | null;
   readonly anchor: BotSettingsAnchorLease;
@@ -524,11 +536,18 @@ function BotSettingsSurface(props: {
   const onOpenChange = (open: boolean): void => {
     if (!open) props.onClose();
   };
+  // Focus on the first tab would select it before the service reads finish.
+  const onOpenAutoFocus = (event: Event): void => {
+    if (!props.choosingTab) return;
+    event.preventDefault();
+    surface.current?.focus({ preventScroll: true });
+  };
   if (props.sheet) {
     return (
       <Sheet open onOpenChange={onOpenChange}>
         <SheetContent
           ref={markPresented}
+          onOpenAutoFocus={onOpenAutoFocus}
           onFocusReturnComplete={completeFocusReturn}
           returnFocusTo={props.opener}
           side="bottom"
@@ -544,6 +563,7 @@ function BotSettingsSurface(props: {
     <Dialog open onOpenChange={onOpenChange}>
       <DialogContent
         ref={markPresented}
+        onOpenAutoFocus={onOpenAutoFocus}
         onFocusReturnComplete={completeFocusReturn}
         returnFocusTo={props.opener}
         data-bot-editor=""
@@ -594,7 +614,7 @@ interface BotConnectorForms {
   readonly mentions: BotMentionsForm;
   readonly channels: BotChannelsForm;
   readonly discord: UseQueryResult<DiscordRead>;
-  readonly mayChangeTriggers: boolean;
+  readonly mayChangeConnectors: boolean;
   readonly triggers: BotTriggersController;
   /** Written at once, or by a Save of their own: never by the window's. */
   readonly webhooks: BotWebhooksForm;
@@ -602,6 +622,7 @@ interface BotConnectorForms {
   readonly sandboxRemoved: boolean;
   /** Whether the bot's computer is known to take connectors. */
   readonly takesConnectors: boolean;
+  readonly local: boolean;
 }
 
 interface BotSettingsFormProps {
@@ -662,51 +683,62 @@ function webhookTyping(connectors: BotConnectorForms | null): WebhookTyping {
   return { held: draft !== null, asking: question !== null, leave };
 }
 
-/** Whether the bot can be messaged through an app of its own. */
-function ownAppInService({ slackApp, teamsApp }: BotChannelsForm): boolean {
+/** These connections prove membership even before the channel list arrives. */
+function hasChatApp({ channels, discord }: BotConnectorForms): boolean {
+  const { slackApp, teamsApp } = channels;
   const teams = teamsApp.query.data?.teamsApp;
   return (
+    discord.data?.servers.some((server) => server.bots.length > 0) === true ||
     (slackApp.own && slackApp.query.data?.state === "connected") ||
     // Connected in no team yet, nobody there can reach the bot.
     (teams?.state === "connected" && teams.teams.length > 0)
   );
 }
 
+function membershipReads({
+  channels: { channels, slackApp, teamsApp },
+  discord,
+  mentions,
+}: BotConnectorForms): "failed" | "pending" | "complete" {
+  const reads = [
+    channels,
+    discord,
+    teamsApp.query,
+    ...(slackApp.own ? [slackApp.query, slackApp.status] : []),
+  ];
+  if (
+    mentions.readFailed ||
+    reads.some((read) => read.isError) ||
+    channels.data?.failed?.length ||
+    (slackApp.own && slackApp.status.data?.failed?.length)
+  )
+    return "failed";
+  // Cached answers are usable while their refresh is in flight.
+  return mentions.canEditUnread || reads.some((read) => read.isPending)
+    ? "pending"
+    : "complete";
+}
+
 /**
- * The tab of a window opened on no tab in particular: Channels while the bot
- * is in no chat service. Null until the reads answer.
+ * Only a complete, editable offer for a bot in no chat service opens Channels.
+ * Once that is impossible, Profile needn't wait for the remaining reads.
  */
 function openingTab(
   connectors: BotConnectorForms,
 ): "profile" | "channels" | null {
-  const { discord, mentions, sandboxRemoved } = connectors;
-  const { channels, slackApp, teamsApp } = connectors.channels;
-  const inDiscord =
-    discord.data?.servers.some((server) => server.bots.length > 0) === true;
-  const reads = [
-    channels,
-    ...(slackApp.own ? [slackApp.query, slackApp.status] : []),
-    ...(teamsApp.own ? [teamsApp.query] : []),
-  ];
-  if (sandboxRemoved || mentions.failed || reads.some((read) => read.isError))
-    return "profile";
-  if (
-    !channels.isSuccess ||
-    // The first mentions read can name Teams even with no descriptors.
-    [mentions.canEditUnread, mentions.pending].some(Boolean) ||
-    discord.isLoading ||
-    reads.some((read) => read.isLoading)
-  )
-    return null;
-  if (chatMembershipUnread(connectors.channels, mentions)) return "profile";
-  const offered =
-    slackApp.own || teamsApp.own || channels.data.channels.length > 0;
-  const inChats = [
-    ownAppInService(connectors.channels),
-    inDiscord,
-    inChatService(channels.data.channels, mentions),
-  ];
-  return !offered || inChats.includes(true) ? "profile" : "channels";
+  const { mentions, mayChangeConnectors, sandboxRemoved } = connectors;
+  const { channels } = connectors.channels;
+  const reads = membershipReads(connectors);
+  const canOpenChannels =
+    channels.isEnabled &&
+    !sandboxRemoved &&
+    mayChangeConnectors &&
+    reads !== "failed" &&
+    !offersNoChatService(connectors.channels) &&
+    !hasChatApp(connectors) &&
+    !inChatService(channels.data?.channels ?? [], mentions);
+  if (!canOpenChannels) return "profile";
+  return reads === "pending" ? null : "channels";
 }
 
 const ConnectorSettingsVisit = lazy(
@@ -860,6 +892,18 @@ function ConnectorSections(props: {
   const { visit, connect, tab, rows } = props;
   const visitAllowed = channels.editsBot;
   const concealed = usePortalConcealed();
+  const localMove = props.connectors.local
+    ? {
+        hostId: props.hostId,
+        taskId: channels.bot.taskId,
+        disabled:
+          props.busy ||
+          !channels.canEdit ||
+          !mentions.canEdit ||
+          mentions.canEditUnread ||
+          channels.channels.isPending,
+      }
+    : null;
   useEffect(() => {
     if (visit !== null && !visitAllowed) visit.onReturn(false);
   }, [visit, visitAllowed]);
@@ -876,6 +920,7 @@ function ConnectorSections(props: {
           profile={props.name}
           sandboxRemoved={sandboxRemoved}
           takesConnectors={props.connectors.takesConnectors}
+          localMove={localMove}
           form={channels}
           disabled={props.busy}
           onRename={props.onRename}
@@ -894,6 +939,11 @@ function ConnectorSections(props: {
           {/* A trigger names who made it, on a team's task one of its members. */}
           <HostTeamPeopleProvider hostId={props.hostId}>
             <BotTriggersSection
+              localServices={
+                tab === "triggers" && localMove !== null ? (
+                  <LocalBotServices {...localMove} tab="triggers" />
+                ) : null
+              }
               {...(props.onAsk === undefined ? {} : { onAsk: props.onAsk })}
               controller={{
                 ...triggers,
@@ -905,7 +955,7 @@ function ConnectorSections(props: {
               hostId={props.hostId}
               bot={channels.bot}
               sandboxRemoved={sandboxRemoved}
-              noRight={!props.connectors.mayChangeTriggers}
+              noRight={!props.connectors.mayChangeConnectors}
               rightUnread={mentions.canEditUnread}
               shown={tab === "triggers"}
               projectOff={({ provider, scopeKey }) =>
@@ -968,44 +1018,57 @@ function BotSettingsFormWithConnectors(
 ): ReactNode {
   const { bot, webhook, ...formProps } = props;
   const canEdit = useCanWriteOwn(props.chat);
-  const takesConnectors = useHostTakesConnectors(props.hostId, canEdit);
-  const appearance = props.chat.appearance ?? null;
   // Only the task's own record proves a destroyed sandbox: a host list that is
   // still loading, or that lost another kind of computer, reads the same.
   // Edits left from before can no longer be saved or corrected, and one of
   // them could hold back a removal, so the sections drop all but removals.
   const host = useTaskSandboxHost(props.epicId, props.chat.hostId);
   const sandboxRemoved = props.chat.ownedByViewer && host.kind === "ended";
+  const { takesConnectors, local } = useHostTakesConnectors(
+    props.hostId,
+    !sandboxRemoved,
+  );
+  const queries = useQueryClient();
+  // An Add link may wait for placement, but must never create a webhook
+  // as a side effect of moving a Local computer.
+  useEffect(() => {
+    if (local && webhook?.kind === "add") takeBotWebhookOpening(webhook);
+  }, [local, webhook]);
+  const movingFrom = useRef<string | null>(null);
+  useEffect(() => {
+    if (local) movingFrom.current = props.hostId;
+    else if (takesConnectors && movingFrom.current === props.hostId) {
+      movingFrom.current = null;
+      void invalidateBotConnectorSettings(queries);
+    }
+  }, [local, takesConnectors, props.hostId, queries]);
   const mentions = useBotMentions(bot, canEdit, sandboxRemoved);
   const channels = useBotChannelsForm({
     mentionOpen: mentions.active !== null,
     bot,
     botName: props.chat.title,
     botDescription: props.chat.description ?? null,
-    saved: {
-      appearance,
-      look: chatMascot(props.chat.id, appearance),
-    },
+    saved: { appearance: props.chat.appearance ?? null },
     canEdit,
     removalsOnly: sandboxRemoved,
   });
   const discord = useBotDiscordQuery(bot);
   // Both lists report the same write permission. Either can answer first.
-  const mayChangeTriggers =
+  const mayChangeConnectors =
     mentions.canEdit && channels.channels.data?.mayChange !== false;
   const triggers = useBotTriggers({
     bot,
     services: [],
     now: () => new Date().toISOString(),
     newId: () => crypto.randomUUID(),
-    canEdit: canEdit && mayChangeTriggers,
+    canEdit: canEdit && mayChangeConnectors,
     removalsOnly: sandboxRemoved,
   });
   const choosing = useLiveFlag(triggers.adding === "choose");
   const webhooks = useBotWebhooksForm({
     bot,
     hostId: props.hostId,
-    canEdit: canEdit && mayChangeTriggers,
+    canEdit: canEdit && mayChangeConnectors,
     canEditUnread: mentions.canEditUnread,
     removalsOnly: sandboxRemoved,
     takesConnectors,
@@ -1022,12 +1085,13 @@ function BotSettingsFormWithConnectors(
       connectors={{
         channels,
         discord,
-        mayChangeTriggers,
+        mayChangeConnectors,
         triggers,
         webhooks,
         mentions,
         sandboxRemoved,
         takesConnectors,
+        local,
       }}
     />
   );
@@ -1298,13 +1362,15 @@ function withFields(
  * landed Save only a moment later.
  */
 function useProfileDraft(
+  epicId: string,
   chat: ChatProjection,
   isPrivate: boolean | null,
 ): ProfileDraft {
+  const drawn = useBotAppearance(epicId, chat.appearance ?? null);
   const record: ProfileValues = {
     name: chat.title,
     description: chat.description ?? "",
-    mascot: savedChatAppearance(chat.id, chat.appearance ?? null),
+    mascot: savedChatAppearance(chat.id, drawn),
     isPrivate,
   };
   const [held, setHeld] = useState<ProfileState>(() => ({
@@ -1620,7 +1686,15 @@ function useWindowTab(
   // Settled once: by the first answer, or by the person before it came.
   const settled = picked ?? opening();
   if (settled !== picked) setPicked(settled);
-  return { tab: settled ?? "profile", setTab: setPicked };
+  useEffect(() => {
+    if (settled !== null) return;
+    const timer = window.setTimeout(() => {
+      setPicked((current) => current ?? "profile");
+    }, 1_500);
+    return () => window.clearTimeout(timer);
+  }, [settled]);
+  // An empty controlled value keeps all panels hidden and the tabs usable.
+  return { tab: settled ?? "", setTab: setPicked };
 }
 
 /**
@@ -1682,11 +1756,9 @@ function useProfileSave(input: {
     mutationFn: async (writes) => {
       if (!maySave() || (canWriteOwn && !maySaveOwn()))
         return writes.map((item) => item.field);
-      const savedLook = writesLook ? sent.mascot : stored;
       const failed = await unsavedFields(writes, async () =>
         connectors?.channels.sendPicture({
-          appearance: savedLook,
-          look: chatMascot(chat.id, savedLook),
+          appearance: writesLook ? sent.mascot : stored,
         }),
       );
       if (changed.name) await connectors?.mentions.refreshNames();
@@ -1712,7 +1784,7 @@ function useProfileSave(input: {
       };
       writes.push({
         field: NAME_FIELD,
-        write: () => renameTab(tile, sent.name),
+        write: () => renameTab(tile, sent.name, null),
       });
     }
     const target = { epicId, chatId: chat.id, hostId };
@@ -1815,7 +1887,9 @@ function ProfileFields(props: {
         chatId={chat.id}
         mascot={values.mascot}
         disabled={ownLocked || !props.looks}
-        onChange={(mascot) => edit({ mascot })}
+        onChange={(mascot) =>
+          edit({ mascot: readBotAppearance(epicId, mascot) })
+        }
       />
       {values.isPrivate === null ? null : (
         <BotPrivacyField
@@ -1846,11 +1920,14 @@ function WindowTabs(props: {
   readonly unsaved: boolean;
 }): ReactNode {
   const list = useRef<HTMLDivElement>(null);
-  // Keeps focus on the selected tab when the window picks it: coming back to
-  // the app focuses the tab again, which selects it.
+  // During the first read focus rests on the dialog. Move it to the chosen
+  // tab once it exists, unless the person has already moved to another control.
   useLayoutEffect(() => {
-    if (!list.current?.contains(document.activeElement)) return;
-    list.current.querySelector<HTMLElement>("[data-state=active]")?.focus();
+    const tabs = list.current;
+    if (!tabs || props.tab === "") return;
+    const focused = document.activeElement;
+    if (tabs.contains(focused) || tabs.closest('[role="dialog"]') === focused)
+      tabs.querySelector<HTMLElement>("[data-state=active]")?.focus();
   }, [props.tab]);
   return (
     <TabsList
@@ -1887,7 +1964,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
     botId: chat.id,
     mayManage: chat.ownedByViewer && canEditTask,
   });
-  const profile = useProfileDraft(chat, visibility.isPrivate);
+  const profile = useProfileDraft(epicId, chat, visibility.isPrivate);
   const { dirty } = profile;
   const { tab, setTab } = useWindowTab(props.initialTab, () =>
     connectors === null || !canWriteOwn || dirty
@@ -2022,12 +2099,15 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
       <Tabs value={tab} onValueChange={showTab} className="min-h-0 min-w-0">
         {connectors !== null ? <WindowTabs tab={tab} unsaved={dirty} /> : null}
         <div className={props.boxes.fields}>
-          <TabsContent
-            value="profile"
-            className="min-w-0"
-            // Someone already in the fields keeps them when the reads answer.
-            onFocusCapture={() => setTab("profile")}
-          >
+          {tab === "" ? (
+            <div
+              aria-busy="true"
+              className="flex flex-1 items-center justify-center py-6"
+            >
+              <MutedAgentSpinner />
+            </div>
+          ) : null}
+          <TabsContent value="profile" className="min-w-0">
             <ProfileFields
               form={props}
               profile={profile}
@@ -2095,6 +2175,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
   );
   const surface = (rows: ServiceRows | null): ReactNode => (
     <BotSettingsSurface
+      choosingTab={tab === ""}
       key={sheet ? "sheet" : "dialog"}
       sheet={sheet}
       opener={props.opener}

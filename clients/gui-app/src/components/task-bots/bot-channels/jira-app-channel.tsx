@@ -30,6 +30,7 @@ import {
   type ConnectedJiraApp,
   type JiraAppRights,
 } from "./jira-app-view";
+import { useServiceNameEditor } from "./service-name-dialog";
 import { ServiceRow, ServiceRowActions, ServiceRowButton } from "./service-row";
 
 function canDismiss(jiraApp: BotJiraApp, may: JiraAppRights): boolean {
@@ -39,6 +40,16 @@ function canDismiss(jiraApp: BotJiraApp, may: JiraAppRights): boolean {
     jiraApp.query.data?.state === "connected" &&
     jiraApp.trouble === "not_removed"
   );
+}
+
+function connectionName(
+  jiraApp: BotJiraApp,
+  siteShown: boolean,
+): string | null {
+  const { data } = jiraApp.query;
+  return data?.state === "connected" && siteShown
+    ? jiraSiteAddress(data.siteUrl)
+    : null;
 }
 
 /** Jira in the bot editor, for a bot that is there, or on its way, by its own name. */
@@ -58,10 +69,21 @@ export function JiraAppChannel(props: {
     readonly app: ConnectedJiraApp;
     readonly opener: HTMLElement | null;
   } | null>(null);
-  const actions = useJiraAppActions(jiraApp, may, (app) =>
-    setAsked({ app, opener: more.current?.querySelector("button") ?? null }),
-  );
   const connected = data?.state === "connected";
+  const editor = useServiceNameEditor({
+    bot: jiraApp.bot,
+    provider: "jira",
+    installKey: connected && may.add ? data.installKey : null,
+    disabled: jiraApp.writing !== null,
+    onConnect: jiraApp.connect,
+  });
+  const actions = useJiraAppActions(
+    jiraApp,
+    may,
+    (app) =>
+      setAsked({ app, opener: more.current?.querySelector("button") ?? null }),
+    editor.actions,
+  );
   const siteShown = useSeveralJiras(props.hostId, connected);
   const { tone, line } = jiraAppStanding(jiraApp, may, siteShown);
   const making = data?.state === "creating" || jiraApp.writing === "connect";
@@ -69,8 +91,10 @@ export function JiraAppChannel(props: {
     <div className="min-w-0">
       <ServiceRow
         provider="jira"
-        status={{ text: line, tone: JIRA_ROW_TONE[tone] }}
+        connection={connectionName(jiraApp, siteShown)}
+        status={editor.pending ?? { text: line, tone: JIRA_ROW_TONE[tone] }}
         menu={props.menu}
+        below={editor.refusal}
       >
         {may.add ? <JiraAppStandingButtons jiraApp={jiraApp} /> : null}
         {canDismiss(jiraApp, may) ? (
@@ -90,6 +114,7 @@ export function JiraAppChannel(props: {
           </span>
         )}
       </ServiceRow>
+      {editor.dialog}
       {may.add ? <JiraSites jiraApp={jiraApp} /> : null}
       {asked !== null && may.remove && connected ? (
         <RemoveJiraAppDialog
@@ -137,6 +162,16 @@ function RemoveJiraAppDialog(props: {
 }): ReactNode {
   const { jiraApp, app, onClose } = props;
   const triggers = useJiraAppTriggers(jiraApp.bot, app.installKey);
+  const [failed, setFailed] = useState(false);
+  const confirm = () => {
+    const saving = jiraApp.disconnect(app.installKey);
+    if (!saving) return;
+    setFailed(false);
+    void saving.then((removed) => {
+      if (removed) onClose();
+      else setFailed(true);
+    });
+  };
   return (
     <ConfirmDestructiveDialog
       open
@@ -153,8 +188,14 @@ function RemoveJiraAppDialog(props: {
       blockedReason={null}
       actionLabel={COPY.remove}
       isPending={jiraApp.writing === "disconnect"}
-      onConfirm={() => void jiraApp.disconnect(app.installKey)?.then(onClose)}
-    />
+      onConfirm={confirm}
+    >
+      {failed ? (
+        <p role="alert" className="px-5 pb-5 text-ui-sm text-destructive">
+          Couldn't remove it. Try again.
+        </p>
+      ) : null}
+    </ConfirmDestructiveDialog>
   );
 }
 

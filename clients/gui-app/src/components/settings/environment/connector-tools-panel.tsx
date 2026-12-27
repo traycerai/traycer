@@ -1,44 +1,34 @@
-import type { ProviderMcpServer } from "@traycer/protocol/host/provider-native-schemas";
 import { ToolsUnavailableState } from "../panels/mcp-tools-unavailable";
 import { useProvidersList } from "@/hooks/providers/use-providers-list-query";
 import { useProvidersMcpDiscover } from "@/hooks/providers/use-providers-mcp-discover-mutation";
-import { useState, type ReactNode } from "react";
-import type { UseQueryResult } from "@tanstack/react-query";
+import { useRef, type ReactNode } from "react";
 import { X } from "lucide-react";
-import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import { CONNECTOR_LIST_COPY as COPY } from "@traycer/protocol/environment/connector-list";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import {
-  useConfigurationMcpServerMutations,
-  type EnvironmentMcpServer,
-} from "@/hooks/environment/team/use-mcp-servers";
+import type { EnvironmentMcpServer } from "@/hooks/environment/team/use-mcp-servers";
 import { useAddressableHostId } from "@/hooks/host/use-addressable-host-id";
-import type { McpListData } from "@/hooks/providers/native-response-map";
-import { useProvidersMcpList } from "@/hooks/providers/use-providers-mcp-list-query";
 import { useIsTextTruncated } from "@/hooks/ui/use-is-text-truncated";
 import { isHostTransportFailure } from "@/lib/host-error-toast";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
-import { useConfigurationSource } from "./configuration-source";
-import {
-  configurationWriteIssue,
-  type ConfigurationWriteIssue,
-} from "./configuration-write-issue";
+import type { ConfigurationWriteIssue } from "./configuration-write-issue";
 import { ConnectorLine } from "./connector-list-row";
-import { mcpItemValue, providersUsing } from "./mcp-servers-model";
+import { connectionReason, type ToolListQuery } from "./connector-reach";
+import { McpToolReads } from "./connector-tool-reads";
+import { providersUsing, type McpToolToggles } from "./mcp-servers-model";
 import { TeamViewingHostBinding } from "./team-viewing-host-binding";
+import { useConnectorToolSaves } from "./use-connector-tool-saves";
 import { focusConnectorMenu } from "./use-connector-focus";
-
-type ToolListQuery = UseQueryResult<McpListData, HostRpcError>;
 
 /** Where a connector's menu puts focus once it opened this panel. */
 function ToolsPanelFrame(props: {
   /** "4 of 4", or null where there is nothing to count. */
   readonly count: string | null;
+  readonly saving: boolean;
   readonly actions: ReactNode;
   readonly onClose: () => void;
   readonly children: ReactNode;
@@ -52,7 +42,7 @@ function ToolsPanelFrame(props: {
       className="flex min-w-0 flex-col gap-2.5 outline-none"
     >
       <div className="flex flex-wrap items-center justify-between gap-1.5">
-        <h3 className="text-ui-sm font-semibold">
+        <h3 className="flex items-center gap-1 text-ui-sm font-semibold">
           {COPY.tools}
           {props.count === null ? null : (
             <span className="font-normal text-muted-foreground">
@@ -60,6 +50,7 @@ function ToolsPanelFrame(props: {
               {props.count}
             </span>
           )}
+          {props.saving ? <MutedAgentSpinner /> : null}
         </h3>
         <div className="ml-auto flex items-center gap-1.5">
           {props.actions}
@@ -83,34 +74,6 @@ function ToolsPanelFrame(props: {
 }
 
 const ENABLE_TOOLS = "Enable this server to discover tools.";
-const SIGN_IN = "Sign in to discover tools for this server.";
-
-// A server can echo a private header in its diagnostic. Only a numeric HTTP
-// status and fixed labels may cross from that text into the connector panel.
-function connectionReason(server: ProviderMcpServer): string {
-  const detail = server.statusDetail ?? "";
-  if (server.status === "needs_auth") return SIGN_IN;
-  if (server.status === "config_only") return "Not checked yet";
-  if (server.status === "unknown")
-    return /needs approval/i.test(detail)
-      ? "Needs approval"
-      : COPY.notConnected;
-  const http =
-    /\b(?:HTTP(?: status)?|The server returned)\s+([45]\d{2})\b/i.exec(detail);
-  if (http) return `HTTP ${Number(http[1])}`;
-  if (/\b(?:unauthorized|forbidden|authentication failed)\b/i.test(detail))
-    return SIGN_IN;
-  if (/\b(?:ETIMEDOUT|timed out|timeout)\b/i.test(detail)) return "Timed out";
-  if (/\b(?:stopped|not running)\b/i.test(detail)) return "Stopped";
-  if (
-    (server.statusSource === "probe" && server.status === "disconnected") ||
-    /\b(?:ECONNREFUSED|ENOTFOUND|EHOSTUNREACH|ENETUNREACH|unreachable|fetch failed)\b/i.test(
-      detail,
-    )
-  )
-    return "Couldn’t reach this address";
-  return COPY.notConnected;
-}
 
 function NoTools(): ReactNode {
   return <ConnectorLine tone="plain">No tools listed yet</ConnectorLine>;
@@ -121,6 +84,7 @@ interface ConnectorToolsPanelProps {
   readonly server: EnvironmentMcpServer;
   readonly providers: readonly ProviderId[];
   readonly canEdit: boolean;
+  readonly pageCurrent: () => boolean;
   readonly onIssue: (issue: ConfigurationWriteIssue) => void;
   readonly onClose: () => void;
 }
@@ -134,7 +98,12 @@ export function ConnectorToolsPanel(
   const disabled =
     server.item === null || (providers.length > 0 && using.length === 0);
   const unlisted = (
-    <ToolsPanelFrame count={null} actions={null} onClose={props.onClose}>
+    <ToolsPanelFrame
+      saving={false}
+      count={null}
+      actions={null}
+      onClose={props.onClose}
+    >
       <ConnectorLine tone="plain">
         {disabled ? ENABLE_TOOLS : COPY.notConnected}
       </ConnectorLine>
@@ -143,34 +112,10 @@ export function ConnectorToolsPanel(
   if (disabled) return unlisted;
   return (
     <TeamViewingHostBinding unavailable={unlisted}>
-      <McpToolReads providers={using} lists={[]}>
+      <McpToolReads providers={using} lists={[]} polls>
         {(lists) => <ListedTools {...props} using={using} lists={lists} />}
       </McpToolReads>
     </TeamViewingHostBinding>
-  );
-}
-
-/** Each provider retains its own cached read and discovery polling. */
-function McpToolReads(props: {
-  readonly providers: readonly ProviderId[];
-  readonly lists: readonly ToolListQuery[];
-  readonly children: (lists: readonly ToolListQuery[]) => ReactNode;
-}): ReactNode {
-  const providerId = props.providers.at(0);
-  const list = useProvidersMcpList({
-    providerId: providerId ?? "claude-code",
-    scope: "global",
-    workspaceRoot: null,
-    enabled: providerId !== undefined && providerId !== "antigravity",
-  });
-  if (providerId === undefined) return props.children(props.lists);
-  return (
-    <McpToolReads
-      providers={props.providers.slice(1)}
-      lists={[...props.lists, list]}
-    >
-      {props.children}
-    </McpToolReads>
   );
 }
 
@@ -197,67 +142,30 @@ function ListedTools(
   },
 ): ReactNode {
   const { lists, using } = props;
-  const source = useConfigurationSource();
   const hostId = useAddressableHostId();
-  const { putItem } = useConfigurationMcpServerMutations();
-  // The draft and its baseline are one snapshot: a refreshed server replaces both or neither.
-  const [baseline, setBaseline] = useState(props.server);
-  // After a save settles saved or as a revision conflict, the next server replaces
-  // the draft, edited or not.
-  const [adoptNext, setAdoptNext] = useState(false);
-  const groups = groupServerTools(baseline, using, lists);
-  const draft = useToolDraft(groups);
-  const dirty = toolDraftDirty(groups, draft.value, draft.edited);
-  if (props.server !== baseline && (adoptNext || !dirty)) {
-    setBaseline(props.server);
-    draft.reset();
-    setAdoptNext(false);
-  }
+  const { shown, change, canEdit, saving } = useConnectorToolSaves(props);
+  const groups = groupServerTools(shown, using, lists);
   const unread = lists.filter((list) => list.isError);
   // `isLoading`, not `isPending`: a read disabled on purpose (Antigravity's)
   // with nothing cached stays pending for good.
   const reading = lists.some(
     (list) => list.isLoading || (list.isError && list.isFetching),
   );
-  const enabled = enabledInDraft(groups, draft.value);
-  const editable = props.canEdit && groups.length > 0;
-  const save = (): void => {
-    const { item } = baseline;
-    if (source.kind !== "pool" || item === null || !dirty) return;
-    putItem.mutate(
-      {
-        environmentId: source.environmentId,
-        kind: "mcp_server",
-        key: item.key,
-        os: null,
-        value: mcpItemValue(
-          baseline,
-          togglesFromDraft(item.toolToggles, groups, draft.value, draft.edited),
-          item.offFor,
-        ),
-        revision: item.revision,
-        from: null,
-      },
-      {
-        onSuccess: (result) => {
-          if (result.outcome === "saved" || result.outcome === "conflict")
-            setAdoptNext(true);
-          props.onIssue(configurationWriteIssue(result));
-        },
-      },
-    );
-  };
+  const enabled = groups.filter(toolEnabled).length;
+  const editable = canEdit && groups.length > 0;
   return (
     <ToolsPanelFrame
+      saving={saving}
       count={groups.length === 0 ? null : `${enabled} of ${groups.length}`}
       onClose={props.onClose}
       actions={
         editable ? (
           <EveryTool
             groups={groups}
-            draft={draft}
             enabled={enabled}
-            disabled={putItem.isPending}
+            onChange={(next) =>
+              change((stored) => setTools(stored, groups, next), next)
+            }
           />
         ) : null
       }
@@ -270,7 +178,7 @@ function ListedTools(
             <EmptyTools
               lists={lists}
               providers={using}
-              name={baseline.item?.key}
+              name={shown.item?.key}
             />
           ) : null
         }
@@ -285,29 +193,19 @@ function ListedTools(
               key={group.name}
               className="flex min-w-0 items-center justify-between gap-2 rounded-md border border-border/60 px-2.5 py-1.5"
             >
-              <McpToolName name={group.name} />
+              <McpToolName name={group.label} />
               <Switch
-                aria-label={`${props.name} ${group.name}`}
-                checked={draft.value[group.name]}
-                disabled={!props.canEdit || putItem.isPending}
-                onCheckedChange={(next) => draft.setTool(group.name, next)}
+                aria-label={`${props.name} ${group.label}`}
+                checked={toolEnabled(group)}
+                disabled={!canEdit}
+                onCheckedChange={(next) =>
+                  change((stored) => setTools(stored, [group], next), null)
+                }
               />
             </div>
           ))}
         </div>
       )}
-      {editable ? (
-        <div className="flex justify-end">
-          <Button
-            type="button"
-            disabled={!dirty || putItem.isPending}
-            onClick={save}
-          >
-            Save changes
-            {putItem.isPending ? <MutedAgentSpinner /> : null}
-          </Button>
-        </div>
-      ) : null}
     </ToolsPanelFrame>
   );
 }
@@ -407,38 +305,36 @@ function ToolReads(props: {
   );
 }
 
-/** Turns every tool on or off in the draft. */
 function EveryTool(props: {
   readonly groups: readonly McpToolGroup[];
-  readonly draft: ToolDraftState;
   readonly enabled: number;
-  readonly disabled: boolean;
+  readonly onChange: (next: boolean) => void;
 }): ReactNode {
-  const { groups, draft, enabled, disabled } = props;
-  const canDisableAll = groups.some(
-    (group) =>
-      draft.value[group.name] ||
-      (!draft.edited.has(group.name) &&
-        group.listed.some((entry) => entry.enabled)),
+  const { groups, enabled, onChange } = props;
+  // A mixed group counts as off but can still be turned off everywhere.
+  const canDisableAll = groups.some((group) =>
+    group.listed.some((entry) => entry.enabled),
   );
+  const enable = enabled < groups.length;
+  const first = useRef<HTMLButtonElement>(null);
   return (
     <>
-      {enabled < groups.length ? (
+      <Button
+        ref={first}
+        type="button"
+        variant="ghost"
+        onClick={() => onChange(enable)}
+      >
+        {enable ? "Enable all" : "Disable all"}
+      </Button>
+      {enable && canDisableAll ? (
         <Button
           type="button"
           variant="ghost"
-          disabled={disabled}
-          onClick={() => draft.setAll(true)}
-        >
-          Enable all
-        </Button>
-      ) : null}
-      {canDisableAll ? (
-        <Button
-          type="button"
-          variant="ghost"
-          disabled={disabled}
-          onClick={() => draft.setAll(false)}
+          onClick={() => {
+            first.current?.focus({ preventScroll: true });
+            onChange(false);
+          }}
         >
           Disable all
         </Button>
@@ -470,12 +366,29 @@ interface McpToolListing {
   readonly enabled: boolean;
 }
 
+function toolLabel(name: string): string {
+  const words = name
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    // Split URLInfo before Info but keep the plural in URLs.
+    .replace(/([A-Z])([A-Z](?!s(?:$|[_\s-]))[a-z])/g, "$1 $2")
+    .split(/[_\s-]+/)
+    .filter(Boolean)
+    .map((word) =>
+      /^[A-Z][A-Z0-9]+s?$/.test(word) ? word : word.toLowerCase(),
+    );
+  const label = words.join(" ");
+  return label ? label.charAt(0).toUpperCase() + label.slice(1) : name;
+}
+
 interface McpToolGroup {
+  readonly label: string;
   readonly name: string;
   readonly listed: readonly McpToolListing[];
 }
 
-type ToolDraft = Readonly<Record<string, boolean>>;
+function toolEnabled(group: McpToolGroup): boolean {
+  return group.listed.every((entry) => entry.enabled);
+}
 
 function groupServerTools(
   server: EnvironmentMcpServer,
@@ -500,139 +413,33 @@ function groupServerTools(
         tools.set(tool.name, listed);
       });
   });
-  return [...tools].map(([name, listed]) => ({ name, listed }));
-}
-
-interface ToolDraftState {
-  readonly value: ToolDraft;
-  readonly edited: ReadonlySet<string>;
-  readonly setTool: (name: string, next: boolean) => void;
-  readonly setAll: (next: boolean) => void;
-  readonly reset: () => void;
-}
-
-function useToolDraft(groups: readonly McpToolGroup[]): ToolDraftState {
-  const signature = groups
-    .map(
-      (group) =>
-        `${group.name}:${group.listed.every((entry) => entry.enabled)}`,
-    )
-    .join("|");
-  const [held, setHeld] = useState(signature);
-  const [value, setValue] = useState<ToolDraft>(() => initialToolDraft(groups));
-  const [edited, setEdited] = useState<ReadonlySet<string>>(() => new Set());
-  if (held !== signature) {
-    setHeld(signature);
-    // A group that left the list takes its edit with it: its value goes too.
-    const listed = new Set(groups.map((group) => group.name));
-    const kept = new Set([...edited].filter((name) => listed.has(name)));
-    setEdited(kept);
-    setValue(adoptToolDraft(groups, value, kept));
-  }
-  return {
-    value,
-    edited,
-    setTool: (name, next) => {
-      setEdited((current) => {
-        const names = new Set(current);
-        names.add(name);
-        return names;
-      });
-      setValue((current) => ({ ...current, [name]: next }));
-    },
-    setAll: (next) => {
-      setEdited(new Set(groups.map((group) => group.name)));
-      setValue(draftAll(groups, next));
-    },
-    reset: () => {
-      setEdited(new Set());
-      setValue(initialToolDraft(groups));
-    },
-  };
-}
-
-/**
- * A key the person has not changed is not an edit, including one filled in
- * while the tool list was still loading. Keep only names they set, and take
- * the rest from the lists that just arrived.
- */
-function adoptToolDraft(
-  groups: readonly McpToolGroup[],
-  draft: ToolDraft,
-  edited: ReadonlySet<string>,
-): ToolDraft {
-  const next: { [name: string]: boolean } = { ...initialToolDraft(groups) };
-  for (const group of groups) {
-    if (!edited.has(group.name)) continue;
-    next[group.name] = draft[group.name];
-  }
-  return next;
-}
-
-function initialToolDraft(groups: readonly McpToolGroup[]): ToolDraft {
-  const draft: { [name: string]: boolean } = {};
-  for (const group of groups) {
-    draft[group.name] = group.listed.every((entry) => entry.enabled);
-  }
-  return draft;
-}
-
-function draftAll(groups: readonly McpToolGroup[], next: boolean): ToolDraft {
-  const draft: { [name: string]: boolean } = {};
-  for (const group of groups) draft[group.name] = next;
-  return draft;
-}
-
-/**
- * Whether saving writes this group: only an edited group whose providers do
- * not all match the draft. An untouched group never is, a mixed one included.
- */
-function draftChangesGroup(
-  group: McpToolGroup,
-  draft: ToolDraft,
-  edited: ReadonlySet<string>,
-): boolean {
-  return (
-    edited.has(group.name) &&
-    group.listed.some((entry) => entry.enabled !== draft[group.name])
+  const seen = new Set<string>();
+  const ambiguous = new Set<string>();
+  const groups = [...tools].map(([name, listed]) => {
+    const label = toolLabel(name);
+    if (seen.has(label)) ambiguous.add(label);
+    seen.add(label);
+    return { name, label, listed };
+  });
+  return groups.map((group) =>
+    ambiguous.has(group.label) ? { ...group, label: group.name } : group,
   );
 }
 
-function toolDraftDirty(
+/** Only the providers listing a changed group at the press receive its value. */
+function setTools(
+  stored: McpToolToggles,
   groups: readonly McpToolGroup[],
-  draft: ToolDraft,
-  edited: ReadonlySet<string>,
-): boolean {
-  return groups.some((group) => draftChangesGroup(group, draft, edited));
-}
-
-function enabledInDraft(
-  groups: readonly McpToolGroup[],
-  draft: ToolDraft,
-): number {
-  return groups.filter((group) => draft[group.name]).length;
-}
-
-/**
- * A group saving changes gets the draft on every listed harness, so a mixed
- * group turned off still clears the providers that were on.
- */
-function togglesFromDraft(
-  stored: { [harness: string]: { [tool: string]: boolean } },
-  groups: readonly McpToolGroup[],
-  draft: ToolDraft,
-  edited: ReadonlySet<string>,
-): { [harness: string]: { [tool: string]: boolean } } {
-  const toggles: { [harness: string]: { [tool: string]: boolean } } = {};
-  for (const [harness, tools] of Object.entries(stored)) {
-    toggles[harness] = { ...tools };
-  }
+  next: boolean,
+): McpToolToggles {
+  const toggles = { ...stored };
   for (const group of groups) {
-    if (!draftChangesGroup(group, draft, edited)) continue;
-    const next = draft[group.name];
+    if (group.listed.every((entry) => entry.enabled === next)) continue;
     for (const entry of group.listed) {
       const harness = providerIdToGuiHarnessId(entry.providerId);
-      toggles[harness] = { ...toggles[harness], [group.name]: next };
+      if (toggles[harness] === stored[harness])
+        toggles[harness] = { ...stored[harness] };
+      toggles[harness][group.name] = next;
     }
   }
   return toggles;

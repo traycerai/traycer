@@ -7,6 +7,7 @@ import type { HistorySearchState } from "@/lib/history-search";
 import type { SurfaceNotificationIndicators } from "@/stores/notifications/notification-indicator-state";
 import type { NotificationBellState } from "@/stores/notifications/merged-notifications";
 import type { ListTaskLight } from "@traycer/protocol/host/epic/unary-schemas";
+import type { WorktreeHostEntryV12 } from "@traycer/protocol/host/worktree-schemas";
 import type { UseHistoryQueryParams } from "@/hooks/home/use-history-query";
 import {
   chatProjection,
@@ -25,6 +26,7 @@ import {
   labelsView,
   organizationContextOf,
 } from "@/__tests__/organization-label-fixtures";
+import { historyWorktree } from "@/components/epics/__tests__/history-worktree-fixture";
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
@@ -69,6 +71,7 @@ const testState: {
   needsReadingCalls: Record<string, number>;
   needsCountMapCalls: number;
   organizationContext: OrganizationContextValue | null;
+  worktreesByEpicId: ReadonlyMap<string, ReadonlyArray<WorktreeHostEntryV12>>;
 } = {
   items: [],
   signOut: () => Promise.resolve(true),
@@ -93,6 +96,7 @@ const testState: {
   needsReadingCalls: {},
   needsCountMapCalls: 0,
   organizationContext: null,
+  worktreesByEpicId: new Map(),
 };
 
 const UNREAD_DONE: SurfaceNotificationIndicators["epics"][string] = {
@@ -153,7 +157,10 @@ vi.mock(
   },
 );
 
-vi.mock("@/hooks/epic/use-epic-activity-status", () => ({
+vi.mock("@/hooks/epic/use-epic-activity-status", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/epic/use-epic-activity-status")
+  >()),
   useEpicActivityStatus: () => "idle" as const,
   useEpicWaitingReason: () => null,
 }));
@@ -262,7 +269,10 @@ vi.mock("@/hooks/home/use-history-query", () => ({
         items: testState.items,
         totalCount: testState.items.length,
         hostRequiresCloudToList: testState.hostRequiresCloudToList,
+        worktreesByEpicId: testState.worktreesByEpicId,
       },
+      hostId: "host-1",
+      currentUserId: "u1",
       sort: params.search.sort,
       createdSortAvailable: true,
       isPending: testState.isPending,
@@ -275,7 +285,6 @@ vi.mock("@/hooks/home/use-history-query", () => ({
       fetchNextPage,
       hasNextPage: testState.hasNextPage,
       isFetchingNextPage: false,
-      currentUserId: "u1",
     };
   },
 }));
@@ -326,10 +335,35 @@ vi.mock("@/lib/analytics", () => ({
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useAuthService: () => ({ prepareSignOut: () => testState.signOut }),
-  useHostClient: () => ({
-    getActiveHostId: () => "host-1",
-    onChange: () => () => undefined,
+  useHostBinding: () => ({
+    hostId: null,
+    hostClient: rowMenuHostClient.client,
+    directory: rowMenuHostClient.directory,
   }),
+  useHostClient: () => rowMenuHostClient.client,
+}));
+
+vi.mock("@/lib/host/runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
+  useHostBinding: () => ({
+    hostId: null,
+    hostClient: rowMenuHostClient.client,
+    directory: rowMenuHostClient.directory,
+  }),
+}));
+
+vi.mock("@/lib/host/use-worktree-delete-stream-transport", () => ({
+  useWorktreeDeleteStreamTransportFactory: () => () => () => {
+    throw new Error("no stream transport in this fixture");
+  },
+}));
+
+vi.mock("@/components/settings/panels/use-worktree-task-titles", () => ({
+  useWorktreeTaskTitles: () => new Map<string, string>(),
+}));
+
+vi.mock("@/lib/worktree/teardown-agent-names", () => ({
+  useTeardownAgentNames: () => new Map<string, string>(),
 }));
 
 vi.mock("@/hooks/epic/use-epic-pin-local-home-support", () => ({
@@ -400,6 +434,110 @@ const rowSpies = vi.hoisted(() => ({
   startNewTask: vi.fn<(options: { readonly replace: boolean }) => void>(),
 }));
 
+const rowMenuActionSpies = vi.hoisted(() => ({
+  rename: vi.fn(
+    (input: {
+      readonly epicDelta: { readonly id: string; readonly title?: string };
+    }) => Promise.resolve(input),
+  ),
+  pin: vi.fn(
+    (_input: {
+      readonly epicId: string;
+      readonly pinned: boolean;
+      readonly isLocalHome: boolean;
+      readonly hostId: string | null;
+    }) => undefined,
+  ),
+  delete: vi.fn(
+    (input: {
+      readonly ids: readonly string[];
+      readonly leftBehind?: {
+        readonly titleOf: (epicId: string) => string | null;
+        readonly onTryAgain: (epicIds: ReadonlyArray<string>) => boolean;
+      };
+    }) => input,
+  ),
+  sweep: vi.fn(),
+  pendingPinnedIds: new Set<string>(),
+}));
+
+const rowMenuHostClient = vi.hoisted(() => {
+  const directory = {
+    list: () => Promise.resolve([]),
+    getLocalEntry: () => null,
+    getLocalHostId: () => null,
+    findById: () => null,
+    knownHostIds: () => [],
+    awaitsFirstListing: () => false,
+    hasConcludedDiscovery: () => true,
+    hasFailedDiscovery: () => false,
+    snapshot: () => [],
+    onChange: () => ({ dispose: () => undefined }),
+  };
+  const client = {
+    getActiveHostId: () => "host-1",
+    getRequestContextUserId: () => "u1",
+    onChange: () => () => undefined,
+    requestWithOptions: () => Promise.resolve(undefined),
+    createRequesterForHostId: (hostId: string) =>
+      hostId === "host-1" ? client : null,
+  };
+  return { client, directory };
+});
+
+vi.mock("@/hooks/epic/use-epic-title-mutation", () => ({
+  useEpicUpdateTitle: () => ({
+    isPending: false,
+    mutateAsync: rowMenuActionSpies.rename,
+  }),
+}));
+
+vi.mock("@/hooks/epic/use-epic-set-pinned-mutation", () => ({
+  useEpicSetPinned: () => ({ mutate: rowMenuActionSpies.pin }),
+  usePendingSetPinnedEpicIds: () => rowMenuActionSpies.pendingPinnedIds,
+}));
+
+vi.mock("@/hooks/epic/use-task-delete-worktree-candidates-query", () => ({
+  useTaskDeleteWorktreeCandidates: () => ({
+    candidates: [],
+    isError: false,
+    isFetching: false,
+  }),
+}));
+
+vi.mock(
+  "@/hooks/epic/use-epic-batch-delete-mutation",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/epic/use-epic-batch-delete-mutation")
+    >()),
+    useEpicBatchDelete: () => ({
+      isPending: false,
+      mutate: rowMenuActionSpies.delete,
+    }),
+  }),
+);
+
+vi.mock("@/hooks/epic/use-epic-sweep-worktree-candidates-query", () => ({
+  useEpicSweepWorktreeCandidatesForClient: () => ({
+    hostId: "host-1",
+    rows: [],
+    isPending: false,
+    isError: false,
+    checkedAt: null,
+    canRefresh: true,
+    refresh: () => Promise.resolve([]),
+  }),
+}));
+
+vi.mock("@/hooks/epic/use-epic-sweep-worktrees-mutation", () => ({
+  useEpicSweepWorktrees: () => ({
+    isPending: false,
+    mutate: rowMenuActionSpies.sweep,
+  }),
+  useSweepingWorktreePaths: () => new Set<string>(),
+}));
+
 vi.mock(
   "@/components/task-bots/new-conversation-actions",
   async (importOriginal) => ({
@@ -449,6 +587,7 @@ import {
 } from "@/components/task-bots/__tests__/factory-badge-probe";
 import { POOL_HOST_LABEL } from "@traycer-clients/shared/host-client/host-directory";
 import { holdEpicBatchDelete } from "@/hooks/epic/__tests__/hold-epic-batch-delete";
+import { takeHistoryDeleteRetries } from "@/components/epics/history-delete-retry";
 import {
   MobileDrawerHistoryGateProvider,
   MobileDrawerVisibleTilePaintReporter,
@@ -462,6 +601,8 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import type { SystemTabModalApi } from "@/stores/tabs/use-system-tab-modal";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
@@ -666,6 +807,44 @@ function rowTitled(
   return row;
 }
 
+function ownedTask(id: string, title: string, isPinned: boolean): HistoryItem {
+  return {
+    ...historyItem({ id, title, updatedAtMs: NOW_MS, isPinned }),
+    permissionRole: "owner",
+  };
+}
+
+function prepareTaskMenuFixture(
+  items: ReadonlyArray<HistoryItem>,
+  worktreesByEpicId: ReadonlyMap<string, ReadonlyArray<WorktreeHostEntryV12>>,
+): void {
+  setMobileApp(true);
+  setPhoneLayoutOnly(true);
+  useAuthStore.setState({ status: "signed-in" });
+  mountTestSelectionAuthority({
+    localHostId: "host-1",
+    hosts: [
+      { hostId: "host-1", kind: "local", teamOwned: false, route: "direct" },
+    ],
+    readyComputers: ["host-1"],
+  });
+  testState.organizationContext = organizationContextOf(labelsView({}));
+  testState.items = items;
+  testState.worktreesByEpicId = worktreesByEpicId;
+}
+
+async function openTaskMenu(epicId: string): Promise<HTMLElement> {
+  fireEvent.click(await screen.findByTestId(`switcher-more-${epicId}`));
+  return screen.findByRole("menu");
+}
+
+async function closeTaskMenu(): Promise<void> {
+  fireEvent.keyDown(document.activeElement ?? document.body, {
+    key: "Escape",
+  });
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+}
+
 function expectFollows(first: Node, second: Node): void {
   expect(
     first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING,
@@ -718,6 +897,7 @@ describe("MobileNavDrawer", () => {
     testState.hostRequiresCloudToList = false;
     testState.hasNextPage = false;
     testState.organizationContext = null;
+    testState.worktreesByEpicId = new Map();
     openLink.mockClear();
     refetch.mockClear();
     fetchNextPage.mockClear();
@@ -737,9 +917,17 @@ describe("MobileNavDrawer", () => {
     rowSpies.openNotifications.mockClear();
     rowSpies.activateTabIntent.mockClear();
     rowSpies.startNewTask.mockClear();
+    rowMenuActionSpies.rename.mockClear();
+    rowMenuActionSpies.pin.mockClear();
+    rowMenuActionSpies.delete.mockClear();
+    rowMenuActionSpies.sweep.mockClear();
+    rowMenuActionSpies.pendingPinnedIds.clear();
     queryClient.clear();
   });
   afterEach(() => {
+    const stopTakingRetries = takeHistoryDeleteRetries(() => true);
+    stopTakingRetries();
+    setSystemTabModalApi(null);
     cleanup();
     useTabsStore.setState(useTabsStore.getInitialState(), true);
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
@@ -1792,7 +1980,7 @@ describe("MobileNavDrawer", () => {
       ]);
     });
 
-    it("disables Open in Background with Already open for an inactive task tab", async () => {
+    it("omits Open in Background and Already open for an already-open task tab", async () => {
       testState.items = [
         historyItem({ id: "a", title: "a", updatedAtMs: NOW_MS }),
         historyItem({ id: "b", title: "b", updatedAtMs: NOW_MS }),
@@ -1801,37 +1989,11 @@ describe("MobileNavDrawer", () => {
       renderDrawer();
       fireEvent.click(await screen.findByTestId("switcher-more-a"));
 
-      const openBackground = await screen.findByTestId(
-        "epics-list-row-open-background",
-      );
-      expect(openBackground.getAttribute("aria-disabled")).toBe("true");
-      expect(screen.getByText("Already open").hasAttribute("hidden")).toBe(
-        false,
-      );
-    });
-
-    it("opens a new task in the background without changing the active task", async () => {
-      testState.items = [
-        historyItem({ id: "a", title: "a", updatedAtMs: NOW_MS }),
-        historyItem({ id: "b", title: "b", updatedAtMs: NOW_MS }),
-        historyItem({ id: "c", title: "c", updatedAtMs: NOW_MS }),
-      ];
-      openTwoTaskTabs();
-      const activeBefore = useTabsStore.getState().activeItemId;
-      renderDrawer();
-      fireEvent.click(await screen.findByTestId("switcher-more-c"));
-      fireEvent.click(
-        await screen.findByRole("menuitem", { name: /Open in Background/u }),
-      );
-
-      expect(useTabsStore.getState().activeItemId).toBe(activeBefore);
-      const canvas = useEpicCanvasStore.getState();
       expect(
-        Object.values(canvas.tabsById).some(
-          (tab) =>
-            tab?.epicId === "c" && canvas.openTabOrder.includes(tab.tabId),
-        ),
-      ).toBe(true);
+        await screen.findByRole("menuitem", { name: "Rename" }),
+      ).not.toBeNull();
+      expect(screen.queryByTestId("epics-list-row-open-background")).toBeNull();
+      expect(screen.queryByText("Already open")).toBeNull();
     });
   });
 
@@ -2682,24 +2844,11 @@ describe("MobileNavDrawer", () => {
       });
     });
 
-    it("opens the held task's menu with only the phone drawer actions", async () => {
-      setMobileApp(true);
-      setPhoneLayoutOnly(true);
-      testState.organizationContext = organizationContextOf(labelsView({}));
-      testState.items = [
-        {
-          ...historyItem({
-            id: "ordinary",
-            title: "Ordinary",
-            updatedAtMs: NOW_MS,
-          }),
-          permissionRole: "owner",
-        },
-        {
-          ...historyItem({ id: "a", title: "hello", updatedAtMs: NOW_MS }),
-          permissionRole: "owner",
-        },
-      ];
+    it("opens an owned task's menu in the exact drawer order", async () => {
+      prepareTaskMenuFixture(
+        [ownedTask("a", "hello", false)],
+        new Map([["a", [historyWorktree("a")]]]),
+      );
       renderDrawer();
       const trigger = await screen.findByTestId("switcher-more-a");
 
@@ -2709,12 +2858,6 @@ describe("MobileNavDrawer", () => {
       const orderedEntries = Array.from(
         menu.querySelectorAll('[role="menuitem"], [role="menuitemradio"]'),
         (item) => {
-          if (
-            item.getAttribute("data-testid") ===
-            "epics-list-row-open-background"
-          ) {
-            return "Open in Background";
-          }
           if (item.getAttribute("data-testid") === "task-type-option-task-a") {
             return "Task";
           }
@@ -2727,16 +2870,239 @@ describe("MobileNavDrawer", () => {
         },
       );
       expect(orderedEntries).toEqual([
+        "Rename",
+        "Pin",
         "Move to…",
         "Task",
         "Factory",
         "Labels",
-        "Open in Background",
+        "Sweep Worktrees…",
+        "Delete",
       ]);
-      expect(
-        screen.getByRole("menuitem", { name: "Open in Background" }),
-      ).toBeTruthy();
       expect(screen.getAllByRole("menuitemradio")).toHaveLength(2);
+      const separators = menu.querySelectorAll('[role="separator"]');
+      const lastDivider = separators.item(separators.length - 1);
+      const sweep = screen.getByTestId("epics-list-row-sweep-menu");
+      expect(lastDivider.nextElementSibling).toBe(sweep);
+      expect(lastDivider.previousElementSibling?.getAttribute("role")).not.toBe(
+        "separator",
+      );
+    });
+
+    it("renames from the row menu and returns focus after Save and Cancel", async () => {
+      prepareTaskMenuFixture(
+        [ownedTask("rename", "Old title", false)],
+        new Map(),
+      );
+      renderDrawer();
+      await screen.findByTestId("switcher-more-rename");
+
+      await openTaskMenu("rename");
+      fireEvent.click(screen.getByRole("menuitem", { name: "Rename" }));
+      const input = await screen.findByTestId("switcher-rename-input-rename");
+      fireEvent.change(input, { target: { value: "New title" } });
+      fireEvent.click(screen.getByTestId("switcher-rename-save-rename"));
+
+      await waitFor(() => {
+        expect(rowMenuActionSpies.rename).toHaveBeenCalledTimes(1);
+      });
+      expect(rowMenuActionSpies.rename.mock.calls[0]?.[0]).toMatchObject({
+        epicDelta: { id: "rename", title: "New title" },
+      });
+      await waitFor(() =>
+        expect(document.activeElement?.getAttribute("data-testid")).toBe(
+          "switcher-more-rename",
+        ),
+      );
+
+      await openTaskMenu("rename");
+      fireEvent.click(screen.getByRole("menuitem", { name: "Rename" }));
+      await screen.findByTestId("switcher-rename-dialog");
+      fireEvent.keyDown(document.activeElement ?? document.body, {
+        key: "Escape",
+      });
+      await waitFor(() =>
+        expect(screen.queryByTestId("switcher-rename-dialog")).toBeNull(),
+      );
+      expect(rowMenuActionSpies.rename).toHaveBeenCalledTimes(1);
+      await waitFor(() =>
+        expect(document.activeElement?.getAttribute("data-testid")).toBe(
+          "switcher-more-rename",
+        ),
+      );
+    });
+
+    it("pins and unpins through the row menu, and disables Pin while pending", async () => {
+      prepareTaskMenuFixture(
+        [
+          ownedTask("unPinned", "Not pinned", false),
+          ownedTask("pinned", "Pinned", true),
+          ownedTask("pending", "Pending", false),
+        ],
+        new Map(),
+      );
+      rowMenuActionSpies.pendingPinnedIds.add("pending");
+      renderDrawer();
+
+      await openTaskMenu("unPinned");
+      fireEvent.click(screen.getByRole("menuitem", { name: "Pin" }));
+      expect(rowMenuActionSpies.pin).toHaveBeenCalledWith({
+        epicId: "unPinned",
+        pinned: true,
+        isLocalHome: false,
+        hostId: null,
+      });
+
+      await openTaskMenu("pinned");
+      fireEvent.click(screen.getByRole("menuitem", { name: "Unpin" }));
+      expect(rowMenuActionSpies.pin).toHaveBeenCalledWith({
+        epicId: "pinned",
+        pinned: false,
+        isLocalHome: false,
+        hostId: null,
+      });
+
+      await openTaskMenu("pending");
+      expect(
+        screen
+          .getByRole("menuitem", { name: "Pin" })
+          .getAttribute("aria-disabled"),
+      ).toBe("true");
+    });
+
+    it("offers Sweep only when the row owns worktrees here or lists a chat elsewhere", async () => {
+      prepareTaskMenuFixture(
+        [
+          ownedTask("localWorktree", "Local worktree", false),
+          {
+            ...ownedTask("remoteChats", "Remote chats", false),
+            chatHostIds: ["host-elsewhere"],
+          },
+          { ...ownedTask("noSweep", "No worktree", false), chatHostIds: [] },
+        ],
+        new Map([["localWorktree", [historyWorktree("localWorktree")]]]),
+      );
+      renderDrawer();
+
+      await openTaskMenu("localWorktree");
+      expect(screen.getByTestId("epics-list-row-sweep-menu")).toBeTruthy();
+      fireEvent.click(screen.getByTestId("epics-list-row-sweep-menu"));
+      await screen.findByTestId("sweep-worktrees-dialog");
+      fireEvent.click(screen.getByTestId("sweep-worktrees-cancel"));
+      await waitFor(() =>
+        expect(screen.queryByTestId("sweep-worktrees-dialog")).toBeNull(),
+      );
+      expect(rowMenuActionSpies.sweep).not.toHaveBeenCalled();
+
+      await openTaskMenu("remoteChats");
+      expect(screen.getByTestId("epics-list-row-sweep-menu")).toBeTruthy();
+      await closeTaskMenu();
+
+      await openTaskMenu("noSweep");
+      expect(screen.getByRole("menuitem", { name: "Rename" })).toBeTruthy();
+      expect(screen.queryByTestId("epics-list-row-sweep-menu")).toBeNull();
+    });
+
+    it("asks before deleting, then sends only the confirmed task id", async () => {
+      prepareTaskMenuFixture(
+        [ownedTask("delete", "Delete me", false)],
+        new Map(),
+      );
+      renderDrawer();
+      await screen.findByTestId("switcher-more-delete");
+
+      await openTaskMenu("delete");
+      fireEvent.click(screen.getByRole("menuitem", { name: "Delete" }));
+      const cancelDialog = await screen.findByRole("alertdialog");
+      fireEvent.click(
+        within(cancelDialog).getByRole("button", { name: "Cancel" }),
+      );
+      await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+      expect(rowMenuActionSpies.delete).not.toHaveBeenCalled();
+      await waitFor(() =>
+        expect(document.activeElement?.getAttribute("data-testid")).toBe(
+          "switcher-more-delete",
+        ),
+      );
+
+      await openTaskMenu("delete");
+      fireEvent.click(screen.getByRole("menuitem", { name: "Delete" }));
+      const confirmDialog = await screen.findByRole("alertdialog");
+      fireEvent.click(
+        within(confirmDialog).getByRole("button", { name: "Delete task" }),
+      );
+      expect(rowMenuActionSpies.delete).toHaveBeenCalledTimes(1);
+      expect(rowMenuActionSpies.delete.mock.calls[0]?.[0]).toMatchObject({
+        ids: ["delete"],
+      });
+    });
+
+    it("hands a failed-delete retry to History while the drawer is mounted", async () => {
+      prepareTaskMenuFixture(
+        [ownedTask("retry-delete", "Retry delete", false)],
+        new Map(),
+      );
+      renderDrawer();
+      const openHistory = vi.fn();
+      const modalApi: SystemTabModalApi = {
+        active: null,
+        openSettings: () => undefined,
+        openHistory,
+        close: () => undefined,
+        setSection: () => undefined,
+        isOverlayActive: () => false,
+      };
+      setSystemTabModalApi(modalApi);
+
+      await openTaskMenu("retry-delete");
+      fireEvent.click(screen.getByRole("menuitem", { name: "Delete" }));
+      const dialog = await screen.findByRole("alertdialog");
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: "Delete task" }),
+      );
+      const leftBehind =
+        rowMenuActionSpies.delete.mock.calls[0]?.[0].leftBehind;
+      if (leftBehind === undefined)
+        throw new Error("delete action has no retry handler");
+
+      act(() => {
+        expect(leftBehind.onTryAgain(["retry-delete"])).toBe(true);
+      });
+      expect(openHistory).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole("alertdialog")).toBeNull();
+    });
+
+    it("disables Rename and Delete without edit access", async () => {
+      prepareTaskMenuFixture(
+        [
+          ownedTask("owner", "Owner row", false),
+          {
+            ...historyItem({
+              id: "no-access",
+              title: "No access row",
+              updatedAtMs: NOW_MS,
+            }),
+            ownership: "shared",
+            permissionRole: null,
+          },
+        ],
+        new Map(),
+      );
+      renderDrawer();
+
+      await openTaskMenu("owner");
+      expect(screen.getByRole("menuitem", { name: "Rename" })).toBeTruthy();
+      expect(screen.getByRole("menuitem", { name: "Delete" })).toBeTruthy();
+      await closeTaskMenu();
+
+      await openTaskMenu("no-access");
+      const rename = screen.getByRole("menuitem", { name: "Rename" });
+      const deleteItem = screen.getByRole("menuitem", { name: /Delete/ });
+      expect(rename.getAttribute("aria-disabled")).toBe("true");
+      expect(deleteItem.getAttribute("aria-disabled")).toBe("true");
+      expect(deleteItem.textContent).toContain(
+        "You don't have permission to delete this task.",
+      );
     });
 
     it("opens the menu by keyboard and assistive click, then returns focus to its trigger", async () => {
@@ -2803,7 +3169,7 @@ describe("MobileNavDrawer", () => {
         await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
 
         fireEvent.click(screen.getByTestId("switcher-more-special"));
-        await screen.findByTestId("epics-list-row-open-background");
+        await screen.findByRole("menuitem", { name: "Rename" });
 
         expect(screen.queryByRole("menuitem", { name: "Move to…" })).toBeNull();
         expect(screen.queryAllByRole("menuitemradio")).toHaveLength(0);
@@ -2863,7 +3229,7 @@ describe("MobileNavDrawer", () => {
       fireEvent.click(
         await screen.findByTestId(`switcher-more-${assistantTaskId}`),
       );
-      await screen.findByTestId("epics-list-row-open-background");
+      await screen.findByRole("menuitem", { name: "Rename" });
 
       expect(
         await screen.findByRole("menuitem", { name: "Move to…" }),
@@ -2874,14 +3240,31 @@ describe("MobileNavDrawer", () => {
       expect(screen.queryAllByRole("menuitemradio")).toHaveLength(0);
     });
 
-    it("does not offer menus for a phase or a task being deleted, and the phase still opens", async () => {
+    it("offers Delete on a phase row, but no menu on a task being deleted", async () => {
+      setMobileApp(true);
+      useAuthStore.setState({ status: "signed-in" });
       testState.items = [
-        historyItem({ id: "ordinary", title: "Ordinary", updatedAtMs: NOW_MS }),
+        {
+          ...historyItem({
+            id: "ordinary",
+            title: "Ordinary",
+            updatedAtMs: NOW_MS,
+          }),
+          permissionRole: "owner",
+        },
         {
           ...historyItem({ id: "phase", title: "Phase", updatedAtMs: NOW_MS }),
           taskType: "phase",
+          permissionRole: "owner",
         },
-        historyItem({ id: "deleting", title: "Deleting", updatedAtMs: NOW_MS }),
+        {
+          ...historyItem({
+            id: "deleting",
+            title: "Deleting",
+            updatedAtMs: NOW_MS,
+          }),
+          permissionRole: "owner",
+        },
       ];
       renderDrawer();
       fireEvent.click(await screen.findByTestId("switcher-more-ordinary"));
@@ -2891,9 +3274,21 @@ describe("MobileNavDrawer", () => {
       });
       await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
       const held = holdEpicBatchDelete(queryClient, ["deleting"]);
-      const phase = await screen.findByRole("button", { name: /Phase/ });
+      const phase = rowTitled(
+        await screen.findAllByTestId("mobile-nav-task-row"),
+        "Phase",
+      );
 
-      expect(screen.queryByTestId("switcher-more-phase")).toBeNull();
+      fireEvent.click(screen.getByTestId("switcher-more-phase"));
+      const phaseMenu = await screen.findByRole("menu");
+      expect(within(phaseMenu).getAllByRole("menuitem")).toHaveLength(1);
+      expect(
+        within(phaseMenu).getByRole("menuitem", { name: "Delete" }),
+      ).not.toBeNull();
+      fireEvent.keyDown(document.activeElement ?? document.body, {
+        key: "Escape",
+      });
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
       expect(screen.queryByTestId("switcher-more-deleting")).toBeNull();
       fireEvent.click(phase);
       expect(rowSpies.activateTabIntent.mock.calls.at(0)?.[1]).toMatchObject({

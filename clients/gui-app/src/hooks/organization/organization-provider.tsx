@@ -61,6 +61,7 @@ import {
 } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
+import { rememberBotOrders } from "@/stores/task-bots/bot-order-memory-store";
 import {
   invalidateOrganizationFilteredCloudEpicTasks,
   refreshCloudEpicTasksOnHistoryInvalidation,
@@ -71,6 +72,7 @@ import {
   isSilentHostError,
   toastFromHostError,
 } from "@/lib/host-error-toast";
+import { overMenu } from "@/lib/toast/over-menu";
 import {
   BOT_ORDER_CONFLICT_MESSAGE,
   botOrderAnswer,
@@ -241,22 +243,22 @@ export function OrganizationProvider({
       edits.onFailed((save) => {
         const view = queryClient.getQueryData<OrganizationView>(key);
         if (view === undefined) return;
-        queryClient.setQueryData<OrganizationView>(key, {
-          ...view,
-          botOrders: mergeBotOrders(
-            view.botOrders,
-            [
-              {
-                taskId: save.taskId,
-                version: save.version,
-                entries: [...save.shownBefore],
-              },
-            ],
-            [save.taskId],
-          ),
-        });
+        const botOrders = mergeBotOrders(
+          view.botOrders,
+          [
+            {
+              taskId: save.taskId,
+              version: save.version,
+              entries: [...save.shownBefore],
+            },
+          ],
+          [save.taskId],
+        );
+        if (userId !== null)
+          rememberBotOrders(userId, view.botOrders, botOrders);
+        queryClient.setQueryData<OrganizationView>(key, { ...view, botOrders });
       }),
-    [edits, key, queryClient],
+    [edits, key, queryClient, userId],
   );
   const [requests, setRequests] = useState<
     ReadonlyMap<string, readonly string[]>
@@ -425,20 +427,15 @@ export function OrganizationProvider({
         return;
       if (answered === undefined) return;
       const view = queryClient.getQueryData<OrganizationView>(key);
-      if (view === undefined) {
-        const currentLifecycle = lifecycle.current;
-        if (currentLifecycle !== null)
-          currentLifecycle.heldBotOrders = mergeBotOrders(
-            currentLifecycle.heldBotOrders,
-            answered,
-            taskIds,
-          );
-        return;
-      }
-      queryClient.setQueryData<OrganizationView>(key, {
-        ...view,
-        botOrders: mergeBotOrders(view.botOrders, answered, taskIds),
-      });
+      const currentLifecycle = lifecycle.current;
+      const held =
+        view === undefined ? currentLifecycle?.heldBotOrders : view.botOrders;
+      const botOrders = mergeBotOrders(held, answered, taskIds);
+      if (userId !== null) rememberBotOrders(userId, held, botOrders);
+      if (view !== undefined)
+        queryClient.setQueryData<OrganizationView>(key, { ...view, botOrders });
+      else if (currentLifecycle !== null)
+        currentLifecycle.heldBotOrders = botOrders;
     },
     [key, queryClient, client, userId, hostId, viewHostId],
   );
@@ -457,8 +454,9 @@ export function OrganizationProvider({
       const view = queryClient.getQueryData<OrganizationView>(key);
       if (view === undefined) return;
       const botOrders = upgradedBotOrders(view.botOrders, answered);
-      if (botOrders !== view.botOrders)
-        queryClient.setQueryData<OrganizationView>(key, { ...view, botOrders });
+      if (botOrders === view.botOrders) return;
+      if (userId !== null) rememberBotOrders(userId, view.botOrders, botOrders);
+      queryClient.setQueryData<OrganizationView>(key, { ...view, botOrders });
     },
     [key, queryClient, client, userId, hostId, viewHostId],
   );
@@ -494,7 +492,9 @@ export function OrganizationProvider({
           else toastOrganizationFailure("invalid", error.message);
           return;
         }
-        toastFromHostError(error, "Couldn't save organization changes.");
+        overMenu(() =>
+          toastFromHostError(error, "Couldn't save organization changes."),
+        );
       },
     },
   });
@@ -722,11 +722,13 @@ function toastOrganizationFailure(
   reason: OrganizationView["failures"][number]["reason"],
   message: string,
 ): void {
-  toast.warning(
-    reason === "conflict"
-      ? "Organization changed elsewhere. Your pending edits were discarded."
-      : "An organization edit couldn't be saved.",
-    { description: message },
+  overMenu(() =>
+    toast.warning(
+      reason === "conflict"
+        ? "Organization changed elsewhere. Your pending edits were discarded."
+        : "An organization edit couldn't be saved.",
+      { description: message },
+    ),
   );
 }
 

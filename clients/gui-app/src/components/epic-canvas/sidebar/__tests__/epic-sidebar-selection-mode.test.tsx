@@ -1012,6 +1012,7 @@ vi.mock("@/lib/epic-selectors", async () => {
     };
   };
   return {
+    useEpicCommentRoomAvailability: () => ({ kind: "available" }),
     useAncestorIds: () => new Set<string>(),
     useEpicChatPendingMove: () => false,
     useChildIds: (parentId: string) =>
@@ -1108,7 +1109,9 @@ function fakeEpicStoreState() {
     (record) => record.type === "chat",
   );
   return {
+    commentThreads: { byArtifactId: {} },
     snapshotLoaded: testState.snapshotLoaded,
+    aheadTakenBack: null,
     installedArm: testState.installedArm,
     artifactRecordMode: testState.artifactRecordMode,
     artifactRecordDisplayMode: testState.artifactRecordDisplayMode,
@@ -1350,6 +1353,24 @@ afterEach(() => {
   storeListeners.clear();
   useBotLeavingStore.setState({ leaving: {} });
 });
+
+/** What deleting the seeded tree's root sends, with its subtree as confirmed. */
+const SPEC_ROOT_DELETE: TestDeleteArtifactVariables = {
+  epicId: EPIC_ID,
+  artifactId: "spec-root",
+  confirmedWitness: {
+    kind: "delete-artifact",
+    taskId: EPIC_ID,
+    artifact: { id: "spec-root", kind: "spec", createdAt: 1 },
+    parentId: null,
+    descendants: [
+      {
+        artifact: { id: "ticket-child", kind: "ticket", createdAt: 1 },
+        parentId: "spec-root",
+      },
+    ],
+  },
+};
 
 describe("epic sidebar selection mode", () => {
   beforeEach(() => {
@@ -1789,40 +1810,28 @@ describe("epic sidebar selection mode", () => {
     fireEvent.click(screen.getByTestId("confirm-action"));
 
     await waitFor(() => expect(submittedDeletes).toHaveLength(1));
-    const [submittedDelete] = submittedDeletes;
-    expect(submittedDelete).toEqual({
-      epicId: EPIC_ID,
-      artifactId: "spec-root",
-      confirmedWitness: {
-        kind: "delete-artifact",
-        taskId: EPIC_ID,
-        artifact: { id: "spec-root", kind: "spec", createdAt: 1 },
-        parentId: null,
-        descendants: [
-          {
-            artifact: { id: "ticket-child", kind: "ticket", createdAt: 1 },
-            parentId: "spec-root",
-          },
-        ],
-      },
-    });
+    expect(submittedDeletes).toEqual([SPEC_ROOT_DELETE]);
   });
 
-  it.each([
-    { name: "on the next render", rerender: true },
-    { name: "when confirm is clicked without a render", rerender: false },
-  ])(
-    "withdraws an open bulk delete confirmation, deleting nothing, when the task's selected mode is cleared $name",
-    async ({ rerender }) => {
+  describe("an open bulk delete confirmation when the task's records change", () => {
+    const STATE_1: ArtifactRecordMode = {
+      pair: "state1",
+      authorityEpoch: "epoch-1",
+      replicaGeneration: 1,
+      cycle: 1,
+    };
+    const STATE_2: ArtifactRecordMode = {
+      ...STATE_1,
+      pair: "state2Index1",
+      cycle: 2,
+    };
+
+    function openConfirmation() {
       taskStateSelection.supported = true;
       seedArtifactTree();
       testState.installedArm = "lanes";
-      testState.artifactRecordMode = {
-        pair: "state1",
-        authorityEpoch: "epoch-1",
-        replicaGeneration: 1,
-        cycle: 1,
-      };
+      testState.artifactRecordMode = STATE_1;
+      testState.artifactRecordDisplayMode = STATE_1;
       const submittedDeletes: TestDeleteArtifactVariables[] = [];
       testState.deleteArtifactMutation = {
         mutateAsync: (variables) => {
@@ -1830,7 +1839,6 @@ describe("epic sidebar selection mode", () => {
           return Promise.resolve({ deleted: true });
         },
       };
-
       const view = render(
         <EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />,
       );
@@ -1841,28 +1849,60 @@ describe("epic sidebar selection mode", () => {
       fireEvent.click(
         screen.getByTestId("epic-sidebar-delete-selected-artifacts"),
       );
-      expect(screen.getByTestId("confirm-action")).toBeTruthy();
+      return {
+        submittedDeletes,
+        confirm: screen.getByTestId("confirm-action"),
+        rerender: () =>
+          view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />),
+      };
+    }
 
-      testState.artifactRecordDisplayMode = testState.artifactRecordMode;
-      testState.artifactRecordMode = null;
-      if (rerender) {
-        view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
-        expect(screen.queryByTestId("artifacts-panel-skeleton")).toBeNull();
-        expect(screen.getByTestId("epic-sidebar-item-spec-root")).toBeTruthy();
-        expect(
-          screen.getByTestId("epic-sidebar-item-ticket-child"),
-        ).toBeTruthy();
-      } else {
-        fireEvent.click(screen.getByTestId("confirm-action"));
-      }
+    it.each([
+      { name: "after the next render", rerender: true },
+      { name: "without a render", rerender: false },
+    ])(
+      "keeps a whole-list task's confirmation while its records are held, and sends it when confirmed $name",
+      async ({ rerender }) => {
+        const opened = openConfirmation();
 
-      await waitFor(() =>
-        expect(screen.queryByTestId("confirm-action")).toBeNull(),
-      );
-      expect(submittedDeletes).toEqual([]);
-      expect(testState.deleteArtifactMutateAsync).not.toHaveBeenCalled();
-    },
-  );
+        testState.artifactRecordMode = null;
+        if (rerender) {
+          opened.rerender();
+          expect(screen.queryByTestId("artifacts-panel-skeleton")).toBeNull();
+          expect(
+            screen.getByTestId("epic-sidebar-item-ticket-child"),
+          ).toBeTruthy();
+          expect(screen.getByTestId("confirm-action")).toBe(opened.confirm);
+        }
+        fireEvent.click(opened.confirm);
+
+        await waitFor(() =>
+          expect(opened.submittedDeletes).toEqual([SPEC_ROOT_DELETE]),
+        );
+      },
+    );
+
+    it.each([
+      { name: "on the next render", rerender: true },
+      { name: "when confirm is clicked without a render", rerender: false },
+    ])(
+      "withdraws the confirmation, deleting nothing, once the task reads its artifacts through the index $name",
+      async ({ rerender }) => {
+        const opened = openConfirmation();
+
+        testState.artifactRecordMode = STATE_2;
+        testState.artifactRecordDisplayMode = STATE_2;
+        if (rerender) opened.rerender();
+        else fireEvent.click(opened.confirm);
+
+        await waitFor(() =>
+          expect(screen.queryByTestId("confirm-action")).toBeNull(),
+        );
+        expect(opened.submittedDeletes).toEqual([]);
+        expect(testState.deleteArtifactMutateAsync).not.toHaveBeenCalled();
+      },
+    );
+  });
 
   it("submits the bulk delete witness for a pool parent with an optimistically moved child", async () => {
     const parentId = "spec-root";

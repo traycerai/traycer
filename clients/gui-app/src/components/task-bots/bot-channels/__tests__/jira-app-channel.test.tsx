@@ -1,3 +1,4 @@
+import { removeFromConnectors } from "@/components/task-bots/bot-channels/__tests__/remove-from-connectors";
 import { defaultScheduler, notifyManager } from "@tanstack/react-query";
 import {
   act,
@@ -10,6 +11,7 @@ import {
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { JiraAppRefusal } from "@traycer/protocol/environment/connector-jira-app";
+import type { ConnectorServiceName } from "@traycer/protocol/environment/connector-service-name";
 import type { BotConnectorSettingsResult } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import { JIRA_APP_KEY, jiraAppOf } from "@/__tests__/browser/jira-app-world";
 import {
@@ -68,6 +70,33 @@ const DISCONNECT = {
   op: "jira-app.disconnect",
   write: { ...BOT, installKey: JIRA_APP_KEY },
 } as const;
+
+it("opens the Jira question from Connectors", async () => {
+  await removeFromConnectors("jira", null);
+  const server = serverFor(worldAt("connected"));
+  const gate = Promise.withResolvers<void>();
+  server.state.bindings = [
+    jiraTrigger("running", "project:1", ["issue.created"], {}),
+  ];
+  server.state.optionsByProvider = {
+    jira: { root: [{ key: "project:1", label: "Support" }] },
+  };
+  server.state.optionsGate = gate.promise;
+  mount(server, EDITABLE);
+  await waitFor(() =>
+    expect(opsOf(server, "options.list").length).toBeGreaterThan(0),
+  );
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await act(() => {
+    gate.resolve();
+    return gate.promise;
+  });
+  const dialog = await screen.findByRole("dialog", {
+    name: /^Remove .* from Jira/u,
+  });
+  expect(dialog.textContent).toContain("new issues in Support stop");
+  expect(opsOf(server, "jira-app.disconnect")).toEqual([]);
+});
 
 type Answer = NonNullable<Parameters<typeof createServer>[0]["jiraApp"]>;
 
@@ -216,6 +245,120 @@ describe("a server that can't put bots in Jira", () => {
       { op: "jira-app.connect", bot: BOT },
     ]);
     expect(connectRequests).toEqual([]);
+  });
+});
+
+describe("a Jira app service name", () => {
+  const serviceName: ConnectorServiceName = {
+    name: NAME,
+    followsDisplayName: true,
+    version: "jira-name-v1",
+    workspaceLabel: "Acme",
+    maxLength: 30,
+    username: null,
+  };
+
+  it("opens the shared name dialog for the connected managed Jira install and saves a typed name", async () => {
+    const world = worldAt("connected");
+    let currentName = serviceName;
+    const server = createServer({
+      channels: [],
+      jiraApp: (request) => {
+        if (request.op === "service-name.get")
+          return Promise.resolve({
+            kind: "ok",
+            answer: { op: request.op, name: currentName },
+          });
+        if (request.op === "service-name.update") {
+          currentName = {
+            ...currentName,
+            name: "Incident Triage",
+            followsDisplayName: false,
+            version: "jira-name-v2",
+          };
+          for (const bot of world.bots)
+            if (bot.title === NAME)
+              bot.jiraApp = jiraAppOf("connected", currentName.name);
+          return Promise.resolve({
+            kind: "ok",
+            answer: { op: request.op, name: currentName },
+          });
+        }
+        return world.answer(request);
+      },
+    });
+    const view = mount(server, EDITABLE);
+    const user = userEvent.setup();
+
+    await screen.findByText(CONNECTED);
+    const menu = await openMenu(user);
+    await within(menu).findByRole("menuitem", { name: "Change name" });
+    expect(server.requests).toContainEqual({
+      op: "service-name.get",
+      query: { ...BOT, provider: "jira", installKey: JIRA_APP_KEY },
+    });
+
+    await user.click(
+      within(menu).getByRole("menuitem", { name: "Change name" }),
+    );
+    const input = await screen.findByRole("textbox", { name: "Name in Jira" });
+    expect(input).toHaveProperty("value", NAME);
+    await user.clear(input);
+    await user.type(input, "Incident Triage");
+    const listReadsBeforeSave = opsOf(server, "jira-apps.list").length;
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() =>
+      expect(server.requests).toContainEqual({
+        op: "service-name.update",
+        write: {
+          ...BOT,
+          provider: "jira",
+          installKey: JIRA_APP_KEY,
+          version: "jira-name-v1",
+          name: "Incident Triage",
+        },
+      }),
+    );
+    await waitFor(() =>
+      expect(opsOf(server, "jira-apps.list")).toHaveLength(
+        listReadsBeforeSave + 1,
+      ),
+    );
+    await waitFor(() => expect(view.queryClient.isFetching()).toBe(0));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await screen.findByText("@Incident Triage");
+    expect(menuLabels(await openMenu(user))).toContain("Copy @Incident Triage");
+  });
+
+  it("hides the name pencil when the managed Jira name route is unavailable", async () => {
+    const world = worldAt("connected");
+    const server = createServer({
+      channels: [],
+      jiraApp: (request) =>
+        request.op === "service-name.get"
+          ? Promise.resolve({
+              kind: "ok",
+              answer: { op: request.op, name: null },
+            })
+          : world.answer(request),
+    });
+    mount(server, EDITABLE);
+    const user = userEvent.setup();
+
+    await screen.findByText(CONNECTED);
+    await waitFor(() =>
+      expect(server.requests).toContainEqual({
+        op: "service-name.get",
+        query: { ...BOT, provider: "jira", installKey: JIRA_APP_KEY },
+      }),
+    );
+    expect(menuLabels(await openMenu(user))).toEqual([
+      `Copy @${NAME}`,
+      "Open Jira",
+      "Open Jira's apps",
+      "Remove from Jira",
+    ]);
   });
 });
 
@@ -705,6 +848,15 @@ describe("a bot in Jira", () => {
       name: `Remove ${NAME} from Jira?`,
     });
     await user.click(within(asked).getByRole("button", { name: "Remove" }));
+    const retry = within(asked).getByRole("button", { name: "Remove" });
+    await within(asked).findByText("Couldn't remove it. Try again.");
+    expect(document.activeElement).toBe(retry);
+    await user.click(retry);
+    await waitFor(() =>
+      expect(opsOf(server, "jira-app.disconnect")).toHaveLength(2),
+    );
+    await within(asked).findByText("Couldn't remove it. Try again.");
+    await user.click(within(asked).getByRole("button", { name: "Cancel" }));
     await screen.findByText("Couldn't disconnect. Try again.");
     return { world, server, view, user };
   }

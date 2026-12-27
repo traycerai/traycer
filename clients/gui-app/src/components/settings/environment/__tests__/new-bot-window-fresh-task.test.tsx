@@ -23,6 +23,9 @@ const sends = vi.hoisted(() => ({
 vi.mock("@/components/ui/agent-spinning-dots", () => ({
   MutedAgentSpinner: () => <span data-testid="spinner" />,
 }));
+vi.mock("@/hooks/host/use-composer-surface-host-pin", () => ({
+  useLandingDraftHostPin: () => ({ resolvedHostId: null }),
+}));
 vi.mock("@/hooks/home/use-history-query", () => ({
   useHistoryQuery: () => ({
     data: {

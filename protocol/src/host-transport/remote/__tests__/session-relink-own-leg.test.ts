@@ -1,3 +1,4 @@
+import { getEventListeners } from "node:events";
 import {
   afterEach,
   beforeEach,
@@ -25,7 +26,14 @@ import {
 import { SERVES_EVERY_INSTALLED_MAJOR } from "../../../framework/capability-manifest";
 import { buildStreamManifest } from "../../../framework/stream-compat";
 import { loopbackTunnelOpenForSessionV10 } from "../../../host/loopback-tunnel";
-import { hostRpcRegistry } from "../../../host/registry";
+import {
+  guardHostDispatch,
+  withHostWithdrawal,
+  onHostHandoff,
+  awaitHostHandoff,
+  hostHandoffPending,
+} from "../../dispatch-lifetime";
+import { hostRpcRegistry, hostStreamRpcRegistry } from "../../../host/registry";
 import { streamMethodIsTunnel } from "../../../host/tunnel-stream";
 import {
   defineStreamRpcContract,
@@ -34,6 +42,8 @@ import {
 } from "../../../framework/versioned-stream-rpc";
 import {
   ChunkReassembler,
+  BULK_CHUNK_SIZE_BYTES,
+  encodeMuxMessageBody,
   OutboundChunkSource,
   type OutboundMessage,
   type ReassembledMessage,
@@ -46,6 +56,8 @@ import {
   NOISE_PROLOGUE,
   QosClass,
   SESSION_CAPABILITY_RESUME,
+  SESSION_CAPABILITY_BODY_COMPRESSION,
+  SESSION_CAPABILITY_CREDENTIAL_UPDATE,
   SESSION_CAPABILITY_TUNNEL_STREAMS,
   SESSION_CONTROL_STREAM_ID,
   sessionOpenPayloadSchema,
@@ -88,6 +100,7 @@ import {
   RESUME_MASK_MS,
   RECONNECT_INITIAL_BACKOFF_MS,
   RECONNECT_MAX_BACKOFF_MS,
+  RECONNECT_STABLE_RESET_MS,
 } from "../config";
 import type { RemoteDialInterest } from "../../dial-priority";
 import type { AttachGrantProvider, AttachGrantProvision } from "../grant";
@@ -152,6 +165,7 @@ const rpcRegistry: VersionedRpcRegistry = defineFloorAwareVersionedRpcRegistry(
 
 const streamRegistry: VersionedStreamRpcRegistry =
   defineVersionedStreamRpcRegistry({
+    "chat.subscribe": hostStreamRpcRegistry["chat.subscribe"],
     "cursor.subscribe": {
       1: {
         latestMinor: 0,
@@ -358,7 +372,16 @@ class FakeRelay {
   readonly legs: Leg[] = [];
   readonly sessions: HostSession[] = [];
   readonly dialTimes: number[] = [];
+  readonly resumeTimes: number[] = [];
   readonly clientFrames: ClientFrameRecord[] = [];
+  readonly applicationFrames: {
+    streamId: number;
+    seq: number;
+    qos: number;
+    type: number;
+    chunked: boolean;
+    json: Record<string, unknown> | null;
+  }[] = [];
   readonly resumes: ResumePayload[] = [];
   readonly openPayloads: SessionOpenPayload[] = [];
   readonly requestStreamIds: number[] = [];
@@ -378,6 +401,8 @@ class FakeRelay {
   holdUnary = false;
   /** The text a session FATAL carries. */
   fatalReason = "the host said so";
+  advertiseCredentialUpdate = false;
+  advertiseBodyCompression = false;
   autoTick = true;
   /** Tunnel streams wait for their end's `accept()` instead of being accepted on SUBSCRIBE. */
   holdTunnelAccept = false;
@@ -495,6 +520,30 @@ class FakeRelay {
       streamId,
       qos: QosClass.INTERACTIVE,
       json: { kind: "tick", n, hasBinaryPayload: false },
+      binary: null,
+    });
+  }
+
+  async endStream(
+    streamId: number,
+    verdict: "close" | "retry" | "fatal",
+  ): Promise<void> {
+    await this.sendMux(this.host(), {
+      type: verdict === "close" ? MuxFrameType.CLOSE : MuxFrameType.FATAL,
+      streamId,
+      qos: QosClass.INTERACTIVE,
+      json:
+        verdict === "close"
+          ? null
+          : {
+              details: {
+                code: "INTERNAL_ERROR",
+                reason: this.fatalReason,
+                incompatibleMethods: null,
+                upgradeGuidance: null,
+                retryable: verdict === "retry",
+              },
+            },
       binary: null,
     });
   }
@@ -650,10 +699,25 @@ class FakeRelay {
         throw new Error("the client sent a malformed RESUME");
       }
       this.resumes.push(resume);
+      this.resumeTimes.push(Date.now());
       await this.answerResume(session, resume);
       return;
     }
     const message = session.reassembler.accept(frame);
+    if (
+      message &&
+      (frame.type === MuxFrameType.STREAM_FRAME ||
+        frame.type === MuxFrameType.CREDIT)
+    ) {
+      this.applicationFrames.push({
+        streamId: frame.streamId,
+        seq: frame.seq,
+        qos: frame.qos,
+        type: frame.type,
+        chunked: frame.chunked,
+        json: message.json,
+      });
+    }
     if (message !== null) {
       await this.handleMessage(session, message);
     }
@@ -685,6 +749,12 @@ class FakeRelay {
           capabilities: [
             SESSION_CAPABILITY_RESUME,
             SESSION_CAPABILITY_TUNNEL_STREAMS,
+            ...(this.advertiseCredentialUpdate
+              ? [SESSION_CAPABILITY_CREDENTIAL_UPDATE]
+              : []),
+            ...(this.advertiseBodyCompression
+              ? [SESSION_CAPABILITY_BODY_COMPRESSION]
+              : []),
           ],
         },
         binary: null,
@@ -854,12 +924,13 @@ function buildEvidence(relay: FakeRelay): EvidenceSpies {
 
 function hostAuth(
   revalidate: FixtureConfig["revalidate"],
-  readBearer: () => string,
+  readBearer: () => string | null,
 ): RemoteSessionAuth {
   return {
     missingOpenAuthCause: "missing-host-credential",
     readOpenAuth: (attachGrant) => {
       const bearer = readBearer();
+      if (bearer === null) return null;
       return {
         bearer,
         authz: { v: 1, grant: attachGrant.grant },
@@ -898,7 +969,7 @@ interface Fixture {
   readonly readinessLost: Mock<() => void>;
   readonly recovered: Mock<() => void>;
   readonly stopRecoveryObservation: () => void;
-  readonly setOpenBearer: (bearer: string) => void;
+  readonly setOpenBearer: (bearer: string | null) => void;
 }
 
 const opened: Session[] = [];
@@ -943,8 +1014,11 @@ async function advanceUntil(
 }
 
 interface FixtureConfig {
+  readonly probe?: boolean;
   readonly dialDemand?: RemoteDialInterest;
   readonly issueKeys: boolean;
+  readonly advertiseCredentialUpdate?: boolean;
+  readonly advertiseBodyCompression?: boolean;
   /** The credential revalidation an UNAUTHORIZED session fatal runs, or none. */
   readonly revalidate: (() => Promise<RemoteSessionAuthRecoveryOutcome>) | null;
   readonly identityAdmitted: () => boolean;
@@ -953,6 +1027,8 @@ interface FixtureConfig {
 async function readyFixture(config: FixtureConfig): Promise<Fixture> {
   const relay = new FakeRelay();
   relay.issueKeys = config.issueKeys;
+  relay.advertiseCredentialUpdate = config.advertiseCredentialUpdate ?? false;
+  relay.advertiseBodyCompression = config.advertiseBodyCompression ?? false;
   const spies = buildEvidence(relay);
   const grants = vi.fn<AttachGrantProvider>(() =>
     Promise.resolve({
@@ -961,7 +1037,7 @@ async function readyFixture(config: FixtureConfig): Promise<Fixture> {
     }),
   );
   let nextRequestId = 0;
-  let openBearer = "relink-bearer";
+  let openBearer: string | null = "relink-bearer";
   const session: Session = new RemoteSession({
     hostId: HOST_ID,
     showsNobodySignedIn: false,
@@ -986,7 +1062,7 @@ async function readyFixture(config: FixtureConfig): Promise<Fixture> {
       compatibilityEpoch: CURRENT_CLIENT_COMPATIBILITY_EPOCH,
       appVersion: "0.0.0-test",
     },
-    livenessProbe: null,
+    livenessProbe: config.probe ? { method: STATUS_METHOD, params: {} } : null,
   });
   opened.push(session);
   const ticks: number[] = [];
@@ -1607,6 +1683,244 @@ describe("RemoteSession relink on an own-leg loss", () => {
   });
 
   describe("the claim is answered with the same session id", () => {
+    // Six refused claims reach the capped rung. With jitter pinned halfway,
+    // the ordinary delay is 22.5 seconds and the shortened one is 750 ms.
+    const capped = { refusedClaims: 6, fixture: null };
+
+    interface CompressedRefusalConfig {
+      readonly finalBearer: string | null;
+      readonly refusedClaims: number;
+      readonly fixture: Fixture | null;
+    }
+
+    async function queueCompressedCredentialRefusal(
+      config: CompressedRefusalConfig,
+    ): Promise<{ readonly fixture: Fixture; readonly held: HostSession }> {
+      vi.spyOn(Math, "random").mockReturnValue(0.5);
+      const fixture =
+        config.fixture ??
+        (await readyFixture({
+          ...LIVE,
+          advertiseCredentialUpdate: true,
+          advertiseBodyCompression: true,
+        }));
+      const { relay, session, grants } = fixture;
+      const held = relay.host();
+      relay.plan = [
+        ...Array.from(
+          { length: config.refusedClaims },
+          () => "refuse" as const,
+        ),
+        "ack",
+      ];
+      let renewals = 0;
+      grants.mockImplementation(() => {
+        if (renewals <= config.refusedClaims) {
+          renewals += 1;
+          fixture.setOpenBearer(`${"example".repeat(720)}${renewals}`);
+          // Mint and store announcement both queue while the claim holds
+          // the scheduler. A later rotation cannot rewrite the compressed seq.
+          session.notifyBearerRotated();
+          session.notifyBearerRotated();
+          if (renewals === config.refusedClaims + 1) {
+            fixture.setOpenBearer(config.finalBearer);
+          }
+        }
+        return Promise.resolve(OK_GRANT);
+      });
+      const nextResumeCount = relay.resumes.length + 1;
+      relay.dropLeg(1006, "test outage");
+      await advanceUntil(
+        () => relay.resumes.length === nextResumeCount,
+        120_000,
+      );
+      await held.queue;
+      await settleNoise();
+      return { fixture, held };
+    }
+
+    it("rebuilds promptly when a compressed credential update changed during a claim", async () => {
+      const { fixture, held } = await queueCompressedCredentialRefusal({
+        finalBearer: "current-replacement-token",
+        ...capped,
+      });
+      const { relay, session, statuses, grants } = fixture;
+      const resumedAt = relay.resumeTimes[0] ?? -1;
+      await advanceUntil(
+        () => relay.openPayloads.length === 2 && session.isReady(),
+        30_000,
+      );
+      await until(() => fixture.ticks.length === 2);
+
+      const updatesOnWire = relay.clientFrames.filter(
+        ({ type }) => type === MuxFrameType.CREDENTIAL_UPDATE,
+      );
+      expect(statuses).toContainEqual(CONTINUED);
+      expect(updatesOnWire).toHaveLength(0);
+      expect(relay.legs).toHaveLength(9);
+      expect(relay.openPayloads[1]?.bearer).toBe("current-replacement-token");
+      expect(relay.legs[7]?.claim).toBe(claimOf(held));
+      expect(relay.legs[8]?.claim).toBeNull();
+      expect((relay.dialTimes[8] ?? -1) - resumedAt).toBe(750);
+      expect(relay.subscribedStreams).toHaveLength(2);
+      expect(grants).toHaveBeenCalledTimes(9);
+    });
+
+    it("waits while the credential is missing, then collapses a renewal burst to one fresh attach", async () => {
+      const { fixture } = await queueCompressedCredentialRefusal({
+        finalBearer: null,
+        ...capped,
+      });
+      const { relay, session, grants } = fixture;
+      const legsWhileMissing = relay.legs.length;
+      const grantsWhileMissing = grants.mock.calls.length;
+      session.notifyBearerRotated();
+      await step(2_000);
+      expect(relay.legs).toHaveLength(legsWhileMissing);
+      expect(grants).toHaveBeenCalledTimes(grantsWhileMissing);
+
+      fixture.setOpenBearer("renewed-current-token");
+      const announcedAt = Date.now();
+      session.notifyBearerRotated();
+      session.notifyBearerRotated();
+      fixture.setOpenBearer("current-at-dial");
+      session.notifyBearerRotated();
+      await advanceUntil(
+        () => relay.openPayloads.length === 2 && session.isReady(),
+        5_000,
+      );
+
+      expect(relay.legs).toHaveLength(legsWhileMissing + 1);
+      expect(relay.legs.at(-1)?.claim).toBeNull();
+      expect((relay.dialTimes[legsWhileMissing] ?? -1) - announcedAt).toBe(750);
+      expect(relay.openPayloads[1]?.bearer).toBe("current-at-dial");
+      expect(
+        relay.clientFrames.filter(
+          ({ type }) => type === MuxFrameType.CREDENTIAL_UPDATE,
+        ),
+      ).toHaveLength(0);
+    });
+
+    it("does not revive a closed session during the early retry delay", async () => {
+      const { fixture } = await queueCompressedCredentialRefusal({
+        ...capped,
+        finalBearer: "available",
+      });
+      const { session, relay, grants } = fixture;
+      const legs = relay.legs.length;
+      const attempts = grants.mock.calls.length;
+      session.close();
+      session.notifyBearerRotated();
+      await step(RECONNECT_MAX_BACKOFF_MS + 1);
+      expect(relay.legs).toHaveLength(legs);
+      expect(grants).toHaveBeenCalledTimes(attempts);
+    });
+
+    it("keeps missing credentials from sending OPEN on the ordinary fallback", async () => {
+      const { fixture } = await queueCompressedCredentialRefusal({
+        finalBearer: null,
+        ...capped,
+      });
+      const { relay, session } = fixture;
+      const legsBeforeFallback = relay.legs.length;
+      const grantsBeforeFallback = fixture.grants.mock.calls.length;
+      await step(12_000);
+      expect(fixture.grants).toHaveBeenCalledTimes(grantsBeforeFallback);
+      await step(18_000);
+      session.notifyBearerRotated();
+
+      expect(relay.legs).toHaveLength(legsBeforeFallback + 1);
+      expect(relay.openPayloads).toHaveLength(1);
+      expect(fixture.grants).toHaveBeenCalledTimes(grantsBeforeFallback + 1);
+      expect(session.isClosed()).toBe(false);
+    });
+
+    it("withdrawal during the collapsed delay prevents OPEN and close ignores a stale renewal", async () => {
+      const { fixture } = await queueCompressedCredentialRefusal({
+        finalBearer: null,
+        ...capped,
+      });
+      const { relay, session, grants } = fixture;
+      const before = grants.mock.calls.length;
+      fixture.setOpenBearer("temporary-replacement-token");
+      session.notifyBearerRotated();
+      fixture.setOpenBearer(null);
+      session.notifyBearerRotated();
+      await step(1_000);
+
+      expect(relay.openPayloads).toHaveLength(1);
+      expect(grants).toHaveBeenCalledTimes(before + 1);
+      const dialsAfterWithdrawal = relay.legs.length;
+      const grantsAfterWithdrawal = grants.mock.calls.length;
+      session.close();
+      fixture.setOpenBearer("stale-after-close");
+      session.notifyBearerRotated();
+      await step(RECONNECT_MAX_BACKOFF_MS + 1);
+
+      expect(relay.legs).toHaveLength(dialsAfterWithdrawal);
+      expect(grants).toHaveBeenCalledTimes(grantsAfterWithdrawal);
+      expect(relay.openPayloads).toHaveLength(1);
+    });
+
+    it("spends the quick retry once, then restores it only after a stable-ready interval", async () => {
+      const { fixture } = await queueCompressedCredentialRefusal({
+        finalBearer: "current-replacement-token",
+        ...capped,
+      });
+      const { relay, session, grants } = fixture;
+      await advanceUntil(
+        () => relay.openPayloads.length === 2 && session.isReady(),
+        5_000,
+      );
+
+      const secondOutageAt = Date.now();
+      const resumesBeforeSecond = relay.resumes.length;
+      const legsBeforeSecond = relay.legs.length;
+      const grantsBeforeSecondDrop = grants.mock.calls.length;
+      await queueCompressedCredentialRefusal({
+        finalBearer: "second-current-token",
+        refusedClaims: 0,
+        fixture,
+      });
+      expect(relay.resumeTimes[resumesBeforeSecond]).toBeGreaterThanOrEqual(
+        secondOutageAt + 20_000,
+      );
+      expect(relay.legs.length).toBe(legsBeforeSecond + 1);
+      await step(12_000);
+      const grantsAfterSecondResume = grants.mock.calls.length;
+      expect(grantsAfterSecondResume).toBe(grantsBeforeSecondDrop + 1);
+
+      await advanceUntil(
+        () => relay.openPayloads.length === 3 && session.isReady(),
+        18_000,
+      );
+      expect(
+        (relay.dialTimes[legsBeforeSecond + 1] ?? -1) -
+          (relay.resumeTimes[resumesBeforeSecond] ?? -1),
+      ).toBe(22_500);
+      await step(RECONNECT_STABLE_RESET_MS + 1);
+
+      const thirdOutageAt = Date.now();
+      const legsBeforeStableRetry = relay.legs.length;
+      const resumesBeforeStableRetry = relay.resumes.length;
+      await queueCompressedCredentialRefusal({
+        finalBearer: "after-stable-token",
+        refusedClaims: 6,
+        fixture,
+      });
+      expect(relay.dialTimes[legsBeforeStableRetry]).toBe(thirdOutageAt);
+      await advanceUntil(
+        () => relay.openPayloads.length === 4 && session.isReady(),
+        10_000,
+      );
+
+      expect(relay.legs.length).toBe(legsBeforeStableRetry + 8);
+      expect(
+        (relay.dialTimes[legsBeforeStableRetry + 7] ?? -1) -
+          (relay.resumeTimes[resumesBeforeStableRetry] ?? -1),
+      ).toBe(750);
+    });
+
     class DialDemand implements RemoteDialInterest {
       private readonly listeners = new Set<() => void>();
       private chat: boolean;
@@ -2768,6 +3082,398 @@ describe("RemoteSession relink on an own-leg loss", () => {
       await untilResumed(fixture, 2);
       expect(relay.resumes[1]?.received).toBe(relay.host().ledger.sent);
     });
+  });
+
+  describe("withdrawal before the peer counts a send", () => {
+    const send = { kind: "send", hasBinaryPayload: false, messageId: "first" };
+    const allow = {
+      kind: "requestDecide",
+      decision: "allow",
+      hasBinaryPayload: false,
+    };
+
+    async function chat(fixture: Fixture, chatId: string) {
+      const { session, relay } = fixture;
+      const count = relay.subscribedStreams.length;
+      const stream = session.subscribe("chat.subscribe", {
+        epicId: "epic",
+        chatId,
+        resume: null,
+        expected: null,
+      });
+      const frames: string[] = [];
+      stream.onServerFrame((frame) => frames.push(frame.kind));
+      await until(() => relay.subscribedStreams.length === count + 1);
+      const id = relay.subscribedStreams[count];
+      await relay.tickStream(id, 0);
+      await until(() => frames.includes("tick"));
+      return { stream, id };
+    }
+
+    function receivedApplicationBytes(relay: FakeRelay) {
+      const receive = vi.spyOn(relay.host().ledger, "receive");
+      return () =>
+        receive.mock.calls.flatMap(([bytes]) => {
+          const { type } = decodeMuxFrame(bytes);
+          return type === MuxFrameType.CREDIT ||
+            type === MuxFrameType.STREAM_FRAME
+            ? [bytes]
+            : [];
+        });
+    }
+
+    it("keeps a second chat and Allow in order when the first send is withdrawn at 31s on a lost leg", async () => {
+      const fixture = await readyFixture(LIVE);
+      const { relay, session } = fixture;
+      const a = await chat(fixture, "a");
+      const b = await chat(fixture, "b");
+      const received = receivedApplicationBytes(relay);
+      const leg = relay.currentLeg();
+      const written = leg.binarySends;
+      relay.host().hostAway = true;
+      const original = new AbortController();
+      a.stream.sendClientFrame(withHostWithdrawal(send, original.signal), null);
+      const other = { ...send, messageId: "second" };
+      b.stream.sendClientFrame(
+        withHostWithdrawal(other, new AbortController().signal),
+        null,
+      );
+      a.stream.sendClientFrame(allow, null);
+      await step(10_000);
+      expect(leg.binarySends - written).toBe(3);
+      relay.plan = Array.from({ length: 20 }, () => "refuse" as const);
+      relay.dropLeg(4000, "cut");
+      await step(21_000);
+      original.abort();
+      expect(relay.applicationFrames).toEqual([]);
+      relay.host().hostAway = false;
+      relay.plan = [];
+      session.redialIfWaiting("user-retry");
+      await untilResumed(fixture, 1);
+      expect(decodeMuxFrame(received()[0])).toMatchObject({
+        json: null,
+        binary: encodeMuxMessageBody({ credits: 0 }, null),
+        chunkFirst: false,
+        chunkLast: false,
+        compressed: false,
+      });
+      expect(relay.applicationFrames).toEqual([
+        {
+          streamId: a.id,
+          seq: 1,
+          qos: QosClass.INTERACTIVE,
+          type: MuxFrameType.CREDIT,
+          chunked: false,
+          json: { credits: 0 },
+        },
+        {
+          streamId: b.id,
+          seq: 1,
+          qos: QosClass.INTERACTIVE,
+          type: MuxFrameType.STREAM_FRAME,
+          chunked: false,
+          json: other,
+        },
+        {
+          streamId: a.id,
+          seq: 2,
+          qos: QosClass.INTERACTIVE,
+          type: MuxFrameType.STREAM_FRAME,
+          chunked: false,
+          json: allow,
+        },
+      ]);
+      relay.dropLeg(1006, "cut again");
+      await untilResumed(fixture, 2);
+      expect(relay.applicationFrames).toHaveLength(3);
+    });
+
+    it("leaves a non-opted sender's fully written body unchanged through resume even if its preflight expires", async () => {
+      const fixture = await readyFixture(LIVE);
+      const { relay, stream } = fixture;
+      const received = receivedApplicationBytes(relay);
+      let current = true;
+      const frame = { ...send, messageId: "unguarded" };
+      relay.host().hostAway = true;
+      stream.sendClientFrame(
+        guardHostDispatch(frame, () => current),
+        null,
+      );
+      await settleNoise();
+      relay.dropLeg(1006, "net");
+      current = false;
+      relay.host().hostAway = false;
+      await untilResumed(fixture, 1);
+      expect(received()).toEqual([
+        encodeMuxFrame({
+          streamId: relay.subscribedStreams[0],
+          seq: 1,
+          qos: QosClass.INTERACTIVE,
+          type: MuxFrameType.STREAM_FRAME,
+          chunked: false,
+          chunkFirst: false,
+          chunkLast: false,
+          compressed: false,
+          json: null,
+          binary: encodeMuxMessageBody(frame, null),
+        }),
+      ]);
+    });
+
+    it("leaves a counted single send alone and catches withdrawal during the next send's resume seal", async () => {
+      const fixture = await readyFixture(LIVE);
+      const { relay, stream } = fixture;
+      const delivered = new AbortController();
+      const missing = new AbortController();
+      stream.sendClientFrame(
+        withHostWithdrawal({ ...send }, delivered.signal),
+        null,
+      );
+      await advanceUntil(() => relay.applicationFrames.length === 1, 5000);
+      const leg = relay.currentLeg();
+      const written = leg.binarySends;
+      relay.host().hostAway = true;
+      stream.sendClientFrame(
+        withHostWithdrawal({ ...send, messageId: "missing" }, missing.signal),
+        null,
+      );
+      await advanceUntil(() => leg.binarySends > written, 5000);
+      relay.dropLeg(1006, "cut");
+      delivered.abort();
+      relay.host().hostAway = false;
+      const encrypt = NoiseChannel.prototype.encrypt;
+      vi.spyOn(NoiseChannel.prototype, "encrypt").mockImplementation(
+        async function (this: NoiseChannel, bytes) {
+          const sealed = await encrypt.call(this, bytes);
+          if (bytes[1] === MuxFrameType.STREAM_FRAME) missing.abort();
+          return sealed;
+        },
+      );
+      await untilResumed(fixture, 1);
+      expect(
+        relay.applicationFrames.map(({ seq, type, json }) => ({
+          seq,
+          type,
+          json,
+        })),
+      ).toEqual([
+        { seq: 1, type: MuxFrameType.STREAM_FRAME, json: send },
+        { seq: 2, type: MuxFrameType.CREDIT, json: { credits: 0 } },
+      ]);
+    });
+
+    it.each([true, false])(
+      "resolves the whole chunk sequence from whether its first slot was counted (%s)",
+      async (counted) => {
+        const fixture = await readyFixture(LIVE);
+        const { relay, stream } = fixture;
+        const controller = new AbortController();
+        const frame = { ...send, content: "abcd".repeat(270_000) };
+        const leg = relay.currentLeg();
+        const before = leg.binarySends;
+        relay.host().hostAway = !counted;
+        const write = relay.onClientSend.bind(relay);
+        vi.spyOn(relay, "onClientSend").mockImplementation((socket, data) => {
+          write(socket, data);
+          if (socket === leg && socket.binarySends === before + 1)
+            relay.host().hostAway = true;
+        });
+        stream.sendClientFrame(
+          withHostWithdrawal(frame, controller.signal),
+          null,
+        );
+        const chunks = Math.ceil(
+          encodeMuxMessageBody(frame, null).length / BULK_CHUNK_SIZE_BYTES,
+        );
+        await advanceUntil(() => leg.binarySends - before === chunks, 5000);
+        await relay.host().queue;
+        expect(chunks).toBeGreaterThan(1);
+        expect(relay.host().reassembler.pendingStreamCount).toBe(
+          counted ? 1 : 0,
+        );
+        controller.abort();
+        relay.dropLeg(1006, "net");
+        relay.host().hostAway = false;
+        await untilResumed(fixture, 1);
+        await advanceUntil(
+          () => relay.applicationFrames.length === (counted ? 1 : chunks),
+          5000,
+        );
+        expect(relay.host().reassembler.pendingStreamCount).toBe(0);
+        if (counted) {
+          expect(relay.applicationFrames.map((f) => f.json)).toEqual([frame]);
+        } else {
+          expect(relay.applicationFrames).toEqual(
+            Array.from({ length: chunks }, (_, i) => ({
+              streamId: relay.subscribedStreams[0],
+              seq: i + 1,
+              qos: QosClass.BULK,
+              type: MuxFrameType.CREDIT,
+              chunked: false,
+              json: { credits: 0 },
+            })),
+          );
+        }
+        stream.sendClientFrame(allow, null);
+        await advanceUntil(
+          () => relay.applicationFrames.at(-1)?.json?.kind === allow.kind,
+          5000,
+        );
+        await relay.host().queue;
+        expect(relay.applicationFrames.at(-1)).toMatchObject({
+          seq: chunks + 1,
+          json: allow,
+        });
+      },
+    );
+
+    it("retains first-write evidence across a replacement that fails before open", async () => {
+      const fixture = await readyFixture(LIVE);
+      const { relay } = fixture;
+      const { stream } = await chat(fixture, "a");
+      const handedOff = vi.fn();
+      const signal = onHostHandoff(new AbortController().signal, handedOff);
+      awaitHostHandoff(signal);
+      stream.sendClientFrame(withHostWithdrawal({ ...send }, signal), null);
+      await advanceUntil(() => relay.applicationFrames.length === 1, 5000);
+      expect(hostHandoffPending(signal)).toBe(false);
+      relay.plan = ["refuse", "ack"];
+      relay.dropLeg(1006, "net");
+      await advanceUntil(() => relay.legs.length === 3, 5000);
+      expect(relay.legs[1].closed).toBe(true);
+      await untilResumed(fixture, 1);
+      expect(hostHandoffPending(signal)).toBe(false);
+      expect(handedOff).toHaveBeenCalledTimes(1);
+      expect(relay.applicationFrames.map((frame) => frame.json)).toEqual([
+        send,
+      ]);
+    });
+
+    it("distinguishes a queued send discarded on fatal from the first write to the relay", async () => {
+      const fixture = await readyFixture(LIVE);
+      const { relay } = fixture;
+      const a = await chat(fixture, "a");
+      const b = await chat(fixture, "b");
+      const gate = deferred<void>();
+      const original = NoiseChannel.prototype.encrypt;
+      vi.spyOn(NoiseChannel.prototype, "encrypt").mockImplementationOnce(
+        async function (this: NoiseChannel, bytes) {
+          await gate.promise;
+          return original.call(this, bytes);
+        },
+      );
+      const written: number[] = [];
+      for (const { stream, id } of [a, b]) {
+        const signal = onHostHandoff(new AbortController().signal, () => {
+          written.push(id);
+        });
+        stream.sendClientFrame(withHostWithdrawal({ ...send }, signal), null);
+      }
+      await until(
+        () => vi.mocked(NoiseChannel.prototype.encrypt).mock.calls.length > 0,
+      );
+      try {
+        await relay.endStream(b.id, "fatal");
+        await settleNoise();
+        expect(written).toEqual([]);
+      } finally {
+        gate.resolve();
+      }
+      await advanceUntil(() => relay.applicationFrames.length > 0, 5000);
+      await relay.host().queue;
+      expect(written).toEqual([a.id]);
+      expect(relay.applicationFrames.map((frame) => frame.streamId)).toEqual([
+        a.id,
+      ]);
+    });
+
+    it.each(["close", "retry", "fatal"] as const)(
+      "retires an unanswered send on host %s without releasing a sibling's waiter",
+      async (verdict) => {
+        const fixture = await readyFixture({ ...LIVE, probe: true });
+        const { relay, session } = fixture;
+        const a = await chat(fixture, "a");
+        const b = await chat(fixture, "b");
+        const original = new AbortController();
+        const sibling = new AbortController();
+        a.stream.sendClientFrame(
+          withHostWithdrawal({ ...send }, original.signal),
+          null,
+        );
+        b.stream.sendClientFrame(
+          withHostWithdrawal({ ...send, messageId: "other" }, sibling.signal),
+          null,
+        );
+        await advanceUntil(() => relay.applicationFrames.length === 2, 5000);
+        const waiters = () => ({
+          streams: [...session["withdrawableReplies"].keys()],
+          timers: [...session["outboundFrameDeadlines"].keys()],
+          listeners: [original, sibling].map(
+            (c) => getEventListeners(c.signal, "abort").length,
+          ),
+        });
+        expect(waiters()).toEqual({
+          streams: [a.id, b.id],
+          timers: [a.id, b.id],
+          listeners: [1, 1],
+        });
+        await relay.endStream(a.id, verdict);
+        await settleNoise();
+        expect(waiters()).toEqual({
+          streams: [b.id],
+          timers: [b.id],
+          listeners: [0, 1],
+        });
+        await advanceUntil(() => relay.requestStreamIds.length > 0, 21_000);
+        expect(relay.requestStreamIds).toHaveLength(1);
+      },
+    );
+
+    it.each([true, false])(
+      "retires the silence probe for the only withdrawn request, preserving an independent waiter (%s)",
+      async (other) => {
+        const fixture = await readyFixture({ ...LIVE, probe: true });
+        const { relay } = fixture;
+        const a = await chat(fixture, "a");
+        const controller = new AbortController();
+        const original = NoiseChannel.prototype.encrypt;
+        const gate = deferred<void>();
+        const sealing = deferred<void>();
+        vi.spyOn(NoiseChannel.prototype, "encrypt").mockImplementationOnce(
+          async function (this: NoiseChannel, bytes) {
+            sealing.resolve();
+            await gate.promise;
+            return original.call(this, bytes);
+          },
+        );
+        a.stream.sendClientFrame(
+          withHostWithdrawal({ ...send }, controller.signal),
+          null,
+        );
+        await until(
+          () => vi.mocked(NoiseChannel.prototype.encrypt).mock.calls.length > 0,
+        );
+        await sealing.promise;
+        if (other)
+          a.stream.sendClientFrame({ ...allow, actionId: "other" }, null);
+        controller.abort();
+        gate.resolve();
+        await settleNoise();
+        await relay.host().queue;
+        expect(relay.applicationFrames[0]).toMatchObject({
+          streamId: a.id,
+          seq: 1,
+          type: MuxFrameType.CREDIT,
+          json: { credits: 0 },
+        });
+        await step(21_000);
+        expect(relay.requestStreamIds).toHaveLength(other ? 1 : 0);
+        a.stream.close();
+        await settleNoise();
+        await relay.host().queue;
+        expect(relay.clientFrames.at(-1)?.type).toBe(MuxFrameType.CLOSE);
+      },
+    );
   });
 
   describe("a frame still sealing when the leg goes", () => {

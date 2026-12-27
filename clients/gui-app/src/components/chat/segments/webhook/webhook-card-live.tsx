@@ -1,3 +1,5 @@
+import { REQUEST_TARGET } from "../request-look";
+import { setupApprovalLabel } from "../setup-approval-label";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import {
   use,
@@ -48,6 +50,7 @@ import {
   transcriptRowKeyOf,
 } from "@/lib/sandbox/overlay-owner";
 import { useKnownWebhook } from "./use-known-webhook";
+import { ownersChatRow, webhookBotOf } from "./use-thread-bot";
 import {
   useWebhookCardAnswer,
   type WebhookCardAnswer,
@@ -55,12 +58,12 @@ import {
 import { useWebhookCardRunning } from "./use-webhook-card-chat";
 import { useWebhookSettledAgain } from "./use-webhook-settled-again";
 import {
-  WebhookAdding,
   WebhookCard,
   WebhookCardAnswers,
   WebhookCardBar,
   WebhookCardOutcome,
   WebhookNoKeyLine,
+  WebhookPending,
 } from "./webhook-card";
 import { WebhookCardMenu } from "./webhook-card-menu";
 import {
@@ -90,6 +93,7 @@ export function WebhookCardLive(props: CardProps): ReactNode {
           stamp: props.stamp,
           known: { kind: "unknown" },
           running: props.stamp.forkedWithoutAnswer === true ? false : running,
+          allowing: false,
         })}
         section={undefined}
         receiver={null}
@@ -115,11 +119,14 @@ function BotWebhookCard(
   },
 ): ReactNode {
   const { blockId, session } = props;
-  const { bot, hostId, publishedCopy } = session;
+  const { key: bot, hostId: botHostId } = webhookBotOf(session);
+  const { hostId, publishedCopy } = session;
+  const { botChatId: chatId } = session.bot;
   const canEditProposals = useCanEditProposals();
   const canEdit = publishedCopy ? session.canEdit : canEditProposals;
   const answer = useWebhookCardAnswer({
     bot,
+    chatId,
     hostId,
     publishedCopy,
     blockId,
@@ -134,7 +141,8 @@ function BotWebhookCard(
   const view = webhookCardView({
     stamp,
     known,
-    running: props.running || answer.sending === "allow",
+    running: props.running,
+    allowing: answer.sending === "allow",
   });
   // The computer never took the answer this card was given: say it again, so
   // the bot is told of a webhook that is there.
@@ -149,8 +157,14 @@ function BotWebhookCard(
       (props.stamp.state === "waiting" || props.stamp.state === "failed"),
   });
   const { section, pressed } = useKeptFocus(view.body.kind);
-  const computer = useComputerName(hostId);
-  const receiver = useReceiverLink(session, view.receiverChatId);
+  const computer = useComputerName(botHostId);
+  const receiver = useReceiverLink(
+    bot,
+    chatId,
+    view.body.kind === "removed"
+      ? chatId
+      : (view.receiverChatId ?? bot.botChatId),
+  );
   const shared = { blockId, view, section, receiver };
   if (view.body.kind === "live") {
     const { webhook } = view.body;
@@ -159,7 +173,8 @@ function BotWebhookCard(
       <EditedCard
         {...shared}
         webhook={webhook}
-        session={session}
+        bot={bot}
+        publishedCopy={publishedCopy}
         computer={computer}
         toCopy={stamp.kind !== "shown"}
       />
@@ -251,8 +266,10 @@ function Outcome(props: {
 }): ReactNode {
   const { body } = props;
   switch (body.kind) {
+    case "preparing":
+      return <WebhookPending label="Preparing" />;
     case "adding":
-      return <WebhookAdding />;
+      return <WebhookPending label="Adding" />;
     case "failed":
       return (
         <WebhookCardOutcome
@@ -266,7 +283,13 @@ function Outcome(props: {
         />
       );
     case "dismissed":
-      return <WebhookCardOutcome tone="quiet" text="Dismissed" action={null} />;
+      return (
+        <WebhookCardOutcome
+          tone="quiet"
+          text="Dismissed"
+          action={props.action}
+        />
+      );
     case "resumed":
       return <WebhookCardOutcome tone="good" text="Resumed" action={null} />;
     case "removed":
@@ -274,6 +297,14 @@ function Outcome(props: {
     default:
       return null;
   }
+}
+
+/** The computer turns down no card whose own call never settled it. */
+function offersNotNow(
+  answer: WebhookCardAnswer,
+  publishedCopy: boolean,
+): boolean {
+  return publishedCopy || (answer.settles && answer.stamp.state !== "adding");
 }
 
 /**
@@ -302,8 +333,9 @@ function Answers(props: {
   ): ReactNode => (
     <OfferedButton
       offer={choice.offer}
-      size="default-touch"
+      size={variant === "outline" ? "two-line" : "default-touch"}
       variant={variant}
+      className={`${REQUEST_TARGET} max-w-full whitespace-normal`}
       disabled={choice.press === null}
       aria-disabled={answer.sending === null ? undefined : true}
       onClick={() => {
@@ -335,23 +367,40 @@ function Answers(props: {
       </>
     );
   }
+  const failure =
+    answer.failure === null ? null : (
+      <WebhookCardOutcome
+        tone="attention"
+        text={answer.failure}
+        action={null}
+      />
+    );
+  if (body.kind === "dismissed" && answer.reopen !== null) {
+    return (
+      <>
+        <Outcome
+          body={body}
+          action={button("Ask again", "outline", {
+            offer: "ready",
+            sends: "reopen",
+            press: answer.reopen,
+          })}
+        />
+        {failure}
+      </>
+    );
+  }
   if (body.kind !== "ask" && body.kind !== "ask-resume") {
     return <Outcome body={body} action={null} />;
   }
   const paused = body.kind === "ask-resume" ? body.webhook : null;
   return (
     <>
-      {answer.failure === null ? null : (
-        <WebhookCardOutcome
-          tone="attention"
-          text={answer.failure}
-          action={null}
-        />
-      )}
+      {failure}
       {/* The line beside the answers wraps under them, so it moves none. */}
       <div className="flex min-w-0 flex-row-reverse flex-wrap items-center gap-2">
         <WebhookCardAnswers>
-          {answer.settles || publishedCopy
+          {offersNotNow(answer, publishedCopy)
             ? button("Not now", "ghost", {
                 offer: "ready",
                 sends: "dismiss",
@@ -359,7 +408,7 @@ function Answers(props: {
               })
             : null}
           {body.kind === "ask" && body.always
-            ? button("Always allow", "outline", allow(true))
+            ? button(setupApprovalLabel("webhook"), "outline", allow(true))
             : null}
           {body.kind === "ask"
             ? button("Allow", "default", allow(false))
@@ -379,14 +428,14 @@ function Answers(props: {
 function EditedCard(
   props: SharedCardProps & {
     readonly webhook: ConnectorWebhook;
-    readonly session: TriggerProposalSession;
+    readonly bot: ConnectorBotKey;
+    readonly publishedCopy: boolean;
     readonly computer: string | null;
     /** Whether its address and key are new, to be copied from here. */
     readonly toCopy: boolean;
   },
 ): ReactNode {
-  const { view, webhook, section, computer } = props;
-  const { bot, publishedCopy } = props.session;
+  const { view, webhook, section, computer, bot, publishedCopy } = props;
   const { bindingId } = webhook;
   const actions = useWebhookActions(bot, webhook, true);
   useValuesToCopy(webhook, props.toCopy);
@@ -394,10 +443,17 @@ function EditedCard(
     readonly dialog: WebhookDialog | null;
     readonly opener: HTMLElement | null;
   }>({ dialog: null, opener: null });
-  const openTriggers =
-    (kind: "edit" | "requests") =>
-    (opener: HTMLElement): void =>
-      openBotWebhook(bot.taskId, bot.botChatId, { kind, bindingId }, opener);
+  // The bot's settings open on the task's own record of it.
+  const opensSettings = useMaybeEpicStore(
+    ({ chats }) =>
+      chatRow(chats.byId, bot.botChatId)?.userId === bot.botOwnerKey,
+    false,
+  );
+  const openTriggers = (kind: "edit" | "requests") =>
+    opensSettings
+      ? (opener: HTMLElement): void =>
+          openBotWebhook(bot, { kind, bindingId }, opener)
+      : null;
   const openDialog =
     (dialog: WebhookDialog) =>
     (opener: HTMLElement): void =>
@@ -422,13 +478,8 @@ function EditedCard(
         section={section}
         menu={
           <WebhookCardMenu
-            name={webhook.name}
-            onPause={
-              // A write of its own is on; another would be held and do nothing.
-              webhook.state === "paused" || actions.writing !== null
-                ? null
-                : () => actions.setReceiving(false)
-            }
+            webhook={webhook}
+            actions={actions}
             onRequests={openTriggers("requests")}
             onKey={openDialog("key")}
             onEdit={openTriggers("edit")}
@@ -436,7 +487,8 @@ function EditedCard(
           />
         }
       >
-        <div data-find-skip="">
+        {/* Leave room for the status link’s touch target above its text. */}
+        <div data-find-skip="" className="pointer-coarse:mb-1">
           <WebhookAddressAndKey webhook={webhook} actions={actions} />
         </div>
         <WebhookCardBar
@@ -594,24 +646,27 @@ function useKeptFocus(kind: WebhookCardBody["kind"]): {
 }
 
 /** The bot's computer by name, or null while the app does not know it. */
-function useComputerName(hostId: string): string | null {
+function useComputerName(hostId: string | null): string | null {
   const host = useHostDirectoryEntry(hostId);
-  return host === null ? null : computerNameFromLabel(host.label, hostId);
+  return host === null || hostId === null
+    ? null
+    : computerNameFromLabel(host.label, hostId);
 }
 
-/** The worker or thread that gets the requests; nothing for the bot itself. */
+/** The chat that gets the requests; nothing for the one the card is in. */
 function useReceiverLink(
-  { bot }: TriggerProposalSession,
-  chatId: string | null,
+  bot: ConnectorBotKey,
+  cardChatId: string,
+  chatId: string,
 ): ReactNode {
   const name = useMaybeEpicStore(
     (state) =>
-      chatId === null || chatId === bot.botChatId
+      chatId === cardChatId
         ? null
-        : (chatRow(state.chats.byId, chatId)?.title ?? null),
+        : (ownersChatRow(state.chats, bot.botOwnerKey, chatId)?.title ?? null),
     null,
   );
-  if (chatId === null || name === null) return null;
+  if (name === null) return null;
   return (
     <button
       type="button"

@@ -1,3 +1,8 @@
+import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
+import {
+  githubUsageLoss,
+  GITHUB_USAGE_COPY,
+} from "@traycer/protocol/environment/connector-github-usage";
 import { useRef, useState, type ReactNode } from "react";
 import {
   GITHUB_ACCOUNT_COPY as COPY,
@@ -53,12 +58,14 @@ function GithubLoss(props: {
 }
 
 export function GithubDisconnectQuestion(props: {
+  readonly usage: ConnectorUsageResponse | undefined;
   readonly account: GithubConnectorAccount;
   readonly returnFocusTo: HTMLElement;
   readonly onClose: () => void;
   readonly onConfirm: () => void;
 }): ReactNode {
   const name = githubAccountName(props.account.accountLogin);
+  const loss = githubUsageLoss(props.usage, props.account);
   const environment = useConfigurationName();
   return (
     <GithubDialog
@@ -78,7 +85,15 @@ export function GithubDisconnectQuestion(props: {
     >
       {/* Bots already don't work with an account that is off. */}
       {props.account.status === "connected" ? (
-        <p className="text-muted-foreground">{COPY.disconnectCost(name)}</p>
+        <p className="text-muted-foreground">
+          {loss?.sentence ?? COPY.disconnectCost(name)}
+        </p>
+      ) : null}
+      {loss?.alerts.length ? (
+        <div className="flex flex-col gap-1 wrap-anywhere">
+          <p>{GITHUB_USAGE_COPY.alerts}</p>
+          <p className="whitespace-pre-line">{loss.alerts.join("\n")}</p>
+        </div>
       ) : null}
     </GithubDialog>
   );
@@ -178,13 +193,7 @@ export function GithubConnectWindows(props: {
       />
     );
   if (connection.listOpen)
-    return (
-      <GithubAccountListDialog
-        connection={connection}
-        row={row}
-        scope={scope}
-      />
-    );
+    return <GithubAccountListDialog connection={connection} scope={scope} />;
   return way;
 }
 

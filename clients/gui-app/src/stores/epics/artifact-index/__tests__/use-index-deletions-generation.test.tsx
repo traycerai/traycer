@@ -1,15 +1,13 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
-import { createElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
 import type { ArtifactIndexSession } from "../artifact-index-session";
-import { ArtifactIndexSessionContext } from "../artifact-index-session-context";
 import {
   connectedIndexSession,
   deletionsStated,
   indexSessionOnLane,
 } from "../test-support/index-session-on-lane";
-import { useIndexDeletionsGeneration } from "../use-index-deletions-generation";
+import { useDisplayedIndexDeletionsGeneration } from "../use-index-deletions-generation";
 
 const opened: ArtifactIndexSession[] = [];
 
@@ -20,13 +18,9 @@ afterEach(() => {
 
 function mountHook(session: ArtifactIndexSession | null) {
   let current = session;
-  const wrapper = ({ children }: { readonly children: ReactNode }) =>
-    createElement(
-      ArtifactIndexSessionContext.Provider,
-      { value: current },
-      children,
-    );
-  const view = renderHook(() => useIndexDeletionsGeneration(), { wrapper });
+  const view = renderHook(() =>
+    useDisplayedIndexDeletionsGeneration(current, current),
+  );
   return {
     view,
     swap(next: ArtifactIndexSession | null): void {
@@ -40,7 +34,7 @@ const bump = (lane: FakeEpicIndexLane): void => {
   act(() => lane.touchDeletions());
 };
 
-describe("useIndexDeletionsGeneration", () => {
+describe("useDisplayedIndexDeletionsGeneration", () => {
   it("is null while the task is read through the projection", () => {
     const { view } = mountHook(null);
 

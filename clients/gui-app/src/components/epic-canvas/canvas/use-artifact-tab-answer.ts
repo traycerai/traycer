@@ -1,6 +1,16 @@
-import { useState } from "react";
+import { useLayoutEffect, useState } from "react";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import type {
+  OpenEpicState,
+  OpenEpicStoreHandle,
+} from "@/stores/epics/open-epic/store";
+import type { ArtifactRecordMode } from "@/stores/epics/open-epic/runtime/epic-runtime-projection";
+import { useIndexAuthorityEpoch } from "@/hooks/epic/use-drawn-index-answer";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
-import { projectionHasArtifactRecords } from "@/lib/registries/artifact-index-seam";
+import {
+  projectionDisplaysArtifactRecords,
+  projectionHasArtifactRecords,
+} from "@/lib/registries/artifact-index-seam";
 import { isEpicArtifactKind } from "@/lib/artifacts/node-display";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import {
@@ -9,8 +19,15 @@ import {
 } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import {
   useArtifactPinOn,
+  usePinAnswerConfirmed,
   type ArtifactPinView,
 } from "@/stores/epics/artifact-index/use-artifact-pin";
+import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import {
+  readDrawnTabPin,
+  rememberDrawnTabPin,
+  type AnsweredPinState,
+} from "@/stores/epics/canvas/artifact-tab-pin-cache";
 
 /**
  * What the task can confirm about a tab's artifact. A pending record cannot
@@ -26,7 +43,8 @@ export interface ArtifactTabProtection {
   readonly isPendingCreate: boolean;
   /** Its body is held for this user across a change of session. */
   readonly bodyHeld: boolean;
-  readonly projectedPresent: boolean;
+  /** The whole-list row whose body this tab is drawing. */
+  readonly projectedArtifact?: { readonly createdAt: number } | null;
 }
 
 /**
@@ -34,47 +52,191 @@ export interface ArtifactTabProtection {
  * projection can answer. A deletion marker ends a held body's protection.
  */
 export function useArtifactTabAnswer(
-  tab: Pick<EpicCanvasTileRef, "id" | "type">,
+  tab: Pick<EpicCanvasTileRef, "id" | "instanceId" | "type">,
   protection: ArtifactTabProtection,
 ): ArtifactTabAnswer | null {
   const isArtifact = isEpicArtifactKind(tab.type);
-  const active = useArtifactIndexSession();
-  const display = useArtifactIndexDisplaySession();
-  const view = useArtifactPinOn(display, isArtifact ? tab.id : null, "row");
-  const projected = useMaybeEpicStore(
-    projectionHasArtifactRecords,
-    projectionHasArtifactRecords(null),
+  const handoff = useWholeListBodyHandoff(
+    tab,
+    isArtifact ? (protection.projectedArtifact ?? null) : null,
   );
-  const shown = usePreviouslyShownArtifact(
-    tab.id,
-    isArtifact && (protection.projectedPresent || view?.state === "live"),
+  const { pin, hasSource, confirmed } = useArtifactTabPin(
+    tab.instanceId,
+    isArtifact ? tab.id : null,
+    handoff,
+  );
+  const projected = useMaybeEpicStore(
+    projectionDisplaysArtifactRecords,
+    projectionDisplaysArtifactRecords(null),
   );
   const whileLoading =
-    shown || protection.isPendingCreate || protection.bodyHeld
+    protection.isPendingCreate || protection.bodyHeld || handoff !== null
       ? "present"
       : "pending";
-  if (view === null) return isArtifact && !projected ? whileLoading : null;
-  // The store keeps old answers for drawing even after they lose standing.
-  const confirmed =
-    active !== null &&
-    (projectionHasArtifactRecords(null) || active.pinAnswerConfirmed(tab.id));
-  if (!confirmed) return whileLoading;
-  if (view.state === "pending") return projected ? "present" : whileLoading;
-  return answeredArtifactTab(view, protection);
+  if (pin !== null) return answeredArtifactTab(pin, protection);
+  if (!hasSource) return isArtifact && !projected ? whileLoading : null;
+  return projected && confirmed ? "present" : whileLoading;
 }
 
-/** A warm tab keeps its tile across the handoff between record sources. */
-function usePreviouslyShownArtifact(id: string, present: boolean): boolean {
-  const [lastPresent, setLastPresent] = useState<string | null>(null);
-  if (present && lastPresent !== id) setLastPresent(id);
-  return present || lastPresent === id;
+interface WholeListBodyHandoff {
+  readonly handle: OpenEpicStoreHandle;
+  readonly instanceId: string;
+  readonly artifactId: string;
+  readonly kind: EpicCanvasTileRef["type"];
+  readonly createdAt: number | null;
+  readonly destination: ArtifactRecordMode | null;
+}
+
+type TabIdentity = Pick<EpicCanvasTileRef, "id" | "instanceId" | "type">;
+
+function modeForBodyHandoff(state: OpenEpicState): ArtifactRecordMode | null {
+  if (
+    state.accessLost ||
+    state.epicDeleted !== null ||
+    state.hostTransportStatus === "closed" ||
+    state.poolTaskStatus === "replace"
+  )
+    return null;
+  const mode = state.artifactRecordMode ?? state.artifactRecordDisplayMode;
+  const epoch = state.statusAuthorityEpoch;
+  return mode?.pair === "state2Index1" &&
+    epoch !== null &&
+    epoch !== mode.authorityEpoch
+    ? null
+    : mode;
+}
+
+function sameDrawnTab(
+  drawn: WholeListBodyHandoff | null,
+  handle: OpenEpicStoreHandle | null,
+  tab: TabIdentity,
+): drawn is WholeListBodyHandoff {
+  return (
+    drawn !== null &&
+    drawn.handle === handle &&
+    drawn.instanceId === tab.instanceId &&
+    drawn.artifactId === tab.id &&
+    drawn.kind === tab.type
+  );
+}
+
+/** A rendered whole-list body bridges only this tab's switch to paged records. */
+function useWholeListBodyHandoff(
+  tab: TabIdentity,
+  row: { readonly createdAt: number } | null,
+): WholeListBodyHandoff | null {
+  const handle = useMaybeOpenEpicHandle();
+  const mode = useMaybeEpicStore(modeForBodyHandoff, null);
+  const [drawn, setDrawn] = useState<WholeListBodyHandoff | null>(null);
+  const own = sameDrawnTab(drawn, handle, tab) ? drawn : null;
+  if (handle === null || mode === null) {
+    if (drawn !== null) setDrawn(null);
+    return null;
+  }
+  if (mode.pair === "state1") {
+    const createdAt = row?.createdAt ?? null;
+    if (row === null) {
+      if (drawn !== null) setDrawn(null);
+    } else if (
+      own === null ||
+      own.destination !== null ||
+      own.createdAt !== createdAt
+    ) {
+      setDrawn({
+        handle,
+        instanceId: tab.instanceId,
+        artifactId: tab.id,
+        kind: tab.type,
+        createdAt,
+        destination: null,
+      });
+    }
+    return null;
+  }
+  if (!holdsHandoff(own, mode)) {
+    if (drawn !== null) setDrawn(null);
+    return null;
+  }
+  if (own.destination === null) setDrawn({ ...own, destination: mode });
+  return own;
+}
+
+function holdsHandoff(
+  drawn: WholeListBodyHandoff | null,
+  mode: ArtifactRecordMode,
+): drawn is WholeListBodyHandoff {
+  if (drawn === null) return false;
+  const destination = drawn.destination;
+  return (
+    destination === null ||
+    (destination.authorityEpoch === mode.authorityEpoch &&
+      destination.replicaGeneration === mode.replicaGeneration)
+  );
+}
+
+function pinAnswerForTab(
+  view: ArtifactPinView | null,
+  handoff: WholeListBodyHandoff | null,
+): AnsweredPinState | null {
+  if (view === null || view.state === "pending") return null;
+  if (view.state !== "live" || handoff === null) return view.state;
+  const { kind, createdAt } = view.row.artifact;
+  return handoff.kind !== kind ||
+    (handoff.createdAt !== null && handoff.createdAt !== createdAt)
+    ? "unknownId"
+    : "live";
+}
+
+function useArtifactTabPin(
+  instanceId: string,
+  id: string | null,
+  handoff: WholeListBodyHandoff | null,
+): {
+  readonly pin: AnsweredPinState | null;
+  readonly hasSource: boolean;
+  readonly confirmed: boolean;
+} {
+  const active = useArtifactIndexSession();
+  const display = useArtifactIndexDisplaySession();
+  const view = useArtifactPinOn(display, id, "row");
+  const answered = usePinAnswerConfirmed(active, id);
+  const confirmed =
+    id !== null &&
+    active !== null &&
+    active === display &&
+    (projectionHasArtifactRecords(null) || answered);
+  const pin = useDrawnTabPin(
+    display,
+    instanceId,
+    id,
+    confirmed ? pinAnswerForTab(view, handoff) : null,
+  );
+  return { pin, hasSource: view !== null, confirmed };
+}
+
+/** Keeps the same tab's answer while its display session is held. */
+function useDrawnTabPin(
+  session: ArtifactIndexSession | null,
+  instanceId: string,
+  id: string | null,
+  state: AnsweredPinState | null,
+): AnsweredPinState | null {
+  const epoch = useIndexAuthorityEpoch(session);
+  useLayoutEffect(() => {
+    if (session !== null && id !== null && state !== null) {
+      rememberDrawnTabPin(instanceId, session, { epoch, id, state });
+    }
+  }, [session, instanceId, epoch, id, state]);
+
+  if (session === null || id === null) return null;
+  return state ?? readDrawnTabPin(instanceId, session, epoch, id);
 }
 
 function answeredArtifactTab(
-  view: Exclude<ArtifactPinView, { readonly state: "pending" }>,
+  state: AnsweredPinState,
   protection: ArtifactTabProtection,
 ): ArtifactTabAnswer {
-  switch (view.state) {
+  switch (state) {
     case "deleted":
       return protection.isSelfDeleted || protection.isPendingCreate
         ? "present"

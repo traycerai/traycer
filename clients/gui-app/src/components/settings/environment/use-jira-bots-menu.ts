@@ -8,14 +8,9 @@ import {
   useJiraAppBotsQuery,
 } from "@/hooks/bot-connectors/use-jira-app-bots-query";
 import { useOpenLink } from "@/lib/links/open-link";
-import { useConfigurationIsPersonal } from "./configuration-source";
 import { canConnectTools, type ConnectorListing } from "./connector-list-model";
-import type {
-  ConnectorMenuEntry,
-  ConnectorMenuItem,
-} from "./connector-list-row";
+import type { ConnectorMenuItem } from "./connector-list-row";
 import { jiraBotsOf } from "./connector-selection";
-import { useConfigurationName } from "./mcp-servers-model";
 
 /** Atlassian's menu while bots are in Jira under their own names; any other's as it is. */
 export function useJiraBotsMenu(
@@ -26,11 +21,9 @@ export function useJiraBotsMenu(
     /** Starts today's sign-in, for the tools alone. */
     readonly onPress: (listing: ConnectorListing, opener: HTMLElement) => void;
   },
-  items: readonly ConnectorMenuEntry[],
-): readonly ConnectorMenuEntry[] {
+  items: readonly ConnectorMenuItem[],
+): readonly ConnectorMenuItem[] {
   const openLink = useOpenLink();
-  const personal = useConfigurationIsPersonal();
-  const team = useConfigurationName();
   const { count, siteUrls } = jiraBotsOf(listing.service) ?? {
     count: 0,
     siteUrls: [],
@@ -67,14 +60,6 @@ export function useJiraBotsMenu(
           ),
         ]
       : []),
-    ...items.map((entry) =>
-      entry.label === COPY.disconnect && !personal
-        ? {
-            ...entry,
-            label: `${COPY.disconnect} for ${team}`,
-            destructive: true,
-          }
-        : entry,
-    ),
+    ...items,
   ];
 }

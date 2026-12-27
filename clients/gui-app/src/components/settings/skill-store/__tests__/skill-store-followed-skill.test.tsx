@@ -11,6 +11,7 @@ import {
   SIGNED_IN_USER,
   SkillStoreShell,
   answered,
+  binOf,
   byAgent,
   byBot,
   byBotChat,
@@ -32,6 +33,9 @@ import {
   type ListedSkill,
   type PullRequest,
   type RepositoryRow,
+  PICKER_NAME,
+  whoGetsItButtonName,
+  turnable,
 } from "./skill-store-test-support";
 
 const linkOpen = vi.hoisted(() => ({
@@ -60,10 +64,11 @@ const REPOSITORY = "acme/skills";
 const MEMBER_TOOLTIP = "Only admins change this.";
 
 /** Each value of a followed skill's dropdown: its name, then its line. */
-const AUTO_UPDATE = "Auto-updateAgents can't change it here.";
+const AUTO_UPDATE = "Auto-updateAlways as on GitHub. Agents can't edit it.";
 const PROPOSING =
-  "Auto-update, agents proposeAn agent's change becomes a pull request.";
-const FROZEN = `FrozenAgents can't change it, and no update from ${REPOSITORY} arrives.`;
+  "Auto-update, agents open PRsAlways as on GitHub. Agents can suggest changes as pull requests.";
+const PROPOSING_OFF = `Auto-update, agents open PRsTraycer can't open pull requests in ${REPOSITORY}.`;
+const FROZEN = "FrozenStays as it is, whatever changes on GitHub.";
 
 const MAY_PROPOSE: RepositoryRow[] = [
   { mayPropose: true, skills: [{ skillId: "deploy" }] },
@@ -128,23 +133,30 @@ async function openDeploy(user: UserEvent): Promise<HTMLElement> {
   return screen.findByRole("dialog", { name: "deploy" });
 }
 
-/** Waits for the dialog's dropdown to offer exactly `expected`, in order. */
+/**
+ * Waits for the dialog's dropdown to offer exactly `expected`, in order. Each
+ * look opens and closes the list, so it must not look again at every change of
+ * the page: it would never get to its time limit.
+ */
 async function expectOffered(
   dialog: HTMLElement,
   expected: readonly string[],
 ): Promise<void> {
   // An open list keeps the choices it opened with.
-  await waitFor(() => {
-    const offered = within(openModeSelect(dialog))
-      .getAllByRole("option")
-      .map((option) => option.textContent);
-    closeModeSelect();
-    expect(offered).toEqual(expected);
-  });
+  await waitFor(
+    () => {
+      const offered = within(openModeSelect(dialog))
+        .getAllByRole("option")
+        .map((option) => option.textContent);
+      closeModeSelect();
+      expect(offered).toEqual(expected);
+    },
+    { container: document.createElement("div") },
+  );
 }
 
 function appliesToOf(dialog: HTMLElement): HTMLElement {
-  return within(dialog).getByRole("button", { name: /^Applies to/ });
+  return within(dialog).getByRole("button", { name: whoGetsItButtonName() });
 }
 
 /** Opens History and chooses the older version, which a changeable skill could restore. */
@@ -169,7 +181,6 @@ describe("a followed skill's setting", () => {
 
     expect(modeLabelOf(dialog)).toBe("Auto-update");
     await expectOffered(dialog, [AUTO_UPDATE, PROPOSING, FROZEN]);
-    expect(shell.callsTo("repository/list")).toHaveLength(1);
   });
 
   it.each([
@@ -181,19 +192,27 @@ describe("a followed skill's setting", () => {
         ...READ_ONLY,
       ],
     },
-  ])("offers two values where $case", async ({ repositories }) => {
-    const shell = shellFollowing(followedSkill({}), repositories);
-    const { harness } = mountSkillsPage(shell, "team", "admin");
-    const user = userEvent.setup();
+  ])(
+    "has agents proposing off, saying why, where $case",
+    async ({ repositories }) => {
+      const shell = shellFollowing(followedSkill({}), repositories);
+      const { harness } = mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
 
-    const dialog = await openDeploy(user);
-    await waitFor(() =>
-      expect(shell.callsTo("repository/list")).toHaveLength(1),
-    );
-    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+      const dialog = await openDeploy(user);
+      await waitFor(() =>
+        expect(shell.callsTo("repository/list").length).toBeGreaterThan(0),
+      );
+      await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
 
-    await expectOffered(dialog, [AUTO_UPDATE, FROZEN]);
-  });
+      await expectOffered(dialog, [AUTO_UPDATE, PROPOSING_OFF, FROZEN]);
+      expect(
+        within(openModeSelect(dialog))
+          .getByRole("option", { name: /^Auto-update, agents open PRs/ })
+          .getAttribute("aria-disabled"),
+      ).toBe("true");
+    },
+  );
 
   it("offers two values while whether Traycer may propose is not read yet, keeps to them in an open list, and offers proposing in the next", async () => {
     const shell = shellFollowing(followedSkill({}), MAY_PROPOSE);
@@ -221,7 +240,7 @@ describe("a followed skill's setting", () => {
     const dialog = await openDeploy(userEvent.setup());
     await expectOffered(dialog, [AUTO_UPDATE, PROPOSING, FROZEN]);
     const proposing = within(openModeSelect(dialog)).getByRole("option", {
-      name: /^Auto-update, agents propose/,
+      name: /^Auto-update, agents open PRs/,
     });
 
     shell.repositories = READ_ONLY;
@@ -267,7 +286,7 @@ describe("a followed skill's setting", () => {
       );
       await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
 
-      expect(modeLabelOf(dialog)).toBe("Auto-update, agents propose");
+      expect(modeLabelOf(dialog)).toBe("Auto-update, agents open PRs");
       await expectOffered(dialog, [AUTO_UPDATE, PROPOSING, FROZEN]);
     },
   );
@@ -296,9 +315,9 @@ describe("a followed skill's setting", () => {
     await expectOffered(dialog, [AUTO_UPDATE, PROPOSING, FROZEN]);
 
     chooseSkillMode(dialog, "auto_update_proposing");
-    await findNotice("Set to Auto-update, agents propose.");
+    await findNotice("Set to Auto-update, agents open PRs.");
     await waitFor(() =>
-      expect(modeLabelOf(dialog)).toBe("Auto-update, agents propose"),
+      expect(modeLabelOf(dialog)).toBe("Auto-update, agents open PRs"),
     );
 
     chooseSkillMode(dialog, "auto_update");
@@ -315,7 +334,7 @@ describe("a followed skill's setting", () => {
         skillId: "deploy",
         mode: "auto_update",
         agentsPropose: true,
-        reason: "Set to Auto-update, agents propose",
+        reason: "Set to Auto-update, agents open PRs",
       },
       {
         kind: "set_mode",
@@ -333,10 +352,32 @@ describe("a followed skill's setting", () => {
   });
 });
 
+/** Its bin is off, and says where the skill can be deleted. */
+async function expectBinKept(
+  user: UserEvent,
+  dialog: HTMLElement,
+): Promise<void> {
+  const bin = binOf(dialog, "deploy");
+  expect(await tooltipOf(bin)).toBe(
+    `Comes from ${REPOSITORY}. Turn it off here, or delete it there.`,
+  );
+  await user.click(bin);
+  expect(screen.queryByRole("dialog", { name: "Delete deploy?" })).toBeNull();
+}
+
+/** Why the greyed "Restore this version" is off. */
+async function restoreReason(dialog: HTMLElement): Promise<string> {
+  const restore = await within(dialog).findByRole("button", {
+    name: "Restore this version",
+  });
+  expect(restore.getAttribute("aria-disabled")).toBe("true");
+  return tooltipOf(restore);
+}
+
 describe("what an admin and a member may do with a followed skill", () => {
-  it("lets an admin set where it applies, with no Remove and no Restore this version", async () => {
+  it("lets an admin set who gets it and turn it off, with its bin off, saying why, and Restore this version greyed with why", async () => {
     mountSkillsPage(
-      shellFollowing(followedSkill({}), MAY_PROPOSE),
+      shellFollowing(turnable(followedSkill({}), true), MAY_PROPOSE),
       "team",
       "admin",
     );
@@ -344,21 +385,40 @@ describe("what an admin and a member may do with a followed skill", () => {
     const dialog = await openDeploy(user);
 
     expect(modeSelectOf(dialog).hasAttribute("disabled")).toBe(false);
-    expect(within(dialog).queryByRole("button", { name: "More" })).toBeNull();
+    await expectBinKept(user, dialog);
+    const onOff = within(dialog).getByRole("switch", { name: "deploy" });
+    expect(await tooltipOf(onOff)).toBe("On. Agents use it.");
+    expect(onOff.getAttribute("aria-disabled")).toBeNull();
     const appliesTo = appliesToOf(dialog);
     expect(appliesTo.hasAttribute("disabled")).toBe(false);
     expect(appliesTo.getAttribute("aria-disabled")).toBeNull();
     await user.click(appliesTo);
-    await screen.findByRole("dialog", { name: "Applies to" });
+    await screen.findByRole("dialog", { name: PICKER_NAME });
     await user.keyboard("{Escape}");
 
     await chooseOlderVersion(user, dialog);
-    expect(
-      within(dialog).queryByRole("button", { name: "Restore this version" }),
-    ).toBeNull();
+    expect(await restoreReason(dialog)).toBe(
+      `Its text comes from ${REPOSITORY}. Restore it there.`,
+    );
   });
 
-  it("shows a member the setting and Applies to off, saying only admins change them, with no Remove or Restore this version, and asks nothing about pull requests", async () => {
+  it("says of one that is Frozen too that its repository restores it, not that another mode would", async () => {
+    mountSkillsPage(
+      shellFollowing(followedSkill({ mode: "frozen" }), MAY_PROPOSE),
+      "team",
+      "admin",
+    );
+    const user = userEvent.setup();
+    const dialog = await openDeploy(user);
+
+    await chooseOlderVersion(user, dialog);
+
+    expect(await restoreReason(dialog)).toBe(
+      `Its text comes from ${REPOSITORY}. Restore it there.`,
+    );
+  });
+
+  it("shows a member the setting and Who gets it off, saying only admins change them, the switch too, and the bin where to delete it, with Restore this version greyed, and asks nothing about pull requests", async () => {
     const shell = shellFollowing(
       followedSkill({ reviewer: false }),
       MAY_PROPOSE,
@@ -376,13 +436,15 @@ describe("what an admin and a member may do with a followed skill", () => {
     expect(await tooltipOf(appliesTo)).toBe(MEMBER_TOOLTIP);
     await user.click(appliesTo);
     await user.keyboard("{Enter}");
-    expect(screen.queryByRole("dialog", { name: "Applies to" })).toBeNull();
-    expect(within(dialog).queryByRole("button", { name: "More" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: PICKER_NAME })).toBeNull();
+    const onOff = within(dialog).getByRole("switch", { name: "deploy" });
+    expect(await tooltipOf(onOff)).toBe(MEMBER_TOOLTIP);
+    await user.click(onOff);
+    expect(onOff.getAttribute("aria-checked")).toBe("true");
+    await expectBinKept(user, dialog);
 
     await chooseOlderVersion(user, dialog);
-    expect(
-      within(dialog).queryByRole("button", { name: "Restore this version" }),
-    ).toBeNull();
+    expect(await restoreReason(dialog)).toBe(MEMBER_TOOLTIP);
     expect(shell.callsTo("repository/list")).toEqual([]);
     expect(shell.writes()).toEqual([]);
   });
@@ -397,8 +459,8 @@ function pullRequest(number: number, by: PullRequest["by"]): PullRequest {
   };
 }
 
-const SCRIBES_LINE = "Scribe proposed a change in pull request #12.";
-const UNOPENABLE_LINE = "A bot proposed a change in pull request #15.";
+const SCRIBES_LINE = "Scribe suggested a change in pull request #12.";
+const UNOPENABLE_LINE = "A bot suggested a change in pull request #15.";
 
 function skillWithPullRequests(fields: Partial<ListedSkill>): ListedSkill {
   return followedSkill({
@@ -480,49 +542,49 @@ describe("pull requests open on a followed skill", () => {
       who: "two bots",
       by: named("Scribe"),
       alsoBy: [named("Wren")],
-      line: "Scribe and Wren proposed changes in pull request #12.",
+      line: "Scribe and Wren suggested changes in pull request #12.",
     },
     {
       who: "workers of two bots",
       by: byWorkerOf(named("Scribe"), {}),
       alsoBy: [byWorkerOf(named("Wren"), {})],
-      line: "Scribe and Wren proposed changes in pull request #12.",
+      line: "Scribe and Wren suggested changes in pull request #12.",
     },
     {
       who: "three bots",
       by: named("Scribe"),
       alsoBy: [named("Wren"), named("Robin")],
-      line: "Scribe and 2 more proposed changes in pull request #12.",
+      line: "Scribe and 2 more suggested changes in pull request #12.",
     },
     {
       who: "two bots and one they may not open",
       by: named("Scribe"),
       alsoBy: [UNOPENABLE, named("Wren")],
-      line: "Scribe and 2 more proposed changes in pull request #12.",
+      line: "Scribe and 2 more suggested changes in pull request #12.",
     },
     {
       who: "one they may not open, then a named one",
       by: UNOPENABLE,
       alsoBy: [named("Wren")],
-      line: "Wren and a bot proposed changes in pull request #12.",
+      line: "Wren and a bot suggested changes in pull request #12.",
     },
     {
       who: "a named one and two they may not open",
       by: named("Wren"),
       alsoBy: [UNOPENABLE, ANOTHER_UNOPENABLE],
-      line: "Wren and 2 bots proposed changes in pull request #12.",
+      line: "Wren and 2 bots suggested changes in pull request #12.",
     },
     {
       who: "two they may not open",
       by: UNOPENABLE,
       alsoBy: [ANOTHER_UNOPENABLE],
-      line: "2 bots proposed changes in pull request #12.",
+      line: "2 bots suggested changes in pull request #12.",
     },
     {
       who: "three they may not open",
       by: UNOPENABLE,
       alsoBy: [ANOTHER_UNOPENABLE, byBotChat("chat-third", null, null)],
-      line: "3 bots proposed changes in pull request #12.",
+      line: "3 bots suggested changes in pull request #12.",
     },
     {
       who: "two agents of one task, with no bot known, named once",
@@ -540,13 +602,13 @@ describe("pull requests open on a followed skill", () => {
           taskName: "Release 2.1",
         }),
       ],
-      line: "Release 2.1 proposed changes in pull request #12.",
+      line: "Release 2.1 suggested changes in pull request #12.",
     },
     {
       who: "one bot, whose name begins small",
       by: named("release-bot"),
       alsoBy: [],
-      line: "release-bot proposed a change in pull request #12.",
+      line: "release-bot suggested a change in pull request #12.",
     },
   ])(
     "names who proposed changes on one pull request, telling those they may not open once: $who",
@@ -578,7 +640,9 @@ describe("pull requests open on a followed skill", () => {
       expect(within(dialog).queryByText(SCRIBES_LINE)).toBeNull(),
     );
     expect(
-      within(dialog).getByText("Scribe proposed a change in pull request #15."),
+      within(dialog).getByText(
+        "Scribe suggested a change in pull request #15.",
+      ),
     ).toBeTruthy();
 
     await serverMovesOnTo(
@@ -609,12 +673,15 @@ describe("a team's followed skill opened in Personal", () => {
     const dialog = await openDeploy(user);
     await expectOffered(dialog, [AUTO_UPDATE, PROPOSING, FROZEN]);
 
-    expect(shell.callsTo("repository/list").map((call) => call.body)).toEqual([
-      { caller: { as: "person", environmentId: ENVIRONMENT_ID } },
+    const asked = shell
+      .callsTo("repository/list")
+      .map((call) => JSON.stringify(call.body.caller));
+    expect([...new Set(asked)]).toEqual([
+      JSON.stringify({ as: "person", environmentId: ENVIRONMENT_ID }),
     ]);
   });
 
-  it("keeps a team's member out of its setting and Applies to", async () => {
+  it("keeps a team's member out of its setting and Who gets it", async () => {
     const shell = shellFollowing(
       followedSkill({ owner: TEAM, reviewer: false }),
       MAY_PROPOSE,

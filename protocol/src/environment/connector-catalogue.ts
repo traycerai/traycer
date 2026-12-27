@@ -357,6 +357,8 @@ const SERVICE_ONLY_PLACES = {
   telegram: { connectScope: "bot", category: "Productivity" },
   teams: { connectScope: "environment", category: "Productivity" },
   webhook: { connectScope: "bot", category: "Development" },
+  // Nobody connects it, and only the bot of an assistant task is offered it.
+  traycer: { connectScope: "bot", category: null },
 } as const satisfies Partial<
   Record<
     ConnectorProviderId,
@@ -364,12 +366,31 @@ const SERVICE_ONLY_PLACES = {
   >
 >;
 
+/**
+ * Services that sign in only the apps on their own list, which Traycer isn't
+ * on yet: connecting one always fails.
+ */
+const CLOSED_TO_TRAYCER: ReadonlySet<string> = new Set([
+  "vercel",
+  "figma",
+  "intercom",
+  "circleci",
+  "dropbox",
+]);
+
+/** Whether a service may be offered to somebody who hasn't connected it. */
+export function connectorOffered(catalogueId: string): boolean {
+  return !CLOSED_TO_TRAYCER.has(catalogueId);
+}
+
 export const CONNECTOR_SERVICE_ONLY_CATALOGUE: readonly ConnectorServiceOnlyEntry[] =
-  (["discord", "telegram", "teams", "webhook"] as const).map((id) => ({
-    id,
-    name: connectorProviderLabel(id),
-    ...SERVICE_ONLY_PLACES[id],
-  }));
+  (["discord", "telegram", "teams", "webhook", "traycer"] as const).map(
+    (id) => ({
+      id,
+      name: connectorProviderLabel(id),
+      ...SERVICE_ONLY_PLACES[id],
+    }),
+  );
 
 /** The direct-install provider behind each catalogue id that has one. */
 export const CONNECTOR_CATALOGUE_PROVIDERS: Readonly<
@@ -386,6 +407,7 @@ export const CONNECTOR_CATALOGUE_PROVIDERS: Readonly<
   telegram: "telegram",
   teams: "teams",
   webhook: "webhook",
+  traycer: "traycer",
 };
 
 /** An MCP-only catalogue id, or an id no catalogue lists, has no provider. */

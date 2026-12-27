@@ -3,6 +3,7 @@ import {
   ConnectorRevisionConflictError,
   disconnectConfigurationGithubAccount,
 } from "@traycer-clients/shared/environment/configuration-connectors";
+import { useHandOverAwaitingBoth } from "@/hooks/environment/use-environment-cloud";
 import { EnvironmentCloudError } from "@traycer-clients/shared/environment/environment-cloud";
 import {
   GITHUB_CONNECT_COPY as COPY,
@@ -11,7 +12,10 @@ import {
   type GithubConnectorSummary,
   type GithubConnectTrip,
 } from "@traycer/protocol/environment/connector-installs";
-import type { GithubAccountAction } from "@traycer/protocol/environment/github-account-view";
+import {
+  githubHeadView,
+  type GithubAccountAction,
+} from "@traycer/protocol/environment/github-account-view";
 import {
   dismissFailedReturn,
   returnActions,
@@ -32,6 +36,7 @@ import {
   githubInstallTrip,
   type GithubChoice,
 } from "@/components/settings/environment/connector-selection";
+import { useGithubDisconnect } from "@/components/settings/environment/use-server-writes";
 import { useConnectorReturn } from "@/components/settings/environment/use-connector-return";
 import {
   closeGithubAccountList,
@@ -122,6 +127,10 @@ export interface GithubStarts {
 }
 
 export interface GithubConnection extends GithubStarts {
+  /** The current user cannot list accounts after sign-in ends or they unlink. */
+  readonly listNeedsSignIn: boolean;
+  /** The row menu also offers a choice of user after sign-in ends. */
+  readonly anotherAccount: () => void;
   readonly row: GithubConnectorSummary | undefined;
   /** What the row was read with. Null while there is no row. */
   readonly scope: GithubOperationScope | null;
@@ -169,12 +178,23 @@ interface ConnectNotice {
 
 const NO_NOTICE: ConnectNotice = { line: null, askers: [] };
 
+function accountListNeedsSignIn(
+  row: GithubConnectorSummary | undefined,
+): boolean {
+  if (row === undefined) return false;
+  return (
+    row.github.signIn?.status === "ended" ||
+    githubHeadView(row.github).signsInFor !== null
+  );
+}
+
 export function useGithubConnect(
   services: ConnectorServicesResult,
   canEdit: boolean,
   scope: string,
   connected: (choice: GithubChoice) => void,
 ): GithubConnection {
+  const handOver = useHandOverAwaitingBoth();
   const rendered = useRenderedConnectorServicesRead(services.answer);
   const viewAllowed = services.isViewAllowed();
   const row =
@@ -208,12 +228,15 @@ export function useGithubConnect(
   const held = useRef<object | null>(null);
   const [owner, setOwner] = useState(identity);
   const [notice, setNotice] = useState<ConnectNotice>(NO_NOTICE);
-  const [disconnecting, setDisconnecting] = useState<string | null>(null);
+  const {
+    shown: shownRow,
+    disconnecting,
+    take,
+  } = useGithubDisconnect(ownId, row);
   const [opener, setOpener] = useState<Element | null>(null);
   if (owner !== identity) {
     setOwner(identity);
     setNotice(NO_NOTICE);
-    setDisconnecting(null);
     setOpener(null);
   }
   useLayoutEffect(() => {
@@ -302,6 +325,7 @@ export function useGithubConnect(
   } | null {
     if (
       (waiting && !listOpen) ||
+      disconnecting !== null ||
       held.current !== null ||
       mounted.current !== identity ||
       !row ||
@@ -474,6 +498,8 @@ export function useGithubConnect(
       authorized: true,
     });
     if (!lifetime) return;
+    const release = take(account);
+    if (!release) return;
     const action = {};
     const ownsView = () =>
       held.current === action &&
@@ -482,7 +508,6 @@ export function useGithubConnect(
     held.current = action;
     setNotice(NO_NOTICE);
     if (attempt) dismissFailedReturn(attempt);
-    setDisconnecting(account.linkId);
     await runConnectorOperation(read.client, async () => {
       if (!ownsView() || !read.current()) {
         if (ownsView()) say(COPY.changed);
@@ -494,6 +519,7 @@ export function useGithubConnect(
           read.environmentId,
           account,
         );
+        await handOver(read.environmentId);
         givenUp.current = account.linkId;
         // The write outlives the view. Only its original sign-in owns the refresh.
         if (!read.cloud.onOriginSignIn()) return;
@@ -510,9 +536,8 @@ export function useGithubConnect(
         );
       }
     }).finally(() => {
-      if (held.current !== action) return;
-      held.current = null;
-      setDisconnecting(null);
+      release();
+      if (held.current === action) held.current = null;
     });
   }
 
@@ -533,7 +558,13 @@ export function useGithubConnect(
     };
   }
 
+  const listNeedsSignIn = accountListNeedsSignIn(row);
   return {
+    listNeedsSignIn,
+    anotherAccount: () => {
+      if (listNeedsSignIn) choose(null, []);
+      else chooseAny([]);
+    },
     connect: () => startsFor([]).connect(),
     choose: () => startsFor([]).choose(),
     start: (trip) => startsFor([]).start(trip),
@@ -541,7 +572,7 @@ export function useGithubConnect(
       startsFor([]).connectAccount(account, version),
     goOn: (connect, action) => startsFor([]).goOn(connect, action),
     startsFor: (press) => startsFor([press]),
-    row,
+    row: shownRow,
     scope: row ? rendered : null,
     isFetching: services.isFetching,
     reread: services.refetch,

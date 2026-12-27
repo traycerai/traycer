@@ -130,6 +130,8 @@ export interface CommandItem {
    * (the team a bot is in). Optional for the same reason as `hostBadge`.
    */
   readonly hint?: string;
+  /** Present on Tasks rows with a matching History entry, including open tabs. */
+  readonly taskActivityAtMs?: number;
   /**
    * Trailing context text, rendered by sub-pages as a badge.
    *

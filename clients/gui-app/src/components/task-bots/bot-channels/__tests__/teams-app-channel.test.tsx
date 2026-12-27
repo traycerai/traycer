@@ -1,9 +1,11 @@
+import { removeFromConnectors } from "@/components/task-bots/bot-channels/__tests__/remove-from-connectors";
 import { setupConnectorUser } from "@/__tests__/connector-user";
 import {
   act,
   cleanup,
   fireEvent,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -22,6 +24,7 @@ import type {
   TeamsAppState,
   TeamsConnection,
 } from "@traycer/protocol/environment/connector-teams-app";
+import type { ConnectorServiceName } from "@traycer/protocol/environment/connector-service-name";
 import {
   INSTALL_KEY,
   TEAMS_PAGE_CHOICES,
@@ -329,6 +332,150 @@ afterEach(() => {
 });
 
 describe("adding a bot with full access", () => {
+  it("announces setup after creation whenever every team is still adding the bot", async () => {
+    const note =
+      "Teams is still setting up this bot. This can take a few hours. Traycer tells you when it's ready.";
+    const server = teamsServer(TEAMS_PAGE_STATES.adding.app, {});
+    const view = open(server);
+    await screen.findByText("Adding @Reviewer");
+    expect(screen.queryByText(note)).toBeNull();
+
+    const app = TEAMS_PAGE_STATES["first-add"].app;
+    if (app.state !== "connected") throw new Error("not connected");
+    server.state.teamsApp = app;
+    await readAgain(view);
+    const notice = await screen.findByText(note);
+    expect(notice.closest('[role="status"]')).not.toBeNull();
+    expect(screen.getByText("Adding @Reviewer")).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Cancel" })).not.toBeNull();
+
+    server.state.teamsApp = { ...app, reached: true, name: "Helper" };
+    await readAgain(view);
+    await screen.findByText("Adding @Helper");
+    expect(screen.getByText(note)).not.toBeNull();
+    server.state.teamsApp = CONNECTED;
+    await readAgain(view);
+    await waitFor(() => expect(screen.queryByText(note)).toBeNull());
+  });
+
+  it("keeps Change teams and Cancel usable through a long wait without offering Open in Teams", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    const app = TEAMS_PAGE_STATES["first-add"].app;
+    if (app.state !== "connected") throw new Error("not connected");
+    const server = teamsServer(app, {
+      onTeamsWrite: (request) =>
+        request.op === "teams-app.disconnect"
+          ? NONE_FULL
+          : {
+              ...app,
+              teams: [
+                ...app.teams,
+                { ...MARKETING, state: "adding", hearsAll: true },
+              ],
+            },
+    });
+    const user = setupConnectorUser();
+    const view = open(server);
+    await screen.findByText("Adding @Reviewer");
+    expect(screen.queryByRole("button", { name: "Open in Teams" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Change teams" }));
+    const engineering = await teamBox(ENGINEERING.name);
+    expect(engineering.getAttribute("aria-checked")).toBe("true");
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(opsOf(server, "teams-app.get")).toHaveLength(2);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(119 * 60_000);
+    });
+    expect(opsOf(server, "teams-app.get")).toHaveLength(121);
+    await user.click(await teamBox(MARKETING.name));
+    expect(opsOf(server, "teams-app.teams")).toMatchObject([
+      { write: { add: [MARKETING.teamId], remove: [] } },
+    ]);
+    await waitForTeams(() => expect(view.queryClient.isMutating()).toBe(0));
+    await user.keyboard("{Escape}");
+
+    // Hold the answer itself so it still names both teams after disconnect.
+    const oldRead = Promise.withResolvers<void>();
+    const send = server.client.send.bind(server.client);
+    vi.spyOn(server.client, "send").mockImplementation(
+      async (request, origin) => {
+        const answer = await send(request, origin);
+        if (request.op === "teams-app.get") await oldRead.promise;
+        return answer;
+      },
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(opsOf(server, "teams-app.get")).toHaveLength(122);
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(opsOf(server, "teams-app.disconnect")).toMatchObject([
+      { write: { installKey: INSTALL_KEY } },
+    ]);
+    await connectTeams();
+    await act(async () => {
+      oldRead.resolve();
+      await vi.advanceTimersByTimeAsync(59_000);
+    });
+    // Read the cache before a fresh poll could cover up the stale answer.
+    view.rerender(OPTIONS, server);
+    expect(screen.queryByText("Adding @Reviewer")).toBeNull();
+    expect(screen.getByRole("button", { name: "Add to Teams" })).not.toBeNull();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(opsOf(server, "teams-app.get")).toHaveLength(122);
+  });
+
+  it("names a pending team alongside the active team's listening status until the next minute's read", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    const server = teamsServer(TEAMS_PAGE_STATES["partial-add"].app, {});
+    open(server);
+    await screen.findByText(statusLine("@Reviewer · mentions only"));
+    const note =
+      "Still adding @Reviewer to Marketing. Teams is still setting up this bot. This can take a few hours.";
+    expect(screen.getByText(note)).not.toBeNull();
+    server.state.teamsApp = CONNECTED;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(59_000);
+    });
+    expect(opsOf(server, "teams-app.get")).toHaveLength(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    await screen.findByText("@Reviewer");
+    await waitFor(() => expect(screen.queryByText(note)).toBeNull());
+  });
+
+  it("lets the owner retry where the bot can't answer yet", async () => {
+    const server = teamsServer(
+      {
+        ...CONNECTED,
+        teams: [{ ...ENGINEERING, state: "failed", hearsAll: false }],
+      },
+      {},
+    );
+    const user = setupConnectorUser();
+    open(server);
+
+    await screen.findByText("@Reviewer can't answer in Engineering yet");
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    expect(opsOf(server, "teams-app.teams")).toEqual([
+      {
+        op: "teams-app.teams",
+        write: {
+          ...BOT,
+          installKey: INSTALL_KEY,
+          add: [ENGINEERING.teamId],
+          remove: [],
+        },
+      },
+    ]);
+  });
+
   it("opens the list on a press, and Add sends the ticked teams after the bot's picture", async () => {
     const server = teamsServer(NONE_FULL, {
       onTeamsWrite: () => ({ state: "creating", installKey: INSTALL_KEY }),
@@ -366,6 +513,167 @@ describe("adding a bot with full access", () => {
     expect(screen.queryByText("Adding @Reviewer")).toBeNull();
     expect(
       screen.getByRole("button", { name: "Open in Teams" }),
+    ).not.toBeNull();
+  });
+});
+
+describe("a connected Teams app name", () => {
+  const key = `teams:${INSTALL_KEY}`;
+  const name: ConnectorServiceName = {
+    name: "Reviewer",
+    followsDisplayName: true,
+    version: "teams-v1",
+    workspaceLabel: "Teams",
+    maxLength: 30,
+    username: null,
+  };
+  const pin = { ...name, name: "Release Reviewer", followsDisplayName: false };
+  const target = { ...BOT, provider: "teams", installKey: INSTALL_KEY };
+
+  it("opens the editor for this install and keeps the applied name after Save", async () => {
+    const user = setupConnectorUser();
+    const server = teamsServer(CONNECTED, {
+      serviceNameByInstall: { [key]: name },
+    });
+    open(server);
+    await choose(user, "Change name");
+    const dialog = await screen.findByRole("dialog", { name: "Name in Teams" });
+    const field = within(dialog).getByRole("textbox");
+    expect(within(dialog).getByDisplayValue(name.name)).toBe(field);
+    await user.clear(field);
+    await user.type(field, pin.name);
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+
+    await screen.findByText("Teams still shows @Reviewer");
+    expect(opsOf(server, "service-name.get")).toEqual([
+      { op: "service-name.get", query: target },
+      { op: "service-name.get", query: target },
+    ]);
+    expect(opsOf(server, "service-name.update")).toEqual([
+      {
+        op: "service-name.update",
+        write: { ...target, version: name.version, name: pin.name },
+      },
+    ]);
+  });
+
+  it("shows a published pin normally and resets it with a null write", async () => {
+    const user = setupConnectorUser();
+    const server = teamsServer(
+      { ...CONNECTED, name: pin.name },
+      { serviceNameByInstall: { [key]: pin } },
+    );
+    open(server);
+    await screen.findByText("@Release Reviewer");
+    await choose(user, "Change name");
+    await user.click(
+      await screen.findByRole("button", { name: "Use the bot’s name" }),
+    );
+    await waitFor(() => {
+      expect(opsOf(server, "service-name.update")).toEqual([
+        {
+          op: "service-name.update",
+          write: { ...target, version: pin.version, name: null },
+        },
+      ]);
+    });
+  });
+
+  it.each([
+    { applied: pin.name, wanted: pin, reads: 1 },
+    { applied: name.name, wanted: pin, reads: 2 },
+    {
+      applied: "Earlier",
+      wanted: { ...pin, refusal: "INVALID" as const },
+      reads: 1,
+    },
+  ])(
+    "makes $reads Teams reads for @$applied with choice $wanted after a minute",
+    async ({ applied, wanted, reads }) => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const server = teamsServer(
+        { ...CONNECTED, name: applied },
+        { serviceNameByInstall: { [key]: wanted } },
+      );
+      const view = open(server);
+      await waitForTeams(() => {
+        expect(opsOf(server, "service-name.get")).toHaveLength(1);
+        expect(view.queryClient.isFetching()).toBe(0);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_001);
+      });
+      expect(opsOf(server, "teams-app.get")).toHaveLength(reads);
+    },
+  );
+
+  it("keeps the draft in the dialog on an immediate conflict", async () => {
+    const user = setupConnectorUser();
+    const server = teamsServer(CONNECTED, {
+      serviceNameByInstall: { [key]: name },
+      serviceNameUpdateFailure: {
+        kind: "service_name_refused",
+        code: "SERVICE_NAME_CONFLICT",
+      },
+    });
+    open(server);
+    await choose(user, "Change name");
+    const dialog = await screen.findByRole("dialog", { name: "Name in Teams" });
+    const field = within(dialog).getByRole("textbox");
+    await user.clear(field);
+    await user.type(field, pin.name);
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect((await within(dialog).findByRole("alert")).textContent).toBe(
+      "That name is already in use in Teams.",
+    );
+    expect(within(dialog).getByDisplayValue(pin.name)).toBe(field);
+  });
+
+  it("discovers a refusal even if Teams never showed a pending change", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const server = teamsServer(CONNECTED, {
+      serviceNameByInstall: { [key]: pin },
+    });
+    open(server);
+    await screen.findByText("Teams still shows @Reviewer");
+    server.state.serviceNameByInstall[key] = { ...pin, refusal: "INVALID" };
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_001);
+    });
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Teams doesn't allow this name.",
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_001);
+    });
+    expect(opsOf(server, "teams-app.get")).toHaveLength(2);
+  });
+
+  it("rereads the refusal when admin review ends, keeping Copy on the applied name", async () => {
+    const user = setupConnectorUser();
+    const server = teamsServer(
+      { ...CONNECTED, access: "each", change: "asked" },
+      { serviceNameByInstall: { [key]: pin } },
+    );
+    const view = open(server);
+    await screen.findByText("@Reviewer · new name waits for a Teams admin");
+    await waitFor(() =>
+      expect(opsOf(server, "service-name.get")).toHaveLength(1),
+    );
+    server.state.serviceNameByInstall[key] = { ...pin, refusal: "INVALID" };
+    server.state.teamsApp = { ...CONNECTED, access: "each" };
+    await act(() =>
+      view.queryClient.refetchQueries({
+        predicate: (query) => query.queryKey[1] === "teams-app",
+      }),
+    );
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Teams doesn't allow this name.",
+    );
+    expect(screen.getByText("Teams still shows @Reviewer")).not.toBeNull();
+    await openMenu(user);
+    expect(
+      await screen.findByRole("menuitem", { name: "Copy @Reviewer" }),
     ).not.toBeNull();
   });
 });
@@ -423,6 +731,39 @@ describe("adding a bot with less access", () => {
 
     await connectTeams();
     expect(screen.queryByText("Couldn't connect.")).toBeNull();
+  });
+
+  it("opens the Teams question from Connectors", async () => {
+    await removeFromConnectors("teams", null);
+    const gate = Promise.withResolvers<void>();
+    const connection = Promise.withResolvers<EnvironmentTransportAnswer>();
+    cloud.connectionRead = connection.promise;
+    const server = teamsServer(CONNECTED, { teamsAppGetGate: gate.promise });
+    const { queryClient } = open(server);
+    await waitFor(() => expect(opsOf(server, "teams-app.get")).toHaveLength(1));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(1));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await act(() => {
+      gate.resolve();
+      return gate.promise;
+    });
+    await waitForTeams(() =>
+      expect(
+        cloud.sent.some(({ url }) => url.endsWith("/teams/connection")),
+      ).toBe(true),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await act(async () => {
+      connection.resolve(answered({ teams: { state: "unavailable" } }));
+      await connection.promise;
+    });
+    const question = await screen.findByRole("dialog", {
+      name: /^Remove @.* from Teams/u,
+    });
+    expect(question.textContent).toContain(
+      "It stops answering in Engineering and Marketing. Its app stays there until an admin deletes it.",
+    );
+    expect(opsOf(server, "teams-app.disconnect")).toEqual([]);
   });
 
   it("waits for an earlier write in flight before sending the bot in", async () => {
@@ -524,7 +865,7 @@ describe("adding a bot while Teams isn't connected", () => {
     const user = setupConnectorUser();
     const first = open(server);
     await pressTeams(user);
-    await screen.findByText("Waiting for Teams");
+    await screen.findByText("Finish connecting in your browser");
     first.unmount();
 
     mount(server, { ...OPTIONS, saving: true });
@@ -546,7 +887,7 @@ describe("adding a bot while Teams isn't connected", () => {
     const server = teamsServer(NOT_CONNECTED, {});
     const first = open(server);
     await pressTeams(user);
-    await screen.findByText("Waiting for Teams");
+    await screen.findByText("Finish connecting in your browser");
 
     cloud.status = {
       kind: "refused",
@@ -576,7 +917,7 @@ describe("adding a bot while Teams isn't connected", () => {
     const server = teamsServer(NOT_CONNECTED, {});
     open(server);
     await pressTeams(user);
-    await screen.findByText("Waiting for Teams");
+    await screen.findByText("Finish connecting in your browser");
 
     server.state.teamsApp = ASKED;
     cloud.status = { kind: "awaiting_approval" };
@@ -595,7 +936,7 @@ describe("adding a bot while Teams isn't connected", () => {
     const server = teamsServer(NOT_CONNECTED, {});
     const first = open(server);
     await pressTeams(user);
-    await screen.findByText("Waiting for Teams");
+    await screen.findByText("Finish connecting in your browser");
     first.unmount();
 
     server.state.teamsApp = ASKED;
@@ -615,7 +956,7 @@ describe("adding a bot while Teams isn't connected", () => {
     const user = setupConnectorUser();
     open(teamsServer(NOT_CONNECTED, {}));
     await pressTeams(user);
-    await screen.findByText("Waiting for Teams");
+    await screen.findByText("Finish connecting in your browser");
     const cancels = () => screen.queryAllByRole("button", { name: "Cancel" });
 
     expect(cancels().map((button) => button.textContent)).toEqual([""]);

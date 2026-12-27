@@ -11,6 +11,7 @@ import { LandingComposer } from "@/components/home/composer/landing-composer";
 import { SurfaceActivityProvider } from "@/components/home/composer/surface-activity-context";
 import { HostUpdateBanner } from "@/components/home/host-update-banner";
 import { AccessCheckNotice } from "@/components/home/access-check-notice";
+import { WhatsNewNotice } from "@/components/whats-new/whats-new-notice";
 import { HostWorkspaceSelector } from "@/components/home/host-workspace-selector/host-workspace-selector";
 import { useHostReadinessController } from "@/components/layout/host-readiness-controller-context";
 import { CurrentTasksSection } from "@/components/home/current-tasks-section";
@@ -239,6 +240,7 @@ export function LandingDraftSurface() {
         >
           <HostUpdateBanner className={undefined} />
           <AccessCheckNotice />
+          <WhatsNewNotice shown={!showsChat} />
         </div>
 
         <section

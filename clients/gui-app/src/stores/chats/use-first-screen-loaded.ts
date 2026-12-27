@@ -1,3 +1,4 @@
+import { useTileBodyVisibleWhile } from "@/components/epic-canvas/hooks/use-tile-body-visible";
 import { screenFor, wasTranscriptShown } from "./drawn-screen";
 import { savedAnchorIsInRow } from "./chat-tab-state-cache";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -45,6 +46,7 @@ export interface FirstScreenView {
   readonly replaces: boolean;
   readonly standing: HeldRowsStanding;
   readonly firstPresentation?: boolean;
+  readonly borrowsFullIndex?: boolean;
 }
 
 interface FirstScreen {
@@ -73,12 +75,18 @@ interface OldestHeld {
   readonly ordinal: number;
 }
 
+/** What tells whether a view's first screen is held. */
+type HeldTranscript = Pick<
+  ChatSessionState,
+  "snapshotLoaded" | "transcriptWindow"
+>;
+
 /**
  * Whether `state` holds the first screen of a view as it is, with nothing left
  * to load.
  */
 export function holdsFirstScreen(
-  state: ChatSessionState,
+  state: HeldTranscript,
   index: TranscriptIndex,
   opening: ViewOpening,
 ): boolean {
@@ -109,6 +117,7 @@ export function useFirstScreenLoaded(
   view: FirstScreenView,
 ): boolean {
   const { standing, opening, firstPresentation } = view;
+  const visible = useTileBodyVisibleWhile(view.borrowsFullIndex === true);
   // In an object, because a bound store is a function, which `setSettled` would
   // call for the next state.
   const [settled, setSettled] = useState<{
@@ -132,6 +141,15 @@ export function useFirstScreenLoaded(
         return NOTHING_TO_LOAD;
       if (standing === "unknown") return notHereYet(false);
       const screen = firstScreenOf(state, view, held);
+      // A hidden tile can still land a jump on a complete page. Defer only
+      // the read for replies missing from its borrowed full window.
+      if (
+        view.borrowsFullIndex &&
+        !visible &&
+        !state.transcriptWindow.focused &&
+        !screen.loaded
+      )
+        return notHereYet(false);
       if (standing === "behind" && state.connectionStatus === "open")
         return notHereYet(screen.loaded);
       // A lost connection may end the wait for an initial page. It cannot
@@ -318,8 +336,8 @@ function openingReadStart(
 }
 
 function firstScreenOf(
-  state: ChatSessionState,
-  { index, opening, replaces }: FirstScreenView,
+  state: HeldTranscript,
+  { index, opening, replaces, borrowsFullIndex }: FirstScreenView,
   held: OldestHeld | null,
 ): FirstScreen {
   const { snapshotLoaded: chatLoaded, transcriptWindow: transcript } = state;
@@ -329,7 +347,7 @@ function firstScreenOf(
     window: transcript,
     index,
     opening,
-    replaces,
+    filterFullIndex: replaces || borrowsFullIndex === true,
     screenHeightPx: window.innerHeight,
     exchangePeers: transcript.exchangePeers,
   });
@@ -370,7 +388,7 @@ function firstScreenOf(
  * the chat than one screen without them.
  */
 function detailedScreenOf(
-  state: ChatSessionState,
+  state: HeldTranscript,
   opening: ViewOpening,
   { from, last }: { readonly from: number; readonly last: number },
 ): FirstScreen {

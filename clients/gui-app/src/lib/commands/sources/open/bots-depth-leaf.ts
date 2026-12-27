@@ -3,11 +3,11 @@ import { openerActionLeaf } from "@/lib/commands/sources/open/open-leaf";
 import type { CommandContext, CommandItem } from "@/lib/commands/types";
 import { makeBotsDepthTileRef } from "@/stores/epics/canvas/tile-schema/bots-depth-tile";
 
-/** Opener leaf for the task's bots in 3D: one per task, so it dedupes as the Worker office does. */
+/** Opener leaf for the task's workers view: one per task, so it dedupes as the Office does. */
 export function botsDepthOpenerItem(ctx: CommandContext): CommandItem {
   return openerActionLeaf({
     id: "open:bots-depth",
-    label: "Bots in 3D",
+    label: "Workers",
     keywords: ["bots", "threads", "workers", "agents", "archived", "3d"],
     run: () => {
       const epicId = ctx.activeEpicId;

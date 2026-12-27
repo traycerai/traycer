@@ -366,17 +366,32 @@ describe("the person's GitHub user on GitHub's row", () => {
     "has its menu with a %s sign-in",
     async (status) => {
       const { github } = await withUser(status);
+      expect(
+        within(github).getByRole("button", { name: "Add a bot" }),
+      ).toBeTruthy();
 
-      expect(menuOf(github)).toEqual(["Switch GitHub user", "Unlink octocat"]);
+      expect(menuOf(github)).toEqual([
+        "Use another account",
+        "Change repositories",
+        "Unlink my account",
+        "Disconnect for Acme",
+      ]);
     },
   );
 
   it.each(["known", "none"] as const)(
-    "has no menu with a %s sign-in",
+    "has its account menu with a %s sign-in",
     async (status) => {
       const { github } = await withUser(status);
+      expect(
+        within(github).getByRole("button", { name: "Add a bot" }),
+      ).toBeTruthy();
 
-      expect(offeredBy(github)).toEqual(["Add account"]);
+      expect(menuOf(github)).toEqual([
+        "Use another account",
+        "Change repositories",
+        "Disconnect for Acme",
+      ]);
     },
   );
 
@@ -387,7 +402,7 @@ describe("the person's GitHub user on GitHub's row", () => {
       json(200, LOSS),
     );
     harness.cloudResponses.set(`POST ${GITHUB_ACCOUNT_PATHS.unlink}`, answer);
-    choose(github, "Unlink octocat");
+    choose(github, "Unlink my account");
     const question = await screen.findByRole("dialog", {
       name: "Unlink octocat?",
     });
@@ -416,9 +431,12 @@ describe("the person's GitHub user on GitHub's row", () => {
     });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     fireEvent.click(
-      within(github).getByRole("button", { name: "Add account" }),
+      within(github).getByRole("button", { name: "More for GitHub" }),
       { detail: 2 },
     );
+    expect(
+      screen.queryByRole("menuitem", { name: "Use another account" }),
+    ).toBeNull();
 
     await settled(harness);
     expect(written()).toEqual([]);
@@ -457,7 +475,7 @@ describe("the person's GitHub user on GitHub's row", () => {
       return json(409, { code: "revision_conflict" });
     });
     const unlink = async (): Promise<void> => {
-      choose(github, "Unlink octocat");
+      choose(github, "Unlink my account");
       const question = await screen.findByRole("dialog", {
         name: "Unlink octocat?",
       });
@@ -487,7 +505,7 @@ describe("the person's GitHub user on GitHub's row", () => {
     );
     const reads = servicesReads(harness);
 
-    choose(github, "Unlink octocat");
+    choose(github, "Unlink my account");
 
     await waitFor(() => expect(servicesReads(harness)).toBeGreaterThan(reads));
   });

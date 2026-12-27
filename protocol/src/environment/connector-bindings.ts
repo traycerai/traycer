@@ -14,6 +14,7 @@ export const CONNECTOR_PROVIDER_IDS = [
   "gitlab",
   "jira",
   "webhook",
+  "traycer",
 ] as const;
 
 export const connectorProviderIdSchema = lazySchema(() =>
@@ -259,6 +260,33 @@ export const connectorTriggerLineSchema = lazySchema(() =>
 );
 export type ConnectorTriggerLine = z.infer<typeof connectorTriggerLineSchema>;
 
+/** Readers also understand the directory of bots reachable by name alone. */
+export const CONNECTOR_USAGE_GITHUB_BOTS_CAPABILITY =
+  "connector-usage-github-bots";
+
+const githubUsage = lazySchema(() =>
+  z.strictObject({
+    mentions: z.array(
+      z.strictObject({
+        name: z.string().min(1).max(500).nullable(),
+        repositories: z.array(identifier).max(128),
+      }),
+    ),
+    /** Null when the rules could not be read. A null repository means all. */
+    triggers: z
+      .array(
+        z.strictObject({
+          bindingId: identifier,
+          repository: identifier.nullable(),
+          events: z.array(identifier).min(1),
+          paused: z.boolean(),
+        }),
+      )
+      .max(1000)
+      .nullable(),
+  }),
+);
+
 const usageBot = lazySchema(() =>
   connectorBindingSchema
     .pick({ taskId: true, botOwnerKey: true, botChatId: true })
@@ -284,6 +312,7 @@ const usageBot = lazySchema(() =>
        * leaves out its paused ones.
        */
       paused: z.literal(true).optional(),
+      github: githubUsage.optional(),
       /** The last event that reached the bot. Null before the first one. */
       lastEvent: z
         .strictObject({
@@ -330,7 +359,11 @@ function countsItsBots(row: {
 /** GET /api/connector-bindings/usage. A missing install has no known count. */
 const usageInstall = lazySchema(() => {
   const identity = {
-    provider: connectorProviderIdSchema.exclude(["telegram", "webhook"]),
+    provider: connectorProviderIdSchema.exclude([
+      "telegram",
+      "webhook",
+      "traycer",
+    ]),
     installKey: identifier,
     // A new account can reuse the same direct install key. Managed GitHub
     // accounts and older replies do not carry an ownership generation.
@@ -347,6 +380,8 @@ const usageInstall = lazySchema(() => {
     knownBots
       .extend({
         ...identity,
+        /** In addition to the configured bots. Null when the directory exceeded its budget. */
+        githubNamedBots: z.array(usageBot).max(2000).nullable().optional(),
         /**
          * On the row of bots' own Teams apps: how many more bots a Disconnect
          * ends. This person can't see them, or their app isn't in Teams: it is

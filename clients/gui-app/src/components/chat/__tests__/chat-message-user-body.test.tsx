@@ -67,7 +67,10 @@ import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { createStore } from "zustand/vanilla";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
-import { courierClockLabel } from "@/components/courier/courier-time-label";
+import {
+  courierBubbleTimeLabel,
+  courierClockLabel,
+} from "@/components/courier/courier-time-label";
 import type { TabNavigationIntent } from "@/lib/tab-navigation/intents";
 import {
   chatProjection,
@@ -765,6 +768,23 @@ describe("<UserMessageBody /> agent messages", () => {
       const collapse = screen.getByRole("button", { name: "Show less" });
       expect(collapse.getAttribute("aria-expanded")).toBe("true");
     });
+  });
+
+  it("updates Show more when the same message changes text before a resize notification", () => {
+    const prompt = (content: string) => (
+      <UserMessageBody
+        actions={null}
+        message={{ ...plainUserMessage(content), structuredContent: null }}
+      />
+    );
+    const { rerender } = render(prompt("Short"));
+    withOverflowingContent(() => {
+      rerender(prompt("A much longer replacement."));
+      screen.getByRole("button", { name: "Show more" });
+    });
+
+    rerender(prompt("Short again"));
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
   });
 
   it("opens a folded prompt for a find match, until Show less closes it", () => {
@@ -2289,7 +2309,7 @@ describe("<UserMessageBody /> agent messages", () => {
     expect(
       screen.getByText("Ada Lovelace").closest("[data-chat-find-unit]")
         ?.textContent,
-    ).toBe("Ada Lovelace · KAN-9 · in Acme's Jira");
+    ).toBe("Ada Lovelace · KAN-9");
   });
 
   it("labels a blank-name external system event and renders and copies its unavailable file", async () => {
@@ -3160,12 +3180,50 @@ describe("<UserMessageBody /> a message from a place outside", () => {
       .nextElementSibling?.textContent;
   }
 
+  it("shows Slack details without the writer's account id", async () => {
+    const user = userEvent.setup();
+    const sender = {
+      ...SLACK_PRIYA,
+      detail: "In this Slack workspace, not a guest.",
+      accountId: "slack-user-123",
+    };
+    expect(headLine(outsideMessage({ sender }))).toBe("Priya Shah · #eng");
+    expect(screen.queryByText(sender.detail)).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: sender.displayName }));
+
+    const detail = await screen.findByRole("dialog", {
+      name: sender.displayName,
+    });
+    expect(detail.textContent).toBe(sender.detail);
+    expect(document.body.textContent).not.toContain(sender.accountId);
+  });
+
+  it("opens GitHub details by keyboard on an edited message", async () => {
+    const user = userEvent.setup();
+    headLine(
+      outsideMessage({
+        sender: GITHUB_PRIYA,
+        place: PULL,
+        note: { kind: "edited" },
+      }),
+    );
+    const name = screen.getByRole("button", { name: GITHUB_PRIYA.displayName });
+    name.focus();
+    await user.keyboard("{Enter}");
+    expect((await screen.findByRole("dialog")).textContent).toBe(
+      GITHUB_PRIYA.detail,
+    );
+  });
+
+  it("leaves the name as text when the service gave no detail", () => {
+    expect(headLine(outsideMessage({}))).toBe("Priya Shah · #eng");
+    expect(
+      screen.queryByRole("button", { name: SLACK_PRIYA.displayName }),
+    ).toBeNull();
+  });
+
   it.each([
-    {
-      where: "a channel",
-      external: {},
-      line: "Priya Shah · #eng",
-    },
     {
       where: "an issue of a team, by its key",
       external: {
@@ -3181,22 +3239,6 @@ describe("<UserMessageBody /> a message from a place outside", () => {
       line: "Priya Shah · direct message",
     },
     {
-      where: "a channel, by a writer the service says more about",
-      external: {
-        sender: {
-          displayName: "Priya Shah",
-          provider: "slack",
-          detail: "from Acme Inc",
-        },
-      },
-      line: "Priya Shah · #eng · from Acme Inc",
-    },
-    {
-      where: "a GitHub conversation, saying nothing of a writer with access",
-      external: { sender: GITHUB_PRIYA, place: PULL },
-      line: "Priya Shah · acme/web #42",
-    },
-    {
       where: "a GitHub writer without write access",
       external: {
         sender: {
@@ -3206,32 +3248,7 @@ describe("<UserMessageBody /> a message from a place outside", () => {
         },
         place: PULL,
       },
-      line: "dan-kim · acme/web #42 · no write access to acme/web",
-    },
-    {
-      where: "a review by a writer without access to a dotted repository",
-      external: {
-        sender: {
-          displayName: "dan-kim",
-          provider: "github",
-          detail:
-            "No write access to acme/web.js. GitHub doesn't say whether an app wrote this for them.",
-        },
-        place: { ...PULL, name: "acme/web.js" },
-      },
-      line: "dan-kim · acme/web.js #42 · no write access to acme/web.js",
-    },
-    {
-      where: "a repository too long for GitHub's line to name",
-      external: {
-        sender: {
-          displayName: "dan-kim",
-          provider: "github",
-          detail: "No write access to this repository.",
-        },
-        place: PULL,
-      },
-      line: "dan-kim · acme/web #42 · no write access to this repository",
+      line: "dan-kim · acme/web #42",
     },
     {
       where: "a place the service gave no name",
@@ -3261,12 +3278,11 @@ describe("<UserMessageBody /> a message from a place outside", () => {
       detail: undefined,
       line: "acme/web !42",
     },
-    { on: "issue", thread: "#7", detail: undefined, line: "acme/web #7" },
     {
       on: "issue, by a writer GitLab says more about",
       thread: "#7",
       detail: "Guest",
-      line: "acme/web #7 · Guest",
+      line: "acme/web #7",
     },
   ])("adds the number of a GitLab $on", ({ thread, detail, line }) => {
     const message = outsideMessage({
@@ -4233,7 +4249,9 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
       );
 
       const stamp = screen.getByTestId("courier-bubble-stamp");
-      const time = within(stamp).getByText(courierClockLabel(SENT_AT));
+      const time = within(stamp).getByText(
+        courierBubbleTimeLabel(SENT_AT, Date.now()),
+      );
       expect(time.tagName).toBe("TIME");
       expect(time.getAttribute("datetime")).toBe(
         new Date(SENT_AT).toISOString(),
@@ -4262,7 +4280,7 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
       expect(document.querySelectorAll("time")).toHaveLength(1);
       expect(
         within(screen.getByTestId("courier-bubble-stamp")).getByText(
-          courierClockLabel(SENT_AT),
+          courierBubbleTimeLabel(SENT_AT, Date.now()),
         ).tagName,
       ).toBe("TIME");
 

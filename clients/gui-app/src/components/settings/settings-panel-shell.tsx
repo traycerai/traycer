@@ -11,8 +11,6 @@ const WIDE_PANEL_MAX_WIDTH = "max-w-[96rem]";
 
 interface SettingsPanelShellProps {
   title: string;
-  /** An information mark beside the title, where the page explains itself in a tooltip instead of a line. */
-  titleInfo?: ReactNode;
   scopeControl?: ReactNode;
   description?: ReactNode;
   /** The description already names the selected environment. */
@@ -58,7 +56,6 @@ interface SettingsPanelShellProps {
 export function SettingsPanelShell(props: SettingsPanelShellProps) {
   const {
     title,
-    titleInfo,
     description,
     headerAction,
     headerControls,
@@ -86,17 +83,14 @@ export function SettingsPanelShell(props: SettingsPanelShellProps) {
             headerControls !== undefined && "mr-auto",
           )}
         >
-          <div className="flex items-center gap-2">
-            <h1
-              className={cn(
-                "font-semibold text-foreground",
-                compact ? "text-title-md" : "text-title-lg",
-              )}
-            >
-              {title}
-            </h1>
-            {titleInfo}
-          </div>
+          <h1
+            className={cn(
+              "font-semibold text-foreground",
+              compact ? "text-title-md" : "text-title-lg",
+            )}
+          >
+            {title}
+          </h1>
           {props.descriptionIncludesScope ? null : <SettingsPhoneScopeLine />}
           {description ? (
             <p className="max-w-[72ch] wrap-anywhere text-ui-sm text-muted-foreground">

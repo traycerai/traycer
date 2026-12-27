@@ -21,6 +21,7 @@ import {
   anywayLabel,
   formTitle,
   nextServerLabel,
+  outcomeEdits,
   outcomeWords,
   submitLabel,
   submitOpensBrowser,
@@ -102,7 +103,7 @@ export function AddConnectorDialog(
     onSaved: props.onSaved,
   });
   return (
-    <ConnectorDialog dialog={props}>
+    <ConnectorDialog returnFocusTo={props.returnFocusTo} onClose={work.close}>
       <ConnectorForm work={work} notice={props.notice} />
     </ConnectorDialog>
   );
@@ -135,7 +136,7 @@ export function ConnectorKeyDialog(
     onSaved: props.onSaved,
   });
   return (
-    <ConnectorDialog dialog={props}>
+    <ConnectorDialog returnFocusTo={props.returnFocusTo} onClose={work.close}>
       {ready ? (
         <ConnectorForm work={work} notice={props.notice} />
       ) : (
@@ -186,7 +187,7 @@ export function EditConnectorDialog(
     onSaved: props.onSaved,
   });
   return (
-    <ConnectorDialog dialog={props}>
+    <ConnectorDialog returnFocusTo={props.returnFocusTo} onClose={work.close}>
       {ready ? (
         <ConnectorForm work={work} notice={props.notice} />
       ) : (
@@ -253,10 +254,11 @@ function UnreadConnector(props: {
  * unmounts the inside of an open dialog while its page is out of sight.
  */
 function ConnectorDialog(props: {
-  readonly dialog: ConnectorDialogProps;
+  readonly returnFocusTo: ConnectorDialogProps["returnFocusTo"];
+  readonly onClose: () => void;
   readonly children: ReactNode;
 }): ReactNode {
-  const { onClose, returnFocusTo } = props.dialog;
+  const { onClose, returnFocusTo } = props;
   return (
     <Dialog
       open
@@ -489,7 +491,7 @@ function WaitingLine(props: {
       role="status"
       className={cn(
         "flex min-w-0 items-center gap-2.5 rounded-md border border-input px-3 py-2.5 wrap-anywhere",
-        !busy && "text-destructive",
+        status?.tone === "failed" && "text-destructive",
       )}
     >
       {busy ? <MutedAgentSpinner /> : null}
@@ -533,6 +535,11 @@ function Outcome(props: {
           <p className="text-ui-sm text-muted-foreground">{detail}</p>
         )}
       </div>
+      {outcomeEdits(outcome) ? (
+        <Button type="button" className="mt-2" onClick={work.editAgain}>
+          {WORDS.edit}
+        </Button>
+      ) : null}
       {next === null ? null : (
         <Button type="button" className="mt-2" onClick={work.addNext}>
           {next}

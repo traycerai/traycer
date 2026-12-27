@@ -27,7 +27,9 @@ import {
   requestsTo,
   signedInAs,
 } from "./environment-connectors-github-test-support";
+import { choose } from "./connector-list-test-support";
 import {
+  githubAccount,
   GITHUB_SELECTION_VERSION,
   withHeldConnectorNotifications,
 } from "./environment-connectors-support";
@@ -157,22 +159,128 @@ describe("the GitHub account list", () => {
   });
 
   it.each([
-    { button: "Use a different account", trip: "install" },
-    { button: "Switch GitHub user", trip: "switch" },
-  ])("starts the $trip trip from $button", async ({ button, trip }) => {
+    { connected: 0, line: null },
+    { connected: 1, line: "octo-org stays connected." },
+    { connected: 2, line: "Your connected accounts stay connected." },
+  ])(
+    "describes what stays connected when the list marks $connected as connected",
+    async ({ connected, line }) => {
+      const { harness } = await mountList({
+        status: "known",
+        list: () =>
+          listAnswer([
+            listed("octocat", {
+              accountType: "User",
+              state: connected === 2 ? "connected" : "available",
+              alsoIn: ["Staging"],
+            }),
+            listed("octo-org", {
+              installationId: "43",
+              state: connected > 0 ? "connected" : "available",
+            }),
+          ]),
+      });
+      const list = await openLoaded(harness, "octo-org");
+      const note = within(list).queryByText(/stays? connected\.$/u);
+      expect(note?.textContent ?? null).toBe(line);
+    },
+  );
+
+  it("offers the install trip separately from the switch user action", async () => {
     const { harness, wire } = await mountList({
       status: "known",
       list: () => listAnswer([listed("octo-org", {})]),
     });
     const list = await openLoaded(harness, "octo-org");
+    expect(within(list).getByText("Signed in as octocat")).toBeTruthy();
+    expect(
+      within(list).getByRole("button", { name: "Switch user" }),
+    ).toBeTruthy();
 
-    press(list, button);
+    press(list, "Install on another account");
 
     await waitFor(() => expect(wire.prepares()).toHaveLength(1));
     expect(wire.prepares()[0].body.selection).toHaveProperty("github", {
-      trip,
+      trip: "install",
     });
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("starts the switch trip from Switch user beside the signed-in account", async () => {
+    const { harness, wire } = await mountList({
+      status: "known",
+      list: () => listAnswer([]),
+    });
+    const list = await openLoaded(harness, "Signed in as octocat");
+    expect(
+      within(list).getByRole("button", { name: "Install on another account" }),
+    ).toBeTruthy();
+    press(list, "Switch user");
+
+    await waitFor(() => expect(wire.prepares()).toHaveLength(1));
+    expect(wire.prepares()[0].body.selection).toHaveProperty("github", {
+      trip: "switch",
+    });
+  });
+
+  it.each(["pending indefinitely", "generic error"] as const)(
+    "keeps Switch user reachable and starts its trip while the account list is %s",
+    async (state) => {
+      const held = Promise.withResolvers<EnvironmentTransportAnswer>();
+      const { harness, wire } = await mountList({
+        status: "known",
+        list: () => listAnswer([]),
+      });
+      harness.cloudResponses.set(`GET ${GITHUB_ACCOUNT_PATHS.list}`, () =>
+        state === "pending indefinitely"
+          ? held.promise
+          : json(500, { error: "The account list is unavailable." }),
+      );
+      const list =
+        state === "pending indefinitely"
+          ? await openList()
+          : await openLoaded(harness, "Couldn’t load GitHub accounts");
+
+      if (state === "pending indefinitely")
+        await within(list).findByText("Loading accounts");
+      else
+        expect(
+          within(list).getByRole("button", { name: "Try again" }),
+        ).toBeTruthy();
+      expect(
+        within(list).getByRole("button", { name: "Switch user" }),
+      ).toBeTruthy();
+
+      press(list, "Switch user");
+
+      await waitFor(() => expect(wire.prepares()).toHaveLength(1));
+      expect(wire.prepares()[0].body.selection).toHaveProperty("github", {
+        trip: "switch",
+      });
+    },
+  );
+
+  it("keeps Switch user available after the GitHub sign-in ends", async () => {
+    const world = newWorld([githubAccount(1, {})]);
+    world.signIn = signedInAs("ended", "octocat", false);
+    const { harness, wire } = await mountGithubReturns(world, "editor", {});
+    renderPage(harness);
+    choose(await githubItem(), "Use another account");
+    const list = await screen.findByRole("dialog", {
+      name: "Choose a GitHub account",
+    });
+    expect(listReads(harness)).toBe(0);
+
+    expect(within(list).getByRole("button", { name: "Sign in" })).toBeTruthy();
+    expect(
+      within(list).getByRole("button", { name: "Switch user" }),
+    ).toBeTruthy();
+    press(list, "Switch user");
+
+    await waitFor(() => expect(wire.prepares()).toHaveLength(1));
+    expect(wire.prepares()[0].body.selection).toHaveProperty("github", {
+      trip: "switch",
+    });
   });
 
   it("sends one Connect with the installation and the list's version, closes, and goes on though the page closes", async () => {

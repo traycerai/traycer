@@ -31,9 +31,9 @@ export function ConnectorProposalLinear(props: LinearNeedProps): ReactNode {
   const { tone, line } = linearStandingLine(props.need, props.personal);
   return (
     <div className="flex min-w-0 flex-col gap-3.5" data-find-skip="">
-      {/* As tall as keeps its buttons below where the card's answers stood: a
+      {/* Reserve both 44px answer rows and their 8px gap on a narrow card. A
           press meant for "Not now" must find none of them under it. */}
-      <span role="status" className="flex items-center @max-md:min-h-8">
+      <span role="status" className="flex items-center @max-md:min-h-24">
         <ConnectorLine tone={tone}>{line}</ConnectorLine>
       </span>
       {issue === null ? null : (

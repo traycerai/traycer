@@ -37,12 +37,28 @@ import {
 import { flushSync } from "react-dom";
 import { useStore } from "zustand";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
+import type {
+  ChatRequestInput,
+  ChatRequestSecret,
+  ChatRequestSettlement,
+} from "@traycer/protocol/persistence/epic/content-blocks";
+import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  choiceField,
+  inputRequest,
+  questionInput,
+  settlement,
+  stampOf,
+  type InputRequest,
+} from "@/stores/chats/__tests__/request-test-support";
 import { requestAnswerMessageId } from "@/components/chat/segments/use-request-session";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import type {
   ChatActiveTurn,
+  ChatRequest,
   ChatRunSettings,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatLoadRangeRequest } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
@@ -69,6 +85,7 @@ import {
   type ChatMessageScrollRequest,
   type ChatScrollRequestOutcome,
 } from "@/components/chat/chat-messages";
+import type { ChatMessageActions } from "@/components/chat/chat-message";
 import { ElementHeightCapOverrideContext } from "@/components/chat/element-height-cap";
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
@@ -233,6 +250,33 @@ const SETTINGS: ChatRunSettings = {
   agentMode: "regular",
   profileId: null,
 };
+
+/**
+ * `?question=text`, `=choice` or `=two`: the probe's `askQuestion` puts an
+ * open question card at the end of the last reply, with a typed answer, with
+ * choices and "Other", or with two typed questions on two pages. What streams
+ * next lands below it, in its own block. The host accepts its answer at once.
+ */
+const QUESTION = params.get("question");
+
+function questionFor(requestId: string): ChatRequestInput {
+  const typed = { pick: null, type: "text" as const, options: [] };
+  const first = choiceField("first", {
+    label: "What should the release note say?",
+    ...(QUESTION === "choice" ? { pick: null } : typed),
+  });
+  const second = choiceField("second", {
+    label: "Who signs it off?",
+    ...typed,
+  });
+  return questionInput(
+    `Question ${requestId}`,
+    QUESTION === "two" ? [first, second] : [first],
+  );
+}
+
+/** `?edit=1`: the person's last message is open in its inline editor. */
+const EDIT_LAST = params.get("edit") === "1";
 
 type UserRecord = Extract<Message, { role: "user" }>;
 type AssistantRecord = Extract<Message, { role: "assistant" }>;
@@ -806,6 +850,149 @@ class WindowedHostDouble {
     return this.clock;
   }
 
+  private readonly questions: InputRequest[] = [];
+  private readonly secrets: Extract<ChatRequest, { kind: "secret" }>[] = [];
+
+  /** The last reply's agent asks a question: an open card at its end. */
+  askQuestion(requestId: string): void {
+    if (QUESTION === "secret") {
+      this.askSecret(requestId);
+      return;
+    }
+    const last = this.records.at(-1);
+    if (last?.role !== "assistant") throw new Error("no reply to ask from");
+    const input = questionFor(requestId);
+    const request = inputRequest(requestId, input, {});
+    const asked = accumulateEvent(last.blocks, {
+      type: "tool_call.started" as const,
+      blockId: request.blockId,
+      timestamp: this.now(),
+      toolName: "mcp__traycer_a2a__traycer_request_input",
+      input: {},
+      agentMessageSend: null,
+    });
+    this.records[this.records.length - 1] = {
+      ...last,
+      blocks: accumulateEvent(asked, {
+        type: "request.stamped" as const,
+        blockType: "tool_call" as const,
+        blockId: request.blockId,
+        timestamp: this.now(),
+        request: stampOf(requestId, input, null),
+      }),
+    };
+    this.questions.push(request);
+    this.broadcastAppend();
+  }
+
+  private askSecret(requestId: string): void {
+    const last = this.records.at(-1);
+    if (last?.role !== "assistant") throw new Error("no reply to ask from");
+    const secret: ChatRequestSecret = {
+      name: "BROWSER_TEST_SECRET",
+      reason: "Needed for this test request",
+    };
+    const request: Extract<ChatRequest, { kind: "secret" }> = {
+      id: requestId,
+      blockId: `block-${requestId}`,
+      kind: "secret",
+      responders: "owner",
+      settlement: null,
+      payload: { name: secret.name },
+    };
+    const asked = accumulateEvent(last.blocks, {
+      type: "tool_call.started" as const,
+      blockId: request.blockId,
+      timestamp: this.now(),
+      toolName: "mcp__traycer_a2a__traycer_request_secret",
+      input: {},
+      agentMessageSend: null,
+    });
+    this.records[this.records.length - 1] = {
+      ...last,
+      blocks: accumulateEvent(asked, {
+        type: "request.stamped" as const,
+        blockType: "tool_call" as const,
+        blockId: request.blockId,
+        timestamp: this.now(),
+        request: {
+          requestId,
+          input: null,
+          secret,
+          settlement: null,
+        },
+      }),
+    };
+    this.secrets.push(request);
+    this.broadcastAppend();
+  }
+
+  answerSecret(requestId: string): void {
+    const at = this.secrets.findIndex(({ id }) => id === requestId);
+    if (at === -1) throw new Error(`no open secret request ${requestId}`);
+    const [request] = this.secrets.splice(at, 1);
+    const settled = settlement({ outcome: "provided", at: this.now() });
+    const event = {
+      type: "request.stamped" as const,
+      blockType: "tool_call" as const,
+      blockId: request.blockId,
+      timestamp: this.now(),
+      request: {
+        requestId,
+        input: null,
+        secret: {
+          name: request.payload.name,
+          reason: "Needed for this test request",
+        },
+        settlement: settled,
+      },
+    };
+    this.records = this.records.map((record) =>
+      record.role === "assistant"
+        ? { ...record, blocks: accumulateEvent(record.blocks, event) }
+        : record,
+    );
+    this.cb().onBlockDelta({
+      kind: "blockDelta",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: TASK_ID,
+      event,
+    });
+    this.broadcastAppend();
+  }
+
+  /** The host accepts an answer: the card settles where it stands. */
+  answerQuestion(
+    requestId: string,
+    answers: ChatRequestSettlement["answers"],
+  ): void {
+    const at = this.questions.findIndex(({ id }) => id === requestId);
+    if (at === -1) throw new Error(`no open question ${requestId}`);
+    const [request] = this.questions.splice(at, 1);
+    const settled = settlement({ answers, at: this.now() });
+    const event = {
+      type: "request.stamped" as const,
+      blockType: "tool_call" as const,
+      blockId: request.blockId,
+      timestamp: this.now(),
+      request: stampOf(requestId, request.payload, settled),
+    };
+    this.records = this.records.map((record) =>
+      record.role === "assistant"
+        ? { ...record, blocks: accumulateEvent(record.blocks, event) }
+        : record,
+    );
+    this.cb().onBlockDelta({
+      kind: "blockDelta",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: TASK_ID,
+      event,
+    });
+    this.broadcastAppend();
+  }
+
   appendUnavailableTail(): void {
     this.unavailableTailActive = true;
     this.records.push(
@@ -917,7 +1104,7 @@ class WindowedHostDouble {
         activeTurn,
         pendingApprovals: [],
         pendingInterviews: [],
-        pendingRequests: [],
+        pendingRequests: [...this.questions, ...this.secrets],
         worktreeBinding: null,
         missingWorktreePaths: [],
         pendingFileEditApprovals: [],
@@ -1068,27 +1255,41 @@ class WindowedHostDouble {
         this.pendingRanges -= 1;
       }
     };
-    if (this.heldRanges !== null) {
-      this.heldRanges.push(answer);
+    this.scheduleRange(request.fromOrdinal, answer);
+  }
+
+  private scheduleRange(from: number, answer: () => void): void {
+    if (from < this.holdBefore) {
+      this.heldRanges.push({ from, answer });
       return;
     }
     window.setTimeout(answer, this.latencyMs);
   }
 
-  /** Ranges requested from now on wait for `releaseRanges`. */
+  /** Ranges requested from now on wait for `answerHeldRanges`. */
   holdRanges(): void {
-    this.heldRanges ??= [];
+    this.holdBefore = Infinity;
   }
 
-  /** Answers every held range at once, and stops holding. */
-  releaseRanges(): void {
-    const held = this.heldRanges ?? [];
-    this.heldRanges = null;
+  /** Let a later page arrive first, including requests already in flight. */
+  resumeRangesFrom(ordinal: number): void {
+    this.holdBefore = ordinal;
+    for (const { from, answer } of this.heldRanges.splice(0)) {
+      this.scheduleRange(from, answer);
+    }
+  }
+
+  answerHeldRanges(followUps: "hold" | "release"): void {
+    const held = this.heldRanges.splice(0);
+    // Answering a range can synchronously request the page beside it.
+    // Install its queue before invoking any of the answers.
+    this.holdBefore = followUps === "hold" ? Infinity : 0;
     this.note(`release ${String(held.length)} held ranges`);
-    for (const answer of held) answer();
+    for (const { answer } of held) answer();
   }
 
-  private heldRanges: Array<() => void> | null = null;
+  private holdBefore = 0;
+  private readonly heldRanges: { from: number; answer: () => void }[] = [];
   private spanReviewOmitTail = false;
 
   startSpanReview(): void {
@@ -1409,8 +1610,16 @@ class WindowedHostDouble {
         this.activeTurnId,
         this.now(),
       );
-    const textBlock = record.blocks.findLast((block) => block.type === "text");
-    const blockId = textBlock?.blockId ?? `${record.messageId}:text`;
+    const lastBlock = record.blocks.at(-1);
+    const textBlock =
+      lastBlock?.type === "tool_call"
+        ? undefined
+        : record.blocks.findLast((block) => block.type === "text");
+    const blockId =
+      textBlock?.blockId ??
+      (lastBlock === undefined
+        ? `${record.messageId}:text`
+        : `${lastBlock.blockId}:text-after`);
     const event = textDelta(blockId, delta, this.now());
     const grown = { ...record, blocks: accumulateEvent(record.blocks, event) };
     if (written === null) {
@@ -1746,6 +1955,14 @@ const handle: ChatSessionStoreHandle = createChatSessionStore({
     host.attach(callbacks);
     return {
       sendAction: (frame) => {
+        if (frame.kind === "requestAnswer") {
+          host.answerQuestion(frame.requestId, frame.answers ?? []);
+          return;
+        }
+        if (frame.kind === "requestProvideSecret") {
+          host.answerSecret(frame.requestId);
+          return;
+        }
         if (frame.kind !== "send") return;
         host.recordSend({
           messageId: frame.messageId,
@@ -1755,6 +1972,7 @@ const handle: ChatSessionStoreHandle = createChatSessionStore({
       },
       sameTurnSteeringProtocolSupported: () => true,
       draftBlobBridgeSupported: () => false,
+      requestsProtocolSupported: () => QUESTION !== null,
       requestTranscriptRange: (request) => host.loadRange(request),
       requestResnapshot: () => host.resnapshot(),
       heldRecordsLine: () => null,
@@ -1781,13 +1999,24 @@ if (params.has("parkedBeforeIndex")) {
     },
   });
 }
+if (QUESTION !== null) {
+  __getChatSessionRegistryForTests().acquire(
+    {
+      epicId: EPIC_ID,
+      chatId: TASK_ID,
+      hostId: HOST_ID,
+      scopeKey: "browser-question",
+    },
+    () => handle,
+  );
+}
 if (params.has("passiveFollow") || params.has("proofSession")) {
   Reflect.set(window, "__digestReview", {
     change: () => host.stageDigestReviewChange(),
     holdRanges: () => host.holdRanges(),
     replay: () => {
       host.replayDigestReviewChange();
-      host.releaseRanges();
+      host.answerHeldRanges("release");
     },
     snapshot: () => {
       const windowState = handle.store.getState().transcriptWindow;
@@ -1806,7 +2035,7 @@ if (params.has("passiveFollow") || params.has("proofSession")) {
   });
   Reflect.set(window, "__spanReview", {
     start: () => host.startSpanReview(),
-    finish: () => host.releaseRanges(),
+    finish: () => host.answerHeldRanges("release"),
     snapshot: (key: string) => {
       const state = handle.store.getState();
       const windowState = state.transcriptWindow;
@@ -1985,6 +2214,43 @@ function reportFindReadOrdinal(ordinal: number | null): void {
 
 function noMessageActions(): null {
   return null;
+}
+
+function editLastMessage(
+  message: ChatMessage,
+  closeEditor: () => void,
+): ChatMessageActions | null {
+  if (message.persistentMessageId !== `message-${String(TURNS * 2 - 2)}`) {
+    return null;
+  }
+  const content = promptContent(message.content);
+  return {
+    type: "user",
+    deliveryPhase: null,
+    enabled: true,
+    confirmingDelete: false,
+    editing: {
+      isActive: false,
+      initialContent: content,
+      currentContent: content,
+      pending: false,
+      canSubmit: true,
+      slashProviderId: "claude",
+      slashProfileId: null,
+      mentionRoots: [],
+      fallbackToGlobalMentionRoots: true,
+      currentEpicId: EPIC_ID,
+      currentChatId: TASK_ID,
+      clearsLaterMessages: true,
+      onSnapshot: () => undefined,
+      onSubmit: () => undefined,
+      onCancel: closeEditor,
+    },
+    onEdit: null,
+    onDeleteRequest: null,
+    onDeleteConfirm: () => undefined,
+    onDeleteCancel: () => undefined,
+  };
 }
 
 const DISPLAY_CONTEXT = {
@@ -2280,9 +2546,39 @@ function UnreadFixture({ children }: { readonly children: ReactNode }) {
   );
 }
 
+/** The chat a question card reads its live request from. */
+const QUESTION_SCOPE = {
+  epicId: EPIC_ID,
+  chatId: TASK_ID,
+  hostId: HOST_ID,
+  servingHostId: HOST_ID,
+  computerOutOfReach: false,
+  imageWaitsFor: null,
+  hostVersion: null,
+  client: null,
+};
+
+if (QUESTION === "secret") recordNegotiatedHostManifest(HOST_ID, {});
+
 export function WindowedFixture(): ReactElement {
-  const body = useMemo(() => <WindowedFixtureBody />, []);
-  if (params.has("passiveFollow") || params.has("proofSession"))
+  const body = useMemo(
+    () =>
+      QUESTION === null && !EDIT_LAST ? (
+        <WindowedFixtureBody />
+      ) : (
+        <TooltipProvider>
+          <ChatAttachmentScopeContext value={QUESTION_SCOPE}>
+            <WindowedFixtureBody />
+          </ChatAttachmentScopeContext>
+        </TooltipProvider>
+      ),
+    [],
+  );
+  if (
+    params.has("passiveFollow") ||
+    params.has("proofSession") ||
+    QUESTION === "secret"
+  )
     return (
       <QueryClientProvider client={passiveQueryClient}>
         <RunnerHostProvider runnerHost={passiveRunner}>
@@ -2434,6 +2730,7 @@ function fixtureRenderedRowIsCurrent(
 function WindowedFixtureBody(): ReactElement {
   const state = useStore(handle.store);
   const [hideKind, setHideKind] = useState<HideKind>("none");
+  const [editLastOpen, setEditLastOpen] = useState(EDIT_LAST);
   const [instance, setInstance] = useState({ id: "tile-1", mount: 1 });
   const [blank, setBlank] = useState(MOUNT_LATER);
   const [draftLines, setDraftLines] = useState(1);
@@ -2922,12 +3219,20 @@ function WindowedFixtureBody(): ReactElement {
       // anchor in; `null` once that restore validated or a reader superseded
       // it.
       pendingRestore: () =>
-        pendingHydrationRestore({
-          tileInstanceId: instance.id,
-          epicId: EPIC_ID,
-          chatId: TASK_ID,
-          hostId: params.has("proofSession") ? HOST_ID : null,
-        }),
+        pendingHydrationRestore(
+          chatViewPersistenceIdentity(
+            {
+              tileInstanceId: instance.id,
+              epicId: EPIC_ID,
+              chatId: TASK_ID,
+              hostId:
+                params.has("proofSession") || params.has("passiveFollow")
+                  ? HOST_ID
+                  : null,
+            },
+            view === "bots",
+          ),
+        ),
       // A reading position this tab saved in an earlier renderer session,
       // as durable storage hands it back (the fixture has no signed-in
       // account, so nothing reaches localStorage itself).
@@ -2946,17 +3251,22 @@ function WindowedFixtureBody(): ReactElement {
         });
       },
       mountNow: (): void => setBlank(false),
+      askQuestion: (requestId: string): void => host.askQuestion(requestId),
+      sendToPerson: (text: string): void => host.appendToolTurn(text),
       // Ranges requested from now on wait; `releaseRangesIn` answers them all
       // on the page's own clock, so a caller outside the page can time input
       // against the commit they cause.
       holdRanges: (): void => host.holdRanges(),
+      resumeRangesFrom: (ordinal: number): void =>
+        host.resumeRangesFrom(ordinal),
+      releaseRangeBatch: (): void => host.answerHeldRanges("hold"),
       releaseRangesIn: (ms: number): void => {
-        window.setTimeout(() => host.releaseRanges(), ms);
+        window.setTimeout(() => host.answerHeldRanges("release"), ms);
       },
       // Answers every held range in the caller's own task: the store has the
       // rows before this returns, so a caller that sampled the list in the
       // same task knows what it looked like at delivery.
-      releaseRanges: (): void => host.releaseRanges(),
+      releaseRanges: (): void => host.answerHeldRanges("release"),
       // What a surface holding a pending jump does: name the ordinal it
       // waits on, so the store plans its hydration, and clear it with `null`.
       holdOrdinal: (ordinal: number | null): void =>
@@ -2983,7 +3293,7 @@ function WindowedFixtureBody(): ReactElement {
         };
       },
     });
-  }, [instance.id]);
+  }, [instance.id, view]);
 
   const hidden = hideKind !== "none";
   return (
@@ -3029,7 +3339,14 @@ function WindowedFixtureBody(): ReactElement {
                     hydrationSequence={state.transcriptHydrationSequence}
                     coldRewrittenMessageIds={state.coldRewrittenMessageIds}
                     backgroundItems={state.backgroundItems}
-                    getMessageActions={noMessageActions}
+                    getMessageActions={
+                      editLastOpen
+                        ? (message) =>
+                            editLastMessage(message, () =>
+                              setEditLastOpen(false),
+                            )
+                        : noMessageActions
+                    }
                     nextStepActions={null}
                     instanceId={instance.id}
                     visible={!hidden}

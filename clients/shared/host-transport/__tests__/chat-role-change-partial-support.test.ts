@@ -352,7 +352,7 @@ describe("chat role change partial support", () => {
     await expect(pending).resolves.toEqual({ updated: true });
   });
 
-  it("fills an omitted chat result as not-known after the real Change call", async () => {
+  it("sends the parent thread and fills an omitted chat result as not-known", async () => {
     const rig = makeClient(hostRpcRegistry);
     const requiredHostMethodVersion = {
       method: "epic.previewChatRoleChange",
@@ -365,7 +365,11 @@ describe("chat role change partial support", () => {
         kind: "change",
         epicId: "epic-1",
         chatIds: ["chat-1", "chat-2"],
-        place: { kind: "bot" },
+        place: {
+          kind: "thread",
+          botChatId: "bot-1",
+          parentChatId: "thread-1",
+        },
         requestId: "123e4567-e89b-42d3-a456-426614174000",
         mark: "mark-1",
       },
@@ -381,7 +385,11 @@ describe("chat role change partial support", () => {
       kind: "change",
       epicId: "epic-1",
       chatIds: ["chat-1", "chat-2"],
-      place: { kind: "bot" },
+      place: {
+        kind: "thread",
+        botChatId: "bot-1",
+        parentChatId: "thread-1",
+      },
       requestId: "123e4567-e89b-42d3-a456-426614174000",
       mark: "mark-1",
     });
@@ -399,5 +407,44 @@ describe("chat role change partial support", () => {
       { chatId: "chat-1", status: "changed" },
       { chatId: "chat-2", status: "not-known" },
     ]);
+  });
+});
+
+describe("chat listing during migration support", () => {
+  it("refuses an older computer and sends the request to one that states the method", async () => {
+    const rig = makeClient(hostRpcRegistry);
+    const oldComputer = await sendOnFreshSocket({
+      ...rig,
+      method: "epic.listChatsDuringMigration",
+      params: { epicId: "epic-1" },
+      requiredHostMethodVersion: null,
+      openAck: ack({ "epic.retryChatMigration": { major: 1, minor: 0 } }),
+    });
+    await expect(oldComputer.pending).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof HostRpcError && error.code === "E_HOST_UNSUPPORTED",
+    );
+    expect(oldComputer.socket.sent).toHaveLength(0);
+
+    const currentComputer = await sendOnFreshSocket({
+      ...rig,
+      method: "epic.listChatsDuringMigration",
+      params: { epicId: "epic-1" },
+      requiredHostMethodVersion: null,
+      openAck: ack({
+        "epic.listChatsDuringMigration": { major: 1, minor: 0 },
+      }),
+    });
+    const request = await currentComputer.socket.nextRequest();
+    expect(request.method).toBe("epic.listChatsDuringMigration");
+    expect(request.params).toEqual({ epicId: "epic-1" });
+    const result = {
+      kind: "chats",
+      epicId: "epic-1",
+      ownerUserId: "user-1",
+      chats: [],
+    };
+    answer(currentComputer.socket, request, result);
+    await expect(currentComputer.pending).resolves.toEqual(result);
   });
 });

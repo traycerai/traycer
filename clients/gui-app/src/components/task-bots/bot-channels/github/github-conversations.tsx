@@ -3,8 +3,10 @@ import type { UseInfiniteQueryResult } from "@tanstack/react-query";
 import { ChevronRight, Search } from "lucide-react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import { GITHUB_BOT_COPY as COPY } from "@traycer/protocol/environment/connector-github-bot";
-import type { ConnectorPlaceRow } from "@traycer/protocol/environment/connector-places";
-import type { ListeningLevel } from "@traycer/protocol/persistence/epic/outside-conversation";
+import type {
+  ConnectorPlaceRow,
+  PlaceLevel,
+} from "@traycer/protocol/environment/connector-places";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -24,6 +26,7 @@ import {
   threadPlace,
   withoutRepeats,
 } from "../listening/listening-names";
+import { usePlaceLevelLines } from "../listening/place-level-lines";
 import { ListeningRow } from "../listening/listening-row";
 import { PlacesStatus } from "../listening/places-status";
 
@@ -46,38 +49,44 @@ export function GithubConversations(
 ): ReactNode {
   const { bot, locked } = props;
   const phone = useBotEditorSheet();
-  const read = useBotAllPlacesQuery(bot, "github", null);
-  useRefetchOnWindowFocus(read.refetch);
-  if (read.data === undefined)
-    // Whether there is a list to wait for is known once it was read.
-    return read.isError && botConnectorRefusal(read.error) !== "not_found" ? (
-      <Unread read={read} />
-    ) : null;
-  const first = read.data.pages[0];
+  const {
+    lines,
+    page: first,
+    failure,
+    others,
+  } = usePlaceLevelLines(bot, "github", locked, new Set());
+  if (!first) return failure;
   const count = first.counts.threads;
-  if (count === 0) return null;
+  if (count === 0 && lines.size === 0) return null;
   return (
     <div className="flex min-w-0 flex-col border-t px-3.5">
-      <Rows
-        bot={bot}
-        locked={locked}
-        rows={first.threads.slice(0, phone ? 1 : 2)}
-        levels={first.levels.thread}
-        dense={false}
-      />
-      <div className="flex min-w-0 flex-col border-t border-border/60">
-        <Button
-          ref={props.returned ? focusOnMount : undefined}
-          type="button"
-          variant="muted"
-          size="xs"
-          className="-mx-[calc(0.5rem+1px)] my-1 justify-between pointer-coarse:min-h-11"
-          onClick={props.onAll}
-        >
-          {COPY.conversations(count)}
-          <ChevronRight aria-hidden />
-        </Button>
-      </div>
+      {lines.size > 0 ? (
+        <ul className="divide-y divide-border/60">{others}</ul>
+      ) : null}
+      {count === 0 ? null : (
+        <>
+          <Rows
+            bot={bot}
+            locked={locked || first.canEdit === false}
+            rows={first.threads.slice(0, phone ? 1 : 2)}
+            levels={first.levels.thread}
+            dense={false}
+          />
+          <div className="flex min-w-0 flex-col border-t border-border/60">
+            <Button
+              ref={props.returned ? focusOnMount : undefined}
+              type="button"
+              variant="muted"
+              size="xs"
+              className="-mx-[calc(0.5rem+1px)] my-1 justify-between pointer-coarse:min-h-11"
+              onClick={props.onAll}
+            >
+              {COPY.conversations(count)}
+              <ChevronRight aria-hidden />
+            </Button>
+          </div>
+        </>
+      )}
     </div>
   );
 }
@@ -86,7 +95,7 @@ export function GithubConversations(
 export function GithubAllConversations(props: ConversationsProps): ReactNode {
   const { bot, locked } = props;
   const [search, setSearch] = useState("");
-  const read = useBotAllPlacesQuery(bot, "github", null);
+  const read = useBotAllPlacesQuery(bot, "github", null, true);
   useRefetchOnWindowFocus(read.refetch);
   if (read.data === undefined)
     return botConnectorRefusal(read.error) === "not_found" ? null : (
@@ -121,7 +130,7 @@ export function GithubAllConversations(props: ConversationsProps): ReactNode {
       </div>
       <Rows
         bot={bot}
-        locked={locked}
+        locked={locked || pages[0].canEdit === false}
         rows={rows}
         levels={pages[0].levels.thread}
         dense
@@ -181,7 +190,7 @@ function Unread({
 function Rows(
   props: ConversationsProps & {
     readonly rows: readonly ConnectorPlaceRow[];
-    readonly levels: readonly ListeningLevel[];
+    readonly levels: readonly PlaceLevel[];
     readonly dense: boolean;
   },
 ): ReactNode {

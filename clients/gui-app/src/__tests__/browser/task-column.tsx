@@ -12,6 +12,7 @@ import {
 import { createInProcessSelectionAuthorityClient } from "@traycer-clients/shared/host-selection/in-process-selection-authority";
 import { silentAuthorityLog } from "@traycer-clients/shared/host-selection/selection-authority-engine";
 import { HOST_STARTING_BUDGET_MS } from "@/lib/host/bounded-load-budgets";
+import { publishEnvironmentArmScope } from "@/hooks/environment/use-environment-arms";
 import { MobileTaskPanelDrawer } from "@/components/epic-canvas/mobile/mobile-task-panel-drawer";
 import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
 import { tabItemId } from "@/stores/tabs/layout";
@@ -27,6 +28,8 @@ import type { HostRpcRegistry } from "@/lib/host";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { WorktreeHostEntryV16 } from "@traycer/protocol/host/worktree-schemas";
 import type { ListTasksResponse } from "@traycer/protocol/host/epic/unary-schemas";
+import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
+import { installHostConnectionRegistrySource } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import {
@@ -105,6 +108,7 @@ interface TaskColumnProbe {
   readonly openSession: () => void;
   readonly failSnapshot: () => void;
   readonly answerSnapshot: (populated: boolean) => void;
+  readonly teamDiscovery: (state: "pending" | "ready" | "failed") => void;
   readonly answerBots: (
     answer: "rows" | "empty" | "failed" | "archived-pending",
   ) => void;
@@ -135,8 +139,9 @@ declare global {
 }
 
 const EPIC_ID = "task-column-epic";
-const HOST_ID = "task-column-host";
-const OWNER_ID = "task-column-owner";
+// Match the requester created by createFixtureSessionHostClient.
+const HOST_ID = mockLocalHostEntry.hostId;
+const OWNER_ID = AUTHENTICATED_USER_FIXTURE_ID;
 const NOW = Date.now();
 let taskWorktreeCount = 0;
 
@@ -204,8 +209,6 @@ recordNegotiatedHostManifest(HOST_ID, {
   ...(PAGE_PARAMS.get("dashboard") === "1"
     ? { "host.factory.metrics": { major: 1, minor: 0 } }
     : {}),
-});
-recordNegotiatedHostManifest(mockLocalHostEntry.hostId, {
   "worktree.listAllForHost": { major: 1, minor: 7 },
 });
 const TERMINAL_HANDLERS: MockHandlerMap<HostRpcRegistry> = {
@@ -367,6 +370,20 @@ const CHATS = [
     updatedAt: NOW - 50_000,
   }),
 ];
+
+if (PAGE_PARAMS.has("teamPending")) {
+  publishEnvironmentArmScope(null, "pending", false);
+  CHATS.push(
+    chatProjection("task-column-checks", {
+      title: "Check the release notes",
+      hostId: HOST_ID,
+      userId: OWNER_ID,
+      chatKind: "bot",
+      createdAt: NOW - 30_000,
+      updatedAt: NOW - 10_000,
+    }),
+  );
+}
 
 // The Artifacts tree and the Bots panel read the tree index, which the
 // projector derives from the task's documents: the artifacts and the
@@ -578,6 +595,15 @@ function Drawer() {
 export function Column(): ReactNode {
   const [session, setSession] = useState(held ? null : SESSION);
   useEffect(() => {
+    installHostConnectionRegistrySource({
+      directory: {
+        findById: (id) => (id === HOST_ID ? mockLocalHostEntry : null),
+        onDirectoryChanged: () => ({ dispose: () => undefined }),
+      },
+      leases: null,
+    });
+  }, []);
+  useEffect(() => {
     window.__taskColumnProbe = {
       ready: true,
       startDiscovery: () => recovery?.startDiscovery(),
@@ -601,6 +627,7 @@ export function Column(): ReactNode {
           tree: answeredTree(state.chats.allIds.length > 0, populated),
           ...(populated ? { artifacts: records.artifacts } : {}),
         })),
+      teamDiscovery: (state) => publishEnvironmentArmScope(null, state, false),
       answerBots: (answer) =>
         SESSION.store.setState((state) => ({
           chatRecordListAuthoritative:

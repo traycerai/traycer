@@ -1,3 +1,5 @@
+import { hostOsOfPlatform } from "@traycer/protocol/host/environment/host-os";
+import { thisComputerLabel } from "@/components/settings/host-scope/this-computer-label";
 import { environmentReadData } from "@/hooks/environment/environment-read-data";
 import type { SettingsEnvironment } from "@traycer-clients/shared/environment/environment-list";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -6,6 +8,7 @@ import {
   ArrowLeft,
   Check,
   ChevronDown,
+  ChevronUp,
   ChevronRight,
   CircleArrowUp,
   Cloud,
@@ -90,6 +93,7 @@ import {
   buildShortHostIds,
   DETAIL_HOSTS_PREVIEW_CAP,
   environmentMatchesSearch,
+  environmentLocalLabel,
   formatHostDisplayName,
   formatHostsCountWord,
   formatLocalRowSubtitle,
@@ -144,9 +148,9 @@ function previewStatus(
 function formatPageSubtitle(thisMac: ThisMacEnvironmentInfo | null): string {
   if (thisMac === null) return ENVIRONMENTS.page.description;
   if (thisMac.pick.kind === "local") {
-    return `This Mac (${thisMac.hostName}) is a local environment`;
+    return `${thisMac.localLabel} (${thisMac.hostName}) is a local environment`;
   }
-  return `This Mac (${thisMac.hostName}) is in ${thisMac.envLabel}`;
+  return `${thisMac.localLabel} (${thisMac.hostName}) is in ${thisMac.envLabel}`;
 }
 
 function EnvironmentRowIcon(props: {
@@ -206,7 +210,7 @@ function previewTrailingStateText(
   host: EnvironmentHostPreviewItem,
 ): string | null {
   if (host.status === "unreachable") return "Can't reach";
-  if (host.isThisMac) return "This Mac";
+  if (host.localLabel !== null) return host.localLabel;
   if (host.kind === "sandbox") return host.statusLabel;
   if (host.status === "offline") return "Offline";
   return null;
@@ -363,7 +367,7 @@ function useEnvironmentsFleetData(input: {
           isDuplicateName: id.isDuplicateName,
           kind: row.kind,
           platformLabel: row.platformLabel,
-          isThisMac: row.isThisMac,
+          localLabel: row.localLabel,
           status,
           statusLabel: status.charAt(0).toUpperCase() + status.slice(1),
           canUpdate: row.canUpdate,
@@ -424,7 +428,9 @@ function useEnvironmentsFleetData(input: {
         shortId: idInfo.shortId,
         isDuplicateName: idInfo.isDuplicateName,
         platformLabel: formatPlatform(platform),
-        isThisMac: scopeHost?.isLocalMachine ?? false,
+        localLabel: scopeHost?.isLocalMachine
+          ? thisComputerLabel(hostOsOfPlatform(platform))
+          : null,
         isOnline,
         canUpdate: scopeHost?.updateState === "available" && isOnline,
         pickerRow,
@@ -436,7 +442,8 @@ function useEnvironmentsFleetData(input: {
       };
     });
     return [...mapped].sort(
-      (left, right) => Number(right.isThisMac) - Number(left.isThisMac),
+      (left, right) =>
+        Number(right.localLabel !== null) - Number(left.localLabel !== null),
     );
   }, [scopeByHostId, shortIds, status.picker.localRows]);
 
@@ -635,6 +642,7 @@ export function EnvironmentsPage(): ReactNode {
 
   const matchesEnvironment = (pick: EnvironmentPick): boolean =>
     environmentMatchesSearch({
+      thisMac: fleet.thisMac,
       pick,
       teamLabelById: fleet.teamLabelById,
       localById: fleet.localById,
@@ -685,6 +693,7 @@ export function EnvironmentsPage(): ReactNode {
   };
 
   const detail = resolveEnvironmentsDetail({
+    thisMac: fleet.thisMac,
     activePick,
     selectedEnv,
     selectedHostId,
@@ -768,14 +777,14 @@ export function EnvironmentsPage(): ReactNode {
       personalHostCount={fleet.personalHosts.length}
       matchingTeams={matchingTeams}
       showMoreTeams={showMoreTeams}
-      onExpandTeams={() => setShowMoreTeams(true)}
+      onToggleTeams={() => setShowMoreTeams(!showMoreTeams)}
       envListQuery={envListQuery}
       invitationsQuery={invitationsQuery}
       openCreateTeam={openCreateTeam}
       onReviewInvitation={setReviewingInvitation}
       matchingLocal={matchingLocal}
       showMoreLocal={showMoreLocal}
-      onExpandLocal={() => setShowMoreLocal(true)}
+      onToggleLocal={() => setShowMoreLocal(!showMoreLocal)}
       matchingCloudHosts={matchingCloudHosts}
       activePick={activePick}
       thisMac={fleet.thisMac}
@@ -895,7 +904,7 @@ function EnvironmentsListPane(props: {
   readonly personalHostCount: number;
   readonly matchingTeams: ReadonlyArray<TeamEnvironmentRowItem>;
   readonly showMoreTeams: boolean;
-  readonly onExpandTeams: () => void;
+  readonly onToggleTeams: () => void;
   readonly envListQuery: QueryStatusHandle;
   readonly invitationsQuery: QueryStatusHandle & {
     readonly data:
@@ -906,7 +915,7 @@ function EnvironmentsListPane(props: {
   readonly onReviewInvitation: (invitation: EnvironmentInvitation) => void;
   readonly matchingLocal: ReadonlyArray<LocalEnvironmentRowItem>;
   readonly showMoreLocal: boolean;
-  readonly onExpandLocal: () => void;
+  readonly onToggleLocal: () => void;
   readonly matchingCloudHosts: ReadonlyArray<EnvironmentHostPreviewItem>;
   readonly activePick: EnvironmentPick;
   readonly thisMac: ThisMacEnvironmentInfo | null;
@@ -918,8 +927,6 @@ function EnvironmentsListPane(props: {
   readonly onFinishMoving: (hostId: string) => void;
 }): ReactNode {
   const activeValue = environmentPickValue(props.activePick);
-  const thisMacValue =
-    props.thisMac === null ? null : environmentPickValue(props.thisMac.pick);
   const isRowSelected = (rowPick: EnvironmentPick): boolean => {
     if (props.detail.kind !== "detail" || props.detail.selectedHost !== null) {
       return false;
@@ -960,7 +967,7 @@ function EnvironmentsListPane(props: {
             testId="environments-row-personal"
             selected={isRowSelected(PERSONAL_PICK)}
             isActiveEnv={activeValue === environmentPickValue(PERSONAL_PICK)}
-            isThisMac={thisMacValue === environmentPickValue(PERSONAL_PICK)}
+            localLabel={environmentLocalLabel(props.thisMac, PERSONAL_PICK)}
             tileKind="personal"
             hostIcon={null}
             title="Personal"
@@ -979,12 +986,12 @@ function EnvironmentsListPane(props: {
           isSearching={props.isSearching}
           matchingTeams={props.matchingTeams}
           showMoreTeams={props.showMoreTeams}
-          onExpandTeams={props.onExpandTeams}
+          onToggleTeams={props.onToggleTeams}
           envListQuery={props.envListQuery}
           invitationsQuery={props.invitationsQuery}
           openCreateTeam={props.openCreateTeam}
           activeValue={activeValue}
-          thisMacValue={thisMacValue}
+          thisMac={props.thisMac}
           isRowSelected={isRowSelected}
           onPreviewEnvironment={props.onPreviewEnvironment}
           onOpenAddHost={props.onOpenAddHost}
@@ -1001,11 +1008,10 @@ function EnvironmentsListPane(props: {
           isSearching={props.isSearching}
           matchingLocal={props.matchingLocal}
           showMoreLocal={props.showMoreLocal}
-          onExpandLocal={props.onExpandLocal}
+          onToggleLocal={props.onToggleLocal}
           personalFailed={props.personalFailed}
           onRetryPersonalHosts={props.onRetryPersonalHosts}
           activeValue={activeValue}
-          thisMacValue={thisMacValue}
           isRowSelected={isRowSelected}
           onPreviewEnvironment={props.onPreviewEnvironment}
           onOpenMoveSheet={props.onOpenMoveSheet}
@@ -1071,67 +1077,55 @@ function HostSearchStatus(props: {
 }
 
 interface TeamsListSectionProps {
+  readonly thisMac: ThisMacEnvironmentInfo | null;
   readonly isSearching: boolean;
   readonly matchingTeams: ReadonlyArray<TeamEnvironmentRowItem>;
   readonly showMoreTeams: boolean;
-  readonly onExpandTeams: () => void;
+  readonly onToggleTeams: () => void;
   readonly envListQuery: QueryStatusHandle;
   readonly invitationsQuery: QueryStatusHandle;
   readonly openCreateTeam: ((event: LinkClickEvent) => void) | null;
   readonly activeValue: string;
-  readonly thisMacValue: string | null;
   readonly isRowSelected: (pick: EnvironmentPick) => boolean;
   readonly onPreviewEnvironment: (pick: EnvironmentPick) => void;
   readonly onOpenAddHost: () => void;
 }
 
+/** A retry without cached data goes back to pending until it answers. */
+function isUnread(
+  result: TeamsListSectionProps["envListQuery" | "invitationsQuery"],
+): boolean {
+  return (
+    result.isError ||
+    (result.isPending && (!result.isEnabled || result.errorUpdateCount > 0))
+  );
+}
+
 function TeamsListSection(props: TeamsListSectionProps): ReactNode {
   const results = [props.envListQuery, props.invitationsQuery];
-  // A retry without cached data goes back to pending until it answers.
-  const unread = results.filter(
-    (result) =>
-      result.isError ||
-      (result.isPending && (!result.isEnabled || result.errorUpdateCount > 0)),
-  );
+  const unread = results.filter(isUnread);
   const loading = results.some(
     (result) => result.isPending && !unread.includes(result),
   );
-  const visible = props.isSearching
-    ? props.matchingTeams.length > 0
-    : props.matchingTeams.length > 0 ||
-      loading ||
-      unread.length > 0 ||
-      props.openCreateTeam !== null;
-  if (!visible) return null;
+  const hasMoreThanTeams =
+    loading || unread.length > 0 || props.openCreateTeam !== null;
+  if (
+    props.matchingTeams.length === 0 &&
+    (props.isSearching || !hasMoreThanTeams)
+  )
+    return null;
 
+  const folds =
+    !props.isSearching &&
+    props.matchingTeams.length > TEAMS_COLLAPSED_THRESHOLD;
   const shownTeams =
-    props.isSearching ||
-    props.showMoreTeams ||
-    props.matchingTeams.length <= TEAMS_COLLAPSED_THRESHOLD
-      ? props.matchingTeams
-      : props.matchingTeams.slice(0, TEAMS_COLLAPSED_COUNT);
+    folds && !props.showMoreTeams
+      ? props.matchingTeams.slice(0, TEAMS_COLLAPSED_COUNT)
+      : props.matchingTeams;
 
   return (
     <section className="flex min-w-0 flex-col gap-1">
-      <div className="flex min-w-0 items-center justify-between gap-2 px-2 pt-1">
-        <h3 className="min-w-0 truncate font-semibold text-ui-xs tracking-wide text-muted-foreground uppercase">
-          {props.matchingTeams.length > 0
-            ? `Teams · ${props.matchingTeams.length}`
-            : "Teams"}
-        </h3>
-        {props.openCreateTeam !== null && !props.isSearching ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="inline-xs"
-            data-testid="environments-create-team"
-            onClick={(event) => props.openCreateTeam?.(event)}
-          >
-            <Plus className="size-3 shrink-0" aria-hidden />
-            Create team
-          </Button>
-        ) : null}
-      </div>
+      <TeamsListHeading {...props} />
 
       {loading ? (
         <div
@@ -1155,18 +1149,65 @@ function TeamsListSection(props: TeamsListSectionProps): ReactNode {
         <TeamListRow key={team.environmentId} team={team} section={props} />
       ))}
 
-      {shownTeams.length < props.matchingTeams.length ? (
-        <button
-          type="button"
-          data-testid="environments-show-more-teams"
-          onClick={props.onExpandTeams}
-          className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-left text-ui-xs font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground"
-        >
-          <ChevronDown className="size-3.5 shrink-0" aria-hidden />
-          <span>{`${props.matchingTeams.length - shownTeams.length} more teams`}</span>
-        </button>
+      {folds ? (
+        <ShowMoreRow
+          testId="environments-show-more-teams"
+          expanded={props.showMoreTeams}
+          label={
+            props.showMoreTeams
+              ? "Show less"
+              : `${props.matchingTeams.length - shownTeams.length} more teams`
+          }
+          onToggle={props.onToggleTeams}
+        />
       ) : null}
     </section>
+  );
+}
+
+function TeamsListHeading(props: TeamsListSectionProps): ReactNode {
+  return (
+    <div className="flex min-w-0 items-center justify-between gap-2 px-2 pt-1">
+      <h3 className="min-w-0 truncate font-semibold text-ui-xs tracking-wide text-muted-foreground uppercase">
+        {props.matchingTeams.length > 0
+          ? `Teams · ${props.matchingTeams.length}`
+          : "Teams"}
+      </h3>
+      {props.openCreateTeam !== null && !props.isSearching ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="inline-xs"
+          data-testid="environments-create-team"
+          onClick={(event) => props.openCreateTeam?.(event)}
+        >
+          <Plus className="size-3 shrink-0" aria-hidden />
+          Create team
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
+/** The last row of a list that starts folded: it opens the list, then folds it. */
+function ShowMoreRow(props: {
+  readonly testId: string;
+  readonly expanded: boolean;
+  readonly label: string;
+  readonly onToggle: () => void;
+}): ReactNode {
+  const Chevron = props.expanded ? ChevronUp : ChevronDown;
+  return (
+    <button
+      type="button"
+      data-testid={props.testId}
+      aria-expanded={props.expanded}
+      onClick={props.onToggle}
+      className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-left text-ui-xs font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground"
+    >
+      <Chevron className="size-3.5 shrink-0" aria-hidden />
+      <span>{props.label}</span>
+    </button>
   );
 }
 
@@ -1188,7 +1229,7 @@ function TeamListRow(props: {
       testId={`environments-row-team-${team.environmentId}`}
       selected={section.isRowSelected(pick)}
       isActiveEnv={section.activeValue === value}
-      isThisMac={section.thisMacValue === value}
+      localLabel={environmentLocalLabel(section.thisMac, pick)}
       tileKind="team"
       hostIcon={null}
       title={team.label}
@@ -1312,11 +1353,10 @@ function LocalComputersListSection(props: {
   readonly isSearching: boolean;
   readonly matchingLocal: ReadonlyArray<LocalEnvironmentRowItem>;
   readonly showMoreLocal: boolean;
-  readonly onExpandLocal: () => void;
+  readonly onToggleLocal: () => void;
   readonly personalFailed: boolean;
   readonly onRetryPersonalHosts: () => void;
   readonly activeValue: string;
-  readonly thisMacValue: string | null;
   readonly isRowSelected: (pick: EnvironmentPick) => boolean;
   readonly onPreviewEnvironment: (pick: EnvironmentPick) => void;
   readonly onOpenMoveSheet: (target: MoveSheetTarget) => void;
@@ -1336,6 +1376,15 @@ function LocalComputersListSection(props: {
   );
   const remaining = hidden.length;
   const remainingAllOffline = hidden.every((item) => !item.isOnline);
+  const folds =
+    !props.isSearching &&
+    props.matchingLocal.length > LOCAL_COLLAPSED_THRESHOLD;
+  let foldLabel = "Show less";
+  if (!props.showMoreLocal) {
+    foldLabel = remainingAllOffline
+      ? `${remaining} offline`
+      : `Show ${remaining} more`;
+  }
 
   return (
     <section className="flex min-w-0 flex-col gap-1">
@@ -1362,7 +1411,7 @@ function LocalComputersListSection(props: {
             testId={`environments-row-local-${item.hostId}`}
             selected={props.isRowSelected(localPick)}
             isActiveEnv={props.activeValue === localVal}
-            isThisMac={props.thisMacValue === localVal}
+            localLabel={item.localLabel}
             tileKind="local"
             hostIcon={null}
             title={item.name}
@@ -1374,6 +1423,7 @@ function LocalComputersListSection(props: {
                   type="button"
                   variant="outline"
                   size="xs"
+                  className="@max-[22rem]/env-row:w-full"
                   data-testid={`environments-list-finish-${item.hostId}`}
                   onClick={(event) => {
                     event.stopPropagation();
@@ -1389,20 +1439,13 @@ function LocalComputersListSection(props: {
         );
       })}
 
-      {remaining > 0 ? (
-        <button
-          type="button"
-          data-testid="environments-show-more-local"
-          onClick={props.onExpandLocal}
-          className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-left text-ui-xs font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground"
-        >
-          <ChevronDown className="size-3.5 shrink-0" aria-hidden />
-          <span>
-            {remainingAllOffline
-              ? `${remaining} offline`
-              : `Show ${remaining} more`}
-          </span>
-        </button>
+      {folds ? (
+        <ShowMoreRow
+          testId="environments-show-more-local"
+          expanded={props.showMoreLocal}
+          label={foldLabel}
+          onToggle={props.onToggleLocal}
+        />
       ) : null}
 
       {showFailed ? (
@@ -1454,7 +1497,7 @@ function SearchHostsListSection(props: {
             testId={`environments-search-host-${host.hostId}`}
             selected={selected}
             isActiveEnv={false}
-            isThisMac={host.isThisMac}
+            localLabel={host.localLabel}
             tileKind={
               host.environmentPick.kind === "team" ? "team" : "personal"
             }
@@ -1563,7 +1606,7 @@ function EnvironmentListRow(props: {
   readonly testId: string;
   readonly selected: boolean;
   readonly isActiveEnv: boolean;
-  readonly isThisMac: boolean;
+  readonly localLabel: string | null;
   readonly tileKind: "personal" | "team" | "local";
   readonly hostIcon: "computer" | "sandbox" | null;
   readonly title: string;
@@ -1579,7 +1622,7 @@ function EnvironmentListRow(props: {
   return (
     <div
       className={cn(
-        "flex min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 transition-colors",
+        "@container/env-row flex min-w-0 flex-wrap items-center gap-2 rounded-lg px-2 py-1.5 transition-colors",
         props.selected
           ? "bg-accent text-accent-foreground"
           : "hover:bg-accent/50",
@@ -1590,7 +1633,11 @@ function EnvironmentListRow(props: {
         data-testid={props.testId}
         aria-pressed={props.selected}
         onClick={props.onSelect}
-        className="flex min-w-0 flex-1 items-center gap-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+        className={cn(
+          "flex min-w-0 flex-1 items-center gap-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+          props.localLabel !== null &&
+            "@max-[15rem]/env-row:grid @max-[15rem]/env-row:grid-cols-[auto_minmax(0,1fr)_auto] @max-[15rem]/env-row:gap-y-1",
+        )}
       >
         <span className={tileClass} aria-hidden>
           <EnvironmentRowIcon
@@ -1614,9 +1661,13 @@ function EnvironmentListRow(props: {
             {props.subtitle}
           </span>
         </span>
-        {props.isThisMac ? (
-          <Badge variant="secondary" size="xs" className="shrink-0">
-            This Mac
+        {props.localLabel !== null ? (
+          <Badge
+            variant="secondary"
+            size="xs"
+            className="@max-[15rem]/env-row:order-last @max-[15rem]/env-row:col-start-2 @max-[15rem]/env-row:col-end-4"
+          >
+            {props.localLabel}
           </Badge>
         ) : null}
         {props.isActiveEnv ? (

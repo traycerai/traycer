@@ -3,6 +3,7 @@ import { AskAdminLine } from "@/components/task-bots/bot-triggers/ask-admin-line
 import {
   useLayoutEffect,
   useRef,
+  useState,
   type ReactNode,
   type Ref,
   type RefObject,
@@ -15,6 +16,7 @@ import type {
 } from "@traycer/protocol/environment/connector-bot-settings";
 import { BotTriggerService } from "@/components/task-bots/bot-triggers/bot-trigger-service";
 import { ListeningTriggers } from "@/components/task-bots/bot-triggers/listening-triggers";
+import { PagerDutyServiceChoice } from "@/components/task-bots/bot-triggers/pagerduty-service-choice";
 import { StandingList } from "@/components/task-bots/bot-triggers/standing-list";
 import { TriggerList } from "@/components/task-bots/bot-triggers/trigger-list";
 import { TriggerServiceList } from "@/components/task-bots/bot-triggers/trigger-service-list";
@@ -48,6 +50,7 @@ import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import { cn } from "@/lib/utils";
 
 interface SectionProps {
+  readonly localServices?: ReactNode;
   readonly onAsk?: (() => void) | null;
   readonly controller: BotTriggersController;
   /** Null for a bot the server does not know. */
@@ -110,7 +113,7 @@ function BotTriggers(props: SectionProps & { readonly bot: ConnectorBotKey }) {
     section,
     formRoot,
     addButton,
-    formKey: form === null ? null : openFormKey(form),
+    formKey: openFormKey(form),
   });
   const phone = useBotEditorSheet();
   const { triggers, change } = useListedTriggers(
@@ -133,7 +136,13 @@ function BotTriggers(props: SectionProps & { readonly bot: ConnectorBotKey }) {
     .map((binding) => `${binding.id}:${binding.updatedAt}`)
     .join("|");
   const choosing = isChoosing(props);
-  useChoosingFocus({ choosing, backButton, addButton });
+  const { account, setAccount } = useServiceChoice(controller, choosing);
+  useChoosingFocus({
+    choosing,
+    picking: account !== null,
+    backButton,
+    addButton,
+  });
   const listHidden = form !== null || choosing;
   const addButtons =
     choosing || !offers ? null : (
@@ -149,7 +158,7 @@ function BotTriggers(props: SectionProps & { readonly bot: ConnectorBotKey }) {
     <div ref={section} className="flex flex-col gap-3">
       {/* An open form stands in for the list; the list keeps its state. */}
       <SectionHead
-        hidden={form !== null}
+        hidden={form !== null || account !== null}
         choosing={choosing}
         empty={props.onAsk !== undefined && empty}
         saving={controller.saving}
@@ -168,6 +177,9 @@ function BotTriggers(props: SectionProps & { readonly bot: ConnectorBotKey }) {
       />
       {choosing ? (
         <ServiceChooser
+          bot={bot}
+          account={account}
+          onPagerDuty={setAccount}
           controller={controller}
           webhooks={webhooks}
           startScope={props.startScope}
@@ -197,6 +209,7 @@ function BotTriggers(props: SectionProps & { readonly bot: ConnectorBotKey }) {
           onFocusLost={() => addButton.current?.focus()}
         />
         <ListeningTriggers bot={bot} provider="slack" rows={listening.rows} />
+        {props.localServices}
         {phone ? addButtons : null}
       </div>
       {controller.available.map((service) => (
@@ -224,6 +237,23 @@ function BotTriggers(props: SectionProps & { readonly bot: ConnectorBotKey }) {
       <AskAdminLine shown={right.asksAdmin} className={undefined} />
     </div>
   );
+}
+
+function useServiceChoice(
+  controller: BotTriggersController,
+  choosing: boolean,
+) {
+  const [account, setAccount] = useState<string | null>(null);
+  const current =
+    choosing &&
+    controller.available.some(
+      (service) =>
+        service.provider === "pagerduty" &&
+        service.installKey === account &&
+        service.connected,
+    );
+  if (account !== null && !current) setAccount(null);
+  return { account, setAccount };
 }
 
 function isLoading({ controller, webhooks }: SectionProps): boolean {
@@ -286,6 +316,7 @@ function askOverTyped({
 
 /** Whether the person can add a trigger here: a webhook, or another service's. */
 function offersTriggers(props: SectionProps): boolean {
+  if (props.localServices) return false;
   const { controller, webhooks } = props;
   return (
     props.sandboxRemoved !== true &&
@@ -341,12 +372,25 @@ function SectionNotices(props: {
 
 /** What a trigger can be added for by hand: a webhook, or another service. */
 function ServiceChooser(props: {
+  readonly bot: ConnectorBotKey;
+  readonly account: string | null;
+  readonly onPagerDuty: (installKey: string | null) => void;
   readonly controller: BotTriggersController;
   readonly webhooks: BotWebhooksForm | null;
   readonly startScope: SectionProps["startScope"];
   readonly onConnectors: (provider: ConnectorProviderId) => void;
 }) {
-  const { controller } = props;
+  const { controller, account } = props;
+  if (account !== null)
+    return (
+      <PagerDutyServiceChoice
+        bot={props.bot}
+        installKey={account}
+        saving={controller.saving}
+        onBack={() => props.onPagerDuty(null)}
+        onPick={(id) => controller.addAtOnce(account, id)}
+      />
+    );
   return (
     <TriggerServiceList
       first={
@@ -358,6 +402,10 @@ function ServiceChooser(props: {
       disabled={controller.saving}
       onPick={(picked) => {
         const { provider, installKey } = picked;
+        if (provider === "pagerduty" && installKey !== null) {
+          props.onPagerDuty(installKey);
+          return;
+        }
         const scopeKey = props.startScope(provider);
         if (scopeKey !== null && installKey !== null)
           controller.setNewScopeKey(
@@ -366,7 +414,6 @@ function ServiceChooser(props: {
           );
         controller.setAdding(picked);
       }}
-      onAdd={controller.addAtOnce}
       onConnect={props.onConnectors}
     />
   );
@@ -412,7 +459,8 @@ function headingOf(choosing: boolean, empty: boolean): string {
   return empty ? "No triggers" : "Event triggers";
 }
 
-function openFormKey(form: OpenTriggerForm): string {
+function openFormKey(form: OpenTriggerForm | null): string | null {
+  if (form === null) return null;
   return form.kind === "edit" ? form.binding.id : form.serviceKey;
 }
 
@@ -455,16 +503,19 @@ function useFormFocus(input: {
 /** Add by hand and Back take each other's place, and the focus with it. */
 function useChoosingFocus(input: {
   readonly choosing: boolean;
+  readonly picking: boolean;
   readonly backButton: RefObject<HTMLElement | null>;
   readonly addButton: RefObject<HTMLElement | null>;
 }): void {
-  const { choosing, backButton, addButton } = input;
-  const seen = useRef(choosing);
+  const { choosing, picking, backButton, addButton } = input;
+  const step = picking ? "picking" : choosing;
+  const seen = useRef(step);
   useLayoutEffect(() => {
-    if (seen.current === choosing) return;
-    seen.current = choosing;
+    if (seen.current === step) return;
+    seen.current = step;
+    if (step === "picking") return;
     if (focusLost()) (choosing ? backButton : addButton).current?.focus();
-  }, [choosing, backButton, addButton]);
+  }, [step, choosing, backButton, addButton]);
 }
 
 /** Whether what had the focus is gone from the page. */

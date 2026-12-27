@@ -83,7 +83,7 @@ export function isMarkdownArtifactKind(
 export function isShareableArtifactKind(
   value: string | null | undefined,
 ): boolean {
-  return isMarkdownArtifactKind(value) || value === "file";
+  return isMarkdownArtifactKind(value) || value === "html" || value === "file";
 }
 
 /**

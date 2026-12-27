@@ -33,7 +33,6 @@ import {
 } from "./connector-list-test-support";
 import {
   ADD,
-  ADD_ENTRY,
   REVIEWER,
   TRIAGE,
   HELPER,
@@ -184,13 +183,15 @@ describe("the bots that use Slack", () => {
     expect(button(slack(), ADD)).toBeNull();
   });
 
-  it("says they are unknown when they can't be read", async () => {
+  it("says the bot count is unavailable when bots can't be read", async () => {
     const server = new SlackServer();
     server.slackBots = null;
     openTask("editor", [openTaskBot("chat-new", "Newcomer", {})]);
     await mountPage(server, CONNECTED);
 
-    expect(await within(slack()).findByText("Unknown")).not.toBeNull();
+    expect(
+      await within(slack()).findByText("Bot count unavailable"),
+    ).not.toBeNull();
     expect(lineOf(slack())).toBe("Connected · Acme");
     expect(
       within(slack()).queryByRole("button", { name: /bots?/iu }),
@@ -221,7 +222,10 @@ describe("Disconnect", () => {
     await waitForOffer(() =>
       expect(menuOf(slack())).toEqual(["Disconnect for Acme"]),
     );
-    expect(menuOf(connectorNamed("Linear"))).toEqual(["Disconnect for Acme"]);
+    expect(menuOf(connectorNamed("Linear"))).toEqual([
+      "New bot",
+      "Disconnect for Acme",
+    ]);
   });
 
   async function question(row: string, entry: string): Promise<string> {
@@ -281,7 +285,7 @@ describe("Disconnect", () => {
 
   it.each<[string, SlackServer["waiting"], string[]]>([
     ["can't be read", "unread", ["Disconnect for Acme"]],
-    ["aren't known to the server", null, [ADD_ENTRY, "Disconnect for Acme"]],
+    ["aren't known to the server", null, ["Disconnect for Acme"]],
   ])(
     "asks its general question when the waiting bots %s",
     async (_case, waiting, entries) => {
@@ -303,7 +307,7 @@ describe("Disconnect", () => {
     const server = new SlackServer();
     server.slackBots = null;
     await mountPage(server, CONNECTED);
-    await within(slack()).findByText("Unknown");
+    await within(slack()).findByText("Bot count unavailable");
 
     const text = await question("Slack", "Disconnect for Acme");
 

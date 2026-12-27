@@ -48,6 +48,7 @@ import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 
 import { EpicResourcesFallbackMount } from "@/providers/resources-stream-mount";
 import { ChatGreetingWatcher } from "@/components/task-bots/chat-greeting-watcher";
+import { WhatsNewBotWatcher } from "@/components/whats-new/whats-new-bot-watcher";
 import { ChatMigrationRow } from "@/components/epic-canvas/chat-migration-row";
 import { ChatMigrationProgressWindow } from "@/components/epic-canvas/chat-migration-progress-window";
 import { CanvasColumn } from "@/components/epic-canvas/canvas-column";
@@ -353,6 +354,7 @@ function EpicShellServices(props: EpicShellProps) {
           monitor is up. */}
       <EpicResourcesFallbackMount epicId={props.epicId} />
       <ChatGreetingWatcher epicId={props.epicId} />
+      <WhatsNewBotWatcher epicId={props.epicId} />
     </>
   );
 }

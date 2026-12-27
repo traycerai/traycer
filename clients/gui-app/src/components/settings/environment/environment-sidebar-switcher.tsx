@@ -221,9 +221,10 @@ export function EnvironmentSidebarGroupTop(
         >
           <ArrowLeft className="size-3 shrink-0" aria-hidden />
           <TruncatedTextWithTooltip
-            text={`${returnTarget.envLabel} · This Mac`}
+            text={returnTarget.envLabel}
             className="min-w-0 truncate"
           />
+          <span className="shrink-0">{` · ${returnTarget.localLabel}`}</span>
         </button>
       )}
       {status.moved === null ? null : (

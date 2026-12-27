@@ -1,3 +1,4 @@
+import { AskConnectorAgain } from "./ask-again";
 import { use, type ReactNode } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
@@ -37,12 +38,18 @@ export function TelegramProposal(props: TelegramProposalProps): ReactNode {
   const { place } = props;
   const proposals = use(TriggerProposalContext);
   const name = place?.name ?? NAME;
+  const canEdit = useCanEditProposals();
   if (props.dismissed)
     return (
       <DismissedConnectorProposal
         blockId={props.blockId}
         kind={place === undefined ? "Connector" : "Telegram"}
         name={name}
+        reopen={
+          canEdit && proposals !== null && place === undefined ? (
+            <AskConnectorAgain blockId={props.blockId} />
+          ) : null
+        }
         renderRequest={props.renderRequest}
       />
     );

@@ -1,10 +1,13 @@
+import { publishChatDeletion } from "@/lib/chats/deleted-chat-tabs";
 import { toast } from "sonner";
 import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
-import { refreshConnectorUsage } from "@/hooks/bot-connectors/bot-connector-settings-read";
+import {
+  followDiscordRename,
+  refreshConnectorUsage,
+} from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { sendWhenChatFileReady } from "@/lib/chats/held-file-create";
 import {
   QueryClient,
-  useMutation,
   useQueryClient,
   type UseMutationOptions,
   type UseMutationResult,
@@ -119,7 +122,13 @@ import { readCachedChatPublicationId } from "@/hooks/chats/use-chat-publication-
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { currentViewerGeneration } from "@/stores/auth/viewer-generation";
 import { sendsAsQueueOwner } from "@/lib/auth/queued-write-owner";
-import { blobClientOnPress, writePressEnded } from "@/hooks/use-write-press";
+import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import {
+  blobClientOnPress,
+  useWritePress,
+  writePressEnded,
+  type WritePress,
+} from "@/hooks/use-write-press";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { markSentToSandbox } from "@/stores/host/in-use-sandboxes";
 
@@ -1078,6 +1087,7 @@ export function useEpicRenameChat() {
         const { epicId, chatId, title } = variables;
         useBotRenameStore.getState().note(epicId, chatId, title);
         void refreshConnectorUsage(queryClient);
+        followDiscordRename(queryClient, epicId, chatId);
         // The visible session too: it may have been replaced while the
         // rename travelled, and its list fetched before it landed.
         for (const hostId of new Set([
@@ -1356,8 +1366,13 @@ const ARCHIVE_BATCH_COPY: OwnerHostBatchWriteCopy = {
     `Couldn't confirm all ${attempted} selected agents were archived. Check them and archive any that weren't.`,
 };
 
-export type ArchiveChatsMutationResult =
-  readonly PromiseSettledResult<SetChatArchivedResponse>[];
+const ARCHIVE_CONCURRENCY = 4;
+
+type ArchiveChatOutcome =
+  | PromiseSettledResult<SetChatArchivedResponse>
+  | { readonly status: "skipped" };
+
+export type ArchiveChatsMutationResult = readonly ArchiveChatOutcome[];
 
 /**
  * Query-owned lifecycle for a user-initiated archive batch.
@@ -1373,24 +1388,49 @@ export function useEpicArchiveChats(): UseMutationResult<
   ArchiveChatsMutationInput
 > {
   const archiveChat = useEpicArchiveChatMutation("aggregate");
-  return useMutation<
+  const press = useWritePress();
+  return usePressCapturedMutation<
     ArchiveChatsMutationResult,
     Error,
-    ArchiveChatsMutationInput
-  >({
+    ArchiveChatsMutationInput,
+    WritePress
+  >(press, {
     mutationKey: epicMutationKeys.archiveChats(),
-    mutationFn: (variables) =>
-      Promise.allSettled(
-        variables.chats.map((chat) =>
-          archiveChat.mutateAsync({
-            epicId: variables.epicId,
-            chatId: chat.chatId,
-            hostId: chat.hostId,
-            archived: true,
-            notices: variables.notices,
-          }),
-        ),
-      ),
+    retry: false,
+    mutationFn: async ({ chats, epicId, notices }, write) => {
+      // A stand-in host can turn every row into a separate cloud write.
+      // Drain each group before starting another. A pressure refusal can
+      // arrive as a generic RPC error, so stop on any rejected write.
+      const results: ArchiveChatOutcome[] = [];
+      while (results.length < chats.length) {
+        const group = chats.slice(
+          results.length,
+          results.length + ARCHIVE_CONCURRENCY,
+        );
+        const pending: Promise<SetChatArchivedResponse>[] = [];
+        for (const { chatId, hostId } of group) {
+          if (writePressEnded(write)) break;
+          pending.push(
+            archiveChat.mutateAsync({
+              epicId,
+              chatId,
+              hostId,
+              archived: true,
+              notices,
+            }),
+          );
+        }
+        const settled = await Promise.allSettled(pending);
+        results.push(...settled);
+        if (
+          pending.length < group.length ||
+          settled.some((entry) => entry.status === "rejected")
+        )
+          break;
+      }
+      while (results.length < chats.length) results.push({ status: "skipped" });
+      return results;
+    },
     onSuccess: (results, variables) => {
       // `updated: false` from the owner is an already-satisfied no-op, or a
       // chat deleted while its write waited its turn on the host: neither
@@ -1407,9 +1447,10 @@ export function useEpicArchiveChats(): UseMutationResult<
           const chat = variables.chats[index];
           const selectedRows = chat.selectedRows;
           if (
-            result.status === "fulfilled" &&
-            result.value.outcome !== "requested" &&
-            !result.value.updated
+            result.status === "skipped" ||
+            (result.status === "fulfilled" &&
+              result.value.outcome !== "requested" &&
+              !result.value.updated)
           ) {
             unconfirmedRows += selectedRows;
             return [];
@@ -1625,6 +1666,13 @@ function useEpicDeleteChatMutation(
         // owner the row names. `onMutate`'s provisional suppression is keyed
         // to the row (no answer exists yet); the confirm below re-keys it.
         const ownerHostId = enactedOwnerHostId(data, ctx);
+        if (
+          ctx.viewerUserId !== currentProfileUserId() ||
+          ctx.viewerGeneration !== currentViewerGeneration()
+        ) {
+          settleCloudChatDeletion(ctx.cloudDeletionToken, false);
+          return;
+        }
         if (!data.deleted) {
           settleCloudChatDeletion(ctx.cloudDeletionToken, false);
           useEpicCanvasStore
@@ -1655,13 +1703,38 @@ function useEpicDeleteChatMutation(
           // unmounting. Per-call callbacks owned by that row do not, which can
           // otherwise leave a deleted chat tile visible indefinitely while the
           // cloud record query is unresolved.
+          const identity = {
+            ownerUserId: ctx.ownerUserId,
+            // A 1.0 answer has no publication id. Only the enacted owner's
+            // redirect can identify the copy, never the viewer host's row.
+            publicationChatId:
+              data.publicationChatId ??
+              readCachedChatPublicationId(
+                queryClient,
+                ownerHostId,
+                variables.epicId,
+                {
+                  chatId: variables.chatId,
+                  viewerUserId: ctx.viewerUserId,
+                },
+              ),
+          };
           useEpicCanvasStore
             .getState()
             .closeConfirmedDeletedAgentTiles(
               variables.epicId,
               variables.chatId,
               ownerHostId,
+              identity,
             );
+          if (ctx.viewerUserId !== null)
+            publishChatDeletion({
+              ...identity,
+              viewerUserId: ctx.viewerUserId,
+              epicId: variables.epicId,
+              chatId: variables.chatId,
+              hostId: ownerHostId,
+            });
           notifyDraftTargetsGone({
             hostId: ownerHostId,
             includes: (target, computer) =>
@@ -1697,9 +1770,7 @@ function useEpicDeleteChatMutation(
         if (
           handle !== null &&
           ownerHostId !== null &&
-          ctx.ownerUserId !== null &&
-          ctx.viewerUserId === currentProfileUserId() &&
-          ctx.viewerGeneration === currentViewerGeneration()
+          ctx.ownerUserId !== null
         ) {
           handle.store.getState().applyConfirmedChatMutation({
             kind: "remove",

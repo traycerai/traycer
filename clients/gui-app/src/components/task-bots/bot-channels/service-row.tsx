@@ -1,7 +1,11 @@
+import { useChannelDestination } from "./channel-destination";
+import { servicePauseAction } from "./service-pause-action";
 import {
+  createContext,
   Fragment,
+  use,
   useId,
-  useMemo,
+  useCallback,
   useRef,
   useState,
   type ComponentProps,
@@ -21,7 +25,10 @@ import {
   ConnectorMarkBox,
   ConnectorMarkImage,
 } from "@/components/settings/environment/connector-mark";
-import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import {
+  AgentSpinningDots,
+  MutedAgentSpinner,
+} from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -31,9 +38,9 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import type { ServicePause } from "@/hooks/bot-connectors/use-bot-places";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import { useIsTextTruncated } from "@/hooks/ui/use-is-text-truncated";
-import { mergeRefs } from "@/lib/merge-refs";
 import { cn } from "@/lib/utils";
 import { BotEditorOverlay } from "../bot-editor-overlay";
 import type { ChannelRowMenu, ChannelService } from "./channel-row";
@@ -41,16 +48,22 @@ import { leaveFocusInPanel } from "./leave-focus-in-panel";
 
 /** The line under a service's name: the bot's name there, or how it stands. */
 export interface ServiceRowStatus {
+  /** A name save can run while the service is paused. */
+  readonly renaming?: boolean;
   readonly text: string;
+  /** A control beside the status, such as Telegram's copyable username. */
+  readonly suffix?: ReactNode;
   /** Said on the same line after the name in `text`, which is cut first. */
   readonly detail?: string;
   /**
+   * `notice` for a plain message that takes priority over Paused.
    * `waiting` for the service itself, `asked` where a person has to act next.
    * `attention`: the bot works there, but something about it needs a look.
    * `blocked`: it isn't there, and the service says why.
    */
   readonly tone:
     | "plain"
+    | "notice"
     | "waiting"
     | "asked"
     | "done"
@@ -65,6 +78,7 @@ const STATUS_ICONS: Readonly<
 
 const STATUS_COLORS: Readonly<Record<ServiceRowStatus["tone"], string>> = {
   plain: "text-muted-foreground",
+  notice: "text-muted-foreground",
   waiting: "text-muted-foreground",
   asked: "text-muted-foreground",
   done: "text-muted-foreground",
@@ -72,6 +86,71 @@ const STATUS_COLORS: Readonly<Record<ServiceRowStatus["tone"], string>> = {
   blocked: "text-muted-foreground",
   failed: "text-destructive",
 };
+
+interface ServiceWrites {
+  readonly action: ServiceRowAction | null;
+  readonly inlineResume: boolean;
+  readonly paused: boolean;
+  readonly busy: boolean;
+}
+
+const RowWrites = createContext<ServiceWrites | null>(null);
+
+function rowWrites(
+  name: string,
+  pause: ServicePause | null,
+  status: ServiceRowStatus,
+): ServiceWrites {
+  const renaming = status.renaming === true;
+  const busy = renaming || pause?.pending === true;
+  const resume =
+    pause?.paused === true &&
+    (renaming || status.tone === "plain" || status.tone === "done");
+  const action = resume ? null : servicePauseAction(name, pause, busy);
+  return { action, inlineResume: resume, paused: pause?.paused === true, busy };
+}
+
+function pausedStatus(connection: string | null | undefined): ServiceRowStatus {
+  return {
+    text: connection ? `Paused · ${connection}` : "Paused",
+    tone: "plain",
+  };
+}
+
+function PauseControls(props: {
+  readonly pause: ServicePause | null;
+  readonly writes: ServiceWrites;
+}): ReactNode {
+  const { pause, writes } = props;
+  if (!pause) return null;
+  if (!writes.inlineResume || !pause.toggle)
+    return pause.pending ? <MutedAgentSpinner /> : null;
+  return (
+    <ServiceRowButton
+      quiet={false}
+      disabled={writes.busy}
+      onClick={pause.toggle}
+    >
+      Resume
+      {pause.pending ? <MutedAgentSpinner /> : null}
+    </ServiceRowButton>
+  );
+}
+
+export function PauseFailure({
+  pause,
+}: {
+  readonly pause: ServicePause | null;
+}): ReactNode {
+  if (!pause?.failed) return null;
+  return (
+    <p role="alert" className="text-ui-xs text-destructive">
+      {pause.paused
+        ? "Couldn't resume it. Try again."
+        : "Couldn't pause it. Try again."}
+    </p>
+  );
+}
 
 /**
  * One service in a bot's Channels: its mark, its name over one status line,
@@ -84,13 +163,26 @@ export function ServiceRow(props: {
   readonly status: ServiceRowStatus;
   /** Null while there is nothing to open. */
   readonly menu: ChannelRowMenu | null;
+  /** Some rows show the status even when their settings cannot be opened. */
+  readonly pause?: ServicePause | null;
+  /** Identifies this row even when the service is paused. */
+  readonly connection?: string | null;
+  readonly installKey?: string | null;
   readonly children: ReactNode;
   /** Under the line: a form, or buttons that a phone has no room for beside it. */
   readonly below?: ReactNode;
 }): ReactNode {
-  const { menu, provider, status } = props;
-  const statusId = useId();
+  const { menu, provider } = props;
+  const row = useRef<HTMLDivElement>(null);
+  // Without a menu, focus the service itself.
+  useChannelDestination(provider, props.installKey ?? null, row, undefined);
+  const pause = props.pause ?? menu?.pause ?? null;
   const name = connectorProviderLabel(provider);
+  const writes = rowWrites(name, pause, props.status);
+  const status = writes.inlineResume
+    ? pausedStatus(props.connection)
+    : props.status;
+  const statusId = useId();
   const line = useStatusLine(status);
   const [said, setSaid] = useState(false);
   // A label asked for on a whole line, or one that fits again, would come up
@@ -98,6 +190,8 @@ export function ServiceRow(props: {
   if (said && !line.cut) setSaid(false);
   return (
     <div
+      ref={row}
+      tabIndex={-1}
       data-service={provider}
       className="relative grid min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-0.5 px-2 py-2.5 sm:gap-x-3.5 sm:px-3.5 sm:py-3"
     >
@@ -148,9 +242,11 @@ export function ServiceRow(props: {
       />
       {/* Only the controls are above the row's button, not the gaps between. */}
       <div className="col-start-3 row-span-2 row-start-1 flex items-center gap-2 empty:hidden sm:gap-3 [&_:is(a,button)]:relative">
-        {props.children}
+        <PauseControls pause={pause} writes={writes} />
+        <RowWrites value={writes}>{props.children}</RowWrites>
       </div>
       <div className="relative col-span-2 col-start-2 mt-1.5 min-w-0 empty:hidden">
+        <PauseFailure pause={pause} />
         {props.below}
       </div>
     </div>
@@ -219,7 +315,10 @@ function StatusLine(
         <StatusIcon aria-hidden className="size-3.5 shrink-0" />
       )}
       {status.detail === undefined ? (
-        <span className="min-w-0 wrap-anywhere">{status.text}</span>
+        <>
+          <span className="min-w-0 wrap-anywhere">{status.text}</span>
+          {status.suffix}
+        </>
       ) : (
         <TooltipWrapper
           label={cut ? whole : null}
@@ -272,6 +371,11 @@ export function ServiceRowButton({
 }
 
 export interface ServiceRowAction {
+  /** This action only asks a question. Never run a write on opening. */
+  readonly asksRemoval?: boolean;
+  /** This action changes a draft directly. Show it but wait for the person to press it. */
+  readonly offersRemoval?: boolean;
+  readonly changesName?: boolean;
   readonly icon: LucideIcon | null;
   readonly label: string;
   /** Opens another app or the browser. */
@@ -283,6 +387,9 @@ export interface ServiceRowAction {
 }
 
 interface ServiceRowActionsProps {
+  readonly installKey?: string | null;
+  /** In Settings the menu belongs to a named bot under a service. */
+  readonly botTitle?: string;
   readonly provider: ChannelService;
   /** The bot's name in the service, over the actions on a phone. */
   readonly handle: string;
@@ -315,30 +422,78 @@ function ServiceSheetTitle(props: {
   );
 }
 
+/** Keep Resume first on a problem row. Group Pause with Change name elsewhere. */
+function menuActions(
+  items: readonly ServiceRowAction[],
+  writes: ServiceWrites | null,
+): readonly ServiceRowAction[] {
+  if (!writes) return items;
+  const actions = items.map((item) =>
+    item.changesName && writes.busy ? { ...item, disabled: true } : item,
+  );
+  if (!writes.action) return actions;
+  const index = actions.findIndex((item) => item.changesName);
+  actions.splice(writes.paused ? 0 : index + 1, 0, writes.action);
+  return actions;
+}
+
 /** A row's "⋯": a menu in a window, a bottom sheet on a phone. */
 export function ServiceRowActions(props: ServiceRowActionsProps): ReactNode {
+  const actions = menuActions(props.actions, use(RowWrites));
   return useBotEditorSheet() ? (
-    <ActionsSheet {...props} />
+    <ActionsSheet {...props} actions={actions} />
   ) : (
-    <ActionsMenu {...props} />
+    <ActionsMenu {...props} actions={actions} />
   );
 }
 
-function ActionsMenu({
+function useActionButton<T extends HTMLElement>({
   setButton,
   ...props
-}: ServiceRowActionsProps): ReactNode {
+}: ServiceRowActionsProps) {
   const opener = useRef<HTMLButtonElement>(null);
-  const button = useMemo(() => mergeRefs(opener, setButton), [setButton]);
+  const button = useCallback(
+    (node: HTMLButtonElement | null) => {
+      opener.current = node;
+      setButton?.(node);
+    },
+    [setButton],
+  );
+  const [mode, setMode] = useState<"manual" | "remove" | null>(null);
+  const remove = useRef<T>(null);
+  const focusRemove = (event: Event) => {
+    if (mode !== "remove" || !remove.current) return;
+    event.preventDefault();
+    remove.current.focus();
+  };
+  const action = props.actions.find(
+    (item) => item.asksRemoval || item.offersRemoval,
+  );
+  const offer = action?.offersRemoval
+    ? () => setMode("remove")
+    : action?.onSelect;
+  useChannelDestination(
+    props.provider,
+    props.installKey ?? null,
+    opener,
+    action?.disabled ? undefined : offer,
+  );
+  const setOpen = (open: boolean) => setMode(open ? "manual" : null);
+  return { opener, button, open: mode !== null, setOpen, remove, focusRemove };
+}
+
+function ActionsMenu(props: ServiceRowActionsProps): ReactNode {
+  const { opener, button, open, setOpen, remove, focusRemove } =
+    useActionButton<HTMLDivElement>(props);
   return (
-    <DropdownMenu>
+    <DropdownMenu open={open} onOpenChange={setOpen}>
       <DropdownMenuTrigger asChild>
         <Button
           ref={button}
           type="button"
           variant="muted"
           size="icon"
-          aria-label={`More for ${connectorProviderLabel(props.provider)}`}
+          aria-label={`More for ${props.botTitle ?? connectorProviderLabel(props.provider)}`}
         >
           <MoreHorizontal aria-hidden />
         </Button>
@@ -346,12 +501,14 @@ function ActionsMenu({
       <DropdownMenuContent
         align="end"
         className="w-auto"
+        onOpenAutoFocus={focusRemove}
         onCloseAutoFocus={leaveFocusInPanel}
       >
         {props.actions.map(({ icon: Icon, ...action }, index) => (
           <Fragment key={action.label}>
             {action.destructive && index > 0 ? <DropdownMenuSeparator /> : null}
             <DropdownMenuItem
+              ref={action.offersRemoval ? remove : undefined}
               variant={action.destructive ? "destructive" : "default"}
               disabled={action.disabled}
               onSelect={() => action.onSelect(opener.current)}
@@ -367,13 +524,9 @@ function ActionsMenu({
   );
 }
 
-function ActionsSheet({
-  setButton,
-  ...props
-}: ServiceRowActionsProps): ReactNode {
-  const [open, setOpen] = useState(false);
-  const opener = useRef<HTMLButtonElement>(null);
-  const button = useMemo(() => mergeRefs(opener, setButton), [setButton]);
+function ActionsSheet(props: ServiceRowActionsProps): ReactNode {
+  const { opener, button, open, setOpen, remove, focusRemove } =
+    useActionButton<HTMLButtonElement>(props);
   const name = connectorProviderLabel(props.provider);
   return (
     <>
@@ -383,7 +536,7 @@ function ActionsSheet({
         variant="muted"
         size="icon-sm-touch"
         className="-mr-1"
-        aria-label={`More for ${name}`}
+        aria-label={`More for ${props.botTitle ?? name}`}
         aria-haspopup="dialog"
         aria-expanded={open}
         onClick={() => setOpen(true)}
@@ -398,12 +551,14 @@ function ActionsSheet({
               handle={props.handle}
             />
           }
+          onOpenAutoFocus={focusRemove}
           onClose={() => setOpen(false)}
         >
           <div className="-mx-4 flex flex-col">
             {props.actions.map(({ icon: Icon, ...action }) => (
               <Button
                 key={action.label}
+                ref={action.offersRemoval ? remove : undefined}
                 type="button"
                 variant={action.destructive ? "destructive-ghost" : "ghost"}
                 size="sheet-row"

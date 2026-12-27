@@ -23,10 +23,14 @@ import {
   json,
   listAnswer,
   listed,
+  mountGithubReturns,
   mountListOver,
+  newWorld,
   openLoaded,
   posts,
+  renderPage,
   requestsTo,
+  signedInAs,
   type World,
 } from "./environment-connectors-github-test-support";
 import {
@@ -42,11 +46,11 @@ import {
   type ConnectorReturnWireOptions,
   type ConnectorRuntimeFixture,
 } from "./connector-return-runtime-test-support";
+import { choose } from "./connector-list-test-support";
 import { settled } from "./environment-connectors-plain-row-support";
 import type { TeamPageHarness } from "./team-configuration-test-support";
 
 const LIST_TITLE = "Choose a GitHub account";
-const DIFFERENT = "Use a different account";
 /** The account GitHub connects on the trip. */
 const TRIP_ACCOUNT = githubAccount(1, {});
 const OTHER_ACCOUNT = githubAccount(2, {
@@ -65,7 +69,6 @@ interface ListMount {
   readonly harness: TeamPageHarness;
   readonly wire: ConnectorReturnWire;
   readonly runtime: ConnectorRuntimeFixture;
-  readonly world: World;
 }
 
 interface ListServer {
@@ -92,6 +95,7 @@ async function mountOpenList(): Promise<Page> {
 }
 
 interface Page extends ListMount {
+  readonly world: World;
   readonly server: ListServer;
 }
 
@@ -99,23 +103,25 @@ function press(scope: HTMLElement, name: string): void {
   fireEvent.click(within(scope).getByRole("button", { name }));
 }
 
-/** Presses `button` of the open list and waits for the browser to open. */
-async function leave(page: Page, button: string): Promise<void> {
+async function leave(page: Page): Promise<void> {
   const trips = page.runtime.opened.length + 1;
-  press(screen.getByRole("dialog", { name: LIST_TITLE }), button);
+  press(
+    screen.getByRole("dialog", { name: LIST_TITLE }),
+    "Install on another account",
+  );
   await waitFor(() => expect(page.runtime.opened).toHaveLength(trips));
   await settled(page.harness);
 }
 
 async function awayFromList(): Promise<Page> {
   const page = await mountOpenList();
-  await leave(page, DIFFERENT);
+  await leave(page);
   expect(queryList()).toBeNull();
   return page;
 }
 
 /** The person comes back to the app, and what that reads has answered. */
-async function returnToApp(page: Page): Promise<void> {
+async function returnToApp(page: ListMount): Promise<void> {
   fireEvent.focus(window);
   await settled(page.harness);
 }
@@ -131,7 +137,7 @@ function queryList(): HTMLElement | null {
   return screen.queryByRole("dialog", { name: LIST_TITLE, hidden: true });
 }
 
-function listReads(page: Page): number {
+function listReads(page: ListMount): number {
   return requestsTo(page.harness, "GET", GITHUB_ACCOUNT_PATHS.list).length;
 }
 
@@ -160,7 +166,7 @@ function connectInList(login: string): HTMLElement {
   );
 }
 
-describe("coming back from the account list's Use a different account", () => {
+describe("coming back from the account list's Install on another account", () => {
   it("opens the list again, read afresh, over the trip that goes on", async () => {
     const page = await awayFromList();
     const reads = listReads(page);
@@ -247,9 +253,23 @@ describe("coming back from the account list's Use a different account", () => {
     expect(within(github).getByRole("button", { name: "Cancel" })).toBeTruthy();
   });
 
-  it("opens nothing after a trip that Switch GitHub user began", async () => {
-    const page = await mountOpenList();
-    await leave(page, "Switch GitHub user");
+  it("opens nothing after a trip that Switch user began from the account chooser", async () => {
+    const world = newWorld([TRIP_ACCOUNT]);
+    world.signIn = signedInAs("linked", "octocat", false);
+    const page = await mountGithubReturns(world, "editor", {});
+    renderPage(page.harness);
+    const github = await githubItem();
+    await settled(page.harness);
+
+    page.harness.cloudResponses.set(`GET ${GITHUB_ACCOUNT_PATHS.list}`, () =>
+      listAnswer([]),
+    );
+    choose(github, "Use another account");
+    fireEvent.click(await screen.findByRole("button", { name: "Switch user" }));
+    await waitFor(() => expect(page.runtime.opened).toHaveLength(1));
+    expect(page.wire.prepares()[0].body.selection).toHaveProperty("github", {
+      trip: "switch",
+    });
     const reads = listReads(page);
 
     await returnToApp(page);
@@ -489,10 +509,10 @@ describe("coming back from the account list's Use a different account", () => {
     expect(connects(page)).toHaveLength(1);
   });
 
-  it("starts a new trip from Use a different account, which opens the list again", async () => {
+  it("starts a new trip from Install on another account, which opens the list again", async () => {
     const page = await backInList();
 
-    await leave(page, DIFFERENT);
+    await leave(page);
 
     expect(calls(page, "cancel")).toBe(1);
     expect(page.wire.prepares()).toHaveLength(2);

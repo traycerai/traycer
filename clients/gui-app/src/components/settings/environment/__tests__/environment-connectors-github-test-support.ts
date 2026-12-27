@@ -19,7 +19,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { afterEach, expect, vi } from "vitest";
+import { afterEach, expect, onTestFinished, vi } from "vitest";
 import type {
   EnvironmentTransportAnswer,
   EnvironmentTransportRequest,
@@ -114,10 +114,9 @@ export const DISCONNECTED_ACCOUNT = githubAccount(1, {
 
 export const MOVED_SELECTION_VERSION = "6".repeat(64);
 /** A connection that failed because something changed under it. */
-export const CHANGED_WHILE_CONNECTING_LINE =
-  "The connector changed while you were connecting";
+export const CHANGED_WHILE_CONNECTING_LINE = "Couldn't connect GitHub.";
 export const OTHER_USER_LINE = "Different GitHub user";
-export const WAITING_LINE = "Waiting for GitHub"; // S11
+export const WAITING_LINE = "Finish connecting in your browser"; // S11
 /** The line of a Connect view; the list's rows say more. */
 export const FAILED_LINE = "Couldn't connect";
 /** A list row's line for a refusal it has no words for. */
@@ -228,6 +227,16 @@ export function environmentARead(harness: TeamPageHarness) {
   return reads[0];
 }
 
+/** Sign-in changes and refusals can cancel or reject these reads. */
+export async function settleServicesReads(harness: TeamPageHarness) {
+  const reads = harness.queryClient.getQueryCache().findAll({
+    queryKey: ["environment", "connector-services"],
+    fetchStatus: "fetching",
+  });
+  const pending = reads.map((read) => read.promise);
+  await Promise.allSettled(pending.filter((promise) => promise !== undefined));
+}
+
 /** Waits until the unobserved env-a read ended as denied, the state a remount must not trust. */
 export async function deniedUnobservedRead(
   harness: TeamPageHarness,
@@ -248,7 +257,10 @@ export function githubHeld(github: HTMLElement): boolean {
 
 /** Starts another account beside the ones held, or the first from the tile. */
 export function pressConnect(github: HTMLElement): void {
-  choose(github, isTile(github) ? "Connect" : CONNECT_ANOTHER);
+  if (isTile(github)) choose(github, "Connect");
+  else if (within(github).queryByRole("button", { name: CONNECT_ANOTHER }))
+    choose(github, CONNECT_ANOTHER);
+  else choose(github, "Use another account");
 }
 
 /** The other ways on that "Having trouble?" offers a waiting attempt. */
@@ -496,8 +508,9 @@ export async function githubItem(): Promise<HTMLElement> {
 
 export function accountItem(github: HTMLElement, login: string): HTMLElement {
   const item = within(github)
-    .getAllByRole("listitem")
+    .queryAllByRole("listitem")
     .find((row) => row.textContent.includes(login));
+  if (item === undefined && github.textContent.includes(login)) return github;
   if (item === undefined) throw new Error(`No account row for ${login}.`);
   return item;
 }
@@ -617,13 +630,30 @@ export function listing(row: EnvironmentDescriptorV11) {
   return { state, read };
 }
 
+const listKey = hostQueryKeys.methodScope(
+  ENVIRONMENT_CLOUD_QUERY_SCOPE,
+  "environment.list",
+);
+
 export async function rereadList(harness: TeamPageHarness) {
-  await harness.queryClient.refetchQueries({
-    queryKey: hostQueryKeys.methodScope(
-      ENVIRONMENT_CLOUD_QUERY_SCOPE,
-      "environment.list",
-    ),
+  await harness.queryClient.refetchQueries({ queryKey: listKey });
+}
+
+/** Observe the next list result, even when the previous read already failed. */
+export function nextListResult(harness: TeamPageHarness) {
+  const cache = harness.queryClient.getQueryCache();
+  const lists = cache.findAll({ queryKey: listKey });
+  expect(lists).toHaveLength(1);
+  const result = Promise.withResolvers<"success" | "error">();
+  const stop = cache.subscribe((event) => {
+    if (event.type !== "updated" || event.query !== lists[0]) return;
+    if (event.action.type === "error" || event.action.type === "success") {
+      stop();
+      result.resolve(event.action.type);
+    }
   });
+  onTestFinished(stop);
+  return result.promise;
 }
 
 /** The page under the real boundary, on this window's own host. */

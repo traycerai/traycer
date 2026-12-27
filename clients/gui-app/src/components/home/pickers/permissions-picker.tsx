@@ -14,6 +14,8 @@ import { NarrowOnlyTooltip } from "@/components/home/toolbar/narrow-only-tooltip
 import { ToolbarPillButton } from "@/components/home/toolbar/toolbar-buttons";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { useIsTextTruncated } from "@/hooks/ui/use-is-text-truncated";
 import { useComposerFocusSurfaceId } from "@/components/home/composer/composer-focus-surface-context";
 import {
   focusRegisteredActiveComposer,
@@ -45,6 +47,8 @@ import {
 } from "@/components/home/pickers/use-removed-permission-modes-notice";
 
 interface PermissionsPickerProps {
+  /** A dialog fits its label to the space beside its own actions. */
+  readonly triggerLayout?: "toolbar" | "dialog";
   value: PermissionMode;
   disabled: boolean;
   onChange: (next: PermissionMode) => void;
@@ -188,19 +192,31 @@ export function PermissionsPicker(props: PermissionsPickerProps) {
     </DropdownMenuTrigger>
   );
 
+  const toolbarTrigger = compact ? (
+    <TooltipWrapper
+      label={accessibleLabel}
+      side="top"
+      sideOffset={undefined}
+      align={undefined}
+    >
+      {trigger}
+    </TooltipWrapper>
+  ) : (
+    <NarrowOnlyTooltip label={accessibleLabel}>{trigger}</NarrowOnlyTooltip>
+  );
+
   return (
     <DropdownMenu>
-      {compact ? (
-        <TooltipWrapper
-          label={accessibleLabel}
-          side="top"
-          sideOffset={undefined}
-          align={undefined}
-        >
-          {trigger}
-        </TooltipWrapper>
+      {props.triggerLayout === "dialog" ? (
+        <DialogPermissionTrigger
+          label={label}
+          accessibleLabel={accessibleLabel}
+          icon={<Icon className="size-4" />}
+          experimental={experimental}
+          disabled={disabled}
+        />
       ) : (
-        <NarrowOnlyTooltip label={accessibleLabel}>{trigger}</NarrowOnlyTooltip>
+        toolbarTrigger
       )}
       <DropdownMenuContent
         align="start"
@@ -369,6 +385,56 @@ function PermissionOptionBody(props: {
         </span>
       ) : null}
     </span>
+  );
+}
+
+function DialogPermissionTrigger(props: {
+  readonly label: string;
+  readonly accessibleLabel: string;
+  readonly icon: ReactNode;
+  readonly experimental: boolean;
+  readonly disabled: boolean;
+}) {
+  const { ref, isTruncated } = useIsTextTruncated<HTMLSpanElement>(props.label);
+  return (
+    <div className="@container/permission flex min-w-0 flex-1">
+      <TooltipWrapper
+        label={isTruncated ? props.accessibleLabel : null}
+        side="top"
+        sideOffset={undefined}
+        align={undefined}
+      >
+        <DropdownMenuTrigger asChild>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="min-w-0 shrink"
+            aria-label={props.accessibleLabel}
+            disabled={props.disabled}
+          >
+            {props.icon}
+            {/* Keep measuring the name even when only the shield fits. */}
+            <span
+              ref={ref}
+              className={cn("truncate", isTruncated && "invisible")}
+            >
+              {props.label}
+            </span>
+            {props.experimental ? (
+              <Badge
+                variant="muted"
+                size="xs"
+                className="@max-[12rem]/permission:hidden"
+              >
+                Experimental
+              </Badge>
+            ) : null}
+            <ChevronDown className="size-3.5 text-muted-foreground @max-[9rem]/permission:hidden" />
+          </Button>
+        </DropdownMenuTrigger>
+      </TooltipWrapper>
+    </div>
   );
 }
 

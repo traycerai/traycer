@@ -7,6 +7,9 @@ import {
   Pencil,
   Trash2,
 } from "lucide-react";
+import type { ConnectorWebhook } from "@traycer/protocol/environment/connector-webhooks";
+import type { WebhookActions } from "@/components/task-bots/bot-triggers/webhook/webhook-actions";
+import { WebhookCopyExampleItem } from "@/components/task-bots/bot-triggers/webhook/webhook-copy-example-item";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -17,15 +20,15 @@ import {
 
 /** The ⋯ of a webhook's card. */
 export function WebhookCardMenu(props: {
-  readonly name: string;
-  /** Null while it is paused: the card itself offers Resume. */
-  readonly onPause: (() => void) | null;
-  readonly onRequests: (opener: HTMLElement) => void;
+  readonly webhook: ConnectorWebhook;
+  readonly actions: WebhookActions;
+  /** Null, as `onEdit`, where the task can't open the bot's settings. */
+  readonly onRequests: ((opener: HTMLElement) => void) | null;
   readonly onKey: (opener: HTMLElement) => void;
-  readonly onEdit: (opener: HTMLElement) => void;
+  readonly onEdit: ((opener: HTMLElement) => void) | null;
   readonly onRemove: (opener: HTMLElement) => void;
 }): ReactNode {
-  const { onPause } = props;
+  const { webhook, actions, onRequests, onEdit } = props;
   const trigger = useRef<HTMLButtonElement | null>(null);
   // What a choice opens takes the focus itself, and gives it back.
   const opened = useRef(false);
@@ -34,6 +37,9 @@ export function WebhookCardMenu(props: {
     opened.current = true;
     show(trigger.current);
   };
+  // While it is paused the card itself offers Resume, and a press during
+  // another write would be held and do nothing.
+  const canPause = webhook.state !== "paused" && actions.writing === null;
   return (
     <DropdownMenu
       onOpenChange={(shown) => {
@@ -46,7 +52,7 @@ export function WebhookCardMenu(props: {
           type="button"
           size="icon"
           variant="muted"
-          aria-label={`More for ${props.name}`}
+          aria-label={`More for ${webhook.name}`}
           className="self-start pointer-coarse:size-11"
         >
           <MoreHorizontal aria-hidden />
@@ -59,24 +65,29 @@ export function WebhookCardMenu(props: {
           if (opened.current) event.preventDefault();
         }}
       >
-        <DropdownMenuItem onSelect={() => open(props.onRequests)}>
-          <List aria-hidden />
-          Recent requests
-        </DropdownMenuItem>
+        {onRequests === null ? null : (
+          <DropdownMenuItem onSelect={() => open(onRequests)}>
+            <List aria-hidden />
+            Recent requests
+          </DropdownMenuItem>
+        )}
         <DropdownMenuItem onSelect={() => open(props.onKey)}>
           <KeyRound aria-hidden />
           Key
         </DropdownMenuItem>
-        {onPause === null ? null : (
-          <DropdownMenuItem onSelect={onPause}>
+        <WebhookCopyExampleItem webhook={webhook} actions={actions} />
+        {canPause ? (
+          <DropdownMenuItem onSelect={() => actions.setReceiving(false)}>
             <Pause aria-hidden />
             Pause
           </DropdownMenuItem>
+        ) : null}
+        {onEdit === null ? null : (
+          <DropdownMenuItem onSelect={() => open(onEdit)}>
+            <Pencil aria-hidden />
+            Edit
+          </DropdownMenuItem>
         )}
-        <DropdownMenuItem onSelect={() => open(props.onEdit)}>
-          <Pencil aria-hidden />
-          Edit
-        </DropdownMenuItem>
         <DropdownMenuItem
           variant="destructive"
           onSelect={() => open(props.onRemove)}

@@ -15,6 +15,7 @@
  * events through these transitions.
  */
 import type {
+  EpicIndexArtifact,
   EpicIndexContent,
   EpicIndexDeletedArtifact,
   EpicIndexLevelKey,
@@ -45,6 +46,12 @@ export interface HeldIndexRange {
   readonly readWhole: boolean;
   /** When this range was last read, for evicting cached ranges. */
   readonly readAt: number;
+  /**
+   * The `indexConfirmations` the lane last answered these rows under, `null`
+   * when the index was not confirmed then. A hold and its return can leave the
+   * level's revision as it was, before the lane says what moved meanwhile.
+   */
+  readonly answeredUnder: number | null;
 }
 
 /**
@@ -78,8 +85,8 @@ export interface IndexLevel {
   readonly usedAt: number;
 }
 
-/** A pin's answer, as the lane gave it. */
-export type ArtifactPinAnswer =
+/** A received answer that can describe the artifact rather than say it is held. */
+export type DrawnPinAnswer =
   | {
       readonly state: "live";
       readonly row: EpicIndexPinnedRow;
@@ -88,6 +95,9 @@ export type ArtifactPinAnswer =
     }
   | { readonly state: "deleted"; readonly marker: EpicIndexDeletedArtifact }
   | { readonly state: "unknownId" };
+
+/** A pin's receipt, including one that gives no evidence about the artifact. */
+export type ArtifactPinAnswer = DrawnPinAnswer | { readonly state: "held" };
 
 /** Content that carries references: `confirmed` or `local`. */
 export type IndexPinContentWithRefs = Exclude<
@@ -107,8 +117,10 @@ export interface IndexPin {
   readonly answer: ArtifactPinAnswer | null;
   /** The grade `answer` was given at. */
   readonly answeredGrade: EpicIndexPinGrade | null;
-  /** The last answer this device heard for the id, for drawing while it waits. */
-  readonly previous: ArtifactPinAnswer | null;
+  /** The confirmation in which the lane gave `answer`, if it stood then. */
+  readonly answeredUnder: number | null;
+  /** The last drawable answer, kept while the pin waits or answers held. */
+  readonly previous: DrawnPinAnswer | null;
   /**
    * The latest content with references the pin was answered at the
    * `content` grade, kept across a later `unavailable` until an answer with
@@ -160,6 +172,11 @@ export const INITIAL_ARTIFACT_INDEX_STATE: ArtifactIndexState = {
   pins: {},
 };
 
+/** Whether this connection can take or answer a landing read. */
+export function indexCanAnswerLanding(state: ArtifactIndexState): boolean {
+  return state.connection === "open" || state.connection === "connecting";
+}
+
 /**
  * One spelling per level key: a level is its position and its sort. Each
  * identifier stays its own JSON value, so no two keys share a spelling
@@ -193,6 +210,16 @@ export function indexLevelOf(
 ): IndexLevel | null {
   return Object.hasOwn(state.levels, canonicalKey)
     ? state.levels[canonicalKey]
+    : null;
+}
+
+/** The receipt given under the index confirmation in force. */
+export function currentIndexPinAnswer(
+  state: ArtifactIndexState,
+  pin: IndexPin | null,
+): ArtifactPinAnswer | null {
+  return state.indexConfirmed && pin?.answeredUnder === state.indexConfirmations
+    ? pin.answer
     : null;
 }
 
@@ -290,6 +317,11 @@ export interface IndexRangeRead {
   readonly readAt: number;
 }
 
+/** The confirmation an answer arriving now belongs to. */
+function presentConfirmation(state: ArtifactIndexState): number | null {
+  return state.indexConfirmed ? state.indexConfirmations : null;
+}
+
 /** What of a held range lies outside `[start, end)`: none, one or two ranges at its revision. */
 function heldOutside(
   range: HeldIndexRange,
@@ -337,6 +369,7 @@ export function applyIndexRange(
       rows: read.rows,
       readAt: read.readAt,
       readWhole: true,
+      answeredUnder: presentConfirmation(state),
     },
   ].sort((a, b) => a.start - b.start);
   return withLevel(state, canonicalKey, {
@@ -376,7 +409,9 @@ export function applyIndexRangeUnchanged(
     total: range.total,
     folders: range.folders,
     ranges: level.ranges.map((held) =>
-      held === range ? { ...held, readAt } : held,
+      held === range
+        ? { ...held, readAt, answeredUnder: presentConfirmation(state) }
+        : held,
     ),
     usedAt: readAt,
   });
@@ -422,6 +457,37 @@ export function isHeldRangeCurrent(
   range: HeldIndexRange,
 ): boolean {
   return range.revision === level.revision;
+}
+
+/** Artifact rows answered at the latest revision in the present confirmation. */
+export function* confirmedLevelArtifacts(
+  state: ArtifactIndexState,
+): Generator<EpicIndexArtifact> {
+  const confirmation = presentConfirmation(state);
+  if (confirmation === null) return;
+  for (const level of Object.values(state.levels)) {
+    for (const range of level.ranges) {
+      if (
+        range.answeredUnder !== confirmation ||
+        !isHeldRangeCurrent(level, range)
+      )
+        continue;
+      for (const row of range.rows) {
+        if (row.row === "artifact") yield row.artifact;
+      }
+    }
+  }
+}
+
+/** The first level answer for an artifact in the present confirmation. */
+export function confirmedLevelArtifact(
+  state: ArtifactIndexState,
+  artifactId: string,
+): EpicIndexArtifact | null {
+  for (const artifact of confirmedLevelArtifacts(state)) {
+    if (artifact.id === artifactId) return artifact;
+  }
+  return null;
 }
 
 /** One row of a level by offset, from whichever held range has it. */
@@ -478,6 +544,7 @@ export function voidIndexForEpoch(
             grade: pin.grade,
             answer: null,
             answeredGrade: null,
+            answeredUnder: null,
             previous: null,
             retainedContent: null,
           },
@@ -515,7 +582,7 @@ export function unconfirmIndex(state: ArtifactIndexState): ArtifactIndexState {
                 ...pin,
                 answer: null,
                 answeredGrade: null,
-                previous: pin.answer,
+                answeredUnder: null,
               },
         ],
       ),
@@ -801,13 +868,13 @@ function answerOf(
       return { state: "deleted", marker: answer.marker };
     case "unknownId":
       return { state: "unknownId" };
+    case "held":
+      return answer;
   }
 }
 
 /** `answer` as a row-grade answer: its content, if any, dropped. */
-export function withoutAnswerContent(
-  answer: ArtifactPinAnswer,
-): ArtifactPinAnswer {
+export function withoutAnswerContent(answer: DrawnPinAnswer): DrawnPinAnswer {
   return answer.state === "live" && answer.content !== null
     ? { ...answer, content: null }
     : answer;
@@ -821,7 +888,10 @@ export function withoutAnswerContent(
 function withoutContent(pin: IndexPin): IndexPin {
   return {
     ...pin,
-    answer: pin.answer === null ? null : withoutAnswerContent(pin.answer),
+    answer:
+      pin.answer?.state === "live"
+        ? withoutAnswerContent(pin.answer)
+        : pin.answer,
     answeredGrade: pin.answeredGrade === null ? null : "row",
     previous: pin.previous === null ? null : withoutAnswerContent(pin.previous),
     retainedContent: null,
@@ -833,7 +903,7 @@ export function setIndexPinGrade(
   state: ArtifactIndexState,
   artifactId: string,
   grade: EpicIndexPinGrade | null,
-  previous: ArtifactPinAnswer | null,
+  previous: DrawnPinAnswer | null,
 ): ArtifactIndexState {
   const pin = indexPinOf(state, artifactId);
   if (pin !== null && pin.grade === grade && !pin.acquiring) return state;
@@ -843,6 +913,7 @@ export function setIndexPinGrade(
       grade,
       answer: null,
       answeredGrade: null,
+      answeredUnder: null,
       previous,
       retainedContent: null,
     };
@@ -859,7 +930,7 @@ export function setIndexPinGrade(
 export function beginIndexPin(
   state: ArtifactIndexState,
   artifactId: string,
-  previous: ArtifactPinAnswer | null,
+  previous: DrawnPinAnswer | null,
 ) {
   if (indexPinOf(state, artifactId) !== null) return state;
   const next = setIndexPinGrade(state, artifactId, null, previous);
@@ -889,6 +960,7 @@ function retainedContentAfter(
   answer: ArtifactPinAnswer,
   grade: EpicIndexPinGrade,
 ): IndexPinContentWithRefs | null {
+  if (answer.state === "held") return pin.retainedContent;
   // `deleted` and `unknownId` end what was shown.
   if (answer.state !== "live") return null;
   const { content } = answer;
@@ -925,7 +997,8 @@ export function applyIndexPinAnswer(
         grade: pin.grade,
         answer: mapped,
         answeredGrade: grade,
-        previous: mapped,
+        answeredUnder: presentConfirmation(state),
+        previous: mapped.state === "held" ? pin.previous : mapped,
         retainedContent: retainedContentAfter(pin, mapped, grade),
       },
     },
@@ -948,7 +1021,7 @@ export function clearIndexPinAnswer(
         grade: null,
         answer: null,
         answeredGrade: null,
-        previous: pin.answer ?? pin.previous,
+        answeredUnder: null,
       },
     },
   };

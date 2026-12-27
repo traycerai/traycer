@@ -1,8 +1,13 @@
+import type { ChatTriggerProposalRequest } from "@traycer/protocol/host/chat/trigger-proposal";
+import { coolAllEpics } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { withTriggerTask } from "./trigger-task-fixture";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { ReactNode } from "react";
 import {
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
 } from "@testing-library/react";
@@ -36,10 +41,12 @@ import type {
 import type { GithubConnectorAccount } from "@traycer/protocol/environment/connector-installs";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import type { TriggerProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
+import { TRAYCER_EVENTS } from "@/components/task-bots/bot-triggers/__tests__/traycer-trigger-test-support";
 import { ChatViewerContext } from "@/components/chat/chat-status-capabilities";
 import { mentionsAnswer } from "@/components/chat/segments/__tests__/connector-right-fixture";
 import { TriggerProposalLive } from "@/components/chat/segments/trigger-proposal-live";
 import { TriggerProposalProvider } from "@/components/chat/segments/trigger-proposal-provider";
+import { useProposalFindText } from "@/components/chat/segments/use-proposal-find-text";
 import { AssistantMessageBody } from "@/components/chat/chat-message-assistant-body";
 import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
 import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
@@ -78,7 +85,7 @@ const state = vi.hoisted(() => ({
   invalidationGate: null as Promise<void> | null,
   invalidationCalls: 0,
   invalidationSettled: 0,
-  descriptorProvider: "sentry" as "sentry" | "github" | "gitlab",
+  descriptorProvider: "sentry" as "sentry" | "github" | "gitlab" | "traycer",
   descriptorFailure: false,
   failNextGithub: false,
   failedServices: [] as ConnectorTriggerDescriptor["provider"][],
@@ -95,13 +102,17 @@ const state = vi.hoisted(() => ({
   mentionsHold: null as Promise<void> | null,
   standingWriteFailure: false,
   dismissed: false,
+  proposalVersion: { major: 1, minor: 2 } as {
+    major: number;
+    minor: number;
+  } | null,
   /** Set for a person without the connector right. */
   noConnectorRight: false,
   placementFailed: false,
   mentionsFailure: false,
   requests: [] as BotConnectorSettingsRequest[],
   allowWrites: [] as unknown[],
-  dismissRequests: [] as unknown[],
+  dismissRequests: [] as ChatTriggerProposalRequest[],
   viewer: null as {
     readonly client: BotConnectorSettingsClient;
     readonly userId: string;
@@ -144,6 +155,7 @@ vi.mock(
 );
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
   useHostSupportsMethod: () => true,
+  useHostMethodSchemaVersion: () => state.proposalVersion,
 }));
 vi.mock("@/hooks/host/use-host-query", () => ({
   useHostMutation: () => ({
@@ -152,12 +164,12 @@ vi.mock("@/hooks/host/use-host-query", () => ({
     data: state.dismissed
       ? { kind: "proposal", proposal: { dismissed: true } }
       : undefined,
-    mutateAsync: (request: unknown) => {
+    mutateAsync: (request: ChatTriggerProposalRequest) => {
       state.dismissRequests.push(request);
-      state.dismissed = true;
+      state.dismissed = request.action !== "reopen";
       return Promise.resolve({
         kind: "proposal",
-        proposal: { dismissed: true },
+        proposal: { dismissed: state.dismissed },
       });
     },
   }),
@@ -221,6 +233,8 @@ const BOT: ConnectorBotKey = {
   botOwnerKey: "owner-1",
   botChatId: "bot-chat-1",
 };
+const THREAD: ConnectorBotKey = { ...BOT, botChatId: "thread-chat" };
+const THREAD_BOT = { key: BOT, hostId: "bot-host" };
 const HOST_ID = "host-1";
 const BLOCK_ID = "proposal-block-1";
 const SIGN_IN: BotConnectorSignIn = {
@@ -238,6 +252,10 @@ const PROPOSAL: TriggerProposalStamp = {
   installSnapshot: { state: "disconnected" },
   dismissed: false,
 };
+
+const SENTRY_STANDING_LABEL =
+  "Allow this bot to set up alerts for this Sentry organization";
+const GITLAB_STANDING_LABEL = "Allow this bot to set up future GitLab alerts";
 const EVENT: ConnectorTriggerDescriptor["bindingSchema"]["triggers"][number] = {
   kind: "issue.created",
   label: "Issue created",
@@ -247,6 +265,12 @@ const EVENT: ConnectorTriggerDescriptor["bindingSchema"]["triggers"][number] = {
   parameters: [{ key: "levels", type: "string-list", required: false }],
 };
 
+const SENTRY_EDITED_EVENT: ConnectorTriggerDescriptor["bindingSchema"]["triggers"][number] =
+  {
+    ...EVENT,
+    kind: "issue.regressed",
+    label: "Issue regressed",
+  };
 const GITHUB_EVENT: ConnectorTriggerDescriptor["bindingSchema"]["triggers"][number] =
   {
     kind: "issue_opened",
@@ -276,15 +300,19 @@ const GITHUB_PROPOSAL: TriggerProposalStamp = {
 
 function descriptors(
   installKeys: readonly string[],
-  provider: "sentry" | "github" | "gitlab",
+  provider: "sentry" | "github" | "gitlab" | "traycer",
 ): ConnectorTriggerDescriptors {
   const entry: Pick<ConnectorTriggerDescriptor, "provider" | "bindingSchema"> =
     {
       provider,
       bindingSchema: {
-        sentry: { scopeKinds: ["project"], triggers: [EVENT] },
+        sentry: {
+          scopeKinds: ["project"],
+          triggers: [EVENT, SENTRY_EDITED_EVENT],
+        },
         github: { scopeKinds: ["repo"], triggers: [GITHUB_EVENT] },
         gitlab: { scopeKinds: ["project", "all"], triggers: [GITLAB_EVENT] },
+        traycer: TRAYCER_EVENTS,
       }[provider],
     };
   return {
@@ -455,28 +483,37 @@ function mountForBlock(
   blockId: string,
   bot: ConnectorBotKey | null,
 ) {
+  let shownProposal = proposal;
   const client = new QueryClient({
     defaultOptions: {
       queries: { retry: false, retryDelay: 0 },
       mutations: { retry: false },
     },
   });
-  const tree = (
+  const tree = () => (
     <QueryClientProvider client={client}>
       <ChatViewerContext value={options.viewer ?? false}>
         <TriggerProposalProvider
           bot={bot}
+          threadBot={bot === THREAD ? THREAD_BOT : null}
           hostId={HOST_ID}
           canEdit={options.canEdit}
           canWrite={options.canEdit}
           canDismissConnect={options.canEdit}
         >
-          <TriggerProposalLive blockId={blockId} proposal={proposal} />
+          <TriggerProposalLive blockId={blockId} proposal={shownProposal} />
         </TriggerProposalProvider>
       </ChatViewerContext>
     </QueryClientProvider>
   );
-  return Object.assign(render(tree), { queryClient: client });
+  const rendered = render(tree(), { wrapper: withTriggerTask(BOT) });
+  return Object.assign(rendered, {
+    queryClient: client,
+    updateProposal(next: TriggerProposalStamp): void {
+      shownProposal = next;
+      rendered.rerender(tree());
+    },
+  });
 }
 
 /** An answer once it can be pressed: until then it waits in its place. */
@@ -533,6 +570,7 @@ beforeEach(() => {
   state.mentionsHold = null;
   state.standingWriteFailure = false;
   state.dismissed = false;
+  state.proposalVersion = { major: 1, minor: 2 };
   state.noConnectorRight = false;
   state.placementFailed = false;
   state.mentionsFailure = false;
@@ -560,6 +598,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  coolAllEpics();
   closeBotSettings();
 });
 
@@ -697,6 +736,7 @@ describe("TriggerProposalLive", () => {
           </ChatViewerContext>
         </ChatExpansionTestProviders>
       </QueryClientProvider>,
+      { wrapper: withTriggerTask(BOT) },
     );
   }
 
@@ -751,6 +791,14 @@ describe("TriggerProposalLive", () => {
     expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
     expect(state.dismissRequests).toHaveLength(0);
     fireEvent.click(dismiss);
+    await waitFor(() => expect(state.dismissRequests).toHaveLength(1));
+    cleanup();
+    mountFocusedAssistant({
+      proposal: { ...PROPOSAL, dismissed: true },
+      canEdit: true,
+      viewer: false,
+      bot: BOT,
+    });
     await screen.findByText("Dismissed");
     expect(state.dismissRequests).toEqual([
       {
@@ -759,6 +807,56 @@ describe("TriggerProposalLive", () => {
         blockId: BLOCK_ID,
         action: "dismiss",
       },
+    ]);
+  });
+
+  it("reopens the same dismissed trigger on 1.2 and hides Ask again on 1.1", async () => {
+    const mounted = mount(PROPOSAL, { canEdit: true });
+    fireEvent.click(await screen.findByRole("button", { name: "Not now" }));
+    await waitFor(() => expect(state.dismissRequests).toHaveLength(1));
+    mounted.updateProposal({ ...PROPOSAL, dismissed: true });
+    await screen.findByText("Dismissed");
+
+    fireEvent.click(screen.getByRole("button", { name: "Ask again" }));
+    await waitFor(() => expect(state.dismissRequests).toHaveLength(2));
+    expect(screen.getByText("Dismissed")).toBeTruthy();
+    expect(state.dismissRequests).toEqual([
+      {
+        epicId: BOT.taskId,
+        chatId: BOT.botChatId,
+        blockId: BLOCK_ID,
+        action: "dismiss",
+      },
+      {
+        epicId: BOT.taskId,
+        chatId: BOT.botChatId,
+        blockId: BLOCK_ID,
+        action: "reopen",
+      },
+    ]);
+    mounted.updateProposal(PROPOSAL);
+    expect(await screen.findByRole("button", { name: "Not now" })).toBeTruthy();
+
+    cleanup();
+    state.proposalVersion = { major: 1, minor: 1 };
+    mount({ ...PROPOSAL, dismissed: true }, { canEdit: true });
+    expect(screen.getByText("Dismissed")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Ask again" })).toBeNull();
+  });
+
+  it("enables Not now again when a newer open snapshot follows a settled dismissal", async () => {
+    const mounted = mount(PROPOSAL, { canEdit: true });
+    fireEvent.click(await pressable("Not now"));
+    await waitFor(() => expect(state.dismissRequests).toHaveLength(1));
+    await waitFor(() => expect(mounted.queryClient.isMutating()).toBe(0));
+    mounted.updateProposal(PROPOSAL);
+
+    const dismiss = await pressable("Not now");
+    fireEvent.click(dismiss);
+    await waitFor(() => expect(state.dismissRequests).toHaveLength(2));
+    expect(state.dismissRequests.map(({ action }) => action)).toEqual([
+      "dismiss",
+      "dismiss",
     ]);
   });
 
@@ -846,6 +944,189 @@ describe("TriggerProposalLive", () => {
     expect(target?.initialTab).toBe("triggers");
     expect(target?.opener).toBe(manage);
     view.unmount();
+  });
+
+  it.each([
+    { place: "bot chat", chat: BOT },
+    { place: "thread", chat: THREAD },
+  ])(
+    "keeps an edited Sentry trigger in its $place with its saved rule, Manage and Find",
+    async ({ chat }) => {
+      state.installKeys = ["sentry-install-1"];
+      const edited = {
+        ...bindingFor("sentry-install-1", false, "chat", BLOCK_ID),
+        scopeKey: "project:456",
+        scopeName: "Billing",
+        triggers: [
+          { kind: "issue.regressed", parameters: { levels: ["error"] } },
+        ],
+      };
+      state.binding = edited;
+      state.decision = {
+        state: "removed",
+        edited: { bindingId: edited.id, createdAt: edited.createdAt },
+      };
+      const view = mountForBlock(PROPOSAL, { canEdit: true }, BLOCK_ID, chat);
+
+      const manage = await pressable("Manage");
+      expect(
+        state.requests.find((request) => request.op === "bindings.list"),
+      ).toMatchObject({
+        bot: { ...BOT, proposalRef: BLOCK_ID },
+      });
+      fireEvent.click(manage);
+      expect(useBotSettingsDialogStore.getState().target).toMatchObject({
+        taskId: BOT.taskId,
+        botChatId: BOT.botChatId,
+        botOwnerKey: BOT.botOwnerKey,
+        initialTab: "triggers",
+      });
+      const viewer = state.viewer;
+      if (viewer === null) throw new Error("Expected the connector viewer");
+      const changed = vi.fn();
+      const find = renderHook(() => useProposalFindText(changed), {
+        wrapper: ({ children }: { readonly children: ReactNode }) => (
+          <QueryClientProvider client={view.queryClient}>
+            <TriggerProposalProvider
+              bot={chat}
+              threadBot={chat === THREAD ? THREAD_BOT : null}
+              hostId={HOST_ID}
+              canEdit
+              canWrite
+              canDismissConnect
+            >
+              {children}
+            </TriggerProposalProvider>
+          </QueryClientProvider>
+        ),
+      });
+      const readFind = find.result.current;
+      const findSegment = { id: BLOCK_ID, triggerProposal: PROPOSAL };
+
+      screen.getByText("Trigger added");
+      expect(screen.getByText(/Billing/)).toBeTruthy();
+      expect(screen.getByText(/Issue regressed/)).toBeTruthy();
+      expect(screen.getByText(/Error/)).toBeTruthy();
+
+      expect(readFind(findSegment)).toBe(
+        "Sentry\nBilling\nIssue regressed\nError",
+      );
+
+      state.binding = {
+        ...edited,
+        scopeKey: "project:999",
+        scopeName: null,
+        triggers: [
+          { kind: "issue.created", parameters: { levels: ["fatal"] } },
+          { kind: "issue.regressed", parameters: { levels: ["error"] } },
+        ],
+        updatedAt: "2026-12-19T10:00:00.000Z",
+      };
+      await view.queryClient.invalidateQueries({
+        queryKey: botConnectorQueryKeys.bindings(viewer, BOT),
+      });
+
+      await screen.findByText("1 project");
+      expect(screen.queryByText(/Billing/)).toBeNull();
+      expect(changed).toHaveBeenCalled();
+      expect(screen.getByText(/Issue created/)).toBeTruthy();
+      expect(screen.getByText(/Issue regressed/)).toBeTruthy();
+      expect(screen.getByText(/Fatal/)).toBeTruthy();
+      expect(screen.getByText(/Error/)).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Manage" })).toBeTruthy();
+      expect(readFind(findSegment)).toBe(
+        "Sentry\n1 project\nIssue created\nFatal\nIssue regressed\nError",
+      );
+
+      state.decision = {
+        state: "bound",
+        bindingId: edited.id,
+        createdAt: edited.createdAt,
+      };
+      state.binding = {
+        ...state.binding,
+        scopeKey: PROPOSAL.scopeKey,
+        scopeName: null,
+        triggers: [{ kind: PROPOSAL.eventKind, parameters: PROPOSAL.filters }],
+        updatedAt: "2026-12-20T10:00:00.000Z",
+      };
+      await view.queryClient.invalidateQueries({
+        queryKey: botConnectorQueryKeys.bindings(viewer, BOT),
+      });
+      await screen.findByText("checkout-web");
+      expect(screen.queryByText("Error")).toBeNull();
+      expect(readFind(findSegment)).toBe("Sentry\ncheckout-web\nFatal");
+      view.unmount();
+      find.unmount();
+    },
+  );
+
+  it("shows a Sentry trigger paused after its edit with Manage", async () => {
+    state.installKeys = ["sentry-install-1"];
+    const edited = {
+      ...bindingFor("sentry-install-1", true, "chat", BLOCK_ID),
+      scopeName: "Billing",
+      triggers: [
+        { kind: "issue.regressed", parameters: { levels: ["error"] } },
+      ],
+    };
+    state.binding = edited;
+    state.decision = {
+      state: "removed",
+      edited: { bindingId: edited.id, createdAt: edited.createdAt },
+    };
+    mount(PROPOSAL, { canEdit: true });
+
+    await screen.findByRole("button", { name: "Manage" });
+
+    expect(screen.getByText("Paused")).toBeTruthy();
+    expect(screen.getByText(/Billing/)).toBeTruthy();
+    expect(screen.getByText(/Issue regressed/)).toBeTruthy();
+    expect(screen.getByText(/Error/)).toBeTruthy();
+  });
+
+  it("keeps a Sentry binding with its original event and an added event when the decision is bound", async () => {
+    state.installKeys = ["sentry-install-1"];
+    const binding = {
+      ...bindingFor("sentry-install-1", false, "chat", BLOCK_ID),
+      scopeName: "Billing",
+      triggers: [
+        { kind: PROPOSAL.eventKind, parameters: PROPOSAL.filters },
+        { kind: "issue.regressed", parameters: { levels: ["error"] } },
+      ],
+    };
+    state.binding = binding;
+    state.decision = {
+      state: "bound",
+      bindingId: binding.id,
+      createdAt: binding.createdAt,
+    };
+    mount(PROPOSAL, { canEdit: true });
+
+    await screen.findByRole("button", { name: "Manage" });
+
+    expect(screen.getByText(/Issue created/)).toBeTruthy();
+    expect(screen.getByText(/Issue regressed/)).toBeTruthy();
+    expect(screen.getByText(/Fatal/)).toBeTruthy();
+    expect(screen.getByText(/Error/)).toBeTruthy();
+  });
+
+  it("keeps a disconnected Sentry proposal informational when no install remains", async () => {
+    const binding = bindingFor("sentry-install-1", false, "chat", BLOCK_ID);
+    state.binding = { ...binding, scopeKey: "project:456" };
+    state.decision = {
+      state: "removed",
+      edited: { bindingId: binding.id, createdAt: binding.createdAt },
+    };
+    mount(PROPOSAL, { canEdit: true });
+
+    expect(
+      await screen.findByText(
+        "Sentry is disconnected. Reconnect it in Connectors.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Manage" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
   });
 
   it("leaves a failed Sentry verification unconfirmed even after Retry", async () => {
@@ -1319,13 +1600,13 @@ describe("TriggerProposalLive", () => {
         installKeys: ["sentry-install-1"],
       },
     };
-    mount(proposal, { canEdit: true });
+    const mounted = mount(proposal, { canEdit: true });
     const dismiss = await screen.findByRole("button", { name: "Not now" });
     expect(state.dismissRequests).toHaveLength(0);
     fireEvent.click(dismiss);
-    await waitFor(() =>
-      expect(screen.queryByTestId("trigger-proposal")).toBeNull(),
-    );
+    await waitFor(() => expect(state.dismissRequests).toHaveLength(1));
+    mounted.updateProposal({ ...proposal, dismissed: true });
+    expect(await screen.findByText("Dismissed")).toBeTruthy();
     expect(state.dismissRequests).toEqual([
       {
         epicId: BOT.taskId,
@@ -1449,6 +1730,11 @@ describe("TriggerProposalLive", () => {
       { decision: undefined, proposal: PROPOSAL, status: "Unavailable" },
       { decision: { state: "removed" }, proposal: PROPOSAL, status: "Removed" },
       {
+        decision: { state: "removed", replaced: true },
+        proposal: PROPOSAL,
+        status: "Replaced",
+      },
+      {
         decision: { state: "disconnected" },
         proposal: PROPOSAL,
         status: "Sentry is disconnected. Reconnect it in Connectors.",
@@ -1552,8 +1838,9 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
     });
     mount(HELD, { canEdit: true });
 
-    fireEvent.click(await pressable("Always allow"));
+    fireEvent.click(await pressable(SENTRY_STANDING_LABEL));
     await waitFor(() => expect(state.allowWrites).toHaveLength(1));
+    expect(screen.queryByText(/Allow also lets Tracy/)).toBeNull();
     expect(writes()).toEqual(["bindings.allow"]);
     release();
 
@@ -1564,6 +1851,80 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
     expect(state.requests).toContainEqual({
       op: "standing.allow",
       write: { ...BOT, provider: "sentry", action: CONNECTOR_SET_UP_ACTION },
+    });
+  });
+
+  describe("Traycer", () => {
+    const TRAYCER: TriggerProposalStamp = {
+      ...HELD,
+      catalogueId: "traycer",
+      scopeKey: "all",
+      scopeLabel: "all",
+      eventKind: "notification",
+      filters: { startedByMe: true },
+      installSnapshot: { state: "connected", installKeys: ["traycer"] },
+    };
+
+    beforeEach(() => {
+      state.descriptorProvider = "traycer";
+      state.installKeys = ["traycer"];
+    });
+
+    it.each(["allow", "turned_down"] as const)(
+      "takes one Allow for the trigger and the later ones, held for %s",
+      async (heldBecause) => {
+        mount({ ...TRAYCER, heldBecause }, { canEdit: true });
+        const allow = await pressable("Allow");
+        screen.getByText(
+          "Allow also lets Tracy add and change these triggers without asking again.",
+        );
+        expect(
+          screen.queryByRole("button", { name: /^Allow (this bot|Tracy)/ }),
+        ).toBeNull();
+
+        fireEvent.click(allow);
+
+        await waitFor(() =>
+          expect(writes()).toEqual(["bindings.allow", "standing.allow"]),
+        );
+        expect(state.requests).toContainEqual({
+          op: "standing.allow",
+          write: {
+            ...BOT,
+            provider: "traycer",
+            action: CONNECTOR_SET_UP_ACTION,
+          },
+        });
+      },
+    );
+
+    it("keeps the trigger where only the lasting yes fails", async () => {
+      const failed = vi.spyOn(toast, "error");
+      state.standingWriteFailure = true;
+      mount(TRAYCER, { canEdit: true });
+
+      fireEvent.click(await pressable("Allow"));
+
+      await waitFor(() =>
+        expect(failed).toHaveBeenCalledExactlyOnceWith(
+          "Couldn’t save “Allow Tracy to add and change these triggers without asking”",
+        ),
+      );
+      screen.getByText("Trigger added");
+      failed.mockRestore();
+    });
+
+    it("gives no lasting yes where the trigger is refused", async () => {
+      state.allowFailure = { kind: "not_found" };
+      mount(TRAYCER, { canEdit: true });
+
+      fireEvent.click(await pressable("Allow"));
+      await screen.findByText(
+        "No longer available. Ask the bot to propose this trigger again.",
+      );
+      await waitFor(() => expect(button("Not now").disabled).toBe(false));
+
+      expect(writes()).toEqual(["bindings.allow"]);
     });
   });
 
@@ -1585,7 +1946,7 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
 
     it("lets the bot set up GitLab's later triggers by itself", async () => {
       mount(GITLAB, { canEdit: true });
-      fireEvent.click(await pressable("Always allow"));
+      fireEvent.click(await pressable(GITLAB_STANDING_LABEL));
       await screen.findByText("Trigger added");
 
       await waitFor(() =>
@@ -1630,7 +1991,9 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
 
       await pressable("Allow");
 
-      expect(screen.queryByRole("button", { name: "Always allow" })).toBeNull();
+      expect(
+        screen.queryByRole("button", { name: SENTRY_STANDING_LABEL }),
+      ).toBeNull();
       expect(ops()).not.toContain("standing.list");
     },
   );
@@ -1655,7 +2018,9 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
       expect(standingQueryStatus(view.queryClient)).toBe(status),
     );
 
-    expect(screen.queryByRole("button", { name: "Always allow" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: SENTRY_STANDING_LABEL }),
+    ).toBeNull();
   });
 
   it("is drawn disabled, beside Not now, until the connector right is read", async () => {
@@ -1667,12 +2032,12 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
 
     await pressable("Not now");
     await waitFor(() => expect(ops()).toContain("mentions.list"));
-    expect(button("Always allow").disabled).toBe(true);
+    expect(button(SENTRY_STANDING_LABEL).disabled).toBe(true);
     expect(button("Allow").disabled).toBe(true);
 
     release();
     await pressable("Allow");
-    await pressable("Always allow");
+    await pressable(SENTRY_STANDING_LABEL);
   });
 
   it("waits in its place, disabled, while the list is still being read", async () => {
@@ -1683,10 +2048,10 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
     mount(HELD, { canEdit: true });
 
     await pressable("Allow");
-    expect(button("Always allow").disabled).toBe(true);
+    expect(button(SENTRY_STANDING_LABEL).disabled).toBe(true);
 
     release();
-    await pressable("Always allow");
+    await pressable(SENTRY_STANDING_LABEL);
   });
 
   it("is not offered where the bot already may in this service", async () => {
@@ -1698,21 +2063,23 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
       expect(standingQueryStatus(view.queryClient)).toBe("success"),
     );
 
-    expect(screen.queryByRole("button", { name: "Always allow" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: SENTRY_STANDING_LABEL }),
+    ).toBeNull();
   });
 
   it("is offered where the bot may only in another service", async () => {
     state.standing = [standingRow("github")];
     mount(HELD, { canEdit: true });
 
-    await pressable("Always allow");
+    await pressable(SENTRY_STANDING_LABEL);
   });
 
   it("allows nothing for good where the trigger can't be added", async () => {
     state.allowFailure = { kind: "not_found" };
     mount(HELD, { canEdit: true });
 
-    fireEvent.click(await pressable("Always allow"));
+    fireEvent.click(await pressable(SENTRY_STANDING_LABEL));
     await screen.findByText(
       "No longer available. Ask the bot to propose this trigger again.",
     );
@@ -1723,7 +2090,7 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
 
   it("allows nothing for good where the press added nothing", async () => {
     mount(HELD, { canEdit: true });
-    const always = await pressable("Always allow");
+    const always = await pressable(SENTRY_STANDING_LABEL);
     state.installKeys = [];
 
     fireEvent.click(always);
@@ -1738,11 +2105,11 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
     state.standingWriteFailure = true;
     mount(HELD, { canEdit: true });
 
-    fireEvent.click(await pressable("Always allow"));
+    fireEvent.click(await pressable(SENTRY_STANDING_LABEL));
 
     await waitFor(() =>
       expect(failed).toHaveBeenCalledExactlyOnceWith(
-        "Couldn’t save Always allow",
+        `Couldn’t save “${SENTRY_STANDING_LABEL}”`,
       ),
     );
     screen.getByText("Trigger added");
@@ -1751,7 +2118,7 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
 
   it("allows only this trigger from a plain Allow", async () => {
     mount(HELD, { canEdit: true });
-    await pressable("Always allow");
+    await pressable(SENTRY_STANDING_LABEL);
 
     fireEvent.click(button("Allow"));
     await screen.findByText("Trigger added");
@@ -1769,7 +2136,7 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
       toasted.mockRestore();
     });
 
-    const COULD_NOT_SAVE = ["Couldn’t save Always allow"];
+    const COULD_NOT_SAVE = [`Couldn’t save “${SENTRY_STANDING_LABEL}”`];
 
     /** Somebody else's Allow, landing after the card was drawn. */
     function addElsewhere(): void {
@@ -1824,7 +2191,7 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
       async ({ card, land, standingFails, sent, toasts }) => {
         state.standingWriteFailure = standingFails;
         mount(HELD, { canEdit: true });
-        const always = await pressable("Always allow");
+        const always = await pressable(SENTRY_STANDING_LABEL);
         land();
 
         fireEvent.click(always);
@@ -1844,7 +2211,7 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
       state.allowAnswerLost = true;
       mount(HELD, { canEdit: true });
 
-      fireEvent.click(await pressable("Always allow"));
+      fireEvent.click(await pressable(SENTRY_STANDING_LABEL));
       await waitFor(() => expect(state.allowWrites).toHaveLength(1));
       state.listFailure = true;
       release();
@@ -1856,7 +2223,7 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
     it("allows only this trigger from a plain Allow whose answer is lost", async () => {
       state.allowAnswerLost = true;
       mount(HELD, { canEdit: true });
-      await pressable("Always allow");
+      await pressable(SENTRY_STANDING_LABEL);
 
       fireEvent.click(button("Allow"));
       await screen.findByText("Trigger added");

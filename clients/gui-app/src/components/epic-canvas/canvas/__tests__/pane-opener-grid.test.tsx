@@ -92,8 +92,8 @@ describe("PaneOpener categorized root", () => {
   const ROOT_ORDER = [
     "Bots",
     "Threads",
-    "Bots in 3D",
-    "Worker office",
+    "Workers",
+    "Office",
     "Files",
     "Diff",
     "Artifacts",
@@ -204,12 +204,12 @@ describe("PaneOpener categorized root", () => {
     });
 
     await press("ArrowRight", "Threads");
-    await press("ArrowDown", "Worker office");
+    await press("ArrowDown", "Office");
     await press("ArrowDown", "Diff");
     await press("ArrowDown", "Deleted artifacts");
     await press("ArrowLeft", "Artifacts");
     await press("ArrowUp", "Files");
-    await press("ArrowUp", "Bots in 3D");
+    await press("ArrowUp", "Workers");
     await press("ArrowUp", "Bots");
     // Up from the first row of a column wraps to the last row of that column.
     await press("ArrowUp", "Text search");
@@ -228,7 +228,7 @@ describe("PaneOpener categorized root", () => {
     });
 
     await press("ArrowRight", "Threads");
-    await press("ArrowDown", "Worker office");
+    await press("ArrowDown", "Office");
     await press("ArrowDown", "Diff");
     await press("ArrowDown", "Browser");
     await press("ArrowDown", "Mobile simulators");
@@ -243,7 +243,7 @@ describe("PaneOpener categorized root", () => {
     });
 
     await press("ArrowDown", "Threads");
-    await press("ArrowDown", "Bots in 3D");
+    await press("ArrowDown", "Workers");
     await press("ArrowUp", "Threads");
     await press("ArrowUp", "Bots");
     await press("ArrowUp", "Mobile simulators");
@@ -256,7 +256,7 @@ describe("PaneOpener categorized root", () => {
       expect(selectedName()).toBe("Bots");
     });
     await press("ArrowRight", "Threads");
-    await press("ArrowDown", "Worker office");
+    await press("ArrowDown", "Office");
     await press("ArrowDown", "Diff");
     await press("ArrowDown", "Deleted artifacts");
 

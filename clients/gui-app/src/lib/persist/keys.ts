@@ -1,3 +1,4 @@
+import type { ChatDraftAddress } from "@traycer-clients/shared/chat-draft-address";
 import type { ChatDraftSendScope } from "@traycer-clients/shared/landing-send-operations";
 
 // Centralized localStorage key construction for the gui-app persisted stores.
@@ -256,6 +257,20 @@ export const deliveryRestoreAckKey = (scope: ChatDraftSendScope): string =>
 export const retiredDeliveryRestoreAckKeyPrefix = (): string =>
   `${persistKey("delivery-restore-ack")}:`;
 
+// What is written in a chat's box before its computer lets the person open the
+// chat: one key per window, which appends its own segment, so windows never
+// write over each other's text.
+export const heldComposerDraftKeyPrefix = (
+  accountId: string,
+  address: ChatDraftAddress,
+): string =>
+  `${scopedPersistKey(
+    "held-composer-drafts",
+    encodeURIComponent(accountId),
+    encodeURIComponent(address.epicId),
+    encodeURIComponent(address.chatId),
+  )}:`;
+
 export const readingPositionKeyPrefix = (accountId: string): string =>
   `${scopedPersistKey(
     "reading-position",
@@ -428,6 +443,14 @@ export const PERSIST_STORES = [
   {
     camelName: "retiredDeliveryRestoreAck",
     leaf: "delivery-restore-ack",
+    kind: "static",
+  },
+  // Enumerated under the `held-composer-drafts` leaf, but persisted as one key
+  // per account, task, chat and window (see `heldComposerDraftKeyPrefix`). The
+  // `traycer-gui-app:` prefix sweep in `wipe.ts` clears every one of them.
+  {
+    camelName: "heldComposerDraft",
+    leaf: "held-composer-drafts",
     kind: "static",
   },
   { camelName: "gitPanel", leaf: "git-panel", kind: "static" },
@@ -673,6 +696,13 @@ export const PERSIST_STORES = [
     leaf: "chat-greetings",
     kind: "static",
   },
+  // How far the person got in the What's new tour on this device, and the bot
+  // they made in it (`whats-new-progress-store.ts`).
+  {
+    camelName: "whatsNewProgress",
+    leaf: "whats-new-progress",
+    kind: "static",
+  },
   // The bot somebody is adding to Teams, by environment
   // (`teams-adding-store.ts`).
   {
@@ -685,6 +715,13 @@ export const PERSIST_STORES = [
   {
     camelName: "jiraRemovalsDismissed",
     leaf: "jira-removals-dismissed",
+    kind: "static",
+  },
+  // Per device, the Bots order each person was last served for a task
+  // (`bot-order-memory-store.ts`).
+  {
+    camelName: "botOrderMemory",
+    leaf: "bot-order-memory",
     kind: "static",
   },
 

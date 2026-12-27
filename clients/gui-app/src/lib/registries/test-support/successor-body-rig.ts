@@ -611,6 +611,8 @@ export interface ProofScenarioOptions {
   readonly seed: readonly string[];
   /** The position the first server states on its seed, or none. */
   readonly seedPosition: number | undefined;
+  /** Observe the mounted surface before the first task lane answers. */
+  readonly beforeFirstAnswer?: () => void;
 }
 
 export interface MoveOptions {
@@ -706,7 +708,10 @@ export async function openProofScenario(
 ): Promise<ProofScenario> {
   const { name, hosts } = options;
   const statusSnapshot = (epoch: string) => {
-    const frame = poolStatusLaneSnapshot(epoch);
+    const frame = {
+      ...poolStatusLaneSnapshot(epoch),
+      artifactPair: "state1" as const,
+    };
     return options.cloudDurability === true
       ? { ...frame, durability: "cloud" as const }
       : frame;
@@ -1088,6 +1093,7 @@ export async function openProofScenario(
     seedPosition: options.seedPosition,
     sameAs: undefined,
     receiptFrom: undefined,
+    beforeReady: options.beforeFirstAnswer,
   });
   await waitFor(() => expect(registry.peek(epicId)).not.toBeNull());
   followTile();

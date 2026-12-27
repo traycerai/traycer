@@ -633,7 +633,14 @@ class RecordingEvidence<
     this.indeterminates += 1;
   }
 
-  reportDialRefusal(): void {
+  beforeOpen = 0;
+  reportDialRefusal(
+    _hostId: string,
+    _attemptId: string,
+    _kind: Kind,
+    beforeRelayOpen: boolean,
+  ): void {
+    if (beforeRelayOpen) this.beforeOpen += 1;
     this.refusals.push(Date.now());
   }
 
@@ -1175,6 +1182,32 @@ describe("RemoteSession attach-ack budget and the dial gate", () => {
     );
   });
 
+  it("marks a relay constructor failure before open", async () => {
+    vi.stubGlobal(
+      "WebSocket",
+      class {
+        constructor() {
+          throw new DOMException("Offline", "NetworkError");
+        }
+      },
+    );
+    const { session, evidence } = buildRelayFixture("host-offline-client", 0);
+    session.start();
+    await advanceUntil(() => evidence.refusals.length > 0, 5000);
+    expect(evidence.beforeOpen).toBe(1);
+  });
+
+  it("keeps retrying after three failures before open and recovers without a press", async () => {
+    relay.autoOpen = "fail";
+    const { session, evidence } = buildRelayFixture("host-first-contact", 0);
+    session.start();
+    await advanceUntil(() => evidence.refusals.length >= 3, 30000);
+    expect(evidence.beforeOpen).toBe(3);
+    relay.autoOpen = "ack";
+    await advanceUntil(() => session.isReady(), 30000);
+    expect(session.isReady()).toBe(true);
+  });
+
   it("still reports a refusal when an admitted dial on a live grant fails before it opens", async () => {
     relay.autoOpen = "fail";
     const { session, evidence } = buildRelayFixture("host-failed-upgrade", 0);
@@ -1221,6 +1254,7 @@ describe("RemoteSession attach-ack budget and the dial gate", () => {
     await step(0);
 
     expect(grants.count).toBe(grantsBeforeDrop + 1);
+    expect(evidence.beforeOpen).toBe(1);
     expect(evidence.refusals.length).toBeGreaterThan(reportedAtDrop);
   });
   it("retires a dial the relay rejected for an expired grant as indeterminate when the grant took a while to arrive", async () => {

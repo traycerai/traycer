@@ -840,7 +840,6 @@ function courierRequestItem(
           catalogueId={connector.catalogueId}
           channel={connector.channel}
           dismissed={connector.dismissed}
-          keepsDismissed
           renderRequest={renderRequest}
         />
       );
@@ -950,7 +949,11 @@ function CourierRequestBubble(props: {
           blockId={props.blockId}
           className={cn(
             "w-full rounded-4xl",
-            pointerBubbles ? COURIER_BOT_BUBBLE_WIDTH : "max-w-full",
+            // Give up the pointer margin before squeezing a request below
+            // 16rem. The transcript still owns its gutters and minimap.
+            pointerBubbles
+              ? cn(COURIER_BOT_BUBBLE_WIDTH, "min-w-[min(100%,16rem)]")
+              : "max-w-full",
           )}
         >
           <div
@@ -1596,6 +1599,7 @@ function AssistantReplyCopyButton({ text }: { text: string }) {
       type="button"
       onClick={onClick}
       aria-label={copied ? "Copied" : "Copy reply"}
+      data-before-access=""
       data-testid="assistant-reply-copy"
       className={cn(
         "inline-flex size-6 shrink-0 items-center justify-center rounded-md",

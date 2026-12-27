@@ -20,9 +20,12 @@ import { hostMcpServer } from "./mcp-skills-test-support";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { configurationItem } from "./team-configuration-test-support";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
-import type { EnvironmentMcpServerDeclaration } from "@traycer/protocol/host/environment/configuration-contracts";
+import type {
+  EnvironmentConfigurationItemWriteResponse,
+  EnvironmentMcpServerDeclaration,
+} from "@traycer/protocol/host/environment/configuration-contracts";
 import { declaredServer, negotiateMethods } from "./mcp-skills-test-support";
-import { press } from "./environment-connectors-plain-row-support";
+import { press, settled } from "./environment-connectors-plain-row-support";
 import {
   connectorNamed,
   connectorsNamed,
@@ -37,6 +40,13 @@ import {
 
 async function expectStanding(name: string, line: string): Promise<void> {
   await waitFor(() => expect(standingOf(connectorNamed(name))).toBe(line));
+}
+
+function githubToolsHandlers(toolNames: readonly string[]) {
+  return handlers({
+    servers: () => [declaredServer({ serverId: "srv-1", name: "github" })],
+    hostServers: [hostMcpServer("github", toolNames)],
+  });
 }
 
 describe("MCP server and tool switches", () => {
@@ -464,26 +474,22 @@ describe("MCP server and tool switches", () => {
     await press("github", "Tools");
 
     const sharedSearch = await screen.findByRole("switch", {
-      name: "github search",
+      name: "github Search",
     });
     expect(sharedSearch.getAttribute("aria-checked")).toBe("false");
-    const searchName = screen.getByText("search");
+    const searchName = screen.getByText("Search");
     expect(searchName.tagName).toBe("SPAN");
     expect(searchName.className).toContain("truncate");
     expect(
-      screen.queryByRole("switch", { name: /github .+ search/ }),
+      screen.queryByRole("switch", { name: /github .+ Search/ }),
     ).toBeNull();
-    const ordinaryOpen = screen.getByRole("switch", { name: "github open" });
+    const ordinaryOpen = screen.getByRole("switch", { name: "github Open" });
     expect(ordinaryOpen.getAttribute("aria-checked")).toBe("true");
-    expect(screen.getAllByRole("switch", { name: "github open" })).toHaveLength(
+    expect(screen.getAllByRole("switch", { name: "github Open" })).toHaveLength(
       1,
     );
     expect(screen.getByRole("button", { name: "Enable all" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Disable all" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Save changes" })).toHaveProperty(
-      "disabled",
-      true,
-    );
     expect(
       harness.paramsOf("environment.configuration.mcpServers.setEnabled"),
     ).toEqual([]);
@@ -495,7 +501,7 @@ describe("MCP server and tool switches", () => {
     ).toHaveLength(1);
   });
 
-  it("shows one mixed shared tool switch and saves its state across providers once", async () => {
+  it("saves Enable all across providers in one item write", async () => {
     negotiateMethods(ALL_METHODS);
     const harness = mountSignedInTeamPage(
       poolSource("editor"),
@@ -519,33 +525,21 @@ describe("MCP server and tool switches", () => {
 
     await press("github", "Tools");
     const sharedSwitch = await screen.findByRole("switch", {
-      name: "github search",
+      name: "github Search",
     });
     expect(sharedSwitch.getAttribute("aria-checked")).toBe("false");
     expect(
-      screen.getAllByRole("switch", { name: "github search" }),
+      screen.getAllByRole("switch", { name: "github Search" }),
     ).toHaveLength(1);
     expect(
-      screen.queryByRole("switch", { name: /github .+ search/ }),
+      screen.queryByRole("switch", { name: /github .+ Search/ }),
     ).toBeNull();
-    expect(screen.getByRole("button", { name: "Save changes" })).toHaveProperty(
-      "disabled",
-      true,
-    );
     expect(
       harness.paramsOf("environment.configuration.items.put"),
     ).toHaveLength(0);
 
-    await setupConnectorUser().click(sharedSwitch);
-    expect(
-      harness.paramsOf("environment.configuration.items.put"),
-    ).toHaveLength(0);
-    expect(screen.getByRole("button", { name: "Save changes" })).toHaveProperty(
-      "disabled",
-      false,
-    );
     await setupConnectorUser().click(
-      screen.getByRole("button", { name: "Save changes" }),
+      screen.getByRole("button", { name: "Enable all" }),
     );
     await waitFor(() => {
       const writes = harness.paramsOf("environment.configuration.items.put");
@@ -569,6 +563,387 @@ describe("MCP server and tool switches", () => {
     expect(
       harness.paramsOf("environment.configuration.mcpServers.put"),
     ).toHaveLength(0);
+  });
+
+  it("renders sentence-case tool names and preserves raw keys for ambiguous labels", async () => {
+    negotiateMethods(ALL_METHODS);
+    const toolNames = [
+      "delete_monitor_environment",
+      "getURLInfo",
+      "getURLs",
+      "listAPIsByName",
+      "fetch-API-tokens",
+      "doThing",
+      "do-thing",
+      "---",
+    ];
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      githubToolsHandlers(toolNames),
+    );
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
+
+    await press("github", "Tools");
+    await screen.findAllByRole("switch");
+    expect(
+      screen
+        .getAllByRole("switch")
+        .map((toggle) => [
+          toggle.parentElement?.querySelector("span")?.textContent ?? null,
+          toggle.getAttribute("aria-label"),
+        ]),
+    ).toEqual([
+      ["Delete monitor environment", "github Delete monitor environment"],
+      ["Get URL info", "github Get URL info"],
+      ["Get URLs", "github Get URLs"],
+      ["List APIs by name", "github List APIs by name"],
+      ["Fetch API tokens", "github Fetch API tokens"],
+      ["doThing", "github doThing"],
+      ["do-thing", "github do-thing"],
+      ["---", "github ---"],
+    ]);
+
+    await setupConnectorUser().click(
+      screen.getByRole("switch", { name: "github Fetch API tokens" }),
+    );
+    await settled(harness);
+    expect(
+      harness.paramsOf("environment.configuration.items.put")[0],
+    ).toHaveProperty("value.toolToggles.codex.fetch-API-tokens", false);
+  });
+
+  it("saves an individual tool switch immediately and updates the count", async () => {
+    negotiateMethods(ALL_METHODS);
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      githubToolsHandlers(["search", "open"]),
+    );
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
+
+    await press("github", "Tools");
+    const search = await screen.findByRole("switch", { name: "github Search" });
+    expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
+    expect(screen.getByText("2 of 2")).toBeTruthy();
+    await setupConnectorUser().click(search);
+
+    await waitFor(() => {
+      expect(
+        harness.paramsOf("environment.configuration.items.put"),
+      ).toHaveLength(1);
+    });
+    expect(screen.getByText("1 of 2")).toBeTruthy();
+    expect(
+      harness.paramsOf("environment.configuration.items.put")[0],
+    ).toMatchObject({
+      environmentId: "env-a",
+      kind: "mcp_server",
+      key: "github",
+      revision: 4,
+      value: {
+        mcpServerId: "srv-1",
+        toolToggles: { codex: { search: false } },
+      },
+    });
+  });
+
+  it("coalesces tool presses behind a held item write at its returned revision", async () => {
+    negotiateMethods(ALL_METHODS);
+    const writes = [
+      Promise.withResolvers<{ outcome: "saved"; revision: number }>(),
+      Promise.withResolvers<{ outcome: "saved"; revision: number }>(),
+    ] as const;
+    let writeIndex = 0;
+    const harness = mountSignedInTeamPage(poolSource("editor"), {
+      ...githubToolsHandlers(["search", "open"]),
+      "environment.configuration.items.put": () => {
+        const write = writes.at(writeIndex);
+        if (write === undefined) throw new Error("Unexpected extra item PUT.");
+        writeIndex += 1;
+        return write.promise;
+      },
+    });
+    const page = render(<EnvironmentMcpServersPage />, {
+      wrapper: withRouter(harness),
+    });
+
+    await press("github", "Tools");
+    const search = await screen.findByRole("switch", { name: "github Search" });
+    await setupConnectorUser().click(search);
+    expect(document.activeElement).toBe(search);
+    await waitFor(() => {
+      expect(
+        harness.paramsOf("environment.configuration.items.put"),
+      ).toHaveLength(1);
+    });
+    await setupConnectorUser().click(
+      screen.getByRole("button", { name: "Close" }),
+    );
+    expect(screen.queryByRole("switch", { name: "github Search" })).toBeNull();
+    await press("github", "Tools");
+    const reopenedSearch = await screen.findByRole("switch", {
+      name: "github Search",
+    });
+    expect(reopenedSearch.getAttribute("aria-checked")).toBe("false");
+    await setupConnectorUser().click(
+      screen.getByRole("switch", { name: "github Open" }),
+    );
+    await setupConnectorUser().click(reopenedSearch);
+    expect(
+      harness.paramsOf("environment.configuration.items.put"),
+    ).toHaveLength(1);
+    page.unmount();
+
+    writes[0].resolve({ outcome: "saved", revision: 5 });
+    await waitFor(() => {
+      expect(
+        harness.paramsOf("environment.configuration.items.put"),
+      ).toHaveLength(2);
+    });
+    expect(
+      harness.paramsOf("environment.configuration.items.put")[1],
+    ).toMatchObject({
+      revision: 5,
+      value: {
+        toolToggles: { codex: { search: true, open: false } },
+      },
+    });
+    writes[1].resolve({ outcome: "saved", revision: 6 });
+    await settled(harness);
+    expect(
+      harness.paramsOf("environment.configuration.items.put"),
+    ).toHaveLength(2);
+  });
+
+  it("shows a queued conflict on the remounted page without a toast", async () => {
+    negotiateMethods(ALL_METHODS);
+    const writes = [
+      Promise.withResolvers<EnvironmentConfigurationItemWriteResponse>(),
+      Promise.withResolvers<EnvironmentConfigurationItemWriteResponse>(),
+    ] as const;
+    let writeIndex = 0;
+    const harness = mountSignedInTeamPage(poolSource("editor"), {
+      ...githubToolsHandlers(["search", "open"]),
+      "environment.configuration.items.put": () => {
+        const write = writes.at(writeIndex);
+        if (write === undefined) throw new Error("Unexpected extra item PUT.");
+        writeIndex += 1;
+        return write.promise;
+      },
+    });
+    const firstPage = render(<EnvironmentMcpServersPage />, {
+      wrapper: withRouter(harness),
+    });
+
+    await press("github", "Tools");
+    await setupConnectorUser().click(
+      await screen.findByRole("switch", { name: "github Search" }),
+    );
+    await waitFor(() => {
+      expect(
+        harness.paramsOf("environment.configuration.items.put"),
+      ).toHaveLength(1);
+    });
+    firstPage.unmount();
+
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
+    await press("github", "Tools");
+    await setupConnectorUser().click(
+      await screen.findByRole("switch", { name: "github Open" }),
+    );
+    expect(
+      harness.paramsOf("environment.configuration.items.put"),
+    ).toHaveLength(1);
+
+    writes[0].resolve({ outcome: "saved", revision: 5 });
+    await waitFor(() => {
+      expect(
+        harness.paramsOf("environment.configuration.items.put"),
+      ).toHaveLength(2);
+    });
+    writes[1].resolve({
+      outcome: "conflict",
+      current: { revision: 6, changedBy: "Teammate", changedAt: 2 },
+    });
+    await settled(harness);
+
+    expect(
+      await screen.findByText("Changed by Teammate a moment ago"),
+    ).toBeTruthy();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("keeps one connector's conflict visible after another connector saves", async () => {
+    negotiateMethods(ALL_METHODS);
+    const harness = mountSignedInTeamPage(poolSource("editor"), {
+      ...handlers({
+        servers: () => [
+          declaredServer({ serverId: "srv-1", name: "github" }),
+          declaredServer({ serverId: "srv-2", name: "linear" }),
+        ],
+        hostServers: [
+          hostMcpServer("github", ["search"]),
+          hostMcpServer("linear", ["search"]),
+        ],
+      }),
+      "environment.configuration.items.put": ({ key }) =>
+        key === "github"
+          ? {
+              outcome: "conflict" as const,
+              current: { revision: 5, changedBy: "Teammate", changedAt: 2 },
+            }
+          : { outcome: "saved" as const, revision: 5 },
+    });
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
+
+    await press("github", "Tools");
+    await press("linear", "Tools");
+    await setupConnectorUser().click(
+      await screen.findByRole("switch", { name: "github Search" }),
+    );
+    expect(
+      await screen.findByText("Changed by Teammate a moment ago"),
+    ).toBeTruthy();
+
+    await setupConnectorUser().click(
+      await screen.findByRole("switch", { name: "linear Search" }),
+    );
+    await settled(harness);
+
+    expect(screen.getByText("Changed by Teammate a moment ago")).toBeTruthy();
+    expect(
+      harness.paramsOf("environment.configuration.items.put"),
+    ).toMatchObject([{ key: "github" }, { key: "linear" }]);
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("rolls back a conflict without retrying and keeps the teammate's issue visible", async () => {
+    negotiateMethods(ALL_METHODS);
+    const harness = mountSignedInTeamPage(poolSource("editor"), {
+      ...githubToolsHandlers(["search"]),
+      "environment.configuration.items.put": () => ({
+        outcome: "conflict" as const,
+        current: { revision: 5, changedBy: "Teammate", changedAt: 2 },
+      }),
+    });
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
+
+    await press("github", "Tools");
+    const search = await screen.findByRole("switch", { name: "github Search" });
+    await setupConnectorUser().click(search);
+
+    expect(
+      await screen.findByText("Changed by Teammate a moment ago"),
+    ).toBeTruthy();
+    expect(search.getAttribute("aria-checked")).toBe("true");
+    expect(
+      harness.paramsOf("environment.configuration.items.put"),
+    ).toHaveLength(1);
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      outcome: "conflict" as const,
+      current: { revision: 5, changedBy: "Teammate", changedAt: 2 },
+    },
+    { outcome: "forbidden" as const },
+  ])(
+    "toasts once for a late $outcome after the page closes",
+    async (result) => {
+      negotiateMethods(ALL_METHODS);
+      const answer = Promise.withResolvers<typeof result>();
+      const harness = mountSignedInTeamPage(poolSource("editor"), {
+        ...githubToolsHandlers(["search"]),
+        "environment.configuration.items.put": () => answer.promise,
+      });
+      const page = render(<EnvironmentMcpServersPage />, {
+        wrapper: withRouter(harness),
+      });
+
+      await press("github", "Tools");
+      await setupConnectorUser().click(
+        await screen.findByRole("switch", { name: "github Search" }),
+      );
+      await waitFor(() => {
+        expect(
+          harness.paramsOf("environment.configuration.items.put"),
+        ).toHaveLength(1);
+      });
+      page.unmount();
+      answer.resolve(result);
+
+      await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1));
+      expect(vi.mocked(toast.error).mock.calls[0]?.[0]).toBe(
+        "Couldn't save these settings.",
+      );
+      expect(
+        harness.paramsOf("environment.configuration.items.put"),
+      ).toHaveLength(1);
+    },
+  );
+
+  it("drops queued tool edits on a lost answer, rereads storage, and never retries", async () => {
+    negotiateMethods(ALL_METHODS);
+    let stored = {
+      key: "github",
+      revision: 4,
+      toolToggles: {} as Record<string, Record<string, boolean>>,
+      offFor: [] as string[],
+    };
+    const lost = Promise.withResolvers<{
+      outcome: "saved";
+      revision: number;
+    }>();
+    const harness = mountSignedInTeamPage(poolSource("editor"), {
+      ...handlers({
+        servers: () => [
+          declaredServer({
+            serverId: "srv-1",
+            name: "github",
+            item: stored,
+          }),
+        ],
+        hostServers: [hostMcpServer("github", ["search", "open"])],
+      }),
+      "environment.configuration.items.put": () => lost.promise,
+    });
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
+
+    await press("github", "Tools");
+    const search = await screen.findByRole("switch", { name: "github Search" });
+    await setupConnectorUser().click(search);
+    await waitFor(() => {
+      expect(
+        harness.paramsOf("environment.configuration.items.put"),
+      ).toHaveLength(1);
+    });
+    await setupConnectorUser().click(
+      screen.getByRole("switch", { name: "github Open" }),
+    );
+    stored = {
+      ...stored,
+      revision: 5,
+      toolToggles: { codex: { open: false } },
+    };
+    lost.reject(new Error("The transport did not answer."));
+
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledTimes(1);
+      expect(
+        screen
+          .getByRole("switch", { name: "github Search" })
+          .getAttribute("aria-checked"),
+      ).toBe("true");
+      expect(
+        screen
+          .getByRole("switch", { name: "github Open" })
+          .getAttribute("aria-checked"),
+      ).toBe("false");
+    });
+    expect(
+      harness.paramsOf("environment.configuration.items.put"),
+    ).toHaveLength(1);
+    expect(toast.error).toHaveBeenCalledWith("Couldn't save these settings.");
   });
 
   it("turns a mixed tool off for the provider that had it on when Disable all saves", async () => {
@@ -601,29 +976,23 @@ describe("MCP server and tool switches", () => {
 
     await press("github", "Tools");
     const search = await screen.findByRole("switch", {
-      name: "github search",
+      name: "github Search",
     });
     expect(search.getAttribute("aria-checked")).toBe("false");
     expect(
       screen
-        .getByRole("switch", { name: "github open" })
+        .getByRole("switch", { name: "github Open" })
         .getAttribute("aria-checked"),
     ).toBe("true");
-    expect(screen.getByRole("button", { name: "Save changes" })).toHaveProperty(
-      "disabled",
-      true,
-    );
 
     await setupConnectorUser().click(
       screen.getByRole("button", { name: "Disable all" }),
     );
-    expect(
-      harness.paramsOf("environment.configuration.items.put"),
-    ).toHaveLength(0);
-    await setupConnectorUser().click(
-      screen.getByRole("button", { name: "Save changes" }),
-    );
 
+    expect(screen.getByText("0 of 2")).toBeTruthy();
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Enable all" }),
+    );
     await waitFor(() => {
       const writes = harness.paramsOf("environment.configuration.items.put");
       expect(writes).toHaveLength(1);
@@ -667,23 +1036,16 @@ describe("MCP server and tool switches", () => {
 
     await press("github", "Tools");
     const search = await screen.findByRole("switch", {
-      name: "github search",
+      name: "github Search",
     });
     expect(search.getAttribute("aria-checked")).toBe("false");
     expect(screen.getByRole("button", { name: "Disable all" })).toHaveProperty(
       "disabled",
       false,
     );
-    expect(screen.getByRole("button", { name: "Save changes" })).toHaveProperty(
-      "disabled",
-      true,
-    );
 
     await setupConnectorUser().click(
       screen.getByRole("button", { name: "Disable all" }),
-    );
-    await setupConnectorUser().click(
-      screen.getByRole("button", { name: "Save changes" }),
     );
 
     await waitFor(() => {
@@ -728,22 +1090,18 @@ describe("MCP server and tool switches", () => {
     await press("github", "Tools");
     expect(
       (
-        await screen.findByRole("switch", { name: "github search" })
+        await screen.findByRole("switch", { name: "github Search" })
       ).getAttribute("aria-checked"),
     ).toBe("false");
-    const open = screen.getByRole("switch", { name: "github open" });
+    const open = screen.getByRole("switch", { name: "github Open" });
     expect(open.getAttribute("aria-checked")).toBe("true");
 
     await setupConnectorUser().click(open);
     expect(
       screen
-        .getByRole("switch", { name: "github search" })
+        .getByRole("switch", { name: "github Search" })
         .getAttribute("aria-checked"),
     ).toBe("false");
-    await setupConnectorUser().click(
-      screen.getByRole("button", { name: "Save changes" }),
-    );
-
     await waitFor(() => {
       const writes = harness.paramsOf("environment.configuration.items.put");
       expect(writes).toHaveLength(1);
@@ -773,7 +1131,7 @@ describe("MCP server and tool switches", () => {
                 claude: { search: false },
                 opencode: { open: false },
               },
-              offFor: [],
+              offFor: ["claude"],
             },
           }),
         ],
@@ -786,10 +1144,10 @@ describe("MCP server and tool switches", () => {
     render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
 
     await press("github", "Tools");
-    const search = await screen.findByRole("switch", { name: "github search" });
+    const search = await screen.findByRole("switch", { name: "github Search" });
     expect(search.getAttribute("aria-checked")).toBe("true");
     expect(
-      screen.queryByRole("switch", { name: "github Codex search" }),
+      screen.queryByRole("switch", { name: "github Codex Search" }),
     ).toBeNull();
     expect(screen.queryByText("Claude Code · Not listed")).toBeNull();
     expect(
@@ -797,13 +1155,6 @@ describe("MCP server and tool switches", () => {
     ).toHaveLength(0);
 
     await setupConnectorUser().click(search);
-    expect(
-      harness.paramsOf("environment.configuration.items.put"),
-    ).toHaveLength(0);
-    await setupConnectorUser().click(
-      screen.getByRole("button", { name: "Save changes" }),
-    );
-
     await waitFor(() => {
       const writes = harness.paramsOf("environment.configuration.items.put");
       expect(writes).toHaveLength(1);
@@ -814,6 +1165,7 @@ describe("MCP server and tool switches", () => {
         revision: 4,
       });
       expect(writes[0]).toHaveProperty("value.mcpServerId", "srv-1");
+      expect(writes[0]).toHaveProperty("value.offFor", ["claude"]);
       expect(writes[0]).toHaveProperty("value.toolToggles", {
         codex: { search: false },
         claude: { search: false },
@@ -869,7 +1221,7 @@ describe("MCP server and tool switches", () => {
 
       expect(
         await screen.findByRole("switch", {
-          name: "github search",
+          name: "github Search",
         }),
       ).toBeTruthy();
     });

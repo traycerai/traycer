@@ -108,9 +108,17 @@ vi.mock("@/hooks/environment/use-configuration-host-list-query", async () => {
   };
 });
 
-vi.mock("@/lib/composer/composer-host-snapshot", () => ({
-  readComposerHostIdSnapshot: () => fakes.world.composerHostId,
-}));
+vi.mock("@/hooks/host/use-composer-surface-host-pin", async () => {
+  const { useSyncExternalStore } = await import("react");
+  return {
+    useLandingDraftHostPin: () => ({
+      resolvedHostId: useSyncExternalStore(
+        fakes.subscribe,
+        () => fakes.world.composerHostId,
+      ),
+    }),
+  };
+});
 
 vi.mock("@/components/task-bots/use-usage-bot-status", async () => {
   const { useSyncExternalStore } = await import("react");
@@ -308,6 +316,37 @@ afterEach(() => {
 });
 
 describe("NewBotWindow: choosing a task", () => {
+  it("shows compact activity for duplicate titles without changing their names or choice", async () => {
+    const now = Date.now();
+    const day = 24 * 60 * 60 * 1000;
+    givenComputers([{ hostId: "host-a", reachable: true }], "host-a", []);
+    givenTasks([
+      task("task-newer", "Repeated task", {
+        updatedAtMs: now - 4 * day,
+        recentAtMs: now - 2 * 60 * 60 * 1000,
+        permissionRole: "owner",
+      }),
+      task("task-older", "Repeated task", {
+        updatedAtMs: now - 3 * day,
+        recentAtMs: undefined,
+        permissionRole: "owner",
+      }),
+    ]);
+    mount("Look into it");
+
+    const duplicateButtons = screen.getAllByRole("button", {
+      name: "Repeated task",
+    });
+    expect(duplicateButtons).toHaveLength(2);
+    expect(within(duplicateButtons[0]).getByText("2h")).toBeTruthy();
+    expect(within(duplicateButtons[1]).getByText("3d")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "New task" })).toBeTruthy();
+
+    await userEvent.click(duplicateButtons[1]);
+
+    expect(fakes.world.heldTaskIds).toEqual(["task-older"]);
+  });
+
   it("lists only the editable tasks, and asks for this environment's", () => {
     givenTasks([
       ...EDITABLE,
@@ -463,7 +502,7 @@ describe("NewBotWindow: what the list says", () => {
 
     const rows = screen
       .getAllByRole("button")
-      .map((row) => row.textContent)
+      .map((row) => row.getAttribute("aria-label") ?? row.textContent)
       .filter((name) => name !== "Close");
     expect(rows).toEqual([
       "Ship the release",
@@ -543,6 +582,26 @@ describe("NewBotWindow: the computer New task uses", () => {
       uses: "host-a",
     },
   ];
+
+  it("starts a new task on the computer picked while the task list was open", async () => {
+    givenComputers(
+      [
+        { hostId: "host-a", reachable: true },
+        { hostId: "host-b", reachable: true },
+      ],
+      "host-a",
+      [],
+    );
+    mount("Look into it");
+    settle(() => {
+      fakes.world.composerHostId = "host-b";
+    });
+    await userEvent.click(screen.getByRole("button", { name: "New task" }));
+    await userEvent.click(sendButton());
+    expect(fakes.world.installHostLandingDraft.mock.calls[0][0]).toMatchObject({
+      hostId: "host-b",
+    });
+  });
 
   it.each(CASES)("uses $name", async (given) => {
     givenComputers(given.hosts, given.composerHostId, given.dead);

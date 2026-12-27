@@ -353,7 +353,9 @@ describe("host RPC routing table", () => {
       "drafts.saveForHost",
       "drafts.subscribeChanges",
       "environment.chats.subscribe",
+      "environment.communicationGraph.readDetails",
       "environment.communicationGraph.readPage",
+      "environment.communicationGraph.readPairPage",
       "environment.communicationGraph.subscribe",
       "environment.configuration.guide.get",
       "environment.configuration.guide.reset",
@@ -755,6 +757,7 @@ describe("decideHostRpcDispatch", () => {
       "epic.updateArtifactShare",
       "epic.updateArtifactStatus",
       "epic.updateTitle",
+      "host.communicationGraph.readDetails",
       "host.communicationGraph.readPage",
       "host.communicationGraph.readPairPage",
       "host.factory.dashboard.edit",
@@ -780,21 +783,26 @@ describe("decideHostRpcDispatch", () => {
     ]);
   });
 
-  it("requires a computer for chat migration retry even when the pool advertises it", () => {
-    const method = "epic.retryChatMigration";
-    expect(
-      decideHostRpcDispatch(
-        method,
-        HOST_UNARY_RPC_ROUTES[method],
-        poolEntry,
-        new Set([method]),
-        POOL_PLAN,
-        null,
-        NO_SERVING_PEER_DECISION,
-        null,
-      ),
-    ).toMatchObject({ kind: "refuse", code: "E_COMPUTER_NEEDED" });
-  });
+  it.each([
+    "epic.retryChatMigration",
+    "epic.listChatsDuringMigration",
+  ] as const)(
+    "requires a computer for %s even when the pool advertises it",
+    (method) => {
+      expect(
+        decideHostRpcDispatch(
+          method,
+          HOST_UNARY_RPC_ROUTES[method],
+          poolEntry,
+          new Set([method]),
+          POOL_PLAN,
+          null,
+          NO_SERVING_PEER_DECISION,
+          null,
+        ),
+      ).toMatchObject({ kind: "refuse", code: "E_COMPUTER_NEEDED" });
+    },
+  );
 
   it("routes every pool task reader by its addressed peer", () => {
     for (const method of POOL_TASK_READ_UNARY)

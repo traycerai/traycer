@@ -91,6 +91,16 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   }),
   useHostBinding: () => ({
     auth: {
+      currentAuthEra: () => ({
+        identity:
+          useAuthStore.getState().status === "signed-in" ? "test-user" : null,
+        credentialGeneration: 1,
+      }),
+      getRequestContextProvider: () => ({
+        onChange: () => () => undefined,
+        onBearerRotated: () => () => undefined,
+        onSessionVerified: () => () => undefined,
+      }),
       prepareSessionRevocation: (familyId: string | null) => ({
         isCurrent: () => true,
         confirmRevoked: () =>

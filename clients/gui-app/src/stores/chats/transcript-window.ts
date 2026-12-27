@@ -8213,6 +8213,12 @@ export interface RangeBodyAuthority extends InterviewSeatAuthority {
 
 type HeldBodyAuthority = string | null | RangeBodyAuthority;
 
+function heldActiveTurnId(authority: HeldBodyAuthority): string | null {
+  return authority === null || typeof authority === "string"
+    ? authority
+    : authority.activeTurnId;
+}
+
 function hasHeldTurnAuthority(
   authority: HeldBodyAuthority,
   turnId: string,
@@ -8291,6 +8297,8 @@ function preferFresherHeldMessages(
     (typeof heldAuthority === "string" ||
       heldAuthority.activeTurnId !== null ||
       heldAuthority.writtenTurns.size > 0);
+  const focusedActiveTurnId =
+    window.focused === null ? null : heldActiveTurnId(heldAuthority);
   const substitutions = new Map<number, OpenMessage>();
   messages.forEach((message, index) => {
     if (message.role !== "assistant") return;
@@ -8321,7 +8329,18 @@ function preferFresherHeldMessages(
       return;
     }
     if (holdsLaterPartOf(held, messages)) return;
-    substitutions.set(index, held);
+    // A provider may bind a launch turn to a new ID while the stream is
+    // away. Keep the newer blocks of this exact message under its current
+    // turn, even when a later index chunk republishes the window.
+    substitutions.set(
+      index,
+      held.role === "assistant" &&
+        focusedActiveTurnId !== null &&
+        message.turnId === focusedActiveTurnId &&
+        held.turnId !== focusedActiveTurnId
+        ? { ...held, turnId: focusedActiveTurnId }
+        : held,
+    );
   });
   if (substitutions.size === 0) return messages;
   return messages.map((message, index) => substitutions.get(index) ?? message);
@@ -10505,10 +10524,7 @@ function seatCompleteRangeResponse(
 ): TranscriptWindow {
   const { heldAuthority, witnesses } = input;
   const { servedOnly } = input;
-  const activeTurnId =
-    typeof heldAuthority === "object" && heldAuthority !== null
-      ? heldAuthority.activeTurnId
-      : heldAuthority;
+  const activeTurnId = heldActiveTurnId(heldAuthority);
   const servedWindow = noteRestreamBodyServe(
     withoutUnavailableRows(
       window,

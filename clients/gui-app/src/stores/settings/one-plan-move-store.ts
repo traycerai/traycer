@@ -22,6 +22,8 @@ export interface OpenMoveDialogArgs {
   readonly from: "local" | "personal" | "team";
   /** A fixed destination ("Move to Personal…"), or null to let the person choose ("Move to…"). */
   readonly to: MoveDestination | null;
+  /** What the person wanted to do on this computer after moving it. */
+  readonly purpose?: string;
 }
 
 /** An open move dialog: what it was opened for, and the destination picked in it. */
@@ -139,9 +141,7 @@ export const useOnePlanMoveStore = create<OnePlanMoveState>()(
       open: (args) =>
         set((state) => ({
           request: {
-            hostId: args.hostId,
-            from: args.from,
-            to: args.to,
+            ...args,
             opening: (state.request?.opening ?? 0) + 1,
             picked: null,
           },

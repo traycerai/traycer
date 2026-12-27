@@ -263,7 +263,7 @@ type SendFrame = Extract<ChatSubscribeClientFrame, { readonly kind: "send" }>;
 
 interface ChatStream {
   readonly callbacks: ChatStreamCallbacks;
-  readonly sent: ChatSubscribeClientFrame[];
+  readonly sent: readonly ChatSubscribeClientFrame[];
 }
 
 export const streams: ChatStream[] = [];
@@ -995,7 +995,11 @@ export function closeForGood(code: "CHAT_OPEN_FAILED" | "FORBIDDEN"): void {
 
 export function closeStreamForGood(
   stream: ChatStream,
-  code: "CHAT_OPEN_FAILED" | "FORBIDDEN",
+  code:
+    | "CHAT_OPEN_FAILED"
+    | "FORBIDDEN"
+    | "EPIC_ACCESS_DENIED"
+    | "TEAM_MEMBER_REMOVED",
 ): void {
   act(() => {
     stream.callbacks.onConnectionStatus(
@@ -1105,7 +1109,7 @@ export function resetEvictedSendFixture(): void {
   // `chat-tile-evicted-send-bubble.test.tsx`, and drawn in Chrome by
   // `browser-tests/chat-send-courier-pending.spec.ts`.
   setCourierDetailedView(CHAT_ARTIFACT.id, true);
-  publishEnvironmentArmScope(null, "ready");
+  publishEnvironmentArmScope(null, "ready", false);
   window.localStorage.clear();
   useAuthStore.setState({
     status: "signed-in",
@@ -1152,7 +1156,7 @@ export function resetEvictedSendFixture(): void {
 export function teardownEvictedSendFixture(): void {
   for (const unsubscribe of sentMessageUnsubscribers.splice(0)) unsubscribe();
   cleanup();
-  publishEnvironmentArmScope(null, "ready");
+  publishEnvironmentArmScope(null, "ready", false);
   toast.dismiss();
   __setChatStreamClientFactoryForTests(null);
   __getChatSessionRegistryForTests().disposeAll();

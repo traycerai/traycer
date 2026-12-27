@@ -220,12 +220,16 @@ vi.mock("@/hooks/host/use-host-query", async (importOriginal) => ({
     const { before } = args.params;
     const page =
       before === undefined ? historyMocks.page : historyMocks.olderPage;
-    if (page === null) throw new Error("This test fed no version history.");
+    if (page === null && args.options.enabled)
+      throw new Error("This test fed no version history.");
     return useQuery(
-      queryOptions({
+      queryOptions<EpicListHtmlArtifactVersionsResponse>({
         queryKey: ["artifact-row-test-history", before ?? null],
-        queryFn: () => Promise.resolve(page),
-        initialData: page,
+        queryFn: () =>
+          page === null
+            ? Promise.reject(new Error("This test fed no version history."))
+            : Promise.resolve(page),
+        initialData: page ?? undefined,
         staleTime: Infinity,
         enabled: args.options.enabled,
       }),
@@ -345,6 +349,7 @@ function renderRow(
   scope: ChatAttachmentScopeValue | null,
   stamp: ToolCallArtifactStamp,
 ) {
+  const queryClient = new QueryClient();
   return render(
     <ChatAttachmentScopeContext.Provider value={scope}>
       <ArtifactRow
@@ -355,9 +360,13 @@ function renderRow(
     </ChatAttachmentScopeContext.Provider>,
     {
       wrapper: ({ children }) => (
-        <ChatFindForceTileInstanceIdContext value="chat-tile">
-          {children}
-        </ChatFindForceTileInstanceIdContext>
+        <QueryClientProvider client={queryClient}>
+          <ChatFindForceTileInstanceIdContext value="chat-tile">
+            <TabHostContext.Provider value="host-1">
+              {children}
+            </TabHostContext.Provider>
+          </ChatFindForceTileInstanceIdContext>
+        </QueryClientProvider>
       ),
     },
   );

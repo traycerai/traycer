@@ -62,7 +62,6 @@ describe("useLoginImportRun setup completion", () => {
     useOnboardingStore.setState({
       setupProgress: { agents: -1, appearance: -1, cookies: -1 },
       completedAt: null,
-      step: 0,
     });
   });
 

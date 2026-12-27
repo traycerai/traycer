@@ -1,8 +1,5 @@
 import { useId, useState, type ReactNode } from "react";
-import {
-  GITHUB_ACCOUNT_COPY as COPY,
-  type GithubConnectorSummary,
-} from "@traycer/protocol/environment/connector-installs";
+import { GITHUB_ACCOUNT_COPY as COPY } from "@traycer/protocol/environment/connector-installs";
 import {
   CONNECTOR_LIST_COPY,
   githubConnectMessage,
@@ -45,11 +42,20 @@ import {
 const LISTED_NAMES = 10;
 
 /** The accounts the person's GitHub user can connect here. */
-export function GithubAccountListDialog(props: {
+interface GithubAccountListProps {
   readonly connection: GithubConnection;
-  readonly row: GithubConnectorSummary;
   readonly scope: GithubOperationScope;
-}): ReactNode {
+}
+
+export function GithubAccountListDialog(
+  props: GithubAccountListProps,
+): ReactNode {
+  if (props.connection.listNeedsSignIn && !props.connection.waiting)
+    return <SignInEnded connection={props.connection} />;
+  return <AccountList {...props} />;
+}
+
+function AccountList(props: GithubAccountListProps): ReactNode {
   const { connection, scope } = props;
   const { client, environmentId, viewerId } = scope;
   const list = useGithubAccountListQuery(environmentId);
@@ -61,15 +67,18 @@ export function GithubAccountListDialog(props: {
   // Over a trip, the person can go back to GitHub and finish there.
   useAppReturn(connection.waiting, reread);
   const { data } = list;
+  if (needsGithubSignIn(list.error))
+    return <SignInEnded connection={connection} />;
   if (data === undefined)
     return (
       <GithubListNotice
-        {...unreadList(list.isFetching, list.error, connection, () => {
+        {...unreadList(connection, list.isFetching, list.error, () => {
           void list.refetch();
         })}
         onClose={connection.closeList}
       />
     );
+  const connected = data.accounts.filter(({ state }) => state === "connected");
   return (
     <GithubDialog
       title={COPY.choose}
@@ -90,24 +99,24 @@ export function GithubAccountListDialog(props: {
             </Button>
           </GithubDialogAside>
           <CancelList onClose={connection.closeList} />
+          {connected.length > 0 ? (
+            <p className="w-full text-ui-xs wrap-anywhere text-muted-foreground">
+              {connected.length === 1
+                ? COPY.accountStaysConnected(
+                    githubAccountName(connected[0].accountLogin),
+                  )
+                : COPY.accountsStayConnected}
+            </p>
+          ) : null}
         </>
       }
     >
-      <div className="flex min-w-0 items-center gap-2">
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
         <GithubAvatar login={data.login} organization={false} />
         <span className="min-w-0 wrap-anywhere text-muted-foreground">
           {COPY.signedInAs(data.login)}
         </span>
-        <div className="ml-auto">
-          <Button
-            type="button"
-            variant="ghost"
-            size="default-touch"
-            onClick={() => connection.start({ trip: "switch" })}
-          >
-            {COPY.switchUser}
-          </Button>
-        </div>
+        <SwitchUser connection={connection} />
       </div>
       <ListedAccounts
         list={data}
@@ -116,6 +125,51 @@ export function GithubAccountListDialog(props: {
         onConnect={connection.connectAccount}
       />
     </GithubDialog>
+  );
+}
+
+function SignInEnded({
+  connection,
+}: {
+  readonly connection: GithubConnection;
+}): ReactNode {
+  return (
+    <GithubListNotice
+      tone="waiting"
+      line={COPY.signInEnded}
+      action={
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            size="default-touch"
+            onClick={() => connection.start({ trip: "connect" })}
+          >
+            {COPY.signIn}
+            <OnGithub />
+          </Button>
+          <SwitchUser connection={connection} />
+        </div>
+      }
+      onClose={connection.closeList}
+    />
+  );
+}
+
+function SwitchUser({
+  connection,
+}: {
+  readonly connection: GithubConnection;
+}): ReactNode {
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      size="default-touch"
+      onClick={() => connection.start({ trip: "switch" })}
+    >
+      {COPY.switchUser}
+      <OnGithub />
+    </Button>
   );
 }
 
@@ -140,32 +194,21 @@ interface ListNotice {
 
 /** Why the list has no accounts yet, and the way on. */
 function unreadList(
+  connection: GithubConnection,
   reading: boolean,
   error: Error | null,
-  connection: GithubConnection,
   retry: () => void,
 ): ListNotice {
-  if (reading || error === null)
-    return { tone: "busy", line: COPY.loadingAccounts, action: null };
-  if (needsGithubSignIn(error))
-    return {
-      tone: "waiting",
-      line: COPY.signInEnded,
-      action: (
-        <Button
-          type="button"
-          size="default-touch"
-          onClick={() => connection.start({ trip: "connect" })}
-        >
-          {COPY.signIn}
-          <OnGithub />
-        </Button>
-      ),
-    };
+  const loading = reading || error === null;
   return {
-    tone: "failed",
-    line: COPY.accountsFailed,
-    action: <TryAgain onPress={retry} />,
+    tone: loading ? "busy" : "failed",
+    line: loading ? COPY.loadingAccounts : COPY.accountsFailed,
+    action: (
+      <div className="flex flex-wrap items-center gap-2">
+        {loading ? null : <TryAgain onPress={retry} />}
+        <SwitchUser connection={connection} />
+      </div>
+    ),
   };
 }
 

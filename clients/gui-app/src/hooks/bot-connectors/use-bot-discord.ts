@@ -45,6 +45,25 @@ const ADMIN_POLL_MS = 15 * 60_000;
 /** Null: this server puts no bots into Discord servers. */
 export type DiscordRead = DiscordServersResponse | null;
 
+/** The bot's live servers in Discord's order, with their own names and channels. */
+export function discordMemberships(read: DiscordRead | undefined) {
+  return (read?.servers ?? []).flatMap(
+    ({ bots, openUrl, serverId, install }) => {
+      const live = bots.find(({ state }) => state === "live");
+      return live === undefined
+        ? []
+        : [
+            {
+              serverId,
+              name: live.name,
+              url: openUrl,
+              installKey: install.installKey,
+            },
+          ];
+    },
+  );
+}
+
 /** How soon Discord or somebody there can change what was read. */
 function pollMs(read: DiscordRead | undefined): number | null {
   if (!read) return null;
@@ -83,27 +102,63 @@ const FOLLOWS_DISCORD: Pick<
   refetchInterval: ({ state }) => pollMs(state.data) ?? false,
 };
 
+function botDiscordOptions(viewer: BotConnectorViewer, bot: ConnectorBotKey) {
+  return queryOptions<DiscordRead>({
+    queryKey: botConnectorQueryKeys.discord(viewer, bot),
+    meta: signInReadMeta(viewer.userId, null),
+    queryFn: () => readDiscord(viewer, bot),
+    enabled: viewer.ready,
+  });
+}
+
+/** A closed card shares the server list without polling or rereading on scroll. */
+export function useBotDiscordHistoryQuery(
+  bot: ConnectorBotKey,
+): UseQueryResult<DiscordRead> {
+  const viewer = useBotConnectorViewer();
+  return useQuery({
+    ...botDiscordOptions(viewer, bot),
+    retry: retryBotConnectorRead,
+    staleTime: Infinity,
+    retryOnMount: false,
+  });
+}
+
 /** The Discord servers of the bot's environment, with this bot only. */
 export function useBotDiscordQuery(
   bot: ConnectorBotKey,
 ): UseQueryResult<DiscordRead> {
   const viewer = useBotConnectorViewer();
-  const query = useQuery(
-    queryOptions<DiscordRead>({
-      queryKey: botConnectorQueryKeys.discord(viewer, bot),
-      meta: signInReadMeta(viewer.userId, null),
-      queryFn: () => readDiscord(viewer, bot),
-      enabled: viewer.ready,
-      ...FOLLOWS_DISCORD,
-    }),
-  );
+  const query = useQuery({
+    ...botDiscordOptions(viewer, bot),
+    ...FOLLOWS_DISCORD,
+  });
   useReadOnFocus(query, query.data !== null);
   return query;
+}
+
+/** Check the current membership even if the answer changed between render and Confirm. */
+export function useMayRemoveDiscordBot(
+  bot: ConnectorBotKey,
+): (id: string) => boolean {
+  const client = useQueryClient();
+  const key = botConnectorQueryKeys.discord(useBotConnectorViewer(), bot);
+  return (id) => {
+    const read = client.getQueryState<DiscordRead>(key);
+    return (
+      read?.status === "success" &&
+      read.fetchStatus === "idle" &&
+      read.data?.servers.some((server) =>
+        server.bots.some((member) => member.id === id && member.canEdit),
+      ) === true
+    );
+  };
 }
 
 /** An environment's Discord servers, with every bot the person may see. */
 export function useDiscordServersQuery(
   environmentId: string | null,
+  choosingServer: boolean,
 ): UseQueryResult<DiscordRead> {
   const viewer = useBotConnectorViewer();
   const query = useQuery(
@@ -114,6 +169,7 @@ export function useDiscordServersQuery(
         environmentId === null ? null : readDiscord(viewer, { environmentId }),
       enabled: viewer.ready && environmentId !== null,
       ...FOLLOWS_DISCORD,
+      ...(choosingServer && { refetchInterval: MOVING_POLL_MS }),
     }),
   );
   useReadOnFocus(query, query.data !== null);
