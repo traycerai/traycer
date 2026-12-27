@@ -41,6 +41,7 @@ function persistedCompletedAt(persistedState: unknown): number | null {
 /** Exactly what this store persists - see `partialize` below. */
 interface OnboardingPersistedState {
   readonly completedAt: number | null;
+  readonly completedInVersion2: boolean;
   readonly setupReminderDismissed: boolean;
   readonly moveInvitationAnswered: boolean;
   readonly setupProgress: Record<SetupGuideId, number>;
@@ -56,6 +57,11 @@ export function readOnboardingPersistedState(
 ): OnboardingPersistedState {
   return {
     completedAt: persistedCompletedAt(persistedState),
+    // Version 1 saves no such field.
+    completedInVersion2: z
+      .object({ completedInVersion2: z.boolean().catch(false) })
+      .catch({ completedInVersion2: false })
+      .parse(persistedState).completedInVersion2,
     setupReminderDismissed: z
       .object({ setupReminderDismissed: z.boolean().catch(false) })
       .catch({ setupReminderDismissed: false })
