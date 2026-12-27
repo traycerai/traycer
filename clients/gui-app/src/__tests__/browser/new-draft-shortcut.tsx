@@ -834,3 +834,27 @@ function buildRouter() {
 const root = document.querySelector("#root");
 if (root === null) throw new Error("new draft shortcut fixture root missing");
 createRoot(root).render(<RouterProvider router={buildRouter()} />);
+
+import {draftRuntimeRegistry as registry} from "@/stores/home/draft-runtime-registry";
+let savedRow;
+Object.assign(window,{
+  capture(id:string) {
+    savedRow=useLandingDraftStore.getState().drafts.find(d=>d.id===id);
+    if(!savedRow) throw Error("Missing earlier row");
+  },
+  rollBack(id:string) {
+    const source=useLandingDraftStore.getState();
+    const row=source.drafts.find(d=>d.id===id);
+    const rt=registry.getOrHydrate(id);
+    if(!row?.intro||!rt?.attached()||!rt.holdForMove()||!registry.transferSource(rt,rt.store.getState())) throw Error("Expected a mounted marked draft");
+    useLandingDraftStore.setState({drafts:source.drafts.filter(d=>d!==row),activeDraftId:null});
+    registry.finishTransfer(rt);
+    useLandingDraftStore.setState({drafts:[...useLandingDraftStore.getState().drafts,{...(savedRow??row),ownershipEpoch:"returned"}],activeDraftId:id});
+    rt.releaseMove();
+  },
+  stateAfter(id:string) {
+    const rt=registry.getOrHydrate(id);
+    return {attached:rt?.attached(),runtime:rt&&extractPlainTextFromComposerJSONContent(rt.store.getState().content),store:window.__newDraftShortcut?.storedText("draft:"+id),editor:window.__newDraftShortcut?.editorText("draft:"+id)};
+  },
+  remountTabs(){useRestore.setState({id:"test-remount"})}
+});

@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { mergeConfig, type Plugin } from "vite";
 
-import base from "./vitest.config.ts";
+import base, { APP_SOURCE, testPlugins } from "./vitest.config.ts";
 import { sandboxAssets } from "./vite/sandbox-assets.ts";
 
 /**
@@ -137,12 +137,18 @@ const fixturePages = readdirSync(path.join(GUI_APP_ROOT, FIXTURE_DIR))
   .filter((name) => name.endsWith(".html"))
   .map((name) => path.join(FIXTURE_DIR, name));
 
-export default mergeConfig(base, {
+// Replace Vitest's narrow regression list. Merging plugin arrays would compile
+// those files twice. Keep development React and compile the app as shipped.
+// The settlement probe matches the original source, before the JSX pass.
+const browserBase = {
+  ...base,
+  plugins: [chatJumpSettlementProbe(), ...testPlugins([APP_SOURCE])],
+};
+export default mergeConfig(browserBase, {
   plugins: [
     sandboxAssets(),
     typescriptEntriesAreJavascript(),
     legendListIntegrityProbe(),
-    chatJumpSettlementProbe(),
   ],
   cacheDir: `node_modules/.vite/browser-tests-${port}`,
   optimizeDeps: {
