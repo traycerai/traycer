@@ -133,7 +133,7 @@ export function sharedTeamsBots(usage: ConnectorUsageRead): TeamsBots | null {
   );
   if (shared === undefined) return null;
   return shared.complete
-    ? { bots: shared.bots, more: shared.more ?? null }
+    ? { bots: shared.bots, more: usage?.unnamedBots?.teams ?? null }
     : UNREAD;
 }
 

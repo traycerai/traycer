@@ -193,8 +193,8 @@ describe("Disconnect names the bots that stop", () => {
       installs: named.installs.map((install) => ({
         ...install,
         moreBots: true,
-        more: 3,
       })),
+      unnamedBots: { sentry: 3 },
     }));
 
     const row = connectorNamed("Sentry");

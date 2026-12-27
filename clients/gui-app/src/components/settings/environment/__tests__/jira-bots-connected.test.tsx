@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { JiraAppWorld } from "@/__tests__/browser/jira-app-world";
 import { useBotSettingsDialogStore } from "@/components/task-bots/bot-settings-dialog-store";
 import { botConnectorQueryKeys } from "@/lib/query-keys";
+import { withJiraBots } from "../connector-list-model";
 import {
   disconnectRoute,
   press,
@@ -78,6 +79,23 @@ describe("Atlassian with bots in Jira", () => {
     // Its app is set up on Channels, not on Triggers.
     expect(useBotSettingsDialogStore.getState().target).toMatchObject({
       initialTab: "channels",
+    });
+  });
+
+  it("takes a bot it names itself off those the shared read only counted", () => {
+    const [named, unnamed] = worldWithBots([SITE, SITE]).bots;
+    const shared = {
+      environmentId: "env-a",
+      installKey: null,
+      connectedBy: null,
+      connected: true,
+      bots: [named],
+      more: 5,
+    };
+
+    expect(withJiraBots(shared, "env-a", [named, unnamed])).toMatchObject({
+      bots: [{ title: named.title }, { title: unnamed.title }],
+      more: 4,
     });
   });
 

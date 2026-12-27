@@ -32,7 +32,7 @@ export interface TeamsUsage {
   readonly bots: readonly ConnectorUsageBot[];
   /** Bots that `bots` doesn't name. Null where the server doesn't count them. */
   readonly more: number | null;
-  /** Of `more`, those that were too many to name. */
+  /** Of `more`, those this person can see. They were too many to name. */
   readonly unnamed: number;
 }
 
@@ -43,7 +43,7 @@ export function teamsUsage(usage: ConnectorUsageResponse): TeamsUsage | null {
     ({ installKey }) => installKey === TEAMS_OWN_APPS_USAGE_KEY,
   );
   if (!own?.complete || rows.some(({ complete }) => !complete)) return null;
-  const unnamed = unnamedIn(rows.filter((row) => row !== own));
+  const unnamed = usage.unnamedBots?.teams ?? 0;
   return {
     bots: [
       ...new Map(
@@ -53,14 +53,6 @@ export function teamsUsage(usage: ConnectorUsageResponse): TeamsUsage | null {
     more: own.more === undefined ? null : own.more + unnamed,
     unnamed,
   };
-}
-
-/** How many bots these rows only count. */
-function unnamedIn(rows: ConnectorUsageResponse["installs"]): number {
-  return rows.reduce(
-    (count, row) => count + (row.complete ? (row.more ?? 0) : 0),
-    0,
-  );
 }
 
 /** Whether bots still hang on this service: connected, waiting or lost. */
@@ -169,14 +161,7 @@ export function connectorUnnamedBots(
   usage: ConnectorUsageResponse,
 ): number {
   const provider = connectorCatalogueProvider(service.catalogueId);
-  const current = service.events?.installs[0]?.id;
-  return unnamedIn(
-    usage.installs.filter(
-      (row) =>
-        row.provider === provider &&
-        (provider === "github" || row.installKey === current),
-    ),
-  );
+  return (provider && usage.unnamedBots?.[provider]) ?? 0;
 }
 
 /** The bots that have a webhook, or null where that couldn't be read. */

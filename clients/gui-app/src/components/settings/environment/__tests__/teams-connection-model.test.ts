@@ -480,7 +480,10 @@ describe("sharedTeamsBots", () => {
     ],
     [
       "how many it only counts",
-      usage([{ ...counted("shared", [bot("b")]), more: 3 }]),
+      {
+        ...usage([counted("shared", [bot("b")])]),
+        unnamedBots: { teams: 3 },
+      },
       read([bot("b")], 3),
     ],
     [

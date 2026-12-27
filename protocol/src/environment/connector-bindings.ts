@@ -184,6 +184,9 @@ export const CONNECTOR_USAGE_APPEARANCE_CAPABILITY =
 /** Sent on the usage read by a caller that reads `more`, for the same reason. */
 export const CONNECTOR_USAGE_MORE_CAPABILITY = "connector-usage-more";
 
+/** Sent on the usage read by a caller that reads `unnamedBots`, likewise. */
+export const CONNECTOR_USAGE_UNNAMED_CAPABILITY = "connector-usage-unnamed";
+
 /** Only callers that opt in can read the number of triggers Disconnect ends in Jira. */
 export const CONNECTOR_USAGE_JIRA_DISCONNECT_TRIGGERS_CAPABILITY =
   "connector-usage-jira-disconnect-triggers";
@@ -378,8 +381,7 @@ const usageInstall = lazySchema(() => {
         /** In addition to the configured bots. Null when the directory exceeded its budget. */
         githubNamedBots: z.array(usageBot).max(2000).nullable().optional(),
         /**
-         * How many bots there are beyond the 1,000 that a row names.
-         * On the row of bots' own Teams apps also how many more a Disconnect
+         * On the row of bots' own Teams apps: how many more bots a Disconnect
          * ends. This person can't see them, or their app isn't in Teams: it is
          * being made, waits for a Teams administrator, or was turned down.
          */
@@ -394,6 +396,14 @@ export const connectorUsageResponseSchema = lazySchema(() =>
   z.strictObject({
     environmentId: identifier,
     installs: z.array(usageInstall),
+    /**
+     * How many of a service's bots no row names, though this person can see
+     * them: a row names 1,000 at most. Each counts once, whatever the number of
+     * its rows. A service without such bots isn't here.
+     */
+    unnamedBots: z
+      .partialRecord(connectorProviderIdSchema, z.number().int().positive())
+      .optional(),
     /** Running triggers that Disconnect ends in Jira. Absent when unknown. */
     jiraDisconnectTriggers: z.number().int().nonnegative().optional(),
     /** The bots that have a webhook here. A webhook is a bot's, with no install. */
