@@ -13,8 +13,6 @@ import { describe, expect, it } from "vitest";
 import type { BotConnectorSettingsRequest } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import type { ConnectorBindingDetails } from "@traycer/protocol/environment/connector-bot-settings";
 import {
-  BOT_ID,
-  EPIC_ID,
   KEY,
   openWindowWith,
   OWNER_ID,
@@ -170,7 +168,7 @@ async function openProposed(opening: Opening) {
     });
   });
   openWindowWith({ ...server, client }, OWNER_ID, () =>
-    openBotTriggers(EPIC_ID, BOT_ID, document.body, {
+    openBotTriggers(KEY, document.body, {
       kind: "new",
       provider: "pagerduty",
       installKey: "PD1",

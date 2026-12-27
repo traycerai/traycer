@@ -25,6 +25,7 @@ import {
   openBotTriggers,
   type ProposedStart,
 } from "@/components/task-bots/bot-settings-dialog-store";
+import { useCanOpenBotSettings } from "@/components/task-bots/chat-rows";
 import { useBotConnectorRight } from "@/components/task-bots/bot-channels/use-bot-mentions";
 import { AskAdminLine } from "@/components/task-bots/bot-triggers/ask-admin-line";
 import { Button } from "@/components/ui/button";
@@ -679,7 +680,7 @@ function editsProposed(
     return null;
   const { installKey } = chosen;
   return (opener) =>
-    openBotTriggers(bot.taskId, bot.botChatId, opener, {
+    openBotTriggers(bot, opener, {
       kind: "new",
       provider,
       installKey,
@@ -758,6 +759,7 @@ function EditableCard(props: EditableProps) {
   } = useProposalRead(props, stillConfirmed(confirmed, allow.error), duplicate);
   const [selection, select] = useState("");
   const right = useBotConnectorRight(bot);
+  const canOpen = useCanOpenBotSettings(bot);
   const chosen = selectedAccount(view, selection);
   const allowLater = useAlwaysAllow(bot, proposal, chosen);
   const row = rowProvider(proposal.catalogueId);
@@ -871,8 +873,8 @@ function EditableCard(props: EditableProps) {
           chosen={chosen?.installKey}
           select={select}
           canPress={canPress}
-          manage={(opener) =>
-            openBotTriggers(bot.taskId, bot.botChatId, opener, null)
+          manage={
+            canOpen ? (opener) => openBotTriggers(bot, opener, null) : null
           }
           decline={canDismiss && dismissible(view) ? decline : null}
           connect={
@@ -884,7 +886,7 @@ function EditableCard(props: EditableProps) {
                   session.connect(connect);
                 }
           }
-          edit={editsProposed(props, chosen, replaces)}
+          edit={canOpen ? editsProposed(props, chosen, replaces) : null}
           allowLabel={allowLabel(proposal)}
           approve={scopeGone ? null : () => approve(null)}
           always={
@@ -982,7 +984,7 @@ function ProposalActions({
   readonly chosen: string | undefined;
   readonly select: (key: string) => void;
   readonly canPress: boolean;
-  readonly manage: (opener: HTMLElement) => void;
+  readonly manage: ((opener: HTMLElement) => void) | null;
   readonly decline: (() => void) | null;
   readonly connect: (() => void) | null;
   /** Opens the trigger's form on what the bot proposes. */
@@ -1003,7 +1005,7 @@ function ProposalActions({
         select={select}
         canPress={canPress}
       />
-      {view.action === "manage" ? (
+      {view.action === "manage" && manage !== null ? (
         <Button
           type="button"
           size="sm"
