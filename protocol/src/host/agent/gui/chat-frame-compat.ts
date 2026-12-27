@@ -2652,7 +2652,7 @@ function withoutOutside(value: unknown): unknown {
   return entry;
 }
 
-function supportsWorkerAnswer(version: SchemaVersion | null): boolean {
+export function supportsWorkerAnswer(version: SchemaVersion | null): boolean {
   return (
     version?.major === 1 && version.minor >= CHAT_SUBSCRIBE_WORKER_ANSWER_MINOR
   );
@@ -2717,8 +2717,11 @@ function projectOutsideIndex(
       ) {
         const original: unknown[] = compactIndexSuffix.rows;
         const rows = original.map(project);
-        if (rows.some((row, i) => row !== original[i]))
-          compact = { ...compactIndexSuffix, rows };
+        if (
+          "answers" in compactIndexSuffix ||
+          rows.some((row, i) => row !== original[i])
+        )
+          compact = { ...withoutKeys(compactIndexSuffix, ["answers"]), rows };
       }
       if (suffix === indexSuffix && compact === compactIndexSuffix)
         return frame;
@@ -2772,8 +2775,8 @@ function projectFocusedIndexFrame(
     frame = projectOutsideIndex(frame, withoutOutside);
   else if (!supportsWorkerAnswer(negotiated))
     frame = projectOutsideIndex(frame, withoutWorkerAnswer);
-  if (!supportsWorkerAnswer(negotiated))
-    frame = projectTranscriptRows(frame, (row) => {
+  if (!supportsWorkerAnswer(negotiated)) {
+    const project = (row: unknown) => {
       if (
         !isRecord(row) ||
         row.role !== "user" ||
@@ -2783,7 +2786,12 @@ function projectFocusedIndexFrame(
       )
         return row;
       return { ...row, message: withoutKeys(row.message, ["workerAnswer"]) };
-    });
+    };
+    if (frame.kind === "messageAccepted") {
+      const message = project(frame.message);
+      if (message !== frame.message) frame = { ...frame, message };
+    } else frame = projectTranscriptRows(frame, project);
+  }
   if (chatSubscribeSupportsFocusedIndex(negotiated)) return frame;
   if (
     frame.kind === "snapshot" &&

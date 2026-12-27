@@ -251,6 +251,7 @@ it("keeps a worker answer off older indexes, resume digests and message bodies",
       tail: typeof window | typeof projected,
       entry: RowSkeletonEntry,
     ): ProjectedChatSubscribeServerFrame[] => [
+      { ...ENVELOPE, kind: "messageAccepted", message: tail.messages[0] },
       { ...ENVELOPE, kind: "openingTranscript", tail },
       { ...ENVELOPE, kind: "range", range: tail },
       {

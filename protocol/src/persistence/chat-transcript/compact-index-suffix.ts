@@ -1,3 +1,4 @@
+import { outsideIdSchema } from "@traycer/protocol/persistence/epic/outside-conversation";
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { utf8ByteLength } from "@traycer/protocol/utils/text/utf8";
@@ -46,12 +47,45 @@ export const compactIndexSuffixSchema = lazySchema(() =>
       fromOrdinal: z.number().int().nonnegative(),
       indexRevision: z.number().int().nonnegative(),
       places: z.array(placeSchema).max(MAX_COMPACT_INDEX_ROWS),
+      // Sparse, newest-first offsets into rows. A credit never changes how
+      // its arrival is encoded, even when the row needs the full form.
+      answers: z
+        .object({
+          chats: z.array(outsideIdSchema).min(1).max(MAX_COMPACT_INDEX_ROWS),
+          rows: z
+            .array(
+              z.tuple([
+                z.number().int().nonnegative(),
+                z.number().int().nonnegative(),
+                outsideIdSchema,
+              ]),
+            )
+            .min(1)
+            .max(MAX_COMPACT_INDEX_ROWS),
+        })
+        .optional(),
       rows: z
         .array(z.union([arrivalSchema, rowSkeletonEntrySchemaV176]))
         .min(1)
         .max(MAX_COMPACT_INDEX_ROWS),
     })
-    .refine(({ places, rows }) => {
+    .refine(({ places, rows, answers }) => {
+      if (answers) {
+        if (answers.chats.length > answers.rows.length) return false;
+        let previous = -1;
+        for (const [offset, chat] of answers.rows) {
+          const row = rows[offset];
+          if (
+            offset <= previous ||
+            chat >= answers.chats.length ||
+            !row ||
+            (!Array.isArray(row) &&
+              (row.outside?.kind !== "arrival" || row.outside.workerAnswer))
+          )
+            return false;
+          previous = offset;
+        }
+      }
       if (places.length > rows.length) return false;
       let time = 0;
       for (const row of rows) {
@@ -121,6 +155,21 @@ export function expandCompactIndexSuffix(suffix: CompactIndexSuffix) {
       ...(focusedClass === null ? {} : { focusedClass }),
     };
   }
+  if (suffix.answers) {
+    for (const [offset, chat, sendId] of suffix.answers.rows) {
+      const index = rows.length - offset - 1;
+      const entry = entries[index];
+      if (entry.outside?.kind === "arrival") {
+        entries[index] = {
+          ...entry,
+          outside: {
+            ...entry.outside,
+            workerAnswer: { chatId: suffix.answers.chats[chat], sendId },
+          },
+        };
+      }
+    }
+  }
   return { base: null, indexRevision, fromOrdinal, entries };
 }
 
@@ -189,10 +238,14 @@ function compactRow(
   ];
 }
 
-export interface CompactIndexSuffixBuilder {
-  append(entry: RowSkeletonEntry): void;
+interface CompactPrefix {
   byteLength(count: number): number;
   result(count: number): CompactIndexSuffix;
+}
+
+export interface CompactIndexSuffixBuilder extends CompactPrefix {
+  append(entry: RowSkeletonEntry): void;
+  readonly withoutWorkerAnswers: CompactPrefix;
 }
 
 export function createCompactIndexSuffix(
@@ -202,7 +255,17 @@ export function createCompactIndexSuffix(
   const places: Place[] = [];
   const ids = new Map<string, number>();
   const rows: Row[] = [];
-  const prefixes: { bytes: number; places: number }[] = [];
+  const chats: string[] = [];
+  const chatIds = new Map<string, number>();
+  const answers: [number, number, string][] = [];
+  const prefixes: {
+    bytes: number;
+    places: number;
+    credits: number;
+    chats: number;
+    extra: number;
+  }[] = [];
+  let extra = 0;
   const overhead =
     utf8ByteLength(
       JSON.stringify({ fromOrdinal: 0, indexRevision, places: [], rows: [] }),
@@ -227,16 +290,7 @@ export function createCompactIndexSuffix(
     return size;
   }
 
-  return {
-    append(entry) {
-      if (rows.length >= MAX_COMPACT_INDEX_ROWS || rows.length >= rowCount)
-        throw new RangeError("Compact index is full");
-      const row = compactRow(entry, newer, intern);
-      newer = entry.createdAt;
-      bytes += utf8ByteLength(JSON.stringify(row)) + (rows.length ? 1 : 0);
-      rows.push(row);
-      prefixes.push({ bytes, places: places.length });
-    },
+  const withoutWorkerAnswers: CompactPrefix = {
     byteLength(count) {
       return prefix(count).bytes + String(rowCount - count).length;
     },
@@ -246,6 +300,56 @@ export function createCompactIndexSuffix(
         indexRevision,
         places: places.slice(0, prefix(count).places),
         rows: rows.slice(0, count),
+      };
+    },
+  };
+  return {
+    withoutWorkerAnswers,
+    append(entry) {
+      if (rows.length >= MAX_COMPACT_INDEX_ROWS || rows.length >= rowCount)
+        throw new RangeError("Compact index is full");
+      if (entry.outside?.kind === "arrival" && entry.outside.workerAnswer) {
+        const { workerAnswer, ...outside } = entry.outside;
+        entry = { ...entry, outside };
+        if (!answers.length) extra = ',"answers":{"chats":[],"rows":[]}'.length;
+        const { chatId, sendId } = workerAnswer;
+        let chat = chatIds.get(chatId);
+        if (chat === undefined) {
+          chat = chats.length;
+          chatIds.set(chatId, chat);
+          chats.push(chatId);
+          extra += utf8ByteLength(JSON.stringify(chatId)) + (chat ? 1 : 0);
+        }
+        const credit: [number, number, string] = [rows.length, chat, sendId];
+        extra +=
+          utf8ByteLength(JSON.stringify(credit)) + (answers.length ? 1 : 0);
+        answers.push(credit);
+      }
+      const row = compactRow(entry, newer, intern);
+      newer = entry.createdAt;
+      bytes += utf8ByteLength(JSON.stringify(row)) + (rows.length ? 1 : 0);
+      rows.push(row);
+      prefixes.push({
+        bytes,
+        places: places.length,
+        credits: answers.length,
+        chats: chats.length,
+        extra,
+      });
+    },
+    byteLength(count) {
+      return withoutWorkerAnswers.byteLength(count) + prefix(count).extra;
+    },
+    result(count) {
+      const base = withoutWorkerAnswers.result(count);
+      const size = prefix(count);
+      if (!size.credits) return base;
+      return {
+        ...base,
+        answers: {
+          chats: chats.slice(0, size.chats),
+          rows: answers.slice(0, size.credits),
+        },
       };
     },
   };
