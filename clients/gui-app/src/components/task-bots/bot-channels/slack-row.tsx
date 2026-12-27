@@ -1,5 +1,7 @@
 import { useRef, useState, type ReactNode } from "react";
 import { ArrowUpRight, Copy, Trash2, X } from "lucide-react";
+import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
+import type { SlackAppState } from "@traycer/protocol/environment/connector-slack-app";
 import {
   AttemptWaysOn,
   ReturnCodeEntry,
@@ -10,6 +12,7 @@ import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import type { ChannelRowMenu } from "./channel-row";
 import { CopyRequestButton } from "./copy-request-button";
+import { useServiceNameEditor } from "./service-name-dialog";
 import {
   ServiceRow,
   ServiceRowActions,
@@ -26,16 +29,39 @@ interface SlackRowProps {
   readonly locked: boolean;
 }
 
+interface ServiceProps extends SlackRowProps {
+  readonly bot: ConnectorBotKey;
+  readonly connected: Extract<SlackAppState, { state: "connected" }> | null;
+  /** Opens what the bot listens to there. */
+  readonly menu: ChannelRowMenu | null;
+  /** Holds "⋯" and ✕, which work on after the bot's sandbox is gone. */
+  readonly removeLocked: boolean;
+}
+
+function useSlackName(props: ServiceProps) {
+  const { state, slack, connected } = props;
+  const editor = useServiceNameEditor({
+    bot: props.bot,
+    provider: "slack",
+    installKey:
+      state.menu === "in_slack" ? (connected?.installKey ?? null) : null,
+    disabled: props.locked || slack.busy || slack.statusUnread,
+    onConnect: () => slack.press("connect_again"),
+  });
+  // Only older servers need the optimistic title while Slack catches up.
+  const handle =
+    connected && !editor.unsupported ? `@${connected.name}` : slack.handle;
+  const status =
+    state.status.text === slack.handle
+      ? { ...state.status, text: handle }
+      : state.status;
+  return { editor, handle, status: editor.pending ?? status };
+}
+
 /** Slack among a bot's channels. */
-export function SlackServiceRow(
-  props: SlackRowProps & {
-    /** Opens what the bot listens to there. */
-    readonly menu: ChannelRowMenu | null;
-    /** Holds "⋯" and ✕, which work on after the bot's sandbox is gone. */
-    readonly removeLocked: boolean;
-  },
-): ReactNode {
+export function SlackServiceRow(props: ServiceProps): ReactNode {
   const { state } = props;
+  const { editor, handle, status } = useSlackName(props);
   const phone = useBotEditorSheet();
   // An open trip's "Having trouble?" leaves the line no room beside them all.
   // It stays beside ✕ itself, since moving it would close its open menu.
@@ -75,22 +101,31 @@ export function SlackServiceRow(
   return (
     <ServiceRow
       provider="slack"
-      status={state.status}
+      status={status}
       menu={props.menu}
       below={
-        entry ??
-        (under ? (
-          <div className="flex flex-wrap items-center gap-2 empty:hidden">
-            {buttons}
-            {phone ? waysOn : null}
-          </div>
-        ) : null)
+        <>
+          {editor.refusal}
+          {entry ??
+            (under ? (
+              <div className="flex flex-wrap items-center gap-2 empty:hidden">
+                {buttons}
+                {phone ? waysOn : null}
+              </div>
+            ) : null)}
+        </>
       }
     >
       <div className="flex items-center gap-1.5 empty:hidden">
         {under || entry !== null ? null : buttons}
         {phone || entry !== null ? null : waysOn}
-        <SlackRowEnd {...props} locked={props.removeLocked} />
+        <SlackRowEnd
+          {...props}
+          locked={props.removeLocked}
+          handle={handle}
+          rename={editor.actions}
+        />
+        {editor.dialog}
       </div>
     </ServiceRow>
   );
@@ -151,7 +186,16 @@ export function SlackWaysOn(props: {
 }
 
 /** The row's "⋯" and ✕. */
-function SlackRowEnd({ slack, state, locked }: SlackRowProps): ReactNode {
+function SlackRowEnd({
+  slack,
+  state,
+  locked,
+  handle,
+  rename,
+}: SlackRowProps & {
+  readonly handle: string;
+  readonly rename: readonly ServiceRowAction[];
+}): ReactNode {
   const phone = useBotEditorSheet();
   const [asking, setAsking] = useState(false);
   const end = useRef<HTMLDivElement>(null);
@@ -160,7 +204,6 @@ function SlackRowEnd({ slack, state, locked }: SlackRowProps): ReactNode {
     onSuccess: null,
     onError: null,
   });
-  const { handle } = slack;
   const disabled = locked || slack.busy;
   const actions: readonly ServiceRowAction[] =
     state.menu === "in_slack"
@@ -173,6 +216,7 @@ function SlackRowEnd({ slack, state, locked }: SlackRowProps): ReactNode {
             disabled: false,
             onSelect: () => clipboard.copy(handle),
           },
+          ...rename,
           {
             icon: Trash2,
             label: "Remove from Slack",

@@ -42,6 +42,8 @@ import { leaveFocusInPanel } from "./leave-focus-in-panel";
 /** The line under a service's name: the bot's name there, or how it stands. */
 export interface ServiceRowStatus {
   readonly text: string;
+  /** A control beside the status, such as Telegram's copyable username. */
+  readonly suffix?: ReactNode;
   /** Said on the same line after the name in `text`, which is cut first. */
   readonly detail?: string;
   /**
@@ -219,7 +221,10 @@ function StatusLine(
         <StatusIcon aria-hidden className="size-3.5 shrink-0" />
       )}
       {status.detail === undefined ? (
-        <span className="min-w-0 wrap-anywhere">{status.text}</span>
+        <>
+          <span className="min-w-0 wrap-anywhere">{status.text}</span>
+          {status.suffix}
+        </>
       ) : (
         <TooltipWrapper
           label={cut ? whole : null}

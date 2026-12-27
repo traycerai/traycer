@@ -60,7 +60,8 @@ export function ConnectorRow(props: {
       data-settings-anchor={connectorAnchor(props.connector)}
       tabIndex={-1}
       className={cn(
-        "min-w-0 outline-none",
+        // Nearest scrolling rounds the offset even when a wrapped tab puts the row between pixels.
+        "min-w-0 scroll-mb-px outline-none",
         (fresh || onLit !== null) && "connector-row-connected",
       )}
       // Left on, it would play again each time the row's part is opened.
@@ -252,6 +253,7 @@ export function ConnectorStatus(props: {
 }
 
 export interface ConnectorMenuItem {
+  readonly disabled?: boolean;
   readonly label: string;
   /** What else it changes, under its label. */
   readonly detail?: string | null;
@@ -362,7 +364,7 @@ export function ConnectorMenu(props: {
               ) : null}
               <DropdownMenuItem
                 variant={item.destructive ? "destructive" : "default"}
-                disabled={inert}
+                disabled={inert || item.disabled === true}
                 onSelect={() => {
                   openedPanel.current = item.opensPanel;
                   if (trigger.current !== null) item.onSelect(trigger.current);

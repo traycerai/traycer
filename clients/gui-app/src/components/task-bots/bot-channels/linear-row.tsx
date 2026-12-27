@@ -185,7 +185,7 @@ function LinearControls(
       {workspaceUrl && handle && next === null && state !== "waiting" ? (
         <ServiceRowButton
           quiet={false}
-          onClick={(event) => void openLink(workspaceUrl, "app", event)}
+          onClick={(event) => void openLink(workspaceUrl, "service", event)}
         >
           Open in Linear
           <ArrowUpRight aria-hidden />

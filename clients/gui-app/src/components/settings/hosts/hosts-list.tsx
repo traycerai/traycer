@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, type ReactNode } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   ChevronDown,
+  ChevronUp,
   CircleArrowUp,
   Laptop,
   Monitor,
@@ -20,7 +21,10 @@ import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
-import type { HostsListSegment } from "@/stores/settings/hosts-page-store";
+import type {
+  HostsListFold,
+  HostsListSegment,
+} from "@/stores/settings/hosts-page-store";
 
 const ROW_HEIGHT_ESTIMATE_PX = 36;
 const VIRTUAL_OVERSCAN = 10;
@@ -40,6 +44,7 @@ export interface HostsListPaneProps {
   readonly onExpandSuspended: () => void;
   readonly onShowMoreOffline: () => void;
   readonly onShowLocalOffline: () => void;
+  readonly onFoldGroup: (group: HostsListFold) => void;
   readonly onOpenRemoveOffline: () => void;
 }
 
@@ -243,6 +248,7 @@ function HostsVirtualList(props: HostsListPaneProps): ReactNode {
                 onExpandSuspended={props.onExpandSuspended}
                 onShowMoreOffline={props.onShowMoreOffline}
                 onShowLocalOffline={props.onShowLocalOffline}
+                onFoldGroup={props.onFoldGroup}
                 onOpenRemoveOffline={props.onOpenRemoveOffline}
               />
             </div>
@@ -253,6 +259,13 @@ function HostsVirtualList(props: HostsListPaneProps): ReactNode {
   );
 }
 
+function focusShowOfflineSandboxes(from: HTMLElement): void {
+  from
+    .closest("[data-testid=hosts-virtual-scroll]")
+    ?.querySelector<HTMLElement>("[data-testid=hosts-more-offline-sandboxes]")
+    ?.focus();
+}
+
 function HostsVirtualRowView(props: {
   readonly item: HostsVirtualItem;
   readonly selectedHostId: string | null;
@@ -261,6 +274,7 @@ function HostsVirtualRowView(props: {
   readonly onExpandSuspended: () => void;
   readonly onShowMoreOffline: () => void;
   readonly onShowLocalOffline: () => void;
+  readonly onFoldGroup: (group: HostsListFold) => void;
   readonly onOpenRemoveOffline: () => void;
 }): ReactNode {
   const { item } = props;
@@ -346,6 +360,24 @@ function HostsVirtualRowView(props: {
         >
           <ChevronDown className="size-3.5 shrink-0" aria-hidden />
           <span>{`${item.hiddenCount} offline`}</span>
+        </button>
+      );
+    case "fold-group":
+      return (
+        <button
+          type="button"
+          data-testid={`hosts-fold-${item.group}`}
+          onClick={(event) => {
+            // Folded, this row is gone; the others keep theirs under one key.
+            if (item.group === "offline-sandboxes") {
+              focusShowOfflineSandboxes(event.currentTarget);
+            }
+            props.onFoldGroup(item.group);
+          }}
+          className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-ui-xs text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground"
+        >
+          <ChevronUp className="size-3.5 shrink-0" aria-hidden />
+          <span>{item.label}</span>
         </button>
       );
     case "empty":

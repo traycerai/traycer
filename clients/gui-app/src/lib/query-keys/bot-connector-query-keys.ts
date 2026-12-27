@@ -225,6 +225,19 @@ export const botConnectorQueryKeys = {
     rename,
     naming,
   ],
+  serviceName: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+    provider: string,
+    installs: readonly string[],
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "service-name",
+    ...scopeParts(scope),
+    ...botParts(bot),
+    provider,
+    ...installs,
+  ],
   mentionName: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
@@ -547,6 +560,18 @@ export const botConnectorMutationKeys = {
       hashAppQueryKey(botConnectorQueryKeys.proposal(scope, bot, blockId)),
     ] as const,
   updateChannel: channelWrites,
+  serviceName: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+    provider: string,
+    installs: readonly string[],
+  ) =>
+    [
+      "bot-connector-settings.serviceName",
+      hashAppQueryKey(
+        botConnectorQueryKeys.serviceName(scope, bot, provider, installs),
+      ),
+    ] as const,
   /** Everything that is written about one bot on GitHub. */
   githubWrites: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
     [
