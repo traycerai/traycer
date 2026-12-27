@@ -176,7 +176,7 @@ describe("HostProvidersTab navigation regressions", () => {
     expect(tabs.filter((tab) => tab.tabIndex === 0)).toEqual([first]);
     await user.keyboard("{ArrowLeft}");
     expect(document.activeElement).toBe(
-      screen.getByRole("tab", { name: "Skills", selected: true }),
+      screen.getByRole("tab", { name: "Plugins", selected: true }),
     );
     await user.keyboard("{Home}");
     expect(document.activeElement).toBe(first);

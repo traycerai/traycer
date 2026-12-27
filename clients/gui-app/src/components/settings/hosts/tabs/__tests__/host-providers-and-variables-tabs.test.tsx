@@ -228,7 +228,7 @@ function seedOverridesEndpoint(
   );
 }
 
-describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online discovery, and focus transfer", () => {
+describe("HostProvidersTab & HostVariablesTab offline safety, 6 segments, online discovery, and focus transfer", () => {
   it("uses the enabled provider rail in list layout and keeps a compatible segment", async () => {
     const hostId = "host-provider-list";
     const items = [
@@ -366,7 +366,7 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
     expect(screen.getByRole("navigation", { name: "Providers" })).toBeTruthy();
   });
 
-  it("never dials or wakes offline computers or suspended sandboxes across all 7 segments and HostVariablesTab", async () => {
+  it("never dials or wakes offline computers or suspended sandboxes across all 6 segments and HostVariablesTab", async () => {
     let rpcCalls = 0;
     const countRpc = () => {
       rpcCalls += 1;
