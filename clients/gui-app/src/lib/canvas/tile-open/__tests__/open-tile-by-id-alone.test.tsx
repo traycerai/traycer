@@ -524,6 +524,7 @@ describe("a Sent or Received card's agent name dragged to a pane, where two peop
     if (source === undefined || source === null) {
       throw new Error("the name started no drag");
     }
+    expect(source).toMatchObject({ nodeId: CHAT_ID, ownerUserId: null });
     const [pane] = collectPanes(canvasOf(tabId).root);
     act(() => {
       commitResolvedCanvasDrop(

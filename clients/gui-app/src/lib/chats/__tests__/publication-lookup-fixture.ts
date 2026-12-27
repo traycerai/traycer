@@ -80,7 +80,7 @@ export function cachePublicationTargets(input: {
 
 /**
  * Makes `hostId` the computer serving the open task, with the lookup out until
- * `answer` is called. `asked` counts the requests sent.
+ * `answer` or `fail` is called. `asked` counts the requests sent.
  */
 export function holdPublicationLookup(
   epicId: string,
@@ -88,6 +88,7 @@ export function holdPublicationLookup(
 ): {
   readonly asked: () => number;
   readonly answer: (redirected: Redirected) => void;
+  readonly fail: (error: Error) => void;
 } {
   const handle = getOpenEpicRegistry().peek(epicId);
   if (handle === null) throw new Error(`${epicId} is not open`);
@@ -117,5 +118,6 @@ export function holdPublicationLookup(
   return {
     asked: () => asked,
     answer: (redirected) => answered.resolve({ redirected }),
+    fail: (error) => answered.reject(error),
   };
 }

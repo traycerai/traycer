@@ -1382,11 +1382,21 @@ describe("a Bots row pressed before the second id is known", () => {
         navigateNestedFocus: commitWithoutNavigation,
       });
     });
-    const items = renderHook(() => useBotsOpenerItems(CTX), {
-      wrapper: ({ children }) =>
-        createElement(QueryClientProvider, { client: queryClient }, children),
-    }).result.current;
+    const rowsOf = (
+      useItems: (ctx: CommandContext) => ReadonlyArray<CommandItem>,
+    ) =>
+      renderHook(() => useItems(CTX), {
+        wrapper: ({ children }) =>
+          createElement(QueryClientProvider, { client: queryClient }, children),
+      }).result.current;
+    const items = rowsOf(useBotsOpenerItems);
+    const artifactRows = rowsOf(useArtifactsOpenerItems);
     return {
+      pressArtifact: () =>
+        act(async () => {
+          runById(artifactRows, "open:artifacts:s1");
+          await Promise.resolve();
+        }),
       press: () =>
         act(async () => {
           runById(items, "open:chats:c:colon");
@@ -1452,6 +1462,41 @@ describe("a Bots row pressed before the second id is known", () => {
       expect(pane.front()).toMatchObject(COPY);
     });
     expect(pane.tiles()).toHaveLength(2);
+  });
+
+  /** Lets whatever the answer sets off run. */
+  async function answerAndSettle(pane: {
+    readonly answer: () => Promise<void>;
+  }): Promise<void> {
+    await pane.answer();
+    await waitFor(() => {
+      expect(queryClient.isFetching()).toBe(0);
+    });
+    await act(() => new Promise<void>((done) => setTimeout(done, 0)));
+  }
+
+  it("leaves an artifact opened before the answer in front, with no copy", async () => {
+    const pane = paneWithAnotherOwnersTab();
+    await pane.press();
+
+    await pane.pressArtifact();
+    await answerAndSettle(pane);
+
+    expect(pane.asked()).toBe(1);
+    expect(pane.front()).toMatchObject({ type: "spec", id: "s1" });
+    expect(pane.tiles()).toHaveLength(2);
+  });
+
+  it("opens nothing once the header tab is closed before the answer", async () => {
+    const pane = paneWithAnotherOwnersTab();
+    await pane.press();
+
+    act(() => useEpicCanvasStore.getState().closeTab("tab-1"));
+    await answerAndSettle(pane);
+
+    expect(pane.asked()).toBe(1);
+    expect(pane.tiles()).toEqual([pane.theirs]);
+    expect(useEpicCanvasStore.getState().openTabOrder).toEqual([]);
   });
 });
 
