@@ -172,7 +172,7 @@ index b6c7481603f4119495551b3e4c1c071984c144af..508df789a90e20ae626084f00818feda
 -export { type AdaptiveRender, type AdaptiveRenderChangeReason, type AdaptiveRenderConfig, type AlwaysRenderConfig, type AnchoredEndSpaceConfig, type ColumnWrapperStyle, type Insets, type LayoutRectangle, LegendList, type LegendListAverageItemSize, type LegendListComponent, type LegendListMetrics, type LegendListProps, type LegendListRecyclingState, type LegendListRef, type LegendListRenderItemProps, type LegendListState, type MaintainScrollAtEndOnOptions, type MaintainScrollAtEndOptions, type MaintainVisibleContentPositionConfig, type NativeScrollEvent, type NativeSyntheticEvent, type OnViewableItemsChanged, type OnViewableItemsChangedInfo, type ScrollIndexWithOffset, type ScrollIndexWithOffsetAndContentOffset, type ScrollIndexWithOffsetPosition, type StickyHeaderConfig, type StyleProp, type ViewAmountToken, type ViewStyle, type ViewToken, type ViewabilityAmountCallback, type ViewabilityCallback, type ViewabilityConfig, type ViewabilityConfigCallbackPair, type ViewabilityConfigCallbackPairs, useAdaptiveRender, useAdaptiveRenderChange, useIsLastItem, useListScrollSize, useRecyclingEffect, useRecyclingState, useSyncLayout, useViewability, useViewabilityAmount };
 +export { type AdaptiveRender, type AdaptiveRenderChangeReason, type AdaptiveRenderConfig, type AlwaysRenderConfig, type AnchoredEndSpaceConfig, type ColumnWrapperStyle, type Insets, type LayoutRectangle, LegendList, type LegendListAverageItemSize, type LegendListComponent, type LegendListMetrics, type LegendListProps, type LegendListReaderAnchor, type LegendListReaderAnchorCandidate, type LegendListReaderAnchorHeld, type LegendListRecyclingState, type LegendListRef, type LegendListRenderItemProps, type LegendListState, type MaintainScrollAtEndOnOptions, type MaintainScrollAtEndOptions, type MaintainVisibleContentPositionConfig, type NativeScrollEvent, type NativeSyntheticEvent, type OnViewableItemsChanged, type OnViewableItemsChangedInfo, type ScrollIndexWithOffset, type ScrollIndexWithOffsetAndContentOffset, type ScrollIndexWithOffsetPosition, type StickyHeaderConfig, type StyleProp, type ViewAmountToken, type ViewStyle, type ViewToken, type ViewabilityAmountCallback, type ViewabilityCallback, type ViewabilityConfig, type ViewabilityConfigCallbackPair, type ViewabilityConfigCallbackPairs, useAdaptiveRender, useAdaptiveRenderChange, useIsLastItem, useListScrollSize, useRecyclingEffect, useRecyclingState, useSyncLayout, useViewability, useViewabilityAmount };
 diff --git a/react-native.web.js b/react-native.web.js
-index ea0348877ff08eb9962ff97efebf2cc19cffad11..6d1041137c047505e8b3d6e4f50e0ca0234a1c9d 100644
+index ea0348877ff08eb9962ff97efebf2cc19cffad11..885d6d9d03904bf5e2ee4f010446f37313e7456a 100644
 --- a/react-native.web.js
 +++ b/react-native.web.js
 @@ -789,7 +789,15 @@ function recalculateSettledScroll(ctx) {
@@ -3354,6 +3354,15 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..6d1041137c047505e8b3d6e4f50e0ca0
          set$(this.ctx, "scrollAdjustPending", 0);
          calculateItemsInView(this.ctx);
        }
+@@ -7130,7 +9345,7 @@ function updateContentInsetEndAdjustment(ctx, previousContentInsetEndAdjustment)
+     updateScroll(ctx, state.scroll, true, { markHasScrolled: false });
+     const didRetargetInitialScroll = retargetActiveInitialScrollAtEnd(ctx);
+     if (!didRetargetInitialScroll && wasWithinEndThreshold && (insetDiff > 0)) {
+-      requestAdjust(ctx, insetDiff);
++      requestAdjust(ctx, insetDiff, state.scrollingTo === void 0 && !state.props.horizontal && !state.adjustingFromInitialMount && peek$(ctx, "readyToRender"));
+     }
+   }
+ }
 @@ -7268,6 +9483,14 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
        if (token !== imperativeScrollToken) {
          return;
@@ -3710,7 +3719,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..6d1041137c047505e8b3d6e4f50e0ca0
      };
    }, [state]);
 diff --git a/react-native.web.mjs b/react-native.web.mjs
-index c96345be154d77f66c26ea42cea15a18e22f5dfa..d7a57f749fc236e8c343410fd47459573d6c8c4a 100644
+index c96345be154d77f66c26ea42cea15a18e22f5dfa..2a40d7e801c022f470d7b626122e6b19c2acbbc5 100644
 --- a/react-native.web.mjs
 +++ b/react-native.web.mjs
 @@ -768,7 +768,15 @@ function recalculateSettledScroll(ctx) {
@@ -6892,6 +6901,15 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..d7a57f749fc236e8c343410fd4745957
          set$(this.ctx, "scrollAdjustPending", 0);
          calculateItemsInView(this.ctx);
        }
+@@ -7109,7 +9324,7 @@ function updateContentInsetEndAdjustment(ctx, previousContentInsetEndAdjustment)
+     updateScroll(ctx, state.scroll, true, { markHasScrolled: false });
+     const didRetargetInitialScroll = retargetActiveInitialScrollAtEnd(ctx);
+     if (!didRetargetInitialScroll && wasWithinEndThreshold && (insetDiff > 0)) {
+-      requestAdjust(ctx, insetDiff);
++      requestAdjust(ctx, insetDiff, state.scrollingTo === void 0 && !state.props.horizontal && !state.adjustingFromInitialMount && peek$(ctx, "readyToRender"));
+     }
+   }
+ }
 @@ -7247,6 +9462,14 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
        if (token !== imperativeScrollToken) {
          return;
@@ -7429,7 +7447,7 @@ index b6c7481603f4119495551b3e4c1c071984c144af..c6d2f59dc526eb3377c7aadd523aca15
 -export { type AdaptiveRender, type AdaptiveRenderChangeReason, type AdaptiveRenderConfig, type AlwaysRenderConfig, type AnchoredEndSpaceConfig, type ColumnWrapperStyle, type Insets, type LayoutRectangle, LegendList, type LegendListAverageItemSize, type LegendListComponent, type LegendListMetrics, type LegendListProps, type LegendListRecyclingState, type LegendListRef, type LegendListRenderItemProps, type LegendListState, type MaintainScrollAtEndOnOptions, type MaintainScrollAtEndOptions, type MaintainVisibleContentPositionConfig, type NativeScrollEvent, type NativeSyntheticEvent, type OnViewableItemsChanged, type OnViewableItemsChangedInfo, type ScrollIndexWithOffset, type ScrollIndexWithOffsetAndContentOffset, type ScrollIndexWithOffsetPosition, type StickyHeaderConfig, type StyleProp, type ViewAmountToken, type ViewStyle, type ViewToken, type ViewabilityAmountCallback, type ViewabilityCallback, type ViewabilityConfig, type ViewabilityConfigCallbackPair, type ViewabilityConfigCallbackPairs, useAdaptiveRender, useAdaptiveRenderChange, useIsLastItem, useListScrollSize, useRecyclingEffect, useRecyclingState, useSyncLayout, useViewability, useViewabilityAmount };
 +export { type AdaptiveRender, type AdaptiveRenderChangeReason, type AdaptiveRenderConfig, type AlwaysRenderConfig, type AnchoredEndSpaceConfig, type ColumnWrapperStyle, type Insets, type LayoutRectangle, LegendList, type LegendListAverageItemSize, type LegendListComponent, type LegendListMetrics, type LegendListProps, type LegendListReaderAnchor, type LegendListReaderAnchorCandidate, type LegendListReaderAnchorHeld, type LegendListRecyclingState, type LegendListRef, type LegendListRenderItemProps, type LegendListState, type MaintainScrollAtEndOnOptions, type MaintainScrollAtEndOptions, type MaintainVisibleContentPositionConfig, type NativeScrollEvent, type NativeSyntheticEvent, type OnViewableItemsChanged, type OnViewableItemsChangedInfo, type ScrollIndexWithOffset, type ScrollIndexWithOffsetAndContentOffset, type ScrollIndexWithOffsetPosition, type StickyHeaderConfig, type StyleProp, type ViewAmountToken, type ViewStyle, type ViewToken, type ViewabilityAmountCallback, type ViewabilityCallback, type ViewabilityConfig, type ViewabilityConfigCallbackPair, type ViewabilityConfigCallbackPairs, useAdaptiveRender, useAdaptiveRenderChange, useIsLastItem, useListScrollSize, useRecyclingEffect, useRecyclingState, useSyncLayout, useViewability, useViewabilityAmount };
 diff --git a/react.js b/react.js
-index ea0348877ff08eb9962ff97efebf2cc19cffad11..a8536fc3394fe17a7a00541515682f7a7b410321 100644
+index ea0348877ff08eb9962ff97efebf2cc19cffad11..c4498b34b9bafca6aa2bf790c7817b0ab9a47c01 100644
 --- a/react.js
 +++ b/react.js
 @@ -785,11 +785,37 @@ function checkThresholds(ctx, allowedEdge) {
@@ -10899,6 +10917,15 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..a8536fc3394fe17a7a00541515682f7a
          set$(this.ctx, "scrollAdjustPending", 0);
          calculateItemsInView(this.ctx);
        }
+@@ -7130,7 +9539,7 @@ function updateContentInsetEndAdjustment(ctx, previousContentInsetEndAdjustment)
+     updateScroll(ctx, state.scroll, true, { markHasScrolled: false });
+     const didRetargetInitialScroll = retargetActiveInitialScrollAtEnd(ctx);
+     if (!didRetargetInitialScroll && wasWithinEndThreshold && (insetDiff > 0)) {
+-      requestAdjust(ctx, insetDiff);
++      requestAdjust(ctx, insetDiff, state.scrollingTo === void 0 && !state.props.horizontal && !state.adjustingFromInitialMount && peek$(ctx, "readyToRender"));
+     }
+   }
+ }
 @@ -7268,6 +9677,14 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
        if (token !== imperativeScrollToken) {
          return;
@@ -11304,7 +11331,7 @@ index ea0348877ff08eb9962ff97efebf2cc19cffad11..a8536fc3394fe17a7a00541515682f7a
      };
    }, [state]);
 diff --git a/react.mjs b/react.mjs
-index c96345be154d77f66c26ea42cea15a18e22f5dfa..9c9c86b09b08f0dc4e8765717324a217d6b60b1d 100644
+index c96345be154d77f66c26ea42cea15a18e22f5dfa..30d15d4a51d951bbb000cc436356b64acee9295c 100644
 --- a/react.mjs
 +++ b/react.mjs
 @@ -764,11 +764,37 @@ function checkThresholds(ctx, allowedEdge) {
@@ -14774,6 +14801,15 @@ index c96345be154d77f66c26ea42cea15a18e22f5dfa..9c9c86b09b08f0dc4e8765717324a217
          set$(this.ctx, "scrollAdjustPending", 0);
          calculateItemsInView(this.ctx);
        }
+@@ -7109,7 +9518,7 @@ function updateContentInsetEndAdjustment(ctx, previousContentInsetEndAdjustment)
+     updateScroll(ctx, state.scroll, true, { markHasScrolled: false });
+     const didRetargetInitialScroll = retargetActiveInitialScrollAtEnd(ctx);
+     if (!didRetargetInitialScroll && wasWithinEndThreshold && (insetDiff > 0)) {
+-      requestAdjust(ctx, insetDiff);
++      requestAdjust(ctx, insetDiff, state.scrollingTo === void 0 && !state.props.horizontal && !state.adjustingFromInitialMount && peek$(ctx, "readyToRender"));
+     }
+   }
+ }
 @@ -7247,6 +9656,14 @@ function createImperativeHandle(ctx, scheduleImperativeScrollCommit) {
        if (token !== imperativeScrollToken) {
          return;
