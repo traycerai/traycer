@@ -240,6 +240,10 @@ const traycerStreamingHighlighter = new TraycerStreamingHighlighter();
 /** One fenced block's highlighter, kept for the block's life. */
 export interface CodeBlockHighlighter extends StreamingHighlighter {
   readonly cold: boolean;
+  highlight(
+    code: string,
+    lang: string,
+  ): (HighlightOutput & { readonly complete: boolean }) | null;
   /** Whether the block's markdown is streaming (see the cache slot). */
   setStreaming(streaming: boolean): void;
   /** The block committed (see the cache slot). */
@@ -268,7 +272,10 @@ export function createCodeBlockHighlighter(): CodeBlockHighlighter {
       );
       if (highlighted === null) return null;
       lastRuns = highlighted.runs;
-      return highlighted.output;
+      return {
+        ...highlighted.output,
+        complete: lastRuns.runs.every((run) => run.complete),
+      };
     },
     getCached: (code, lang) => {
       if (lang.length === 0) return null;

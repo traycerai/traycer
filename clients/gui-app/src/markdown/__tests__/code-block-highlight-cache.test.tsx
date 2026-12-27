@@ -114,6 +114,75 @@ async function switchTheme(theme: "light" | "dark"): Promise<void> {
   });
 }
 
+function cutFirstLine(passes: number) {
+  const tokenize = core.codeToHast.bind(core);
+  let calls = 0;
+  return vi.spyOn(core, "codeToHast").mockImplementation((code, options) => {
+    calls += 1;
+    if (calls > passes) return tokenize(code, options);
+    // Step past Shiki's line budget just after it starts the first line.
+    const now = Date.now();
+    vi.setSystemTime(now + 600);
+    const clock = vi.spyOn(Date, "now").mockReturnValueOnce(now);
+    try {
+      return tokenize(code, options);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+}
+
+describe("a fence that ran out of time on its first line", () => {
+  it("draws the warm colours after the turn ends without another edit", () => {
+    const content = "```ts\n/* opens\ncloses */ const next = 1;\n```\n";
+    const warm = render(<Message content={content} isStreaming={false} />);
+    const expected = warm.container.querySelector("pre.shiki")?.innerHTML;
+    expect(expected).toBeTruthy();
+    warm.unmount();
+    resetHighlightCacheForTests();
+
+    const highlights = cutFirstLine(1);
+    const { container, rerender } = render(
+      <Message content={content} isStreaming />,
+    );
+    expect(container.querySelector("pre")?.innerHTML).not.toBe(expected);
+    rerender(<Message content={content} isStreaming={false} />);
+    pause();
+
+    expect(container.querySelector("pre.shiki")?.innerHTML).toBe(expected);
+    expect(highlights).toHaveBeenCalledTimes(2);
+    expect(highlightCacheSizeForTests()).toBe(1);
+  });
+
+  it("waits for a selection to clear and never caches or retries a second cut", () => {
+    const highlights = cutFirstLine(2);
+    const { container } = render(
+      <Message content={closedFence(1)} isStreaming={false} />,
+    );
+    const plain = container.querySelector("pre");
+    const selection = document.getSelection();
+    if (!plain || !selection) throw new Error("Expected selectable code");
+    const range = document.createRange();
+    range.selectNode(plain);
+    selection.addRange(range);
+    pause();
+    expect(selection.toString()).toContain(LINES[0]);
+    expect(highlights).toHaveBeenCalledTimes(1);
+    expect(highlightCacheSizeForTests()).toBe(0);
+
+    act(() => {
+      selection.removeAllRanges();
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    pause();
+    expect(highlights).toHaveBeenCalledTimes(2);
+    expect(container.querySelector("pre code")?.textContent).toContain(
+      LINES[0],
+    );
+    expect(highlightCacheSizeForTests()).toBe(0);
+  });
+});
+
 describe("streamed fenced code blocks in a hidden chat", () => {
   it("keeps one cache entry per block while streaming and after it ends", () => {
     const { rerender } = render(<Message content={openFence(1)} isStreaming />);

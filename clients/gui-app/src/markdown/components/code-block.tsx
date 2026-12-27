@@ -85,7 +85,7 @@ function FencedCodeBlock({
   // Empty fence info stays unhighlighted (plain path) but still quoteable.
   const highlightLang = language.length > 0 ? language : null;
   const inReply = useChatRowTurnId() !== null;
-  const { highlightedNodes, fallback, cold } = useCodeBlockHighlight(
+  const { highlightedNodes, fallback, cold, retry } = useCodeBlockHighlight(
     code,
     highlightLang ?? "text",
     highlightLang === null ? null : highlighter,
@@ -148,7 +148,9 @@ function FencedCodeBlock({
 
       <div className="traycer-md-shiki overflow-x-auto px-3.5 py-3 font-mono text-code">
         {highlightedNodes ?? (
-          <pre ref={inReply && cold && !isStreaming ? fallback : null}>
+          <pre
+            ref={retry || (inReply && cold && !isStreaming) ? fallback : null}
+          >
             <code className="text-foreground">{code}</code>
           </pre>
         )}
@@ -165,9 +167,10 @@ interface DrawnHighlight {
   /** The engine's readiness bump it was taken at (a theme or core load). */
   readonly readiness: number;
   readonly node: ReactNode | null;
-  /** Set when the highlight was computed, not read from the cache. */
+  /** Only a complete, freshly computed highlight can enter the cache. */
   readonly fresh: HighlightOutput | null;
   readonly cold: boolean;
+  readonly retry: boolean;
   /**
    * Whether new code may be drawn at once: always after a settled draw, and
    * {@link STREAMING_HIGHLIGHT_THROTTLE_MS} after a streaming one.
@@ -181,6 +184,7 @@ interface Drawing {
   readonly lang: string;
   readonly readiness: number;
   readonly windowOpen: boolean;
+  readonly retrying: boolean;
 }
 
 /**
@@ -193,16 +197,20 @@ interface Drawing {
  */
 function drawHighlight(
   highlighter: CodeBlockHighlighter,
-  { code, lang, readiness, windowOpen }: Drawing,
+  { code, lang, readiness, windowOpen, retrying }: Drawing,
 ): DrawnHighlight {
   const cached = highlighter.getCached(code, lang);
   const output = cached === null ? highlighter.highlight(code, lang) : null;
+  // Compiling a cold grammar can spend the line budget. Keep the plain
+  // fallback until one warm draw. Even a warm run can exceed the budget.
+  const retry = output?.complete === false && !retrying;
   return {
     code,
     lang,
     readiness,
-    node: cached ?? output?.node ?? null,
-    fresh: output,
+    node: retry ? null : (cached ?? output?.node ?? null),
+    fresh: output?.complete ? output : null,
+    retry,
     cold: highlighter.cold && code.length <= MAX_HIGHLIGHT_CHARS,
     windowOpen,
   };
@@ -217,6 +225,7 @@ function subscribeToHighlight(
   highlighter: CodeBlockHighlighter,
   fallback: RefObject<HTMLPreElement | null>,
   notify: () => void,
+  retry: boolean,
 ): () => void {
   let frame: number | null = null;
   let frames = 0;
@@ -265,7 +274,7 @@ function subscribeToHighlight(
   }
   const unsubscribe = highlighter.subscribe(schedule);
   // The shared engine can finish between render and this subscription.
-  if (fallback.current !== null && !highlighter.cold) schedule();
+  if (retry || (fallback.current !== null && !highlighter.cold)) schedule();
   return () => {
     unsubscribe();
     if (frame !== null) cancelAnimationFrame(frame);
@@ -295,10 +304,6 @@ function useCodeBlockHighlight(
 ) {
   const fallback = useRef<HTMLPreElement>(null);
   const [readiness, notifyReady] = useReducer((value: number) => value + 1, 0);
-  useEffect(() => {
-    if (highlighter === null) return;
-    return subscribeToHighlight(highlighter, fallback, notifyReady);
-  }, [fallback, highlighter]);
 
   // Nothing drawn and the window open: the first render draws, from the cache
   // when it holds this code.
@@ -309,6 +314,7 @@ function useCodeBlockHighlight(
     node: null,
     fresh: null,
     cold: false,
+    retry: false,
     windowOpen: true,
   }));
   let shown = drawn;
@@ -326,9 +332,17 @@ function useCodeBlockHighlight(
       lang,
       readiness,
       windowOpen: !isStreaming,
+      retrying: drawn.retry && drawn.code === code && drawn.lang === lang,
     });
     setDrawn(shown);
   }
+  // Let new text take the next pass if the fence is still growing. Wait
+  // for the window so the selection check runs just before replacement.
+  const retry = shown.retry && (!isStreaming || shown.windowOpen);
+  useEffect(() => {
+    if (highlighter === null) return;
+    return subscribeToHighlight(highlighter, fallback, notifyReady, retry);
+  }, [fallback, highlighter, retry]);
   // Only streaming code waits for the window, so only it arms the timer.
   useEffect(() => {
     if (!isStreaming || shown.windowOpen) return;
@@ -358,6 +372,7 @@ function useCodeBlockHighlight(
     highlightedNodes: highlighter === null ? null : shown.node,
     fallback,
     cold: highlighter !== null && shown.cold,
+    retry,
   };
 }
 
