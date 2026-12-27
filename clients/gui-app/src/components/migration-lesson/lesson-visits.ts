@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { create } from "zustand";
 import {
   NOTHING_LIT_OR_OPEN,
@@ -6,7 +7,14 @@ import {
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useEpicStore } from "@/hooks/use-epic-store";
-import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import {
+  useMaybeOpenEpicHandle,
+  useOpenEpicHandle,
+} from "@/providers/use-open-epic-handle";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+
+/** How long another window waits for a lesson that does not open. */
+const WAIT_FOR_LESSON_MS = 30_000;
 
 /**
  * What the person did with the window of one migration. It is kept while the
@@ -69,19 +77,51 @@ export function useLessonWasClosed(
   );
 }
 
+/** Since when another window of each session waits for its lesson. */
+const waitingSince = new WeakMap<OpenEpicStoreHandle, number>();
+
 /**
  * Whether another window about the migration waits for the lesson: it is open,
- * or the host has a word on it and the person did not close it yet.
+ * or the host has a word on it and the person did not close it yet. A lesson
+ * that does not open holds the other back for `WAIT_FOR_LESSON_MS` at most,
+ * from the moment that one `wantsToShow`.
  */
-export function useLessonComesFirst(): boolean {
+export function useLessonComesFirst(wantsToShow: boolean): boolean {
   const place = useLessonPlace();
-  const isOpen = useOpenLessonVisit(place) !== null;
+  const session = useEpicStore((state) => state.ingestFenceIdentity);
+  const visit = useOpenLessonVisit(place);
   const word = useEpicStore((state) => state.lesson);
   const wasClosed = useLessonWasClosed(
     place,
     word?.state === "due" ? word.migratedAt : null,
   );
-  return isOpen || (word !== null && !wasClosed);
+  const isOpenHere = visit?.openIn === session;
+  const isExpected = visit !== null || (word !== null && !wasClosed);
+  const waitIsOver = useWaitIsOver(wantsToShow && isExpected && !isOpenHere);
+  return isOpenHere || (isExpected && !waitIsOver);
+}
+
+/** The time runs on while another task is in front. */
+function useWaitIsOver(waits: boolean): boolean {
+  const handle = useOpenEpicHandle();
+  const [isOver, setIsOver] = useState(false);
+  useEffect(() => {
+    if (!waits) {
+      waitingSince.delete(handle);
+      return;
+    }
+    const since = waitingSince.get(handle) ?? Date.now();
+    waitingSince.set(handle, since);
+    const timer = setTimeout(
+      () => setIsOver(true),
+      since + WAIT_FOR_LESSON_MS - Date.now(),
+    );
+    return () => {
+      clearTimeout(timer);
+      setIsOver(false);
+    };
+  }, [handle, waits]);
+  return isOver;
 }
 
 /** Opens the window, with what the person already did in it, if anything. */

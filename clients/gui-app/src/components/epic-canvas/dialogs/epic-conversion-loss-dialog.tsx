@@ -190,7 +190,9 @@ export function EpicConversionLossDialog(
 ): ReactNode {
   const migrationStatus = useEpicStore((state) => state.migration.status);
   const conversionLoss = useEpicStore((state) => state.conversionLoss);
-  const lessonComesFirst = useLessonComesFirst();
+  const lessonComesFirst = useLessonComesFirst(
+    migrationStatus === "idle" && conversionLoss !== null,
+  );
   const viewerUserId = useAuthStore(
     (state) => state.contextMetadata?.userId ?? state.profile?.userId ?? null,
   );
