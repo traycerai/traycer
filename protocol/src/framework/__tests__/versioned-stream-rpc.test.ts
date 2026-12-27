@@ -163,7 +163,8 @@ describe("validateVersionedStreamRpcRegistry", () => {
     // @1.73 a bounded index suffix on the snapshot.
     // @1.74 a tool call's post, quiet line, answered message and webhook card.
     // @1.75 the text before the first snapshot.
-    expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(75);
+    // @1.76 a check for one send whose outcome is unknown.
+    expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(76);
     // @1.6 added the `viewer` intent on the open request; @1.7 added the
     // `viewer` client frame; @1.8 added the `viewers` server frame.
     expect(hostStreamRpcRegistry["terminal.subscribe"][1].latestMinor).toBe(8);

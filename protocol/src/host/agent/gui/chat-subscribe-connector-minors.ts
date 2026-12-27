@@ -112,3 +112,6 @@ export const CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR = 74;
  * an `openingTranscriptState` frame ends it before.
  */
 export const CHAT_SUBSCRIBE_OPENING_TRANSCRIPT_MINOR = 75;
+
+/** A read-only check for a send whose acceptance was lost on disconnect. */
+export const CHAT_SUBSCRIBE_SEND_CHECK_MINOR = 76;
