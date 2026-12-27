@@ -1,6 +1,15 @@
-import { planTranscriptHydration } from "@/stores/chats/transcript-window";
+import {
+  fakeStreams,
+  storeOptions,
+  streamAt,
+} from "@/stores/chats/__tests__/chat-transcript-views-harness";
+import {
+  answerAsk,
+  deliver,
+  hostChat,
+} from "@/stores/chats/__tests__/focused-exchange-chat-fixtures";
+import { CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
 import { activityTabOrdinals, activityTabWaiting } from "../outside-activity";
-import { windowOf } from "@/stores/chats/__tests__/transcript-list-rows-fixtures";
 import { transcriptListRows } from "@/stores/chats/transcript-list-rows";
 import {
   buildRowSkeleton,
@@ -24,7 +33,10 @@ import {
   type FoldedOutsideRows,
 } from "../courier-outside-folds";
 import { outsideTurnEvents } from "../outside-events";
-import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
+import {
+  createChatSessionStore,
+  type ChatSessionStoreHandle,
+} from "@/stores/chats/chat-session-store";
 import {
   parseTileRef,
   serializeTileRef,
@@ -500,85 +512,103 @@ describe.each([false, true])("earlier page with mixed index = %s", (mixed) => {
   });
 });
 
-it("restores a saved activity from a legacy index with only the last twenty bodies", () => {
-  const messages = Array.from({ length: 120 }, (_, i) =>
-    i === 4
-      ? ownerRow("boundary", DAY_ONE + i)
-      : outsideRow(priya("row-" + String(i), DAY_ONE + i)),
-  );
-  const skeleton = buildRowSkeleton(
-    { messages, events: [], chatId: "chat", activeTurnId: null },
-    transcriptPreviewProjection,
-    null,
-  ).map(({ outside: _outside, ...entry }) => entry);
-  const node = { memberKey: "row-3", lineId: "" };
-  function restore(held: number[]) {
-    const span = (fromOrdinal: number, to: number) => ({
-      fromOrdinal,
-      rowIds: skeleton.slice(fromOrdinal, to).map((entry) => entry.rowId),
-      messages: messages.slice(fromOrdinal, to),
-    });
-    const spans = [...held.map((i) => span(i, i + 1)), span(100, 120)];
-    const window = windowOf({
-      rowCount: 120,
-      spans,
-      skeleton,
-      skeletonComplete: true,
-      invalidated: false,
-    });
-    const { rendered } = drawRun(
-      spans.flatMap((s) => s.messages),
-      IDLE,
-      [],
-      asListed,
+it.each([
+  { count: 4, member: 3, tail: 100 },
+  { count: 95, member: 94, tail: 100 },
+  { count: 95, member: 0, tail: 96 },
+])(
+  "restores $count arrivals from legacy member $member in bounded pages with only the last twenty bodies",
+  ({ count, member, tail }) => {
+    const messages = Array.from({ length: tail + 20 }, (_, i) =>
+      i === count
+        ? ownerRow("u-" + String(i), DAY_ONE + i)
+        : outsideRow(priya("u-" + String(i), DAY_ONE + i)),
     );
-    const rows = transcriptListRows({
-      window,
-      rendered,
-      projected: rendered,
-      splitLongTurns: true,
-      oldHistory: null,
-    });
-    const folded = foldOutsideActivity({
-      rows,
-      skeleton,
-      focused: true,
-      turnEvents: new Map(),
-      opened: new Set(),
-    });
-    const line = activityTabLine(folded, node);
-    const demand = activityTabOrdinals(
-      line,
-      folded.rows,
-      skeleton,
-      node.memberKey,
-    );
-    return {
-      line,
-      waiting:
-        !line && activityTabWaiting(rows, demand, window.skeletonComplete),
-      request: planTranscriptHydration(window, null, demand),
+    const base = hostChat(messages, () => false);
+    const chat = {
+      ...base,
+      entries: base.entries.map(({ outside: _outside, ...entry }) => entry),
     };
-  }
-  const original = restore([0, 1, 2, 3, 4]).line;
-  if (!original) throw new Error("Expected the first activity");
-  node.lineId = original.id;
-  const cold = restore([]);
-  expect(cold.waiting).toBe(true);
-  expect(cold.request).toEqual({ fromOrdinal: 3, toOrdinal: 4 });
-  const loaded: number[] = [];
-  let current = cold;
-  while (current.request && loaded.length < 5) {
-    loaded.push(current.request.fromOrdinal);
-    current = restore(loaded.sort((a, b) => a - b));
-  }
-  expect(loaded).toEqual([0, 1, 2, 3, 4]);
-  expect(current.line).toMatchObject({ count: 4, complete: true });
-  expect(current.request).toBeNull();
-  node.memberKey = "removed";
-  expect(restore(loaded)).toEqual({
-    line: undefined,
-    request: null,
-    waiting: false,
-  });
-});
+    const minor = CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR - 1;
+    const session = fakeStreams(true, minor);
+    const handle = createChatSessionStore({
+      ...storeOptions(session),
+      transcriptViews: {
+        opensIn: "focused",
+        streamClientFactory: fakeStreams(true, minor).factory,
+      },
+    });
+    chatHandles.push(handle);
+    const stream = streamAt(session, 0);
+    deliver(stream, "focused", chat, tail);
+    const node = { memberKey: "u-" + String(member), lineId: "" };
+    function restore() {
+      const { transcriptWindow: window } = handle.store.getState();
+      const skeleton = window.skeleton;
+      const { rendered } = drawRun(
+        window.spans.flatMap((span) =>
+          messages.slice(
+            span.fromOrdinal,
+            span.fromOrdinal + span.rowIds.length,
+          ),
+        ),
+        IDLE,
+        [],
+        asListed,
+      );
+      const rows = transcriptListRows({
+        window,
+        rendered,
+        projected: rendered,
+        splitLongTurns: true,
+        oldHistory: null,
+      });
+      const folded = foldOutsideActivity({
+        rows,
+        skeleton,
+        focused: true,
+        turnEvents: new Map(),
+        opened: new Set(),
+      });
+      const line = activityTabLine(folded, node);
+      const demand = activityTabOrdinals(
+        line,
+        folded.rows,
+        skeleton,
+        node.memberKey,
+      );
+      return {
+        line,
+        waiting:
+          !line && activityTabWaiting(rows, demand, window.skeletonComplete),
+        demand,
+      };
+    }
+    let current = restore();
+    expect(current.waiting).toBe(true);
+    expect(current.demand).toEqual([member]);
+    let served = 0;
+    while (served < messages.length) {
+      const release = handle.store
+        .getState()
+        .holdTranscriptOrdinals(current.demand);
+      const request = stream.ranges.at(served);
+      if (!request) {
+        release();
+        break;
+      }
+      answerAsk(stream, chat, request);
+      served++;
+      release();
+      current = restore();
+    }
+    expect(current.line).toMatchObject({ count, complete: true });
+    expect(stream.ranges.length).toBeLessThanOrEqual(7);
+    expect(Math.max(...stream.ranges.map((range) => range.toOrdinal))).toBe(
+      count,
+    );
+    node.lineId = current.line?.id ?? "";
+    node.memberKey = "removed";
+    expect(restore()).toEqual({ line: undefined, demand: [], waiting: false });
+  },
+);

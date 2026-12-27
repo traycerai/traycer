@@ -1,4 +1,7 @@
-import { skeletonOrdinalByRowId } from "@/stores/chats/transcript-window";
+import {
+  EAGER_TAIL_ROW_COUNT,
+  skeletonOrdinalByRowId,
+} from "@/stores/chats/transcript-window";
 import { activityTargetOrdinal } from "./outside-fold-open";
 import { formatCount } from "@/lib/format-count";
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
@@ -453,13 +456,12 @@ export function activityTabOrdinals(
   legacyMember: string | undefined,
 ): number[] {
   if (!skeleton) return [];
-  if (!line && legacyMember !== undefined) {
-    const at = activityTargetOrdinal(
-      skeletonOrdinalByRowId(skeleton),
-      legacyMember,
-    );
-    return at === undefined ? [] : [at];
-  }
+  const saved =
+    legacyMember === undefined
+      ? undefined
+      : activityTargetOrdinal(skeletonOrdinalByRowId(skeleton), legacyMember);
+  if (!line && legacyMember !== undefined)
+    return saved === undefined ? [] : [saved];
   if (!line)
     return skeleton.flatMap((entry, at) =>
       entry?.outside?.kind === "mixed" ? [at] : [],
@@ -486,6 +488,25 @@ export function activityTabOrdinals(
       after++;
     }
     include(rows[after]);
+    if (saved !== undefined) {
+      // The store combines consecutive holds into a single range. A loaded
+      // boundary already tells us where the line ends.
+      const includePage = (start: number, step: -1 | 1) => {
+        for (let i = 0; i < EAGER_TAIL_ROW_COUNT; i++) {
+          const index = start + i * step;
+          if (index < 0 || index >= rows.length) break;
+          const row = rows[index];
+          if (row.kind !== "placeholder" || row.unavailable || !row.entry)
+            break;
+          needed.add(row.ordinal);
+          // Check the row just after the saved member on its own. It may be
+          // the person's message separating this activity from a later one.
+          if (row.ordinal === saved + 1) break;
+        }
+      };
+      includePage(head - 1, -1);
+      includePage(after, 1);
+    }
   }
   return [...needed];
 }
