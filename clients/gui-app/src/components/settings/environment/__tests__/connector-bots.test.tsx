@@ -209,6 +209,30 @@ describe("a connector's bots", () => {
     expect(screen.getByText("web · Reviews · Paused")).toBeDefined();
     expect(screen.queryByRole("searchbox")).toBeNull();
   });
+  it("counts only the bots set up for GitHub while the others are folded", async () => {
+    await renderBots(
+      "github",
+      [
+        {
+          ...BOT,
+          github: {
+            mentions: [{ name: "QA GitHub Web", repositories: ["acme/web"] }],
+            triggers: [],
+          },
+        },
+        ...Array.from({ length: 6 }, (_, i) => named(i)),
+      ],
+      0,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "1 bot" }));
+    expect(
+      screen.getByRole("button", { name: "Edit Build bot" }),
+    ).toBeDefined();
+    expect(
+      screen.getByRole("button", { name: "6 more bots answer when named" }),
+    ).toBeDefined();
+  });
+
   it("folds six names, searches aliases and copies the exact address", async () => {
     const user = userEvent.setup();
     await renderBots(
@@ -216,7 +240,7 @@ describe("a connector's bots", () => {
       Array.from({ length: 6 }, (_, i) => named(i)),
       0,
     );
-    await user.click(screen.getByRole("button", { name: "6 bots" }));
+    await user.click(screen.getByRole("button", { name: "Bots" }));
     expect(screen.queryByRole("searchbox")).toBeNull();
     expect(screen.queryByText("Helper 2")).toBeNull();
     await user.click(
@@ -243,7 +267,7 @@ describe("a connector's bots", () => {
       Array.from({ length: 51 }, (_, i) => named(i)),
       0,
     );
-    await user.click(screen.getByRole("button", { name: "51 bots" }));
+    await user.click(screen.getByRole("button", { name: "Bots" }));
     await user.click(
       screen.getByRole("button", { name: "51 more bots answer when named" }),
     );
