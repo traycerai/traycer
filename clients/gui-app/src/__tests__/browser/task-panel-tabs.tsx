@@ -1,7 +1,11 @@
+import { installHostConnectionRegistrySource } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
+import { authQueryKeys } from "@/lib/query-keys";
+import { useHostBinding } from "@/lib/host";
 import type { HostRpcRegistry } from "@/lib/host";
 import type {
   ChatSearchMessageMatch,
@@ -96,7 +100,7 @@ declare global {
 
 const EPIC_ID = "task-panel-tabs-epic";
 const HOST_ID = mockLocalHostEntry.hostId;
-const OWNER_ID = "task-panel-tabs-owner";
+const OWNER_ID = AUTHENTICATED_USER_FIXTURE_ID;
 const NOW = Date.now();
 // The person the task's threads are "mine" for.
 useAuthStore.setState({
@@ -140,7 +144,7 @@ function manyMatches(): ChatSearchMessageMatch[] {
     matchCount: 1,
     best: {
       messageId: `task-panel-tabs-many-message-${index}`,
-      tier: "assistant",
+      tier: "user",
       createdAt: NOW - 30_000 - index,
       interAgent: false,
       truncated: false,
@@ -224,7 +228,7 @@ const TERMINAL_HANDLERS: MockHandlerMap<HostRpcRegistry> = {
       params.roleFilter,
     ),
     messageNextCursor: null,
-    indexState: "complete",
+    indexState: params.query === "indexing" ? "partial" : "complete",
   }),
   "terminal.list": () => ({
     sessions: [
@@ -709,6 +713,24 @@ function openedTiles(): ReadonlyArray<string> {
 let closeCount = 0;
 
 export function Panel(): ReactNode {
+  const auth = useHostBinding()?.auth ?? null;
+  useEffect(() => {
+    installHostConnectionRegistrySource({
+      directory: {
+        findById: (id) => (id === HOST_ID ? mockLocalHostEntry : null),
+        onDirectoryChanged: () => ({ dispose: () => undefined }),
+      },
+      leases: null,
+    });
+    queryClient.setQueryData(
+      authQueryKeys.hostOwnership(auth, OWNER_ID, HOST_ID),
+      {
+        hostId: HOST_ID,
+        owner: { kind: "user", id: OWNER_ID },
+        kind: "personal",
+      },
+    );
+  }, [auth]);
   // The drawer's own close: the real drawer unmounts its panel, so the fixture
   // does too and leaves a marker the specs can wait on.
   const [drawerOpen, setDrawerOpen] = useState(true);
