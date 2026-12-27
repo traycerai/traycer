@@ -299,3 +299,32 @@ it("leaves uncertain membership, dependent children and fenced slices to shared-
   ])
     expect(retireRunningRows(input, turnId, { dropped: [] })).toBeNull();
 });
+
+it.each([undefined, 1])(
+  "keeps a later seated steer and slice when an older prefix arrives at version %s",
+  (blocksVersion) => {
+    const current = { ...initial, blocksVersion };
+    const held = opened(current, 1);
+    const shorter = { ...current, blocks: current.blocks.slice(0, -2) };
+    const earlier = answer(shorter, 1, 2, 2);
+    const seated = applyRangeResponse(
+      held,
+      earlier,
+      { servedOnly: true, preferHeldTurnId: null },
+      null,
+    );
+    const checked = retireRunningRows(seated, turnId, { dropped: [] });
+    expect(checked).not.toBeNull();
+    expect(checked?.records.messages.get(initial.messageId)?.record).toEqual(
+      current,
+    );
+    expect(isOrdinalSeated(seated, 12)).toBe(true);
+    const torn = streamWindowMessage(
+      held,
+      current.messageId,
+      () => shorter,
+      null,
+    ).window;
+    expect(retireRunningRows(torn, turnId, { dropped: [] })).toBeNull();
+  },
+);

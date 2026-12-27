@@ -7192,11 +7192,11 @@ function buildChatSessionStore(
         return window;
       }
       if (!hasFreshSpanForTurn(window, turnId)) return window;
-      const knownOrdinals = knownFreshRowOrdinalsForTurn(window, turnId);
       const next =
         (turnId === activeTurnId ? checkedRunningRows(window, turnId) : null) ??
         refreshDeferredTurn(window, turnId);
       if (next === window) return window;
+      const knownOrdinals = retiredTurnOrdinals(window, next, turnId);
       // Do NOT charge a round here: repeated deduplicated snapshots retire
       // without minting a request. Known ordinals charge at the mint; unknown
       // positions defer charging until a post-demotion answer proves ownership.
@@ -12914,7 +12914,13 @@ function buildChatSessionStore(
       // this turns into a request on the wire - see the mint in
       // `requestPlannedHydration`.
       catchUpBudget = { ...budget, turnId: activeTurnId };
-      pendingCatchUp = { turnId: activeTurnId, ordinals: turnOrdinals };
+      // A reply for one slice may expose a gap in a different slice.
+      // Charge the read that actually fills the newly retired seats.
+      const retired = retiredTurnOrdinals(seated, refreshed, activeTurnId);
+      pendingCatchUp = {
+        turnId: activeTurnId,
+        ordinals: retired.length ? retired : turnOrdinals,
+      };
       appLogger.info(
         "[transcript] re-asking for a range answer that predates a write",
         {
@@ -24003,6 +24009,16 @@ function steerRowIdsForTurnInSpan(
     }
   }
   return steers;
+}
+
+function retiredTurnOrdinals(
+  before: TranscriptWindow,
+  after: TranscriptWindow,
+  turnId: string,
+) {
+  return knownFreshRowOrdinalsForTurn(before, turnId).filter(
+    (at) => !isOrdinalSeated(after, at),
+  );
 }
 
 // Returns only the ordinals provably owned by `turnId` in fresh spans: named

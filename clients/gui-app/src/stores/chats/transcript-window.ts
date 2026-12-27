@@ -7532,8 +7532,7 @@ function runningRecord(window: TranscriptWindow, turnId: string) {
     !window.skeletonComplete ||
     window.indexRevisionRebuilding ||
     window.invalidated ||
-    window.retainedBodyRestream !== null ||
-    window.hydratedBytes > TRANSCRIPT_WINDOW_MAX_BYTES
+    window.retainedBodyRestream !== null
   )
     return null;
   const belongs = assistantMessageOfTurn(turnId);
@@ -7563,14 +7562,9 @@ interface RunningRows {
   readonly events: readonly OpenChatEvent[];
 }
 
-/** The current whole-message producer. No storage boundaries enter the proof. */
-function runningRows(
-  window: TranscriptWindow,
-  turnId: string,
-): RunningRows | null {
-  const record = runningRecord(window, turnId);
-  if (record === null) return null;
-  const { assistant, events } = record;
+function independentSteers(
+  assistant: Extract<OpenMessage, { role: "assistant" }>,
+) {
   const ids = new Set<string>();
   const steerIds = new Map<string, string>();
   for (const block of assistant.blocks) {
@@ -7586,6 +7580,22 @@ function runningRows(
     ids.add(block.blockId);
     if (block.type === "steer") steerIds.set(block.blockId, block.messageId);
   }
+  return steerIds;
+}
+
+/** The current whole-message producer. No storage boundaries enter the proof. */
+function runningRows(
+  window: TranscriptWindow,
+  turnId: string,
+  candidate: Extract<OpenMessage, { role: "assistant" }> | null,
+): RunningRows | null {
+  const record = runningRecord(window, turnId);
+  if (record === null) return null;
+  const { events } = record;
+  const assistant = candidate ?? record.assistant;
+  if (assistant.messageId !== record.assistant.messageId) return null;
+  const steerIds = independentSteers(assistant);
+  if (!steerIds) return null;
   // Older spans can predate the latest steers. Resolve the current
   // membership from the same ledger as the selected assistant record.
   const messages = [
@@ -7602,11 +7612,19 @@ function runningRows(
       source.turnKey === turnId,
   );
   const first = rows[0];
-  if (rows.length < 2) return null;
+  if (rows.length < (candidate ? 1 : 2)) return null;
   const start = skeletonOrdinalByRowId(window.skeleton).get(first.rowId);
   if (start === undefined) return null;
   const held = { start, rows, messages, events };
-  return runningRowsInOrder(window, held, steerIds) ? held : null;
+  // An incoming copy is only a challenge to existing seats. It need
+  // not match their order and cannot itself prove any coverage here.
+  return candidate || runningRowsInOrder(window, held, steerIds) ? held : null;
+}
+
+// finishContentFingerprint emits two base-36 words, the second
+// padded to seven characters. Unknown digest formats prove nothing.
+function knownBodyDigest(entry: RowSkeletonEntry): boolean {
+  return Boolean(entry.bodyDigest) && /^[a-z0-9]{8,14}$/.test(entry.bodyDigest);
 }
 
 function runningRowsInOrder(
@@ -7615,6 +7633,15 @@ function runningRowsInOrder(
   steerIds: ReadonlyMap<string, string>,
 ): boolean {
   const anchor = window.skeleton[start]?.createdAt;
+  // A matching prefix cannot speak for a later seat in the same turn.
+  // A newly announced but unseated suffix remains an ordinary gap.
+  if (
+    start + rows.length < window.rowCount &&
+    recordSharingOrdinals(window, [start]).some(
+      (at) => at >= start + rows.length && isOrdinalSeated(window, at),
+    )
+  )
+    return false;
   for (const [index, row] of rows.entries()) {
     const ordinal = start + index;
     const entry = window.skeleton[ordinal];
@@ -7629,10 +7656,7 @@ function runningRowsInOrder(
       !entry ||
       (!gap && entry.rowId !== row.rowId) ||
       entry.createdAt !== anchor ||
-      // finishContentFingerprint emits two base-36 words, the second
-      // padded to seven characters. Unknown digest formats prove nothing.
-      !entry.bodyDigest ||
-      !/^[a-z0-9]{8,14}$/.test(entry.bodyDigest) ||
+      !knownBodyDigest(entry) ||
       window.passiveFollowBodyFences.has(ordinal) ||
       window.untrackedRetainedSiblingRows.has(row.rowId)
     )
@@ -7651,7 +7675,7 @@ export function retireRunningRows(
   turnId: string,
   write: RunningWrite,
 ): TranscriptWindow | null {
-  const held = runningRows(window, turnId);
+  const held = runningRows(window, turnId, null);
   if (held === null) return null;
   const { rows, start } = held;
   if (!("dropped" in write)) {
@@ -7701,6 +7725,48 @@ function sameRunningRow(
   );
 }
 
+function runningProof({ messages, events }: RunningRows) {
+  return buildRowSkeleton(
+    { messages, events, chatId: "", activeTurnId: null },
+    () => "",
+    runningFingerprints,
+  );
+}
+
+// A repair can forfeit live-copy preference even on a version tie. Never
+// let its shared assistant erase a seat that still matches the index.
+function preserveMatchingSlices(
+  window: TranscriptWindow,
+  message: OpenMessage,
+): OpenMessage {
+  if (message.role !== "assistant" || message.turnId === null) return message;
+  const held = window.records.messages.get(message.messageId)?.record;
+  if (
+    held?.role !== "assistant" ||
+    held === message ||
+    held.turnId !== message.turnId
+  )
+    return message;
+  const previous = runningRows(window, message.turnId, null);
+  if (!previous) return message;
+  const next = runningRows(window, message.turnId, message);
+  if (!next) return message;
+  const before = runningProof(previous);
+  const after = runningProof(next);
+  for (const [offset, row] of before.entries()) {
+    const at = previous.start + offset;
+    const indexed = window.skeleton[at];
+    const replacement = at < next.start ? undefined : after.at(at - next.start);
+    if (
+      isOrdinalSeated(window, at) &&
+      sameRunningRow(indexed, row) &&
+      (!replacement || !sameRunningRow(indexed, replacement))
+    )
+      return held;
+  }
+  return message;
+}
+
 function retireUnprovedRows(
   window: TranscriptWindow,
   held: RunningRows,
@@ -7708,12 +7774,8 @@ function retireUnprovedRows(
 ): TranscriptWindow | null {
   // Use the ledger after selection and live reconciliation. Never let
   // matching bytes of one slice install an older sibling from the wire.
-  const { rows, start, messages, events } = held;
-  const proof = buildRowSkeleton(
-    { messages, events, chatId: "", activeTurnId: null },
-    () => "",
-    runningFingerprints,
-  );
+  const { rows, start } = held;
+  const proof = runningProof(held);
   const unresolved = new Set(dropped);
   const stale: number[] = [];
   const context = hydratedRowContext(window);
@@ -10741,12 +10803,17 @@ function seatCompleteRangeResponse(
     response.fromOrdinal,
     response.rowIds,
   );
-  const selected = preferFresherHeldMessages(
+  const preferredCopies = preferFresherHeldMessages(
     servedWindow,
     response.messages,
     heldAuthority,
     witnesses,
   );
+  const selected = servedOnly
+    ? preferredCopies.map((message) =>
+        preserveMatchingSlices(servedWindow, message),
+      )
+    : preferredCopies;
   const interviewAuthority =
     typeof heldAuthority === "object" ? heldAuthority : null;
   const reconciled =

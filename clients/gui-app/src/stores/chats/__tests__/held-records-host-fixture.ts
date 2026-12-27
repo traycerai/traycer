@@ -446,11 +446,18 @@ export const RUNNING_TURN_ROWS: OrdinalRange = {
 export function runningTurnTranscript(
   todoLists: readonly number[],
 ): HostTranscript {
+  return runningTurnOfSize(todoLists, OVER_ONE_FRAME);
+}
+
+export function runningTurnOfSize(
+  todoLists: readonly number[],
+  headLength: number,
+): HostTranscript {
   const messages = Array.from({ length: 40 }, (_, at) =>
     userMessage(`u-${at}`, at),
   );
   messages.push(userMessage("new-prompt", 50));
-  const blocks = [completedText("head", "x".repeat(OVER_ONE_FRAME))];
+  const blocks = [completedText("head", "x".repeat(headLength))];
   for (let steer = 1; steer <= 6; steer += 1) {
     const id = `s-${steer}`;
     if (steer !== 2) messages.push(steeredMessage(id, 50 + 2 * steer, id));
