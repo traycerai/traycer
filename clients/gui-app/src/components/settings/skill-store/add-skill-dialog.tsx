@@ -906,9 +906,10 @@ function PullRequestLine(props: {
   if (repository !== null)
     return (
       <p className="text-muted-foreground wrap-anywhere">
-        Becomes a pull request in{" "}
-        {followedRepositoryName(props.repositories, repository)}
-        {repository.isPublic === true ? ", which is public" : ""}.
+        Opens a pull request in{" "}
+        {followedRepositoryName(props.repositories, repository)}. The skill
+        arrives once it merges.
+        {repository.isPublic === true ? " The repository is public." : ""}
       </p>
     );
   return props.unread ? (
