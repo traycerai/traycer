@@ -1,4 +1,4 @@
-import { useQueryClient, type QueryKey } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import type {
   MigrationLessonSettingsRequest,
   MigrationLessonSettingsResponse,
@@ -59,27 +59,26 @@ export function useSaveMigrationLessonTick() {
     params: READ,
     cacheKeyIdentity: [useCloudChatViewerId()],
   });
-  return useHostMutation<
-    HostRpcRegistry,
-    typeof METHOD,
-    { readonly queryKey: QueryKey },
-    "on" | "off"
-  >({
-    client,
-    method: METHOD,
-    mapVariables: (hideForOtherTasks) => ({ action: "set", hideForOtherTasks }),
-    options: {
-      mutationKey: epicMutationKeys.saveMigrationLessonTick(),
-      onMutate: () => ({ queryKey }),
-      onSuccess: async (answer, _tick, pressed) => {
-        if (answer.outcome !== "answered") return;
-        // A read still under way would put the tick from before back.
-        await queryClient.cancelQueries({ queryKey: pressed.queryKey });
-        queryClient.setQueryData<MigrationLessonSettingsResponse>(
-          pressed.queryKey,
-          answer,
-        );
+  return useHostMutation<HostRpcRegistry, typeof METHOD, unknown, "on" | "off">(
+    {
+      client,
+      method: METHOD,
+      mapVariables: (hideForOtherTasks) => ({
+        action: "set",
+        hideForOtherTasks,
+      }),
+      options: {
+        mutationKey: epicMutationKeys.saveMigrationLessonTick(),
+        onSuccess: async (answer) => {
+          if (answer.outcome !== "answered") return;
+          // A read still under way would put the tick from before back.
+          await queryClient.cancelQueries({ queryKey });
+          queryClient.setQueryData<MigrationLessonSettingsResponse>(
+            queryKey,
+            answer,
+          );
+        },
       },
     },
-  });
+  );
 }
