@@ -146,7 +146,7 @@ export function SkillChangeReviewDialog(props: {
     steps: props.steps,
   });
   const content = useRef<HTMLDivElement>(null);
-  const focusAfterClose = useFocusAfterClose(null);
+  const focusAfterClose = useFocusAfterClose(null, props.skill.skillId);
   const drawnReview = useRef(onScreen.key);
   useLayoutEffect(() => {
     if (drawnReview.current === onScreen.key) return;

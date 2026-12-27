@@ -541,6 +541,9 @@ export function deletedInRepository({ label }: SkillSource): string {
   return `Comes from ${label}. Turn it off here, or delete it there.`;
 }
 
+/** Over the mode of one of Traycer's skills, which nobody sets. */
+export const UPDATES_WITH_THE_APP = "Updates with the app.";
+
 export const TRAYCER_SKILLS_STAY = "Comes with Traycer. Turn it off instead.";
 
 /** The settings that let agents change a skill, or propose to. */
@@ -634,8 +637,13 @@ export function waitingLine(waiting: readonly WaitingChange[]): string {
   const [change] = waiting;
   const publisher = sourceUpdateName(change);
   return publisher === null
-    ? `${authorName(change.by)} wants to ${change.gone ? "delete" : "edit"} this.`
+    ? `${authorName(change.by)} wants to ${whatIsWanted(change)}.`
     : `${publisher} has an update.`;
+}
+
+function whatIsWanted({ gone, changes }: WaitingChange): string {
+  if (gone) return "delete this";
+  return changes.places && !changes.text ? "change who gets it" : "edit this";
 }
 
 /** A pull request still open on a followed skill. */

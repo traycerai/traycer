@@ -384,6 +384,8 @@ export function RowTick(props: {
 
 /** What the row opens, by name: the keyboard's way to it. Its press is the row's (`TableRow`). */
 export function RowOpener(props: {
+  /** The row's own among the table's, for a window that finds it again when it closes (`useFocusAfterClose`). */
+  readonly rowKey: string;
   readonly className: string;
   readonly children: ReactNode;
 }): ReactNode {
@@ -391,6 +393,7 @@ export function RowOpener(props: {
     <button
       type="button"
       data-slot="row-opener"
+      data-row-key={props.rowKey}
       className={cn(
         // Room for a heading in view, or the row the keyboard goes up to ends under it.
         "min-w-0 scroll-mt-14 truncate text-left outline-none",

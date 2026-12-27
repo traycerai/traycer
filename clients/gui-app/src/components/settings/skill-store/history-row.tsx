@@ -64,7 +64,13 @@ export function HistoryRow(props: {
         {repository === null ? null : (
           <SkillValueMark mark={{ kind: "repository" }} />
         )}
-        {onOpen === null ? name : <RowOpener className="">{name}</RowOpener>}
+        {onOpen === null ? (
+          name
+        ) : (
+          <RowOpener rowKey={entry.key} className="">
+            {name}
+          </RowOpener>
+        )}
       </span>
       <span
         role="cell"

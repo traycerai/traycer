@@ -38,7 +38,7 @@ export function NewSkillsFolderDialog(props: {
   readonly onClose: () => void;
 }): ReactNode {
   const { repository, onClose } = props;
-  const focusAfterClose = useFocusAfterClose(props.openedBy);
+  const focusAfterClose = useFocusAfterClose(props.openedBy, null);
   // Held, since a later read can bring what somebody else chose meanwhile.
   const [openedWith] = useState(
     props.chosenFolder ?? repository.follow?.newSkillsFolder ?? "",

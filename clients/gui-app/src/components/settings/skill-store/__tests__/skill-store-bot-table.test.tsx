@@ -192,7 +192,7 @@ describe("a bot's table", () => {
 
     await groupBy(user, "Inherited from");
 
-    await showsRows("delta", "alpha", "epsilon", "beta");
+    await showsRows("delta", "alpha", "gamma", "beta");
     for (const label of [
       "Own",
       "Release 2.1",

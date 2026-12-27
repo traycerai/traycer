@@ -66,6 +66,7 @@ import { SkillSettingPicker } from "./skill-setting-picker";
 import { SkillSwitchAndBin } from "./skill-switch-and-bin";
 import { SkillValueMark } from "./skill-value-mark";
 import { useViewerLock } from "./viewer-lock";
+import { useFocusAfterClose } from "./use-focus-after-close";
 
 function focusPanelRatherThanAppliesTo(event: Event): void {
   declineListSearchAutoFocus(event);
@@ -165,6 +166,7 @@ export function SkillDialog(props: {
   return (
     <>
       <SkillDialogFrame
+        rowKey={skill.skillId}
         name={skill.inUse.name}
         marks={copyMarks(
           skill,
@@ -343,6 +345,7 @@ export function RemovedSkillDialog(props: {
   );
   return (
     <SkillDialogFrame
+      rowKey={null}
       name={skill.name}
       marks={{ team: null, chips: [], derivedFrom: null }}
       appliesTo={null}
@@ -397,6 +400,8 @@ function DeletedLine(props: {
  * it.
  */
 export function SkillDialogFrame(props: {
+  /** The skill's row in the table under it, which gets the keyboard back; null for one without. */
+  readonly rowKey: string | null;
   readonly name: string;
   readonly marks: SkillMarks;
   /** "Who gets it", beside the name; null where it cannot be changed. */
@@ -410,6 +415,7 @@ export function SkillDialogFrame(props: {
   readonly opensAtReview: boolean;
   readonly onClose: () => void;
 }): ReactNode {
+  const focusAfterClose = useFocusAfterClose(null, props.rowKey);
   return (
     <Dialog
       open
@@ -418,6 +424,7 @@ export function SkillDialogFrame(props: {
       }}
     >
       <DialogContent
+        onCloseAutoFocus={focusAfterClose}
         layout="banded"
         showCloseButton={false}
         aria-describedby={undefined}

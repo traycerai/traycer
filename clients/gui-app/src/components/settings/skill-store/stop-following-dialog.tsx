@@ -32,7 +32,7 @@ export function StopFollowingDialog(props: {
 }): ReactNode {
   const { repository, name, onClose } = props;
   const skillsHere = repository.skills.length;
-  const focusAfterClose = useFocusAfterClose(props.openedBy);
+  const focusAfterClose = useFocusAfterClose(props.openedBy, null);
   const [then, setThen] = useState<SkillsOfStopped>("keep");
   const stop = useSkillRepositoryStop(props.environmentId, {
     sourceId: repository.sourceId,

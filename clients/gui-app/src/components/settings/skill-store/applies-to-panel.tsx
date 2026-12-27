@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode, type RefObject } from "react";
+import { useId, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { UseInfiniteQueryResult } from "@tanstack/react-query";
 import { ChevronDown, Search } from "lucide-react";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
@@ -247,6 +247,7 @@ function AppliesToPanel(props: {
 }): ReactNode {
   const { environment, start } = props;
   const all = reachWords([{ kind: "environment" }], environment.name);
+  const buttons = useRef<HTMLDivElement>(null);
   const [kind, setKind] = useState(start.kind);
   const [picked, setPicked] = useState(() => pickedAtFirst(start));
   const choice = kind === "only" ? onlyOf(picked) : { kind };
@@ -270,6 +271,15 @@ function AppliesToPanel(props: {
               value === "only"
             )
               setKind(value);
+          }}
+          onKeyDown={(press) => {
+            if (press.key !== "Tab" || !press.shiftKey) return;
+            // The first stop: round to the last, as Tab goes the other way. The
+            // group steps aside for this key, so the popover's own round misses it.
+            press.preventDefault();
+            const enabled =
+              buttons.current?.querySelectorAll<HTMLElement>("button:enabled");
+            enabled?.item(enabled.length - 1).focus();
           }}
         >
           <div className="flex flex-col gap-px">
@@ -306,7 +316,7 @@ function AppliesToPanel(props: {
           {line}
         </p>
       )}
-      <div className="flex items-center justify-end gap-2">
+      <div ref={buttons} className="flex items-center justify-end gap-2">
         {kind === "only" ? (
           <span className="me-auto ps-2 text-ui-xs text-muted-foreground tabular-nums">
             {picked.length} chosen
