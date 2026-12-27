@@ -104,6 +104,9 @@ const LeaveReview = createContext<() => void>(() => {});
  */
 const MovesOn = createContext(false);
 
+/** The page's latest opening, also for the review that it takes the place of. */
+const LatestOpening = createContext(0);
+
 /** What the reviewer set for the new skills they went through, until the review is closed. */
 interface SetForNewSkills {
   /**
@@ -157,6 +160,8 @@ export function SkillChangeReviewDialog(props: {
   readonly onStep: (selection: OpenOverList) => void;
   /** What the decision before this review came to, for a screen reader; null for none. */
   readonly said: Said | null;
+  /** Another number for each ask of the bell or a chat's card, which shows the change it asks for. */
+  readonly opening: number;
   /** The reviewer's Accept or Decline landed: `said` is what there is to say of it. */
   readonly onDecided: (said: string) => void;
   /** A decision came too late, or nobody knows whether it landed: the list then shows whether the change still waits. */
@@ -176,6 +181,7 @@ export function SkillChangeReviewDialog(props: {
       waiting.length > 1 ? overShared : `${overShared}:${props.change.version}`,
     skill: props.skill,
     change: props.change,
+    opening: props.opening,
     waiting,
     steps: props.steps,
   });
@@ -243,34 +249,36 @@ export function SkillChangeReviewDialog(props: {
             until it can take the other's place. The header stays, so a step
             leaves focus on the stepper. */}
         <LeaveReview.Provider value={props.onLeave}>
-          <MovesOn.Provider value={coming !== null}>
-            <ForNewSkills.Provider value={{ set, onSet: setSet }}>
-              <div className="relative flex min-h-0 flex-1 flex-col">
-                {(coming === null ? [onScreen] : [onScreen, coming]).map(
-                  (review) => (
-                    <div
-                      key={review.key}
-                      inert={review === coming}
-                      aria-hidden={review === coming || undefined}
-                      className={cn(
-                        "flex min-h-0 flex-1 flex-col",
-                        review === coming && "invisible absolute inset-0",
-                      )}
-                    >
-                      <ReviewBody
-                        environmentId={props.environmentId}
-                        review={review}
-                        newSkillsMode={props.newSkillsMode}
-                        onReady={() => onReady(review.key)}
-                        onDecided={props.onDecided}
-                        onUndecided={props.onUndecided}
-                      />
-                    </div>
-                  ),
-                )}
-              </div>
-            </ForNewSkills.Provider>
-          </MovesOn.Provider>
+          <LatestOpening.Provider value={props.opening}>
+            <MovesOn.Provider value={coming !== null}>
+              <ForNewSkills.Provider value={{ set, onSet: setSet }}>
+                <div className="relative flex min-h-0 flex-1 flex-col">
+                  {(coming === null ? [onScreen] : [onScreen, coming]).map(
+                    (review) => (
+                      <div
+                        key={review.key}
+                        inert={review === coming}
+                        aria-hidden={review === coming || undefined}
+                        className={cn(
+                          "flex min-h-0 flex-1 flex-col",
+                          review === coming && "invisible absolute inset-0",
+                        )}
+                      >
+                        <ReviewBody
+                          environmentId={props.environmentId}
+                          review={review}
+                          newSkillsMode={props.newSkillsMode}
+                          onReady={() => onReady(review.key)}
+                          onDecided={props.onDecided}
+                          onUndecided={props.onUndecided}
+                        />
+                      </div>
+                    ),
+                  )}
+                </div>
+              </ForNewSkills.Provider>
+            </MovesOn.Provider>
+          </LatestOpening.Provider>
         </LeaveReview.Provider>
       </DialogContent>
     </Dialog>
@@ -288,6 +296,7 @@ interface GivenReview {
   readonly key: string;
   readonly skill: ListedSkill;
   readonly change: WaitingChange;
+  readonly opening: number;
   /** What waits on the skill: more than one to choose from, or the change. */
   readonly waiting: readonly [WaitingChange, ...WaitingChange[]];
   readonly steps: ReviewSteps | null;
@@ -309,6 +318,7 @@ function useOnceDrawn(given: GivenReview): {
     !moved &&
     (last.skill !== given.skill ||
       last.change !== given.change ||
+      last.opening !== given.opening ||
       last.steps !== given.steps)
   )
     setLast(given);
@@ -345,6 +355,7 @@ function ReviewBody(props: {
       <CompetingReview
         changes={waiting}
         initialVersion={change.version}
+        opening={props.review.opening}
         newSkillsMode={props.newSkillsMode}
         {...body}
       />
@@ -537,20 +548,21 @@ function CompetingReview(props: {
   readonly skill: ListedSkill;
   readonly changes: readonly [WaitingChange, ...WaitingChange[]];
   readonly initialVersion: string;
+  readonly opening: number;
   readonly newSkillsMode: NewSkillsMode;
   readonly onReady: () => void;
   readonly onDecided: (said: string) => void;
   readonly onUndecided: () => void;
 }): ReactNode {
   const [selectedVersion, setSelectedVersion] = useState(props.initialVersion);
-  const [trackedInitial, setTrackedInitial] = useState(props.initialVersion);
+  const [opening, setOpening] = useState(props.opening);
   // Pin the waiting set the reviewer opened (or last tabbed across), keeping
   // `skill.waiting` order, so an inactive replacement is never silently settled.
   const [reviewedChanges, setReviewedChanges] = useState<
     readonly [WaitingChange, ...WaitingChange[]]
   >(() => reviewedWaitingOf(props.skill.waiting, props.changes));
-  if (trackedInitial !== props.initialVersion) {
-    setTrackedInitial(props.initialVersion);
+  if (opening !== props.opening) {
+    setOpening(props.opening);
     setSelectedVersion(props.initialVersion);
     setReviewedChanges(reviewedWaitingOf(props.skill.waiting, props.changes));
   }
@@ -817,10 +829,11 @@ function CompetingFooter(props: {
     waiting: [props.reviewedChanges[0], ...props.reviewedChanges.slice(1)],
   };
   const movesOn = useContext(MovesOn);
+  const opening = useContext(LatestOpening);
   const { choose, pending, failure } = useReviewDecision({
     ...props,
     skill: settleSkill,
-    movesOn,
+    opening,
   });
   if (!props.skill.reviewer)
     return <MemberFooter environmentName={props.environmentName} />;
@@ -1303,7 +1316,8 @@ function ReviewerFooter(props: {
   readonly onUndecided: () => void;
 }): ReactNode {
   const movesOn = useContext(MovesOn);
-  const { choose, pending, failure } = useReviewDecision({ ...props, movesOn });
+  const opening = useContext(LatestOpening);
+  const { choose, pending, failure } = useReviewDecision({ ...props, opening });
   const writing = useSkillWriteOnItsWay(props.skill.skillId);
   const unavailable = !props.shown || writing;
   const { replacedBy } = props;
