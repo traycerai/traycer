@@ -132,6 +132,23 @@ function cutFirstLine(passes: number) {
   });
 }
 
+function selectPlainCode(container: HTMLElement): Selection {
+  const plain = container.querySelector("pre");
+  const selection = document.getSelection();
+  if (!plain || !selection) throw new Error("Expected selectable code");
+  const range = document.createRange();
+  range.selectNode(plain);
+  selection.addRange(range);
+  return selection;
+}
+
+function clearSelection(selection: Selection): void {
+  act(() => {
+    selection.removeAllRanges();
+    document.dispatchEvent(new Event("selectionchange"));
+  });
+}
+
 describe("a fence that ran out of time on its first line", () => {
   it("draws the warm colours after the turn ends without another edit", () => {
     const content = "```ts\n/* opens\ncloses */ const next = 1;\n```\n";
@@ -154,26 +171,51 @@ describe("a fence that ran out of time on its first line", () => {
     expect(highlightCacheSizeForTests()).toBe(1);
   });
 
+  it.each(["before", "after"])(
+    "keeps text selected %s a theme notification inside the streaming window",
+    async (when) => {
+      useSettingsStore.setState({ theme: "dark" });
+      const highlights = cutFirstLine(1);
+      const { container } = render(
+        <Message content={closedFence(1)} isStreaming />,
+      );
+      if (when === "after") {
+        await switchTheme("light");
+        // Let the readiness frames run before selecting, still inside the throttle.
+        act(() => {
+          vi.advanceTimersByTime(STREAMING_HIGHLIGHT_THROTTLE_MS / 2);
+        });
+      }
+      const selection = selectPlainCode(container);
+      if (when === "before") await switchTheme("light");
+
+      act(() => {
+        vi.advanceTimersByTime(STREAMING_HIGHLIGHT_THROTTLE_MS);
+      });
+      pause();
+      expect(selection.toString()).toContain(LINES[0]);
+      expect(highlights).toHaveBeenCalledTimes(1);
+
+      clearSelection(selection);
+      expect(container.querySelector("pre.shiki")?.className).toContain(
+        resolveActiveShikiTheme(),
+      );
+      expect(highlights).toHaveBeenCalledTimes(2);
+    },
+  );
+
   it("waits for a selection to clear and never caches or retries a second cut", () => {
     const highlights = cutFirstLine(2);
     const { container } = render(
       <Message content={closedFence(1)} isStreaming={false} />,
     );
-    const plain = container.querySelector("pre");
-    const selection = document.getSelection();
-    if (!plain || !selection) throw new Error("Expected selectable code");
-    const range = document.createRange();
-    range.selectNode(plain);
-    selection.addRange(range);
+    const selection = selectPlainCode(container);
     pause();
     expect(selection.toString()).toContain(LINES[0]);
     expect(highlights).toHaveBeenCalledTimes(1);
     expect(highlightCacheSizeForTests()).toBe(0);
 
-    act(() => {
-      selection.removeAllRanges();
-      document.dispatchEvent(new Event("selectionchange"));
-    });
+    clearSelection(selection);
     pause();
     expect(highlights).toHaveBeenCalledTimes(2);
     expect(container.querySelector("pre code")?.textContent).toContain(

@@ -336,13 +336,19 @@ function useCodeBlockHighlight(
     });
     setDrawn(shown);
   }
-  // Let new text take the next pass if the fence is still growing. Wait
-  // for the window so the selection check runs just before replacement.
-  const retry = shown.retry && (!isStreaming || shown.windowOpen);
+  // A readiness bump during the throttle would be consumed when it opens,
+  // after the reader could have selected the plain text. The retry reads
+  // the latest theme, so subscribe and check selection only once it can draw.
+  const waitingToRetry = shown.retry && isStreaming && !shown.windowOpen;
   useEffect(() => {
-    if (highlighter === null) return;
-    return subscribeToHighlight(highlighter, fallback, notifyReady, retry);
-  }, [fallback, highlighter, retry]);
+    if (highlighter === null || waitingToRetry) return;
+    return subscribeToHighlight(
+      highlighter,
+      fallback,
+      notifyReady,
+      shown.retry,
+    );
+  }, [fallback, highlighter, shown.retry, waitingToRetry]);
   // Only streaming code waits for the window, so only it arms the timer.
   useEffect(() => {
     if (!isStreaming || shown.windowOpen) return;
@@ -372,7 +378,7 @@ function useCodeBlockHighlight(
     highlightedNodes: highlighter === null ? null : shown.node,
     fallback,
     cold: highlighter !== null && shown.cold,
-    retry,
+    retry: shown.retry,
   };
 }
 
