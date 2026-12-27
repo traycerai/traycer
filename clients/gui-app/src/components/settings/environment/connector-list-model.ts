@@ -1102,6 +1102,7 @@ export function listedBots(usedBy: ConnectorBots): ConnectorUse | null {
 }
 
 const ADD_TO_BOT_TITLES: ReadonlyMap<string | null, string> = new Map([
+  ["github", "Add GitHub to a bot"],
   ["sentry", "Add Sentry to a bot"],
   ["pagerduty", "Add PagerDuty to a bot"],
 ]);

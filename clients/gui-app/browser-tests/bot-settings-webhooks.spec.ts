@@ -1,5 +1,10 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { fixture, nextFrames, type Box } from "./support/fixtures";
+import {
+  fixture,
+  nextFrames,
+  waitForFiniteAnimations,
+  type Box,
+} from "./support/fixtures";
 
 const BOT_ID = "bot-row-idle";
 
@@ -16,6 +21,7 @@ async function openTriggers(page: Page, query: string): Promise<Locator> {
     has: page.getByRole("tablist", { name: "Edit bot" }),
   });
   await editor.getByRole("tab", { name: "Triggers" }).click();
+  await waitForFiniteAnimations(page);
   return editor;
 }
 

@@ -666,8 +666,9 @@ export const useTabsStore = create<TabsStoreState>()(
  * `currentLayout` does the same keyed on transaction depth. Both of those are
  * write-path compatibility concerns; a read-only caller must not inherit them.
  */
-export function readTabStripLayout(): PersistedTabStripLayout {
-  const state = useTabsStore.getState();
+export function selectTabStripLayout(
+  state: TabsStoreState,
+): PersistedTabStripLayout {
   return {
     version: 2,
     items: state.items,
@@ -675,6 +676,10 @@ export function readTabStripLayout(): PersistedTabStripLayout {
     systemTabs: state.systemTabs,
     activationHistory: state.activationHistory,
   };
+}
+
+export function readTabStripLayout(): PersistedTabStripLayout {
+  return selectTabStripLayout(useTabsStore.getState());
 }
 
 // Reconciliation install lives in `WindowsBridgeProvider` so the hydration

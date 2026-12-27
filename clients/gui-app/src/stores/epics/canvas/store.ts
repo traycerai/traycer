@@ -1,3 +1,7 @@
+import {
+  matchesConfirmedDeletion,
+  type ChatDeletion,
+} from "@/lib/chats/deleted-chat-tabs";
 import { mayLeaveStartupTile } from "@/lib/composer/startup-keys";
 import type {
   ChatPlacementAuthority,
@@ -975,6 +979,7 @@ export interface EpicCanvasStore {
     epicId: string,
     agentId: string,
     hostId: string,
+    identity: Pick<ChatDeletion, "ownerUserId" | "publicationChatId"> | null,
   ) => void;
   /**
    * Retires the tile instances a refusal names, in every tab and pane of the
@@ -1862,68 +1867,44 @@ function removeClosedTilePendingCreate(
     : { ...updated, pendingCreateArtifactIds };
 }
 
-/**
- * Every chat tile instance at an address, with its tab and pane, snapshotted
- * before any is closed: a close can dissolve its pane and rewrite the
- * surrounding tree. The host is part of the address, so a same-id chat on
- * another machine is not one of them.
- */
-function chatTilesAtAddress(
-  state: Pick<EpicCanvasStore, "tabsById" | "canvasByTabId">,
+/** Use the same identity for live panes, Back/Forward and Reopen, even
+ * when the last matching pane was already closed before the answer came. */
+export function retireDeletedChatTiles(
   epicId: string,
-  chatId: string,
-  hostId: string,
-): ReadonlyArray<{
-  readonly tabId: string;
-  readonly paneId: string;
-  readonly instanceId: string;
-}> {
-  const targets: Array<{
-    readonly tabId: string;
-    readonly paneId: string;
-    readonly instanceId: string;
-  }> = [];
-  Object.entries(state.tabsById).forEach(([tabId, tab]) => {
-    if (tab?.epicId !== epicId) return;
-    const canvas = state.canvasByTabId[tabId];
-    if (canvas === undefined) return;
-    collectPanes(canvas.root).forEach((pane) => {
-      pane.tabInstanceIds.forEach((instanceId) => {
-        const tile = canvas.tilesByInstanceId[instanceId];
-        if (
-          tile?.type === "chat" &&
-          tile.id === chatId &&
-          tile.hostId === hostId
-        ) {
-          targets.push({ tabId, paneId: pane.id, instanceId });
-        }
-      });
-    });
-  });
-  return targets;
+  retires: (tile: EpicCanvasTileRef) => boolean,
+): void {
+  const get = useEpicCanvasStore.getState;
+  const state = get();
+  const members = new Set<string>();
+  let focusTabId = "";
+  for (const [tabId, tab] of Object.entries(state.tabsById)) {
+    if (tab?.epicId !== epicId) continue;
+    for (const tile of Object.values(
+      state.canvasByTabId[tabId]?.tilesByInstanceId ?? {},
+    )) {
+      if (tile && retires(tile)) {
+        members.add(tile.instanceId);
+        focusTabId = tabId;
+      }
+    }
+  }
+  if (members.size > 0)
+    state.retireRefusedChatTiles(
+      epicId,
+      members,
+      state.activeTabId ?? focusTabId,
+    );
+  pruneRetiredTiles(get, epicId, retires);
 }
 
-/**
- * Closes `targets` and retires every tile of the task that `retires` picks:
- * its reopen entries are pruned and its Back/Forward payloads, including the
- * ones these closes capture, are discarded, so none comes back.
- */
-function closeRetiringTiles(
+function pruneRetiredTiles(
   get: () => EpicCanvasStore,
   epicId: string,
-  targets: ReadonlyArray<{
-    readonly tabId: string;
-    readonly paneId: string;
-    readonly instanceId: string;
-  }>,
   retires: (tile: EpicCanvasTileRef) => boolean,
 ): void {
   pruneRecoveryTiles(
     (tile, ownerEpicId) => ownerEpicId === epicId && retires(tile),
   );
-  targets.forEach(({ tabId, paneId, instanceId }) => {
-    get().closeCanvasTab(tabId, paneId, instanceId);
-  });
   const afterClose = get();
   for (const [tabId, tab] of Object.entries(afterClose.tabsById)) {
     if (tab?.epicId !== epicId) continue;
@@ -3866,16 +3847,18 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           trackClosedCanvasTiles(beforeCanvas, get().canvasByTabId[tabId]);
         },
 
-        closeConfirmedDeletedAgentTiles: (epicId, agentId, hostId) => {
-          // A confirmed deletion also retires older closed instances.
-          closeRetiringTiles(
-            get,
-            epicId,
-            chatTilesAtAddress(get(), epicId, agentId, hostId),
-            (tile) =>
-              tile.type === "chat" &&
-              tile.id === agentId &&
-              tile.hostId === hostId,
+        closeConfirmedDeletedAgentTiles: (epicId, chatId, hostId, identity) => {
+          retireDeletedChatTiles(epicId, (tile) =>
+            identity
+              ? matchesConfirmedDeletion(tile, {
+                  epicId,
+                  chatId,
+                  hostId,
+                  ...identity,
+                })
+              : tile.type === "chat" &&
+                tile.id === chatId &&
+                tile.hostId === hostId,
           );
         },
 
@@ -3919,7 +3902,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         },
 
         retireChatTileInstances: (epicId, instanceIds) => {
-          closeRetiringTiles(get, epicId, [], (tile) =>
+          pruneRetiredTiles(get, epicId, (tile) =>
             instanceIds.has(tile.instanceId),
           );
           forgetUnrestorableTileInstances(instanceIds);

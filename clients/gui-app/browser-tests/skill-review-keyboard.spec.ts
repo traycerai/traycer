@@ -1,6 +1,12 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
+import {
+  centreOf,
+  fixture,
+  nextFrames,
+  settledLayer,
+  waitForFiniteAnimations,
+} from "./support/fixtures.ts";
 
 // A window that closes over Needs approval leaves the keyboard somewhere on the
 // page, never on the Settings window as a whole. The real `SkillsPage` is
@@ -41,9 +47,7 @@ async function openReview(
   name: string,
 ): Promise<Locator> {
   await press(page, openerOf(waiting, name));
-  const review = page.getByRole("dialog", { name });
-  await expect(review).toBeVisible();
-  return review;
+  return settledLayer(page, page.getByRole("dialog", { name }));
 }
 
 test('is on the Needs approval tab after "Replace & approve", as Approve goes with the last tick', async ({
@@ -239,6 +243,7 @@ async function openPanel(page: Page): Promise<Locator> {
   await expect(
     panel.getByRole("checkbox", { name: "Review bot" }),
   ).toBeVisible();
+  await waitForFiniteAnimations(page);
   return panel;
 }
 
@@ -481,8 +486,7 @@ test("shows Apply in a low window before any scrolling, over a list still three 
     .locator("..")
     .boundingBox();
   if (row === null || list === null) throw new Error("the list is not drawn");
-  // Both heights are fractions of a pixel, so equal ones can differ by rounding.
-  expect(list.height).toBeGreaterThan(3 * row.height - 0.5);
+  expect(list.height).toBeGreaterThanOrEqual(3 * row.height);
 
   // The panel does not fit, and nothing has scrolled it.
   const scroll = await scrollAroundSearch(panel);

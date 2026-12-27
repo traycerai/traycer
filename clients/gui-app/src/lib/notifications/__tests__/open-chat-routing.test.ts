@@ -629,7 +629,12 @@ describe("open-chat notification routing, an active tile A + a CLOSED same-id ti
       before.canvasByTabId[tabId]?.tilesByInstanceId[liveB.instanceId],
     ).toEqual(liveB);
 
-    store.closeConfirmedDeletedAgentTiles("epic-1", "chat-1", "host-closed");
+    store.closeConfirmedDeletedAgentTiles(
+      "epic-1",
+      "chat-1",
+      "host-closed",
+      null,
+    );
 
     const after = useEpicCanvasStore.getState();
     expect(
