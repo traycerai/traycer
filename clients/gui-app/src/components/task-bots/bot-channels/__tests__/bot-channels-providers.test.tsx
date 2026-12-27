@@ -33,7 +33,7 @@ function returnToWindow(): void {
 }
 
 describe("Channels section visibility", () => {
-  it("draws nothing when neither Slack nor Telegram is offered, and reads only Telegram, the channel list, the Slack, Teams and Jira apps, the Discord servers and trigger choices", async () => {
+  it("draws nothing when neither Slack nor Telegram is offered, and reads only Telegram, the channel list, the Slack, Teams, Linear and Jira apps, the Discord servers and trigger choices", async () => {
     const server = createServer({ channels: [] });
     mount(server, EDITABLE);
 
@@ -41,6 +41,7 @@ describe("Channels section visibility", () => {
 
     expect(screen.queryByRole("region")).toBeNull();
     expect(server.requests.map((request) => request.op)).toEqual([
+      "linear-app.get",
       "telegram.get",
       "descriptors.list",
       "channels.list",

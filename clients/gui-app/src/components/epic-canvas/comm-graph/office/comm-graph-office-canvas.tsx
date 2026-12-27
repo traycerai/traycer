@@ -112,6 +112,7 @@ import { commGraphPlaybackPace } from "@/lib/comm-graph/comm-graph-transport";
 import { agentAppearance } from "@/lib/comm-graph/office/office-appearance";
 import { sameTaskChatHost } from "@/components/task-bots/task-chat-mark";
 import { useTaskBotAppearances } from "@/components/task-bots/use-task-chat-mark";
+import { readBotAppearance } from "@/lib/task-bots/bot-appearance";
 import { chatMascot } from "@/lib/task-bots/mascot-mark";
 import {
   drawOfficeSprite,
@@ -2284,7 +2285,13 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
         const bot = botAppearances.get(agent.id);
         const appearance =
           bot !== undefined && sameTaskChatHost(agent.hostId, bot.hostId)
-            ? { ...base, botMascot: chatMascot(agent.id, bot.appearance) }
+            ? {
+                ...base,
+                botMascot: chatMascot(
+                  agent.id,
+                  readBotAppearance(epicId, bot.appearance),
+                ),
+              }
             : base;
         return {
           id: agent.id,
@@ -2301,7 +2308,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
           appearance,
         };
       }),
-    [agents, botAppearances],
+    [agents, botAppearances, epicId],
   );
 
   // The "!" bubble's source. Read for every agent in one store subscription
