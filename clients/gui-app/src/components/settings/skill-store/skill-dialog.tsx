@@ -33,6 +33,7 @@ import {
   skillIsFollowed,
   type Author,
   type ListedSkill,
+  type ListedSkillSource,
   type SkillDerivation,
   type SkillMode,
   type SkillOwner,
@@ -56,10 +57,10 @@ import {
   deletedLine,
   derivedFromLine,
   pullRequestLine,
-  MADE_HERE_MARK,
   sourceMark,
   waitingLine,
   type SkillMark,
+  MADE_HERE_MARK,
 } from "./skill-dialog-words";
 import { EditableSkillFile, SkillFileOnGitHub } from "./skill-file-edit";
 import { SkillFilePreview, SkillFilesTab } from "./skill-files-tab";
@@ -135,7 +136,6 @@ export function SkillDialog(props: {
 }): ReactNode {
   const { skill, environment, deleted } = props;
   const { environmentId } = environment;
-  const team = ownedHere(environment, skill.owner) ? null : skill.owner;
   const version = useSkillVersionQuery(
     environmentId,
     skill.skillId,
@@ -187,7 +187,7 @@ export function SkillDialog(props: {
         name={skill.inUse.name}
         marks={copyMarks(
           skill,
-          team === null ? null : (team.name ?? "A team"),
+          environment,
           history.data?.derivedFrom ?? null,
           (source) => {
             const opens = props.openSource(source);
@@ -323,14 +323,20 @@ function whileChangeWaits(skill: SkillWithCopy): string | null {
 /** Marks beside an opened skill's name: source chip, Edited here, and derivation link. */
 function copyMarks(
   skill: SkillWithCopy,
-  team: string | null,
+  environment: SkillsPickEnvironment,
   source: SkillDerivation | null,
   openSource: (source: SkillDerivation) => (() => void) | null,
 ): SkillMarks {
   const label = source === null ? null : derivedFromLine(source);
+  const team = ownedHere(environment, skill.owner)
+    ? null
+    : (skill.owner.name ?? "A team");
+  // A team's own, seen from Personal, comes from that team.
+  const own = team === null ? [MADE_HERE_MARK] : [];
   return {
     team,
-    chips: importedMarks(skill.source, skill.mode),
+    chips:
+      skill.source === null ? own : importedMarks(skill.source, skill.mode),
     derivedFrom:
       source === null || label === null
         ? null
@@ -339,10 +345,9 @@ function copyMarks(
 }
 
 function importedMarks(
-  source: SkillWithCopy["source"],
+  source: ListedSkillSource,
   mode: SkillMode,
 ): readonly SkillMark[] {
-  if (source === null) return [MADE_HERE_MARK];
   return source.customized
     ? [sourceMark(source), customizedMark(source, mode)]
     : [sourceMark(source)];

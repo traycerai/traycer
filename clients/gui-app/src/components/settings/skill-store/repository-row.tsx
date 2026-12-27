@@ -40,12 +40,13 @@ import {
   repositoryRead,
   takesPullRequests,
 } from "./skill-repository";
-import { followedStarts, LATER_SKILLS_ON_OR_OFF } from "./skill-starts";
+import { followedStarts, ADDED_SKILL_ON_OR_OFF } from "./skill-starts";
 import { skillCount } from "./skill-count";
 import {
   Fact,
   FactForNow,
   SkillsFrom,
+  ItWhenAdded,
   SourceMark,
   SourceRow,
 } from "./source-row";
@@ -107,9 +108,9 @@ export function RepositoryRow(props: {
           <FactForNow words={checkWords(check.isPending, check.data)} />
         </>
       }
-      newSkills={
+      whenAdded={
         follow === null ? (
-          "New skills don't arrive by themselves."
+          <ItWhenAdded does="doesn't arrive by itself." />
         ) : (
           <LaterSkills
             environment={environment}
@@ -213,7 +214,7 @@ function LaterSkills(props: {
   const { name, start } = props;
   const locked = props.reviewer ? null : LOCK_TOOLTIP_MEMBER;
   const whoId = useId();
-  const [, off] = LATER_SKILLS_ON_OR_OFF;
+  const [, off] = ADDED_SKILL_ON_OR_OFF;
   const starts: readonly Choice<LaterSkillsStart>[] = [
     ...followedStarts(name, props.mayPropose, {
       auto_update: "Used at once, and always as on GitHub.",
@@ -224,7 +225,7 @@ function LaterSkills(props: {
   ];
   return (
     <>
-      {start === "off" ? "New skills stay " : "New skills start as "}
+      <ItWhenAdded does={start === "off" ? "stays" : "starts as"} />
       <ChoiceSelect
         look="word"
         label={`What becomes of new skills from ${name}`}
@@ -236,7 +237,7 @@ function LaterSkills(props: {
       />
       {start === "off" ? null : (
         <>
-          {" and reach "}
+          {" and reaches "}
           <span id={whoId} hidden>
             {WHO_GETS_IT}, new skills from {name}
           </span>

@@ -13,6 +13,19 @@ export const PERSONAL_ENVIRONMENT = {
   label: "Personal",
 };
 
+/** A team the account is in, as its directory lists it. */
+export const TEAM_ENVIRONMENT = {
+  environmentId: "env-acme",
+  ownerKind: "organization",
+  ownerId: "team-a",
+  roomId: "room-a",
+  label: "Acme",
+  effectiveRole: "admin",
+  kind: "team",
+  hostCount: 1,
+  providerHandle: "handle-a",
+};
+
 /** What the Skills page in the real Settings window is told. */
 export interface SkillsSettingsWorld {
   /** Added to the fixture's address, such as `&phone=1&path=/settings/skills`; "" for the window. */

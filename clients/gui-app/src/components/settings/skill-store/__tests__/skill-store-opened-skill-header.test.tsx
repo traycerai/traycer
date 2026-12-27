@@ -132,6 +132,59 @@ describe("the marks beside an opened skill's name", () => {
     expect(within(inTeam).queryByText("Acme")).toBeNull();
   });
 
+  it.each<{
+    readonly whose: string;
+    readonly owner: ListedSkill["owner"];
+    readonly environment: "team" | "personal";
+    readonly says: string;
+  }>([
+    {
+      whose: "a team's own, on its page",
+      owner: { kind: "team", name: "Acme" },
+      environment: "team",
+      says: "Made here",
+    },
+    {
+      whose: "a person's own",
+      owner: { kind: "user", name: null },
+      environment: "personal",
+      says: "Made here",
+    },
+    {
+      whose: "a team's own, in Personal",
+      owner: { kind: "team", name: "Acme" },
+      environment: "personal",
+      says: "Acme",
+    },
+  ])(
+    "says of $whose that it comes from $says, as Source does",
+    async ({ owner, environment, says }) => {
+      const own = skill("plain", {
+        owner,
+        inUse: {
+          version: "plain-v1",
+          name: "plain",
+          description: null,
+          places: [
+            { kind: environment === "team" ? "environment" : "all_users" },
+          ],
+          changedAt: Date.now() - 600_000,
+        },
+      });
+      mountSkillsPage(shellOf(own), environment, "admin");
+      const user = userEvent.setup();
+      const row = await findListRow("plain");
+      expect(within(row).getByText(says)).toBeTruthy();
+      await user.click(row);
+      const dialog = await screen.findByRole("dialog", { name: "plain" });
+
+      expect(within(dialog).getByText(says)).toBeTruthy();
+      for (const other of ["Made here", "Acme"])
+        if (other !== says)
+          expect(within(dialog).queryByText(other)).toBeNull();
+    },
+  );
+
   it("shows no mark on a skill that is not a copy and is not a built-in", async () => {
     mountSkillsPage(shellOf(skill("plain", {})), "team", "admin");
     const user = userEvent.setup();

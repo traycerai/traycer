@@ -111,7 +111,7 @@ describe("AD6 and AD7: what is picked on following", () => {
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const dialog = await findAcmeSkills(user);
-    expect(laterOf(dialog).textContent).toBe("Used right away");
+    expect(laterOf(dialog).textContent).toBe("On from the start");
     await chooseIn(user, laterOf(dialog), "Off until");
 
     await user.click(
@@ -155,7 +155,7 @@ describe("AD6 and AD7: what is picked on following", () => {
 
     expect(sourceNames()).toContain("acme/skills");
     expect(picker(newFrom("acme/skills")).textContent).toBe(
-      "off until you turn them on",
+      "off until you turn it on",
     );
   });
 
