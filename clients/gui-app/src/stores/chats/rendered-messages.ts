@@ -216,6 +216,9 @@ export interface RenderedMessagesDisplayContext {
 export interface RenderedMessagesInput {
   /** Also covers later turns whose records are outside the loaded window. */
   readonly skeleton?: readonly ({ readonly rowId: string } | undefined)[];
+  /** In Focused, the full chat's last settled assistant record, or its index. */
+  readonly latestForkable?: string | null;
+  readonly detailedSkeleton?: RenderedMessagesInput["skeleton"];
   readonly messages: ReadonlyArray<OpenMessage>;
   readonly events: ReadonlyArray<OpenChatEvent>;
   /**
@@ -1813,6 +1816,8 @@ export function useRenderedMessages(
       continuation: {
         running: activeTurnId ?? liveTurnKey,
         skeleton: input.skeleton,
+        latestForkable: input.latestForkable,
+        detailedSkeleton: input.detailedSkeleton,
       },
       userMessagesById,
       profileLabelsByTurnKey,
@@ -1835,6 +1840,8 @@ export function useRenderedMessages(
   }, [
     finishedTurns,
     input.skeleton,
+    input.latestForkable,
+    input.detailedSkeleton,
     liveTurnKey,
     partition,
     userMessagesById,
@@ -2959,6 +2966,8 @@ interface PersistedMessagesRenderInput {
   readonly continuation?: {
     readonly running: string | null;
     readonly skeleton: RenderedMessagesInput["skeleton"];
+    readonly latestForkable: RenderedMessagesInput["latestForkable"];
+    readonly detailedSkeleton: RenderedMessagesInput["skeleton"];
   };
   /** Records whose rows this call emits (one head/tail partition). */
   readonly messages: ReadonlyArray<OpenMessage>;
@@ -3416,6 +3425,21 @@ function promisesContinuation(
   );
 }
 
+export function lastTurnPromisesContinuation(
+  messages: readonly OpenMessage[],
+): boolean {
+  let last: string | undefined;
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index];
+    if (message.role !== "assistant") continue;
+    const key = assistantTurnKey(message);
+    if (last !== undefined && last !== key) break;
+    if (message.blocks.some(promisesContinuation)) return true;
+    last = key;
+  }
+  return false;
+}
+
 function hasContinued(
   args: PersistedAssistantTurnRenderInput,
   acc: AssistantTurnAccumulator,
@@ -3437,6 +3461,26 @@ function hasContinued(
     )
       return true;
   }
+  // A cut with this error is itself a fork boundary. Focused receives
+  // the full chat's latest boundary even when it hides that turn. Ignore
+  // a boundary still naming an earlier loaded record after a live update.
+  const latest = evidence.latestForkable ?? null;
+  if (
+    latest !== null &&
+    running === null &&
+    !args.input.messages.some((record) => record.messageId === latest)
+  )
+    return true;
+  return (
+    laterTurnInIndex(skeleton, turnKey) ||
+    laterTurnInIndex(evidence.detailedSkeleton, turnKey)
+  );
+}
+
+function laterTurnInIndex(
+  skeleton: RenderedMessagesInput["skeleton"],
+  turnKey: string,
+): boolean {
   // A cold window can have the cut turn but only the later turn's row id.
   if (!skeleton?.length) return false;
   const index = skeleton.findLastIndex(

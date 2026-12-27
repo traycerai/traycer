@@ -206,6 +206,8 @@ interface Opened {
 
 /** The tile on a host that answers with the Focused index, then the full one. */
 interface Scene {
+  /** The fork boundary of the whole chat, including turns Focused hides. */
+  readonly latestForkableAssistantMessageId?: string | null;
   readonly messages: ReadonlyArray<Message>;
   /** The assistant record of the turn that is running, if one is. */
   readonly runningMessageId: string | null;
@@ -242,7 +244,11 @@ async function openDense(scene: Scene): Promise<Opened> {
       if (!first && !scene.detailedAnswers) return;
       emitPaged(
         stream,
-        first ? focused : detailed,
+        {
+          ...(first ? focused : detailed),
+          latestForkableAssistantMessageId:
+            scene.latestForkableAssistantMessageId ?? null,
+        },
         first ? focusedTailFrom : detailedTailFrom,
         [],
       );
@@ -412,6 +418,74 @@ describe("a jump in the Focused view over the Focused index", () => {
     expect(highlighted()).toBe(1);
     expect(locateRequests).toEqual([]);
   });
+
+  it.each([
+    { scenario: "a hidden Read", resumed: true, boundary: "message-silent" },
+    {
+      scenario: "a lagging boundary",
+      resumed: true,
+      boundary: "cut",
+    },
+    {
+      scenario: "a hidden Read without a fork boundary",
+      resumed: true,
+      boundary: null,
+    },
+    { scenario: "a chat still waiting", resumed: false, boundary: "cut" },
+    {
+      scenario: "an older visible fork boundary",
+      resumed: false,
+      boundary: "message-send-25",
+    },
+  ])(
+    "shows the session ending across views for $scenario",
+    async ({ resumed, boundary }) => {
+      const stopped = "Stopped when Traycer closed.";
+      const waiting = stopped + " It continues when Traycer opens again.";
+      const cut = assistantRecord("cut", 129, [
+        {
+          type: "error",
+          blockId: "cut-block",
+          timestamp: 129,
+          status: "completed",
+          message: waiting,
+          code: "HOST_SHUTDOWN",
+          recoverable: true,
+          failure: null,
+        },
+      ]);
+      const messages = [opening(), ...sends(24, 2), cut];
+      if (resumed) messages.push(silentTurn());
+      await openDense({
+        ...allLoaded(messages),
+        latestForkableAssistantMessageId: boundary,
+      });
+
+      async function ending() {
+        jumpTo({ kind: "message", messageId: "cut" });
+        await settleLegendList();
+        const row = rowOf("assistant:turn-cut");
+        const details = within(row).queryByText("Details")?.closest("button");
+        if (details && details.getAttribute("aria-expanded") !== "true") {
+          fireEvent.click(details);
+          await settleLegendList();
+        }
+        expect(document.body.textContent).toContain(stopped);
+        return document.body.textContent.includes(waiting) ? waiting : stopped;
+      }
+
+      const first = await ending();
+      await showDetailed();
+      const detailed = await ending();
+      act(() => setCourierDetailedView(CHAT_ARTIFACT.id, false));
+      await settleLegendList();
+      const back = await ending();
+      const expected = resumed ? stopped : waiting;
+      if (!resumed || boundary === "message-silent")
+        expect(first).toBe(expected);
+      expect([detailed, back]).toEqual([expected, expected]);
+    },
+  );
 
   it("lands nowhere on a turn the view hides, keeps following, and lands it in Detailed", async () => {
     const messages = around(silentTurn());
