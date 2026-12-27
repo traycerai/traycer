@@ -26,6 +26,7 @@ interface RememberedFocusState {
 
 export interface RememberedLandingFocus {
   readonly store: StoreApi<RememberedFocusState>;
+  keepSession(session: ArtifactIndexSession | null): void;
   holdPin(
     session: ArtifactIndexSession,
     epoch: string | null,
@@ -60,6 +61,16 @@ export function createRememberedLandingFocus(): RememberedLandingFocus {
       watch.stop();
       watch.release?.();
     }
+  }
+
+  function keepSession(session: ArtifactIndexSession | null): void {
+    const matches = (selection: PinSelection): boolean =>
+      selection.session === session &&
+      selection.epoch === session.store.getState().authorityEpoch;
+    if (watches !== null && !matches(watches)) stopWatching();
+    const { uncovered } = store.getState();
+    if (uncovered !== null && !matches(uncovered))
+      store.setState({ uncovered: null });
   }
 
   function isUncovered(session: ArtifactIndexSession, id: string): boolean {
@@ -106,7 +117,7 @@ export function createRememberedLandingFocus(): RememberedLandingFocus {
   ): (() => void) | undefined {
     if (epoch !== session.store.getState().authorityEpoch) return undefined;
     if (watches === null || !sameSelection(watches, session, epoch)) {
-      stopWatching();
+      keepSession(session);
       watches = { session, epoch, pins: new Map() };
     }
     if (store.getState().passed.has(id) || isUncovered(session, id))
@@ -129,5 +140,5 @@ export function createRememberedLandingFocus(): RememberedLandingFocus {
     );
   }
 
-  return { store, holdPin, isUncovered, pass, stopWatching };
+  return { store, keepSession, holdPin, isUncovered, pass, stopWatching };
 }

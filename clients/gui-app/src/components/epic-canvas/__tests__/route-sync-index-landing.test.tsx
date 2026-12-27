@@ -18,7 +18,12 @@ import {
  */
 import { EPIC_INDEX_MAX_PINS } from "@traycer/protocol/host/epic/index-subscribe";
 import { useLandingFirstOpenable } from "../hooks/use-landing-index-artifacts";
-import { FirstLandingContext, useFirstLanding } from "../first-landing-state";
+import {
+  FirstLandingContext,
+  RememberedLandingFocusContext,
+  useFirstLanding,
+} from "../first-landing-state";
+import type { RememberedLandingFocus } from "../remembered-landing-focus";
 import { FirstLanding, FirstLandingWait } from "../first-landing";
 import { EpicRouteSessionBody } from "../epic-route-session-body";
 import { FirstChatScope } from "../first-chat-wait";
@@ -35,6 +40,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   Profiler,
+  use,
   useLayoutEffect,
   useSyncExternalStore,
   type ReactNode,
@@ -307,9 +313,14 @@ function expectSidebarLandingWait(waiting: boolean) {
 }
 
 function mountFirstLanding() {
+  return mountLandingWithProbe(null);
+}
+
+function mountLandingWithProbe(probe: ReactNode) {
   return render(
     <EpicSurfaceActiveContext value>
       <FirstLanding epicId={EPIC_ID} tabId={TAB_ID}>
+        {probe}
         <FirstChatScope epicId={EPIC_ID} tabId={TAB_ID} enabled>
           <LandingPicture />
           <SidebarLandingWait />
@@ -1088,6 +1099,85 @@ describe("where a task read through the index lane lands", () => {
     act(() => recordsStore.set([rootChat("chat-root")]));
     await settle(0);
     expect(openIds()).toEqual([remembered]);
+  });
+
+  it("releases the retired pin session from a surface that has already placed its chat", async () => {
+    const remembered = "spec-remembered";
+    rememberedFocus.id = remembered;
+    recordsStore.set([rootChat("chat-root")]);
+    rig.lane.mode = "queued";
+    rig.lane.upsert([entryOf(remembered, { title: "Remembered" })]);
+    const capture: { current: RememberedLandingFocus | null } = {
+      current: null,
+    };
+    function CaptureFocus() {
+      const focus = use(RememberedLandingFocusContext);
+      useLayoutEffect(() => {
+        capture.current = focus;
+      }, [focus]);
+      return null;
+    }
+    mountLandingWithProbe(<CaptureFocus />);
+    await settle(0);
+    await answerOldestQueuedFrame();
+    const controller = getEpicSessionController();
+    const firstSession = controller.readArtifactIndexSession(EPIC_ID);
+    if (firstSession === null) throw new Error("expected the initial index");
+    const oldWire = rig.lane.session;
+    const pin = oldWire
+      .sentOfKind("pin")
+      .find(({ pins }) =>
+        pins.some(({ artifactId }) => artifactId === remembered),
+      );
+    if (pin === undefined) throw new Error("expected the remembered pin");
+    const at = oldWire.queued.indexOf(pin);
+    if (at === -1) throw new Error("expected a pending pin");
+    oldWire.queued.splice(at, 1);
+    act(() =>
+      oldWire.deliver({
+        kind: "refused",
+        hasBinaryPayload: false,
+        authorityEpoch: rig.lane.authorityEpoch,
+        refusal: {
+          target: "coverage",
+          frame: "pin",
+          generation: pin.generation,
+        },
+        reason: { reason: "budget", budget: "pins" },
+      }),
+    );
+    await settle(0);
+    expect(openIds()).toEqual(["chat-root"]);
+    expectSidebarLandingWait(false);
+    const focus = capture.current;
+    if (focus === null) throw new Error("expected the mounted surface");
+    expect(focus.store.getState().uncovered?.session).toBe(firstSession);
+
+    const sentBefore = oldWire.sentOfKind("pin").length;
+    await act(async () => {
+      rig.lane.changeAuthorityEpoch("epoch-2");
+      rig.serveCurrentEpoch();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    await settle(0);
+    const replacement = controller.readArtifactIndexSession(EPIC_ID);
+    if (replacement === null)
+      throw new Error("expected a confirmed replacement");
+    expect(replacement).not.toBe(firstSession);
+    expect(replacement.store.getState().authorityEpoch).toBe("epoch-2");
+    expect(capture.current).toBe(focus);
+    expect(focus.store.getState().uncovered).toBeNull();
+    expect(focus.store.getState().passed.has(remembered)).toBe(true);
+    const wire = rig.lane.session;
+    expect(
+      wire.sentOfKind("pin").slice(wire === oldWire ? sentBefore : 0),
+    ).toEqual([]);
+    await act(async () => {
+      rig.lane.flush();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(openIds()).toEqual(["chat-root"]);
+    expectSidebarLandingWait(false);
   });
 
   it("stops the landing plan when its live subscription closes before the root reply", async () => {

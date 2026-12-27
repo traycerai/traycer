@@ -11,6 +11,7 @@ import { useEpicParked } from "@/lib/epics/epic-parking";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { seededOpenerPaneId } from "@/stores/epics/canvas/tile-tree";
+import { useArtifactIndexDisplaySession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import {
   FirstLandingContext,
   LandingInstance,
@@ -33,6 +34,12 @@ export function FirstLanding(props: {
   if (!firstHandle && handle) remember(handle);
   const [done, setDone] = useState(false);
   const rememberedFocus = useRememberedLandingFocus(props.epicId);
+  const indexSession = useArtifactIndexDisplaySession();
+  useEffect(() => {
+    // The display session survives a standing hold. A replacement can
+    // retire it even when no route effect needs to acquire another pin.
+    rememberedFocus.keepSession(indexSession);
+  }, [rememberedFocus, indexSession]);
   useEffect(() => () => rememberedFocus.stopWatching(), [rememberedFocus]);
   const [instance, setInstance] = useState<string | null>(null);
   const finish = useCallback((id: string | undefined) => {
