@@ -108,6 +108,7 @@ const SKILLS = [
     source: importedFrom("acme/kit", LONG_NAME),
   }),
   skill("zeta-gate", [{ kind: "environment" }], {
+    source: importedFrom(REPOSITORY, "zeta-gate"),
     waiting: [
       waiting(
         "zeta-gate",
@@ -276,6 +277,21 @@ test("keeps the skill name readable above its controls beside the Settings sideb
       expect(box.height).toBeGreaterThanOrEqual(sizes[index].height);
     }
   }
+});
+
+test("gives a pending update and its Edited here badge separate lines in a narrow window", async ({
+  page,
+}) => {
+  await openSkills(page, { width: 320, height: 800 }, "");
+  await page.getByRole("tab", { name: /^Needs approval/ }).click();
+  const table = page.getByRole("table", { name: "Needs approval" });
+  const row = rowOf(table, "zeta-gate");
+  const name = row.getByRole("button", { name: "zeta-gate", exact: true });
+  const badge = row.getByText("Edited here", { exact: true });
+  await expect(name).toBeVisible();
+  await expectAllBelow(name, [badge]);
+  for (const part of [name, badge, row])
+    expect(await overflowOf(part)).toBeLessThanOrEqual(0);
 });
 
 test("keeps the line over each table one line in a Settings window", async ({

@@ -48,11 +48,11 @@ export function HistoryRow(props: {
         text={name}
         className="block min-w-0 wrap-anywhere @3xs/skills:truncate"
       />
-      {/* Whole, on a line of its own where the two do not fit one. */}
+      {/* Keep the count together when the column has room. */}
       {others === null ? null : (
         <>
           {" "}
-          <span className="whitespace-nowrap">{others}</span>
+          <span className="@3xs/skills:whitespace-nowrap">{others}</span>
         </>
       )}
     </span>

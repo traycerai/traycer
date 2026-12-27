@@ -624,7 +624,7 @@ function WaitingTableRow(props: {
         role="cell"
         className="col-start-2 row-start-1 flex min-w-0 flex-col"
       >
-        <span className="flex min-w-0 items-center gap-1.5 font-medium">
+        <span className="flex min-w-0 items-center gap-1.5 font-medium @max-3xs/skills:flex-col @max-3xs/skills:items-start">
           <RowOpener rowKey={skill.skillId} className="">
             {name}
           </RowOpener>
@@ -684,7 +684,10 @@ function EditedHere(props: { readonly row: WaitingRow }): ReactNode {
       sideOffset={undefined}
       align="center"
     >
-      <Badge variant="muted" className="shrink-0">
+      <Badge
+        variant="muted"
+        className="@max-3xs/skills:h-auto @max-3xs/skills:max-w-full @max-3xs/skills:wrap-anywhere @max-3xs/skills:whitespace-normal"
+      >
         {CUSTOMIZED}
       </Badge>
     </TooltipWrapper>

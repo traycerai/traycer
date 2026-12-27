@@ -298,7 +298,7 @@ export function TableGroupHeading(props: {
           // heading with it.
           currentTarget.scrollIntoView({ block: "nearest" });
         }}
-        className="flex w-full min-w-0 items-center gap-2 px-3 py-1.5 bg-foreground/3 text-left text-ui-sm outline-none hover:bg-foreground/8 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
+        className="flex w-full min-w-0 items-center gap-2 px-3 py-1.5 @max-3xs/skills:flex-wrap @max-3xs/skills:gap-1 @max-3xs/skills:px-1.5 bg-foreground/3 text-left text-ui-sm outline-none hover:bg-foreground/8 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
       >
         <ChevronRight
           aria-hidden
@@ -349,6 +349,8 @@ export function TableRow({
       className={cn(
         ROW_LINE,
         "group/selectable-row border-t border-border/60",
+        // A wrapped group heading can also cover the controls below the name.
+        "@max-3xs/skills:[&_button]:scroll-mt-20",
         onOpen !== null &&
           "hover:bg-foreground/5 has-[[data-slot=row-opener]:focus-visible]:bg-foreground/5 has-[[data-slot=row-opener]:focus-visible]:ring-2 has-[[data-slot=row-opener]:focus-visible]:ring-ring/50 has-[[data-slot=row-opener]:focus-visible]:ring-inset",
         props.ticked && "bg-foreground/5",
