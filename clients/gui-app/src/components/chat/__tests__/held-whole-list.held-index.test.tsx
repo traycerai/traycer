@@ -1,6 +1,6 @@
 /**
- * A task holding its whole artifact list: an artifact missing from the held
- * list counts as gone, and one in it stays usable.
+ * Artifact cards, mentions, and saved tabs while a task holds its whole
+ * artifact list. Rows in that list are still usable.
  *
  * The hold is written to the task's store (no record mode, the whole list
  * still displayed); no real task is driven into it.
@@ -25,6 +25,7 @@ import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
 import type { ReactNode } from "react";
 
@@ -105,7 +106,10 @@ function WhenSessionOpen(props: { readonly children: ReactNode }): ReactNode {
 }
 
 /** Opens the task, holding a whole list of the one artifact `present`. */
-async function holdWholeList(children: ReactNode): Promise<void> {
+async function holdWholeList(
+  children: ReactNode,
+  mode: "held" | "current",
+): Promise<OpenEpicStoreHandle> {
   const tree = (content: ReactNode) => (
     <rig.Wrapper>
       <WhenSessionOpen>
@@ -139,11 +143,12 @@ async function holdWholeList(children: ReactNode): Promise<void> {
         allIds: ["present"],
         byId: { present: artifactProjection("present") },
       },
-      artifactRecordMode: null,
+      artifactRecordMode: mode === "held" ? null : WHOLE_LIST_MODE,
       artifactRecordDisplayMode: WHOLE_LIST_MODE,
     })),
   );
   view.rerender(tree(children));
+  return handle;
 }
 
 function card(artifactId: string): ReactNode {
@@ -164,16 +169,16 @@ function card(artifactId: string): ReactNode {
 const struck = (): boolean => document.querySelector(".line-through") !== null;
 
 describe("an artifact card on a held whole list", () => {
-  it("draws an artifact missing from the list as deleted", async () => {
-    await holdWholeList(card("missing"));
+  it("keeps the label of an artifact missing from the held list", async () => {
+    await holdWholeList(card("missing"), "held");
 
     expect(screen.getByText("Captured label")).toBeTruthy();
-    expect(struck()).toBe(true);
+    expect(struck()).toBe(false);
     expect(screen.queryByRole("button", { name: /^Open/ })).toBeNull();
   });
 
   it("draws one in the list live, and opens it", async () => {
-    await holdWholeList(card("present"));
+    await holdWholeList(card("present"), "held");
 
     expect(struck()).toBe(false);
     await userEvent.click(screen.getByRole("button", { name: /^Open/ }));
@@ -181,8 +186,7 @@ describe("an artifact card on a held whole list", () => {
   });
 });
 
-/** Draws a sent mention of `artifactId` and clicks its chip. */
-async function clickMention(artifactId: string): Promise<void> {
+function mentionOf(artifactId: string): ReactNode {
   const mention = mentionAttachmentFromAttrs({
     contextType: "spec",
     epicId: EPIC_ID,
@@ -191,34 +195,134 @@ async function clickMention(artifactId: string): Promise<void> {
     label: "Design doc",
   });
   if (mention === null) throw new Error("not a mention");
-  await holdWholeList(
+  return (
     <ChatUserMessageContent
       content={`See @${mention.path} now`}
       attachments={[mention]}
       openMentions
-    />,
+    />
   );
+}
+
+async function clickMention(): Promise<void> {
   const chip = document.querySelector("[data-composer-chip='mention']");
   if (chip === null) throw new Error("no mention chip");
   await userEvent.click(chip);
 }
 
+function publishResume({ store }: OpenEpicStoreHandle): void {
+  act(() =>
+    store.setState({
+      artifactRecordMode: WHOLE_LIST_MODE,
+      artifactMembershipNeedsSnapshot: true,
+    }),
+  );
+}
+
+function replayCreation({ store }: OpenEpicStoreHandle, id: string): void {
+  const row = artifactProjection(id);
+  act(() =>
+    store.setState((state) => ({
+      artifacts: {
+        allIds: [...state.artifacts.allIds, id],
+        byId: { ...state.artifacts.byId, [id]: row },
+      },
+      tree: {
+        ...state.tree,
+        nodeById: {
+          ...state.tree.nodeById,
+          [id]: {
+            id,
+            parentId: row.parentId,
+            title: row.title,
+            type: "spec",
+            status: row.status,
+            createdAt: row.createdAt,
+            updatedAt: row.updatedAt,
+          },
+        },
+      },
+    })),
+  );
+}
+
+function publishDeletion({ store }: OpenEpicStoreHandle, id: string): void {
+  act(() =>
+    store.setState({
+      deletedArtifacts: {
+        allIds: [id],
+        byId: {
+          [id]: {
+            id,
+            kind: "spec",
+            title: "Captured label",
+            status: null,
+            deletedAt: "2026-12-27T00:00:00.000Z",
+          },
+        },
+      },
+    }),
+  );
+}
+
 describe("a mention chip on a held whole list", () => {
-  it("says an artifact missing from the list is no longer in the task", async () => {
-    await clickMention("missing");
+  it("treats an artifact missing from the held list as still unanswered", async () => {
+    await holdWholeList(mentionOf("missing"), "held");
+    await clickMention();
 
     expect(spies.toastError).toHaveBeenCalledExactlyOnceWith(
-      "This artifact is no longer in the task",
+      "This artifact can't be opened yet",
     );
     expect(spies.openTaskArtifact).not.toHaveBeenCalled();
   });
 
   it("opens one in the list", async () => {
-    await clickMention("present");
+    await holdWholeList(mentionOf("present"), "held");
+    await clickMention();
 
     expect(spies.openTaskArtifact).toHaveBeenCalledTimes(1);
     expect(spies.toastError).not.toHaveBeenCalled();
   });
+});
+
+it("keeps an unresolved card and mention through resume until creation replays", async () => {
+  const task = await holdWholeList(
+    <>
+      {card("missing")}
+      {mentionOf("missing")}
+    </>,
+    "held",
+  );
+  publishResume(task);
+  expect(struck()).toBe(false);
+  await clickMention();
+  expect(spies.toastError).toHaveBeenCalledExactlyOnceWith(
+    "This artifact can't be opened yet",
+  );
+  expect(spies.openTaskArtifact).not.toHaveBeenCalled();
+
+  replayCreation(task, "missing");
+  expect(struck()).toBe(false);
+  expect(screen.getByRole("button", { name: /^Open/ })).toBeTruthy();
+  await clickMention();
+  expect(spies.openTaskArtifact).toHaveBeenCalledTimes(1);
+});
+
+it("shows the card and mention as deleted when the held list includes a tombstone", async () => {
+  const task = await holdWholeList(
+    <>
+      {card("missing")}
+      {mentionOf("missing")}
+    </>,
+    "held",
+  );
+  publishDeletion(task, "missing");
+  expect(struck()).toBe(true);
+  await clickMention();
+  expect(spies.toastError).toHaveBeenCalledExactlyOnceWith(
+    "This artifact is no longer in the task",
+  );
+  expect(spies.openTaskArtifact).not.toHaveBeenCalled();
 });
 
 function specTile(id: string): EpicCanvasTileRef {
@@ -231,9 +335,9 @@ function specTile(id: string): EpicCanvasTileRef {
   };
 }
 
-/** Closes the tab of `artifactId` and goes one history step back to it. */
-async function backToClosedTab(artifactId: string) {
-  await holdWholeList(null);
+/** Closes the tab of `artifactId` and leaves its payload on the Back stack. */
+async function closeTab(artifactId: string, mode: "held" | "current") {
+  const task = await holdWholeList(null, mode);
   const closed = specTile(artifactId);
   const store = useEpicCanvasStore.getState();
   const tabId = store.openEpicTab(EPIC_ID, "Task");
@@ -260,8 +364,9 @@ async function backToClosedTab(artifactId: string) {
       closed.instanceId
     ]?.node;
   await waitFor(() => expect(saved()).toEqual(closed));
-  act(() => goBack({ history }));
   return {
+    back: () => act(() => goBack({ history })),
+    task,
     closed,
     saved,
     openTile: () =>
@@ -272,15 +377,45 @@ async function backToClosedTab(artifactId: string) {
 }
 
 describe("going back to a closed tab on a held whole list", () => {
-  it("drops the saved tab of an artifact missing from the list", async () => {
-    const tab = await backToClosedTab("missing");
+  it("preserves the saved tab of an artifact missing from the held list", async () => {
+    const tab = await closeTab("missing", "held");
+    tab.back();
+
+    expect(tab.openTile()).toBeUndefined();
+    expect(tab.saved()).toEqual(tab.closed);
+  });
+
+  it("drops the saved tab once a current whole list can establish absence", async () => {
+    const tab = await closeTab("missing", "current");
+    tab.back();
 
     expect(tab.openTile()).toBeUndefined();
     expect(tab.saved()).toBeUndefined();
   });
 
+  it("preserves the saved tab on resume and reopens it once creation replays", async () => {
+    const tab = await closeTab("missing", "held");
+    publishResume(tab.task);
+    tab.back();
+    expect(tab.openTile()).toBeUndefined();
+    expect(tab.saved()).toEqual(tab.closed);
+
+    replayCreation(tab.task, "missing");
+    tab.back();
+    expect(tab.openTile()).toEqual(tab.closed);
+  });
+
+  it("discards a peer-deleted tab while the list is held", async () => {
+    const tab = await closeTab("missing", "held");
+    publishDeletion(tab.task, "missing");
+    tab.back();
+    expect(tab.openTile()).toBeUndefined();
+    expect(tab.saved()).toBeUndefined();
+  });
+
   it("reopens the tab of one in the list", async () => {
-    const tab = await backToClosedTab("present");
+    const tab = await closeTab("present", "held");
+    tab.back();
 
     expect(tab.openTile()).toEqual(tab.closed);
   });

@@ -16,11 +16,10 @@ import {
 } from "@/stores/epics/canvas/store";
 import { isTileRefRecordLive } from "@/stores/epics/canvas/canvas-selectors";
 import { isEpicArtifactKind } from "@/lib/artifacts/node-display";
-import { projectionDisplaysArtifactRecords } from "@/lib/registries/artifact-index-seam";
+import { wholeListArtifactAnswer } from "@/lib/registries/artifact-index-seam";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 import { findPaneTabForRef } from "@/stores/epics/canvas/actions";
-import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { findPaneById } from "@/stores/epics/canvas/tile-tree";
 import {
   getEpicSessionHandleHostId,
@@ -288,24 +287,9 @@ function stepPlainHistory(history: RouterHistory, direction: -1 | 1): void {
 }
 
 /**
- * Whether the task's projected tree can prove a record gone. It lists no
- * artifacts while the task reads them through the index lane, whether or not
- * that lane can answer, so an artifact missing from it proves nothing then.
- */
-function projectionAnswersFor(
-  state: OpenEpicState,
-  isArtifact: boolean,
-): boolean {
-  return (
-    state.snapshotLoaded &&
-    (!isArtifact || projectionDisplaysArtifactRecords(state))
-  );
-}
-
-/**
- * Whether an open task's artifact index is withdrawn, so nothing can confirm
- * the preserved artifact now. Going back then neither opens the tile nor drops
- * it: the same step reopens it once the index can answer.
+ * Whether the task's index or whole list has no current answer for a saved
+ * artifact. Keep the tab for a later restore. A row in a held list can still
+ * open.
  */
 function artifactAnswerWithheld(
   preserved: ClosedTilePayload,
@@ -317,8 +301,8 @@ function artifactAnswerWithheld(
   return (
     state !== undefined &&
     state.snapshotLoaded &&
-    !projectionDisplaysArtifactRecords(state) &&
-    getEpicSessionController().readArtifactIndexSession(epicId) === null
+    getEpicSessionController().readArtifactIndexSession(epicId) === null &&
+    wholeListArtifactAnswer(state, preserved.node.id) === "unanswered"
   );
 }
 
@@ -383,12 +367,14 @@ function preservedTileIsLive(
     hasLiveRecord = (id) =>
       !indexSession.pinAnswerConfirmed(id) ||
       readArtifactPin(indexSession, id, "row").state !== "deleted";
-  } else if (
-    epicHandle !== null &&
-    projectionAnswersFor(epicHandle.store.getState(), isArtifact)
-  ) {
-    hasLiveRecord = (id) =>
-      Object.hasOwn(epicHandle.store.getState().tree.nodeById, id);
+  } else if (epicHandle !== null) {
+    const projection = epicHandle.store.getState();
+    if (isArtifact) {
+      hasLiveRecord = (id) =>
+        wholeListArtifactAnswer(projection, id) !== "deleted";
+    } else if (projection.snapshotLoaded) {
+      hasLiveRecord = (id) => Object.hasOwn(projection.tree.nodeById, id);
+    }
   }
   // The host whose projection supplies `hasLiveRecord`: the Epic SESSION's
   // stamped host, falling back to the app-wide effective host only when no
