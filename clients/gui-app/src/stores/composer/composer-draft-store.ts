@@ -2000,6 +2000,7 @@ function admitComposerDraftRestore(
           ...state.drafts,
           [key]: {
             ...written,
+            [TYPED_ON]: undefined,
             draftId: answer.draftId,
             draftEditId: answer.editId,
             resetEpoch,
@@ -2148,12 +2149,12 @@ export function persistClaimedCanvas(
   const key = chatDraftKey(claim);
   const { windowId } = draftHome;
   const stamped = stampDraftKey(claim.accountId, key);
-  const value = windowCanvasAnnotationsProjection(
+  const cards = windowCanvasAnnotationsProjection(
     { [key]: extras }, windowId, claim.accountId,
-  )[windowId]?.[stamped];
-  if (value !== undefined) {
+  )[windowId];
+  if (Object.hasOwn(cards, stamped)) {
     sendDraftFieldEdits(COMPOSER_DRAFTS_KEY, [
-      { kind: "set", path: ["canvasByWindow", windowId, stamped], value },
+      { kind: "set", path: ["canvasByWindow", windowId, stamped], value: cards[stamped] },
     ]);
   }
 }
