@@ -219,6 +219,10 @@ describe("outside message links", () => {
     [`[{${task}/(a)[b]{c}}].`, task + "/(a)[b]{c}"],
     ["[http://[::1]:3000/]", "http://[::1]:3000/"],
     ["http://[::1]", "http://[::1]"],
+    [task + "\u202erest", task],
+    [task + "\u2069.", task],
+    ["\u2066" + task + "\u200fשלום", task],
+    ["رابط " + task + "\u061c", task],
   ])("opens only the address in %s", (text, href) => {
     const message = {
       ...eventMessage(undefined),
