@@ -33,6 +33,7 @@ vitest.mock("@/lib/links/open-link", () => ({
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -60,6 +61,8 @@ import {
   DASHBOARD_ORIGIN,
   dashboardRunnerHost,
 } from "@/components/settings/host-scope/__tests__/host-access-test-support";
+import { MemberRow } from "@/components/settings/members/member-row";
+import * as select from "@/components/ui/select";
 import { MembersView } from "@/components/settings/members/members-view";
 import type {
   MembersDetailsSubject,
@@ -318,6 +321,80 @@ function deferredPreviews(): DeferredPreviews {
     delivered: (userId) => delivered.has(userId),
   };
 }
+
+describe("Member role selector", () => {
+  function row(
+    member: MembersListMember,
+    onRoleChange: (role: TeamRole) => void,
+  ) {
+    return (
+      <MemberRow
+        member={member}
+        isSelf={false}
+        isLastAdmin={false}
+        viewerIsAdmin
+        gainedEditing={false}
+        details={null}
+        onRoleChange={onRoleChange}
+        onRemove={vi.fn()}
+        onRetry={vi.fn()}
+      />
+    );
+  }
+
+  it("shows current roles without mounting options for untouched rows", async () => {
+    const user = userEvent.setup();
+    const items = vi.spyOn(select, "SelectItem");
+    try {
+      const roles = (role: TeamRole) => (
+        <ul>
+          {row({ ...EDITOR, effectiveRole: role }, vi.fn())}
+          {row(SECOND_ADMIN, vi.fn())}
+        </ul>
+      );
+      const { rerender } = render(roles("editor"));
+      const trigger = screen.getByRole("combobox", { name: "Role for Priya" });
+      expect(trigger.textContent).toBe("Editor");
+      rerender(roles("viewer"));
+      expect(trigger.textContent).toBe("Viewer");
+      expect(items).not.toHaveBeenCalled();
+      await user.tab();
+      expect(document.activeElement).toBe(trigger);
+      expect(items).toHaveBeenCalledTimes(3);
+    } finally {
+      items.mockRestore();
+    }
+  });
+
+  it("accepts a typed role immediately after Tab", async () => {
+    const user = userEvent.setup();
+    const change = vi.fn();
+    render(row(EDITOR, change));
+    await user.tab();
+    await user.keyboard("v");
+    expect(change).toHaveBeenCalledWith("viewer");
+  });
+
+  it.each(["mouse", "touch", "pen", "keyboard"])(
+    "focuses the selected option on the first %s activation",
+    async (input) => {
+      const user = userEvent.setup();
+      render(row(EDITOR, vi.fn()));
+      const trigger = screen.getByRole("combobox", { name: "Role for Priya" });
+      if (input === "keyboard") {
+        await user.tab();
+        await user.keyboard("{ArrowDown}");
+      } else {
+        const press = { pointerType: input, button: 0, pointerId: 1 };
+        fireEvent.pointerDown(trigger, press);
+        fireEvent.pointerUp(trigger, press);
+        if (input !== "mouse") fireEvent.click(trigger);
+      }
+      const selected = await screen.findByRole("option", { name: "Editor" });
+      expect(document.activeElement).toBe(selected);
+    },
+  );
+});
 
 describe("MembersView", () => {
   it("shows an admin the header, seats link, Invite, role selects and Remove", () => {

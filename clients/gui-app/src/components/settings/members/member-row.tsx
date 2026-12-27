@@ -89,6 +89,7 @@ export function MemberRow(props: {
       <div className="flex flex-wrap items-center gap-2">
         {showRoleSelect ? (
           <EnumSelect
+            deferOptions
             labels={ROLE_LABELS}
             value={props.member.effectiveRole}
             isValue={isTeamRole}

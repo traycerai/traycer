@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import {
   Select,
   SelectContent,
@@ -26,31 +26,46 @@ export function EnumSelect<T extends string>(props: {
   readonly onValueChange: (value: T) => void;
   /** Verbatim the row's visible label - a spoken name that matches what is read. */
   readonly ariaLabel: string;
+  /** For long lists outside forms. Native form options must exist before focus. */
+  readonly deferOptions?: boolean;
 }): ReactNode {
   // The row's description, spoken after the name instead of being lost.
   const describedById = useSettingsRowDescriptionId();
+  // Radix mounts even closed options in a detached fragment. Supply the
+  // label directly and register the options on first focus for typeahead.
+  const [prepared, setPrepared] = useState(false);
+  const prepare =
+    props.deferOptions && !prepared ? () => setPrepared(true) : undefined;
   return (
     <Select
       value={props.value}
+      onOpenChange={prepare}
       onValueChange={(value) => {
         if (props.isValue(value)) props.onValueChange(value);
       }}
     >
       <SelectTrigger
+        onFocus={prepare}
+        onPointerEnter={prepare}
+        onPointerDown={prepare}
         aria-label={props.ariaLabel}
         aria-describedby={describedById}
         className={TRIGGER_CLASS}
         size="sm"
       >
-        <SelectValue />
+        <SelectValue>
+          {props.deferOptions ? props.labels[props.value] : undefined}
+        </SelectValue>
       </SelectTrigger>
-      <SelectContent>
-        {Object.entries(props.labels).map(([value, label]) => (
-          <SelectItem key={value} value={value}>
-            {label}
-          </SelectItem>
-        ))}
-      </SelectContent>
+      {prepare === undefined && (
+        <SelectContent>
+          {Object.entries(props.labels).map(([value, label]) => (
+            <SelectItem key={value} value={value}>
+              {label}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      )}
     </Select>
   );
 }
