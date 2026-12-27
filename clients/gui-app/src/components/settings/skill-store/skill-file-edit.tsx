@@ -92,7 +92,7 @@ function FileEditor(props: {
   readonly editing: SkillEditing;
 }): ReactNode {
   const { path, draft, editing } = props;
-  const { unsavable, saving } = editing;
+  const { unsavable, saving, writing } = editing;
   const others = editing.drafts.size - 1;
   const lineId = useId();
   const line =
@@ -124,11 +124,11 @@ function FileEditor(props: {
           <Button
             type="button"
             size="sm"
-            aria-disabled={saving || undefined}
+            aria-disabled={writing || undefined}
             {...unavailableAria(unsavable)}
             className="aria-disabled:cursor-default aria-disabled:opacity-50"
             onClick={() => {
-              if (unsavable === null && !saving) editing.onSave(path);
+              if (unsavable === null && !writing) editing.onSave(path);
             }}
           >
             {saving ? <MutedAgentSpinner /> : null}
