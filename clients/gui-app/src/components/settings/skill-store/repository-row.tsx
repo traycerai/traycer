@@ -50,6 +50,7 @@ import {
   SourceRow,
 } from "./source-row";
 import { StopFollowingDialog } from "./stop-following-dialog";
+import { unavailableAria } from "./unavailable-aria";
 
 /** What a check found stands long enough to read it and to press the count beside it. */
 const ANSWER_STANDS_MS = 12_000;
@@ -274,7 +275,7 @@ function RepositoryMenu(props: {
   const now = useSampledNow();
   return (
     <>
-      <DropdownMenu>
+      <DropdownMenu open={props.reviewer ? undefined : false}>
         <AdminOnly reviewer={props.reviewer}>
           <DropdownMenuTrigger asChild>
             <Button
@@ -282,8 +283,8 @@ function RepositoryMenu(props: {
               type="button"
               variant="muted"
               size="icon-sm"
-              disabled={!props.reviewer}
               aria-label={`More for ${name}`}
+              {...unavailableAria(props.reviewer ? null : LOCK_TOOLTIP_MEMBER)}
             >
               {busy || props.saving ? (
                 <MutedAgentSpinner />

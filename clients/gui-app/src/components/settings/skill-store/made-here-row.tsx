@@ -43,7 +43,8 @@ export function MadeHereRow(props: {
 }): ReactNode {
   const { list, rows } = props;
   const { newSkillsIn } = list;
-  const change = useNewSkillsStartChange(props.environmentId);
+  // It names no folder, so none is refused.
+  const change = useNewSkillsStartChange(props.environmentId, () => false);
   const picked = change.isPending
     ? valueOf(change.variables)
     : (newSkillsIn?.sourceId ?? list.newSkillsMode);

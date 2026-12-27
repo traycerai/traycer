@@ -45,9 +45,13 @@ export function NewSkillsFolderDialog(props: {
   );
   const [typed, setTyped] = useState(openedWith);
   const folder = typed.trim().replace(/^\/+|\/+$/g, "");
-  const change = useNewSkillsStartChange(props.environmentId);
-  const { isPending, isError } = change;
   const field = useRef<HTMLInputElement>(null);
+  // Something else can take the window away while its press is on the way.
+  const change = useNewSkillsStartChange(
+    props.environmentId,
+    () => field.current !== null,
+  );
+  const { isPending, isError } = change;
   // Apply is off while its press is on the way, which takes the keyboard from it.
   useEffect(() => {
     if (isError) field.current?.focus();

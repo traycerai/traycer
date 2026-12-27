@@ -349,7 +349,12 @@ function itemOf(
       )
       .join(" · "),
     decided,
-    kinds: [...new Set(lines.flatMap((line) => kindsOf(line, by)))],
+    kinds: [
+      ...new Set([
+        ...lines.flatMap((line) => kindsOf(line, by)),
+        ...(press === null ? [] : [GITHUB]),
+      ]),
+    ],
     change: changeOf(happened),
     pullRequest: pullRequestOf(lines),
     undo:
