@@ -149,7 +149,11 @@ function OpeningChatDockOwner(
                   steerByDefault,
                   capturePress(null),
                 );
-              const press: WaitingDraft = { held, revision: null };
+              const press: WaitingDraft = {
+                held,
+                revision: null,
+                merged: false,
+              };
               waitingRef.current = press;
               const current = capturePress(
                 () =>
@@ -159,7 +163,10 @@ function OpeningChatDockOwner(
                     : readComposerDraftSnapshot(chat).revision ===
                       press.revision),
               );
-              return enqueueFollowUp(chat, input, steerByDefault, current);
+              return enqueueFollowUp(chat, input, steerByDefault, () => {
+                if (!current()) return false;
+                return press.merged ? "merged" : true;
+              });
             },
             topSpacing: lineDrawn || queued ? "connected" : "normal",
             openingDraft: unsent,
@@ -203,6 +210,7 @@ function OpeningChatDockOwner(
 interface WaitingDraft {
   readonly held: JsonContent;
   revision: number | null;
+  merged: boolean;
 }
 
 const mayAlwaysEdit = (): boolean => true;
@@ -259,8 +267,8 @@ function useUnsentOpeningDraft(
         const press = waitingRef.current;
         if (press) {
           const saved = readComposerDraftSnapshot({ epicId, chatId });
-          if (jsonValuesEqual(saved.content, press.held))
-            press.revision = saved.revision;
+          press.revision = saved.revision;
+          press.merged = !jsonValuesEqual(saved.content, press.held);
         }
         confirmRef.current?.();
       }

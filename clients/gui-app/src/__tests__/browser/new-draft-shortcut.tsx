@@ -1,4 +1,5 @@
 import { useLayoutEffect, type ReactElement, type ReactNode } from "react";
+import { Toaster } from "@/components/ui/sonner";
 import { focusedChatTile } from "@/lib/composer/focused-chat-tile";
 import { createRoot } from "react-dom/client";
 import { create } from "zustand";
@@ -785,6 +786,7 @@ function buildRouter() {
       <QueryClientProvider client={queryClient}>
         <RunnerHostProvider runnerHost={runnerHost}>
           <ThemeProvider>
+            {openingIntentProtocol ? <Toaster /> : null}
             <TooltipProvider>
               <RoutedKeybindings>
                 <HostRuntimeProvider

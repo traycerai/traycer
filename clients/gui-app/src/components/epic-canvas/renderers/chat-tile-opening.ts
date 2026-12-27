@@ -478,16 +478,27 @@ export function enqueueFollowUp(
   chat: OpeningChat,
   input: FollowUpInput,
   steer: boolean,
-  stillEditing: (() => boolean) | null,
+  stillEditing: (() => boolean | "merged") | null,
 ): boolean | Promise<boolean> {
-  const accepted = tryEnqueueFollowUp(chat, input, steer, stillEditing);
+  // Another window's draft can join this box at confirmation. The person
+  // hasn't cancelled Enter, but they never submitted the combined text.
+  const accepted = tryEnqueueFollowUp(
+    chat,
+    input,
+    steer,
+    stillEditing && (() => stillEditing() === true),
+  );
   // Only the opening queue knows this promise represents storage, not a
   // dismissed consent dialog. A refusal is relevant only to the original box.
   if (typeof accepted === "boolean" || chat.sentDraftId || !stillEditing)
     return accepted;
   const lifetime = captureDraftOwnerLifetime();
   return accepted.then((ok) => {
-    if (!ok && stillEditing() && draftOwnerLifetimeCurrent(lifetime)) {
+    if (
+      !ok &&
+      stillEditing() !== false &&
+      draftOwnerLifetimeCurrent(lifetime)
+    ) {
       toast.info("Couldn't confirm the send. Try again.", {
         id: `chat-composer-send-disabled:${chat.chatId}`,
       });

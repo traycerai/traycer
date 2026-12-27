@@ -404,6 +404,27 @@ function chatTransport(page: Page): Promise<readonly string[]> {
   return page.evaluate(() => window.__newTaskChat?.transport() ?? []);
 }
 
+async function enterFollowUpUnderCreateLock(
+  page: Page,
+  query: string,
+): Promise<ReservedChat> {
+  const draft = await openDraftWithText(page, PROMPT, query);
+  const reservation = await pressSend(page, draft);
+  const box = taskBox(page);
+  await box.click();
+  await page.keyboard.type(FOLLOW_UP);
+
+  // The answer moves the text into the chat's draft before Enter can queue it.
+  await holdAccountStorageLock(page);
+  await page.evaluate(() => window.__newTaskRealScreen?.acknowledge());
+  await waitForWriters(page, 1);
+  await page.keyboard.press("Enter");
+  await waitForWriters(page, 2);
+  await expect(box).toHaveText(FOLLOW_UP);
+  await page.evaluate(() => window.__heldAccountStorageLock?.release());
+  return reservation;
+}
+
 /**
  * From now on, every dialog, menu and listbox put on the page, even one taken
  * away again in the same frame.
@@ -889,25 +910,11 @@ test("a task's first snapshot that holds an artifact lists it in the frame it la
 test("Enter follows the unchanged draft when task creation takes the account lock first", async ({
   page,
 }) => {
-  const draft = await openDraftWithText(
+  const reservation = await enterFollowUpUnderCreateLock(
     page,
-    PROMPT,
     "ack=held&pending=1&opening=1",
   );
-  const reservation = await pressSend(page, draft);
   const box = taskBox(page);
-  await box.click();
-  await page.keyboard.type(FOLLOW_UP);
-
-  // Line up the create answer, then Enter, behind another writer. The
-  // answer moves the text into the chat's draft before Enter can queue it.
-  await holdAccountStorageLock(page);
-  await page.evaluate(() => window.__newTaskRealScreen?.acknowledge());
-  await waitForWriters(page, 1);
-  await page.keyboard.press("Enter");
-  await waitForWriters(page, 2);
-  await expect(box).toHaveText(FOLLOW_UP);
-  await page.evaluate(() => window.__heldAccountStorageLock?.release());
 
   await openClaimedSession(page, reservation);
   await page.evaluate(() => window.__newTaskRealScreen?.deliverSnapshot());
@@ -926,4 +933,23 @@ test("Enter follows the unchanged draft when task creation takes the account loc
   expect((await storedComposerRow(page, reservation)) ?? "").not.toContain(
     FOLLOW_UP,
   );
+});
+
+test("Enter keeps both drafts and shows a notice when the create joins another window's text", async ({
+  page,
+}) => {
+  const reservation = await enterFollowUpUnderCreateLock(
+    page,
+    `ack=held&pending=1&opening=1&prior=${encodeURIComponent(EARLIER)}`,
+  );
+  await expect(
+    page.getByText("Couldn't confirm the send. Try again.", { exact: true }),
+  ).toBeVisible();
+  await openClaimedSession(page, reservation);
+  await page.evaluate(() => window.__newTaskRealScreen?.deliverSnapshot());
+  await page.evaluate(() => window.__newTaskChat?.deliverChatSnapshot());
+  await expect(taskBox(page)).toHaveText(`${EARLIER}${FOLLOW_UP}`);
+  await expect
+    .poll(() => chatTransport(page))
+    .toEqual(["stream:chat.subscribe", "chat.snapshot"]);
 });
