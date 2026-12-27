@@ -161,6 +161,7 @@ import {
   pendingSubmittedDraftDelete,
   pendingSubmittedDraftDeleteHostId,
   submittedDraftReceiptsForHost,
+  admittedComposerDraftId,
   readComposerDraftSnapshot,
   reconcileComposerDraft,
   renumberComposerDraft,
@@ -2639,9 +2640,17 @@ export function captureComposerDraftDeliveries(
   const address = "address" in target ? target.address : target;
   const submittedContent =
     "submittedContent" in target ? target.submittedContent : undefined;
-  const displayedDraftId =
-    "displayedDraftId" in target ? target.displayedDraftId : undefined;
   const row = readComposerDraftSnapshot(address);
+  const displayed =
+    "displayedDraftId" in target ? target.displayedDraftId : undefined;
+  // A send in the same turn as the edit can precede the editor's layout effect.
+  const displayedDraftId =
+    displayed &&
+    displayed !== row.draftId &&
+    hostId === composerBoundHostId(address)
+      ? (admittedComposerDraftId(row, displayed, hostId, submittedContent) ??
+        displayed)
+      : displayed;
   const effectiveDraftId =
     displayedDraftId !== undefined && displayedDraftId !== null
       ? displayedDraftId

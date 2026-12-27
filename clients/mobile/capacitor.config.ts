@@ -93,6 +93,10 @@ const config: CapacitorConfig = {
   // included. Nothing here reads that log, and page inspection above is how
   // a build is debugged, so no build writes it.
   loggingBehavior: "none",
+  // What the native web view shows until the page first draws: the ground of
+  // the launch screen before it and of the launch cover after it
+  // (`vite.config.ts`). Left out, it is white on a phone in light mode.
+  backgroundColor: "#09090b",
   ios: pageInspection,
   // Below this WebView the bundle cannot run (`platform-floor.json`), so
   // Capacitor opens `server.errorPath` instead of the app.

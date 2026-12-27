@@ -89,6 +89,55 @@ describe("placeOfficeLabel", () => {
     ).toEqual(box(40, 0, 40, 10));
   });
 
+  // `0.1 + 0.2` and `0.3` are one edge, worked out in two ways.
+  it.each([
+    {
+      side: "right",
+      taken: { left: 0, right: 0.1 + 0.2, top: 0, bottom: 1 },
+      beside: { left: 0.3, right: 1, top: 0, bottom: 1 },
+    },
+    {
+      side: "left",
+      taken: { left: 0.3, right: 1, top: 0, bottom: 1 },
+      beside: { left: 0, right: 0.1 + 0.2, top: 0, bottom: 1 },
+    },
+    {
+      side: "bottom",
+      taken: { left: 0, right: 1, top: 0, bottom: 0.1 + 0.2 },
+      beside: { left: 0, right: 1, top: 0.3, bottom: 1 },
+    },
+    {
+      side: "top",
+      taken: { left: 0, right: 1, top: 0.3, bottom: 1 },
+      beside: { left: 0, right: 1, top: 0, bottom: 0.1 + 0.2 },
+    },
+  ])(
+    "places a label whose edge on the $side differs only by a rounding error",
+    ({ taken, beside }) => {
+      const space = createLabelSpace();
+      placeOfficeLabel(space, taken, OFFICE_LABEL_FIXED);
+
+      expect(placeOfficeLabel(space, beside, OFFICE_LABEL_FIXED)).toEqual(
+        beside,
+      );
+    },
+  );
+
+  it.each([
+    { side: "right", over: box(39.9, 0, 40, 10) },
+    { side: "left", over: box(-39.9, 0, 40, 10) },
+    { side: "bottom", over: box(0, 9.9, 40, 10) },
+    { side: "top", over: box(0, -9.9, 40, 10) },
+  ])(
+    "refuses a label a tenth of a pixel over the one on its $side",
+    ({ over }) => {
+      const space = createLabelSpace();
+      placeOfficeLabel(space, box(0, 0, 40, 10), OFFICE_LABEL_FIXED);
+
+      expect(placeOfficeLabel(space, over, OFFICE_LABEL_FIXED)).toBeNull();
+    },
+  );
+
   it("never returns a box overlapping one it returned earlier", () => {
     // The invariant itself, over a crowd dense enough that most of them have
     // to move or be dropped. A pass that returned its anchor regardless would

@@ -34,8 +34,8 @@ export interface SkillsSettingsWorld {
   readonly environments: readonly object[];
   /** The environment picked in Settings. */
   readonly pick: object;
-  /** The store's answers by route; a route left out gets none. */
-  readonly answers: Readonly<Record<string, object>>;
+  /** The store's answers by route; null for one that never comes, and a route left out can't be reached. */
+  readonly answers: Readonly<Record<string, object | null>>;
 }
 
 /**
@@ -62,7 +62,9 @@ export async function openSkillsSettings(
     auth.listEnvironments = async () => ({ kind: "ok", list: { environments: ${JSON.stringify(world.environments)} } });
     const answers = ${JSON.stringify(world.answers)};
     auth.skillsRequest = async (route) =>
-      route in answers
+      answers[route] === null
+        ? new Promise(() => {})
+        : route in answers
         ? { kind: "answered", status: 200, text: JSON.stringify(answers[route]) }
         : { kind: "no_response" };
     useAuthStore.setState({

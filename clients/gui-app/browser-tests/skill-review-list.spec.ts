@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
+import { waitForFiniteAnimations } from "./support/layout-editor/waits.ts";
 
 // The list of the skills attached to a message folds out over the message box,
 // as wide as the box, and moves neither the card, the text nor, while it is
@@ -39,10 +40,11 @@ function opener(row: Locator): Locator {
   return row.getByRole("button", { expanded: false });
 }
 
+/** Loads the fixture and waits until it stands still: the preview's dialog zooms in as it opens. */
 async function load(page: Page, query: string): Promise<void> {
   await page.goto(`${fixture("skill-review-list")}?${query}`);
   await expect(card(page)).toBeVisible();
-  await nextFrames(page, 2);
+  await waitForFiniteAnimations(page);
 }
 
 /** Opens the list and waits until it has finished unfolding. */

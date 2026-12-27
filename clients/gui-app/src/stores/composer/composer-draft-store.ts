@@ -172,6 +172,9 @@ export const COMPOSER_HOST_REFRESH_EPOCH = Symbol("composerHostRefreshEpoch");
 // Desktop windows share the base while an edit is outstanding. The host
 // and the phone only ever receive the current document.
 const EDIT_BASE = Symbol("composerEditBase");
+// Only the window that authored an edit can follow its provisional id to
+// the successor main assigned. Never persist this link or infer it from text.
+const ADMITTED_EDIT = Symbol("composerAdmittedEdit");
 // What the box had when this window began to type. That can be text of another
 // window, newer than the base. A save of exactly it is in the box already.
 const TYPED_ON = Symbol("composerBefore");
@@ -247,8 +250,11 @@ function stillInDraft(part: RecoveredPrompt, content: JsonContent): boolean {
 export interface DraftState {
   /** Exact blocks put back by Edit, saved with the row for a late host answer. */
   readonly recoveredPrompts?: readonly RecoveredPrompt[] | undefined;
+  readonly [ADMITTED_EDIT]?: { readonly from: string; readonly to: string };
   readonly [EDIT_BASE]?: JsonContent | undefined;
-  readonly [TYPED_ON]?: JsonContent | undefined;
+  readonly [TYPED_ON]?:
+    | { readonly content: JsonContent; readonly draftId: string | null }
+    | undefined;
   readonly [EDIT_START]?: JsonContent | undefined;
   readonly [PROJECTED_START]?: JsonContent | undefined;
   readonly [COMPOSER_HOST_REFRESH_EPOCH]?: number | undefined;
@@ -1638,8 +1644,38 @@ export function composerDraftTakeSource(address: ChatDraftAddress) {
   );
 }
 
+/** A same-document remap can land before the editor sees the new id. */
+export function admittedComposerDraftId(
+  row: DraftState,
+  displayed: string,
+  hostId: string | null,
+  content: JsonContent | undefined,
+): string | null {
+  const edit = row[ADMITTED_EDIT];
+  if (
+    !edit ||
+    edit.from !== displayed ||
+    edit.to !== row.draftId ||
+    hostId === null ||
+    composerDraftRowIsForeign(row, hostId) ||
+    !content ||
+    !jsonValuesEqual(row.content, content)
+  )
+    return null;
+  return edit.to;
+}
+
 export function recordComposerAuthoredEdit(address: ChatDraftAddress): void {
   recordComposerTransaction(address, () => undefined);
+}
+
+function admittedEdit(draft: DraftState, to: string | null) {
+  // Only a provisional id minted by this edit can follow main's successor.
+  // Another window may still be editing a retired id with identical text.
+  const from = draft.draftId;
+  return draft[TYPED_ON]?.draftId === null && from && to && from !== to
+    ? { [ADMITTED_EDIT]: { from, to } }
+    : {};
 }
 
 // React can have received a projection before the editor draws it. Use
@@ -1652,7 +1688,7 @@ export function recordComposerTransaction(
   const key = chatDraftKey(address);
   const draft = readComposerDraftSnapshot(address);
   const { returnedDraftDeliveries: _debts, ...row } = persistedDraftRow(draft);
-  const before = readBefore() ?? draft[TYPED_ON];
+  const before = readBefore() ?? draft[TYPED_ON]?.content;
   const authored = authoredDesktopDraft(
     { kind: "chat-composer", key },
     draft.draftId,
@@ -1667,17 +1703,17 @@ export function recordComposerTransaction(
     })[key];
   const joined =
     parsedJoined && withPreservedPendingBase64Images(parsedJoined, draft);
+  const sameDocument = joined && jsonValuesEqual(draft.content, joined.content);
   const next = {
     ...draft,
     ...(joined && {
+      ...(sameDocument && admittedEdit(draft, joined.draftId)),
       ...editFrom(undefined),
       ...joined,
       generation: draft.generation,
       syncedGeneration: draft.syncedGeneration,
       browserAnnotations: draft.browserAnnotations,
-      resetEpoch:
-        draft.resetEpoch +
-        Number(!jsonValuesEqual(draft.content, joined.content)),
+      resetEpoch: draft.resetEpoch + Number(!sameDocument),
       revision: draft.revision + 1,
     }),
     draftEditId: authored.draftEditId,
@@ -2895,7 +2931,10 @@ function forkedDraft(
   return {
     ...current,
     draftId,
-    [TYPED_ON]: draftHome.kind === "desktop" ? current.content : undefined,
+    [TYPED_ON]:
+      draftHome.kind === "desktop"
+        ? { content: current.content, draftId: current.draftId }
+        : undefined,
     draftEditId: undefined,
     hostRevision: 0,
     ownerHostId: null,
@@ -2975,7 +3014,9 @@ function touchLocalComposerDraft(
             ...current,
             ...started,
             [TYPED_ON]:
-              draftHome.kind === "desktop" ? current.content : undefined,
+              draftHome.kind === "desktop"
+                ? { content: current.content, draftId: current.draftId }
+                : undefined,
             recoveredPrompts: retainedRecoveredPrompts(
               current,
               patch.content,

@@ -1,3 +1,7 @@
+import {
+  recordHostOlderThanDataRefusal,
+  clearHostOlderThanDataRefusal,
+} from "@/lib/chats/host-older-than-data-refusals";
 import { signInComposerViewer } from "./composer-viewer";
 import { useSyncExternalStore, type ReactNode } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -65,6 +69,7 @@ import { createPageQueryClient } from "./page-query-client";
  */
 interface WorkerBotProbe {
   readonly ready: true;
+  readonly refuseReleaseHost: (refused: boolean) => void;
   /** The chats mentioned in a bot's message box, in order. */
   readonly chips: (botId: string) => ReadonlyArray<string>;
   /** The plain text of a bot's draft, chips shown as `@label`. */
@@ -169,10 +174,11 @@ const SESSION = openFixtureSession({
 // The session's host is known, as it is in the app once the task has loaded.
 handleHostIds.set(SESSION, HOST_ID);
 
+const releaseHost = PARAMS.has("remote") ? "worker-remote" : HOST_ID;
 const CHATS = [
   chatProjection(RELEASE_ID, {
     title: NAMES[RELEASE_ID],
-    hostId: HOST_ID,
+    hostId: releaseHost,
     userId: OWNER_ID,
     chatKind: "bot",
     createdAt: NOW - 120_000,
@@ -188,7 +194,7 @@ const CHATS = [
   }),
   chatProjection(WORKER_ID, {
     title: "Fix the login redirect",
-    hostId: HOST_ID,
+    hostId: releaseHost,
     userId: OWNER_ID,
     chatKind: REASON === "unchecked" ? undefined : "agent",
     parentId: RELEASE_ID,
@@ -620,6 +626,16 @@ function editorRootOf(botId: string): Element | null {
 }
 
 window.__workerBot = {
+  refuseReleaseHost: (refused) => {
+    const address = { hostId: releaseHost, epicId: EPIC_ID };
+    if (refused)
+      recordHostOlderThanDataRefusal({
+        ...address,
+        hostVersion: null,
+        now: Date.now(),
+      });
+    else clearHostOlderThanDataRefusal(address);
+  },
   ready: true,
   chips: chipsOf,
   draftText: textOf,

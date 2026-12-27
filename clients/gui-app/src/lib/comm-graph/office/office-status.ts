@@ -9,6 +9,7 @@
  */
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import { openCommGraphRequests } from "@/lib/comm-graph/comm-graph-model";
+import { commGraphArchivedAsOf } from "@/lib/comm-graph/comm-graph-picture";
 import type { OfficeAgentStatus } from "@/lib/comm-graph/office/office-types";
 import type { AgentActivityTier } from "@/lib/agent-activity";
 
@@ -53,25 +54,6 @@ export function isOfficeHotStatus(
   status: OfficeAgentStatus | undefined,
 ): boolean {
   return status !== undefined && OFFICE_STATUS_IS_HOT[status];
-}
-
-/**
- * Whether a record is archived AS OF a cursor.
- *
- * `archivedAt` is a moment on the same timeline the cursor sits on, so a
- * record archived AFTER the cursor is still at its desk in that view. The
- * present-day boolean cannot answer this: it is true from the moment the
- * archive happens, for every point in history the person scrubs back to.
- *
- * Shared with the scene rather than restated there, so the desk a floor draws
- * and the status the floor reads cannot disagree about the same agent.
- */
-export function officeArchivedAsOf(
-  archivedAt: number | null,
-  cursorMs: number | null,
-): boolean {
-  if (archivedAt === null) return false;
-  return cursorMs === null || archivedAt <= cursorMs;
 }
 
 export interface OfficeAgentStatusInput {
@@ -167,7 +149,7 @@ function statusFor(
   if (sources.awaiting.has(agent.id)) return "awaiting";
   const tier = sources.activityTiers.get(agent.id);
   if (tier === "turn") return "working";
-  if (officeArchivedAsOf(agent.archivedAt, cursorMs)) return "archived";
+  if (commGraphArchivedAsOf(agent.archivedAt, cursorMs)) return "archived";
   if (tier === "background") return "background";
   return "idle";
 }

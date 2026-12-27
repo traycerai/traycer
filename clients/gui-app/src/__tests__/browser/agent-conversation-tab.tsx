@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
-import type { HostCommunicationGraphCloudFeedCursor } from "@traycer/protocol/host/epic/communication-graph";
 import type { HostRpcRegistry } from "@/lib/host";
 import type {
   RequestOfMethod,
@@ -38,7 +37,7 @@ declare global {
   interface Window {
     __pairPageLoadOlder?: () => void;
     __pairPageReleaseOlder?: () => void;
-    __pairPageRequests?: ReadonlyArray<HostCommunicationGraphCloudFeedCursor | null>;
+    __pairPageRequests?: ReadonlyArray<PairRequest["before"]>;
     __pairPageSelect?: (selected: boolean) => void;
   }
 }
@@ -222,8 +221,7 @@ const PAIR_METHOD = "host.communicationGraph.readPairPage";
 type PairRequest = RequestOfMethod<HostRpcRegistry, typeof PAIR_METHOD>;
 type PairResponse = ResponseOfMethod<HostRpcRegistry, typeof PAIR_METHOD>;
 type PairEvent = Extract<PairResponse, { result: "page" }>["events"][number];
-const pairPageRequests: Array<HostCommunicationGraphCloudFeedCursor | null> =
-  [];
+const pairPageRequests: Array<PairRequest["before"]> = [];
 
 function pairWireEvent(index: number): PairEvent {
   const from = index % 2 === 0 ? LEAD_ID : CHANGELOG_ID;
@@ -266,9 +264,9 @@ const pairBrowserClient = createFixtureSessionHostClient({
           events: Array.from({ length: 50 }, (_, index) =>
             pairWireEvent(51 + index),
           ),
-          before: {
-            ingestVersion: 50,
-            eventId: "018f2e34-1234-7abc-8def-000000000050",
+          next: {
+            capturedAt: TODAY + 51 * 1_000,
+            eventId: "018f2e34-1234-7abc-8def-000000000051",
           },
           resumeCursor: {
             ingestVersion: 100,
@@ -283,7 +281,7 @@ const pairBrowserClient = createFixtureSessionHostClient({
             events: Array.from({ length: 50 }, (_, index) =>
               pairWireEvent(index + 1),
             ),
-            before: null,
+            next: null,
             resumeCursor: null,
           });
         };

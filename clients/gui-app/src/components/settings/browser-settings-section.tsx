@@ -343,21 +343,18 @@ function ImportLoginsRow(props: {
   );
 }
 
-/**
- * Both destructive actions are main's: it raises the native dialog, does the
- * work, and answers whether the user confirmed. This renderer only reports
- * that answer, so a rejected IPC has to read as "not confirmed" rather than
- * escape a click handler as an unhandled rejection.
- */
+const REMOVE_ALL_FAILED = "Not removed on every computer. Try again.";
+
+/** Main owns the native confirmation. Keep cancellation (false) distinct from failure (null). */
 async function confirmedByMain(
   request: Promise<boolean>,
   failureMessage: string,
-): Promise<boolean> {
+): Promise<boolean | null> {
   return request.catch((cause: unknown) => {
     appLogger.warn(failureMessage, {
       cause: loggableIpcError(cause),
     });
-    return false;
+    return null;
   });
 }
 
@@ -387,12 +384,12 @@ function SavedWebsiteSessionsRow(props: {
   );
   if (activeCleared.length !== cleared.length) setCleared(activeCleared);
 
-  const removeAll = async (): Promise<boolean> => {
+  const removeAll = async (): Promise<boolean | null> => {
     const confirmed = await confirmedByMain(
       props.browserView.forgetLogins(),
       "[browser] clearing the browser partition failed",
     );
-    if (!confirmed) return false;
+    if (!confirmed) return confirmed;
     setCleared((current) => [
       ...new Set([...current, ...sites.map((site) => site.domain)]),
     ]);
@@ -492,8 +489,9 @@ function SavedWebsiteSessionsState(props: {
   readonly status: string;
   readonly message: ReactNode;
   readonly onRetry: (() => void) | null;
-  readonly onRemoveAll: (() => Promise<boolean>) | null;
+  readonly onRemoveAll: (() => Promise<boolean | null>) | null;
 }): ReactNode {
+  const [removeFailed, setRemoveFailed] = useState(false);
   return (
     <div className="border-b border-border/40">
       <SettingsRow
@@ -523,12 +521,19 @@ function SavedWebsiteSessionsState(props: {
               variant="destructive-ghost"
               size="sm"
               onClick={() => {
-                void props.onRemoveAll?.();
+                void props
+                  .onRemoveAll?.()
+                  .then((result) => setRemoveFailed(result === null));
               }}
             >
               Remove all…
             </Button>
           )}
+          {props.onRemoveAll !== null && removeFailed ? (
+            <p className="w-full" role="alert">
+              {REMOVE_ALL_FAILED}
+            </p>
+          ) : null}
         </div>
       )}
     </div>
@@ -541,7 +546,7 @@ function SavedWebsiteSessionsManager(props: {
   readonly importTriggerRef: RefObject<HTMLButtonElement | null>;
   readonly onImport: () => void;
   readonly onRemove: (domain: string) => Promise<boolean>;
-  readonly onRemoveAll: () => Promise<boolean>;
+  readonly onRemoveAll: () => Promise<boolean | null>;
 }): ReactNode {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -748,7 +753,7 @@ function SavedWebsiteSessionsManager(props: {
         </div>
         <SheetFooter className="shrink-0 border-t border-border/60 pb-safe-bottom-gutter sm:flex-row sm:items-center sm:justify-between">
           <span
-            className="min-h-4 min-w-0 truncate text-ui-xs text-muted-foreground"
+            className="min-h-4 min-w-0 text-ui-xs text-muted-foreground"
             role="status"
             aria-live="polite"
           >
@@ -761,7 +766,10 @@ function SavedWebsiteSessionsManager(props: {
               disabled={props.sites.length === 0}
               onClick={() => {
                 void props.onRemoveAll().then((removed) => {
-                  if (!removed) return;
+                  if (!removed) {
+                    setStatus(removed === null ? REMOVE_ALL_FAILED : "");
+                    return;
+                  }
                   setStatus("All website sessions removed.");
                   requestAnimationFrame(() => {
                     emptyImportRef.current?.focus();

@@ -1,0 +1,183 @@
+/* The launch cover (`launch-cover.ts`). Inlined in the page's head, and drawn
+   before the app is, so it must not rely on its styles. Sizes are in pixels,
+   since the app changes the root font size as it loads: those of
+   `HostBootSurface` at the default UI font size, 15px.
+
+   The main thread is busy loading the app all the while, so only `transform`
+   and `opacity` move, each on an element of its own, and nothing has an
+   `animation-delay`: WebKit starts a delayed animation from the main thread,
+   which leaves it standing still until the app has loaded. A piece that comes
+   later waits inside its own keyframes instead. */
+#launch-cover {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483647;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 13.125px;
+  /* The insets `#root` reserves, read here because `index.css` has not loaded,
+     and the app header's slot, as `HostRuntimeBootFallback` reserves it: the
+     two marks sit on each other when a long wait hands over. */
+  padding: calc(env(safe-area-inset-top, 0px) + 37.5px)
+    env(safe-area-inset-right, 0px) 0 env(safe-area-inset-left, 0px);
+  /* A custom theme's background can be see-through. The cover never is. */
+  background: linear-gradient(var(--launch-ground) 0 0) #000;
+  color: var(--launch-ink);
+}
+
+#launch-cover .launch-mark {
+  position: relative;
+  width: 63.75px;
+  aspect-ratio: 211 / 218;
+}
+
+#launch-cover .launch-piece {
+  position: absolute;
+  inset: 0;
+}
+
+#launch-cover .launch-word {
+  width: 56.25px;
+}
+
+#launch-cover svg {
+  display: block;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  #launch-cover .launch-mark,
+  #launch-cover .launch-piece,
+  #launch-cover .launch-word {
+    animation-duration: 810ms;
+    animation-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+    animation-fill-mode: both;
+  }
+
+  #launch-cover .launch-mark {
+    animation-name: launch-settle;
+  }
+
+  /* Each piece slides in along its own line, 70ms after the one before. */
+  #launch-cover .launch-piece:nth-child(3) {
+    animation-name: launch-from-top-left;
+  }
+
+  #launch-cover .launch-piece:nth-child(4) {
+    animation-name: launch-from-bottom-right;
+  }
+
+  #launch-cover .launch-piece:nth-child(2) {
+    animation-name: launch-from-top-right;
+  }
+
+  #launch-cover .launch-piece:nth-child(1) {
+    animation-name: launch-from-bottom-left;
+  }
+
+  #launch-cover .launch-word {
+    animation-name: launch-word;
+  }
+
+  #launch-cover[data-leaving] {
+    animation: launch-fade 200ms ease-out both;
+  }
+
+  /* The logo is gone before the app shows through: the two never overlap. */
+  #launch-cover[data-leaving="app"] {
+    animation: launch-fade-after-logo 330ms ease-out both;
+  }
+
+  #launch-cover[data-leaving="app"] > * {
+    animation: launch-fade 130ms ease-in both;
+  }
+}
+
+@keyframes launch-settle {
+  from {
+    transform: scale(0.9);
+  }
+  to {
+    transform: scale(1);
+  }
+}
+
+@keyframes launch-from-top-left {
+  from {
+    opacity: 0;
+    transform: translate(-32px, -32px);
+  }
+  74%,
+  to {
+    opacity: 1;
+    transform: translate(0, 0);
+  }
+}
+
+@keyframes launch-from-bottom-right {
+  from,
+  8.6% {
+    opacity: 0;
+    transform: translate(32px, 32px);
+  }
+  82.7%,
+  to {
+    opacity: 1;
+    transform: translate(0, 0);
+  }
+}
+
+@keyframes launch-from-top-right {
+  from,
+  17.3% {
+    opacity: 0;
+    transform: translate(32px, -32px);
+  }
+  91.4%,
+  to {
+    opacity: 1;
+    transform: translate(0, 0);
+  }
+}
+
+@keyframes launch-from-bottom-left {
+  from,
+  25.9% {
+    opacity: 0;
+    transform: translate(-24px, 24px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(0, 0);
+  }
+}
+
+@keyframes launch-word {
+  from,
+  44.4% {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes launch-fade {
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes launch-fade-after-logo {
+  from,
+  39.4% {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}

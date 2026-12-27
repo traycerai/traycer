@@ -764,7 +764,9 @@ export function Column(): ReactNode {
       <RootDndProvider>
         <EpicSidebarColumn epicId={EPIC_ID} tabId={VIEW_TAB_ID} side="left" />
         <main data-testid="bots-panel-main" className="min-w-0 flex-1">
-          {DEPTH ? <BotsDepthView epicId={EPIC_ID} /> : null}
+          {DEPTH ? (
+            <BotsDepthView epicId={EPIC_ID} viewTabId={VIEW_TAB_ID} />
+          ) : null}
         </main>
       </RootDndProvider>
     </div>

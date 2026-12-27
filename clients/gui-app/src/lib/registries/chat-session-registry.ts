@@ -103,6 +103,7 @@ import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
   accessRefusesSend,
   connectionChatAccessVerdict,
+  effectiveChatAccessVerdict,
   createChatSessionStore,
   type ChatSessionState,
   type ChatSessionStoreHandle,
@@ -1151,6 +1152,26 @@ function useRememberChatReader(
     verdict,
     usePool,
   ]);
+}
+
+/** Presentation only. A loaded stream's own permission can outlive the
+ * legacy owner fields. Never use a retained answer to permit a send. */
+export function useLiveEditorCanWait(
+  handle: ChatSessionStoreHandle | null,
+): boolean {
+  return useChatSessionFact(handle, (state) => {
+    if (
+      handle === null ||
+      !state.snapshotLoaded ||
+      state.poolChatIdentityMismatch
+    )
+      return false;
+    const verdict = effectiveChatAccessVerdict(state);
+    if (verdict.kind === "refused" || verdict.kind === "inapplicable")
+      return false;
+    if (state.fatalClose === null && verdict.kind === "allowed") return true;
+    return computerReturnPossible(handle, state);
+  });
 }
 
 export function useComputerReturnPossible(

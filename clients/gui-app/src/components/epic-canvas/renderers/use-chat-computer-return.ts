@@ -1,3 +1,8 @@
+import { useState } from "react";
+import { fleetConfirmsHostAbsent } from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import { chatEditorRecovery, type EditorWait } from "./chat-editor-recovery";
+import { doorStateRefusesForGood } from "@traycer-clients/shared/host-transport/host-door-state";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useStore } from "zustand";
 import type { QueuedMessageStages } from "@/components/chat/queued-message-stages";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
@@ -50,6 +55,35 @@ export function useChatComputerReturn(
   );
 }
 
+/** Only a session already shown in this tile can bridge a loss. */
+export function useRecoveringComputer(
+  hostId: string | null,
+  handle: ChatSessionStoreHandle | null,
+  sessionOpen: boolean,
+) {
+  const removed = useSelectionAuthorityStore(
+    (state) =>
+      hostId !== null && fleetConfirmsHostAbsent(state.fleetMembership, hostId),
+  );
+  const door = useHostDoorState(hostId);
+  const [wait, setWait] = useState<EditorWait<ChatSessionStoreHandle>>({
+    local: null,
+    held: null,
+  });
+  const result = chatEditorRecovery(wait, {
+    hostId,
+    handle,
+    entry: useHostDirectoryEntry(hostId),
+    leaseReady: useHostLease(hostId)?.status === "ready",
+    sessionOpen,
+    allowed: !removed && (door === null || !doorStateRefusesForGood(door.kind)),
+    recoveries: useSelectionAuthorityStore((state) => state.editorRecoveries),
+  });
+  const { held, local } = result;
+  if (held !== wait.held || local !== wait.local) setWait({ held, local });
+  return result;
+}
+
 /** A resting sandbox must keep its Start action, even with a retained lease. */
 export function useComputerLeaseAllowsReturn(
   hostId: string | null,
@@ -57,6 +91,9 @@ export function useComputerLeaseAllowsReturn(
 ): boolean {
   const computer = useHostDirectoryEntry(hostId);
   const lease = useHostLease(hostId);
+  const { recovering } = useRecoveringComputer(hostId, null, false);
+  if (view === "live" && recovering && !isStartedHostEntry(computer))
+    return true;
   return (
     computer !== null &&
     !isStartedHostEntry(computer) &&
