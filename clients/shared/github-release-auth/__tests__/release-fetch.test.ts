@@ -331,7 +331,7 @@ describe("createReleaseFetch", () => {
     });
     await firstGrantStarted.promise;
     firstAbort.abort(new Error("caller-1 cancelled"));
-    await expect(firstReq).rejects.toThrow("caller-1 cancelled");
+    expectRefusal(await rejection(firstReq), true);
 
     // First grant promise has NOT settled yet, but its controller is aborted.
     // A second live caller must start a fresh grant lookup instead of joining the aborted one.
@@ -360,9 +360,12 @@ describe("createReleaseFetch", () => {
       }),
     );
     const { releaseFetch } = staging("managed", FAKE_HOST_TOKEN, REPO);
-    await expect(
-      releaseFetch(`${CDN_URL}/aborted`, { signal: abortController.signal }),
-    ).rejects.toThrow("aborted before grant");
+    expectRefusal(
+      await rejection(
+        releaseFetch(`${CDN_URL}/aborted`, { signal: abortController.signal }),
+      ),
+      true,
+    );
     expect(grantLookups).toBe(0);
   });
 
