@@ -667,15 +667,15 @@ describe("a new sandbox send in two windows", () => {
       await w.close();
     }
   });
-  it("leaves all three rows if a second sibling is open", async () => {
+  it("retires the open mirror along with passive siblings", async () => {
     const w = await openWorld(lagging, draft);
     try {
       await w.writeThird(draft);
-      expect(await w.tryRemove()).toEqual({ kind: "held" });
-      expect(w.siblingDrafts()).toMatchObject([lagging]);
-      expect(w.thirdDrafts()).toMatchObject([draft]);
-      expect(w.drafts()).toMatchObject([draft]);
-      expect(w.removedFrom).toEqual([]);
+      await w.remove();
+      expect(w.siblingDrafts()).toEqual([]);
+      expect(w.thirdDrafts()).toEqual([]);
+      expect(w.drafts()).toEqual([]);
+      expect(w.removedFrom.sort()).toEqual([OTHER, THIRD]);
     } finally {
       await w.close();
     }
@@ -724,7 +724,6 @@ describe("a new sandbox send in two windows", () => {
 
   it.each([
     ["another open tab", draft, draft],
-    ["a moved row", { ...mirror, ownershipEpoch: "another" }, draft],
     [
       "a local edit",
       { ...lagging, localContentEdit: true, localContentEditId: "other-edit" },
@@ -736,6 +735,27 @@ describe("a new sandbox send in two windows", () => {
       draft,
     ],
     ["a retained edit", { ...mirror, retainedEdit: true }, draft],
+  ] as const)(
+    "saves authored siblings and removes mirrors for %s",
+    async (_, copy, owner) => {
+      const world = await openWorld(copy, owner);
+      try {
+        await world.remove();
+        expect(world.drafts()).toEqual([]);
+        if (copy === draft) expect(world.siblingDrafts()).toEqual([]);
+        else {
+          expect(world.siblingDrafts()).toMatchObject([
+            { content: copy.content, closedOnThisDevice: true },
+          ]);
+          expect(world.siblingDrafts()[0]?.id).not.toBe(draft.id);
+        }
+      } finally {
+        await world.close();
+      }
+    },
+  );
+  it.each([
+    ["a moved row", { ...mirror, ownershipEpoch: "another" }, draft],
     ["another host", { ...mirror, mirrorHostId: "different" }, draft],
     ["changed owner text", mirror, { ...draft, content: lagging.content }],
   ] as const)(

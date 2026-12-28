@@ -75,7 +75,15 @@ export interface DesktopPerWindowStateCapabilities {
   readonly features: readonly DesktopPerWindowStateFeature[];
 }
 
+export interface LandingSiblingSave {
+  readonly sequence: number;
+  readonly draftId: string;
+  readonly successorId: string;
+  readonly editId: string;
+}
+
 export interface DesktopPerWindowStateUpdateAcknowledgement {
+  readonly landingSiblingSaves?: readonly LandingSiblingSave[];
   readonly capabilities: DesktopPerWindowStateCapabilities;
   readonly revision: number;
   readonly landingRejected?: true;
@@ -182,6 +190,8 @@ export interface DesktopPerWindowSnapshot {
    * and changes nothing else.
    */
   readonly landingDraftsRestored?: readonly string[];
+  /** The sole restored draft continues this editor. Only present on a live handoff. */
+  readonly landingSiblingSourceId?: string;
   readonly landingDraftsRestoredIfMissing?: boolean;
   /** Content the existing fallback must still have for a recovery upgrade. */
   readonly landingRecoveryUpgrades?: Readonly<
