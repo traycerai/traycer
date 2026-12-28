@@ -340,6 +340,7 @@ test("the row at 200 stays searchable on both sides, becomes a bot, and stays vi
   await expect(matches.nth(0)).toHaveAttribute("aria-pressed", "true");
   await expect(matches.nth(1)).toHaveAttribute("aria-pressed", "true");
   await expect(matches.nth(1)).toHaveAccessibleDescription(/a bot/);
+  await scrollUntilRowsAreVisible(dialog, "Worker 200", 2);
   const boxes = await Promise.all([matches.nth(0), matches.nth(1)].map(boxOf));
   expect(Math.abs(boxes[0].y - boxes[1].y)).toBeLessThanOrEqual(1);
 
