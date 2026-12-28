@@ -18,6 +18,16 @@ import { cloudRowOwnedBy } from "@/lib/chats/__tests__/cloud-row-fixtures";
 import { BASE_COMPUTER_METHODS } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 import { choicesAnswer } from "@/lib/chat-choices/__tests__/chat-choices-rig";
 
+export interface PlaceCase {
+  readonly chatId: string;
+  readonly chatName: string;
+  readonly optionName: string;
+  readonly tab: "A worker of" | "A thread of" | undefined;
+  readonly place: ChatChoicePlace;
+  readonly words: string;
+  readonly openGroups: readonly string[];
+}
+
 export function keepsChoices(input: {
   readonly initial: readonly {
     readonly chatId: string;
@@ -71,6 +81,56 @@ export function choosingLine(): string {
       .map(({ textContent }) => textContent)
       .find((text) => text.length > 0) ?? ""
   );
+}
+
+export function openWorkerGroup(name: string): void {
+  const group = screen
+    .getAllByRole("group", { name: "After" })
+    .find((candidate) => candidate.textContent.trim().startsWith(name));
+  if (group === undefined && name === "Webhook handler") {
+    fireEvent.click(screen.getByRole("button", { name: /1 worker/ }));
+    return;
+  }
+  if (group === undefined) throw new Error(`${name} was not drawn under After`);
+  fireEvent.click(within(group).getByRole("button", { name: /workers/ }));
+}
+
+export async function savesAtChosenPlace(choice: PlaceCase): Promise<void> {
+  const chats = choosingChats();
+  const before = chats.map(({ title }) => title);
+  const task = await openChoosingTask({
+    chats,
+    chatChoicesAnswer: keepsChoices({ initial: [] }),
+  });
+  for (const group of choice.openGroups) openWorkerGroup(group);
+  await choose(choice.chatName, choice.optionName, choice.tab);
+  await screen.findByRole("button", { name: "Undo" });
+  expect(choosingLine()).toContain(choice.words);
+  const beforeText = screen
+    .getAllByRole("group", { name: "Before" })
+    .map(({ textContent }) => textContent.replace(/Change to…/g, ""))
+    .join("");
+  const titlePositions = before.map((title) => beforeText.indexOf(title));
+  expect(titlePositions.every((position) => position >= 0)).toBe(true);
+  expect(titlePositions).toEqual(
+    [...titlePositions].sort((one, two) => one - two),
+  );
+  const saves = task
+    .chatChoiceRequests()
+    .filter(
+      (
+        request,
+      ): request is Extract<MigrationChatChoicesRequest, { kind: "save" }> =>
+        request.kind === "save",
+    );
+  expect(saves).toEqual([
+    {
+      kind: "save",
+      epicId: task.epicId,
+      mark: "m1",
+      choices: [{ chatId: choice.chatId, place: choice.place }],
+    },
+  ]);
 }
 
 export const CHOOSING_TASK_ID = "migration-wait-choosing-task";
