@@ -2,9 +2,9 @@ import { clearTimeout, setTimeout } from "node:timers";
 import { inspect } from "node:util";
 import { onTestFinished } from "vitest";
 import {
-  DEFAULT_TEST_WAIT_MS,
+  DEFAULT_TIMEOUT_MS,
   remainingTestWaitMs,
-} from "../../../../../../scripts/test-wait-budget";
+} from "../../../../../../scripts/test-poll-lasts-its-test";
 
 // A missing signal must fail even when the test controls the renderer's clock.
 const armDeadline = setTimeout;
@@ -48,7 +48,7 @@ export function waitForGraphSignal<State>(
     new Error(
       `${why} while waiting for ${step}. Last observed: ${inspect(last)}.`,
     );
-  const remaining = remainingTestWaitMs() ?? DEFAULT_TEST_WAIT_MS;
+  const remaining = remainingTestWaitMs() ?? DEFAULT_TIMEOUT_MS;
   const deadline = armDeadline(
     () => finish(missing("Deadline expired")),
     Math.max(0, remaining),

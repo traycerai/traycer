@@ -1,5 +1,4 @@
-import { expect, vi } from "vitest";
-import { DEFAULT_TEST_WAIT_MS, remainingTestWaitMs } from "./test-wait-budget";
+import { expect, TestRunner, vi } from "vitest";
 
 // Vitest's polls give up after one second unless told otherwise, even inside a
 // test allowed far longer, so a slow machine could fail an arrival the test
@@ -21,10 +20,17 @@ interface PollOptions {
   readonly message?: string;
 }
 
+// Vitest's own default timeout.
+export const DEFAULT_TIMEOUT_MS = 1_000;
+// Vitest's own margin for an operation that must fail before its task does.
+const BEFORE_TEST_TIMEOUT_MS = 100;
 // Marks a function this file installed. Files that share a worker share `vi`
 // and `expect` and run this file each, so a later run finds the mark and
 // leaves the function as it is instead of wrapping it again.
 const INSTALLED = Symbol.for("traycer.test-poll-lasts-its-test");
+
+// Read before any test can replace it: the test's start time is on this clock.
+const wallClock = Date.now;
 
 function lastingItsTest<Options extends number | PollOptions | undefined>(
   options: Options,
@@ -35,9 +41,20 @@ function lastingItsTest<Options extends number | PollOptions | undefined>(
   if (vi.isFakeTimers()) return options;
   const remaining = remainingTestWaitMs();
   if (remaining === undefined) return options;
-  // The test's start is stamped before its beforeEach hooks, which its own
+  // The start is stamped before the test's beforeEach hooks, which its own
   // timeout does not count, so the rest is never cut below Vitest's default.
-  return { ...options, timeout: Math.max(remaining, DEFAULT_TEST_WAIT_MS) };
+  return {
+    ...(typeof options === "object" ? options : undefined),
+    timeout: Math.max(remaining, DEFAULT_TIMEOUT_MS),
+  };
+}
+
+export function remainingTestWaitMs(): number | undefined {
+  const test = TestRunner.getCurrentTest();
+  const startTime = test?.result?.startTime;
+  if (test === undefined || startTime === undefined) return undefined;
+  if (!(test.timeout > 0) || !Number.isFinite(test.timeout)) return undefined;
+  return startTime + test.timeout - BEFORE_TEST_TIMEOUT_MS - wallClock();
 }
 
 function installed(fn: object): boolean {
