@@ -620,7 +620,18 @@ test("a two-line refusal above the window keeps lower pairs level", async ({
   const refusal = dialog.getByRole("status").filter({ hasText: /offline/ });
   await expect(refusal).toHaveCount(1);
   expect((await boxOf(refusal)).height).toBeGreaterThan(20);
+  const list = await listOf(dialog);
+  const heightWithRefusal = await list.evaluate(
+    (element) => element.scrollHeight,
+  );
   await scrollTo(dialog, 0.65);
+  await expect(refusal).not.toBeInViewport();
+  const heightAfterRefusalLeavesSight = await list.evaluate(
+    (element) => element.scrollHeight,
+  );
+  expect(
+    Math.abs(heightAfterRefusalLeavesSight - heightWithRefusal),
+  ).toBeLessThanOrEqual(1);
   expect(await rowCount(dialog)).toBeLessThanOrEqual(120);
   await assertRowsAtThreePoints(dialog);
   await assertNowHalfHasNoBareGaps(dialog, "Now");
