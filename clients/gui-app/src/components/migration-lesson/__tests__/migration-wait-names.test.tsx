@@ -16,7 +16,6 @@ import {
   HOST_ID,
   listOf,
   openTask,
-  runShortTimersForReal,
 } from "@/components/migration-lesson/test-support/lesson-task-rig";
 import type {
   CloudListResponse,
@@ -982,8 +981,10 @@ describe("migration wait names", () => {
     const task = await openWait([]);
     await waitFor(() => expect(task.cloudListCalls()).toBeGreaterThan(0));
     const requests = task.cloudListCalls();
+    task.leave();
     vi.useFakeTimers();
-    runShortTimersForReal();
+    task.comeBack();
+    expect(task.windowNode()?.getAttribute("data-layout")).toBe("banded");
     await act(async () => {
       await vi.advanceTimersByTimeAsync(90_000);
     });
@@ -1001,8 +1002,10 @@ describe("migration wait names", () => {
     });
     await waitFor(() => expect(task.cloudListCalls()).toBeGreaterThan(0));
     const requests = task.cloudListCalls();
+    task.leave();
     vi.useFakeTimers();
-    runShortTimersForReal();
+    task.comeBack();
+    expect(task.windowNode()).not.toBeNull();
     await act(async () => {
       await vi.advanceTimersByTimeAsync(90_000);
     });
