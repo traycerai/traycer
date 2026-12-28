@@ -1056,12 +1056,15 @@ export function acknowledgeLandingDeliveries(
 }
 
 /** A stale window must not use the old host path after another has upgraded. */
-export function currentDesktopLandingDelete(draftId: string) {
-  const reply = requireBridge().call({ kind: "list" });
+export function currentDesktopLandingDelivery(draftId: string) {
+  const reply = callLandingRetirement({ kind: "list" });
   return reply.kind === "listed"
-    ? reply.view.deliveries.find((row) => row.draftId === draftId)?.deleteTarget
-        ?.landing
+    ? reply.view.deliveries.find((row) => row.draftId === draftId)
     : undefined;
+}
+
+export function currentDesktopLandingDelete(draftId: string) {
+  return currentDesktopLandingDelivery(draftId)?.deleteTarget?.landing;
 }
 
 export function bindDesktopLandingDelete(

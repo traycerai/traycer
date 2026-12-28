@@ -361,6 +361,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
     const edited = {
       ...original,
       content: text("fix login today"),
+      authoredDigest: "b".repeat(64),
       localContentEditId: "acknowledged",
       lastTouchedAt: 2,
     };
@@ -427,6 +428,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
               siblingDraft: row,
               fields: {
                 content: row.content,
+                authoredDigest: row.authoredDigest ?? null,
                 localContentEdit: true,
                 localContentEditId: row.localContentEditId,
               },
@@ -557,6 +559,10 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
         const rows = cold.windows.get("peer").landingDrafts;
         expect(rows).toMatchObject([{ content: edited.content }]);
         expect(rows[0]?.id).not.toBe(original.id);
+        expect(rows[0]?.keptSource).toEqual({
+          draftId: original.id,
+          digest: edited.authoredDigest,
+        });
         expect(cold.windows.get("writer").landingDrafts).toEqual([]);
       } finally {
         await cold.close();
@@ -597,6 +603,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
                 ? mirror
                 : {
                     ...edited,
+                    authoredDigest: "a".repeat(64),
                     content: text("first"),
                     localContentEditId: "first",
                   },
@@ -630,6 +637,15 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
           await store.flush();
           const rows = windows.get("peer").landingDrafts;
           expect(rows).toMatchObject([{ content: edited.content }]);
+          expect(rows[0]?.keptSource).toEqual({
+            draftId: id,
+            digest:
+              // Without a failed write, retirement already redirects the "during" edit to S.
+              initial === "typed" &&
+              (when === "after" || (failures === 0 && when === "during"))
+                ? "a".repeat(64)
+                : edited.authoredDigest,
+          });
           expect(
             sends.call({ kind: "landing-sibling", draftId: id }, "peer", {})
               .response,

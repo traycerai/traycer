@@ -271,6 +271,8 @@ export function closingDraftContent(row: unknown) {
     localContentEditId: _editId,
     localContentEdit: _dirty,
     retainedEdit: _retained,
+    authoredDigest: _digest,
+    keptSource: _source,
     keepSubmittedContent: _returned,
     workspaceSeedPending: _seed,
     sendDuringEdit: _send,
@@ -505,6 +507,11 @@ export type LandingSendsRequest = z.infer<typeof landingSendsRequestSchema>;
 /** A draft delivery main still keeps evidence of. */
 export interface LandingDelivery {
   /** Retain the submitted version even when cleanup has settled. */
+  readonly keptEdits?: readonly {
+    readonly successorId: string;
+    readonly digest: string;
+    readonly retired: boolean;
+  }[];
   readonly sentLanding?: SentLanding;
   readonly draftId: string;
   readonly revision: number;

@@ -1,3 +1,4 @@
+import { supportsLandingDelete } from "./checked-draft-delete";
 import { deleteSentLanding } from "./sent-landing-cleanup";
 import { waitForDraftWord } from "@/components/chat/composer/composer-composition";
 import type { DraftTarget } from "@traycer/protocol/persistence/draft/schemas";
@@ -62,6 +63,7 @@ import {
   desktopAllowedDraftIds,
   desktopLandingDraftIsDelivered,
   desktopLandingSends,
+  currentDesktopLandingDelivery,
   type DesktopDraftDelivery,
   observeDesktopTakenDraftOnHost,
   resolveDeliveredLandingDraftDelete,
@@ -1326,6 +1328,17 @@ function rememberSyncedOutsideComposer(sync: DraftSync): void {
         }
       : sync,
   );
+  if (
+    saved &&
+    sync.ownerHostId &&
+    Number.isFinite(collectedGeneration) &&
+    useLandingSendStamps
+      .getState()
+      .view?.deliveries.some((d) =>
+        d.keptEdits?.some((k) => k.successorId === draftId),
+      )
+  )
+    void sessions.get(sync.ownerHostId)?.session.refresh();
   interviewDraftRememberSynced(
     draftId,
     hostRevision,
@@ -2062,6 +2075,78 @@ function matchesOlderReceipt(
   );
 }
 
+function matchingKeptEdit(
+  row: ListedLanding,
+  storeId: string | null,
+  sent: SentLanding,
+) {
+  if (
+    !desktopLandingSends() ||
+    row.origin !== "own" ||
+    !sameLandingStore(row, storeId, sent)
+  )
+    return;
+  const delivery = currentDesktopLandingDelivery(row.draftId);
+  if (delivery?.sentLanding?.landing.operationId !== sent.landing.operationId)
+    return;
+  const digest = landingAuthoredDigest(row);
+  return delivery.keptEdits?.find((edit) => edit.digest === digest);
+}
+
+async function removePublishedSiblingSource(
+  row: ListedLanding,
+  sent: SentLanding,
+  { successorId, retired }: { successorId: string; retired: boolean },
+  current: () => boolean,
+): Promise<void> {
+  const { accountId, hostId, landing } = sent;
+  const place = mirroredDraftPlace(hostId);
+  if (!place || place.kind === "cloud" || !supportsLandingDelete(hostId))
+    return;
+  if (!retired) {
+    // A plan or an unacknowledged local edit alone cannot justify deleting D.
+    const listed = await place.list([successorId]);
+    if (
+      listed.storeId !== landing.storeId ||
+      !listed.drafts.some(
+        (d) =>
+          d.draftId === successorId &&
+          d.kind === "landing" &&
+          d.origin === "own" &&
+          d.ownerHostId === hostId &&
+          d.revision > 0,
+      )
+    )
+      return;
+  }
+  if (
+    !current() ||
+    sentLandingVersion(row.draftId)?.landing.operationId !== landing.operationId
+  )
+    return;
+  // The submitted revision's conflict is final. A different revision gets
+  // a different command, stable across simultaneous windows and restarts.
+  const { draftId, revision } = row;
+  const { storeId, contentFingerprint } = landing;
+  const operationId = closingDraftCopyId(
+    accountId,
+    draftId,
+    landing.operationId,
+    ["kept", revision],
+  );
+  const proof = {
+    storeId,
+    contentFingerprint,
+    operationId,
+    expectedRevision: revision,
+  };
+  await deleteSentLanding(
+    draftId,
+    { accountId, hostId, landing: proof },
+    place,
+  );
+}
+
 async function applySurvivingLanding(
   document: ListedLanding,
   context: HostDocumentApplyContext,
@@ -2082,6 +2167,18 @@ async function applySurvivingLanding(
       sent.landing.operationId
   )
     return false;
+  const kept = matchingKeptEdit(document, context.storeId ?? null, sent);
+  if (kept) {
+    // A failed read leaves both rows for the next listing. On rc.1 only
+    // suppress the local duplicate, never delete the extra row by ID.
+    await removePublishedSiblingSource(
+      document,
+      sent,
+      kept,
+      stillCurrent,
+    ).catch(() => undefined);
+    return false;
+  }
   // The operation survives a restart. Every listing and stream event for
   // that delivery addresses the same independent local draft.
   const id = closingDraftCopyId(

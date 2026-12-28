@@ -905,6 +905,33 @@ describe("two devices editing one Start draft", () => {
       expect(computer.upsertRequests).toEqual([]);
     },
   );
+  it.each([0, 1])(
+    "keeps the other device's edit under its own ID when a sibling replaces its base on 1.%i",
+    async (minor) => {
+      negotiate(minor);
+      bindLandingAdoptionHost(COMPUTER);
+      computer.rows = [startDraft(id, 2, "saved in second window", 2)];
+      const session = await openOnComputer();
+      useLandingDraftStore
+        .getState()
+        .setDraftContent(id, typed("still typing on phone"), null);
+      const sibling = startDraft("kept", 1, "saved in second window", 3);
+      computer.rows = [sibling];
+      computer.tombstones.set(id, 3);
+      await session.flush([id]);
+      await vi.advanceTimersByTimeAsync(2000);
+      await session.flush(null);
+      expect(computer.rows).toContainEqual(sibling);
+      const edited = computer.rows.find((item) => item.draftId !== "kept");
+      expect(edited).toMatchObject({
+        kind: "landing",
+        supersedes: null,
+        portable: { content: typed("still typing on phone") },
+      });
+      expect(edited?.draftId).not.toBe(id);
+      expect(computer.rows).toHaveLength(2);
+    },
+  );
   it("does not downgrade an unavailable answer", async () => {
     negotiate(1);
     computer.rows = [startDraft(id, 1, "first", 1)];

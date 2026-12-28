@@ -1,4 +1,7 @@
-import { landingAuthoredDigest } from "@/lib/drafts/landing-authored-digest";
+import {
+  landingAuthoredDigest,
+  localLandingAuthoredDigest,
+} from "@/lib/drafts/landing-authored-digest";
 import {
   allocateLandingDraftId,
   desktopLandingDraftIsDelivered,
@@ -4294,6 +4297,7 @@ function projectLandingMirrorState(
 ): Pick<
   DesktopPerWindowLandingDraft,
   | "mirrorHostId"
+  | "authoredDigest"
   | "mirrorBase"
   | "mirrorOutstanding"
   | "keepSubmittedContent"
@@ -4308,6 +4312,9 @@ function projectLandingMirrorState(
       ? {}
       : { localContentEditId: draft.localContentEditId }),
     ...(mirrorHostId === null ? {} : { mirrorHostId }),
+    ...(draft.localContentEditId && draft.adoption.state === "adopted"
+      ? { authoredDigest: localLandingAuthoredDigest(draft) }
+      : {}),
     ...(draft.mirrorOutstanding
       ? { mirrorOutstanding: draft.mirrorOutstanding }
       : {}),

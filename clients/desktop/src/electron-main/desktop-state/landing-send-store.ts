@@ -946,6 +946,10 @@ export class LandingSendStore {
   }
 
   private siblings?: {
+    kept(): ReadonlyMap<
+      string,
+      { readonly draftId: string; readonly digest: string }
+    >;
     plan(
       windowId: string,
       draftId: string,
@@ -3631,13 +3635,16 @@ export class LandingSendStore {
     const { state } = this.status;
     const { delivery, confirmedAt } = intent;
     const retired = state.retirements.entries.has(draftId);
+    const keptSource = this.siblings?.kept().get(draftId);
     let retirements = retireLandingDraftId(
       state.retirements,
       draftId,
       intent.staged === undefined
         ? undefined
         : { stagedScopeHash: intent.staged.scopeHash },
-      intent.siblingCopies,
+      keptSource
+        ? { ...(intent.siblingCopies ?? { plans: {} }), keptSource }
+        : intent.siblingCopies,
     );
     if (confirmedAt !== null)
       retirements = confirmLandingDraftHostDelete(
@@ -3926,6 +3933,22 @@ export class LandingSendStore {
       ),
     ];
     const deliveries: LandingDelivery[] = [];
+    const kept = new Map(this.siblings?.kept());
+    for (const [id, entry] of state.retirements.entries) {
+      if (entry.siblingCopies?.keptSource)
+        kept.set(id, entry.siblingCopies.keptSource);
+    }
+    const keptByDraft = new Map<
+      string,
+      NonNullable<LandingDelivery["keptEdits"]>
+    >();
+    for (const [successorId, { draftId, digest }] of kept) {
+      const retired = state.retirements.entries.has(successorId);
+      keptByDraft.set(draftId, [
+        ...(keptByDraft.get(draftId) ?? []),
+        { successorId, digest, retired },
+      ]);
+    }
     for (const { draftId, revision, deleteTarget } of durableDeliveries) {
       const taking = this.takenDraftReceipts.has(draftId);
       if (this.indexHeld && !this.freshDraftIds.has(draftId) && !taking)
@@ -3938,6 +3961,9 @@ export class LandingSendStore {
         ...(deleteTarget?.landing &&
         this.isCurrentDraftAccount(deleteTarget.accountId)
           ? {
+              ...(kept.size
+                ? { keptEdits: keptByDraft.get(draftId) ?? [] }
+                : {}),
               sentLanding: {
                 hostId: deleteTarget.hostId,
                 accountId: deleteTarget.accountId,

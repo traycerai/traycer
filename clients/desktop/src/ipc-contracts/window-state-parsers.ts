@@ -121,6 +121,7 @@ export function parseLandingDraft(
     return null;
   }
   const obj = value as Record<string, unknown>;
+  const source = parseJsonRecord(obj.keptSource);
   if (typeof obj.id !== "string") {
     return null;
   }
@@ -185,6 +186,16 @@ export function parseLandingDraft(
       ? { mirrorHostId: obj.mirrorHostId }
       : {}),
     ...parseLandingMirrorSaves(obj),
+    ...(typeof obj.authoredDigest === "string" &&
+    /^[a-f0-9]{64}$/.test(obj.authoredDigest)
+      ? { authoredDigest: obj.authoredDigest }
+      : {}),
+    ...(source &&
+    typeof source.draftId === "string" &&
+    typeof source.digest === "string" &&
+    /^[a-f0-9]{64}$/.test(source.digest)
+      ? { keptSource: { draftId: source.draftId, digest: source.digest } }
+      : {}),
     ...(obj.keepSubmittedContent === true
       ? { keepSubmittedContent: true }
       : {}),

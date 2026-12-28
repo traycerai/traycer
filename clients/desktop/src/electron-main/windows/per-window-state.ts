@@ -160,6 +160,8 @@ function closingDraftFields({
   localContentEditId: _editId,
   localContentEdit: _dirty,
   retainedEdit: _retained,
+  authoredDigest: _digest,
+  keptSource: _source,
   keepSubmittedContent: _returned,
   sendDuringEdit: _send,
   ...fields
@@ -288,6 +290,11 @@ function independentCopy(
 ): PerWindowLandingDraft {
   return {
     ...closingDraftFields(row),
+    // Stamp the edit actually copied, including cold replay and a peer
+    // first seen while the retirement ledger was waiting for a retry.
+    ...(row.authoredDigest
+      ? { keptSource: { draftId: row.id, digest: row.authoredDigest } }
+      : {}),
     id,
     runSettingsKey: row.runSettingsKey ?? row.id,
     lastTouchedAt: row.lastTouchedAt,
@@ -2858,14 +2865,14 @@ export class PerWindowState {
       current = undefined;
     }
     if (!repeat || diverged) {
-      rows.set(
-        successorId,
-        independentCopy(
+      rows.set(successorId, {
+        ...independentCopy(
           { ...next, settings: current?.settings ?? null },
           successorId,
           editId,
         ),
-      );
+        ...(current?.keptSource ? { keptSource: current.keptSource } : {}),
+      });
       slot.savedEditId = editId;
       slot.savedFingerprint = fingerprint;
       if (!slot.kept || diverged) {
@@ -2881,6 +2888,14 @@ export class PerWindowState {
   bindDeliveredLandingDrafts(delivered: DeliveredLandingDrafts): void {
     this.delivered = delivered;
     delivered.bindLandingSiblings?.({
+      kept: () =>
+        new Map(
+          [...this.savedLandingSnapshots().values()].flatMap((snapshot) =>
+            snapshot.landingDrafts.flatMap((row) =>
+              row.keptSource ? [[row.id, row.keptSource] as const] : [],
+            ),
+          ),
+        ),
       plan: (writer, id, source) => this.planSiblings(writer, id, source),
       read: (windowId, id) => this.siblingRecovery(windowId, id),
     });

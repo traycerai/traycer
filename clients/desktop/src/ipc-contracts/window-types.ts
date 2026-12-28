@@ -151,6 +151,8 @@ export interface PerWindowLandingDraft {
   /** Host that owns or is adopting the mirrored row. */
   readonly mirrorHostId?: string;
   /** Acknowledged host revision, scoped to this account, draft and store. */
+  readonly authoredDigest?: string;
+  readonly keptSource?: { readonly draftId: string; readonly digest: string };
   readonly mirrorBase?: LandingMirrorSave;
   readonly mirrorOutstanding?: LandingMirrorSave;
   readonly keepSubmittedContent?: true;

@@ -127,6 +127,7 @@ export interface DesktopPerWindowLandingDraft {
   readonly keptWorkspace?: DesktopJsonValue;
   /** Host that owns or is adopting the mirrored row. */
   readonly mirrorHostId?: string;
+  readonly authoredDigest?: string;
   readonly mirrorBase?: LandingMirrorSave;
   readonly mirrorOutstanding?: LandingMirrorSave;
   readonly keepSubmittedContent?: true;

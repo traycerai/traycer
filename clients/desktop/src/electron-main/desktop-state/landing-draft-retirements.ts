@@ -17,6 +17,7 @@ const siblingPlans = z.record(
 // initial ledger attempt. Earlier ledgers only recorded known windows.
 const siblingCopiesSchema = z.strictObject({
   plans: siblingPlans,
+  keptSource: z.strictObject({ draftId: z.string(), digest }).optional(),
   removal: z.strictObject({ writer: digest, seed: z.uuid() }).optional(),
 });
 export type SiblingCopies = z.infer<typeof siblingCopiesSchema>;
