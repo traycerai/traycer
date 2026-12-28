@@ -431,6 +431,7 @@ interface GraphState {
   readonly cursor: HostCommunicationGraphCloudFeedCursor | null;
   /** The arm was refused and gave up what it held. */
   readonly ended: boolean;
+  readonly lifetime: object | null;
   /** The stream open now has reached the head, so what it brings next is new. */
   readonly live: boolean;
   /** The newest message a live stream brought. */
@@ -445,6 +446,7 @@ const NO_GRAPH: GraphState = Object.freeze({
   events: Object.freeze([]),
   cursor: null,
   ended: false,
+  lifetime: null,
   live: false,
   lastArrival: null,
 });
@@ -455,6 +457,7 @@ const ENDED_GRAPH: GraphState = Object.freeze({
   events: Object.freeze([]),
   cursor: null,
   ended: true,
+  lifetime: null,
   live: false,
   lastArrival: null,
 });
@@ -564,6 +567,7 @@ export function useEnvironmentArmGraphEvents(
                   events: [...state.events, ...fresh],
                   cursor,
                   ended: false,
+                  lifetime: state.lifetime ?? {},
                   live,
                   lastArrival:
                     arrived === undefined
@@ -589,7 +593,15 @@ export function useEnvironmentArmGraphEvents(
     () =>
       withFlatArmEvents({
         histories: states.flatMap((state, index) =>
-          state.ended ? [] : [{ key: specs[index].key, events: state.events }],
+          state.ended
+            ? []
+            : [
+                {
+                  key: specs[index].key,
+                  lifetime: state.lifetime,
+                  events: state.events,
+                },
+              ],
         ),
         historySettled: states.every((state) => state.live || state.ended),
         pending,
@@ -600,7 +612,10 @@ export function useEnvironmentArmGraphEvents(
   );
 }
 
-/** The graph uses the arms separately. Only a conversation needs the flat log. */
+/**
+ * A conversation reads the flat log. Ended arms are absent from `histories`
+ * and hold no rows: ending a lane replaces its state with `ENDED_GRAPH`.
+ */
 function withFlatArmEvents(
   graph: Omit<EnvironmentArmGraph, "events">,
 ): EnvironmentArmGraph {

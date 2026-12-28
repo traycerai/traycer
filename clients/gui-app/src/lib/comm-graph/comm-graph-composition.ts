@@ -10,7 +10,7 @@ import {
   type CommGraphTimeCursor,
 } from "@/lib/comm-graph/comm-graph-timeline";
 import {
-  environmentArmGraphRows,
+  createArmRowIndex,
   type EnvironmentArmGraph,
 } from "@/lib/comm-graph/compose-comm-graph-events";
 import {
@@ -33,11 +33,13 @@ export const COMM_GRAPH_ARRIVAL_MS = 1_400;
 
 interface ArmHistory {
   readonly key: string;
+  readonly lifetime: object | null;
   readonly rows: ReadonlyArray<StretchRow>;
 }
 
 interface ArmWindow {
   readonly key: string;
+  readonly lifetime: object | null;
   readonly range: HeldRange;
 }
 
@@ -94,6 +96,7 @@ export const UNDELIVERABLE_STATUSES: ReadonlySet<CommGraphHostStatus> = new Set(
 
 /** The complete picture belongs to the retained feed, even between tiles. */
 export class CommGraphComposer {
+  private indexArm = createArmRowIndex();
   private sources: CommGraphCompositionSources | null = null;
   private histories: EnvironmentArmGraph["histories"] = [];
   private arms: ReadonlyArray<ArmHistory> = [];
@@ -109,15 +112,32 @@ export class CommGraphComposer {
     this.sources = sources;
     const { histories } = sources.arm;
     if (sameHistories(this.histories, histories)) return;
-    const nextKeys = new Set(histories.map(({ key }) => key));
-    if (this.histories.some(({ key }) => !nextKeys.has(key)))
+    if (this.histories.some((arm) => !hasArmLifetime(histories, arm)))
       this.selectionScope = {};
     this.histories = histories;
-    this.arms = histories.map(({ key, events }) => ({
+    this.arms = histories.map(({ key, lifetime, events }) => ({
       key,
-      rows: environmentArmGraphRows(events),
+      lifetime,
+      rows: this.indexArm(events),
     }));
     this.windowedAt = undefined;
+  }
+
+  releaseSources(cloud: PublishedGraph): void {
+    this.sources = null;
+    this.histories = [];
+    this.arms = [];
+    this.windows = [];
+    this.windowedAt = undefined;
+    this.indexArm = createArmRowIndex();
+    this.recovery = null;
+    const previous = this.published;
+    this.published = {
+      ...previous,
+      picture: keepPicture(previous.picture, [], cloud),
+      arrival: null,
+      state: "loading",
+    };
   }
 
   get snapshot(): ComposedGraph {
@@ -182,12 +202,14 @@ export class CommGraphComposer {
     asked: CommGraphTimeCursor | null,
   ): ReadonlyArray<ArmWindow> {
     if (asked === this.windowedAt) return this.windows;
-    this.windows = this.arms.map(({ key, rows }) => {
-      const prior = this.windows.find((window) => window.key === key);
+    this.windows = this.arms.map(({ key, lifetime, rows }) => {
+      const prior = this.windows.find(
+        (window) => window.key === key && window.lifetime === lifetime,
+      );
       const range = heldRangeFromMemory(rows, asked);
       return prior !== undefined && sameRange(prior.range, range)
         ? prior
-        : { key, range };
+        : { key, lifetime, range };
     });
     this.windowedAt = asked;
     return this.windows;
@@ -264,7 +286,9 @@ function sameHistories(
     a.length === b.length &&
     a.every(
       (entry, index) =>
-        entry.key === b[index].key && entry.events === b[index].events,
+        entry.key === b[index].key &&
+        entry.lifetime === b[index].lifetime &&
+        entry.events === b[index].events,
     )
   );
 }
@@ -325,8 +349,7 @@ function keepPicture(
   cloud: PublishedGraph,
 ): Picture | null {
   if (previous === null) return null;
-  const keys = new Set(arms.map(({ key }) => key));
-  const kept = previous.arms.filter(({ key }) => keys.has(key));
+  const kept = previous.arms.filter((arm) => hasArmLifetime(arms, arm));
   const person =
     previous.feedScope !== cloud.feedScope || previous.person === null
       ? null
@@ -337,6 +360,15 @@ function keepPicture(
   return pictureOf(
     { ...previous, person, arms: kept, feedScope: cloud.feedScope },
     previous.position,
+  );
+}
+
+function hasArmLifetime(
+  arms: ReadonlyArray<Pick<ArmWindow, "key" | "lifetime">>,
+  arm: Pick<ArmWindow, "key" | "lifetime">,
+): boolean {
+  return arms.some(
+    ({ key, lifetime }) => key === arm.key && lifetime === arm.lifetime,
   );
 }
 

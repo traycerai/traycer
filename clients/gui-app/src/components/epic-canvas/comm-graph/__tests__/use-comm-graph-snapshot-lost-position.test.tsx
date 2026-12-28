@@ -62,7 +62,7 @@ const arm = vi.hoisted(() => ({
 vi.mock("@/hooks/environment/use-environment-arms", () => ({
   useEnvironmentArmGraphEvents: () => ({
     ...arm,
-    histories: [{ key: "test-arm", events: arm.events }],
+    histories: [{ key: "test-arm", lifetime: null, events: arm.events }],
   }),
 }));
 

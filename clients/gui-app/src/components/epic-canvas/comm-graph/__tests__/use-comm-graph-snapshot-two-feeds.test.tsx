@@ -25,12 +25,19 @@ import {
   armEvent,
   eventsFrame,
 } from "@/hooks/environment/__tests__/arm-pool-test-support";
-import { publishEnvironmentArmScope } from "@/hooks/environment/use-environment-arms";
+import {
+  publishEnvironmentArmScope,
+  useEnvironmentArmGraphEvents,
+} from "@/hooks/environment/use-environment-arms";
 import {
   personComputer,
   teamComputer,
 } from "@/lib/comm-graph/__tests__/listed-computers";
-import { __resetCommGraphCloudRegistryForTests } from "@/lib/comm-graph/comm-graph-cloud-registry";
+import {
+  __resetCommGraphCloudRegistryForTests,
+  getCommGraphCloudSubscriptionManager,
+  useCommGraphCloudTask,
+} from "@/lib/comm-graph/comm-graph-cloud-registry";
 import {
   normalizeCloudEvent,
   type CommGraphCloudSubscriptionHandle,
@@ -224,7 +231,10 @@ describe("the graph's feed over the person's feed and a team's", () => {
           readsModels: false,
         });
         const transport = useCommGraphTransport(EPIC, held);
-        return { held, picture, agents, transport };
+        const manager = getCommGraphCloudSubscriptionManager(
+          useCommGraphCloudTask(EPIC),
+        );
+        return { held, picture, agents, transport, manager };
       },
       {
         wrapper: ({ children }: PropsWithChildren) => (
@@ -234,6 +244,7 @@ describe("the graph's feed over the person's feed and a team's", () => {
     );
     return {
       latest: () => hook.result.current.held,
+      manager: () => hook.result.current.manager,
       drawn: () => hook.result.current.picture,
       known: () => hook.result.current.agents,
       cursorMs: () => hook.result.current.transport.cursorMs,
@@ -471,16 +482,43 @@ describe("the graph's feed over the person's feed and a team's", () => {
       expect(
         first.latest().events.some((row) => row.eventId === arrived?.eventId),
       ).toBe(true);
-      first.unmount();
       act(() => {
         vi.advanceTimersByTime(1_400);
       });
+      expect(first.latest().lastArrival).toBeNull();
       const reopened = renderGraph(OWN.hostId);
       expect(reopened.latest().events.at(-1)?.eventId).toBe("a-own-501");
       expect(reopened.latest().lastArrival).toBeNull();
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("lets go of the team rows only when the last graph leaves", async () => {
+    const one = renderGraph(OWN.hostId);
+    const two = renderGraph(TEAM.hostId);
+    const conversation = renderHook(() => useEnvironmentArmGraphEvents(EPIC));
+    armBrings(team.rows);
+    await waitFor(() => expect(two.shown()).toEqual(all(own.rows, team.rows)));
+    const manager = one.manager();
+
+    one.unmount();
+    expect(two.shown()).toEqual(all(own.rows, team.rows));
+
+    two.unmount();
+    expect(idsOf(manager.getComposedGraph().picture?.range.rows ?? [])).toEqual(
+      idsOf(own.rows),
+    );
+    expect(conversation.result.current.events).toHaveLength(team.rows.length);
+
+    act(() => pool.armSessions[0].forbid());
+    expect(conversation.result.current.events).toEqual([]);
+    conversation.unmount();
+
+    const reopened = renderGraph(OWN.hostId);
+    expect(reopened.manager()).toBe(manager);
+    expect(reopened.shown()).toEqual(all(own.rows));
+    expect(reopened.latest().state).toBe("loading");
   });
 
   it("pulses for the message that came last, whichever feed brought it", async () => {

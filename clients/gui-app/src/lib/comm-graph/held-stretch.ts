@@ -1,14 +1,7 @@
 /**
- * The held stretch: the messages of one feed around a play position, held
- * without a gap between two edges. It is an immutable value and the functions
- * that make the next one. It says which page to read next and reads nothing
- * itself.
- *
- * A message stands at its place, `(capturedAt, eventId)`, the order people see.
- * Live messages come in the order the cloud got them, so one can belong
- * anywhere in the stretch, or outside it. The caller keeps the live feed open
- * without a gap from a page's `resumeCursor`. What the stretch drops the feed
- * does not bring again, so only a later page can.
+ * One feed's rows around a play position, with no gap between its edges.
+ * Live rows arrive in ingest order and are held in capture order. Once an
+ * edge drops a row, only a later page can bring it back.
  */
 import { shallow } from "zustand/shallow";
 import type { CommGraphHeldEnd, StretchChat } from "@/lib/comm-graph/held-feed";
@@ -61,6 +54,7 @@ export type StretchEdge =
 export type StretchSide = "older" | "newer";
 
 type StretchPurpose = StretchSide | "chats";
+type ReadSlot = StretchRead | "failed" | null;
 
 export interface StretchRead {
   /** `chats` fetches entries for messages already held and moves no edge. */
@@ -106,8 +100,7 @@ interface StretchInner {
   readonly taskId: string | null;
   /** The place the stretch was opened around has not been read itself. */
   readonly placeUnread: boolean;
-  readonly inFlight: Readonly<Record<StretchPurpose, StretchRead | null>>;
-  readonly failed: Readonly<Record<StretchPurpose, boolean>>;
+  readonly reads: Readonly<Record<StretchPurpose, ReadSlot>>;
   /**
    * Live rows set aside, in place order: before the first page every one, then
    * those beyond an edge whose next page is on its way.
@@ -164,8 +157,7 @@ export function openStretch(target: StretchTarget): HeldStretch {
     [inner]: {
       taskId: null,
       placeUnread: target.kind === "around",
-      inFlight: { older: null, newer: null, chats: null },
-      failed: { older: false, newer: false, chats: false },
+      reads: { older: null, newer: null, chats: null },
       waiting: [],
       droppedVersion: {
         older: Number.NEGATIVE_INFINITY,
@@ -184,39 +176,28 @@ export function stretchReads(
   view: StretchView,
 ): ReadonlyArray<StretchRead> {
   if (stretch.restart) return [];
-  const { inFlight, failed } = stretch[inner];
+  const { reads } = stretch[inner];
   // Reading ahead stops at what fits, or letting go would undo it each time.
   const room = STRETCH_ROWS - view.behind - view.ahead - 1;
   const spare = Math.min(SPARE_ROWS, room);
-  const wanted = SIDES.filter((side) =>
-    isShort(stretch, view, side, view.toward === side ? spare : 0),
-  ).map((side) => sideRead(stretch, side));
+  const wanted = shortSides(stretch, view, spare).map((side) =>
+    sideRead(stretch, side),
+  );
   return [
     ...wanted,
     chatsRead(view.cards.forStretch(stretch, view.isKnownChat)),
   ]
     .filter((read) => read !== null)
-    .filter((read) => inFlight[read.purpose] === null && !failed[read.purpose]);
+    .filter((read) => reads[read.purpose] === null);
 }
 
 export function withReadStarted(
   stretch: HeldStretch,
   read: StretchRead,
 ): HeldStretch {
-  const { inFlight, failed } = stretch[inner];
-  if (
-    stretch.restart ||
-    inFlight[read.purpose] !== null ||
-    failed[read.purpose]
-  ) {
+  if (stretch.restart || stretch[inner].reads[read.purpose] !== null)
     return stretch;
-  }
-  return withInner(stretch, {
-    inFlight: {
-      ...inFlight,
-      [read.purpose]: read,
-    },
-  });
+  return withReadSlot(stretch, read.purpose, read);
 }
 
 export function withPage(
@@ -225,8 +206,8 @@ export function withPage(
   page: StretchPage,
   view: StretchView,
 ): HeldStretch {
-  const started = stretch[inner].inFlight[read.purpose];
-  if (stretch.restart || started === null || !isSameRead(started, read)) {
+  const started = stretch[inner].reads[read.purpose];
+  if (stretch.restart || !isSameRead(started, read)) {
     return stretch;
   }
   return read.purpose === "chats"
@@ -256,11 +237,8 @@ export function withReadFailed(
   read: StretchRead,
 ): HeldStretch {
   if (stretch.restart || !isInFlight(stretch, read)) return stretch;
-  const landed = withoutRead(stretch, read.purpose);
   return withWaitingSettled(
-    withInner(landed, {
-      failed: { ...landed[inner].failed, [read.purpose]: true },
-    }),
+    withReadSlot(stretch, read.purpose, "failed"),
     null,
   );
 }
@@ -270,29 +248,33 @@ export function withReadCancelled(
   read: StretchRead,
 ): HeldStretch {
   if (!isInFlight(stretch, read)) return stretch;
-  return withWaitingSettled(withoutRead(stretch, read.purpose), null);
+  return withWaitingSettled(withReadSlot(stretch, read.purpose, null), null);
 }
 
 export function withRetry(stretch: HeldStretch): HeldStretch {
-  const { failed } = stretch[inner];
-  if (stretch.restart || !Object.values(failed).includes(true)) return stretch;
+  const { reads } = stretch[inner];
+  if (stretch.restart || !Object.values(reads).includes("failed"))
+    return stretch;
   return withInner(stretch, {
-    failed: { older: false, newer: false, chats: false },
+    reads: {
+      older: clearFailure(reads.older),
+      newer: clearFailure(reads.newer),
+      chats: clearFailure(reads.chats),
+    },
   });
 }
 
-/** `withRetry` for the `chats` read alone. */
-export function withChatsRetry(stretch: HeldStretch): HeldStretch {
-  const { failed } = stretch[inner];
-  if (stretch.restart || !failed.chats) return stretch;
-  return withInner(stretch, { failed: { ...failed, chats: false } });
+function clearFailure(slot: ReadSlot): StretchRead | null {
+  return slot === "failed" ? null : slot;
 }
 
-/**
- * Takes live rows in, in any order. When rows are only dropped, `rows` and both
- * edges stay the same objects, and the stretch is a new one only to note a
- * higher dropped version.
- */
+export function withChatsRetry(stretch: HeldStretch): HeldStretch {
+  return !stretch.restart && stretch[inner].reads.chats === "failed"
+    ? withReadSlot(stretch, "chats", null)
+    : stretch;
+}
+
+/** Dropped live rows advance the version floor without changing the picture. */
 export function withLiveRows(
   stretch: HeldStretch,
   rows: ReadonlyArray<StretchRow>,
@@ -304,19 +286,10 @@ export function withLiveRows(
   if (taken[inner].waiting.length > STRETCH_ROWS) {
     return { ...withInner(stretch, { waiting: [] }), restart: true };
   }
-  const trimmed = withExcessLetGo(taken, view, changes);
-  if (changes.size === 0) {
-    return trimmed.rows === stretch.rows
-      ? trimmed
-      : { ...trimmed, rows: stretch.rows };
-  }
-  return withCardChanges(stretch, trimmed, { changes, page: null, view });
+  return finishRows(stretch, taken, { changes, page: null, view });
 }
 
-/**
- * Drops every row with a lower `ingestVersion` and keeps such rows out from
- * then on. The version never goes back.
- */
+/** Permanently raises the ingest-version floor and removes rows below it. */
 export function withDeletedBelow(
   stretch: HeldStretch,
   version: number,
@@ -329,9 +302,8 @@ export function withDeletedBelow(
     { waiting: rowsFrom(waiting, version), deletedBelow: version },
   );
   if (rows === stretch.rows) return pruned;
-  const { chats, asked } = pruned[inner];
-  const cards = new HeldCardDemand().forStretch(pruned, () => false);
-  const kept = new Map([...chats].filter(([key]) => cards.owners.has(key)));
+  const { chats, asked, taskId } = pruned[inner];
+  const kept = reachableCards(rows, chats, taskId);
   return withInner(pruned, {
     chats: kept.size === chats.size ? chats : kept,
     asked: new Set(
@@ -389,9 +361,9 @@ export function stretchState(
   if (view.position !== null && sideBeyond(stretch, view.position) !== null) {
     return "outside";
   }
-  const short = SIDES.filter((side) => isShort(stretch, view, side, 0));
+  const short = shortSides(stretch, view, 0);
   if (short.length === 0) return "ready";
-  return short.some((side) => stretch[inner].failed[side])
+  return short.some((side) => stretch[inner].reads[side] === "failed")
     ? "failed"
     : "loading";
 }
@@ -467,11 +439,7 @@ function lastIndexAt(
   return low - 1;
 }
 
-/**
- * `rows` with each added one at its place, the same array when none changes
- * it. Keep the page's endpoint metadata and the live row's text and origin
- * when the same event arrives through both routes.
- */
+/** Joins overlapping page and live rows without duplicating the event. */
 function withRowsSlotted(
   rows: ReadonlyArray<StretchRow>,
   added: ReadonlyArray<StretchRow>,
@@ -555,10 +523,7 @@ function sideBeyond(
   return null;
 }
 
-/**
- * How many rows are held before and after the position. Its own row is neither,
- * and may be missing.
- */
+/** Counts either side without including the position's row. */
 function heldAround(
   stretch: HeldStretch,
   position: StretchPlace | null,
@@ -571,22 +536,26 @@ function heldAround(
   return { older: isHeld ? at : at + 1, newer: last - at };
 }
 
-/** Whether a side can be read further and holds less than the view's need. */
-function isShort(
+function shortSides(
   stretch: HeldStretch,
   view: StretchView,
-  side: StretchSide,
   spare: number,
-): boolean {
-  const edge = stretch[side];
-  if (edge.kind === "end") return false;
-  if (edge.from === null) return true;
-  if (side === "older" && view.position === null && stretch.rows.length === 0) {
-    return true;
-  }
-  if (side === "older" && stretch[inner].placeUnread) return true;
-  const need = side === "older" ? view.behind : view.ahead;
-  return heldAround(stretch, view.position)[side] < need + spare;
+): ReadonlyArray<StretchSide> {
+  const { position, toward, behind, ahead } = view;
+  const held = heldAround(stretch, position);
+  const needsPlace =
+    stretch[inner].placeUnread ||
+    (position === null && stretch.rows.length === 0);
+  return SIDES.filter((side) => {
+    const edge = stretch[side];
+    if (edge.kind === "end") return false;
+    const need = side === "older" ? behind : ahead;
+    return (
+      edge.from === null ||
+      (side === "older" && needsPlace) ||
+      held[side] < need + (toward === side ? spare : 0)
+    );
+  });
 }
 
 /** The read that goes on from a side's edge, or `null` at the end. */
@@ -612,8 +581,10 @@ export class HeldCardDemand {
   readonly direct = new Map<string, number>();
   /** Roots that name each key through a row or a parent, including missing cards. */
   readonly owners = new Map<string, Set<string>>();
-  readonly rowsByChat = new Map<string, Set<StretchRow>>();
-  readonly knownChats = new Map<string, boolean>();
+  readonly liveChats = new Map<
+    string,
+    { rows: Set<StretchRow>; known: boolean }
+  >();
   readonly pending: StretchRow[] = [];
 
   forStretch(
@@ -637,8 +608,7 @@ export class HeldCardDemand {
     this.isKnownChat = isKnownChat;
     this.direct.clear();
     this.owners.clear();
-    this.rowsByChat.clear();
-    this.knownChats.clear();
+    this.liveChats.clear();
     this.pending.length = 0;
     const unnamed = new Set<string>();
     for (const row of stretch.rows) updateCardMembership(this, row, 1, unnamed);
@@ -664,7 +634,7 @@ function rowWantsCard(index: HeldCardDemand, row: StretchRow): boolean {
   const isMissing = (chatId: string | null): boolean =>
     chatId !== null &&
     !index.chats.has(chatKey(index.taskId, chatId)) &&
-    index.knownChats.get(chatId) !== true;
+    index.liveChats.get(chatId)?.known !== true;
   return (
     row.peerEpicId !== null ||
     isMissing(row.senderAgentId) ||
@@ -689,22 +659,31 @@ function updateCardMembership(
   step: 1 | -1,
   unnamed: Set<string>,
 ): void {
+  visitRowChats(row, index.taskId, (key) => {
+    const before = index.direct.get(key) ?? 0;
+    const count = before + step;
+    if (count === 0) index.direct.delete(key);
+    else index.direct.set(key, count);
+    if (before === 0 || count === 0)
+      updateCardOwners(index, key, step, unnamed);
+  });
+  if (!isLiveOnly(row)) return;
+  for (const id of [row.senderAgentId, row.receiverAgentId]) {
+    if (id !== null) updateLiveChatIndex(index, id, row, step);
+  }
+  updatePendingCard(index, row, step === 1 && rowWantsCard(index, row));
+}
+
+function visitRowChats(
+  row: StretchRow,
+  taskId: string | null,
+  visit: (key: string) => void,
+): void {
   for (const end of ["sender", "receiver"] as const) {
     const id = end === "sender" ? row.senderAgentId : row.receiverAgentId;
-    if (id === null) continue;
-    for (const task of tasksOfEnd(row, end, index.taskId)) {
-      const key = chatKey(task, id);
-      const before = index.direct.get(key) ?? 0;
-      const count = before + step;
-      if (count === 0) index.direct.delete(key);
-      else index.direct.set(key, count);
-      if (before === 0 || count === 0)
-        updateCardOwners(index, key, step, unnamed);
-    }
-    if (isLiveOnly(row)) updateLiveChatIndex(index, id, row, step);
+    if (id !== null)
+      for (const task of tasksOfEnd(row, end, taskId)) visit(chatKey(task, id));
   }
-  if (isLiveOnly(row))
-    updatePendingCard(index, row, step === 1 && rowWantsCard(index, row));
 }
 
 function updateLiveChatIndex(
@@ -713,17 +692,52 @@ function updateLiveChatIndex(
   row: StretchRow,
   step: 1 | -1,
 ): void {
-  const { rowsByChat, knownChats } = index;
-  const indexed = rowsByChat.get(chatId);
+  const { liveChats } = index;
+  const chat = liveChats.get(chatId);
   if (step === 1) {
-    if (indexed !== undefined) indexed.add(row);
-    else {
-      rowsByChat.set(chatId, new Set([row]));
-      knownChats.set(chatId, index.isKnownChat(chatId));
-    }
-  } else if (indexed?.delete(row) && indexed.size === 0) {
-    rowsByChat.delete(chatId);
-    knownChats.delete(chatId);
+    if (chat === undefined)
+      liveChats.set(chatId, {
+        rows: new Set([row]),
+        known: index.isKnownChat(chatId),
+      });
+    else chat.rows.add(row);
+  } else if (chat?.rows.delete(row) && chat.rows.size === 0)
+    liveChats.delete(chatId);
+}
+
+function reachableCards(
+  rows: ReadonlyArray<StretchRow>,
+  chats: ReadonlyMap<string, HeldChat>,
+  taskId: string | null,
+): ReadonlyMap<string, HeldChat> {
+  if (chats.size === 0) return chats;
+  const kept = new Map<string, HeldChat>();
+  for (const row of rows) {
+    visitRowChats(row, taskId, (root) => {
+      walkParents(chats, root, (key, card) => {
+        if (card === undefined || kept.has(key)) return false;
+        kept.set(key, card);
+        return true;
+      });
+    });
+  }
+  return kept;
+}
+
+function walkParents(
+  chats: ReadonlyMap<string, HeldChat>,
+  root: string,
+  visit: (key: string, card: HeldChat | undefined) => boolean,
+): void {
+  const seen = new Set<string>();
+  let key = root;
+  while (!seen.has(key)) {
+    const card = chats.get(key);
+    if (!visit(key, card)) break;
+    seen.add(key);
+    const entry = card?.entry;
+    if (entry?.result !== "card" || entry.parentChatId === null) break;
+    key = chatKey(entry.taskId, entry.parentChatId);
   }
 }
 
@@ -733,10 +747,7 @@ function updateCardOwners(
   step: 1 | -1,
   unnamed: Set<string>,
 ): void {
-  const seen = new Set<string>();
-  let key = root;
-  while (!seen.has(key)) {
-    seen.add(key);
+  walkParents(index.chats, root, (key) => {
     const owners = index.owners.get(key);
     if (step === 1) {
       if (owners === undefined) index.owners.set(key, new Set([root]));
@@ -746,10 +757,8 @@ function updateCardOwners(
       index.owners.delete(key);
       unnamed.add(key);
     }
-    const entry = index.chats.get(key)?.entry;
-    if (entry?.result !== "card" || entry.parentChatId === null) break;
-    key = chatKey(entry.taskId, entry.parentChatId);
-  }
+    return true;
+  });
 }
 
 interface CardChanges {
@@ -816,7 +825,8 @@ function applyCardEntries(
   for (const [key, { entry }] of updated) {
     const held = index.chats.get(key);
     if (!index.owners.has(key)) unnamed.add(key);
-    if (held === undefined) demandChanged.add(entry.chatId);
+    if (held === undefined && fillsLiveDemand(index, entry))
+      demandChanged.add(entry.chatId);
     if (cardParent(held?.entry) !== cardParent(entry)) {
       for (const root of index.owners.get(key) ?? []) roots.add(root);
     }
@@ -826,10 +836,15 @@ function applyCardEntries(
   index.chats = new Map([...index.chats, ...updated]);
   for (const root of roots) updateCardOwners(index, root, 1, unnamed);
   for (const chatId of demandChanged) {
-    for (const row of index.rowsByChat.get(chatId) ?? []) {
+    for (const row of index.liveChats.get(chatId)?.rows ?? []) {
       updatePendingCard(index, row, rowWantsCard(index, row));
     }
   }
+}
+
+function fillsLiveDemand(index: HeldCardDemand, entry: StretchChat): boolean {
+  const live = index.liveChats.get(entry.chatId);
+  return entry.taskId === index.taskId && live?.known === false;
 }
 
 function cardParent(entry: StretchChat | undefined): string | null {
@@ -844,12 +859,12 @@ export function withChatKnowledgeChanged(
   const { isKnownChat } = view;
   const index = view.cards.forStretch(stretch, isKnownChat);
   const rows = new Set<StretchRow>();
-  for (const [chatId, uses] of index.rowsByChat) {
+  for (const [chatId, chat] of index.liveChats) {
     if (mayHaveChanged !== null && !mayHaveChanged(chatId)) continue;
     const known = isKnownChat(chatId);
-    if (known === index.knownChats.get(chatId)) continue;
-    index.knownChats.set(chatId, known);
-    for (const row of uses) rows.add(row);
+    if (known === chat.known) continue;
+    chat.known = known;
+    for (const row of chat.rows) rows.add(row);
   }
   if (rows.size === 0) return stretch;
   let asked: Set<string> | null = null;
@@ -869,32 +884,37 @@ function isSamePlace(a: StretchPlace | null, b: StretchPlace | null): boolean {
   return compareStretchPlaces(a, b) === 0;
 }
 
-function isSameRead(a: StretchRead, b: StretchRead): boolean {
+function isReading(slot: ReadSlot): slot is StretchRead {
+  return slot !== null && slot !== "failed";
+}
+
+function isSameRead(
+  started: ReadSlot,
+  read: StretchRead,
+): started is StretchRead {
   return (
-    a.purpose === b.purpose &&
-    a.includeCursor === b.includeCursor &&
-    isSamePlace(a.cursor, b.cursor)
+    isReading(started) &&
+    started.purpose === read.purpose &&
+    started.includeCursor === read.includeCursor &&
+    isSamePlace(started.cursor, read.cursor)
   );
 }
 
 function isInFlight(stretch: HeldStretch, read: StretchRead): boolean {
-  const started = stretch[inner].inFlight[read.purpose];
-  return started !== null && isSameRead(started, read);
+  return isSameRead(stretch[inner].reads[read.purpose], read);
 }
 
-function withoutRead(
+function withReadSlot(
   stretch: HeldStretch,
   purpose: StretchPurpose,
+  slot: ReadSlot,
 ): HeldStretch {
   return withInner(stretch, {
-    inFlight: { ...stretch[inner].inFlight, [purpose]: null },
+    reads: { ...stretch[inner].reads, [purpose]: slot },
   });
 }
 
-/**
- * Whether a page got further than its read started. A read that includes its
- * cursor's own row has got further when it ends there.
- */
+/** A read that includes its cursor makes progress by reaching that row. */
 function isFurther(read: StretchRead, next: StretchPlace | null): boolean {
   if (next === null || read.cursor === null) return true;
   const step =
@@ -913,7 +933,7 @@ function withSidePage(
 ): HeldStretch {
   const read = sideRead(stretch, side);
   if (read === null || !isInFlight(stretch, read)) {
-    return withWaitingSettled(withoutRead(stretch, side), null);
+    return withWaitingSettled(withReadSlot(stretch, side, null), null);
   }
   if (
     !isFurther(read, page.next) ||
@@ -921,13 +941,24 @@ function withSidePage(
   ) {
     return withReadFailed(stretch, read);
   }
-  const edge: StretchEdge =
-    page.next === null ? END : { kind: "more", from: page.next };
-  return withPageTaken(
-    withEdge(withoutRead(stretch, side), side, edge),
+  const edged = withEdge(
+    withReadSlot(stretch, side, null),
+    side,
+    page.next === null ? END : { kind: "more", from: page.next },
+  );
+  const inside = page.rows.filter(
+    (row) =>
+      row.ingestVersion >= edged[inner].deletedBelow &&
+      sideBeyond(edged, placeOfStretchRow(row)) === null,
+  );
+  const changes: RowChanges = new Map();
+  const rows = withRowsSlotted(stretch.rows, inside, changes);
+  const taken = withInner({ ...edged, rows }, { taskId: page.taskId });
+  return finishRows(stretch, withWaitingSettled(taken, changes), {
+    changes,
     page,
     view,
-  );
+  });
 }
 
 function withChatsPage(
@@ -938,7 +969,7 @@ function withChatsPage(
 ): HeldStretch {
   if (!isFurther(read, page.next)) return withReadFailed(stretch, read);
   const { cursor } = read;
-  const landed = withoutRead(stretch, "chats");
+  const landed = withReadSlot(stretch, "chats", null);
   if (cursor === null) return landed;
   const index = lastIndexAt(landed.rows, cursor);
   if (index < 0) return landed;
@@ -960,44 +991,36 @@ function withChatsPage(
   return withInner(landed, { asked: cards.asked });
 }
 
-/** Takes in what a used page brought, its edge having moved already. */
-function withPageTaken(
-  stretch: HeldStretch,
-  page: StretchPage,
-  view: StretchView,
+function finishRows(
+  before: HeldStretch,
+  taken: HeldStretch,
+  input: CardChanges,
 ): HeldStretch {
-  const inside = rowsFrom(page.rows, stretch[inner].deletedBelow).filter(
-    (row) => sideBeyond(stretch, placeOfStretchRow(row)) === null,
-  );
-  const changes: RowChanges = new Map();
-  const rows = withRowsSlotted(stretch.rows, inside, changes);
-  const taken = withInner({ ...stretch, rows }, { taskId: page.taskId });
-  const trimmed = withExcessLetGo(
-    withWaitingSettled(taken, changes),
-    view,
-    changes,
-  );
+  const { changes, page, view } = input;
+  const trimmed = withExcessLetGo(taken, view, changes);
   const kept =
-    changes.size === 0 ? { ...trimmed, rows: stretch.rows } : trimmed;
-  return withCardChanges(stretch, kept, { changes, page, view });
+    changes.size === 0 && trimmed.rows !== before.rows
+      ? { ...trimmed, rows: before.rows }
+      : trimmed;
+  return changes.size === 0 && page === null
+    ? kept
+    : withCardChanges(before, kept, input);
 }
 
-/**
- * Sends each live row where it belongs now: to its place, aside while it may
- * still turn out to be inside, or away.
- */
+/** Parks rows beyond an edge only while a read could bring them inside. */
 function withRowsReceived(
   stretch: HeldStretch,
   rows: ReadonlyArray<StretchRow>,
   changes: RowChanges | null,
 ): HeldStretch {
-  const { taskId, inFlight, deletedBelow, waiting } = stretch[inner];
+  const { taskId, reads, deletedBelow, waiting } = stretch[inner];
   const inside: StretchRow[] = [];
   const aside: StretchRow[] = [];
   let { droppedVersion } = stretch[inner];
-  for (const row of rowsFrom(rows, deletedBelow)) {
+  for (const row of rows) {
+    if (row.ingestVersion < deletedBelow) continue;
     const beyond = sideBeyond(stretch, placeOfStretchRow(row));
-    if (taskId === null || (beyond !== null && inFlight[beyond] !== null)) {
+    if (taskId === null || (beyond !== null && isReading(reads[beyond]))) {
       aside.push(row);
     } else if (beyond === null) {
       inside.push(row);
@@ -1025,11 +1048,10 @@ function withWaitingSettled(
   stretch: HeldStretch,
   changes: RowChanges | null,
 ): HeldStretch {
-  return withRowsReceived(
-    withInner(stretch, { waiting: [] }),
-    stretch[inner].waiting,
-    changes,
-  );
+  const { waiting } = stretch[inner];
+  return waiting.length === 0
+    ? stretch
+    : withRowsReceived(withInner(stretch, { waiting: [] }), waiting, changes);
 }
 
 function raised(
@@ -1042,9 +1064,7 @@ function raised(
 
 /**
  * Brings the rows down to `STRETCH_ROWS`: from the side the view moves away
- * from, and from the other one only when that has nothing to spare. What the
- * view needs is never let go. When just the rows taken in go again, the array
- * from `before` them stays.
+ * from, then from the other side. What the view needs is never let go.
  */
 function withExcessLetGo(
   stretch: HeldStretch,
@@ -1063,37 +1083,36 @@ function withExcessLetGo(
     isOlderFirst ? excess : Math.max(excess - spareNewer, 0),
   );
   const newer = Math.min(spareNewer, excess - older);
-  return withSideLetGo(
-    withSideLetGo(stretch, "older", older, changes),
-    "newer",
-    newer,
-    changes,
+  if (older === 0 && newer === 0) return stretch;
+  const { rows } = stretch;
+  const end = rows.length - newer;
+  const droppedVersion = { ...stretch[inner].droppedVersion };
+  for (let i = 0; i < older; i++) {
+    droppedVersion.older = letGo(rows[i], droppedVersion.older, changes);
+  }
+  for (let i = end; i < rows.length; i++) {
+    droppedVersion.newer = letGo(rows[i], droppedVersion.newer, changes);
+  }
+  return withInner(
+    {
+      ...stretch,
+      rows: rows.slice(older, end),
+      older:
+        older === 0
+          ? stretch.older
+          : { kind: "more", from: placeOfStretchRow(rows[older]) },
+      newer:
+        newer === 0
+          ? stretch.newer
+          : { kind: "more", from: placeOfStretchRow(rows[end - 1]) },
+    },
+    { droppedVersion, placeUnread: older === 0 && stretch[inner].placeUnread },
   );
 }
 
-function withSideLetGo(
-  stretch: HeldStretch,
-  side: StretchSide,
-  count: number,
-  changes: RowChanges | null,
-): HeldStretch {
-  if (count === 0) return stretch;
-  const { rows } = stretch;
-  const split = side === "older" ? count : rows.length - count;
-  const [before, after] = [rows.slice(0, split), rows.slice(split)];
-  const [gone, kept] = side === "older" ? [before, after] : [after, before];
-  const outermost = side === "older" ? kept[0] : kept[kept.length - 1];
-  const droppedVersion = gone.reduce((versions, row) => {
-    noteRowChange(changes, row, -1);
-    return raised(versions, side, row.ingestVersion);
-  }, stretch[inner].droppedVersion);
-  return withInner(
-    withEdge({ ...stretch, rows: kept }, side, {
-      kind: "more",
-      from: placeOfStretchRow(outermost),
-    }),
-    { droppedVersion },
-  );
+function letGo(row: StretchRow, version: number, changes: RowChanges): number {
+  noteRowChange(changes, row, -1);
+  return Math.max(version, row.ingestVersion);
 }
 
 /** One string for the pair. The length keeps two pairs from sharing one. */

@@ -1,3 +1,4 @@
+import { changedRows } from "@/stores/epics/open-epic/runtime/changed-rows";
 /**
  * Shared cloud history for the Communication panel and graph/office tiles.
  *
@@ -367,7 +368,7 @@ export function useCommGraphComposition(
     const stopWatching = session?.store.subscribe((state, previous) => {
       const current = state.chats.byId;
       const prior = previous.chats.byId;
-      if (current === prior) return;
+      if (changedRows(prior, current) !== null) return;
       cloudManager.refreshKnownChats(
         (chatId) =>
           Object.hasOwn(current, chatId) !== Object.hasOwn(prior, chatId),
@@ -386,13 +387,17 @@ export function useCommGraphComposition(
   const arm = useEnvironmentArmGraphEvents(epicId);
   const unavailable =
     !cloudAuthorized || (!awaitsList && relays.hostIds.length === 0);
+  useLayoutEffect(
+    () => () => cloudManager.releaseCompositionSources(cloudClaim),
+    [cloudClaim, cloudManager],
+  );
   useLayoutEffect(() => {
-    cloudManager.setCompositionSources({
+    cloudManager.setCompositionSources(cloudClaim, {
       arm,
       unavailable,
       authorized: cloudAuthorized,
     });
-  }, [arm, cloudAuthorized, cloudManager, unavailable]);
+  }, [arm, cloudAuthorized, cloudClaim, cloudManager, unavailable]);
 
   const graph = useSyncExternalStore(
     (listener) => cloudManager.subscribe(listener),

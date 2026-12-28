@@ -1,4 +1,4 @@
-import { use, useCallback, useEffect, useMemo, useState } from "react";
+import { use, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { HostCommunicationGraphEventDetailsV10 } from "@traycer/protocol/host/epic/communication-graph";
 import {
   CommGraphDetailsContext,
@@ -21,7 +21,6 @@ interface PanelDetails {
 
 interface DetailBatch {
   readonly scope: object;
-  readonly read: CommGraphDetailsReader;
   readonly ids: ReadonlyArray<string>;
 }
 
@@ -44,35 +43,61 @@ export function useCommGraphPanelDetails(
   const source = use(CommGraphDetailsContext);
   const scope = source?.scope ?? null;
   const { entries, setDetails } = useScopedDetails(scope, rows);
-  const [batch, setBatch] = useState<DetailBatch | null>(null);
   const [failed, setFailed] = useState<MissingDetails | null>(null);
-  const active = batch?.scope === scope && visible ? batch : null;
+  const runs = useRef(new Map<AbortController, DetailBatch>());
+  const missing = useMemo(
+    () => new Set(missingDetails(rows, entries)),
+    [entries, rows],
+  );
   const failures = failedIds(failed, source);
-  const missing = useMemo(() => missingDetails(rows, entries), [entries, rows]);
+  const retry = useCallback(() => setFailed(null), []);
 
-  const retry = useCallback(() => {
-    if (failed === null) return;
-    const ids = new Set(failed.ids);
-    for (const id of missing) ids.delete(id);
-    setFailed(ids.size === 0 ? null : { ...failed, ids });
-  }, [failed, missing]);
-
-  const wanted = nextBatch({
-    active,
-    source,
-    visible,
-    ids:
-      failures === null ? missing : missing.filter((id) => !failures.has(id)),
-  });
-  if (wanted !== batch) setBatch(wanted);
+  if (failed !== null) {
+    const retained =
+      failures === null ? [] : [...failures].filter((id) => missing.has(id));
+    if (retained.length !== failed.ids.size) {
+      setFailed(
+        retained.length === 0 ? null : { ...failed, ids: new Set(retained) },
+      );
+    }
+  }
 
   useEffect(() => {
-    if (active === null) return;
+    const active = runs.current;
+    return () => {
+      for (const abort of active.keys()) abort.abort();
+      active.clear();
+    };
+  }, []);
+
+  useEffect(() => {
+    const active = runs.current;
+    const pending = new Set<string>();
+    for (const [abort, batch] of active) {
+      if (
+        !visible ||
+        batch.scope !== scope ||
+        !batch.ids.some((id) => missing.has(id))
+      ) {
+        abort.abort();
+        active.delete(abort);
+      } else {
+        for (const id of batch.ids) pending.add(id);
+      }
+    }
+    const read = source?.read;
+    if (!visible || scope === null || read === undefined || read === null)
+      return;
+    const ids = [...missing].filter(
+      (id) => !pending.has(id) && !failures?.has(id),
+    );
+    if (ids.length === 0) return;
+
     const abort = new AbortController();
-    const { ids, read, scope } = active;
+    active.set(abort, { scope, ids });
     void read(ids, abort.signal).then(
       (found) => {
-        if (abort.signal.aborted) return;
+        if (!active.delete(abort)) return;
         setDetails((previous) => {
           const kept = new Map(
             previous?.scope === scope ? previous.entries : NO_ENTRIES,
@@ -80,10 +105,9 @@ export function useCommGraphPanelDetails(
           for (const id of ids) kept.set(id, found.get(id) ?? null);
           return { scope, entries: kept };
         });
-        setBatch((previous) => (previous === active ? null : previous));
       },
       () => {
-        if (abort.signal.aborted) return;
+        if (!active.delete(abort)) return;
         setFailed((previous) => ({
           scope,
           read,
@@ -93,11 +117,9 @@ export function useCommGraphPanelDetails(
               : ids,
           ),
         }));
-        setBatch((previous) => (previous === active ? null : previous));
       },
     );
-    return () => abort.abort();
-  }, [active, setDetails]);
+  }, [failures, missing, scope, setDetails, source, visible]);
 
   const events = useMemo(() => {
     if (entries.size === 0) return rows;
@@ -109,10 +131,7 @@ export function useCommGraphPanelDetails(
   }, [entries, rows]);
   return {
     events,
-    retry:
-      visible && failures !== null && missing.some((id) => failures.has(id))
-        ? retry
-        : null,
+    retry: visible && failures !== null ? retry : null,
   };
 }
 
@@ -136,25 +155,6 @@ function missingDetails(
       ? []
       : [eventId],
   );
-}
-
-/** Keep the batch under way as the visible rows or relay change. */
-function nextBatch(input: {
-  readonly active: DetailBatch | null;
-  readonly source: CommGraphDetailsSource | null;
-  readonly visible: boolean;
-  readonly ids: ReadonlyArray<string>;
-}): DetailBatch | null {
-  const { active, source, visible, ids } = input;
-  if (
-    active !== null ||
-    !visible ||
-    source === null ||
-    source.read === null ||
-    ids.length === 0
-  )
-    return active;
-  return { scope: source.scope, read: source.read, ids };
 }
 
 function useScopedDetails(

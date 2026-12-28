@@ -116,7 +116,7 @@ export interface PublishedGraph {
   readonly unsupported: boolean;
 }
 
-export const EMPTY_PUBLISHED_CLOUD_GRAPH: PublishedGraph = {
+const EMPTY_PUBLISHED_CLOUD_GRAPH: PublishedGraph = {
   snapshot: EMPTY_COMM_GRAPH_SNAPSHOT,
   window: null,
   asked: null,
@@ -227,8 +227,21 @@ export class CommGraphCloudSubscriptionManager {
     return this.composer.missingPlace;
   }
 
-  setCompositionSources(sources: CommGraphCompositionSources): void {
+  private readonly graphClaims = new Set<object>();
+
+  releaseCompositionSources(claim: object): void {
+    if (!this.graphClaims.delete(claim) || this.graphClaims.size !== 0) return;
+    this.clearPulseTimer();
+    this.composer.releaseSources(this.publishedGraph);
+    this.notifyListeners();
+  }
+
+  setCompositionSources(
+    claim: object,
+    sources: CommGraphCompositionSources,
+  ): void {
     if (this.disposed) return;
+    this.graphClaims.add(claim);
     this.composer.setSources(sources);
     const previous = this.composer.snapshot;
     const recovery = this.composer.missingPlace;
@@ -355,6 +368,8 @@ export class CommGraphCloudSubscriptionManager {
     // when there was something attached to detach.
     this.clearDataCommitTimer();
     this.clearPulseTimer();
+    this.graphClaims.clear();
+    this.composer.releaseSources(this.publishedGraph);
     this.listeners.clear();
   }
 

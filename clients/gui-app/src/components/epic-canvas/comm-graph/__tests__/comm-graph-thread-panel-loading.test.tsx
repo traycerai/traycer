@@ -150,11 +150,11 @@ describe("CommGraphThreadPanel positions still loading", () => {
     rerender(detailPanel({ scope, read: pool }, after));
 
     expect(read.mock.calls[0][1].aborted).toBe(false);
-    expect(pool).not.toHaveBeenCalled();
+    expect(await screen.findByText("Second detail")).toBeTruthy();
+    expect(read.mock.calls[0][1].aborted).toBe(false);
     pending.resolve(new Map([[first, detail(first, "First detail")]]));
 
-    expect(await screen.findByText("Second detail")).toBeTruthy();
-    expect(screen.getByText("First detail")).toBeTruthy();
+    expect(await screen.findByText("First detail")).toBeTruthy();
     expect(pool).toHaveBeenCalledExactlyOnceWith([second], expect.anything());
   });
 
@@ -251,6 +251,52 @@ describe("CommGraphThreadPanel positions still loading", () => {
       ["first"],
       ["second"],
     ]);
+  });
+
+  it("aborts a text read once all its rows leave the panel", async () => {
+    const [a, b] = numberedEvents(1, 2);
+    const first = {
+      ...a,
+      eventId: "first",
+      detailsMissing: true,
+      messageText: null,
+    };
+    const second = {
+      ...b,
+      eventId: "second",
+      detailsMissing: true,
+      messageText: null,
+    };
+    const pending =
+      Promise.withResolvers<
+        ReadonlyMap<string, HostCommunicationGraphEventDetailsV10>
+      >();
+    const read = vi
+      .fn<CommGraphDetailsReader>()
+      .mockImplementationOnce(() => pending.promise)
+      .mockResolvedValueOnce(new Map());
+    const source = { scope: {}, read };
+    const viewOf = (row: CommGraphEvent) => (
+      <CommGraphDetailsContext value={source}>
+        {panel([row], HELD)}
+      </CommGraphDetailsContext>
+    );
+    const view = render(viewOf(first));
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+    view.rerender(viewOf(second));
+
+    await waitFor(() =>
+      expect(read.mock.calls.map(([ids]) => ids)).toEqual([
+        ["first"],
+        ["second"],
+      ]),
+    );
+    expect(read.mock.calls[0][1].aborted).toBe(true);
+    await act(async () => {
+      pending.reject(new Error("retired"));
+      await pending.promise.catch(() => undefined);
+    });
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   });
 
   it("moves nothing until the rows asked for come, then opens at them", () => {

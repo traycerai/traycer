@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { HostCommunicationGraphCloudFeedEvent } from "@traycer/protocol/host/epic/communication-graph";
-import { environmentArmGraphRows } from "../compose-comm-graph-events";
+import { createArmRowIndex } from "../compose-comm-graph-events";
 import { mergeHeldRanges } from "../held-feed-merge";
 import { at, paged } from "./held-stretch-fixture";
 
@@ -32,7 +32,7 @@ function armEvent(
 
 describe("team arm rows in the person window", () => {
   it("includes only the covered arm rows once, with the arm’s original details", () => {
-    const arms = environmentArmGraphRows([
+    const arms = createArmRowIndex()([
       armEvent("e", 50),
       armEvent("b", 20),
       armEvent("c", 30),

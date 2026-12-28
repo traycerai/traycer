@@ -32,6 +32,7 @@ export const COMM_GRAPH_COMPOSED_VIEW = defineComposedView("comm-graph", [
 
 export interface EnvironmentArmGraphHistory {
   readonly key: string;
+  readonly lifetime: object | null;
   readonly events: readonly HostCommunicationGraphCloudFeedEvent[];
 }
 
@@ -60,35 +61,36 @@ export interface EnvironmentArmGraph {
   readonly arrivals: ReadonlyArray<CommGraphArrival>;
 }
 
-const normalizedArmRows = new WeakMap<
-  HostCommunicationGraphCloudFeedEvent,
-  StretchRow
->();
-const orderedArms = new WeakMap<
-  ReadonlyArray<HostCommunicationGraphCloudFeedEvent>,
-  ReadonlyArray<StretchRow>
->();
-
-/** The capture-time index is shared by surfaces and reused on every seek. */
-export function environmentArmGraphRows(
+/** An index lives only while a graph uses the arm. */
+export function createArmRowIndex(): (
   arm: readonly HostCommunicationGraphCloudFeedEvent[],
-): ReadonlyArray<StretchRow> {
-  const cached = orderedArms.get(arm);
-  if (cached !== undefined) return cached;
-  const ordered = arm
-    .map((event) => {
-      const kept = normalizedArmRows.get(event);
-      if (kept !== undefined) return kept;
-      const row: StretchRow = {
-        ...normalizeCloudEvent(event),
-        eventId: event.eventId,
-        ingestVersion: event.ingestVersion,
-        peerEnd: undefined,
-      };
-      normalizedArmRows.set(event, row);
-      return row;
-    })
-    .sort(compareCommGraphEvents);
-  orderedArms.set(arm, ordered);
-  return ordered;
+) => ReadonlyArray<StretchRow> {
+  const normalized = new WeakMap<
+    HostCommunicationGraphCloudFeedEvent,
+    StretchRow
+  >();
+  const ordered = new WeakMap<
+    readonly HostCommunicationGraphCloudFeedEvent[],
+    ReadonlyArray<StretchRow>
+  >();
+  return (arm) => {
+    const cached = ordered.get(arm);
+    if (cached !== undefined) return cached;
+    const rows = arm
+      .map((event) => {
+        const kept = normalized.get(event);
+        if (kept !== undefined) return kept;
+        const row: StretchRow = {
+          ...normalizeCloudEvent(event),
+          eventId: event.eventId,
+          ingestVersion: event.ingestVersion,
+          peerEnd: undefined,
+        };
+        normalized.set(event, row);
+        return row;
+      })
+      .sort(compareCommGraphEvents);
+    ordered.set(arm, rows);
+    return rows;
+  };
 }

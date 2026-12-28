@@ -428,7 +428,7 @@ vi.mock("@/hooks/host/use-remote-sessions-poll-readiness", () => {
 vi.mock("@/hooks/environment/use-environment-arms", () => ({
   useEnvironmentArmGraphEvents: () => ({
     events: armFixture.events,
-    histories: [{ key: "test-arm", events: armFixture.events }],
+    histories: [{ key: "test-arm", lifetime: null, events: armFixture.events }],
     historySettled: true,
     failed: false,
     arrivals: [],
