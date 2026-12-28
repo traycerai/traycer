@@ -387,9 +387,9 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
 
     expect(toastState).toHaveBeenCalledOnce();
     const [message, options] = toastState.mock.calls[0];
-    expect(message).toBe("Finish setting up");
+    expect(message).toBe("Getting started");
     expect(render(options.description).container.textContent).toBe(
-      "The steps are in Settings.",
+      "Your setup steps are in Settings.",
     );
     expect(options.action?.label).toBe("Open");
     act(() => toastState.invokeDismiss("traycer-getting-started"));
@@ -472,7 +472,7 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
 
     const options = await expectMoveInvitation();
     expect(toastState).not.toHaveBeenCalledWith(
-      "Finish setting up",
+      "Getting started",
       expect.anything(),
     );
     expect(
@@ -512,7 +512,7 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
 
     await expectMoveInvitation();
     expect(toastState).not.toHaveBeenCalledWith(
-      "Finish setting up",
+      "Getting started",
       expect.anything(),
     );
   });
@@ -528,7 +528,7 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
 
     await waitFor(() =>
       expect(toastState).toHaveBeenCalledWith(
-        "Finish setting up",
+        "Getting started",
         expect.anything(),
       ),
     );
@@ -555,7 +555,7 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
 
     await waitFor(() =>
       expect(toastState).toHaveBeenCalledWith(
-        "Finish setting up",
+        "Getting started",
         expect.anything(),
       ),
     );
@@ -632,7 +632,7 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
 
         await waitFor(() =>
           expect(toastState).toHaveBeenCalledWith(
-            "Finish setting up",
+            "Getting started",
             expect.objectContaining({ duration }),
           ),
         );
@@ -662,7 +662,7 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
 
     await waitFor(() =>
       expect(toastState).toHaveBeenCalledWith(
-        "Finish setting up",
+        "Getting started",
         expect.anything(),
       ),
     );
@@ -720,7 +720,7 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
         MOVE_INVITATION_TOAST_ID,
       );
       expect(toastState).not.toHaveBeenCalledWith(
-        "Finish setting up",
+        "Getting started",
         expect.anything(),
       );
       // Its action still opens the move dialog it named.
@@ -744,7 +744,7 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
       expect(useOnboardingStore.getState().setupReminderDismissed).toBe(true);
       expect(useOnboardingStore.getState().moveInvitationAnswered).toBe(true);
       expect(toastState).not.toHaveBeenCalledWith(
-        "Finish setting up",
+        "Getting started",
         expect.anything(),
       );
     });
@@ -778,7 +778,7 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
         MOVE_INVITATION_TOAST_ID,
       );
       expect(toastState).not.toHaveBeenCalledWith(
-        "Finish setting up",
+        "Getting started",
         expect.anything(),
       );
     });
@@ -799,7 +799,7 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
       });
 
       expect(toastState).not.toHaveBeenCalledWith(
-        "Finish setting up",
+        "Getting started",
         expect.anything(),
       );
     });
@@ -927,7 +927,7 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
 
       await waitFor(() =>
         expect(toastState).toHaveBeenCalledWith(
-          "Finish setting up",
+          "Getting started",
           expect.anything(),
         ),
       );

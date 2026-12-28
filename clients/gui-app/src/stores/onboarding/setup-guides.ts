@@ -48,7 +48,7 @@ export interface SetupGuideShell {
 /**
  * Whether a guide can be completed here at all. A guide that cannot is left
  * out of the checklist's totals: counting a step nobody can take leaves the
- * panel one short forever and keeps the "you're all set" nudge alive.
+ * panel one short forever and keeps the setup reminder alive.
  */
 function isSetupGuideAvailable(
   id: SetupGuideId,
