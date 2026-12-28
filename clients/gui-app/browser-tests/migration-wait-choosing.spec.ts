@@ -26,7 +26,11 @@ declare global {
         chats: readonly SeedChat[],
         computerChats: readonly ComputerChat[],
       ): void;
-      kept: { requests: number; refuse: { chatId: string; reason: string }[] };
+      kept: {
+        requests: number;
+        delayMs: number;
+        refuse: { chatId: string; reason: string }[];
+      };
     };
   }
 }
@@ -101,12 +105,16 @@ test("keeps the list inside the dialog and opens a hovered middle row", async ({
   await page.getByRole("button", { name: "Change to… Bot 3" }).click();
   const list = page.getByRole("listbox", { name: "Change to" });
   await list.waitFor();
-  await dialog.evaluate((element) => {
-    element.dispatchEvent(
-      new WheelEvent("wheel", { deltaX: 60, bubbles: true }),
-    );
-  });
-  expect(await dialog.evaluate((element) => element.scrollLeft)).toBe(0);
+  const listBounds = await list.boundingBox();
+  if (listBounds === null) throw new Error("choice list has no bounds");
+  await page.mouse.move(listBounds.x + 12, listBounds.y + 12);
+  await page.mouse.wheel(60, 0);
+  const scrollOffsets = await dialog.evaluate((element) =>
+    [element, ...element.querySelectorAll<HTMLElement>("*")].map(
+      (child) => child.scrollLeft,
+    ),
+  );
+  expect(scrollOffsets.every((offset) => offset === 0)).toBe(true);
   const bounds = await dialog.evaluate((element) => {
     const root = element.getBoundingClientRect();
     return [...element.querySelectorAll<HTMLElement>("*")].every((child) => {
@@ -118,6 +126,42 @@ test("keeps the list inside the dialog and opens a hovered middle row", async ({
     });
   });
   expect(bounds).toBe(true);
+});
+
+test("keeps search at the same height while filtering the choice list", async ({
+  page,
+}) => {
+  await open(page, 1280, 800);
+  const data = bots(13, false);
+  await answer(page, data.chats, data.computers);
+  await hoverRow(page, "Bot 3");
+  await page.getByRole("button", { name: "Change to… Bot 3" }).click();
+  const list = page.getByRole("listbox", { name: "Change to" });
+  const search = list.getByPlaceholder("Find a bot");
+  await expect(list.getByRole("option")).toHaveCount(13);
+  let previousY: number | undefined;
+  let stableY = -1;
+  await expect
+    .poll(async () => {
+      const y = Math.round((await search.boundingBox())?.y ?? -1);
+      if (y === previousY) {
+        stableY = y;
+        return y;
+      }
+      previousY = y;
+      return -1;
+    })
+    .not.toBe(-1);
+  await expect
+    .poll(async () => Math.round((await search.boundingBox())?.y ?? -1))
+    .toBe(stableY);
+  await search.click();
+  await search.pressSequentially("12");
+  await expect(list.getByRole("option")).toHaveCount(2);
+  await expect(list.getByRole("option").nth(0)).toHaveText("A bot of its own");
+  await expect(list.getByRole("option").nth(1)).toHaveText("Bot 12");
+  const after = await search.boundingBox();
+  expect(after?.y).toBeCloseTo(stableY, 0);
 });
 
 test("keeps keyboard focus in the window after choosing and undoing a grey chat", async ({
@@ -152,11 +196,17 @@ test("keeps keyboard focus in the window after choosing and undoing a grey chat"
       dialog.evaluate((element) => element.contains(document.activeElement)),
     )
     .toBe(true);
+  await page.keyboard.press("Tab");
+  await expect(
+    page.getByRole("button", { name: `Change to… ${gray.name}` }),
+  ).toBeFocused();
   await page.getByRole("button", { name: "Undo" }).focus();
   await page.keyboard.press("Enter");
   await expect
     .poll(() =>
-      dialog.evaluate((element) => element.contains(document.activeElement)),
+      dialog
+        .getByText("Press Change to… on a chat", { exact: true })
+        .evaluate((element) => element === document.activeElement),
     )
     .toBe(true);
 });
@@ -199,11 +249,76 @@ test.describe("phone touch", () => {
     await expect(
       page.getByText("Couldn't change: that bot cannot take it"),
     ).toBeVisible();
+    const botNameX = await textLeft(page, "Bot 2", "Bot 2");
+    const botReasonX = await textLeft(page, "Bot 2", "Couldn't");
+    expect(Math.abs(botNameX - botReasonX)).toBeLessThanOrEqual(1);
+    const worker: SeedChat = {
+      id: "worker",
+      name: "Worker row",
+      parentId: "bot-1",
+      createdAt: 10,
+      archived: false,
+    };
+    const workerComputer: ComputerChat = {
+      chatId: worker.id,
+      title: worker.name,
+      parentChatId: worker.parentId,
+      createdAt: worker.createdAt,
+      archived: false,
+      canChoose: true,
+      role: { kind: "agent" },
+    };
+    await answer(
+      page,
+      [...data.chats, worker],
+      [...data.computers, workerComputer],
+    );
+    await page.evaluate(() => {
+      window.migrationWaitChoosing.kept.refuse.push({
+        chatId: "worker",
+        reason: "bot-archived",
+      });
+    });
+    await page.getByRole("button", { name: "Worker row" }).tap();
+    await page.getByRole("tab", { name: "A worker of" }).tap();
+    await page.getByRole("option", { name: "Bot 2" }).tap();
+    await expect(
+      page.getByText("Couldn't change: that bot cannot take it").last(),
+    ).toBeVisible();
+    const workerNameX = await textLeft(page, "Worker row", "Worker row");
+    const workerReasonX = await textLeft(page, "Worker row", "Couldn't");
+    expect(Math.abs(workerNameX - workerReasonX)).toBeLessThanOrEqual(1);
     expect(
       await page.evaluate(() => window.migrationWaitChoosing.kept.requests),
     ).toBeGreaterThan(requestCount);
   });
 });
+
+async function textLeft(
+  page: Page,
+  rowName: string,
+  wanted: string,
+): Promise<number> {
+  const textContainer = wanted.startsWith("Couldn't")
+    ? page.getByRole("status").filter({ hasText: "Couldn't change" }).first()
+    : page.getByRole("button", { name: rowName, exact: true }).last();
+  return textContainer.evaluate((element, target) => {
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    let node = walker.nextNode();
+    while (node !== null) {
+      const value = node.textContent ?? "";
+      const start = value.indexOf(target);
+      if (start >= 0) {
+        const range = document.createRange();
+        range.setStart(node, start);
+        range.setEnd(node, start + target.length);
+        return range.getBoundingClientRect().left;
+      }
+      node = walker.nextNode();
+    }
+    throw new Error(`Text node containing ${target} not found`);
+  }, wanted);
+}
 
 test("keeps close and progress inside a narrow pane with a long name", async ({
   page,
@@ -247,4 +362,85 @@ test("keeps close and progress inside a narrow pane with a long name", async ({
       (element) => element.scrollWidth <= element.clientWidth,
     ),
   ).toBe(true);
+  const status = dialog
+    .getByRole("status")
+    .filter({ hasText: "will be a worker" });
+  const undo = dialog.getByRole("button", { name: "Undo" });
+  const [statusBounds, undoBounds] = await Promise.all([
+    status.boundingBox(),
+    undo.boundingBox(),
+  ]);
+  expect(statusBounds).not.toBeNull();
+  expect(undoBounds).not.toBeNull();
+  expect(
+    Math.abs((statusBounds?.y ?? 0) - (undoBounds?.y ?? 0)),
+  ).toBeLessThanOrEqual(1);
+});
+
+test("brings a moved and a late-refused chat into the visible rows", async ({
+  page,
+}) => {
+  await open(page, 1280, 800);
+  const data = bots(13, false);
+  const workers: SeedChat[] = Array.from({ length: 80 }, (_, index) => ({
+    id: `worker-${String(index)}`,
+    name: `Worker ${String(index)}`,
+    parentId: "bot-0",
+    createdAt: 100 + index,
+    archived: false,
+  }));
+  const workerChats: ComputerChat[] = workers.map((worker) => ({
+    chatId: worker.id,
+    title: worker.name,
+    parentChatId: worker.parentId,
+    createdAt: worker.createdAt,
+    archived: false,
+    canChoose: true,
+    role: { kind: "agent" },
+  }));
+  await answer(
+    page,
+    [...data.chats, ...workers],
+    [...data.computers, ...workerChats],
+  );
+  const moving = page.getByRole("button", { name: "Change to… Bot 12" });
+  await hoverRow(page, "Bot 12");
+  await moving.click();
+  await page.getByRole("tab", { name: "A worker of" }).click();
+  await page.getByRole("option", { name: "Bot 0" }).click();
+  const moved = page
+    .getByRole("group", { name: "After" })
+    .filter({ hasText: "81 workers" })
+    .getByRole("button", { name: "Bot 12" })
+    .last();
+  await expect(moved).toBeInViewport();
+
+  await page.evaluate(() => {
+    window.migrationWaitChoosing.kept.delayMs = 500;
+    window.migrationWaitChoosing.kept.refuse.push({
+      chatId: "bot-11",
+      reason: "bot-archived",
+    });
+  });
+  await hoverRow(page, "Bot 11");
+  await page.getByRole("button", { name: "Change to… Bot 11" }).click();
+  await page.getByRole("tab", { name: "A worker of" }).click();
+  await page.getByRole("option", { name: "Bot 0" }).click();
+  await expect(page.getByText("Changing")).toBeVisible();
+  await page.getByRole("dialog").evaluate((element) => {
+    element.scrollTop = 0;
+    for (const child of element.querySelectorAll<HTMLElement>("*")) {
+      if (child.scrollHeight > child.clientHeight) child.scrollTop = 0;
+    }
+  });
+  await expect(
+    page.getByText("Couldn't change: that bot cannot take it").last(),
+  ).toBeVisible();
+  const refused = page
+    .getByRole("group", { name: "After" })
+    .filter({ hasText: "Bot 11" })
+    .last()
+    .getByRole("button", { name: "Bot 11" })
+    .first();
+  await expect(refused).toBeInViewport();
 });
