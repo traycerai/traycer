@@ -15,6 +15,7 @@ import {
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
+import { applyRouteBookkeeping } from "@/lib/tab-navigation/route-bookkeeping";
 import {
   __resetTabSyncCoordinatorForTesting,
   installTabSyncCoordinator,
@@ -90,56 +91,75 @@ describe("openChatSearchResult", () => {
     expect(useChatTranscriptJumpStore.getState().requestsByTileId).toEqual({});
   });
 
-  it("files at the accepted entry, before a newer action and a late navigate promise", async () => {
-    const canvas = useEpicCanvasStore.getState();
-    const tabId = canvas.openEpicTab("epic-1", "Search");
-    canvas.openTileInTab(tabId, {
-      type: "chat",
-      id: "chat-1",
-      instanceId: "first",
-      hostId: "host-a",
-      name: "Chat",
-    });
-    const delayed = Promise.withResolvers<void>();
-    const navigate = vi
-      .fn(acceptingEpicNavigate)
-      .mockReturnValue(delayed.promise);
-    openChatSearchResult(
-      navigate,
-      {
-        hostId: "host-a",
-        epicId: "epic-1",
-        chatId: "chat-1",
-        messageId: "older",
-      },
-      { effectiveHostId: "host-a", now: 1_000 },
-    );
-    expect(navigate).toHaveBeenCalledOnce();
-    const [[navigation]] = navigate.mock.calls;
-    const jumps = useChatTranscriptJumpStore.getState();
-    expect(jumps.requestsByTileId).toEqual({});
-    acceptEpicNavigation(navigation);
-    const pending = () =>
-      useChatTranscriptJumpStore.getState().requestsByTileId;
-    expect(pending().first?.target).toEqual({
-      kind: "message",
-      messageId: "older",
-    });
+  it.each([{ existing: true }, { existing: false }])(
+    "files at the accepted entry after bookkeeping (existing tab: $existing)",
+    async ({ existing }) => {
+      const canvas = useEpicCanvasStore.getState();
+      const tabId = canvas.openEpicTab("epic-1", "Search");
+      if (existing) {
+        canvas.openTileInTab(tabId, {
+          type: "chat",
+          id: "chat-1",
+          instanceId: "first",
+          hostId: "host-a",
+          name: "Chat",
+        });
+      }
+      const delayed = Promise.withResolvers<void>();
+      const navigate = vi
+        .fn(acceptingEpicNavigate)
+        .mockReturnValue(delayed.promise);
+      openChatSearchResult(
+        navigate,
+        {
+          hostId: "host-a",
+          epicId: "epic-1",
+          chatId: "chat-1",
+          messageId: "older",
+        },
+        { effectiveHostId: "host-a", now: 1_000 },
+      );
+      expect(navigate).toHaveBeenCalledOnce();
+      const [[navigation]] = navigate.mock.calls;
+      const jumps = useChatTranscriptJumpStore.getState();
+      expect(jumps.requestsByTileId).toEqual({});
+      const { state } = navigation;
+      const marked = applyRouteBookkeeping({}).state;
+      if (typeof state !== "function" || typeof marked !== "function")
+        throw new Error("expected history state updaters");
+      acceptEpicNavigation({
+        ...navigation,
+        state: (previous) => state({ ...previous, ...marked(previous) }),
+      });
 
-    jumps.requestJump({
-      tileInstanceId: "first",
-      chatId: "chat-1",
-      publicId: null,
-      target: { kind: "message", messageId: "newer" },
-    });
-    delayed.resolve();
-    await delayed.promise;
-    expect(Object.keys(pending())).toEqual(["first"]);
-    expect(pending().first?.target).toEqual({
-      kind: "message",
-      messageId: "newer",
-    });
-  });
+      const receiver = Object.values(
+        useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId ??
+          {},
+      ).find((tile) => tile?.id === "chat-1");
+      if (receiver === undefined) throw new Error("expected the placed chat");
+      const instanceId = receiver.instanceId;
+      const pending = () =>
+        useChatTranscriptJumpStore.getState().requestsByTileId;
+      expect(pending()[instanceId]?.target).toEqual({
+        kind: "message",
+        messageId: "older",
+      });
+
+      jumps.requestJump({
+        tileInstanceId: instanceId,
+        chatId: "chat-1",
+        publicId: null,
+        target: { kind: "message", messageId: "newer" },
+      });
+      delayed.resolve();
+      await delayed.promise;
+      expect(Object.keys(pending())).toEqual([instanceId]);
+      expect(pending()[instanceId]?.target).toEqual({
+        kind: "message",
+        messageId: "newer",
+      });
+    },
+  );
 
   it.each([
     { firstId: "agt-wrong", receiver: "agt-picked" },

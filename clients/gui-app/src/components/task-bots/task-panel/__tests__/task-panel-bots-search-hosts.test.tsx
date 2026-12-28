@@ -50,6 +50,7 @@ import { TILE_CONTENT_BUDGET_MS } from "@/lib/host/bounded-load-budgets";
 import { TaskSearchCloudChatsContext } from "../use-teammate-task-bots";
 import type { CloudChatSummaryV14 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { teammateTaskBots } from "../teammate-task-chats";
+import { applyChatRecordRefUpsert } from "@/stores/epics/open-epic/chat-record-refs";
 import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 
 const remoteId = "remote-bot";
@@ -400,6 +401,25 @@ it("keeps a good answer after a 15 second handshake timeout", async () => {
 it("opens the team result on its own computer when the personal bot has the same id", async () => {
   changeRemoteOwner({ kind: "team", id: "team", name: "Design" });
   panel.teammates = teammateTaskBots([teamBot], new Set());
+  const held = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (held === null) throw new Error("expected a warm task");
+  const publicId = "agt-team-bot";
+  held.store.setState(({ chatRecordRefs }) => ({
+    chatRecordRefs: applyChatRecordRefUpsert(
+      chatRecordRefs,
+      {
+        chatId: BOT_ID,
+        ownerUserId: teamBot.identity.ownerUserId,
+        originHostId: OTHER_HOST_ID,
+        ownerEpoch: 1,
+        publicId,
+        title: teamBot.title ?? "",
+        pendingMove: false,
+        runSettingsSummary: null,
+      },
+      true,
+    ),
+  }));
   secondSearch.mockReturnValue(
     answer([
       {
@@ -427,9 +447,9 @@ it("opens the team result on its own computer when the personal bot has the same
   if (receiver === undefined) throw new Error("expected the team bot tab");
   const jumps = useChatTranscriptJumpStore.getState().requestsByTileId;
   expect(Object.keys(jumps)).toEqual([receiver.instanceId]);
-  expect(jumps[receiver.instanceId]?.target).toEqual({
-    kind: "message",
-    messageId: BOT_ID + "-message",
+  expect(jumps[receiver.instanceId]).toMatchObject({
+    publicId,
+    target: { kind: "message", messageId: BOT_ID + "-message" },
   });
 });
 

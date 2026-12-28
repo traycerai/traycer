@@ -66,7 +66,10 @@ import {
   type PersistedTabStripLayout,
 } from "@/stores/tabs/layout";
 import type { TabRef } from "@/stores/tabs/types";
-import { isRouteBookkeepingState } from "@/lib/tab-navigation/route-bookkeeping";
+import {
+  isRouteBookkeepingState,
+  ROUTE_BOOKKEEPING_KEY,
+} from "@/lib/tab-navigation/route-bookkeeping";
 import { normalizeEpicFocusSearch } from "@/routes/epic-route-search";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
 import { isMobileViewport } from "@/hooks/ui/use-mobile-viewport";
@@ -283,6 +286,7 @@ interface BackingNavigation {
   readonly intent: TabNavigationIntent | null;
   readonly ref: TabRef | null;
   readonly options: NavigateOptions;
+  readonly reportPlacement?: PendingNavigation["reportPlacement"];
 }
 
 interface CorrectionRequest {
@@ -652,6 +656,7 @@ function applyEnvelope(
     state: (previous) => ({
       ...previous,
       ...(stamp ?? {}),
+      [ROUTE_BOOKKEEPING_KEY]: undefined,
       [HISTORY_ENVELOPE_KEY]: envelope,
     }),
   };
@@ -1862,6 +1867,7 @@ export class TabNavigationController {
       intent,
       ref,
       options,
+      reportPlacement: pendingRoute?.reportPlacement,
     };
   }
 
@@ -1912,6 +1918,7 @@ export class TabNavigationController {
           ? request.historyOriginStamp
           : originHistoryStamp(navigation.intent, routeOptions),
       activation: null,
+      reportPlacement: navigation.reportPlacement,
       preparedSwap: null,
       preparedPair: null,
       correctionKind: kind,
@@ -1949,6 +1956,7 @@ export class TabNavigationController {
           intent: live.intent,
           ref: live.expectedRef,
           options: live.routeOptions,
+          reportPlacement: live.reportPlacement,
         },
         kind: live.correctionKind,
         attempt: 1,
