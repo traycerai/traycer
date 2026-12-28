@@ -265,7 +265,14 @@ describe("the bots GitLab's row opens", () => {
     await screen.findByRole("menuitem", { name: "Remove from GitLab" });
     expect(
       screen.getAllByRole("menuitem").map((item) => item.textContent),
-    ).toEqual(["Pause in GitLab", "Copy @reviewer-acme", "Remove from GitLab"]);
+    ).toEqual([
+      "Open chat",
+      "Edit",
+      "Select",
+      "Pause",
+      "Copy @reviewer-acme",
+      "Remove from GitLab",
+    ]);
     const asked = (): readonly string[] => client.sent.map(({ op }) => op);
     expect(asked()).toContain("gitlab.get");
     expect(asked()).not.toContain("bindings.list");

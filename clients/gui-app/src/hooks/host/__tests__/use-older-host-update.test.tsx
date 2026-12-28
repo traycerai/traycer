@@ -118,10 +118,15 @@ import {
   useEpicCanvasStore,
   type EpicCanvasStore,
 } from "@/stores/epics/canvas/store";
-import type { EpicCanvasState, EpicViewTab } from "@/stores/epics/canvas/types";
+import type {
+  EpicCanvasState,
+  EpicCanvasTileRef,
+  EpicViewTab,
+} from "@/stores/epics/canvas/types";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { olderHostUpdateVariant } from "@/lib/host/window-narration";
+import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 
 const HOST_ID = "host-remote";
 const TEST_FLOOR = "2.0.0";
@@ -453,30 +458,31 @@ afterEach(() => {
   window.localStorage.removeItem(lastLocalHostIdKey());
 });
 
-function seedSavedAgentTitle(options: {
-  readonly tileHostId: string;
-  readonly tabEpicId: string;
-  readonly title: string;
-}): void {
+const PUBLISHED_CHAT = {
+  taskId: "epic-1",
+  chatId: "agent-1",
+  ownerUserId: "user-1",
+  ownerHostId: HOST_ID,
+  name: "Published agent title",
+  hostId: "reading-host",
+};
+
+const SAVED_CHAT = {
+  type: "chat",
+  id: "agent-1",
+  instanceId: "saved-title-tile",
+  name: "Saved agent title",
+  hostId: HOST_ID,
+} as const;
+
+function seedChatTab(epicId: string, tile: EpicCanvasTileRef): void {
   const store = useEpicCanvasStore.getState();
-  const tab: EpicViewTab = {
-    tabId: "saved-title-tab",
-    epicId: options.tabEpicId,
-    name: "Task",
-  };
+  const tab: EpicViewTab = { tabId: tile.instanceId, epicId, name: "Task" };
   const canvas: EpicCanvasState = {
     root: null,
     activePaneId: null,
     sizesByGroupId: {},
-    tilesByInstanceId: {
-      "saved-title-tile": {
-        type: "chat",
-        id: "agent-1",
-        instanceId: "saved-title-tile",
-        name: options.title,
-        hostId: options.tileHostId,
-      },
-    },
+    tilesByInstanceId: { [tile.instanceId]: tile },
   };
   useEpicCanvasStore.setState({
     tabsById: { ...store.tabsById, [tab.tabId]: tab },
@@ -658,7 +664,8 @@ describe("useOlderHostUpdate remote write", () => {
     expect(patchCalls).toEqual([]);
   });
 
-  it("asks before it stops mixed work to update", async () => {
+  it("names published work and asks before it stops mixed work to update", async () => {
+    seedChatTab("epic-1", makePublishedChatTileRef(PUBLISHED_CHAT));
     const applyCalls: Array<readonly [string, boolean]> = [];
     const activity = {
       workingAgents: [
@@ -692,15 +699,20 @@ describe("useOlderHostUpdate remote write", () => {
     const stop = screen.getByRole("button", { name: "Stop them and update" });
     fireEvent.click(stop);
     const dialog = screen.getByTestId("host-busy-force-defer-dialog");
-    expect(within(dialog).getByText("2 agents")).toBeTruthy();
+    const sessions = within(dialog).getByLabelText("Running sessions");
     expect(
-      within(dialog).getByText("1 terminal running a command"),
+      within(sessions).getByText("Agent · Published agent title"),
+    ).toBeTruthy();
+    expect(within(sessions).getByText("1 agent")).toBeTruthy();
+    expect(
+      within(sessions).getByText("1 terminal running a command"),
     ).toBeTruthy();
     fireEvent.click(screen.getByTestId("host-busy-defer"));
     expect(screen.queryByTestId("host-busy-force-defer-dialog")).toBeNull();
     expect(applyCalls).toEqual([]);
 
     fireEvent.click(stop);
+    expect(screen.getByText("Agent · Published agent title")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Force update" }));
     await waitFor(() => {
       expect(applyCalls).toEqual([["manual", true]]);
@@ -793,11 +805,8 @@ describe("useOlderHostUpdate remote write", () => {
   );
 
   it("uses a saved chat title only for the exact task and host while signed in", async () => {
-    seedSavedAgentTitle({
-      tileHostId: HOST_ID,
-      tabEpicId: "epic-1",
-      title: "Saved agent title",
-    });
+    seedChatTab("epic-1", SAVED_CHAT);
+    seedChatTab("epic-1", makePublishedChatTileRef(PUBLISHED_CHAT));
     await renderSignedIn(
       {
         localHostId: HOST_ID,
@@ -824,17 +833,53 @@ describe("useOlderHostUpdate remote write", () => {
   });
 
   it.each([
-    ["wrong host", "another-host", "epic-1", false],
-    ["wrong task", HOST_ID, "another-epic", false],
-    ["signed out", HOST_ID, "epic-1", true],
+    ["wrong host", "epic-1", { ...SAVED_CHAT, hostId: "another-host" }, false],
+    ["wrong task", "another-epic", SAVED_CHAT, false],
+    ["signed out", "epic-1", SAVED_CHAT, true],
+    [
+      "local reader only",
+      "epic-1",
+      makePublishedChatTileRef({
+        ...PUBLISHED_CHAT,
+        hostId: HOST_ID,
+        ownerHostId: "other-host",
+      }),
+      false,
+    ],
+    [
+      "another account",
+      "epic-1",
+      makePublishedChatTileRef({ ...PUBLISHED_CHAT, ownerUserId: "user-2" }),
+      false,
+    ],
+    [
+      "another published task",
+      "epic-1",
+      makePublishedChatTileRef({ ...PUBLISHED_CHAT, taskId: "other-epic" }),
+      false,
+    ],
+    [
+      "another tab task",
+      "other-epic",
+      makePublishedChatTileRef(PUBLISHED_CHAT),
+      false,
+    ],
+    [
+      "another chat",
+      "epic-1",
+      makePublishedChatTileRef({ ...PUBLISHED_CHAT, chatId: "other-agent" }),
+      false,
+    ],
+    [
+      "signed-out copy",
+      "epic-1",
+      makePublishedChatTileRef(PUBLISHED_CHAT),
+      true,
+    ],
   ] as const)(
     "does not use a saved chat title for %s",
-    async (_case, tileHostId, tabEpicId, signedOut) => {
-      seedSavedAgentTitle({
-        tileHostId,
-        tabEpicId,
-        title: "Private saved title",
-      });
+    async (_case, tabEpicId, tile, signedOut) => {
+      seedChatTab(tabEpicId, tile);
       await renderSignedIn(
         {
           localHostId: HOST_ID,
@@ -857,9 +902,7 @@ describe("useOlderHostUpdate remote write", () => {
       );
       const sessions = screen.getByLabelText("Running sessions");
       expect(within(sessions).getByText("1 agent")).toBeTruthy();
-      expect(
-        within(sessions).queryByText("Agent · Private saved title"),
-      ).toBeNull();
+      expect(within(sessions).queryByText(/Agent ·/)).toBeNull();
     },
   );
 

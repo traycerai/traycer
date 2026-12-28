@@ -55,12 +55,11 @@ import {
   clearChatLiveMove,
   endPendingChatMove,
   endPendingChatMoveOnHost,
-  failChatLiveMove,
+  settleChatLiveMoveFromStream,
   isEarlierMoveClose,
   useChatLiveMove,
   type ChatLiveMoveState,
 } from "@/lib/chats/chat-live-move-state";
-import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import { useChatLiveTransferCatchingUp } from "@/lib/chats/chat-serving-witness";
 import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import { SandboxSetupTaskTranscript } from "@/components/sandbox-setup/sandbox-setup-task-transcript";
@@ -2201,13 +2200,7 @@ function useSettleLiveChatMove(input: {
         fatalClose,
       })
     ) {
-      clearChatLiveMove(epicId, chatId);
-      useAppLocalNotificationsStore.getState().removeChatStreamFailures({
-        epicId,
-        chatId,
-        originHostId: null,
-        excludeHostId: tabHostId,
-      });
+      settleChatLiveMoveFromStream(liveMove, null);
       return;
     }
     if (!liveMoveTargetsHere) return;
@@ -2226,16 +2219,7 @@ function useSettleLiveChatMove(input: {
       endPendingChatMove(epicId, chatId, liveMove.operationId);
       clearChatLiveMove(epicId, chatId);
     } else {
-      failChatLiveMove({
-        epicId,
-        chatId,
-        operationId: liveMove.operationId,
-        sourceHostId: liveMove.sourceHostId,
-        targetHostId: tabHostId,
-        targetLabel: liveMove.targetLabel,
-        errorMessage: fatalClose.reason,
-        retry: liveMove.retry,
-      });
+      settleChatLiveMoveFromStream(liveMove, fatalClose);
     }
   }, [
     chatId,

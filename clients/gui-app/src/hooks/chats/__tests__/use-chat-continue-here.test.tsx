@@ -45,9 +45,14 @@ import {
   endPendingChatMoveOnHost,
   failChatLiveMove,
   getChatLiveMove,
+  readNumberedChatMove,
   resetChatLiveMovesForTests,
 } from "@/lib/chats/chat-live-move-state";
-import { isChatContinuingOnItsHost } from "@/lib/chats/chat-continuing-on-host";
+import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import {
+  isChatContinuingOnItsHost,
+  noteHostListRead,
+} from "@/lib/chats/chat-continuing-on-host";
 import {
   relocateMovedChatsInCanvas,
   resolveMovedChatOwnerHostId,
@@ -258,6 +263,64 @@ describe("a move in flight", () => {
     ownerHostId: TARGET_HOST_ID,
     ...MOVED_STAY,
   };
+
+  it.each(["snapshot", "failed"] as const)(
+    "settles from the warm destination stream after the tile closes (%s)",
+    async (outcome) => {
+      await pressContinue(accepted);
+      const registry = getChatSessionRegistry();
+      const streams: ChatStreamCallbacks[] = [];
+      const chat = registry.acquire(
+        { ...destination, scopeKey: "moved-chat" },
+        () => ({
+          ...createFixtureChatSession(destination, streams),
+          servingHostId: TARGET_HOST_ID,
+        }),
+      );
+      registry.release(
+        destination.epicId,
+        destination.chatId,
+        destination.hostId,
+      );
+      act(() => {
+        if (outcome === "snapshot") {
+          chat.store.setState({
+            snapshotLoaded: true,
+            connectionStatus: "open",
+            transcriptBaselineEpoch: chat.store.getState().connectionEpoch,
+          });
+        } else {
+          const stream = streams.at(-1);
+          if (!stream) throw new Error("expected a destination stream");
+          stream.onConnectionStatus(
+            "closed",
+            {
+              kind: "fatalError",
+              signInVerdict: null,
+              details: {
+                code: "CHAT_MOVE_FAILED",
+                reason: "Give failed",
+                incompatibleMethods: null,
+                upgradeGuidance: null,
+              },
+            },
+            null,
+            null,
+          );
+        }
+      });
+      const move = getChatLiveMove(destination.epicId, destination.chatId);
+      noteHostListRead(TARGET_HOST_ID, destination.epicId, new Set());
+      expect(isChatContinuingOnItsHost(destination)).toBe(false);
+      if (outcome === "snapshot") expect(move).toBeNull();
+      else {
+        expect(move?.phase).toBe("failed");
+        expect(
+          readNumberedChatMove(destination.epicId, destination.chatId)?.pending,
+        ).toBeNull();
+      }
+    },
+  );
 
   it("holds the destination from the press, and once accepted names it in the cached chat list", async () => {
     const reply = heldReply();

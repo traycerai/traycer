@@ -1172,6 +1172,51 @@ describe("the nested export entries of an artifact row on the index lane", () =>
     rig = openPagedRig("spec");
   });
 
+  it.each([
+    { menu: "the dropdown", open: openMoreMenu, nested: NESTED_MARKDOWN },
+    {
+      menu: "the context menu",
+      open: openContextMenu,
+      nested: CONTEXT_NESTED_MARKDOWN,
+    },
+  ])(
+    "omits nested export after the computer confirms a leaf in $menu",
+    async ({ open, nested }) => {
+      rig?.questions.answer("summarizeSubtrees", answerOf(NONE, TARGET));
+      renderOnLane();
+      await screen.findByRole("button", {
+        name: `Artifact actions for Spec ${TARGET}`,
+      });
+      open();
+      await waitFor(() => expect(summaryRequests()).toBe(1));
+      await waitFor(() => expect(screen.queryByTestId(nested)).toBeNull());
+    },
+  );
+
+  it.each([
+    { desc: "without a descendant answer", nest: true },
+    { desc: "for a known leaf", nest: false },
+  ])(
+    "decides the first menu opened during a reconnect $desc",
+    async ({ nest }) => {
+      if (!nest) rig?.lane.remove([markerOf("p-child")]);
+      renderOnLane();
+      await screen.findByRole("button", {
+        name: `Artifact actions for Spec ${TARGET}`,
+      });
+
+      act(() => rig?.lane.setIndexConfirmed(false));
+      openMoreMenu();
+      await screen.findByTestId(`epic-sidebar-export-markdown-${TARGET}`);
+
+      for (const id of [NESTED_MARKDOWN, NESTED_PDF]) {
+        if (nest) expect(isDisabled(screen.getByTestId(id))).toBe(false);
+        else expect(screen.queryByTestId(id)).toBeNull();
+      }
+      expect(summaryRequests()).toBe(0);
+    },
+  );
+
   it("asks nothing while the tree is drawn, and asks for the row once a menu opens", async () => {
     rig?.questions.answer(
       "summarizeSubtrees",
@@ -1322,7 +1367,7 @@ describe("the nested export entries of an artifact row on the index lane", () =>
       prefix: "epic-sidebar-context",
     },
   ])(
-    "keeps the $menu actions visible and fenced until the index answers again",
+    "accepts $menu export during a hold and waits to request the plan until reconnect",
     async ({ open, nested, prefix }) => {
       if (rig === null) throw new Error("expected a paged task");
       const { lane, questions } = rig;
@@ -1339,7 +1384,7 @@ describe("the nested export entries of an artifact row on the index lane", () =>
       act(() => lane.setIndexConfirmed(false));
 
       expect(screen.getByTestId(nested)).toBe(item);
-      expect(isDisabled(item)).toBe(true);
+      expect(isDisabled(item)).toBe(false);
       expect(isDisabled(screen.getByTestId(`${prefix}-rename-${TARGET}`))).toBe(
         true,
       );
@@ -1349,12 +1394,8 @@ describe("the nested export entries of an artifact row on the index lane", () =>
       fireEvent.click(item);
       expect(exportStream?.plans).toEqual([]);
 
-      const next = questions.holdNext("summarizeSubtrees");
       act(() => lane.setIndexConfirmed(true));
-      expect(await next.requested).toEqual(requestFor(TARGET));
-      expect(isDisabled(item)).toBe(true);
-      act(() => next.release(answer));
-      await waitFor(() => expect(isDisabled(item)).toBe(false));
+      await waitFor(() => expect(exportStream?.plans).toHaveLength(1));
     },
   );
 

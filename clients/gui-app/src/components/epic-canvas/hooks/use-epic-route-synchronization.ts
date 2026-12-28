@@ -100,6 +100,7 @@ import {
   takeRestoredOwnDeletions,
 } from "@/components/epic-canvas/hooks/removed-artifact-tab-notice";
 import {
+  settleClosedChatMoves,
   replaceMovedChatTabsInEpic,
   resolveMovedChatOwnerHostId,
   unseenTransferDeltaRefetchKey,
@@ -1756,6 +1757,7 @@ function reconcileMovedChatTabsInCanvas(input: {
       }
     }
   }
+  settleClosedChatMoves(epicId, epicState.chatRecordRefs.byKey, viewerUserId);
   if (shouldRefetchCloudChats) {
     void refetchCloudChats();
   }

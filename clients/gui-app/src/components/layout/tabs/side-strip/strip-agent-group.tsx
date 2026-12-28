@@ -1,3 +1,4 @@
+import { useChatRowMove } from "@/hooks/chats/use-chat-row-move";
 import { usePausedService } from "@/stores/task-bots/paused-services-store";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useNavigate } from "@tanstack/react-router";
@@ -209,6 +210,7 @@ function OpenAgentRow(props: {
 }): ReactNode {
   const { epicId, tabId, active, agent, prompt, onNeedsYou } = props;
   const pausedService = usePausedService(epicId, agent.id);
+  const move = useChatRowMove(epicId, agent.id);
   const refs = useMemo(
     () => [
       { epicId, agentId: agent.id },
@@ -245,6 +247,7 @@ function OpenAgentRow(props: {
   return (
     <StripAgentRow
       agent={agent}
+      move={move}
       pausedService={pausedService}
       onScreen={onScreen !== null || isOpeningBot(props.sent, agent, live)}
       onHoverChange={setHovering}

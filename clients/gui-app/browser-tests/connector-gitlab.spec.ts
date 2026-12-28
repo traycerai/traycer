@@ -164,33 +164,25 @@ for (const { name, size } of [
     const edit = await boxOf(editButton);
     const more = await boxOf(menu);
     const middle = (box: Box) => box.y + box.height / 2;
-    const actionsAt = middle(size === PHONE ? title : outer);
     for (const action of [edit, more]) {
-      expect(Math.abs(middle(action) - actionsAt)).toBeLessThan(1);
-      // A phone's touch target may reach past the bot's line, not the card.
-      expect(across(action, size === PHONE ? card : outer)).toBe(true);
+      expect(Math.abs(middle(action) - middle(outer))).toBeLessThan(1);
+      expect(across(action, outer)).toBe(true);
     }
+    expect(across(outer, card)).toBe(true);
+    expect(across(title, edit)).toBe(true);
     expect(mention.x).toBe(title.x);
-    if (size === PHONE) {
-      // The button's border can inset its text even when its box lines up.
-      const eventTextX = await lastEvent.evaluate((node) => {
-        const range = document.createRange();
-        range.selectNodeContents(node);
-        return range.getBoundingClientRect().x;
-      });
-      expect(eventTextX).toBe(title.x);
-      expect(mention.y).toBeGreaterThanOrEqual(edit.y + edit.height);
-      const last = await boxOf(triggers.last());
-      expect(event.y).toBeGreaterThanOrEqual(last.y + last.height);
-    } else {
-      expect(event.x).toBeGreaterThanOrEqual(title.x + title.width);
-      expect(edit.x).toBeGreaterThanOrEqual(event.x + event.width);
-      expect(Math.abs(middle(event) - middle(outer))).toBeLessThan(1);
-    }
-    const [first, second, third] =
-      size === PHONE
-        ? [editButton, menu, lastEvent]
-        : [lastEvent, editButton, menu];
+    expect(mention.y).toBeGreaterThanOrEqual(title.y + title.height);
+    const eventTextX = await lastEvent.evaluate((node) => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      return range.getBoundingClientRect().x;
+    });
+    expect(eventTextX).toBe(title.x + (size === PHONE ? 0 : 1));
+    const last = await boxOf(triggers.last());
+    expect(event.y).toBeGreaterThanOrEqual(last.y + last.height);
+    expect(event.x + event.width).toBeLessThanOrEqual(more.x);
+    await lastEvent.click({ trial: true });
+    const [first, second, third] = [lastEvent, editButton, menu];
     await first.focus();
     await page.keyboard.press("Tab");
     await expect(second).toBeFocused();
@@ -200,9 +192,10 @@ for (const { name, size } of [
     for (const trigger of await triggers.all()) {
       const line = await boxOf(trigger);
       expect(line.x).toBe(title.x);
-      expect(line.x + line.width).toBe(
-        size === PHONE ? outer.x + outer.width : title.x + title.width,
-      );
+      expect(line.x + line.width).toBeLessThanOrEqual(more.x);
+      expect(
+        await trigger.evaluate((node) => node.scrollWidth <= node.clientWidth),
+      ).toBe(true);
     }
   });
 
@@ -224,10 +217,13 @@ for (const { name, size } of [
       const edit = await boxOf(button(row(page), `Edit ${bot}`));
       const more = await boxOf(button(row(page), `More for ${bot}`));
       expect(across(more, outer)).toBe(true);
-      expect(more.x).toBeGreaterThanOrEqual(edit.x + edit.width);
+      const title = await boxOf(row(page).getByText(bot, { exact: true }));
+      expect(across(more, edit)).toBe(true);
+      expect(more.x).toBeGreaterThanOrEqual(title.x + title.width);
     }
     await row(page).screenshot({ path: testInfo.outputPath("bots.png") });
 
+    await button(row(page), "Edit Release bot").hover();
     await button(row(page), "More for Release bot").click();
     // A phone shows the actions as buttons in a sheet.
     await expect(
