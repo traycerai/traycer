@@ -1,4 +1,12 @@
-import { useCallback, useMemo, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useMemo,
+  useEffect,
+  useState,
+  useRef,
+  type ReactNode,
+} from "react";
+import { FileStatusPill } from "@/components/diff/file-autosave-status";
 import { useQueryClient } from "@tanstack/react-query";
 import { Virtuoso } from "react-virtuoso";
 import { SvgViewToggleButton } from "@/components/epic-canvas/renderers/svg-view-toggle-button";
@@ -66,13 +74,17 @@ import { useNoEditorInstalledNotice } from "@/hooks/editor/use-no-editor-install
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 import { BoundedTileLoad } from "@/components/epic-canvas/renderers/tile-host-load-state";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
-import { useEditableGitDiffSurface } from "@/components/epic-canvas/git-diff/git-diff-editing";
+import {
+  useEditableGitDiffSurface,
+  type EditableGitDiffSurfaceModel,
+} from "@/components/epic-canvas/git-diff/git-diff-editing";
 import { GitDiffEditStatusContent } from "@/components/epic-canvas/git-diff/git-diff-edit-status";
 import {
   createLoadedDiffTileFindSource,
   createLoadingDiffTileFindSource,
   createMetadataOnlyDiffTileFindSource,
   createMissingDiffTileFindSource,
+  useTileFindStore,
   type DiffTileFindRenderer,
   type DiffTileFindSource,
 } from "@/stores/tile-find";
@@ -490,6 +502,7 @@ function GitFileDiffTileBody(props: GitFileDiffTileBodyProps): ReactNode {
       viewTabId={props.viewTabId}
       node={props.node}
       file={file}
+      branch={props.subscription.data?.branch ?? null}
       headSha={props.subscription.data?.headSha ?? ""}
       diffViewerPreferences={diffViewerPreferences}
       isActive={props.isActive}
@@ -498,6 +511,7 @@ function GitFileDiffTileBody(props: GitFileDiffTileBodyProps): ReactNode {
 }
 
 interface GitFileDiffPanelProps {
+  readonly branch: string | null;
   readonly viewTabId: string;
   readonly node: GitFileDiffTileRef;
   readonly file: GitChangedFile;
@@ -520,6 +534,70 @@ function showsDocumentDiffBlock(args: {
   readonly routeToImageDiff: boolean;
 }): boolean {
   return !args.routeToImageDiff && gitRoutesToDocumentDiffBlock(args.file);
+}
+
+function useReadingPosition(props: GitFileDiffPanelProps) {
+  const scroller = useRef<HTMLDivElement | null>(null);
+  const setScroller = useCallback((element: HTMLDivElement | null) => {
+    scroller.current = element;
+  }, []);
+  const [selecting, setSelecting] = useState(false);
+  useEffect(() => {
+    const onSelection = () => {
+      const selection = document.getSelection();
+      const anchor = selection?.anchorNode;
+      const root = anchor?.getRootNode();
+      setSelecting(
+        !selection?.isCollapsed &&
+          scroller.current?.contains(
+            root instanceof ShadowRoot ? root.host : (anchor ?? null),
+          ) === true,
+      );
+    };
+    document.addEventListener("selectionchange", onSelection);
+    return () => document.removeEventListener("selectionchange", onSelection);
+  }, []);
+  const marked = useTileFindStore((state) => {
+    const ui = state.uiByTileInstanceId[props.node.instanceId];
+    return ui?.isOpen === true && ui.lastSnapshot.activeUnitId !== null;
+  });
+  // Only the worktree revision can change under the same reading position.
+  const key = JSON.stringify([
+    props.node.instanceId,
+    props.node.hostId,
+    props.node.diff.runningDir,
+    props.file.path,
+    props.file.previousPath,
+    props.file.stage,
+    props.file.status,
+    props.branch,
+    props.headSha,
+    props.file.stagedOid,
+    props.diffViewerPreferences,
+  ]);
+  return { setScroller, key, hold: selecting || marked };
+}
+
+function FileDiffStatus({
+  refresh,
+  editing,
+}: Pick<EditableGitDiffSurfaceModel, "refresh" | "editing">) {
+  if (!refresh)
+    return <GitDiffEditStatusContent editing={editing} appearance="pill" />;
+  const loading = refresh === "loading";
+  return (
+    <FileStatusPill
+      label={loading ? "Refreshing diff" : "Diff changed"}
+      description={
+        loading
+          ? "Showing the previous version while the new diff loads."
+          : "Close Find or clear your selection to see the new diff."
+      }
+      tone="active"
+      busy={loading}
+      appearance="pill"
+    />
+  );
 }
 
 function GitFileDiffPanel(props: GitFileDiffPanelProps): ReactNode {
@@ -547,8 +625,12 @@ function GitFileDiffPanel(props: GitFileDiffPanelProps): ReactNode {
     routeToImageDiff,
   });
 
+  const { setScroller, key, hold } = useReadingPosition(props);
+  const showingMediaView = showImageDiff || showDocumentBlock;
   const {
     displayedDiff,
+    previousFile,
+    refresh,
     displayedDiffError,
     displayedDiffPending,
     editing,
@@ -562,7 +644,8 @@ function GitFileDiffPanel(props: GitFileDiffPanelProps): ReactNode {
     ignoreWhitespace: props.diffViewerPreferences.ignoreWhitespace,
     surfaceId: `git-diff:${props.node.instanceId}`,
     isActive: props.isActive,
-    queryEnabled: !props.file.isBinary && !showImageDiff && !showDocumentBlock,
+    queryEnabled: !props.file.isBinary && !showingMediaView,
+    reading: { key, hold },
     resumeDetachedDraft: false,
   });
 
@@ -572,29 +655,29 @@ function GitFileDiffPanel(props: GitFileDiffPanelProps): ReactNode {
     props.node.instanceId,
     isLoadedGitDiff(props.file.isBinary, displayedDiff, displayedDiffError),
   );
+  const displayedFile = previousFile ?? props.file;
   const findNavigation = useDiffFindNavigation();
   const findSource = useMemo(
     () =>
       gitFileDiffFindSource({
         node: props.node,
-        file: props.file,
+        file: displayedFile,
         diff: displayedDiff ?? null,
         loading: displayedDiffPending,
         errored: displayedDiffError !== null,
         headSha: props.headSha,
         ignoreWhitespace: props.diffViewerPreferences.ignoreWhitespace,
-        showingMediaView: showImageDiff || showDocumentBlock,
+        showingMediaView,
       }),
     [
       displayedDiff,
       displayedDiffError,
       displayedDiffPending,
       props.diffViewerPreferences.ignoreWhitespace,
-      props.file,
+      displayedFile,
       props.headSha,
       props.node,
-      showImageDiff,
-      showDocumentBlock,
+      showingMediaView,
     ],
   );
   useRegisterDiffTileFindAdapter({
@@ -606,16 +689,17 @@ function GitFileDiffPanel(props: GitFileDiffPanelProps): ReactNode {
       isPending: displayedDiffPending,
       hasError: displayedDiffError !== null,
       diffIsBinary: displayedDiff?.isBinary ?? true,
-      showingMediaView: showImageDiff || showDocumentBlock,
+      showingMediaView,
       findNavigation,
     }),
   });
   const findScrollContainerRef = useCallback(
     (element: HTMLDivElement | null): void => {
+      setScroller(element);
       scrollContainerRef(element);
       findNavigation.setScrollContainer(element);
     },
-    [findNavigation, scrollContainerRef],
+    [findNavigation, scrollContainerRef, setScroller],
   );
 
   const handleOpenExternally = useCallback(() => {
@@ -761,10 +845,12 @@ function GitFileDiffPanel(props: GitFileDiffPanelProps): ReactNode {
           findFilePath: props.file.path,
           bundleFindFileId: gitBundleDiffFindFileId(props.file),
         }}
-        isEmptyFile={editing.canOfferEdit ? props.file.sizeBytes === 0 : false}
+        isEmptyFile={
+          editing.canOfferEdit ? displayedFile.sizeBytes === 0 : false
+        }
         editStatus={
           <DiffTabHeaderPortal>
-            <GitDiffEditStatusContent editing={editing} appearance="pill" />
+            <FileDiffStatus refresh={refresh} editing={editing} />
           </DiffTabHeaderPortal>
         }
         editAdapter={editing.editAdapter}

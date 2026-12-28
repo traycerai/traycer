@@ -345,6 +345,7 @@ vi.mock("@/components/epic-canvas/git-diff/git-bundle-diff-find", () => ({
 }));
 
 vi.mock("@/stores/tile-find", () => ({
+  useTileFindStore: () => false,
   createLoadedDiffTileFindSource: vi.fn(),
   createLoadingDiffTileFindSource: vi.fn(),
   createMetadataOnlyDiffTileFindSource: vi.fn(),

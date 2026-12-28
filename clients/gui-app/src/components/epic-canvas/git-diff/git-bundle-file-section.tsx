@@ -297,6 +297,7 @@ function BundleInlineDiff(props: BundleInlineDiffProps): ReactNode {
     surfaceId: bundleEditSurfaceId(props.node, props.file),
     isActive: props.isActive,
     queryEnabled: true,
+    reading: null,
     resumeDetachedDraft: true,
   });
   // A mounted section showing NO content - pending for a key with no data
