@@ -1,4 +1,10 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import {
+  accessSync,
+  constants,
+  mkdtempSync,
+  rmSync,
+  statfsSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import process from "node:process";
@@ -91,7 +97,27 @@ function trackRun(vitest: Vitest, state: RunTempState): RunTemp {
   return run;
 }
 
-export function vitestRunTemp(): Plugin {
+const MEMORY_DISK = "/dev/shm";
+/** Containers often get 64 MB, which a whole run can fill. */
+const MEMORY_DISK_FREE_BYTES = 1_000_000_000;
+
+/**
+ * Linux's disk in memory, when it has the room. Tests that write files through
+ * to the disk many times then cannot time out on a machine whose disk stalls.
+ */
+export function memoryTempRoot(): string {
+  if (process.platform !== "linux") return tmpdir();
+  try {
+    accessSync(MEMORY_DISK, constants.W_OK);
+    const { bavail, bsize } = statfsSync(MEMORY_DISK);
+    return bavail * bsize < MEMORY_DISK_FREE_BYTES ? tmpdir() : MEMORY_DISK;
+  } catch {
+    return tmpdir();
+  }
+}
+
+/** Gives a run its own temp directory in `root` and removes it afterwards. */
+export function vitestRunTemp(root: string = tmpdir()): Plugin {
   return {
     name: "traycer:vitest-run-temp",
     configureVitest({ project, vitest }) {
@@ -101,7 +127,7 @@ export function vitestRunTemp(): Plugin {
       run.projects.add(project);
       run.directories.add(path.resolve(project.tmpDir));
 
-      const directory = mkdtempSync(path.resolve(tmpdir(), "vt-"));
+      const directory = mkdtempSync(path.resolve(root, "vt-"));
       run.directories.add(directory);
       const tempVariables = ["TMPDIR", "TMP", "TEMP"];
       // Vitest uppercases Windows keys after merging the inherited and project
