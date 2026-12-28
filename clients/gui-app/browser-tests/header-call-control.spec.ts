@@ -134,19 +134,27 @@ test("a phone holds the call in a row when upright and in its header when sidewa
   await expect(page.getByTestId("app-header")).toBeVisible();
   await startCall(page, LONG_NAME, UNDRAWN_CHAT);
   const header = page.getByTestId("app-header");
-  const bell = header.getByRole("button", { name: /notifications/i });
+  const usage = header.getByRole("button", { name: "Usage limits" });
+  const resources = header.getByRole("button", { name: "Resources" });
 
   await expectUsableCall(page, "row", [
     header.getByTestId("mobile-nav-trigger"),
-    bell,
+    usage,
+    resources,
   ]);
+  const above = await boxOf(header);
+  expect((await boxOf(callControl(page))).y).toBeGreaterThanOrEqual(
+    above.y + above.height - 0.5,
+  );
 
   await page.setViewportSize({ width: 844, height: 402 });
-  await expectUsableCall(page, "phone", [
-    header.getByRole("button", { name: "Show sidebar" }),
-    bell,
-    header.getByRole("button", { name: "Usage limits" }),
-  ]);
+  const sidebar = header.getByRole("button", { name: "Show sidebar" });
+  await expectUsableCall(page, "phone", [sidebar, usage, resources]);
+  const call = await boxOf(callControl(page));
+  expectInside(call, await boxOf(header));
+  const leading = await boxOf(sidebar);
+  expect(call.x).toBeGreaterThanOrEqual(leading.x + leading.width);
+  expect(call.x + call.width).toBeLessThanOrEqual((await boxOf(usage)).x);
 });
 
 test("a sideways phone typing elsewhere keeps the whole call above its keyboard", async ({
