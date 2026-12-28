@@ -41,6 +41,7 @@ import {
   commGraphAgentNodeId,
   commGraphCardKind,
   commGraphNodePairRows,
+  emptyCommGraphPair,
   commGraphPeerTaskFallbackLabel,
   commGraphPeerTaskStubs,
   type CommGraphAgentNode,
@@ -683,12 +684,12 @@ function CommGraphCanvasBody(props: CommGraphCanvasProps) {
     () =>
       selectedEdgeId === null
         ? null
-        : commGraphNodePairRows(
+        : (commGraphNodePairRows(
             asOfEvents,
             epicAgentIds,
             selectedEdgeId,
             foreignEndOf,
-          ),
+          ) ?? emptyCommGraphPair(selectedEdgeId)),
     [asOfEvents, epicAgentIds, foreignEndOf, selectedEdgeId],
   );
 

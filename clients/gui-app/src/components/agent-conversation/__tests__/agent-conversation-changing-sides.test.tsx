@@ -179,7 +179,7 @@ describe("a conversation that loses its computer or changes its sides", () => {
         },
       },
     ])(
-      "goes to the whole feed, which says it is loading, with nothing of the pages drawn when $how",
+      "replaces the previous rows with a feed page when $how",
       async ({ fail }) => {
         const loss = await replacementOut();
 
@@ -188,12 +188,12 @@ describe("a conversation that loses its computer or changes its sides", () => {
         await publish();
 
         expect(screen.queryByText("Page row")).toBeNull();
-        expectNotice("Loading this task's messages…");
+        expectNotice("No messages between them yet.");
         expect(pairReadFixture.requests).toHaveLength(2);
       },
     );
 
-    it("goes to the whole feed, which says it is loading, with nothing of the pages drawn when the new sides are too many chats", async () => {
+    it("starts a feed page when the new sides contain too many chats", async () => {
       pairReadFixture.pages = [pageAt([sent(101, "Page row")], 101)];
       const { handle } = setup(true, true);
       await reads(1);
@@ -204,7 +204,7 @@ describe("a conversation that loses its computer or changes its sides", () => {
       await publish();
 
       expect(screen.queryByText("Page row")).toBeNull();
-      expectNotice("Loading this task's messages…");
+      expectNotice("No messages between them yet.");
       expect(pairReadFixture.requests).toHaveLength(1);
     });
 
@@ -324,7 +324,7 @@ describe("a conversation that loses its computer or changes its sides", () => {
       },
     );
 
-    it("asks nobody again and draws no new list when a tab on the whole feed is hidden and shown", async () => {
+    it("resumes the tail without fetching a page when the fallback tab is shown again", async () => {
       const { handle, view } = await allFailed();
       const row = screen.getByText("Whole row");
 
@@ -335,7 +335,8 @@ describe("a conversation that loses its computer or changes its sides", () => {
 
       expect(screen.getByText("Whole row")).toBe(row);
       expect(pairReadFixture.requests).toHaveLength(1);
-      expect(openerCalls.calls).toHaveLength(2);
+      expect(openerCalls.calls).toHaveLength(3);
+      expect(openerCalls.calls[2].readSinceCursor()).toEqual(pairCursor(120));
     });
   });
 });

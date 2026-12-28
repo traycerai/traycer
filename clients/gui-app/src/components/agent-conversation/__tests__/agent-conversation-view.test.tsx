@@ -252,6 +252,7 @@ function renderView(options: {
                     readerMoved: vi.fn(),
                   }}
                   older={older}
+                  retry={null}
                 />
               </TileMinimapScope>
             </CourierChatScopeContext>

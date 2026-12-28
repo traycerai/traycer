@@ -88,7 +88,7 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CommGraphTile } from "@/components/epic-canvas/renderers/comm-graph-tile";
-import { __setCommGraphCloudSubscriptionOpenerForTests } from "@/lib/comm-graph/comm-graph-opener-override";
+import { setPagedGraphOpenerForTests } from "@/lib/comm-graph/__tests__/cloud-page-ports";
 import { __resetCommGraphCloudRegistryForTests } from "@/lib/comm-graph/comm-graph-cloud-registry";
 import { __setCommGraphDataCommitWindowMsForTests } from "@/lib/comm-graph/comm-graph-data-commit-window";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -197,7 +197,7 @@ beforeEach(() => {
   });
   harness.install(SEED, "owner");
   useAuthStore.getState().setSignedIn(PROFILE, CONTEXT, []);
-  __setCommGraphCloudSubscriptionOpenerForTests(() => ({
+  setPagedGraphOpenerForTests(() => ({
     close: () => undefined,
   }));
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
@@ -210,7 +210,7 @@ afterEach(() => {
   // Unmount BEFORE the auth store flips - see the cloud-authority hook
   // suite's afterEach for why.
   cleanup();
-  __setCommGraphCloudSubscriptionOpenerForTests(null);
+  setPagedGraphOpenerForTests(null);
   harness.teardown();
   useAuthStore.getState().setSignedOut();
   __resetCommGraphCloudRegistryForTests();

@@ -214,9 +214,10 @@ function cardAgents(
 ) {
   const { chatOf, endOf } = untoldEnds(entries);
   return commGraphCardAgents(
-    commGraphLocalCards(events, endOf, listed.agentIds),
+    commGraphLocalCards(events, endOf),
     chatOf,
     listed.botIdByThreadId,
+    listed.agentIds,
   );
 }
 
@@ -429,13 +430,10 @@ describe("commGraphCardAgents", () => {
     };
 
     const agents = commGraphCardAgents(
-      commGraphLocalCards(
-        [toListed(1, "child")],
-        held.endOf,
-        LISTED_THREAD.agentIds,
-      ),
+      commGraphLocalCards([toListed(1, "child")], held.endOf),
       chatOf,
       LISTED_THREAD.botIdByThreadId,
+      LISTED_THREAD.agentIds,
     );
 
     expect(asked).toEqual(["other", "child"]);
@@ -445,13 +443,10 @@ describe("commGraphCardAgents", () => {
 
 describe("commGraphLocalCards", () => {
   it("never takes a card of the other task, though the message calls its end local", () => {
-    const cards = commGraphLocalCards(
-      [CROSS],
-      (_event, end) =>
-        end === "sender"
-          ? { isInOtherTask: false, chat: card("a", PEER) }
-          : { isInOtherTask: null, chat: null },
-      new Set(),
+    const cards = commGraphLocalCards([CROSS], (_event, end) =>
+      end === "sender"
+        ? { isInOtherTask: false, chat: card("a", PEER) }
+        : { isInOtherTask: null, chat: null },
     );
 
     expect([...cards.keys()]).toEqual([]);

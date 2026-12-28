@@ -133,7 +133,7 @@ import type {
   HostCommunicationGraphCloudFeedEvent,
 } from "@traycer/protocol/host/epic/communication-graph";
 import { CommGraphTile } from "@/components/epic-canvas/renderers/comm-graph-tile";
-import { __setCommGraphCloudSubscriptionOpenerForTests } from "@/lib/comm-graph/comm-graph-opener-override";
+import { setPagedGraphOpenerForTests } from "@/lib/comm-graph/__tests__/cloud-page-ports";
 import {
   __resetCommGraphCloudRegistryForTests,
   getCommGraphCloudSubscriptionManager,
@@ -524,7 +524,7 @@ beforeEach(() => {
   });
   harness.install(SEED, "owner");
   openRequests.length = 0;
-  __setCommGraphCloudSubscriptionOpenerForTests((request) => {
+  setPagedGraphOpenerForTests((request) => {
     openRequests.push(request);
     relayHandlers.current = request.handlers;
     return { close: () => undefined };
@@ -535,7 +535,7 @@ afterEach(() => {
   // Unmount BEFORE the auth store flips - see the cloud-authority hook
   // suite's afterEach for why.
   cleanup();
-  __setCommGraphCloudSubscriptionOpenerForTests(null);
+  setPagedGraphOpenerForTests(null);
   useAuthStore.getState().setSignedOut();
   __resetCommGraphCloudRegistryForTests();
   useCommGraphTimelineStore.setState({ stateByEpicId: {} });

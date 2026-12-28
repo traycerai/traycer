@@ -13,6 +13,7 @@ import {
 import {
   drawnMessages,
   leastFarBack,
+  sentAfter,
   type DrawnMessages,
   type PairCursor,
   type PairOpening,
@@ -23,16 +24,13 @@ import {
   type PairStep,
 } from "@/components/agent-conversation/conversation-source";
 import type { CommGraphRelayTurn } from "@/lib/comm-graph/comm-graph-cloud-relay";
+import { readCommGraphEventDetails } from "@/lib/comm-graph/comm-graph-event-details";
+import { readGraphPage } from "@/lib/comm-graph/held-stretch-page";
 import {
   isCursorAfter,
   type CommGraphCloudSubscriptionHandle,
   type CommGraphCloudSubscriptionOpener,
 } from "@/lib/comm-graph/comm-graph-cloud-subscription";
-
-const METHOD = "host.communicationGraph.readPairPage";
-/** One page: what a conversation shows at once, and what scrolling adds. */
-const PAGE_ROWS = 50;
-const PAGE_BYTES = 256 * 1024;
 
 export interface PairConversation {
   readonly drawn: DrawnMessages;
@@ -69,7 +67,10 @@ export interface PairRelay {
 
 /** What a read or a live feed tells the tab, whose state they are kept in. */
 export interface PairReaders {
-  readonly onStep: (step: PairStep) => void;
+  readonly onStep: (
+    step: PairStep,
+    supplier: ConversationTurn | undefined,
+  ) => void;
   /** The cloud or a host does not serve this read. */
   readonly onUnserved: () => void;
   /** The cloud has refused the task's messages to whom `feed` is read for. */
@@ -104,6 +105,46 @@ function readFailureOf(error: unknown): PairReadFailure {
     : "failed";
 }
 
+async function readFeedPage(input: {
+  readonly client: HostClient<HostRpcRegistry>;
+  readonly epicId: string;
+  readonly before: PairPosition | null;
+  readonly sides: AgentConversationSides;
+  readonly signal: AbortSignal;
+}): Promise<PairPageOf> {
+  const { client, epicId, before, sides, signal } = input;
+  const { events, next, resumeCursor } = await readGraphPage(
+    client,
+    epicId,
+    { direction: "before", cursor: before, includeCursor: false, maxRows: 500 },
+    signal,
+  );
+  if (before !== null && next !== null && !sentAfter(before, next)) {
+    throw new Error("The feed page does not extend the conversation read");
+  }
+  const messages = events.filter(
+    (event) =>
+      event.kind === "a2a_message" && isConversationMessage(sides, event),
+  );
+  const details = await readCommGraphEventDetails(
+    client,
+    epicId,
+    messages.map((event) => event.eventId),
+    signal,
+  );
+  return {
+    result: "page",
+    events: messages.flatMap((event) => {
+      const detail = details.get(event.eventId);
+      return detail === undefined
+        ? []
+        : [{ ...event, ...detail, kind: "a2a_message" as const }];
+    }),
+    next,
+    resumeCursor,
+  };
+}
+
 /**
  * One page of each of `asked`, or why there is none. A denial stops the reads
  * still out. Any other failure waits for them, as one of them can yet come back
@@ -112,24 +153,31 @@ function readFailureOf(error: unknown): PairReadFailure {
 async function readPages(input: {
   readonly client: HostClient<HostRpcRegistry>;
   readonly epicId: string;
+  readonly sides: AgentConversationSides;
   readonly asked: ReadonlyArray<PairRead>;
   readonly batch: AbortController;
 }): Promise<PairAnswer> {
-  const { client, epicId, asked, batch } = input;
+  const { client, epicId, sides, asked, batch } = input;
   const answers = await Promise.all(
     asked.map(
-      async ({ sides, before }): Promise<PairPageOf | PairReadFailure> => {
+      async ({
+        sides: pair,
+        before,
+      }): Promise<PairPageOf | PairReadFailure> => {
         try {
+          if (pair === null) {
+            return await readFeedPage({
+              client,
+              epicId,
+              before,
+              sides,
+              signal: batch.signal,
+            });
+          }
           const answer = await readCommunicationGraphPairPage(
             client,
-            METHOD,
-            {
-              epicId,
-              sides,
-              before,
-              maxRows: PAGE_ROWS,
-              maxBytes: PAGE_BYTES,
-            },
+            "host.communicationGraph.readPairPage",
+            { epicId, sides: pair, before, maxRows: 50, maxBytes: 256 * 1024 },
             { responseTimeoutMs: null, signal: batch.signal },
           );
           return answer.result === "unavailable" ? "unserved" : answer;
@@ -179,27 +227,30 @@ function stopWithTurn(turn: ConversationTurn, stop: () => void): () => void {
  */
 function usePages(args: {
   readonly epicId: string;
+  readonly from: "pair" | "feed";
+  readonly sides: AgentConversationSides;
   readonly relay: PairRelay | null;
   readonly asked: ReadonlyArray<PairRead> | null;
   /** `asked` is for the newest pages. */
   readonly newest: boolean;
   readonly readers: PairReaders;
 }): void {
-  const { epicId, relay, asked, newest, readers } = args;
+  const { epicId, from, sides, relay, asked, newest, readers } = args;
   useEffect(() => {
     if (relay === null || asked === null) return;
     const { turn, client } = relay;
     if (client === null || !turn.isCurrent()) return;
     const batch = new AbortController();
     let over = false;
-    void readPages({ client, epicId, asked, batch }).then((answer) => {
+    void readPages({ client, epicId, sides, asked, batch }).then((answer) => {
       if (over || !turn.isCurrent()) return;
       switch (answer.kind) {
         case "denied":
           readers.onDenied(turn.feed);
           return;
         case "unserved":
-          readers.onUnserved();
+          if (from === "feed") turn.report("unsupported");
+          else readers.onUnserved();
           return;
         case "failed":
           turn.report("unreachable");
@@ -207,11 +258,11 @@ function usePages(args: {
         case "pages": {
           const { pages } = answer;
           if (newest) {
-            readers.onStep({ type: "newest", pages });
+            readers.onStep({ type: "newest", pages }, turn);
             return;
           }
           const [page] = pages;
-          readers.onStep({ type: "older", asked: asked[0], page });
+          readers.onStep({ type: "older", asked: asked[0], page }, turn);
         }
       }
     });
@@ -222,7 +273,7 @@ function usePages(args: {
       over = true;
       stop();
     };
-  }, [asked, epicId, newest, readers, relay]);
+  }, [asked, epicId, from, newest, readers, relay, sides]);
 }
 
 /**
@@ -248,20 +299,25 @@ function useLiveTail(args: {
     const cursors = cursorsRef.current;
     const place = (): PairCursor | null =>
       cursors.get(opening) ?? opening.cursor;
-    const moveTo = (cursor: PairCursor): void => {
-      if (isCursorAfter(cursor, place())) cursors.set(opening, cursor);
+    const moveTo = (cursor: PairCursor): boolean => {
+      if (!isCursorAfter(cursor, place())) return false;
+      cursors.set(opening, cursor);
+      return true;
     };
+    let supplied = false;
     const add = (
       events: ReadonlyArray<HostCommunicationGraphCloudFeedEvent>,
     ): void => {
+      let advanced = false;
       for (const { ingestVersion, eventId } of events) {
-        moveTo({ ingestVersion, eventId });
+        if (moveTo({ ingestVersion, eventId })) advanced = true;
       }
       const matching = events.filter((event) =>
         isConversationMessage(sides, event),
       );
-      if (matching.length === 0) return;
-      onStep({ type: "rows", events: matching });
+      if (matching.length === 0 && (supplied || !advanced)) return;
+      supplied = true;
+      onStep({ type: "rows", events: matching }, turn);
     };
     let handle: CommGraphCloudSubscriptionHandle | null = null;
     try {
@@ -273,7 +329,8 @@ function useLiveTail(args: {
           onAvailability: () => {},
           onSnapshot: (events, _headVersion, frontier) => {
             if (!turn.isCurrent()) return;
-            if (frontier !== null) onStep({ type: "deleted", below: frontier });
+            if (frontier !== null)
+              onStep({ type: "deleted", below: frontier }, turn);
             add(events);
           },
           onEvent: (event) => {
@@ -282,8 +339,12 @@ function useLiveTail(args: {
           },
           onCaughtUp: (cursor, headVersion) => {
             if (!turn.isCurrent()) return;
-            if (cursor !== null) moveTo(cursor);
-            onStep({ type: "caughtUp", version: headVersion });
+            const advanced = cursor !== null && moveTo(cursor);
+            if (advanced) supplied = true;
+            onStep(
+              { type: "caughtUp", version: headVersion },
+              advanced ? turn : undefined,
+            );
           },
           onStatus: (status) => {
             if (status !== "denied") turn.report(status);
@@ -301,9 +362,9 @@ function useLiveTail(args: {
 }
 
 /**
- * The messages of `read` its chats sent each other, read a page at a time from
- * cloud history (`host.communicationGraph.readPairPage`): the newest first, then
- * one older page at a time, each once it is asked for. They are followed live
+ * The messages the two sides sent each other, read one page at a time from
+ * cloud history. The newest page comes first, then older ones on demand.
+ * They are followed live
  * through the task's cloud feed, opened where the newest page left it, only while
  * `visible`. What comes in goes to the tab's state (`readers`), and comes back as
  * `read`.
@@ -318,6 +379,7 @@ function useLiveTail(args: {
  */
 export function usePairConversation(args: {
   readonly epicId: string;
+  readonly from: "pair" | "feed";
   readonly read: PairState;
   /** Whom to read from, `null` while no host can be asked. */
   readonly relay: PairRelay | null;
@@ -325,7 +387,7 @@ export function usePairConversation(args: {
   readonly visible: boolean;
   readonly readers: PairReaders;
 }): PairConversation {
-  const { epicId, read, relay, opener, visible, readers } = args;
+  const { epicId, from, read, relay, opener, visible, readers } = args;
   const { sides, reads, opening, olderAsked } = read;
   const older = useMemo(() => leastFarBack(reads), [reads]);
   // An older page has been asked of this relay and is not back.
@@ -334,7 +396,15 @@ export function usePairConversation(args: {
     if (opening === null) return reads;
     return olderOut && older !== null ? [older] : null;
   }, [older, olderOut, opening, reads]);
-  usePages({ epicId, relay, asked, newest: opening === null, readers });
+  usePages({
+    epicId,
+    from,
+    sides,
+    relay,
+    asked,
+    newest: opening === null,
+    readers,
+  });
   // The live tail: only while the tab is shown, resumed where it left off.
   useLiveTail({
     epicId,
@@ -346,7 +416,8 @@ export function usePairConversation(args: {
   });
   const drawn = useMemo(() => drawnMessages(read), [read]);
   const askOlder = useCallback(() => {
-    if (relay !== null) readers.onStep({ type: "askOlder", of: relay });
+    if (relay !== null)
+      readers.onStep({ type: "askOlder", of: relay }, undefined);
   }, [readers, relay]);
   const canAskOlder = relay !== null && relay.client !== null && older !== null;
   return {
