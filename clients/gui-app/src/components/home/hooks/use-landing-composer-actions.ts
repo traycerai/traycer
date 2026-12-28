@@ -102,6 +102,7 @@ import { useWorktreeIntentMemoryStore } from "@/stores/worktree/worktree-intent-
 import type { WorkspaceFolderInfo } from "@/stores/workspace/workspace-folders-store";
 import {
   consumeConfirmedLandingDraft,
+  keepUnsentLandingContent,
   flushLandingDraftProjection,
   placeConfirmedLandingDraft,
   retireDesktopDraftRunSelection,
@@ -567,6 +568,7 @@ function settleUncommittedLiveCreateResponse(input: {
   } = input;
   if (response.refusal !== undefined) {
     if (response.refusal.kind === "mismatch") {
+      keepUnsentLandingContent(attempt);
       useInitialChatHandoffStore
         .getState()
         .markFailedByAction(
@@ -593,13 +595,19 @@ function settleUncommittedLiveCreateResponse(input: {
       draftRuntimeRegistry.complete(attempt);
       return true;
     }
-    settleUnlandedLandingEpic({ epicId, chatId, hostId: activeHostId, userId });
+    settleUnlandedLandingEpic(attempt, {
+      epicId,
+      chatId,
+      hostId: activeHostId,
+      userId,
+    });
     draftRuntimeRegistry.complete(attempt);
     return true;
   }
   const intentStep = response.intent?.step;
   if (intentStep === undefined) return false;
   if (isEpicCreatePendingIntentStep(intentStep)) {
+    keepUnsentLandingContent(attempt);
     runtime.pendingTask.pendingIntent(
       attempt,
       epicCreatePendingIntentMessage(intentStep),
@@ -615,7 +623,12 @@ function settleUncommittedLiveCreateResponse(input: {
       draftRuntimeRegistry.complete(attempt);
       return true;
     }
-    settleUnlandedLandingEpic({ epicId, chatId, hostId: activeHostId, userId });
+    settleUnlandedLandingEpic(attempt, {
+      epicId,
+      chatId,
+      hostId: activeHostId,
+      userId,
+    });
     draftRuntimeRegistry.complete(attempt);
     return true;
   }
@@ -1966,11 +1979,13 @@ export function useLandingComposerActions(
         };
         const keepUnanswered = (): void => {
           if (!finish()) return;
-          if (sameSendingAccount() && !clearPassed())
+          if (sameSendingAccount() && !clearPassed()) {
+            keepUnsentLandingContent(attempt);
             runtime.pendingTask.pendingIntent(
               attempt,
               "Couldn’t confirm task creation. Retry to check.",
             );
+          }
           discardRetiredLandingEpic({ epicId, chatId });
           draftRuntimeRegistry.complete(attempt);
         };
@@ -2025,7 +2040,7 @@ export function useLandingComposerActions(
                 if (outcome === "deadline-absent")
                   runtime.pendingTask.madeNothing(attempt);
                 if (createDispatched)
-                  settleUnlandedLandingEpic({
+                  settleUnlandedLandingEpic(attempt, {
                     epicId,
                     chatId,
                     hostId: activeHostId,
@@ -2643,7 +2658,7 @@ export function useLandingComposerActions(
                 ) {
                   if (!leftToDeadline) {
                     finish();
-                    settleUnlandedLandingEpic({
+                    settleUnlandedLandingEpic(attempt, {
                       epicId,
                       chatId,
                       hostId: activeHostId,
@@ -2674,7 +2689,7 @@ export function useLandingComposerActions(
                         if (verdict === "absent")
                           runtime.pendingTask.madeNothing(attempt);
                         toastCreateOutcomeUnknown(error);
-                        settleUnlandedLandingEpic({
+                        settleUnlandedLandingEpic(attempt, {
                           epicId,
                           chatId,
                           hostId: activeHostId,
@@ -2736,7 +2751,7 @@ export function useLandingComposerActions(
                     if (!leftToDeadline) {
                       finish();
                       toastCreateOutcomeUnknown(error);
-                      settleUnlandedLandingEpic({
+                      settleUnlandedLandingEpic(attempt, {
                         epicId,
                         chatId,
                         hostId: activeHostId,
@@ -4623,12 +4638,16 @@ function discardRetiredLandingEpic(input: {
  * identity and an ambiguous create has not been proven to have failed. A
  * definite refusal takes this exit instead.
  */
-function settleUnlandedLandingEpic(input: {
-  readonly epicId: string;
-  readonly chatId: string;
-  readonly hostId: string;
-  readonly userId: string | null;
-}): void {
+function settleUnlandedLandingEpic(
+  attempt: DraftSubmissionAttempt,
+  input: {
+    readonly epicId: string;
+    readonly chatId: string;
+    readonly hostId: string;
+    readonly userId: string | null;
+  },
+): void {
+  keepUnsentLandingContent(attempt);
   discardRetiredLandingEpic(input);
   useInitialChatHandoffStore
     .getState()

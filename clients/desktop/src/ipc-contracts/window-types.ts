@@ -153,6 +153,7 @@ export interface PerWindowLandingDraft {
   /** Acknowledged host revision, scoped to this account, draft and store. */
   readonly mirrorBase?: LandingMirrorSave;
   readonly mirrorOutstanding?: LandingMirrorSave;
+  readonly keepSubmittedContent?: true;
   /** Closed on this device only, never sent to a host; present only while set. */
   readonly closedOnThisDevice?: true;
   /** This window has edited content the owning host has not acknowledged. */

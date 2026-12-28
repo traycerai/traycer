@@ -160,6 +160,7 @@ function closingDraftFields({
   localContentEditId: _editId,
   localContentEdit: _dirty,
   retainedEdit: _retained,
+  keepSubmittedContent: _returned,
   sendDuringEdit: _send,
   ...fields
 }: PerWindowLandingDraft) {

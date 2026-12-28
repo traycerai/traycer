@@ -271,6 +271,7 @@ export function closingDraftContent(row: unknown) {
     localContentEditId: _editId,
     localContentEdit: _dirty,
     retainedEdit: _retained,
+    keepSubmittedContent: _returned,
     workspaceSeedPending: _seed,
     sendDuringEdit: _send,
     ...projected

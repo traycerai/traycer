@@ -235,6 +235,7 @@ export interface LandingDraftTab {
   /** The last content edit made locally, compared with the host's write ACK. */
   readonly localContentGeneration?: number | undefined;
   readonly localContentEditId?: string | undefined;
+  readonly keepSubmittedContent?: true | undefined;
   /** The edit received from main before this replacement was edited locally. */
   readonly retainedContentEditId?: string | null | undefined;
   readonly generation: number;
@@ -2186,6 +2187,7 @@ function readProjectedDrafts(
           : { workspaceSeedPending: draft.workspaceSeedPending }),
         ...mirrorFieldsFromExisting(draft),
         localContentEditId: draft.localContentEditId,
+        keepSubmittedContent: draft.keepSubmittedContent,
         ...(draft.retainedEdit === true
           ? { retainedContentEditId: draft.localContentEditId ?? null }
           : {}),
@@ -4272,12 +4274,16 @@ function landingContentEdit(
   draft: LandingDraftTab,
 ): Pick<
   LandingDraftTab,
-  "generation" | "localContentGeneration" | "localContentEditId"
+  | "generation"
+  | "localContentGeneration"
+  | "localContentEditId"
+  | "keepSubmittedContent"
 > {
   const generation = draft.generation + 1;
   return {
     generation,
     localContentGeneration: generation,
+    keepSubmittedContent: undefined,
     localContentEditId:
       desktopProjectionBridge === null ? draft.localContentEditId : uuidv4(),
   };
@@ -4290,6 +4296,7 @@ function projectLandingMirrorState(
   | "mirrorHostId"
   | "mirrorBase"
   | "mirrorOutstanding"
+  | "keepSubmittedContent"
   | "localContentEdit"
   | "localContentEditId"
 > {
@@ -4305,6 +4312,7 @@ function projectLandingMirrorState(
       ? { mirrorOutstanding: draft.mirrorOutstanding }
       : {}),
     ...(draft.mirrorBase ? { mirrorBase: draft.mirrorBase } : {}),
+    ...(draft.keepSubmittedContent ? { keepSubmittedContent: true } : {}),
     ...((draft.localContentGeneration ?? 0) > draft.syncedGeneration
       ? { localContentEdit: true }
       : {}),
@@ -5058,6 +5066,7 @@ function parseLandingMirrorFields(
   | "hostRevision"
   | "mirrorBase"
   | "mirrorOutstanding"
+  | "keepSubmittedContent"
   | "numberedBy"
   | "generation"
   | "syncedGeneration"
@@ -5083,6 +5092,9 @@ function parseLandingMirrorFields(
     adoption: parseLandingAdoption(raw.adoption),
     hostRevision: nonNegativeNumber(raw.hostRevision),
     ...parseLandingMirrorSaves(raw),
+    ...(raw.keepSubmittedContent === true
+      ? { keepSubmittedContent: true }
+      : {}),
     ...parseDraftNumbering(raw.numberedBy),
     ...generations,
     ownerHostId: parseNullableId(raw.ownerHostId),
@@ -5854,6 +5866,9 @@ function landingRowFromHostDocument({
       ...folders,
       adoption: { state: "adopted", hostId: document.adoption.hostId },
       localContentEditId: sameBody ? existing?.localContentEditId : undefined,
+      keepSubmittedContent: sameBody
+        ? existing?.keepSubmittedContent
+        : undefined,
       retainedContentEditId: existing?.retainedContentEditId,
       ...landingHostRevision(document, existing),
       generation: existing?.generation ?? 0,
@@ -5968,31 +5983,35 @@ type LandingHostDocumentPlan =
       readonly takesHostSelection: boolean;
     };
 
-// A successful Send retires its editor. If the same editor is still here
-// after a refusal, keep its submitted text like an imported edit. A caret
-// move can replace the row object without changing the content revision.
-const interruptedLandingEdits = new WeakMap<DraftRuntime, number>();
-
-function submissionHoldsEditor(document: LandingHostDocument): boolean {
-  const id = document.draftId;
-  if (!draftRuntimeRegistry.isSubmitting(id)) return false;
-  const runtime = draftRuntimeRegistry.getOrHydrate(id);
-  if (runtime) {
-    const { content, contentRevision } = runtime.store.getState();
-    if (!sameDraftHostContent(content, document.portable.content))
-      interruptedLandingEdits.set(runtime, contentRevision);
+// The first differing listing can arrive after the refusal, even after a
+// restart. Keep the returned revision with its own row, without making an
+// ordinary refusal a new save. A real edit takes over through the dirty path.
+export function keepUnsentLandingContent(
+  attempt: DraftSubmissionAttempt,
+): void {
+  if (draftRuntimeRegistry.settlement(attempt).kind !== "current") return;
+  const row = useLandingDraftStore
+    .getState()
+    .drafts.find((draft) => draft.id === attempt.draftId);
+  if (
+    !row ||
+    row.keepSubmittedContent ||
+    !sameDraftHostContent(row.content, attempt.content)
+  )
+    return;
+  try {
+    useLandingDraftStore.setState((state) => ({
+      drafts: state.drafts.map((draft) =>
+        draft === row
+          ? { ...draft, keepSubmittedContent: true as const }
+          : draft,
+      ),
+    }));
+  } catch (error: unknown) {
+    // A full origin still has the returned text in the running app.
+    if (!(error instanceof DOMException && error.name === "QuotaExceededError"))
+      throw error;
   }
-  return true;
-}
-
-function interruptedEditRemains(id: string): boolean {
-  if (!draftRuntimeRegistry.hasRuntime(id)) return false;
-  const runtime = draftRuntimeRegistry.getOrHydrate(id);
-  return (
-    runtime !== null &&
-    interruptedLandingEdits.get(runtime) ===
-      runtime.store.getState().contentRevision
-  );
 }
 
 function planLandingHostDocument(
@@ -6006,7 +6025,7 @@ function planLandingHostDocument(
   const sameBody =
     existing !== undefined && sameDraftHostContent(existing.content, content);
   const importedEdit =
-    (!sameBody && interruptedEditRemains(document.draftId)) ||
+    (!sameBody && existing?.keepSubmittedContent === true) ||
     importedLandingEditWins(existing, document.lastTouchedAt, sameBody);
   if (existing !== undefined && importedEdit)
     return { kind: "merge", existing, importedEdit };
@@ -6031,7 +6050,7 @@ function landingHostDocumentIsStale(
   // A stream update or a queued listing must not replace the submitting
   // editor before its tab can become the task. After delivery a conflict
   // lists the other version as a separate, closed draft.
-  if (submissionHoldsEditor(document)) return true;
+  if (draftRuntimeRegistry.isSubmitting(document.draftId)) return true;
   // The host's copy of a draft whose row a Send took is that Send's message
   // until the Send ends: main retires the draft only once the task has it.
   if (existing === undefined && landingDraftHeldBySend(document.draftId))

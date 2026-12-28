@@ -1,63 +1,26 @@
 import { landingSiblingFingerprint } from "@traycer-clients/shared/landing-send-operations";
 import "../../../../__tests__/test-browser-apis";
 import {
-  defaultToolbar,
   editorHandleForPrompt,
-  hostRuntimeWrapper,
   imageStoreMocks,
   landingMocks,
   pollMocks,
-  queryClientWrapper,
-  setupLandingComposerActions,
 } from "./use-landing-composer-actions.fixture";
 import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import * as routing from "@traycer-clients/shared/host-client/host-rpc-routing";
 import * as hostRuntime from "@/lib/host/runtime";
-import { CLOUD_DRAFT_STORE_ID } from "@/lib/drafts/draft-place";
-import {
-  landingSaveFor,
-  rememberLandingSave,
-} from "@/lib/drafts/landing-save-evidence";
 import { FakeDraftCloud } from "@/lib/drafts/__tests__/fake-draft-cloud";
-
 import { untilAborted } from "@traycer-clients/shared/auth/request-abort";
-import {
-  act,
-  cleanup,
-  render,
-  renderHook,
-  waitFor,
-} from "@testing-library/react";
-import { createRef, type ReactNode } from "react";
+import { act, waitFor } from "@testing-library/react";
 import { toast } from "sonner";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import {
-  HostRpcError,
-  HostTransportFailureError,
-} from "@traycer-clients/shared/host-transport/host-messenger";
+import { HostTransportFailureError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { DraftDocument } from "@traycer/protocol/host";
 import type { GetTaskContextsResponse } from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
-
-import * as landingStore from "@/stores/home/landing-draft-store";
-import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
-import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
-import {
-  acquireDraftMirrorSession,
-  releaseDraftMirrorSession,
-} from "@/lib/drafts/draft-mirror-coordinator";
-import { drivenDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
-import { tabItemId } from "@/stores/tabs/layout";
-import { selectHostFocusedRef } from "@/stores/tabs/selectors";
-import { useTabsStore } from "@/stores/tabs/store";
-import {
-  ComposerPromptEditor,
-  type ComposerPromptEditorHandle,
-} from "@/components/chat/composer/composer-prompt-editor";
-import { useLandingComposerActions } from "@/components/home/hooks/use-landing-composer-actions";
-import type { LandingPlacementTarget } from "@/lib/composer/landing-placement";
+import { type ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
 import { scopedPersistKey, STORE_KEYS } from "@/lib/persist";
 import * as landingSendsPort from "@/lib/persist/landing-sends-port";
 import { DesktopStateTestAuthSession } from "@/lib/persist/__tests__/desktop-state-test-bridge";
@@ -65,25 +28,11 @@ import {
   applyDesktopClear,
   requestDesktopClear,
 } from "@/lib/persist/preference-storage";
-import { EpicSessionLifecycleBridge } from "@/providers/auth-lifecycle-bridge";
+import { createAccountHost } from "@/lib/host/__tests__/account-host-fixtures";
+import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import {
-  createAccountHost,
-  type AccountHost,
-} from "@/lib/host/__tests__/account-host-fixtures";
-import {
-  finishLandingFixture,
-  openBoundLandingWindow,
-  type BoundLandingWindow,
-} from "./bound-landing-window.fixture";
-import {
-  draftRuntimeRegistry,
-  type DraftSubmissionAttempt,
-} from "@/stores/home/draft-runtime-registry";
-import {
-  landingDraftRememberSynced,
   applyLandingHostDocument,
   flushLandingDraftProjection,
-  resetLandingDraftsForTests,
   setLandingDraftDesktopProjectionBridge,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
@@ -91,23 +40,26 @@ import {
   selectInitialChatHandoff,
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
-import {
-  createRealSignInBinding,
-  type RealSignInBinding,
-} from "@/hooks/environment/__tests__/real-sign-in-binding";
 import { startHeldLandingSends } from "@/lib/epics/held-landing-sends";
 import { setLandingPlacementHostReader } from "@/lib/drafts/draft-local-edits";
+import { registerPersonalDraftComputers } from "@/lib/drafts/__tests__/draft-computers";
 import {
-  forgetDraftComputers,
-  registerPersonalDraftComputers,
-} from "@/lib/drafts/__tests__/draft-computers";
+  setupLandingAccountWindow,
+  testSignal,
+  PROMPT,
+  signIn,
+  boundWindow,
+  mountLanding,
+  mountLandingWithLifecycleBridge,
+  sendBoundDraft,
+  editBoundDraftBeforeSubmit,
+  installAccountLandingSendsMain,
+  landingHostDocument,
+  installSavedVersion,
+} from "./landing-account-window.fixture";
 
 const IMAGE_BYTES = new Uint8Array([104, 101, 108, 108, 111]);
 const IMAGE_HASH = "d".repeat(64);
-const PROMPT = "send this across the switch";
-let signIn: RealSignInBinding | null = null;
-let boundWindow: BoundLandingWindow | null = null;
-
 function imageEditor(byHashEligible: boolean): ComposerPromptEditorHandle {
   const content: JsonContent = {
     type: "doc",
@@ -156,60 +108,6 @@ function holdImageRead(
   return { started: started.promise, release: () => release.resolve() };
 }
 
-/** The home composer over a real host client. */
-function mountLanding(host: AccountHost) {
-  return mountLandingInContext(host, false);
-}
-
-function mountLandingWithLifecycleBridge(host: AccountHost) {
-  return mountLandingInContext(host, true);
-}
-
-function mountLandingInContext(
-  host: AccountHost,
-  withLifecycleBridge: boolean,
-) {
-  recordNegotiatedHostManifest(host.hostId, {
-    "epic.create": { major: 1, minor: 2 },
-  });
-  const target: LandingPlacementTarget = {
-    resolvedHostId: host.hostId,
-    client: host.client,
-    hostLabel: "Local",
-    isPinned: false,
-    namedHostDead: false,
-  };
-  const HostWrapper = hostRuntimeWrapper(signIn?.binding ?? null);
-  const QueryWrapper = queryClientWrapper(host.queryClient);
-  const view = renderHook(() => useLandingComposerActions(target), {
-    wrapper: ({ children }: { readonly children: ReactNode }) => (
-      <HostWrapper>
-        {withLifecycleBridge ? (
-          <EpicSessionLifecycleBridge>
-            <QueryWrapper>{children}</QueryWrapper>
-          </EpicSessionLifecycleBridge>
-        ) : (
-          <QueryWrapper>{children}</QueryWrapper>
-        )}
-      </HostWrapper>
-    ),
-  });
-  const settled = vi.fn<(dispatched: boolean) => void>();
-  const send = (editor: ComposerPromptEditorHandle): void => {
-    act(() => {
-      view.result.current.submit({
-        draftId: useLandingDraftStore.getState().drafts.at(0)?.id ?? null,
-        editor,
-        slashCatalog: null,
-        owner: null,
-        settled,
-        toolbar: defaultToolbar(),
-      });
-    });
-  };
-  return { view, send, settled };
-}
-
 function observeSubmissionCompletion(): Promise<void> {
   const completed = Promise.withResolvers<void>();
   const finish = draftRuntimeRegistry.complete.bind(draftRuntimeRegistry);
@@ -217,47 +115,6 @@ function observeSubmissionCompletion(): Promise<void> {
     finish(attempt);
     completed.resolve();
   });
-  return completed.promise;
-}
-
-/** Track only the attempt actually started by this synchronous submit. */
-function sendBoundDraft(
-  bound: BoundLandingWindow,
-  draftId: string,
-  submit: () => void,
-): Promise<void> {
-  const runtime = draftRuntimeRegistry.getOrHydrate(draftId);
-  if (runtime === null) throw new Error("missing submitted runtime");
-  const completed = Promise.withResolvers<void>();
-  const start = runtime.startSubmission.bind(runtime);
-  const finish = draftRuntimeRegistry.complete.bind(draftRuntimeRegistry);
-  const tracked: { attempt: DraftSubmissionAttempt | null } = { attempt: null };
-  const startSpy = vi
-    .spyOn(runtime, "startSubmission")
-    .mockImplementation((placement, settled) => {
-      const attempt = start(placement, settled);
-      if (attempt !== null) {
-        tracked.attempt = attempt;
-        bound.track(completed.promise);
-      }
-      return attempt;
-    });
-  vi.spyOn(draftRuntimeRegistry, "complete").mockImplementation((attempt) => {
-    try {
-      finish(attempt);
-      if (attempt === tracked.attempt) completed.resolve();
-    } catch (error) {
-      if (attempt === tracked.attempt) completed.reject(error);
-      throw error;
-    }
-  });
-  try {
-    submit();
-  } finally {
-    startSpy.mockRestore();
-  }
-  if (tracked.attempt === null)
-    throw new Error("Send refused before starting a draft submission");
   return completed.promise;
 }
 
@@ -300,127 +157,8 @@ function draftsHoldingPrompt(): number {
     .length;
 }
 
-async function editBoundDraftBeforeSubmit(
-  draftId: string,
-  content: JsonContent,
-): Promise<{
-  readonly contentRevision: number;
-  readonly draftGeneration: number;
-}> {
-  const owner = boundWindow;
-  if (owner === null) throw new Error("expected bound window");
-  const runtime = draftRuntimeRegistry.attach(draftId);
-  if (runtime === null) throw new Error("draft runtime was not bound");
-  owner.beforeClose(() => draftRuntimeRegistry.detachRuntime(runtime));
-  runtime.setSnapshot(content, null);
-  runtime.flush();
-  await flushLandingDraftProjection();
-
-  const runtimeState = runtime.store.getState();
-  expect(runtimeState.content).toEqual(content);
-  const localDraft = useLandingDraftStore
-    .getState()
-    .drafts.find(({ id }) => id === draftId);
-  expect(localDraft?.content).toEqual(content);
-  const mainSnapshot =
-    boundWindow?.desktop.windows.landingProjection("account-switch");
-  const mainDraft = mainSnapshot?.landingDrafts.find(
-    ({ id }) => id === draftId,
-  );
-  expect(mainDraft?.content).toEqual(content);
-  if (localDraft === undefined || mainDraft === undefined)
-    throw new Error("edited draft was not projected to desktop main");
-  return {
-    contentRevision: runtimeState.contentRevision,
-    draftGeneration: localDraft.generation,
-  };
-}
-
 describe("home Send across an account change", () => {
-  setupLandingComposerActions();
-
-  let testSignal: AbortSignal;
-  beforeEach(async ({ signal }) => {
-    testSignal = signal;
-    signIn = await createRealSignInBinding();
-    landingMocks.writePressBinding = signIn.binding;
-  });
-
-  afterEach(async () => {
-    const window = boundWindow;
-    const binding = signIn;
-    boundWindow = null;
-    signIn = null;
-    landingMocks.writePressBinding = null;
-    await finishLandingFixture(
-      () => {
-        vi.useRealTimers();
-      },
-      () => window?.close(false),
-      () => cleanup(),
-      () => setLandingDraftDesktopProjectionBridge(null),
-      () => {
-        // Each directory begins at Clear revision zero.
-        if (window !== null) resetLandingDraftsForTests();
-      },
-      () => setLandingPlacementHostReader(null),
-      () => forgetDraftComputers(),
-      () => {
-        vi.restoreAllMocks();
-      },
-      () => binding?.dispose(),
-    );
-  });
-
-  async function installAccountLandingSendsMain(
-    bindSends: boolean,
-  ): Promise<BoundLandingWindow> {
-    landingMocks.imagePartition = "account-switch";
-    const bound = await openBoundLandingWindow(testSignal, {
-      accountId: "user-a",
-      windowId: "account-switch",
-      directory: null,
-      bindSends,
-    });
-    boundWindow = bound;
-    return bound;
-  }
-
-  function landingHostDocument(input: {
-    readonly draftId: string;
-    readonly ownerHostId: string;
-    readonly origin: "own" | "replica";
-    readonly revision: number;
-    readonly content: JsonContent;
-  }): Extract<DraftDocument, { readonly kind: "landing" }> {
-    return {
-      draftId: input.draftId,
-      kind: "landing",
-      target: { epicId: null, chatId: null, blockId: null },
-      revision: input.revision,
-      lastTouchedAt: 1,
-      workspace: null,
-      supersedes: null,
-      ownerHostId: input.ownerHostId,
-      origin: input.origin,
-      adoption: { state: "adopted", hostId: input.ownerHostId },
-      publication: {
-        status: "unpublished",
-        lastPublishedAt: null,
-        publishedRevision: null,
-        halted: null,
-      },
-      portable: {
-        content: input.content,
-        selection: null,
-        runSettings: null,
-        composerMode: "chat",
-        blobHashes: [],
-        closed: false,
-      },
-    };
-  }
-
+  setupLandingAccountWindow();
   function holdOwnerRead(hostId: string): {
     readonly started: Promise<void>;
     readonly resolve: () => void;
@@ -1451,81 +1189,6 @@ describe("home Send across an account change", () => {
     });
     return cloud;
   }
-  async function installSavedVersion({
-    draftId,
-    hostId,
-    storeId,
-    content,
-    state,
-    pending,
-    cloudRoute,
-  }: {
-    draftId: string;
-    hostId: string;
-    storeId: string;
-    content: JsonContent;
-    state: string;
-    pending: boolean;
-    cloudRoute: boolean;
-  }) {
-    const listed = landingHostDocument({
-      draftId,
-      ownerHostId: hostId,
-      origin: "own",
-      revision: 4,
-      content:
-        state === "clean"
-          ? content
-          : editorHandleForPrompt("old draft").getJSON(),
-    });
-    expect(applyLandingHostDocument(listed, listed.portable.content)).toBe(
-      true,
-    );
-    const { draftGeneration } = await editBoundDraftBeforeSubmit(
-      draftId,
-      content,
-    );
-
-    landingDraftRememberSynced(
-      draftId,
-      4,
-      state === "clean" ? draftGeneration : 0,
-      {
-        ownerHostId: hostId,
-        numberedBy: cloudRoute ? "cloud" : undefined,
-      },
-    );
-    rememberLandingSave(listed, {
-      hostId,
-      owner: "user-a",
-      storeId: cloudRoute ? CLOUD_DRAFT_STORE_ID : storeId,
-      generation: null,
-    });
-    if (pending) {
-      const base = landingSaveFor(draftId, hostId)?.proof;
-      if (!base) throw new Error("missing acknowledged base");
-      landingDraftRememberSynced(draftId, 4, 0, {
-        ownerHostId: hostId,
-        numberedBy: cloudRoute ? "cloud" : undefined,
-        mirrorBase: base,
-      });
-    }
-    const saving = {
-      ...listed,
-      lastTouchedAt: 2,
-      portable: { ...listed.portable, content: content },
-    };
-    if (pending)
-      rememberLandingSave(saving, {
-        hostId,
-        owner: "user-a",
-        storeId: cloudRoute ? CLOUD_DRAFT_STORE_ID : storeId,
-        generation: draftGeneration,
-      });
-    const stored =
-      state === "outstanding" ? { ...saving, revision: 5 } : listed;
-    return stored;
-  }
   it.each(
     ["checked", "rc1", "cloud"].flatMap((route) =>
       ["clean", "dirty", "outstanding", "uncommitted"].map((state) => ({
@@ -1770,257 +1433,4 @@ describe("home Send across an account change", () => {
       retry();
     }
   });
-
-  async function openOtherDevice(
-    document: Extract<DraftDocument, { kind: "landing" }>,
-  ) {
-    vi.resetModules();
-    const other = await import("@/stores/home/landing-draft-store");
-    const { useTabsStore: tabs } = await import("@/stores/tabs/store");
-    const commands = await import("@/stores/tabs/tab-command-coordinator");
-    commands.tabCommandCoordinator.installSourceReconciliation();
-    const id = document.draftId;
-    expect(
-      other.applyLandingHostDocument(document, document.portable.content),
-    ).toBe(true);
-    other.useLandingDraftStore.getState().openDraft(id);
-    const ref = { kind: "draft" as const, id };
-    tabs.setState({
-      items: [{ kind: "tab", id: tabItemId(ref), ref }],
-      activeItemId: tabItemId(ref),
-      stripOrder: [ref],
-    });
-    const check = () => {
-      expect(selectHostFocusedRef(tabs.getState())).toEqual(ref);
-      expect(
-        other.useLandingDraftStore.getState().drafts.find((d) => d.id === id)
-          ?.content,
-      ).toEqual(document.portable.content);
-    };
-    check();
-    return check;
-  }
-  async function mountSendingEditor(
-    host: AccountHost,
-    draftId: string,
-    initial: JsonContent,
-  ) {
-    const runtime = draftRuntimeRegistry.getOrHydrate(draftId);
-    if (!runtime) throw new Error("missing draft runtime");
-    tabCommandCoordinator.installSourceReconciliation();
-    useLandingDraftStore.getState().openDraft(draftId);
-    const ref = { kind: "draft" as const, id: draftId };
-    useTabsStore.setState({
-      items: [{ kind: "tab", id: tabItemId(ref), ref }],
-      activeItemId: tabItemId(ref),
-      stripOrder: [ref],
-    });
-    const ready = Promise.withResolvers<void>();
-    const editor = createRef<ComposerPromptEditorHandle>();
-    render(
-      <ComposerPromptEditor
-        ref={editor}
-        initialContent={initial}
-        initialSelection={null}
-        pickerStore={createComposerPickerStore()}
-        placeholder="test"
-        editorClassName={undefined}
-        stabilizeImageAttachmentCaret={false}
-        isActive
-        disabled={false}
-        slashProviderId={null}
-        hasPastedImageBytes={null}
-        ingestPastedComposerImages={null}
-        onDocumentChange={(content, selection) =>
-          runtime.setSnapshot(content, selection)
-        }
-        onSelectionChange={(selection, changed) => {
-          if (!changed) runtime.setSelection(selection);
-        }}
-        onSubmit={() => undefined}
-        onPaste={() => undefined}
-        onDragOver={() => undefined}
-        onDrop={() => undefined}
-        onKeyDown={undefined}
-        onFocus={() => undefined}
-        onBlur={() => undefined}
-        onEditorReady={() => ready.resolve()}
-      />,
-      { wrapper: queryClientWrapper(host.queryClient) },
-    );
-    await untilAborted(ready.promise, testSignal);
-    const handle = editor.current;
-    if (!handle) throw new Error("missing mounted editor");
-    return handle;
-  }
-
-  it.each([
-    { minor: 1, success: true },
-    { minor: 0, success: true },
-    { minor: 1, success: false },
-    { minor: 0, success: false },
-  ])(
-    "keeps the submitting tab through a competing draft with delete 1.$minor (created=$success)",
-    async ({ minor, success }) => {
-      const draftId = "held-during-create";
-      const storeId = "7b1e74b5-7538-4ad8-b3af-c8905608523c";
-      const started = Promise.withResolvers<void>();
-      const answer = Promise.withResolvers<void>();
-      const initial = editorHandleForPrompt(PROMPT).getJSON();
-      const phone = editorHandleForPrompt("newer on phone").getJSON();
-      let rows: DraftDocument[] = [];
-      const host = createAccountHost({
-        "epic.create": async () => {
-          started.resolve();
-          await answer.promise;
-          if (!success)
-            throw new HostRpcError({
-              code: "FORBIDDEN",
-              message: "create refused",
-              method: "epic.create",
-              requestId: "refused",
-              fatalDetails: null,
-            });
-          return { roomInfo: null, task: null };
-        },
-        "drafts.list": () => ({
-          scopeId: null,
-          storeId,
-          drafts: rows,
-          tombstones: [],
-          snapshotSeq: 0,
-        }),
-        "drafts.deleteChecked": ({ operationId }) => ({
-          operationId,
-          status: "conflict",
-        }),
-      });
-      host.signIn("user-a");
-      registerPersonalDraftComputers("user-a", [host.hostId]);
-      const bound = await installAccountLandingSendsMain(true);
-      setLandingPlacementHostReader(() => host.hostId);
-      const original = await installSavedVersion({
-        draftId,
-        hostId: host.hostId,
-        storeId,
-        content: initial,
-        state: "clean",
-        pending: false,
-        cloudRoute: false,
-      });
-      rows = [original];
-      const { send } = mountLanding(host);
-      recordNegotiatedHostManifest(host.hostId, {
-        "epic.create": { major: 1, minor: 2 },
-        "drafts.list": { major: 2, minor: 2 },
-        "drafts.upsert": { major: 2, minor: 1 },
-        "drafts.deleteChecked": { major: 1, minor },
-        "drafts.delete": { major: 1, minor: 0 },
-      });
-      const ready = Promise.withResolvers<void>();
-      const stream = drivenDraftStreamClient(() => ready.resolve());
-      const session = acquireDraftMirrorSession({
-        hostId: host.hostId,
-        client: host.client,
-        streamClient: stream.client,
-        timing: undefined,
-      });
-      bound.beforeClose(() => releaseDraftMirrorSession(host.hostId));
-      await untilAborted(ready.promise, testSignal);
-      const editor = await mountSendingEditor(host, draftId, initial);
-      const active = () => selectHostFocusedRef(useTabsStore.getState());
-      expect(active()).toEqual({ kind: "draft", id: draftId });
-      const newer = landingHostDocument({
-        draftId,
-        ownerHostId: host.hostId,
-        origin: "own",
-        revision: 5,
-        content: phone,
-      });
-      rows = [newer];
-      host.messenger.setHandlerAtVersion(
-        "drafts.upsert",
-        { major: 2, minor: 1 },
-        ({ draft }) => {
-          if (draft.draftId === draftId)
-            return { outcome: "conflict" as const, draft: newer };
-          if (draft.kind !== "landing")
-            throw new Error("expected a landing draft");
-          const saved = { ...original, ...draft, revision: 1 };
-          rows.push(saved);
-          return { draft: saved };
-        },
-      );
-      const checkOther =
-        success && minor === 1 ? await openOtherDevice(newer) : null;
-      const complete = sendBoundDraft(bound, draftId, () => send(editor));
-      const content = () =>
-        useLandingDraftStore.getState().drafts.find((d) => d.id === draftId)
-          ?.content;
-      try {
-        await untilAborted(started.promise, testSignal);
-        const applied = vi.spyOn(landingStore, "applyLandingHostDocuments");
-        stream.emitFrame({
-          kind: "upsert",
-          draftId,
-          revision: 5,
-          storeSeq: 1,
-          draft: newer,
-          hasBinaryPayload: false,
-        });
-        await waitFor(() => expect(applied).toHaveBeenCalledWith([newer]));
-        expect.soft(content()).toEqual(initial);
-        await session.refresh();
-        expect.soft(content()).toEqual(initial);
-      } finally {
-        answer.resolve();
-        await untilAborted(complete, testSignal);
-      }
-      expect(
-        host.sent().filter((call) => call.method === "epic.create"),
-      ).toHaveLength(1);
-      if (!success) {
-        expect(active()).toEqual({ kind: "draft", id: draftId });
-        expect(content()).toEqual(initial);
-        useLandingDraftStore
-          .getState()
-          .setDraftSelection(draftId, { from: 2, to: 2 });
-        await session.refresh();
-        // The conflict may have moved this tab onto an independent draft.
-        // The active editor must keep the text whose create was refused.
-        const focused = active();
-        if (focused?.kind !== "draft")
-          throw new Error("lost the failed Send tab");
-        expect(
-          useLandingDraftStore
-            .getState()
-            .drafts.find((d) => d.id === focused.id)?.content,
-        ).toEqual(initial);
-        return;
-      }
-      expect(active()?.kind).toBe("epic");
-      expect(useTabsStore.getState().stripOrder).toEqual([active()]);
-      expect(landingMocks.navigate).toHaveBeenCalledTimes(1);
-      const stop = startHeldLandingSends({
-        clientFor: () => host.client,
-        deleteClientFor: () => host.client,
-      });
-      try {
-        await waitFor(() =>
-          expect(useLandingDraftStore.getState().drafts).toMatchObject([
-            { content: phone, closedOnThisDevice: true },
-          ]),
-        );
-        checkOther?.();
-        expect(content()).toBeUndefined();
-        expect(active()?.kind).toBe("epic");
-        expect(useTabsStore.getState().stripOrder).toEqual([active()]);
-        expect(
-          host.sent().some((call) => call.method === "drafts.delete"),
-        ).toBe(false);
-      } finally {
-        stop();
-      }
-    },
-  );
 });

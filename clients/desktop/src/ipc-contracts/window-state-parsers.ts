@@ -185,6 +185,9 @@ export function parseLandingDraft(
       ? { mirrorHostId: obj.mirrorHostId }
       : {}),
     ...parseLandingMirrorSaves(obj),
+    ...(obj.keepSubmittedContent === true
+      ? { keepSubmittedContent: true }
+      : {}),
     ...(obj.closedOnThisDevice === true ? { closedOnThisDevice: true } : {}),
     ...(obj.localContentEdit === true ? { localContentEdit: true } : {}),
     ...(typeof obj.localContentEditId === "string" &&

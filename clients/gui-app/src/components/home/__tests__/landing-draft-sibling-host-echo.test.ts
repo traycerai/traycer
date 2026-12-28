@@ -11,11 +11,12 @@ import {
   mountMarkedEditor,
 } from "./marked-draft-move-desktop.fixture";
 import { openBoundLandingWindow } from "./bound-landing-window.fixture";
-import { act, waitFor } from "@testing-library/react";
+import { act } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { landingDocument } from "@/lib/drafts/__tests__/draft-listing-test-support";
 import {
   applyLandingHostDocument,
+  drainLandingSiblingSaves,
   flushLandingDraftProjection,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
@@ -137,11 +138,10 @@ describe("delivery to a second open window", () => {
       ).toBe("draft-retired");
       act(() => desktop.deliver(DESTINATION));
       if (lane === "after notice") expect(echo()).toBe(false);
-      await waitFor(() =>
-        expect(
-          useLandingDraftStore.getState().drafts.some((row) => row.id === id),
-        ).toBe(false),
-      );
+      await drainLandingSiblingSaves();
+      expect(
+        useLandingDraftStore.getState().drafts.some((row) => row.id === id),
+      ).toBe(false);
       await flushLandingDraftProjection();
       await desktop.disk.flush();
       const rows = useLandingDraftStore.getState().drafts;
