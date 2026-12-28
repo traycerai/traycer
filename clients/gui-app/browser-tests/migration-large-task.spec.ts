@@ -46,6 +46,32 @@ async function scrollTo(dialog: Locator, fraction: number): Promise<void> {
   await nextFrames(dialog.page(), 2);
 }
 
+async function scrollUntilRowsAreVisible(
+  dialog: Locator,
+  name: string,
+  count: number,
+): Promise<Locator> {
+  const rows = chatButton(dialog, name);
+  for (let step = 0; step <= 40; step += 1) {
+    await scrollTo(dialog, step / 40);
+    if ((await rows.count()) !== count) continue;
+    const listBounds = await boxOf(await listOf(dialog));
+    const rowBounds = await Promise.all(
+      Array.from({ length: count }, (_, at) => boxOf(rows.nth(at))),
+    );
+    if (
+      rowBounds.every(
+        (bounds) =>
+          bounds.y >= listBounds.y &&
+          bounds.y + bounds.height <= listBounds.y + listBounds.height,
+      )
+    ) {
+      return rows;
+    }
+  }
+  throw new Error(`${name} did not scroll into view on both list sides`);
+}
+
 async function assertRowsAtThreePoints(dialog: Locator): Promise<void> {
   const list = await listOf(dialog);
   const hits = await list.evaluate((element) => {
@@ -347,8 +373,8 @@ test("a scrolled-into-view row can be pulled to make it a bot", async ({
   const dialog = await openLesson(page, undefined);
   await openAllLargeWorkers(dialog);
   await expect(workerRow(dialog, "Worker 200")).toHaveCount(0);
-  await scrollTo(dialog, 0.45);
-  const row = workerRow(dialog, "Worker 200").nth(1);
+  const rows = await scrollUntilRowsAreVisible(dialog, "Worker 200", 2);
+  const row = rows.nth(1);
   await expect(row).toBeVisible();
   await dragRowToMakeBot(page, row);
   const question = makeBotQuestion(page);
@@ -758,8 +784,9 @@ test.describe("phone tabs", () => {
     await openAllLargeWorkers(dialog);
     await dialog.getByRole("tab", { name: /^Now/ }).click();
     await expect(workerRow(dialog, "Worker 200")).toHaveCount(0);
-    await scrollTo(dialog, 0.45);
-    const row = workerRow(dialog, "Worker 200").first();
+    const row = (
+      await scrollUntilRowsAreVisible(dialog, "Worker 200", 1)
+    ).first();
     await expect(row).toBeVisible();
     const point = await boxOf(row);
     await page.touchscreen.tap(
