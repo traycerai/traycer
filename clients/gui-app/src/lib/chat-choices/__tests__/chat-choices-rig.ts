@@ -140,6 +140,7 @@ export function makeRig(epicId: string): ChatChoicesRig {
   };
   const binding = {
     client: streamClient,
+    transportKey: HOST_ID,
     pin: () => undefined,
     unpin: () => undefined,
   };

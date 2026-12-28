@@ -181,7 +181,7 @@ describe("where chats will be during migration", () => {
     expect(
       chatsToChoose(chats, open, "editor").map(({ chatId }) => chatId),
     ).toEqual(["available"]);
-    expect(chatsToChoose(chats, open, "viewer")).toEqual([]);
+    expect(chatsToChoose(chats, open, null)).toEqual([]);
     expect(chatsToChoose(chats, closed, "owner")).toEqual([]);
     expect(chatsToChoose(chats, null, "owner")).toEqual([]);
     expect(
