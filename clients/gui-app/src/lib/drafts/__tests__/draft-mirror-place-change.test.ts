@@ -5,6 +5,7 @@
  * Real: the coordinator, the sessions and the draft stores. Faked: the pool's
  * three draft methods and the computer's.
  */
+import { parseLandingDraft } from "../../../../../desktop/src/ipc-contracts/window-state-parsers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { createElement } from "react";
@@ -22,6 +23,7 @@ import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storage-lock";
 import {
   acquireDraftMirrorSession,
+  bindLandingAdoptionHost,
   deleteDeliveredLandingDraft,
   subscribeDraftMirrorSessions,
   bindComposerDraftHost,
@@ -31,6 +33,11 @@ import {
   unbindComposerDraftHost,
   unbindNewChatDraftHost,
 } from "@/lib/drafts/draft-mirror-coordinator";
+import {
+  captureLandingSave,
+  forgetLandingSave,
+  landingSaveDigest,
+} from "@/lib/drafts/landing-save-evidence";
 import type { CheckedDraftCommand } from "@/lib/drafts/checked-draft-delete";
 import {
   recordNegotiatedHostManifest,
@@ -75,6 +82,9 @@ import {
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import {
   applyLandingHostDocument,
+  applyLandingDraftDesktopProjection,
+  projectLandingDraftForDesktop,
+  setLandingDraftDesktopProjectionBridge,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
 import { ComposerDraftEditorHarness } from "@/components/chat/composer/__tests__/composer-draft-test-support";
@@ -367,6 +377,14 @@ async function mountComposer(): Promise<Editor> {
   return editorOf(screen.getByRole("textbox", { name: "test" }));
 }
 
+function negotiateComputerDraftMethods(upsertMinor: number): void {
+  recordNegotiatedHostManifest(COMPUTER, {
+    "drafts.list": { major: 2, minor: 2 },
+    "drafts.upsert": { major: 2, minor: upsertMinor },
+    "drafts.deleteChecked": { major: 1, minor: 0 },
+  });
+}
+
 describe("two devices editing one Start draft", () => {
   const id = "shared-start";
   function negotiate(minor: number) {
@@ -477,6 +495,7 @@ describe("a change of the place a computer's drafts are kept", () => {
   );
 
   it("keeps the later edit, saves what the new place lacks and drops what it calls deleted", async () => {
+    negotiateComputerDraftMethods(1);
     const ids = ["later-here", "tied", "unsaved", "absent", "deleted"];
     computer.rows = ids.map((id) => startDraft(id, 40, `${id} computer`, 5));
     computer.refusesUpserts = true;
@@ -526,6 +545,7 @@ describe("a change of the place a computer's drafts are kept", () => {
   });
 
   it("asks the cloud about a draft the computer lacks and removes only a deleted one", async () => {
+    negotiateComputerDraftMethods(1);
     cloud.put(startDraft("deleted", 1, "deleted", 5));
     cloud.put(startDraft("still-live", 1, "still live", 5));
     await openInCloud();
@@ -627,14 +647,6 @@ describe("a change of the place a computer's drafts are kept", () => {
 });
 
 describe("an open composer while its draft is being listed", () => {
-  function negotiateComputerDraftMethods(upsertMinor: number): void {
-    recordNegotiatedHostManifest(COMPUTER, {
-      "drafts.list": { major: 2, minor: 2 },
-      "drafts.upsert": { major: 2, minor: upsertMinor },
-      "drafts.deleteChecked": { major: 1, minor: 0 },
-    });
-  }
-
   it.each(["legacy", "checked", "cloud"])(
     "reads the matching row again after refusing a different chat in a %s save",
     async (place) => {
@@ -745,6 +757,226 @@ describe("an open composer while its draft is being listed", () => {
       },
     });
     expect(computer.rows.map(COMPOSER.textOf)).toEqual(["one new two three!"]);
+  });
+
+  function currentRow(id: string) {
+    const draft = row(id);
+    if (!draft) throw new Error("missing landing draft");
+    return draft;
+  }
+
+  it.each(["offline", "upgrade", "competing", "unproven", "equal"])(
+    "restores a landing draft on restart (%s)",
+    async (scenario) => {
+      negotiateComputerDraftMethods(1);
+      const id = "restart";
+      computer.rows = [startDraft(id, 1, "initial", 1)];
+      const session = await openOnComputer();
+      const edit = (text: string) =>
+        useLandingDraftStore.getState().setDraftContent(id, typed(text), null);
+      edit("saved");
+      await session.flush([id]);
+      releaseDraftMirrorSession(COMPUTER);
+      if (scenario !== "upgrade" && scenario !== "equal") edit("typed offline");
+      const projected = projectLandingDraftForDesktop(currentRow(id));
+      const { mirrorBase: _base, ...legacy } = projected;
+      const snapshot =
+        scenario === "upgrade" || scenario === "unproven" ? legacy : projected;
+      const saved = parseLandingDraft(
+        scenario === "equal" ? { ...legacy, localContentEdit: true } : snapshot,
+      );
+      if (!saved) throw new Error("desktop dropped a saved draft");
+      forgetLandingSave(id, COMPUTER);
+      useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+      if (scenario === "competing")
+        computer.rows = [startDraft(id, 3, "theirs", 3)];
+      setLandingDraftDesktopProjectionBridge({
+        update: () => Promise.resolve(),
+        flush: () => Promise.resolve(),
+        dispose: () => undefined,
+      });
+      try {
+        applyLandingDraftDesktopProjection({
+          epicTabs: [],
+          activeTabId: null,
+          canvasByTabId: {},
+          landingDrafts: [saved],
+          activeLandingDraftId: id,
+        });
+        bindLandingAdoptionHost(COMPUTER);
+        const reopened = await openOnComputer();
+        await reopened.flush([id]);
+        await vi.advanceTimersByTimeAsync(1000);
+        if (
+          scenario === "offline" ||
+          scenario === "upgrade" ||
+          scenario === "equal"
+        ) {
+          expect(computer.rows).toMatchObject([
+            {
+              draftId: id,
+              revision: scenario === "offline" ? 3 : 2,
+              portable: {
+                content: typed(
+                  scenario === "offline" ? "typed offline" : "saved",
+                ),
+              },
+            },
+          ]);
+          expect(
+            useLandingDraftStore.getState().drafts.map((draft) => draft.id),
+          ).toEqual([id]);
+          if (scenario === "offline")
+            expect(computer.upsertRequests.at(-1)).toMatchObject({
+              expectedRevision: 2,
+              storeId: computer.storeId,
+            });
+        } else {
+          expect(computer.rows).toMatchObject([
+            {
+              draftId: id,
+              portable: {
+                content: typed(scenario === "competing" ? "theirs" : "saved"),
+              },
+            },
+            { supersedes: null, portable: { content: typed("typed offline") } },
+          ]);
+        }
+      } finally {
+        setLandingDraftDesktopProjectionBridge(null);
+      }
+    },
+  );
+
+  it("captures exactly the submitted landing save, before and after its acknowledgement", async () => {
+    negotiateComputerDraftMethods(1);
+    const id = "capture";
+    computer.rows = [startDraft(id, 1, "installed", 1)];
+    const session = await openOnComputer();
+    const installed = currentRow(id);
+    const storeId = computer.storeId;
+    expect(captureLandingSave(installed)).toEqual({
+      storeId,
+      expectedRevision: 1,
+    });
+    const reply = Promise.withResolvers<void>();
+    computer.answersAfter = reply.promise;
+    useLandingDraftStore.getState().setDraftContent(id, typed("next"), null);
+    expect(captureLandingSave(currentRow(id))).toBeNull();
+    const flush = session.flush([id]);
+    await vi.waitFor(() => expect(computer.upserts).toHaveLength(1));
+    const saved = computer.rows[0];
+    if (saved.kind !== "landing") throw new Error("expected landing row");
+    const outstanding = captureLandingSave(currentRow(id));
+    expect(outstanding).toEqual({
+      storeId,
+      expectedRevision: 2,
+      outstandingDigest: landingSaveDigest(saved),
+    });
+    expect(captureLandingSave(installed)).toBeNull();
+    reply.resolve();
+    await flush;
+    const latest = currentRow(id);
+    expect(captureLandingSave(latest)).toEqual({
+      storeId,
+      expectedRevision: 2,
+    });
+    expect(
+      captureLandingSave({ ...latest, content: installed.content }),
+    ).toBeNull();
+    useAuthStore.getState().setSignedOut();
+    expect(captureLandingSave(latest)).toBeNull();
+  });
+
+  it.each(["legacy", "newer", "lost", "replaced"])(
+    "preserves both landing edits independently on a %s computer",
+    async (scenario) => {
+      negotiateComputerDraftMethods(scenario === "legacy" ? 0 : 1);
+      const id = "contested";
+      computer.rows = [startDraft(id, 1, "start", 1)];
+      bindLandingAdoptionHost(COMPUTER);
+      const session = await openOnComputer();
+      const edit = (text: string) => {
+        useLandingDraftStore.getState().setDraftContent(id, typed(text), null);
+        return session.flush([id]);
+      };
+      if (scenario === "lost") {
+        computer.loseNextUpsertReply = true;
+        await edit("prior");
+      }
+      const remote = startDraft(
+        id,
+        scenario === "replaced" ? 1 : 2,
+        "remote",
+        2,
+      );
+      computer.rows = [remote];
+      if (scenario === "replaced") computer.storeId = crypto.randomUUID();
+      await edit("local");
+      await vi.advanceTimersByTimeAsync(2000);
+      const local = useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id !== id);
+      if (!local) throw new Error("missing local copy");
+      expect(local).toMatchObject({
+        content: typed("local"),
+        supersedes: null,
+      });
+      useLandingDraftStore
+        .getState()
+        .setDraftContent(local.id, typed("local again"), null);
+      await session.flush([local.id]);
+      const listed = session.refresh();
+      await vi.advanceTimersByTimeAsync(2000);
+      await listed;
+      expect(textOf(local.id)).toContain("local again");
+      expect(textOf(id)).toContain("remote");
+      expect(computer.rows.find((draft) => draft.draftId === id)).toEqual(
+        remote,
+      );
+      expect(computer.deletes).toEqual([]);
+      if (scenario === "legacy") expect(computer.upsertAttempts).toEqual([]);
+      else
+        expect(
+          computer.rows.find((draft) => draft.draftId === local.id),
+        ).toMatchObject({
+          supersedes: null,
+          portable: { content: typed("local again") },
+        });
+    },
+  );
+
+  it("keeps quick typing on one landing row across late and lost acknowledgements", async () => {
+    negotiateComputerDraftMethods(1);
+    const id = "draft-quick";
+    computer.rows = [startDraft(id, 1, "initial", 1)];
+    const session = await openOnComputer();
+    const reply = Promise.withResolvers<void>();
+    computer.answersAfter = reply.promise;
+    const edit = (text: string) => {
+      useLandingDraftStore.getState().setDraftContent(id, typed(text), null);
+      return session.flush([id]);
+    };
+    const first = edit("one");
+    await vi.waitFor(() => expect(computer.upserts).toHaveLength(1));
+    const next = edit("one two");
+    await settle();
+    computer.loseNextUpsertReply = true;
+    reply.resolve();
+    await Promise.all([first, next]);
+    await edit("three");
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(computer.upsertRequests).toMatchObject([
+      { expectedRevision: 1, storeId: computer.storeId },
+      { expectedRevision: 2, storeId: computer.storeId },
+      { expectedRevision: 3, storeId: computer.storeId },
+    ]);
+    expect(computer.rows).toMatchObject([
+      { draftId: id, revision: 4, portable: { content: typed("three") } },
+    ]);
+    expect(useLandingDraftStore.getState().drafts).toMatchObject([
+      { id, hostRevision: 4 },
+    ]);
   });
 
   it("queues the second personal checked save at the first reply's revision", async () => {
