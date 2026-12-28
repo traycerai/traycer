@@ -1554,7 +1554,6 @@ function useDraftWorkspace(input: {
       workspaceSeed={baseWorkspaceSeed}
       onSeededWorkspaceEdit={handleWorkspaceEdit}
       seedIntent={seedIntent}
-      seedIntentOverride={null}
     />
   ) : null;
   // Once sent, the folders the message went with, as its chat shows them.

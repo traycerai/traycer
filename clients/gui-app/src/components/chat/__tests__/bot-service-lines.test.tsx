@@ -971,6 +971,22 @@ describe("BotServiceLines for a chat service that keeps the bot out", () => {
       .map((button) => button.getAttribute("aria-label") ?? button.textContent);
   }
 
+  it("keeps a cancelling Teams line until the write answers", async () => {
+    const gate = Promise.withResolvers<void>();
+    const { server } = mountTeamsLine(TEAMS_PAGE_STATES.submitted.app, {});
+    server.base.state.teamsWriteGate = gate.promise;
+    server.base.state.onTeamsWrite = () => ({ kind: "unavailable" });
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+    try {
+      await screen.findByText("Cancelling…");
+      expect(buttons()).toEqual([]);
+    } finally {
+      act(() => gate.resolve());
+    }
+    await screen.findByText(statusLine("Waiting for a Teams admin"));
+    expect(buttons()).toContain("Cancel");
+  });
+
   it("offers Add again for a bot removed in Teams, and ✕ takes it out", async () => {
     const gate = Promise.withResolvers<void>();
     const { server } = mountTeamsLine(TEAMS_PAGE_STATES.removed.app, {});

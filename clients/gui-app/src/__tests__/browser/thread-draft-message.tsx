@@ -150,7 +150,7 @@ if (__getOpenEpicRegistryForTests().peek(EPIC_ID) !== SESSION)
   throw new Error("the task is not open");
 
 const TAB_ID = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
-createBotThread(EPIC_ID, BOT_ID, anchor(), null);
+createBotThread(EPIC_ID, BOT_ID, anchor());
 
 function RequestContext(props: { readonly children: ReactNode }): ReactNode {
   const binding = useHostBinding();

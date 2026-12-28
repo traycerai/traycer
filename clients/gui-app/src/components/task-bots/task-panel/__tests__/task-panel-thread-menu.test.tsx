@@ -50,7 +50,9 @@ import type {
   DeleteChatMutationInput,
 } from "@/hooks/epic/use-epic-chat-mutations";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
-import { epicMutationKeys } from "@/lib/query-keys";
+import type { PreviewChatRoleChangeResponse } from "@traycer/protocol/host/epic/chat-role-change";
+import type { HostRpcRegistry } from "@traycer/protocol/host/index";
+import { epicMutationKeys, queryKeys } from "@/lib/query-keys";
 import { displayTitle } from "@/lib/display-title";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -184,7 +186,6 @@ vi.mock("@/hooks/ui/use-coarse-pointer", async (importOriginal) => ({
 const sends = vi.hoisted(() => ({
   archive: vi.fn<(input: ArchiveChatMutationInput) => Promise<void>>(),
   rename: vi.fn(),
-  placement: vi.fn(),
   deleteChat:
     vi.fn<
       (
@@ -204,7 +205,6 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", async (importOriginal) => ({
         await sends.archive(input);
       },
     }),
-  useThreadPlacement: () => ({ mutate: sends.placement, isPending: false }),
   useEpicRenameChat: () => ({ mutateAsync: sends.rename, isPending: false }),
   useEpicDeleteChat: () =>
     useMutation({
@@ -224,6 +224,23 @@ vi.mock(
     }),
   }),
 );
+
+// The confirm dialog asks the thread's computer what it can change. No
+// connection reaches one here, so the answer is put in the query cache.
+vi.mock("@/hooks/host/use-host-stream-client-for", () => ({
+  useHostStreamClientBindingFor: () => null,
+}));
+vi.mock("@/lib/host/stream-auth-revalidator", () => ({
+  useStreamAuthRevalidator: () => null,
+}));
+
+const changes = vi.hoisted(() => ({ changeChatRole: vi.fn() }));
+vi.mock("@/lib/chat-role-change/change-chat-role", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/chat-role-change/change-chat-role")
+  >()),
+  changeChatRole: changes.changeChatRole,
+}));
 
 const assistant = vi.hoisted(() => ({ task: false }));
 vi.mock("@/hooks/epic/use-is-assistant-task", async (importOriginal) => ({
@@ -444,6 +461,25 @@ function renderTab(_tab: "bots", inDrawer: boolean): QueryClient {
   return client;
 }
 
+/** What the thread's computer answered when asked what it can change. */
+function answerSupportedChanges(client: QueryClient): void {
+  client.setQueryData(
+    [
+      ...queryKeys.hostMethod<HostRpcRegistry, "epic.previewChatRoleChange">(
+        HOST,
+        "epic.previewChatRoleChange",
+        { kind: "supported", epicId: EPIC_ID },
+      ),
+      ME,
+    ],
+    {
+      kind: "supported",
+      changes: [{ from: "thread", to: "bot" }],
+      undo: true,
+    } satisfies PreviewChatRoleChangeResponse,
+  );
+}
+
 function showArchived(on: boolean): void {
   act(() => {
     useLeftPanelStore
@@ -460,12 +496,16 @@ const MANAGE_METHODS = {
   "epic.setChatArchived": { major: 1, minor: 1 },
   "epic.deleteChat": { major: 1, minor: 2 },
   "epic.renameChat": { major: 1, minor: 1 },
+  "epic.previewChatRoleChange": { major: 1, minor: 0 },
+  "epic.changeChatRole": { major: 1, minor: 0 },
   [SET_CLOUD_CHAT_VISIBILITY_METHOD]: { major: 1, minor: 1 },
 };
 
 beforeEach(() => {
   taskPanelLayout.reset();
   for (const spy of Object.values(sends)) spy.mockReset();
+  changes.changeChatRole.mockReset();
+  changes.changeChatRole.mockResolvedValue(undefined);
   sends.rename.mockResolvedValue({});
   sends.deleteChat.mockResolvedValue({
     deleted: true,
@@ -546,11 +586,16 @@ const THREAD_MENU = [
   "Delete",
 ];
 
-it("keeps thread moves off hosts that only accept generic parent changes", async () => {
-  recordNegotiatedHostManifest(HOST, {
-    ...MANAGE_METHODS,
-    "epic.reparentChat": { major: 1, minor: 0 },
-  });
+const WITHOUT_ROLE_CHANGE = Object.fromEntries(
+  Object.entries(MANAGE_METHODS).filter(
+    ([method]) =>
+      method !== "epic.previewChatRoleChange" &&
+      method !== "epic.changeChatRole",
+  ),
+);
+
+it("offers no Make bot on a host without the role change methods", async () => {
+  recordNegotiatedHostManifest(HOST, WITHOUT_ROLE_CHANGE);
   renderTab("bots", false);
   await openMore(LIVE);
   expect(entryLabels()).toEqual([
@@ -561,19 +606,16 @@ it("keeps thread moves off hosts that only accept generic parent changes", async
   ]);
 });
 
-it("hides promotion if the host reconnects without branch support", async () => {
+it("hides promotion if the host reconnects without the role change methods", async () => {
   renderTab("bots", false);
   await openMore(LIVE);
   await userEvent.click(screen.getByRole("menuitem", { name: "Make bot…" }));
   await screen.findByRole("dialog");
   act(() => {
-    recordNegotiatedHostManifest(HOST, {
-      ...MANAGE_METHODS,
-      "epic.reparentChat": { major: 1, minor: 0 },
-    });
+    recordNegotiatedHostManifest(HOST, WITHOUT_ROLE_CHANGE);
   });
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  expect(sends.placement).not.toHaveBeenCalled();
+  expect(changes.changeChatRole).not.toHaveBeenCalled();
 });
 
 it("dismisses promotion when edit permission is lost", async () => {
@@ -583,23 +625,24 @@ it("dismisses promotion when edit permission is lost", async () => {
   await screen.findByRole("dialog");
   setRole(null);
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  expect(sends.placement).not.toHaveBeenCalled();
+  expect(changes.changeChatRole).not.toHaveBeenCalled();
 });
 
 it("requires confirmation before promoting a thread on its own host", async () => {
-  renderTab("bots", false);
+  const client = renderTab("bots", false);
+  answerSupportedChanges(client);
   await openMore(LIVE);
   const user = userEvent.setup();
   await user.click(screen.getByRole("menuitem", { name: "Make bot…" }));
-  expect(sends.placement).not.toHaveBeenCalled();
-  await user.click(await screen.findByRole("button", { name: "Make bot" }));
-  expect(sends.placement).toHaveBeenCalledWith(
+  await screen.findByRole("dialog");
+  expect(changes.changeChatRole).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "Make bot" }));
+  expect(changes.changeChatRole).toHaveBeenCalledWith(
     {
       epicId: EPIC_ID,
-      chatId: LIVE,
       hostId: HOST,
-      newParentId: null,
-      threadAction: "promote",
+      chats: [{ id: LIVE, kind: "thread" }],
+      place: { kind: "bot" },
     },
     expect.anything(),
   );

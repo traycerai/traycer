@@ -57,6 +57,16 @@ export function TeamsAppChannel(props: TeamsAppChannelProps): ReactNode {
         options={{ leads: true, locked: props.disabled }}
       />
     );
+  if (row?.cancelling)
+    return (
+      <TeamsRowFrame
+        status={{ tone: row.tone, text: row.line }}
+        menu={null}
+        buttons={null}
+        end={null}
+        below={null}
+      />
+    );
   if (row !== null) return <TeamsStanding {...props} row={row} />;
   if (unread === null) return null;
   const { status, buttons } = unreadParts(unread);
@@ -366,7 +376,11 @@ function TeamsMenu(
           setRemoving(false);
           void teams.run({
             kind: "write",
-            write: { op: "disconnect", installKey: app.installKey },
+            write: {
+              op: "disconnect",
+              installKey: app.installKey,
+              cancelSetup: false,
+            },
           });
         }}
       />

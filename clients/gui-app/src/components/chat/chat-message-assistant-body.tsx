@@ -634,7 +634,6 @@ export function AssistantMessageBody({
                   segment={item.segment}
                   backgroundToolBlockIds={backgroundToolBlockIds}
                   nextStepActions={nextStepActions}
-                  forkAction={forkAction}
                   interviewDeliveryRetry={interviewDeliveryRetry}
                   // The turn's OWN harness, for an error row that offers to open that
                   // provider's settings. Taken from the row rather than from ambient
@@ -1752,7 +1751,7 @@ function AssistantForkButton({
         aria-label={label}
         data-testid="assistant-fork-chat"
         disabled={!action.enabled || action.pending}
-        onClick={() => action.onFork("plain", null)}
+        onClick={action.onFork}
         className={cn(
           "inline-flex size-6 shrink-0 items-center justify-center rounded-md",
           "text-muted-foreground/60 transition-colors",
@@ -2126,12 +2125,11 @@ function RunElapsedTimer({
   );
 }
 
-export interface AssistantSegmentProps {
+interface AssistantSegmentProps {
   id: string;
   segment: MessageSegment;
   backgroundToolBlockIds: ReadonlySet<string>;
   nextStepActions: NextStepActionHandler | null;
-  forkAction: ChatMessageForkAction | null;
   interviewDeliveryRetry: InterviewDeliveryRetryAction | null;
   /** Harness that ran this turn, for provider-targeted error affordances. */
   harnessId: GuiHarnessId | null;
@@ -2256,7 +2254,6 @@ export function AssistantSegment({
   segment,
   backgroundToolBlockIds,
   nextStepActions,
-  forkAction,
   interviewDeliveryRetry,
   harnessId,
   turnId,
@@ -2609,7 +2606,6 @@ export function AssistantSegment({
           error={segment.error}
           delivery={segment.delivery}
           forkedWithoutAnswer={segment.forkedWithoutAnswer}
-          forkAction={forkAction}
           interviewDeliveryRetry={interviewDeliveryRetry}
         />
       );

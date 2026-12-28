@@ -3,6 +3,7 @@ import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { useChatRowPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import {
+  isOwnWorker,
   offeredPlaces,
   useComputerIsOff,
   useLacksRoleChange,
@@ -12,16 +13,6 @@ import {
 import { isEditableRole } from "@/lib/epic-permissions";
 import { useEpicPermissionRole } from "@/lib/epic-selectors";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
-
-function isOwnWorker(chat: ChatProjection): boolean {
-  return (
-    chat.chatKind === "agent" &&
-    chat.threadOf === undefined &&
-    chat.ownedByViewer &&
-    chat.archivedAt === null &&
-    !chat.pendingMove
-  );
-}
 
 /**
  * What the list of the chat offers, `null` where it has no button. Nothing yet
@@ -53,6 +44,9 @@ export function useOfferedPlaces({
   )
     return null;
   if (supported === null) return isOff && !lacksChange ? [] : null;
-  const offered = offeredPlaces(supported, "agent");
+  // This list has no threads to choose.
+  const offered = offeredPlaces(supported, "agent").filter(
+    (place) => place !== "thread",
+  );
   return offered.length === 0 ? null : offered;
 }

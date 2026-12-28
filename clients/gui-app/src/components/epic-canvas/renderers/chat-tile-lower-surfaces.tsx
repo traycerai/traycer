@@ -75,6 +75,7 @@ import {
   type PaneActivationFocusIntent,
 } from "@/components/epic-canvas/pane-activation";
 import { MessageBotButton } from "./message-bot-button";
+import { WorkerRoleMenu } from "@/components/chat-role-change/worker-role-menu";
 import {
   ChatReadOnlyReasonContext,
   type ChatReadOnlyReason,
@@ -96,7 +97,6 @@ import type {
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { InterviewAnswer } from "@traycer/protocol/persistence/epic/schemas";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
-import type { ChatForkMode } from "@/components/chat/chat-message";
 import {
   type ChatComposerProps,
   type ChatComposerSideChatInput,
@@ -484,9 +484,6 @@ export interface ChatLowerInterviewState {
     reason: string,
     draftAnswers: ReadonlyArray<InterviewAnswer> | undefined,
   ) => string | null;
-  // Branch the chat at the pending question (see ChatForkMode). null when the
-  // pending interview has no stable fork boundary.
-  readonly onFork: ((mode: ChatForkMode) => void) | null;
   /** External jump targeting the pending composer card, or null when none. */
   readonly highlightedBlockId: string | null;
   /** Advances on each jump so a repeat to the same card restarts the pulse. */
@@ -1952,7 +1949,6 @@ function ComposerSurface(props: {
             isBusy={model.interview.isBusy}
             onSubmit={answerable ? model.interview.onAnswer : null}
             onSkip={answerable ? model.interview.onSkip : null}
-            onFork={model.access.canAct ? model.interview.onFork : null}
             epicId={model.composer.currentEpicId}
             hostId={tabHostId}
             navigationHighlighted={
@@ -2294,7 +2290,13 @@ function AgentChatReasonActions(props: {
     return (
       <>
         <OlderComputerClone chat={chat} hostId={null} />
-        <MessageBotButton epicId={chat.epicId} chatId={chat.chatId} />
+        {/* On a phone, or in a bar narrower than 36rem (a split pane), the
+            sentence keeps the bar's width and these take a line of their own
+            under it, at the right. */}
+        <div className="flex shrink-0 justify-end gap-2 empty:hidden max-md:basis-full @max-[36rem]/read-only-notice:basis-full">
+          <MessageBotButton epicId={chat.epicId} chatId={chat.chatId} />
+          <WorkerRoleMenu chatId={chat.chatId} />
+        </div>
       </>
     );
   }

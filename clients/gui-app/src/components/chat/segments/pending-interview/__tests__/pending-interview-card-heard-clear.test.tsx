@@ -71,7 +71,6 @@ async function openCard(questions: ReadonlyArray<InterviewQuestion>) {
         isBusy={false}
         onSubmit={vi.fn()}
         onSkip={null}
-        onFork={null}
         navigationHighlighted={false}
       />
     </TooltipProvider>,

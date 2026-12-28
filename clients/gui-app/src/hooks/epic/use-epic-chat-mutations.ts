@@ -1,6 +1,5 @@
 import { publishChatDeletion } from "@/lib/chats/deleted-chat-tabs";
 import { toast } from "sonner";
-import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import {
   followDiscordRename,
   refreshConnectorUsage,
@@ -964,11 +963,6 @@ export function useEpicUpdateChatProfile(): UseMutationResult<
       },
     },
   });
-}
-
-export function useThreadPlacementSupported(hostId: string | null) {
-  const version = useHostMethodSchemaVersion(hostId, "epic.reparentChat");
-  return version?.major === 1 && version.minor >= 1;
 }
 
 export function useThreadPlacement() {

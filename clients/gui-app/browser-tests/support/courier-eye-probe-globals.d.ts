@@ -6,6 +6,12 @@
 interface Window {
   __eyeProbe?: {
     readonly ready: boolean;
+    readonly finishResume: () => void;
+    readonly resumeCounts: () => {
+      snapshots: number;
+      resnapshots: number;
+      resumed: number;
+    };
     readonly finishIndex: () => void;
     readonly sendGap: () => void;
     readonly reads: readonly number[][];

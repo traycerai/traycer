@@ -247,7 +247,6 @@ async function makeFork(created: MountedTileRig["draft"]): Promise<void> {
         sourceOwnerUserId: null,
       },
       worktreeIntent: null,
-      titlePrefix: null,
     },
   }));
 }

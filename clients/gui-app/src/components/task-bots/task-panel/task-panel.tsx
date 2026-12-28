@@ -2,6 +2,10 @@ import { NotificationWatch } from "@/components/notifications/notification-watch
 import { CommGraphOpenAction } from "@/components/epic-canvas/comm-graph/comm-graph-open-button";
 import { BotsDepthOpenAction } from "@/components/task-bots/bots-depth/bots-depth-open-action";
 import {
+  TaskChatsMenuItem,
+  TaskChatsWindow,
+} from "@/components/chat-role-change/task-chats-window";
+import {
   createContext,
   use,
   useCallback,
@@ -417,7 +421,12 @@ function TaskPanelHeader(props: {
 const DRAWER_HEAD_BUTTON_CLASS = "size-8.5";
 
 /** A dialog the More menu or a button beside the title opens, which outlives the menu closing. */
-type TaskPanelDialog = "dashboard" | "usage" | "sweep" | "write-commands";
+type TaskPanelDialog =
+  | "dashboard"
+  | "usage"
+  | "chats"
+  | "sweep"
+  | "write-commands";
 
 const TaskPanelDialogContext = createContext<
   ((dialog: TaskPanelDialog) => void) | null
@@ -532,6 +541,9 @@ function TaskPanelDialogs(props: {
             open={dialog === "usage"}
             onOpenChange={closeDialog}
           />
+          {dialog === "chats" ? (
+            <TaskChatsWindow epicId={epicId} tabId={tabId} onClose={onClose} />
+          ) : null}
           <EpicSweepMenuFlow
             epicId={epicId}
             tabId={tabId}
@@ -554,9 +566,9 @@ function TaskPanelDialogs(props: {
  * menu board's order: how its changes are syncing, first and read rather than
  * pressed, with outstanding changes and the paused export under it while
  * either applies; then, in the phone's drawer, the Detailed view of the chat
- * behind it; then Dashboard, or Usage on a computer without one, the office
- * and worktree cleanup; then the music. A status that wants a person to look
- * marks the button ({@link useMenuMark}).
+ * behind it; then Dashboard, or Usage on a computer without one, the office,
+ * the window of the task's chats and worktree cleanup; then the music. A status
+ * that wants a person to look marks the button ({@link useMenuMark}).
  *
  * In the column's title row (`titleRow`) the actions the person chose also
  * stand as buttons before the "…", each chosen by a pin on its row. On the
@@ -816,6 +828,12 @@ function TaskPanelMoreMenuBody(props: {
               />
               {pinnableRow("botsDepth")}
               {pinnableRow("workerOffice")}
+              <TaskChatsMenuItem
+                epicId={epicId}
+                onSelect={() => {
+                  chosenDialog.current = "chats";
+                }}
+              />
               {pinnableRow("cleanUpWorktrees")}
             </>
           ) : null}
