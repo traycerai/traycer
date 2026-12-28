@@ -238,20 +238,20 @@ function cloudAnswer(chats: readonly ChatProjection[]): CloudChatListAnswer {
 function duringMigration(
   chats: readonly ChatProjection[],
 ): ChatDuringMigration[] {
-  return chats.map((chat) => ({
-    chatId: chat.id,
-    title: chat.title,
-    parentChatId: chat.parentId,
-    createdAt: chat.createdAt,
-    archived: chat.archivedAt !== null,
-    role:
-      chat.chatKind === "bot"
-        ? { kind: "bot" }
-        : chat.chatKind === "agent"
-          ? { kind: "agent" }
-          : null,
-    canChoose: false,
-  }));
+  return chats.map((chat) => {
+    let role: ChatDuringMigration["role"] = null;
+    if (chat.chatKind === "bot") role = { kind: "bot" };
+    if (chat.chatKind === "agent") role = { kind: "agent" };
+    return {
+      chatId: chat.id,
+      title: chat.title,
+      parentChatId: chat.parentId,
+      createdAt: chat.createdAt,
+      archived: chat.archivedAt !== null,
+      role,
+      canChoose: false,
+    };
+  });
 }
 
 function publish(chats: readonly ChatProjection[]): void {
