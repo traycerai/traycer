@@ -652,3 +652,70 @@ test("clicking after focus places the caret on the clicked line", async ({
   await page.keyboard.type("x");
   await checkFile(page, first + "\nx" + second);
 });
+
+for (const commit of [false, true]) {
+  test(
+    "clicks after a wrap redraw place the caret " +
+      (commit ? "with a later insert" : "without a composition end"),
+    async ({ page }) => {
+      await start(page, "plain");
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send("Input.imeSetComposition", {
+        text: "あ",
+        selectionStart: 1,
+        selectionEnd: 1,
+      });
+      await nextFrames(page, 2);
+      // Replace the rows without moving focus. Chromium drops the preedit.
+      await page.locator("#wrap").dispatchEvent("click");
+      await nextFrames(page, 4);
+      if (commit) await cdp.send("Input.insertText", { text: "あ" });
+      const prefix = (commit ? "あ" : "") + first + "\n";
+      await lines(page)
+        .last()
+        .click({ position: { x: 1, y: 8 } });
+      await nextFrames(page, 4);
+      await page.keyboard.type("x");
+      await checkFile(page, prefix + "x" + second);
+      await page.keyboard.press("ArrowRight");
+      await lines(page)
+        .last()
+        .click({ position: { x: 1, y: 8 } });
+      await nextFrames(page, 4);
+      await page.keyboard.type("z");
+      await checkFile(page, prefix + "zx" + second);
+    },
+  );
+}
+
+test("an ordinary key after a dropped composition end unlocks the next click", async ({
+  page,
+}) => {
+  await start(page, "plain");
+  await nextFrames(page, 4);
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Input.imeSetComposition", {
+    text: "あ",
+    selectionStart: 1,
+    selectionEnd: 1,
+  });
+  await nextFrames(page, 2);
+  await lines(page)
+    .last()
+    .click({ position: { x: 1, y: 8 } });
+  await nextFrames(page, 4);
+  await page.keyboard.type("x");
+  await nextFrames(page, 4);
+  // The first click can be consumed by the input method. The next one must work.
+  await page.keyboard.press("ArrowRight");
+  await lines(page)
+    .last()
+    .click({ position: { x: 1, y: 8 } });
+  await nextFrames(page, 4);
+  await page.keyboard.type("z");
+  await expect(lines(page).last()).toHaveText(/^zx?const second = 2;$/);
+  await expect(page.locator("#test-state")).toHaveAttribute(
+    "data-saved",
+    /\nzx?const second = 2;$/,
+  );
+});
