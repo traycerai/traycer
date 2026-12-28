@@ -2,6 +2,7 @@
  * The graph tile over agents its task's chat list does not hold. The held feed
  * stands for the cloud; the task, its chat list and the tile are the real ones.
  */
+import type { CommGraphTileFeed } from "@/components/epic-canvas/comm-graph/use-comm-graph-held-feed";
 import type { CommGraphHeldFeed } from "@/lib/comm-graph/held-feed";
 
 const heldFeed = vi.hoisted((): { current: CommGraphHeldFeed | null } => ({
@@ -9,7 +10,11 @@ const heldFeed = vi.hoisted((): { current: CommGraphHeldFeed | null } => ({
 }));
 
 vi.mock("@/components/epic-canvas/comm-graph/use-comm-graph-held-feed", () => ({
-  useCommGraphHeldFeed: () => heldFeed.current,
+  useCommGraphHeldFeed: (): CommGraphTileFeed => {
+    const { current } = heldFeed;
+    if (current === null) throw new Error("Expected a held graph fixture");
+    return { ...current, pairSource: null, readDetails: null };
+  },
 }));
 
 // A computer that can be reached, so a panel offers to open its chats.

@@ -345,7 +345,7 @@ export function commGraphEventAtFraction(
  */
 export type CommGraphHeldRows = Pick<
   CommGraphHeldFeed,
-  "events" | "older" | "newer" | "opened" | "wholeSnapshot"
+  "events" | "older" | "newer" | "opened"
 >;
 
 /** A move of the play position to a message's place, or to live. */
@@ -372,10 +372,7 @@ export function commGraphMoveToFraction(
 ): CommGraphMove | null {
   const event = commGraphEventAtFraction(rows.events, track, fraction);
   if (event === null) return null;
-  return rows.opened &&
-    rows.newer === "end" &&
-    rows.wholeSnapshot?.isWhole !== false &&
-    fraction >= 1
+  return rows.opened && rows.newer === "end" && fraction >= 1
     ? TO_LIVE
     : { to: commGraphCursorForEvent(event) };
 }
@@ -396,15 +393,11 @@ export function commGraphKnownPlace(
 
 /** Whether the task is known to have no message at all. */
 export function commGraphIsLogEmpty(
-  held: Pick<
-    CommGraphHeldFeed,
-    "events" | "newer" | "older" | "state" | "wholeSnapshot"
-  >,
+  held: Pick<CommGraphHeldFeed, "events" | "newer" | "older" | "state">,
 ): boolean {
   return (
     held.state === "ready" &&
     held.events.length === 0 &&
-    held.wholeSnapshot?.isWhole !== false &&
     held.older === "end" &&
     held.newer === "end"
   );
@@ -413,7 +406,7 @@ export function commGraphIsLogEmpty(
 /** What tells the position a feed draws from the one asked for. */
 export type CommGraphShownFeed = Pick<
   CommGraphHeldFeed,
-  "events" | "older" | "opened" | "position" | "state" | "wholeSnapshot"
+  "events" | "older" | "opened" | "position" | "state"
 >;
 
 /**
@@ -424,8 +417,7 @@ export function commGraphIsShown(
   held: CommGraphShownFeed,
   asked: CommGraphTimeCursor | null,
 ): boolean {
-  // A whole feed is drawn there at once, from the messages it has so far.
-  if (held.state !== "ready" && held.wholeSnapshot === undefined) return false;
+  if (held.state !== "ready") return false;
   const place = commGraphKnownPlace(held, asked);
   if (place === null || held.position === null) return place === held.position;
   return compareCommGraphSortKeys(place, held.position) === 0;
@@ -451,37 +443,22 @@ export function commGraphStep(
   from: CommGraphTimeCursor | null,
   step: 1 | -1,
 ): CommGraphStep {
-  const { events, opened, wholeSnapshot } = rows;
+  const { events, opened } = rows;
   if (from === null && step === 1) return TO_LIVE;
   const place = commGraphKnownPlace(rows, from);
-  if (place === COMM_GRAPH_FIRST_POSITION) {
-    if (step === -1) return "end";
-    // A whole feed is drawn at its first held message meanwhile, also while
-    // nobody can bring the ones before it.
-    const first = wholeSnapshot === undefined ? undefined : events.at(0);
-    return first === undefined
-      ? "unheld"
-      : commGraphStep(rows, commGraphCursorForEvent(first), step);
-  }
-  if (!opened && wholeSnapshot === undefined) return "unheld";
+  if (place === COMM_GRAPH_FIRST_POSITION)
+    return step === -1 ? "end" : "unheld";
+  if (!opened) return "unheld";
   const { after, before } =
     place === null
       ? { after: events.length, before: events.length }
       : commGraphRowsAround(events, place);
-  // A whole-feed stream can fill an internal gap before it catches up.
-  if (
-    wholeSnapshot?.isComplete === false &&
-    place !== null &&
-    before === after
-  ) {
-    return "unheld";
-  }
   return stepWithinHistory(rows, { before, after }, step);
 }
 
 /** Steps once the snapshot has settled whether the asked position is present. */
 function stepWithinHistory(
-  { events, older, newer, wholeSnapshot }: CommGraphHeldRows,
+  { events, older, newer }: CommGraphHeldRows,
   { before, after }: CommGraphRowsAround,
   step: 1 | -1,
 ): CommGraphStep {
@@ -493,9 +470,7 @@ function stepWithinHistory(
   if (index < events.length) {
     return { to: commGraphCursorForEvent(events[index]) };
   }
-  return newer === "end" && wholeSnapshot?.isWhole !== false
-    ? TO_LIVE
-    : "unheld";
+  return newer === "end" ? TO_LIVE : "unheld";
 }
 
 /**
@@ -507,8 +482,7 @@ export function commGraphCanPlayOn(
   asked: CommGraphTimeCursor | null,
 ): boolean {
   return (
-    (held.wholeSnapshot !== undefined || commGraphIsShown(held, asked)) &&
-    commGraphStep(held, asked, 1) !== "unheld"
+    commGraphIsShown(held, asked) && commGraphStep(held, asked, 1) !== "unheld"
   );
 }
 

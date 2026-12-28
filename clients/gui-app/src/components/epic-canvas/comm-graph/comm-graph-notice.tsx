@@ -72,7 +72,7 @@ export function CommGraphNotice(props: CommGraphNoticeProps) {
   const state = isBehind ? "loading" : held.state;
   const text = noticeText(
     state === "ready" && held.isMissingArms === true ? "unavailable" : state,
-    held.wholeSnapshot === undefined ? asked : null,
+    asked,
   );
   return (
     // The region stays mounted, so a screen reader hears the line change.

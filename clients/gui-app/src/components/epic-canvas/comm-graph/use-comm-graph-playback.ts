@@ -131,10 +131,9 @@ export function takeCommGraphSteps(
   const earlier = canWait ? pendingSteps : NO_COMM_GRAPH_STEPS;
   const steps =
     pressed === null ? earlier : commGraphStepsWith(earlier, pressed);
-  const walk =
-    held.wholeSnapshot === undefined && !commGraphIsShown(held, from)
-      ? { to: from, waiting: steps }
-      : commGraphWalk(held, from, steps);
+  const walk = !commGraphIsShown(held, from)
+    ? { to: from, waiting: steps }
+    : commGraphWalk(held, from, steps);
   useCommGraphTimelineStore
     .getState()
     .takeSteps(epicId, walk.to, canWait ? walk.waiting : NO_COMM_GRAPH_STEPS);

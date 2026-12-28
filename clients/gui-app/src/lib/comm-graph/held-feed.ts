@@ -78,15 +78,6 @@ export interface CommGraphHeldFeed {
   readonly older: "end" | "more";
   /** Whether `events` ends at the newest message, or newer ones exist. */
   readonly newer: "end" | "more";
-  /**
-   * Of a feed that reads the task's whole history, and brings no cards. It
-   * reads in arrival order, so it may still be filling a gap in the list. No
-   * step waits for a part that nobody is asking for, so both leave it out.
-   */
-  readonly wholeSnapshot?: {
-    readonly isComplete: boolean;
-    readonly isWhole: boolean;
-  };
   readonly state: CommGraphHeldState;
   /** The list of team environments could not be read. */
   readonly isMissingArms?: boolean;

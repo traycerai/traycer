@@ -6,7 +6,7 @@ import { acquirePagedCloudSubscription } from "@/lib/comm-graph/__tests__/cloud-
  * status instead of captioning it onto every agent node.
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { act, cleanup, renderHook } from "@testing-library/react";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import {
   deriveCommGraphFeedHealth,
   useCommGraphFeedHealth,
@@ -144,7 +144,7 @@ describe("useCommGraphFeedHealth", () => {
     __setCommGraphDataCommitWindowMsForTests(null);
   });
 
-  it("reports null before any claim, reflects a degraded status while attached, and reports null again once detached even though the last status was degraded", () => {
+  it("reports null before any claim, reflects a degraded status while attached, and reports null again once detached even though the last status was degraded", async () => {
     const epicId = "epic-feed-health";
     let handlers: CommGraphCloudSubscriptionHandlers | null = null;
     const opener: CommGraphCloudSubscriptionOpener = (request) => {
@@ -165,6 +165,7 @@ describe("useCommGraphFeedHealth", () => {
     });
     // Freshly attached and still dialing ("connecting") - nothing to report.
     expect(result.current).toBeNull();
+    await waitFor(() => expect(handlers).not.toBeNull());
 
     act(() => {
       handlers?.onStatus("reconnecting");
@@ -193,7 +194,7 @@ describe("useCommGraphFeedHealth", () => {
     expect(result.current).toBeNull();
   });
 
-  it("drops the warning about A's feed once B signs in, and warns about B's own", () => {
+  it("drops the warning about A's feed once B signs in, and warns about B's own", async () => {
     const epicId = "epic-feed-health-account";
     let handlers: CommGraphCloudSubscriptionHandlers | null = null;
     signIn("user-a");
@@ -211,12 +212,14 @@ describe("useCommGraphFeedHealth", () => {
         ["host-a"],
       );
     });
+    await waitFor(() => expect(handlers).not.toBeNull());
     act(() => {
       handlers?.onStatus("reconnecting");
     });
     expect(result.current).not.toBeNull();
 
     act(() => signIn("user-b"));
+    handlers = null;
 
     expect(result.current).toBeNull();
 
@@ -233,6 +236,7 @@ describe("useCommGraphFeedHealth", () => {
         ["host-b"],
       );
     });
+    await waitFor(() => expect(handlers).not.toBeNull());
     act(() => {
       handlers?.onStatus("reconnecting");
     });
