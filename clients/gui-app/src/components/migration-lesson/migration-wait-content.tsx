@@ -50,9 +50,7 @@ export function MigrationWaitContent(props: {
 }): ReactNode {
   const { shown } = props;
   const { choosing, isWhole, view, onViewChange } = props.list;
-  const inWindow = useChoosingInWindow(choosing, view.sought, () => {
-    shown.onSideChange("now");
-  });
+  const inWindow = useChoosingInWindow(choosing, view.sought);
   const isPhone = useIsMobileViewport();
   const chats = useStableItems(props.list.chats, isSameChat);
   const { pairs, archived } = useMemo(() => {

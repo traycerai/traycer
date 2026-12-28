@@ -87,8 +87,6 @@ export const ChoosingContext = createContext<ChoosingInWindow | null>(null);
 export function useChoosingInWindow(
   choosing: Choosing,
   sought: BeforeNowState["sought"],
-  /** It is about to say how a press went. */
-  onSay: () => void,
 ): ChoosingInWindow {
   const { way, chats } = choosing;
   const [listOf, setListOf] = useState<string | null>(null);
@@ -99,9 +97,8 @@ export function useChoosingInWindow(
     sought,
     choose: (chatId, place) => {
       setListOf(null);
-      if (way === null || chats === null) return;
-      onSay();
-      void chooseChats(way, chats, [chatId], place);
+      if (way !== null && chats !== null)
+        void chooseChats(way, chats, [chatId], place);
     },
     undo: () => {
       if (way !== null && chats !== null) void undoLastPress(way, chats);

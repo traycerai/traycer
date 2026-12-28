@@ -1,4 +1,4 @@
-import { useRef, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import {
   useChoosingAround,
   type ChoosingInWindow,
@@ -21,7 +21,6 @@ export function ChoosingLine(props: {
 }): ReactNode {
   const choosing = useChoosingAround();
   const isPhone = useIsMobileViewport();
-  const line = useRef<HTMLDivElement>(null);
   const { moment } = choosing;
   const made = lastMade(choosing);
   if (made === null) {
@@ -32,22 +31,10 @@ export function ChoosingLine(props: {
   // One element for all of them, so that a screen reader is told what is new.
   return (
     <div
-      ref={line}
       role="status"
-      tabIndex={-1}
-      className="outline-none flex min-w-0 items-baseline gap-x-1 @max-2xl:flex-wrap"
+      className="flex min-w-0 items-baseline gap-x-1 @max-2xl:flex-wrap"
     >
-      {made === null ? (
-        lineOf(moment, isPhone)
-      ) : (
-        <Made
-          words={made}
-          // The button goes, and would take the focus with it.
-          onUndo={() => {
-            line.current?.focus();
-          }}
-        />
-      )}
+      {made === null ? lineOf(moment, isPhone) : <Made words={made} />}
     </div>
   );
 }
@@ -68,10 +55,7 @@ function lastMade({ chats, task }: ChoosingInWindow): ChosenWords | null {
 }
 
 /** Only the names in it are cut. With little room it takes more lines first. */
-function Made(props: {
-  readonly words: ChosenWords;
-  readonly onUndo: () => void;
-}): ReactNode {
+function Made(props: { readonly words: ChosenWords }): ReactNode {
   const { name, words, bot } = props.words;
   const { task, undo } = useChoosingAround();
   const isOpen = task.newest?.kind === "choices" && task.newest.open;
@@ -89,10 +73,7 @@ function Made(props: {
           size="inline"
           className="ml-1"
           disabled={pressToUndo(task) === null}
-          onClick={() => {
-            props.onUndo();
-            undo();
-          }}
+          onClick={undo}
         >
           Undo
         </Button>

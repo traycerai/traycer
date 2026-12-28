@@ -61,20 +61,13 @@ export function ChooseRowEnd(props: {
         <Reason notChosen={notChosen} hostId={way?.hostId ?? ""} />
       )}
       {chat === null ? null : (
-        <Choose
-          chat={chat}
-          phone={phone}
-          notChosen={notChosen}
-          onButtonGone={() => {
-            end.current?.focus();
-          }}
-        />
+        <Choose chat={chat} phone={phone} notChosen={notChosen} />
       )}
     </RowEndLine>
   );
 }
 
-/** A row that moved took the focus with it. The window has it then, or nothing. */
+/** The button that was pressed went with it. The window has it then, or nothing. */
 function hasNoFocus(): boolean {
   const at = document.activeElement;
   return (
@@ -107,13 +100,10 @@ function Choose(props: {
   readonly chat: ChatDuringMigration;
   readonly phone: PhoneRow | null;
   readonly notChosen: NotChosen | null;
-  /** A press took the button away, and the focus with it. */
-  readonly onButtonGone: () => void;
 }): ReactNode {
   const { chat, phone, notChosen } = props;
   const { chatId } = chat;
   const { choose, listOf, onListChange, task } = useChoosingAround();
-  const button = useRef<HTMLButtonElement>(null);
   // One press at a time.
   const isBusy = task.onTheWay.size > 0;
   const name = waitingName(chat);
@@ -126,7 +116,6 @@ function Choose(props: {
           name={name}
           disabled={isBusy}
           onClick={() => {
-            props.onButtonGone();
             choose(chatId, again.wanted);
           }}
         />
@@ -140,7 +129,6 @@ function Choose(props: {
         >
           <PopoverTrigger asChild>
             <ChangeToButton
-              ref={button}
               name={name}
               seen={notChosen === null ? "when-pointed-at" : seenBesideReason}
               disabled={isBusy}
@@ -152,11 +140,6 @@ function Choose(props: {
             aria-label={`Change ${name} to`}
             className="w-[min(90vw,20rem)]"
             onOpenAutoFocus={focusList}
-            onCloseAutoFocus={(event) => {
-              if (button.current !== null) return;
-              event.preventDefault();
-              props.onButtonGone();
-            }}
           >
             <p className="px-3 pt-2.5 font-semibold">
               <ChangeThisTo chat={chat} />

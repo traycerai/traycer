@@ -1,6 +1,5 @@
 import { useState, type KeyboardEvent, type ReactNode } from "react";
 import { Bot } from "lucide-react";
-import type { ChatChoicePlace } from "@traycer/protocol/host/epic/chat-choices";
 import type { ChatDuringMigration } from "@traycer/protocol/host/epic/chats-during-migration";
 import { ListSheet } from "@/components/chat-role-change/change-to";
 import {
@@ -101,9 +100,6 @@ export function ChooseList(props: {
   const found = bots.filter((bot) =>
     waitingName(bot).toLowerCase().includes(wanted),
   );
-  const press = (to: ChatChoicePlace): void => {
-    if (!samePlace(to, place)) choose(chatId, to);
-  };
   return (
     <>
       <Command
@@ -120,7 +116,7 @@ export function ChooseList(props: {
               // What Enter takes in a search is a bot that was found.
               disabled={wanted !== ""}
               onSelect={() => {
-                press({ kind: "bot" });
+                choose(chatId, { kind: "bot" });
               }}
             >
               <Bot aria-hidden className="text-muted-foreground" />A bot of its
@@ -172,7 +168,7 @@ export function ChooseList(props: {
                         botChatId: bot.chatId,
                       })}
                       onSelect={() => {
-                        press({ kind: half, botChatId: bot.chatId });
+                        choose(chatId, { kind: half, botChatId: bot.chatId });
                       }}
                     />
                   ))}
