@@ -201,6 +201,7 @@ async function exportRig(
     stream,
     start,
     connection,
+    changeAuthority: () => lane.changeAuthorityEpoch("replacement-epoch"),
     isPending: () =>
       mode === "whole"
         ? result.current.full.isPending
@@ -424,6 +425,74 @@ it.each(["whole", "paged"] as const)(
   },
 );
 
+it("exports later readable entries and recovers all five bodies that start unavailable", async () => {
+  const rig = await exportRig("paged", {
+    includeNested: true,
+    hostHasNested: true,
+  });
+  const entries = [
+    { id: ROOT, title: "Plan" },
+    ...Array.from({ length: 4 }, (_, index) => ({
+      id: `section-${index + 1}`,
+      title: `Section ${index + 1}`,
+    })),
+    { id: "appendix", title: "Appendix" },
+  ];
+  rig.stream.servePlan([
+    ...entries.map(({ id, title }) =>
+      entryFrame({
+        id,
+        title,
+        parentId: id === ROOT ? null : ROOT,
+        authorityEpoch: PLAN_EPOCH,
+      }),
+    ),
+    endFrame({
+      entries: entries.length,
+      skipped: 0,
+      authorityEpoch: PLAN_EPOCH,
+    }),
+  ]);
+  let bodiesReady = false;
+  rig.stream.serveBodies((body) => {
+    if (bodiesReady || body.artifactId === "appendix") {
+      body.emitDoc(`Body of ${body.artifactId}`);
+    } else {
+      body.emitUnavailable("bodyUnavailable", false);
+    }
+  });
+
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  await act(async () => {
+    rig.start();
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(new Set(rig.stream.bodies.map((body) => body.artifactId))).toEqual(
+    new Set(entries.map((entry) => entry.id)),
+  );
+  const waiting = rig.stream.bodies.filter((body) => !body.closed);
+  expect(waiting.map((body) => body.artifactId)).toEqual([ROOT, "section-1"]);
+  expect(saves).toHaveLength(0);
+  await act(async () => {
+    bodiesReady = true;
+    for (const body of waiting) body.emitDoc(`Body of ${body.artifactId}`);
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  vi.useRealTimers();
+
+  expect(await savedText(true)).toContain("Body of appendix");
+  const archive = unzipSync(new Uint8Array(await saves[0].arrayBuffer()));
+  expect(Object.keys(archive)).toHaveLength(entries.length);
+  const decoder = new TextDecoder();
+  for (const { id, title } of entries.slice(1)) {
+    expect(decoder.decode(archive[`Plan/${title}.md`])).toContain(
+      `Body of ${id}`,
+    );
+  }
+  expect(rig.stream.bodies.every((body) => body.closed)).toBe(true);
+  expect(notify).not.toHaveBeenCalled();
+});
+
 it.each(["whole", "paged"] as const)(
   "fails a %s archive with no readable texts by the deadline",
   async (mode) => {
@@ -445,8 +514,33 @@ it.each(["whole", "paged"] as const)(
       "Failed to export artifacts",
     );
     expect(saves).toHaveLength(0);
+    expect(rig.stream.bodies.map((body) => body.closed)).toEqual([true, true]);
   },
 );
+
+it("closes parked subscriptions when the serving computer changes", async () => {
+  const rig = await exportRig("paged", {
+    includeNested: true,
+    hostHasNested: true,
+  });
+  rig.stream.serveBodies((body) =>
+    body.emitUnavailable("bodyUnavailable", false),
+  );
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  await act(async () => {
+    rig.start();
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(rig.stream.bodies.map((body) => body.closed)).toEqual([false, false]);
+
+  await act(async () => {
+    rig.changeAuthority();
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
+  expect(rig.stream.bodies.map((body) => body.closed)).toEqual([true, true]);
+  expect(saves).toHaveLength(0);
+});
 
 it.each(["whole", "paged"] as const)(
   "waits for the syncing %s body before it saves",
