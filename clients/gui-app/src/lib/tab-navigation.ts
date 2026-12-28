@@ -1,5 +1,5 @@
 import type { TilePlacement } from "@/stores/epics/canvas/actions";
-import { TRANSCRIPT_JUMP_TTL_MS } from "@/stores/chats/chat-tab-transcript-jump-store";
+import { TRANSCRIPT_JUMP_TTL_MS } from "@/stores/chats/chat-transcript-jump-store";
 import { deferDraftUntilBound } from "@/lib/drafts/defer-draft-until-bound";
 import { desktopSavedTabsPending } from "@/stores/tabs/desktop-landing-admission";
 import { noteNewDraftOpened } from "@/lib/drafts/new-draft-opened";

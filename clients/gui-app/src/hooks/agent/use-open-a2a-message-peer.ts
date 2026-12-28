@@ -7,7 +7,7 @@ import { tileIntent } from "@/lib/canvas/tile-open/intent";
 import { useMaybeOpenEpicId } from "@/lib/epic-selectors";
 import { activateTabIntent, resourceEpicTabIntent } from "@/lib/tab-navigation";
 import { jumpOnPlacement } from "@/lib/chats/request-placed-transcript-jump";
-import type { ChatTranscriptJumpTarget } from "@/stores/chats/chat-tab-transcript-jump-store";
+import type { ChatTranscriptJumpTarget } from "@/stores/chats/chat-transcript-jump-store";
 import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
 
 export function useOpenA2AMessagePeer(): (

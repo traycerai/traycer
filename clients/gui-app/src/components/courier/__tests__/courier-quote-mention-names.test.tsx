@@ -16,7 +16,7 @@ import {
   chatProjection,
   coolAllEpics,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-tab-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import {
   clearCourierReply,
   setCourierReply,

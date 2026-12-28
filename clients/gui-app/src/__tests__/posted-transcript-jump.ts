@@ -2,7 +2,7 @@ import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
 import type { TabActivationIntent } from "@/lib/tab-navigation";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import type { PlacedFocusTarget } from "@/stores/epics/canvas/store";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-tab-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 
 export function postedJumpForChat(chatId: string, hostId: string) {

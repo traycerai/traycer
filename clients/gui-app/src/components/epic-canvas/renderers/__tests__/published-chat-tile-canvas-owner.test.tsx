@@ -41,7 +41,7 @@ import { readCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { clearChatPartCache } from "@/lib/chats/cloud-chat-part-cache";
 import { POOL_HOST_ID as POOL_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-tab-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { isEpicParked } from "@/lib/epics/epic-parking";

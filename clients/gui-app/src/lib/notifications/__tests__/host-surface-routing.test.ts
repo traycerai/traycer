@@ -36,7 +36,7 @@ import {
   EMPTY_WORKTREE_TIER_FILTERS,
   useWorktreesSettingsViewStore,
 } from "@/stores/settings/worktrees-settings-view-store";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-tab-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { useWorktreeCleanupViewStore } from "@/stores/settings/worktree-cleanup-view-store";
 import {
   setSettingsHostSelection,

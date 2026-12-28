@@ -20,7 +20,7 @@ import type {
   ChatNameJump,
   EpicCanvasDragSourceData,
 } from "@/components/epic-canvas/dnd/dnd";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-tab-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { isPublishedChatTileRef } from "@/stores/epics/canvas/types";
 import {
   __getOpenEpicRegistryForTests,

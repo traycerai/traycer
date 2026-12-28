@@ -112,7 +112,7 @@ import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import { installTabSyncCoordinator } from "@/lib/tab-sync/tab-sync-coordinator";
 import { KeybindingProvider } from "@/providers/keybinding-provider";
 import { WindowsBridgeContext } from "@/providers/windows-bridge-context";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-tab-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { usePaneEmphasisStore } from "@/stores/epics/canvas/pane-emphasis-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";

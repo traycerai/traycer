@@ -17,7 +17,7 @@ import type {
   ChatMessage as ChatMessageModel,
   MessageSegment,
 } from "@/stores/composer/chat-store";
-import type { ChatTranscriptJumpTarget } from "@/stores/chats/chat-tab-transcript-jump-store";
+import type { ChatTranscriptJumpTarget } from "@/stores/chats/chat-transcript-jump-store";
 import type { ChatMessageScrollRequest } from "@/components/chat/chat-messages";
 import type {
   ChatLocateRowAnswer,

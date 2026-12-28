@@ -37,7 +37,7 @@ import {
   __setChatStreamClientFactoryForTests,
 } from "@/lib/registries/chat-session-registry";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-tab-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";

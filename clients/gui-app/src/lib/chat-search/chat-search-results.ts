@@ -33,7 +33,7 @@ import type {
 } from "@traycer/protocol/host/epic/task-kind";
 import { displayTitle, epicDisplayTitle } from "@/lib/display-title";
 import type { ChatSearchDatePreset } from "@/stores/chat-search/chat-search-store";
-import type { ChatTranscriptJumpTarget } from "@/stores/chats/chat-tab-transcript-jump-store";
+import type { ChatTranscriptJumpTarget } from "@/stores/chats/chat-transcript-jump-store";
 
 /**
  * Filter before the host ranks and pages matches. An assistant document is

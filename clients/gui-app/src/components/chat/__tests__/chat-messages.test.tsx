@@ -1,7 +1,7 @@
 import {
   TRANSCRIPT_JUMP_TTL_MS,
   useChatTranscriptJumpStore,
-} from "@/stores/chats/chat-tab-transcript-jump-store";
+} from "@/stores/chats/chat-transcript-jump-store";
 import { rememberDrawnScreen } from "@/stores/chats/drawn-screen";
 import { transcriptListRows } from "@/stores/chats/transcript-list-rows";
 import { appLogger } from "@/lib/logger";

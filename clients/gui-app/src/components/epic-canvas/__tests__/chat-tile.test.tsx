@@ -1741,7 +1741,7 @@ import {
   chatTranscriptEventRowId,
   useChatTranscriptJumpStore,
   type ChatTranscriptJumpRequest,
-} from "@/stores/chats/chat-tab-transcript-jump-store";
+} from "@/stores/chats/chat-transcript-jump-store";
 import { courierReplyQuoteNode } from "@/components/courier/courier-reply-quote";
 import { useSubagentOpenStore } from "@/stores/chats/subagent-open-store";
 import { useToolOpenStore } from "@/stores/chats/tool-open-store";

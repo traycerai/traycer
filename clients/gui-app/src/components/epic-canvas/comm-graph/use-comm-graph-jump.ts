@@ -41,7 +41,7 @@ import { readChatTileSurfaceOwner } from "@/lib/chats/chat-tile-surface-owner";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { requestPlacedTranscriptJump } from "@/lib/chats/request-placed-transcript-jump";
-import type { ChatTranscriptJumpTarget } from "@/stores/chats/chat-tab-transcript-jump-store";
+import type { ChatTranscriptJumpTarget } from "@/stores/chats/chat-transcript-jump-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";

@@ -2,7 +2,7 @@ import type { TilePlacement } from "@/stores/epics/canvas/actions";
 import {
   useChatTranscriptJumpStore,
   type ChatTranscriptJumpTarget,
-} from "@/stores/chats/chat-tab-transcript-jump-store";
+} from "@/stores/chats/chat-transcript-jump-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   isChatTabTileRef,

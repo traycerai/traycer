@@ -14,7 +14,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   useChatTranscriptJumpStore,
   type ChatTranscriptJumpTarget,
-} from "@/stores/chats/chat-tab-transcript-jump-store";
+} from "@/stores/chats/chat-transcript-jump-store";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 
 const CHAT_ID = "bot-chat-1";

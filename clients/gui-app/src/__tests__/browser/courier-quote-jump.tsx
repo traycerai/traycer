@@ -47,7 +47,7 @@ import {
   useChatTranscriptJumpStore,
   type BotChatView,
   type ChatTranscriptJumpTarget,
-} from "@/stores/chats/chat-tab-transcript-jump-store";
+} from "@/stores/chats/chat-transcript-jump-store";
 import type { ChatMessage, ToolSegment } from "@/stores/composer/chat-store";
 import {
   clearCourierReply,

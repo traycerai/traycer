@@ -31,7 +31,7 @@ import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-s
 import {
   type ChatTranscriptJumpTarget,
   useChatTranscriptJumpStore,
-} from "@/stores/chats/chat-tab-transcript-jump-store";
+} from "@/stores/chats/chat-transcript-jump-store";
 import { useToolOpenStore } from "@/stores/chats/tool-open-store";
 import {
   CHAT_ARTIFACT,

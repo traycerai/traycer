@@ -18,7 +18,7 @@ import {
   openTileReportingPlacement,
 } from "@/lib/canvas/tile-open/open-tile";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-tab-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 
 const listeners = new Set<() => void>();

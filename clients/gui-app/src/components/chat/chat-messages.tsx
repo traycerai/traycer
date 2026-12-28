@@ -160,7 +160,7 @@ import { ChatFindIndexReadSource } from "@/components/chat/chat-find-index-read-
 import {
   type ChatTranscriptJumpRequest,
   type BotChatView,
-} from "@/stores/chats/chat-tab-transcript-jump-store";
+} from "@/stores/chats/chat-transcript-jump-store";
 import {
   CHAT_NAVIGATION_HIGHLIGHT_DURATION_MS,
   chatBlockCenteredScrollTop,

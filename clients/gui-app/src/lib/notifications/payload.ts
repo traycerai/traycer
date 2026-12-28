@@ -45,7 +45,7 @@ import {
   browserSessionTileId,
   makeBrowserSessionTileRef,
 } from "@/stores/epics/canvas/tile-schema/browser-tile";
-import type { ChatTranscriptJumpTarget } from "@/stores/chats/chat-tab-transcript-jump-store";
+import type { ChatTranscriptJumpTarget } from "@/stores/chats/chat-transcript-jump-store";
 import {
   jumpOnPlacement,
   requestPlacedTranscriptJump,

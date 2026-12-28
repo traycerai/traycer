@@ -33,7 +33,7 @@ import {
   readCourierReply,
 } from "@/stores/courier/courier-reply-store";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-tab-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import {
   choiceField,
   fileEditPermissionRequest,

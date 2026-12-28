@@ -5,7 +5,7 @@ import type {
   ChatSessionState,
   ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-tab-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { ViewOpening } from "@/stores/chats/opening-screen";
 import {

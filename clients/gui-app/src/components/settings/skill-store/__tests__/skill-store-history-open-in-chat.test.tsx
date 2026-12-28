@@ -10,7 +10,7 @@ import {
   recordHostOlderThanDataRefusal,
   resetHostOlderThanDataRefusalsForTests,
 } from "@/lib/chats/host-older-than-data-refusals";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-tab-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import {
   SkillStoreShell,

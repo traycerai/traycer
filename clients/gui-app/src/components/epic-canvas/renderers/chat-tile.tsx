@@ -1,9 +1,4 @@
 import {
-  chatTranscriptJumpForTile,
-  chatTranscriptJumpKey,
-  useChatTranscriptJumpStore as usePreviousJumpStore,
-} from "@/stores/chats/chat-transcript-jump-store";
-import {
   publicIdOfHeldChat,
   statedCloudChatPublicId,
 } from "@/lib/chats/held-chat-public-id";
@@ -483,7 +478,7 @@ import {
   type BotChatView,
   type ChatTranscriptJumpRequest,
   type ChatTranscriptJumpTarget,
-} from "@/stores/chats/chat-tab-transcript-jump-store";
+} from "@/stores/chats/chat-transcript-jump-store";
 import { useSubagentOpenStore } from "@/stores/chats/subagent-open-store";
 import {
   SubagentContinueAsChatContext,
@@ -4643,26 +4638,6 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
     reopenedInlineEditTargetMessageId,
     scrollToMessage,
   ]);
-  const previous = usePreviousJumpStore((state) =>
-    chatTranscriptJumpForTile(
-      state.requestsByChatId[chatTranscriptJumpKey(hostId, props.node.id)],
-      jumpInstanceId,
-    ),
-  );
-  useLayoutEffect(() => {
-    if (previous === undefined) return;
-    usePreviousJumpStore
-      .getState()
-      .consumeJump(hostId, props.node.id, previous.requestId);
-    useChatTranscriptJumpStore.getState().requestJump({
-      tileInstanceId: jumpInstanceId,
-      chatId: props.node.id,
-      publicId: null,
-      target: previous.target,
-      ...(previous.glide === undefined ? {} : { glide: previous.glide }),
-      ...(previous.card === undefined ? {} : { card: previous.card }),
-    });
-  }, [hostId, jumpInstanceId, previous, props.node.id]);
   const { finishJump, transcriptJump } = usePendingChatJump({
     tileInstanceId: jumpInstanceId,
     chatId,

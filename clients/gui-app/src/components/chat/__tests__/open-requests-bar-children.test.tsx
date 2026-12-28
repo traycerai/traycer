@@ -16,7 +16,7 @@ import { ResolvedThemeContext } from "@/providers/use-resolved-theme";
 import { disposeAllChatSessions } from "@/lib/registries/chat-session-registry";
 import { coolAllEpics } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { useChatDockOpenStore } from "@/stores/chats/chat-dock-open-store";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-tab-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import {
   choiceField,
   fileEditPermissionRequest,

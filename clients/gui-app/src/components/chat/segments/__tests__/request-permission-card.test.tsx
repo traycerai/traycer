@@ -27,7 +27,7 @@ import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-sc
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-tab-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import type { ApprovalSegment } from "@/stores/composer/chat-store";
 import {
   OWNER_ACCESS,

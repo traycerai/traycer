@@ -145,7 +145,7 @@ import { commGraphCursorForEvent } from "@/lib/comm-graph/comm-graph-timeline";
 import { createAppQueryClient } from "@/lib/query-client";
 import { makeCommGraphTileRef } from "@/stores/epics/canvas/tile-schema/comm-graph-tile";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-tab-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { useCommGraphRowOpenStore } from "@/stores/epics/comm-graph-row-open-store";
 import { listedChatRecord } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 

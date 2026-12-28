@@ -50,7 +50,7 @@ import { TILE_CONTENT_BUDGET_MS } from "@/lib/host/bounded-load-budgets";
 import { TaskSearchCloudChatsContext } from "../use-teammate-task-bots";
 import type { CloudChatSummaryV14 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { teammateTaskBots } from "../teammate-task-chats";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-tab-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 
 const remoteId = "remote-bot";
 const local = messageMatch(BOT_ID, "user", "beacon nearby");

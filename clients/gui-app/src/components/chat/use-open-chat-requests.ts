@@ -33,7 +33,7 @@ import type {
 import {
   useChatTranscriptJumpStore,
   type ChatTranscriptJumpTarget,
-} from "@/stores/chats/chat-tab-transcript-jump-store";
+} from "@/stores/chats/chat-transcript-jump-store";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import type { ChatsSlice } from "@/stores/epics/open-epic/types";

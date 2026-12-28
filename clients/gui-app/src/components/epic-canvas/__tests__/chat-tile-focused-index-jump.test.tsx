@@ -49,7 +49,7 @@ import type { ChatStreamClientHandle } from "@/stores/chats/chat-session-store";
 import {
   type ChatTranscriptJumpTarget,
   useChatTranscriptJumpStore,
-} from "@/stores/chats/chat-tab-transcript-jump-store";
+} from "@/stores/chats/chat-transcript-jump-store";
 import { evictChatTabStateForEpic } from "@/stores/chats/chat-tab-state-cache";
 import { scopedChatOpenId } from "@/stores/chats/open-store-scope";
 import {

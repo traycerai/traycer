@@ -25,7 +25,7 @@ import {
   webhookServer,
 } from "@/components/task-bots/bot-triggers/webhook/__tests__/webhook-server";
 import { useWebhookPressStore } from "@/components/task-bots/bot-triggers/webhook/webhook-press-store";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-tab-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 
 const panel = vi.hoisted(() => ({
   openTaskChat: vi.fn((taskId: string, chatId: string, _mobileTarget: null) =>

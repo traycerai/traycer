@@ -80,7 +80,7 @@ import {
   signInLookupViewer,
   type LookupComputer,
 } from "@/lib/chats/__tests__/chat-lookup-fixture";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-tab-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 
 /**
  * Ticket: a cloned agent can leave TWO tiles with the SAME chat id open in

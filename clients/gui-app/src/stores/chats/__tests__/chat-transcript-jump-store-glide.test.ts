@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from "vitest";
-import { useChatTranscriptJumpStore } from "../chat-tab-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "../chat-transcript-jump-store";
 
 const first = {
   tileInstanceId: "tile-glide-1",

@@ -4,7 +4,7 @@ import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transc
 import type { NotificationNavigate } from "@/lib/notifications";
 import { openChatSearchResult } from "@/lib/chat-search/open-chat-search-result";
 import { hostLocatorForJumpTarget } from "@/components/epic-canvas/renderers/chat-tile-jump-logic";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-tab-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   emptyTranscriptWindow,

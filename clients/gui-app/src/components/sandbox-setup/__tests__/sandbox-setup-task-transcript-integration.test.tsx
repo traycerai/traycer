@@ -24,7 +24,7 @@ import type {
   ChatSessionStoreHandle,
   LiveAssistantMessage,
 } from "@/stores/chats/chat-session-store";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-tab-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { openRequestSession } from "@/stores/chats/__tests__/request-test-support";
 import { useContext, useEffect, type ReactNode } from "react";
 import {

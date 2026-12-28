@@ -103,7 +103,7 @@ import {
   transcriptShowsWorkingRow,
 } from "@/stores/chats/rendered-messages";
 import { useSetA2AReceivedOpen } from "@/stores/chats/a2a-open-store-context";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-tab-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import {
   useChatCollapsibleTileInstanceId,
   useSetChatFindForcedOpen,

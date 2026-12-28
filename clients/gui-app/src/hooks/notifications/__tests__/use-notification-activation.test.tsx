@@ -92,7 +92,7 @@ import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/ch
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { newEmptyEpicSession } from "@/stores/epics/open-epic/test-support/empty-epic-session";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-tab-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import type { NavigateNestedFocus } from "@/lib/epic-nested-focus-navigation";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
 import {

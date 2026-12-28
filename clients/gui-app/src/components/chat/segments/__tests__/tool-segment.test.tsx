@@ -23,7 +23,7 @@ import { DragSurface } from "@/components/epic-canvas/dnd/__tests__/drag-surface
 import type { EpicCanvasDragSourceData } from "@/components/epic-canvas/dnd/dnd";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { useSetA2ASendOpen } from "@/stores/chats/a2a-open-store-context";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-tab-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import {
   useChatCollapsibleTileInstanceId,
   useSetChatFindForcedOpen,

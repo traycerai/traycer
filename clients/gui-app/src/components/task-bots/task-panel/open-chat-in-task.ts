@@ -7,7 +7,7 @@ import {
   openOrFocusEpicIntent,
 } from "@/lib/tab-navigation";
 import { requestPlacedTranscriptJump } from "@/lib/chats/request-placed-transcript-jump";
-import type { ChatTranscriptJumpTarget } from "@/stores/chats/chat-tab-transcript-jump-store";
+import type { ChatTranscriptJumpTarget } from "@/stores/chats/chat-transcript-jump-store";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 

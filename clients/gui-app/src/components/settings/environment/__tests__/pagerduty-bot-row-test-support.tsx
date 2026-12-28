@@ -36,7 +36,7 @@ import {
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import { formatMessageTime } from "@/lib/relative-time";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-tab-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { connectorNamed } from "./connector-list-test-support";
 import { CONNECTOR_SERVICES_PATH } from "./environment-connectors-support";

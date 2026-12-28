@@ -2,7 +2,7 @@ import { useEffect, useEffectEvent, useMemo } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { ChatFindIndexRead } from "@/components/chat/chat-find-index";
 import { skeletonOrdinalOf } from "@/components/epic-canvas/renderers/chat-tile-jump-logic";
-import { TRANSCRIPT_JUMP_TTL_MS } from "@/stores/chats/chat-tab-transcript-jump-store";
+import { TRANSCRIPT_JUMP_TTL_MS } from "@/stores/chats/chat-transcript-jump-store";
 import {
   currentChatStream,
   type ChatReadPeer,
