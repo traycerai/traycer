@@ -160,8 +160,8 @@ function withImagesByHash(
 }
 
 /**
- * Sets the state, and answers whether it was saved. Storage that throws
- * leaves this window's state set.
+ * A write that throws leaves this window's state set. A successful call
+ * can still skip an individual record, so verify it before handing off custody.
  */
 function saved(
   state: Pick<UnsentMessageState, "messages" | "unsavedIds">,
@@ -193,8 +193,16 @@ export function keepUnsentMessage(message: UnsentMessage): boolean {
       messages,
       unsavedIds: new Set([...unsavedIds].filter((id) => id !== messageId)),
     })
-  )
-    return true;
+  ) {
+    // The record map may skip a tombstone or lose a desktop comparison
+    // without throwing. Only release the draft for the exact stored offer.
+    try {
+      return unsentOfferCurrent(messages[messageId]);
+    } catch {
+      // An unavailable read cannot prove that this window transferred custody.
+      return false;
+    }
+  }
   saved({ messages, unsavedIds: new Set([...unsavedIds, messageId]) });
   return false;
 }

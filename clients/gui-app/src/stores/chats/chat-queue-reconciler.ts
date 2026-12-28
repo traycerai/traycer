@@ -1588,7 +1588,6 @@ function unconfirmedSubmission(
   acceptedMessageIds: ReadonlySet<string>,
 ): PendingChatAction | null {
   if (
-    !input.readSendReceipts ||
     accepted.action !== "send" ||
     accepted.messageId === null ||
     !absenceIsLoss(accepted, input)
@@ -1597,6 +1596,7 @@ function unconfirmedSubmission(
   const submitted = accepted.unconfirmedSend ?? accepted.spokenSend;
   if (
     !submitted ||
+    (!input.readSendReceipts && !submitted.sentWithReceiptSupport) ||
     submitted.clientActionId !== accepted.clientActionId ||
     submitted.messageId !== accepted.messageId ||
     accepted.restore !== submitted.restore ||

@@ -5007,13 +5007,32 @@ export function retireSendReturnedToDraft(
   dropUnsentMessages([messageId]);
 }
 
+/** A frame ack ends the transport deadline. It cannot release the next
+ * waiting send or authorize another recovery of the same offer. */
+function awaitingDeliveryProof(action: AcceptedChatAction): boolean {
+  return (
+    !action.confirmedByHost &&
+    (action.unconfirmedSend ?? action.spokenSend)?.sentWithReceiptSupport ===
+      true
+  );
+}
+
+function hasUnprovenAck(state: ChatSessionState, messageId: string): boolean {
+  return Object.values(state.acceptedActions).some(
+    (action) => action.messageId === messageId && awaitingDeliveryProof(action),
+  );
+}
+
 export function chatSendConfirmed(
   state: ChatSessionState,
   messageId: string,
 ): boolean {
   return (
     Object.values(state.acceptedActions).some(
-      (action) => action.action === "send" && action.messageId === messageId,
+      (action) =>
+        action.action === "send" &&
+        action.messageId === messageId &&
+        !awaitingDeliveryProof(action),
     ) ||
     messageExists(state.messages, messageId) ||
     state.queue.items.some(
@@ -5077,8 +5096,9 @@ export function chatSendSettled(
         )
       )
         return;
-      unsubscribe();
       const accepted = chatSendConfirmed(state, messageId);
+      if (!accepted && hasUnprovenAck(state, messageId)) return;
+      unsubscribe();
       resolve(accepted ? "accepted" : "refused");
     }
     const unsubscribe = store.subscribe(check);
@@ -5576,7 +5596,14 @@ function buildChatSessionStore(
     const { status } = frame;
     if (status === "rejected")
       forgetSentPictures(options, { clientActionId: frame.clientActionId });
-    if (frame.action === "send" && frame.status === "accepted")
+    // A receipt-capable host can ack the frame before it records the send.
+    // Keep both recovery paths until the queue, transcript or receipt confirms it.
+    const confirmed =
+      status === "accepted" &&
+      (action
+        ? !action.sentWithReceiptSupport || action.messageConfirmedByHost
+        : streamClient?.sendCheckProtocolSupported?.() !== true);
+    if (frame.action === "send" && confirmed)
       removeConfirmedDraftPrompts(
         options,
         ownerUserId,
@@ -5585,7 +5612,7 @@ function buildChatSessionStore(
     if (action?.action !== "send") return;
     const messageId = action.messageId;
     if (messageId === null) return;
-    if (status === "accepted") dropUnsentMessages([messageId]);
+    if (confirmed) dropUnsentMessages([messageId]);
     sendTimings.mark(
       messageId,
       status === "accepted" ? "ack_accepted" : "ack_rejected",
@@ -8720,6 +8747,7 @@ function buildChatSessionStore(
             (entry) => entry.messageId === messageId,
           ) &&
           !chatSendConfirmed(get(), messageId) &&
+          !hasUnprovenAck(get(), messageId) &&
           (saved === null
             ? readUnsentMessage(messageId) === null
             : unsentOfferCurrent(saved));
@@ -17411,6 +17439,7 @@ function buildChatSessionStore(
           ),
         }));
         resumeRestoresOnGrant();
+        checkUnconfirmedSends();
         setTriggerAccess(triggerGrant(get()));
         waitingTriggers.refresh();
       },

@@ -31,6 +31,18 @@ const message = {
   reason: null,
 };
 
+it("does not count a skipped write over a browser withdrawal as saved", async () => {
+  vi.resetModules();
+  const { keepUnsentMessage, readUnsentMessage, withdrawUnsentMessage } =
+    await import("@/stores/chats/unsent-message-store");
+  const key = recordKey("traycer-gui-app:unsent-messages", message.messageId);
+  expect(keepUnsentMessage(message)).toBe(true);
+  withdrawUnsentMessage(message.messageId);
+  expect(keepUnsentMessage(message)).toBe(false);
+  expect(localStorage.getItem(key)).toBe(UNDELIVERED_SEND_TOMBSTONE);
+  expect(readUnsentMessage(message.messageId)).toBeNull();
+});
+
 it("cannot retire a replacement offer that arrived between reading and writing a receipt", async () => {
   const main = await start(null, nodeUndeliveredSendsFs);
   await openWindow(main, "w1");

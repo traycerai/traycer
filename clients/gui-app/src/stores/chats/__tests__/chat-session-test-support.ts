@@ -46,7 +46,7 @@ export interface ChatSessionTestTurnState {
 }
 
 export function createLegacyChatSessionHarness(
-  identity: ChatSessionTestIdentity,
+  identity: ChatSessionTestIdentity & { readonly supportsSendCheck?: boolean },
 ): LegacyChatSessionHarness {
   const sent: ChatSubscribeClientFrame[] = [];
   let closeCount = 0;
@@ -67,6 +67,7 @@ export function createLegacyChatSessionHarness(
         sendAction: (frame) => {
           sent.push(frame);
         },
+        sendCheckProtocolSupported: () => identity.supportsSendCheck === true,
         sameTurnSteeringProtocolSupported: () => true,
         draftBlobBridgeSupported: () => false,
         accessPublicationProtocolSupported: () => true,

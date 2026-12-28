@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
+  ChatAccessVerdict,
   ChatCheckSend,
   ChatSendStatus,
   ChatRunSettings,
@@ -599,7 +600,7 @@ describe("checkSendDelivery", () => {
   });
 });
 
-function ready(chat: Harness) {
+function ready(chat: Harness, accessVerdict: ChatAccessVerdict) {
   const frame = windowedSnapshotWith(
     { epicId: EPIC_ID, chatId: CHAT_ID, userId: OWNER_ID },
     { role: "owner", canAct: true },
@@ -610,7 +611,7 @@ function ready(chat: Harness) {
     snapshot: {
       ...frame.snapshot,
       chatRole: { kind: "bot" },
-      accessVerdict: { kind: "allowed" },
+      accessVerdict,
       publication: { kind: "published" },
     },
   });
@@ -620,14 +621,14 @@ function openCurrent() {
   harness = createHarness();
   harness.line.checks = true;
   harness.callbacks().onConnectionStatus("open", null, null, null);
-  ready(harness);
+  ready(harness, { kind: "allowed" });
   return harness;
 }
 
 function reconnect(chat: Harness) {
   chat.callbacks().onConnectionStatus("reconnecting", null, null, null);
   chat.callbacks().onConnectionStatus("open", null, null, null);
-  ready(chat);
+  ready(chat, { kind: "allowed" });
 }
 
 function lastCheck(chat: Harness) {
@@ -659,6 +660,56 @@ describe("read-only settlement of a lost send", () => {
       contextMetadata: { userId: OWNER_ID, username: "Owner" },
     });
     return () => useAuthStore.setState({ contextMetadata });
+  });
+
+  it("checks once when a grant follows an updating snapshot without a new subscription", async () => {
+    const chat = openCurrent();
+    const target = dispatchSend(chat);
+    const stream = chat.callbacks();
+    stream.onConnectionStatus("reconnecting", null, null, null);
+    stream.onConnectionStatus("open", null, null, null);
+    ready(chat, { kind: "refused", code: "updating" });
+    const checks = () =>
+      chat.sent.filter((frame) => frame.kind === "checkSend");
+    expect(checks()).toHaveLength(0);
+    const grant = () =>
+      stream.onAccessPublicationChanged({
+        kind: "accessPublicationChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        chatRole: { kind: "bot" },
+        accessVerdict: { kind: "allowed" },
+        publication: { kind: "published" },
+      });
+    grant();
+    grant();
+    expect(checks()).toHaveLength(1);
+    expect(lastCheck(chat).target).toEqual(target);
+    answer(chat, lastCheck(chat), "accepted");
+    await vi.waitFor(() =>
+      expect(
+        chatSendConfirmed(chat.handle.store.getState(), target.messageId),
+      ).toBe(true),
+    );
+    expect(sendFrames(chat)).toHaveLength(1);
+  });
+
+  it("keeps an ack-only send uncertain across a downgrade and checks it once support returns", () => {
+    const chat = openCurrent();
+    const target = dispatchSend(chat);
+    ackSend(chat, target, "accepted");
+    chat.line.checks = false;
+    reconnect(chat);
+    expect(chat.handle.store.getState().failedSendRestoration).toBeNull();
+    expect(readUnsentMessage(target.messageId)?.unconfirmedActionId).toBe(
+      target.clientActionId,
+    );
+    expect(chat.sent.some((frame) => frame.kind === "checkSend")).toBe(false);
+    chat.line.checks = true;
+    reconnect(chat);
+    expect(lastCheck(chat).target).toEqual(target);
+    expect(sendFrames(chat)).toHaveLength(1);
   });
 
   it("does not check for a different signed-in account", () => {
@@ -700,6 +751,23 @@ describe("read-only settlement of a lost send", () => {
       expect(sendFrames(chat)).toHaveLength(1);
     },
   );
+
+  it("keeps custody through a frame ack until the message is recorded", async () => {
+    const chat = openCurrent();
+    const target = dispatchSend(chat);
+    const { store } = chat.handle;
+    const settled = vi.fn();
+    const result = chatSendSettled(store, target.messageId, "custody").then(
+      settled,
+    );
+    ackSend(chat, target, "accepted");
+    await Promise.resolve();
+    expect(chatSendConfirmed(store.getState(), target.messageId)).toBe(false);
+    expect(settled).not.toHaveBeenCalled();
+    acceptMessage(chat, target);
+    await result;
+    expect(settled).toHaveBeenCalledExactlyOnceWith("accepted");
+  });
 
   it("retains an ack without a durable row for a check after reconnect", async () => {
     const chat = openCurrent();
@@ -814,7 +882,7 @@ describe("read-only settlement of a lost send", () => {
     const chat = openCurrent();
     const target = dispatchSend(chat);
     chat.callbacks().onConnectionStatus("reconnecting", null, null, null);
-    ready(chat);
+    ready(chat, { kind: "allowed" });
     expect(chat.sent.some((frame) => frame.kind === "checkSend")).toBe(false);
     chat.callbacks().onConnectionStatus("open", null, null, null);
     expect(lastCheck(chat).target).toEqual(target);
