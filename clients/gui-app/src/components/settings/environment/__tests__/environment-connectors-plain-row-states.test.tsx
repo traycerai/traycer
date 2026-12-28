@@ -755,10 +755,10 @@ describe("Plain row for disconnected, lapsed, guard, and lookup states", () => {
       expect(standingOf(row)).toBe("Connected");
       return row;
     });
-    expect(offeredBy(connectedRow)).toEqual(["Tools", "Disconnect"]);
+    expect(offeredBy(connectedRow)).toEqual(["Tools", "Disconnect for Acme"]);
 
     await settled(harness);
-    await press("Notion", "Disconnect");
+    await press("Notion", "Disconnect for Acme");
     confirmDisconnect();
     await waitForOffer(() => {
       expectTile("Notion");
@@ -803,7 +803,7 @@ describe("Plain row for disconnected, lapsed, guard, and lookup states", () => {
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
     const row = await waitFor(() => connectorNamed("Notion"));
     await waitForOffer(() =>
-      expect(offeredBy(row)).toEqual(["Tools", "Disconnect"]),
+      expect(offeredBy(row)).toEqual(["Tools", "Disconnect for Acme"]),
     );
     expect(standingOf(row)).toBe("Connected");
   });
@@ -1061,8 +1061,8 @@ describe("Plain row for disconnected, lapsed, guard, and lookup states", () => {
         "Edit",
         "Tools",
         "Turn off",
-        "Disconnect for Acme",
         "Remove",
+        "Disconnect for Acme",
       ]),
     );
 
@@ -1113,8 +1113,8 @@ describe("A hand-named server at a service's address", () => {
         "Edit",
         "Tools",
         "Turn off",
-        "Disconnect for Acme",
         "Remove",
+        "Disconnect for Acme",
       ]),
     );
     expect(connectorsNamed("Slack")).toHaveLength(0);

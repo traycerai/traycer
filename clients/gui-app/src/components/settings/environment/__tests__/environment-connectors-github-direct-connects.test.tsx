@@ -207,7 +207,7 @@ describe("a direct Connect in Connectors", () => {
     const github = await githubItem();
     await waitFor(() => accountItem(github, "octo-org"));
 
-    choose(accountItem(github, "octo-org"), "Disconnect from Acme");
+    choose(accountItem(github, "octo-org"), "Disconnect for Acme");
     confirmDisconnect();
 
     await waitFor(() => expect(screen.queryByText("octo-org")).toBeNull());

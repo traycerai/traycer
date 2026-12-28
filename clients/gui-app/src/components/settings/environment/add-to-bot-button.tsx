@@ -21,7 +21,8 @@ import { beginTeamsAdding } from "@/stores/task-bots/teams-adding-store";
 import { AddToBotPicker, type PickableBot } from "./add-to-bot-picker";
 import { triggersAtOnce, type AddingBots } from "./connector-added-bot";
 import { newBotMessage } from "./connector-list-model";
-import { ADD_TO_A_BOT } from "./mcp-skills-copy";
+import { CONNECTOR_LIST_COPY as COPY } from "@traycer/protocol/environment/connector-list";
+import type { FirstBotPicker } from "./use-first-bot-picker";
 import { useNewBotWindow } from "./new-bot-context";
 import { usePickableBots } from "./use-pickable-bots";
 import { useUsageBotLinks } from "./use-usage-bot-links";
@@ -42,15 +43,23 @@ export function AddToBotButton(props: {
   readonly using: readonly ConnectorUsageBot[];
   /** Null in a row that can't show what a pick added. */
   readonly adding: AddingBots | null;
-  readonly variant: "default" | "outline";
-  readonly size: "default" | "sm";
+  readonly picker?: FirstBotPicker | undefined;
   /** While its row is being written: it opens nothing. */
   readonly held: boolean;
 }): ReactNode {
   const { environmentId, catalogueId, triggersOn, using, adding } = props;
   const { editing, opened, edit } = useUsageBotLinks();
   const newBot = useNewBotWindow();
-  const [open, setOpen] = useState(false);
+  const [localOpen, setLocalOpen] = useState(false);
+  const { picker } = props;
+  const open =
+    picker === undefined
+      ? localOpen
+      : picker.openFor !== null && picker.openFor === catalogueId;
+  const setOpen = (next: boolean): void => {
+    if (picker === undefined) setLocalOpen(next);
+    else picker.onOpenFor(next ? catalogueId : null);
+  };
   /** This button, once a pick from it opened a bot. */
   const [pickedFrom, setPickedFrom] = useState<HTMLElement | null>(null);
   const bots = usePickableBots(environmentId, open);
@@ -116,14 +125,14 @@ export function AddToBotButton(props: {
       }
     >
       <Button
+        data-connector-add=""
         type="button"
-        size={props.size}
-        variant={props.variant}
+        variant="outline"
         // Not `disabled`, which would drop the focus until the bot is drawn.
         aria-disabled={busy || undefined}
         className="aria-disabled:opacity-50"
       >
-        {ADD_TO_A_BOT}
+        {COPY.addBot}
         {opening || add.isPending ? (
           <AgentSpinningDots
             className={undefined}

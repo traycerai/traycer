@@ -23,7 +23,6 @@ import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { actingPermissionRole } from "@/stores/epics/open-epic/task-access";
 import { slackStanding, type ConnectorListing } from "./connector-list-model";
 import type { ConnectorListPage } from "./connector-settled-row";
-import { useKnownConfigurationName } from "./mcp-servers-model";
 
 /** The open task's bots that a person can add to Slack. Never empty. */
 export interface SlackPick {
@@ -34,8 +33,6 @@ export interface SlackPick {
 /** What Slack's row can do about bots, for a person who may change it. */
 export interface SlackRowBots {
   readonly pick: SlackPick | null;
-  /** "Disconnect for Acme Team". */
-  readonly disconnect: string;
   /** What Disconnect does to the bots. Null when not all of them are known. */
   readonly reach: string | null;
   /** The bots that wait for the workspace's admins. */
@@ -111,7 +108,6 @@ export function useSlackRowBots(
   const taskId = useActiveEpicId();
   const task = useActiveEpicProjection(taskId);
   const sessionHostId = useActiveEpicHostId(taskId);
-  const environment = useKnownConfigurationName();
   const waits = useWaitingBotsQuery(page.canEdit ? page.environmentId : null);
   const waiting = (waits ?? []).filter(({ provider }) => provider === "slack");
   const forWorkspace = waiting.flatMap((bot) => {
@@ -142,8 +138,6 @@ export function useSlackRowBots(
           [...there, ...waiting],
         )
       : null,
-    disconnect:
-      environment === null ? "Disconnect" : `Disconnect for ${environment}`,
     reach:
       there === null || waits === undefined || waits === null
         ? null

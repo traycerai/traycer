@@ -33,7 +33,6 @@ import {
 } from "./connector-list-test-support";
 import {
   ADD,
-  ADD_ENTRY,
   REVIEWER,
   TRIAGE,
   HELPER,
@@ -221,7 +220,10 @@ describe("Disconnect", () => {
     await waitForOffer(() =>
       expect(menuOf(slack())).toEqual(["Disconnect for Acme"]),
     );
-    expect(menuOf(connectorNamed("Linear"))).toEqual(["Disconnect for Acme"]);
+    expect(menuOf(connectorNamed("Linear"))).toEqual([
+      "New bot",
+      "Disconnect for Acme",
+    ]);
   });
 
   async function question(row: string, entry: string): Promise<string> {
@@ -281,7 +283,7 @@ describe("Disconnect", () => {
 
   it.each<[string, SlackServer["waiting"], string[]]>([
     ["can't be read", "unread", ["Disconnect for Acme"]],
-    ["aren't known to the server", null, [ADD_ENTRY, "Disconnect for Acme"]],
+    ["aren't known to the server", null, ["Disconnect for Acme"]],
   ])(
     "asks its general question when the waiting bots %s",
     async (_case, waiting, entries) => {

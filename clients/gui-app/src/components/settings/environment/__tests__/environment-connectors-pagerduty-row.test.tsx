@@ -168,7 +168,7 @@ async function rowWithUsageRead(
 }
 
 function addToBot(row: HTMLElement): HTMLElement | null {
-  return within(row).queryByRole("button", { name: "Add to a bot" });
+  return within(row).queryByRole("button", { name: "Add a bot" });
 }
 
 function jsonAnswer(status: number, body: unknown): EnvironmentTransportAnswer {
@@ -198,7 +198,7 @@ describe("PagerDuty's row while its webhook sends nothing", () => {
         new OneBotUsageClient("pagerduty"),
       );
 
-      expect(offeredBy(row)).toEqual([SWITCH_ON, "Disconnect"]);
+      expect(offeredBy(row)).toEqual([SWITCH_ON, "Disconnect for Acme"]);
       fireEvent.click(within(row).getByRole("button", { name: "1 bot" }));
       expect(within(row).getByText("pagerduty bot")).toBeTruthy();
       expect(addToBot(row)).toBeNull();
@@ -244,7 +244,9 @@ describe("PagerDuty's row while its webhook sends nothing", () => {
     await waitFor(() =>
       expect(standingOf(connectorNamed("Sentry"))).toBe("Connected · Acme"),
     );
-    expect(offeredBy(connectorNamed("Sentry"))).toEqual(["Disconnect"]);
+    expect(offeredBy(connectorNamed("Sentry"))).toEqual([
+      "Disconnect for Acme",
+    ]);
   });
 
   it("stands before a connected service", async () => {
@@ -410,7 +412,11 @@ describe("Switching PagerDuty's webhook on", () => {
 
       const refused = await pagerDutyRow(line);
       await settled(harness);
-      expect(offeredBy(refused)).toEqual([way, SWITCH_ON, "Disconnect"]);
+      expect(offeredBy(refused)).toEqual([
+        way,
+        SWITCH_ON,
+        "Disconnect for Acme",
+      ]);
       expect(screen.queryByText(/Try again/u)).toBeNull();
 
       change(connectedRow(null));
@@ -479,10 +485,10 @@ describe("PagerDuty's row once PagerDuty ended the connection", () => {
 
       expect(within(row).getByRole("button", { name: "1 bot" })).toBeTruthy();
       expect(offeredBy(row)).toContain("Reconnect");
-      expect(menuOf(row)).toContain("Disconnect");
+      expect(menuOf(row)).toContain("Disconnect for Acme");
       expect(requestsOf(harness, disconnectRoute("pagerduty"))).toBe(0);
 
-      choose(row, "Disconnect");
+      choose(row, "Disconnect for Acme");
       await screen.findByRole("dialog");
       confirmDisconnect();
 
@@ -589,7 +595,7 @@ describe("PagerDuty's row right after a finished Connect", () => {
     {
       bots: "no bot",
       after: new NoBotUsageClient("pagerduty"),
-      button: "Add to a bot",
+      button: "Add a bot",
     },
     {
       bots: "none this person may see",
@@ -636,7 +642,7 @@ describe("PagerDuty's row right after a finished Connect", () => {
 
     release();
 
-    await within(row).findByRole("button", { name: "Add to a bot" });
+    await within(row).findByRole("button", { name: "Add a bot" });
     await settled(harness);
     expect(document.activeElement).toBe(more);
   });
@@ -662,6 +668,33 @@ describe("PagerDuty's row right after a finished Connect", () => {
 });
 
 describe("Adding PagerDuty to a bot from its row", () => {
+  it("keeps Add a bot beside the count when bots already use it", async () => {
+    const { harness } = mountPagerDuty("editor", connectedRow(null));
+    const row = await rowWithUsageRead(
+      harness,
+      CONNECTED,
+      new OneBotUsageClient("pagerduty"),
+    );
+
+    expect(within(row).getByRole("button", { name: "1 bot" })).toBeTruthy();
+    expect(addToBot(row)).not.toBeNull();
+    fireEvent.click(within(row).getByRole("button", { name: "1 bot" }));
+    expect(within(row).getByText("pagerduty bot")).toBeTruthy();
+  });
+
+  it("keeps the count and Add a bot controls when no bot uses it", async () => {
+    const { harness } = mountPagerDuty("editor", connectedRow(null));
+    const row = await rowWithUsageRead(
+      harness,
+      CONNECTED,
+      new NoBotUsageClient("pagerduty"),
+    );
+
+    fireEvent.click(within(row).getByRole("button", { name: "0 bots" }));
+    expect(within(row).getByText("No bots yet")).toBeTruthy();
+    expect(addToBot(row)).not.toBeNull();
+  });
+
   it("opens PagerDuty's picker on a connected row that no bot uses", async () => {
     const { harness } = mountPagerDuty("editor", connectedRow(null));
     const row = await rowWithUsageRead(
@@ -670,7 +703,7 @@ describe("Adding PagerDuty to a bot from its row", () => {
       new NoBotUsageClient("pagerduty"),
     );
 
-    const button = within(row).getByRole("button", { name: "Add to a bot" });
+    const button = within(row).getByRole("button", { name: "Add a bot" });
     fireEvent.pointerDown(button, { button: 0 });
     fireEvent.click(button);
 

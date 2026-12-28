@@ -119,7 +119,7 @@ export function discordStandsConnected(server: DiscordServer): boolean {
 
 /** How a server stands, in the row's one line. */
 export function discordStanding(server: DiscordServer): DiscordStanding {
-  const { botCount, name, reconnectingSince } = server;
+  const { name, reconnectingSince } = server;
   if (server.state === "removed")
     return { tone: "failed", line: `Removed from ${name}` };
   if (reconnectingSince !== null)
@@ -129,11 +129,7 @@ export function discordStanding(server: DiscordServer): DiscordStanding {
     };
   if (server.answersAsTraycer)
     return { tone: "failed", line: `Bots answer as Traycer in ${name}` };
-  const bots = botCount === 1 ? "1 bot" : `${String(botCount)} bots`;
-  return {
-    tone: "done",
-    line: ["Connected", name, ...(botCount === 0 ? [] : [bots])].join(" · "),
-  };
+  return { tone: "done", line: `Connected · ${name}` };
 }
 
 /** What Disconnect costs, or null where no bot is in the server. */

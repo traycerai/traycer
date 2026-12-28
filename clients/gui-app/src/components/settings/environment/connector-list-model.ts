@@ -1057,11 +1057,7 @@ export function withJiraBots(
 
 /** The bots to list under a row. */
 export function listedBots(usedBy: ConnectorBots): ConnectorUse | null {
-  return usedBy === null ||
-    usedBy === "unread" ||
-    usedBy.bots.length + usedBy.more === 0
-    ? null
-    : usedBy;
+  return usedBy === "unread" ? null : usedBy;
 }
 
 const ADD_TO_BOT_TITLES: ReadonlyMap<string | null, string> = new Map([

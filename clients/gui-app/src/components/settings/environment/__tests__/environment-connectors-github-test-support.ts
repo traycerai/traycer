@@ -496,8 +496,9 @@ export async function githubItem(): Promise<HTMLElement> {
 
 export function accountItem(github: HTMLElement, login: string): HTMLElement {
   const item = within(github)
-    .getAllByRole("listitem")
+    .queryAllByRole("listitem")
     .find((row) => row.textContent.includes(login));
+  if (item === undefined && github.textContent.includes(login)) return github;
   if (item === undefined) throw new Error(`No account row for ${login}.`);
   return item;
 }

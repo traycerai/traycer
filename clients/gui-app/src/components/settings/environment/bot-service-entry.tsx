@@ -1,11 +1,11 @@
 import type { ReactNode } from "react";
 import { CONNECTOR_LIST_COPY as COPY } from "@traycer/protocol/environment/connector-list";
+import { Button } from "@/components/ui/button";
 import { BotServicePicker } from "./bot-service-picker";
 import type { BotService } from "./bot-service";
 import { ConnectorBotList, ConnectorBotsButton } from "./connector-bots";
 import type { ConnectorUse } from "./connector-list-model";
 import {
-  ConnectorMenuButton,
   ConnectorRowHead,
   ConnectorRowPanel,
   ConnectorStatus,
@@ -80,7 +80,6 @@ export function BotServiceRow(
           <>
             <ConnectorBotsButton
               usedBy={usedBy}
-              whenNone={null}
               expanded={open === "bots"}
               onToggle={() => setOpen(open === "bots" ? null : "bots")}
             />
@@ -93,11 +92,15 @@ export function BotServiceRow(
                 onOpenChange={props.onPicking}
                 disabled={held}
               >
-                <ConnectorMenuButton
-                  name={service.name}
-                  pending={false}
-                  inert={held}
-                />
+                <Button
+                  data-connector-add=""
+                  type="button"
+                  variant="outline"
+                  aria-disabled={held || undefined}
+                  className="aria-disabled:opacity-50"
+                >
+                  {COPY.addBot}
+                </Button>
               </BotServicePicker>
             ) : null}
           </>

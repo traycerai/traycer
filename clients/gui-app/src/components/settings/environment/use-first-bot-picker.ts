@@ -2,9 +2,15 @@ import { useEffect, useRef, useState } from "react";
 import type { ConnectorLink } from "@traycer-clients/shared/platform/connector-link";
 import type { ConnectorUsageRead } from "@/hooks/bot-connectors/use-connector-usage-query";
 import { useConnectorLinkStore } from "@/stores/settings/connector-link-store";
-import { botsStopping, type ConnectorListing } from "./connector-list-model";
+import {
+  addToBotTitle,
+  connectorBots,
+  listedBots,
+  takesBots,
+  type ConnectorListing,
+} from "./connector-list-model";
 
-/** The picker of a service's first bot. */
+/** The picker shared by a row and its settings link. */
 export interface FirstBotPicker {
   /** The service whose picker is open. */
   readonly openFor: string | null;
@@ -41,7 +47,7 @@ export function useDropLinkOnClose(environmentId: string | null): void {
 
 /**
  * Its button opens the picker, and so does a link to the service, once the
- * bots have been read and the service has none.
+ * bots have been read, including when the service already has bots.
  */
 export function useFirstBotPicker(input: {
   readonly environmentId: string | null;
@@ -71,19 +77,21 @@ export function useFirstBotPicker(input: {
         ? null
         : { environmentId, catalogueId },
     );
-  const wantsFirst = (catalogueId: string): boolean => {
+  const canPick = (catalogueId: string): boolean => {
     const listing = listings.find(({ key }) => key === catalogueId);
     return (
       canEdit &&
       listing?.standing === "connected" &&
-      botsStopping(listing.service, usage)?.length === 0
+      (catalogueId === "gitlab" || addToBotTitle(catalogueId) !== null) &&
+      takesBots(listing.service) &&
+      listedBots(connectorBots(listing.service, usage)) !== null
     );
   };
   if (environmentId !== null && typeof usage === "object") {
     if (link !== null && link !== taken && isLinkFor(link, environmentId)) {
       setTaken(link);
-      show(wantsFirst(link.catalogueId) ? link.catalogueId : null);
-    } else if (openFor !== null && !wantsFirst(openFor)) {
+      show(canPick(link.catalogueId) ? link.catalogueId : null);
+    } else if (openFor !== null && !canPick(openFor)) {
       // A later read must not bring back a picker this one took away.
       setOpen(null);
     }

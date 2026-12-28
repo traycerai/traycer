@@ -28,9 +28,6 @@ import {
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
@@ -117,7 +114,7 @@ export function ConnectorRowHead(props: {
   return (
     <div
       className={cn(
-        "flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2.5",
+        "flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2.5 @max-[560px]:has-data-connector-count:gap-x-1.5",
         HEAD_CORNER,
       )}
     >
@@ -158,7 +155,7 @@ export function ConnectorActions(props: {
   return (
     <div
       className={cn(
-        "ml-auto flex items-center justify-end gap-1.5 empty:hidden",
+        "connector-actions ml-auto flex items-center justify-end gap-1.5 empty:hidden",
         props.wraps
           ? "flex-wrap"
           : "shrink-0 @max-[560px]:shrink @max-[560px]:flex-wrap",
@@ -290,17 +287,7 @@ interface ConnectorMenuChoices {
   readonly onChoose: (id: string) => void;
 }
 
-/** An entry of a row's "⋯" that opens a list of its own. */
-export interface ConnectorMenuList {
-  readonly label: string;
-  /** The list's menu items. */
-  readonly list: ReactNode;
-}
-
-export type ConnectorMenuEntry =
-  | ConnectorMenuItem
-  | ConnectorMenuList
-  | ConnectorMenuSetting;
+export type ConnectorMenuEntry = ConnectorMenuItem | ConnectorMenuSetting;
 
 function isSetting(entry: ConnectorMenuEntry): entry is ConnectorMenuSetting {
   return "choices" in entry;
@@ -411,15 +398,6 @@ export function ConnectorMenu(props: {
                   returned={item.label === visited?.label}
                   onOpen={() => setVisited({ label: item.label, open: true })}
                 />
-              );
-            if ("list" in item)
-              return (
-                <DropdownMenuSub key={item.label}>
-                  <DropdownMenuSubTrigger disabled={inert}>
-                    {item.label}
-                  </DropdownMenuSubTrigger>
-                  <DropdownMenuSubContent>{item.list}</DropdownMenuSubContent>
-                </DropdownMenuSub>
               );
             return (
               <Fragment key={item.label}>

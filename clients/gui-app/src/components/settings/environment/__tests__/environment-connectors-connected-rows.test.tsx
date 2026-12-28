@@ -159,7 +159,7 @@ describe("Connected catalogue rows", () => {
         expect(offeredBy(row)).toEqual([
           `Turn on ${entry.name}`,
           "Tools",
-          "Disconnect",
+          "Disconnect for Acme",
         ]);
       });
       await settled(harness);
@@ -169,7 +169,7 @@ describe("Connected catalogue rows", () => {
       await waitForOffer(() =>
         expect(offeredBy(connectorNamed(entry.name))).toEqual([
           "Tools",
-          "Disconnect",
+          "Disconnect for Acme",
         ]),
       );
       await settled(harness);
@@ -236,10 +236,10 @@ describe("Connected catalogue rows", () => {
       await waitForOffer(() =>
         expect(offeredBy(connectorNamed(entry.name))).toEqual([
           "Tools",
-          "Disconnect",
+          "Disconnect for Acme",
         ]),
       );
-      await press(entry.name, "Disconnect");
+      await press(entry.name, "Disconnect for Acme");
       const confirm = within(await screen.findByRole("dialog")).getByRole(
         "button",
         { name: "Disconnect" },
@@ -255,7 +255,7 @@ describe("Connected catalogue rows", () => {
       await waitForOffer(() =>
         expect(offeredBy(connectorNamed(entry.name))).toEqual([
           "Tools",
-          "Disconnect",
+          "Disconnect for Acme",
         ]),
       );
     },
@@ -376,8 +376,8 @@ describe("Connected catalogue rows", () => {
       );
     await waitForOffer(() =>
       expect(offered()).toEqual([
-        ["Tools", "Disconnect"],
-        ["Turn on Square", "Tools", "Disconnect"],
+        ["Tools", "Disconnect for Acme"],
+        ["Turn on Square", "Tools", "Disconnect for Acme"],
         ["Reconnect", "Tools", "Disconnect for Acme"],
         ["Reconnect", "Disconnect for Acme"],
       ]),
@@ -467,7 +467,7 @@ describe("Connected catalogue rows", () => {
       signIn: "a browser sign-in",
       id: "notion",
       server: connectedOAuthAuthnServer,
-      ends: "Disconnect",
+      ends: "Disconnect for Acme",
     },
     {
       signIn: "a pasted token",
@@ -533,7 +533,7 @@ describe("Connected catalogue rows", () => {
     await waitForOffer(() =>
       expect(offeredBy(connectorNamed("Square"))).toEqual([
         "Tools",
-        "Disconnect",
+        "Disconnect for Acme",
       ]),
     );
     await settled(harness);

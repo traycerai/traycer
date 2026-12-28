@@ -59,6 +59,7 @@ import { settled } from "./environment-connectors-plain-row-support";
 import {
   choose,
   isTile,
+  menuOf,
   offeredBy,
   standingOf,
   waitForOffer,
@@ -559,7 +560,7 @@ describe("GitHub beside the tools read", () => {
     const read = await githubItem();
     await waitForOffer(() =>
       expect(offeredBy(accountItem(read, "octo-1"))).toContain(
-        "Disconnect from Acme",
+        "Disconnect for Acme",
       ),
     );
   });
@@ -673,8 +674,8 @@ describe("initial Connectors loading", () => {
       }),
     );
 
-    await screen.findByRole("button", { name: "Add account" });
     const github = await githubItem();
+    expect(menuOf(github)).toContain("Add account");
     expect(accountItem(github, "octo-1")).toBeTruthy();
     expect(
       within(github).queryByText("Couldn't load GitHub accounts. Try again."),

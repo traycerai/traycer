@@ -27,6 +27,7 @@ import {
 import {
   choose,
   connectorNamed,
+  menuOf,
   standingOf,
 } from "./connector-list-test-support";
 import { hostMcpServer } from "./mcp-skills-test-support";
@@ -354,7 +355,7 @@ describe("connector switch guards, ordering, and sibling controls", () => {
     await settled(harness);
   });
 
-  it("disables Add to a team while Turn on is in flight", async () => {
+  it("disables More for Teams while Turn on is in flight", async () => {
     const harness = mountTeamsWithAddLink();
     await openConnectors(harness, () => buttonIn("teams", "Turn on teams"));
 
@@ -365,16 +366,18 @@ describe("connector switch guards, ordering, and sibling controls", () => {
       "Turn on teams",
     );
 
-    expect(buttonIn("teams", "Add to a team")).toHaveProperty("disabled", true);
+    expect(
+      buttonIn("teams", "More for teams").getAttribute("aria-disabled"),
+    ).toBe("true");
 
     write.release(null);
-    await waitFor(() =>
-      expect(buttonIn("teams", "Add to a team")).toHaveProperty(
-        "disabled",
-        false,
-      ),
-    );
     await settled(harness);
+    await waitFor(() =>
+      expect(
+        buttonIn("teams", "More for teams").getAttribute("aria-disabled"),
+      ).not.toBe("true"),
+    );
+    expect(menuOf(connectorNamed("teams"))).toContain("Add to a team");
   });
 
   it("keeps tools available and holds server actions while an item save is pending", async () => {

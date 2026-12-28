@@ -31,15 +31,13 @@ import {
 } from "./connector-list-row";
 import type { ConnectorRowPage } from "./connector-settled-row";
 import { pressGithubAccountAction } from "./github-account-press";
+import { useDisconnectLabel } from "./connector-row-actions";
 import { GithubAgentsDialog } from "./github-agents-dialog";
 import { GithubAvatar } from "./github-avatar";
 import { OnGithub } from "./github-dialog";
 import { GithubDisconnectQuestion } from "./github-questions";
 import { GithubRepositoriesDialog } from "./github-repositories-dialog";
-import {
-  useConfigurationName,
-  useKnownConfigurationName,
-} from "./mcp-servers-model";
+import { useKnownConfigurationName } from "./mcp-servers-model";
 import {
   useGithubAccountPage,
   type OpenGithubPage,
@@ -241,14 +239,40 @@ function windowOffered(
   return kind !== "agents" || toolsServer !== undefined;
 }
 
-function SettledLine(
+/** A healthy single account uses these same controls in the service header. */
+export function GithubAccountHeader(
   props: AccountLineProps & {
     readonly account: GithubConnectorAccount;
     readonly view: GithubAccountView;
-    readonly removing: boolean;
+    readonly children: (
+      line: ReactNode,
+      items: readonly ConnectorMenuItem[],
+    ) => ReactNode;
   },
 ): ReactNode {
-  const { page, connection, account, view, removing } = props;
+  const { name, nameId, repositories, items, windows } =
+    useGithubAccountControls(props);
+  return (
+    <>
+      {props.children(
+        <>
+          <span id={nameId}> · {name}</span>
+          {repositories}
+        </>,
+        items,
+      )}
+      {windows}
+    </>
+  );
+}
+
+function useGithubAccountControls(
+  props: AccountLineProps & {
+    readonly account: GithubConnectorAccount;
+    readonly view: GithubAccountView;
+  },
+) {
+  const { page, connection, account, view } = props;
   const { canEdit } = page;
   const nameId = useId();
   const name = githubAccountName(account.accountLogin);
@@ -275,6 +299,46 @@ function SettledLine(
     ]);
   });
   const items = useAccountMenu({ ...props, open, openPage });
+  return {
+    name,
+    nameId,
+    openPage,
+    items,
+    repositories: (
+      <Repositories
+        words={view.repositories}
+        nameId={nameId}
+        onOpen={
+          namesFor === null ? null : (opener) => open("repositories", opener)
+        }
+      />
+    ),
+    windows:
+      window === null || scope === null ? null : (
+        <AccountWindows
+          {...props}
+          name={name}
+          environmentId={scope.environmentId}
+          installationId={namesFor}
+          window={window}
+          openPage={openPage}
+          onClose={() => setWindow(null)}
+        />
+      ),
+  };
+}
+
+function SettledLine(
+  props: AccountLineProps & {
+    readonly account: GithubConnectorAccount;
+    readonly view: GithubAccountView;
+    readonly removing: boolean;
+  },
+): ReactNode {
+  const { page, connection, account, view, removing } = props;
+  const { canEdit } = page;
+  const { nameId, name, repositories, items, openPage, windows } =
+    useGithubAccountControls(props);
   return (
     <GithubLine
       id={account.linkId}
@@ -285,15 +349,7 @@ function SettledLine(
       line={
         <>
           {view.line}
-          <Repositories
-            words={view.repositories}
-            nameId={nameId}
-            onOpen={
-              namesFor === null
-                ? null
-                : (opener) => open("repositories", opener)
-            }
-          />
+          {repositories}
         </>
       }
       wraps={
@@ -329,17 +385,7 @@ function SettledLine(
         ) : null
       }
     >
-      {window === null || scope === null ? null : (
-        <AccountWindows
-          {...props}
-          name={name}
-          environmentId={scope.environmentId}
-          installationId={namesFor}
-          window={window}
-          openPage={openPage}
-          onClose={() => setWindow(null)}
-        />
-      )}
+      {windows}
     </GithubLine>
   );
 }
@@ -397,7 +443,7 @@ function useAccountMenu(
   },
 ): readonly ConnectorMenuItem[] {
   const { account, toolsServer, open } = props;
-  const environment = useConfigurationName();
+  const disconnect = useDisconnectLabel();
   const { manageUrl, alsoIn } = account;
   // A request or a line that is only a notice has a button to be rid of it.
   if (props.view.giveUp !== null) return [];
@@ -421,7 +467,7 @@ function useAccountMenu(
   return [
     ...above,
     {
-      label: COPY.disconnectFrom(environment),
+      label: disconnect,
       opensPanel: false,
       destructive: true,
       apart: true,

@@ -100,11 +100,11 @@ test("the window's Close button closes only it, and focus is back on its Edit bu
   await expect(edit).toBeFocused();
 });
 
-test("Add to a bot keeps focus on its button while the bot opens, and gives it back when the bot closes", async ({
+test("Add a bot keeps focus on its button while the bot opens, and gives it back when the bot closes", async ({
   page,
 }) => {
   const row = await openBotList(page);
-  const add = row.getByRole("button", { name: "Add to a bot" });
+  const add = row.getByRole("button", { name: "Add a bot" });
   await add.click();
   await recordFocusOnBody(page);
 
@@ -122,11 +122,11 @@ test("Add to a bot keeps focus on its button while the bot opens, and gives it b
   await expect(add).toBeFocused();
 });
 
-test("Escape closes only the New bot window, and focus is back on Add to a bot", async ({
+test("Escape closes only the New bot window, and focus is back on Add a bot", async ({
   page,
 }) => {
   const row = await openBotList(page);
-  const add = row.getByRole("button", { name: "Add to a bot" });
+  const add = row.getByRole("button", { name: "Add a bot" });
   await add.click();
   await page
     .getByRole("menu", { name: "Add Sentry to a bot" })
@@ -282,11 +282,11 @@ test.describe("on a phone", () => {
     await expect(edit).toBeFocused();
   });
 
-  test("Add to a bot opens the picked bot over the Settings page", async ({
+  test("Add a bot opens the picked bot over the Settings page", async ({
     page,
   }) => {
     const row = await openBotList(page);
-    const add = row.getByRole("button", { name: "Add to a bot" });
+    const add = row.getByRole("button", { name: "Add a bot" });
     await add.click();
     await page
       .getByRole("dialog", { name: "Add Sentry to a bot" })

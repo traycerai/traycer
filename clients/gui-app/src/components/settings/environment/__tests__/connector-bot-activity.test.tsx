@@ -42,7 +42,7 @@ import {
 } from "@/stores/settings/connectors-page-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import {
-  AddToFirstBotButton,
+  AddConnectorBotButton,
   ConnectorBotList,
   ConnectorBotsButton,
 } from "../connector-bots";
@@ -210,6 +210,7 @@ function waiting(
 function usedBy(
   bots: readonly ConnectorUsageBot[],
   connectedBy: string | null,
+  more = 0,
 ): ConnectorBots {
   return {
     environmentId: "env-a",
@@ -217,7 +218,7 @@ function usedBy(
     connected: true,
     connectedBy,
     bots,
-    more: 0,
+    more,
   };
 }
 
@@ -236,17 +237,15 @@ function Row(props: RowProps): ReactNode {
     <section aria-label={catalogueId}>
       <ConnectorBotsButton
         usedBy={props.usedBy}
-        whenNone={
-          <AddToFirstBotButton
-            usedBy={props.usedBy}
-            catalogueId={catalogueId}
-            canEdit={canEdit}
-            adding={null}
-            held={false}
-          />
-        }
         expanded={open}
         onToggle={() => setOpen(!open)}
+      />
+      <AddConnectorBotButton
+        usedBy={props.usedBy}
+        catalogueId={catalogueId}
+        canEdit={canEdit}
+        adding={null}
+        held={false}
       />
       {listed === null ? null : (
         <ConnectorBotList
@@ -904,7 +903,7 @@ describe("adding a connector no bot uses to one", () => {
     catalogueId: "sentry",
     canEdit: true,
   };
-  const addButton = () => screen.getByRole("button", { name: "Add to a bot" });
+  const addButton = () => screen.getByRole("button", { name: "Add a bot" });
 
   /** The ask a link makes once the environment's connectors are read. */
   const askFor = (catalogueId: string) =>
@@ -1022,7 +1021,7 @@ describe("adding a connector no bot uses to one", () => {
       </>,
     );
     const [first, second] = screen.getAllByRole("button", {
-      name: "Add to a bot",
+      name: "Add a bot",
     });
     const spinner = (button: HTMLElement) =>
       within(button).queryByTestId("add-to-bot-opening");
@@ -1045,7 +1044,7 @@ describe("adding a connector no bot uses to one", () => {
       await pickFrom(picked);
 
       expectHeld(picked);
-      expect(picked.textContent).toContain("Add to a bot");
+      expect(picked.textContent).toContain("Add a bot");
       expect(spinner(picked)).not.toBeNull();
       expectHeld(other);
       expect(spinner(other)).toBeNull();
@@ -1156,6 +1155,36 @@ describe("adding a connector no bot uses to one", () => {
     ).toBeTruthy();
     expect(screen.queryByText("Couldn't load bots.")).toBeNull();
   });
+
+  it.each([
+    { catalogueId: "sentry", name: "Sentry" },
+    { catalogueId: "pagerduty", name: "PagerDuty" },
+  ])(
+    "opens $name's connector-link picker with positive usage and offers another bot",
+    async ({ catalogueId, name }) => {
+      const inUse = usedBy([BOT], null, 1);
+      await draw(
+        NO_READS,
+        <Row usedBy={inUse} catalogueId={catalogueId} canEdit />,
+      );
+
+      expect(screen.getByRole("button", { name: "2 bots" })).toBeTruthy();
+      askFor(catalogueId);
+      const picker = await screen.findByRole(
+        catalogueId === "pagerduty" ? "dialog" : "menu",
+        {
+          name: `Add ${name} to a bot`,
+        },
+      );
+
+      expect(
+        await within(picker).findByRole(
+          catalogueId === "pagerduty" ? "option" : "menuitem",
+          { name: /Release bot/u },
+        ),
+      ).toBeTruthy();
+    },
+  );
 });
 
 describe("who connected a connector", () => {
