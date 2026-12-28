@@ -963,14 +963,9 @@ export class LandingSendStore {
     this.siblings = siblings;
   }
 
-  siblingCopy(
-    draftId: string,
-    fingerprint: string,
-  ): SiblingCopies[string] | undefined {
+  siblingCopiesFor(draftId: string): SiblingCopies | undefined {
     if (this.status.kind !== "ready") return undefined;
-    return this.status.state.retirements.entries.get(draftId)?.siblingCopies?.[
-      fingerprint
-    ];
+    return this.status.state.retirements.entries.get(draftId)?.siblingCopies;
   }
 
   bindLandingRecoveryProof(

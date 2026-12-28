@@ -1904,9 +1904,7 @@ function reopenSibling(
     ...installedLandingContent(),
     localContentEditId: editId,
     ...closedOnThisDeviceField(!open),
-    ...(row.runSettingsKey === undefined
-      ? {}
-      : { runSettingsKey: row.runSettingsKey }),
+    runSettingsKey: row.runSettingsKey ?? row.id,
     accountFollowsDefault: row.accountFollowsDefault,
     namedHostId: row.namedHostId,
     ...placementFieldsOf(row),

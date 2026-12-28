@@ -289,9 +289,10 @@ export function closingDraftContent(row: unknown) {
 }
 
 export function landingSiblingFingerprint(row: unknown): string {
-  return bytesToHex(
-    sha256(utf8ToBytes(canonicalJson(closingDraftContent(row)))),
-  );
+  const fields = closingDraftContent(row);
+  // A copy makes the source's implicit settings key explicit.
+  if (isFieldRecord(row)) fields.runSettingsKey ??= row.id;
+  return bytesToHex(sha256(utf8ToBytes(canonicalJson(fields))));
 }
 
 /** Captured at Start dispatch. A move or rollback changes the owning incarnation. */
