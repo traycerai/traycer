@@ -19,15 +19,18 @@ export function isUnplacedThread(
   );
 }
 
-/** What the card quotes: canvas-wide anchors carry a label, not page text. */
+/** What the card quotes: a thread about no text says where it is instead. */
 export function threadQuotedText(
   artifactType: CommentArtifactKind,
   thread: CommentThreadWire,
 ): string {
-  if (artifactType !== "canvas") return thread.data.quotedText ?? "";
-  if (thread.data.anchorKind === "artifact") return "Whole canvas";
-  if (thread.data.anchorKind === "canvas-point")
-    return thread.data.label ?? "Pinned on canvas";
-  if (thread.data.quotedText) return thread.data.quotedText;
-  return isUnplacedThread(artifactType, thread) ? "Whole canvas" : "";
+  const { anchorKind, label, quotedText } = thread.data;
+  if (artifactType === "canvas") {
+    if (anchorKind === "artifact") return "Whole canvas";
+    if (anchorKind === "canvas-point") return label ?? "Pinned on canvas";
+  }
+  if (quotedText) return quotedText;
+  if (!isUnplacedThread(artifactType, thread)) return "";
+  if (artifactType === "html") return "Whole page";
+  return artifactType === "canvas" ? "Whole canvas" : "";
 }

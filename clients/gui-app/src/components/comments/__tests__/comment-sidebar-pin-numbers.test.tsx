@@ -269,15 +269,22 @@ describe("a comment that was never put at a place", () => {
     },
   );
 
-  it("is listed under the whole canvas", () => {
-    renderSidebar(
-      "canvas",
-      [thread("reader", 1, { quotedText: "" })],
-      new Map(),
-    );
+  it.each([
+    { kind: "canvas" as const, quotedText: "", reads: "Whole canvas" },
+    { kind: "html" as const, quotedText: "", reads: "Whole page" },
+    {
+      kind: "html" as const,
+      quotedText: "Launch in May",
+      reads: "Launch in May",
+    },
+  ])(
+    "is listed on $kind quoting '$quotedText' as $reads",
+    ({ kind, quotedText, reads }) => {
+      renderSidebar(kind, [thread("reader", 1, { quotedText })], new Map());
 
-    expectListed([openCard("Whole canvas", null)]);
-  });
+      expectListed([openCard(reads, null)]);
+    },
+  );
 });
 
 describe("pin numbers across the Open, Resolved and All tabs", () => {
