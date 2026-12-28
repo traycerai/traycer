@@ -5,6 +5,10 @@
 // pool's arm alone. These cases run the real hook, registry, manager, relay and
 // arms over it. Only the wire is a stand-in, which answers as a host does: rows
 // after the cursor it was opened with, and nothing else.
+import {
+  GraphTestCalls,
+  waitForGraphSignal,
+} from "@/lib/comm-graph/__tests__/graph-test-signals";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { PropsWithChildren } from "react";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
@@ -142,7 +146,8 @@ function idsOf(
 class CloudFeed {
   readonly rows: HostCommunicationGraphCloudFeedEvent[];
   /** By whom it was asked, and for what comes after which version. */
-  readonly asked: Array<readonly [string, number]> = [];
+  readonly relayed = new GraphTestCalls<readonly [string, number]>();
+  readonly asked = this.relayed.calls;
   readonly paged: Array<string> = [];
   visits = 0;
   private readonly name: string;
@@ -220,7 +225,7 @@ class CloudFeed {
     request: CommGraphCloudSubscriptionRequest,
   ): CommGraphCloudSubscriptionHandle {
     const after = request.readSinceCursor()?.ingestVersion ?? 0;
-    this.asked.push([request.hostId, after]);
+    this.relayed.record([request.hostId, after]);
     this.open.add(request);
     const head = this.rows.length;
     request.handlers.onStatus("live");
@@ -553,7 +558,8 @@ describe("the graph's feed over the person's feed and a team's", () => {
 
     const graph = renderGraph(TEAM.hostId);
 
-    await waitFor(() => expect(own.asked).toEqual([[OWN.hostId, 500]]));
+    await own.relayed.whenCount(1);
+    expect(own.asked).toEqual([[OWN.hostId, 500]]);
     graph.list([TEAM, offline(OWN)]);
     expect(own.asked).toEqual([
       [OWN.hostId, 500],
@@ -570,7 +576,8 @@ describe("the graph's feed over the person's feed and a team's", () => {
     app.listFailed = true;
     graph.list(null);
 
-    await waitFor(() => expect(own.asked).toEqual([[POOL_HOST_ID, 500]]));
+    await own.relayed.whenCount(1);
+    expect(own.asked).toEqual([[POOL_HOST_ID, 500]]);
     await armBrings([], true);
     await waitFor(() => expect(graph.shown()).toEqual(all(own.rows)));
   });
@@ -586,12 +593,11 @@ describe("the graph's feed over the person's feed and a team's", () => {
 
     graph.list([teamComputer(OWN.hostId, "team-1"), TEAM]);
 
-    await waitFor(() =>
-      expect(own.asked).toEqual([
-        [OWN.hostId, 500],
-        [POOL_HOST_ID, 501],
-      ]),
-    );
+    await own.relayed.whenCount(2);
+    expect(own.asked).toEqual([
+      [OWN.hostId, 500],
+      [POOL_HOST_ID, 501],
+    ]);
     await waitFor(() => expect(graph.shown()).toEqual(all(own.rows)));
     expect([...new Set(own.paged)]).toEqual([OWN.hostId, POOL_HOST_ID]);
   });
@@ -599,7 +605,8 @@ describe("the graph's feed over the person's feed and a team's", () => {
   it("asks a team's computer in a build without a pool, and no pool", async () => {
     app.hasPool = false;
     const graph = renderGraph(TEAM.hostId);
-    await waitFor(() => expect(team.asked).toEqual([[TEAM.hostId, 40]]));
+    await team.relayed.whenCount(1);
+    expect(team.asked).toEqual([[TEAM.hostId, 40]]);
 
     graph.list([]);
 
@@ -664,12 +671,15 @@ describe("the graph's feed over the person's feed and a team's", () => {
     const row = { ...armEvent(pairCursor(1).eventId, 1), capturedAt: 15 };
     await armBrings([row], true);
 
-    await waitFor(() =>
-      expect(readCommGraphTimelineEpicState(EPIC)).toMatchObject({
-        cursor: { eventId: row.eventId, timestamp: 15 },
-        pendingSteps: [],
-      }),
+    await waitForGraphSignal(
+      useCommGraphTimelineStore.subscribe,
+      () =>
+        readCommGraphTimelineEpicState(EPIC).cursor?.eventId === row.eventId,
     );
+    expect(readCommGraphTimelineEpicState(EPIC)).toMatchObject({
+      cursor: { eventId: row.eventId, timestamp: 15 },
+      pendingSteps: [],
+    });
   });
 
   it("delivers no work to the picture and agents for a discarded arrival", async () => {

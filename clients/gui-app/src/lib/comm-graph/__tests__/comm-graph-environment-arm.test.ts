@@ -16,6 +16,7 @@ import type {
   HostCommunicationGraphFeedPageResponseV10,
 } from "@traycer/protocol/host/epic/communication-graph";
 import { afterEach, expect, it, vi } from "vitest";
+import { GraphTestCalls } from "./graph-test-signals";
 import {
   pairCursor,
   pairEvent,
@@ -74,6 +75,7 @@ function openingAtFirst(): HostCommunicationGraphFeedPageResponseV10 {
 }
 
 class Streams extends FakeStreamClient {
+  readonly opened = new GraphTestCalls<string>();
   readOpen: (() => unknown) | null = null;
 
   override subscribeWithParamsProvider(
@@ -81,7 +83,9 @@ class Streams extends FakeStreamClient {
     params: (version: SchemaVersion | null) => unknown,
   ) {
     this.readOpen = () => params(null);
-    return super.subscribeWithParamsProvider(method, params);
+    const session = super.subscribeWithParamsProvider(method, params);
+    this.opened.record(method);
+    return session;
   }
 
   frame(input: {
@@ -257,14 +261,18 @@ it("cancels the other half of a failed opening before it can establish a lifetim
     Promise.withResolvers<HostCommunicationGraphFeedPageResponseV10>();
   const after =
     Promise.withResolvers<HostCommunicationGraphFeedPageResponseV10>();
+  const pages = new GraphTestCalls<"before" | "after">();
   const view = open(
     {
-      [PAGE]: ({ direction }) =>
-        direction === "before" ? before.promise : after.promise,
+      [PAGE]: ({ direction }) => {
+        pages.record(direction);
+        return direction === "before" ? before.promise : after.promise;
+      },
     },
     { kind: "at", place: pairPosition(10) },
   );
-  await vi.waitFor(() => expect(view.messenger.calls).toHaveLength(2));
+  await pages.whenCount(2);
+  expect(view.messenger.calls).toHaveLength(2);
   const pending = view.messenger.calls.find(
     ({ params }) =>
       typeof params === "object" &&
@@ -283,7 +291,8 @@ it("cancels the other half of a failed opening before it can establish a lifetim
   });
   expect(view.streams.sessions).toHaveLength(0);
   view.arm.retry();
-  await vi.waitFor(() => expect(view.messenger.calls).toHaveLength(4));
+  await pages.whenCount(4);
+  expect(view.messenger.calls).toHaveLength(4);
 });
 
 it("retains the ready window after a failed seek and retries that arm", async () => {
@@ -307,7 +316,8 @@ it("retains the ready window after a failed seek and retries that arm", async ()
 
   read.mockReturnValueOnce(page(1000, 1000));
   view.arm.retry();
-  await vi.waitFor(() => expect(view.streams.sessions).toHaveLength(2));
+  await view.streams.opened.whenCount(2);
+  expect(view.streams.sessions).toHaveLength(2);
   expect(view.arm.getSnapshot()).toMatchObject({
     state: "loading",
     window: shown.window,
@@ -397,7 +407,8 @@ it("publishes the recovered stretch after an overflow restarts a failed page", a
     });
   }
 
-  await vi.waitFor(() => expect(view.streams.subscribes).toHaveLength(2));
+  await view.streams.opened.whenCount(2);
+  expect(view.streams.subscribes).toHaveLength(2);
   expect(view.arm.getSnapshot().state).toBe("loading");
   view.streams.frame({
     headVersion: 4001,

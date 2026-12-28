@@ -4,6 +4,10 @@
  * does not know which arms there are.
  */
 import {
+  GraphTestCalls,
+  waitForGraphSignal,
+} from "@/lib/comm-graph/__tests__/graph-test-signals";
+import {
   act,
   cleanup,
   fireEvent,
@@ -216,7 +220,12 @@ const ORDERS = [
   { order: "the graph first", mountFirst: false },
 ];
 
-let requests: CommGraphCloudSubscriptionRequest[] = [];
+let cloudCalls: GraphTestCalls<CommGraphCloudSubscriptionRequest>;
+
+async function whenCloudOpened(count: number): Promise<void> {
+  await cloudCalls.whenCount(count);
+  expect(cloudCalls.calls).toHaveLength(count);
+}
 
 function openApp(mountFirst: boolean) {
   const latest: {
@@ -273,8 +282,8 @@ function openApp(mountFirst: boolean) {
 }
 
 async function catchUpCloud(): Promise<void> {
-  await waitFor(() => expect(requests).toHaveLength(1));
-  catchUp(requests[0], [CLOUD_ROW]);
+  await whenCloudOpened(1);
+  catchUp(cloudCalls.calls[0], [CLOUD_ROW]);
 }
 
 function catchUp(
@@ -347,6 +356,15 @@ function cursor(): CommGraphTimeCursor | null {
   return readCommGraphTimelineEpicState(EPIC).cursor;
 }
 
+function whenCursorMovesTo(wanted: CommGraphTimeCursor | null): Promise<void> {
+  return waitForGraphSignal(
+    useCommGraphTimelineStore.subscribe,
+    () =>
+      cursor()?.eventId === wanted?.eventId &&
+      cursor()?.timestamp === wanted?.timestamp,
+  );
+}
+
 /** One tick of playback at its first speed, on fake timers. */
 function passTick(): void {
   act(() => {
@@ -375,7 +393,7 @@ async function holdOnTeamRow(mountFirst: boolean) {
 describe("a position held on a team environment's message", () => {
   beforeEach(() => {
     __setCommGraphDataCommitWindowMsForTests(0);
-    requests = [];
+    cloudCalls = new GraphTestCalls();
     opening = Promise.withResolvers<void>();
     teamRows = new Map();
     binding.current = testGraphPool({
@@ -385,7 +403,7 @@ describe("a position held on a team environment's message", () => {
       },
     });
     setPagedGraphOpenerForTests((request) => {
-      requests.push(request);
+      cloudCalls.record(request);
       return { close: vi.fn() };
     });
     useAuthStore
@@ -507,8 +525,8 @@ describe("a position held on a team environment's message", () => {
       act(() => useAuthStore.setState({ status: "signed-in" }));
       expect(cursor()).toEqual(ON_TEAM_ROW);
 
-      await waitFor(() => expect(requests).toHaveLength(2));
-      catchUp(requests[1], [CLOUD_ROW]);
+      await whenCloudOpened(2);
+      catchUp(cloudCalls.calls[1], [CLOUD_ROW]);
       await bringTeamRow(client);
       expect(cursor()).toEqual(ON_TEAM_ROW);
       expect(app.positionId).toBe(TEAM_ROW.eventId);
@@ -537,7 +555,8 @@ describe("a position held on a team environment's message", () => {
 
       act(() => client.armSessions[0].forbid());
 
-      await waitFor(() => expect(cursor()).toBeNull());
+      await whenCursorMovesTo(null);
+      expect(cursor()).toBeNull();
     },
   );
 
@@ -584,7 +603,8 @@ describe("a position held on a team environment's message", () => {
         .getState()
         .setCursor(EPIC, cursorOn(armEvent("deleted-first", 50)));
     });
-    await waitFor(() => expect(cursor()).toBeNull());
+    await whenCursorMovesTo(null);
+    expect(cursor()).toBeNull();
   });
 
   it("waits for no arm, without a list, for somebody with no team", () => {
@@ -763,7 +783,8 @@ describe("a position held on a team environment's message", () => {
       act(() => client.armSessions[0].emitStatus("open"));
       const next = teamEvent(2);
       await bringTeamPage(client, [next], true);
-      await waitFor(() => expect(cursor()).toEqual(cursorOn(next)));
+      await whenCursorMovesTo(cursorOn(next));
+      expect(cursor()).toEqual(cursorOn(next));
     });
 
     it("remembers a task attachment while the arm scope is absent", async () => {
@@ -829,15 +850,16 @@ describe("a position held on a team environment's message", () => {
             : read(hostId, params, signal),
       );
       __setCommGraphCloudPageReaderForTests(personPage);
-      const teamPage = vi
-        .fn((request: Parameters<typeof graphPageFrom>[1]) =>
-          graphPageFrom([TEAM_ROW], request),
-        )
-        .mockImplementationOnce(() => {
-          throw new Error("Team opening unavailable");
-        });
+      const teamPages = new GraphTestCalls<
+        Parameters<typeof graphPageFrom>[1]
+      >();
       binding.current = testGraphPool({
-        "environment.communicationGraph.readPage": teamPage,
+        "environment.communicationGraph.readPage": (request) => {
+          teamPages.record(request);
+          if (teamPages.calls.length === 1)
+            throw new Error("Team opening unavailable");
+          return graphPageFrom([TEAM_ROW], request);
+        },
       });
       change({
         client: new PoolArmClient(),
@@ -849,8 +871,9 @@ describe("a position held on a team environment's message", () => {
 
       personUnavailable = false;
       fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-      await waitFor(() => expect(teamPage).toHaveBeenCalledTimes(2));
-      await waitFor(() => expect(requests).toHaveLength(1));
+      await teamPages.whenCount(2);
+      expect(teamPages.calls).toHaveLength(2);
+      await whenCloudOpened(1);
     });
 
     it("queues a step while an exhausted personal feed opens again", async () => {
@@ -877,8 +900,8 @@ describe("a position held on a team environment's message", () => {
         pendingSteps: [1],
       });
       openAgain.resolve();
-      await waitFor(() => expect(requests).toHaveLength(1));
-      catchUp(requests[0], [CLOUD_ROW, next]);
+      await whenCloudOpened(1);
+      catchUp(cloudCalls.calls[0], [CLOUD_ROW, next]);
       expect(cursor()).toEqual(cursorOn(next));
     });
 
@@ -892,22 +915,22 @@ describe("a position held on a team environment's message", () => {
       const first = cursorOn(CLOUD_ROW);
       change({ environments: { environments: [] } });
       const owner = openApp(true);
-      await waitFor(() => expect(requests).toHaveLength(1));
-      catchUp(requests[0], [CLOUD_ROW, last]);
+      await whenCloudOpened(1);
+      catchUp(cloudCalls.calls[0], [CLOUD_ROW, last]);
       act(() => useCommGraphTimelineStore.getState().setCursor(EPIC, first));
       const other = openApp(true);
       expect(other.history).toBe("ready");
 
       owner.close();
 
-      expect(requests).toHaveLength(2);
+      expect(cloudCalls.calls).toHaveLength(2);
       expect(other.history).toBe("loading");
       act(() => other.step());
       expect(readCommGraphTimelineEpicState(EPIC)).toMatchObject({
         cursor: first,
         pendingSteps: [1],
       });
-      catchUp(requests[1], [next]);
+      catchUp(cloudCalls.calls[1], [next]);
       expect(cursor()).toEqual(cursorOn(next));
     });
 
@@ -921,35 +944,36 @@ describe("a position held on a team environment's message", () => {
       const first = cursorOn(CLOUD_ROW);
       change({ environments: { environments: [] } });
       const app = openApp(true);
-      await waitFor(() => expect(requests).toHaveLength(1));
-      catchUp(requests[0], [CLOUD_ROW, last]);
+      await whenCloudOpened(1);
+      catchUp(cloudCalls.calls[0], [CLOUD_ROW, last]);
       act(() => useCommGraphTimelineStore.getState().setCursor(EPIC, first));
-      act(() => requests[0].handlers.onStatus("unreachable"));
+      act(() => cloudCalls.calls[0].handlers.onStatus("unreachable"));
       act(() => app.step());
       expect(cursor()).toEqual(first);
 
-      await waitFor(() => expect(requests).toHaveLength(2));
-      act(() => requests[1].handlers.onStatus("unreachable"));
+      await whenCloudOpened(2);
+      act(() => cloudCalls.calls[1].handlers.onStatus("unreachable"));
       act(() => app.step());
       expect(cursor()).toEqual(first);
       expect(app.eventIds).toEqual([CLOUD_ROW.eventId, last.eventId]);
 
       fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-      await waitFor(() => expect(requests).toHaveLength(3));
-      act(() => requests[2].handlers.onStatus("live"));
+      await whenCloudOpened(3);
+      act(() => cloudCalls.calls[2].handlers.onStatus("live"));
       act(() => app.step());
       expect(cursor()).toEqual(first);
 
-      catchUp(requests[2], [inBetween]);
+      catchUp(cloudCalls.calls[2], [inBetween]);
       expect(cursor()).toEqual(cursorOn(inBetween));
     });
 
     it("begins a team feed at the saved position", async () => {
-      const read = vi.fn((request: Parameters<typeof graphPageFrom>[1]) =>
-        graphPageFrom([TEAM_ROW], request),
-      );
+      const pages = new GraphTestCalls<Parameters<typeof graphPageFrom>[1]>();
       binding.current = testGraphPool({
-        "environment.communicationGraph.readPage": read,
+        "environment.communicationGraph.readPage": (request) => {
+          pages.record(request);
+          return graphPageFrom([TEAM_ROW], request);
+        },
       });
       change({
         client: new PoolArmClient(),
@@ -959,8 +983,8 @@ describe("a position held on a team environment's message", () => {
       render(<EnvironmentArmScopeMount />);
       useCommGraphTimelineStore.getState().setCursor(EPIC, ON_TEAM_ROW);
       openApp(true);
-      await waitFor(() => expect(read).toHaveBeenCalled());
-      expect(read.mock.calls[0][0].cursor).toEqual({
+      await pages.whenCount(1);
+      expect(pages.calls[0].cursor).toEqual({
         capturedAt: TEAM_ROW.capturedAt,
         eventId: TEAM_ROW.eventId,
       });
@@ -1176,7 +1200,8 @@ describe("a position held on a team environment's message", () => {
       change({ environments: TEAM_ENVIRONMENTS });
       await bringTeamRow(client);
 
-      await waitFor(() => expect(cursor()).toEqual(ON_TEAM_ROW));
+      await whenCursorMovesTo(ON_TEAM_ROW);
+      expect(cursor()).toEqual(ON_TEAM_ROW);
       expect(app).toMatchObject({ eventIds: BOTH, history: "ready" });
     });
 

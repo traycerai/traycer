@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it } from "vitest";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
@@ -11,6 +11,7 @@ import {
 import { CommGraphCloudSubscriptionManager } from "@/lib/comm-graph/comm-graph-cloud-subscription";
 import { createCommGraphCloudSubscriptionOpener } from "@/lib/comm-graph/comm-graph-cloud-stream-opener";
 import { cloudPagePorts } from "./cloud-page-ports";
+import { GraphTestCalls, waitForGraphSignal } from "./graph-test-signals";
 import { personComputer, relaysThrough } from "./listed-computers";
 
 const TASK = "epic-1";
@@ -26,10 +27,12 @@ afterEach(() => {
 function open(teamFails: boolean, withPerson: boolean) {
   const person = new FakeStreamClient(false);
   const team = new FakeStreamClient(false);
-  const teamPage = vi.fn((request: Parameters<typeof graphPageFrom>[1]) => {
+  const pages = new GraphTestCalls<Parameters<typeof graphPageFrom>[1]>();
+  const teamPage = (request: Parameters<typeof graphPageFrom>[1]) => {
+    pages.record(request);
     if (teamFails) throw new Error("The first team page failed");
     return graphPageFrom([TEAM_ROW], request);
-  });
+  };
   const pool = resolveNamedHostClient(
     testGraphPool({ "environment.communicationGraph.readPage": teamPage }),
     POOL_HOST_ID,
@@ -69,7 +72,7 @@ function open(teamFails: boolean, withPerson: boolean) {
     manager.reconcileRelays(relaysThrough([personComputer(RELAY)]));
     manager.attach();
   }
-  return { manager, person, team, teamPage, bindTeam };
+  return { manager, person, team, pages, bindTeam };
 }
 
 function catchUpPerson(session: FakeStreamClient["sessions"][number]): void {
@@ -119,7 +122,10 @@ it.each(transitionsByFeed)(
     const view = open(false, true);
     const { manager } = view;
     const state = () => manager.getComposedGraph().state;
-    await vi.waitFor(() => expect(state()).toBe("ready"));
+    await waitForGraphSignal(
+      (listen) => manager.subscribe(listen),
+      () => state() === "ready",
+    );
     const session = view[feed].sessions[0];
     const catchUp = (stream: typeof session) => {
       if (feed === "person") catchUpPerson(stream);
@@ -179,11 +185,13 @@ it.each(transitionsByFeed)(
 );
 
 it("offers retry for a failed first team page when no personal relay is available", async () => {
-  const { manager, teamPage } = open(true, false);
-  await vi.waitFor(() =>
-    expect(manager.getComposedGraph().hasReadFailure).toBe(true),
+  const { manager, pages } = open(true, false);
+  await waitForGraphSignal(
+    (listen) => manager.subscribe(listen),
+    () => manager.getComposedGraph().hasReadFailure,
   );
   expect(manager.getComposedGraph().state).toBe("failed");
   manager.retry();
-  await vi.waitFor(() => expect(teamPage).toHaveBeenCalledTimes(2));
+  await pages.whenCount(2);
+  expect(pages.calls).toHaveLength(2);
 });

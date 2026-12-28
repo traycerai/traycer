@@ -1,3 +1,4 @@
+import { GraphTestCalls } from "@/lib/comm-graph/__tests__/graph-test-signals";
 /**
  * Where a pair's panel gets the messages from before the graph's own: the real
  * hook, over a real `HostClient` of the one computer the feed comes through.
@@ -94,9 +95,9 @@ function message(id: number, messageText: string) {
 
 describe("a pair panel's source of earlier messages", () => {
   const requests: Array<RequestOfMethod<HostRpcRegistry, typeof METHOD>> = [];
-  const teamRequests: Array<
+  let teamRequests: GraphTestCalls<
     RequestOfMethod<HostRpcRegistry, typeof TEAM_METHOD>
-  > = [];
+  >;
   const newestTeamMessage = message(8, "a team's message");
   let isTeamRefused = false;
   /** A team's page is given once this is over. */
@@ -105,7 +106,7 @@ describe("a pair panel's source of earlier messages", () => {
   beforeEach(() => {
     isTeamRefused = false;
     teamPageHeld = Promise.resolve();
-    teamRequests.length = 0;
+    teamRequests = new GraphTestCalls();
     __setCommGraphDataCommitWindowMsForTests(0);
     signIn("user-a", ["team-1"]);
     useCommGraphTimelineStore.setState({ stateByEpicId: {} });
@@ -144,7 +145,7 @@ describe("a pair panel's source of earlier messages", () => {
           "environment.communicationGraph.readPage": (request) =>
             graphPageFrom([newestTeamMessage], request),
           [TEAM_METHOD]: async (request) => {
-            teamRequests.push(request);
+            teamRequests.record(request);
             await teamPageHeld;
             if (isTeamRefused) {
               throw new HostRpcError({
@@ -243,7 +244,8 @@ describe("a pair panel's source of earlier messages", () => {
       useCommGraphHeldFeed("epic-1", [RELAY], null),
     );
     const bring = async (count: number): Promise<void> => {
-      await waitFor(() => expect(streams.armSessions).toHaveLength(count));
+      await streams.openedArms.whenCount(count);
+      expect(streams.armSessions).toHaveLength(count);
       act(() =>
         streams.armSessions[count - 1].emit(
           teamPageFrame("epic-1", [], newestTeamMessage.ingestVersion, true),
@@ -272,7 +274,8 @@ describe("a pair panel's source of earlier messages", () => {
     const answered = deferred<void>();
     teamPageHeld = answered.promise;
     const page = readOlder();
-    await waitFor(() => expect(teamRequests).toHaveLength(1));
+    await teamRequests.whenCount(1);
+    expect(teamRequests.calls).toHaveLength(1);
 
     act(() => reopenEnvironmentArms("team-1", "epic-1"));
     await bring(2);
@@ -301,7 +304,7 @@ describe("a pair panel's source of earlier messages", () => {
         messageText: "a team's earlier message",
       }),
     ]);
-    expect(teamRequests).toEqual([
+    expect(teamRequests.calls).toEqual([
       expect.objectContaining({ epicId: "epic-1", environmentId: TEAM }),
     ]);
 
