@@ -1863,6 +1863,19 @@ function useChatTileOpenAdmission(input: {
   };
 }
 
+/** A fork can share the open chat's id without sharing its owner's card rights. */
+function chatForProposals(
+  record: ChatProjection | null,
+  ownerUserId: string | undefined,
+): ChatProjection | null {
+  return ownerUserId !== undefined &&
+    record !== null &&
+    record.userId !== null &&
+    record.userId !== ownerUserId
+    ? null
+    : record;
+}
+
 /**
  * The bot a chat's cards read, and whether the person may answer them. The
  * task lists only the person's own chats, so for anyone else the bot is named
@@ -2372,7 +2385,7 @@ function LiveChatTile(props: ChatTileProps) {
     titleOwner.ownerUserId ?? snapshotOwnerUserId ?? undefined;
   const proposals = useTriggerSession({
     chatId: node.id,
-    chat: chatRecord,
+    chat: chatForProposals(chatRecord, liveCloneOwner),
     ownerUserId: liveCloneOwner,
     session: tileSession,
     handle,
