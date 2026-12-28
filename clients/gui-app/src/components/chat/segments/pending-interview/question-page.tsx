@@ -29,9 +29,12 @@ import { cn } from "@/lib/utils";
 import type { DraftAnswer } from "./interview-draft";
 import { QUESTION_TRANSITION } from "./use-interview-card";
 
-/** The typed answer's row, and the field it becomes. */
-export const OTHER_LABEL = "Type your answer";
-export const OTHER_PLACEHOLDER = `${OTHER_LABEL}…`;
+// The typed answer's row, and the field it becomes. A name a screen reader
+// gets leaves out the dots, which some read aloud.
+const OTHER_LABEL = "Something else…";
+const OTHER_NAME = "Something else";
+export const OTHER_PLACEHOLDER = "Type your answer…";
+export const OTHER_ANSWER_LABEL = "Type your answer";
 
 function interviewOptionKey(
   options: ReadonlyArray<InterviewQuestionOption>,
@@ -239,7 +242,7 @@ export function OtherRow(props: OtherRowProps) {
           value={value}
           onChange={(e) => onValueChange(e.target.value)}
           placeholder={OTHER_PLACEHOLDER}
-          aria-label={OTHER_LABEL}
+          aria-label={OTHER_ANSWER_LABEL}
           data-native-scrollbar="true"
           rows={1}
           className="field-sizing-content max-h-[3lh] min-w-0 flex-1 resize-none overflow-y-auto bg-transparent text-ui-sm text-foreground outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-60"
@@ -293,7 +296,7 @@ export function OtherPickRow(props: {
       number={props.number}
       sending={false}
       label={OTHER_LABEL}
-      ariaLabel={OTHER_LABEL}
+      ariaLabel={OTHER_NAME}
       option={null}
       description={null}
       selected={false}

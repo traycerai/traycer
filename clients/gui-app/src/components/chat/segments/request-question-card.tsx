@@ -32,7 +32,7 @@ import {
 } from "@/components/chat/segments/interview-visuals";
 import {
   OptionRow,
-  OTHER_LABEL,
+  OTHER_ANSWER_LABEL,
   OTHER_PLACEHOLDER,
   OtherAnswerFrame,
   OtherPickRow,
@@ -1261,7 +1261,7 @@ function OtherAnswer(props: {
       <RequestAnswerEditor
         content={draft.content}
         text={draft.text}
-        accessibleName={OTHER_LABEL}
+        accessibleName={OTHER_ANSWER_LABEL}
         placeholder={OTHER_PLACEHOLDER}
         disabled={props.disabled}
         startLive={props.startLive}
