@@ -179,7 +179,9 @@ move waits for consent is asked again whatever its planes read. One ask at a tim
 while the invitation is owed, or the move sheet is open, the session-import
 and login-import announcements are held, unclaimed, and show once it is
 answered (`useMoveAskHoldsAnnouncements`); otherwise following the invitation
-would open the sheet under an announcement at the toaster's corner.
+would open the sheet under an announcement at the toaster's corner. While
+Settings is on screen all three wait behind it (`OfferToastContent`), hidden and
+unanswered.
 
 ## Search
 
