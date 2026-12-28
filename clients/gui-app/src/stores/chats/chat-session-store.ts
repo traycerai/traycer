@@ -1,3 +1,4 @@
+import type { ProviderUsage } from "@traycer/protocol/host/agent/gui/agent-runtime";
 import { updateRequestDraft } from "@/stores/composer/request-drafts";
 import { activityReplyReads } from "./activity-reply-reads";
 import { getEpicSessionHostId } from "@/lib/registries/epic-session-registry";
@@ -2912,6 +2913,7 @@ export interface ChatSessionState {
    * message.updated, Cursor via SendOptions.onDelta.
    */
   readonly liveTurnUsage: TokenUsage | null;
+  readonly liveProviderUsage?: ProviderUsage | null;
   /**
    * Local-only worktree binding projected from the host's SQLite layer.
    * `null` until the host decides a binding for this owner. Populated by
@@ -9603,6 +9605,7 @@ function buildChatSessionStore(
           // route swap. The chip falls back to messages[last].usage
           // (which the new snapshot just refreshed) until the next
           // live `usage.updated` arrives.
+          liveProviderUsage: null,
           liveTurnUsage: null,
           // Over the slices above: a withdrawn opening takes every local copy
           // of itself with it in this same update (see
@@ -18733,7 +18736,9 @@ function buildChatSessionStore(
               activeTurn: frame.activeTurn,
               messages: nextMessages,
             }),
-            ...(turnIdChanged ? { liveTurnUsage: null } : {}),
+            ...(turnIdChanged
+              ? { liveProviderUsage: null, liveTurnUsage: null }
+              : {}),
           };
         });
         returnReconciledDraftSends(returnedDraftSends);
@@ -20187,6 +20192,7 @@ function buildChatSessionStore(
       hashOnlyRecoveries: {},
       currentComposerSettings: null,
       liveAssistantMessage: null,
+      liveProviderUsage: null,
       liveTurnUsage: null,
       worktreeBinding: null,
       missingWorktreePaths: [],
@@ -25436,12 +25442,12 @@ function applyContentDelta(
       targetTurnId,
     );
     if (
-      state.liveTurnUsage === null ||
+      (state.liveTurnUsage === null && !state.liveProviderUsage) ||
       !usageUpdateMatchesTurn(state, event.turnId, targetTurnId)
     ) {
       return partial;
     }
-    return { ...partial, liveTurnUsage: null };
+    return { ...partial, liveProviderUsage: null, liveTurnUsage: null };
   }
   // `turn.completed` / `turn.stopped` / `turn.interrupted` / `error`:
   // CARRY the final usage forward instead of clearing. The persisted
@@ -25465,15 +25471,16 @@ function applyContentDelta(
       witnesses,
       targetTurnId,
     );
-    const finalUsage =
-      event.type === "turn.completed" &&
-      event.usage !== undefined &&
-      usageUpdateMatchesTurn(state, event.turnId, targetTurnId)
-        ? event.usage
-        : state.liveTurnUsage;
-    return finalUsage === state.liveTurnUsage
-      ? partial
-      : { ...partial, liveTurnUsage: finalUsage };
+    if (
+      event.type !== "turn.completed" ||
+      !usageUpdateMatchesTurn(state, event.turnId, targetTurnId)
+    )
+      return partial;
+    return {
+      ...partial,
+      liveTurnUsage: event.usage ?? state.liveTurnUsage,
+      liveProviderUsage: event.providerUsage ?? null,
+    };
   }
   return applyContentBlockDelta(state, event, witnesses, targetTurnId);
 }

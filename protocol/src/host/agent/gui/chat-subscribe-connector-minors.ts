@@ -121,3 +121,6 @@ export const CHAT_SUBSCRIBE_OPENING_ELSEWHERE_MINOR = 77;
 
 /** A worker’s confirmed service answer on the receiving chat’s row. */
 export const CHAT_SUBSCRIBE_WORKER_ANSWER_MINOR = 78;
+
+/** turn.completed can carry provider readings without token counts. */
+export const CHAT_SUBSCRIBE_PROVIDER_USAGE_MINOR = 79;
