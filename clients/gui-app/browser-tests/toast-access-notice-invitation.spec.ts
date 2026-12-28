@@ -138,3 +138,41 @@ test("an import offer waits behind Settings and leaves an earlier update readabl
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await expect(offer).toBeVisible();
 });
+
+test("a standing import stays hidden through the invitation and open move request", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(
+    `${fixture("toast-access-notice-invitation")}?order=update-then-import&mobile-app=1`,
+  );
+  const offer = page.locator(TOAST).filter({ hasText: "Import sessions" });
+  await expect(offer).toBeVisible();
+  const original = await offer.elementHandle();
+  const settings = page.getByRole("button", { name: "Settings" });
+  await settings.click();
+  await expect(offer).toBeHidden();
+  await page.getByRole("button", { name: "Finish sign-in" }).click();
+  const ask = page.locator(TOAST).filter({ hasText: INVITATION_TITLE });
+  await expect(ask).toHaveCount(1);
+  await settings.click();
+  await expect(ask).toBeVisible();
+  await expect(offer).toBeHidden();
+  await ask.getByRole("button", { name: "Move to Personal" }).click();
+  await page.mouse.move(5, 620);
+  const close = page.getByRole("button", { name: "Close move" });
+  await expect(close).toBeVisible();
+  await expect(offer).toBeHidden();
+  await expect(ask).toHaveCount(0);
+  await page.waitForFunction("document.getAnimations().length === 0");
+  const update = page.getByText("Update ready", { exact: true });
+  await expect(update).toBeInViewport({ ratio: 1 });
+  expect(
+    await update.evaluate((node) =>
+      node.checkVisibility({ opacityProperty: true }),
+    ),
+  ).toBe(true);
+  await close.click();
+  await expect(offer).toBeVisible();
+  expect(await original.evaluate((node) => node.isConnected)).toBe(true);
+});

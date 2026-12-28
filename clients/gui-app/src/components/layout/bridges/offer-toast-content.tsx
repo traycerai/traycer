@@ -1,5 +1,10 @@
 import type { ComponentProps, ReactNode } from "react";
 import { ActionToastContent } from "@/components/layout/bridges/action-toast-content";
+import { useMoveSheetOpen } from "@/hooks/settings/use-move-sheet-open";
+import {
+  MOVE_INVITATION_TOAST_ID,
+  useMoveInvitationIsOutstanding,
+} from "@/lib/toast/onboarding-reminder-toast";
 import { useOffersBehindSettings } from "@/lib/toast/offers-behind-settings";
 
 /**
@@ -10,7 +15,14 @@ import { useOffersBehindSettings } from "@/lib/toast/offers-behind-settings";
 export function OfferToastContent(
   props: ComponentProps<typeof ActionToastContent>,
 ): ReactNode {
-  const behind = useOffersBehindSettings((state) => state.behind);
+  const settingsShown = useOffersBehindSettings((state) => state.behind);
+  const invitationUp = useMoveInvitationIsOutstanding();
+  const sheetOpen = useMoveSheetOpen();
+  // An import may have been claimed before sign-in unlocked the invitation.
+  // Keep the same toast mounted until the move finishes or is dismissed.
+  const behind =
+    settingsShown ||
+    (props.toastId !== MOVE_INVITATION_TOAST_ID && (invitationUp || sheetOpen));
   return (
     <div data-offer-behind={behind}>
       <ActionToastContent {...props} />
