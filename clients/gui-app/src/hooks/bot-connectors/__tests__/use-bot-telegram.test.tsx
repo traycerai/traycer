@@ -460,6 +460,33 @@ describe("codes", () => {
     );
   });
 
+  it("keeps the presses off a code that a failed cancel put back, until its cancelled renewal has ended", async () => {
+    const server = createTelegramServer({});
+    const { result } = await mountRead(server, EDITOR);
+    await act(async () => {
+      await result.current.openCode();
+    });
+    const gate = Promise.withResolvers<void>();
+    server.state.telegramClaimGate = gate.promise;
+    act(() => result.current.renewCode());
+    await waitFor(() =>
+      expect(opsOf(server, "telegram.claim")).toHaveLength(2),
+    );
+    server.state.telegramWriteFailure = { kind: "unavailable" };
+
+    act(() => result.current.cancel());
+    await waitFor(() =>
+      expect(result.current.code?.url).toBe(telegramCodeUrl(1)),
+    );
+    server.state.telegramWriteFailure = null;
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(result.current.busy).toBe(true);
+
+    await release(gate);
+    await waitFor(() => expect(result.current.busy).toBe(false));
+    expect(result.current.standing).toEqual({ kind: "none" });
+  });
+
   it("drops the row at once on a cancel before the code, then ends the claim's setup", async () => {
     const gate = Promise.withResolvers<void>();
     const server = createTelegramServer({ telegramClaimGate: gate.promise });

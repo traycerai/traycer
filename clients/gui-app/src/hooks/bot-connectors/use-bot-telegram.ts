@@ -499,10 +499,10 @@ function removalRead(
 /** A claim still out, with nothing on screen for it, keeps the presses off. */
 function isTelegramBusy(
   holder: string | null,
-  claimOut: boolean,
+  claimsOut: number,
   idle: boolean,
 ): boolean {
-  return holder !== null || (claimOut && idle);
+  return holder !== null || (claimsOut > 0 && idle);
 }
 
 /** The unanswered read when it failed, and its Retry, which keeps its place. */
@@ -914,7 +914,7 @@ export function useBotTelegram(args: {
     unreadSinceMount,
     code,
     claiming: waitsFor?.kind === "claiming",
-    busy: isTelegramBusy(slot.holder, claimsOut > 0 || ending, step === null),
+    busy: ending || isTelegramBusy(slot.holder, claimsOut, step === null),
     finishing: slot.holder === "finish",
     removing: removingQueued === stamp,
     openCode: () =>
