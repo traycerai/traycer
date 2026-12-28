@@ -593,6 +593,33 @@ describe("Telegram in the list of connectors", () => {
     await waitFor(() => expect(document.activeElement).toBe(telegramTile()));
   });
 
+  it("keeps the bot's row after Cancel until a link still being made has ended", async () => {
+    const server = telegramServer();
+    const page = await openPage(server, "editor");
+    await pickFrom(telegramTile(), /Build bot/u);
+    await codeDrawn();
+    const gate = Promise.withResolvers<undefined>();
+    server.claimGate = gate.promise;
+    await setupConnectorUser().click(
+      screen.getByRole("button", { name: "Copy link" }),
+    );
+
+    await pressCancel();
+    await waitFor(() => expect(server.sent("telegram.cancel")).toHaveLength(1));
+    await waitFor(() => {
+      expect(page.harness.queryClient.isMutating()).toBe(1);
+      expect(page.harness.queryClient.isFetching()).toBe(0);
+    });
+    expect(isTile(connectorNamed("Telegram"))).toBe(false);
+
+    await act(async () => {
+      gate.resolve(undefined);
+      await gate.promise;
+    });
+    await waitFor(() => expect(server.sent("telegram.cancel")).toHaveLength(2));
+    await waitFor(() => expect(isTile(connectorNamed("Telegram"))).toBe(true));
+  });
+
   it("asks for no code while a search hides a setup that waits, nor once the search is cleared", async () => {
     const server = telegramServer();
     const page = await openPage(server, "editor");

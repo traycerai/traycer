@@ -540,7 +540,6 @@ interface LinkPress {
 
 /** A link to copy that is being made, for every press until it is here. */
 interface PendingLink extends LinkPress {
-  /** Settles once the claim, and the cancel it ends with, are over. */
   readonly link: Promise<string>;
 }
 
@@ -689,8 +688,6 @@ export function useBotTelegram(args: {
   ): Promise<TelegramCode | null> => {
     // A cancelled claim still ends its setup, which this one could join.
     await press.done;
-    if (copying.current?.cancelled === true)
-      await copying.current.link.catch(() => null);
     const wanted = (): boolean => !press.cancelled && mayWrite();
     // The Telegram bot is made with the picture the server holds by then.
     if (press.meanwhile !== null)
@@ -711,19 +708,13 @@ export function useBotTelegram(args: {
     return next;
   };
 
-  const takeLink = async (
-    press: LinkPress,
-    before: PendingLink | null,
-  ): Promise<string> => {
+  const takeLink = async (press: LinkPress): Promise<string> => {
     try {
-      await before?.link.catch(() => null);
-      const made = press.cancelled
-        ? null
-        : await claims.mutateAsync({
-            kind: "plain",
-            overLimit: false,
-            cancelled: () => press.cancelled,
-          });
+      const made = await claims.mutateAsync({
+        kind: "plain",
+        overLimit: false,
+        cancelled: () => press.cancelled,
+      });
       if (made === null) throw new TelegramLinkCancelledError();
       return made.url;
     } catch (error) {
@@ -732,6 +723,7 @@ export function useBotTelegram(args: {
       throw new TelegramLinkCancelledError();
     } finally {
       if (copying.current === press) copying.current = null;
+      if (press.cancelled) setClaimsOut((count) => count - 1);
     }
   };
 
@@ -906,17 +898,22 @@ export function useBotTelegram(args: {
       void claim(false, null);
     },
     plainLink: () => {
-      const before = copying.current?.stamp === stamp ? copying.current : null;
-      if (before?.cancelled === false) return before.link;
+      const pending = copying.current;
+      if (pending?.stamp === stamp && !pending.cancelled) return pending.link;
       const press = { stamp, cancelled: false };
-      const link = takeLink(press, before);
+      const link = takeLink(press);
       copying.current = Object.assign(press, { link });
       return link;
     },
     needApp: () => hold({ kind: "no_app" }),
     cancel: () => {
       if (claiming.current?.stamp === stamp) claiming.current.cancelled = true;
-      if (copying.current?.stamp === stamp) copying.current.cancelled = true;
+      const copy = copying.current;
+      if (copy?.stamp === stamp && !copy.cancelled) {
+        copy.cancelled = true;
+        // It still ends its setup, which one started meanwhile could join.
+        setClaimsOut((count) => count + 1);
+      }
       const state = answer?.state;
       const setupId =
         code?.setupId ?? (state?.kind === "waiting" ? state.setupId : null);

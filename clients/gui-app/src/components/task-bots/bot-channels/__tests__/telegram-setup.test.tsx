@@ -140,7 +140,7 @@ describe("setting Telegram up on a computer", () => {
     },
   );
 
-  it("starts again only once a link cancelled in the making has ended", async () => {
+  it("can be started again once a link cancelled in the making has ended", async () => {
     const server = createTelegramServer({});
     const user = setupConnectorUser();
     mountTelegram(server, DESKTOP_EDITOR);
@@ -149,29 +149,20 @@ describe("setting Telegram up on a computer", () => {
     server.state.telegramClaimGate = gate.promise;
     await user.click(button("Copy link"));
     await user.click(button("Cancel"));
-    await user.click(await screen.findByRole("button", { name: "Telegram" }));
     await waitFor(() =>
       expect(opsOf(server, "telegram.cancel")).toHaveLength(1),
     );
-    expect(claims(server)).toHaveLength(2);
+    expect(button("Telegram").disabled).toBe(true);
 
     await act(async () => {
       gate.resolve();
       await gate.promise;
     });
 
-    await screen.findByRole("img", { name: SCAN });
-    expect(
-      server.requests
-        .map((request) => request.op)
-        .filter((op) => op === "telegram.claim" || op === "telegram.cancel"),
-    ).toEqual([
-      "telegram.claim",
-      "telegram.claim",
-      "telegram.cancel",
-      "telegram.cancel",
-      "telegram.claim",
-    ]);
+    await waitFor(() => expect(button("Telegram").disabled).toBe(false));
+    expect(opsOf(server, "telegram.cancel")).toHaveLength(2);
+    await pressTelegram(user);
+    expect(server.state.telegram.state.kind).toBe("waiting");
   });
 
   it("keeps the row when the panel closes, and Cancel takes both away", async () => {
