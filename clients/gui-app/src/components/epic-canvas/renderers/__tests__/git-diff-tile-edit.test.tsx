@@ -19,8 +19,8 @@ import {
   type RenderResult,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { FileContents } from "@pierre/diffs";
-import type { EditorOptions } from "@pierre/diffs/edit";
+import { FileDiff, type FileContents } from "@pierre/diffs";
+import { Editor, type EditorOptions } from "@pierre/diffs/edit";
 import type { GitChangedFile, GitStage } from "@traycer/protocol/host";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { DiffClickToEditAdapter } from "@/components/diff/use-diff-click-to-edit";
@@ -250,6 +250,16 @@ vi.mock("@/components/epic-canvas/git-diff/file-diff-content", () => ({
     useEffect(() => {
       diffSurfaceState.lastIsEmptyFile = isEmptyFile;
     }, [isEmptyFile]);
+
+    // Distinguish a conflict during editing from a recovered draft that
+    // was already in conflict when the tile opened.
+    const onAttach = props.editSession?.editorOptions.onAttach;
+    useEffect(() => {
+      if (onAttach === undefined) return;
+      const editor = new Editor<undefined>({});
+      vi.spyOn(editor, "focus").mockImplementation(() => undefined);
+      onAttach(editor, new FileDiff<undefined>({}, undefined, true));
+    }, [onAttach]);
 
     const changeEditorDocument = (
       content: string,

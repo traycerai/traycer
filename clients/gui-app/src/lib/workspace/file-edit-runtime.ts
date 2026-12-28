@@ -75,6 +75,7 @@ export interface FileEditRuntimeState {
   readonly baselineRevision: string;
   readonly draftContent: string;
   readonly contentRevision: number;
+  readonly discardedRevision?: number;
   readonly status: FileEditStatus;
   readonly isDirty: boolean;
   readonly ownerSurfaceId: string | null;
@@ -342,6 +343,7 @@ export class FileEditRuntime {
       baselineRevision: disk.revision,
       draftContent: disk.content,
       contentRevision,
+      discardedRevision: contentRevision,
       status: "clean",
       isDirty: false,
       conflict: null,

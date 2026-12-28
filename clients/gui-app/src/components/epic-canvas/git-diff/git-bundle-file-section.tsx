@@ -388,6 +388,7 @@ function BundleInlineDiff(props: BundleInlineDiffProps): ReactNode {
           <GitDiffEditStatusContent editing={editing} appearance="quiet" />
         </DiffBundleFileHeaderPortal>
       }
+      editState={editing.state}
       editAdapter={editing.editAdapter}
       editSession={editing.editSession}
     />
