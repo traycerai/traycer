@@ -221,6 +221,7 @@ vi.mock("@/stores/auth/auth-store", () => ({
 }));
 
 vi.mock("@/lib/host", () => ({
+  useHostBinding: () => null,
   useHostDirectory: () => stableMocks.hostDirectory,
 }));
 

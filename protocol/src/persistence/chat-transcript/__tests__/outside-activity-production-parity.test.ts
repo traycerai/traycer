@@ -242,6 +242,38 @@ describe("outside activity through the production skeleton builder", () => {
     }
   });
 
+  it.each([true, false])(
+    "requires the body only for a distinct stamped reply beside a post (reply first: %s)",
+    (first) => {
+      const store = new RowFoldStore("chat");
+      apply(store, initial);
+      const sent = {
+        ...post("sent", "posted", 12),
+        answersEvent: { messageId: "other" },
+      };
+      const note = sendToPerson({
+        blockId: "note",
+        reading: "skippable",
+        timestamp: 12,
+      });
+      const update = (block: typeof note) => {
+        apply(store, {
+          ...settled,
+          upserts: [
+            assistantTurn(first ? [block, sent] : [sent, block], "turn"),
+          ],
+        });
+        return store.skeletonSorted().at(-1)?.outside?.kind;
+      };
+      expect(update(note)).toBe("work");
+      expect(
+        update({ ...note, answersEvent: { messageId: incoming.messageId } }),
+      ).toBe("mixed");
+      expect(update(toolCall({ blockId: "tool", timestamp: 12 }))).toBe("work");
+      expect(update(text({ blockId: "draft", timestamp: 12 }))).toBe("work");
+    },
+  );
+
   it("keeps a stopped turn's controls visible beside its folded work", () => {
     const store = new RowFoldStore("chat");
     apply(store, initial);

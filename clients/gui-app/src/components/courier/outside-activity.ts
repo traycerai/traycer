@@ -24,6 +24,10 @@ export interface OutsidePart {
   readonly at: number;
   readonly arrival: OutsideArrival | null;
   readonly post: OutsidePost | null;
+  /** The index represents folded work beside a post by the post alone. */
+  readonly placementPost?: OutsidePost;
+  /** An explicit reply on a folded block, independent of the turn input. */
+  readonly stampedAnswer?: string;
   readonly answers: string | undefined;
   readonly send: BotSend | null;
   /** A failed send can answer a writer on the other side of a line boundary. */
@@ -64,6 +68,7 @@ export interface ActivityLine {
 export interface Delivery {
   readonly arrivals: Map<string, OutsidePart>;
   readonly posted: Set<string>;
+  readonly stampedAnswers: Set<string>;
   readonly checking: Set<string>;
   readonly failed: Set<string>;
 }
@@ -72,6 +77,7 @@ export function deliveries(): Delivery {
   return {
     arrivals: new Map(),
     posted: new Set(),
+    stampedAnswers: new Set(),
     checking: new Set(),
     failed: new Set(),
   };
@@ -147,17 +153,20 @@ function noun(
   return `${formatCount(count)} ${kind ?? "event"}${count === 1 ? "" : "s"}`;
 }
 
-function partSource(part: OutsidePart, index: Delivery) {
+function partSource(
+  part: OutsidePart,
+  index: Delivery,
+  post: OutsidePost | null,
+) {
+  const answers = post ? post.answers : part.answers;
   const target =
-    part.answers === undefined
-      ? undefined
-      : index.arrivals.get(part.answers)?.arrival;
+    answers === undefined ? undefined : index.arrivals.get(answers)?.arrival;
   const samePlace =
     target &&
-    part.post &&
-    part.post.provider === target.provider &&
-    part.post.placeId === target.placeId;
-  return part.arrival ?? (samePlace ? target : part.post) ?? target;
+    post &&
+    post.provider === target.provider &&
+    post.placeId === target.placeId;
+  return part.arrival ?? (samePlace ? target : post) ?? target;
 }
 
 interface ReplyPosition {
@@ -170,18 +179,23 @@ function replyPosition(
   index: Delivery,
   questions: ReadonlyMap<OutsideArrival, ReplyPosition>,
 ) {
-  if (part.post?.status !== "posted" || part.answers === undefined) return;
-  const source = partSource(part, index);
+  if (part.stampedAnswer) {
+    const question = index.arrivals.get(part.stampedAnswer)?.arrival;
+    return question ? questions.get(question) : undefined;
+  }
+  const post = part.post ?? part.placementPost;
+  if (post?.status !== "posted" || post.answers === undefined) return;
+  const source = partSource(part, index, post);
   return source && "messageId" in source ? questions.get(source) : undefined;
 }
 
 // Cut intervals first so a moved answer cannot change the next line's anchor.
-// Keep the original lines until both the question and its answer can be shown.
+// Indexed and loaded rows must give the same answer the same position.
 export function groupPostedAnswers(
   order: readonly (TranscriptListRow | { parts: OutsidePart[] })[],
   index: Delivery,
 ): void {
-  if (!index.posted.size) return;
+  if (!index.posted.size && !index.stampedAnswers.size) return;
   const questions = new Map<OutsideArrival, ReplyPosition>();
   const moves = new Map<OutsidePart, OutsidePart[]>();
   for (const item of order) {
@@ -190,8 +204,8 @@ export function groupPostedAnswers(
       const { arrival } = part;
       if (
         arrival &&
-        part.row.kind === "hydrated" &&
-        index.posted.has(arrival.messageId)
+        (index.posted.has(arrival.messageId) ||
+          index.stampedAnswers.has(arrival.messageId))
       )
         questions.set(arrival, { line: item.parts, last: part });
       const earlier = replyPosition(part, index, questions);
@@ -201,7 +215,6 @@ export function groupPostedAnswers(
         earlier.last = part;
         continue;
       }
-      if (part.row.kind !== "hydrated") continue;
       const replies = moves.get(earlier.last);
       if (replies) replies.push(part);
       else moves.set(earlier.last, [earlier.last, part]);
@@ -215,12 +228,19 @@ export function groupPostedAnswers(
   }
 }
 
+function conversationSource(part: OutsidePart, index: Delivery) {
+  // A missing question still rules out the first post's conversation.
+  if (part.stampedAnswer)
+    return index.arrivals.get(part.stampedAnswer)?.arrival;
+  return partSource(part, index, part.post ?? part.placementPost ?? null);
+}
+
 function conversationFor(
   part: OutsidePart,
   index: Delivery,
   groups: Map<string, Conversation>,
 ): Conversation {
-  const source = partSource(part, index);
+  const source = conversationSource(part, index);
   const provider = source?.provider ?? "";
   const place = JSON.stringify([provider, source?.placeId]);
   const id = JSON.stringify([

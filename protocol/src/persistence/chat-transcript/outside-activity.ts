@@ -502,6 +502,7 @@ function workOf(
   let time = rowTime;
   let mixed = turn.homed;
   let nonPost = false;
+  let foldedTargets: Set<string> | undefined;
   let spansBoundary = false;
   for (const id of source.blockIds) {
     const block = blocks.get(id);
@@ -533,8 +534,14 @@ function workOf(
       } else if (focusedWorkDraws(block)) visibleInFocused = true;
       at ??= time;
       // The reader's local midnight can fall on any quarter hour in UTC.
-      if (block.type !== "tool_call" || block.connectorPost === undefined)
+      if (block.type !== "tool_call" || block.connectorPost === undefined) {
         nonPost = true;
+        if (
+          (block.type === "tool_call" || block.type === "text") &&
+          block.answersEvent
+        )
+          (foldedTargets ??= new Set()).add(block.answersEvent.messageId);
+      }
       if (Math.floor(time / 900_000) !== Math.floor(at / 900_000))
         spansBoundary = true;
     }
@@ -569,6 +576,12 @@ function workOf(
           ),
         );
     }
+  }
+  // The compact row only represents posts. A folded reply to a different
+  // question needs its own position, even when it precedes the first post.
+  if (posts.length && foldedTargets) {
+    for (const target of foldedTargets)
+      if (target !== posts[0].answers) mixed = true;
   }
   if (mixed || (nonPost && spansBoundary) || (fold && (end || quiet)))
     return { kind: "mixed", ...inputs };

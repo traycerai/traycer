@@ -97,10 +97,9 @@ export function SubagentConversation(props: SubagentConversationProps) {
                   id={item.id}
                   segment={item.segment}
                   backgroundToolBlockIds={NO_BACKGROUND_TOOL_BLOCK_IDS}
-                  // A subagent's prose offers no next-step chips, fork, or
+                  // A subagent's prose offers no next-step chips or
                   // turn-recovery actions: those act on the parent agent's turn.
                   nextStepActions={null}
-                  forkAction={null}
                   interviewDeliveryRetry={null}
                   harnessId={null}
                   turnId={null}

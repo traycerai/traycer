@@ -747,7 +747,6 @@ function surfaceProps(state: DockState): ChatLowerInteractionSurfacesProps {
         ? {
             blockId: "block-question",
             questions: [QUESTION],
-            assistantMessageId: null,
           }
         : null,
       isBusy: false,
@@ -755,7 +754,6 @@ function surfaceProps(state: DockState): ChatLowerInteractionSurfacesProps {
       unanswerableBusy: false,
       onAnswer: () => null,
       onSkip: () => null,
-      onFork: null,
       highlightedBlockId: null,
     },
     approvals: {

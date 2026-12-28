@@ -40,7 +40,6 @@ import {
   useInterviewDraftStore,
   type StoredInterviewDraft,
 } from "@/stores/composer/interview-draft-store";
-import type { ChatForkMode } from "@/components/chat/chat-message";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { setDraftLocalEditListener } from "@/lib/drafts/draft-local-edits";
@@ -427,7 +426,6 @@ function renderCard(
     isBusy: false,
     onSubmit,
     onSkip,
-    onFork: null,
   });
 }
 
@@ -449,7 +447,6 @@ function renderCardFor(args: {
         draftAnswers: ReadonlyArray<InterviewAnswer> | undefined,
       ) => string | null)
     | null;
-  readonly onFork: ((mode: ChatForkMode) => void) | null;
 }) {
   return render(
     <TooltipProvider>
@@ -462,7 +459,6 @@ function renderCardFor(args: {
         isBusy={args.isBusy}
         onSubmit={args.onSubmit}
         onSkip={args.onSkip}
-        onFork={args.onFork}
         navigationHighlighted={false}
       />
     </TooltipProvider>,
@@ -487,7 +483,6 @@ function cardElement(args: {
         draftAnswers: ReadonlyArray<InterviewAnswer> | undefined,
       ) => string | null)
     | null;
-  readonly onFork: ((mode: ChatForkMode) => void) | null;
 }) {
   return (
     <PendingInterviewCard
@@ -499,7 +494,6 @@ function cardElement(args: {
       isBusy={args.isBusy}
       onSubmit={args.onSubmit}
       onSkip={args.onSkip}
-      onFork={args.onFork}
       navigationHighlighted={false}
     />
   );
@@ -540,7 +534,6 @@ describe("PendingInterviewCard navigation highlight", () => {
           isBusy={false}
           onSubmit={vi.fn()}
           onSkip={null}
-          onFork={null}
           navigationHighlighted
         />
       </TooltipProvider>,
@@ -563,7 +556,6 @@ describe("PendingInterviewCard navigation highlight", () => {
           isBusy={false}
           onSubmit={vi.fn()}
           onSkip={null}
-          onFork={null}
           navigationHighlighted
           highlightGeneration={generation}
         />
@@ -623,7 +615,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
       isBusy: false,
       onSubmit: vi.fn(),
       onSkip: null,
-      onFork: null,
     });
 
     fireEvent.click(screen.getByRole("button", { name: "1. Alpha" }));
@@ -640,7 +631,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
       isBusy: false,
       onSubmit: vi.fn(),
       onSkip: null,
-      onFork: null,
     });
     expect(screen.getByText("Pick some")).toBeTruthy();
     expect(
@@ -655,7 +645,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
       isBusy: false,
       onSubmit: vi.fn(),
       onSkip: null,
-      onFork: null,
     });
     expect(screen.getByText("Describe it")).toBeTruthy();
     expect(
@@ -687,7 +676,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
       isBusy: false,
       onSubmit,
       onSkip: vi.fn(() => "skip-1"),
-      onFork: null,
     });
 
     const submit = screen.getByRole<HTMLButtonElement>("button", {
@@ -721,7 +709,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
       isBusy: false,
       onSubmit,
       onSkip: vi.fn(() => "skip-1"),
-      onFork: null,
     });
 
     const submit = screen.getByRole<HTMLButtonElement>("button", {
@@ -736,6 +723,21 @@ describe("PendingInterviewCard keyboard navigation", () => {
     onSubmit.mockClear();
     fireEvent.keyDown(card(), { key: "Enter", metaKey: true });
     expect(onSubmit).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers Submit and Skip on an active question, with no Cross Question or A/B Fork", () => {
+    const onSubmit = vi.fn(() => "action-1");
+    const onSkip = vi.fn(() => "skip-1");
+    renderCard([singleSelect("q1", "Pick one", ["Alpha"])], onSubmit, onSkip);
+
+    expect(
+      screen.queryByRole("button", { name: /Cross Question|A\/B Fork/ }),
+    ).toBeNull();
+    fireEvent.click(proceedButton());
+    fireEvent.click(screen.getByRole("button", { name: /Skip/ }));
+
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(onSkip).toHaveBeenCalledTimes(1);
   });
 
   it("retains the persisted draft after Submit returns an action id", () => {
@@ -796,7 +798,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
           isBusy: false,
           onSubmit: onSubmit,
           onSkip: onSkip,
-          onFork: null,
         })}
       </TooltipProvider>,
     );
@@ -820,7 +821,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
           isBusy: true,
           onSubmit: onSubmit,
           onSkip: onSkip,
-          onFork: null,
         })}
       </TooltipProvider>,
     );
@@ -860,7 +860,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
           isBusy: false,
           onSubmit: onSubmit,
           onSkip: onSkip,
-          onFork: null,
         })}
       </TooltipProvider>,
     );
@@ -893,7 +892,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
             isBusy: true,
             onSubmit: vi.fn(() => "action-1"),
             onSkip: null,
-            onFork: null,
           })}
         </TooltipProvider>,
       );
@@ -914,7 +912,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
             isBusy: false,
             onSubmit: vi.fn(),
             onSkip: null,
-            onFork: null,
           })}
         </TooltipProvider>,
       );
@@ -947,7 +944,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
             isBusy: false,
             onSubmit: vi.fn(),
             onSkip: null,
-            onFork: null,
           })}
         </TooltipProvider>,
       );
@@ -976,7 +972,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
             isBusy: false,
             onSubmit: vi.fn(),
             onSkip: null,
-            onFork: null,
           })}
         </TooltipProvider>,
       );
@@ -1000,7 +995,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
   it("locks every affordance while isBusy", () => {
     const onSubmit = vi.fn(() => "action-1");
     const onSkip = vi.fn(() => "skip-1");
-    const onFork = vi.fn();
     const questions = [
       singleSelect("q1", "First question?", ["Alpha", "Beta"]),
       singleSelect("q2", "Second question?", ["Gamma"]),
@@ -1024,7 +1018,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
           isBusy: true,
           onSubmit: onSubmit,
           onSkip: onSkip,
-          onFork: onFork,
         })}
       </TooltipProvider>,
     );
@@ -1043,15 +1036,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
         name: "Next question",
       }).disabled,
     ).toBe(true);
-    expect(
-      screen.getByRole<HTMLButtonElement>("button", {
-        name: "Cross Question",
-      }).disabled,
-    ).toBe(true);
-    expect(
-      screen.getByRole<HTMLButtonElement>("button", { name: "A/B Fork" })
-        .disabled,
-    ).toBe(true);
     // Option and Other affordances must be natively disabled too, not just
     // rejected in the callback, so they are neither focusable nor exposed as
     // actionable to assistive tech while busy.
@@ -1065,8 +1049,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "2. Beta" }));
     fireEvent.click(screen.getByRole("button", { name: "Other" }));
-    fireEvent.click(screen.getByRole("button", { name: "Cross Question" }));
-    fireEvent.click(screen.getByRole("button", { name: "A/B Fork" }));
     fireEvent.keyDown(card(), { key: "2" });
     fireEvent.keyDown(card(), { key: "ArrowRight" });
     fireEvent.keyDown(card(), { key: "Enter", metaKey: true });
@@ -1081,7 +1063,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
     ).toBeTruthy();
     expect(onSubmit).not.toHaveBeenCalled();
     expect(onSkip).not.toHaveBeenCalled();
-    expect(onFork).not.toHaveBeenCalled();
     expectStoredInterviewDraft(
       readInterviewDraftSnapshot(epic1Chat("chat-1"), "interview-1"),
       {
@@ -1270,7 +1251,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
       isBusy: false,
       onSubmit,
       onSkip: null,
-      onFork: null,
     });
 
     fireEvent.click(proceedButton());
@@ -1291,7 +1271,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
         isBusy: false,
         onSubmit: vi.fn(),
         onSkip: vi.fn(),
-        onFork: null,
       });
       act(() => {
         vi.runAllTimers();
@@ -1321,7 +1300,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
         isBusy: false,
         onSubmit: vi.fn(),
         onSkip: vi.fn(),
-        onFork: null,
       });
       act(() => {
         vi.runAllTimers();
@@ -1346,7 +1324,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
       isBusy: true,
       onSubmit: vi.fn(),
       onSkip: null,
-      onFork: null,
     });
     expect(
       screen.getByLabelText<HTMLTextAreaElement>("Interview answer").disabled,
@@ -1364,7 +1341,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
           isBusy: false,
           onSubmit: vi.fn(),
           onSkip: null,
-          onFork: null,
         })}
         {cardElement({
           chatId: "chat-1",
@@ -1373,7 +1349,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
           isBusy: false,
           onSubmit: vi.fn(),
           onSkip: null,
-          onFork: null,
         })}
       </TooltipProvider>,
     );
@@ -1424,7 +1399,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
             isBusy: false,
             onSubmit: onSubmit,
             onSkip: null,
-            onFork: null,
           })}
           {cardElement({
             chatId: "chat-1",
@@ -1433,7 +1407,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
             isBusy: false,
             onSubmit: onSubmit,
             onSkip: null,
-            onFork: null,
           })}
         </TooltipProvider>,
       );
@@ -1498,7 +1471,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
             isBusy: false,
             onSubmit: onSubmit,
             onSkip: null,
-            onFork: null,
           })}
           {cardElement({
             chatId: "chat-1",
@@ -1507,7 +1479,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
             isBusy: false,
             onSubmit: onSubmit,
             onSkip: null,
-            onFork: null,
           })}
         </TooltipProvider>,
       );
@@ -1585,7 +1556,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
             isBusy: false,
             onSubmit: onSubmit,
             onSkip: null,
-            onFork: null,
           })}
         </TooltipProvider>,
       );
@@ -1604,7 +1574,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
             isBusy: true,
             onSubmit: onSubmit,
             onSkip: null,
-            onFork: null,
           })}
         </TooltipProvider>,
       );
@@ -1649,7 +1618,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
             isBusy: false,
             onSubmit: onSubmit,
             onSkip: null,
-            onFork: null,
           })}
         </TooltipProvider>,
       );
@@ -1667,7 +1635,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
             isBusy: false,
             onSubmit: onSubmit,
             onSkip: null,
-            onFork: null,
           })}
         </TooltipProvider>,
       );
@@ -1719,7 +1686,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
             isBusy: false,
             onSubmit: onSubmit,
             onSkip: null,
-            onFork: null,
           })}
         </TooltipProvider>,
       );
@@ -1735,7 +1701,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
             isBusy: false,
             onSubmit: onSubmit,
             onSkip: null,
-            onFork: null,
           })}
         </TooltipProvider>,
       );
@@ -1778,7 +1743,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
             isBusy: false,
             onSubmit: onSubmit,
             onSkip: null,
-            onFork: null,
           })}
         </TooltipProvider>,
       );
@@ -1796,7 +1760,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
             isBusy: false,
             onSubmit: onSubmit,
             onSkip: null,
-            onFork: null,
           })}
         </TooltipProvider>,
       );
@@ -1834,7 +1797,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
             isBusy: false,
             onSubmit: onSubmit,
             onSkip: null,
-            onFork: null,
           })}
           {cardElement({
             chatId: "chat-1",
@@ -1843,7 +1805,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
             isBusy: false,
             onSubmit: onSubmit,
             onSkip: null,
-            onFork: null,
           })}
         </TooltipProvider>,
       );
@@ -1916,7 +1877,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
             isBusy: false,
             onSubmit: onSubmit,
             onSkip: null,
-            onFork: null,
           })}
           {cardElement({
             chatId: "chat-1",
@@ -1925,7 +1885,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
             isBusy: false,
             onSubmit: onSubmit,
             onSkip: null,
-            onFork: null,
           })}
         </TooltipProvider>,
       );
@@ -2654,7 +2613,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
           isBusy={false}
           onSubmit={vi.fn()}
           onSkip={null}
-          onFork={null}
           navigationHighlighted={false}
         />
       </TooltipProvider>,
@@ -2677,7 +2635,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
           isBusy={false}
           onSubmit={vi.fn()}
           onSkip={null}
-          onFork={null}
           navigationHighlighted={false}
         />
       </TooltipProvider>,
@@ -2709,7 +2666,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
             isBusy={false}
             onSubmit={vi.fn()}
             onSkip={null}
-            onFork={null}
             navigationHighlighted={false}
           />
         </TooltipProvider>
@@ -2738,7 +2694,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
             isBusy={false}
             onSubmit={vi.fn()}
             onSkip={null}
-            onFork={null}
             navigationHighlighted={false}
           />
         </TooltipProvider>
@@ -2774,7 +2729,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
             isBusy={false}
             onSubmit={vi.fn()}
             onSkip={null}
-            onFork={null}
             navigationHighlighted={false}
           />
         </TooltipProvider>
@@ -2822,7 +2776,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
               isBusy={false}
               onSubmit={vi.fn()}
               onSkip={null}
-              onFork={null}
               navigationHighlighted={false}
             />
           </TooltipProvider>
