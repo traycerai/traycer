@@ -1388,7 +1388,7 @@ describe("chat service pause under a connector", () => {
     };
   }
 
-  it("pauses only this service, keeps Remove last and gives Edit the focus on Resume", async () => {
+  it("pauses only this service, keeps Remove last and returns focus to the menu on Resume", async () => {
     const user = userEvent.setup();
     const { server } = await draw(
       {
@@ -1414,10 +1414,13 @@ describe("chat service pause under a connector", () => {
     await user.click(more);
     const actions = await screen.findAllByRole("menuitem");
     expect(actions.map((action) => action.textContent)).toEqual([
-      "Pause in Discord",
+      "Open chat",
+      "Edit",
+      "Select",
+      "Pause",
       "Remove from Discord",
     ]);
-    await user.click(actions[0]);
+    await user.click(screen.getByRole("menuitem", { name: "Pause" }));
     await discord.findByText("Paused");
     expect(teams.queryByText("Paused")).toBeNull();
     await user.click(more);
@@ -1425,14 +1428,9 @@ describe("chat service pause under a connector", () => {
       (await screen.findAllByRole("menuitem")).map(
         (action) => action.textContent,
       ),
-    ).toEqual(["Remove from Discord"]);
-    await user.keyboard("{Escape}");
-    await user.click(discord.getByRole("button", { name: "Resume Build bot" }));
-    await waitFor(() =>
-      expect(document.activeElement).toBe(
-        discord.getByRole("button", { name: "Edit Build bot" }),
-      ),
-    );
+    ).toEqual(["Open chat", "Edit", "Select", "Resume", "Remove from Discord"]);
+    await user.click(screen.getByRole("menuitem", { name: "Resume" }));
+    await waitFor(() => expect(document.activeElement).toBe(more));
     expect(discord.queryByText("Paused")).toBeNull();
     expect(server.sent("places.pause")).toEqual(
       [true, false].map((value) => ({
@@ -1492,9 +1490,15 @@ describe("chat service pause under a connector", () => {
       { ...chat("github", true), usedBy: usedBy([bot], null, 0) },
     );
     const row = within(botRows()[0]);
-    await userEvent.click(await row.findByRole("button", { name: /^Resume/u }));
+    await row.findByText("Paused");
+    await userEvent.click(
+      row.getByRole("button", { name: "More for Build bot" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: "Resume" }),
+    );
     await waitFor(() =>
-      expect(row.queryByRole("button", { name: /^Resume/u })).toBeNull(),
+      expect(row.queryByRole("menuitem", { name: "Resume" })).toBeNull(),
     );
     expect(row.getByText("web · Reviews · Paused")).toBeDefined();
     expect(server.sent("places.pause")).toMatchObject([
@@ -1511,17 +1515,17 @@ describe("chat service pause under a connector", () => {
     expect(within(botRows()[0]).queryByRole("button")).toBeNull();
   });
 
-  it("keeps Edit alone on a server without the pause field", async () => {
+  it("keeps Edit but no pause action on a server without the pause field", async () => {
     const { server } = await openList(
       { ...NO_READS, places: { teams: settings({}) } },
       chat("teams", true),
     );
     await waitFor(() => expect(server.sent("places.list")).toHaveLength(1));
-    expect(
-      within(botRows()[0])
-        .getAllByRole("button")
-        .map((button) => button.textContent),
-    ).toEqual(["Edit"]);
+    await userEvent.click(
+      screen.getByRole("button", { name: "More for Build bot" }),
+    );
+    expect(await screen.findByRole("menuitem", { name: "Edit" })).toBeDefined();
+    expect(screen.queryByRole("menuitem", { name: "Pause" })).toBeNull();
   });
 
   it("keeps the original controls if one service's read fails", async () => {
@@ -1539,9 +1543,7 @@ describe("chat service pause under a connector", () => {
     for (const service of [discord, teams])
       await userEvent.click(service.getByRole("button", { name: "1 bot" }));
     await teams.findByText("Paused");
-    expect(discord.getAllByRole("listitem")[0].textContent).toBe(
-      "Build botEdit",
-    );
+    expect(discord.getAllByRole("listitem")[0].textContent).toBe("Build bot");
   });
 
   it("keeps Resume and shows the failure beside the bot", async () => {
@@ -1551,12 +1553,17 @@ describe("chat service pause under a connector", () => {
       { ...NO_READS, places: { teams: state } },
       chat("teams", true),
     );
-    const resume = await screen.findByRole("button", {
-      name: "Resume Build bot",
-    });
-    await userEvent.click(resume);
+    await screen.findByText("Paused");
+    const more = screen.getByRole("button", { name: "More for Build bot" });
+    await userEvent.click(more);
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: "Resume" }),
+    );
     await screen.findByText("Couldn't resume it. Try again.");
-    expect(resume.isConnected).toBe(true);
+    await userEvent.click(more);
+    expect(
+      await screen.findByRole("menuitem", { name: "Resume" }),
+    ).toBeDefined();
     expect(screen.getByText("Paused")).toBeDefined();
   });
 });

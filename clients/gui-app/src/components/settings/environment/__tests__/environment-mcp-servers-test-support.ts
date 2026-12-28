@@ -56,12 +56,14 @@ vi.mock("@/components/ui/agent-spinning-dots", async (importOriginal) => ({
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostClient: () => requireTeamHostClient(),
+  useOptionalHostClient: () => requireTeamHostClient(),
   useHostBinding: () => requireTeamEnvironmentAuthnBinding(),
 }));
 // The ambient host binding is what the viewing-host binding re-provides.
 vi.mock("@/lib/host/runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
   useHostClient: () => requireTeamHostClient(),
+  useOptionalHostClient: () => requireTeamHostClient(),
   useHostBinding: () => requireTeamEnvironmentAuthnBinding(),
 }));
 vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({

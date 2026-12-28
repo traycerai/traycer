@@ -119,6 +119,111 @@ async function openBots(name: string, count: string): Promise<HTMLElement[]> {
 }
 
 describe("the bots that use Slack", () => {
+  it("counts unknown activity only under Any time and ages a never-used bot from when it joined", async () => {
+    const server = new SlackServer();
+    server.slackBots = [
+      { ...REVIEWER, activity: { lastAt: null, addedAt: null } },
+      {
+        ...TRIAGE,
+        activity: { lastAt: null, addedAt: new Date().toISOString() },
+      },
+      HELPER,
+    ];
+    await mountPage(server, CONNECTED);
+    const rows = await openBots("Slack", "3 bots");
+    expect(rows[0].textContent).toContain("Never active");
+    expect(rows[1].textContent).toContain("Never active");
+    expect(rows[2].textContent).not.toContain("active");
+    await userEvent.click(screen.getByRole("button", { name: "Filter" }));
+    expect(screen.getByText("Any time").textContent).toContain("3");
+    for (const choice of ["2 days", "1 week", "1 month", "3 months"])
+      expect(screen.getByText("Over " + choice + " ago").textContent).toContain(
+        "1",
+      );
+    await userEvent.click(screen.getByText("Over 1 month ago"));
+    expect(screen.queryByText("Triage")).toBeNull();
+    expect(screen.queryByText("Helper")).toBeNull();
+    await userEvent.click(screen.getByLabelText("Clear last active filter"));
+    expect(screen.getByText("Helper")).toBeTruthy();
+  });
+  it("selects visible editable bots on an older server, confirms once and leaves only failures ticked", async () => {
+    const server = new SlackServer();
+    server.slackBots = [REVIEWER, TRIAGE, { ...HELPER, canEdit: false }];
+    await mountPage(server, CONNECTED);
+    await openBots("Slack", "3 bots");
+    expect(screen.queryByText("Filter")).toBeNull();
+    expect(screen.queryByLabelText("Select Helper")).toBeNull();
+    fireEvent.click(screen.getByLabelText("Select Reviewer"));
+    expect(screen.queryByLabelText("More for Triage")).toBeNull();
+    const search = screen.getByPlaceholderText("Search bots");
+    fireEvent.change(search, { target: { value: "support queue" } });
+    expect(screen.queryByText("Reviewer")).toBeNull();
+    fireEvent.click(screen.getByTestId("select-visible-bots"));
+    expect(screen.getByText("2 selected")).toBeTruthy();
+    fireEvent.change(search, { target: { value: "" } });
+    fireEvent.click(screen.getByLabelText("Toggle selection for Reviewer"));
+    expect(screen.getByText("1 selected")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("select-visible-bots"));
+    const remove = screen.getByTestId("service-bot-list-delete-selected");
+    fireEvent.click(remove);
+    expect(screen.getByText("Remove 2 bots from Slack?")).toBeTruthy();
+    expect(
+      await screen.findByText(
+        "They leave Slack. Added again, they start with no channels.",
+      ),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByText("Cancel"));
+    expect(server.removed).toEqual([]);
+    fireEvent.click(remove);
+    await screen.findByText(
+      "They leave Slack. Added again, they start with no channels.",
+    );
+    server.replaced.add(TRIAGE.botChatId);
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    expect(await screen.findByText("Couldn't remove from Slack.")).toBeTruthy();
+    expect(server.removed.sort()).toEqual(["chat-reviewer-install"]);
+    await waitFor(() => expect(screen.queryByText("Reviewer")).toBeNull());
+    expect(
+      screen.getByLabelText("Select Triage").getAttribute("aria-checked"),
+    ).toBe("true");
+    fireEvent.click(screen.getByText("Clear"));
+    expect(
+      screen.getByLabelText("Select Triage").getAttribute("aria-checked"),
+    ).toBe("false");
+  });
+  it("keeps the confirmed list locked when usage refreshes before the last disconnect", async () => {
+    const server = new SlackServer();
+    server.slackBots = [REVIEWER, TRIAGE, HELPER];
+    const held = Promise.withResolvers<void>();
+    server.held = held.promise;
+    await mountPage(server, CONNECTED);
+    await openBots("Slack", "3 bots");
+    fireEvent.click(screen.getByLabelText("Select Reviewer"));
+    fireEvent.click(screen.getByLabelText("Select Triage"));
+    fireEvent.click(screen.getByTestId("service-bot-list-delete-selected"));
+    await screen.findByText(
+      "They leave Slack. Added again, they start with no channels.",
+    );
+    const remove = screen.getByRole("button", { name: "Remove" });
+    fireEvent.click(remove);
+    try {
+      await waitFor(() =>
+        expect(screen.queryByLabelText("Select Reviewer")).toBeNull(),
+      );
+      expect(screen.getByLabelText("Select Triage")).toBeDefined();
+      expect(screen.getByText("Remove 2 bots from Slack?")).toBeDefined();
+      expect(screen.getByText("Reviewer")).toBeDefined();
+      fireEvent.click(remove);
+      expect(server.removed).toHaveLength(2);
+    } finally {
+      held.resolve();
+    }
+    await waitFor(() =>
+      expect(screen.queryByText("Remove 2 bots from Slack?")).toBeNull(),
+    );
+    expect(server.removed).toHaveLength(2);
+    expect(await screen.findByText("Helper")).toBeDefined();
+  });
   it("opens them under the row, each with its task where that has a known name", async () => {
     const server = new SlackServer();
     server.slackBots = [REVIEWER, TRIAGE, HELPER];
@@ -160,7 +265,12 @@ describe("the bots that use Slack", () => {
     const { closeSettings } = await mountPage(server, CONNECTED);
 
     const [bot] = await openBots("Slack", "1 bot");
-    await userEvent.click(within(bot).getByRole("button"));
+    await userEvent.click(
+      within(bot).getByRole("button", { name: "More for Reviewer" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: "Open chat" }),
+    );
 
     expect(closeSettings).toHaveBeenCalledOnce();
     expect(navigation.intents).toHaveLength(1);
