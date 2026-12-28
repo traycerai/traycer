@@ -10,6 +10,7 @@ import type { EpicConversionLoss } from "@traycer/protocol/host/epic/status-subs
 import type { ChatRecordSummaryV116 } from "@traycer/protocol/host/epic/chat-records";
 import type { ChatMigrationSlice } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import type { StreamFrameEnvelope } from "@traycer/protocol/host-transport/stream-session";
+import { useLocalUpdateCardDrawn } from "@/stores/host/drawn-door-cover-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
 import {
@@ -245,6 +246,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useLocalUpdateCardDrawn.setState(false);
   window.localStorage.clear();
   navigateMock.mockReset();
   vi.restoreAllMocks();
@@ -254,6 +256,30 @@ afterEach(() => {
 });
 
 describe("the migration wait window", () => {
+  it("keeps a running wait through update-card suppression and Escape", async () => {
+    const task = await openTask({
+      ...defaultTask(),
+      firstFrameIsMigration: true,
+    });
+    await task.saySnapshot(
+      { state: "expected" },
+      FIRST_EPOCH,
+      running("upload"),
+    );
+    expect(task.windowNode()).not.toBeNull();
+
+    act(() => useLocalUpdateCardDrawn.setState(true));
+    expect(task.windowNode()).toBeNull();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(task.rig.handle.store.getState().migration.status).toBe("running");
+
+    act(() => useLocalUpdateCardDrawn.setState(false));
+    expect(task.windowNode()).not.toBeNull();
+    expect(
+      screen.getByRole("heading", { name: "Migrating your task" }),
+    ).not.toBeNull();
+  });
+
   it("closes the small window when a migration settles without a word", async () => {
     const task = await openTask({
       ...defaultTask(),

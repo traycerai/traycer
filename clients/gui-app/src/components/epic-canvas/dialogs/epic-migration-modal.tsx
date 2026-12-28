@@ -39,6 +39,7 @@ import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 import { useCloseTabFlow } from "@/components/layout/dialogs/use-close-tab-flow";
 import { getHeaderTabs } from "@/stores/tabs/use-header-tabs";
+import { useLocalUpdateCardDrawn } from "@/stores/host/drawn-door-cover-store";
 import type { EpicMigrationSlice } from "@/stores/epics/open-epic/store";
 import { WAITING_FOR_REMOVAL } from "../migration-wait-copy";
 import { TaskWindowFrame } from "./task-window-frame";
@@ -102,6 +103,9 @@ export function EpicMigrationModal(props: EpicMigrationModalProps): ReactNode {
     wait?.connectionIsLost ?? migration.waitingForConnection === true,
     migration.waitingFor,
   );
+  // Keep the wait and lesson live, but give the update card the screen and
+  // the keyboard. Escape must not dismiss a lesson behind the card.
+  if (useLocalUpdateCardDrawn()) return null;
   if (big === null) {
     return (
       <TaskWindowFrame
