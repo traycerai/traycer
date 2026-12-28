@@ -45,6 +45,7 @@ import { markOptionalFocusRequest } from "@/lib/optional-focus-requests";
 import { markChatLinkRequest } from "@/lib/chat-link-requests";
 import {
   beginChatLiveMove,
+  getChatLiveMove,
   clearChatLiveMove,
   completeChatLiveMoveRequest,
   recordNumberedChatAnswer,
@@ -5703,6 +5704,7 @@ describe("useEpicRouteSynchronization - a bot that moved computers", () => {
     /** Applies `change` to the task's sources and tells the mounted hook. */
     readonly announce: (change: () => void) => void;
     readonly read: () => PaneRead;
+    readonly closeChat: () => void;
   }
 
   /** Mounts over a pane showing the moved bot's tab first and a spec after it. */
@@ -5735,6 +5737,17 @@ describe("useEpicRouteSynchronization - a bot that moved computers", () => {
           act(() => {
             change();
             publishEpicState(previous);
+            hook.rerender(intent);
+          });
+        },
+        closeChat: () => {
+          const active = findPaneById(
+            store.getState().canvasByTabId[tabId]?.root ?? null,
+            paneId,
+          )?.activeTabId;
+          if (!active) throw new Error("Expected an active chat");
+          act(() => {
+            store.getState().closeCanvasTab(tabId, paneId, active);
             hook.rerender(intent);
           });
         },
@@ -5853,6 +5866,32 @@ describe("useEpicRouteSynchronization - a bot that moved computers", () => {
     const { activeTabId, tiles } = pane.read();
     return activeTabId === null ? undefined : tiles[activeTabId]?.hostId;
   }
+
+  it.each(["before", "after"] as const)(
+    "ends a move closed %s confirmation without a destination snapshot",
+    async (timing) => {
+      await withMovedBotPane((pane) => {
+        pane.announce(() => {
+          answerMove();
+          holdChatRefs([
+            { hostId: OLD_TAB.hostId, ownerEpoch: 3, deltaSeq: null },
+          ]);
+        });
+        expect(activeChatHost(pane)).toBe(NEW_HOST);
+        if (timing === "before") pane.closeChat();
+        const move = () => getChatLiveMove(EPIC_ID, MOVED_CHAT_ID);
+        expect(move()?.phase).toBe("moving");
+        pane.announce(() =>
+          holdChatRefs([{ hostId: NEW_HOST, ownerEpoch: 4, deltaSeq: null }]),
+        );
+        if (timing === "after") {
+          expect(move()?.phase).toBe("moving");
+          pane.closeChat();
+        }
+        expect(move()).toBeNull();
+      }, OLD_TAB);
+    },
+  );
 
   it("keeps a numbered move across confirmation, disconnect and a partial list, then follows a newer stay", async () => {
     await withMovedBotPane((pane) => {

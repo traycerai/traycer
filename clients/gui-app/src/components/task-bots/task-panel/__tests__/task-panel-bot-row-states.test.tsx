@@ -4,6 +4,7 @@ import {
   clearChatLiveMove,
   failChatLiveMove,
   resetChatLiveMovesForTests,
+  subscribeChatLiveMoves,
 } from "@/lib/chats/chat-live-move-state";
 import { useState, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -394,6 +395,27 @@ describe("the bot being moved", () => {
     carriedTranscriptWindow: null,
     retry: null,
   };
+  it("notifies the moving row and its task without waking other rows", () => {
+    const task = vi.fn();
+    const row = vi.fn();
+    const other = vi.fn();
+    const release = [
+      subscribeChatLiveMoves(EPIC_ID, null, task),
+      subscribeChatLiveMoves(EPIC_ID, BOT_ID, row),
+      subscribeChatLiveMoves(EPIC_ID, "another", other),
+      subscribeChatLiveMoves("another", BOT_ID, other),
+      subscribeChatLiveMoves("another", null, other),
+    ];
+    try {
+      beginChatLiveMove(move);
+      failChatLiveMove({ ...move, errorMessage: "Unavailable" });
+      expect(task).toHaveBeenCalledTimes(2);
+      expect(row).toHaveBeenCalledTimes(2);
+      expect(other).not.toHaveBeenCalled();
+    } finally {
+      for (const stop of release) stop();
+    }
+  });
   it("keeps the working dots through the source shutdown and destination snapshot", () => {
     const row = renderRow({ activity: "working" });
     expect(activityWord(row)).toBe("Working");
