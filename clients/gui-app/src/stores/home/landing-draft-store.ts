@@ -12,6 +12,7 @@ import {
 import { loggableDesktopStateIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import {
   landingDraftContentFingerprint,
+  landingSiblingFingerprint,
   type ConfirmedLandingDraftSource,
   type DisplacedDraftRecovery,
 } from "@traycer-clients/shared/landing-send-operations";
@@ -1351,6 +1352,7 @@ function applyLandingDraftProjectionDelta(
     // A delivery notice may be the only projection carrying another draft's upgrade.
     for (const draftId of removed ?? [])
       removeProjectedLandingDraftCopy(draftId);
+    noteSiblingHandoff(snapshot);
     const ids = new Set(restored);
     if (hasAppliedDesktopProjection && upgrades !== undefined) {
       for (const draftId of Object.keys(upgrades)) ids.add(draftId);
@@ -1591,6 +1593,17 @@ function deferClosedDraftRestore(
   );
 }
 
+function noteSiblingHandoff(snapshot: DesktopPerWindowSnapshot) {
+  const restored = snapshot.landingDraftsRestored;
+  // A saved copy may arrive while the synchronous lookup is unavailable.
+  // Associate it before publishing any rows to the picker.
+  const sourceId = snapshot.landingSiblingSourceId;
+  if (sourceId && restored?.length === 1 && holdDeliveredSibling(sourceId)) {
+    const pending = siblingDeliveries().get(sourceId);
+    if (pending) pending.successorId = restored[0];
+  }
+}
+
 function applyRestoredLandingDrafts(
   snapshot: DesktopPerWindowSnapshot,
   ids: ReadonlySet<string>,
@@ -1782,9 +1795,9 @@ async function saveSibling(
 ): Promise<void> {
   if (!siblingRow(id, delivery)) return;
   draftRuntimeRegistry.flush(id);
-  if (draftRuntimeRegistry.workInFlight(id)) return;
   const decision = desktopLandingSibling(id);
-  if (decision === undefined) return;
+  if (decision) delivery.successorId = decision.successorId;
+  if (decision === undefined || draftRuntimeRegistry.workInFlight(id)) return;
   const row = siblingRow(id, delivery);
   if (!row) return;
   if (draftHasIngestingImages(row.content)) return;
@@ -1794,13 +1807,15 @@ async function saveSibling(
   if (
     decision === null ||
     editId === undefined ||
-    (!decision.kept && decision.savedEditId === editId)
+    (!decision.kept && decision.savedEditId === editId) ||
+    (decision.displaced &&
+      decision.savedFingerprint ===
+        landingSiblingFingerprint(projectLandingDraftForDesktop(row)))
   ) {
     forgetSibling(id);
     discardProjectedDraft(id);
     return;
   }
-  delivery.successorId = decision.successorId;
   await writeSiblingVersion(delivery, row, editId, decision.successorId);
 }
 
@@ -1846,7 +1861,16 @@ async function writeSiblingVersion(
   draftRuntimeRegistry.flush(id);
   if (siblingRow(id, delivery) !== row || draftRuntimeRegistry.workInFlight(id))
     return;
-  if (!landingDraftMayRestore(successorId)) return;
+  // The save reply can arrive after a move, deletion or another edit.
+  const current = desktopLandingSibling(id);
+  if (
+    !current ||
+    current.displaced ||
+    current.successorId !== successorId ||
+    current.savedEditId !== editId ||
+    !landingDraftMayRestore(successorId)
+  )
+    return;
   reopenSibling(row, successorId, editId, bridge);
 }
 

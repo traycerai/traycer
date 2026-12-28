@@ -247,6 +247,8 @@ export interface ChatDraftTakeProjection {
 }
 
 export interface LandingSiblingRecovery {
+  /** The saved copy has since left this window or changed independently. */
+  readonly displaced?: true;
   readonly successorId: string;
   readonly savedFingerprint: string;
   readonly savedEditId: string | null;

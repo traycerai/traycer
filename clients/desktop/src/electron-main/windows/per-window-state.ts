@@ -239,6 +239,15 @@ type SiblingSave = NonNullable<
   PerWindowStateUpdateAcknowledgement["landingSiblingSaves"]
 >[number];
 type SiblingPlan = SiblingCopies[string];
+interface SiblingSlot {
+  windowId: string;
+  plan: SiblingPlan;
+  current: () => boolean;
+  epoch: string | null;
+  kept: boolean;
+  savedEditId: string | null;
+  savedFingerprint: string;
+}
 interface SiblingRemoval {
   writer: string;
   draftId: string;
@@ -466,18 +475,7 @@ export class PerWindowState {
   private readonly sequences = new Map<string, Map<string, number>>();
   // Include windows binding between dispatch and the durable window write.
   private readonly removing = new Map<string, SiblingRemoval>();
-  private readonly siblings = new Map<
-    string,
-    {
-      windowId: string;
-      plan: SiblingPlan;
-      current: () => boolean;
-      epoch: string | null;
-      kept: boolean;
-      savedEditId: string | null;
-      savedFingerprint: string;
-    }
-  >();
+  private readonly siblings = new Map<string, SiblingSlot>();
   private readonly landingBindings = new Map<string, LandingBinding>();
   private landingDraftLineage: LandingDraftLineage;
   private readonly pendingLandingMoves = new Map<string, string>();
@@ -2323,9 +2321,11 @@ export class PerWindowState {
         // The first projection can arrive after removal. Never reinstall
         // the old ID or let a delayed create overwrite a newer full set.
         const slot = this.siblings.get(siblingKey(windowId, id));
+        // A failed ledger write is undecided. Keep a replacement under its
+        // own ID so a retry can see that it no longer owns the source.
         if (
           slot?.current() &&
-          (this.delivered?.retiredState(id) !== "live" ||
+          (this.delivered?.retiredState(id) === "retired" ||
             this.sourceHeld(windowId, id, undefined))
         ) {
           const draft = edit.draft;
@@ -2726,6 +2726,26 @@ export class PerWindowState {
     return Object.keys(copies).length === 0 ? undefined : copies;
   }
 
+  private siblingDestination(
+    slot: SiblingSlot,
+    current: PerWindowLandingDraft | undefined,
+  ) {
+    const { successorId } = slot.plan;
+    const state = this.delivered?.retiredState(successorId);
+    if (!state || state === "unknown") return "unknown";
+    if (state !== "live" || this.transferredDrafts.has(successorId))
+      return "displaced";
+    if (!slot.kept) return current ? "displaced" : "current";
+    if (
+      !current ||
+      (slot.savedEditId !== null &&
+        current.localContentEditId !== slot.savedEditId) ||
+      landingSiblingFingerprint(current) !== slot.savedFingerprint
+    )
+      return "displaced";
+    return "current";
+  }
+
   private siblingRecovery(windowId: string, draftId: string) {
     if (
       !this.isLandingBound(windowId) ||
@@ -2735,7 +2755,16 @@ export class PerWindowState {
     const slot = this.siblings.get(siblingKey(windowId, draftId));
     if (!slot) return null;
     if (!slot.current()) return undefined;
+    const rows = this.mountedSnapshot(windowId).landingDrafts;
+    const copy = rows.find((row) => row.id === slot.plan.successorId);
+    const destination = this.siblingDestination(slot, copy);
+    if (destination === "unknown") return undefined;
     return {
+      ...(slot.kept &&
+      destination === "displaced" &&
+      !rows.some((row) => row.id === draftId)
+        ? { displaced: true as const }
+        : {}),
       successorId: slot.plan.successorId,
       savedEditId: slot.savedEditId,
       savedFingerprint: slot.savedFingerprint,
@@ -2791,18 +2820,12 @@ export class PerWindowState {
       return false;
     let { successorId } = slot.plan;
     let current = rows.get(successorId);
-    const state = this.delivered?.retiredState(successorId);
-    if (!state || state === "unknown") return false;
-    const diverged =
-      state !== "live" ||
-      this.transferredDrafts.has(successorId) ||
-      (slot.kept
-        ? !current ||
-          (slot.savedEditId !== null &&
-            current.localContentEditId !== slot.savedEditId) ||
-          landingSiblingFingerprint(current) !== slot.savedFingerprint
-        : current !== undefined);
+    const destination = this.siblingDestination(slot, current);
+    if (destination === "unknown") return false;
+    const diverged = destination === "displaced";
     if (diverged) {
+      // Replaying an old save must not recreate a sent, removed or moved draft.
+      if (slot.kept && fingerprint === slot.savedFingerprint) return false;
       // Keep the independent edit intact. Save the full late edit now,
       // even if this writer closes before it learns the replacement ID.
       successorId = randomUUID();
@@ -2825,7 +2848,7 @@ export class PerWindowState {
       );
       slot.savedEditId = editId;
       slot.savedFingerprint = fingerprint;
-      if (!slot.kept) {
+      if (!slot.kept || diverged) {
         slot.kept = true;
         this.announceSibling(windowId, draftId);
       }
@@ -3555,7 +3578,7 @@ export class PerWindowState {
       this.afterWindowSave(() => {
         if (transfer.bound())
           for (const id of windowIds)
-            this.publishHandedDrafts(id, transfer.restored);
+            this.publishHandedDrafts(id, transfer.restored, undefined);
       });
     if (this.store === null) publication?.publish();
     else await this.store.setWindowSnapshots(entries, [], publication);
@@ -3577,6 +3600,7 @@ export class PerWindowState {
         this.publishHandedDrafts(
           windowId,
           new Map([[slot.plan.successorId, null]]),
+          draftId,
         );
     });
   }
@@ -3598,6 +3622,7 @@ export class PerWindowState {
   private publishHandedDrafts(
     windowId: string,
     epochs: ReadonlyMap<string, string | null>,
+    landingSiblingSourceId: string | undefined,
   ): void {
     if (!this.snapshots.has(windowId)) return;
     const projection = this.landingProjection(windowId);
@@ -3614,7 +3639,13 @@ export class PerWindowState {
     if (restored.length === 0) return;
     this.events.emit("change", {
       windowId,
-      snapshot: { ...projection, landingDraftsRestored: restored },
+      snapshot: {
+        ...projection,
+        landingDraftsRestored: restored,
+        ...(landingSiblingSourceId === undefined
+          ? {}
+          : { landingSiblingSourceId }),
+      },
       origin: "landing-restore",
     });
   }
