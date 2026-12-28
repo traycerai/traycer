@@ -373,6 +373,10 @@ const REMOVAL_INCOMPLETE =
   "Some saved login data couldn’t be removed on this computer. Try Remove all again.";
 const REMOVAL_SENT = "Removal requested. This computer can’t confirm removal.";
 const REMOVAL_CHECK_DELAYS_MS = [500, 1000, 2000, 4000, 8000];
+interface RemoveAllAction {
+  readonly run: () => void;
+  readonly error: string;
+}
 type RemoveAllResult = "sent" | "cancelled" | "readFailed" | "dispatchFailed";
 const REMOVE_ALL_ERRORS: Record<RemoveAllResult, string> = {
   sent: "",
@@ -492,7 +496,7 @@ function RemovalStatus(props: {
   readonly warning: boolean;
   readonly expired: boolean;
   readonly onRetry: () => void;
-  readonly onRemoveAll: () => Promise<RemoveAllResult>;
+  readonly removeAll: RemoveAllAction;
 }): ReactNode {
   let status = "Removing…";
   if (props.expired) status = "Removal unconfirmed";
@@ -517,7 +521,11 @@ function RemovalStatus(props: {
         ) : null
       }
       onRetry={props.expired ? props.onRetry : null}
-      onRemoveAll={props.warning || props.expired ? props.onRemoveAll : null}
+      removeAll={
+        props.warning || props.expired || props.removeAll.error
+          ? props.removeAll
+          : null
+      }
     />
   );
 }
@@ -549,7 +557,10 @@ function SavedWebsiteSessionsRow(props: {
   );
   if (activeCleared.length !== cleared.length) setCleared(activeCleared);
 
-  const confirming = useRef<Promise<RemoveAllResult> | null>(null);
+  // The baseline read or another refresh can replace the child displaying
+  // the action while native confirmation is open. Keep its outcome here.
+  const [removeError, setRemoveError] = useState("");
+  const confirming = useRef(false);
   const confirmRemoval = async (): Promise<RemoveAllResult> => {
     const baseline = props.readBeforeRemoval
       ? await props.readBeforeRemoval()
@@ -572,12 +583,16 @@ function SavedWebsiteSessionsRow(props: {
     props.onRefresh();
     return "sent";
   };
-  const removeAll = (): Promise<RemoveAllResult> => {
-    if (confirming.current !== null) return confirming.current;
-    confirming.current = confirmRemoval().finally(() => {
-      confirming.current = null;
-    });
-    return confirming.current;
+  const removeAll: RemoveAllAction = {
+    error: removeError,
+    run: () => {
+      if (confirming.current) return;
+      confirming.current = true;
+      void confirmRemoval().then((result) => {
+        confirming.current = false;
+        if (removalCheck.isCurrent()) setRemoveError(REMOVE_ALL_ERRORS[result]);
+      });
+    },
   };
 
   if (removalCheck.pending || removalCheck.warning) {
@@ -589,7 +604,7 @@ function SavedWebsiteSessionsRow(props: {
           removalCheck.restart();
           props.onRetry();
         }}
-        onRemoveAll={removeAll}
+        removeAll={removeAll}
       />
     );
   }
@@ -612,7 +627,7 @@ function SavedWebsiteSessionsRow(props: {
           status="Loading…"
           message={null}
           onRetry={null}
-          onRemoveAll={null}
+          removeAll={null}
         />
       );
     }
@@ -628,7 +643,7 @@ function SavedWebsiteSessionsRow(props: {
             </HostReadFailure>
           }
           onRetry={props.onRetry}
-          onRemoveAll={null}
+          removeAll={null}
         />
       );
     }
@@ -637,7 +652,7 @@ function SavedWebsiteSessionsRow(props: {
         status="Unavailable"
         message="Update the connected Traycer host to view and manage saved website sessions."
         onRetry={null}
-        onRemoveAll={null}
+        removeAll={null}
       />
     );
   }
@@ -651,7 +666,7 @@ function SavedWebsiteSessionsRow(props: {
             : "Connect this desktop to unlock saved website sessions."
         }
         onRetry={null}
-        onRemoveAll={removeAll}
+        removeAll={removeAll}
       />
     );
   }
@@ -676,11 +691,12 @@ function SavedWebsiteSessionsRow(props: {
   return (
     <SavedWebsiteSessionsManager
       sites={alphabeticalSites}
+      sent={removalCheck.sent}
       enabled={props.enabled}
       importTriggerRef={props.importTriggerRef}
       onImport={props.onImport}
       onRemove={removeSite}
-      onRemoveAll={removeAll}
+      removeAll={removeAll}
     />
   );
 }
@@ -689,9 +705,8 @@ function SavedWebsiteSessionsState(props: {
   readonly status: string;
   readonly message: ReactNode;
   readonly onRetry: (() => void) | null;
-  readonly onRemoveAll: (() => Promise<RemoveAllResult>) | null;
+  readonly removeAll: RemoveAllAction | null;
 }): ReactNode {
-  const [removeError, setRemoveError] = useState("");
   return (
     <div className="border-b border-border/40">
       <SettingsRow
@@ -702,7 +717,7 @@ function SavedWebsiteSessionsState(props: {
           </span>
         }
       />
-      {props.message === null ? null : (
+      {props.message === null && !props.removeAll?.error ? null : (
         <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 text-ui-sm text-muted-foreground">
           <p className="max-w-[72ch] text-pretty">{props.message}</p>
           {props.onRetry === null ? null : (
@@ -715,23 +730,19 @@ function SavedWebsiteSessionsState(props: {
               Try again
             </Button>
           )}
-          {props.onRemoveAll === null ? null : (
+          {props.removeAll === null ? null : (
             <Button
               type="button"
               variant="destructive-ghost"
               size="sm"
-              onClick={() => {
-                void props
-                  .onRemoveAll?.()
-                  .then((result) => setRemoveError(REMOVE_ALL_ERRORS[result]));
-              }}
+              onClick={props.removeAll.run}
             >
               Remove all…
             </Button>
           )}
-          {props.onRemoveAll !== null && removeError ? (
+          {props.removeAll?.error ? (
             <p className="w-full" role="alert">
-              {removeError}
+              {props.removeAll.error}
             </p>
           ) : null}
         </div>
@@ -741,12 +752,13 @@ function SavedWebsiteSessionsState(props: {
 }
 
 function SavedWebsiteSessionsManager(props: {
+  readonly sent: boolean;
   readonly sites: readonly BrowserSavedLoginSite[];
   readonly enabled: boolean;
   readonly importTriggerRef: RefObject<HTMLButtonElement | null>;
   readonly onImport: () => void;
   readonly onRemove: (domain: string) => Promise<boolean>;
-  readonly onRemoveAll: () => Promise<RemoveAllResult>;
+  readonly removeAll: RemoveAllAction;
 }): ReactNode {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -754,6 +766,11 @@ function SavedWebsiteSessionsManager(props: {
   const searchId = useId();
   const searchInputRef = useRef<HTMLInputElement>(null);
   const emptyImportRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!open || !props.sent || props.sites.length !== 0) return;
+    const frame = requestAnimationFrame(() => emptyImportRef.current?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [open, props.sent, props.sites.length]);
   const localHostId = useReactiveLocalHostId();
   const preview = props.sites.slice(0, 3);
   const hiddenCount = props.sites.length - preview.length;
@@ -811,6 +828,19 @@ function SavedWebsiteSessionsManager(props: {
             </SheetTrigger>
           </>
         )}
+        {!open && props.removeAll.error ? (
+          <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 text-ui-sm text-muted-foreground">
+            <p role="alert">{props.removeAll.error}</p>
+            <Button
+              type="button"
+              variant="destructive-ghost"
+              size="sm"
+              onClick={props.removeAll.run}
+            >
+              Remove all…
+            </Button>
+          </div>
+        ) : null}
       </div>
       <SheetContent
         side="right"
@@ -957,25 +987,14 @@ function SavedWebsiteSessionsManager(props: {
             role="status"
             aria-live="polite"
           >
-            {status}
+            {props.removeAll.error || (props.sent ? REMOVAL_SENT : status)}
           </span>
           <div className="flex w-full items-center justify-between gap-2 sm:w-auto sm:justify-end">
             <Button
               type="button"
               variant="destructive-ghost"
-              disabled={props.sites.length === 0}
-              onClick={() => {
-                void props.onRemoveAll().then((removed) => {
-                  if (removed !== "sent") {
-                    setStatus(REMOVE_ALL_ERRORS[removed]);
-                    return;
-                  }
-                  setStatus(REMOVAL_SENT);
-                  requestAnimationFrame(() => {
-                    emptyImportRef.current?.focus();
-                  });
-                });
-              }}
+              disabled={props.sites.length === 0 && !props.removeAll.error}
+              onClick={props.removeAll.run}
             >
               Remove all…
             </Button>

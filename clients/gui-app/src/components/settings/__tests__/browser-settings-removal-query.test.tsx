@@ -193,4 +193,129 @@ describe("Remove all with the saved-sites query", () => {
     expect(screen.getByText(/Some saved login data couldn’t/)).not.toBeNull();
     client.clear();
   });
+  const views = ["locked", "manager", "sheet", "status"] as const;
+  type View = (typeof views)[number];
+  const listed: BrowserSavedLoginSitesResponse = {
+    kind: "sites",
+    sites: [{ domain: "example.org", lastSeen: 10, contributedByHostId: null }],
+    removal: previous.removal,
+  };
+  function reply(view: View): BrowserSavedLoginSitesResponse {
+    if (view === "locked") return previous;
+    if (view === "status") return failed;
+    return listed;
+  }
+  function press(name: string | RegExp) {
+    fireEvent.click(screen.getByRole("button", { name }));
+  }
+  const transitions = views.flatMap((from) =>
+    views
+      .filter((to) => to !== from)
+      .flatMap((to) => [
+        { from, to, outcome: "rejected" },
+        { from, to, outcome: "sent" },
+      ]),
+  );
+  it.each(transitions)(
+    "retains a $outcome removal from $from to $to while confirming",
+    async ({ from, to, outcome }) => {
+      const client = createAppQueryClient();
+      client.setDefaultOptions({ queries: { retry: false } });
+      readSites.mockResolvedValue(reply(from));
+      mount(client);
+      await tick(25);
+      if (from === "sheet" || from === "manager") press(/^Manage all/);
+      if (from === "manager") {
+        // A failed read leaves a retry on the list even after the sheet closes.
+        readSites.mockRejectedValueOnce(new Error("Read failed"));
+        press("Remove all…");
+        await tick(25);
+        press("Done");
+        await tick(25);
+        expect(
+          screen.getByText(/Couldn’t read saved website sessions/),
+        ).not.toBeNull();
+      }
+      const dialog = Promise.withResolvers<boolean>();
+      forgetLogins.mockReturnValueOnce(dialog.promise);
+      press("Remove all…");
+      await tick(25);
+      expect(forgetLogins).toHaveBeenCalledTimes(1);
+      if (from === "sheet" && to === "manager") press("Done");
+      readSites.mockResolvedValue(reply(to));
+      await act(async () => {
+        await client.refetchQueries();
+      });
+      await tick(25);
+      if (to === "sheet") press(/^Manage all/);
+      if (to === "locked") expect(screen.getByText("Locked")).not.toBeNull();
+      if (to === "status")
+        expect(screen.getByText("Removal incomplete")).not.toBeNull();
+      if (to === "manager")
+        expect(
+          screen.getByRole("button", { name: /^Manage all/ }),
+        ).not.toBeNull();
+      const notice = "Not removed on every computer. Try again.";
+      if (outcome === "rejected") {
+        dialog.reject(new Error("Partial send"));
+        await tick(25);
+        expect(screen.getByText(notice)).not.toBeNull();
+      } else {
+        dialog.resolve(true);
+        await tick(25);
+        const reads = readSites.mock.calls.length;
+        await tick(600);
+        expect(readSites.mock.calls.length).toBeGreaterThan(reads);
+        readSites.mockResolvedValue({
+          kind: "sealed",
+          removal: { state: "finished", attemptId: "done" },
+        });
+        await tick(1100);
+        expect(screen.getByText("Locked")).not.toBeNull();
+      }
+      forgetLogins.mockResolvedValueOnce(false);
+      press("Remove all…");
+      await tick(25);
+      expect(forgetLogins).toHaveBeenCalledTimes(2);
+      expect(screen.queryByText(notice)).toBeNull();
+      client.clear();
+    },
+  );
+
+  it.each(["locked", "empty"])(
+    "shows a partial send after a timed-out removal becomes %s during the read",
+    async (view) => {
+      const client = createAppQueryClient();
+      readSites.mockResolvedValue({
+        kind: "sealed",
+        removal: { state: "working", attemptId: "previous" },
+      });
+      const dialog = Promise.withResolvers<boolean>();
+      forgetLogins.mockReturnValueOnce(dialog.promise);
+      mount(client);
+      await tick(25);
+      await tick(16_000);
+      expect(screen.getByText(/Couldn’t confirm removal/)).not.toBeNull();
+      readSites.mockResolvedValue(
+        view === "locked"
+          ? previous
+          : { kind: "sites", sites: [], removal: previous.removal },
+      );
+      press("Remove all…");
+      await tick(25);
+      expect(
+        screen.getByText(view === "locked" ? "Locked" : "0 sites"),
+      ).not.toBeNull();
+      dialog.reject(new Error("Partial send"));
+      await tick(25);
+      expect(
+        screen.getByText("Not removed on every computer. Try again."),
+      ).not.toBeNull();
+      forgetLogins.mockResolvedValueOnce(false);
+      press("Remove all…");
+      await tick(25);
+      expect(forgetLogins).toHaveBeenCalledTimes(2);
+      client.clear();
+    },
+  );
 });
