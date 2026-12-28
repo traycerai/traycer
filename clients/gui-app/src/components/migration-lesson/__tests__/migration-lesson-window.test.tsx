@@ -131,6 +131,7 @@ function taskWithChats(
   chats: readonly ChatRecordSummaryV116[],
 ): WindowTaskOptions {
   return {
+    ...defaultTask(),
     ignoreCloseAbort: false,
     epicId: undefined,
     firstFrameIsMigration: false,

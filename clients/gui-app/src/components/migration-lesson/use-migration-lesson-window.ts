@@ -1,8 +1,18 @@
-import { use, useEffect, useState, useSyncExternalStore } from "react";
-import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
+import {
+  use,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import type { EpicMigrationLesson } from "@traycer/protocol/host/epic/migration-lesson";
 import { useMigrationLesson } from "@/components/epic-canvas/use-migration-lesson";
-import { beforeNowPairs } from "@/components/migration-lesson/before-now-pairs";
+import {
+  beforeNowPairs,
+  type BeforeNowChat,
+  type BeforeNowPair,
+} from "@/components/migration-lesson/before-now-pairs";
 import {
   NOTHING_LIT_OR_OPEN,
   openWithChat,
@@ -29,6 +39,11 @@ import {
   migrationWindow,
   type MigrationMoment,
 } from "@/components/migration-lesson/migration-window";
+import {
+  NOTHING_SAID,
+  useComputerChats,
+  type ComputerChats,
+} from "@/components/migration-lesson/use-computer-chats";
 import { useFirstLaunchWindowIsOpen } from "@/components/migration-lesson/use-first-launch-window-is-open";
 import {
   forgetLessonRows,
@@ -36,6 +51,11 @@ import {
   wholeChatList,
 } from "@/components/migration-lesson/use-lesson-rows";
 import { useWaitRows } from "@/components/migration-lesson/use-wait-rows";
+import {
+  rolesAreKnown,
+  waitChats,
+  waitPairs,
+} from "@/components/migration-lesson/wait-pairs";
 import {
   FIRST_STEP,
   furthest,
@@ -46,10 +66,18 @@ import {
   openDialogSurfaces,
   subscribeDialogSurfaces,
 } from "@/components/ui/dialog-surfaces";
-import type { CloudChatListAnswer } from "@/hooks/chats/use-cloud-chat-queries";
+import {
+  useCloudChatViewerId,
+  type CloudChatListAnswer,
+} from "@/hooks/chats/use-cloud-chat-queries";
 import { useEpicCloseMigrationLessonMutation } from "@/hooks/epic/use-epic-close-migration-lesson-mutation";
+import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { forgetDoneChange } from "@/lib/chat-role-change/change-chat-role";
+import {
+  filterDeletedCloudChats,
+  useCloudChatDeletions,
+} from "@/lib/chats/cloud-chat-deletions";
 import { isUnavailableEpicCode } from "@/lib/epics/unavailable-epic";
 import { useIsWritingInTask } from "@/lib/epics/writing-in-task";
 import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
@@ -60,7 +88,6 @@ import type {
   OpenEpicState,
   OpenEpicStoreHandle,
 } from "@/stores/epics/open-epic/store";
-import type { ChatsSlice } from "@/stores/epics/open-epic/types";
 
 /** A save without an answer by then counts as not saved. */
 const SAVE_ANSWER_WITHIN_MS = 10_000;
@@ -92,8 +119,13 @@ export interface MigrationLessonWindow {
 }
 
 /** What the list of the wait shows, and of its failure. */
-export interface WaitList extends Omit<MigrationWait, "session" | "progress"> {
-  readonly rows: readonly CloudChatSummary[];
+export interface WaitList extends Pick<
+  MigrationWait,
+  "beganIn" | "computer" | "view"
+> {
+  readonly chats: readonly BeforeNowChat[];
+  /** Whether both lists have answered this try, with what each chat becomes. */
+  readonly isWhole: boolean;
   readonly onViewChange: (view: BeforeNowState) => void;
 }
 
@@ -116,7 +148,8 @@ export type MigrationWindow =
  * alone opens on the host's fresh word, with a list that is whole, and over
  * nobody who is writing. Mount it once, with the task that is in front.
  *
- * `cloudChats` gives the wait its names, and nothing else waits for it.
+ * `cloudChats` and the task's computer give the wait its names, and nothing else
+ * waits for them.
  */
 export function useMigrationLessonWindow(
   tabId: string,
@@ -140,12 +173,20 @@ export function useMigrationLessonWindow(
   }, [visit, isOver, handle]);
 
   const wait = useWaitOfSession(place, session);
-  const list = useWaitList(place, session, wait, cloudChats);
+  const moment = useTaskMoment(place);
   const next = migrationWindow({
-    ...useTaskMoment(place),
+    ...moment,
     migration: migration.status,
     waitIsOn: wait !== null,
     cannotLoad: failed,
+  });
+  const waitWindow = useWaitWindow(migration, wait?.progress ?? null);
+  const list = useWaitList(place, cloudChats, {
+    session,
+    wait,
+    shows: waitWindow.shows,
+    settled: moment.settled,
+    computerIsAtIt: next === "wait" && isAtIt(migration, moment.settled),
   });
   useOpenWhenDue(
     session,
@@ -156,12 +197,12 @@ export function useMigrationLessonWindow(
   const lessonShows =
     visit !== null && visit.openIn === session && !isOver && !covered;
   // The wait stays in sight until the lesson is there to take its place.
-  const waitWindow = useWaitWindow(migration, wait?.progress ?? null);
   const waitShows = next !== null && !lessonShows;
   useKeepWait(tabId, place, {
     shows: waitShows,
     session,
     beganIn: list.beganIn,
+    computer: list.computer,
     progress: waitWindow.shows === "wait" ? waitWindow.progress : null,
   });
 
@@ -269,22 +310,101 @@ function useWaitOfSession(
   return wait.session === session || wait.session === before ? wait : null;
 }
 
+/**
+ * Whether the host itself says so, on this connection and of this try: only then
+ * does it name the chats. It does when the migration has failed too.
+ */
+function isAtIt(migration: EpicMigrationSlice, settled: boolean): boolean {
+  return (
+    settled &&
+    migration.status !== "idle" &&
+    migration.retryIsUnanswered !== true
+  );
+}
+
 /** The list of the `wait` that is on, or of one that begins now. */
 function useWaitList(
   place: string | null,
-  session: number,
-  wait: MigrationWait | null,
   cloudChats: CloudChatListAnswer,
+  now: {
+    readonly session: number;
+    readonly wait: MigrationWait | null;
+    readonly shows: WaitOrFailure["shows"];
+    readonly settled: boolean;
+    readonly computerIsAtIt: boolean;
+  },
 ): WaitList {
-  const beganIn = wait?.beganIn ?? session;
+  const { wait } = now;
+  const {
+    beganIn,
+    triedIn,
+    computer: held,
+    view: heldView,
+  } = wait ?? {
+    beganIn: now.session,
+    triedIn: now.session,
+    computer: NOTHING_SAID,
+    view: NOTHING_LIT_OR_OPEN,
+  };
+  // Only a failure has no progress, so the first wait after it is a new try.
+  const isNewTry = wait?.progress === null && now.shows === "wait";
+  const { rows, isAnswered } = useWaitRows(
+    cloudChats,
+    beganIn,
+    isNewTry ? Infinity : triedIn,
+    wait !== null,
+  );
+  const { isAnswered: rolesCount, ...computer } = useComputerChats(held, {
+    tries: held.tries + (isNewTry ? 1 : 0),
+    failures: cloudChats.errorUpdateCount,
+    mayAsk: now.computerIsAtIt,
+    mayCount: now.computerIsAtIt || (now.settled && wait !== null),
+  });
+  const named = useWithoutDeleted(computer.chats);
+  const chats = useMemo(
+    () => waitChats(rows, named, rolesCount),
+    [rows, named, rolesCount],
+  );
+  // Only as an answer comes: after it the person can close the bot again.
+  const view =
+    rolesCount && computer.chats !== held.chats
+      ? withLitInSight(heldView, waitPairs(chats))
+      : heldView;
+  useLayoutEffect(() => {
+    if (place !== null && view !== heldView) changeWait(place, view);
+  }, [place, view, heldView]);
   return {
     beganIn,
-    rows: useWaitRows(cloudChats, beganIn, wait !== null),
-    view: wait?.view ?? NOTHING_LIT_OR_OPEN,
-    onViewChange: (view) => {
-      if (place !== null) changeWait(place, view);
+    computer,
+    chats,
+    isWhole: isAnswered && rolesCount && rolesAreKnown(chats),
+    view,
+    onViewChange: (next) => {
+      if (place !== null) changeWait(place, next);
     },
   };
+}
+
+/** The `chats` of the task's computer without those the person just deleted. */
+function useWithoutDeleted(
+  chats: ComputerChats["chats"],
+): ComputerChats["chats"] {
+  const { epicId: taskId } = useOpenEpicHandle();
+  const ownerUserId = useCloudChatViewerId();
+  const ownerHostId = useEpicSessionHostId() ?? "";
+  const deletions = useCloudChatDeletions();
+  return useMemo(
+    () =>
+      filterDeletedCloudChats(
+        chats.map((chat) => ({
+          ...chat,
+          identity: { taskId, ownerUserId, chatId: chat.chatId },
+          ownerHostId,
+        })),
+        deletions,
+      ),
+    [chats, taskId, ownerUserId, ownerHostId, deletions],
+  );
 }
 
 /** What the wait shows of a migration that was `held` far when last drawn. */
@@ -326,10 +446,11 @@ function useWaitWindow(
 function useKeepWait(
   tabId: string,
   place: string | null,
-  wait: Omit<MigrationWait, "view"> & { readonly shows: boolean },
+  wait: Omit<MigrationWait, "view" | "triedIn"> & { readonly shows: boolean },
 ): void {
   const handle = useOpenEpicHandle();
   const { shows, session, beganIn, progress } = wait;
+  const { tries, failures, chats } = wait.computer;
   const step = progress?.step ?? null;
   const percent = progress?.percent ?? null;
   useEffect(() => {
@@ -341,9 +462,21 @@ function useKeepWait(
     keepWait(place, {
       session,
       beganIn,
+      computer: { tries, failures, chats },
       progress: step === null ? null : { step, percent },
     });
-  }, [place, handle, session, beganIn, shows, step, percent]);
+  }, [
+    place,
+    handle,
+    session,
+    beganIn,
+    shows,
+    step,
+    percent,
+    tries,
+    failures,
+    chats,
+  ]);
   useEffect(
     () => () => {
       const { openTabOrder } = useEpicCanvasStore.getState();
@@ -410,23 +543,25 @@ function useOpenWhenDue(
     openLesson(
       { place, migratedAt, hideForOthers },
       session,
-      viewInLesson(viewOfWait, rows, migratedAt),
+      viewOfWait === null
+        ? null
+        : withLitInSight(
+            viewOfWait,
+            beforeNowPairs(lessonChats(rows, migratedAt)),
+          ),
     );
   }, [mayOpen, place, migratedAt, hideForOthers, session, viewOfWait, handle]);
 }
 
-/** `viewOfWait`, with the bot open that the lit chat is a worker of now. */
-function viewInLesson(
-  viewOfWait: BeforeNowState | null,
-  rows: ChatsSlice,
-  migratedAt: number,
-): BeforeNowState | null {
-  const lit = viewOfWait?.lit ?? null;
-  if (viewOfWait === null || lit === null) return viewOfWait;
-  const groups = beforeNowPairs(lessonChats(rows, migratedAt)).flatMap(
-    (pair) => pair.now,
-  );
-  return { lit, open: openWithChat(viewOfWait.open, groups, lit.chatId) };
+/** `view`, with the bot open that the lit chat is a worker of in `pairs`. */
+function withLitInSight(
+  view: BeforeNowState,
+  pairs: readonly BeforeNowPair[],
+): BeforeNowState {
+  if (view.lit === null) return view;
+  const groups = pairs.flatMap((pair) => pair.now);
+  const open = openWithChat(view.open, groups, view.lit.chatId);
+  return open === view.open ? view : { ...view, open };
 }
 
 function useOtherWindowIsOpen(): boolean {

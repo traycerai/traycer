@@ -1,4 +1,5 @@
 import { useMemo, type ReactNode } from "react";
+import { archivedChats } from "@/components/migration-lesson/before-now-pairs";
 import { BeforeNowWait } from "@/components/migration-lesson/before-now-view";
 import { MigrationFooter } from "@/components/migration-lesson/lesson-bottom-line";
 import type { WaitList } from "@/components/migration-lesson/use-migration-lesson-window";
@@ -31,8 +32,11 @@ export function MigrationWaitContent(props: {
   /** What stands on its right. */
   readonly children: ReactNode;
 }): ReactNode {
-  const { rows, view, onViewChange } = props.list;
-  const pairs = useMemo(() => waitPairs(rows), [rows]);
+  const { chats, isWhole, view, onViewChange } = props.list;
+  const { pairs, archived } = useMemo(() => {
+    const sides = waitPairs(chats);
+    return { pairs: sides, archived: archivedChats(chats, sides) };
+  }, [chats]);
   return (
     <>
       <DialogHeader>
@@ -44,6 +48,8 @@ export function MigrationWaitContent(props: {
         state={view}
         onStateChange={onViewChange}
         nowSlot={props.nowSlot}
+        showsNumbers={isWhole}
+        archived={archived}
         spoken={props.spoken}
       />
       <MigrationFooter>
