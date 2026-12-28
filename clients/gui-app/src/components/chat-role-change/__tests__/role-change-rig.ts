@@ -47,6 +47,7 @@ import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
 import { EpicMigrationModal } from "@/components/epic-canvas/dialogs/epic-migration-modal";
 import { TaskChatsWindow } from "@/components/chat-role-change/task-chats-window";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { PENDING_CLOUD_CHATS } from "@/components/migration-lesson/test-support/pending-cloud-chat-answer";
 import {
   lessonSnapshot,
   makeRig,
@@ -722,7 +723,10 @@ export async function makeRoleChangeRig(
         "div",
         { "data-testid": "epic-pane" },
         createElement("div", { "data-epic-shell-root": "true" }),
-        createElement(EpicMigrationModal, { tabId: "role-change-tab" }),
+        createElement(EpicMigrationModal, {
+          tabId: "role-change-tab",
+          cloudChats: PENDING_CLOUD_CHATS,
+        }),
       ),
       { wrapper },
     );
