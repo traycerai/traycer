@@ -26,8 +26,9 @@ const MAX_TEST_WORKERS = IS_CI
 // platform imports, or need a fresh module graph. Every other
 // file shares a worker. Vite concatenates `include` arrays when a project
 // extends this file, so the root sets no include and each project lists its own.
+const STORE_FUZZ_FILE =
+  "**/src/config/__tests__/adversarial-store-fuzz.test.ts";
 const FRESH_MODULE_FILES = [
-  "**/src/config/__tests__/adversarial-store-fuzz.test.ts",
   "**/src/config/__tests__/adversarial-hostile-config.test.ts",
   "**/src/config/__tests__/adversarial-detect-shells.test.ts",
   "**/src/config/__tests__/apply-env-overrides.test.ts",
@@ -69,9 +70,9 @@ const freshIsolateFiles = FRESH_MODULE_FILES.filter(
 const lockClockFiles = FRESH_MODULE_FILES.filter((file) =>
   LOCK_CLOCK_FILES.has(file),
 );
-if (freshIsolateFiles.length !== 22 || lockClockFiles.length !== 3) {
+if (freshIsolateFiles.length !== 21 || lockClockFiles.length !== 3) {
   throw new Error(
-    `protocol vitest projects expected 22 fresh-isolate files and 3 lock-clock files, got ${freshIsolateFiles.length} and ${lockClockFiles.length}`,
+    `protocol vitest projects expected 21 fresh-isolate files and 3 lock-clock files, got ${freshIsolateFiles.length} and ${lockClockFiles.length}`,
   );
 }
 
@@ -124,6 +125,18 @@ export default defineConfig({
     // walk that takes about a second alone.
     testTimeout: 20_000,
     projects: [
+      // Measure the six store sequences once the other projects have finished.
+      // Their process and filesystem tests compete for the same runner.
+      {
+        extends: true,
+        test: {
+          name: "store-fuzz",
+          isolate: true,
+          sequence: { groupOrder: 1 },
+          include: [STORE_FUZZ_FILE],
+          exclude: projectExclude,
+        },
+      },
       {
         extends: true,
         test: {
@@ -131,7 +144,7 @@ export default defineConfig({
           isolate: false,
           maxWorkers: MAX_TEST_WORKERS,
           include: ["**/__tests__/**/*.test.ts"],
-          exclude: [...projectExclude, ...FRESH_MODULE_FILES],
+          exclude: [...projectExclude, ...FRESH_MODULE_FILES, STORE_FUZZ_FILE],
         },
       },
       {

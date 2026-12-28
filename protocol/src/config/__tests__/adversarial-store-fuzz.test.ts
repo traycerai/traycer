@@ -2,6 +2,7 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeAll, describe, it, vi, type TestContext } from "vitest";
+import { TEST_FILE_BUDGET_MS } from "../../../scripts/test-budget";
 import { withDataRootPaths } from "../data-root";
 import type { CliConfig } from "../schema";
 import * as store from "../store";
@@ -204,10 +205,23 @@ describe("adversarial: property-style op-sequence fuzz vs reference model", () =
   const first = { store, withDataRootPaths };
   let second: typeof first;
   beforeAll(async () => {
+    const started = performance.now();
+    const cpu = process.cpuUsage();
     vi.resetModules();
     second = {
       store: await import("../store"),
       withDataRootPaths: (await import("../data-root")).withDataRootPaths,
+    };
+    return () => {
+      const wallMs = performance.now() - started;
+      if (wallMs < TEST_FILE_BUDGET_MS) return;
+      const { user, system } = process.cpuUsage(cpu);
+      console.info("store fuzz timing", {
+        seeds: SEED_COUNT,
+        wallMs: Math.round(wallMs),
+        userCpuMs: Math.round(user / 1000),
+        systemCpuMs: Math.round(system / 1000),
+      });
     };
   });
 
