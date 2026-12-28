@@ -3,43 +3,32 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
-  useReducer,
   useState,
   type Dispatch,
   type ReactNode,
 } from "react";
-import type { HostCommunicationGraphCloudFeedEvent } from "@traycer/protocol/host/epic/communication-graph";
 import { Bot } from "lucide-react";
 import {
   ChatMessages,
   type ChatMessageScrollRequest,
 } from "@/components/chat/chat-messages";
-import { chatViewPersistenceIdentity } from "@/stores/chats/chat-tab-persistence-key";
-import { peekSavedChatTabState } from "@/stores/chats/chat-tab-state-cache";
-import { flushChatTabViewportHandoff } from "@/stores/chats/chat-tab-viewport-handoff";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { CourierRowAuthorsContext } from "@/components/courier/courier-thread-context";
-import { useCommGraphAgents } from "@/components/epic-canvas/comm-graph/use-comm-graph-agents";
 import {
   UNDELIVERABLE_STATUSES,
-  sharedGraphRelays,
-  useCommGraphRelays,
   useHeldCommGraphEvents,
   type CommGraphHistoryState,
   type CommGraphRelays,
 } from "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot";
-import { useEnvironmentArmGraphEvents } from "@/hooks/environment/use-environment-arms";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { CommGraphCloudRelay } from "@/lib/comm-graph/comm-graph-cloud-relay";
 import { createCommGraphCloudSubscriptionOpener } from "@/lib/comm-graph/comm-graph-cloud-stream-opener";
-import { normalizeCloudEvent } from "@/lib/comm-graph/comm-graph-cloud-subscription";
-import { hasReclassifiedCommGraphSupplier } from "@/lib/comm-graph/comm-graph-feed";
-import {
-  compareCommGraphEvents,
-  type CommGraphEvent,
-  type CommGraphHostStatus,
+import type {
+  CommGraphEvent,
+  CommGraphHostStatus,
 } from "@/lib/comm-graph/comm-graph-events";
+import { personFeedReads } from "@/lib/comm-graph/comm-graph-feed-reads";
 import { getCommGraphCloudSubscriptionOpenerOverride } from "@/lib/comm-graph/comm-graph-opener-override";
 import { useDurableStreamTransportFactory } from "@/lib/host/use-durable-stream-transport";
 import {
@@ -47,27 +36,31 @@ import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
-import {
-  conversationSource,
-  feedToRead,
-  openedConversation,
-  sentAfter,
-  type ConversationAction,
-  type ConversationSource,
-  type PagedConversationSource,
-  type PairPosition,
-  type PairState,
+import type { ConversationList } from "@/components/agent-conversation/conversation-feeds";
+import type {
+  ConversationAction,
+  PagedConversationSource,
+  PairConversation,
+  PairState,
 } from "@/components/agent-conversation/conversation-source";
+import {
+  isAnchoredAt,
+  savedReadingAnchor,
+  useConversationFeeds,
+  useConversationList,
+  useTeamFeeds,
+  type PersonRead,
+  type TeamFeeds,
+} from "@/components/agent-conversation/use-conversation-feeds";
+import { ConversationTeamReaders } from "@/components/agent-conversation/conversation-team-readers";
 import {
   usePairConversation,
   type ConversationTurn,
-  type PairConversation,
   type PairReaders,
   type PairRelay,
 } from "@/components/agent-conversation/use-pair-conversation";
 import { chatRow, threadParentId } from "@/components/task-bots/chat-rows";
 import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
-import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useEpicChatRetractedOnAnyHost } from "@/lib/epic-selectors";
 import { Button } from "@/components/ui/button";
@@ -81,7 +74,6 @@ import type { AgentConversationTileRef } from "@/stores/epics/canvas/types";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import {
   agentConversation,
-  conversationRowId,
   isConversationMessage,
   type AgentConversation,
   type AgentConversationSides,
@@ -90,6 +82,7 @@ import { useAgentConversationFocus } from "@/components/agent-conversation/agent
 
 const NO_IDS: ReadonlySet<string> = new Set();
 const NO_EVENTS: ReadonlyArray<CommGraphEvent> = [];
+const NO_SUPPLIERS: ReadonlyMap<string, string> = new Map();
 
 interface AgentConversationTileProps {
   readonly node: AgentConversationTileRef;
@@ -103,10 +96,11 @@ interface AgentConversationTileProps {
 /**
  * The messages two chats of a task sent each other, read-only, as the bot
  * view draws a chat: a bubble per message with its writer's face and name, a
- * day line between days, oldest first. Read from the task's communication
- * log in pages, from the pair read where available and otherwise filtered
- * from feed pages. Opened at the message its line stands for, once that
- * message has arrived, unless the reader has moved by then.
+ * day line between days, oldest first. Read in pages from the task's
+ * communication log and from each of its team environments', by the pair read
+ * where available and otherwise filtered from feed pages. Opened at the message
+ * its line stands for, once that message has arrived, unless the reader has
+ * moved by then.
  */
 export function AgentConversationTile(
   props: AgentConversationTileProps,
@@ -135,12 +129,23 @@ function AccountConversationTile(props: AgentConversationTileProps): ReactNode {
   const tabSelected = useTabBodySelected();
   const shown = paneVisible && tabSelected;
   const active = isActive && shown;
-  const { source, computers, dispatch, changeSource } = useConversationSource({
-    instanceId: node.instanceId,
-    sides,
-    sidesKey,
+  const conversation = useConversationFeeds({ node, sides, sidesKey });
+  const { feeds, computers, dispatch, changeSource, onRead } = conversation;
+  const source = feeds.person;
+  const teams = useTeamFeeds({
+    teams: feeds.teams,
+    chats: useMemo(() => ({ sides, sidesKey }), [sides, sidesKey]),
+    visible: shown,
+    dispatch,
   });
-  const view = { node, sides, active, visible: shown };
+  const view = {
+    node,
+    sides,
+    active,
+    visible: shown,
+    teams,
+    onListed: conversation.onListed,
+  };
   // One tree whether or not a side has gone, so the list underneath keeps its
   // place when the notice appears: the messages stay, since the log still
   // holds them, and a quiet line above says a side has gone, with Close.
@@ -159,137 +164,55 @@ function AccountConversationTile(props: AgentConversationTileProps): ReactNode {
             {...view}
             source={source}
             computers={computers}
-            dispatch={dispatch}
             changeSource={changeSource}
+            onRead={onRead}
           />
         ) : null}
         {source.kind === "denied" ? (
           <UndeliveredConversationBody {...view} held={NO_EVENTS} />
         ) : null}
       </div>
+      <ConversationTeamReaders
+        epicId={node.epicId}
+        teams={feeds.teams}
+        pool={teams.pool}
+        visible={shown}
+        dispatch={dispatch}
+        onRead={onRead}
+      />
     </div>
   );
-}
-
-/**
- * What the tab reads the conversation from, by the rules `ConversationSource`
- * holds, and the computers that read the feed it is in.
- */
-function useConversationSource(args: {
-  readonly instanceId: string;
-  readonly sides: AgentConversationSides;
-  readonly sidesKey: string;
-}): {
-  readonly source: ConversationSource;
-  readonly computers: CommGraphRelays;
-  /** For what is read. */
-  readonly dispatch: Dispatch<ConversationAction>;
-  /** For what draws another list, with the reader's place kept. */
-  readonly changeSource: Dispatch<ConversationAction>;
-} {
-  const { instanceId, sides, sidesKey } = args;
-  const { hostIds } = useCommGraphAgents();
-  const {
-    relays: listed,
-    awaitsList,
-    noneDialable,
-  } = useCommGraphRelays(hostIds, useEpicSessionHostId());
-  const [source, dispatch] = useReducer(conversationSource, null, () =>
-    openedConversation({
-      read: { readId: 0, sidesKey, sides, feed: null },
-      onScreen: null,
-      waits: false,
-      refused: NO_IDS,
-    }),
-  );
-  const kind = source.kind;
-  const relays = useMemo(
-    () => (kind === "feed" ? sharedGraphRelays(listed, awaitsList) : listed),
-    [awaitsList, kind, listed],
-  );
-  // Each way of reading the conversation draws a list of its own, which looks
-  // up the reader's saved place as it is made, before the list that goes would
-  // save it on its way out. So the list there is saves it first.
-  const changeSource = useCallback(
-    (action: ConversationAction) => {
-      flushChatTabViewportHandoff([instanceId]);
-      dispatch(action);
-    },
-    [instanceId],
-  );
-  const feed =
-    source.kind === "denied"
-      ? null
-      : feedToRead({
-          current: source.read.feed,
-          relays,
-          noneDialable,
-          refused: source.refused,
-        });
-  const reclassified =
-    source.kind === "feed" &&
-    (hasReclassifiedCommGraphSupplier(source.read.suppliers, relays.feeds) ||
-      (source.read.previous !== null &&
-        hasReclassifiedCommGraphSupplier(
-          source.read.previous.suppliers,
-          relays.feeds,
-        )));
-  const outdated =
-    source.kind !== "denied" &&
-    (source.read.feed !== feed ||
-      source.read.sidesKey !== sidesKey ||
-      reclassified);
-  useLayoutEffect(() => {
-    if (outdated)
-      changeSource({
-        type: "start",
-        sidesKey,
-        sides,
-        feed,
-        discardPrevious: reclassified,
-      });
-  }, [changeSource, feed, outdated, reclassified, sides, sidesKey]);
-  const computers = useMemo(
-    (): CommGraphRelays => ({
-      relays: {
-        ...relays,
-        // A successor must start after the previous read's cursor is dropped.
-        hostIds: outdated
-          ? []
-          : relays.hostIds.filter(
-              (hostId) => relays.feeds.get(hostId) === feed,
-            ),
-      },
-      awaitsList,
-      noneDialable,
-    }),
-    [awaitsList, feed, noneDialable, outdated, relays],
-  );
-  return { source, computers, dispatch, changeSource };
 }
 
 /** What every way of reading the conversation is given to draw it. */
 interface ConversationBodyProps {
   readonly node: AgentConversationTileRef;
-  readonly sides: AgentConversationSides;
   readonly active: boolean;
   readonly visible: boolean;
+  readonly onListed: (events: ReadonlyArray<CommGraphEvent>) => void;
 }
+
+/** What the conversation is made of, for what puts its list together. */
+type TeamsConversationProps = ConversationBodyProps & {
+  readonly sides: AgentConversationSides;
+  readonly teams: TeamFeeds;
+};
 
 /**
  * The conversation from its own pages (`usePairConversation`), or, while it has
  * read none and has nobody to ask, what the task's shared feed holds.
  */
 function PairConversationBody(
-  props: ConversationBodyProps & {
+  props: TeamsConversationProps & {
     readonly source: PagedConversationSource;
     /** The computers that read its feed. */
     readonly computers: CommGraphRelays;
-    readonly dispatch: Dispatch<ConversationAction>;
     readonly changeSource: Dispatch<ConversationAction>;
+    readonly onRead: (environmentId: null, read: PersonRead) => void;
   },
 ): ReactNode {
-  const { source, computers, dispatch, changeSource, ...view } = props;
+  const { source, computers, changeSource, onRead, sides, teams, ...view } =
+    props;
   const { node, visible } = view;
   const { read, refused } = source;
   const { readId } = read;
@@ -299,15 +222,14 @@ function PairConversationBody(
   const readers = useMemo(
     (): PairReaders => ({
       onStep: (step, supplier) => {
-        const send = step.type === "newest" ? changeSource : dispatch;
-        send({ type: "read", readId, step, supplier });
+        onRead(null, { type: "read", readId, step, supplier });
       },
       onUnserved: leave,
       onDenied: (feed) => {
         changeSource({ type: "denied", feed });
       },
     }),
-    [changeSource, dispatch, leave, readId],
+    [changeSource, leave, onRead, readId],
   );
   const { relay, undeliverable, nobodyToAsk, retry, exhausted } =
     useConversationRelay({
@@ -329,6 +251,7 @@ function PairConversationBody(
     from: source.kind,
     read,
     relay,
+    askedOf: relay,
     opener,
     visible,
     readers,
@@ -337,45 +260,57 @@ function PairConversationBody(
     nobodyToAsk &&
     (source.kind === "pair" || !exhausted) &&
     !pair.opened &&
+    read.opening === null &&
     refused.size === 0;
   useLayoutEffect(() => {
     if (source.waits !== waits) changeSource({ type: "wait", waits });
   }, [changeSource, source.waits, waits]);
-  if (source.waits) return <WaitingConversationBody {...view} />;
+  const list = useConversationList(pair, teams);
+  if (source.waits) {
+    return <WaitingConversationBody {...view} sides={sides} teams={teams} />;
+  }
   return (
     <PairConversationView
       // Another read's messages are another list.
-      key={pair.drawn.readId}
+      key={list.drawn.readId}
       {...view}
-      sides={pair.drawn.sides}
-      pair={pair}
+      list={list}
       undeliverable={undeliverable || nobodyToAsk}
-      retry={source.kind === "feed" ? retry : null}
+      retry={bothRetries(source.kind === "feed" ? retry : null, teams.retry)}
     />
   );
+}
+
+function bothRetries(
+  person: (() => void) | null,
+  teams: (() => void) | null,
+): (() => void) | null {
+  if (person === null || teams === null) return person ?? teams;
+  return () => {
+    person();
+    teams();
+  };
 }
 
 /**
  * The pair's messages: the newest at once, older ones as the reader scrolls to
  * the top or the tab lands on an older message, new ones live while the tab is
- * shown. The task's team environments' messages still come whole from their own
- * arms (`useEnvironmentArmGraphEvents`), merged in by event id.
+ * shown.
  */
 export function PairConversationView(
   props: ConversationBodyProps & {
-    readonly pair: PairConversation;
+    readonly list: ConversationList;
     /** Nothing can be delivered for now, whatever is in already. */
     readonly undeliverable: boolean;
     readonly retry: (() => void) | null;
   },
 ): ReactNode {
-  const { node, sides, active, visible, pair, undeliverable } = props;
-  const { opened, drawn } = pair;
-  const arm = useArmMessages(node.epicId, sides);
-  const events = useMemo(
-    () => mergedEvents(drawn.events, arm.messages),
-    [arm.messages, drawn.events],
-  );
+  const { node, active, visible, list, undeliverable, onListed } = props;
+  const { opened } = list;
+  const { events, sides } = list.drawn;
+  useLayoutEffect(() => {
+    onListed(events);
+  }, [events, onListed]);
   const [previous, setPrevious] = useState<AgentConversation | null>(null);
   const conversation = useMemo(
     () => agentConversation(events, sides, previous),
@@ -390,9 +325,7 @@ export function PairConversationView(
   const restorePending =
     !readerMoved &&
     savedAnchor !== null &&
-    !conversation.rows.some(
-      (row) => savedAnchor === row.id || savedAnchor.startsWith(`${row.id}#`),
-    );
+    !conversation.rows.some((row) => isAnchoredAt(savedAnchor, row.id));
   const landingReaderMoved = openedLanding.readerMoved;
   const landing = useMemo(
     (): AgentConversationLanding => ({
@@ -404,25 +337,22 @@ export function PairConversationView(
     }),
     [landingReaderMoved, openedLanding],
   );
-  // A message that is not in yet: the one the tab was opened at, the place the
-  // reader left it, or, for a reader looking at none at all, any: a page can be
-  // empty and still lead to older messages. The live feed can be about to bring
-  // it, so that comes first.
-  const missesMessage =
-    landing.pending ||
-    restorePending ||
-    (visible && conversation.rows.length === 0);
+  // A message that is not in yet: the one the tab was opened at, or the place the
+  // reader left it. It is looked for as far back as there are messages.
+  const isSearching = landing.pending || restorePending;
+  const firstRowId = conversation.rows.at(0)?.id ?? null;
   const older = useOlderPages({
-    pair,
-    events,
-    messageMissing: missesMessage && (undeliverable || !pair.replaying),
+    list,
+    firstRowId,
+    // The live feed can be about to bring it, so that comes first.
+    canMiss: undeliverable || !list.replaying,
+    isSearching,
+    visible,
   });
-  const allRead = pair.complete && arm.historySettled;
   const history = pairHistoryState({
-    unavailable: undeliverable,
-    // Empty is only a fact once no page is left, no message is held back and
-    // every arm is in.
-    settled: opened && (conversation.rows.length > 0 || allRead),
+    unavailable: undeliverable || list.hasFailed,
+    // Empty is only a fact once no page is left and no message is held back.
+    settled: opened && (firstRowId !== null || list.complete),
   });
   return (
     <AgentConversationView
@@ -440,26 +370,32 @@ export function PairConversationView(
 }
 
 /**
- * Reads back while something older is wanted: what comes before the first of
- * the pages' messages, which the reader is looking at, or a message that is
- * missing.
+ * Reads back while something older is wanted: what comes before the first
+ * message, which the reader is looking at, or a message that is missing. For a
+ * reader who looks at none at all, that is any: a page can be empty and still
+ * lead to older messages.
  *
  * Asked again whenever the read can be (its relay back, a page landed), so a
  * reader resting there is not left waiting for a scroll.
  */
 function useOlderPages(args: {
-  readonly pair: PairConversation;
-  /** The messages in the list. */
-  readonly events: ReadonlyArray<CommGraphEvent>;
-  /** A message the tab needs is not in, and only an older page can bring it. */
-  readonly messageMissing: boolean;
+  readonly list: ConversationList;
+  /** The first message in the list, `null` with none. */
+  readonly firstRowId: string | null;
+  /** Only an older page can bring a message that is missing. */
+  readonly canMiss: boolean;
+  readonly isSearching: boolean;
+  readonly visible: boolean;
 }): AgentConversationOlderPages {
-  const { pair, events, messageMissing } = args;
-  const { loadOlder, loadingOlder } = pair;
+  const { list, firstRowId, canMiss, isSearching, visible } = args;
+  const { loadOlder, loadingOlder } = list;
   // The first message in view, as the list last said.
   const [topRowId, setTopRowId] = useState<string | null>(null);
-  const wantsOlder =
-    hasReadBackTo(pair.before, events, topRowId) || messageMissing;
+  const wantsMore =
+    firstRowId === null
+      ? visible && canMiss
+      : list.before !== null && topRowId === firstRowId;
+  const wantsOlder = wantsMore || (isSearching && canMiss);
   useEffect(() => {
     if (wantsOlder) loadOlder?.();
   }, [loadOlder, wantsOlder]);
@@ -549,6 +485,10 @@ function useConversationRelay(args: {
   const { turn, status, exhausted } =
     state.readId === readId ? state : noTurn(readId);
   const client = useHostClientForHostId(turn?.hostId ?? null);
+  const reads = useMemo(
+    () => (client === null ? null : personFeedReads(client, epicId)),
+    [client, epicId],
+  );
   // With nobody known to be there to take over, the host in use goes on until
   // its own read or feed ends its turn: it can be restarting. The list is then
   // taken as it is, so a host that comes back is not one of those that failed.
@@ -558,8 +498,8 @@ function useConversationRelay(args: {
     else relay.reconcileRelays(relays);
   }, [keepsHost, relay, relays]);
   const current = useMemo(
-    () => (turn === null ? null : { turn, client }),
-    [client, turn],
+    () => (turn === null ? null : { turn, reads }),
+    [reads, turn],
   );
   const needed = wanted || (olderAsked !== null && olderAsked === current);
   useEffect(() => {
@@ -603,160 +543,61 @@ function pairHistoryState(input: {
 }
 
 /**
- * Whether a reader whose view begins at `topRowId` has come back as far as
- * `place`: no message sent since then is above that row. A team environment's,
- * sent before it, can go on above.
- */
-function hasReadBackTo(
-  place: PairPosition | null,
-  events: ReadonlyArray<CommGraphEvent>,
-  topRowId: string | null,
-): boolean {
-  if (place === null) return false;
-  for (const event of events) {
-    if (conversationRowId(event) === topRowId) return true;
-    const sent = { capturedAt: event.timestamp, eventId: event.eventId ?? "" };
-    if (!sentAfter(place, sent)) return false;
-  }
-  return false;
-}
-
-/**
- * The row a reader who scrolled away from the newest messages left this tab
- * at, as the list saved it (`peekSavedChatTabState`, under the identity the
- * list's courier view keys it by), or `null` when they left it at the end.
- */
-function savedReadingAnchor(node: AgentConversationTileRef): string | null {
-  const saved = peekSavedChatTabState(
-    chatViewPersistenceIdentity(
-      {
-        tileInstanceId: node.instanceId,
-        epicId: node.epicId,
-        chatId: node.id,
-        hostId: null,
-      },
-      true,
-    ),
-  );
-  if (saved === null || saved.mode !== "free-scrolling") return null;
-  return saved.anchorRowKey ?? saved.anchorMessageId;
-}
-
-/**
  * The conversation from what the task's shared feed already holds, brought for
  * the graph, while there is nobody to ask. It opens nothing.
  */
-function WaitingConversationBody(props: ConversationBodyProps): ReactNode {
-  const held = useHeldCommGraphEvents(props.node.epicId);
-  const withText = useMemo(
-    () => held.filter((row) => row.messageText !== null),
-    [held],
+function WaitingConversationBody(props: TeamsConversationProps): ReactNode {
+  const { node, sides } = props;
+  const held = useHeldCommGraphEvents(node.epicId);
+  const messages = useMemo(
+    () =>
+      held.filter(
+        (row) => row.messageText !== null && isConversationMessage(sides, row),
+      ),
+    [held, sides],
   );
-  return <UndeliveredConversationBody {...props} held={withText} />;
+  return <UndeliveredConversationBody {...props} held={messages} />;
 }
 
-/** The conversation from `held` and the arms, with nothing on its way. */
+/**
+ * The conversation from `held` and the teams, with nothing of the person's own on
+ * its way.
+ */
 function UndeliveredConversationBody(
-  props: ConversationBodyProps & {
+  props: TeamsConversationProps & {
     readonly held: ReadonlyArray<CommGraphEvent>;
   },
 ): ReactNode {
-  const { held, ...view } = props;
-  const { node, sides } = view;
-  const arm = useArmMessages(node.epicId, sides);
-  const events = useMemo(
-    () => mergedEvents(held, arm.messages),
-    [arm.messages, held],
+  const { held, sides, teams, ...view } = props;
+  const person = useMemo(
+    (): PairConversation => ({
+      drawn: {
+        readId: 0,
+        sides,
+        feed: null,
+        events: held,
+        reach: { before: null },
+        suppliers: NO_SUPPLIERS,
+      },
+      hasJoined: true,
+      opened: true,
+      replaying: false,
+      complete: true,
+      before: null,
+      loadingOlder: false,
+      loadOlder: null,
+    }),
+    [held, sides],
   );
-  return <ReadConversation {...view} events={events} history="unavailable" />;
-}
-
-/** The conversation among `events`, with no older ones to ask for. */
-function ReadConversation(
-  props: ConversationBodyProps & {
-    readonly events: ReadonlyArray<CommGraphEvent>;
-    readonly history: CommGraphHistoryState;
-  },
-): ReactNode {
-  const { node, sides, active, visible, events, history } = props;
-  // The last conversation, handed back when the log grew only elsewhere.
-  const [previous, setPrevious] = useState<AgentConversation | null>(null);
-  const conversation = useMemo(
-    () => agentConversation(events, sides, previous),
-    [events, previous, sides],
-  );
-  if (conversation !== previous) setPrevious(conversation);
-  const landing = useLandingRequest(node.id, conversation.rowByMessageId);
+  const list = useConversationList(person, teams);
   return (
-    <AgentConversationView
-      node={node}
-      tileId={node.instanceId}
-      active={active}
-      visible={visible}
-      conversation={conversation}
-      history={history}
-      landing={landing}
-      older={null}
-      retry={null}
+    <PairConversationView
+      {...view}
+      list={list}
+      undeliverable
+      retry={teams.retry}
     />
   );
-}
-
-/** The pair's messages from the task's team environments. */
-function useArmMessages(
-  epicId: string,
-  sides: AgentConversationSides,
-): {
-  readonly messages: ReadonlyArray<CommGraphEvent>;
-  readonly historySettled: boolean;
-} {
-  const { events, historySettled } = useEnvironmentArmGraphEvents(epicId);
-  const messages = useMemo(
-    () => pairArmMessages(events, sides),
-    [events, sides],
-  );
-  return { messages, historySettled };
-}
-
-/**
- * Each team-environment message of the pair, normalized once per row the arm
- * holds, so its drawn row survives every later page and live row.
- */
-const armRowByEvent = new WeakMap<
-  HostCommunicationGraphCloudFeedEvent,
-  CommGraphEvent
->();
-
-function pairArmMessages(
-  arm: ReadonlyArray<HostCommunicationGraphCloudFeedEvent>,
-  sides: AgentConversationSides,
-): CommGraphEvent[] {
-  const rows: CommGraphEvent[] = [];
-  for (const event of arm) {
-    if (!isConversationMessage(sides, event)) continue;
-    let row = armRowByEvent.get(event);
-    if (row === undefined) {
-      row = normalizeCloudEvent(event);
-      armRowByEvent.set(event, row);
-    }
-    rows.push(row);
-  }
-  return rows;
-}
-
-/**
- * `events` and those only `other` has, each event once, in display order. With
- * none to add it is `events` as it is.
- */
-function mergedEvents(
-  events: ReadonlyArray<CommGraphEvent>,
-  other: ReadonlyArray<CommGraphEvent>,
-): ReadonlyArray<CommGraphEvent> {
-  if (other.length === 0) return events;
-  const seen = new Set(events.map((event) => event.eventId));
-  const added = other.filter((event) => !seen.has(event.eventId));
-  if (added.length === 0) return events;
-  return [...events, ...added].sort(compareCommGraphEvents);
 }
 
 /**
@@ -814,8 +655,7 @@ export function AgentConversationView(props: {
   readonly conversation: AgentConversation;
   readonly history: CommGraphHistoryState;
   readonly landing: AgentConversationLanding;
-  /** Older pages of a paged conversation, or `null` when all of it is read. */
-  readonly older: AgentConversationOlderPages | null;
+  readonly older: AgentConversationOlderPages;
   readonly retry: (() => void) | null;
 }): ReactNode {
   const { node, tileId, conversation, history, landing, older } = props;
@@ -858,7 +698,7 @@ export function AgentConversationView(props: {
                 messages={conversation.rows}
                 transcriptWindow={null}
                 onVisibleOrdinalRangeChange={ignore}
-                onTopMessageChange={older?.onTopMessageChange}
+                onTopMessageChange={older.onTopMessageChange}
                 onFindReadOrdinalChange={ignore}
                 baselineEpoch={0}
                 hydrationSequence={0}
@@ -876,7 +716,7 @@ export function AgentConversationView(props: {
                 composerOverlayHeight={0}
                 subagentDrillIn={subagentDrillIn}
               />
-              {older?.loading === true ? (
+              {older.loading ? (
                 // Over the list, never in its flow: showing or hiding it
                 // moves no row the reader is looking at.
                 <p

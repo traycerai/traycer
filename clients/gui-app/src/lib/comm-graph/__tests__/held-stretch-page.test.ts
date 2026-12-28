@@ -138,6 +138,7 @@ describe("readStretchPage", () => {
     expect(answer.page.rows[1]).toEqual({
       id: 3,
       eventId: B,
+      environmentId: null,
       hostId: "host-a",
       ingestVersion: 7,
       historicalUpload: false,

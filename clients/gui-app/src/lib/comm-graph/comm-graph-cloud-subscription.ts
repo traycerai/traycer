@@ -2,6 +2,7 @@ import {
   COMM_GRAPH_ARRIVAL_MS,
   CommGraphComposer,
   type CommGraphCompositionSources,
+  type CommGraphDrawnArm,
   type ComposedGraph,
 } from "@/lib/comm-graph/comm-graph-composition";
 import {
@@ -271,15 +272,14 @@ export class CommGraphCloudSubscriptionManager {
     return this.paging.reader.appliedThrough;
   }
 
-  /** Every message of the team arms that are drawn, a list for each arm. */
-  get teamRows(): ReadonlyArray<ReadonlyArray<StretchRow>> {
-    return this.composer.drawnArmRows;
+  get drawnArms(): ReadonlyArray<CommGraphDrawnArm> {
+    return this.composer.drawnArms;
   }
 
   /**
    * Follows every row the person's feed and the drawn arms bring, whatever time
-   * it is from and whether the graph holds it. An arm that is drawn from now on
-   * is not told of: `teamRows` has it from then.
+   * it is from and whether the graph holds it. Of an arm that is drawn from now
+   * on, it tells what comes past `drawnArms`' `appliedThrough`.
    */
   watchRows(watcher: CommGraphRowWatcher): () => void {
     this.rowWatchers.add(watcher);
@@ -529,6 +529,7 @@ export class CommGraphCloudSubscriptionManager {
         ...normalizeCloudEvent(wireEvent),
         eventId: wireEvent.eventId,
         ingestVersion: wireEvent.ingestVersion,
+        environmentId: null,
         peerEnd: undefined,
       };
       accepted.push(row);

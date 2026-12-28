@@ -1,4 +1,7 @@
-import type { HostCommunicationGraphCloudFeedEvent } from "@traycer/protocol/host/epic/communication-graph";
+import type {
+  HostCommunicationGraphCloudFeedCursor,
+  HostCommunicationGraphCloudFeedEvent,
+} from "@traycer/protocol/host/epic/communication-graph";
 import { normalizeCloudEvent } from "@/lib/comm-graph/comm-graph-cloud-subscription";
 import {
   compareCommGraphEvents,
@@ -32,14 +35,16 @@ export const COMM_GRAPH_COMPOSED_VIEW = defineComposedView("comm-graph", [
 
 export interface EnvironmentArmGraphHistory {
   readonly key: string;
+  readonly environmentId: string;
   readonly lifetime: object | null;
+  /** The last place in the arm's feed that `events` go up to. */
+  readonly cursor: HostCommunicationGraphCloudFeedCursor | null;
   readonly events: readonly HostCommunicationGraphCloudFeedEvent[];
 }
 
 /** What the task's environment arms have handed over so far. */
 export interface EnvironmentArmGraph {
   readonly histories: ReadonlyArray<EnvironmentArmGraphHistory>;
-  readonly events: readonly HostCommunicationGraphCloudFeedEvent[];
   /**
    * Every arm the task reads has handed over its history up to the head the
    * server read when the stream open now began, or has ended. True with no arm
@@ -64,6 +69,7 @@ export interface EnvironmentArmGraph {
 /** An index lives only while a graph uses the arm. */
 export function createArmRowIndex(): (
   arm: readonly HostCommunicationGraphCloudFeedEvent[],
+  environmentId: string,
 ) => ReadonlyArray<StretchRow> {
   const normalized = new WeakMap<
     HostCommunicationGraphCloudFeedEvent,
@@ -73,7 +79,7 @@ export function createArmRowIndex(): (
     readonly HostCommunicationGraphCloudFeedEvent[],
     ReadonlyArray<StretchRow>
   >();
-  return (arm) => {
+  return (arm, environmentId) => {
     const cached = ordered.get(arm);
     if (cached !== undefined) return cached;
     const rows = arm
@@ -84,6 +90,7 @@ export function createArmRowIndex(): (
           ...normalizeCloudEvent(event),
           eventId: event.eventId,
           ingestVersion: event.ingestVersion,
+          environmentId,
           peerEnd: undefined,
         };
         normalized.set(event, row);

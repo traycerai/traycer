@@ -169,7 +169,12 @@ describe("Paged cloud history", () => {
       page: {
         taskId: "epic-1",
         rows: [
-          { ...normalizeCloudEvent(wire), ...resumeCursor, peerEnd: null },
+          {
+            ...normalizeCloudEvent(wire),
+            ...resumeCursor,
+            environmentId: null,
+            peerEnd: null,
+          },
         ],
         next: { eventId: wire.eventId, capturedAt: wire.capturedAt },
         readAt: 10,
@@ -230,6 +235,7 @@ describe("the held graph's card demand", () => {
         ...normalizeCloudEvent(wire),
         eventId: wire.eventId,
         ingestVersion: wire.ingestVersion,
+        environmentId: null,
         get peerEnd(): null {
           visits += 1;
           return null;
@@ -359,6 +365,7 @@ describe("watching the rows the feeds bring", () => {
             ...normalizeCloudEvent(newest),
             eventId: newest.eventId,
             ingestVersion: newest.ingestVersion,
+            environmentId: null,
             peerEnd: null,
           },
         ],
@@ -406,7 +413,7 @@ describe("watching the rows the feeds bring", () => {
     manager.dispose();
   });
 
-  it("tells of and gives what the drawn arms brought, and a new arm's once it is drawn", () => {
+  it("tells what the drawn arms bring and how far they are applied, of a new arm once it is drawn", () => {
     const manager = synchronousManager(
       "epic-1",
       recordedOpener().opener,
@@ -419,7 +426,9 @@ describe("watching the rows the feeds bring", () => {
       eventIds: ReadonlyArray<string>,
     ): EnvironmentArmGraphHistory => ({
       key,
+      environmentId: `environment-of-${key}`,
       lifetime,
+      cursor: { ingestVersion: 1, eventId: eventIds.at(-1) ?? "none" },
       events: eventIds.map((eventId) => cloudEvent({ eventId })),
     });
     const bring = (
@@ -429,7 +438,6 @@ describe("watching the rows the feeds bring", () => {
       manager.setCompositionSources(claim, {
         arm: {
           histories,
-          events: histories.flatMap(({ events }) => events),
           historySettled,
           pending: false,
           failed: false,
@@ -442,8 +450,11 @@ describe("watching the rows the feeds bring", () => {
     const stop = manager.watchRows((rows) =>
       told.push(...(rows ?? []).map(({ eventId }) => eventId)),
     );
-    const given = () =>
-      manager.teamRows.map((rows) => rows.map(({ eventId }) => eventId));
+    const applied = () =>
+      manager.drawnArms.map(({ environmentId, appliedThrough }) => [
+        environmentId,
+        appliedThrough?.eventId,
+      ]);
     const [one, two] = [{}, {}];
 
     bring(true, armOf("team-1", one, ["a"]));
@@ -455,14 +466,20 @@ describe("watching the rows the feeds bring", () => {
     const first = armOf("team-1", one, ["a", "b"]);
     bring(false, first, armOf("team-2", two, ["c"]));
     expect(told).toEqual(["b"]);
-    expect(given()).toEqual([["a", "b"]]);
+    expect(applied()).toEqual([["environment-of-team-1", "b"]]);
 
     bring(true, first, armOf("team-2", two, ["c", "d"]));
     expect(told).toEqual(["b"]);
-    expect(given()).toEqual([
-      ["a", "b"],
-      ["c", "d"],
+    expect(applied()).toEqual([
+      ["environment-of-team-1", "b"],
+      ["environment-of-team-2", "d"],
     ]);
+
+    // A frame can go on without a message that this person may read.
+    const past = { ingestVersion: 2, eventId: "z" };
+    bring(true, { ...first, cursor: past }, armOf("team-2", two, ["c", "d"]));
+    expect(told).toEqual(["b"]);
+    expect(manager.drawnArms[0].appliedThrough).toBe(past);
 
     bring(true, first, armOf("team-2", two, ["c", "d", "e"]));
     expect(told).toEqual(["b", "e"]);
