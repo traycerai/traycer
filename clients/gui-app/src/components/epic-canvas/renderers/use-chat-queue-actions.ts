@@ -378,6 +378,32 @@ interface QueuedEditDraftSnapshot {
   };
 }
 
+function holdAside(
+  address: ChatDraftAddress,
+  snapshot: QueuedEditDraftSnapshot,
+): void {
+  holdComposerContentImageRoots(snapshot.holder, snapshot.content);
+  setDraftAside(snapshot.holder, { address, content: snapshot.content });
+}
+
+function carryAside(
+  address: ChatDraftAddress,
+  active: QueuedEditDraftSnapshot,
+  content: JsonContent,
+  selection: QueuedEditDraftSnapshot["selection"],
+): QueuedEditDraftSnapshot {
+  const combined = {
+    ...active,
+    hadDraft: true,
+    content: active.hadDraft
+      ? appendBelow(active.content, content.content ?? [])
+      : content,
+    selection: active.hadDraft ? active.selection : selection,
+  };
+  holdAside(address, combined);
+  return combined;
+}
+
 function releaseAside(snapshot: QueuedEditDraftSnapshot): void {
   releaseComposerContentImageRoots(snapshot.holder);
   endDraftAside(snapshot.holder);
@@ -757,11 +783,7 @@ export function useChatQueueActions(
         queuedEditRestoreDraftRef.current = snapshot;
         // Held from capture until restored or discarded. The row this content
         // came from is about to be overwritten by the queued prompt.
-        holdComposerContentImageRoots(snapshot.holder, snapshot.content);
-        setDraftAside(snapshot.holder, {
-          address: draftAddress,
-          content: snapshot.content,
-        });
+        holdAside(draftAddress, snapshot);
       } else {
         // Switching rows keeps the draft saved under the first edit.
         queuedEditRestoreDraftRef.current = { ...current, loaded };
@@ -896,7 +918,20 @@ export function useChatQueueActions(
             interruptedNotice(draftAddress, true);
           }
           if (snapshot.hadDraft || accepted === null) {
-            if (current && !isEmptyLandingDraftContent(current.content)) {
+            // A new edit owns the box. Its snapshot must take the returning
+            // text and pictures before the previous hold is released.
+            const active = queuedEditRestoreDraftRef.current;
+            if (active && active.owner === snapshot.owner) {
+              queuedEditRestoreDraftRef.current = carryAside(
+                draftAddress,
+                active,
+                content,
+                snapshot.selection,
+              );
+            } else if (
+              current &&
+              !isEmptyLandingDraftContent(current.content)
+            ) {
               content = appendBelow(current.content, content.content ?? []);
               replaceDraftContent(draftAddress, content, current.selection);
             } else

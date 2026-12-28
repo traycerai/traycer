@@ -384,6 +384,8 @@ function settleQueueEditRecord(
     (next.edit === "rejected" || next.edit === "unconfirmed") &&
     !next.contentReturned
   ) {
+    // A reconnect can hand the text back before the host verdict is known.
+    next.answerText?.(false);
     settlements.push({
       kind: "content_returned",
       clientActionId: next.editActionId,
@@ -469,7 +471,7 @@ export function foldQueueEditAck(
   const record = queueEditRecordForAction(records, ack.clientActionId);
   if (record === null) return { records, settlements: NO_SETTLEMENTS };
   const answersEdit = record.editActionId === ack.clientActionId;
-  if (answersEdit) record.answerText?.(ack.status === "accepted");
+  if (answersEdit && ack.status === "accepted") record.answerText?.(true);
   const answered: QueueEditRecord = answersEdit
     ? { ...record, edit: ack.status }
     : {
@@ -997,6 +999,7 @@ function accountForUnconfirmedRecord(
       settlements: [],
     };
   if (verdict === "unconfirmable") {
+    record.answerText?.(null);
     return {
       record: null,
       settlements: [
@@ -1056,10 +1059,7 @@ function editOutcomeForVerdict(
   record: QueueEditRecord,
   verdict: QueueEditVerdict | null,
 ): QueueEditFrameOutcome {
-  if (verdict !== null && verdict !== "unknown")
-    record.answerText?.(
-      verdict === "unconfirmable" ? null : verdict === "applied",
-    );
+  if (verdict === "applied") record.answerText?.(true);
   if (verdict === "applied") return "accepted";
   if (verdict === "not_applied") return "rejected";
   return record.edit;

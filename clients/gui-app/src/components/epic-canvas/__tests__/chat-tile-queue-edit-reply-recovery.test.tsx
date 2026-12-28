@@ -1,6 +1,7 @@
 import "./chat-tile-queue-edit-stubs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act } from "@testing-library/react";
+import { act, screen, fireEvent } from "@testing-library/react";
+import { saveBeforeQuit } from "@/lib/windows/window-going";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { COURIER_REPLY_TO_ATTR } from "@traycer/protocol/host/courier/reply-quote";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
@@ -205,4 +206,22 @@ describe("chat-tile: recovering an edited queued reply", () => {
     expect(wire.content.content).toHaveLength(2);
     expect(wire.content.content?.[1]).toEqual(ownEdit.content?.[0]);
   });
+});
+
+it("keeps the held quote of a pending reply during quit", async () => {
+  seedEarlierDraft();
+  await openReplyEdit();
+  await typeAtEnd(" and more");
+  fireEvent.keyDown(screen.getByTestId("composer-editor"), {
+    key: "Enter",
+    code: "Enter",
+    keyCode: 13,
+  });
+  await editEnded();
+  act(() => saveBeforeQuit());
+  const draft =
+    useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)];
+  expect(draft?.content.content?.[0]).toEqual(replyQuote);
+  expect(draftText()).toContain("original words and more");
+  expect(draftText()).toContain("earlier");
 });

@@ -8774,23 +8774,22 @@ function useChatTileSessionViewModel(
             );
             if (content === null) return false;
             const result = Promise.withResolvers<boolean | null>();
+            const restore =
+              replyQuote === null
+                ? message.restore
+                : {
+                    ...message.restore,
+                    content: withHeldReplyQuote(
+                      replyQuote,
+                      message.restore.content,
+                    ),
+                  };
             const actionId = chatActions.submitQueueEdit({
               answerText: result.resolve,
               queueItemId,
               editSessionId,
               content,
-              // A save the host refuses hands this back to the person, a
-              // reply's held quote in front as in the queued message.
-              restore:
-                replyQuote === null
-                  ? message.restore
-                  : {
-                      ...message.restore,
-                      content: withHeldReplyQuote(
-                        replyQuote,
-                        message.restore.content,
-                      ),
-                    },
+              restore,
               settings: message.settings,
               intent:
                 message.deliveryPolicy === "after_safe_point"
@@ -8809,7 +8808,7 @@ function useChatTileSessionViewModel(
             submittedEditRef.current = {
               actionId,
               answer: result.promise,
-              content: message.restore.content,
+              content: restore.content,
             };
             dispatchUi({ type: "endQueueEdit" });
             return true;

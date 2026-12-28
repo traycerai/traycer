@@ -7,6 +7,11 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import {
+  hashedImageDoc,
+  typed,
+} from "@/lib/persist/__tests__/per-account-task-drafts-phone.fixture";
+import { heldComposerContents } from "@/lib/composer/composer-content-image-roots";
 import { saveBeforeQuit } from "@/lib/windows/window-going";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import {
@@ -23,6 +28,7 @@ import {
   editingPillQueueItemId,
   hostState,
   queuedPromptItem,
+  queueEditFrames,
   renderChatTile,
   renderRow,
   toastTitles,
@@ -268,14 +274,7 @@ describe("the draft put aside during a queue edit", () => {
       await renderRow(LOCAL_FOLDER, null, []);
       await beginEdit();
       await typeAtEnd(", revised");
-      fireEvent.keyDown(screen.getByTestId("composer-editor"), {
-        key: "Enter",
-        code: "Enter",
-        keyCode: 13,
-      });
-      await editEnded();
-      const frame = chatHarness.sent.find((item) => item.kind === "queueEdit");
-      if (!frame) throw new Error("expected the queue edit");
+      const actionId = await sendQueueEdit();
       expect(draftText()).toBe("");
       if (answer === "dispose") {
         const session = __getChatSessionRegistryForTests().listHandles().at(0);
@@ -287,21 +286,7 @@ describe("the draft put aside during a queue edit", () => {
       }
       if (answer === "quit") act(() => saveBeforeQuit());
       if (answer === "typing") act(() => seedEarlierDraft("new"));
-      act(() => {
-        chatHarness.callbacks().onActionAck({
-          kind: "actionAck",
-          hasBinaryPayload: false,
-          epicId: EPIC_ID,
-          chatId: CHAT_ARTIFACT.id,
-          clientActionId: frame.clientActionId,
-          action: frame.kind,
-          status: answer === "rejected" ? "rejected" : "accepted",
-          reason: null,
-          code: null,
-          backgroundStopTaskIds: [],
-          token: null,
-        });
-      });
+      answerEdit(actionId, answer === "rejected" ? "rejected" : "accepted");
       await waitFor(() => {
         if (answer === "quit" || answer === "rejected")
           expect(composerText()).toBe("edited queue item, revisedearlier");
@@ -312,4 +297,110 @@ describe("the draft put aside during a queue edit", () => {
       });
     },
   );
+});
+
+async function sendQueueEdit() {
+  fireEvent.keyDown(screen.getByTestId("composer-editor"), {
+    key: "Enter",
+    code: "Enter",
+    keyCode: 13,
+  });
+  await editEnded();
+  const frame = queueEditFrames().at(-1);
+  if (!frame) throw new Error("missing queue edit");
+  return frame.clientActionId;
+}
+
+function answerEdit(clientActionId: string, status: "accepted" | "rejected") {
+  act(() =>
+    chatHarness.callbacks().onActionAck({
+      kind: "actionAck",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: CHAT_ARTIFACT.id,
+      clientActionId,
+      action: "queueEdit",
+      status,
+      reason: null,
+      code: null,
+      backgroundStopTaskIds: [],
+      token: null,
+    }),
+  );
+}
+
+function reconnectOriginal() {
+  act(() => {
+    const stream = chatHarness.callbacks();
+    stream.onConnectionStatus("reconnecting", null, null, null);
+    stream.onConnectionStatus("open", null, null, null);
+    emitChatSnapshot(stream, "owner", [
+      queuedPromptItem(QUEUE_ITEM_ID, QUEUED_CONTENT),
+    ]);
+  });
+}
+
+it.each(["accepted", "rejected"] as const)(
+  "keeps a pending A draft out of B when A is %s",
+  async (status) => {
+    const image = "a".repeat(64);
+    const note = hashedImageDoc("private note", "image", image);
+    useComposerDraftStore.getState().replaceDraft(CHAT_ADDRESS, note, null);
+    chatHarness.teardown();
+    chatHarness.install("owner", [
+      queuedPromptItem(QUEUE_ITEM_ID, QUEUED_CONTENT),
+      queuedPromptItem("second", typed("second words")),
+    ]);
+    renderChatTile();
+    await waitForChatTileLoaded();
+    const editButtons = screen.getAllByRole("button", {
+      name: "Edit queued message",
+    });
+    fireEvent.click(editButtons[0]);
+    await waitFor(() => expect(editingPillQueueItemId()).toBe(QUEUE_ITEM_ID));
+    await typeAtEnd(", revised");
+    const id = await sendQueueEdit();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Edit queued message" }),
+    );
+    await waitFor(() => expect(editingPillQueueItemId()).toBe("second"));
+    const before = heldComposerContents().length;
+    answerEdit(id, status);
+    await waitFor(() =>
+      expect(heldComposerContents()).toHaveLength(before - 1),
+    );
+    expect(composerText()).toBe("second words");
+    expect(heldComposerContents()).toContainEqual(note);
+    if (status === "accepted") {
+      await typeAtEnd(", updated");
+      await sendQueueEdit();
+      const second = queueEditFrames().at(-1);
+      expect(second?.queueItemId).toBe("second");
+      expect(JSON.stringify(second)).not.toContain("private note");
+      expect(JSON.stringify(second)).not.toContain(image);
+      return;
+    }
+    fireEvent.click(
+      screen.getByRole("button", { name: "Cancel queued message editing" }),
+    );
+    await editEnded();
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+        ?.content,
+    ).toEqual(note);
+  },
+);
+it("restores both just once after reconnect", async () => {
+  seedEarlierDraft("private note");
+  await renderRow(LOCAL_FOLDER, null, []);
+  await beginEdit();
+  await typeAtEnd(", revised");
+  await sendQueueEdit();
+  reconnectOriginal();
+  await waitFor(() =>
+    expect(composerText()).toBe("edited queue item, revisedprivate note"),
+  );
+  cleanup();
+  expect(draftText().match(/edited queue item, revised/g)).toHaveLength(1);
+  expect(draftText()).toContain("private note");
 });
