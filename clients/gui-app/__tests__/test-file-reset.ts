@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { cleanup } from "@testing-library/react";
 import { afterAll, vi } from "vitest";
 
@@ -345,12 +346,7 @@ function readBaseline(): WorkerBaseline {
   return created;
 }
 
-/**
- * `vi.resetModules()` keeps the `mock:` nodes, and a mock node answers from its
- * cached exports, so the next file's `vi.mock` factory for the same path would
- * never run. An isolated worker clears those too.
- */
-function resetModuleGraph(): void {
+function workerMocker(): MockerLike {
   const mocker = (globalThis as { __vitest_mocker__?: MockerLike })
     .__vitest_mocker__;
   if (mocker === undefined) {
@@ -358,6 +354,16 @@ function resetModuleGraph(): void {
       "test-file-reset: Vitest no longer exposes __vitest_mocker__, so a file's vi.mock would leak into the next",
     );
   }
+  return mocker;
+}
+
+/**
+ * `vi.resetModules()` keeps the `mock:` nodes, and a mock node answers from its
+ * cached exports, so the next file's `vi.mock` factory for the same path would
+ * never run. An isolated worker clears those too.
+ */
+function resetModuleGraph(): void {
+  const mocker = workerMocker();
   mocker.reset();
   vi.resetModules();
   for (const [id, node] of mocker.evaluatedModules.idToModuleMap) {
@@ -389,6 +395,17 @@ function restoreGlobalState(): void {
   }
 }
 
+function hasRenderQueue(
+  module: unknown,
+): module is Pick<typeof import("@pierre/diffs"), "clearRenderQueue"> {
+  return (
+    typeof module === "object" &&
+    module !== null &&
+    "clearRenderQueue" in module &&
+    typeof module.clearRenderQueue === "function"
+  );
+}
+
 /** Everything one file leaves that the next must not see, in dependency order. */
 export function resetTestFileState(): void {
   vi.useRealTimers();
@@ -402,6 +419,14 @@ export function resetTestFileState(): void {
   baseline.immediates.clear();
   for (const channel of baseline.channels) channel.close();
   baseline.channels.clear();
+  // Node keeps Diffs across files. Cancelling its frame alone leaves the
+  // queue waiting forever, including the next editor's onAttach callback.
+  if (baseline.frames.size > 0) {
+    const id = fileURLToPath(import.meta.resolve("@pierre/diffs"));
+    const diffs =
+      workerMocker().evaluatedModules.idToModuleMap.get(id)?.exports;
+    if (hasRenderQueue(diffs)) diffs.clearRenderQueue();
+  }
   if (typeof globalThis.cancelAnimationFrame === "function") {
     for (const frame of baseline.frames) globalThis.cancelAnimationFrame(frame);
   }

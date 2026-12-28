@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { finishTestFile, resetTestFileState } from "./test-file-reset";
+import type {
+  File as DiffsFile,
+  FileDiff as DiffsFileDiff,
+} from "@pierre/diffs";
 
 const KEY = "__testFileResetProbe";
 
@@ -181,5 +185,68 @@ describe("what one test file leaves for the next", () => {
     button.dispatchEvent(new FocusEvent("focus"));
 
     expect(document.hasFocus()).toBe(false);
+  });
+
+  it("attaches an empty editor after reset cancels a detached diff's final frame", async () => {
+    const { File, FileDiff, parseDiffFromFile } = await import("@pierre/diffs");
+    const { Editor } = await import("@pierre/diffs/edit");
+    // Each side of the reset needs its own jsdom shims.
+    const container = () => {
+      vi.stubGlobal(
+        "ResizeObserver",
+        class {
+          observe = vi.fn();
+          unobserve = vi.fn();
+          disconnect = vi.fn();
+        },
+      );
+      vi.stubGlobal("matchMedia", () => ({
+        matches: false,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }));
+      Object.defineProperty(HTMLCanvasElement.prototype, "getContext", {
+        configurable: true,
+        value: () => ({
+          font: "",
+          measureText: (text: string) => ({ width: text.length * 8 }),
+        }),
+      });
+      const post = window.postMessage.bind(window);
+      window.postMessage = (message: unknown) => post(message, "*");
+      const element = document.createElement("div");
+      document.body.append(element);
+      return element;
+    };
+    const attach = async (instance: DiffsFileDiff | DiffsFile) => {
+      const ready = Promise.withResolvers<void>();
+      const editor = new Editor<undefined>({ onAttach: () => ready.resolve() });
+      const detach = editor.edit(instance);
+      await ready.promise;
+      return { editor, detach };
+    };
+    const diff = new FileDiff<undefined>({}, undefined, true);
+    diff.hydrate({
+      fileDiff: parseDiffFromFile(
+        { name: "a.txt", contents: "before" },
+        { name: "a.txt", contents: "after" },
+      ),
+      fileContainer: container(),
+    });
+    const { editor, detach } = await attach(diff);
+    const start = { line: 0, character: 0 };
+    editor.applyEdits([{ range: { start, end: start }, newText: "x" }]);
+    const frame = vi.spyOn(window, "requestAnimationFrame");
+    detach();
+    expect(frame).toHaveBeenCalled();
+    resetTestFileState();
+    const file = new File<undefined>({}, undefined, true);
+    file.hydrate({
+      file: { name: "empty.txt", contents: "" },
+      fileContainer: container(),
+    });
+    const next = await attach(file);
+    next.detach();
+    file.cleanUp();
   });
 });
