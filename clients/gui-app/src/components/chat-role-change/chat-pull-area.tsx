@@ -237,7 +237,7 @@ function PulledRow(
               "--y": `${String(y + 20)}px`,
             } as CSSProperties
           }
-          className="pointer-events-none fixed top-0 left-0 z-50 flex translate-x-[min(var(--x),100vw-100%-0.5rem)] translate-y-[min(var(--y),100vh-100%-0.5rem)] items-center gap-2 rounded-lg bg-popover px-3 py-1.5 text-ui-sm font-medium whitespace-nowrap text-popover-foreground shadow-xl ring-1 ring-foreground/10"
+          className="pointer-events-none fixed top-0 left-0 z-50 flex translate-x-[clamp(var(--safe-area-gutter-left),var(--x),100vw-100%-var(--safe-area-gutter-right))] translate-y-[clamp(var(--safe-area-gutter-top),var(--y),100vh-100%-var(--safe-area-gutter-bottom))] items-center gap-2 rounded-lg bg-popover px-3 py-1.5 text-ui-sm font-medium whitespace-nowrap text-popover-foreground shadow-xl ring-1 ring-foreground/10"
         >
           <ChatMark chat={chat} />
           <span className="max-w-52 truncate">{chat.name}</span>

@@ -8,9 +8,9 @@ import type { OfferedPlace } from "@/lib/chat-role-change/supported-changes";
 import { useEpicAwaitsConversion } from "@/lib/epic-selectors";
 
 /**
- * Where the chat can be dropped, `null` while it cannot be pulled. It is the
- * one rule for that: of the grip and the line that tells of it, of what takes
- * the chat, and of the end of a pull that is no longer possible.
+ * Where the chat can be dropped, `null` while it cannot be pulled. Only a worker
+ * can. It is the one rule for that: of the grip and the line that tells of it,
+ * of what takes the chat, and of the end of a pull that is no longer possible.
  */
 export function useDropPlaces(
   row: ChatOnComputer,
@@ -19,7 +19,13 @@ export function useDropPlaces(
   const change = useChatChange(row.epicId, row.chat);
   const migrates = useEpicAwaitsConversion();
   const isPhone = useIsMobileViewport();
-  if (offered === null || change?.kind === "on-its-way" || migrates || isPhone)
+  if (
+    row.chat.chatKind !== "agent" ||
+    offered === null ||
+    change?.kind === "on-its-way" ||
+    migrates ||
+    isPhone
+  )
     return null;
   // Its computer is off and never said what it can do. The drop says that.
   if (offered.length === 0) return ["bot"];

@@ -9,6 +9,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import type { PreviewChatRoleChangeResponse } from "@traycer/protocol/host/epic/chat-role-change";
+import type { ChatOnComputer } from "@/components/chat-role-change/use-offered-places";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { invalidateEpicChatRecords } from "@/hooks/chats/use-epic-chat-records";
 import {
@@ -31,7 +32,9 @@ import {
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 
 const assistantTask = vi.hoisted(() => ({ active: false }));
+const offerThreadBot = vi.hoisted(() => ({ active: false }));
 let runFrame: () => void;
+let pressedPointerType = "mouse";
 vi.mock("@/hooks/epic/use-is-assistant-task", () => ({
   useIsAssistantTask: () => assistantTask.active,
 }));
@@ -52,6 +55,24 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostBinding: () => globalThis.__roleChangeBinding?.binding ?? null,
 }));
+vi.mock(
+  "@/components/chat-role-change/use-offered-places",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/components/chat-role-change/use-offered-places")
+      >();
+    return {
+      ...actual,
+      useOfferedPlaces: (row: ChatOnComputer) => {
+        const offered = actual.useOfferedPlaces(row);
+        return offerThreadBot.active && row.chat.chatKind === "thread"
+          ? ["bot"]
+          : offered;
+      },
+    };
+  },
+);
 vi.mock("@/hooks/host/use-host-directory-entry", () => ({
   useHostDirectoryEntry: (hostId: string) => ({
     ...mockLocalHostEntry,
@@ -72,6 +93,13 @@ const secondWorker = roleChangeChat("second worker", {
   parentChatId: "bot",
   parentKind: "chat",
   createdAt: 3,
+});
+const thread = roleChangeChat("thread", {
+  chatKind: "thread",
+  parentChatId: "bot",
+  parentKind: "chat",
+  threadOf: "bot",
+  createdAt: 4,
 });
 const workerWithTitle = roleChangeChat("worker-id", {
   chatKind: "agent",
@@ -110,12 +138,14 @@ afterEach(() => {
   cleanup();
   Reflect.deleteProperty(document, "elementFromPoint");
   assistantTask.active = false;
+  offerThreadBot.active = false;
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   vi.unstubAllGlobals();
 });
 
 beforeEach(() => {
   runFrame = holdFrames();
+  pressedPointerType = "mouse";
   Object.defineProperty(window, "matchMedia", {
     configurable: true,
     value: () => ({
@@ -177,6 +207,7 @@ function pullLabel(name: string): HTMLElement {
 }
 
 function down(target: HTMLElement, pointerType: string, button: number): void {
+  pressedPointerType = pointerType;
   fireEvent.pointerDown(target, {
     isPrimary: true,
     button,
@@ -191,7 +222,7 @@ function down(target: HTMLElement, pointerType: string, button: number): void {
 function move(x: number, y: number, buttons: number): void {
   fireEvent.pointerMove(document, {
     pointerId: 1,
-    pointerType: "mouse",
+    pointerType: pressedPointerType,
     buttons,
     clientX: x,
     clientY: y,
@@ -201,7 +232,7 @@ function move(x: number, y: number, buttons: number): void {
 function up(x: number, y: number): void {
   fireEvent.pointerUp(document, {
     pointerId: 1,
-    pointerType: "mouse",
+    pointerType: pressedPointerType,
     button: 0,
     buttons: 0,
     clientX: x,
@@ -227,7 +258,7 @@ function dispatchPointer(
     new PointerEvent(type, {
       bubbles: true,
       pointerId,
-      pointerType: pointerId === 1 ? "mouse" : "touch",
+      pointerType: pointerId === 1 ? pressedPointerType : "touch",
       isPrimary: true,
       button: 0,
       buttons,
@@ -966,6 +997,24 @@ describe("pulling a worker onto the bot strip", () => {
     const button = await waitFor(() => pullableRow("worker"));
     beginPull(button);
     expect(pullLabel("worker")).toBeTruthy();
+  });
+
+  it("does not let a thread pull even when bot change is offered", async () => {
+    offerThreadBot.active = true;
+    const rig = await openTaskChatsWindow([bot, worker, thread]);
+    await openWorkers(1);
+    const threadRow = row("thread");
+    expect(
+      screen.getByRole("button", { name: "Change to… thread" }),
+    ).toBeTruthy();
+    expect(threadRow.querySelector("[data-pull]")).toBeNull();
+    expect(pullableRow("worker")).toBeTruthy();
+
+    downMouse(threadRow);
+    moveMouse();
+    expectPullGone("thread");
+    up(120, 30);
+    expectNoChangeAsked(rig);
   });
 
   it("replaces and restores the lesson heading line around an Esc-cancelled pull", async () => {
