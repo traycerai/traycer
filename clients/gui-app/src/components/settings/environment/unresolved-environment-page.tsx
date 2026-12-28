@@ -19,7 +19,7 @@ import {
 } from "@/components/settings/environment/team-read-failed";
 import { HostIdentityCard } from "@/components/settings/host-scope/host-identity-card";
 import { hostScopeNeedsUpdate } from "@/components/settings/host-scope/host-scope-status";
-import { HostUpdateRequiredSlot } from "@/components/settings/panels/host-overview-panel";
+import { HostUpdateRequiredSlot } from "@/components/settings/host-scope/host-update-required-slot";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { SettingsSectionContext } from "@/components/settings/settings-section-context";
 import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
