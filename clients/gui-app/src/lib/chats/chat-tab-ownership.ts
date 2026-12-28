@@ -383,7 +383,7 @@ function latestNumberedChatRecord(
 }
 
 // An open tile waits for the destination snapshot. After the last tab
-// closes only the owner's confirmed record can end that same wait.
+// closes the owner's confirmed record is enough, even without a stream.
 export function settleClosedChatMoves(
   epicId: string,
   chatRecordRefs: ResolveMovedChatOwnerInput["chatRecordRefs"],

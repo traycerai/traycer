@@ -1,5 +1,6 @@
 import { useCallback, useSyncExternalStore } from "react";
 import type { ChatServingKey } from "@traycer-clients/shared/host-client/host-rpc-routing";
+import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import { holdChatOnItsHost } from "@/lib/chats/chat-continuing-on-host";
 import { CHAT_MOVE_FAILED } from "@/lib/chats/fatal-close-copy";
@@ -230,6 +231,27 @@ function matchesOperation(
   return existing !== undefined && existing.state.operationId === operationId;
 }
 
+// An accepted Give can fail after its last chat stream has gone away.
+// Bound the unconfirmed wait by the host's GIVE_WAIT_MAX_MS. Expiry
+// releases the route without declaring either computer the owner.
+function boundUnconfirmedHold(
+  epicId: string,
+  chatId: string,
+  operationId: string | null,
+  release: () => void,
+): () => void {
+  const pending = readNumberedChatMove(epicId, chatId)?.pending;
+  if (!pending || operationId === null) return release;
+  const deadline = setTimeout(() => {
+    if (readNumberedChatMove(epicId, chatId)?.pending === pending)
+      clearChatLiveMoveForOperation(epicId, chatId, operationId);
+  }, 15 * 60_000);
+  return () => {
+    clearTimeout(deadline);
+    release();
+  };
+}
+
 /**
  * Updates an in-flight live move once `chat.continueHere` names the
  * authoritative destination `ownerHostId`. Holds `ownerHostId` on its own
@@ -266,11 +288,13 @@ export function completeChatLiveMoveRequest(input: {
     chatId: input.chatId,
   });
   const prior = existing?.state;
+  const { epicId, chatId } = input;
+  const operationId = prior?.operationId ?? input.operationId ?? null;
   entries.set(key, {
     state: {
       epicId: input.epicId,
       chatId: input.chatId,
-      operationId: prior?.operationId ?? input.operationId ?? null,
+      operationId,
       sourceHostId: input.sourceHostId,
       targetHostId: input.ownerHostId,
       targetLabel: input.targetLabel ?? prior?.targetLabel ?? null,
@@ -281,7 +305,12 @@ export function completeChatLiveMoveRequest(input: {
       carriedTranscriptWindow: prior?.carriedTranscriptWindow ?? null,
       retry: prior?.retry ?? null,
     },
-    releaseHostHold,
+    releaseHostHold: boundUnconfirmedHold(
+      epicId,
+      chatId,
+      operationId,
+      releaseHostHold,
+    ),
   });
   notify(input.epicId, key);
 }
@@ -326,6 +355,26 @@ export function failChatLiveMove(input: {
     releaseHostHold: null,
   });
   notify(input.epicId, key);
+}
+
+/** A destination stream can outlive the tab that opened it. */
+export function settleChatLiveMoveFromStream(
+  move: ChatLiveMoveState,
+  failure: FatalErrorDetails | null,
+): void {
+  const { epicId, chatId, targetHostId } = move;
+  if (getChatLiveMove(epicId, chatId) !== move) return;
+  if (failure !== null) {
+    failChatLiveMove({ ...move, errorMessage: failure.reason });
+    return;
+  }
+  clearChatLiveMove(epicId, chatId);
+  clearMovedChatStreamFailures({
+    epicId,
+    chatId,
+    originHostId: null,
+    excludeHostId: targetHostId,
+  });
 }
 
 /** Releases any host hold and removes the live-move entry for `(epicId, chatId)`. */

@@ -46,11 +46,13 @@ import { markChatLinkRequest } from "@/lib/chat-link-requests";
 import {
   beginChatLiveMove,
   getChatLiveMove,
+  readNumberedChatMove,
   clearChatLiveMove,
   completeChatLiveMoveRequest,
   recordNumberedChatAnswer,
   resetChatLiveMovesForTests,
 } from "@/lib/chats/chat-live-move-state";
+import { isChatContinuingOnItsHost } from "@/lib/chats/chat-continuing-on-host";
 import { chatLinkMissingToast } from "@/lib/toast/channels";
 import {
   forgetChatCreatedHere,
@@ -5840,7 +5842,7 @@ describe("useEpicRouteSynchronization - a bot that moved computers", () => {
     },
   );
 
-  function answerMove(): void {
+  function requestMove() {
     const chat = { epicId: EPIC_ID, chatId: MOVED_CHAT_ID };
     const source = { ...chat, sourceHostId: OLD_TAB.hostId, targetLabel: null };
     const operationId = "move-to-new-host";
@@ -5852,14 +5854,20 @@ describe("useEpicRouteSynchronization - a bot that moved computers", () => {
       carriedTranscriptWindow: null,
       retry: null,
     });
-    recordNumberedChatAnswer({
-      ...chat,
-      operationId,
-      press,
-      stay: { ownerHostId: NEW_HOST, ownerUserId: "user-1", ownerEpoch: 4 },
-      confirmed: false,
-    });
-    completeChatLiveMoveRequest({ ...source, ownerHostId: NEW_HOST });
+    return () => {
+      recordNumberedChatAnswer({
+        ...chat,
+        operationId,
+        press,
+        stay: { ownerHostId: NEW_HOST, ownerUserId: "user-1", ownerEpoch: 4 },
+        confirmed: false,
+      });
+      completeChatLiveMoveRequest({ ...source, ownerHostId: NEW_HOST });
+    };
+  }
+
+  function answerMove(): void {
+    requestMove()();
   }
 
   function activeChatHost(pane: MountedPane): string | undefined {
@@ -5889,6 +5897,61 @@ describe("useEpicRouteSynchronization - a bot that moved computers", () => {
           pane.closeChat();
         }
         expect(move()).toBeNull();
+      }, OLD_TAB);
+    },
+  );
+
+  it.each([
+    ["before", "confirmed"],
+    ["after", "confirmed"],
+    ["before", "failed"],
+    ["after", "failed"],
+  ] as const)(
+    "ends a move closed %s acceptance when the handover is %s without a stream",
+    async (timing, outcome) => {
+      await withMovedBotPane((pane) => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        try {
+          const source = () =>
+            holdChatRefs([
+              { hostId: OLD_TAB.hostId, ownerEpoch: 3, deltaSeq: null },
+            ]);
+          const accept = requestMove();
+          if (timing === "before") pane.closeChat();
+          pane.announce(() => {
+            accept();
+            source();
+          });
+          if (timing === "after") pane.closeChat();
+          const target = {
+            hostId: NEW_HOST,
+            epicId: EPIC_ID,
+            chatId: MOVED_CHAT_ID,
+          };
+          expect(isChatContinuingOnItsHost(target)).toBe(true);
+          expect(getChatLiveMove(EPIC_ID, MOVED_CHAT_ID)?.phase).toBe("moving");
+          if (outcome === "confirmed") {
+            pane.announce(() =>
+              holdChatRefs([
+                { hostId: NEW_HOST, ownerEpoch: 4, deltaSeq: null },
+              ]),
+            );
+          } else {
+            pane.announce(source);
+            act(() => {
+              vi.advanceTimersByTime(15 * 60_000);
+            });
+          }
+          expect(getChatLiveMove(EPIC_ID, MOVED_CHAT_ID)).toBeNull();
+          expect(isChatContinuingOnItsHost(target)).toBe(false);
+          const stay = readNumberedChatMove(EPIC_ID, MOVED_CHAT_ID);
+          expect(stay?.pending).toBeNull();
+          expect(stay?.confirmed?.ownerHostId).toBe(
+            outcome === "confirmed" ? NEW_HOST : OLD_TAB.hostId,
+          );
+        } finally {
+          vi.useRealTimers();
+        }
       }, OLD_TAB);
     },
   );
