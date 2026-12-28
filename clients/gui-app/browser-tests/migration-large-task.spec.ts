@@ -204,9 +204,14 @@ test("a focused chat survives a fresh list after earlier rows are removed", asyn
   await expect(matches).toHaveCount(2);
   await matches.first().focus();
   await expect(matches.first()).toBeFocused();
+  await search.fill("");
+  await scrollTo(dialog, 1);
+  await expect(matches).toHaveCount(2);
+  await expect(matches.first()).not.toBeInViewport();
 
   await page.evaluate(() => window.__largeTask.removeFirstWorkers(199));
 
+  await expect(matches).toHaveCount(2);
   await expect(matches.first()).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(matches.nth(1)).toBeFocused();
