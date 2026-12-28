@@ -1,3 +1,8 @@
+import { tabItemId } from "@/stores/tabs/layout";
+import { selectHostFocusedRef } from "@/stores/tabs/selectors";
+import { useTabsStore } from "@/stores/tabs/store";
+import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import "fake-indexeddb/auto";
 import { landingSiblingFingerprint } from "@traycer-clients/shared/landing-send-operations";
 import {
@@ -29,6 +34,38 @@ vi.mock("../../../../../desktop/src/config", () => ({ config: {} }));
 vi.mock("../../../../../desktop/src/electron-main/app/logger", () => ({
   log: { warn: vi.fn(), error: vi.fn(), info: vi.fn() },
 }));
+
+function watchTabReplacement(id: string, focusOther: boolean) {
+  tabCommandCoordinator.installSourceReconciliation();
+  const draftTab = { kind: "draft" as const, id };
+  const otherTab = {
+    kind: "epic" as const,
+    id: useEpicCanvasStore
+      .getState()
+      .openEpicTabInBackground("other-task", "another task"),
+  };
+  const active = focusOther ? otherTab : draftTab;
+  useTabsStore.setState({
+    items: [draftTab, otherTab].map((ref) => ({
+      kind: "tab",
+      id: tabItemId(ref),
+      ref,
+    })),
+    activeItemId: tabItemId(active),
+    stripOrder: [draftTab, otherTab],
+  });
+  expect(selectHostFocusedRef(useTabsStore.getState())).toEqual(active);
+  return (successorId: string | undefined) => {
+    const next = { kind: "draft", id: successorId };
+    expect(useTabsStore.getState().items).toMatchObject([
+      { ref: next },
+      { ref: otherTab },
+    ]);
+    expect(selectHostFocusedRef(useTabsStore.getState())).toEqual(
+      focusOther ? otherTab : next,
+    );
+  };
+}
 
 describe("delivery to a second open window", () => {
   setupLandingComposerActions();
@@ -129,6 +166,7 @@ describe("delivery to a second open window", () => {
         signal,
         id,
       );
+      const expectReplacement = watchTabReplacement(id, lane === "saved");
       const dom = screen.getByTestId("composer-editor");
       const composing = lane === "composing" || lane === "host delete";
       async function editBeforeDelivery() {
@@ -255,7 +293,6 @@ describe("delivery to a second open window", () => {
             useLandingDraftStore.getState().drafts.filter(isOpenLandingDraft),
           ).toMatchObject([{ id }]);
           unavailable = false;
-          act(() => dropRetiredLandingDrafts(new Set([id])));
         }
         if (lane === "late ack") {
           const drain = drainLandingSiblingSaves();
@@ -299,6 +336,7 @@ describe("delivery to a second open window", () => {
           content: snapshot.content,
           selection: snapshot.selection,
         });
+        expectReplacement(successor?.id);
         expect(useLandingDraftStore.getState().activeDraftId).toBe(
           successor?.id,
         );

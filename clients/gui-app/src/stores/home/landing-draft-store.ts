@@ -11,7 +11,6 @@ import {
 import { loggableDesktopStateIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import {
   landingDraftContentFingerprint,
-  landingSiblingFingerprint,
   type ConfirmedLandingDraftSource,
   type DisplacedDraftRecovery,
 } from "@traycer-clients/shared/landing-send-operations";
@@ -1646,12 +1645,19 @@ interface SiblingDelivery {
   readonly epoch: string | undefined;
   readonly bridge: DesktopPerWindowProjectionBridge;
   readonly lifetime: AccountWriteLifetime;
-  version: { row: LandingDraftTab; sequence: number; editId: string } | null;
+  version: { row: LandingDraftTab; sequence: number } | null;
   writing: Promise<void> | null;
   retry: number | null;
 }
 
-const siblingDeliveries = new Map<string, SiblingDelivery>();
+const useSiblingDeliveries = create<ReadonlyMap<string, SiblingDelivery>>(
+  () => new Map(),
+);
+const siblingDeliveries = useSiblingDeliveries.getState;
+
+export function useLandingSiblingPending(id: string | null): boolean {
+  return useSiblingDeliveries((pending) => id !== null && pending.has(id));
+}
 
 export function landingEditorAvailable(id: string): boolean {
   return (
@@ -1660,19 +1666,23 @@ export function landingEditorAvailable(id: string): boolean {
   );
 }
 
-function landingSiblingPending(id: string): boolean {
-  return siblingDeliveries.has(id);
+export function landingSiblingPending(id: string | null): boolean {
+  return id !== null && siblingDeliveries().has(id);
 }
 
 function forgetSibling(id: string): void {
-  const delivery = siblingDeliveries.get(id);
+  const delivery = siblingDeliveries().get(id);
   if (delivery && delivery.retry !== null) window.clearTimeout(delivery.retry);
-  siblingDeliveries.delete(id);
+  if (delivery) {
+    const remaining = new Map(siblingDeliveries());
+    remaining.delete(id);
+    useSiblingDeliveries.setState(remaining, true);
+  }
   delivery?.finished.resolve();
 }
 
 function forgetSiblingDeliveries(): void {
-  for (const id of siblingDeliveries.keys()) forgetSibling(id);
+  for (const id of siblingDeliveries().keys()) forgetSibling(id);
 }
 
 function siblingRow(
@@ -1680,7 +1690,7 @@ function siblingRow(
   delivery: SiblingDelivery,
 ): LandingDraftTab | undefined {
   if (
-    siblingDeliveries.get(id) !== delivery ||
+    siblingDeliveries().get(id) !== delivery ||
     desktopProjectionBridge !== delivery.bridge ||
     !accountWriteLifetimeCurrent(delivery.lifetime)
   )
@@ -1711,20 +1721,23 @@ function holdDeliveredSibling(id: string): boolean {
     writing: null,
     retry: null,
   };
-  siblingDeliveries.set(id, delivery);
+  useSiblingDeliveries.setState(
+    new Map(siblingDeliveries()).set(id, delivery),
+    true,
+  );
   // Leave the originating store notification before flushing the live editor.
   queueMicrotask(() => settleSibling(id, delivery));
   return true;
 }
 
 function settleSibling(id: string, delivery: SiblingDelivery): void {
-  if (siblingDeliveries.get(id) !== delivery || delivery.writing !== null)
+  if (siblingDeliveries().get(id) !== delivery || delivery.writing !== null)
     return;
   if (delivery.retry !== null) window.clearTimeout(delivery.retry);
   delivery.retry = null;
   const finish = () => {
     delivery.writing = null;
-    if (siblingDeliveries.get(id) !== delivery) return;
+    if (siblingDeliveries().get(id) !== delivery) return;
     if (!siblingRow(id, delivery)) {
       forgetSibling(id);
       return;
@@ -1749,34 +1762,32 @@ async function saveSibling(
   const row = siblingRow(id, delivery);
   if (!row) return;
   if (draftHasIngestingImages(row.content)) return;
-  const projected = projectLandingDraftForDesktop(row);
+  // A host refresh can change the entire document before our projection reaches
+  // main. Only an edit made here has an edit ID after flushing the editor.
+  const editId = row.localContentEditId;
   if (
     decision === null ||
-    (!decision.kept &&
-      decision.savedEditId === (row.localContentEditId ?? null) &&
-      decision.savedFingerprint === landingSiblingFingerprint(projected))
+    editId === undefined ||
+    (!decision.kept && decision.savedEditId === editId)
   ) {
     forgetSibling(id);
     discardProjectedDraft(id);
     return;
   }
-  await writeSiblingVersion(delivery, row, projected, decision.successorId);
+  await writeSiblingVersion(delivery, row, editId, decision.successorId);
 }
 
 async function writeSiblingVersion(
   delivery: SiblingDelivery,
   row: LandingDraftTab,
-  projected: DesktopPerWindowLandingDraft,
+  editId: string,
   successorId: string,
 ): Promise<void> {
+  const projected = projectLandingDraftForDesktop(row);
   const { id, settings: _settings, ownershipEpoch, ...fields } = projected;
   if (delivery.version?.row !== row)
-    delivery.version = {
-      row,
-      sequence: ++siblingSequence,
-      editId: row.localContentEditId ?? uuidv4(),
-    };
-  const { editId, sequence } = delivery.version;
+    delivery.version = { row, sequence: ++siblingSequence };
+  const { sequence } = delivery.version;
   const siblingDraft = {
     ...projected,
     localContentEdit: true as const,
@@ -1810,6 +1821,14 @@ async function writeSiblingVersion(
     return;
   if (!landingDraftMayRestore(successorId)) return;
   reopenSibling(row, successorId, editId, bridge);
+}
+
+// Give the tab coordinator the exact replacement during source reconciliation.
+// This association is local to the restored row and never persisted.
+const replacedSiblingIds = new WeakMap<LandingDraftTab, string>();
+
+export function replacedSiblingId(row: LandingDraftTab): string | undefined {
+  return replacedSiblingIds.get(row);
 }
 
 function reopenSibling(
@@ -1851,6 +1870,7 @@ function reopenSibling(
             clientRequestId: null,
           },
   };
+  if (open) replacedSiblingIds.set(next, row.id);
   forgetSibling(row.id);
   pruneRecoveryDraft(row.id);
   draftRuntimeRegistry.close(row.id);
@@ -1885,11 +1905,11 @@ function reopenSibling(
 }
 
 export async function drainLandingSiblingSaves(): Promise<void> {
-  if (siblingDeliveries.size === 0) return;
+  if (siblingDeliveries().size === 0) return;
   // Teardown already has a deadline in main. A stale ACK must not end the drain.
-  for (const [id, delivery] of siblingDeliveries) settleSibling(id, delivery);
+  for (const [id, delivery] of siblingDeliveries()) settleSibling(id, delivery);
   await Promise.all(
-    [...siblingDeliveries.values()].map((item) => item.finished.promise),
+    [...siblingDeliveries().values()].map((item) => item.finished.promise),
   );
   await flushLandingDraftProjection();
 }
@@ -3731,7 +3751,8 @@ try {
 draftRuntimeRegistry.onWorkSettled(() => {
   queueMicrotask(() => {
     closeExtraOpenDrafts(true);
-    for (const [id, delivery] of siblingDeliveries) settleSibling(id, delivery);
+    for (const [id, delivery] of siblingDeliveries())
+      settleSibling(id, delivery);
   });
 });
 
@@ -3739,6 +3760,7 @@ draftRuntimeRegistry.onWorkSettled(() => {
 // Wiring it after store construction keeps the renderer-local runtime free of
 // store module cycles and makes recovery hydrate only this window's drafts.
 draftRuntimeRegistry.configure({
+  sendHeld: landingSiblingPending,
   read: (draftId) => {
     const draft = useLandingDraftStore
       .getState()
