@@ -63,39 +63,20 @@ import {
   reconcileCommGraphCloudAuthorityCursor,
   returnCommGraphToLive,
   useCommGraphCursor,
+  useCommGraphHasPendingSteps,
 } from "@/stores/epics/comm-graph-timeline-store";
-import { commGraphCursorIndex } from "@/lib/comm-graph/comm-graph-transport";
+import { commGraphRowsAround } from "@/lib/comm-graph/comm-graph-timeline";
+import { COMM_GRAPH_FIRST_POSITION } from "@/lib/comm-graph/held-feed";
 import { withEnvironmentArmGraphEvents } from "@/lib/comm-graph/compose-comm-graph-events";
 import { useEnvironmentArmGraphEvents } from "@/hooks/environment/use-environment-arms";
-
-/** With the two facts of {@link useCommGraphComposition}. */
-export interface CommGraphTaskSnapshot extends CommGraphSnapshot {
-  readonly isWhole: boolean;
-  readonly isComplete: boolean;
-}
-
-export function useCommGraphSnapshot(
-  epicId: string,
-  hostIds: ReadonlyArray<string>,
-  tabHostId: string | null,
-): CommGraphTaskSnapshot {
-  const { isComplete, isWhole, snapshot } = useCommGraphComposition(
-    epicId,
-    hostIds,
-    tabHostId,
-  );
-  return useMemo(
-    () => ({ ...snapshot, isComplete, isWhole }),
-    [isComplete, isWhole, snapshot],
-  );
-}
 
 /**
  * Where the task's history stands for a reader that must not draw from part
  * of it: `unavailable` while the viewer feed cannot deliver (no cloud
  * verdict, no host to relay it, or its relay down), whatever it already
- * holds; otherwise `complete` once the viewer feed's initial history and each
- * team environment arm's are in, `loading` before.
+ * holds; `loading` until the viewer feed's initial history and each team
+ * environment arm's are in; then `complete`, or `unavailable` where the list of
+ * those environments could not be read.
  */
 export type CommGraphHistoryState = "loading" | "complete" | "unavailable";
 
@@ -291,26 +272,31 @@ function useNewestArrival(
   return newest;
 }
 
+export interface CommGraphComposition {
+  readonly snapshot: CommGraphSnapshot;
+  readonly history: CommGraphHistoryState;
+  /**
+   * The snapshot's events run to the end of the history, as it was last read:
+   * also while nobody can bring what has come since. With `isMissingArms`, to
+   * the end of the rest.
+   */
+  readonly isWhole: boolean;
+  /** No event is on its way that is not here yet. */
+  readonly isComplete: boolean;
+  /** The team environments' events are not in it, and nobody is asking. */
+  readonly isMissingArms: boolean;
+}
+
 /**
- * The task's graph as `useCommGraphSnapshot` reads it, and where its history
- * stands (`CommGraphHistoryState`). The graph's own readiness is the viewer
- * feed's alone, so an arm that never answers cannot hold it.
+ * The task's graph, and where its history stands (`CommGraphHistoryState`).
+ * The graph's own readiness is the viewer feed's alone, so an arm that never
+ * answers cannot hold it.
  */
 export function useCommGraphComposition(
   epicId: string,
   hostIds: ReadonlyArray<string>,
   tabHostId: string | null,
-): {
-  readonly snapshot: CommGraphSnapshot;
-  readonly history: CommGraphHistoryState;
-  /**
-   * The snapshot's events run to the end of the history, as it was last read:
-   * also while nobody can bring what has come since.
-   */
-  readonly isWhole: boolean;
-  /** No event is on its way that is not here yet. */
-  readonly isComplete: boolean;
-} {
+): CommGraphComposition {
   // Stable for this component's lifetime, and reads every host dependency live
   // on each dial - but only while this component is mounted to keep refreshing
   // them, which is why the claim below hands it back on unmount.
@@ -436,29 +422,39 @@ export function useCommGraphComposition(
     [arm.events, cloudSnapshot, lastArrival],
   );
   const caughtUp = snapshot.initialHistoryCaughtUp && arm.historySettled;
-  const isComplete = caughtUp && !arm.pending;
-  const isWhole = historyRead && arm.historyRead && !arm.pending;
+  const awaitsArms = arm.pending && !arm.failed;
+  const isComplete = caughtUp && !awaitsArms;
+  const isWhole = historyRead && arm.historyRead && !awaitsArms;
+  // A position can be on a message of an arm that nobody asks for now.
+  const isEveryRowIn = caughtUp && !arm.pending;
   useEffect(() => {
     // Old persisted local cursors may still exist after upgrading. Reconcile
     // them only after the cloud relay has accounted for its initial history;
     // never reinterpret a local row id as a cloud cursor. Its row can also be
     // an environment's, whose history may still be loading.
     if (!cloudAuthorized || !snapshot.initialHistoryCaughtUp) return;
-    reconcileCommGraphCloudAuthorityCursor(epicId, snapshot.events, isComplete);
+    reconcileCommGraphCloudAuthorityCursor(
+      epicId,
+      snapshot.events,
+      isEveryRowIn,
+    );
   }, [
     cloudAuthorized,
     epicId,
-    isComplete,
+    isEveryRowIn,
     snapshot.events,
     snapshot.initialHistoryCaughtUp,
   ]);
   const cursor = useCommGraphCursor(epicId);
+  const hasPendingSteps = useCommGraphHasPendingSteps(epicId);
   // Its row is gone and so is every one before it. Until the whole history is
-  // in, one may still come.
+  // in, one may still come. Steps that waited for it are taken from it first.
   const lost =
-    isComplete &&
+    isEveryRowIn &&
+    !hasPendingSteps &&
     cursor !== null &&
-    commGraphCursorIndex(snapshot.events, cursor) < 0;
+    cursor !== COMM_GRAPH_FIRST_POSITION &&
+    commGraphRowsAround(snapshot.events, cursor).after === 0;
   useEffect(() => {
     if (!lost) return;
     // The cloud's history may just have given it the place of its cloud row.
@@ -469,11 +465,20 @@ export function useCommGraphComposition(
   const noRelay = !awaitsList && relays.hostIds.length === 0;
   const history = commGraphHistoryState(
     isComplete,
-    !cloudAuthorized || noRelay || UNDELIVERABLE_STATUSES.has(relayStatus),
+    !cloudAuthorized ||
+      noRelay ||
+      UNDELIVERABLE_STATUSES.has(relayStatus) ||
+      (isComplete && arm.failed),
   );
   return useMemo(
-    () => ({ snapshot, history, isComplete, isWhole }),
-    [history, isComplete, isWhole, snapshot],
+    () => ({
+      snapshot,
+      history,
+      isComplete,
+      isWhole,
+      isMissingArms: arm.failed,
+    }),
+    [arm.failed, history, isComplete, isWhole, snapshot],
   );
 }
 

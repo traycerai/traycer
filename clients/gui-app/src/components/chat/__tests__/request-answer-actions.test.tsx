@@ -170,7 +170,6 @@ describe("question answer bubble actions", () => {
         text: "US dollars",
         from: "person",
       },
-      null,
     );
   });
 

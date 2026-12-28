@@ -2458,13 +2458,13 @@ export const chatSyncSchemaSurfaceBaseline = {
                                     "type": "string",
                                     "const": "external"
                                   },
+                                  "content": {
+                                    "$ref": "#/$defs/__schema0"
+                                  },
                                   "before": {
                                     "type": "string",
                                     "minLength": 1,
                                     "maxLength": 65536
-                                  },
-                                  "content": {
-                                    "$ref": "#/$defs/__schema0"
                                   },
                                   "sender": {
                                     "type": "object",
@@ -3440,6 +3440,26 @@ export const chatSyncSchemaSurfaceBaseline = {
                                     "type": "string",
                                     "minLength": 1,
                                     "maxLength": 1000
+                                  },
+                                  "workerAnswer": {
+                                    "type": "object",
+                                    "properties": {
+                                      "chatId": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 255
+                                      },
+                                      "sendId": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 255
+                                      }
+                                    },
+                                    "required": [
+                                      "chatId",
+                                      "sendId"
+                                    ],
+                                    "additionalProperties": false
                                   },
                                   "ended": {
                                     "type": "boolean",

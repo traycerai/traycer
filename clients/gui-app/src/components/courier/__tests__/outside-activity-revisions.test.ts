@@ -7,7 +7,11 @@ import { UNRESOLVED_MEMBERS } from "@/lib/identity/member-directory";
 import { resolvePersonIdentity } from "@/lib/identity/person-identity";
 import { renderedMessagesDisplayContext } from "@/lib/chat/sender-display";
 import { useRenderedMessages } from "@/stores/chats/rendered-messages";
-import { transcriptListRows } from "@/stores/chats/transcript-list-rows";
+import { activityTargetKey } from "../outside-fold-open";
+import {
+  activityOrdinalRange,
+  transcriptListRows,
+} from "@/stores/chats/transcript-list-rows";
 import { describe, expect, it } from "vitest";
 import { outsideArrival } from "@traycer/protocol/persistence/chat-transcript/outside-activity";
 import {
@@ -301,17 +305,18 @@ it("keeps a restored tab's mixed boundaries without fetching earlier turns", () 
   ]);
 });
 
+function sharedQuestion(id: string, at: number) {
+  const message = priya(id, at);
+  return outsideRow({
+    ...message,
+    place: { ...message.place, thread: "shared" },
+  });
+}
+
 it("requests the reply to the previewed question in a shared thread", () => {
-  const ask = (id: string, at: number) => {
-    const message = priya(id, at);
-    return outsideRow({
-      ...message,
-      place: { ...message.place, thread: "shared" },
-    });
-  };
   const input = inputFor([
-    ask("first", DAY_ONE),
-    ask("second", DAY_ONE + 1),
+    sharedQuestion("first", DAY_ONE),
+    sharedQuestion("second", DAY_ONE + 1),
     ownerRow("boundary", DAY_ONE + 2),
     turn("a", DAY_ONE + 3, [posted("one", DAY_ONE + 3, "first")]),
     turn("b", DAY_ONE + 4, [posted("two", DAY_ONE + 4, "second")]),
@@ -370,7 +375,7 @@ it("keeps the latest answer in the preview while an earlier reply on the same li
 });
 
 it.each([{ missing: [0] }, { missing: [2] }, { missing: [0, 2] }])(
-  "keeps the answer line until rows $missing load",
+  "keeps the answer with its question while rows $missing load and unload",
   ({ missing }) => {
     const messages = [
       outsideRow(priya("question", DAY_ONE)),
@@ -381,23 +386,71 @@ it.each([{ missing: [0] }, { missing: [2] }, { missing: [0, 2] }])(
     const input = { ...inputFor(messages), skeleton };
     const cold = withMissingRows(input, missing);
     const project = createActivityProjection();
-    const before = compare(project, cold);
-    expect(before.lines.size).toBe(2);
-    const [question, later] = before.lines.values();
-    expect(before.targets.get("answer")?.line).toBe(later.id);
-    const loaded = compare(project, input);
-    expect([...loaded.lines.keys()]).toEqual([question.id]);
-    expect(loaded.targets.get("answer")?.line).toBe(question.id);
-    expect(
-      loaded.lines
-        .get(question.id)
-        ?.conversations[0].parts.map(
-          (part) => part.arrival?.messageId ?? part.post?.blockId,
-        ),
-    ).toEqual(["question", "answer"]);
-    expect(compare(project, cold).targets.get("answer")?.line).toBe(later.id);
+    const loaded = foldOutsideActivity(input);
+    const [line] = loaded.lines.values();
+    const target = loaded.targets.get("answer");
+    expect(target?.line).toBe(line.id);
+    for (const state of [cold, input, cold]) {
+      const result = compare(project, state);
+      expect([...result.lines.keys()]).toEqual([line.id]);
+      expect(result.targets.get("answer")).toEqual(target);
+      expect(
+        result.lines
+          .get(line.id)
+          ?.conversations[0].parts.map(
+            (part) => part.arrival?.messageId ?? part.post?.blockId,
+          ),
+      ).toEqual(["question", "answer"]);
+    }
   },
 );
+
+it("opens a distant indexed answer at its target without loading the intervening rows", () => {
+  const messages = [
+    sharedQuestion("question", DAY_ONE),
+    sharedQuestion("follow-up", DAY_ONE + 1),
+    ...Array.from({ length: 49 }, (_, i) =>
+      ownerRow(String(i), DAY_ONE + i + 2),
+    ),
+    turn("later", DAY_ONE + 51, [posted("answer", DAY_ONE + 51, "question")]),
+  ];
+  const skeleton = rowSkeletonOf("chat", messages);
+  const input = { ...inputFor(messages), skeleton };
+  const cold = withMissingRows(input, [0, 1, 51]);
+  const key = activityTargetKey(skeleton[51].rowId, "answer");
+  const closed = foldOutsideActivity(cold);
+  const target = closed.targets.get(key);
+  if (!target) throw new Error("Missing indexed answer target");
+  expect(target.line).toBe(closed.targets.get("question")?.line);
+  const preview = foldOutsideActivity({
+    ...cold,
+    opened: new Set([target.line]),
+  });
+  expect(activityOrdinalRange(preview.rows, 0, 2)?.runs).toEqual([
+    { fromOrdinal: 1, toOrdinal: 2 },
+  ]);
+  const runs = [
+    { fromOrdinal: 0, toOrdinal: 2 },
+    { fromOrdinal: 51, toOrdinal: 52 },
+  ];
+  const opened = new Set([target.line, target.conversation]);
+  for (const state of [cold, input]) {
+    const result = foldOutsideActivity({ ...state, opened });
+    const group = result.lines.get(target.line)?.conversations[0];
+    if (!group) throw new Error("Missing question thread");
+    expect(conversationDemand(group, false)).toEqual([0, 51]);
+    expect(conversationDemand(group, true)).toEqual([0, 51, 1]);
+    expect(result.targets.get(key)).toEqual(target);
+    const index = result.rows.findIndex((row) => row.key === target.key);
+    expect(result.rows[index].ordinal).toBe(51);
+    expect(result.rows[index - 1].ordinal).toBe(0);
+    expect(result.rows[index + 1].ordinal).toBe(1);
+    expect(
+      activityOrdinalRange(result.rows, index - 1, index + 2)?.runs,
+    ).toEqual(runs);
+    expect(activityOrdinalRange(result.rows, 0, index - 1)?.runs).toEqual(runs);
+  }
+});
 
 it("shows the next day's counts without loading a mixed turn before the previous line", () => {
   const messages = [

@@ -255,6 +255,7 @@ function addPart(walk: Walk, part: OutsidePart): void {
   walk.current.parts.push(part);
   if (part.arrival) walk.index.arrivals.set(part.arrival.messageId, part);
   if (part.post) recordDelivery(walk.index, part.post);
+  if (part.stampedAnswer) walk.index.stampedAnswers.add(part.stampedAnswer);
 }
 
 function noteMixedGap(
@@ -395,25 +396,55 @@ function inputsAt(
 
 interface SegmentPart {
   readonly segment: MessageSegment;
+  readonly stamped: string | null;
   readonly kind: Disposition;
   readonly post: OutsidePart["post"];
   readonly answers: string | undefined;
   readonly at: number;
 }
 
+// A compact index supplies the first post directly. A mixed or unindexed
+// row may be split into several list parts, all sharing one source model.
+function firstPost(
+  row: Loaded,
+  fact: OutsideRow | undefined,
+  input: Inputs,
+  parts: readonly SegmentPart[],
+): OutsidePart["post"] {
+  if (fact?.kind === "work") return fact.posts?.[0] ?? null;
+  if (!row.part) return parts.find((part) => part.post)?.post ?? null;
+  const first = row.model.segments.find(
+    (segment) =>
+      (segment.kind === "text" || segment.kind === "tool") &&
+      segment.connectorPost,
+  );
+  if (!first) return null;
+  const target =
+    courierAnsweredEvent(first) ?? inputsAt(input, row, first, fact).target;
+  return postAt(first, fact, courierRowTime(row.model), target);
+}
+
 function segmentAction(
   row: Loaded,
   part: SegmentPart,
   originalKey: string,
+  placementPost: OutsidePart["post"],
 ): Action {
   const { kind, segment, answers, at, post } = part;
   if (kind !== "fold") return { kind, row };
   const sent = courierReplyTime(segment, row.model);
+  const stampedAnswer =
+    !post &&
+    placementPost &&
+    part.stamped !== placementPost.answers &&
+    part.stamped;
   return {
     row,
     at,
     answers,
     post,
+    ...(!post && placementPost ? { placementPost } : {}),
+    ...(stampedAnswer ? { stampedAnswer } : {}),
     arrival: null,
     send:
       sent === null
@@ -507,6 +538,7 @@ function assistant(
     const post = postAt(segment, fact, at, answers);
     return {
       segment,
+      stamped,
       at: post?.at ?? at,
       answers: post ? post.answers : answers,
       post,
@@ -521,12 +553,13 @@ function assistant(
       model.manualRungAnchorId;
     return { row, kind: end ? "end" : "quiet", copies, personReplies };
   }
+  const placementPost = firstPost(row, fact, input, parts);
   const pieces: Loaded[] = [];
   const actions: Action[] = [];
   for (const [i, part] of parts.entries()) {
     const item = piece(row, [part.segment], i);
     pieces.push(item);
-    actions.push(segmentAction(item, part, row.key));
+    actions.push(segmentAction(item, part, row.key, placementPost));
   }
   if (model.stopped && (!row.part || row.part.index === row.part.count - 1)) {
     const stop = {

@@ -97,7 +97,6 @@ import type {
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { InterviewAnswer } from "@traycer/protocol/persistence/epic/schemas";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
-import type { ChatForkMode } from "@/components/chat/chat-message";
 import {
   type ChatComposerProps,
   type ChatComposerSideChatInput,
@@ -485,9 +484,6 @@ export interface ChatLowerInterviewState {
     reason: string,
     draftAnswers: ReadonlyArray<InterviewAnswer> | undefined,
   ) => string | null;
-  // Branch the chat at the pending question (see ChatForkMode). null when the
-  // pending interview has no stable fork boundary.
-  readonly onFork: ((mode: ChatForkMode) => void) | null;
   /** External jump targeting the pending composer card, or null when none. */
   readonly highlightedBlockId: string | null;
   /** Advances on each jump so a repeat to the same card restarts the pulse. */
@@ -1953,7 +1949,6 @@ function ComposerSurface(props: {
             isBusy={model.interview.isBusy}
             onSubmit={answerable ? model.interview.onAnswer : null}
             onSkip={answerable ? model.interview.onSkip : null}
-            onFork={model.access.canAct ? model.interview.onFork : null}
             epicId={model.composer.currentEpicId}
             hostId={tabHostId}
             navigationHighlighted={
