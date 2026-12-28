@@ -130,16 +130,15 @@ function cloudRows(
 
 export async function openChoosingTask(options: {
   readonly chats: readonly ChatDuringMigration[];
+  readonly supportsChoices?: boolean;
   readonly chatChoicesAnswer: (
     request: MigrationChatChoicesRequest,
   ) => Promise<MigrationChatChoicesResponse>;
 }): Promise<OpenedTask> {
   const { chats, chatChoicesAnswer } = options;
-  recordNegotiatedHostMethods(HOST_ID, [
-    ...BASE_COMPUTER_METHODS,
-    "epic.listChatsDuringMigration",
-    "epic.chatChoices",
-  ]);
+  const methods = [...BASE_COMPUTER_METHODS, "epic.listChatsDuringMigration"];
+  if (options.supportsChoices !== false) methods.push("epic.chatChoices");
+  recordNegotiatedHostMethods(HOST_ID, methods);
   const parsedCloudList = listCloudChatsResponseV17Schema.parse({
     chats: cloudRows(chats),
   });
