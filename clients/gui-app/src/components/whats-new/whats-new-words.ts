@@ -65,17 +65,18 @@ export const FLOORS: Readonly<Record<FloorIndex, Floor>> = {
   },
   [FLOOR.connectors]: {
     label: "Connectors",
-    before: "An agent read Slack only when you asked it in Traycer.",
+    before: "An agent read your team chat only when you asked it in Traycer.",
     upgraded: {
-      heading: "Now your bot answers in Slack.",
-      text: "Teammates mention it and it answers there. It works in GitHub, Linear and more.",
+      heading: "Now your bot answers in your team chat.",
+      text: "Teammates mention it and it answers there. It works in GitHub, GitLab and more.",
       start:
-        "Connect Slack in Settings › Connectors, then add it to a bot. Your MCP servers keep working.",
+        "Connect Discord or Teams in Settings › Connectors, then add it to a bot. Your MCP servers keep working.",
     },
     fresh: {
-      heading: "Mention your bot in Slack.",
-      text: "It answers right there, from the computer you choose. You decide who can message it. It works in GitHub, Linear and more.",
-      start: "Connect Slack in Settings › Connectors, then add it to a bot.",
+      heading: "Mention your bot in your team chat.",
+      text: "It answers right there, from the computer you choose. You decide who can message it. It works in GitHub, GitLab and more.",
+      start:
+        "Connect Discord or Teams in Settings › Connectors, then add it to a bot.",
     },
   },
   [FLOOR.factories]: {

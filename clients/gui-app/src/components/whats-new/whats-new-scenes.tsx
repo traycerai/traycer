@@ -463,7 +463,7 @@ function Press(props: {
 
 function ConnectorsScene(props: SceneProps): ReactNode {
   const { bot, upgrading } = props;
-  const slack = TOUR_SERVICES[0];
+  const teamChat = TOUR_SERVICES[0];
   return (
     <div className="whats-new-calls">
       {upgrading ? (
@@ -471,18 +471,16 @@ function ConnectorsScene(props: SceneProps): ReactNode {
           <header>
             <MessageSquare /> In Traycer
           </header>
-          <p className="whats-new-you">
-            Read #builds in Slack. What broke last night?
-          </p>
+          <p className="whats-new-you">Read #builds. What broke last night?</p>
           <p className="whats-new-tool">
-            <img src={slack.mark} alt="" /> Read 14 messages in #builds
+            <MessagesSquare /> Read 14 messages in #builds
           </p>
           <p>A test timed out.</p>
         </div>
       ) : null}
-      <div className="whats-new-panel whats-new-slack">
+      <div className="whats-new-panel whats-new-team-chat">
         <header>
-          <img src={slack.mark} alt="" /> #builds
+          <img src={teamChat.mark} alt="" /> #builds
         </header>
         <div className="whats-new-post">
           <span className="whats-new-person">M</span>
@@ -504,7 +502,7 @@ function ConnectorsScene(props: SceneProps): ReactNode {
 
 /* ----------------------------------------------------------- Factories */
 
-const GITHUB = TOUR_SERVICES[4];
+const GITHUB = TOUR_SERVICES[3];
 const PULL_REQUESTS = [414, 413, 412];
 
 const FACTORY_NAME = "Factory: review new pull requests";
@@ -556,7 +554,7 @@ function FactoryScene(props: SceneProps): ReactNode {
 
 const SETUP = [
   { name: "Claude Code", kind: "Account", Icon: UserRound },
-  { name: "Slack", kind: "Connector", Icon: Plug },
+  { name: "GitHub", kind: "Connector", Icon: Plug },
   { name: "Check phone layouts", kind: "Skill", Icon: FileText },
 ];
 

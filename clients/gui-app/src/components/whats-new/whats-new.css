@@ -1728,7 +1728,7 @@
 }
 
 .whats-new-asked,
-.whats-new-slack {
+.whats-new-team-chat {
   grid-area: 1 / 1;
   align-self: center;
   transition:
@@ -1769,18 +1769,18 @@
   scale: 0.9;
 }
 
-.whats-new-slack {
+.whats-new-team-chat {
   overflow: hidden;
   background: #1b1d21;
 }
 
-.whats-new-slack > header {
+.whats-new-team-chat > header {
   border-bottom: 1px solid #ffffff1a;
   color: #fff;
   font-weight: 700;
 }
 
-.whats-new-window[data-lamp="off"] .whats-new-slack {
+.whats-new-window[data-lamp="off"] .whats-new-team-chat {
   opacity: 0;
   translate: 4em 0;
 }

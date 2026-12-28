@@ -2,9 +2,8 @@ import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance
 import discordMark from "@/assets/connector-marks/discord-dark.svg?no-inline";
 import githubMark from "@/assets/connector-marks/github-dark.svg?no-inline";
 import gitlabMark from "@/assets/connector-marks/gitlab.png?no-inline";
-import jiraMark from "@/assets/connector-marks/jira.svg?no-inline";
-import linearMark from "@/assets/connector-marks/linear-dark.svg?no-inline";
-import slackMark from "@/assets/connector-marks/slack.svg?no-inline";
+import pagerdutyMark from "@/assets/connector-marks/pagerduty.svg?no-inline";
+import sentryMark from "@/assets/connector-marks/sentry-dark.svg?no-inline";
 import teamsMark from "@/assets/connector-marks/teams.svg?no-inline";
 import telegramMark from "@/assets/connector-marks/telegram.svg?no-inline";
 
@@ -27,14 +26,13 @@ export type SetupStep = "agents" | "work";
 export type TourStep = "intro" | SetupStep | "lighting" | FloorIndex | "end";
 
 export type ServiceId =
-  | "slack"
-  | "teams"
   | "discord"
+  | "teams"
   | "telegram"
   | "github"
   | "gitlab"
-  | "linear"
-  | "jira";
+  | "sentry"
+  | "pagerduty";
 
 export interface TourService {
   readonly id: ServiceId;
@@ -46,14 +44,18 @@ export interface TourService {
 
 /** In the order their sockets sit on the switchboard. */
 export const TOUR_SERVICES: readonly TourService[] = [
-  { id: "slack", label: "Slack", color: "#e0a6d6", mark: slackMark },
-  { id: "teams", label: "Teams", color: "#8f95f0", mark: teamsMark },
   { id: "discord", label: "Discord", color: "#8a95f7", mark: discordMark },
+  { id: "teams", label: "Teams", color: "#8f95f0", mark: teamsMark },
   { id: "telegram", label: "Telegram", color: "#5bb8ea", mark: telegramMark },
   { id: "github", label: "GitHub", color: "#d5e2e6", mark: githubMark },
   { id: "gitlab", label: "GitLab", color: "#f59a5b", mark: gitlabMark },
-  { id: "linear", label: "Linear", color: "#a9b0f5", mark: linearMark },
-  { id: "jira", label: "Jira", color: "#62a0f7", mark: jiraMark },
+  { id: "sentry", label: "Sentry", color: "#c3a6e8", mark: sentryMark },
+  {
+    id: "pagerduty",
+    label: "PagerDuty",
+    color: "#5fce86",
+    mark: pagerdutyMark,
+  },
 ];
 
 /** What is said in the example call, at seconds after the floor's light. */

@@ -173,7 +173,7 @@ function cable(
 }
 
 /** Who the switchboard has on the line: each in turn, one of them, or nobody. */
-export type Caller = "each" | "slack" | "nobody";
+export type Caller = "each" | "team-chat" | "nobody";
 
 function switchboard(g: Surface, t: number, caller: Caller): void {
   const turn = Math.floor(t / CALL_SECONDS) % TOUR_SERVICES.length;

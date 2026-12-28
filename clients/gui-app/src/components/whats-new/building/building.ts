@@ -324,9 +324,9 @@ export function createBuilding(options: {
       world.drawImage(rooms[floor].canvas, 0, 0);
     const inView = roomOf(scene.step) === floor;
     const awake = inView ? scene.lamp : lightsOn || visited.has(floor);
-    // The light on the switchboard's floor finds Slack on the line.
+    // The light on the switchboard's floor finds the team chat on the line.
     let caller: Caller = "each";
-    if (inView) caller = scene.lamp ? "slack" : "nobody";
+    if (inView) caller = scene.lamp ? "team-chat" : "nobody";
     drawBehind(
       world,
       floor,

@@ -30,7 +30,7 @@ export function drawRoomPictures(
       floor,
       {
         furniture: rooms[FLOOR.environments].canvas,
-        caller: "slack",
+        caller: "team-chat",
         opening,
         lit: true,
         asleep: false,
