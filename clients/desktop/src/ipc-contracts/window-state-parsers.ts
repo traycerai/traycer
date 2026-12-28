@@ -1,3 +1,4 @@
+import { MAX_EARLIER_KEPT_EDITS } from "./window-types";
 import { parseLandingMirrorSaves } from "@traycer-clients/shared/landing-draft-projection";
 /**
  * Pure parsers for the per-window state shapes in `window-types.ts`. They
@@ -122,6 +123,14 @@ export function parseLandingDraft(
   }
   const obj = value as Record<string, unknown>;
   const source = parseJsonRecord(obj.keptSource);
+  const earlier = Array.isArray(source?.earlier)
+    ? source.earlier
+        .slice(-MAX_EARLIER_KEPT_EDITS)
+        .filter(
+          (value): value is string =>
+            typeof value === "string" && /^[a-f0-9]{64}$/.test(value),
+        )
+    : [];
   if (typeof obj.id !== "string") {
     return null;
   }
@@ -194,7 +203,13 @@ export function parseLandingDraft(
     typeof source.draftId === "string" &&
     typeof source.digest === "string" &&
     /^[a-f0-9]{64}$/.test(source.digest)
-      ? { keptSource: { draftId: source.draftId, digest: source.digest } }
+      ? {
+          keptSource: {
+            draftId: source.draftId,
+            digest: source.digest,
+            ...(earlier.length ? { earlier } : {}),
+          },
+        }
       : {}),
     ...(obj.keepSubmittedContent === true
       ? { keepSubmittedContent: true }

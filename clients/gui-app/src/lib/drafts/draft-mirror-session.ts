@@ -1788,10 +1788,12 @@ export class DraftMirrorSession {
   }
 
   private listingEnded(complete: boolean): void {
-    if (complete) {
-      this.listingFailures = 0;
-      return;
-    }
+    if (!complete) this.retryListing();
+    else if (this.listingRetry === null) this.listingFailures = 0;
+  }
+
+  /** A host list may finish while main still owes a local retirement read. */
+  retryListing(): void {
     if (this.isAbandoned() || this.listingRetry !== null) return;
     const wait = this.retryWait(this.listingFailures);
     this.listingFailures += 1;

@@ -25,6 +25,7 @@ import {
   mountMarkedEditor,
 } from "./marked-draft-move-desktop.fixture";
 import { openBoundLandingWindow } from "./bound-landing-window.fixture";
+import { untilAborted } from "@traycer-clients/shared/auth/request-abort";
 import { act } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { landingDocument } from "@/lib/drafts/__tests__/draft-listing-test-support";
@@ -43,11 +44,13 @@ describe("delivery to a second open window", () => {
   setupLandingComposerActions();
   it.for(
     [0, 1].flatMap((minor) =>
-      [false, true].map((competing) => ({ minor, competing })),
+      [false, true].flatMap((competing) =>
+        [false, true].map((redirect) => ({ minor, competing, redirect })),
+      ),
     ),
   )(
-    "keeps one published edit after an older Send on delete 1.$minor (newer phone edit=$competing)",
-    async ({ minor, competing }, { signal }) => {
+    "keeps one published edit after an older Send on delete 1.$minor (newer phone edit=$competing, redirect=$redirect)",
+    async ({ minor, competing, redirect }, { signal }) => {
       const open = (directory: string | null) =>
         openBoundLandingWindow(signal, {
           accountId: ACCOUNT,
@@ -125,9 +128,44 @@ describe("delivery to a second open window", () => {
       await flushLandingDraftProjection();
       expect(get()?.hostRevision).toBe(2);
       expect(focus()).toBe(id);
+      const resume = Promise.withResolvers<void>();
+      const hostContent = () => {
+        const row = computer.rows.get(id);
+        if (row?.kind !== "landing") throw new Error("missing landing draft");
+        return row.portable.content;
+      };
+      const delayProjection = async () => {
+        const entered = Promise.withResolvers<void>();
+        const update = desktop.windows.update.bind(desktop.windows);
+        const spy = vi
+          .spyOn(desktop.windows, "update")
+          .mockImplementation(async (window, patch) => {
+            if (window === DESTINATION && patch.landingDraftEdits?.length) {
+              entered.resolve();
+              await untilAborted(resume.promise, signal);
+            }
+            return update(window, patch);
+          });
+        bound.beforeClose(() => {
+          resume.resolve();
+          spy.mockRestore();
+        });
+        act(() => {
+          editor.focusAtEnd("hold-view");
+          editor.insertPlainText(" later");
+        });
+        runtime.flush();
+        await host.session.flush([id]);
+        await untilAborted(entered.promise, signal);
+        expect(computer.rows.get(id)?.revision).toBe(3);
+        expect(
+          desktop.windows.get(DESTINATION).landingDrafts[0]?.content,
+        ).not.toEqual(hostContent());
+      };
+      if (redirect) await delayProjection();
       if (competing)
         computer.rows.set(id, {
-          ...landingDocument(id, 3, "another device"),
+          ...landingDocument(id, 4, "another device"),
           ownerHostId: TEST_HOST_ID,
           adoption: { state: "adopted", hostId: TEST_HOST_ID },
         });
@@ -149,13 +187,20 @@ describe("delivery to a second open window", () => {
         },
       });
       expect(sent.kind).toBe("draft-retired");
+      resume.resolve();
+      await flushLandingDraftProjection();
       await drain();
       await flushLandingDraftProjection();
       await desktop.disk.flush();
+      if (redirect && !competing) {
+        expect(
+          desktop.windows.get(DESTINATION).landingDrafts.map((d) => d.content),
+        ).toEqual([hostContent()]);
+      }
       expect(await mirror.deleteDeliveredLandingDraft(target, id, null)).toBe(
         "conflict",
       );
-      if (competing || minor === 0) await host.session.refresh();
+      await host.session.refresh();
       expect(computer.deletes).toEqual([]);
       expect(state().drafts).toHaveLength(competing ? 2 : 1);
       mirror.bindLandingAdoptionHost(TEST_HOST_ID);
@@ -166,10 +211,10 @@ describe("delivery to a second open window", () => {
       expect(focus()).toBe(state().activeDraftId);
       const successor = focus();
       expect(successor).not.toBe(id);
-      if (competing || minor === 0) await host.session.refresh();
+      await host.session.refresh();
       if (competing) {
         expect(state().drafts).toHaveLength(2);
-        expect(computer.rows.get(id)?.revision).toBe(3);
+        expect(computer.rows.get(id)?.revision).toBe(4);
         expect(computer.deletes).toEqual([]);
         return;
       }

@@ -1,3 +1,4 @@
+import { MAX_EARLIER_KEPT_EDITS } from "../../ipc-contracts/window-types";
 import { isFieldRecord } from "@traycer-clients/shared/preference-field-edits";
 import type { LandingRecoveryUpgrade } from "@traycer-clients/shared/landing-draft-projection";
 import { isDeepStrictEqual } from "node:util";
@@ -283,6 +284,21 @@ function keepSibling(row: PerWindowLandingDraft, plan: SiblingPlan) {
     (!row.localContentEditId || siblingVersion(row) !== plan.witnessed)
   );
 }
+// Only edits redirected from the retired draft extend its history. Edits
+// addressed directly to the successor leave this evidence unchanged.
+function redirectedSource(
+  source: PerWindowLandingDraft["keptSource"],
+  next: PerWindowLandingDraft,
+) {
+  const digest = next.authoredDigest;
+  if (!source || source.draftId !== next.id) return {};
+  if (!digest || source.digest === digest) return { keptSource: source };
+  const earlier = [...(source.earlier ?? []), source.digest]
+    .filter((value) => value !== digest)
+    .slice(-MAX_EARLIER_KEPT_EDITS);
+  return { keptSource: { draftId: next.id, digest, earlier } };
+}
+
 function independentCopy(
   row: PerWindowLandingDraft,
   id: string,
@@ -2871,7 +2887,7 @@ export class PerWindowState {
           successorId,
           editId,
         ),
-        ...(current?.keptSource ? { keptSource: current.keptSource } : {}),
+        ...redirectedSource(current?.keptSource, next),
       });
       slot.savedEditId = editId;
       slot.savedFingerprint = fingerprint;

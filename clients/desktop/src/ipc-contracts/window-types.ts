@@ -16,6 +16,9 @@ import type {
 import type { Layer0UnavailableCause } from "@traycer/protocol/host/lifecycle/layer0-frame";
 import type { HostEnsureFailure } from "@traycer-clients/shared/platform/runner-host";
 
+// One current edit and seven earlier projections of the same retired draft.
+export const MAX_EARLIER_KEPT_EDITS = 7;
+
 export type JsonPrimitive = string | number | boolean | null;
 export type JsonValue =
   | JsonPrimitive
@@ -152,7 +155,11 @@ export interface PerWindowLandingDraft {
   readonly mirrorHostId?: string;
   /** Acknowledged host revision, scoped to this account, draft and store. */
   readonly authoredDigest?: string;
-  readonly keptSource?: { readonly draftId: string; readonly digest: string };
+  readonly keptSource?: {
+    readonly draftId: string;
+    readonly digest: string;
+    readonly earlier?: string[];
+  };
   readonly mirrorBase?: LandingMirrorSave;
   readonly mirrorOutstanding?: LandingMirrorSave;
   readonly keepSubmittedContent?: true;

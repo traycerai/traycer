@@ -946,10 +946,7 @@ export class LandingSendStore {
   }
 
   private siblings?: {
-    kept(): ReadonlyMap<
-      string,
-      { readonly draftId: string; readonly digest: string }
-    >;
+    kept(): ReadonlyMap<string, NonNullable<SiblingCopies["keptSource"]>>;
     plan(
       windowId: string,
       draftId: string,
@@ -3942,10 +3939,15 @@ export class LandingSendStore {
       string,
       NonNullable<LandingDelivery["keptEdits"]>
     >();
-    for (const [successorId, { draftId, digest }] of kept) {
+    for (const [successorId, { draftId, digest, earlier }] of kept) {
       const retired = state.retirements.entries.has(successorId);
       keptByDraft.set(draftId, [
         ...(keptByDraft.get(draftId) ?? []),
+        ...(earlier ?? []).map((value) => ({
+          successorId,
+          digest: value,
+          retired,
+        })),
         { successorId, digest, retired },
       ]);
     }

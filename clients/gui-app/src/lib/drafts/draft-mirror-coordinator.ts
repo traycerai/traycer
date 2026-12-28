@@ -2087,8 +2087,9 @@ function matchingKeptEdit(
   )
     return;
   const delivery = currentDesktopLandingDelivery(row.draftId);
+  // Only a fresh view of this removal can establish a negative match.
   if (delivery?.sentLanding?.landing.operationId !== sent.landing.operationId)
-    return;
+    return null;
   const digest = landingAuthoredDigest(row);
   return delivery.keptEdits?.find((edit) => edit.digest === digest);
 }
@@ -2168,6 +2169,10 @@ async function applySurvivingLanding(
   )
     return false;
   const kept = matchingKeptEdit(document, context.storeId ?? null, sent);
+  if (kept === null) {
+    sessions.get(sent.hostId)?.session.retryListing();
+    return false;
+  }
   if (kept) {
     // A failed read leaves both rows for the next listing. On rc.1 only
     // suppress the local duplicate, never delete the extra row by ID.

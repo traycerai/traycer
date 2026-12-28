@@ -1,3 +1,4 @@
+import { MAX_EARLIER_KEPT_EDITS } from "../../ipc-contracts/window-types";
 import { z } from "zod";
 import { isRecord } from "../browser-view/guards";
 
@@ -17,7 +18,13 @@ const siblingPlans = z.record(
 // initial ledger attempt. Earlier ledgers only recorded known windows.
 const siblingCopiesSchema = z.strictObject({
   plans: siblingPlans,
-  keptSource: z.strictObject({ draftId: z.string(), digest }).optional(),
+  keptSource: z
+    .strictObject({
+      draftId: z.string(),
+      digest,
+      earlier: z.array(digest).max(MAX_EARLIER_KEPT_EDITS).optional(),
+    })
+    .optional(),
   removal: z.strictObject({ writer: digest, seed: z.uuid() }).optional(),
 });
 export type SiblingCopies = z.infer<typeof siblingCopiesSchema>;

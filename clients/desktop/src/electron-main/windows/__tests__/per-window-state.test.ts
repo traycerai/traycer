@@ -569,6 +569,61 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
       }
     });
 
+    it("keeps only the last eight distinct edits redirected from the original across restart", async ({
+      signal,
+    }) => {
+      const path = join(tempDir, "redirected.json");
+      const world = await pair(path, signal, true);
+      const { windows, sends, admission, create, set, store } = world;
+      const digest = (n: number) => n.toString(16).repeat(64);
+      const expected = {
+        draftId: original.id,
+        digest: digest(4),
+        earlier: [2, 3, 5, 6, 7, 8, 9].map(digest),
+      };
+      try {
+        await create("writer", original);
+        await create("peer", edited);
+        await store.flush();
+        expect(retire(windows, sends, admission, original).response.kind).toBe(
+          "draft-retired",
+        );
+        await windows.removeDeliveredLandingDraft(original.id, "writer");
+        for (const [i, n] of [1, 2, 3, 4, 5, 6, 7, 8, 9, 4].entries()) {
+          await set(i + 1, {
+            ...edited,
+            content: text(String(n)),
+            authoredDigest: digest(n),
+            localContentEditId: "late-" + i,
+          });
+        }
+        const kept = windows.get("peer").landingDrafts[0];
+        if (!kept) throw new Error("missing sibling");
+        expect(kept.keptSource).toEqual(expected);
+        await set(11, {
+          ...kept,
+          content: text("direct edit"),
+          authoredDigest: digest(0),
+          localContentEditId: "direct",
+        });
+        await store.flush();
+        expect(windows.get("peer").landingDrafts[0]).toMatchObject({
+          keptSource: expected,
+          content: text("direct edit"),
+        });
+      } finally {
+        await world.close();
+      }
+      const cold = await pair(path, signal, true);
+      try {
+        expect(cold.windows.get("peer").landingDrafts[0]?.keptSource).toEqual(
+          expected,
+        );
+      } finally {
+        await cold.close();
+      }
+    });
+
     const orders = [0, 1, 2].flatMap((failures) =>
       (["absent", "mirror", "typed"] as const).flatMap((initial) =>
         (["before", "during", "after"] as const).map((when) => ({
@@ -639,12 +694,11 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
           expect(rows).toMatchObject([{ content: edited.content }]);
           expect(rows[0]?.keptSource).toEqual({
             draftId: id,
-            digest:
-              // Without a failed write, retirement already redirects the "during" edit to S.
-              initial === "typed" &&
-              (when === "after" || (failures === 0 && when === "during"))
-                ? "a".repeat(64)
-                : edited.authoredDigest,
+            digest: edited.authoredDigest,
+            ...(initial === "typed" &&
+            (when === "after" || (failures === 0 && when === "during"))
+              ? { earlier: ["a".repeat(64)] }
+              : {}),
           });
           expect(
             sends.call({ kind: "landing-sibling", draftId: id }, "peer", {})
