@@ -98,6 +98,7 @@ import {
   setAsideReportContext,
   type ChatPowers,
 } from "@/lib/bots-in-tasks/chat-powers";
+import { OlderComputerNotice } from "@/components/epic-canvas/renderers/older-computer-notice";
 import { useChatRowPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { isEditableRole } from "@/lib/epic-permissions";
@@ -1744,7 +1745,13 @@ function TaskBotRow(props: {
                 </span>
               ) : (
                 <>
-                  <NeedsYouRowTooltip label={needsYouLabel(bot.state, powers)}>
+                  <ChatRowTooltip
+                    powers={powers}
+                    hostId={bot.chat.hostId}
+                    chatKind="bot"
+                    inDrawer={revealed}
+                    needsYou={bot.state.needsYou}
+                  >
                     <button
                       type="button"
                       // Its own slot, not the tooltip's: the phone's touch CSS
@@ -1769,7 +1776,7 @@ function TaskBotRow(props: {
                       {title}
                       {props.unread ? <UnreadWord /> : null}
                     </button>
-                  </NeedsYouRowTooltip>
+                  </ChatRowTooltip>
                   <NotificationWatch
                     surface="indicator"
                     epicId={epicId}
@@ -2030,57 +2037,66 @@ function TaskThreadRow(props: {
       displayTitle={title}
       className={props.elbow}
     >
-      <button
-        ref={dragRef}
-        onPointerDown={onPointerDown}
-        onTouchStart={onTouchStart}
-        onTouchMove={onTouchMove}
-        type="button"
-        data-testid="task-panel-thread-row"
-        data-chat-powers={powers}
-        data-sidebar-node-id={thread.chat.id}
-        className={cn(
-          THREAD_ROW_BODY_CLASS,
-          menuRoom,
-          "hover:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50",
-          SIDEBAR_REVEAL_HIGHLIGHT_CLASS,
-          threadToneClass(props.unread),
-          inFront && !props.outranked && "bg-foreground/6",
-          cursorClass,
-          isDragging && "opacity-60",
-        )}
-        onClick={() => {
-          if (!preview(thread.chat.id))
-            openThread(props.epicId, thread.chat.id, mobileTarget);
-        }}
+      <ChatRowTooltip
+        powers={powers}
+        hostId={thread.chat.hostId}
+        chatKind="thread"
+        inDrawer={inDrawer}
+        needsYou={null}
       >
-        <ThreadMark className="size-3.5" />
-        {powers === "full" ? null : (
-          <Lock className="size-3 shrink-0" aria-hidden />
-        )}
-        {externalMark}
-        <ThreadRowTitle title={title} powers={powers} shown={inDrawer} />
-        <PrivateChatMark chatId={thread.chat.id} rowKind="thread" />
-        {props.unread ? <UnreadWord /> : null}
-        <NotificationWatch
-          surface="indicator"
-          epicId={props.epicId}
-          chatId={thread.chat.id}
-          hostId={thread.chat.hostId}
-        />
-        {powers === "full" ? (
-          <ThreadRowStateMarks
+        <button
+          ref={dragRef}
+          onPointerDown={onPointerDown}
+          onTouchStart={onTouchStart}
+          onTouchMove={onTouchMove}
+          type="button"
+          data-slot="task-panel-thread-open"
+          data-testid="task-panel-thread-row"
+          data-chat-powers={powers}
+          data-sidebar-node-id={thread.chat.id}
+          className={cn(
+            THREAD_ROW_BODY_CLASS,
+            menuRoom,
+            "hover:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50",
+            SIDEBAR_REVEAL_HIGHLIGHT_CLASS,
+            threadToneClass(props.unread),
+            inFront && !props.outranked && "bg-foreground/6",
+            cursorClass,
+            isDragging && "opacity-60",
+          )}
+          onClick={() => {
+            if (!preview(thread.chat.id))
+              openThread(props.epicId, thread.chat.id, mobileTarget);
+          }}
+        >
+          <ThreadMark className="size-3.5" />
+          {powers === "full" ? null : (
+            <Lock className="size-3 shrink-0" aria-hidden />
+          )}
+          {externalMark}
+          <ThreadRowTitle title={title} powers={powers} shown={inDrawer} />
+          <PrivateChatMark chatId={thread.chat.id} rowKind="thread" />
+          {props.unread ? <UnreadWord /> : null}
+          <NotificationWatch
+            surface="indicator"
             epicId={props.epicId}
-            thread={thread}
-            swapsWithMenu={swapsWithMenu}
+            chatId={thread.chat.id}
+            hostId={thread.chat.hostId}
           />
-        ) : (
-          <ThreadRowIdleTime
-            updatedAt={thread.chat.updatedAt}
-            swapsWithMenu={swapsWithMenu}
-          />
-        )}
-      </button>
+          {powers === "full" ? (
+            <ThreadRowStateMarks
+              epicId={props.epicId}
+              thread={thread}
+              swapsWithMenu={swapsWithMenu}
+            />
+          ) : (
+            <ThreadRowIdleTime
+              updatedAt={thread.chat.updatedAt}
+              swapsWithMenu={swapsWithMenu}
+            />
+          )}
+        </button>
+      </ChatRowTooltip>
     </ManagedThreadRow>
   );
 }
@@ -2483,36 +2499,33 @@ function TaskBotRowLine(props: {
   );
 }
 
-/** What a bot asks of the person, for its row's tooltip; `null` otherwise. */
-function needsYouLabel(state: TaskBotState, powers: ChatPowers): string | null {
-  if (powers !== "full" || state.needsYou === null) return null;
-  return `Needs you: ${needsYouAsk(state.needsYou)}`;
-}
-
 /**
- * What the bot asks, over its row while the row is hovered or its name holds
- * focus. The name's overlay covers the whole row, so the row's hover is the
- * name's, and the Needs you label beneath it cannot take a hover of its own.
- * Always mounted, held closed while there is nothing to say, so the name is
- * never remounted (and never loses focus) when the bot starts or stops
- * waiting on the person.
- *
- * It opens only from a hover or a focus that comes while the bot asks
- * something. A request to open made while there was nothing to say is
- * dropped, and so is an open one when the ask goes: the trigger has already
- * been told it is closed then, so leaving it later sends no close, and a
- * remembered request would open the tooltip on a row the person has left.
+ * A bot's name covers its row. A thread's button is the row. Keep the
+ * trigger mounted even without a label, so a change never costs it focus.
+ * Drop requests made without a label and close when it clears. Otherwise
+ * a later label can reopen a tooltip on a row the person has left.
  */
-function NeedsYouRowTooltip(props: {
-  readonly label: string | null;
+function ChatRowTooltip(props: {
+  readonly powers: ChatPowers;
+  readonly hostId: string | null;
+  readonly chatKind: "bot" | "thread";
+  readonly inDrawer: boolean;
+  readonly needsYou: TaskBotState["needsYou"];
   readonly children: ReactNode;
 }): ReactNode {
-  const { label } = props;
+  const { powers, hostId, chatKind, inDrawer, needsYou } = props;
+  // The task computer can make this row older only when it is the chat's host.
+  let label: ReactNode = null;
+  if (powers === "older" && !inDrawer && hostId !== null) {
+    label = <OlderComputerNotice hostId={hostId} chatKind={chatKind} />;
+  } else if (powers === "full" && needsYou !== null) {
+    label = `Needs you: ${needsYouAsk(needsYou)}`;
+  }
   const [open, setOpen] = useState(false);
   if (label === null && open) setOpen(false);
   return (
     <TooltipWrapper
-      label={label ?? "Needs you"}
+      label={<>{label}</>}
       side="top"
       sideOffset={undefined}
       align="start"
