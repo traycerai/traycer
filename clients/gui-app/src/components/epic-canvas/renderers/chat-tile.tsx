@@ -241,7 +241,9 @@ import {
   jumpToOpenAt,
 } from "@/components/chat/chat-messages-scroll-helpers";
 import {
+  isHeldPrompt,
   isWaitingPersonSend,
+  isWaitingServiceMessage,
   localSendHiddenPromptIds,
   queueWithoutPersistedPrompts,
   splitWaitingPersonSends,
@@ -6735,10 +6737,17 @@ function useChatTileSessionViewModel(
   const steerByDefault = useCourierChatSkin(node.id);
   const courierChat = useIsCourierChat(node.id);
   const viewPending = useChatViewPending(node.id, courierChat);
-  const queueSplit = useMemo(
-    () => splitWaitingPersonSends(projectedQueue, steerByDefault),
-    [projectedQueue, steerByDefault],
-  );
+  // A whole legacy transcript has no event lines to receive these messages.
+  const { historyState } = useDrawnOldHistory(node.id, steerByDefault);
+  const foldServiceMessages = steerByDefault && historyState !== "unfolded";
+  const queueSplit = useMemo(() => {
+    const split = splitWaitingPersonSends(projectedQueue, steerByDefault);
+    if (!steerByDefault || foldServiceMessages) return split;
+    return {
+      ...split,
+      waiting: split.waiting.filter((item) => !isWaitingServiceMessage(item)),
+    };
+  }, [projectedQueue, steerByDefault, foldServiceMessages]);
   // A new task's follow-ups wait in the same split as a running chat's sends,
   // under ids no host knows, until the chat's own queue holds each.
   const openingFollowUps = useKeptOpeningFollowUps(
@@ -9797,11 +9806,15 @@ function useChatTileSessionViewModel(
     if (!steerByDefault) return null;
     const held = new Map<string, HeldSend>();
     for (const item of state.queue.items) {
-      if (!isWaitingPersonSend(item) || isOptimisticQueuedItem(item)) continue;
-      const heldByQueue =
-        state.queue.status === "paused" &&
-        (item.status === "pending" || item.status === "fallback");
-      if (item.status !== "paused" && !heldByQueue) continue;
+      if (
+        !(
+          isWaitingPersonSend(item) ||
+          (foldServiceMessages && isWaitingServiceMessage(item))
+        )
+      )
+        continue;
+      if (isOptimisticQueuedItem(item) || !isHeldPrompt(item, state.queue))
+        continue;
       const { messageId, queueItemId } = item;
       const reaction: boolean = isQueuedPersonReaction(item);
       if (reaction) continue;
@@ -9815,6 +9828,7 @@ function useChatTileSessionViewModel(
     return held.size === 0 ? null : held;
   }, [
     steerByDefault,
+    foldServiceMessages,
     state.queue,
     canAct,
     isCopy,

@@ -1,5 +1,6 @@
 /** The conversation the outside-fold suites draw, through the real row models. */
 import { renderHook } from "@testing-library/react";
+import type { OpenChatQueuedPromptItem } from "@traycer/protocol/host/agent/gui/subscribe";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import type {
   ExternalMessageEvent,
@@ -330,6 +331,7 @@ export function posted(
 export interface Run {
   readonly events: RenderedMessagesInput["events"];
   readonly activeTurn: RenderedMessagesInput["activeTurn"];
+  readonly waitingPersonSends?: ReadonlyArray<OpenChatQueuedPromptItem>;
 }
 
 /** What the reader chose and sees, and how the issues were last drawn. */
@@ -382,6 +384,7 @@ export function renderedInput(
     messages,
     events: run.events,
     rowContext: {},
+    waitingPersonSends: run.waitingPersonSends ?? [],
     pendingUserMessages: [],
     withdrawnMessageId: null,
     liveAssistantMessage: null,

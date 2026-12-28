@@ -45,6 +45,7 @@ export interface Conversation {
   answered: number;
   resolved: number;
   unanswered: number;
+  held?: number;
   active: number;
   failed: number;
 }
@@ -59,6 +60,7 @@ export interface ActivityLine {
   readonly answered: number;
   readonly unanswered: number;
   readonly count: number;
+  readonly held?: number;
   readonly active: number;
   readonly failed: number;
   readonly complete: boolean;
@@ -274,7 +276,7 @@ function conversationFor(
 
 function priority(group: Conversation): number {
   if (group.failed) return 0;
-  return group.active ? 1 : 2;
+  return group.active || group.held ? 1 : 2;
 }
 
 // A channel post can answer a message even when direct replies are unavailable.
@@ -399,7 +401,9 @@ function collect(parts: readonly OutsidePart[], index: Delivery) {
     counted.add(arrival.messageId);
     if (arrival.count > 0) kinds.add(arrival.category);
     group.count += arrival.count;
-    if (arrival.category === "incident") {
+    if (part.row.kind === "hydrated" && part.row.model.heldOutside) {
+      group.held = (group.held ?? 0) + arrival.count;
+    } else if (arrival.category === "incident") {
       if (index.checking.has(arrival.messageId)) group.active++;
       if (!countIncidents(group, arrival, incidents)) knownResolution = false;
     } else countMessage(group, arrival, index);
@@ -429,15 +433,25 @@ function activityCounts(
     active = sum("active"),
     failed = sum("failed");
 
+  const held = conversations.reduce((n, group) => n + (group.held ?? 0), 0);
   const counts: string[] = [];
   if (complete) {
     if (count) counts.push(noun(kinds, count));
     if (answered) counts.push(`${formatCount(answered)} answered`);
     if (resolved) counts.push(`${formatCount(resolved)} resolved`);
+    if (held) counts.push(`${formatCount(held)} held`);
     if (active) counts.push(`${formatCount(active)} in progress`);
     if (failed) counts.push(`${formatCount(failed)} not sent`);
   } else if (failed) counts.push("Not sent");
-  return { counts, count, answered, unanswered, active, failed };
+  return {
+    counts,
+    count,
+    answered,
+    unanswered,
+    active,
+    failed,
+    ...(held ? { held } : {}),
+  };
 }
 
 export function activityLine(

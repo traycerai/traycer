@@ -21432,6 +21432,74 @@ describe("<ChatTile />", () => {
     });
 
     it.each(["owner", "viewer"] as const)(
+      "offers cancellation of a held outside-service message only with permission (%s)",
+      async (access) => {
+        const { DAY_ONE, ENG, outsideRow, priya } =
+          await import("@/components/courier/__tests__/courier-outside-folds-support");
+        const persisted = outsideRow({
+          ...priya("outside-held", DAY_ONE),
+          ended: false,
+          place: ENG,
+        });
+        if (persisted.message.kind !== "external") {
+          throw new Error("expected an outside-service message");
+        }
+        const message = {
+          ...persisted.message,
+          deliveryId: "slack-message-a",
+        };
+        const item = waitingPrompt("outside-held", {
+          message,
+          status: "paused",
+          delivery: "next_turn",
+          targetTurnId: null,
+        });
+        chatHarness.teardown();
+        chatHarness.installWithSettings(access, [item], QUEUED_SETTINGS);
+        renderChatTile();
+        await waitForChatTileLoaded();
+
+        expectNoQueueBlock("held outside-service message");
+        const line = screen.getByRole("button", { name: /1 held/ });
+        if (line.getAttribute("aria-expanded") !== "true")
+          fireEvent.click(line);
+        await settleLegendList();
+        const entry = screen.getByRole("button", { name: /Priya Shah/ });
+        if (entry.getAttribute("aria-expanded") !== "true")
+          fireEvent.click(entry);
+        await settleLegendList();
+        expect(
+          screen.getByText("Held", { selector: '[aria-hidden="true"]' }),
+        ).toBeTruthy();
+
+        if (access === "viewer") {
+          expect(
+            screen.queryByRole("button", { name: "Cancel held message" }),
+          ).toBeNull();
+          return;
+        }
+        fireEvent.click(
+          screen.getByRole("button", { name: "Cancel held message" }),
+        );
+        expect(
+          screen.queryByRole("button", { name: "Cancel held message" }),
+        ).toBeNull();
+        expect(chatHarness.sent.at(-1)).toMatchObject({
+          kind: "queueCancel",
+          queueItemId: "queue-outside-held",
+        });
+
+        emitQueue({ status: "idle", items: [] });
+        await settleLegendList();
+        expect(
+          screen.queryByText("Held", { selector: '[aria-hidden="true"]' }),
+        ).toBeNull();
+        expect(screen.queryByTestId("outside-fold")).toBeNull();
+        expectNoQueueBlock("cancelled outside-service message");
+      },
+    );
+
+    it.each(["owner", "viewer"] as const)(
       "shows a held send once on its saved row for the %s",
       async (access) => {
         await openWith([]);
