@@ -29,8 +29,7 @@ interface ParkSeam {
 const h = vi.hoisted(() => ({
   home: "",
   readPark: null as ParkSeam | null,
-  // Reads of the lock file since the read park was armed.
-  lockReads: 0,
+  readsUntilPark: 0,
   linkPark: null as ParkSeam | null,
 }));
 
@@ -43,12 +42,12 @@ vi.mock("node:fs/promises", async (importActual) => {
   const actual = await importActual<typeof import("node:fs/promises")>();
   return {
     ...actual,
-    // Parks the SECOND read of the lock file after arming, once it has read.
+    // Signal only after the selected read of the lock has completed.
     readFile: async (...args: Parameters<typeof actual.readFile>) => {
       const seam = h.readPark;
       if (seam !== null && args[0] === lockPath()) {
-        h.lockReads += 1;
-        if (h.lockReads === 2) {
+        h.readsUntilPark -= 1;
+        if (h.readsUntilPark === 0) {
           h.readPark = null;
           const content = await actual.readFile(...args);
           seam.markParked();
@@ -112,6 +111,13 @@ function makeSeam(): ParkSeam {
   });
   const seam: ParkSeam = { gate, open, parked, markParked };
   seams.push(seam);
+  return seam;
+}
+
+function parkLockRead(nth: 1 | 2): ParkSeam {
+  const seam = makeSeam();
+  h.readPark = seam;
+  h.readsUntilPark = nth;
   return seam;
 }
 
@@ -201,7 +207,7 @@ interface HolderHooks {
   readonly onAcquired: (() => void) | null;
   // Awaited between the temp write and the rename, so a test can keep this
   // holder mid-write; `null` for a short fixed pause.
-  readonly beforeRename: Promise<void> | null;
+  readonly beforeRename: (() => Promise<void>) | null;
 }
 
 const NO_HOOKS: HolderHooks = { onAcquired: null, beforeRename: null };
@@ -231,7 +237,7 @@ async function holder(
     };
     const tmp = `${cliConfigPath()}.${key}.tmp`;
     await writeFile(tmp, JSON.stringify(next, null, 2) + "\n");
-    await (hooks.beforeRename ?? delay(30));
+    await (hooks.beforeRename?.() ?? delay(30));
     if (await handle.stillHeld()) {
       await rename(tmp, cliConfigPath());
     } else {
@@ -247,7 +253,7 @@ async function holder(
 beforeEach(async () => {
   h.home = await mkdtemp(join(tmpdir(), "traycer-config-lock-breakers-"));
   h.readPark = null;
-  h.lockReads = 0;
+  h.readsUntilPark = 0;
   h.linkPark = null;
   setCliConfigLockTimingForTests({
     waitMs: 5000,
@@ -282,14 +288,28 @@ describe("breaking a dead settings lock", () => {
       await writeAged(lockPath(), dead, null, "dead-holder", ONE_HOUR_MS);
       const state: HolderState = { active: 0, failures: [] };
 
+      // Before stillHeld(), only a contender can read the lock. Keep the
+      // first two writes open until that happens. The last has no waiter.
+      let witnessedWrites = 0;
+      async function waitForContender(): Promise<void> {
+        // An overlapping holder has already failed. Let it unwind instead
+        // of replacing the read gate another holder is waiting on.
+        if (witnessedWrites === 2 || state.failures.length > 0) return;
+        const read = parkLockRead(1);
+        await read.parked;
+        witnessedWrites += 1;
+        read.open();
+      }
+
       // B's second read is the check under its token. While B is parked,
       // each other contender can reach a second read only by trying again
       // or by creating another token. Check which before allowing any unlink.
       async function parkHolder(key: string) {
-        const seam = makeSeam();
-        h.readPark = seam;
-        h.lockReads = 0;
-        const done = holder(key, state, NO_HOOKS);
+        const seam = parkLockRead(2);
+        const done = holder(key, state, {
+          onAcquired: null,
+          beforeRename: waitForContender,
+        });
         await Promise.race([seam.parked, done]);
         return { open: seam.open, done };
       }
@@ -315,6 +335,7 @@ describe("breaking a dead settings lock", () => {
       expect(tokens).toHaveLength(1);
       expect(current).toEqual(original);
       expect(state.failures).toEqual([]);
+      expect(witnessedWrites).toBe(2);
       expect((await readCliConfig()).envOverrides).toEqual({
         SEED_KEY: "s",
         A: "A",
@@ -349,7 +370,7 @@ describe("breaking a dead settings lock", () => {
     // takes the lock, then stays mid-write.
     const a = holder("A", state, {
       onAcquired: aAcquired.markParked,
-      beforeRename: aMidWrite.gate,
+      beforeRename: () => aMidWrite.gate,
     });
     await aAcquired.parked;
 
@@ -501,10 +522,8 @@ describe("breaking a dead settings lock", () => {
     await writeAged(lockPath(), dead, null, "dead-holder", ONE_HOUR_MS);
     await writeDeadTokens(dead, 20);
     const state: HolderState = { active: 0, failures: [] };
-    const readSeam = makeSeam();
+    const readSeam = parkLockRead(2);
     const aAcquired = makeSeam();
-    h.readPark = readSeam;
-    h.lockReads = 0;
     let aHasLock = false;
     void aAcquired.parked.then(() => {
       aHasLock = true;
