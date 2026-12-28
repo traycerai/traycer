@@ -489,7 +489,7 @@ function WaitingLine(props: {
       role="status"
       className={cn(
         "flex min-w-0 items-center gap-2.5 rounded-md border border-input px-3 py-2.5 wrap-anywhere",
-        !busy && "text-destructive",
+        status?.tone === "failed" && "text-destructive",
       )}
     >
       {busy ? <MutedAgentSpinner /> : null}

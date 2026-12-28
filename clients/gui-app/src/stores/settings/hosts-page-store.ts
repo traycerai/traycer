@@ -4,9 +4,10 @@ import type { SettingsSectionId } from "@/lib/settings-sections";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { getSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 
-/** A host's eight tabs, in the order the Hosts page draws them. */
+/** A host's nine tabs, in the order the Hosts page draws them. */
 export type HostPageTab =
   | "overview"
+  | "running"
   | "updates"
   | "providers"
   | "variables"
@@ -17,6 +18,7 @@ export type HostPageTab =
 
 export const HOST_PAGE_TABS: readonly HostPageTab[] = [
   "overview",
+  "running",
   "updates",
   "providers",
   "variables",
@@ -69,6 +71,9 @@ export interface HostPageTarget {
 
 /** The list's two segments when the environment has sandboxes. */
 export type HostsListSegment = "computers" | "sandboxes";
+
+/** The list's groups that start folded, each with a way to fold it again. */
+export type HostsListFold = "suspended" | "offline-sandboxes" | "local-offline";
 
 /** How many offline sandboxes one "Show 12 more" reveals. */
 export const OFFLINE_SANDBOXES_PAGE = 12;
@@ -127,6 +132,8 @@ export interface HostsPageState {
   readonly expandSuspended: () => void;
   readonly showMoreOffline: (atLeast: number) => void;
   readonly showLocalOffline: () => void;
+  /** Folds a group back to what it showed at first. */
+  readonly foldGroup: (group: HostsListFold) => void;
   readonly openMobileDetail: () => void;
   readonly closeMobileDetail: () => void;
   readonly revealHost: (hostId: string) => void;
@@ -154,6 +161,12 @@ const INITIAL_STATE = {
   reveal: null,
   notedDetailHostId: null,
 } as const;
+
+const FOLDED = {
+  suspended: { suspendedExpanded: false },
+  "offline-sandboxes": { offlineShown: 0 },
+  "local-offline": { localOfflineShown: false },
+} as const satisfies Record<HostsListFold, Partial<HostsPageState>>;
 
 function retireFilteredTargets(state: HostsPageState) {
   return state.filteredProviderTargets === null
@@ -243,6 +256,7 @@ export const useHostsPageStore = create<HostsPageState>((set) => ({
       ),
     })),
   showLocalOffline: () => set({ localOfflineShown: true }),
+  foldGroup: (group) => set(FOLDED[group]),
   openMobileDetail: () => set({ mobileDetailOpen: true }),
   closeMobileDetail: () => set({ mobileDetailOpen: false }),
   revealHost: (hostId) => set({ reveal: { hostId, at: Date.now() } }),

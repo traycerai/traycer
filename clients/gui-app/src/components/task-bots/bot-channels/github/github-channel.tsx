@@ -320,7 +320,11 @@ function GithubNameChoice(
   },
 ): ReactNode {
   const { query } = props.edit;
-  if (!query.isFetchedAfterMount || query.data === undefined)
+  if (
+    !query.isFetchedAfterMount ||
+    query.data === undefined ||
+    (query.isError && query.data === null)
+  )
     return (
       <Dialog
         open

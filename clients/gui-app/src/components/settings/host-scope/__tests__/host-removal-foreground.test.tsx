@@ -1,10 +1,8 @@
 // The foreground-remove ruling: while THIS machine's host was started in a
 // terminal (`applied.admittedAs === "foreground"`), "Remove Traycer"
-// (`RemoveTraycerRow`, `host-danger-zone.tsx` ~:196-300) must not touch it -
-// the same "this app leaves a terminal-started run alone" rule the update
-// surfaces already carry, extended to uninstall. Nothing in the row reads the
-// lifecycle view today, so every RED here is that gate simply not existing
-// yet.
+// (`host-removal.tsx`) must not touch it - the same "this app leaves a
+// terminal-started run alone" rule the update surfaces already carry, extended
+// to uninstall.
 //
 // `TraycerUninstallResult` is now `TraycerRemoved | HostMutationDeclined`:
 // main resolves `{kind:"declined", message}` for a refusal (nothing is
@@ -44,7 +42,7 @@ import {
   hostScopeFixture,
   hostScopeOptionFixture,
 } from "@/components/settings/host-scope/host-scope-fixture";
-import { HostDangerZone } from "@/components/settings/host-scope/host-danger-zone";
+import { HostRemovalHarness } from "@/components/settings/host-scope/__tests__/host-removal-harness";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { createFakeRunnerHost } from "../../../../../__tests__/create-fake-runner-host";
 
@@ -151,7 +149,7 @@ function renderDangerZone(options: {
   render(
     <QueryClientProvider client={queryClient}>
       <RunnerHostProvider runnerHost={runnerHost}>
-        <HostDangerZone
+        <HostRemovalHarness
           scope={hostScopeFixture({
             host: hostScopeOptionFixture({
               hostId: "host-local",
@@ -186,7 +184,7 @@ afterEach(() => {
   vi.mocked(toast.message).mockClear();
 });
 
-describe("HostDangerZone - Remove Traycer during a foreground host run", () => {
+describe("Remove Traycer during a foreground host run", () => {
   it("R-a RED: foreground disables Remove Traycer, names the reason, and dispatches nothing on click", async () => {
     const uninstallTraycer = vi.fn(() =>
       Promise.reject(new Error("must not run in this test")),
@@ -196,17 +194,14 @@ describe("HostDangerZone - Remove Traycer during a foreground host run", () => {
       management: buildManagement(uninstallTraycer),
     });
 
-    const button = (await screen.findByTestId(
-      "settings-remove-traycer",
-    )) as HTMLButtonElement;
-    // Native property, not jest-dom's `toBeDisabled()`: this repo has no
-    // jest-dom matchers wired in (see `host-lifecycle-settings-section.test.tsx`).
+    const item = await screen.findByTestId("settings-remove-traycer");
     await waitFor(() => {
-      expect(button.disabled).toBe(true);
+      expect(item.getAttribute("aria-disabled")).toBe("true");
     });
-    expect(describedText(button)).toBe(FOREGROUND_REMOVE_SENTENCE);
+    // Still in the keyboard's reach, so the reason is read out with it.
+    expect(item.textContent).toContain(FOREGROUND_REMOVE_SENTENCE);
 
-    fireEvent.click(button);
+    fireEvent.click(item);
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(uninstallTraycer).not.toHaveBeenCalled();
   });
@@ -292,11 +287,9 @@ describe("HostDangerZone - Remove Traycer during a foreground host run", () => {
       management: buildManagement(uninstallTraycer),
     });
 
-    const button = (await screen.findByTestId(
-      "settings-remove-traycer",
-    )) as HTMLButtonElement;
-    expect(button.disabled).toBe(false);
-    fireEvent.click(button);
+    const item = await screen.findByTestId("settings-remove-traycer");
+    expect(item.getAttribute("aria-disabled")).toBeNull();
+    fireEvent.click(item);
     fireEvent.click(await screen.findByTestId("confirm-action"));
 
     await waitFor(() => {
@@ -305,7 +298,7 @@ describe("HostDangerZone - Remove Traycer during a foreground host run", () => {
   });
 });
 
-describe("HostDangerZone - Remove Traycer's declined-uninstall notice", () => {
+describe("Remove Traycer's declined-uninstall notice", () => {
   it("RED: a foreground-refusal decline shows the notice, not an error toast, and stays on the same row", async () => {
     const FOREGROUND_REFUSAL_MESSAGE =
       "A host you started in a terminal is running, and Traycer leaves it alone. Stop it there to continue.";
@@ -403,7 +396,51 @@ describe("HostDangerZone - Remove Traycer's declined-uninstall notice", () => {
     fireEvent.click(await screen.findByTestId("settings-remove-traycer"));
     fireEvent.click(await screen.findByTestId("confirm-action"));
 
-    await screen.findByTestId("settings-quit-after-uninstall");
-    expect(screen.queryByTestId("settings-remove-traycer")).toBeNull();
+    expect(
+      await screen.findByTestId("settings-quit-after-uninstall"),
+    ).toBeTruthy();
+  });
+
+  it("keeps an incomplete removal's notice while its retry runs, and after the retry is declined", async () => {
+    let decline: () => void = () => undefined;
+    const uninstallTraycer = vi
+      .fn<() => Promise<TraycerUninstallResult>>()
+      .mockResolvedValueOnce({
+        kind: "removed",
+        removedHost: true,
+        deregisteredService: false,
+        serviceRegistrationRetained: true,
+        serviceWarning: null,
+        removedLoginItem: true,
+      })
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          decline = () => resolve({ kind: "declined", message: "Busy." });
+        }),
+      );
+    renderDangerZone({
+      admittedAs: null,
+      management: buildManagement(uninstallTraycer),
+    });
+
+    fireEvent.click(await screen.findByTestId("settings-remove-traycer"));
+    fireEvent.click(await screen.findByTestId("confirm-action"));
+    fireEvent.click(await screen.findByTestId("settings-retry-uninstall"));
+
+    await screen.findByTestId("settings-retry-uninstall-spinner");
+    expect(screen.getByTestId("settings-retry-uninstall")).toHaveProperty(
+      "disabled",
+      true,
+    );
+
+    decline();
+    await waitFor(() => {
+      expect(screen.getByTestId("settings-retry-uninstall")).toHaveProperty(
+        "disabled",
+        false,
+      );
+    });
+    expect(screen.getByText("Traycer removal incomplete")).not.toBeNull();
+    expect(uninstallTraycer).toHaveBeenCalledTimes(2);
   });
 });

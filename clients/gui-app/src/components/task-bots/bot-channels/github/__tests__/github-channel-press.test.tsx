@@ -148,8 +148,10 @@ describe("the bot a connection is for", () => {
       mounted.mountBeside(writer, { bot: WRITER, botName: "Writer" });
       await pressLastTile(user);
       await waitFor(() => expect(mounted.runtime.opened).toHaveLength(2));
-      await rowSaying("Waiting for GitHub");
-      expect(screen.getAllByText("Waiting for GitHub")).toHaveLength(1);
+      await rowSaying("Finish connecting in your browser");
+      expect(
+        screen.getAllByText("Finish connecting in your browser"),
+      ).toHaveLength(1);
       expect((await addPress()).matches(":disabled")).toBe(true);
 
       answer = githubConnectedResult(ACME);

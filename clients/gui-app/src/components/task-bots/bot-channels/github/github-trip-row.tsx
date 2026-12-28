@@ -22,7 +22,7 @@ import {
   failedAttemptTone,
 } from "@/components/settings/environment/connector-attempt-status";
 import { attemptFailure } from "@/components/settings/environment/connector-list-model";
-import type { ConnectorTone } from "@/components/settings/environment/connector-list-row";
+import { ATTEMPT_TONES } from "../attempt-tones";
 import {
   returnActions,
   returnNotice,
@@ -32,7 +32,7 @@ import { GithubConnectWindows } from "@/components/settings/environment/github-q
 import type { GithubConnection } from "@/hooks/environment/use-github-connect";
 import type { GithubDirectConnect } from "@/stores/settings/github-accounts-store";
 import type { ChannelRowMenu } from "../channel-row";
-import { ServiceRowButton, type ServiceRowStatus } from "../service-row";
+import { ServiceRowButton } from "../service-row";
 import { useCodeEntry } from "../use-slack-row";
 import {
   AccountButton,
@@ -40,16 +40,6 @@ import {
   GithubStatusRow,
 } from "./github-bot-row";
 import type { GithubTrip, GithubTrips } from "./use-github-trip";
-
-const TONES: Readonly<Record<ConnectorTone, ServiceRowStatus["tone"]>> = {
-  plain: "plain",
-  done: "done",
-  busy: "waiting",
-  waiting: "asked",
-  asked: "asked",
-  attention: "attention",
-  failed: "failed",
-};
 
 interface TripRowProps {
   readonly trips: GithubTrips;
@@ -172,7 +162,7 @@ function AttemptRow(
   const cancel = attemptCancel(view);
   return (
     <GithubStatusRow
-      status={{ tone: TONES[tone], text: line }}
+      status={{ tone: ATTEMPT_TONES[tone], text: line }}
       menu={menu}
       // The field says itself what is wrong with a code.
       notice={code.view === null ? returnNotice(view) : null}
@@ -228,7 +218,7 @@ function FailedAttemptRow(
   return (
     <GithubStatusRow
       status={{
-        tone: TONES[failedAttemptTone(view, waitsForSomeone)],
+        tone: ATTEMPT_TONES[failedAttemptTone(view, waitsForSomeone)],
         text: line,
       }}
       menu={menu}
@@ -286,7 +276,7 @@ function DirectConnectRow(
   );
   return (
     <GithubStatusRow
-      status={{ tone: TONES[tone], text: `${name} · ${line}` }}
+      status={{ tone: ATTEMPT_TONES[tone], text: `${name} · ${line}` }}
       menu={menu}
       notice={null}
       form={null}

@@ -3,6 +3,7 @@ import {
   useNewTaskHandoff,
   useTaskInventoryLoading,
 } from "@/stores/epics/use-new-task-handoff";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { createContext, use } from "react";
 import type { TaskBotSummary } from "./task-bots-model";
 
@@ -17,8 +18,27 @@ export interface TaskRailBots {
   readonly sessionHostId: string;
 }
 
+/**
+ * The bots the task's lists draw until its own list is in, as they came ahead
+ * of it, and `null` from then on: {@link TaskRailBots.bots} has none until then,
+ * so whatever acts on a bot finds the task's own.
+ */
+export const BotsAheadContext =
+  createContext<ReadonlyArray<TaskBotSummary> | null>(null);
+
 export type BotListStatus = "pending" | "failed" | "complete";
 export const BotListStatusContext = createContext<BotListStatus>("complete");
+
+/**
+ * Whether the bots of the task's own list are all it has, so that nobody else
+ * needs to answer for them.
+ */
+export function useOwnBotsAreAll(): boolean {
+  return useMaybeEpicStore(
+    (state) => state.aloneInTask && state.chatsAhead === null,
+    false,
+  );
+}
 
 /** Use the same total and waiting state in the drawer and the column. */
 export function useBotListPresentation(input: {
@@ -29,13 +49,14 @@ export function useBotListPresentation(input: {
   readonly hasContent?: boolean;
 }) {
   const { epicId, tabId, first, rowCount, hasContent } = input;
+  const alone = useOwnBotsAreAll();
   // A first Send creates a task with exactly one known bot. The chat
   // handoff can end before either inventory answers. Keep that one count
   // only for the same bot. Never infer a zero or a total for another list.
   const chatPending = useFirstChatPending(epicId, tabId);
   const opening = useNewTaskHandoff(epicId);
   const status = use(BotListStatusContext);
-  const incomplete = status !== "complete";
+  const incomplete = status !== "complete" && !alone;
   const onlyBot = first !== undefined && rowCount === 1;
   const waiting = useTaskInventoryLoading(
     first ?? epicId,
@@ -51,8 +72,18 @@ export function useBotListPresentation(input: {
   return {
     count,
     pending,
-    notice: count === null && !pending && opening === null ? status : null,
+    notice:
+      pending || opening !== null ? null : listNotice(count, alone, status),
   };
+}
+
+/** A total known without the rest of the list doesn't hide that it failed. */
+function listNotice(
+  count: number | null,
+  alone: boolean,
+  status: BotListStatus,
+): BotListStatus | null {
+  return count === null || (alone && status === "failed") ? status : null;
 }
 
 export const TaskRailBotsContext = createContext<TaskRailBots | null>(null);

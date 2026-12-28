@@ -54,7 +54,12 @@ async function connectFromTask(page: Page): Promise<void> {
 /** The row waits in Settings, and the bot's window is off the screen. */
 async function expectWaiting(page: Page): Promise<void> {
   const row = sentryRow(page);
-  await expect(row.getByText("Waiting for Sentry").first()).toBeVisible();
+  await expect(
+    row.getByText("Finish connecting in your browser").first(),
+  ).toBeVisible();
+  await expect(
+    row.getByRole("button", { name: "Open the page again" }),
+  ).toBeVisible();
   await expect(
     row.getByRole("button", { name: "Having trouble?" }),
   ).toBeVisible();
@@ -161,7 +166,7 @@ for (const size of SIZES) {
       await page.evaluate("window.__editBotOverSettings.refuseSentryRole()");
       await sentryRow(page).getByRole("button", { name: "Try again" }).click();
       await expect(
-        sentryRow(page).getByText("Waiting for Sentry").first(),
+        sentryRow(page).getByText("Finish connecting in your browser").first(),
       ).toBeVisible();
 
       await page.evaluate("window.__editBotOverSettings.connectSentry()");

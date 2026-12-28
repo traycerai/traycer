@@ -52,6 +52,8 @@ interface ChatTileOnScreenProps {
   readonly isActive: boolean;
   readonly isCopy: boolean;
   readonly readOnlyNotice: string | null;
+  /** The chat's host still asks whether the reader may open it. */
+  readonly asksAccess: boolean;
   readonly worktreeBinding: ChatSessionState["worktreeBinding"];
   /** Where the folders found missing go. */
   readonly refreshMissingWorktreePaths: ChatSessionState["refreshMissingWorktreePaths"];
@@ -132,6 +134,7 @@ export function ChatTileOnScreen(props: ChatTileOnScreenProps): null {
     hasWorktreeBinding:
       props.worktreeBinding !== null &&
       props.worktreeBinding.entries.length > 0,
+    asksAccess: props.asksAccess,
   });
   // Pair the missing-folder send-disable with an on-focus / pane-activation
   // re-check so restoring a deleted folder clears the disable without a send or

@@ -518,7 +518,7 @@ describe("a Jira post customers can read", () => {
       await saved.promise.catch(() => undefined);
     });
     expect(standing.verify).not.toHaveBeenCalled();
-    expect(toast.error).toHaveBeenCalledWith("Couldn’t save Always allow", {
+    expect(toast.error).toHaveBeenCalledWith(`Couldn’t save “${label}”`, {
       description: "Check Edit bot → Triggers → Without asking.",
     });
     expect(decisions()).toHaveLength(1);

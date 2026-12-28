@@ -65,7 +65,7 @@ export function WebhookCard(props: {
                 data-find-skip=""
                 className="flex min-w-0 gap-1 text-ui-xs text-muted-foreground"
               >
-                <span className="shrink-0">goes to</span>
+                <span className="shrink-0">Requests go to</span>
                 {props.receiver}
               </span>
             )}

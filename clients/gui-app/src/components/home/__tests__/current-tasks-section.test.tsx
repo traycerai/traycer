@@ -1676,7 +1676,7 @@ describe("<CurrentTasksSection />", () => {
       expect(within(group("Pinned")).getAllByRole("listitem")).toHaveLength(3);
     });
 
-    it("expands a group once and removes the control", () => {
+    it("expands a group and folds it back", () => {
       setGroups({ open: tasks("o", 6), inProgress: tasks("i", 7) });
       renderSection();
 
@@ -1688,14 +1688,19 @@ describe("<CurrentTasksSection />", () => {
 
       expect(within(group("Open")).getAllByRole("listitem")).toHaveLength(6);
       expect(screen.queryByRole("button", { name: "Show 1 more" })).toBeNull();
-      expect(screen.queryByRole("button", { name: "Show less" })).toBeNull();
-      expect(screen.queryByRole("button", { expanded: true })).toBeNull();
-      expect(screen.queryByRole("button", { expanded: false })).toBeNull();
       expect(
         within(group("In progress")).getAllByRole("listitem"),
       ).toHaveLength(5);
       expect(
         screen.getByRole("button", { name: "Show 2 more" }),
+      ).not.toBeNull();
+
+      fireEvent.click(screen.getByRole("button", { name: "Show less" }));
+
+      expect(within(group("Open")).getAllByRole("listitem")).toHaveLength(5);
+      expect(screen.queryByRole("button", { name: "Show less" })).toBeNull();
+      expect(
+        screen.getByRole("button", { name: "Show 1 more" }),
       ).not.toBeNull();
     });
 

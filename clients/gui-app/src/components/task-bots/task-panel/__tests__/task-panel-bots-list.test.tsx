@@ -28,6 +28,7 @@ import {
   useListeningAgentsStore,
 } from "@/stores/task-bots/listening-agents-store";
 import { givenPlace } from "@/stores/task-bots/__tests__/given-place-fixture";
+import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import { useLayoutStore } from "@/stores/layout/layout-store";
 import type { HighlightUnread } from "@/lib/layout/layout-arrangement";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -51,10 +52,12 @@ import {
   botRow,
   botRowIds,
   botsListState,
+  chatAhead,
   cleanupBotsListAfterEach,
   EPIC_ID,
   HOST,
   mountBotsList,
+  mountBotsListAhead,
   OWNER,
   PERSIST_KEY,
   resetBotsListBeforeEach,
@@ -1873,5 +1876,63 @@ describe("compact last-active time on thread rows", () => {
     expect(
       within(archivedRow).getByTestId("chat-row-idle-time").textContent,
     ).toBe("3h");
+  });
+});
+
+describe("the chats that came ahead of the task's own list of them", () => {
+  const ROWS = [
+    chatAhead("botA", { updatedAt: 40 }),
+    chatAhead("botB", { updatedAt: 30 }),
+    chatAhead("th1", {
+      title: "Thread th1",
+      chatKind: "thread",
+      threadOf: "botA",
+      parentChatId: "botA",
+      parentKind: "chat",
+      starterUserId: OWNER,
+    }),
+    chatAhead("botZ", { archived: true, archivedAt: 5 }),
+  ];
+
+  it("are listed as that list has them: nothing is drawn anew when it is in", () => {
+    setShowArchived(true);
+    const { view, answer } = mountBotsListAhead(ROWS);
+    expect(botRowIds()).toEqual(["botA", "botB"]);
+    expect(screen.getAllByTestId("task-panel-thread-row")).toHaveLength(1);
+    expect(screen.getAllByTestId("task-panel-archived-bot-row")).toHaveLength(
+      1,
+    );
+    const drawn = view.container.innerHTML;
+    const row = botRow("botA");
+
+    answer();
+
+    expect(view.container.innerHTML).toBe(drawn);
+    expect(botRow("botA")).toBe(row);
+  });
+
+  it("are not met before it is in", () => {
+    const { answer } = mountBotsListAhead(ROWS);
+    expect(useThreadReadStore.getState().byChatId).toEqual({});
+
+    answer();
+
+    expect(Object.keys(useThreadReadStore.getState().byChatId)).toContain(
+      "th1",
+    );
+  });
+
+  it("open at a press, in a tab that keeps none of their names", async () => {
+    mountBotsListAhead(ROWS);
+    await userEvent
+      .setup()
+      .click(within(botRow("botB")).getByRole("button", { name: "Bot botB" }));
+
+    const tiles = Object.values(
+      useEpicCanvasStore.getState().canvasByTabId[botsListState.tabId]
+        ?.tilesByInstanceId ?? {},
+    );
+    expect(tiles.map((tile) => tile?.id)).toEqual(["botB"]);
+    expect(JSON.stringify(tiles)).not.toContain("Bot botB");
   });
 });

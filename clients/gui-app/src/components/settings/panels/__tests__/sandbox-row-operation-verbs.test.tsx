@@ -34,7 +34,11 @@ import type {
   SandboxListResponse,
   SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
-import { SandboxHeaderActions } from "@/components/hosts/sandbox-card";
+import {
+  SandboxHeaderActions,
+  SandboxHeaderNotices,
+} from "@/components/hosts/sandbox-card";
+import { sandboxHeaderMenu } from "@/components/hosts/__tests__/sandbox-header-menu";
 import { SandboxTileStateFrame } from "@/components/hosts/sandbox-tile-state-frame";
 import { LiveSandboxStatusRow } from "@/components/sandboxes/live-sandbox-status-row";
 import {
@@ -179,10 +183,14 @@ function ChatLineAndHostsCard(props: {
       </section>
       <section aria-label="Hosts card">
         <SandboxHeaderActions
-          hostName={summary.displayName}
           sandbox={sandbox}
           onDestroyed={null}
-          renderActions={null}
+          renderActions={sandboxHeaderMenu(summary.displayName, undefined)}
+        />
+        <SandboxHeaderNotices
+          sandbox={sandbox}
+          teamName={null}
+          onDestroyed={null}
         />
       </section>
     </>
@@ -411,10 +419,14 @@ describe("sandbox row operations", () => {
     await renderWithRunnerHost(
       <div data-testid="sandbox-header-actions">
         <SandboxHeaderActions
-          hostName={main.displayName}
           sandbox={sandbox}
           onDestroyed={null}
-          renderActions={null}
+          renderActions={sandboxHeaderMenu(main.displayName, undefined)}
+        />
+        <SandboxHeaderNotices
+          sandbox={sandbox}
+          teamName={null}
+          onDestroyed={null}
         />
       </div>,
       client,
@@ -424,11 +436,6 @@ describe("sandbox row operations", () => {
     expect((await within(headerActions).findByRole("status")).textContent).toBe(
       "Suspending · pending",
     );
-    expect(
-      within(headerActions)
-        .getByRole("button", { name: "Suspending · pending" })
-        .hasAttribute("disabled"),
-    ).toBe(true);
     expect(statusLines(row)[0]).toBe(SUSPEND_CASE.pending);
     expect(menuButton(row).getAttribute("aria-disabled")).toBe("true");
     await userEvent.click(
@@ -436,9 +443,12 @@ describe("sandbox row operations", () => {
         name: "More actions for build-box",
       }),
     );
-    await userEvent.click(
-      await screen.findByRole("menuitem", { name: "Destroy" }),
-    );
+    expect(
+      (await screen.findByRole("menuitem", { name: "Suspend" })).hasAttribute(
+        "data-disabled",
+      ),
+    ).toBe(true);
+    await userEvent.click(screen.getByRole("menuitem", { name: "Destroy" }));
     const destroyDialog = screen.getByRole("dialog");
     await userEvent.type(
       within(destroyDialog).getByRole("textbox", {
@@ -469,7 +479,7 @@ describe("sandbox row operations", () => {
     const retried = Promise.withResolvers<SandboxLifecycleVerbFetchResult>();
     mocks.binding?.auth.runSandboxVerb.mockReturnValue(retried.promise);
     await userEvent.click(
-      within(failure).getByRole("button", { name: "Retry" }),
+      within(headerActions).getByRole("button", { name: "Try again" }),
     );
     expect((await within(headerActions).findByRole("status")).textContent).toBe(
       "Suspending · pending",
@@ -511,10 +521,14 @@ describe("sandbox row operations", () => {
       await renderWithRunnerHost(
         <div data-testid="sandbox-header-actions">
           <SandboxHeaderActions
-            hostName={main.displayName}
             sandbox={sandbox}
             onDestroyed={null}
-            renderActions={null}
+            renderActions={sandboxHeaderMenu(main.displayName, undefined)}
+          />
+          <SandboxHeaderNotices
+            sandbox={sandbox}
+            teamName={null}
+            onDestroyed={null}
           />
         </div>,
         client,
@@ -727,10 +741,14 @@ describe("sandbox row operations", () => {
             <QueryClientProvider client={client}>
               <div data-testid="sandbox-header-actions">
                 <SandboxHeaderActions
-                  hostName={main.displayName}
                   sandbox={sandbox}
                   onDestroyed={null}
-                  renderActions={null}
+                  renderActions={sandboxHeaderMenu(main.displayName, undefined)}
+                />
+                <SandboxHeaderNotices
+                  sandbox={sandbox}
+                  teamName={null}
+                  onDestroyed={null}
                 />
               </div>
             </QueryClientProvider>
@@ -1100,7 +1118,7 @@ describe("sandbox row operations", () => {
       });
       const card = screen.getByRole("region", { name: "Hosts card" });
       await userEvent.click(
-        within(card).getByRole("button", { name: "Retry" }),
+        within(card).getByRole("button", { name: "Try again" }),
       );
       await waitForState(row, "Awake");
       const listing = listingFor(sandboxes);
@@ -1134,7 +1152,6 @@ describe("sandbox row operations", () => {
     await renderWithRunnerHost(
       <div data-testid="sandbox-header-actions">
         <SandboxHeaderActions
-          hostName={main.displayName}
           sandbox={{
             state: main.state,
             registryState: main.state,
@@ -1144,7 +1161,19 @@ describe("sandbox row operations", () => {
             teamOwned: false,
           }}
           onDestroyed={null}
-          renderActions={null}
+          renderActions={sandboxHeaderMenu(main.displayName, undefined)}
+        />
+        <SandboxHeaderNotices
+          sandbox={{
+            state: main.state,
+            registryState: main.state,
+            frozen: false,
+            summary: main,
+            ownerKind: "unknown",
+            teamOwned: false,
+          }}
+          teamName={null}
+          onDestroyed={null}
         />
       </div>,
       client,
@@ -2132,10 +2161,14 @@ describe("sandbox row operations", () => {
         </section>
         <div data-testid="sandbox-header-actions">
           <SandboxHeaderActions
-            hostName={main.displayName}
             sandbox={sandbox}
             onDestroyed={null}
-            renderActions={null}
+            renderActions={sandboxHeaderMenu(main.displayName, undefined)}
+          />
+          <SandboxHeaderNotices
+            sandbox={sandbox}
+            teamName={null}
+            onDestroyed={null}
           />
         </div>
       </>,
@@ -2169,7 +2202,7 @@ describe("sandbox row operations", () => {
 
     const header = screen.getByTestId("sandbox-header-actions");
     await userEvent.click(
-      await within(header).findByRole("button", { name: "Retry" }),
+      await within(header).findByRole("button", { name: "Try again" }),
     );
     const dialog = screen.getByRole("dialog");
     expect(binding.auth.destroySandbox).toHaveBeenCalledTimes(1);

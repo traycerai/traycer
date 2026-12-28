@@ -28,7 +28,10 @@ import {
 } from "@/hooks/auth/use-host-policy-write-route";
 import { answeredDestroyState } from "@/hooks/sandboxes/record-answered-destroy-state";
 import type { HostOverrideSummaryEntry } from "@/hooks/environment/use-host-overrides-summary-query";
-import type { HostsListSegment } from "@/stores/settings/hosts-page-store";
+import type {
+  HostsListFold,
+  HostsListSegment,
+} from "@/stores/settings/hosts-page-store";
 
 export type HostSandboxBucket = "awake" | "suspended" | "offline" | "excluded";
 
@@ -1013,6 +1016,13 @@ export type HostsVirtualItem =
       readonly hiddenCount: number;
     }
   | {
+      /** Folds an opened group back to what it showed at first. */
+      readonly kind: "fold-group";
+      readonly key: string;
+      readonly group: HostsListFold;
+      readonly label: string;
+    }
+  | {
       readonly kind: "empty";
       readonly key: string;
       readonly message: string;
@@ -1272,15 +1282,22 @@ function buildSandboxesSegmentItems(input: {
     ? suspended
     : suspended.slice(0, SUSPENDED_SANDBOXES_INITIAL_LIMIT);
   appendPlainHostItems(virtualItems, shownSuspended);
-  if (
-    !input.suspendedExpanded &&
-    suspended.length > SUSPENDED_SANDBOXES_INITIAL_LIMIT
-  ) {
-    virtualItems.push({
-      kind: "more-suspended",
-      key: "more-suspended",
-      hiddenCount: suspended.length - SUSPENDED_SANDBOXES_INITIAL_LIMIT,
-    });
+  if (suspended.length > SUSPENDED_SANDBOXES_INITIAL_LIMIT) {
+    // One key for both, so the row pressed keeps the focus.
+    virtualItems.push(
+      input.suspendedExpanded
+        ? {
+            kind: "fold-group",
+            key: "more-suspended",
+            group: "suspended",
+            label: "Show less",
+          }
+        : {
+            kind: "more-suspended",
+            key: "more-suspended",
+            hiddenCount: suspended.length - SUSPENDED_SANDBOXES_INITIAL_LIMIT,
+          },
+    );
   }
 
   if (input.offlineSandboxes.length > 0) {
@@ -1301,6 +1318,19 @@ function buildSandboxesSegmentItems(input: {
         kind: "more-offline-sandboxes",
         key: "more-offline-sandboxes",
         label: input.offlineShown > 0 ? `${remaining} more` : "Show",
+      });
+    }
+    if (input.offlineShown > 0) {
+      virtualItems.push({
+        kind: "fold-group",
+        // With none left to show, it stands where Show will: one key, so the
+        // row pressed keeps the focus.
+        key:
+          input.offlineSandboxes.length > input.offlineShown
+            ? "fold-offline-sandboxes"
+            : "more-offline-sandboxes",
+        group: "offline-sandboxes",
+        label: "Hide",
       });
     }
     if (input.removableCount > 0) {
@@ -1356,12 +1386,21 @@ function buildComputersSegmentItems(input: {
     appendPlainHostItems(virtualItems, shownLocal);
     const hiddenOfflineLocal =
       input.stillLocalHosts.length - onlineLocal.length;
-    if (!input.localOfflineShown && hiddenOfflineLocal > 0) {
-      virtualItems.push({
-        kind: "more-local-offline",
-        key: "more-local-offline",
-        hiddenCount: hiddenOfflineLocal,
-      });
+    if (hiddenOfflineLocal > 0) {
+      virtualItems.push(
+        input.localOfflineShown
+          ? {
+              kind: "fold-group",
+              key: "more-local-offline",
+              group: "local-offline",
+              label: `Hide ${hiddenOfflineLocal} offline`,
+            }
+          : {
+              kind: "more-local-offline",
+              key: "more-local-offline",
+              hiddenCount: hiddenOfflineLocal,
+            },
+      );
     }
   }
   return virtualItems;

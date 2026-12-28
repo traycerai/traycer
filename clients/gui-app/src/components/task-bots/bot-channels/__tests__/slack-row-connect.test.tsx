@@ -676,7 +676,9 @@ describe("a Connect that needs Slack's own page", () => {
     });
     slackPage.attempt = attemptView({ kind: "waiting", copied: false }, null);
     view.rerender(EDITABLE, server);
-    expect(screen.getByText("Waiting for Slack")).not.toBeNull();
+    expect(
+      screen.getByText("Finish connecting in your browser"),
+    ).not.toBeNull();
     return user;
   }
 
@@ -915,7 +917,9 @@ describe("a Connect that needs Slack's own page", () => {
       slackPage.attempt = attemptView({ kind: "waiting", copied: false }, null);
       view.rerender(EDITABLE, server);
 
-      expect(screen.getByText("Waiting for Slack")).not.toBeNull();
+      expect(
+        screen.getByText("Finish connecting in your browser"),
+      ).not.toBeNull();
       expect(buttonNamed("Having trouble?")).not.toBeNull();
       expect(screen.queryByRole("button", { name: "Copy request" })).toBeNull();
 
@@ -964,7 +968,9 @@ describe("a Connect that needs Slack's own page", () => {
       await screen.findByRole("button", { name: "Finish in Slack" }),
     );
 
-    expect(await screen.findByText("Waiting for Slack")).not.toBeNull();
+    expect(
+      await screen.findByText("Finish connecting in your browser"),
+    ).not.toBeNull();
     expect(slackPage.trips).toHaveLength(1);
     expect(ways[way]).toHaveBeenCalledOnce();
   });

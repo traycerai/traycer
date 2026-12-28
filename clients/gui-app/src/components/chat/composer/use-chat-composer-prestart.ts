@@ -52,6 +52,8 @@ export function useChatComposerPrestart(input: {
   /** False while the box shows a restored draft, whose chat is not up yet. */
   readonly storedDraft: boolean;
   readonly prestartReady: boolean;
+  /** The chat's host still asks whether the reader may open it. */
+  readonly awaitsAccess: boolean;
   readonly toolbarStore: ComposerToolbarStore;
   readonly draftHasText: boolean;
   readonly draftHasImages: boolean;
@@ -68,11 +70,11 @@ export function useChatComposerPrestart(input: {
     focused,
     resting,
     storedDraft,
-    prestartReady,
     toolbarStore,
     draftHasText,
     draftHasImages,
   } = input;
+  const prestartReady = input.prestartReady && !input.awaitsAccess;
   const prestartSupport = useHostMethodSupport(hostId, "chat.prestartRuntime");
   const { mutate: prestart } = useChatPrestartRuntime(
     hostClient,

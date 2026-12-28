@@ -120,9 +120,9 @@ describe("A key in a connector's address", () => {
 
       if (role === "editor") {
         await waitForOffer(() =>
-          expect(offeredBy(row)).toContain("Disconnect"),
+          expect(offeredBy(row)).toContain("Disconnect for Acme"),
         );
-        for (const question of ["Remove", "Disconnect"]) {
+        for (const question of ["Remove", "Disconnect for Acme"]) {
           await press("acme-tools", question);
           const dialog = await screen.findByRole("dialog");
           expectKeyNowhere();
@@ -238,8 +238,8 @@ describe("The list", () => {
         "Edit",
         "Tools",
         "Turn off",
-        "Disconnect",
         "Remove",
+        "Disconnect for Acme",
       ]),
     );
     expect(listedConnectors().tiles).toContain("Slack");
@@ -284,7 +284,7 @@ describe("A question about a connector whose two reads stop agreeing", () => {
     },
     {
       asking: "a Disconnect that removes the server",
-      question: "Disconnect",
+      question: "Disconnect for Acme",
       catalogueId: "square",
       name: "square",
       row: "Square",
@@ -293,7 +293,7 @@ describe("A question about a connector whose two reads stop agreeing", () => {
     },
     {
       asking: "a Disconnect of a browser sign-in",
-      question: "Disconnect",
+      question: "Disconnect for Acme",
       catalogueId: "notion",
       name: "notion",
       row: "Notion",

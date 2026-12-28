@@ -23,6 +23,6 @@ export const WEBHOOK_SERVICE: BotService = {
   id: "webhook",
   name: connectorProviderLabel("webhook"),
   addTo: "Add a webhook to",
-  ask: "Add a webhook: ",
+  ask: "Add a webhook.",
   addToBot: (bot, opener) => openUsageBotWebhook(bot, { kind: "add" }, opener),
 };

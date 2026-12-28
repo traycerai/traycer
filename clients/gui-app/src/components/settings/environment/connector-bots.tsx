@@ -127,6 +127,7 @@ export function AddConnectorBotButton(props: {
     <AddToBotButton
       title={title}
       environmentId={usedBy.environmentId}
+      place={usedBy.place ?? null}
       catalogueId={catalogueId}
       triggersOn={newTriggerOpening(catalogueId, usedBy.installKey)}
       using={usedBy.bots}

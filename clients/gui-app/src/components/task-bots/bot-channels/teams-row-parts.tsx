@@ -1,3 +1,4 @@
+import { ATTEMPT_TONES } from "./attempt-tones";
 import type { ReactNode } from "react";
 import { ArrowUpRight } from "lucide-react";
 import { CONNECTOR_LIST_COPY } from "@traycer/protocol/environment/connector-list";
@@ -112,7 +113,7 @@ export function tripParts(
   );
   const status: ServiceRowStatus = {
     text: line,
-    tone: tone === "failed" ? "failed" : "waiting",
+    tone: ATTEMPT_TONES[tone],
   };
   const cancel = attemptCancel(view);
   const end: TeamsRowEnd | null =

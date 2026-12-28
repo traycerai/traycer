@@ -10,7 +10,7 @@ import {
   botAccountStoppedText,
 } from "@traycer/protocol/host/notifications/presentation";
 import {
-  useRegisteredEpicLiveAgents,
+  useRegisteredEpicDrawnAgents,
   useRegisteredEpicTitles,
 } from "@/lib/epic-selectors";
 import { notificationChatOf } from "@/components/notifications/notification-chat";
@@ -347,7 +347,7 @@ export function useNeedsYouItems(
   );
   const epicIds = useMemo(() => refs.map((ref) => ref.epicId), [refs]);
   const liveTasks = useRegisteredEpicTitles(epicIds);
-  const liveAgents = useRegisteredEpicLiveAgents(refs);
+  const liveAgents = useRegisteredEpicDrawnAgents(refs);
   return useMemo(
     () =>
       filed.map((item, index) =>

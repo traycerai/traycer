@@ -42,7 +42,7 @@ export interface HostOverviewVersionAnswer {
   readonly foregroundUpdateLine: string | null;
 }
 
-type AnswerCardTone = "info" | "warning" | "neutral" | "destructive";
+type AnswerCardTone = "info" | "warning" | "neutral";
 
 interface AnswerCardLook {
   readonly tone: AnswerCardTone;
@@ -130,10 +130,6 @@ const TONE_CLASSES: Record<
     card: "border-border/60 bg-foreground/5",
     tile: "bg-foreground/8 text-muted-foreground ring-foreground/10",
   },
-  destructive: {
-    card: "border-destructive/30 bg-destructive/10",
-    tile: "bg-destructive/15 text-destructive ring-destructive/25",
-  },
 };
 
 /**
@@ -174,14 +170,8 @@ const TONE_CLASSES: Record<
  * recheck), which is only honest while the fix that recheck is for is on
  * screen.
  *
- * Nor is a refused or failed update attempt (`attemptFailureDescription`): a
- * refused Force update… is answered during the very park that counts as in
- * flight, and the dialog that asked closes on the refusal expecting this card
- * to say why. A catalog check failure (`check.transient`) is withheld with the
- * rest of the catalog answer while an update is in flight. Outside flight (or
- * beside a shown remedy), `failureDescription` is a red footer under whichever
- * answer shows; under a quiet answer or in flight, `attemptFailureDescription`
- * is a destructive card of its own.
+ * A refused or failed update attempt is not here: the notices strip has it, on
+ * every tab. A check's failure is a red footer under the answer.
  */
 export function HostOverviewAnswerCard(props: {
   /**
@@ -236,24 +226,8 @@ function resolveAnswerCard(props: {
   }
 
   const look = ANSWER_CARD_LOOK[summary.answerKind];
-  // In flight, only the fix and a refused or failed update attempt survive (a
-  // catalog check failure is withheld with the rest of the catalog answer); a
-  // quiet answer never draws.
-  if (look === null || (props.inFlight && summary.remedy === null)) {
-    return summary.attemptFailureDescription === null ? null : (
-      <AnswerCardFrame
-        look={{
-          tone: "destructive",
-          icon: CircleAlert,
-          title: summary.attemptFailureDescription,
-        }}
-        kind="failed-attempt"
-        body={null}
-        actions={null}
-        footer={null}
-      />
-    );
-  }
+  // In flight, only the fix survives; a quiet answer never draws.
+  if (look === null || (props.inFlight && summary.remedy === null)) return null;
 
   return (
     <AnswerCardFrame
@@ -278,11 +252,7 @@ function resolveAnswerCard(props: {
         </>
       }
       actions={answerCardActions(props.answer)}
-      // The footer is the last failure (`attemptFailureDescription ??
-      // checkFailureDescription`), so it is never promoted to the answer: under
-      // "Update check failed" an earlier install's error would read as what the
-      // check reported.
-      footer={summary.failureDescription}
+      footer={summary.checkFailureDescription}
     />
   );
 }
@@ -400,8 +370,8 @@ export function HostOverviewUpdateAction(
  */
 function AnswerCardFrame(props: {
   readonly look: AnswerCardLook;
-  /** `data-answer`: the answer kind, `degraded` or `failed-attempt`. */
-  readonly kind: HostOverviewAnswerKind | "degraded" | "failed-attempt";
+  /** `data-answer`: the answer kind, or `degraded`. */
+  readonly kind: HostOverviewAnswerKind | "degraded";
   readonly body: ReactNode;
   readonly actions: ReactNode;
   readonly footer: string | null;
@@ -410,7 +380,7 @@ function AnswerCardFrame(props: {
   const Icon = props.look.icon;
   return (
     <section
-      aria-label={props.kind === "failed-attempt" ? "Update" : props.look.title}
+      aria-label={props.look.title}
       data-testid="host-overview-answer-card"
       data-answer={props.kind}
       className={cn(
@@ -429,26 +399,8 @@ function AnswerCardFrame(props: {
           <Icon className="size-4" />
         </span>
         <div className="flex min-w-0 flex-1 flex-col gap-2 @lg:flex-row @lg:items-center @lg:gap-4">
-          <div
-            className={cn(
-              "flex min-w-0 flex-1 flex-col gap-0.5",
-              // A lone title sits on the tile's centre line, not its top.
-              props.body === null && "min-h-8 justify-center",
-            )}
-          >
-            <p
-              className={cn(
-                "font-medium text-ui-sm",
-                props.kind === "failed-attempt"
-                  ? "text-destructive"
-                  : "text-foreground",
-              )}
-              data-testid={
-                props.kind === "failed-attempt"
-                  ? "host-overview-update-attempt-failed"
-                  : undefined
-              }
-            >
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <p className="font-medium text-foreground text-ui-sm">
               {props.look.title}
             </p>
             {props.body}
@@ -464,7 +416,7 @@ function AnswerCardFrame(props: {
       {props.footer === null ? null : (
         <div
           className="flex items-start gap-2 border-destructive/20 border-t bg-destructive/5 py-2.5 pr-4 pl-15 text-destructive text-ui-xs"
-          data-testid="host-overview-update-attempt-failed"
+          data-testid="host-overview-update-check-failed"
         >
           <CircleAlert className="mt-px size-3.5 shrink-0" aria-hidden />
           <span className="max-w-[68ch]">{props.footer}</span>

@@ -6,6 +6,8 @@ import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { WorkingShimmerText } from "@/components/ui/working-shimmer-text";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { isTakenBack } from "@/stores/epics/open-epic/task-reload";
 import {
   type StripPosition,
   ScopeContext,
@@ -21,7 +23,8 @@ import {
 } from "./first-chat-pending";
 
 // Only the first canvas of this shell can cover its panes. The shell can
-// survive a failed load, a reconnection and switches to other tasks.
+// survive a failed load, a reconnection and switches to other tasks. A task
+// whose computer took back what it showed ahead of its answer waits as at first.
 export function FirstChatScope(props: {
   readonly epicId: string;
   readonly tabId: string;
@@ -30,7 +33,9 @@ export function FirstChatScope(props: {
 }) {
   const { epicId, tabId, enabled } = props;
   const visible = usePaneVisible();
-  const [selections] = useState(() => new Map<string, string | null>());
+  const [selections, setSelections] = useState(
+    () => new Map<string, string | null>(),
+  );
   const [strips] = useState(() => new Map<string, StripPosition>());
   const [initial, setInitial] = useState(true);
   const scope = useMemo(
@@ -46,6 +51,15 @@ export function FirstChatScope(props: {
   );
   const [cancelled, cancel] = useState(!enabled);
   const [seen, setSeen] = useState(visible);
+  const takenBack = useMaybeEpicStore(isTakenBack, false);
+  const [wasTakenBack, setWasTakenBack] = useState(takenBack);
+  if (takenBack !== wasTakenBack) setWasTakenBack(takenBack);
+  if (takenBack && !wasTakenBack) {
+    setInitial(true);
+    setSelections(new Map());
+    cancel(!enabled);
+    setSeen(visible);
+  }
   if (visible && !seen) setSeen(true);
   if (!cancelled && (!enabled || (seen && !visible))) cancel(true);
   return (

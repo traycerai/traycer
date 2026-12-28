@@ -1,4 +1,5 @@
 import { use, useCallback, useSyncExternalStore } from "react";
+import { AsksAccessContext } from "@/components/chat/asks-access-context";
 import { courierPeerNameIn } from "@/components/courier/courier-peer-name";
 import { useIsCourierChat } from "@/components/courier/use-courier-chat";
 import { ComposerCallContext } from "@/components/layout/voice/composer-call-context";
@@ -50,12 +51,17 @@ function callPlacedFrom(state: VoiceSessionState, target: CallTarget): boolean {
   );
 }
 
-/** Only a writable conversation on a spoken-message connection can take a call. */
+/**
+ * Only a writable conversation on a spoken-message connection can take a call.
+ * While the chat's host still asks for access it is offered as well: a press
+ * waits for the answer (`HeldPresses`).
+ */
 export function useCallAvailability(
   target: CallTarget,
 ): "ready" | "pending" | "hidden" {
   const { epicId, chatId, hostId } = target;
   const conversation = useIsCourierChat(chatId);
+  const asksAccess = use(AsksAccessContext);
   const session = useExistingChatSessionHandle(epicId, chatId, hostId);
   const subscribe = useCallback(
     (listener: () => void) =>
@@ -67,7 +73,8 @@ export function useCallAvailability(
     if (state === undefined) return "pending";
     const canAct = state.access?.canAct;
     const spoken = state.takesSpokenMessages();
-    if (conversation && spoken && canAct === true) return "ready";
+    if (conversation && spoken && (asksAccess || canAct === true))
+      return "ready";
     if (
       canAct === false ||
       state.chatRole.kind === "agent" ||

@@ -5,6 +5,7 @@ import {
   readComposerDraftSnapshot,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
+import { changeHeldComposerDraft } from "@/stores/composer/held-composer-draft";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import {
   createEmptyNewConversationContent,
@@ -60,9 +61,12 @@ export function appendBlocksToChatDraft(
   address: ChatDraftAddress,
   blocks: ReadonlyArray<JsonContent>,
 ): void {
+  const append = (content: JsonContent) => appendBlocks(content, blocks);
+  if (changeHeldComposerDraft(address, append)) return;
   const draft = readComposerDraftSnapshot(address);
-  const next = appendBlocks(draft.content, blocks);
-  useComposerDraftStore.getState().replaceDraft(address, next, null);
+  useComposerDraftStore
+    .getState()
+    .replaceDraft(address, append(draft.content), null);
 }
 
 /**

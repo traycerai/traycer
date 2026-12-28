@@ -135,10 +135,9 @@ import {
   catalogueEntry,
   catalogueLabel,
   connectorDisplayName,
-  connectorListings,
+  connectorPageListings,
   endsOwnLinear,
   matchesSearch,
-  githubServerRows,
   listedConnectorModel,
   offeredServices,
   renderedAbsenceFence,
@@ -1107,6 +1106,7 @@ function EnvironmentMcpServers({
   const disconnectSlot = useServerWriteSlot("disconnect");
   const [jiraAsked, setJiraAsked] = useState<JiraBotAsked | null>(null);
   const [search, setSearch] = useState("");
+  const searchRef = useRef<HTMLInputElement>(null);
   useEffect(() => subscribeConnectorReveal(() => setSearch("")), []);
   const [issue, setIssue] = useState<
     (ConfigurationWriteIssue & { readonly toolsServerId?: string }) | null
@@ -1216,11 +1216,12 @@ function EnvironmentMcpServers({
     "settings",
     setJustConnected,
   );
-  const rows = connectorServiceRows(services);
-  const { listed, genericServers, githubServers } = githubServerRows(
+  const {
     rows,
-    query,
-  );
+    genericServers,
+    githubServers,
+    listings: allListings,
+  } = connectorPageListings(environmentId, services, query);
   const members = firstByHostId(overrideHosts);
   const differences = connectorDifferencesByServer(
     overrideSummary.data,
@@ -1250,17 +1251,7 @@ function EnvironmentMcpServers({
     services,
     name,
   );
-  const listings = ownAppsListings(
-    connectorListings({
-      servers: genericServers,
-      listed,
-      rows,
-      readAt: services.readAt,
-      environmentId,
-      combinedUnavailable,
-    }),
-    teamsRead.connection,
-  );
+  const listings = ownAppsListings(allListings, teamsRead.connection);
   const firstBotPicker = useFirstBotPicker({
     environmentId: usageEnvId,
     canEdit,
@@ -1926,6 +1917,7 @@ function EnvironmentMcpServers({
       <McpPage
         headerControls={
           <ConnectorListControls
+            searchRef={searchRef}
             search={search}
             onSearch={setSearch}
             onAddCustom={onAddCustom}
@@ -1954,6 +1946,10 @@ function EnvironmentMcpServers({
             providers={providers}
           />
           <EnvironmentConnectorList
+            onSuggest={(suggestion) => {
+              setSearch(suggestion);
+              searchRef.current?.focus();
+            }}
             page={settings}
             services={services}
             listings={listings}
@@ -2037,12 +2033,6 @@ function EmptyConnectorHostLine(props: {
       />
     </TeamViewingHostBinding>
   );
-}
-
-function connectorServiceRows(
-  services: ConnectorServicesResult,
-): readonly EnvironmentConnectorSummary[] {
-  return services.data?.connectors ?? [];
 }
 
 function connectorServicesReadState(

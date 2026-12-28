@@ -36,6 +36,7 @@ import {
   useEpicPermissionRole,
 } from "@/lib/epic-selectors";
 import { cn } from "@/lib/utils";
+import { useChatsDrawnAhead } from "@/providers/open-chat-rows-context";
 import { isProvisionalRecordRow } from "@/stores/epics/open-epic/record-stand-ins";
 import { useRowPressOpensMenu } from "./row-press-menu-context";
 import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
@@ -69,7 +70,8 @@ export function ManagedThreadRow(props: {
   const provisional = useEpicStore((state) =>
     isProvisionalRecordRow(state, chatId),
   );
-  const canMutate = canEdit && connected && !provisional;
+  const ahead = useChatsDrawnAhead();
+  const canMutate = canEdit && connected && !provisional && !ahead;
   const hold = use(OverlayAnchorHoldContext);
   const row = useRef<HTMLDivElement | null>(null);
   const deleteHold = useRef<(() => void) | null>(null);

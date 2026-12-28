@@ -9,6 +9,7 @@ import { taskMentionTitleFromRawTitle } from "@/lib/composer/mentions/task-menti
 import { chatTitleKindIn } from "@/lib/bots-in-tasks/task-chat-census";
 import { displayTitle } from "@/lib/display-title";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { taskAsDrawn } from "@/stores/epics/open-epic/chats-ahead";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
@@ -184,8 +185,10 @@ function artifactTitleIn(
 
 const OPEN_TASK_NAMES: MentionNameLookup = {
   chatTitle: (epicId, chatId) => {
-    const task = openTask(epicId);
-    if (task === null || !Object.hasOwn(task.chats.byId, chatId)) return null;
+    const open = openTask(epicId);
+    if (open === null) return null;
+    const task = taskAsDrawn(open);
+    if (!Object.hasOwn(task.chats.byId, chatId)) return null;
     // An untitled bot or thread by its own untitled name, as its chip has it.
     return displayTitle(
       task.chats.byId[chatId].title,

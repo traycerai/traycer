@@ -44,6 +44,7 @@ vi.mock(
 
 const MOCK_HOST_CLIENT = {
   request: () => new Promise(() => {}),
+  requestWithOptions: () => Promise.reject(new Error("not answered here")),
   getActiveHostId: () => "host-test",
   getRequestContextUserId: () => "user-test",
   onChange: () => () => undefined,

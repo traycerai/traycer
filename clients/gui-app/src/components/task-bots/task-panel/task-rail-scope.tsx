@@ -10,6 +10,11 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { NoGitWorktreesActionContext } from "@/components/epic-canvas/git-diff/empty-states/no-git-worktrees-action";
 import { useNewTaskHandoff } from "@/stores/epics/use-new-task-handoff";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
+import { ChatsAheadScope } from "@/components/epic-canvas/chats-ahead-scope";
+import {
+  OpenChatRowsContext,
+  useChatsDrawnAhead,
+} from "@/providers/open-chat-rows-context";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
   isLeftPanelSwitchedOff,
@@ -22,11 +27,14 @@ import {
 import { TaskAttentionScope } from "./task-attention-scope";
 import { TaskChatIndicatorScope } from "./task-chat-indicator-scope";
 import { useAddFolderAction } from "./use-add-folder-action";
+import type { TaskBotSummary } from "./task-bots-model";
 import {
-  type BotListStatus,
   BotListStatusContext,
+  BotsAheadContext,
   TaskBotsSearchingContext,
   TaskRailBotsContext,
+  useOwnBotsAreAll,
+  type BotListStatus,
   type TaskBotsSearching,
   type TaskRailBots,
 } from "./task-rail-context";
@@ -42,25 +50,52 @@ import {
   useOpenTaskChatRows,
 } from "./use-task-bots";
 
-/**
- * What the desktop column's panels read from the task's bots, given around
- * the column once its session is open: the notification indicators of the
- * task's chats, which the bots' states read; the canvas screen the front bot
- * is found on; the bots and teammates' bots the Bots panel lists; and Git Diff's Add folder, which goes to a bot's box.
- */
+/** The bots of the task's surfaces, for the desktop column's panels. */
 export function TaskRailScope(props: {
   readonly epicId: string;
   readonly tabId: string;
   readonly children: ReactNode;
 }): ReactNode {
   useApplyPendingPanel(props.epicId, props.tabId);
+  return <TaskBotsScope {...props} />;
+}
+
+/**
+ * What a task's panels read from its bots, given around the column or the
+ * drawer once its session is open: the notification indicators of the task's
+ * chats, which the bots' states read; the canvas screen the front bot is found
+ * on; the bots and teammates' bots the Bots panel lists; and Git Diff's Add
+ * folder, which goes to a bot's box. All of it is computed for the task's chats
+ * as they are drawn, so it is there before the task's own list is in.
+ */
+export function TaskBotsScope(props: {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly children: ReactNode;
+}): ReactNode {
+  return (
+    <ChatsAheadScope>
+      <DrawnTaskBotsScope {...props} />
+    </ChatsAheadScope>
+  );
+}
+
+function DrawnTaskBotsScope(props: {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly children: ReactNode;
+}): ReactNode {
+  const { epicId, tabId } = props;
   const chats = useOpenTaskChatRows();
   return (
-    <TaskChatIndicatorScope epicId={props.epicId} chats={chats}>
-      <TaskAttentionScope epicId={props.epicId} tabId={props.tabId}>
+    <TaskChatIndicatorScope epicId={epicId} chats={chats}>
+      <TaskAttentionScope epicId={epicId} tabId={tabId}>
         <TaskPanelCanvasScreenProvider>
-          <TaskRailBotsScope epicId={props.epicId} tabId={props.tabId}>
-            {props.children}
+          <TaskRailBotsScope epicId={epicId} tabId={tabId}>
+            {/* Of the panels, only the lists of bots draw what is ahead. */}
+            <OpenChatRowsContext value={null}>
+              {props.children}
+            </OpenChatRowsContext>
           </TaskRailBotsScope>
         </TaskPanelCanvasScreenProvider>
       </TaskAttentionScope>
@@ -68,28 +103,9 @@ export function TaskRailScope(props: {
   );
 }
 
-function useBotListStatus(
-  hostId: string | null,
-  team: BotListStatus,
-): BotListStatus {
-  const answered = useEpicChatRecordListAuthoritative();
-  const failed = useEpicChatRecordListFailed();
-  const shown = useEpicShown();
-  const snapshotError = useEpicSnapshotFetchError();
-  const legacy = useHostMethodSupport(hostId, "epic.listChatRecords") === false;
-  // Only the snapshot answers for a legacy host. A failed refresh
-  // does not invalidate a snapshot the task has already shown.
-  if (
-    team === "failed" ||
-    (!shown && snapshotError !== null) ||
-    (failed && !legacy)
-  )
-    return "failed";
-  if (!shown || (!answered && !legacy)) return "pending";
-  return team;
-}
+const NO_BOTS: ReadonlyArray<TaskBotSummary> = [];
 
-export function TaskRailBotsScope(props: {
+function TaskRailBotsScope(props: {
   readonly epicId: string;
   readonly tabId: string;
   readonly children: ReactNode;
@@ -99,15 +115,21 @@ export function TaskRailBotsScope(props: {
   const handoff = useNewTaskHandoff(epicId);
   const sessionHostId =
     handle?.hostId ?? handoff?.hostId ?? UNKNOWN_HOST_PLACEHOLDER;
-  const bots = useOpenTaskBots(epicId);
-  const first = bots.at(0);
+  const drawn = useOpenTaskBots(epicId);
+  const ahead = useChatsDrawnAhead();
+  const bots = ahead ? NO_BOTS : drawn;
+  const first = drawn.at(0);
   const teammates = useRailTeammates(
     epicId,
     first?.opening ? first.chat : undefined,
   );
-  const status = useBotListStatus(handle?.hostId ?? null, teammates.status);
-  const drafts = useDraftTaskBots(epicId, tabId, bots);
-  const rowCount = bots.length + teammates.bots.length + drafts.length;
+  const drafts = useDraftTaskBots(epicId, tabId, drawn);
+  const rowCount = drawn.length + teammates.bots.length + drafts.length;
+  const status = useBotListStatus({
+    ahead,
+    rowCount,
+    teammates: teammates.status,
+  });
   const frontBotId = useFrontBotChatId(tabId);
   const addFolder = useAddFolderAction({
     epicId,
@@ -127,19 +149,55 @@ export function TaskRailBotsScope(props: {
 
   return (
     <TaskRailBotsContext value={railBots}>
-      <BotListStatusContext value={status}>
-        <TeammateTaskBotsContext value={teammates.bots}>
-          <TeammateThreadsOfOwnBotsContext value={teammates.threads}>
-            <TaskBotsSearchingContext value={searching}>
-              <NoGitWorktreesActionContext value={addFolder}>
-                {props.children}
-              </NoGitWorktreesActionContext>
-            </TaskBotsSearchingContext>
-          </TeammateThreadsOfOwnBotsContext>
-        </TeammateTaskBotsContext>
-      </BotListStatusContext>
+      <BotsAheadContext value={ahead ? drawn : null}>
+        <BotListStatusContext value={status}>
+          <TeammateTaskBotsContext value={teammates.bots}>
+            <TeammateThreadsOfOwnBotsContext value={teammates.threads}>
+              <TaskBotsSearchingContext value={searching}>
+                <NoGitWorktreesActionContext value={addFolder}>
+                  {props.children}
+                </NoGitWorktreesActionContext>
+              </TaskBotsSearchingContext>
+            </TeammateThreadsOfOwnBotsContext>
+          </TeammateTaskBotsContext>
+        </BotListStatusContext>
+      </BotsAheadContext>
     </TaskRailBotsContext>
   );
+}
+
+/** Whether the rows a task's lists draw are all its bots. */
+function useBotListStatus(input: {
+  readonly ahead: boolean;
+  readonly rowCount: number;
+  readonly teammates: BotListStatus;
+}): BotListStatus {
+  const { ahead, rowCount, teammates } = input;
+  const handle = useMaybeOpenEpicHandle();
+  const answered = useEpicChatRecordListAuthoritative();
+  const failed = useEpicChatRecordListFailed();
+  const shown = useEpicShown();
+  const snapshotError = useEpicSnapshotFetchError();
+  const alone = useOwnBotsAreAll();
+  const legacy =
+    useHostMethodSupport(handle?.hostId ?? null, "epic.listChatRecords") ===
+    false;
+  // The computer sends chats ahead of the list only where nobody else has a
+  // part in the task. That there are none is for the list itself to say.
+  if (ahead && rowCount > 0) return "complete";
+  // Only the snapshot answers for a legacy host. A failed refresh
+  // does not invalidate a snapshot the task has already shown.
+  if (
+    teammates === "failed" ||
+    (!shown && snapshotError !== null) ||
+    (failed && !legacy)
+  )
+    return "failed";
+  // Drawn ahead, the task's list looks answered here.
+  if (ahead) return "pending";
+  if (alone) return "complete";
+  if (!shown || (!answered && !legacy)) return "pending";
+  return teammates;
 }
 
 /**

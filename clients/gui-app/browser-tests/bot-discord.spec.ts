@@ -156,7 +156,12 @@ for (const form of [
       const dialog = await openChannels(page, "off");
       await dialog.getByRole("button", { name: "Add", exact: true }).click();
       await dialog.getByRole("button", { name: "Add to Discord" }).click();
-      await expect(dialog.getByText("Waiting for Discord")).toBeVisible();
+      await expect(
+        dialog.getByText("Finish connecting in your browser"),
+      ).toBeVisible();
+      await expect(
+        dialog.getByRole("button", { name: "Open the page again" }),
+      ).toBeVisible();
       // The way out of a stuck trip is there once the page has opened.
       await expect(
         dialog.getByRole("button", { name: "Having trouble?" }),

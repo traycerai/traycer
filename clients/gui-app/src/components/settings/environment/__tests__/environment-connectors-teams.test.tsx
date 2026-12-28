@@ -526,7 +526,9 @@ describe("Teams that isn't connected", () => {
     const page = await ready({});
     onChange(page, ASKED);
     await press("Teams", "Connect");
-    await waitFor(() => expect(standingOf(row())).toBe("Waiting for Teams"));
+    await waitFor(() =>
+      expect(standingOf(row())).toBe("Finish connecting in your browser"),
+    );
 
     const trouble = await screen.findByRole("button", {
       name: "Having trouble?",
@@ -715,11 +717,15 @@ describe("Teams that is connected", () => {
       await screen.findByRole("button", { name: "Ship the release" }),
     );
 
-    expect(
-      await screen.findByRole<HTMLTextAreaElement>("textbox", {
-        name: "First message",
-      }),
-    ).toHaveProperty("value", "Answer questions in Microsoft Teams");
+    const firstMessage = await screen.findByRole<HTMLTextAreaElement>(
+      "textbox",
+      { name: "First message" },
+    );
+    expect(firstMessage.value).toBe(
+      "Add yourself to Microsoft Teams, in Acme Corp.",
+    );
+    expect(firstMessage.selectionStart).toBe(0);
+    expect(firstMessage.selectionEnd).toBe(firstMessage.value.length);
   });
 
   it("still adds a bot while full access is asked for", async () => {

@@ -22,6 +22,34 @@ export const COURIER_FOCUS_SLOTS: ReadonlyArray<CourierFocusSlot> = [
   "details",
 ];
 
+/** The slot of a bubble action, by the name it is given. */
+export function courierFocusSlotOf(label: string): CourierFocusSlot {
+  switch (label) {
+    case "Reply":
+      return "reply";
+    case "Create thread":
+    case "Open thread":
+      return "thread";
+    case "Copy text":
+      return "copy";
+    case "Edit":
+      return "edit";
+    case "Message details":
+      return "details";
+    default:
+      return "other";
+  }
+}
+
+/**
+ * Marks a bubble action that quotes or copies the text on screen, which works
+ * while the chat's host still asks whether it may be opened (`HeldPresses`).
+ */
+export function beforeAccessMark(label: string): "" | undefined {
+  const slot = courierFocusSlotOf(label);
+  return slot === "reply" || slot === "copy" ? "" : undefined;
+}
+
 /**
  * The open focus overlay, as each of a message's actions drawn in it sees
  * it: the element each action draws itself into, so the menu reads in its

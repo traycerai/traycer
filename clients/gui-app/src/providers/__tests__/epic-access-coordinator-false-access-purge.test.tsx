@@ -856,6 +856,43 @@ describe("non-removal computer access loss keeps drafts until person-scoped deni
     expect(askedOnDelete).not.toHaveBeenCalled();
   });
 
+  it("purges at once when the opening of a chat says that the task is deleted", async () => {
+    const asked = installCloud(() => Promise.resolve({ [EPIC_ID]: FOUND }));
+    await seedJournalDraft("user-1", EPIC_ID, 1);
+    seedRetainedDraft(EPIC_ID, "user-1", COMPUTER_ID);
+    const canvas = seedCanvasDraft(EPIC_ID);
+    const handle = openTask({});
+    mountCoordinator();
+
+    await emitSignalAndWaitClose(handle, { aheadTakenBack: "deleted" });
+    await waitFor(async () => expect(await journalKeys()).toEqual([]));
+    expect(__getOpenEpicRegistryForTests().retainedCountForTests(EPIC_ID)).toBe(
+      0,
+    );
+    expect(canvas.isUnsent()).toBe(false);
+    expect(asked).not.toHaveBeenCalled();
+  });
+
+  it("keeps every draft when it says that the person is refused, until the cloud says so of them", async () => {
+    const answer =
+      Promise.withResolvers<Readonly<Record<string, TaskContextResult>>>();
+    const asked = installCloud(() => answer.promise);
+    await seedJournalDraft("user-1", EPIC_ID, 1);
+    const canvas = seedCanvasDraft(EPIC_ID);
+    const handle = openTask({});
+    mountCoordinator();
+
+    await emitSignalAndWaitClose(handle, { aheadTakenBack: "refused" });
+    await waitFor(() => expect(asked).toHaveBeenCalledTimes(1));
+    await heldBodyJournal.flush();
+    expect((await journalKeys()).length).toBeGreaterThan(0);
+    expect(canvas.isUnsent()).toBe(true);
+
+    answer.resolve({ [EPIC_ID]: DENIED });
+    await waitFor(async () => expect(await journalKeys()).toEqual([]));
+    expect(canvas.isUnsent()).toBe(false);
+  });
+
   it("does not purge when a reopened successor is already connecting before a late pool denial arrives", async () => {
     const deferred =
       Promise.withResolvers<Readonly<Record<string, TaskContextResult>>>();

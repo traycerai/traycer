@@ -210,6 +210,7 @@ function waiting(
 function usedBy(
   bots: readonly ConnectorUsageBot[],
   connectedBy: string | null,
+  more = 0,
 ): ConnectorBots {
   return {
     environmentId: "env-a",
@@ -217,7 +218,7 @@ function usedBy(
     connected: true,
     connectedBy,
     bots,
-    more: 0,
+    more,
   };
 }
 
@@ -1154,6 +1155,36 @@ describe("adding a connector no bot uses to one", () => {
     ).toBeTruthy();
     expect(screen.queryByText("Couldn't load bots.")).toBeNull();
   });
+
+  it.each([
+    { catalogueId: "sentry", name: "Sentry" },
+    { catalogueId: "pagerduty", name: "PagerDuty" },
+  ])(
+    "opens $name's connector-link picker with positive usage and offers another bot",
+    async ({ catalogueId, name }) => {
+      const inUse = usedBy([BOT], null, 1);
+      await draw(
+        NO_READS,
+        <Row usedBy={inUse} catalogueId={catalogueId} canEdit />,
+      );
+
+      expect(screen.getByRole("button", { name: "2 bots" })).toBeTruthy();
+      askFor(catalogueId);
+      const picker = await screen.findByRole(
+        catalogueId === "pagerduty" ? "dialog" : "menu",
+        {
+          name: `Add ${name} to a bot`,
+        },
+      );
+
+      expect(
+        await within(picker).findByRole(
+          catalogueId === "pagerduty" ? "option" : "menuitem",
+          { name: /Release bot/u },
+        ),
+      ).toBeTruthy();
+    },
+  );
 });
 
 describe("who connected a connector", () => {

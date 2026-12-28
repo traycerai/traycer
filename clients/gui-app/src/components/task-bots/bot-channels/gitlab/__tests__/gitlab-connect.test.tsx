@@ -199,7 +199,9 @@ describe("connecting GitLab from a bot's settings", () => {
 
     await waitFor(() => expect(runtime.opened).toHaveLength(1));
     expect(wire.starts().map(({ body }) => body.forBot)).toEqual([BOT]);
-    expect(await screen.findByText("Waiting for GitLab")).toBeTruthy();
+    expect(
+      await screen.findByText("Finish connecting in your browser"),
+    ).toBeTruthy();
     expect(
       screen.getByRole("button", { name: "Having trouble?" }),
     ).toBeTruthy();
@@ -270,7 +272,7 @@ describe("connecting GitLab from a bot's settings", () => {
     open(OTHER_BOT);
 
     await pressAdd(user);
-    await screen.findByText("Waiting for GitLab");
+    await screen.findByText("Finish connecting in your browser");
     approve();
 
     await waitFor(() =>

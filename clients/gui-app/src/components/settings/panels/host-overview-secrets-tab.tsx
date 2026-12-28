@@ -3,24 +3,13 @@
  * Update that file whenever this settings surface changes.
  */
 import type { ReactNode } from "react";
-import {
-  queryOptions,
-  useQuery,
-  useQueryClient,
-  type UseQueryResult,
-} from "@tanstack/react-query";
+import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   readHostVariables,
   type HostVariables,
 } from "@traycer-clients/shared/environment/configuration-hosts";
-import type { ListedSecret } from "@traycer-clients/shared/environment/configuration-secrets";
 import type { EnvironmentHostBinding } from "@traycer/protocol/host/environment/contracts";
-import { SandboxSecretsPanel } from "@/components/hosts/sandbox-card";
-import type { HostHealthState } from "@/components/settings/host-scope/host-health";
-import type { HostScopeSandbox } from "@/components/settings/host-scope/host-scope-model";
-import { HostOverviewTabSections } from "@/components/settings/panels/host-overview-tabs";
 import { isListedSecret } from "@/components/settings/secrets/listed-secrets";
-import { Button } from "@/components/ui/button";
 import { useInventoryAnswer } from "@/components/settings/panels/use-overview-inventory";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import {
@@ -28,61 +17,50 @@ import {
   useEnvironmentCloudRead,
   useEnvironmentCloudOwnRead,
 } from "@/hooks/environment/use-environment-cloud";
-import { useBoundedRead } from "@/hooks/environment/team/use-bounded-read";
 import { useEnvironmentSecretsReachComputers } from "@/hooks/environment/team/use-environment-secret-access";
-import {
-  secretNotOnComputerLine,
-  secretSandboxesOnlyLine,
-} from "@/lib/sandboxes/secrets-page-copy";
 import { getConditionPollEpisodeCoordinator } from "@/lib/query/condition-poll-episode-coordinator";
 
-export function HostOverviewComputerInventory(props: {
-  readonly binding: EnvironmentHostBinding;
-}): ReactNode {
+type LackedReport = NonNullable<HostVariables["computerSecrets"]>["missing"];
+
+export interface MissingSecret {
+  readonly name: string;
+  readonly code: LackedReport[number]["code"];
+}
+
+interface MissingSecretsProps {
+  /** Draws with the secrets the computer lacks: none while it isn't known. */
+  readonly children: (missing: readonly MissingSecret[]) => ReactNode;
+}
+
+const NONE_MISSING: readonly MissingSecret[] = [];
+
+/**
+ * The environment's secrets the computer itself says it lacks. Those kept to
+ * sandboxes on purpose are not among them. A read that waits or fails has
+ * none: Environment ▸ Secrets has the list and its errors.
+ */
+export function SecretsMissingOnComputer(
+  props: MissingSecretsProps & { readonly binding: EnvironmentHostBinding },
+): ReactNode {
+  const { binding } = props;
   return (
-    <EnvironmentInventory
+    <ReportedSecrets
       key={JSON.stringify([
-        props.binding.hostId,
-        props.binding.environment.environmentId,
-        props.binding.environment.ownerId,
-        "sharingGeneration" in props.binding
-          ? props.binding.sharingGeneration
-          : null,
+        binding.hostId,
+        binding.environment.environmentId,
+        binding.environment.ownerId,
+        "sharingGeneration" in binding ? binding.sharingGeneration : null,
       ])}
-      binding={props.binding}
+      {...props}
     />
   );
 }
 
-export function HostOverviewSecretsTab(
-  props:
-    | {
-        readonly hostState: HostHealthState;
-        readonly sandbox: HostScopeSandbox;
-      }
-    | { readonly binding: EnvironmentHostBinding },
-): ReactNode {
-  return (
-    <HostOverviewTabSections>
-      {"sandbox" in props ? (
-        <SandboxSecretsPanel
-          hostState={props.hostState}
-          sandbox={props.sandbox}
-        />
-      ) : (
-        <HostOverviewComputerInventory binding={props.binding} />
-      )}
-    </HostOverviewTabSections>
-  );
-}
-
-/**
- * The selected computer must still be listed to supply its
- * reported variable names. Never read shell settings or variable values.
- */
-function EnvironmentInventory({
+/** The selected computer must still be listed to supply its report. */
+function ReportedSecrets({
   binding,
-}: {
+  children,
+}: MissingSecretsProps & {
   readonly binding: EnvironmentHostBinding;
 }): ReactNode {
   const { environmentId, ownerKind } = binding.environment;
@@ -106,47 +84,56 @@ function EnvironmentInventory({
     hosts,
     binding.hostId,
   );
+  // Until the server gives secrets to computers, nothing here speaks of it.
+  const reach = useEnvironmentSecretsReachComputers(environmentId);
   const host = membership?.data;
   const listed =
     host?.kind === "personal" &&
     !(ownerKind === "user" && host.hasLocalRow === true);
-  if (!listed || membership === null)
-    return <InventoryWait query={hosts} unavailable={membership !== null} />;
+  const lacked = listed ? (host.computerSecrets?.missing ?? []) : [];
+  if (!reach || membership === null || lacked.length === 0)
+    return children(NONE_MISSING);
   return (
-    <InventoryNames
+    <LackedSecrets
       key={membership.version}
       current={membership.isCurrent}
       environmentId={environmentId}
+      hostId={binding.hostId}
       viewer={viewer}
-      host={host}
-    />
+      lacked={lacked}
+    >
+      {children}
+    </LackedSecrets>
   );
 }
 
-// Losing membership must remove the observer so a queued retry cannot run
-// against an unconfirmed computer.
-function InventoryNames({
+/**
+ * A computer can still name a secret removed since its report, so only those
+ * the environment lists now are told. Losing membership must remove the
+ * observer so a queued retry cannot run against an unconfirmed computer.
+ */
+function LackedSecrets({
   current,
   environmentId,
+  hostId,
   viewer,
-  host,
-}: {
+  lacked,
+  children,
+}: MissingSecretsProps & {
   readonly environmentId: string;
+  readonly hostId: string;
   readonly current: () => boolean;
   readonly viewer: string;
-  readonly host: HostVariables;
+  readonly lacked: LackedReport;
 }): ReactNode {
   const client = useQueryClient();
   const read = useEnvironmentCloudRead();
-  const reach = useEnvironmentSecretsReachComputers(environmentId);
-  // Until the server gives secrets to computers, nothing here speaks of it.
-  const report = reach ? tellingReport(host.computerSecrets) : null;
   const method = "environment.secrets.list";
   // A shared revision change invalidates both lists before the next render.
   // Keep this gate local to Overview, including refetches and queued retries.
   const scope = environmentCloudQuery(method, { environmentId }, viewer, [
     "overview",
-    host.hostId,
+    hostId,
   ]);
   const secrets = useQuery(
     queryOptions({
@@ -163,134 +150,19 @@ function InventoryNames({
     }),
   );
   const names =
-    useInventoryAnswer(scope.queryKey, secrets, host.hostId)?.data ?? null;
-  if (names === null)
-    return <InventoryWait query={secrets} unavailable={false} />;
-
+    useInventoryAnswer(scope.queryKey, secrets, hostId)?.data ?? null;
+  if (names === null) return children(NONE_MISSING);
   const removed = new Set(names.removed.map((entry) => entry.id));
-  const live = names.secrets.filter(
-    (secret) =>
-      isListedSecret(secret) &&
-      !secret.revoked &&
-      !removed.has(secret.secretId),
-  );
-  const variables = host.variableNames;
-  return (
-    <div className="flex min-w-0 flex-col gap-4 text-ui-sm wrap-anywhere">
-      <section className="flex flex-col gap-2" aria-label="Secret names">
-        <h3 className="font-medium">Secret names</h3>
-        {report === null ? (
-          <p className="text-muted-foreground">
-            Viewing these names doesn’t grant this host access.
-          </p>
-        ) : null}
-        {live.length === 0 ? (
-          <p className="text-muted-foreground">No secrets listed.</p>
-        ) : (
-          <ul className="divide-y divide-border/60 rounded-lg border border-border/60">
-            {live.map((secret) => (
-              <li key={secret.secretId} className="flex flex-col gap-1 p-3">
-                <span className="font-mono">{secret.name}</span>
-                {secret.variables.length > 0 ? (
-                  <span className="text-ui-xs text-muted-foreground">
-                    {secret.variables.length === 1 ? "Variable" : "Variables"} ·{" "}
-                    {secret.variables.join(", ")}
-                  </span>
-                ) : null}
-                {report === null ? null : (
-                  <NotOnComputerLine secret={secret} report={report} />
-                )}
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
-      <section className="flex flex-col gap-2" aria-label="Applied variables">
-        <h3 className="font-medium">Applied variables</h3>
-        {variables.length === 0 ? (
-          <p className="text-muted-foreground">
-            This host hasn't reported any applied variables.
-          </p>
-        ) : (
-          <ul className="divide-y divide-border/60 rounded-lg border border-border/60">
-            {variables.map((name) => (
-              <li key={name} className="p-3 font-mono">
-                {name}
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
-    </div>
-  );
-}
-
-/** A computer that holds no secrets and names none it lacks tells nothing of them. */
-function tellingReport(
-  report: HostVariables["computerSecrets"],
-): HostVariables["computerSecrets"] {
-  return report?.set === null && report.missing.length === 0 ? null : report;
-}
-
-/** Why this computer doesn't have a secret; nothing for one it has. */
-function NotOnComputerLine(props: {
-  readonly secret: ListedSecret;
-  readonly report: NonNullable<HostVariables["computerSecrets"]>;
-}): ReactNode {
-  const { secretId, computerRelease } = props.secret;
-  const lacked = props.report.missing.find(
-    (missing) => missing.secretId === secretId,
-  );
-  let line: string | null = null;
-  if (lacked !== undefined) line = secretNotOnComputerLine(lacked.code);
-  else if (computerRelease !== undefined) {
-    line = secretSandboxesOnlyLine(computerRelease);
-  }
-  return line === null ? null : (
-    <span
-      className="text-ui-xs text-muted-foreground"
-      data-testid="secret-not-on-computer"
-    >
-      {line}
-    </span>
-  );
-}
-
-function InventoryWait({
-  query,
-  unavailable,
-}: {
-  readonly query: Pick<UseQueryResult, "isEnabled" | "isError" | "refetch">;
-  readonly unavailable: boolean;
-}): ReactNode {
-  const read = useBoundedRead({
-    isPending: !unavailable && query.isEnabled,
-    isError: query.isError,
-    refetch: query.refetch,
-  });
-  if (!query.isEnabled || unavailable) {
-    return (
-      <p role="status" className="text-ui-sm text-muted-foreground">
-        Secrets and variables are unavailable for this computer.
-      </p>
-    );
-  }
-  if (read.failed) {
-    return (
-      <div
-        role="status"
-        className="flex flex-wrap items-center gap-2 text-ui-sm"
-      >
-        Couldn't load secrets and variables.
-        <Button type="button" variant="outline" size="sm" onClick={read.retry}>
-          Retry
-        </Button>
-      </div>
-    );
-  }
-  return (
-    <p role="status" className="text-ui-sm text-muted-foreground">
-      Loading secrets and variables…
-    </p>
+  const codes = new Map(lacked.map(({ secretId, code }) => [secretId, code]));
+  return children(
+    names.secrets.flatMap((secret) => {
+      const code = codes.get(secret.secretId);
+      return code === undefined ||
+        !isListedSecret(secret) ||
+        secret.revoked ||
+        removed.has(secret.secretId)
+        ? []
+        : [{ name: secret.name, code }];
+    }),
   );
 }

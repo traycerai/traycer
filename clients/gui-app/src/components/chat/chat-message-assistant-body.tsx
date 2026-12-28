@@ -1596,6 +1596,7 @@ function AssistantReplyCopyButton({ text }: { text: string }) {
       type="button"
       onClick={onClick}
       aria-label={copied ? "Copied" : "Copy reply"}
+      data-before-access=""
       data-testid="assistant-reply-copy"
       className={cn(
         "inline-flex size-6 shrink-0 items-center justify-center rounded-md",

@@ -20,12 +20,13 @@ export function WebhookCardMenu(props: {
   readonly name: string;
   /** Null while it is paused: the card itself offers Resume. */
   readonly onPause: (() => void) | null;
-  readonly onRequests: (opener: HTMLElement) => void;
+  /** Null, as `onEdit`, where the task can't open the bot's settings. */
+  readonly onRequests: ((opener: HTMLElement) => void) | null;
   readonly onKey: (opener: HTMLElement) => void;
-  readonly onEdit: (opener: HTMLElement) => void;
+  readonly onEdit: ((opener: HTMLElement) => void) | null;
   readonly onRemove: (opener: HTMLElement) => void;
 }): ReactNode {
-  const { onPause } = props;
+  const { onPause, onRequests, onEdit } = props;
   const trigger = useRef<HTMLButtonElement | null>(null);
   // What a choice opens takes the focus itself, and gives it back.
   const opened = useRef(false);
@@ -59,10 +60,12 @@ export function WebhookCardMenu(props: {
           if (opened.current) event.preventDefault();
         }}
       >
-        <DropdownMenuItem onSelect={() => open(props.onRequests)}>
-          <List aria-hidden />
-          Recent requests
-        </DropdownMenuItem>
+        {onRequests === null ? null : (
+          <DropdownMenuItem onSelect={() => open(onRequests)}>
+            <List aria-hidden />
+            Recent requests
+          </DropdownMenuItem>
+        )}
         <DropdownMenuItem onSelect={() => open(props.onKey)}>
           <KeyRound aria-hidden />
           Key
@@ -73,10 +76,12 @@ export function WebhookCardMenu(props: {
             Pause
           </DropdownMenuItem>
         )}
-        <DropdownMenuItem onSelect={() => open(props.onEdit)}>
-          <Pencil aria-hidden />
-          Edit
-        </DropdownMenuItem>
+        {onEdit === null ? null : (
+          <DropdownMenuItem onSelect={() => open(onEdit)}>
+            <Pencil aria-hidden />
+            Edit
+          </DropdownMenuItem>
+        )}
         <DropdownMenuItem
           variant="destructive"
           onSelect={() => open(props.onRemove)}

@@ -29,6 +29,7 @@ import {
 } from "@/components/settings/host-scope/use-host-scope";
 import { AddHostDialog } from "@/components/settings/host-scope/add-host-dialog";
 import { useRegisteredHostsPollLiveness } from "@/hooks/auth/use-registered-hosts-query";
+import { useConnectorSearchEntries } from "./environment/use-connector-search-entries";
 import { SettingsSearch } from "@/components/settings/settings-search-box";
 import { isSettingsSearchActive } from "@/lib/settings-search/settings-search";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
@@ -96,6 +97,9 @@ export function SettingsSidebar(props: SettingsSidebarProps) {
   const sections = visibleSettingsSections();
   const environmentPick = useEnvironmentPick();
   const canReviewMessages = useCanReviewMessages(environmentPick);
+  const connectorEntries = useConnectorSearchEntries(
+    searching ? environmentPick : null,
+  );
   const guideComplete = useGettingStartedGuideIsComplete();
   const groups = guideComplete
     ? SETTINGS_SECTION_GROUPS.filter((group) => group.id !== "guide")
@@ -114,6 +118,7 @@ export function SettingsSidebar(props: SettingsSidebarProps) {
     >
       <SidebarArtwork />
       <SettingsSearch
+        connectorEntries={connectorEntries}
         canReviewMessages={canReviewMessages}
         query={query}
         onQueryChange={setQuery}

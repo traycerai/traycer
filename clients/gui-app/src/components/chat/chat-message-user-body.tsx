@@ -244,6 +244,7 @@ import { SegmentCard } from "./segments/segment-card";
 import { TraycerNotices } from "./segments/traycer-notices";
 import { TriggerProposalContext } from "./segments/trigger-proposal-context";
 import { WebhookRequest } from "./segments/webhook/webhook-request";
+import { webhookBotOf } from "./segments/webhook/use-thread-bot";
 import { WebhookRequestArrival } from "./segments/webhook/webhook-request-arrival";
 import {
   webhookRequestCopyText,
@@ -844,7 +845,10 @@ function WebhookMessageDisplayView(props: {
         data-courier-bubble-group=""
       >
         {session === null ? null : (
-          <WebhookRequestArrival bot={session.bot} receivedAt={shownSentAt} />
+          <WebhookRequestArrival
+            bot={webhookBotOf(session).key}
+            receivedAt={shownSentAt}
+          />
         )}
         <UserMessageSteerBadgeRow badge={visibleUserSteerBadge(message)} />
         <div
@@ -2893,12 +2897,15 @@ function MessageActionButton(props: {
   readonly tooltip: boolean;
   readonly disabled: boolean;
   readonly className: string | undefined;
+  /** It works while the chat's host still asks for access (`HeldPresses`). */
+  readonly beforeAccess?: boolean;
   readonly onClick: () => void;
   readonly children: ReactNode;
 }) {
   const button = (
     <Button
       type="button"
+      data-before-access={props.beforeAccess === true ? "" : undefined}
       variant={props.variant}
       size={props.size}
       disabled={props.disabled}
@@ -3066,6 +3073,7 @@ function MessageCopyButton({
       size={size}
       tooltip={false}
       disabled={false}
+      beforeAccess
       className={undefined}
       onClick={onCopy}
     >

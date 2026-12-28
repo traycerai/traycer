@@ -24,16 +24,24 @@ export function TriggerServiceList(props: {
   readonly onConnect: (provider: ConnectorProviderId) => void;
 }) {
   return (
-    <ul
-      aria-label="Services"
-      className="flex min-w-0 flex-col divide-y divide-border/60 rounded-lg border border-border/60"
-    >
+    <TriggerChoices>
       {props.first}
       {props.services.map((service) => (
         <li key={`${service.provider}:${service.installKey ?? ""}`}>
           <ServiceRow {...props} service={service} />
         </li>
       ))}
+    </TriggerChoices>
+  );
+}
+
+export function TriggerChoices({ children }: { readonly children: ReactNode }) {
+  return (
+    <ul
+      aria-label="Services"
+      className="flex min-w-0 flex-col divide-y divide-border/60 rounded-lg border border-border/60"
+    >
+      {children}
     </ul>
   );
 }
@@ -83,14 +91,31 @@ function ServiceRow(props: {
       </div>
     );
   return (
+    <TriggerChoice
+      name={labels.serviceName}
+      disabled={disabled}
+      onPress={() => props.onPick({ provider, installKey })}
+    >
+      {title}
+    </TriggerChoice>
+  );
+}
+
+export function TriggerChoice(props: {
+  readonly name: string;
+  readonly disabled: boolean;
+  readonly onPress: () => void;
+  readonly children: ReactNode;
+}) {
+  return (
     <button
       type="button"
       className="flex w-full min-w-0 items-center gap-3 rounded-lg p-3 text-left hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring"
-      aria-label={labels.serviceName}
-      disabled={disabled}
-      onClick={() => props.onPick({ provider, installKey })}
+      aria-label={props.name}
+      disabled={props.disabled}
+      onClick={props.onPress}
     >
-      {title}
+      {props.children}
       <ChevronRight
         aria-hidden
         className="ml-auto size-4 shrink-0 text-muted-foreground"

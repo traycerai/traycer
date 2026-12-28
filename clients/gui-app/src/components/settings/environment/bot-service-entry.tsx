@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { CONNECTOR_LIST_COPY as COPY } from "@traycer/protocol/environment/connector-list";
 import { Button } from "@/components/ui/button";
+import { connectorAnchor } from "@/stores/settings/connectors-page-store";
 import { BotServicePicker } from "./bot-service-picker";
 import type { BotService } from "./bot-service";
 import { ConnectorBotList, ConnectorBotsButton } from "./connector-bots";
@@ -31,7 +32,11 @@ export function BotServiceTile(
   const { service, canEdit, held } = props;
   const open = props.picking && canEdit;
   return (
-    <li data-connector={service.id} className="min-w-0">
+    <li
+      data-connector={service.id}
+      data-settings-anchor={connectorAnchor(service.id)}
+      className="min-w-0"
+    >
       <BotServicePicker
         service={service}
         heading="task"

@@ -8,6 +8,7 @@ import {
   CHAT_SUBSCRIBE_DELIVERY_SENDER_MINOR,
   CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR,
   CHAT_SUBSCRIBE_INDEX_SUFFIX_MINOR,
+  CHAT_SUBSCRIBE_OPENING_TRANSCRIPT_MINOR,
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
   CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
   CHAT_SUBSCRIBE_LOW_PORT_FORWARDS_MINOR,
@@ -85,6 +86,7 @@ import {
   chatSubscribeV172,
   chatSubscribeV173,
   chatSubscribeV174,
+  chatSubscribeV175,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -18713,7 +18715,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR,
+      latestMinor: CHAT_SUBSCRIBE_OPENING_TRANSCRIPT_MINOR,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -19033,6 +19035,10 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         // @1.74: a tool call's `connectorPost`, `connectorLine` and `answersEvent`, and an approval's line (stripped below), and a webhook's card (`webhook`; below, the block is left out).
         [CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR]: {
           contract: chatSubscribeV174,
+        },
+        // @1.75: the chat before its first snapshot (`openingTranscript` on the open, and the frame that answers it).
+        [CHAT_SUBSCRIBE_OPENING_TRANSCRIPT_MINOR]: {
+          contract: chatSubscribeV175,
         },
       },
     },

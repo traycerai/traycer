@@ -215,14 +215,14 @@ describe("Removing a connected service", () => {
       id: "square",
       server: pastedTokenServer,
       events: null,
-      actions: ["Tools", "Disconnect"],
+      actions: ["Tools", "Disconnect for Acme"],
     },
     {
       holding: "no sign-in to make",
       id: "context7",
       server: noSignInServer,
       events: null,
-      actions: ["Tools", "Disconnect"],
+      actions: ["Tools", "Disconnect for Acme"],
     },
     {
       holding: "a pasted token and unconnected events",
@@ -296,9 +296,9 @@ describe("Removing a connected service", () => {
           FOUR_SERVICES.map((name) => offeredBy(connectorNamed(name))),
         ).toEqual([
           ["Tools", "Disconnect for Acme"],
-          ["Tools", "Disconnect"],
-          ["Disconnect"],
-          ["Disconnect"],
+          ["Tools", "Disconnect for Acme"],
+          ["Disconnect for Acme"],
+          ["Disconnect for Acme"],
         ]),
       );
       await press(pressed, disconnectEntry(pressed));
@@ -332,7 +332,7 @@ describe("Removing a connected service", () => {
     await offersDisconnect("Square");
     // Held by reference: the open confirm hides the row from role queries.
     const more = moreOf("Square");
-    await press("Square", "Disconnect");
+    await press("Square", "Disconnect for Acme");
     const confirm = within(await screen.findByRole("dialog")).getByRole(
       "button",
       { name: "Disconnect" },
@@ -364,7 +364,7 @@ describe("Removing a connected service", () => {
     await settled(harness);
     expect(screen.queryByText("Couldn't disconnect. Try again.")).toBeNull();
     listTheServer();
-    await press("PagerDuty", "Disconnect");
+    await press("PagerDuty", "Disconnect for Acme");
 
     expect(
       await screen.findByText("Couldn't disconnect. Try again."),
@@ -373,7 +373,7 @@ describe("Removing a connected service", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(authnWritesSince(harness, 0)).toEqual([]);
 
-    await press("PagerDuty", "Disconnect");
+    await press("PagerDuty", "Disconnect for Acme");
     expect(
       within(await screen.findByRole("dialog")).getByText(
         "Disconnect PagerDuty?",
@@ -450,7 +450,7 @@ describe("Removing a connected service", () => {
     await offersDisconnect("PagerDuty");
     await settled(harness);
     removedElsewhere = true;
-    await press("PagerDuty", "Disconnect");
+    await press("PagerDuty", "Disconnect for Acme");
 
     expect(
       await screen.findByText("Couldn't disconnect. Try again."),
@@ -458,7 +458,7 @@ describe("Removing a connected service", () => {
     await settled(harness);
     expect(authnWritesSince(harness, 0)).toEqual([]);
 
-    await press("PagerDuty", "Disconnect");
+    await press("PagerDuty", "Disconnect for Acme");
     confirmDisconnect();
     await waitFor(() => expect(authnWritesSince(harness, 0)).toHaveLength(1));
     await settled(harness);
@@ -477,7 +477,7 @@ describe("Removing a connected service", () => {
     {
       confirm: "Disconnect",
       row: "Square",
-      opens: "Disconnect",
+      opens: "Disconnect for Acme",
       mount: () =>
         mountRemovableService({
           id: "square",

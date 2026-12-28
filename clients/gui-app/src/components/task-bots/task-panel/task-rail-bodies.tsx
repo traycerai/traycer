@@ -6,6 +6,7 @@ import { PanelSectionFoldedContext } from "@/components/epic-canvas/sidebar/pane
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { TaskPanelBotsTab, WaitingBots } from "./task-panel-bots-tab";
 import {
+  BotsAheadContext,
   useBotListPresentation,
   ListNamedByPanelHeaderContext,
   TaskBotsSearchingContext,
@@ -57,11 +58,12 @@ export function BotsRailBody(props: RailBodyProps): ReactNode {
  */
 export function BotsRailCount(props: RailBodyProps): ReactNode {
   const { rowCount, bots } = useTaskRailBots();
+  const drawn = use(BotsAheadContext) ?? bots;
   const searching = use(TaskBotsSearchingContext)?.searching === true;
   const { count } = useBotListPresentation({
     epicId: props.epicId,
     tabId: props.tabId,
-    first: bots.at(0)?.chat.id,
+    first: drawn.at(0)?.chat.id,
     rowCount,
   });
   if (searching || count === null) return null;

@@ -183,6 +183,7 @@ export function useJiraAppActions(
   jiraApp: BotJiraApp,
   may: JiraAppRights,
   onRemove: (app: ConnectedJiraApp) => void,
+  nameActions: readonly ServiceRowAction[],
 ): readonly ServiceRowAction[] {
   const { data } = jiraApp.query;
   const openLink = useOpenLink();
@@ -219,6 +220,7 @@ export function useJiraAppActions(
         external: true,
         onSelect: () => void openLink(data.manageUrl, "account", null),
       },
+      ...nameActions,
       ...(may.remove
         ? [
             {

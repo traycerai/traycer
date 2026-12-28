@@ -104,6 +104,7 @@ export function NewBotWindow(props: {
   const sent = useRef(false);
   const written = text !== props.message && text.trim() !== "";
   const step = {
+    selectMessage: text === props.message,
     text,
     onText: setText,
     permission,
@@ -399,6 +400,7 @@ function PlaceRow(props: {
 }
 
 interface MessageStep {
+  readonly selectMessage: boolean;
   readonly text: string;
   readonly onText: (text: string) => void;
   readonly permission: PermissionMode;
@@ -507,12 +509,16 @@ function MessageForm(props: {
   readonly onSend: () => void;
 }): ReactNode {
   const { step, sending } = props;
+  const selectMessage = useRef(step.selectMessage);
   const box = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     const element = box.current;
     if (element === null) return;
     element.focus();
-    element.setSelectionRange(element.value.length, element.value.length);
+    element.setSelectionRange(
+      selectMessage.current ? 0 : element.value.length,
+      element.value.length,
+    );
   }, []);
   return (
     <>

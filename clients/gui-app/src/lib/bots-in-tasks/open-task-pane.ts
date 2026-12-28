@@ -6,6 +6,7 @@ import {
   openTileWithNavigation,
 } from "@/lib/canvas/tile-open/open-tile";
 import { replacePublishedCopyTabs } from "@/lib/canvas/tile-open/replace-published-copy-tabs";
+import { tileToSave } from "@/lib/canvas/tile-open/tile-to-save";
 import { mayCloseTiles } from "@/lib/canvas/may-close-tiles";
 import type { MobileTileOpenTarget } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import {
@@ -19,6 +20,7 @@ import { readNestedFocusNavigation } from "@/lib/nested-focus-navigation-ref";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { subscribeToRegisteredEpics } from "@/lib/registries/subscribe-to-registered-epics";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { taskAsDrawn } from "@/stores/epics/open-epic/chats-ahead";
 import { collectPanes, findPaneByRole } from "@/stores/epics/canvas/tile-tree";
 import { readEpicTabInTopLevelSplit } from "@/stores/tabs/tab-split-mode";
 import {
@@ -55,7 +57,7 @@ export function openThread(
 ): void {
   const handle = getOpenEpicRegistry().peek(taskId);
   if (handle === null) return;
-  const chats = handle.store.getState().chats.byId;
+  const chats = taskAsDrawn(handle.store.getState()).chats.byId;
   const chat = Object.hasOwn(chats, chatId) ? chats[chatId] : undefined;
   const node = taskChatTileRef({
     taskId,
@@ -315,8 +317,9 @@ export function openInSidePane(taskId: string, node: EpicCanvasTileRef): void {
     return;
   }
   const prepare = (): NestedFocusTarget | null => {
-    replacePublishedCopyTabs(tabId, node);
-    return store.prepareOpenSidePaneTileFocusTarget(tabId, node);
+    const tile = tileToSave(taskId, node);
+    replacePublishedCopyTabs(tabId, tile);
+    return store.prepareOpenSidePaneTileFocusTarget(tabId, tile);
   };
   const navigate = readNestedFocusNavigation();
   if (navigate === null) {
@@ -362,8 +365,9 @@ export function openInBotsPaneOnLeft(
     return;
   }
   const prepare = (): NestedFocusTarget | null => {
-    replacePublishedCopyTabs(tabId, node);
-    return store.prepareOpenBotsPaneTileFocusTarget(tabId, node);
+    const tile = tileToSave(taskId, node);
+    replacePublishedCopyTabs(tabId, tile);
+    return store.prepareOpenBotsPaneTileFocusTarget(tabId, tile);
   };
   const navigate = readNestedFocusNavigation();
   if (navigate === null) {

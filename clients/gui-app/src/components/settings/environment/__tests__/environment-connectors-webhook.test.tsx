@@ -499,7 +499,7 @@ describe("Webhook in Connectors", () => {
 
     expect(opened.newBot).toHaveBeenCalledExactlyOnceWith(
       TASK,
-      "Add a webhook: ",
+      "Add a webhook.",
       [WINDOW_HOST_ID, "host-a", "host-b"],
     );
     expect(opened.tabs).toHaveBeenCalledExactlyOnceWith({ epicId: TASK });
@@ -541,7 +541,7 @@ describe("Webhook in Connectors", () => {
 
     expect(opened.newBot).toHaveBeenCalledExactlyOnceWith(
       TASK,
-      "Add a webhook: ",
+      "Add a webhook.",
       [WINDOW_HOST_ID, "host-a"],
     );
   });
@@ -691,7 +691,7 @@ describe("Webhook in Connectors", () => {
       content: [
         {
           type: "paragraph",
-          content: [{ type: "text", text: "Add a webhook: " }],
+          content: [{ type: "text", text: "Add a webhook." }],
         },
       ],
     });
@@ -717,7 +717,7 @@ describe("Webhook in Connectors", () => {
     expect(screen.getByText("2 bots")).toBeTruthy();
 
     await userEvent.click(
-      screen.getByRole("button", { name: "More for Webhook" }),
+      screen.getByRole("button", { name: "Add a bot" }),
     );
     expect(await offered()).toEqual(["New bot"]);
     const heading = within(screen.getByRole("menu")).getByText(
@@ -759,7 +759,7 @@ describe("Webhook in Connectors", () => {
 
     expect(screen.getByRole("button", { name: "Webhook" })).toBeTruthy();
     expect(
-      screen.queryByRole("button", { name: "More for Webhook" }),
+      screen.queryByRole("button", { name: "Add a bot" }),
     ).toBeNull();
   });
 

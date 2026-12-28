@@ -18,18 +18,22 @@ import {
   MCP_SERVERS_PATH,
   SELECTED_TOOLS_SERVER_ID,
 } from "./environment-connectors-support";
+import { connectorNamed } from "./connector-list-test-support";
 import type { TeamPageHarness } from "./team-configuration-test-support";
 import {
   answerWith,
   catalogueEntryById,
+  mountServiceRows,
   press,
   settled,
+  sentryServiceRow,
 } from "./environment-connectors-plain-row-support";
 import {
   pastedTokenServer,
   mountPastedPagerDuty,
   mountDiscord,
   offersDisconnect,
+  disconnectEntry,
   BUILD_BOT,
   RELEASE_BOT,
   usageClient,
@@ -116,11 +120,69 @@ function mountPagerDutyWithSecret() {
 }
 
 describe("Disconnect names the bots that stop", () => {
+  it("lists and names both Sentry bots when one bot's only alerts are paused", async () => {
+    const activeBot = {
+      ...BUILD_BOT,
+      title: "Active bot",
+      triggers: [{ bindingId: "active-alert", line: "New Sentry issues" }],
+    };
+    const pausedBot = {
+      ...RELEASE_BOT,
+      title: "Paused bot",
+      paused: true as const,
+      triggers: [{ bindingId: "paused-alert", line: "Resolved Sentry issues" }],
+      lastEvent: { at: "2026-12-01T10:00:00.000Z", deliveryId: "event-a" },
+    };
+    const harness = mountServiceRows("editor", () => [
+      sentryServiceRow({
+        status: "connected",
+        statusReason: null,
+        approval: null,
+        tools: null,
+      }),
+    ]);
+    await renderWithUsage(harness, "Sentry", () =>
+      usageOf("sentry", [activeBot, pausedBot]),
+    );
+
+    const row = connectorNamed("Sentry");
+    const count = within(row).getByRole("button", { name: "2 bots" });
+    fireEvent.click(count);
+
+    const listed = within(row).getByRole("list");
+    const listedBots = within(listed).getAllByRole("listitem");
+    expect(within(listedBots[0]).getByText("Active bot")).toBeTruthy();
+    expect(within(listedBots[0]).queryByText("Paused")).toBeNull();
+    expect(within(listedBots[0]).getByText("New Sentry issues")).toBeTruthy();
+    expect(within(listedBots[1]).getByText("Paused bot")).toBeTruthy();
+    expect(
+      within(listedBots[1]).getByText("Resolved Sentry issues"),
+    ).toBeTruthy();
+    expect(within(listedBots[1]).getByText("Paused")).toBeTruthy();
+    expect(
+      within(listed).getAllByRole("button", { name: /^Edit/u }),
+    ).toHaveLength(2);
+    expect(
+      within(listed).queryByRole("button", { name: /^Resume/u }),
+    ).toBeNull();
+    expect(within(listed).queryByText(/^Last issue /u)).toBeNull();
+
+    await press("Sentry", disconnectEntry("Sentry"));
+
+    const question = within(screen.getByRole("dialog"));
+    expect(question.getByText("2 bots stop working with Sentry.")).toBeTruthy();
+    const stoppedBots = within(question.getByRole("list")).getAllByRole(
+      "listitem",
+    );
+    expect(within(stoppedBots[0]).getByText("Active bot")).toBeTruthy();
+    expect(within(stoppedBots[1]).getByText("Paused bot")).toBeTruthy();
+  });
+
   it("asks once about a service with a pasted token, saying both what stops and what becomes of the secret", async () => {
     const harness = mountPagerDutyWithSecret();
     await renderWithUsage(harness, "PagerDuty", () => null);
 
-    await press("PagerDuty", "Disconnect");
+    await press("PagerDuty", disconnectEntry("PagerDuty"));
 
     expect(screen.getAllByRole("dialog")).toHaveLength(1);
     const question = within(screen.getByRole("dialog"));
@@ -177,7 +239,7 @@ describe("Disconnect names the bots that stop", () => {
       const harness = mountDiscord(Promise.resolve());
       await renderWithUsage(harness, "Discord", () => usage);
 
-      await press("Discord", "Disconnect");
+      await press("Discord", disconnectEntry("Discord"));
 
       const dialog = screen.getByRole("dialog");
       expect(dialog.textContent).toBe(
@@ -195,7 +257,7 @@ describe("Disconnect names the bots that stop", () => {
       reads += 1;
       return usage;
     });
-    await press("Discord", "Disconnect");
+    await press("Discord", disconnectEntry("Discord"));
     const asked = screen.getByRole("dialog").textContent;
     const readsAtPress = reads;
 
@@ -223,7 +285,7 @@ describe("Disconnect names the bots that stop", () => {
         usageOf("pagerduty", bots),
       );
 
-      await press("PagerDuty", "Disconnect");
+      await press("PagerDuty", disconnectEntry("PagerDuty"));
 
       const dialog = screen.getByRole("dialog");
       await within(dialog).findByText(

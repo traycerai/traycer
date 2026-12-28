@@ -222,7 +222,7 @@ describe("slackRowState", () => {
     [
       "a browser trip",
       { attempt: ATTEMPT },
-      "Waiting for Slack |  | Cancel | ",
+      "Finish connecting in your browser |  | Cancel | ",
     ],
     [
       "a trip that failed and can be tried again",
@@ -308,7 +308,7 @@ describe("slackRowState", () => {
           waiting: { for: "workspace", turnedDown: false },
         }),
       },
-      "Waiting for Slack |  | Cancel | ",
+      "Finish connecting in your browser |  | Cancel | ",
     ],
     [
       "an open trip with its link copied, once the person is back",

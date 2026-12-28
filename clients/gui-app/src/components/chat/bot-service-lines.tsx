@@ -12,6 +12,7 @@ import {
   type ProvidersListResponse,
 } from "@traycer/protocol/host/provider-schemas";
 import type { HostNotificationBotServicePayload } from "@traycer/protocol/host/notifications/payloads";
+import { AsksAccessContext } from "@/components/chat/asks-access-context";
 import { ChatViewerContext } from "@/components/chat/chat-status-capabilities";
 import { useChatTileSession } from "@/components/chat/chat-tile-session-context";
 import { CHAT_TRANSCRIPT_COLUMN_CLASS } from "@/components/chat/chat-transcript-column";
@@ -101,7 +102,10 @@ function BotChatServiceLines(props: {
     return dismissedStops.has(key) ? [] : [{ key, payload }];
   });
   const serviceNeeds = useChatServiceNeeds(epicId, chatId);
-  const bot = useServiceRowBot();
+  const rowBot = useServiceRowBot();
+  // A line for a service offers what the reader's role allows, and that is not
+  // confirmed yet.
+  const bot = useContext(AsksAccessContext) ? null : rowBot;
   const dismissStop = (key: string): void => {
     setDismissedStops((prior) => new Set([...prior, key]));
   };

@@ -1066,7 +1066,7 @@ describe("BotServiceLines for a chat service that keeps the bot out", () => {
       ]);
     });
     mountBotLines(server, {});
-    await screen.findByText("Waiting for Teams");
+    await screen.findByText("Finish connecting in your browser");
     expect(screen.getByRole("button", { name: "Cancel" })).toBeDefined();
 
     await user.click(screen.getByRole("button", { name: "Having trouble?" }));
@@ -1263,7 +1263,7 @@ describe("BotServiceLines for a chat service that keeps the bot out", () => {
       );
 
       expect(started).toEqual(["sign_in"]);
-      await screen.findByText("Waiting for Teams");
+      await screen.findByText("Finish connecting in your browser");
     });
 
     it("offers less access after a request was turned down", async () => {

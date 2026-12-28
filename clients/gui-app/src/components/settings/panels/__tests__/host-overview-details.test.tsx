@@ -104,12 +104,14 @@ import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import { HostSettingsPanel } from "@/components/settings/panels/host-settings-panel";
+import { formatInstallDate } from "@/components/settings/panels/host-settings-panel-model";
 import { hostQueryKeys } from "@/lib/query-keys";
 import { formatSettingsDate } from "@/lib/settings/settings-date";
 import {
   buildOverviewHostFixture,
   buildOverviewManagement,
   hostUpdateAttempt,
+  openHostHeaderMenu,
   overviewHostDirectoryFixture,
   parkedHostStatus,
   selectHostOverviewTab,
@@ -355,13 +357,11 @@ function stubClipboard(): ClipboardWriteMock {
 
 type ClipboardWriteMock = Mock<(value: string) => Promise<void>>;
 
-function installationPane(): HTMLElement {
-  return screen.getByTestId("host-overview-tab-panel-overview");
+function details(): HTMLElement {
+  return screen.getByTestId("host-overview-details");
 }
 
-function inlineAbout(): HTMLElement {
-  return within(installationPane()).getByTestId("host-overview-about-facts");
-}
+const UNSUPPORTED = `${HOST_NAME} is running a version that doesn't support this yet. Update it and this comes back on its own.`;
 
 const initialInnerWidth = window.innerWidth;
 const initialClipboard = Object.getOwnPropertyDescriptor(
@@ -383,49 +383,42 @@ afterEach(() => {
   window.innerWidth = initialInnerWidth;
 });
 
-describe("Overview ▸ Installation — account facts", () => {
-  it("shows Added to account and Host ID inline and copies the full id", async () => {
+describe("Overview ▸ Host details — what the account knows", () => {
+  it("shows Host ID and Added, copies the full id, and repeats nothing the header says", async () => {
     const item = registryItem({});
     setReadyScope({
       isLocalMachine: false,
       item,
-      fixture: fixtureFor(false, undefined, undefined),
+      fixture: fixtureFor(
+        false,
+        undefined,
+        managed(installRecord("1.5.0", "1.5.0")),
+      ),
       methods: [...OVERVIEW_METHODS, ...SERVICE_METHODS],
     });
     mount(null);
-    await selectHostOverviewTab("installation");
+    await selectHostOverviewTab("overview");
 
-    const details = inlineAbout();
-    expect(screen.queryByText("Details", { exact: true })).toBeNull();
+    await within(details()).findByTestId("settings-host-installed");
     expect(
-      within(details)
-        .getByRole("button", { name: "Copy host ID" })
-        .closest("details:not([open])"),
-    ).toBeNull();
-    expect(within(details).getByText("Added to account")).toBeTruthy();
-    const added = formatSettingsDate(Date.parse(item.createdAt), false);
+      within(details()).getByTestId("host-overview-about-added").textContent,
+    ).toBe(formatSettingsDate(Date.parse(item.createdAt), false));
     expect(
-      within(details).getByTestId("host-overview-about-added").textContent,
-    ).toBe(added);
-    expect(
-      within(details).getByTestId("host-overview-about-last-seen").textContent,
-    ).toBe("Not seen yet");
+      within(details()).getByTestId("host-overview-about-host-id").textContent,
+    ).toBe("8f14e45f…c9a2");
+    expect(details().textContent).not.toContain("1.5.0");
+    expect(details().textContent).not.toContain("arm64");
 
-    const openDetails = inlineAbout();
-    const hostId = within(openDetails).getByTestId(
-      "host-overview-about-host-id",
-    );
-    expect(hostId.textContent).toBe("8f14e45f…c9a2");
     const writeText = stubClipboard();
     fireEvent.click(
-      within(openDetails).getByRole("button", { name: "Copy host ID" }),
+      within(details()).getByRole("button", { name: "Copy host ID" }),
     );
     await waitFor(() => {
       expect(writeText).toHaveBeenCalledWith(HOST_ID);
     });
   });
 
-  it("shows one build version line when the running version and the registry version agree", async () => {
+  it("shows the whole Host ID to a keyboard on its copy button", async () => {
     setReadyScope({
       isLocalMachine: false,
       item: registryItem({}),
@@ -437,36 +430,18 @@ describe("Overview ▸ Installation — account facts", () => {
       methods: [...OVERVIEW_METHODS, ...SERVICE_METHODS],
     });
     mount(null);
-    await selectHostOverviewTab("installation");
+    await selectHostOverviewTab("overview");
 
-    await waitFor(() => {
-      expect(
-        screen.getByTestId("host-overview-about-platform").textContent,
-      ).toBe("macOS · arm64");
-      expect(
-        within(screen.getByTestId("host-overview-install-record")).getByTestId(
-          "settings-host-install-version",
-        ).textContent,
-      ).toBe("v1.5.0");
+    act(() => {
+      within(details()).getByRole("button", { name: "Copy host ID" }).focus();
     });
-    expect(screen.getByTestId("host-overview-about-version").textContent).toBe(
-      "v1.5.0",
-    );
-    expect(screen.queryByTestId("host-overview-about-architecture")).toBeNull();
-    expect(screen.queryByText("from this host now")).toBeNull();
-    expect(screen.queryByTestId("settings-host-install-build")).toBeNull();
+    expect((await screen.findByRole("tooltip")).textContent).toContain(HOST_ID);
   });
 
-  it("shows the running version and the registry version when they differ", async () => {
+  it("copies a computer's facts from the menu for support", async () => {
     setReadyScope({
       isLocalMachine: false,
-      item: registryItem({
-        status: {
-          ...registryItem({}).status,
-          appVersion: "1.4.2",
-          lastSeenAt: new Date(NOW_MS - THREE_HOURS_MS).toISOString(),
-        },
-      }),
+      item: registryItem({}),
       fixture: fixtureFor(
         false,
         undefined,
@@ -475,57 +450,26 @@ describe("Overview ▸ Installation — account facts", () => {
       methods: [...OVERVIEW_METHODS, ...SERVICE_METHODS],
     });
     mount(null);
-    await selectHostOverviewTab("installation");
+    await selectHostOverviewTab("overview");
+    await within(details()).findByTestId("settings-host-installed");
 
+    const writeText = stubClipboard();
+    await openHostHeaderMenu();
+    fireEvent.click(screen.getByTestId("host-overview-copy-diagnostics"));
     await waitFor(() => {
-      expect(
-        screen.getByTestId("host-overview-about-platform").textContent,
-      ).toBe("macOS · arm64");
-      expect(
-        within(screen.getByTestId("host-overview-install-record")).getByTestId(
-          "settings-host-install-version",
-        ).textContent,
-      ).toBe("v1.5.0");
+      expect(writeText).toHaveBeenCalledTimes(1);
     });
-    const reported = screen.getByTestId("host-overview-about-version");
-    expect(reported.textContent).toBe("v1.4.2");
-    expect(reported.closest("dd")?.previousElementSibling?.textContent).toBe(
-      "Last reported version",
-    );
-    expect(screen.queryByTestId("settings-host-install-build")).toBeNull();
+    expect(JSON.parse(String(writeText.mock.calls[0][0]))).toMatchObject({
+      hostId: HOST_ID,
+      install: { version: "1.5.0" },
+    });
   });
 
-  it("reveals the full host ID to a keyboard: focusing its copy button opens the tooltip", async () => {
-    setReadyScope({
-      isLocalMachine: false,
-      item: registryItem({}),
-      fixture: fixtureFor(false, undefined, undefined),
-      methods: [...OVERVIEW_METHODS, ...SERVICE_METHODS],
-    });
-    mount(null);
-    await selectHostOverviewTab("installation");
-
-    const details = inlineAbout();
-    expect(screen.queryByRole("tooltip")).toBeNull();
-    // The copy button is the row's one focusable stop; focus alone, no
-    // pointer, has to be enough to read the value the row shows shortened.
-    fireEvent.focus(
-      within(details).getByRole("button", { name: "Copy host ID" }),
-    );
-
-    expect((await screen.findByRole("tooltip")).textContent).toBe(HOST_ID);
-  });
-
-  it("shows the offline last-seen time in the header and in About", async () => {
+  it("shows the last-seen time once, in the header, and keeps what the account knows", async () => {
     setRoutelessScope({
       status: "unreachable",
       isLocalMachine: false,
-      item: registryItem({
-        status: {
-          ...registryItem({}).status,
-          lastSeenAt: new Date(NOW_MS - THREE_HOURS_MS).toISOString(),
-        },
-      }),
+      item: registryItem({}),
     });
     const host = scopeOverrides.current.host;
     if (typeof host !== "object" || host === null) {
@@ -544,75 +488,21 @@ describe("Overview ▸ Installation — account facts", () => {
       },
     };
     mount(null);
-    await selectHostOverviewTab("installation");
+    await selectHostOverviewTab("overview");
 
     expect(screen.getByTestId("host-identity-health").textContent).toBe(
       "Offline",
     );
-    expect(screen.getByText("last seen 3h ago")).toBeTruthy();
-    const details = inlineAbout();
+    expect(screen.getAllByText(/last seen/i)).toHaveLength(1);
     expect(
-      within(details).getByTestId("host-overview-about-last-seen").textContent,
-    ).toBe("3h ago");
-    const notices = screen.getByTestId("host-overview-notices");
-    expect(within(notices).queryByText(/last seen/i)).toBeNull();
-    expect(screen.getByTestId("host-overview-about-platform").textContent).toBe(
-      "macOS · arm64",
-    );
-    expect(screen.queryByTestId("host-overview-about-architecture")).toBeNull();
-  });
-
-  it("still reads when the host cannot be reached, and collapses a host that never checked in", async () => {
-    const unseen = registryItem({
-      platform: null,
-      status: {
-        ...registryItem({}).status,
-        appVersion: null,
-        lastSeenAt: null,
-      },
-    });
-    setRoutelessScope({
-      status: "unreachable",
-      isLocalMachine: false,
-      item: unseen,
-    });
-    scopeOverrides.current = {
-      ...scopeOverrides.current,
-      host: hostScopeOptionFixture({
-        hostId: HOST_ID,
-        name: HOST_NAME,
-        isLocalMachine: false,
-        registered: true,
-        connectable: false,
-        item: unseen,
-        version: null,
-      }),
-    };
-    mount(null);
-    await selectHostOverviewTab("installation");
-
-    const details = inlineAbout();
-    expect(
-      within(details).getByTestId("host-overview-about-last-seen").textContent,
-    ).toBe("Not seen yet");
-    expect(
-      within(details).getByTestId("host-overview-about-added"),
+      within(details()).getByTestId("host-overview-about-host-id"),
     ).toBeTruthy();
     expect(
-      within(details).getByTestId("host-overview-about-host-id").textContent,
-    ).toBe("8f14e45f…c9a2");
-    expect(
-      within(details).getByTestId("host-overview-about-version").textContent,
-    ).toBe("Not reported yet");
-    expect(
-      within(details).getByTestId("host-overview-about-platform").textContent,
-    ).toBe("Not reported yet");
-    expect(
-      within(details).queryByTestId("host-overview-about-architecture"),
-    ).toBeNull();
-    expect(
-      within(details).queryByTestId("settings-host-install-version"),
-    ).toBeNull();
+      within(details()).getByTestId("host-overview-about-added"),
+    ).toBeTruthy();
+    expect(screen.getByTestId("host-overview-running").textContent).toContain(
+      "Not known while offline",
+    );
   });
 
   it("still reads while the host is connecting, beside the loading shape", async () => {
@@ -622,20 +512,12 @@ describe("Overview ▸ Installation — account facts", () => {
       item: registryItem({}),
     });
     mount(null);
-    await selectHostOverviewTab("installation");
+    await selectHostOverviewTab("overview");
 
-    const pane = installationPane();
-    expect(
-      within(pane).getByTestId("host-overview-about-added"),
-    ).not.toBeNull();
-    expect(within(pane).getByTestId("host-scope-connecting")).not.toBeNull();
-    expect(
-      within(pane).queryByTestId("host-overview-install-record"),
-    ).toBeNull();
-    expect(within(pane).queryByTestId("host-overview-service")).toBeNull();
+    expectWaitingDetails();
   });
 
-  it("is absent for a host the account has no record of", async () => {
+  it("leaves out Added for a host the account has no record of", async () => {
     setReadyScope({
       isLocalMachine: false,
       item: null,
@@ -643,97 +525,62 @@ describe("Overview ▸ Installation — account facts", () => {
       methods: [...OVERVIEW_METHODS, ...SERVICE_METHODS],
     });
     mount(null);
-    await selectHostOverviewTab("installation");
+    await selectHostOverviewTab("overview");
 
-    // The reachable line renders, so the absence is not a blank tab.
-    await waitFor(() => {
-      expect(
-        within(installationPane()).getByTestId(
-          "host-overview-installation-empty",
-        ).textContent,
-      ).toBe(
-        `${HOST_NAME} is running from a checkout or an unpacked tree, so it has no installation record.`,
-      );
-    });
+    // The host's own answer renders, so the absence is not a blank card.
+    expect(
+      await within(details()).findByText(
+        "From a checkout or an unpacked tree, so there is no install record",
+      ),
+    ).toBeTruthy();
     expect(screen.queryByTestId("host-overview-about-added")).toBeNull();
-    expect(screen.getByTestId("host-overview-install-record")).toBeTruthy();
   });
 
-  it("keeps sandbox facts ahead of About while the host is connecting or unreachable", async () => {
-    const summary = sandboxSummaryFixture({
-      hostId: HOST_ID,
-      regionLabel: "US East",
-      burst: true,
-      lastActivityAt: null,
-    });
-    const sandbox = {
-      state: "awake" as const,
-      registryState: "awake" as const,
-      frozen: false,
-      summary,
-      ownerKind: "unknown",
-      teamOwned: false,
-    };
-    // The header's destroy confirmation reads the runtime binding. A routeless
-    // scope has no client of its own; a binding that still names a client is
-    // what the page has in the app, and it is what keeps that confirmation
-    // from treating "connecting" as "no runtime".
-    const fixture = fixtureFor(false, undefined, undefined);
-    setRoutelessScope({
-      status: "connecting",
-      isLocalMachine: false,
-      item: registryItem({}),
-    });
-    hostBindingMock.current = bindingWith(fixture);
-    pinSandbox(sandbox);
-    mount(null);
-    await selectHostOverviewTab("installation");
+  it.each(["connecting", "unreachable"] as const)(
+    "keeps a sandbox's size while it is %s",
+    async (status) => {
+      // The header's destroy confirmation reads the runtime binding. A routeless
+      // scope has no client of its own; a binding that still names a client is
+      // what the page has in the app.
+      setRoutelessScope({
+        status,
+        isLocalMachine: false,
+        item: registryItem({}),
+      });
+      hostBindingMock.current = bindingWith(
+        fixtureFor(false, undefined, undefined),
+      );
+      pinSandbox({
+        state: "awake",
+        frozen: false,
+        teamOwned: false,
+        summary: sandboxSummaryFixture({ hostId: HOST_ID }),
+      });
+      mount(null);
+      await selectHostOverviewTab("overview");
 
-    const pane = installationPane();
-    const facts = within(pane).getByTestId("host-overview-sandbox-facts");
-    const about = within(pane).getByTestId("host-overview-about");
-    expect(
-      facts.compareDocumentPosition(about) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).not.toBe(0);
-    expect(within(facts).getByTestId("sandbox-card-shape").textContent).toBe(
-      "2 vCPU · 4 GB memory · 20 GB disk",
-    );
-    expect(within(facts).getByTestId("sandbox-card-region").textContent).toBe(
-      "US East",
-    );
-    expect(
-      within(facts).getByTestId("sandbox-card-other-rate").textContent,
-    ).toBe("under $0.01 an hour");
-    expect(
-      within(facts).getByTestId("sandbox-card-idle").textContent,
-    ).toContain("Suspends after 10 min");
-    expect(
-      within(facts).getByTestId("sandbox-card-last-active").textContent,
-    ).toBe("No activity reported yet");
-    expect(
-      within(facts).getByTestId("sandbox-card-started-by").textContent,
-    ).toBe("An agent");
-    expect(within(pane).getByTestId("host-overview-about-added")).toBeTruthy();
-    expect(
-      within(pane).queryByTestId("host-overview-install-record"),
-    ).toBeNull();
-
-    cleanup();
-    setRoutelessScope({
-      status: "unreachable",
-      isLocalMachine: false,
-      item: registryItem({}),
-    });
-    hostBindingMock.current = bindingWith(fixture);
-    pinSandbox(sandbox);
-    mount(null);
-    await selectHostOverviewTab("installation");
-    expect(screen.getByTestId("host-overview-sandbox-facts")).toBeTruthy();
-    expect(screen.getByTestId("host-overview-about")).toBeTruthy();
-    expect(screen.queryByTestId("host-overview-install-record")).toBeNull();
-    expect(screen.queryByText("from this host now")).toBeNull();
-  });
+      expect(
+        within(details()).getByTestId("host-overview-size").textContent,
+      ).toContain("2 vCPU · 4 GB memory · 20 GB disk");
+      expect(
+        within(details()).getByTestId("host-overview-about-added"),
+      ).toBeTruthy();
+      expect(screen.queryByTestId("host-overview-service")).toBeNull();
+    },
+  );
 });
+
+/** What a host that is about to answer shows: its account's facts, and a wait. */
+function expectWaitingDetails(): void {
+  expect(
+    within(details()).getByTestId("host-overview-about-added"),
+  ).not.toBeNull();
+  expect(within(details()).getByTestId("host-scope-connecting")).not.toBeNull();
+  expect(
+    within(details()).queryByTestId("host-overview-installation-missing"),
+  ).toBeNull();
+  expect(within(details()).queryByTestId("host-overview-service")).toBeNull();
+}
 
 describe("Overview ▸ Running", () => {
   type HostStatus = ResponseOfMethod<HostRpcRegistry, "host.status">;
@@ -782,19 +629,19 @@ describe("Overview ▸ Running", () => {
     };
     wokenAt(NOW_MS);
     const { rerender } = mount(null);
-    await selectHostOverviewTab("overview");
+    await selectHostOverviewTab("running");
     expect(await screen.findByText("Planner")).toBeTruthy();
 
     answer = () => next.promise;
     wokenAt(NOW_MS + THREE_HOURS_MS);
     rerender();
-    expect(screen.queryByTestId("host-overview-running")).toBeNull();
+    expect(screen.queryByText("Planner")).toBeNull();
 
     next.resolve(statusNaming("Builder"));
     expect(await screen.findByText("Builder")).toBeTruthy();
   });
 
-  it("lists the sessions the host's status names", async () => {
+  it("counts what the host's status names on Overview, and lists it on its own tab", async () => {
     const fixture = fixtureFor(
       false,
       { "host.status": () => statusNaming("Planner") },
@@ -809,7 +656,15 @@ describe("Overview ▸ Running", () => {
     mount(null);
     await selectHostOverviewTab("overview");
 
-    const running = await screen.findByTestId("host-overview-running");
+    const row = screen.getByTestId("host-overview-running");
+    await waitFor(() => {
+      expect(row.textContent).toContain("1 waiting · 1 terminal");
+    });
+    expect(screen.queryByText("Planner")).toBeNull();
+
+    fireEvent.click(row);
+    const running = screen.getByTestId("host-overview-tab-panel-running");
+    expect(running.getAttribute("data-state")).toBe("active");
     expect(within(running).getByText("Planner")).toBeTruthy();
     expect(within(running).getByText("make watch")).toBeTruthy();
   });
@@ -922,7 +777,7 @@ describe("Overview of a host the list shows offline", () => {
         };
       },
       askedAnyway: [],
-      asked: [...ASKED_ONLINE, "environment.status"],
+      asked: ASKED_ONLINE,
     },
     {
       kind: "computer",
@@ -1013,7 +868,7 @@ describe("Overview of a host the list shows offline", () => {
   });
 });
 
-describe("Overview ▸ Installation — Install record, open with no click", () => {
+describe("Overview ▸ Host details — the install record", () => {
   function readyRemote(
     overrides: Parameters<typeof fixtureFor>[1],
     installation: HostGetInstallationInfoResponseV11 | undefined,
@@ -1027,65 +882,62 @@ describe("Overview ▸ Installation — Install record, open with no click", () 
     });
   }
 
-  it("says it is reading while the read is pending", async () => {
-    readyRemote(
-      { "host.getInstallationInfo": () => new Promise<never>(() => undefined) },
-      undefined,
-      [...OVERVIEW_METHODS, ...SERVICE_METHODS],
-    );
-    mount(null);
-    await selectHostOverviewTab("installation");
-
-    const record = await screen.findByTestId("host-overview-install-record");
-    expect(
-      within(record).getByTestId("host-overview-installation-empty")
-        .textContent,
-    ).toBe("Reading install record…");
-    expect(
-      screen.queryByRole("button", { name: /Installation details/i }),
-    ).toBeNull();
-  });
-
-  it("says an unmanaged host has no record, once the read has answered", async () => {
-    readyRemote(undefined, { status: "unmanaged" }, [
-      ...OVERVIEW_METHODS,
-      ...SERVICE_METHODS,
-    ]);
-    mount(null);
-    await selectHostOverviewTab("installation");
-
-    await waitFor(() => {
-      expect(
-        screen.getByTestId("host-overview-installation-empty").textContent,
-      ).toBe(
-        `${HOST_NAME} is running from a checkout or an unpacked tree, so it has no installation record.`,
-      );
-    });
-    expect(screen.getByTestId("host-overview-install-record")).toBeTruthy();
-  });
-
-  it("names a FAILED read as unreadable, never as an unmanaged host", async () => {
-    readyRemote(
-      {
+  it.each<{
+    readonly when: string;
+    readonly overrides: Parameters<typeof fixtureFor>[1];
+    readonly without: string | null;
+    readonly words: string;
+  }>([
+    {
+      when: "the read is pending",
+      overrides: {
+        "host.getInstallationInfo": () => new Promise<never>(() => undefined),
+      },
+      without: null,
+      words: "Reading…",
+    },
+    {
+      when: "the host has no record",
+      overrides: undefined,
+      without: null,
+      words:
+        "From a checkout or an unpacked tree, so there is no install record",
+    },
+    {
+      when: "the read failed",
+      overrides: {
         "host.getInstallationInfo": () =>
           Promise.reject(new Error("transport down")),
       },
-      undefined,
-      [...OVERVIEW_METHODS, ...SERVICE_METHODS],
+      without: null,
+      words: "Couldn't be read",
+    },
+    {
+      when: "the host doesn't support the read",
+      overrides: undefined,
+      without: "host.getInstallationInfo",
+      words: UNSUPPORTED,
+    },
+  ])("says why there is none while $when", async (testCase) => {
+    readyRemote(
+      testCase.overrides,
+      { status: "unmanaged" },
+      [...OVERVIEW_METHODS, ...SERVICE_METHODS].filter(
+        (method) => method !== testCase.without,
+      ),
     );
     mount(null);
-    await selectHostOverviewTab("installation");
+    await selectHostOverviewTab("overview");
 
-    const notice = await screen.findByTestId(
-      "host-overview-installation-unreadable",
-    );
-    expect(notice.textContent).toContain(
-      `Couldn't read ${HOST_NAME}'s installation record.`,
-    );
-    expect(screen.queryByTestId("host-overview-installation-empty")).toBeNull();
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("host-overview-installation-missing").textContent,
+      ).toBe(testCase.words);
+    });
+    expect(screen.queryByTestId("settings-host-installed")).toBeNull();
   });
 
-  it("keeps a cached install record after a failed refetch, and About keeps the account platform", async () => {
+  it("keeps the record it has after a failed refetch", async () => {
     let installationReads = 0;
     readyRemote(
       {
@@ -1100,11 +952,10 @@ describe("Overview ▸ Installation — Install record, open with no click", () 
       [...OVERVIEW_METHODS, ...SERVICE_METHODS],
     );
     const mounted = mount(null);
-    await selectHostOverviewTab("installation");
+    await selectHostOverviewTab("overview");
 
-    expect(
-      await screen.findByTestId("host-overview-install-record-facts"),
-    ).not.toBeNull();
+    const installed = await screen.findByTestId("settings-host-installed");
+    const words = installed.textContent;
     await act(async () => {
       await mounted.queryClient.invalidateQueries({
         predicate: (query) =>
@@ -1118,99 +969,32 @@ describe("Overview ▸ Installation — Install record, open with no click", () 
     await waitFor(() => {
       expect(installationReads).toBe(2);
     });
-    // A failed refetch keeps the record already in hand. The unreadable
-    // sentence is for a read that failed with nothing to show.
-    const record = screen.getByTestId("host-overview-install-record");
+    expect(screen.getByTestId("settings-host-installed").textContent).toBe(
+      words,
+    );
     expect(
-      within(record).getByTestId("settings-host-install-version").textContent,
-    ).toBe("v1.5.0");
-    expect(
-      screen.queryByTestId("host-overview-installation-unreadable"),
-    ).toBeNull();
-    const details = inlineAbout();
-    expect(
-      within(details).getByTestId("host-overview-about-platform").textContent,
-    ).toBe("macOS · arm64");
-    expect(
-      within(details).queryByTestId("host-overview-about-architecture"),
+      screen.queryByTestId("host-overview-installation-missing"),
     ).toBeNull();
   });
 
-  it("says a host without host.getInstallationInfo does not support it, and reads nothing", async () => {
-    readyRemote(undefined, undefined, [
-      ...OVERVIEW_METHODS.filter((m) => m !== "host.getInstallationInfo"),
-      ...SERVICE_METHODS,
-    ]);
-    mount(null);
-    await selectHostOverviewTab("installation");
-
-    const notice = await screen.findByTestId(
-      "host-overview-installation-degraded",
-    );
-    expect(notice.textContent).toContain(
-      `${HOST_NAME} is running a version that doesn't support this yet. Update it and this comes back on its own.`,
-    );
-    const group = screen.getByTestId("host-overview-install-record");
-    expect(
-      within(group).queryByTestId("settings-host-install-version"),
-    ).toBeNull();
-    expect(
-      within(group).queryByTestId("settings-host-install-build"),
-    ).toBeNull();
-    expect(screen.queryByTestId("settings-host-install-version")).toBeNull();
-    expect(screen.getByTestId("host-overview-about-version").textContent).toBe(
-      "v1.5.0",
-    );
-    expect(
-      screen.queryByTestId("host-overview-installation-unsupported"),
-    ).toBeNull();
-  });
-
-  it("says one update sentence, not two degraded notices, when neither read is supported", async () => {
-    readyRemote(
-      undefined,
-      undefined,
-      OVERVIEW_METHODS.filter((m) => m !== "host.getInstallationInfo"),
-    );
-    mount(null);
-    await selectHostOverviewTab("installation");
-
-    const line = await screen.findByTestId(
-      "host-overview-installation-unsupported",
-    );
-    expect(line.textContent).toBe(
-      `Update ${HOST_NAME} to see its activity here.`,
-    );
-    expect(
-      screen.queryByTestId("host-overview-installation-degraded"),
-    ).toBeNull();
-    expect(screen.queryByTestId("host-overview-service-degraded")).toBeNull();
-  });
-
-  it("shows the running version, and a Build only when it differs from it", async () => {
+  it("says when, from where and that it is verified, and a Build only when it differs from what runs", async () => {
     readyRemote(undefined, managed(installRecord("20260924-stamp", "1.5.0")), [
       ...OVERVIEW_METHODS,
       ...SERVICE_METHODS,
     ]);
     mount(null);
-    await selectHostOverviewTab("installation");
+    await selectHostOverviewTab("overview");
 
-    const record = await screen.findByTestId("host-overview-install-record");
-    await waitFor(() => {
-      expect(
-        within(record).getByTestId("settings-host-install-build").textContent,
-      ).toBe("20260924-stamp");
-      expect(
-        within(record).getByTestId("settings-host-install-version").textContent,
-      ).toBe("v1.5.0");
-    });
-    expect(screen.getByTestId("host-overview-about-version").textContent).toBe(
-      "v1.5.0",
-    );
-    expect(within(record).getByText("darwin/arm64")).toBeTruthy();
+    const day = formatInstallDate("2026-08-10T00:00:00Z");
     expect(
-      within(record).getByTestId("settings-host-verification").textContent,
-    ).toMatch(/^Verified /);
+      (await screen.findByTestId("settings-host-installed")).textContent,
+    ).toBe(`${day}, from the registry`);
+    expect(screen.getByTestId("settings-host-install-build").textContent).toBe(
+      "20260924-stamp",
+    );
+    expect(screen.getByTestId("settings-host-verification").textContent).toBe(
+      day,
+    );
   });
 
   it("shows no Build when the record's version IS what runs", async () => {
@@ -1219,20 +1003,10 @@ describe("Overview ▸ Installation — Install record, open with no click", () 
       ...SERVICE_METHODS,
     ]);
     mount(null);
-    await selectHostOverviewTab("installation");
+    await selectHostOverviewTab("overview");
 
-    const record = await screen.findByTestId("host-overview-install-record");
-    await waitFor(() => {
-      expect(
-        within(record).getByTestId("settings-host-install-version").textContent,
-      ).toBe("v1.5.0");
-    });
-    expect(
-      within(record).queryByTestId("settings-host-install-build"),
-    ).toBeNull();
-    expect(screen.getByTestId("host-overview-about-version").textContent).toBe(
-      "v1.5.0",
-    );
+    await screen.findByTestId("settings-host-installed");
+    expect(screen.queryByTestId("settings-host-install-build")).toBeNull();
   });
 
   it("reads an unsigned local build as unsigned", async () => {
@@ -1245,27 +1019,23 @@ describe("Overview ▸ Installation — Install record, open with no click", () 
       [...OVERVIEW_METHODS, ...SERVICE_METHODS],
     );
     mount(null);
-    await selectHostOverviewTab("installation");
+    await selectHostOverviewTab("overview");
 
     expect(
       (await screen.findByTestId("settings-host-verification")).textContent,
     ).toBe("Unsigned local build");
   });
 
-  it("shortens the SHA-256 and keeps the whole digest on the tooltip and the copy button", async () => {
+  it("shortens the SHA-256 and copies the whole digest", async () => {
     readyRemote(undefined, managed(installRecord("1.5.0", null)), [
       ...OVERVIEW_METHODS,
       ...SERVICE_METHODS,
     ]);
     mount(null);
-    await selectHostOverviewTab("installation");
+    await selectHostOverviewTab("overview");
 
     const sha = await screen.findByTestId("settings-host-install-sha256");
     expect(sha.textContent).toBe("aaaaaaaa…aaaa");
-    expect(
-      screen.getByTestId("settings-host-install-version").textContent,
-    ).toBe("v1.5.0");
-    expect(screen.queryByTestId("settings-host-install-build")).toBeNull();
     const writeText = stubClipboard();
     fireEvent.click(screen.getByRole("button", { name: "Copy SHA-256" }));
     await waitFor(() => {
@@ -1274,7 +1044,7 @@ describe("Overview ▸ Installation — Install record, open with no click", () 
   });
 });
 
-describe("Overview ▸ Installation — OS service group", () => {
+describe("Overview ▸ Host details — the background service", () => {
   it("renders the registration, its manifest line and both repair verbs", async () => {
     setReadyScope({
       isLocalMachine: false,
@@ -1283,21 +1053,15 @@ describe("Overview ▸ Installation — OS service group", () => {
       methods: [...OVERVIEW_METHODS, ...SERVICE_METHODS],
     });
     mount(null);
-    await selectHostOverviewTab("installation");
+    await selectHostOverviewTab("overview");
 
     const service = await screen.findByTestId("host-overview-service");
-    expect(service.textContent).toContain("OS service");
     await waitFor(() => {
       expect(
         within(service).getByTestId("host-overview-service-manifest")
           .textContent,
-      ).toBe("ai.traycer.host · /tmp/ai.traycer.host.plist");
+      ).toBe("/tmp/ai.traycer.host.plist");
     });
-    expect(
-      within(service)
-        .getByTestId("host-overview-service-manifest")
-        .closest("details:not([open])"),
-    ).toBeNull();
     expect(
       within(service).getByTestId("host-overview-service-description")
         .textContent,
@@ -1308,9 +1072,62 @@ describe("Overview ▸ Installation — OS service group", () => {
     expect(
       within(service).getByTestId("host-overview-service-deregister"),
     ).not.toBeNull();
+    // A registered service is not something to attend to.
+    expect(screen.queryByTestId("host-overview-attention")).toBeNull();
   });
 
-  it("replaces the group's contents with the unsupported sentence when host.service.status is not negotiated", async () => {
+  it("asks for attention when nothing is registered, with the one Register there", async () => {
+    let registers = 0;
+    setReadyScope({
+      isLocalMachine: false,
+      item: registryItem({}),
+      fixture: fixtureFor(
+        false,
+        {
+          "host.service.status": () => ({
+            outcome: "ok" as const,
+            state: "not-installed" as const,
+            label: "ai.traycer.host",
+            manifestPath: "/tmp/ai.traycer.host.plist",
+          }),
+          "host.service.register": () => {
+            registers += 1;
+            return { outcome: "ok" as const };
+          },
+        },
+        undefined,
+      ),
+      methods: [...OVERVIEW_METHODS, ...SERVICE_METHODS],
+    });
+    mount(null);
+    await selectHostOverviewTab("overview");
+
+    const attention = await screen.findByTestId("host-overview-attention");
+    expect(attention.textContent).toContain(
+      `Traycer won't start when you sign in to ${HOST_NAME}`,
+    );
+    // It leads the page.
+    expect(
+      attention.compareDocumentPosition(
+        screen.getByTestId("host-overview-core-card"),
+      ) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).not.toBe(0);
+    expect(screen.getAllByRole("button", { name: "Register" })).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Deregister" })).toBeNull();
+
+    fireEvent.click(
+      within(attention).getByRole("button", { name: "Register" }),
+    );
+    const dialog = await screen.findByTestId("confirm-destructive-dialog");
+    expect(dialog.textContent).toContain(
+      "Register this host's background service?",
+    );
+    expect(registers).toBe(0);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Register" }));
+    await waitFor(() => expect(registers).toBe(1));
+  });
+
+  it("says a host without host.service.status does not support it", async () => {
     setReadyScope({
       isLocalMachine: false,
       item: registryItem({}),
@@ -1318,14 +1135,10 @@ describe("Overview ▸ Installation — OS service group", () => {
       methods: [...OVERVIEW_METHODS],
     });
     mount(null);
-    await selectHostOverviewTab("installation");
+    await selectHostOverviewTab("overview");
 
     const service = await screen.findByTestId("host-overview-service");
-    expect(
-      within(service).getByTestId("host-overview-service-degraded").textContent,
-    ).toContain(
-      `${HOST_NAME} is running a version that doesn't support this yet. Update it and this comes back on its own.`,
-    );
+    expect(service.textContent).toBe(UNSUPPORTED);
     expect(
       within(service).queryByTestId("host-overview-service-description"),
     ).toBeNull();
@@ -1341,7 +1154,7 @@ describe("Overview ▸ Installation — OS service group", () => {
   });
 });
 
-describe("Overview ▸ Installation — the command-line tools dot follows the CLI manifest query", () => {
+describe("Updates — the command-line tools dot follows the CLI manifest query", () => {
   function readyLocal(): void {
     setReadyScope({
       isLocalMachine: true,
@@ -1397,7 +1210,7 @@ describe("Overview ▸ Installation — the command-line tools dot follows the C
     const manifestRead = vi.fn(() => cliManifest(false));
     readyLocal();
     mount(buildOverviewManagement({ cliManifest: manifestRead }));
-    await selectHostOverviewTab("installation");
+    await selectHostOverviewTab("overview");
 
     await waitFor(() => {
       expect(manifestRead).toHaveBeenCalled();
@@ -1416,7 +1229,7 @@ describe("Overview ▸ Installation — the command-line tools dot follows the C
       methods: [...OVERVIEW_METHODS, ...SERVICE_METHODS],
     });
     mount(buildOverviewManagement({ cliManifest: manifestRead }));
-    await selectHostOverviewTab("installation");
+    await selectHostOverviewTab("overview");
 
     // The tab has rendered its host groups, so the absences are not "not yet".
     await screen.findByTestId("host-overview-service");
@@ -1473,7 +1286,7 @@ describe("Overview ▸ Installation — the command-line tools dot follows the C
     expect(
       within(option).getByTestId("host-overview-installation-dot"),
     ).not.toBeNull();
-    // Only the Overview option carries it. The retired Installation tab is Overview.
+    // Only the Updates option carries it.
     const others = screen
       .getAllByRole("option")
       .filter((candidate) => candidate !== option);
@@ -1485,7 +1298,7 @@ describe("Overview ▸ Installation — the command-line tools dot follows the C
   });
 });
 
-describe("Overview ▸ Installation — a host restarting to finish an update", () => {
+describe("Overview ▸ Host details — a host restarting to finish an update", () => {
   const RESTARTING: HostScopeOption["health"] = {
     state: "restarting",
     label: "Restarting…",
@@ -1493,23 +1306,7 @@ describe("Overview ▸ Installation — a host restarting to finish an update", 
     tone: "idle",
   };
 
-  /** Asserts the Restarting state's shape. */
-  function expectRestartingShape(): void {
-    const pane = installationPane();
-    expect(within(pane).getByTestId("host-scope-connecting")).not.toBeNull();
-    expect(
-      within(pane).getByTestId("host-overview-about-added"),
-    ).not.toBeNull();
-    expect(
-      within(pane).queryByTestId("host-overview-installation-needs-connection"),
-    ).toBeNull();
-    expect(
-      within(pane).queryByTestId("host-overview-install-record"),
-    ).toBeNull();
-    expect(within(pane).queryByTestId("host-overview-service")).toBeNull();
-  }
-
-  it("waits in the loading shape, not the needs-a-connection line, while the scope has no route", async () => {
+  it("waits in the loading shape while the scope has no route", async () => {
     setRoutelessScope({
       status: "unreachable",
       isLocalMachine: false,
@@ -1528,9 +1325,9 @@ describe("Overview ▸ Installation — a host restarting to finish an update", 
       }),
     };
     mount(null);
-    await selectHostOverviewTab("installation");
+    await selectHostOverviewTab("overview");
 
-    expectRestartingShape();
+    expectWaitingDetails();
   });
 
   it("waits in the loading shape, not stale host groups, while the scope still reads ready", async () => {
@@ -1554,77 +1351,63 @@ describe("Overview ▸ Installation — a host restarting to finish an update", 
       }),
     };
     mount(null);
-    await selectHostOverviewTab("installation");
+    await selectHostOverviewTab("overview");
 
-    expectRestartingShape();
+    expectWaitingDetails();
   });
 });
 
-describe("Overview ▸ Installation — when the host can't answer", () => {
-  it("says the install record and OS service need a connection, and shows neither", async () => {
+describe("a host that can't answer", () => {
+  it("shows nothing read from the host, and no wait for it", async () => {
     setRoutelessScope({
       status: "unreachable",
       isLocalMachine: false,
       item: registryItem({}),
     });
     mount(null);
-    await selectHostOverviewTab("installation");
+    await selectHostOverviewTab("overview");
 
-    const pane = installationPane();
     expect(
-      within(pane).getByTestId("host-overview-installation-needs-connection")
-        .textContent,
-    ).toBe(
-      `The install record and OS service are read from ${HOST_NAME}, so they need a connection.`,
-    );
+      within(details()).getByTestId("host-overview-about-host-id"),
+    ).toBeTruthy();
     expect(
-      within(pane).queryByTestId("host-overview-install-record"),
+      screen.queryByTestId("host-overview-installation-missing"),
     ).toBeNull();
-    expect(within(pane).queryByTestId("host-overview-service")).toBeNull();
-    expect(within(pane).queryByTestId("host-scope-connecting")).toBeNull();
+    expect(screen.queryByTestId("host-overview-service")).toBeNull();
+    expect(screen.queryByTestId("host-scope-connecting")).toBeNull();
   });
 
-  it("keeps Remove from account live for an unreachable registered host, and it opens its confirmation", async () => {
+  it("keeps Remove from account in the menu, and it opens its confirmation", async () => {
     setRoutelessScope({
       status: "unreachable",
       isLocalMachine: false,
       item: registryItem({}),
     });
     mount(null);
-    await selectHostOverviewTab("installation");
 
-    const danger = within(installationPane()).getByTestId("host-danger-zone");
-    const remove = within(danger).getByRole<HTMLButtonElement>("button", {
-      name: "Remove from account",
-    });
-    expect(remove.disabled).toBe(false);
-
-    fireEvent.click(remove);
+    fireEvent.click(
+      within(await openHostHeaderMenu()).getByRole("menuitem", {
+        name: "Remove from account…",
+      }),
+    );
     const dialog = await screen.findByTestId("confirm-destructive-dialog");
     expect(dialog.textContent).toContain(
       `Remove ${HOST_NAME} from this account?`,
     );
   });
 
-  it("keeps Remove Traycer available on this computer's stopped host", async () => {
+  it("keeps Remove Traycer in the menu of this computer's stopped host", async () => {
     setRoutelessScope({
       status: "unreachable",
       isLocalMachine: true,
       item: registryItem({}),
     });
     mount(buildOverviewManagement({}));
-    await selectHostOverviewTab("installation");
 
-    const danger = within(installationPane()).getByTestId("host-danger-zone");
-    const remove = await within(danger).findByRole<HTMLButtonElement>(
-      "button",
-      {
-        name: "Remove Traycer",
-      },
-    );
-    expect(remove.disabled).toBe(false);
-    expect(
-      within(installationPane()).queryByTestId("host-overview-install-record"),
-    ).toBeNull();
+    const remove = within(await openHostHeaderMenu()).getByRole("menuitem", {
+      name: `Remove Traycer from ${HOST_NAME}…`,
+    });
+    expect(remove.hasAttribute("data-disabled")).toBe(false);
+    expect(remove.getAttribute("aria-disabled")).not.toBe("true");
   });
 });

@@ -646,7 +646,7 @@ export async function pressConnect(name: string): Promise<void> {
 }
 
 /**
- * Presses Connect and waits for the launcher to open: "Waiting for" also shows
+ * Presses Connect and waits for the launcher to open: the browser trip line shows
  * while the attempt is still starting, so only the dispatched launch proves the
  * prepare and start were answered.
  */
@@ -656,7 +656,9 @@ export async function pressUntilWaiting(
 ): Promise<void> {
   await pressConnect(name);
   await waitFor(() => expect(card.runner.launchUrls).toHaveLength(1));
-  expect(await screen.findByText(`Waiting for ${name}`)).toBeTruthy();
+  expect(
+    await screen.findByText("Finish connecting in your browser"),
+  ).toBeTruthy();
 }
 
 export function deliverReturn(card: MountedCard, wire: ReturnsWire): void {

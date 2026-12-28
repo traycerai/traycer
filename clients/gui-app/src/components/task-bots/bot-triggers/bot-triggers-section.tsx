@@ -48,6 +48,7 @@ import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import { cn } from "@/lib/utils";
 
 interface SectionProps {
+  readonly localServices?: ReactNode;
   readonly onAsk?: (() => void) | null;
   readonly controller: BotTriggersController;
   /** Null for a bot the server does not know. */
@@ -197,6 +198,7 @@ function BotTriggers(props: SectionProps & { readonly bot: ConnectorBotKey }) {
           onFocusLost={() => addButton.current?.focus()}
         />
         <ListeningTriggers bot={bot} provider="slack" rows={listening.rows} />
+        {props.localServices}
         {phone ? addButtons : null}
       </div>
       {controller.available.map((service) => (
@@ -286,6 +288,7 @@ function askOverTyped({
 
 /** Whether the person can add a trigger here: a webhook, or another service's. */
 function offersTriggers(props: SectionProps): boolean {
+  if (props.localServices) return false;
   const { controller, webhooks } = props;
   return (
     props.sandboxRemoved !== true &&

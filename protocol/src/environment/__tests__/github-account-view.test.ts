@@ -387,7 +387,7 @@ describe("githubConnectRefusalView", () => {
     ],
     [
       "revision_conflict",
-      line("failed", "The connector changed while you were connecting", {
+      line("failed", "Couldn't connect GitHub.", {
         action: signInPress("Try again", null),
         giveUp: "dismiss",
       }),

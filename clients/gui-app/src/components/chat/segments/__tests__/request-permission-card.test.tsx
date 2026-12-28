@@ -10,6 +10,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import type { ChatRequestStamp } from "@traycer/protocol/persistence/epic/content-blocks";
+import { chatApprovalStateSchema } from "@traycer/protocol/host/agent/gui/subscribe";
 import type {
   ChatRequestListening,
   ExternalMessageNote,
@@ -173,6 +174,66 @@ function open(
 }
 
 describe("RequestPermissionCard open", () => {
+  it("shows a connected Slack post as a plain-language ask with its full message", () => {
+    const id = "slack-post";
+    const base = permissionRequest(id, {});
+    if (base.payload.approval.kind !== "tool") throw new Error("not a tool");
+    const request = {
+      ...base,
+      payload: {
+        ...base.payload,
+        approval: {
+          kind: "tool" as const,
+          card: chatApprovalStateSchema.parse({
+            ...base.payload.approval.card,
+            toolName: "mcp__slack__post_message",
+            description: "Allow tool mcp__slack__post_message?",
+            input: { channel: "#general", text: "Deployment is complete." },
+            displayFacts: [{ label: "Connected service", value: "Slack" }],
+            reason: {
+              rule: "",
+              text: "The judge blocked this action and gave no reason.",
+              tier: null,
+            },
+          }),
+        },
+      },
+    };
+    seatRequests(session, OWNER_ACCESS, [request]);
+    const stamp = stampOf(id, null, null);
+    render(
+      cardOf(stamp, {
+        id: `block-${id}`,
+        kind: "approval",
+        toolName: "mcp__slack__post_message",
+        description: "Allow tool mcp__slack__post_message?",
+        inputSummary: null,
+        inputDetail: null,
+        decision: null,
+        request: stamp,
+      }),
+    );
+
+    const shell = screen.getByRole("region", {
+      name: "Permission request from the agent",
+    });
+    expect(
+      within(shell).getByText("Post this message in #general?"),
+    ).toBeTruthy();
+    expect(within(shell).getByText("Deployment is complete.")).toBeTruthy();
+    expect(within(shell).getByText("Slack")).toBeTruthy();
+    expect(
+      within(shell).queryByText(
+        "The judge blocked this action and gave no reason.",
+      ),
+    ).toBeNull();
+    expect(
+      within(shell)
+        .getByRole("button", { name: "Details" })
+        .getAttribute("aria-expanded"),
+    ).toBe("false");
+  });
+
   it("draws the request in a shell with its footer actions and sends Allow once", () => {
     const request = open("allow-once", OWNER_ACCESS, {});
 

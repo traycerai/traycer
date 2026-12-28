@@ -31,6 +31,8 @@ interface ChatComposerListReadsProps {
   readonly hostClient: HostClient<HostRpcRegistry> | null;
   /** The next turn runs on a sandbox that rests, not on the tab's host. */
   readonly resting: boolean;
+  /** The chat's host still asks whether the reader may open it. */
+  readonly awaitsAccess: boolean;
   readonly runWorkingDirectory: string | null;
   readonly mentionRoots: ReadonlyArray<string>;
 }
@@ -56,7 +58,9 @@ export function ChatComposerListReads(
 
 function AskForLists(props: ChatComposerListReadsProps): ReactNode {
   const { toolbarStore, hostClient, resting } = props;
-  const runClient = resting ? null : hostClient;
+  // An agent's own commands are read by starting it, which waits for the yes.
+  const commandsClient = props.awaitsAccess ? null : hostClient;
+  const runClient = resting ? null : commandsClient;
   const visible = usePaneVisible();
   const toolbarAsks = useDeferredStart(useSurfaceActivity() && visible);
   const boxAsks = useDeferredStart(props.focused && visible);
@@ -75,7 +79,7 @@ function AskForLists(props: ChatComposerListReadsProps): ReactNode {
   });
   useSandboxTraycerModels(toolbarAsks && cloudModels);
   useGuiHarnessCommandsQuery(
-    hostClient,
+    commandsClient,
     selection.harnessId,
     props.mentionRoots,
     { profileId: selection.profileId, ...box },

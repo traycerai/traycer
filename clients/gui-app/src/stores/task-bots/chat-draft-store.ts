@@ -144,9 +144,11 @@ function keptHostId(draft: ChatDraft): string | null {
     : draft.hostId;
 }
 
+type DraftOpening = DraftTarget & { selection?: DraftSelection | null };
+
 /** `start` is what its box opens with: a paragraph to go on from, or a quote to write under. */
 export function createChatDraft(
-  target: DraftTarget,
+  target: DraftOpening,
   start: JsonContent | null,
 ): Promise<ChatDraft> {
   return createWrittenChatDraft(target, {
@@ -160,7 +162,7 @@ export function createChatDraft(
 
 /** A draft whose message is written already. */
 export async function createWrittenChatDraft(
-  target: DraftTarget,
+  target: DraftOpening,
   content: JsonContent,
 ): Promise<ChatDraft> {
   const draft: ChatDraft = {
@@ -172,7 +174,7 @@ export async function createWrittenChatDraft(
     messageId: uuid(),
     clientActionId: uuid(),
     content,
-    selection: null,
+    selection: target.selection ?? null,
     browserAnnotations: [],
     crops: [],
     files: [],

@@ -18,7 +18,7 @@ import "@/index.css";
 /**
  * The desktop host tab strip inside the chrome that gives it its width:
  * the app side strip, the Settings rail, the capped settings shell, and the
- * Hosts list beside the detail. Six machine tool tabs, with the provider menu
+ * Hosts list beside the detail. Seven machine tool tabs, with the provider menu
  * as the first control of the Providers body.
  */
 
@@ -46,6 +46,7 @@ function providersBody(): ReactNode {
 function bodies(): HostOverviewTabBodies {
   return {
     overview: emptyBody("overview"),
+    running: emptyBody("running"),
     updates: emptyBody("updates"),
     providers: providersBody(),
     variables: emptyBody("variables"),

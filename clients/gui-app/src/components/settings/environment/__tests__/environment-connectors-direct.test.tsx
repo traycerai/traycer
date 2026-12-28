@@ -2,7 +2,7 @@ import { withRouter } from "@/__tests__/connector-router";
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import {
   BASE,
-  REVISION_CONFLICT_LINE,
+  revisionConflictLine,
   UNAVAILABLE_LINE,
   verifierShape,
   toolsSnapshotFor,
@@ -238,7 +238,7 @@ describe("mapped direct connector starts from an environment row", () => {
       provider: "linear",
       code: "revision_conflict",
       status: 409,
-      message: REVISION_CONFLICT_LINE,
+      message: revisionConflictLine("Linear"),
       stage: "prepare",
     },
     {
@@ -532,7 +532,9 @@ describe("Slack return refreshes", () => {
     await waitFor(() => expect(statusReads()).toBe(1));
     expect(bot.reads()).toBe(1);
     expect(
-      within(await rowFor("Slack")).getByText(/^Waiting for /u),
+      within(await rowFor("Slack")).getByText(
+        /^Finish connecting in your browser/u,
+      ),
     ).toBeTruthy();
     expect(screen.queryByText(/admin\?/u)).toBeNull();
     expect(wire.starts()).toHaveLength(1);
@@ -710,7 +712,7 @@ describe("direct provider write conflicts", () => {
     render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
     const row = await rowFor("Atlassian (Jira, Confluence)");
     choose(row, "Connect");
-    await screen.findByText(REVISION_CONFLICT_LINE);
+    await screen.findByText(revisionConflictLine("Jira"));
     expect(wire.prepares()).toHaveLength(1);
     expect(wire.starts()).toEqual([]);
     expect(runtime.opened).toEqual([]);
@@ -718,7 +720,7 @@ describe("direct provider write conflicts", () => {
     await press("Atlassian (Jira, Confluence)", "Try again");
     await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
     await waitFor(() =>
-      expect(screen.queryByText(REVISION_CONFLICT_LINE)).toBeNull(),
+      expect(screen.queryByText(revisionConflictLine("Jira"))).toBeNull(),
     );
     expect(preparedSelections(wire)).toMatchObject([
       { offer: { events: "disconnected" }, actionSnapshot: firstSnapshot },
@@ -854,7 +856,9 @@ describe("direct provider continuation after tools OAuth", () => {
         });
         await waitFor(() => expect(runtime.opened).toHaveLength(2));
       } else {
-        expect(await screen.findByText(REVISION_CONFLICT_LINE)).toBeTruthy();
+        expect(
+          await screen.findByText(revisionConflictLine("Jira")),
+        ).toBeTruthy();
         expect(wire.prepares()).toHaveLength(1);
         expect(connectorHandOver).not.toHaveBeenCalled();
         expect(runtime.opened).toHaveLength(1);
@@ -1011,7 +1015,9 @@ describe("Settings gate while a connection attempt is active", () => {
     const row = await rowFor(name);
     choose(row, "Reconnect");
     await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
-    expect(await within(row).findByText(/^Waiting for /u)).toBeTruthy();
+    expect(
+      await within(row).findByText(/^Finish connecting in your browser/u),
+    ).toBeTruthy();
     await waitForReturnIdle(row);
     return { harness, wire, read, view, name };
   }
@@ -1045,7 +1051,7 @@ describe("Settings gate while a connection attempt is active", () => {
 
   function expectGateWithoutAttemptDetails(): void {
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
-    expect(screen.queryByText(/^Waiting for /u)).toBeNull();
+    expect(screen.queryByText("Finish connecting in your browser")).toBeNull();
     expect(
       screen.queryByRole("button", { name: "Having trouble?" }),
     ).toBeNull();
@@ -1087,7 +1093,9 @@ describe("Settings gate while a connection attempt is active", () => {
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
 
     const row = await rowFor(name);
-    expect(await within(row).findByText(/^Waiting for /u)).toBeTruthy();
+    expect(
+      await within(row).findByText(/^Finish connecting in your browser/u),
+    ).toBeTruthy();
     expect(within(row).getByRole("button", { name: "Cancel" })).toBeTruthy();
     expect(screen.queryByText(FAILED_READ)).toBeNull();
     expect(screen.getAllByRole("button", { name: "Cancel" })).toHaveLength(1);
@@ -1166,7 +1174,9 @@ describe("Settings gate while a connection attempt is active", () => {
         expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull(),
       );
       expect(await screen.findByRole("button", { name: "Retry" })).toBeTruthy();
-      expect(screen.queryByText(/^Waiting for /u)).toBeNull();
+      expect(
+        screen.queryByText("Finish connecting in your browser"),
+      ).toBeNull();
       expect(
         wire.attemptCalls().filter((call) => call.operation === "cancel"),
       ).toEqual([]);
@@ -1308,7 +1318,9 @@ describe("Settings gate while a connection attempt is active", () => {
       const item = await rowFor(row.entry.name);
       choose(item, "Reconnect");
       await waitFor(() => expect(runtime.opened).toHaveLength(index + 1));
-      expect(await within(item).findByText(/^Waiting for /u)).toBeTruthy();
+      expect(
+        await within(item).findByText(/^Finish connecting in your browser/u),
+      ).toBeTruthy();
       await waitForReturnIdle(item);
     }
 

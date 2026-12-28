@@ -1,26 +1,14 @@
 import type { ComponentProps, ReactNode } from "react";
-import type { EnvironmentHostBinding } from "@traycer/protocol/host/environment/contracts";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
-import type { HostStatusSessions } from "@traycer/protocol/host/status/contracts";
 import {
-  Cloud,
-  Laptop,
-  ArrowUpRight,
+  Activity,
   Blocks,
+  ChevronRight,
   GitBranch,
   Terminal,
-  Users,
   type LucideIcon,
 } from "lucide-react";
-import { SandboxActivityGroup } from "@/components/hosts/sandbox-activity";
-import {
-  SandboxCostsPanel,
-  SandboxInstallationGroup,
-  SandboxSecretsPanel,
-} from "@/components/hosts/sandbox-card";
-import { HostSessionsPreview } from "@/components/hosts/sandbox-reported-sessions";
-import { HostDangerZone } from "@/components/settings/host-scope/host-danger-zone";
-import type { HostHealthState } from "@/components/settings/host-scope/host-health";
+import { SandboxDetailsMissing } from "@/components/hosts/sandbox-card";
 import { HostScopeConnecting } from "@/components/settings/host-scope/host-scope-gate";
 import { HostAutoUpdateRow } from "@/components/settings/host-scope/host-registry-updates";
 import type { HostScopeSandbox } from "@/components/settings/host-scope/host-scope-model";
@@ -32,15 +20,17 @@ import {
   useLocalUpgradeCardShown,
 } from "@/components/settings/move/one-plan/local-upgrade-card";
 import { HostEnvironmentSection } from "@/components/settings/panels/host-environment-section";
-import { HostOverviewAboutThisHost } from "@/components/settings/panels/host-overview-about-this-host";
-import type { HostOverviewAboutSource } from "@/components/settings/panels/host-overview-installation-model";
-import type { OverviewDegradeReason } from "@/components/settings/panels/host-overview-model";
+import { HostOverviewAttention } from "@/components/settings/panels/host-overview-attention";
+import { HostOverviewDetails } from "@/components/settings/panels/host-overview-details";
 import {
-  OsServiceSection,
-  type OsServiceSectionProps,
-} from "@/components/settings/panels/host-overview-os-service-section";
-import { HostOverviewComputerInventory } from "@/components/settings/panels/host-overview-secrets-tab";
-import { HostOverviewNotice } from "@/components/settings/panels/host-overview-status-card";
+  EnvironmentKindIcon,
+  HostOverviewRow,
+} from "@/components/settings/panels/host-overview-row";
+import { HostCostRow } from "@/components/settings/panels/host-cost-row";
+import { HostStaysOnRow } from "@/components/settings/panels/host-stays-on-row";
+import type { OverviewDegradeReason } from "@/components/settings/panels/host-overview-model";
+import type { OsServiceSectionProps } from "@/components/settings/panels/host-overview-os-service-section";
+import { useOsServiceConfirms } from "@/components/settings/panels/use-os-service-confirms";
 import { HostOverviewTabSections } from "@/components/settings/panels/host-overview-tabs";
 import { HostOverviewAnswerCard } from "@/components/settings/panels/host-overview-updates";
 import type { HostRowVersionFacts } from "@/components/settings/hosts/hosts-page-model";
@@ -49,15 +39,14 @@ import {
   type VersionPickerProps,
 } from "@/components/settings/panels/host-overview-version-picker";
 import { HOST_OVERVIEW } from "@/components/settings/panels/host-overview.definitions";
-import {
-  InstallRecordGroup,
-  type InstallationDetailsRecord,
-} from "@/components/settings/panels/host-settings-installation-details";
+import type { InstallationDetailsRecord } from "@/components/settings/panels/host-settings-installation-details";
 import { LocalPackageManagerUpgradeHint } from "@/components/settings/panels/host-settings-package-manager-upgrade-hint";
-import { SettingsGroup } from "@/components/settings/settings-group";
-import { SettingsRow } from "@/components/settings/settings-row";
 import { Button } from "@/components/ui/button";
-import { namedHostSessions } from "@/lib/host/named-host-sessions";
+import type { HostOverrideSummaryEntry } from "@/hooks/environment/use-host-overrides-summary-query";
+import {
+  hostRunningLine,
+  type HostRunningState,
+} from "@/components/settings/hosts/tabs/host-running-state";
 import { cn } from "@/lib/utils";
 import { useSettingsDensity } from "@/providers/settings-density-context";
 import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
@@ -79,7 +68,6 @@ export interface HostOverviewMainTabProps {
   readonly scope: HostScope;
   readonly hostId: string;
   readonly hostName: string;
-  readonly hostHealthState: HostHealthState;
   readonly usable: boolean;
   readonly connecting: boolean;
   readonly shownFromRow: boolean;
@@ -91,10 +79,11 @@ export interface HostOverviewMainTabProps {
   readonly isLocalSettingsHost: boolean;
   readonly retryInventory: (() => void) | null;
   readonly sandbox: HostScopeSandbox | null;
-  /** What the host reports as open on it; `null` when it does not say. */
-  readonly sessions: HostStatusSessions | null;
-  readonly inventoryBinding: EnvironmentHostBinding | null;
-  readonly about: HostOverviewAboutSource | null;
+  /** What the host has different from its environment; `null` while not known. */
+  readonly overrides: readonly HostOverrideSummaryEntry[] | null;
+  readonly running: HostRunningState;
+  readonly onOpenRunning: () => void;
+  readonly createdAt: string | null;
   readonly installInfoDegrade: OverviewDegradeReason | null;
   readonly record: InstallationDetailsRecord | null;
   readonly recordLoading: boolean;
@@ -117,70 +106,30 @@ export interface HostOverviewUpdatesTabProps {
   readonly showPackageManagerHint: boolean;
 }
 
+/**
+ * One page for a computer and a sandbox. A row that only one of them can
+ * answer (Cost) is absent for the other; nothing else differs.
+ */
 export function HostOverviewMainTab(
   props: HostOverviewMainTabProps,
 ): ReactNode {
-  const summary = props.sandbox?.summary ?? null;
+  const serviceConfirms = useOsServiceConfirms(props.service);
   return (
     <HostOverviewTabSections>
       {props.isLocalSettingsHost && props.sandbox === null ? (
         <LocalUpgradeCard hostId={props.hostId} hostName={props.hostName} />
       ) : null}
-
-      {props.sandbox === null ? null : (
-        <HostOverviewSandboxFacts sandbox={props.sandbox} />
-      )}
-      {props.sessions === null ? null : (
-        <HostOverviewRunningGroup
-          hostId={props.hostId}
-          sessions={props.sessions}
-        />
-      )}
-      {summary === null ? null : <SandboxActivityGroup summary={summary} />}
-
-      <HostOverviewCoreCard
-        duplicateNameCount={props.duplicateNameCount}
-        scope={props.scope}
-        hostId={props.hostId}
+      <HostOverviewAttention
         hostName={props.hostName}
-        usable={props.usable}
-        connecting={props.connecting}
-        shownFromRow={props.shownFromRow}
-        hasPageContext={props.hasPageContext}
-        canEdit={props.canEdit}
-        environmentName={props.environmentName}
-        isTeamEnvironment={props.isTeamEnvironment}
-        isLocalSettingsHost={props.isLocalSettingsHost}
-        sandbox={props.sandbox}
-        retryInventory={props.retryInventory}
-      />
-
-      <HostSettingsLinks
-        hostId={props.hostId}
-        hostName={props.hostName}
-        hasOverrides={
-          props.environmentId !== null && !props.isLocalSettingsHost
-        }
-      />
-
-      <HostOverviewInventoryGroup
-        sandbox={props.sandbox}
-        hostHealthState={props.hostHealthState}
-        inventoryBinding={props.inventoryBinding}
-      />
-
-      <HostOverviewInstallationSection
-        scope={props.scope}
-        usable={props.usable}
-        connecting={props.connecting}
-        hostName={props.hostName}
-        about={props.about}
-        installInfoDegrade={props.installInfoDegrade}
-        record={props.record}
-        recordLoading={props.recordLoading}
-        recordReadFailed={props.recordReadFailed}
+        isLocalMachine={props.scope.host?.isLocalMachine ?? false}
+        isSandbox={props.sandbox !== null}
         service={props.service}
+        serviceConfirms={serviceConfirms}
       />
+      <HostOverviewCoreCard {...props} />
+      <HostSettingsLinks {...props} />
+      <HostOverviewDetails {...props} serviceConfirms={serviceConfirms} />
+      {serviceConfirms.dialogs}
     </HostOverviewTabSections>
   );
 }
@@ -235,12 +184,7 @@ export function HostOverviewUpdatesTab(
 }
 
 /** The pages that hold this host's own settings and its worktrees. */
-function HostSettingsLinks(props: {
-  readonly hostId: string;
-  readonly hostName: string;
-  /** The host can differ from an environment's Providers and Variables. */
-  readonly hasOverrides: boolean;
-}): ReactNode {
+function HostSettingsLinks(props: HostOverviewMainTabProps): ReactNode {
   const openOverrides = (tab: "providers" | "variables"): void => {
     const page = useHostsPageStore.getState();
     const api = getSystemTabModalApi();
@@ -258,6 +202,13 @@ function HostSettingsLinks(props: {
     });
   };
   const compact = useSettingsDensity() === "compact";
+  const { overrides, environmentName } = props;
+  const forProviders =
+    overrides?.filter((entry) => entry.harnessId !== null).length ?? null;
+  const forVariables =
+    overrides === null || forProviders === null
+      ? null
+      : overrides.length - forProviders;
   return (
     <section className="flex min-w-0 flex-col">
       <h3
@@ -269,32 +220,31 @@ function HostSettingsLinks(props: {
         Settings for {props.hostName}
       </h3>
       <div className="divide-y divide-border/40 overflow-clip rounded-lg border border-border/60 bg-card/40">
-        {props.hasOverrides ? (
+        {/* The host can differ from an environment's Providers and Variables. */}
+        {props.environmentId !== null && !props.isLocalSettingsHost ? (
           <>
-            <HostSettingsLink
-              id="providers"
+            <HostOverviewLinkRow
+              testId="host-settings-link-providers"
               icon={Blocks}
               label="Providers"
-              detail="CLI paths and overrides"
-              hostName={props.hostName}
               onOpen={() => openOverrides("providers")}
-            />
-            <HostSettingsLink
-              id="variables"
+            >
+              <DiffersFrom count={forProviders} environment={environmentName} />
+            </HostOverviewLinkRow>
+            <HostOverviewLinkRow
+              testId="host-settings-link-variables"
               icon={Terminal}
               label="Variables & shells"
-              detail="Variables and shell overrides"
-              hostName={props.hostName}
               onOpen={() => openOverrides("variables")}
-            />
+            >
+              <DiffersFrom count={forVariables} environment={environmentName} />
+            </HostOverviewLinkRow>
           </>
         ) : null}
-        <HostSettingsLink
-          id="worktrees"
+        <HostOverviewLinkRow
+          testId="host-settings-link-worktrees"
           icon={GitBranch}
           label="Worktrees"
-          detail="Worktrees Traycer created"
-          hostName={props.hostName}
           onOpen={() => {
             carryViewedHostIntoSettingsScope(props.hostId);
             getSystemTabModalApi()?.openSettings({
@@ -305,26 +255,43 @@ function HostSettingsLinks(props: {
               resetToGeneral: false,
             });
           }}
-        />
+        >
+          {null}
+        </HostOverviewLinkRow>
       </div>
     </section>
   );
 }
 
-function HostSettingsLink(props: {
-  readonly id: string;
+function DiffersFrom(props: {
+  /** `null` while it isn't known, which is said by nothing at all. */
+  readonly count: number | null;
+  readonly environment: string;
+}): ReactNode {
+  const { count, environment } = props;
+  if (count === null) return null;
+  if (count === 0) return `Same as ${environment}`;
+  return (
+    <span className="text-foreground">
+      {`${count} ${count === 1 ? "differs" : "differ"} from ${environment}`}
+    </span>
+  );
+}
+
+/** A whole row that opens another page or tab, with what it says of it. */
+function HostOverviewLinkRow(props: {
+  readonly testId: string;
   readonly icon: LucideIcon;
   readonly label: string;
-  readonly detail: string;
-  readonly hostName: string;
   readonly onOpen: () => void;
+  readonly children: ReactNode;
 }): ReactNode {
   const compact = useSettingsDensity() === "compact";
   const Icon = props.icon;
   return (
     <button
       type="button"
-      data-testid={`host-settings-link-${props.id}`}
+      data-testid={props.testId}
       onClick={props.onOpen}
       className={cn(
         "flex w-full min-w-0 items-center gap-3 text-left text-ui-sm hover:bg-foreground/5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
@@ -332,36 +299,21 @@ function HostSettingsLink(props: {
       )}
     >
       <Icon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-      <span className="min-w-0 flex-1 wrap-anywhere">
-        {props.label}
-        <span className="block text-ui-xs text-muted-foreground">
-          {props.detail}
+      <span className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-4">
+        <span className="font-medium">{props.label}</span>
+        <span className="min-w-0 wrap-anywhere text-muted-foreground">
+          {props.children}
         </span>
       </span>
-      <span className="flex max-w-1/2 min-w-0 items-center gap-1 text-ui-xs font-medium text-primary">
-        <span className="truncate">Manage for {props.hostName}</span>
-        <ArrowUpRight className="size-3.5 shrink-0" aria-hidden />
-      </span>
+      <ChevronRight
+        aria-hidden
+        className="size-4 shrink-0 text-muted-foreground"
+      />
     </button>
   );
 }
 
-function HostOverviewCoreCard(props: {
-  readonly duplicateNameCount: number;
-  readonly scope: HostScope;
-  readonly hostId: string;
-  readonly hostName: string;
-  readonly usable: boolean;
-  readonly connecting: boolean;
-  readonly shownFromRow: boolean;
-  readonly hasPageContext: boolean;
-  readonly canEdit: boolean;
-  readonly environmentName: string;
-  readonly isTeamEnvironment: boolean;
-  readonly isLocalSettingsHost: boolean;
-  readonly sandbox: HostScopeSandbox | null;
-  readonly retryInventory: (() => void) | null;
-}): ReactNode {
+function HostOverviewCoreCard(props: HostOverviewMainTabProps): ReactNode {
   const compact = useSettingsDensity() === "compact";
   const showFallbackRow =
     props.sandbox !== null ||
@@ -372,6 +324,14 @@ function HostOverviewCoreCard(props: {
       className="divide-y divide-border/40 overflow-clip rounded-lg border border-border/60 bg-card/40 empty:hidden"
       data-testid="host-overview-core-card"
     >
+      <HostOverviewLinkRow
+        testId="host-overview-running"
+        icon={Activity}
+        label={HOST_OVERVIEW.definitions.runningTab.label}
+        onOpen={props.onOpenRunning}
+      >
+        {hostRunningLine(props.running)}
+      </HostOverviewLinkRow>
       {props.sandbox === null ? (
         <HostEnvironmentSection
           scope={props.scope}
@@ -390,6 +350,11 @@ function HostOverviewCoreCard(props: {
           canEdit={props.canEdit}
         />
       ) : null}
+      <HostStaysOnRow
+        isLocalMachine={props.scope.host?.isLocalMachine ?? false}
+        sandbox={props.sandbox}
+      />
+      <SandboxCoreRows sandbox={props.sandbox} />
       {props.retryInventory === null ? null : (
         <div
           role="status"
@@ -421,135 +386,27 @@ function HostOverviewCoreCard(props: {
   );
 }
 
-/** The sessions open on the host that the viewer may see by name. */
-function HostOverviewRunningGroup(props: {
-  readonly hostId: string;
-  readonly sessions: HostStatusSessions;
-}): ReactNode {
-  const count = namedHostSessions(props.sessions).length;
-  if (count === 0) return null;
-  return (
-    <SettingsGroup
-      group={HOST_OVERVIEW.definitions.runningSessions}
-      showTitle
-      titleStatus={<span className="tabular-nums">{count}</span>}
-      tone="default"
-      dataTestId="host-overview-running"
-      fill={false}
-    >
-      <div className="flex min-w-0 flex-col gap-2 px-5 py-4">
-        <HostSessionsPreview
-          hostId={props.hostId}
-          sessions={props.sessions}
-          itemRef={null}
-          unnamed={false}
-        >
-          {({ list, showAll }) => (
-            <>
-              {list}
-              {showAll}
-            </>
-          )}
-        </HostSessionsPreview>
-      </div>
-    </SettingsGroup>
-  );
-}
-
-function HostOverviewSandboxFacts(props: {
-  readonly sandbox: HostScopeSandbox;
-}): ReactNode {
-  return (
-    <SettingsGroup
-      group={HOST_OVERVIEW.definitions.sandboxFacts}
-      showTitle
-      tone="default"
-      dataTestId="host-overview-sandbox-facts"
-      fill={false}
-    >
-      <div className="flex min-w-0 flex-col gap-3 px-5 py-4">
-        <SandboxInstallationGroup sandbox={props.sandbox} />
-      </div>
-    </SettingsGroup>
-  );
-}
-
-function HostOverviewInventoryGroup(props: {
+/** Cost, or that the sandbox's own record isn't here to say it. */
+function SandboxCoreRows(props: {
   readonly sandbox: HostScopeSandbox | null;
-  readonly hostHealthState: HostHealthState;
-  readonly inventoryBinding: EnvironmentHostBinding | null;
 }): ReactNode {
-  if (props.sandbox !== null) {
-    return (
-      <>
-        <SandboxCostsPanel sandbox={props.sandbox} />
-        <SandboxSecretsPanel
-          hostState={props.hostHealthState}
-          sandbox={props.sandbox}
-        />
-      </>
-    );
-  }
-  return props.inventoryBinding === null ? null : (
-    <HostOverviewComputerInventory binding={props.inventoryBinding} />
-  );
-}
-
-function HostOverviewInstallationSection(props: {
-  readonly scope: HostScope;
-  readonly usable: boolean;
-  readonly connecting: boolean;
-  readonly hostName: string;
-  readonly about: HostOverviewAboutSource | null;
-  readonly installInfoDegrade: OverviewDegradeReason | null;
-  readonly record: InstallationDetailsRecord | null;
-  readonly recordLoading: boolean;
-  readonly recordReadFailed: boolean;
-  readonly service: OsServiceSectionProps | null;
-}): ReactNode {
+  const compact = useSettingsDensity() === "compact";
+  const { sandbox } = props;
+  if (sandbox === null) return null;
+  if (sandbox.summary !== null) return <HostCostRow sandbox={sandbox} />;
   return (
-    <div
-      data-settings-anchor={
-        HOST_OVERVIEW.definitions.installationTab.anchor ?? undefined
-      }
-      data-testid="host-overview-installation-section"
-      className="flex flex-col gap-5"
-    >
-      {props.about === null ? null : (
-        <HostOverviewAboutThisHost {...props.about} />
-      )}
-      <HostOverviewInstallationHostGroups
-        usable={props.usable}
-        connecting={props.connecting}
-        hostName={props.hostName}
-        installInfoDegrade={props.installInfoDegrade}
-        record={props.record}
-        recordLoading={props.recordLoading}
-        recordReadFailed={props.recordReadFailed}
-        service={props.service}
-      />
-      <HostDangerZone scope={props.scope} />
+    <div className={compact ? "px-4 py-2.5" : "px-5 py-4"}>
+      <SandboxDetailsMissing state={sandbox.state} />
     </div>
   );
 }
 
-function renderEnvironmentIcon(
+function environmentKind(
   isLocalSettingsHost: boolean,
   isTeamEnvironment: boolean,
-): ReactNode {
-  if (isLocalSettingsHost) {
-    return (
-      <Laptop className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-    );
-  }
-  if (isTeamEnvironment) {
-    return (
-      <Users className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-    );
-  }
-  return (
-    <Cloud className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-  );
+): "local" | "personal" | "team" {
+  if (isLocalSettingsHost) return "local";
+  return isTeamEnvironment ? "team" : "personal";
 }
 
 function HostEnvironmentOfflineOrSandboxRow(props: {
@@ -562,10 +419,6 @@ function HostEnvironmentOfflineOrSandboxRow(props: {
   readonly canEdit: boolean;
 }): ReactNode {
   const upgradeCardShown = useLocalUpgradeCardShown(props.hostId);
-  const icon = renderEnvironmentIcon(
-    props.isLocalSettingsHost,
-    props.isTeamEnvironment,
-  );
   const statusText = props.isLocalSettingsHost
     ? `Local · settings stay on ${props.hostName}`
     : props.environmentName;
@@ -623,64 +476,20 @@ function HostEnvironmentOfflineOrSandboxRow(props: {
 
   return (
     <div className="shrink-0" data-testid="host-settings-source">
-      <SettingsRow
+      <HostOverviewRow
         row={HOST_OVERVIEW.definitions.settingsRow}
-        status={
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            {icon}
-            <span>{statusText}</span>
-          </div>
+        icon={
+          <EnvironmentKindIcon
+            kind={environmentKind(
+              props.isLocalSettingsHost,
+              props.isTeamEnvironment,
+            )}
+          />
         }
-        control={control}
-      />
-    </div>
-  );
-}
-
-function HostOverviewInstallationHostGroups(props: {
-  readonly usable: boolean;
-  readonly connecting: boolean;
-  readonly hostName: string;
-  readonly installInfoDegrade: OverviewDegradeReason | null;
-  readonly record: InstallationDetailsRecord | null;
-  readonly recordLoading: boolean;
-  readonly recordReadFailed: boolean;
-  readonly service: OsServiceSectionProps | null;
-}): ReactNode {
-  if (props.connecting) {
-    return <HostScopeConnecting hostName={props.hostName} />;
-  }
-  if (!props.usable) {
-    return (
-      <p
-        className="text-ui-sm text-muted-foreground"
-        data-testid="host-overview-installation-needs-connection"
       >
-        The install record and OS service are read from {props.hostName}, so
-        they need a connection.
-      </p>
-    );
-  }
-  if (
-    props.installInfoDegrade === "unsupported" &&
-    props.service?.degrade === "unsupported"
-  ) {
-    return (
-      <HostOverviewNotice testId="host-overview-installation-unsupported">
-        {`Update ${props.hostName} to see its activity here.`}
-      </HostOverviewNotice>
-    );
-  }
-  return (
-    <>
-      <InstallRecordGroup
-        hostName={props.hostName}
-        degrade={props.installInfoDegrade}
-        record={props.record}
-        loading={props.recordLoading}
-        readFailed={props.recordReadFailed}
-      />
-      {props.service === null ? null : <OsServiceSection {...props.service} />}
-    </>
+        <span className="min-w-0 wrap-anywhere">{statusText}</span>
+        {control}
+      </HostOverviewRow>
+    </div>
   );
 }

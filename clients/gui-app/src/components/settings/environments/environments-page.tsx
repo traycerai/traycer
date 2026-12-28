@@ -6,6 +6,7 @@ import {
   ArrowLeft,
   Check,
   ChevronDown,
+  ChevronUp,
   ChevronRight,
   CircleArrowUp,
   Cloud,
@@ -768,14 +769,14 @@ export function EnvironmentsPage(): ReactNode {
       personalHostCount={fleet.personalHosts.length}
       matchingTeams={matchingTeams}
       showMoreTeams={showMoreTeams}
-      onExpandTeams={() => setShowMoreTeams(true)}
+      onToggleTeams={() => setShowMoreTeams(!showMoreTeams)}
       envListQuery={envListQuery}
       invitationsQuery={invitationsQuery}
       openCreateTeam={openCreateTeam}
       onReviewInvitation={setReviewingInvitation}
       matchingLocal={matchingLocal}
       showMoreLocal={showMoreLocal}
-      onExpandLocal={() => setShowMoreLocal(true)}
+      onToggleLocal={() => setShowMoreLocal(!showMoreLocal)}
       matchingCloudHosts={matchingCloudHosts}
       activePick={activePick}
       thisMac={fleet.thisMac}
@@ -895,7 +896,7 @@ function EnvironmentsListPane(props: {
   readonly personalHostCount: number;
   readonly matchingTeams: ReadonlyArray<TeamEnvironmentRowItem>;
   readonly showMoreTeams: boolean;
-  readonly onExpandTeams: () => void;
+  readonly onToggleTeams: () => void;
   readonly envListQuery: QueryStatusHandle;
   readonly invitationsQuery: QueryStatusHandle & {
     readonly data:
@@ -906,7 +907,7 @@ function EnvironmentsListPane(props: {
   readonly onReviewInvitation: (invitation: EnvironmentInvitation) => void;
   readonly matchingLocal: ReadonlyArray<LocalEnvironmentRowItem>;
   readonly showMoreLocal: boolean;
-  readonly onExpandLocal: () => void;
+  readonly onToggleLocal: () => void;
   readonly matchingCloudHosts: ReadonlyArray<EnvironmentHostPreviewItem>;
   readonly activePick: EnvironmentPick;
   readonly thisMac: ThisMacEnvironmentInfo | null;
@@ -979,7 +980,7 @@ function EnvironmentsListPane(props: {
           isSearching={props.isSearching}
           matchingTeams={props.matchingTeams}
           showMoreTeams={props.showMoreTeams}
-          onExpandTeams={props.onExpandTeams}
+          onToggleTeams={props.onToggleTeams}
           envListQuery={props.envListQuery}
           invitationsQuery={props.invitationsQuery}
           openCreateTeam={props.openCreateTeam}
@@ -1001,7 +1002,7 @@ function EnvironmentsListPane(props: {
           isSearching={props.isSearching}
           matchingLocal={props.matchingLocal}
           showMoreLocal={props.showMoreLocal}
-          onExpandLocal={props.onExpandLocal}
+          onToggleLocal={props.onToggleLocal}
           personalFailed={props.personalFailed}
           onRetryPersonalHosts={props.onRetryPersonalHosts}
           activeValue={activeValue}
@@ -1074,7 +1075,7 @@ interface TeamsListSectionProps {
   readonly isSearching: boolean;
   readonly matchingTeams: ReadonlyArray<TeamEnvironmentRowItem>;
   readonly showMoreTeams: boolean;
-  readonly onExpandTeams: () => void;
+  readonly onToggleTeams: () => void;
   readonly envListQuery: QueryStatusHandle;
   readonly invitationsQuery: QueryStatusHandle;
   readonly openCreateTeam: ((event: LinkClickEvent) => void) | null;
@@ -1085,53 +1086,41 @@ interface TeamsListSectionProps {
   readonly onOpenAddHost: () => void;
 }
 
+/** A retry without cached data goes back to pending until it answers. */
+function isUnread(
+  result: TeamsListSectionProps["envListQuery" | "invitationsQuery"],
+): boolean {
+  return (
+    result.isError ||
+    (result.isPending && (!result.isEnabled || result.errorUpdateCount > 0))
+  );
+}
+
 function TeamsListSection(props: TeamsListSectionProps): ReactNode {
   const results = [props.envListQuery, props.invitationsQuery];
-  // A retry without cached data goes back to pending until it answers.
-  const unread = results.filter(
-    (result) =>
-      result.isError ||
-      (result.isPending && (!result.isEnabled || result.errorUpdateCount > 0)),
-  );
+  const unread = results.filter(isUnread);
   const loading = results.some(
     (result) => result.isPending && !unread.includes(result),
   );
-  const visible = props.isSearching
-    ? props.matchingTeams.length > 0
-    : props.matchingTeams.length > 0 ||
-      loading ||
-      unread.length > 0 ||
-      props.openCreateTeam !== null;
-  if (!visible) return null;
+  const hasMoreThanTeams =
+    loading || unread.length > 0 || props.openCreateTeam !== null;
+  if (
+    props.matchingTeams.length === 0 &&
+    (props.isSearching || !hasMoreThanTeams)
+  )
+    return null;
 
+  const folds =
+    !props.isSearching &&
+    props.matchingTeams.length > TEAMS_COLLAPSED_THRESHOLD;
   const shownTeams =
-    props.isSearching ||
-    props.showMoreTeams ||
-    props.matchingTeams.length <= TEAMS_COLLAPSED_THRESHOLD
-      ? props.matchingTeams
-      : props.matchingTeams.slice(0, TEAMS_COLLAPSED_COUNT);
+    folds && !props.showMoreTeams
+      ? props.matchingTeams.slice(0, TEAMS_COLLAPSED_COUNT)
+      : props.matchingTeams;
 
   return (
     <section className="flex min-w-0 flex-col gap-1">
-      <div className="flex min-w-0 items-center justify-between gap-2 px-2 pt-1">
-        <h3 className="min-w-0 truncate font-semibold text-ui-xs tracking-wide text-muted-foreground uppercase">
-          {props.matchingTeams.length > 0
-            ? `Teams · ${props.matchingTeams.length}`
-            : "Teams"}
-        </h3>
-        {props.openCreateTeam !== null && !props.isSearching ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="inline-xs"
-            data-testid="environments-create-team"
-            onClick={(event) => props.openCreateTeam?.(event)}
-          >
-            <Plus className="size-3 shrink-0" aria-hidden />
-            Create team
-          </Button>
-        ) : null}
-      </div>
+      <TeamsListHeading {...props} />
 
       {loading ? (
         <div
@@ -1155,18 +1144,65 @@ function TeamsListSection(props: TeamsListSectionProps): ReactNode {
         <TeamListRow key={team.environmentId} team={team} section={props} />
       ))}
 
-      {shownTeams.length < props.matchingTeams.length ? (
-        <button
-          type="button"
-          data-testid="environments-show-more-teams"
-          onClick={props.onExpandTeams}
-          className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-left text-ui-xs font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground"
-        >
-          <ChevronDown className="size-3.5 shrink-0" aria-hidden />
-          <span>{`${props.matchingTeams.length - shownTeams.length} more teams`}</span>
-        </button>
+      {folds ? (
+        <ShowMoreRow
+          testId="environments-show-more-teams"
+          expanded={props.showMoreTeams}
+          label={
+            props.showMoreTeams
+              ? "Show less"
+              : `${props.matchingTeams.length - shownTeams.length} more teams`
+          }
+          onToggle={props.onToggleTeams}
+        />
       ) : null}
     </section>
+  );
+}
+
+function TeamsListHeading(props: TeamsListSectionProps): ReactNode {
+  return (
+    <div className="flex min-w-0 items-center justify-between gap-2 px-2 pt-1">
+      <h3 className="min-w-0 truncate font-semibold text-ui-xs tracking-wide text-muted-foreground uppercase">
+        {props.matchingTeams.length > 0
+          ? `Teams · ${props.matchingTeams.length}`
+          : "Teams"}
+      </h3>
+      {props.openCreateTeam !== null && !props.isSearching ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="inline-xs"
+          data-testid="environments-create-team"
+          onClick={(event) => props.openCreateTeam?.(event)}
+        >
+          <Plus className="size-3 shrink-0" aria-hidden />
+          Create team
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
+/** The last row of a list that starts folded: it opens the list, then folds it. */
+function ShowMoreRow(props: {
+  readonly testId: string;
+  readonly expanded: boolean;
+  readonly label: string;
+  readonly onToggle: () => void;
+}): ReactNode {
+  const Chevron = props.expanded ? ChevronUp : ChevronDown;
+  return (
+    <button
+      type="button"
+      data-testid={props.testId}
+      aria-expanded={props.expanded}
+      onClick={props.onToggle}
+      className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-left text-ui-xs font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground"
+    >
+      <Chevron className="size-3.5 shrink-0" aria-hidden />
+      <span>{props.label}</span>
+    </button>
   );
 }
 
@@ -1312,7 +1348,7 @@ function LocalComputersListSection(props: {
   readonly isSearching: boolean;
   readonly matchingLocal: ReadonlyArray<LocalEnvironmentRowItem>;
   readonly showMoreLocal: boolean;
-  readonly onExpandLocal: () => void;
+  readonly onToggleLocal: () => void;
   readonly personalFailed: boolean;
   readonly onRetryPersonalHosts: () => void;
   readonly activeValue: string;
@@ -1336,6 +1372,15 @@ function LocalComputersListSection(props: {
   );
   const remaining = hidden.length;
   const remainingAllOffline = hidden.every((item) => !item.isOnline);
+  const folds =
+    !props.isSearching &&
+    props.matchingLocal.length > LOCAL_COLLAPSED_THRESHOLD;
+  let foldLabel = "Show less";
+  if (!props.showMoreLocal) {
+    foldLabel = remainingAllOffline
+      ? `${remaining} offline`
+      : `Show ${remaining} more`;
+  }
 
   return (
     <section className="flex min-w-0 flex-col gap-1">
@@ -1389,20 +1434,13 @@ function LocalComputersListSection(props: {
         );
       })}
 
-      {remaining > 0 ? (
-        <button
-          type="button"
-          data-testid="environments-show-more-local"
-          onClick={props.onExpandLocal}
-          className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-left text-ui-xs font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground"
-        >
-          <ChevronDown className="size-3.5 shrink-0" aria-hidden />
-          <span>
-            {remainingAllOffline
-              ? `${remaining} offline`
-              : `Show ${remaining} more`}
-          </span>
-        </button>
+      {folds ? (
+        <ShowMoreRow
+          testId="environments-show-more-local"
+          expanded={props.showMoreLocal}
+          label={foldLabel}
+          onToggle={props.onToggleLocal}
+        />
       ) : null}
 
       {showFailed ? (

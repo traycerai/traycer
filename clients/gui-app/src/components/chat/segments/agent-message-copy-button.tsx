@@ -46,6 +46,7 @@ export function AgentMessageCopyButton(props: {
         type="button"
         onClick={handleCopy}
         aria-label={copied ? "Copied" : "Copy message"}
+        data-before-access=""
         className={cn(
           "absolute top-2 right-2 z-10 flex size-7 items-center justify-center",
           "cursor-pointer rounded-md border border-border bg-muted text-muted-foreground shadow-md",

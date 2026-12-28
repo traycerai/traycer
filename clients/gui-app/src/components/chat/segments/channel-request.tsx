@@ -1,3 +1,7 @@
+import {
+  setupApprovalFailure,
+  setupApprovalLabel,
+} from "./setup-approval-label";
 import type { ReactNode } from "react";
 import { ArrowUpRight, X } from "lucide-react";
 import { toast } from "sonner";
@@ -221,7 +225,7 @@ function useAlwaysAllow(bot: ConnectorBotKey | null): AlwaysAllow | null {
     save: () => {
       allow({ provider: "discord", action: CONNECTOR_SET_UP_ACTION }).catch(
         () => {
-          toast.error("Couldn’t save Always allow");
+          toast.error(setupApprovalFailure("discord"));
         },
       );
     },
@@ -336,15 +340,15 @@ function ChannelActions(props: {
         <Button
           type="button"
           variant="outline"
-          size="sm"
-          className={REQUEST_TARGET}
+          size="two-line"
+          className={`${REQUEST_TARGET} max-w-full whitespace-normal`}
           disabled={locked || add === null}
           onClick={() => {
             always.save();
             add?.();
           }}
         >
-          Always allow
+          {setupApprovalLabel("discord")}
         </Button>
       )}
       <Button

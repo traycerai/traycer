@@ -143,6 +143,10 @@ export function useBotServiceName(
         throw error;
       }
       void refreshBotConnectorReads(client, botConnectorReadsOf(pressed, bot));
+      if (provider === "jira")
+        void client.invalidateQueries({
+          queryKey: botConnectorQueryKeys.jiraAppBotsPrefix,
+        });
     },
   });
   return { query, save, key: mutationKey[1] };

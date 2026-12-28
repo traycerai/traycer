@@ -7,6 +7,9 @@ interface Window {
   __eyeProbe?: {
     readonly ready: boolean;
     readonly answer: () => void;
+    readonly sendText: () => void;
+    readonly refuse: () => void;
+    readonly sent: () => readonly string[];
     readonly hostRecordsSend: (text: string) => void;
     readonly chooseView: (detailed: boolean) => void;
     readonly beginLayoutSession: () => void;

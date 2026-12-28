@@ -20,8 +20,18 @@ export interface ProposalConfirmation {
   readonly environmentId: string;
 }
 
+/** The bot that a thread belongs to. */
+export interface ThreadBot {
+  readonly key: ConnectorBotKey;
+  /** Its computer, which can differ from the thread's; null while unknown. */
+  readonly hostId: string | null;
+}
+
 export interface TriggerProposalSession {
+  /** The chat itself, as a bot's key. */
   readonly bot: ConnectorBotKey;
+  /** Set in a thread, whose webhooks are its bot's. */
+  readonly threadBot?: ThreadBot | null;
   readonly hostId: string;
   /** The task tab that draws the chat. */
   readonly tabId?: string | undefined;

@@ -10,6 +10,7 @@ import {
 } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createStore } from "zustand/vanilla";
 import { taskPanelLayout } from "@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import {
@@ -40,7 +41,16 @@ import {
 } from "@/lib/layout/layout-arrangement";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import type { OpeningTaskChats } from "@/stores/chats/opening-transcript";
+import {
+  chatsAheadOf,
+  type ChatRowsAhead,
+} from "@/stores/epics/open-epic/chats-ahead";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import {
+  chatRowAhead,
+  listedChatRecord,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
@@ -272,12 +282,9 @@ function headerTitleRow(section: HTMLElement, title: string): string {
   );
 }
 
-beforeEach(() => {
-  taskPanelLayout.reset();
-  queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-  });
-  warmEpic(EPIC_ID, [bot("bot-1", "Release helper")]);
+/** The open task with `chats`, whether or not they are what its own list says. */
+function openTask(chats: ReadonlyArray<ChatProjection>, listed: boolean): void {
+  warmEpic(EPIC_ID, chats);
   const warm = __getOpenEpicRegistryForTests().peek(EPIC_ID);
   if (warm === null) throw new Error(`${EPIC_ID} is not warm`);
   handle = warm;
@@ -290,8 +297,16 @@ beforeEach(() => {
       replicaGeneration: 1,
       cycle: 1,
     },
-    chatRecordListAuthoritative: true,
+    chatRecordListAuthoritative: listed,
   });
+}
+
+beforeEach(() => {
+  taskPanelLayout.reset();
+  queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+  openTask([bot("bot-1", "Release helper")], true);
   sources.cloud = "ready";
   sources.teamReady = true;
   sources.authorized = true;
@@ -476,6 +491,226 @@ describe("the task column's Bots panel", () => {
     });
 
     expect(headerTitleRow(section, "Bots")).toBe("Bots2");
+  });
+});
+
+describe("the bots that came ahead of the task's own list", () => {
+  const twoBots = ["Release helper", "Second helper"].map((title, at) =>
+    chatRowAhead(
+      listedChatRecord({
+        chatId: `bot-${at + 1}`,
+        title,
+        parentChatId: null,
+        ownerUserId: OWNER_ID,
+        originHostId: HOST_ID,
+        docResident: false,
+      }),
+      {},
+    ),
+  );
+
+  /** `rows`, from a computer that knows of nobody else in the task. */
+  function sendAhead(rows: ChatRowsAhead): {
+    readonly say: (word: OpeningTaskChats["word"]) => void;
+  } {
+    const stream = createStore<OpeningTaskChats["word"]>(() => "open");
+    const ahead = chatsAheadOf(rows, true, OWNER_ID, HOST_ID);
+    if (ahead === null) throw new Error("the rows are the person's own");
+    act(() => {
+      handle.store.getState().showChatsAhead(ahead, {
+        word: stream.getState,
+        subscribe: stream.subscribe,
+      });
+    });
+    return {
+      say: (word) => {
+        act(() => {
+          stream.setState(word, true);
+        });
+      },
+    };
+  }
+
+  /** The task's own list, saying the same. */
+  function answerList(): void {
+    act(() => {
+      handle.store.setState((state) => ({
+        chats: (state.chatsAhead?.at(0)?.read(state) ?? state).chats,
+      }));
+      handle.store.getState().markChatRecordListAuthoritative();
+    });
+  }
+
+  beforeEach(() => {
+    coolAllEpics();
+    openTask([], false);
+    sources.cloud = "pending";
+    sources.teamReady = false;
+  });
+
+  it("come with their count, which stays while the cloud is asked for a team's", () => {
+    const update = mountColumn("bots", false);
+    const section = screen.getByTestId("epic-left-panel-section-bots");
+    expect(headerTitleRow(section, "Bots")).toBe("Bots");
+
+    sendAhead(twoBots);
+    expect(headerTitleRow(section, "Bots")).toBe("Bots2");
+    expect(within(section).getAllByTestId("task-panel-bot-row")).toHaveLength(
+      2,
+    );
+    const drawn = section.innerHTML;
+
+    answerList();
+    expect(section.innerHTML).toBe(drawn);
+
+    sources.cloud = "ready";
+    sources.teamReady = true;
+    update();
+    expect(section.innerHTML).toBe(drawn);
+  });
+
+  it("keep their count where a team's bots could not be asked for, and the panel says so", () => {
+    const update = mountColumn("bots", false);
+    const section = screen.getByTestId("epic-left-panel-section-bots");
+    sendAhead(twoBots);
+    answerList();
+
+    sources.cloud = "refused";
+    sources.teamReady = true;
+    update();
+
+    expect(headerTitleRow(section, "Bots")).toBe("Bots2");
+    expect(within(section).getByText("Couldn’t load all bots.")).toBeTruthy();
+  });
+
+  it("have no count of their own once somebody else may have a part in the task", () => {
+    mountColumn("bots", false);
+    const section = screen.getByTestId("epic-left-panel-section-bots");
+    const { say } = sendAhead(twoBots);
+    answerList();
+
+    say("frozen");
+
+    expect(headerTitleRow(section, "Bots")).toBe("Bots");
+    expect(within(section).getAllByTestId("task-panel-bot-row")).toHaveLength(
+      2,
+    );
+  });
+
+  it("are not what a search finds nothing in", async () => {
+    const user = userEvent.setup();
+    mountColumn("bots", false);
+    const section = screen.getByTestId("epic-left-panel-section-bots");
+    sendAhead(twoBots);
+
+    await user.type(
+      screen.getByPlaceholderText("Search bots and messages…"),
+      "zzz-no-such-bot",
+    );
+    expect(await within(section).findByText("Loading bots…")).toBeTruthy();
+    expect(screen.queryByTestId("task-panel-bots-search-empty")).toBeNull();
+
+    sources.cloud = "ready";
+    sources.teamReady = true;
+    answerList();
+    expect(
+      await within(section).findByTestId("task-panel-bots-search-empty"),
+    ).toBeTruthy();
+  });
+
+  describe.each<[string, ChatRowsAhead]>([
+    ["with no chat at all", []],
+    [
+      "with archived ones only",
+      twoBots.map((row) => ({ ...row, archived: true, archivedAt: 1 })),
+    ],
+  ])("%s", (_name, rows) => {
+    it("say nothing of a number, which is for the list to name", () => {
+      const update = mountColumn("bots", false);
+      const section = screen.getByTestId("epic-left-panel-section-bots");
+      sendAhead(rows);
+      sources.cloud = "ready";
+      sources.teamReady = true;
+      update();
+      expect(headerTitleRow(section, "Bots")).toBe("Bots");
+
+      answerList();
+      update();
+      expect(headerTitleRow(section, "Bots")).toBe("Bots0");
+    });
+
+    it("let the panel say that a team's bots could not be asked for", () => {
+      const update = mountColumn("bots", false);
+      const section = screen.getByTestId("epic-left-panel-section-bots");
+      sendAhead(rows);
+      sources.cloud = "refused";
+      sources.teamReady = true;
+      update();
+
+      expect(headerTitleRow(section, "Bots")).toBe("Bots");
+      expect(within(section).getByText("Couldn’t load all bots.")).toBeTruthy();
+    });
+  });
+
+  it("go with their count when the computer takes them back", () => {
+    mountColumn("bots", false);
+    const section = screen.getByTestId("epic-left-panel-section-bots");
+    const { say } = sendAhead(twoBots);
+
+    say("ended");
+
+    expect(headerTitleRow(section, "Bots")).toBe("Bots");
+    expect(within(section).queryAllByTestId("task-panel-bot-row")).toEqual([]);
+  });
+
+  it.each(["open", "frozen"] as const)(
+    "go in one step for every chat that brought them, one of them still %s",
+    (word) => {
+      const update = mountColumn("bots", false);
+      const section = screen.getByTestId("epic-left-panel-section-bots");
+      const { say } = sendAhead(twoBots);
+      const other = sendAhead(twoBots.slice(0, 1));
+      other.say(word);
+
+      say("ended");
+      expect(headerTitleRow(section, "Bots")).toBe("Bots");
+      expect(within(section).queryAllByTestId("task-panel-bot-row")).toEqual(
+        [],
+      );
+      sendAhead([...twoBots]);
+      expect(within(section).queryAllByTestId("task-panel-bot-row")).toEqual(
+        [],
+      );
+
+      putBots([bot("bot-1", "Release helper"), bot("bot-2", "Second helper")]);
+      act(() => handle.store.getState().markChatRecordListAuthoritative());
+      sources.cloud = "ready";
+      sources.teamReady = true;
+      update();
+      expect(headerTitleRow(section, "Bots")).toBe("Bots2");
+      expect(within(section).getAllByTestId("task-panel-bot-row")).toHaveLength(
+        2,
+      );
+    },
+  );
+
+  it("go in one step with what is said of the task's artifacts, and both are back with the list", () => {
+    renderPanelStack("artifacts", "bots", "bots");
+    const bots = screen.getByTestId("epic-left-panel-section-bots");
+    const artifacts = () =>
+      screen.getByTestId("epic-left-panel-section-artifacts").textContent;
+    const { say } = sendAhead(twoBots);
+    expect(within(bots).getAllByTestId("task-panel-bot-row")).toHaveLength(2);
+    expect(artifacts()).toContain("No artifacts yet.");
+
+    say("ended");
+    expect(within(bots).queryAllByTestId("task-panel-bot-row")).toEqual([]);
+    expect(artifacts()).not.toContain("No artifacts yet.");
+
+    sources.cloud = "ready";
+    sources.teamReady = true;
+    answerList();
+    expect(artifacts()).toContain("No artifacts yet.");
   });
 });
 

@@ -93,7 +93,14 @@ vi.mock("@/lib/host/runtime", () => ({
   useHostRuntimeClient: () => hostBindingMock.current?.hostClient,
 }));
 
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
@@ -107,6 +114,7 @@ import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { createAppQueryClient } from "@/lib/query-client";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
+import { AsksAccessContext } from "@/components/chat/asks-access-context";
 import { HarnessModelPicker } from "@/components/home/pickers/harness-model-picker";
 import { SurfaceActivityProvider } from "@/components/home/composer/surface-activity-context";
 import {
@@ -124,6 +132,7 @@ import {
 } from "@/stores/composer/staged-sandbox-store";
 
 const SURFACE = "landing:window-1";
+const commandsRead = vi.fn<() => void>();
 
 function traycerModel(
   slug: string,
@@ -225,10 +234,10 @@ function createHostWrapper(
           harnessId: params.harnessId,
           models: [...hostModels],
         }),
-        "agent.gui.listCommands": (params) => ({
-          harnessId: params.harnessId,
-          commands: [],
-        }),
+        "agent.gui.listCommands": (params) => {
+          commandsRead();
+          return { harnessId: params.harnessId, commands: [] };
+        },
       },
     }),
   });
@@ -316,11 +325,32 @@ beforeEach(() => {
   useStagedSandboxStore.setState({ bySurface: {} });
   useComposerHarnessMemoryStore.getState().resetForTests();
   cloud.models = undefined;
+  commandsRead.mockClear();
 });
 
 afterEach(() => {
   cleanup();
   hostBindingMock.current = null;
+});
+
+it("reads the agent's commands, which starts it, only once the chat may be opened", async () => {
+  const Wrapper = createHostWrapper([PICKED]);
+  const chat = (asksAccess: boolean): ReactNode => (
+    <Wrapper>
+      <AsksAccessContext value={asksAccess}>
+        <Composer pick={pickOf("trc-picked")} sandboxPicker={null} />
+      </AsksAccessContext>
+    </Wrapper>
+  );
+  const view = render(chat(true));
+  await userEvent.click(
+    await screen.findByRole("button", { name: /^Vendor Picked Name/ }),
+  );
+  await screen.findByRole("dialog", { name: "Select model" });
+  expect(commandsRead).not.toHaveBeenCalled();
+
+  view.rerender(chat(false));
+  await waitFor(() => expect(commandsRead).toHaveBeenCalledTimes(1));
 });
 
 describe("<HarnessModelPicker /> under a staged sandbox", () => {

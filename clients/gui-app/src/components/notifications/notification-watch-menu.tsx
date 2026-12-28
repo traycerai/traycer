@@ -24,6 +24,7 @@ import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useHostQuery, useHostMutation } from "@/hooks/host/use-host-query";
 import type { HostRpcRegistry } from "@/lib/host";
+import { useChatsDrawnAhead } from "@/providers/open-chat-rows-context";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { notificationsMutationKeys } from "@/lib/query-keys";
 
@@ -173,6 +174,8 @@ function WatchChoices({
         toastFromHostError(error, "Couldn’t save notification settings."),
     },
   });
+  // Nothing changes a chat before the task's own list names it.
+  const closed = useChatsDrawnAhead() || saving || save.isPending;
   const Group = dropdown ? DropdownMenuRadioGroup : ContextMenuRadioGroup;
   const Radio = dropdown ? DropdownMenuRadioItem : ContextMenuRadioItem;
   return (
@@ -190,7 +193,7 @@ function WatchChoices({
       }}
     >
       {Object.entries(choices).map(([value, label]) => (
-        <Radio key={value} value={value} disabled={saving || save.isPending}>
+        <Radio key={value} value={value} disabled={closed}>
           {label}
         </Radio>
       ))}

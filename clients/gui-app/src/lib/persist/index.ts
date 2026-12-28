@@ -19,6 +19,7 @@ export {
   retiredDeliveryRestoreAckKeyPrefix,
   epicCanvasKey,
   githubMentionFiltersKey,
+  heldComposerDraftKeyPrefix,
   historySearchKey,
   landingDraftKey,
   draftPlaceKey,

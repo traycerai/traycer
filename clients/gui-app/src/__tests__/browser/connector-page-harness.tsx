@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   RouterContextProvider,
   createMemoryHistory,
@@ -22,6 +22,10 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { SystemTabModalSurface } from "@/components/layout/dialogs/system-tab-modal-host";
+import { SettingsSurface } from "@/components/settings/settings-surface";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import type { SystemTabModalApi } from "@/stores/tabs/use-system-tab-modal";
+import { settingsSectionPath } from "@/stores/tabs/kinds/settings";
 
 const router = createRouter({
   routeTree: createRootRoute(),
@@ -40,6 +44,34 @@ export function ConnectorSettingsDialogFixture(): ReactNode {
         onClose={() => setOpen(false)}
       />
     </DialogPrimitive.Root>
+  );
+}
+
+/** The real routed Settings surface, starting on /settings at every width. */
+export function ConnectorSettingsSearchFixture(): ReactNode {
+  const [lastPath, setLastPath] = useState<string | null>("/settings");
+  const modalApi = useMemo<SystemTabModalApi>(
+    () => ({
+      active: null,
+      openSettings: ({ section }) =>
+        setLastPath(
+          section === null ? "/settings" : settingsSectionPath(section),
+        ),
+      openHistory: () => undefined,
+      close: () => undefined,
+      setSection: (section) => setLastPath(settingsSectionPath(section)),
+      isOverlayActive: () => false,
+    }),
+    [],
+  );
+  useEffect(() => {
+    setSystemTabModalApi(modalApi);
+    return () => setSystemTabModalApi(null);
+  }, [modalApi]);
+  return (
+    <div className="flex h-full min-h-0 min-w-0">
+      <SettingsSurface lastPath={lastPath} />
+    </div>
   );
 }
 

@@ -7,6 +7,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type {
@@ -17,8 +18,7 @@ import type {
 } from "@traycer-clients/shared/platform/runner-host";
 import { publishSettingsSurface } from "@/components/settings/__tests__/settings-surface-fixture";
 import { GENERAL } from "@/components/settings/panels/general-settings.definitions";
-import { HostLifecycleModeLine } from "@/components/settings/host-scope/host-lifecycle-mode-line";
-import { hostLifecycleModePromise } from "@/lib/host/host-lifecycle-copy";
+import { HostStaysOnRow } from "@/components/settings/panels/host-stays-on-row";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { createFakeRunnerHost } from "../../../../../__tests__/create-fake-runner-host";
@@ -59,10 +59,10 @@ function makeQueryClient(): QueryClient {
 function renderLine(runnerHost: IRunnerHost | null): void {
   const tree: ReactNode =
     runnerHost === null ? (
-      <HostLifecycleModeLine />
+      <HostStaysOnRow isLocalMachine sandbox={null} />
     ) : (
       <RunnerHostProvider runnerHost={runnerHost}>
-        <HostLifecycleModeLine />
+        <HostStaysOnRow isLocalMachine sandbox={null} />
       </RunnerHostProvider>
     );
   render(
@@ -81,7 +81,7 @@ afterEach(() => {
   });
 });
 
-describe("<HostLifecycleModeLine />", () => {
+describe("<HostStaysOnRow /> for this computer", () => {
   it("renders the mode's promise text for a given mode", async () => {
     const host = buildLifecycleHost(
       view({
@@ -90,8 +90,8 @@ describe("<HostLifecycleModeLine />", () => {
     );
     renderLine(createFakeRunnerHost({ hostLifecycle: host }));
 
-    const button = await screen.findByTestId("host-overview-lifecycle-line");
-    expect(button.textContent).toBe(hostLifecycleModePromise("linked"));
+    const row = await screen.findByTestId("host-overview-stays-on");
+    expect(row.textContent).toContain("Until you quit Traycer");
   });
 
   it("clicking it requests a reveal on general/general-host-lifecycle and navigates to general", async () => {
@@ -104,10 +104,10 @@ describe("<HostLifecycleModeLine />", () => {
     );
     renderLine(createFakeRunnerHost({ hostLifecycle: host }));
 
-    const button = await screen.findByTestId("host-overview-lifecycle-line");
+    const row = await screen.findByTestId("host-overview-stays-on");
     expect(useSettingsSearchStore.getState().pendingReveal).toBeNull();
 
-    fireEvent.click(button);
+    fireEvent.click(within(row).getByRole("button"));
 
     expect(setSection).toHaveBeenCalledExactlyOnceWith("general");
     expect(useSettingsSearchStore.getState().pendingReveal).toMatchObject({
@@ -144,7 +144,7 @@ describe("<HostLifecycleModeLine />", () => {
     };
     renderLine(createFakeRunnerHost({ hostLifecycle: host }));
 
-    await screen.findByTestId("host-overview-lifecycle-line");
+    await screen.findByTestId("host-overview-stays-on");
 
     act(() => {
       for (const handler of changeHandlers) {
@@ -157,13 +157,31 @@ describe("<HostLifecycleModeLine />", () => {
     });
 
     await waitFor(() => {
-      expect(screen.queryByTestId("host-overview-lifecycle-line")).toBeNull();
+      expect(screen.queryByTestId("host-overview-stays-on")).toBeNull();
     });
+  });
+
+  it("renders nothing for another computer, which does not say", async () => {
+    const get = vi.fn(() => Promise.resolve(view({})));
+    render(
+      <QueryClientProvider client={makeQueryClient()}>
+        <RunnerHostProvider
+          runnerHost={createFakeRunnerHost({
+            hostLifecycle: { ...buildLifecycleHost(view({})), get },
+          })}
+        >
+          <HostStaysOnRow isLocalMachine={false} sandbox={null} />
+        </RunnerHostProvider>
+      </QueryClientProvider>,
+    );
+    await act(() => Promise.resolve());
+    expect(screen.queryByTestId("host-overview-stays-on")).toBeNull();
+    expect(get).not.toHaveBeenCalled();
   });
 
   it("renders nothing when there is no lifecycle bridge", () => {
     renderLine(createFakeRunnerHost({ hostLifecycle: null }));
-    expect(screen.queryByTestId("host-overview-lifecycle-line")).toBeNull();
+    expect(screen.queryByTestId("host-overview-stays-on")).toBeNull();
   });
 
   it("renders nothing while the view has not loaded yet (no data)", () => {
@@ -180,12 +198,12 @@ describe("<HostLifecycleModeLine />", () => {
       quit: null,
     };
     renderLine(createFakeRunnerHost({ hostLifecycle: host }));
-    expect(screen.queryByTestId("host-overview-lifecycle-line")).toBeNull();
+    expect(screen.queryByTestId("host-overview-stays-on")).toBeNull();
   });
 
   it("renders nothing with no runner host at all", () => {
     renderLine(null);
-    expect(screen.queryByTestId("host-overview-lifecycle-line")).toBeNull();
+    expect(screen.queryByTestId("host-overview-stays-on")).toBeNull();
   });
 });
 
@@ -193,7 +211,7 @@ describe("<HostLifecycleModeLine />", () => {
 // is not governed by the mode - the line must say so instead of the mode's
 // ordinary promise, for every desired mode including "none" (which today
 // renders no line at all).
-describe("<HostLifecycleModeLine /> - foreground admission", () => {
+describe("<HostStaysOnRow /> - foreground admission", () => {
   it("renders 'started in a terminal' when admittedAs is foreground, whatever the desired mode", async () => {
     const host = buildLifecycleHost(
       view({
@@ -212,8 +230,8 @@ describe("<HostLifecycleModeLine /> - foreground admission", () => {
     );
     renderLine(createFakeRunnerHost({ hostLifecycle: host }));
 
-    const button = await screen.findByTestId("host-overview-lifecycle-line");
-    expect(button.textContent).toBe("started in a terminal");
+    const row = await screen.findByTestId("host-overview-stays-on");
+    expect(row.textContent).toContain("Started in a terminal");
   });
 
   it("renders 'started in a terminal' even when the desired mode is 'none'", async () => {
@@ -229,8 +247,8 @@ describe("<HostLifecycleModeLine /> - foreground admission", () => {
     );
     renderLine(createFakeRunnerHost({ hostLifecycle: host }));
 
-    const button = await screen.findByTestId("host-overview-lifecycle-line");
-    expect(button.textContent).toBe("started in a terminal");
+    const row = await screen.findByTestId("host-overview-stays-on");
+    expect(row.textContent).toContain("Started in a terminal");
   });
 
   it("a pushed view that resolves to admittedAs: service switches back to the mode's ordinary promise", async () => {
@@ -258,8 +276,8 @@ describe("<HostLifecycleModeLine /> - foreground admission", () => {
     };
     renderLine(createFakeRunnerHost({ hostLifecycle: host }));
 
-    const button = await screen.findByTestId("host-overview-lifecycle-line");
-    expect(button.textContent).toBe("started in a terminal");
+    const row = await screen.findByTestId("host-overview-stays-on");
+    expect(row.textContent).toContain("Started in a terminal");
 
     act(() => {
       for (const handler of changeHandlers) {
@@ -283,8 +301,8 @@ describe("<HostLifecycleModeLine /> - foreground admission", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByTestId("host-overview-lifecycle-line").textContent,
-      ).toBe("keeps running after quit");
+        screen.getByTestId("host-overview-stays-on").textContent,
+      ).toContain("After you quit Traycer");
     });
   });
 
@@ -306,7 +324,7 @@ describe("<HostLifecycleModeLine /> - foreground admission", () => {
     );
     renderLine(createFakeRunnerHost({ hostLifecycle: host }));
 
-    const button = await screen.findByTestId("host-overview-lifecycle-line");
-    expect(button.textContent).toBe("keeps running after quit");
+    const row = await screen.findByTestId("host-overview-stays-on");
+    expect(row.textContent).toContain("After you quit Traycer");
   });
 });

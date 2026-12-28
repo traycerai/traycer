@@ -91,7 +91,7 @@ function mount(
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
-  const answers: boolean[] = [];
+  const answers: Array<{ takesConnectors: boolean; local: boolean }> = [];
   const { rerender } = renderHook(
     () => {
       answers.push(useHostTakesConnectors(WINDOW_HOST, true));
@@ -121,11 +121,13 @@ describe("a computer nothing has contacted yet", () => {
   it("takes connectors once contacted, when it is in an environment", async () => {
     const { answers } = mount(shakesHands, { kind: "personal" });
 
-    expect(answers).not.toContain(true);
-    await waitFor(() => expect(answers.at(-1)).toBe(true));
+    expect(answers).not.toContainEqual({ takesConnectors: true, local: false });
+    await waitFor(() =>
+      expect(answers.at(-1)).toEqual({ takesConnectors: true, local: false }),
+    );
   });
 
-  it("never takes them when it is kept local", async () => {
+  it("confirms Local separately from a placement it has not answered", async () => {
     const { answers, queryClient } = mount(shakesHands, null);
 
     await waitFor(() =>
@@ -136,7 +138,7 @@ describe("a computer nothing has contacted yet", () => {
           .filter((query) => query.state.status === "success"),
       ).toHaveLength(2),
     );
-    expect(answers).not.toContain(true);
+    expect(answers.at(-1)).toEqual({ takesConnectors: false, local: true });
   });
 
   it("is not waited for when it doesn't answer", async () => {
@@ -147,15 +149,17 @@ describe("a computer nothing has contacted yet", () => {
       { kind: "personal" },
     );
 
-    expect(answers).not.toContain(true);
-    await waitFor(() => expect(answers.at(-1)).toBe(true));
+    expect(answers).not.toContainEqual({ takesConnectors: true, local: false });
+    await waitFor(() =>
+      expect(answers.at(-1)).toEqual({ takesConnectors: true, local: false }),
+    );
   });
 
   it("is not contacted when it can't be reached", () => {
     computer.reachable = false;
     const { answers, contact } = mount(shakesHands, { kind: "personal" });
 
-    expect(answers).toEqual([true]);
+    expect(answers).toEqual([{ takesConnectors: true, local: false }]);
     expect(contact).not.toHaveBeenCalled();
   });
 });
@@ -168,8 +172,10 @@ describe("a computer from before environments", () => {
   it("is asked again after an update nothing has seen", async () => {
     const { answers } = mount(shakesHands, { kind: "personal" });
 
-    expect(answers).not.toContain(true);
-    await waitFor(() => expect(answers.at(-1)).toBe(true));
+    expect(answers).not.toContainEqual({ takesConnectors: true, local: false });
+    await waitFor(() =>
+      expect(answers.at(-1)).toEqual({ takesConnectors: true, local: false }),
+    );
   });
 
   it("is asked again when it is updated meanwhile", async () => {
@@ -181,11 +187,13 @@ describe("a computer from before environments", () => {
     );
     await waitFor(() => expect(contact).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-    expect(answers).not.toContain(true);
+    expect(answers).not.toContainEqual({ takesConnectors: true, local: false });
 
     computer.version = "1.6.0";
     rerender();
 
-    await waitFor(() => expect(answers.at(-1)).toBe(true));
+    await waitFor(() =>
+      expect(answers.at(-1)).toEqual({ takesConnectors: true, local: false }),
+    );
   });
 });

@@ -301,7 +301,7 @@ function HostOverviewMenuAction(props: {
       className="flex-col items-start gap-0.5"
       variant={degraded ? "muted" : "default"}
     >
-      <span className="flex items-center gap-2">
+      <span className="flex items-center gap-1.5">
         {/* The spinner takes the icon's place rather than sitting beside it, so
             a pending item keeps the label on the same x-position as its idle
             neighbours instead of shunting right while it runs. */}
@@ -319,7 +319,7 @@ function HostOverviewMenuAction(props: {
       {degrade === null ? null : (
         // Indented past the icon: a reason that starts under the glyph reads as
         // a separate row rather than as this item's own subtitle.
-        <span className="max-w-[36ch] pl-5.5 text-ui-xs text-muted-foreground">
+        <span className="max-w-[36ch] pl-5 text-ui-xs text-muted-foreground">
           {describeOverviewDegrade(degrade, hostName)}
         </span>
       )}
@@ -327,19 +327,10 @@ function HostOverviewMenuAction(props: {
   );
 }
 
-export function HostOverviewHeaderActions(props: {
-  readonly hostName: string;
+/** The verbs that ask the host itself, with why each is unavailable. */
+export interface HostMaintenanceActions {
   /** Whether the person may restart and rename this host. */
   readonly canEdit: boolean;
-  /**
-   * The one action the two callers do not share. The recovery console can be
-   * looking at a machine with no host installed at all, where the only useful
-   * verb is Install — a state the Overview cannot reach, since it only renders
-   * for a host that answered an RPC. Rather than teach this cluster about
-   * installation, the console hands in the button it already owns.
-   */
-  readonly primaryAction: ReactNode | null;
-  readonly menuItems?: ReactNode;
   readonly restartDegrade: OverviewDegradeReason | null;
   readonly doctorDegrade: OverviewDegradeReason | null;
   readonly restartPending: boolean;
@@ -355,9 +346,26 @@ export function HostOverviewHeaderActions(props: {
   readonly resetNameDegrade: OverviewDegradeReason | null;
   readonly onRestart: () => void;
   readonly onOpenDoctor: () => void;
+}
+
+/** The header's button, if any, and the one menu every host has. */
+export function HostOverviewHeaderActions(props: {
+  readonly hostName: string;
+  /**
+   * What brings the host back, or updates it. Everything else is in the menu,
+   * so the header of a host at work is the same for a computer and a sandbox.
+   */
+  readonly primaryAction: ReactNode;
+  /** The host's own lifecycle verbs, first in the menu; `null` for none. */
+  readonly verbs: ReactNode;
+  /** `null` while the host can't answer. */
+  readonly maintenance: HostMaintenanceActions | null;
+  readonly copyDiagnostics: ReactNode;
+  /** The menu's last item, which takes the host away; `null` for none. */
+  readonly removeItem: ReactNode;
   readonly onCopyHostId: () => void;
 }): ReactNode {
-  const { hostName, canEdit } = props;
+  const { hostName, maintenance, verbs } = props;
   return (
     <div className="flex max-w-full shrink-0 flex-wrap items-center gap-1.5">
       {props.primaryAction}
@@ -375,48 +383,13 @@ export function HostOverviewHeaderActions(props: {
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="min-w-56">
-          {props.menuItems}
-          <HostOverviewMenuAction
-            label="Restart host"
-            hostName={hostName}
-            icon={<RotateCcw className="size-3.5" aria-hidden />}
-            degrade={props.restartDegrade}
-            pending={props.restartPending}
-            busy={props.anyPending || !canEdit}
-            testId="host-overview-restart"
-            onSelect={props.onRestart}
-          />
-          <HostOverviewMenuAction
-            label="Run doctor"
-            hostName={hostName}
-            icon={<Stethoscope className="size-3.5" aria-hidden />}
-            degrade={props.doctorDegrade}
-            pending={false}
-            // Same page-wide gate as Restart: opening the sheet mounts
-            // `HostDoctorRpcCard`, which dispatches `host.doctor` immediately —
-            // another CLI process against a host mid-install or mid-shutdown.
-            busy={props.anyPending}
-            testId="host-overview-run-doctor"
-            onSelect={props.onOpenDoctor}
-          />
-          {props.onResetName === null ? null : (
-            <HostOverviewMenuAction
-              label="Reset name to default"
-              hostName={hostName}
-              icon={<Undo2 className="size-3.5" aria-hidden />}
-              degrade={props.resetNameDegrade}
-              pending={false}
-              busy={props.anyPending || !canEdit}
-              testId="host-overview-reset-name"
-              onSelect={props.onResetName}
-            />
+          {verbs}
+          {maintenance === null ? null : (
+            <HostMaintenanceItems hostName={hostName} {...maintenance} />
           )}
-          <DropdownMenuSeparator />
-          {/* The host id earned a full-width footer row it did not deserve:
-              one opaque uuid nobody reads, permanently occupying a band on a
-              card whose other bands are all actionable. It is genuinely useful
-              in exactly one situation — pasting it into a support report — so
-              it lives where you go looking when you already know you want it. */}
+          {verbs === null && maintenance === null ? null : (
+            <DropdownMenuSeparator />
+          )}
           <DropdownMenuItem
             onSelect={props.onCopyHostId}
             data-testid="host-overview-copy-host-id"
@@ -424,8 +397,60 @@ export function HostOverviewHeaderActions(props: {
             <Copy className="size-3.5" aria-hidden />
             Copy host ID
           </DropdownMenuItem>
+          {props.copyDiagnostics}
+          {props.removeItem === null ? null : (
+            <>
+              <DropdownMenuSeparator />
+              {props.removeItem}
+            </>
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
     </div>
+  );
+}
+
+function HostMaintenanceItems(
+  props: HostMaintenanceActions & { readonly hostName: string },
+): ReactNode {
+  const { hostName, canEdit } = props;
+  return (
+    <>
+      <HostOverviewMenuAction
+        label="Restart host"
+        hostName={hostName}
+        icon={<RotateCcw className="size-3.5" aria-hidden />}
+        degrade={props.restartDegrade}
+        pending={props.restartPending}
+        busy={props.anyPending || !canEdit}
+        testId="host-overview-restart"
+        onSelect={props.onRestart}
+      />
+      <HostOverviewMenuAction
+        label="Run doctor"
+        hostName={hostName}
+        icon={<Stethoscope className="size-3.5" aria-hidden />}
+        degrade={props.doctorDegrade}
+        pending={false}
+        // Same page-wide gate as Restart: opening the sheet mounts
+        // `HostDoctorRpcCard`, which dispatches `host.doctor` immediately —
+        // another CLI process against a host mid-install or mid-shutdown.
+        busy={props.anyPending}
+        testId="host-overview-run-doctor"
+        onSelect={props.onOpenDoctor}
+      />
+      {props.onResetName === null ? null : (
+        <HostOverviewMenuAction
+          label="Reset name to default"
+          hostName={hostName}
+          icon={<Undo2 className="size-3.5" aria-hidden />}
+          degrade={props.resetNameDegrade}
+          pending={false}
+          busy={props.anyPending || !canEdit}
+          testId="host-overview-reset-name"
+          onSelect={props.onResetName}
+        />
+      )}
+    </>
   );
 }

@@ -104,20 +104,23 @@ export function openIntroDraft(
 
 /**
  * Open a new task of its own with `text` in its box for the person to finish
- * and send, on one of `hostIds`, best first and never none: the composer's
- * host when it is among them, else one the composer then has picked.
+ * or replace. A service may restrict it to its own computers, best first.
+ * Otherwise the draft follows the Start page's normal placement.
  */
 export function openIntroDraftWithText(
   navigate: UseNavigateResult<string>,
   text: string,
-  hostIds: readonly string[],
+  hostIds: readonly string[] | null,
 ): void {
   const { hostId: current, byRule } = readComposerPlacementSnapshot(null);
-  const stays = current !== null && hostIds.includes(current);
-  const hostId =
-    firstHostForNewBot([stays ? current : null, ...hostIds]) ?? hostIds[0];
-  // A computer the composer chose by itself can still change to one outside.
-  if (hostId !== current || byRule) pickComposerHost(hostId);
+  let hostId = current;
+  if (hostIds !== null) {
+    const stays = current !== null && hostIds.includes(current);
+    hostId =
+      firstHostForNewBot([stays ? current : null, ...hostIds]) ?? hostIds[0];
+    // A computer the composer chose by itself can still change to one outside.
+    if (hostId !== current || byRule) pickComposerHost(hostId);
+  }
   const draftId = allocateLandingDraftId();
   const drafts = useLandingDraftStore.getState();
   try {
@@ -127,7 +130,7 @@ export function openIntroDraftWithText(
         type: "doc",
         content: [{ type: "paragraph", content: [{ type: "text", text }] }],
       },
-      selection: null,
+      selection: { from: 1, to: text.length + 1 },
       lastTouchedAt: Date.now(),
       settings: useComposerRunSettingsStore
         .getState()

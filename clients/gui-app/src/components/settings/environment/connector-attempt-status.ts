@@ -53,12 +53,12 @@ export function attemptCancel(view: ReturnView): "ready" | "waits" | null {
   }
 }
 
-/** How an open attempt stands, in one line. `waiting` asks for the browser. */
+/** How an open attempt stands, in one line. */
 export function attemptStatus(
   view: ReturnView,
   phase: Exclude<AttemptPhase, "failed">,
   name: string,
-  waiting: string,
+  pending: string,
 ): { readonly tone: ConnectorTone; readonly line: string } {
   switch (phase) {
     case "opening":
@@ -75,16 +75,16 @@ export function attemptStatus(
       return { tone: "failed", line: COPY.browserFailed };
     case "cancelling":
     case "choosing":
-      return { tone: "busy", line: waiting };
+      return { tone: "busy", line: pending };
     case "waiting": {
-      // Linear's row waits in the same words for each of its two pages.
+      const instruction = "Finish connecting in your browser";
       const line =
         view.second && view.catalogueId !== "linear"
-          ? COPY.oneMoreApproval(view.approvedPlace ?? view.workspace)
-          : waiting;
+          ? `${instruction} · ${COPY.oneMoreApproval(view.approvedPlace ?? view.workspace)}`
+          : instruction;
       const copied = view.state.kind === "waiting" && view.state.copied;
       return {
-        tone: "busy",
+        tone: "waiting",
         line: copied ? `${line} · ${COPY.linkCopied}` : line,
       };
     }

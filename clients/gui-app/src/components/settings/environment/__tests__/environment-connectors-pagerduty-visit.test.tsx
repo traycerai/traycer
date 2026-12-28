@@ -113,19 +113,18 @@ function button(name: string): HTMLElement {
 }
 
 describe("The window a press on PagerDuty opens", () => {
-  it("opens PagerDuty's page at once and waits behind it, with Open again", async () => {
+  it("opens PagerDuty's page at once and waits behind it, with Open the page again", async () => {
     const { harness, runtime, onReturn } = await openWindow("pagerduty", {});
     await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
 
-    await screen.findByText("Waiting for PagerDuty");
+    await screen.findByText("Finish connecting in your browser");
     await settled(harness);
     expect(runtime.opened).toHaveLength(1);
     expect(
       screen.queryByRole("button", { name: "Continue in browser" }),
     ).toBeNull();
 
-    await userEvent.click(button("Having trouble?"));
-    await userEvent.click(screen.getByRole("menuitem", { name: "Open again" }));
+    await userEvent.click(button("Open the page again"));
     await waitFor(() => expect(runtime.opened).toHaveLength(2));
     expect(onReturn).not.toHaveBeenCalled();
   });
@@ -141,7 +140,7 @@ describe("The window a press on PagerDuty opens", () => {
     expect(launch).toHaveBeenCalledTimes(1);
     await userEvent.click(button("Try again"));
 
-    await screen.findByText("Waiting for PagerDuty");
+    await screen.findByText("Finish connecting in your browser");
     expect(launch).toHaveBeenCalledTimes(2);
   });
 

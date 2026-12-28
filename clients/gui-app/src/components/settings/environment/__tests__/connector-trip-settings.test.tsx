@@ -194,11 +194,11 @@ describe("Settings while a bot is connecting", () => {
     expect(settings.getState().open).toBe(true);
   });
 
-  it("keeps Edit and Add to a bot enabled in Settings while a window is aside", async () => {
+  it("keeps Edit and Add a bot enabled in Settings while a window is aside", async () => {
     page.listsBot = true;
     await connectFromBot();
 
-    for (const name of ["Edit Release Bot", "Add to a bot"])
+    for (const name of ["Edit Release Bot", "Add a bot"])
       expect(
         screen.getByRole("button", { name }).getAttribute("aria-disabled"),
       ).toBeNull();

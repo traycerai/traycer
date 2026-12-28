@@ -45,13 +45,7 @@ vi.mock("@/lib/host", async (importOriginal) => {
   return { ...actual, useHostBinding: () => hostBindingMock.current };
 });
 
-import {
-  cleanup,
-  render,
-  screen,
-  waitFor,
-  within,
-} from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
@@ -65,6 +59,7 @@ import { HostSettingsPanel } from "@/components/settings/panels/host-settings-pa
 import { HOST_OVERVIEW_TABS } from "@/components/settings/panels/host-overview.definitions";
 import {
   buildOverviewHostFixture,
+  openHostHeaderMenu,
   overviewHostDirectoryFixture,
   selectHostOverviewTab,
   type OverviewHostDirectory,
@@ -129,41 +124,25 @@ interface OverviewSemanticSnapshot {
    */
   readonly kindLabel: string | null;
   readonly recoveryConsolePresent: boolean;
+  /** The header menu's items, without the removal one. */
+  readonly menuItems: readonly string[];
   /**
-   * Every testid inside the Danger zone — the group and its removal controls —
-   * which the surface comparison filters out.
-   *
-   * Captured rather than merely excluded, because "excluded" and "unasserted"
-   * are not the same thing and the difference is where a regression hides: with
-   * these only filtered, deleting the remote row entirely would leave both
+   * The header menu's removal item, or `null`. Captured rather than merely
+   * left out: with it only filtered, deleting the item would leave both
    * variants agreeing on its absence and this suite green.
    */
-  readonly removalTestIds: readonly string[];
+  readonly removalItem: string | null;
   /**
-   * ORDINARY BODY TEXT — the panel's whole rendered text, with the three named
-   * differences deleted from it.
+   * ORDINARY BODY TEXT — the panel's whole rendered text, with the kind label
+   * deleted from it.
    *
    * The structural fields above (testids, button names, headings) miss exactly
-   * one class of divergence: prose. There is a fourth, unlisted visual
-   * difference hiding in precisely that gap — `HostRegistryUpdates` forked its
+   * one class of divergence: prose. `HostRegistryUpdates` once forked its
    * auto-update sentence on `isLocalHost`, so the same fixtures produced
-   * different Updates explanations for local and remote while every structural
-   * field stayed equal and this suite stayed green.
+   * different Updates explanations while every structural field stayed equal.
    *
-   * Deleting (rather than masking) the known-different fragments is what makes
-   * the remainder directly comparable: a placeholder would itself differ,
-   * because one side never had the fragment at all.
-   *
-   * The Danger zone is dropped whole, and the whole zone is now exactly the
-   * removal plane: it draws removal rows only, and nothing at all for a host
-   * with no removal action, so its heading splits local from remote just as
-   * the row under it does. The File edit snapshots row that once shared the
-   * zone — the reason an earlier version dropped only the removal row — lives
-   * on the Data tab now, where its prose is compared with everything else. The
-   * zone's presence is still compared via `removalTestIds` above, and its
-   * behaviour is covered end-to-end by `host-danger-zone.test.tsx`; everything
-   * else — identity card, Updates, Ports, Data, Installation — is compared
-   * verbatim.
+   * Deleting (rather than masking) the known-different fragment is what makes
+   * the remainder directly comparable.
    */
   readonly bodyTextWithoutLocalOnlyDifferences: string;
 }
@@ -198,13 +177,10 @@ const LOCAL_ONLY_SNAPSHOT_DIFFERENCES = [
   // The kind label reads "Computer" on one and "Host" on the other. One
   // label, one slot, one word different — asserted verbatim below.
   "kindLabel",
-  // The Danger zone sits on a third capability plane the page was never meant
-  // to unify: "Remove Traycer" uninstalls components from THIS computer over
-  // the CLI bridge, "Remove from account" ends registry membership and touches
-  // nothing on the machine. They are, in that file's own words, "not two
-  // versions of one action", and the zone draws nothing else. Asserted below
-  // per variant.
-  "removalTestIds",
+  // Two verbs on two planes: "Remove Traycer" uninstalls components from THIS
+  // computer over the CLI bridge, "Remove from account" ends registry
+  // membership and touches nothing on the machine. Asserted below per variant.
+  "removalItem",
 ] as const satisfies readonly (keyof OverviewSemanticSnapshot)[];
 
 type SnapshotWithoutLocalOnlyDifferences = Omit<
@@ -231,33 +207,6 @@ function normalizeTestId(testId: string, hostId: string): string {
   return testId.split(hostId).join("<HOST_ID>");
 }
 
-/**
- * The Danger Zone — the page's REMOVAL plane, set aside as one subtree.
- *
- * `HostDangerZone`'s own comments settle this: "Remove Traycer" uninstalls
- * components from THIS computer over the CLI bridge; "Remove from account"
- * ends registry membership and touches nothing on the machine. They are "not
- * two versions of one action" — a local host with no CLI bridge (this
- * fixture's `MockRunnerHost` carries none) gets NEITHER control, and a
- * registered remote host gets the account one. That is not the Overview
- * restructure's "one page, same components" claim failing; it is a third
- * capability plane the page was never meant to unify.
- *
- * The whole group rather than its removal controls, because the zone draws
- * removal rows ONLY and renders nothing without one: its heading and its own
- * testid split local from remote exactly as the row does. Set aside is not
- * unasserted — `removalTestIds` captures every testid in here and the tests
- * pin it per variant, so a row of any other kind growing in the zone fails.
- * The snapshots row the zone used to share (clear file-edit snapshots, its
- * size read) is on the Data tab now and stays in the comparison, so a real
- * regression there still fails the test.
- */
-const DANGER_ZONE_SELECTOR = '[data-testid="host-danger-zone"]';
-
-function insideDangerZone(node: Element): boolean {
-  return node.closest(DANGER_ZONE_SELECTOR) !== null;
-}
-
 function accessibleButtonName(button: Element): string {
   const ariaLabel = button.getAttribute("aria-label");
   if (ariaLabel !== null && ariaLabel.length > 0) return ariaLabel;
@@ -274,8 +223,7 @@ function accessibleButtonName(button: Element): string {
  * The endpoint line used to be the other named exception — `ws://… · pid N`
  * locally against `via <relay origin>` remotely. It is gone with the meta row
  * itself, so parity here is now STRICTER than the snapshot it replaced: the two
- * variants differ on one tag and the danger zone's removal plane, and on
- * nothing else.
+ * variants differ on one tag and the menu's removal item, and on nothing else.
  */
 async function renderOverviewSnapshot(options: {
   readonly hostId: string;
@@ -365,10 +313,7 @@ async function renderOverviewSnapshot(options: {
   // comparison below reads the WHOLE container, and an unvisited tab's body is
   // not in the DOM at all (`host-overview-tabs.tsx`'s
   // `forceMount={visited.has(value) ? true : undefined}`) — without this, only
-  // the default Installation tab's
-  // controls would ever reach the snapshot, and the Danger Zone's local/remote removal split
-  // (the whole point of `removalTestIds`) would silently compare two empty
-  // lists.
+  // the default tab's controls would ever reach the snapshot.
   for (const tab of HOST_OVERVIEW_TABS) {
     if (screen.queryByTestId(`host-overview-tab-${tab}`) === null) {
       continue;
@@ -376,36 +321,23 @@ async function renderOverviewSnapshot(options: {
     await selectHostOverviewTab(tab);
   }
 
-  const testIdNodes = Array.from(
-    view.container.querySelectorAll("[data-testid]"),
-  );
-  const testIds = testIdNodes
-    .filter((node) => !insideDangerZone(node))
+  const testIds = Array.from(view.container.querySelectorAll("[data-testid]"))
     .map((node) =>
       normalizeTestId(node.getAttribute("data-testid") ?? "", options.hostId),
     )
     .sort();
 
-  const removalTestIds = testIdNodes
-    .filter((node) => insideDangerZone(node))
-    .map((node) => node.getAttribute("data-testid") ?? "")
-    .sort();
-
   // REACH OF THIS COMPARISON: the rendered panel subtree only. Radix renders
   // dialogs through a portal, outside `view.container`, so no confirmation copy
-  // is visible here — dialog copy is pinned directly in the suite that owns the
-  // dialog (`host-danger-zone.test.tsx` for both danger-zone confirmations).
-  // Don't extend this machinery to portals; add the direct pin instead.
+  // is visible here — dialog copy is pinned directly in the suites that own the
+  // dialogs. Don't extend this machinery to portals; add the direct pin instead.
+  // The header menu is a portal too, and is read on its own below.
   //
   // Node-exact subtraction, never global string deletion.
   //
   // Deleting the kind label's word as a string would also erase it from any real
   // fork that happened to contain it — the blind spot this comparison exists
-  // to close. Removing the exact nodes leaves everything else compared
-  // verbatim. The Danger zone goes as ONE node: it holds removal rows and
-  // nothing else, and the shared File edit snapshots row that once made
-  // dropping it whole too blunt now lives on the Data tab, inside the
-  // comparison (see `DANGER_ZONE_SELECTOR`).
+  // to close.
   const bodyRoot = view.container.cloneNode(true);
   if (!(bodyRoot instanceof HTMLElement)) {
     throw new Error("expected an element clone for the body-text comparison");
@@ -423,25 +355,33 @@ async function renderOverviewSnapshot(options: {
 
   const buttonNames = within(view.container)
     .getAllByRole("button")
-    .filter((button) => !insideDangerZone(button))
     .map(accessibleButtonName)
     .sort();
 
   const headingTexts = within(view.container)
     .getAllByRole("heading")
-    .filter((heading) => !insideDangerZone(heading))
     .map((heading) => heading.textContent.trim())
     .sort();
 
+  const recoveryConsolePresent =
+    screen.queryByTestId("settings-host-identity") !== null;
+  const kindLabel = readKindLabel(view.container);
+
+  // Last: an open menu hides the page behind it from the queries above.
+  const items = within(await openHostHeaderMenu())
+    .getAllByRole("menuitem")
+    .map((item) => item.getAttribute("data-testid") ?? "");
+  const isRemoval = (id: string): boolean => id.startsWith("settings-remove-");
+
   return {
     testIds,
+    menuItems: items.filter((id) => !isRemoval(id)),
+    removalItem: items.find(isRemoval) ?? null,
     buttonNames,
     headingTexts,
     displayedName,
-    kindLabel: readKindLabel(view.container),
-    recoveryConsolePresent:
-      screen.queryByTestId("settings-host-identity") !== null,
-    removalTestIds,
+    kindLabel,
+    recoveryConsolePresent,
     bodyTextWithoutLocalOnlyDifferences,
   };
 }
@@ -471,31 +411,29 @@ describe("<HostSettingsPanel /> Overview local/remote parity", () => {
       omitLocalOnlyDifferences(local),
     );
 
-    // The Installation tab's shared half is INSIDE that equality, not beside
-    // it: the account facts (the date and unseen line), inline rows (platform,
-    // architecture, the running version, the registry version, and the host
-    // id), the unmanaged install line, and the OS service group. Pinned on
+    // Overview's rows are INSIDE that equality, not beside it. Pinned on
     // `local` — `remote` equals it — so the comparison cannot pass by both
     // sides losing them. The command-line tools hint follows its presence
     // rule on both: it needs a local CLI bridge, which neither variant's
     // `MockRunnerHost` carries.
     expect(local.testIds).toEqual(
       expect.arrayContaining([
-        "host-overview-about",
+        "host-overview-running",
+        "host-settings-link-worktrees",
+        "host-overview-details",
         "host-overview-about-added",
-        "host-overview-about-facts",
         "host-overview-about-host-id",
-        "host-overview-about-last-seen",
-        "host-overview-about-version",
-        "host-overview-about-platform",
-        "host-overview-install-record",
-        "host-overview-installation-empty",
+        "host-overview-installation-missing",
         "host-overview-service",
       ]),
     );
-    expect(local.testIds).not.toContain("host-overview-about-architecture");
-    expect(local.testIds).not.toContain("settings-host-install-version");
     expect(local.testIds).not.toContain("host-overview-command-line-tools");
+    expect(local.menuItems).toEqual([
+      "host-overview-restart",
+      "host-overview-run-doctor",
+      "host-overview-copy-host-id",
+      "host-overview-copy-diagnostics",
+    ]);
 
     // The name came from `host.identity.get`'s `effectiveName` in BOTH cases —
     // not the scope row's `name`, which was deliberately different.
@@ -545,35 +483,22 @@ describe("<HostSettingsPanel /> Overview local/remote parity", () => {
     expect(local.recoveryConsolePresent).toBe(false);
     expect(remote.recoveryConsolePresent).toBe(false);
 
-    // The third named difference, asserted rather than just filtered.
-    //
-    // A registered remote host gets the zone with the account-removal control
-    // in it, and nothing else. The local variant gets NO zone here — not
-    // because local hosts have no removal verb, but because this fixture's
-    // `MockRunnerHost` carries no CLI bridge and `HostDangerZone` draws nothing
-    // without one. Both halves are stated so that deleting the remote row,
-    // growing a local zone that should not exist without a bridge, or adding a
-    // row of any other kind to the zone fails here instead of passing as "they
-    // agree".
-    expect(remote.removalTestIds).toEqual([
-      "host-danger-zone",
-      "settings-remove-host-from-account",
-    ]);
-    expect(local.removalTestIds).toEqual([]);
+    // The other named difference, asserted rather than just filtered: a
+    // registered remote host can be removed from the account; the local one
+    // has nothing here because this fixture's `MockRunnerHost` carries no CLI
+    // bridge to uninstall over.
+    expect(remote.removalItem).toBe("settings-remove-host-from-account");
+    expect(local.removalItem).toBeNull();
   });
 
-  it("shows the running version on the fact line and the registry version in About", async () => {
+  it("shows the running version on the fact line and the registry version nowhere", async () => {
     // The defect: both a `host.status.hostVersion` and the
     // registry row's `version` used to render as the host's version at once.
     // The registry says "1.4.2" here twice over — the scope row's `version`
     // (`hostScopeOptionFixture`'s default) and the account record's
     // `status.appVersion` (`registryItemFor`) — against the RPC's "1.5.0".
     //
-    // The account's figure has ONE sanctioned place now: Installation ▸
-    // Installation shows what the account last heard, labelled "Last reported
-    // version", and only because it differs from the running version. The
-    // header states no version at all, for both variants, and "1.4.2" must
-    // appear nowhere but that one labelled row, whichever tab it is on.
+    // It is stated once, in the header. "1.4.2" must appear on no tab.
     const local = await renderOverviewSnapshot({
       hostId: "host-local",
       isLocalMachine: true,
@@ -581,7 +506,7 @@ describe("<HostSettingsPanel /> Overview local/remote parity", () => {
       rowName: SHARED_ROW_NAME,
       hostVersion: "1.5.0",
     });
-    await expectVersionPlacement({ running: "1.5.0", reported: "1.4.2" });
+    expectVersionPlacement({ running: "1.5.0", reported: "1.4.2" });
     cleanup();
 
     const remote = await renderOverviewSnapshot({
@@ -591,7 +516,7 @@ describe("<HostSettingsPanel /> Overview local/remote parity", () => {
       rowName: SHARED_ROW_NAME,
       hostVersion: "1.5.0",
     });
-    await expectVersionPlacement({ running: "1.5.0", reported: "1.4.2" });
+    expectVersionPlacement({ running: "1.5.0", reported: "1.4.2" });
 
     // Belt and braces on the fixture itself: if this ever reads "1.5.0" back
     // from the row instead of the RPC, the whole pin above is vacuous.
@@ -633,53 +558,26 @@ function localOnlyNodes(root: HTMLElement): readonly Element[] {
     );
   }
   nodes.push(...settledLabels);
-
-  // The Danger zone, whole: it holds removal rows and nothing else, so the
-  // group IS the settled exception (see `DANGER_ZONE_SELECTOR`).
-  const dangerZone = root.querySelector(DANGER_ZONE_SELECTOR);
-  if (dangerZone !== null) nodes.push(dangerZone);
   return nodes;
 }
 
 /**
- * The version invariant, read off the page currently rendered: neither the
- * RPC's `running` version nor the registry's `reported` one is on the
- * fact line carries the running version, and `reported` appears exactly once
- * on the whole page (every tab is mounted, the Updates tab's answer card and
- * version list included) — as the value of Installation's "Last reported
- * version" row, with no freshness suffix.
- *
- * The scope fixture's clock is `nowMs: 0` and the registry stamp is
- * `2026-01-01`, so Last seen reads "Just now".
+ * The version invariant, read off the page currently rendered: the fact line
+ * carries the RPC's `running` version, and the registry's `reported` one is
+ * nowhere (every tab is mounted, the Updates tab's version list included).
  */
-async function expectVersionPlacement(versions: {
+function expectVersionPlacement(versions: {
   readonly running: string;
   readonly reported: string;
-}): Promise<void> {
-  // The health line is the header row the health word sits on — NOT the whole
-  // `host-identity-card`, which is a section around the tab bodies too and so
-  // contains Installation.
+}): void {
+  // The fact line is the header row the health word sits on — NOT the whole
+  // `host-identity-card`, which is a section around the tab bodies too.
   const healthLine = screen.getByTestId("host-identity-health").closest("div");
   if (healthLine === null) {
-    throw new Error("expected the health word inside the health line");
+    throw new Error("expected the health word inside the fact line");
   }
   expect(healthLine.textContent).toContain(`v${versions.running}`);
-  expect(healthLine.textContent).not.toContain(versions.reported);
-
-  // `host.status` is what makes the running version differ from the registry.
-  // Until it answers, the header falls back to the scope row and this row is
-  // absent.
-  const aboutVersion = await waitFor(() => {
-    const row = screen.getByTestId("host-overview-about-version");
-    expect(row.textContent).toBe(`v${versions.reported}`);
-    return row;
-  });
-  expect(aboutVersion.closest("dd")?.previousElementSibling?.textContent).toBe(
-    "Last reported version",
-  );
-  const reportedOccurrences =
-    document.body.textContent.split(versions.reported).length - 1;
-  expect(reportedOccurrences).toBe(1);
+  expect(document.body.textContent).not.toContain(versions.reported);
 }
 
 /**

@@ -567,6 +567,10 @@ export class ConnectorListWorld {
     for (const answer of this.held.splice(0)) answer();
   }
 
+  heldCount(): number {
+    return this.held.length;
+  }
+
   private holding: string | null = null;
   private readonly held: Array<() => void> = [];
 

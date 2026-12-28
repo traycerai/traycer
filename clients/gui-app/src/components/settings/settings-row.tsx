@@ -14,6 +14,8 @@ interface SettingsRowProps {
    * into one that is (see `lib/settings-search/settings-definitions.ts`).
    */
   readonly row: SettingsRowDefinition;
+  /** Drawn before the name, where the rows around it have one too. */
+  readonly icon?: ReactNode;
   /**
    * Live copy shown INSTEAD of the definition's static description, in the
    * same described-by region. Selected by `!== undefined`: omitted (or
@@ -89,11 +91,22 @@ export function SettingsRow(props: SettingsRowProps) {
           SETTINGS_ROW_STACK.label,
         )}
       >
-        <SettingsRowName
-          label={row.label}
-          labelStatus={labelStatus}
-          onRevert={onRevert}
-        />
+        {props.icon === undefined ? (
+          <SettingsRowName
+            label={row.label}
+            labelStatus={labelStatus}
+            onRevert={onRevert}
+          />
+        ) : (
+          <div className="flex min-w-0 items-center gap-3">
+            {props.icon}
+            <SettingsRowName
+              label={row.label}
+              labelStatus={labelStatus}
+              onRevert={onRevert}
+            />
+          </div>
+        )}
         {described && showsStatus ? (
           // A `div`, not a `p`: a status is arbitrary content.
           <div id={descriptionId} className={descriptionClassName}>

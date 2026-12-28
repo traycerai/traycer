@@ -27,6 +27,7 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import type { ChatAccessWait } from "@/stores/chats/chat-access-wait";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { KEPT_CHATS_HOST_ID, keptChatsHost } from "./kept-chats-host";
 
@@ -44,6 +45,8 @@ export interface KeptChat {
   readonly folder: string;
   /** What stands above the message box: a routing card, say. */
   readonly topSlot: ReactNode;
+  /** `wait` while the computer still asks whether the chat may be opened. */
+  readonly access: StoreApi<{ readonly wait: ChatAccessWait | undefined }>;
 }
 
 export function keptChat(name: string): KeptChat {
@@ -52,6 +55,7 @@ export function keptChat(name: string): KeptChat {
     chatId: name,
     folder: `/${name}`,
     topSlot: null,
+    access: createStore(() => ({ wait: undefined })),
   };
 }
 
@@ -119,6 +123,7 @@ function KeptChatComposer(props: {
 }): ReactNode {
   const { chat, viewTabId, saved } = props;
   const settings = useStore(saved, (byChat) => byChat[chat.chatId]);
+  const awaitsAccess = useStore(chat.access, (access) => access.wait);
   return (
     <ChatComposer
       taskId={chat.chatId}
@@ -158,6 +163,7 @@ function KeptChatComposer(props: {
       topSpacing="normal"
       topSlot={chat.topSlot}
       restingSandbox={null}
+      awaitsAccess={awaitsAccess}
     />
   );
 }

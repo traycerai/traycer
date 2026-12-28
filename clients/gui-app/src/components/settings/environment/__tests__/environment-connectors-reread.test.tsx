@@ -138,7 +138,7 @@ describe("the reread before a changed connector's line", () => {
       await press("Discord", "Connect");
       await newer.asked();
       servers.release(null);
-      await screen.findByText("Waiting for Discord");
+      await screen.findByText("Finish connecting in your browser");
       await waitFor(() => expect(harness.queryClient.isFetching()).toBe(1));
       expectRereading(row);
 
@@ -267,7 +267,7 @@ describe("the reread before a changed connector's line", () => {
     await press("Discord", "Connect");
     await waitFor(() => expect(runtime.opened).toHaveLength(1));
     const { attemptId } = wire.starts()[0];
-    await screen.findByText("Waiting for Discord");
+    await screen.findByText("Finish connecting in your browser");
     act(() =>
       runtime.receive({ attemptId: attemptId ?? "", receipt: RECEIPT }),
     );

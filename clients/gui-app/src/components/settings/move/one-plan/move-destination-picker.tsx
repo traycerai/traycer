@@ -166,6 +166,7 @@ function parseTeamMemberCounts(
 }
 
 export function MoveDestinationPicker(props: {
+  readonly purpose?: string | undefined;
   readonly hostName: string;
   readonly from: OpenMoveDialogArgs["from"];
   readonly currentTeamId: string | null;
@@ -286,8 +287,11 @@ export function MoveDestinationPicker(props: {
           </span>
           <div className="min-w-0 flex-1">
             <DialogTitle>{`Move ${hostName} to…`}</DialogTitle>
-            <DialogDescription className="sr-only">
-              Choose where this computer should get its settings.
+            <DialogDescription
+              className={props.purpose ? "wrap-anywhere" : "sr-only"}
+            >
+              {props.purpose ??
+                "Choose where this computer should get its settings."}
             </DialogDescription>
           </div>
         </div>

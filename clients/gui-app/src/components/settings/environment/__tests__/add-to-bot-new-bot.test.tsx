@@ -159,6 +159,7 @@ async function draw(
 function usedBy(
   environmentId: string,
   bots: readonly ConnectorUsageBot[],
+  place: string | null,
 ): ConnectorUse {
   return {
     environmentId,
@@ -167,6 +168,7 @@ function usedBy(
     connected: true,
     bots,
     more: 0,
+    place,
   };
 }
 
@@ -210,12 +212,12 @@ describe("making a new bot from Add a bot", () => {
       renderRow: (environmentId: string): ReactNode => (
         <>
           <ConnectorBotsButton
-            usedBy={usedBy(environmentId, [])}
+            usedBy={usedBy(environmentId, [], "Acme")}
             expanded={false}
             onToggle={() => undefined}
           />
           <AddConnectorBotButton
-            usedBy={usedBy(environmentId, [])}
+            usedBy={usedBy(environmentId, [], "Acme")}
             catalogueId="sentry"
             canEdit
             adding={null}
@@ -230,13 +232,13 @@ describe("making a new bot from Add a bot", () => {
       renderRow: (environmentId: string): ReactNode => (
         <>
           <ConnectorBotList
-            usedBy={usedBy(environmentId, [USING_BOT])}
+            usedBy={usedBy(environmentId, [USING_BOT], "Acme")}
             catalogueId="sentry"
             canEdit
             adding={null}
           />
           <AddConnectorBotButton
-            usedBy={usedBy(environmentId, [USING_BOT])}
+            usedBy={usedBy(environmentId, [USING_BOT], "Acme")}
             catalogueId="sentry"
             canEdit
             adding={null}
@@ -268,17 +270,25 @@ describe("making a new bot from Add a bot", () => {
         screen.getByRole("button", { name: "Ship the release" }),
       );
 
-      expect(firstMessage().value).toBe("Look into every new Sentry issue");
+      expect(firstMessage().value).toBe("Add yourself to Sentry, in Acme.");
+      expect(firstMessage().selectionStart).toBe(0);
+      expect(firstMessage().selectionEnd).toBe(firstMessage().value.length);
+
+      await userEvent.keyboard("Check the latest issue");
+
+      expect(firstMessage().value).toBe("Check the latest issue");
+      expect(screen.getByRole("dialog", { name: /^New bot/u })).toBeTruthy();
     },
   );
 
-  it("opens NewBotWindow with an empty message box for a non-Sentry connector", async () => {
+  it("prefills the first message for Linear with its organization", async () => {
     await draw([EDITABLE_BOT], () => (
       <NewBotWindowHost>
         <AddToBotButton
           title="Add Linear to a bot"
           environmentId="env-linear"
           catalogueId="linear"
+          place="Acme"
           triggersOn={null}
           using={[]}
           adding={null}
@@ -302,17 +312,18 @@ describe("making a new bot from Add a bot", () => {
       screen.getByRole("button", { name: "Ship the release" }),
     );
 
-    expect(firstMessage().value).toBe("");
+    expect(firstMessage().value).toBe("Add yourself to Linear, in Acme.");
   });
 
   it("still opens NewBotWindow when every bot has PagerDuty already, and gives the focus back", async () => {
     await draw([EDITABLE_BOT], () => (
       <NewBotWindowHost>
-        <ConnectorBotList
-          usedBy={usedBy("env-pagerduty", [USING_BOT])}
+        <AddConnectorBotButton
+          usedBy={usedBy("env-pagerduty", [USING_BOT], "Acme")}
           catalogueId="pagerduty"
           canEdit
           adding={null}
+          held={false}
         />
       </NewBotWindowHost>
     ));
@@ -337,7 +348,7 @@ describe("making a new bot from Add a bot", () => {
     await userEvent.click(
       screen.getByRole("button", { name: "Ship the release" }),
     );
-    expect(firstMessage().value).toBe("Look into every new PagerDuty incident");
+    expect(firstMessage().value).toBe("Add yourself to PagerDuty, in Acme.");
 
     await userEvent.keyboard("{Escape}");
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -348,7 +359,7 @@ describe("making a new bot from Add a bot", () => {
     const { server } = await draw([], () => (
       <NewBotWindowHost>
         <AddConnectorBotButton
-          usedBy={usedBy("env-empty", [])}
+          usedBy={usedBy("env-empty", [], null)}
           catalogueId="sentry"
           canEdit
           adding={null}
@@ -370,13 +381,13 @@ describe("making a new bot from Add a bot", () => {
       screen.getByRole("button", { name: "Ship the release" }),
     );
 
-    expect(firstMessage().value).toBe("Look into every new Sentry issue");
+    expect(firstMessage().value).toBe("Add yourself to Sentry.");
   });
 
   it("stays shown and focusable while its row is held, and opens nothing", async () => {
     await draw([EDITABLE_BOT], () => (
       <AddConnectorBotButton
-        usedBy={usedBy("env-held", [])}
+        usedBy={usedBy("env-held", [], null)}
         catalogueId="sentry"
         canEdit
         adding={null}
@@ -397,11 +408,12 @@ describe("making a new bot from Add a bot", () => {
   it("returns focus to the pressed Add a bot button when Escape closes NewBotWindow", async () => {
     await draw([EDITABLE_BOT], () => (
       <NewBotWindowHost>
-        <ConnectorBotList
-          usedBy={usedBy("env-focus", [USING_BOT])}
+        <AddConnectorBotButton
+          usedBy={usedBy("env-focus", [USING_BOT], null)}
           catalogueId="sentry"
           canEdit
           adding={null}
+          held={false}
         />
       </NewBotWindowHost>
     ));
@@ -427,11 +439,12 @@ describe("making a new bot from Add a bot", () => {
   it("opens no choice of a bot over NewBotWindow, and opens it again once that is closed", async () => {
     await draw([EDITABLE_BOT], () => (
       <NewBotWindowHost>
-        <ConnectorBotList
-          usedBy={usedBy("env-asked", [USING_BOT])}
+        <AddConnectorBotButton
+          usedBy={usedBy("env-asked", [USING_BOT], null)}
           catalogueId="sentry"
           canEdit
           adding={null}
+          held={false}
         />
       </NewBotWindowHost>
     ));
@@ -479,12 +492,12 @@ describe("making a new bot from Add a bot", () => {
       return (
         <div key={row.era}>
           <ConnectorBotsButton
-            usedBy={usedBy("env-redraw", row.bots)}
+            usedBy={usedBy("env-redraw", row.bots, null)}
             expanded={false}
             onToggle={() => undefined}
           />
           <AddConnectorBotButton
-            usedBy={usedBy("env-redraw", row.bots)}
+            usedBy={usedBy("env-redraw", row.bots, null)}
             catalogueId="sentry"
             canEdit
             adding={null}
@@ -504,10 +517,11 @@ describe("making a new bot from Add a bot", () => {
     await userEvent.click(
       screen.getByRole("button", { name: "Ship the release" }),
     );
-    await userEvent.type(firstMessage(), " right now");
-    expect(firstMessage().value).toBe(
-      "Look into every new Sentry issue right now",
-    );
+    expect(firstMessage().value).toBe("Add yourself to Sentry.");
+    expect(firstMessage().selectionStart).toBe(0);
+    expect(firstMessage().selectionEnd).toBe(firstMessage().value.length);
+    await userEvent.keyboard("Review this issue");
+    expect(firstMessage().value).toBe("Review this issue");
 
     act(() => {
       redraw({ era: 2, bots: [USING_BOT] });
@@ -520,8 +534,6 @@ describe("making a new bot from Add a bot", () => {
       screen.getByRole("button", { name: "1 bot", hidden: true }),
     ).toBeTruthy();
     expect(screen.getByRole("dialog", { name: /New bot/u })).toBeTruthy();
-    expect(firstMessage().value).toBe(
-      "Look into every new Sentry issue right now",
-    );
+    expect(firstMessage().value).toBe("Review this issue");
   });
 });

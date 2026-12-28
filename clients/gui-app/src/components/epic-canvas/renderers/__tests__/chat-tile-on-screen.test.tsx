@@ -138,6 +138,7 @@ function tile(shown: Shown, chat: Tile): ReactElement {
               isActive
               isCopy={chat.isCopy}
               readOnlyNotice={null}
+              asksAccess={false}
               worktreeBinding={BINDING}
               refreshMissingWorktreePaths={refreshMissingWorktreePaths}
               courierChat={chat.courierChat}

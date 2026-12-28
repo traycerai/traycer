@@ -681,7 +681,9 @@ describe("UnifiedConnectorConnectMount return subscription", () => {
     );
 
     await signals.status.promise;
-    expect(await screen.findByText("Waiting for Slack")).toBeTruthy();
+    expect(
+      await screen.findByText("Finish connecting in your browser"),
+    ).toBeTruthy();
     await waitFor(() =>
       expect(runner.publishedOwners.at(-1)).toEqual([ATTEMPT_ID]),
     );
@@ -699,11 +701,11 @@ describe("UnifiedConnectorConnectMount return subscription", () => {
       await Promise.resolve();
     });
     expect(requestsTo("/status")).toHaveLength(1);
-    expect(screen.getByText("Waiting for Slack")).toBeTruthy();
+    expect(screen.getByText("Finish connecting in your browser")).toBeTruthy();
 
     act(() => runner.resume({ backgroundedForMs: 1_500, screenLocked: false }));
     expect(await screen.findByText("You cancelled in Slack")).toBeTruthy();
-    expect(screen.queryByText("Waiting for Slack")).toBeNull();
+    expect(screen.queryByText("Finish connecting in your browser")).toBeNull();
     // The return page's Try again still has to reach the window that started it.
     expect(runner.publishedOwners.at(-1)).toEqual([ATTEMPT_ID]);
     expect(requestsTo("/status")).toHaveLength(2);
@@ -949,7 +951,9 @@ describe("UnifiedConnectorConnectMount return subscription", () => {
         </RunnerHostContext.Provider>
       </QueryClientProvider>,
     );
-    expect(await screen.findByText("Waiting for GitHub")).toBeTruthy();
+    expect(
+      await screen.findByText("Finish connecting in your browser"),
+    ).toBeTruthy();
     expect(requestsTo("/status")).toHaveLength(1);
 
     statusResult = {
@@ -964,7 +968,7 @@ describe("UnifiedConnectorConnectMount return subscription", () => {
     const stopped = await screen.findByText("Cancelled on GitHub");
     // The person stopped it: nothing went wrong, so it isn't said as an error.
     expect(stopped.closest(".text-destructive")).toBeNull();
-    expect(screen.queryByText("Waiting for GitHub")).toBeNull();
+    expect(screen.queryByText("Finish connecting in your browser")).toBeNull();
     expect(requestsTo("/status")).toHaveLength(2);
     mounted.unmount();
     client.clear();

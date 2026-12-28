@@ -3,7 +3,7 @@ import { defineSettingsSection } from "@/lib/settings-search/settings-definition
 
 // Only tabs present on every host have search anchors (SETTINGS.md § Search).
 // The anchor sits on the trigger, or on the Section select on a phone.
-// Secrets and Costs depend on the host, so their results open Overview.
+// Costs depend on the host, so their result opens Overview.
 // Header actions also open the page because the header stays on every tab.
 //
 // Everything INSIDE a tab body still folds into the page: its cards come and go
@@ -37,7 +37,8 @@ export const HOST_OVERVIEW = defineSettingsSection("host", {
     kind: "group",
     search: { contributesTo: "page" },
     label: "Overview",
-    description: "Status, settings links, and installation for this host.",
+    description:
+      "What is running, how long this host stays on, links to its settings, and its details.",
     breadcrumb: "Hosts",
     availableWhen: alwaysAvailable,
     keywords: [],
@@ -103,54 +104,64 @@ export const HOST_OVERVIEW = defineSettingsSection("host", {
       "stop sharing",
     ],
   },
+  staysOnRow: {
+    kind: "row",
+    group: null,
+    search: { contributesTo: "page" },
+    label: "Stays on",
+    description: "How long this host keeps running, and what ends it.",
+    availableWhen: alwaysAvailable,
+    keywords: [
+      "idle",
+      "suspend",
+      "asleep",
+      "destroyed",
+      "keep running",
+      "quit",
+      "background",
+    ],
+  },
   secretsTab: {
     kind: "group",
-    search: { contributesTo: "page" },
+    search: { contributesTo: "diagnosticsTab" },
     label: "Secrets",
     description:
-      "Secret and variable names on computers. Grants, readiness, and network events on sandboxes.",
-    breadcrumb: "Overview",
+      "Secrets missing from a computer. Grants, readiness, and network events on sandboxes.",
+    breadcrumb: "Diagnostics",
     availableWhen: alwaysAvailable,
     keywords: ["sandbox", "secrets", "variables", "grants", "network"],
   },
-  costsTab: {
-    kind: "group",
+  costRow: {
+    kind: "row",
+    group: null,
     search: { contributesTo: "page" },
-    label: "Costs",
+    label: "Cost",
     description: "The rate, today's charge, the ledger, and the balance.",
-    breadcrumb: "Overview",
     availableWhen: alwaysAvailable,
     keywords: ["sandbox", "cost", "rate", "balance", "credits"],
   },
   sandboxFacts: {
     kind: "group",
-    search: { contributesTo: "page" },
+    search: { contributesTo: "diagnosticsTab" },
     label: "Sandbox",
     description:
-      "Who and what this sandbox is for, its size and region, when it suspends and is destroyed, and its support reference.",
+      "What a suspend keeps, the settings it applied, and its support reference.",
     breadcrumb: null,
     availableWhen: alwaysAvailable,
-    keywords: [
-      "sandbox",
-      "size",
-      "region",
-      "idle",
-      "last active",
-      "support reference",
-    ],
+    keywords: ["sandbox", "last active", "support reference"],
   },
-  runningSessions: {
+  runningTab: {
     kind: "group",
-    search: { contributesTo: "page" },
+    search: { anchor: "host-overview-tab-running" },
     label: "Running",
-    description: null,
-    breadcrumb: null,
+    description: "The agents and terminals open on this host.",
+    breadcrumb: "Hosts",
     availableWhen: alwaysAvailable,
-    keywords: ["sessions", "running"],
+    keywords: ["sessions", "running", "agents", "terminals", "working"],
   },
   sandboxActivity: {
     kind: "group",
-    search: { contributesTo: "page" },
+    search: { contributesTo: "diagnosticsTab" },
     label: "Activity",
     description: null,
     breadcrumb: null,
@@ -247,12 +258,17 @@ export const HOST_OVERVIEW = defineSettingsSection("host", {
   installationTab: {
     kind: "group",
     search: { anchor: "host-overview-tab-installation" },
-    label: "Installation",
-    description: "How this host is installed and started, and removing it.",
+    label: "Host details",
+    description:
+      "The host ID, its size, and how this host is installed and started.",
     breadcrumb: "Overview",
     availableWhen: alwaysAvailable,
     keywords: [
       "about this host",
+      "host details",
+      "size",
+      "region",
+      "background service",
       "host id",
       "installation",
       "install",
@@ -296,35 +312,6 @@ export const HOST_OVERVIEW = defineSettingsSection("host", {
     label: "Data migration",
     // Switches to live progress while a migration runs, so it is a status.
     description: null,
-    availableWhen: alwaysAvailable,
-    keywords: [],
-  },
-  // The Installation tab's groups, top to bottom (the Danger zone is below).
-  // Sandbox facts sit above About on a sandbox host; they are `sandboxFacts`.
-  aboutThisHost: {
-    kind: "group",
-    search: { contributesTo: "page" },
-    label: "About this host",
-    description: null,
-    breadcrumb: null,
-    availableWhen: alwaysAvailable,
-    keywords: [],
-  },
-  installRecord: {
-    kind: "group",
-    search: { contributesTo: "page" },
-    label: "Install record",
-    description: null,
-    breadcrumb: null,
-    availableWhen: alwaysAvailable,
-    keywords: [],
-  },
-  osService: {
-    kind: "group",
-    search: { contributesTo: "page" },
-    label: "OS service",
-    description: null,
-    breadcrumb: null,
     availableWhen: alwaysAvailable,
     keywords: [],
   },
@@ -447,15 +434,6 @@ export const HOST_OVERVIEW = defineSettingsSection("host", {
     availableWhen: alwaysAvailable,
     keywords: [],
   },
-  destroySandbox: {
-    kind: "row",
-    group: "dangerZone",
-    search: { contributesTo: "page" },
-    label: "Destroy sandbox",
-    description: null,
-    availableWhen: alwaysAvailable,
-    keywords: [],
-  },
   removeFromAccount: {
     kind: "row",
     group: "dangerZone",
@@ -509,11 +487,12 @@ export const HOST_OVERVIEW = defineSettingsSection("host", {
 });
 
 /**
- * The host's eight permanent tabs, in order. The page opens on Overview.
+ * The host's tabs, in order. The page opens on Overview.
  * An open intent can also name a retired tab with a replacement below.
  */
 export const HOST_OVERVIEW_TABS = [
   "overview",
+  "running",
   "updates",
   "providers",
   "variables",
@@ -536,13 +515,13 @@ export function isHostOverviewTab(
 
 /**
  * Tab names the page no longer has as separate tabs, and the tab that now
- * answers each. Status routes to Updates; Installation, Secrets, Costs,
- * Sandbox and Access live on Overview.
+ * answers each. Status routes to Updates and Secrets to Diagnostics;
+ * Installation, Costs, Sandbox and Access live on Overview.
  */
 const RETIRED_HOST_OVERVIEW_TABS: ReadonlyMap<string, HostOverviewTab> =
   new Map([
     ["installation", "overview"],
-    ["secrets", "overview"],
+    ["secrets", "diagnostics"],
     ["costs", "overview"],
     ["status", "updates"],
     ["sandbox", "overview"],
@@ -564,6 +543,7 @@ export function hostOverviewTabForIntent(
 /** The tab-trigger group each tab draws and anchors on. */
 export const HOST_OVERVIEW_TAB_GROUPS = {
   overview: HOST_OVERVIEW.definitions.overviewTab,
+  running: HOST_OVERVIEW.definitions.runningTab,
   updates: HOST_OVERVIEW.definitions.updatesTab,
   providers: HOST_OVERVIEW.definitions.providersTab,
   variables: HOST_OVERVIEW.definitions.variablesTab,
@@ -575,7 +555,7 @@ export const HOST_OVERVIEW_TAB_GROUPS = {
 
 /**
  * The tab a settings-search landing opens: a tab trigger's anchor names its
- * tab, and the Installation anchor inside Overview opens Overview.
+ * tab, and the Host details anchor inside Overview opens Overview.
  * `null` for any other anchor, and for a page result, which opens the page on
  * whichever tab it is already showing.
  */

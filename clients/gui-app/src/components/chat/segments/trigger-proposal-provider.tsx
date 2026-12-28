@@ -16,6 +16,7 @@ import {
   ProposalWriteContext,
   type ConnectRequest,
   type ProposalConfirmation,
+  type ThreadBot,
 } from "./trigger-proposal-context";
 import { invalidateBotConnectorSettings } from "@/hooks/environment/use-direct-connector-action";
 import { liveSignIn } from "@/hooks/bot-connectors/bot-connector-settings-client";
@@ -43,6 +44,7 @@ interface Confirmation {
 /** Keep Settings and its return target above the virtualized message rows. */
 export function TriggerProposalProvider(props: {
   readonly bot: ConnectorBotKey | null;
+  readonly threadBot?: ThreadBot | null;
   readonly hostId: string;
   readonly canEdit: boolean;
   /** The chat takes messages: it is not archived, moving or shut. */
@@ -156,6 +158,7 @@ export function TriggerProposalProvider(props: {
       ? null
       : {
           bot,
+          threadBot: props.threadBot,
           hostId,
           tabId: surfaceId,
           canEdit,

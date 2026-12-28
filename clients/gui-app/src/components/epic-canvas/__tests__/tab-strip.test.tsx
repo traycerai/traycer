@@ -48,8 +48,12 @@ import type {
   EpicNodeRef,
   SplitDirection,
 } from "@/stores/epics/canvas/types";
+import { chatsAheadOf } from "@/stores/epics/open-epic/chats-ahead";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import {
+  chatRowAhead,
+  listChatRecords,
+  listedChatRecord,
   answeringWorkspaceContext,
   createLaneSessionDriver,
   emptyWorkspaceContext,
@@ -708,6 +712,62 @@ describe("<TabStrip />", () => {
       useEpicCanvasStore.getState().canvasByTabId[VIEW_TAB_ID]
         ?.tilesByInstanceId[CHAT_TAB.instanceId]?.name,
     ).toBe("Side - what is design language");
+  });
+
+  it("shows a title that came ahead of the task's own list of chats, and saves it once that list says it", async () => {
+    const session = await openOccupiedArtifactTabSession();
+    const saved = () =>
+      useEpicCanvasStore.getState().canvasByTabId[VIEW_TAB_ID]
+        ?.tilesByInstanceId[CHAT_TAB.instanceId]?.name;
+    const record = listedChatRecord({
+      chatId: CHAT_TAB.id,
+      title: "Side - what is design language",
+      parentChatId: null,
+      ownerUserId: "viewer-1",
+      originHostId: CHAT_TAB.hostId,
+      docResident: false,
+    });
+    const ahead = chatsAheadOf(
+      [chatRowAhead(record, {})],
+      true,
+      "viewer-1",
+      CHAT_TAB.hostId,
+    );
+    if (ahead === null) throw new Error("the row is the viewer's own");
+    const actual = await vi.importActual<typeof import("@/lib/epic-selectors")>(
+      "@/lib/epic-selectors",
+    );
+    vi.mocked(useEpicTabDisplayTitle).withImplementation(
+      actual.useEpicTabDisplayTitle,
+      () => {
+        renderTabStripWithSession(
+          CHAT_TAB,
+          {
+            onClose: () => undefined,
+            onPromotePreview: () => undefined,
+            onOpenBlankTab: () => undefined,
+            onSplit: undefined,
+          },
+          { browserSessions: [], session, additionalTabs: [] },
+        );
+
+        act(() => {
+          session.store.getState().showChatsAhead(ahead, {
+            word: () => "open",
+            subscribe: () => () => undefined,
+          });
+        });
+        expect(
+          screen.getByTestId(`tab-title-${CHAT_TAB.instanceId}`).textContent,
+        ).toBe(record.title);
+        expect(saved()).toBe(CHAT_TAB.name);
+
+        act(() => {
+          listChatRecords(session, [record]);
+        });
+        expect(saved()).toBe(record.title);
+      },
+    );
   });
 
   it.each(["removal", "viewer change"])(

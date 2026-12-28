@@ -12,7 +12,7 @@ import type { HeaderTab } from "@/stores/tabs/types";
 import type { SideTabLiveAgents } from "./agent-meter";
 import { railBadgeOf } from "./rail-badge-kind";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
-import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
+import { drawnChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 
 /** What a task needs from the person, most urgent first. */
 export type StripSection = "needs-you" | "to-review" | "working" | "idle";
@@ -105,7 +105,7 @@ export function needsYouItemTitleKind(item: NeedsYouItem): ChatTitleKind {
   const chatId = needsYouItemChatId(item);
   return epicId === null || chatId === null
     ? "chat"
-    : chatTitleKindForTask(epicId, chatId);
+    : drawnChatTitleKind(epicId, chatId);
 }
 
 export function needsYouRowOf(

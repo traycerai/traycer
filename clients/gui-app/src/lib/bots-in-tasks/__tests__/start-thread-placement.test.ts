@@ -357,7 +357,7 @@ describe("a new bot begun for a service", () => {
   async function begin(app: App, hostIds: readonly string[]) {
     const { createTaskBotWithDraft } =
       await import("@/lib/bots-in-tasks/start-thread");
-    createTaskBotWithDraft(TASK_ID, "Add a webhook: ", hostIds);
+    createTaskBotWithDraft(TASK_ID, "Add a webhook.", hostIds);
     const [{ ref }] = await app.draftTabsOpen(1);
     return { tab: ref.hostId, draft: await app.storedDraft(ref.id) };
   }
@@ -373,9 +373,13 @@ describe("a new bot begun for a service", () => {
       content: [
         {
           type: "paragraph",
-          content: [{ type: "text", text: "Add a webhook: " }],
+          content: [{ type: "text", text: "Add a webhook." }],
         },
       ],
+    });
+    expect(draft?.selection).toEqual({
+      from: 1,
+      to: "Add a webhook.".length + 1,
     });
   });
 

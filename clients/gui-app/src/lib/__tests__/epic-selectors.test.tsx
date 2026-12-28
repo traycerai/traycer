@@ -24,6 +24,7 @@ import {
   useEpicFileArtifactViewer,
   useEpicSyncPillState,
   useRegisteredEpicFileArtifactViewer,
+  useRegisteredEpicDrawnAgents,
   useRegisteredEpicLiveAgents,
 } from "@/lib/epic-selectors";
 
@@ -58,17 +59,44 @@ import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import {
+  coolAllEpics,
+  rowAhead,
+  warmEpicAhead,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 
 const handles: OpenedStoreForTest[] = [];
 
 afterEach(() => {
   cleanup();
-  __getOpenEpicRegistryForTests().disposeAll();
+  coolAllEpics();
   for (const handle of handles) {
     handle.dispose();
   }
   handles.length = 0;
   build.hasPool = false;
+});
+
+describe("agents that came ahead of their task's own list", () => {
+  it("are there for what draws them, and for what acts once the list has them", () => {
+    const EPIC = "epic-ahead";
+    const refs = [{ epicId: EPIC, agentId: "bot" }];
+    const { listed } = warmEpicAhead(EPIC, [rowAhead("bot", {})]);
+    const live = renderHook(() => useRegisteredEpicLiveAgents(refs));
+    const drawn = renderHook(() => useRegisteredEpicDrawnAgents(refs));
+    const bot = {
+      title: "The bot",
+      hostId: "host-a",
+      userId: "viewer",
+      titleKind: "bot",
+    };
+    expect(live.result.current).toEqual([null]);
+    expect(drawn.result.current).toEqual([bot]);
+
+    listed();
+    expect(live.result.current).toEqual([bot]);
+    expect(drawn.result.current).toEqual([bot]);
+  });
 });
 
 describe("useRegisteredEpicLiveAgents", () => {

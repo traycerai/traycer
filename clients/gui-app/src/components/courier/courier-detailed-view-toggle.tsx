@@ -399,6 +399,7 @@ function ViewEye(props: {
           aria-disabled={disabled}
           className="aria-disabled:opacity-50"
           aria-pressed={detailed}
+          data-before-access=""
           data-testid="courier-detailed-view-toggle"
           onPointerDown={(event) => {
             pressedBy.current = event.pointerType;

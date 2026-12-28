@@ -1109,6 +1109,7 @@ function fakeEpicStoreState() {
   );
   return {
     snapshotLoaded: testState.snapshotLoaded,
+    aheadTakenBack: null,
     installedArm: testState.installedArm,
     artifactRecordMode: testState.artifactRecordMode,
     artifactRecordDisplayMode: testState.artifactRecordDisplayMode,

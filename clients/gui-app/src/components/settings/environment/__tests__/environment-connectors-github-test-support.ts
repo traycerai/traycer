@@ -114,10 +114,9 @@ export const DISCONNECTED_ACCOUNT = githubAccount(1, {
 
 export const MOVED_SELECTION_VERSION = "6".repeat(64);
 /** A connection that failed because something changed under it. */
-export const CHANGED_WHILE_CONNECTING_LINE =
-  "The connector changed while you were connecting";
+export const CHANGED_WHILE_CONNECTING_LINE = "Couldn't connect GitHub.";
 export const OTHER_USER_LINE = "Different GitHub user";
-export const WAITING_LINE = "Waiting for GitHub"; // S11
+export const WAITING_LINE = "Finish connecting in your browser"; // S11
 /** The line of a Connect view; the list's rows say more. */
 export const FAILED_LINE = "Couldn't connect";
 /** A list row's line for a refusal it has no words for. */

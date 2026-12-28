@@ -76,6 +76,7 @@ export function ScrollToEndPill({
     <button
       type="button"
       aria-hidden={visible ? undefined : true}
+      data-before-access=""
       data-chat-scroll-pill=""
       data-chat-scroll-pill-state={state.kind}
       aria-label={arrow ? arrowName : "Scroll to end"}

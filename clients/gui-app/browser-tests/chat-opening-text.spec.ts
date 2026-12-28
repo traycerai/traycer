@@ -1,0 +1,215 @@
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import {
+  centreOf,
+  fixture,
+  nextFrames,
+  wheelsDelivered,
+} from "./support/fixtures";
+import {
+  DEVICES,
+  expectControlsStay,
+  expectNoBlankFrame,
+  expectTextStays,
+  fontsLoaded,
+  framesOfOpening,
+  TILE,
+  WATCHED_FRAMES,
+} from "./support/opening-frames";
+
+/**
+ * A chat can be on screen while its host still asks the cloud whether the
+ * reader may open it. What is drawn then is the finished picture: the answer
+ * changes nothing in it, and a control pressed before it does its work with it.
+ *
+ * `courier-old-chat-eye.tsx` is the real chat tile over a host that sends the
+ * rows a page at a time, and the chat ahead of its answer.
+ */
+
+const CHATS = [
+  { chat: "in Detailed", query: "&detailed&history=unfolded" },
+  { chat: "in Focused", query: "&history=new" },
+  {
+    chat: "in Focused, with its old part folded",
+    query: "&history=folded&long=1",
+  },
+  { chat: "with a todo list and used context", query: "&history=new&todo=1" },
+  { chat: "of a thread", query: "&history=new&thread=1" },
+  { chat: "in a task just opened", query: "&history=new&shell" },
+] as const;
+
+/** Opens the tile on a chat whose host has sent nothing yet. */
+async function openTile(page: Page, query: string): Promise<void> {
+  await page.goto(
+    `${fixture("courier-old-chat-eye")}?uneven=60&held&ahead=24${query}`,
+  );
+  await page.waitForFunction(() => window.__eyeProbe?.ready === true);
+  await expect(page.getByTestId("chat-tile")).toBeAttached();
+  await fontsLoaded(page);
+}
+
+const sendText = (page: Page): Promise<void> =>
+  page.evaluate(() => window.__eyeProbe?.sendText());
+
+/** {@link openTile}, with the chat on screen and no answer yet. */
+async function openOnText(page: Page, query: string): Promise<void> {
+  await openTile(page, query);
+  await sendText(page);
+  await expect(page.getByTestId("composer-editor")).toBeVisible();
+  await nextFrames(page, WATCHED_FRAMES);
+}
+
+/** The host's yes, and the frames in which the chat takes it. */
+async function answer(page: Page): Promise<void> {
+  await page.evaluate(() => window.__eyeProbe?.answer());
+  await nextFrames(page, 2 * WATCHED_FRAMES);
+}
+
+/** Scrolls the rows by `deltaY`, and waits for those that come into view. */
+async function scrollRows(page: Page, deltaY: number): Promise<void> {
+  const { x, y } = await centreOf(page.locator(TILE));
+  await page.mouse.move(x, y);
+  await wheelsDelivered(page, [{ deltaX: 0, deltaY }], 0);
+  await expect(
+    page.locator(TILE).getByTestId("chat-transcript-placeholder-row"),
+  ).toHaveCount(0);
+  await nextFrames(page, 2 * WATCHED_FRAMES);
+}
+
+const inTile = (page: Page, name: string | RegExp): Locator =>
+  page.getByTestId("chat-tile").getByRole("button", { name }).last();
+
+const PRESSES: readonly {
+  readonly presses: string;
+  readonly query: string;
+  readonly control: (page: Page) => Locator;
+  readonly opens: (page: Page) => Locator;
+}[] = [
+  {
+    presses: "the model",
+    query: CHATS[0].query,
+    control: (page) => inTile(page, "Sonnet"),
+    opens: (page) => page.getByRole("dialog"),
+  },
+  {
+    presses: "the permissions",
+    query: CHATS[0].query,
+    control: (page) => inTile(page, /Supervised/),
+    opens: (page) => page.locator("[role=menu], [role=dialog]"),
+  },
+  {
+    presses: "the computer",
+    query: CHATS[0].query,
+    control: (page) => inTile(page, /^Host:/),
+    opens: (page) => page.getByRole("dialog"),
+  },
+  {
+    presses: "the folder",
+    query: CHATS[0].query,
+    control: (page) => page.getByTestId("workspace-summary-trigger"),
+    opens: (page) => page.getByRole("dialog"),
+  },
+  {
+    presses: "Fork",
+    query: CHATS[0].query,
+    control: (page) => inTile(page, "Fork conversation"),
+    opens: (page) => page.getByRole("dialog"),
+  },
+];
+
+for (const { device, size } of DEVICES) {
+  test.describe(device, () => {
+    test.use({ viewport: size, hasTouch: device === "phone" });
+
+    for (const { chat, query } of CHATS)
+      test(`the chat and its message box come in one step, and the answer changes nothing on screen: ${chat}`, async ({
+        page,
+      }) => {
+        await openTile(page, query);
+        const pictures: Buffer[] = [];
+        const frames = await framesOfOpening(page, TILE, async () => {
+          await sendText(page);
+          await expect(page.getByTestId("composer-editor")).toBeVisible();
+          await nextFrames(page, 2 * WATCHED_FRAMES);
+          pictures.push(await page.screenshot());
+          await answer(page);
+        });
+        const after = await page.screenshot();
+        await expect(page.getByTestId("composer-call")).toBeVisible();
+        expectNoBlankFrame(frames);
+        expectTextStays(frames);
+        expectControlsStay(frames);
+        expect(pictures.map((before) => after.equals(before))).toEqual([true]);
+      });
+
+    test("a chat with no message yet is the same before and after the answer", async ({
+      page,
+    }) => {
+      await openOnText(page, "&history=new&empty");
+      const before = await page.screenshot();
+
+      await answer(page);
+
+      expect((await page.screenshot()).equals(before)).toBe(true);
+    });
+
+    test("rows further up load before the answer, which moves none of them", async ({
+      page,
+    }) => {
+      await openOnText(page, CHATS[0].query);
+      await scrollRows(page, -20_000);
+      const before = await page.screenshot();
+
+      await answer(page);
+
+      expect((await page.screenshot()).equals(before)).toBe(true);
+    });
+
+    for (const { presses, query, control, opens } of PRESSES)
+      test(`a press on ${presses} before the answer opens it with the answer`, async ({
+        page,
+      }) => {
+        await openOnText(page, query);
+        const pressed = control(page);
+        await (device === "phone" ? pressed.tap() : pressed.click());
+        await expect(pressed).toHaveAttribute("data-press-held", "");
+        await nextFrames(page, WATCHED_FRAMES);
+        await expect(opens(page)).toHaveCount(0);
+
+        await answer(page);
+
+        await expect(opens(page)).toBeVisible();
+        await expect(page.locator("[data-press-held]")).toHaveCount(0);
+        expect(await page.evaluate(() => window.__eyeProbe?.sent())).toEqual(
+          [],
+        );
+      });
+
+    test("a press held for long says what it waits for, and nothing else", async ({
+      page,
+    }) => {
+      await openOnText(page, CHATS[0].query);
+      const pressed = inTile(page, "Sonnet");
+      await pressed.hover();
+      const labels = page.locator('[data-slot="tooltip-content"]:visible');
+      if (device === "desktop") await expect(labels).toHaveCount(1);
+      await pressed.click();
+      await expect(labels).toHaveText(["Checking access…"]);
+
+      await answer(page);
+
+      await expect(page.getByRole("dialog")).toBeVisible();
+      await expect(labels).toHaveCount(0);
+    });
+
+    test("a press held at a refusal is gone with the chat", async ({
+      page,
+    }) => {
+      await openOnText(page, CHATS[0].query);
+      await inTile(page, "Sonnet").click();
+      await page.evaluate(() => window.__eyeProbe?.refuse());
+      await expect(page.locator(TILE)).toHaveCount(0);
+      await nextFrames(page, WATCHED_FRAMES);
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+    });
+  });
+}

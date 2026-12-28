@@ -109,6 +109,7 @@ import { hostQueryKeys } from "@/lib/query-keys";
 import {
   buildOverviewHostFixture,
   buildOverviewManagement,
+  openHostHeaderMenu,
   openHostOverviewMenu,
   selectHostOverviewTab,
   updateCheckManifest,
@@ -1446,9 +1447,7 @@ describe("<HostSettingsPanel /> Overview OS service externally-managed outcome",
       "host-overview-service-description",
     );
     await waitFor(() => {
-      expect(description.textContent).toContain(
-        "managed by an external supervisor",
-      );
+      expect(description.textContent).toBe("Managed by an external supervisor");
     });
     expect(screen.queryByRole("button", { name: "Re-register" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Deregister" })).toBeNull();
@@ -2012,7 +2011,8 @@ describe("<HostSettingsPanel /> Overview permission demotion", () => {
     );
 
     const view = render(tree("editor"));
-    fireEvent.click(await screen.findByTestId("host-overview-recovery-doctor"));
+    await openHostHeaderMenu();
+    fireEvent.click(screen.getByTestId("host-overview-recovery-doctor"));
     const freePortBtn = await screen.findByRole("button", {
       name: "Free port + restart",
     });
@@ -2101,7 +2101,8 @@ describe("<HostSettingsPanel /> Overview permission demotion", () => {
     );
 
     const view = render(tree("editor"));
-    fireEvent.click(await screen.findByTestId("host-overview-recovery-doctor"));
+    await openHostHeaderMenu();
+    fireEvent.click(screen.getByTestId("host-overview-recovery-doctor"));
     fireEvent.click(
       await screen.findByRole("button", { name: "Free port + restart" }),
     );

@@ -15,6 +15,8 @@ import {
 } from "@/hooks/bot-connectors/use-connector-counts-query";
 import { useBotConnectorBindings } from "@/hooks/bot-triggers/use-bot-connector-bindings";
 import { useMessageTime } from "@/lib/relative-time";
+import { ConnectorLine } from "./connector-list-row";
+import { BotStanding } from "./pagerduty-bot";
 import { useUsageBotLinks } from "./use-usage-bot-links";
 
 /** Every project of a Sentry organization, which the others are part of. */
@@ -32,6 +34,12 @@ export function BotTriggerActivity(props: {
   readonly installKey: string | null;
 }): ReactNode {
   const { bot, catalogueId, installKey } = props;
+  if (bot.paused)
+    return (
+      <BotStanding>
+        <ConnectorLine tone="plain">Paused</ConnectorLine>
+      </BotStanding>
+    );
   const { lastEvent, triggers } = bot;
   const sentry = catalogueId === "sentry";
   if (lastEvent)

@@ -429,13 +429,12 @@ describe("<HostSettingsPanel /> Overview updates — version picker", () => {
         }),
       ).toHaveProperty("disabled", false);
     });
-    // The failure line is the task sentence, uses destructive foreground text contrast,
-    // and leaves the other version's row unaffected.
+    // The failure is the task sentence, once, in the strip, and leaves the
+    // other version's row unaffected.
     const refusedAlert = await screen.findByTestId(
-      "host-overview-version-install-refused",
+      "host-overview-update-failure",
     );
-    expect(refusedAlert.className).toContain("text-destructive");
-    expect(refusedAlert.className).not.toContain("text-destructive-foreground");
+    expect(refusedAlert.getAttribute("role")).toBe("alert");
     expect(refusedAlert.textContent).toMatch(
       /^Can't install 1\.4\.2: it reads an older task store format than this device has/,
     );
@@ -463,6 +462,63 @@ describe("<HostSettingsPanel /> Overview updates — version picker", () => {
       ]);
     });
   });
+
+  it.each([
+    { reason: "setup-not-finished", retried: true },
+    { reason: "task-store-format-floor", retried: false },
+  ])(
+    "Try again after $reason installs the picked version again or is not there, never the latest",
+    async ({ reason, retried }) => {
+      const installed: string[] = [];
+      const fixture = buildOverviewHostFixture({
+        hostId: "host-a",
+        isLocalMachine: true,
+        hostVersion: "1.4.3-staging.92.g8b2f6ce",
+        overrideHandlers: {
+          "host.update.check": () =>
+            Promise.resolve({
+              outcome: "ok" as const,
+              effectiveIncludePreReleases: false,
+              includePreReleasesSource: "stable-default" as const,
+              manifest: multiVersionManifest(["1.5.0", "1.4.2"]),
+            }),
+          "host.update.install": (request) => {
+            installed.push(request.version);
+            return {
+              outcome: "cli-failed" as const,
+              reason,
+              storeFloor: null,
+            };
+          },
+        },
+      });
+      recordOverviewHostMethods("host-a", ALL_OVERVIEW_METHODS, 3, 4);
+      hostBindingMock.current = bindingWith(fixture.client);
+      scopeOverrides.current = scopeFrom("host-a", fixture);
+      renderPanel();
+      await selectHostOverviewTab("updates");
+      await screen.findByText("v1.5.0 is available.");
+      fireEvent.click(await waitForButton("Install 1.4.2"));
+
+      const failure = await screen.findByTestId("host-overview-update-failure");
+      if (!retried) {
+        // The page is idle again, so only the refusal withholds it.
+        await waitFor(() =>
+          expect(
+            screen.getByRole("button", { name: "Install 1.5.0" }),
+          ).toHaveProperty("disabled", false),
+        );
+        expect(
+          within(failure).queryByRole("button", { name: "Try again" }),
+        ).toBeNull();
+        return;
+      }
+      fireEvent.click(
+        await within(failure).findByRole("button", { name: "Try again" }),
+      );
+      await waitFor(() => expect(installed).toEqual(["1.4.2", "1.4.2"]));
+    },
+  );
 
   it("retains a typed floor across catalog refresh and clears it on the next accepted dispatch", async () => {
     const installRequests: Array<{

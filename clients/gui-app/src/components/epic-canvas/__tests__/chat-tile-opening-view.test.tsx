@@ -37,6 +37,7 @@ import {
 } from "@/stores/epics/initial-chat-handoff-store";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { openStoreForTestAtHost } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { BOX_LISTS, watchHostCalls } from "./chat-tile-box-lists";
 import {
   CHAT_ARTIFACT,
   cleanUpQueueEditTileTest,
@@ -49,7 +50,9 @@ import {
   renderChatTileOpening,
   resetQueueEditTileTest,
 } from "./chat-tile-queue-edit-harness";
+import { personMessage, skeletonOf } from "./chat-tile-focused-jump-scene";
 import { publishBot } from "./chat-tile-old-history-harness";
+import { emitTextAhead } from "./chat-tile-paged-scene";
 
 vi.mock("@/lib/host/runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
@@ -65,6 +68,7 @@ beforeEach(() => {
   resetQueueEditTileTest();
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   animations?.restore();
   animations = null;
   setCourierDetailedView(CHAT_ARTIFACT.id, false);
@@ -220,6 +224,58 @@ describe("a new task's opening chat with no note of its bot", () => {
 
     expect(document.querySelector("[data-chat-transcript]")).toBe(transcript);
     expect(document.querySelector("[data-courier-bubble-box]")).not.toBeNull();
+  });
+
+  /** The opening chat, whose host then sends its text ahead of the snapshot. */
+  async function openWithTextAhead(): Promise<void> {
+    const stream = installControlledOpeningStream([]);
+    registerNewTaskOpening();
+    writeComposerDraft("And the tests");
+    renderChatTileOpening(
+      { chatId: CHAT_ARTIFACT.id, hostId: CHAT_ARTIFACT.hostId },
+      null,
+    );
+    await settleLegendList();
+    // Its first message already runs, so its box offers Stop.
+    const drawn = () => ({
+      bubbles: document.querySelectorAll("[data-courier-bubble-box]").length,
+      text: screen.getByTestId("composer-editor").textContent,
+      stop: screen.getByRole("button", { name: "Stop" }).outerHTML,
+    });
+    const editor = screen.getByTestId("composer-editor");
+    const before = drawn();
+    expect(before.bubbles).toBe(1);
+
+    const messages = [personMessage("opening-message", 1)];
+    emitTextAhead(
+      { callbacks: stream.callbacks(), rangeRequests: [] },
+      { messages, skeleton: skeletonOf(messages), epoch: 1, focused: false },
+      0,
+      [],
+    );
+    await settleLegendList();
+
+    expect(drawn()).toEqual(before);
+    expect(screen.getByTestId("composer-editor")).toBe(editor);
+  }
+
+  it("draws its message once when its host sends the chat's text ahead of the snapshot", async () => {
+    // Without them the text would wait for the box's names in any case.
+    watchHostCalls(BOX_LISTS, Promise.resolve());
+    await openWithTextAhead();
+  });
+
+  it("takes the next message behind its first one after that text", async () => {
+    await openWithTextAhead();
+
+    fireEvent.keyDown(screen.getByTestId("composer-editor"), { key: "Enter" });
+
+    await waitFor(() =>
+      expect(
+        selectInitialChatHandoff(useInitialChatHandoffStore.getState(), SCOPE)
+          ?.followUps,
+      ).toHaveLength(1),
+    );
   });
 
   it("steers directly once the opening turn has started even while an unready task snapshot still holds the opening record", async () => {

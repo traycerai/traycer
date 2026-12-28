@@ -1,3 +1,4 @@
+import { moveIsPastTheAccept } from "@/lib/environment/move-in-progress";
 import { useEnvironmentStatusQuery } from "@/hooks/environment/use-environment-status-lifecycle";
 import { useCallback } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -31,6 +32,8 @@ export interface HostPlacement extends HostOwnEnvironment {
    * reads do not name.
    */
   readonly local: boolean;
+  /** The new principal can be visible before the settings finish moving. */
+  readonly moving: boolean;
 }
 
 const PENDING: AddressedEnvironment = { environmentId: null, resolved: false };
@@ -80,7 +83,8 @@ export function useHostOwnEnvironment(
     refetchList,
     retryHostLists,
   ]);
-  if (!asking) return { ...PENDING, failed: false, local: false, retry };
+  if (!asking)
+    return { ...PENDING, failed: false, local: false, moving: false, retry };
   const own = ownEnvironmentFrom({
     statusSupported,
     statusFailed: status.isError,
@@ -105,7 +109,8 @@ export function useHostOwnEnvironment(
     hostListFailures: hostLists.failedEnvironmentIds.size,
   });
   const local = knownLocal(statusSupported, status.isError, principal);
-  return { ...own, failed, local, retry };
+  const moving = status.data !== undefined && moveIsPastTheAccept(status.data);
+  return { ...own, failed, local, moving, retry };
 }
 
 function listReadOf(

@@ -524,7 +524,7 @@ describe("adding a bot while Teams isn't connected", () => {
     const user = setupConnectorUser();
     const first = open(server);
     await pressTeams(user);
-    await screen.findByText("Waiting for Teams");
+    await screen.findByText("Finish connecting in your browser");
     first.unmount();
 
     mount(server, { ...OPTIONS, saving: true });
@@ -546,7 +546,7 @@ describe("adding a bot while Teams isn't connected", () => {
     const server = teamsServer(NOT_CONNECTED, {});
     const first = open(server);
     await pressTeams(user);
-    await screen.findByText("Waiting for Teams");
+    await screen.findByText("Finish connecting in your browser");
 
     cloud.status = {
       kind: "refused",
@@ -576,7 +576,7 @@ describe("adding a bot while Teams isn't connected", () => {
     const server = teamsServer(NOT_CONNECTED, {});
     open(server);
     await pressTeams(user);
-    await screen.findByText("Waiting for Teams");
+    await screen.findByText("Finish connecting in your browser");
 
     server.state.teamsApp = ASKED;
     cloud.status = { kind: "awaiting_approval" };
@@ -595,7 +595,7 @@ describe("adding a bot while Teams isn't connected", () => {
     const server = teamsServer(NOT_CONNECTED, {});
     const first = open(server);
     await pressTeams(user);
-    await screen.findByText("Waiting for Teams");
+    await screen.findByText("Finish connecting in your browser");
     first.unmount();
 
     server.state.teamsApp = ASKED;
@@ -615,7 +615,7 @@ describe("adding a bot while Teams isn't connected", () => {
     const user = setupConnectorUser();
     open(teamsServer(NOT_CONNECTED, {}));
     await pressTeams(user);
-    await screen.findByText("Waiting for Teams");
+    await screen.findByText("Finish connecting in your browser");
     const cancels = () => screen.queryAllByRole("button", { name: "Cancel" });
 
     expect(cancels().map((button) => button.textContent)).toEqual([""]);

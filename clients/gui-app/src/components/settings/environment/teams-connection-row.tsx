@@ -84,6 +84,7 @@ export function TeamsConnectionRow(props: TeamsRowProps): ReactNode {
             {addsIn === null ? null : (
               <AddToBotButton
                 title={ADD_TO_BOT}
+                place={connected ? connection.organization : null}
                 environmentId={addsIn}
                 catalogueId={TEAMS}
                 triggersOn={null}

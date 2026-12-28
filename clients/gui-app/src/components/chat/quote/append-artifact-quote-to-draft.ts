@@ -5,14 +5,10 @@ import { epicArtifactMentionToken } from "@traycer/protocol/host/epic/unary-sche
 
 import { mentionAttrsFromAttachment } from "@/lib/composer/tiptap-json-content";
 import type { EntityMentionAttachment } from "@/lib/composer/types";
-import {
-  readComposerDraftSnapshot,
-  useComposerDraftStore,
-} from "@/stores/composer/composer-draft-store";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 
 import {
-  appendBlocks,
+  appendBlocksToChatDraft,
   appendBlocksToNewConversationDraft,
 } from "./append-quote-to-draft";
 
@@ -73,9 +69,7 @@ export function appendArtifactQuoteToDraft(
   address: ChatDraftAddress,
   quote: ArtifactQuote,
 ): void {
-  const draft = readComposerDraftSnapshot(address);
-  const next = appendBlocks(draft.content, buildArtifactQuoteBlocks(quote));
-  useComposerDraftStore.getState().replaceDraft(address, next, null);
+  appendBlocksToChatDraft(address, buildArtifactQuoteBlocks(quote));
 }
 
 /**
@@ -86,11 +80,7 @@ export function appendArtifactMentionToDraft(
   address: ChatDraftAddress,
   artifact: ArtifactMentionRef,
 ): void {
-  const draft = readComposerDraftSnapshot(address);
-  const next = appendBlocks(draft.content, [
-    artifactMentionParagraph(artifact),
-  ]);
-  useComposerDraftStore.getState().replaceDraft(address, next, null);
+  appendBlocksToChatDraft(address, [artifactMentionParagraph(artifact)]);
 }
 
 /**
