@@ -202,13 +202,17 @@ async function mountNotices(rig: RoleChangeRig): Promise<void> {
   await waitFor(() => expect(rig.host.listeners).toBeGreaterThan(0));
 }
 
-/** A menu that asks a computer by mistake shows its entry only then. */
-async function waitForRequestsToSettle(rig: RoleChangeRig): Promise<void> {
+/** A request without an answer is given up after 30 seconds (`DEFAULT_HOST_RPC_FRAME_TIMEOUT_MS`). */
+const PAST_ANY_ANSWER_MS = 30_001;
+
+async function waitPastAnyAnswer(rig: RoleChangeRig): Promise<void> {
   await waitFor(() => expect(rig.queryClient.isFetching()).toBe(0));
+  await act(() => vi.advanceTimersByTimeAsync(PAST_ANY_ANSWER_MS));
 }
 
 describe("the bots, threads and workers task window", () => {
   it("does not offer the window without an own worker, then offers it when one arrives", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     const thread = roleChangeChat("thread", {
       chatKind: "thread",
       parentChatId: "parent",
@@ -219,7 +223,7 @@ describe("the bots, threads and workers task window", () => {
     const rig = await openRoleChangeWindow([parent, thread]);
     await closeLessonWindow();
     renderMenu(rig, taskTab(rig));
-    await waitForRequestsToSettle(rig);
+    await waitPastAnyAnswer(rig);
     expect(
       screen.queryByRole("menuitem", { name: "Bots, threads and workers" }),
     ).toBeNull();
@@ -240,23 +244,25 @@ describe("the bots, threads and workers task window", () => {
   });
 
   it("does not offer the window in an assistant task", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     assistantTask.active = true;
     const rig = await openRoleChangeWindow([parent, worker]);
     await closeLessonWindow();
     renderMenu(rig, taskTab(rig));
-    await waitForRequestsToSettle(rig);
+    await waitPastAnyAnswer(rig);
     expect(
       screen.queryByRole("menuitem", { name: "Bots, threads and workers" }),
     ).toBeNull();
   });
 
   it("does not offer the window when the computer does not support role changes", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     const rig = await makeRoleChangeRig([parent, worker]);
     rig.serveOnly(["epic.previewChatRoleChange"]);
     await rig.render();
     await closeLessonWindow();
     renderMenu(rig, taskTab(rig));
-    await waitForRequestsToSettle(rig);
+    await waitPastAnyAnswer(rig);
     expect(
       screen.queryByRole("menuitem", { name: "Bots, threads and workers" }),
     ).toBeNull();
@@ -306,6 +312,7 @@ describe("the bots, threads and workers task window", () => {
   });
 
   it("does not offer the entry when the only supported change is absent from this app", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     const rig = await makeRoleChangeRig([parent, worker]);
     rig.host.setSupported(rig.epicId, {
       kind: "supported",
@@ -329,6 +336,7 @@ describe("the bots, threads and workers task window", () => {
         undo: true,
       }),
     );
+    await waitPastAnyAnswer(rig);
     expect(
       screen.queryByRole("menuitem", { name: "Bots, threads and workers" }),
     ).toBeNull();
@@ -521,6 +529,7 @@ describe("the bots, threads and workers task window", () => {
   });
 
   it("keeps an offline worker's change button in the window but offers no menu entry", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     const unavailable = await openRoleChangeWindow([parent, worker]);
     await closeLessonWindow();
     const asksBeforeMenu = unavailable.host.previewRequests.filter(
@@ -528,7 +537,7 @@ describe("the bots, threads and workers task window", () => {
     ).length;
     unavailable.turnComputerOff();
     renderMenu(unavailable, taskTab(unavailable));
-    await waitForRequestsToSettle(unavailable);
+    await waitPastAnyAnswer(unavailable);
     expect(
       screen.queryByRole("menuitem", { name: "Bots, threads and workers" }),
     ).toBeNull();
