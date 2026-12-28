@@ -200,12 +200,15 @@ const sessionHostClient = createFixtureSessionHostClient({
   requestId: () => "migration-wait-computer",
   bearerToken: "fixture",
   handlers: {
-    "epic.listChatsDuringMigration": () => ({
-      kind: "chats",
-      epicId: EPIC_ID,
-      ownerUserId: VIEWER_ID,
-      chats: [...computerChats],
-    }),
+    "epic.listChatsDuringMigration": () =>
+      computerChats.length === 0
+        ? { kind: "none", reason: "no chats yet" }
+        : {
+            kind: "chats",
+            epicId: EPIC_ID,
+            ownerUserId: VIEWER_ID,
+            chats: [...computerChats],
+          },
   },
 });
 const messengerFactory = createFixtureMessengerFactory({

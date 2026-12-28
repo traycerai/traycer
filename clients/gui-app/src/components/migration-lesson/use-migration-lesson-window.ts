@@ -377,7 +377,7 @@ function useWaitList(
     beganIn,
     computer,
     chats,
-    isWhole: isAnswered && rolesAreKnown(chats),
+    isWhole: isAnswered && rolesCount && rolesAreKnown(chats),
     view,
     onViewChange: (next) => {
       if (place !== null) changeWait(place, next);

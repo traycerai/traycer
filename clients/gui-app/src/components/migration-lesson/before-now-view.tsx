@@ -97,7 +97,7 @@ export function BeforeNowView(props: {
 
 /**
  * The same view while the task migrates, with the chats whose names are known.
- * Grey shapes stand there while there are none.
+ * Grey shapes stand there while there are none and more can come.
  */
 export function BeforeNowWait(props: {
   readonly pairs: readonly BeforeNowPair[];
@@ -110,8 +110,7 @@ export function BeforeNowWait(props: {
   readonly archived: Archived;
   readonly spoken: string | null;
 }): ReactNode {
-  const { pairs, state } = props;
-  const showsNumbers = props.showsNumbers && pairs.length > 0;
+  const { pairs, state, showsNumbers } = props;
   const groups = pairs.flatMap((pair) => pair.now);
   const list: List = {
     ...listActions(groups, state, props.onStateChange),
@@ -131,7 +130,7 @@ export function BeforeNowWait(props: {
       nowSlot={props.nowSlot}
       wait={{ pairs, state }}
     >
-      {pairs.length === 0 ? (
+      {pairs.length === 0 && !showsNumbers ? (
         <GreyShapes />
       ) : (
         pairs.map((pair) => (

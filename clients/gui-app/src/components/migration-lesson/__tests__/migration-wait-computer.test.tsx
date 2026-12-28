@@ -238,6 +238,12 @@ function sideNames(side: "Before" | "After"): string[] {
   );
 }
 
+function greyShapeBars(): NodeListOf<HTMLSpanElement> {
+  return screen
+    .getByRole("dialog")
+    .querySelectorAll<HTMLSpanElement>('[aria-hidden] span[style*="rem"]');
+}
+
 async function openWait(options: {
   readonly queryRetry: boolean | number;
   readonly server: readonly CloudChatSummaryV17[] | undefined;
@@ -841,6 +847,63 @@ describe("migration wait computer chats", () => {
       expect(task.cloudListCalls()).toBeGreaterThan(0);
     },
   );
+
+  it("shows the archived row and no grey shapes when the only chat is archived", async () => {
+    const serverChat = ownChat({
+      chatId: "archived",
+      createdAt: 1,
+      parentChatId: null,
+      title: "Archived chat",
+      archived: true,
+    });
+    const pending = deferred<ComputerChatsResponse>();
+    const task = await openWait({
+      ...EMPTY_WAIT_OPTIONS,
+      server: [serverChat],
+      computer: [],
+      answer: () => pending.promise,
+    });
+    const queryKey = cloudChatListQueryKey({
+      hostId: HOST_ID,
+      viewerUserId: "lesson-viewer",
+      taskId: TASK_ID,
+    });
+    await waitFor(() =>
+      expect(
+        task.queryClient.getQueryData<CloudListResponse>(queryKey)?.chats,
+      ).toHaveLength(1),
+    );
+    expect(screen.queryByText("1 archived")).toBeNull();
+    expect(greyShapeBars().length).toBeGreaterThan(0);
+
+    await act(async () => {
+      pending.resolve(
+        computerAnswer([
+          computerChat({
+            chatId: "archived",
+            createdAt: 1,
+            parentChatId: null,
+            title: "Archived chat",
+            archived: true,
+            role: { kind: "bot" },
+          }),
+        ]),
+      );
+      await pending.promise;
+    });
+    await waitFor(() =>
+      expect(screen.getAllByText("1 archived")).toHaveLength(2),
+    );
+    expect(screen.getByText("0 chats")).toBeTruthy();
+    expect(greyShapeBars()).toHaveLength(0);
+    for (const side of ["Before", "After"] as const) {
+      expect(
+        screen
+          .queryAllByRole("group", { name: side })
+          .flatMap((group) => within(group).queryAllByRole("button")),
+      ).toHaveLength(0);
+    }
+  });
 
   it("keeps names without roles until a same-connection retry answers none", async () => {
     const first = [
