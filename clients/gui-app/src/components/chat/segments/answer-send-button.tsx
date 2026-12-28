@@ -40,9 +40,9 @@ export function AnswerSendButton(props: {
         >
           {props.sending ? (
             <AgentSpinningDots
-              className="size-3.5"
+              className={undefined}
               testId={undefined}
-              variant="ring"
+              variant={undefined}
             />
           ) : (
             <ArrowUp className="size-3.5" />

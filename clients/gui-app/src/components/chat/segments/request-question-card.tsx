@@ -206,7 +206,7 @@ function OpenQuestionCard(props: {
     fieldId: field.fieldId,
     value: answerOf(field, draftOf(field)),
   }));
-  const answeredCount = answersGiven(answers).length;
+  const given = answersGiven(answers);
   const send = (answerList: typeof answers | null): void => {
     if (session.requestAnswer(requestId, answerList) === null) return;
     updateRequestDraft(requestId, (current) => ({
@@ -280,13 +280,13 @@ function OpenQuestionCard(props: {
       }}
       askedAt={props.askedAt}
       actions={{
-        canSend: canSendAnswers(input, answeredCount),
-        answeredCount,
+        canSend: canSendAnswers(input, given.length),
+        answeredCount: given.length,
         pending: session.busy && draft !== null ? draft.sent : null,
         page: draft?.page ?? 0,
         highlight: draft?.highlight ?? null,
         choose,
-        onSend: () => send(answersGiven(answers)),
+        onSend: () => send(given),
         onSkip: () => send(null),
       }}
       footerOverride={
@@ -943,7 +943,10 @@ function CardActionsRow(props: {
             frozen === "sent" && "disabled:opacity-100",
           )}
           disabled={props.disabled || !actions.canSend}
-          onClick={actions.onSend}
+          onClick={(event) => {
+            // The second press of a double click on Next lands here.
+            if (event.detail < 2) actions.onSend();
+          }}
         >
           {frozen === "sent" ? <Check aria-hidden /> : null}
           {sendLabel(frozen, props.paged)}
@@ -951,7 +954,7 @@ function CardActionsRow(props: {
             <AgentSpinningDots
               className={undefined}
               testId={undefined}
-              variant="ring"
+              variant={undefined}
             />
           ) : null}
         </Button>
@@ -1186,7 +1189,11 @@ function FieldControl(props: {
               badgeDescribesRow={
                 recommended?.optionIds.includes(option.id) === true
               }
-              onToggle={() => toggle(option.id)}
+              onToggle={(event) => {
+                // A pick turns the page, so the second press of a double click
+                // on one lands on the next question's options.
+                if (multi || event.detail < 2) toggle(option.id);
+              }}
             />
           </li>
         ))}

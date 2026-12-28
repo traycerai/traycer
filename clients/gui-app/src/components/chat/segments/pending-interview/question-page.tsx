@@ -1,4 +1,10 @@
-import { use, useCallback, useId, type ReactNode } from "react";
+import {
+  use,
+  useCallback,
+  useId,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Pencil } from "lucide-react";
 import { useReducedMotion } from "motion/react";
@@ -340,7 +346,7 @@ interface OptionRowProps {
   badge: ReactNode;
   /** The badge's text names the row too: a screen reader reads it with the row. */
   badgeDescribesRow: boolean;
-  onToggle: () => void;
+  onToggle: (event: MouseEvent<HTMLButtonElement>) => void;
 }
 
 /** One pickable option; the request question card shares it. */
@@ -469,9 +475,9 @@ function ChoiceHint({ row }: { row: OptionRowProps }) {
     >
       {row.sending ? (
         <AgentSpinningDots
-          className="size-5"
+          className={undefined}
           testId={undefined}
-          variant="ring"
+          variant={undefined}
         />
       ) : (
         <OptionNumberBadge index={row.number} always />
