@@ -16,7 +16,6 @@ import {
   CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR,
   CHAT_SUBSCRIBE_WORKER_ANSWER_MINOR,
   CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR,
-  CHAT_SUBSCRIBE_SEND_CHECK_MINOR,
 } from "./chat-subscribe-connector-minors";
 export {
   CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
@@ -34,7 +33,6 @@ export {
   CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR,
   CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR,
   CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR,
-  CHAT_SUBSCRIBE_SEND_CHECK_MINOR,
 } from "./chat-subscribe-connector-minors";
 import { chatSubscribeSupportsHeldRecords } from "./chat-subscribe-held-records";
 import {
@@ -2271,27 +2269,10 @@ function omitChatClientFrameSettingsField(
   }
 }
 
-export function chatSubscribeSupportsSendCheck(
-  negotiated: SchemaVersion | null,
-): boolean {
-  return (
-    negotiated?.major === 1 &&
-    negotiated.minor >= CHAT_SUBSCRIBE_SEND_CHECK_MINOR
-  );
-}
-
 export function projectChatClientFrameForVersion(
   frame: ChatSubscribeClientFrame,
   negotiated: SchemaVersion | null,
 ): ProjectedChatSubscribeClientFrame {
-  if (
-    frame.kind === "checkSend" &&
-    !chatSubscribeSupportsSendCheck(negotiated)
-  ) {
-    throw new Error(
-      `checkSend requires chat.subscribe@1.${CHAT_SUBSCRIBE_SEND_CHECK_MINOR} or newer`,
-    );
-  }
   if (
     frame.kind === "resolveWaitingTriggers" ||
     frame.kind === "dismissWaitingTrigger"
@@ -2895,14 +2876,6 @@ export function projectChatServerFrameForVersion(
   frame: ProjectedChatSubscribeServerFrame,
   negotiated: SchemaVersion | null,
 ): ProjectedChatSubscribeServerFrame {
-  if (
-    frame.kind === "sendStatus" &&
-    !chatSubscribeSupportsSendCheck(negotiated)
-  ) {
-    throw new Error(
-      `sendStatus requires chat.subscribe@1.${CHAT_SUBSCRIBE_SEND_CHECK_MINOR} or newer`,
-    );
-  }
   const projected = projectChatServerFrameBeforeUltracode(
     projectMessageDeliveryFrame(
       projectFeedbackDraftFrame(

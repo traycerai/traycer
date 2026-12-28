@@ -5,7 +5,6 @@ import {
   chatSubscribeSnapshotServerFrameShallowSchema,
   chatSubscribeSnapshotServerFrameShallowSchemaV16,
   openChatSubscribeWindowedServerFrameSchema,
-  type ChatSendStatus,
   type ChatSubscribeClientFrame,
   type ChatSubscribeServerFrame,
   type OpenChatSubscribeWindowedServerFrame,
@@ -49,7 +48,6 @@ import {
   supportsAutoPermissionMode,
   supportsInterviewSettlementActions,
   type ProjectedChatSubscribeClientFrame,
-  chatSubscribeSupportsSendCheck,
   chatSubscribeSupportsSecretSaved,
 } from "@traycer/protocol/host/agent/gui/chat-frame-compat";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
@@ -308,7 +306,6 @@ export interface ChatStreamCallbacks {
       { readonly kind: "snapshot" }
     >,
   ) => void;
-  readonly onSendStatus?: (frame: ChatSendStatus) => void;
   readonly onSkeletonChunk: (
     frame: Extract<
       OpenChatSubscribeWindowedServerFrame,
@@ -639,13 +636,6 @@ export class ChatStreamClient {
         this.close();
       }
     });
-  }
-
-  sendCheckProtocolSupported(): boolean {
-    return (
-      !this.closed &&
-      chatSubscribeSupportsSendCheck(this.session.getNegotiatedSchemaVersion())
-    );
   }
 
   /**
@@ -1024,11 +1014,6 @@ export class ChatStreamClient {
             },
           });
         } else this.callbacks.onWindowedSnapshot(frame);
-        return;
-      }
-      case "sendStatus": {
-        if (this.sendCheckProtocolSupported())
-          this.callbacks.onSendStatus?.(frame);
         return;
       }
       case "openingTranscript": {

@@ -1408,7 +1408,6 @@ const PROBE_NAMES = [
   "queuedSteerRestartConfirmationSupported",
   "spokenSendProtocolSupported",
   "queuedWorktreeIntentProtocolSupported",
-  "sendCheckProtocolSupported",
   "accessPublicationProtocolSupported",
   "secretSavedProtocolSupported",
   "focusedIndexProtocolSupported",
@@ -1450,7 +1449,6 @@ const STORE_READS: Record<
   queuedSteerRestartConfirmationSupported: (h) =>
     h.store.getState().queuedSteerRestartConfirmationSupported(),
   spokenSendProtocolSupported: (h) => h.store.getState().takesSpokenMessages(),
-  sendCheckProtocolSupported: (h) => h.sendChecks?.supported(),
   queuedWorktreeIntentProtocolSupported: (h) =>
     h.store.getState().queuedWorktreeIntentProtocolSupported,
   accessPublicationProtocolSupported: (h) =>

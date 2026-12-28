@@ -2370,8 +2370,6 @@ function useChatSessionBinding(
           result.client.spokenSendProtocolSupported(),
         queuedWorktreeIntentProtocolSupported: () =>
           result.client.queuedWorktreeIntentProtocolSupported(),
-        sendCheckProtocolSupported: () =>
-          result.client.sendCheckProtocolSupported(),
         accessPublicationProtocolSupported: () =>
           result.client.accessPublicationProtocolSupported(),
         focusedIndexProtocolSupported: () =>

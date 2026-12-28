@@ -22,7 +22,6 @@ import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtur
 import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
-import type { ChatLoadRangeRequest } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import type { ChatSubscribeServerFrame } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
@@ -265,8 +264,6 @@ type SendFrame = Extract<ChatSubscribeClientFrame, { readonly kind: "send" }>;
 interface ChatStream {
   readonly callbacks: ChatStreamCallbacks;
   readonly sent: readonly ChatSubscribeClientFrame[];
-  sendCheckProtocolSupported?: boolean;
-  readonly ranges?: ChatLoadRangeRequest[];
 }
 
 export const streams: ChatStream[] = [];
@@ -285,26 +282,16 @@ export const snapshotMessages: SnapshotMessage[] = [];
 function installChatStreams(): void {
   __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
     const sent: ChatSubscribeClientFrame[] = [];
-    const ranges: ChatLoadRangeRequest[] = [];
-    const stream = {
-      callbacks,
-      sent,
-      ranges,
-      sendCheckProtocolSupported: false,
-    };
-    streams.push(stream);
+    streams.push({ callbacks, sent });
     return {
       sendAction: (frame) => {
         sent.push(frame);
       },
-      sendCheckProtocolSupported: () => stream.sendCheckProtocolSupported,
       sameTurnSteeringProtocolSupported: () => true,
       accessPublicationProtocolSupported: () => true,
       autoPermissionModeProtocolSupported: () => true,
       draftBlobBridgeSupported: () => true,
-      requestTranscriptRange: (request) => {
-        ranges.push(request);
-      },
+      requestTranscriptRange: () => undefined,
       requestResnapshot: () => undefined,
       heldRecordsLine: () => null,
       close: () => undefined,
