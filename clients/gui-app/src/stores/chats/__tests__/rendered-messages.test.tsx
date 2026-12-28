@@ -5847,9 +5847,82 @@ describe("Session ended after a later turn", () => {
   };
   const moved = "This answer stopped when the chat moved to another computer.";
 
+  const cut = cutTurn("cut", "HOST_SHUTDOWN", moved);
+  const cutStart = { ...start, turnId: "cut", messageId: "original" };
+  const history = [userMessage("original"), cut];
+  const continuing = {
+    ...RUNNING_ACTIVE_TURN,
+    userMessageId: "original",
+    startedAt: 3000,
+    updatedAt: 3000,
+  };
+  it.each(["original", "different"])(
+    "only hides the cut while the %s request runs",
+    (userMessageId) => {
+      const messages =
+        userMessageId === "original"
+          ? history
+          : [...history, userMessageAt(userMessageId, 2500)];
+      const hook = renderRenderedMessages({ messages, events: [cutStart] });
+      const warning = () =>
+        hook.result.current
+          .flatMap((row) => row.segments)
+          .some(
+            (segment) => segment.kind === "error" && segment.message === moved,
+          );
+      expect(warning()).toBe(true);
+      hook.patch({
+        runStatus: "running",
+        activeTurn: { ...continuing, userMessageId },
+      });
+      expect(warning()).toBe(userMessageId !== "original");
+      const next = {
+        ...start,
+        eventId: "next",
+        turnId: continuing.turnId,
+        messageId: userMessageId,
+        timestamp: 3000,
+      };
+      hook.patch({
+        runStatus: "idle",
+        activeTurn: null,
+        events: [
+          cutStart,
+          next,
+          { ...next, type: "turn.completed", eventId: "done", timestamp: 4000 },
+        ],
+      });
+      expect(warning()).toBe(true);
+      hook.patch({
+        messages: [
+          ...messages,
+          {
+            ...assistantMessage(next.turnId, 4000),
+            blocks: [plainTextBlock("answer", 4000, "Done")],
+          },
+        ],
+      });
+      expect(warning()).toBe(true);
+    },
+  );
+
+  it("keeps a moved ending without the original request id even with a later index boundary", () => {
+    const hook = renderRenderedMessages({
+      messages: [cut],
+      events: [{ ...cutStart, messageId: null }],
+      latestForkable: "offscreen",
+      skeleton: [{ rowId: "assistant:cut" }, { rowId: "assistant:later" }],
+    });
+    expect(hook.result.current[0].segments).toMatchObject([{ message: moved }]);
+    hook.patch({ runStatus: "running", activeTurn: continuing });
+    expect(hook.result.current[0].segments).toMatchObject([{ message: moved }]);
+  });
+
   it("hides a moved ending from the first Working row and restores it if stopped before start", () => {
-    const cut = cutTurn("cut", "HOST_SHUTDOWN", moved);
-    const hook = renderRenderedMessages({ messages: [cut] });
+    const hook = renderRenderedMessages({
+      messages: [cut],
+      events: [cutStart],
+    });
     const found = () =>
       buildChatFindRows(
         hook.result.current,
@@ -5863,12 +5936,14 @@ describe("Session ended after a later turn", () => {
     hook.patch({ runStatus: "running" });
     expect(hook.result.current).toMatchObject([{ runState: "running" }]);
     expect(found()).toBe("");
-    hook.patch({ activeTurn: RUNNING_ACTIVE_TURN });
+    hook.patch({ activeTurn: continuing });
     expect(hook.result.current).toMatchObject([{ runState: "running" }]);
     hook.patch({
       activeTurn: null,
       runStatus: "idle",
+      messages: [cut, assistantMessage(continuing.turnId, 3000)],
       events: [
+        cutStart,
         {
           ...start,
           eventId: "stop",
@@ -5884,7 +5959,6 @@ describe("Session ended after a later turn", () => {
   });
 
   it("keeps words before the move without a divider and leaves other endings alone", () => {
-    const cut = cutTurn("cut", "HOST_SHUTDOWN", moved);
     const { result } = renderRenderedMessages({
       messages: [
         {
@@ -5894,20 +5968,31 @@ describe("Session ended after a later turn", () => {
             ...cut.blocks,
           ],
         },
-        cutTurn("failed", "CHAT_MOVE_INTERRUPTED", moved),
-        cutTurn("other", "HOST_SHUTDOWN", moved + " More."),
-        assistantMessage("next", 3000),
       ],
+      events: [cutStart],
+      activeTurn: continuing,
+      runStatus: "running",
     });
-    expect(result.current.map((row) => row.segments)).toMatchObject([
-      [{ kind: "text", markdown: "Partial answer" }],
-      [{ kind: "error", code: "CHAT_MOVE_INTERRUPTED" }],
-      [{ kind: "error", message: moved + " More." }],
-      [],
+    expect(result.current[0]?.segments).toMatchObject([
+      { kind: "text", markdown: "Partial answer" },
     ]);
   });
 
-  it("does not announce a blank cut turn when its continuation has already started and finished", ({
+  it("keeps real failures and near matches during activation", () => {
+    const { result } = renderRenderedMessages({
+      messages: [
+        cutTurn("failed", "CHAT_MOVE_INTERRUPTED", moved),
+        cutTurn("other", "HOST_SHUTDOWN", moved + " More."),
+      ],
+      runStatus: "running",
+    });
+    expect(result.current.flatMap((row) => row.segments)).toMatchObject([
+      { kind: "error", code: "CHAT_MOVE_INTERRUPTED" },
+      { kind: "error", message: moved + " More." },
+    ]);
+  });
+
+  it("does not announce a blank cut turn during the live continuation", ({
     onTestFinished,
   }) => {
     vi.useFakeTimers({ toFake: ["queueMicrotask"] });
@@ -5926,18 +6011,17 @@ describe("Session ended after a later turn", () => {
       { initialProps: { messages: hook.result.current } },
     );
     hook.patch({
-      messages: [cutTurn("cut", "HOST_SHUTDOWN", moved)],
-      events: [
-        { ...start, timestamp: 3000 },
-        { ...start, type: "turn.completed", timestamp: 4000, eventId: "done" },
-      ],
+      messages: [cut],
+      events: [cutStart],
+      activeTurn: continuing,
+      runStatus: "running",
     });
     listener.rerender({ messages: hook.result.current });
     act(() => {
       vi.runAllTicks();
     });
     expect(listener.result.current).toBeNull();
-    expect(hook.result.current).toEqual([]);
+    expect(hook.result.current).toMatchObject([{ runState: "running" }]);
   });
 
   it.each(["HOST_SHUTDOWN", "TURN_ENDING_UNRECORDED"])(

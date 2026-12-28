@@ -1,3 +1,4 @@
+import { runningTurn } from "@/stores/chats/__tests__/windowed-session-fixtures";
 import { unpostedOutsideTexts } from "../outside-events";
 import { renderHook } from "@testing-library/react";
 import { useRenderedMessages } from "@/stores/chats/rendered-messages";
@@ -379,12 +380,12 @@ describe("outside activity intervals", () => {
       expect(drawn.targets.get(id)?.line).toBe(lineAt(drawn, 1).id);
   });
 
-  it("keeps the Slack draft without a moved ending when the continuation stops before more words", () => {
+  it("keeps the Slack draft without a moved ending during the continuation", () => {
     const drawn = drawRun(
       [
-        outsideRow(priya("ask", DAY_ONE)),
+        outsideRow(priya("m-1", DAY_ONE)),
         turn("cut", DAY_ONE + 1, [
-          words("draft", DAY_ONE + 1, "ask"),
+          words("draft", DAY_ONE + 1, "m-1"),
           {
             type: "error",
             blockId: "cut-error",
@@ -399,12 +400,11 @@ describe("outside activity intervals", () => {
         ]),
       ],
       {
-        activeTurn: null,
+        activeTurn: runningTurn("next"),
         events: [
-          event("turn.started", "cut", "ask", DAY_ONE + 1),
-          event("turn.interrupted", "cut", "ask", DAY_ONE + 2),
-          event("turn.started", "next", "ask", DAY_ONE + 3),
-          event("turn.stopped", "next", "ask", DAY_ONE + 4),
+          event("turn.started", "cut", "m-1", DAY_ONE + 1),
+          event("turn.interrupted", "cut", "m-1", DAY_ONE + 2),
+          event("turn.started", "next", "m-1", DAY_ONE + 3),
         ],
       },
       [],

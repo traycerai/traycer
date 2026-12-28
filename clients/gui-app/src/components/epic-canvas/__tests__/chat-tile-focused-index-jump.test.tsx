@@ -468,17 +468,17 @@ describe("a jump in the Focused view over the Focused index", () => {
     expect(mountedRow("assistant:turn-cut")).toBeNull();
   });
 
-  it("omits the moved warning in Focused and Detailed even when only Detailed has the next turn", async () => {
+  it("keeps the moved ending in both views when a later turn is only in Detailed", async () => {
     await openDense({
       ...allLoaded([opening(), ...sends(24, 2), movedCut, silentTurn()]),
       latestForkableAssistantMessageId: "message-silent",
     });
     const check = async () => {
-      jumpTo({ kind: "message", messageId: "message-send-25" });
+      jumpTo({ kind: "message", messageId: "cut" });
       await settleLegendList();
-      expect(mountedRow("assistant:turn-message-send-25")).not.toBeNull();
-      expect(document.body.textContent).not.toContain("Session ended");
-      expect(mountedRow("assistant:turn-cut")).toBeNull();
+      expect(rowOf("assistant:turn-cut").textContent).toContain(
+        "Session ended",
+      );
     };
     await check();
     await showDetailed();

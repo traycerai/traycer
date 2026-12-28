@@ -153,11 +153,6 @@ function selectTranscript(
   return {
     messages: s.messages,
     events: s.events,
-    skeleton: s.transcriptWindow.skeleton,
-    latestForkable:
-      s.transcriptWindow.focused === null
-        ? null
-        : (s.transcriptDerived?.latestForkableAssistantMessageId ?? null),
     rowContext: s.transcriptRowContext,
     setupCardWindows: s.transcriptDerived?.setupCardWindows ?? EMPTY_WINDOWS,
     pendingUserMessages: s.pendingUserMessages,
