@@ -1,3 +1,4 @@
+import { TRACY_ENTRY_LABEL } from "@/components/layout/tabs/use-tracy-entry";
 import {
   chatRow,
   taskPanelBotsAndThreads,
@@ -194,6 +195,46 @@ export function owningBotId(
     id = chat.parentId;
   }
   return null;
+}
+
+/**
+ * The signed-in person's Tracy as an ordinary chat mention row. Picking her
+ * inserts a regular chat mention (`chat:<epicId>/<chatId>`) with no new type.
+ */
+export function tracyMentionEntry(
+  epicId: string,
+  chatId: string,
+): EpicChatMentionEntry {
+  return {
+    kind: "epic-chat",
+    id: `chat:${epicId}:${chatId}`,
+    token: `chat:${epicId}/${chatId}`,
+    epicId,
+    epicTitle: TRACY_ENTRY_LABEL,
+    chatId,
+    label: TRACY_ENTRY_LABEL,
+    description: "",
+    parentId: null,
+    updatedAt: 0,
+    archived: false,
+  };
+}
+
+/**
+ * Appends Tracy after the task's own bots, deduplicating by entry/chat id so
+ * nothing can list her twice.
+ */
+export function appendTracyBotEntry(
+  bots: ReadonlyArray<EpicChatMentionEntry>,
+  tracy: EpicChatMentionEntry | null,
+): ReadonlyArray<EpicChatMentionEntry> {
+  if (tracy === null) return bots;
+  if (
+    bots.some((entry) => entry.id === tracy.id || entry.chatId === tracy.chatId)
+  ) {
+    return bots;
+  }
+  return [...bots, tracy];
 }
 
 /**
