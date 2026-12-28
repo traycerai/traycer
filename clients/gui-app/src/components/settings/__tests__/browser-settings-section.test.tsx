@@ -409,6 +409,51 @@ describe("<BrowserSettingsSection /> website sessions", () => {
     ).toBeNull();
   });
 
+  it.each([
+    { action: "first removal", cached: null, prior: "finished" },
+    {
+      action: "retry",
+      cached: { state: "incomplete", attemptId: "cached" },
+      prior: "incomplete",
+    },
+  ] as const)(
+    "waits past a prior result that arrived during the $action dialog",
+    async ({ cached, prior }) => {
+      vi.useFakeTimers();
+      try {
+        const dialog = Promise.withResolvers<boolean>();
+        browserView.forgetLogins.mockReturnValueOnce(dialog.promise);
+        const view = renderSection(controller({}), {
+          kind: "sealed",
+          removal: cached,
+        });
+        fireEvent.click(screen.getByRole("button", { name: "Remove all…" }));
+        sites.current = {
+          kind: "sealed",
+          removal: { state: prior, attemptId: "previous" },
+        };
+        view.rerender(browserSettingsSection());
+        expect(refetch).not.toHaveBeenCalled();
+        await act(async () => {
+          dialog.resolve(true);
+          await dialog.promise;
+        });
+        expect(refetch).toHaveBeenCalledTimes(1);
+        view.rerender(browserSettingsSection());
+        await act(() => vi.advanceTimersByTimeAsync(1000));
+        expect(refetch.mock.calls.length).toBeGreaterThan(1);
+        if (cached)
+          expect(
+            screen.getByText(/Some saved login data couldn’t/),
+          ).not.toBeNull();
+        await act(() => vi.advanceTimersByTimeAsync(60_000));
+        expect(screen.getByText(/Couldn’t confirm removal/)).not.toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("keeps an incomplete removal visible across stale and working replies until retry finishes", async () => {
     const warning =
       "Some saved login data couldn’t be removed on this computer. Try Remove all again.";

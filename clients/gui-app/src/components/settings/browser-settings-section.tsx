@@ -5,6 +5,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
@@ -385,13 +386,6 @@ function useRemovalCheck(
   removal: BrowserSavedLoginSitesResponse["removal"],
   refresh: () => void,
 ) {
-  const mounted = useRef(false);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
   const [sent, setSent] = useState(false);
   const [check, setCheck] = useState<{
     readonly previous: string | null;
@@ -431,6 +425,18 @@ function useRemovalCheck(
     return () => window.clearTimeout(timer);
   }, [check, refresh]);
   const warning = check?.warning === true || removal?.state === "incomplete";
+  // A refresh may replace the cached attempt while native confirmation is
+  // open. Compare against the last committed result when the dialog answers.
+  const latest = useRef<{
+    removal: BrowserSavedLoginSitesResponse["removal"];
+    warning: boolean;
+  } | null>(null);
+  useLayoutEffect(() => {
+    latest.current = { removal, warning };
+    return () => {
+      latest.current = null;
+    };
+  }, [removal, warning]);
   return {
     sent,
     pending: check !== null,
@@ -439,17 +445,20 @@ function useRemovalCheck(
     restart: () => {
       if (check) setCheck({ ...check, expired: false });
     },
-    requested: (): boolean => {
+    requested: (): "sent" | "checking" | null => {
       // The dialog may outlive the account or computer it was opened for.
-      if (!mounted.current) return false;
-      if (removal === undefined) setSent(true);
-      else
-        setCheck({
-          previous: removal?.attemptId ?? null,
-          warning,
-          expired: false,
-        });
-      return true;
+      const current = latest.current;
+      if (current === null) return null;
+      if (current.removal === undefined) {
+        setSent(true);
+        return "sent";
+      }
+      setCheck({
+        previous: current.removal?.attemptId ?? null,
+        warning: current.warning,
+        expired: false,
+      });
+      return "checking";
     },
   };
 }
@@ -518,8 +527,9 @@ function SavedWebsiteSessionsRow(props: {
       "[browser] clearing the browser partition failed",
     );
     if (!confirmed) return confirmed;
-    if (!removalCheck.requested()) return false;
-    if (removal === undefined) {
+    const status = removalCheck.requested();
+    if (status === null) return false;
+    if (status === "sent") {
       setCleared((current) => [
         ...new Set([...current, ...sites.map((site) => site.domain)]),
       ]);
