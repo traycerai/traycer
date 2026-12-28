@@ -63,11 +63,17 @@ vi.mock("@/components/whats-new/whats-new-stage", () => ({
   },
 }));
 
-const catalogue = vi.hoisted((): { current: SandboxCatalogue | undefined } => ({
-  current: undefined,
-}));
+const NO_ANSWER = vi.hoisted(() => ({ data: undefined, isSuccess: false }));
+const catalogue = vi.hoisted(
+  (): {
+    current: {
+      readonly data: SandboxCatalogue | undefined;
+      readonly isSuccess: boolean;
+    };
+  } => ({ current: NO_ANSWER }),
+);
 vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
-  useSandboxCatalogue: () => ({ data: catalogue.current }),
+  useSandboxCatalogue: () => catalogue.current,
 }));
 
 // So do its rooms on the menu.
@@ -96,7 +102,7 @@ beforeEach(() => {
   startNewTask.mockClear();
   toast.mockClear();
   scenes.length = 0;
-  catalogue.current = undefined;
+  catalogue.current = NO_ANSWER;
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState());
   useOnboardingStore.getState().reset();
   useWhatsNewStore.setState(useWhatsNewStore.getInitialState());
@@ -336,16 +342,27 @@ describe("WhatsNewPage", () => {
   });
 
   it("says that sandboxes are closed while the server offers none", () => {
-    catalogue.current = { providers: [] };
+    catalogue.current = { data: { providers: [] }, isSuccess: true };
     openTour("from-v1");
     press("Show me around");
     press("Floor 6, Sandboxes");
     press("Turn on the light");
     expect(heading()).toBe("Close the laptop.");
     expect(document.body.textContent).toContain(
-      "Sandboxes aren’t available right now.",
+      "New sandboxes aren’t available right now.",
     );
     expect(document.body.textContent).not.toContain(
+      "choose a sandbox as its computer",
+    );
+  });
+
+  it("keeps the usual words when the answer that closed sandboxes fails to refresh", () => {
+    catalogue.current = { data: { providers: [] }, isSuccess: false };
+    openTour("from-v1");
+    press("Show me around");
+    press("Floor 6, Sandboxes");
+    press("Turn on the light");
+    expect(document.body.textContent).toContain(
       "choose a sandbox as its computer",
     );
   });

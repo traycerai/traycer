@@ -347,7 +347,7 @@ for (const size of ["phone", "small-phone"] as const) {
     await page.getByRole("button", { name: "All floors" }).click();
     await page.getByRole("button", { name: "Floor 6, Sandboxes" }).click();
     await expect(page.locator(".whats-new-start-here")).toContainText(
-      "Sandboxes aren’t available right now.",
+      "New sandboxes aren’t available right now.",
     );
     await page.getByRole("button", { name: "Wake the bot" }).click();
     await nextFrames(page, 3);

@@ -92,7 +92,7 @@ const agent = vi.hoisted(
   }),
 );
 vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
-  useSandboxCatalogue: () => ({ data: undefined }),
+  useSandboxCatalogue: () => ({ data: undefined, isSuccess: false }),
 }));
 vi.mock("@/hooks/providers/use-providers-list-query", () => ({
   useProvidersList: () => ({

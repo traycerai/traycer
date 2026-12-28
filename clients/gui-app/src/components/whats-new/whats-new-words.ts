@@ -125,7 +125,7 @@ export const SANDBOXES_CLOSED: FloorWords = {
   heading: "Close the laptop.",
   text: SANDBOX_TEXT,
   start:
-    "Sandboxes aren’t available right now. When they are, choose one as a new task’s computer.",
+    "New sandboxes aren’t available right now. When they are, choose one as a new task’s computer.",
 };
 
 export const INTRO: Readonly<Record<WhatsNewOpening, Words>> = {

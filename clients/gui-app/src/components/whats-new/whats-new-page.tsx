@@ -374,6 +374,9 @@ export function WhatsNewPage(props: TourInput): ReactNode {
   const rootRef = useRef<HTMLElement | null>(null);
   const visit = useVisit(props, opening, calm);
   const [liftOpen, setLiftOpen] = useState(false);
+  // Asked once for the whole tour, not by each screen. A set-up without the
+  // tour has no floors to ask for.
+  const sandboxesClosed = useSandboxesAreClosed(props.rides);
   useTourOnScreen();
   useVisitKeys(rootRef, visit, liftOpen ? () => setLiftOpen(false) : null);
   const { step, floor } = visit;
@@ -441,6 +444,7 @@ export function WhatsNewPage(props: TourInput): ReactNode {
           bot={bot}
           own={own}
           making={making}
+          sandboxesClosed={sandboxesClosed}
           onMake={() => setMaking(true)}
         />
         <Leave visit={visit} />
@@ -504,6 +508,7 @@ function Telling(props: {
   readonly bot: WhatsNewBot;
   readonly own: readonly OpenChat[];
   readonly making: boolean;
+  readonly sandboxesClosed: boolean;
   readonly onMake: () => void;
 }): ReactNode {
   const { visit, opening, bot, own, making } = props;
@@ -528,6 +533,7 @@ function Telling(props: {
         opening={opening}
         inVersion1={visit.inVersion1}
         setsUp={setsUp}
+        sandboxesClosed={props.sandboxesClosed}
       >
         {step === "end" ? (
           <End
@@ -659,6 +665,7 @@ function Copy(props: {
   readonly opening: WhatsNewOpening;
   readonly inVersion1: boolean;
   readonly setsUp: boolean;
+  readonly sandboxesClosed: boolean;
   readonly children: ReactNode;
 }): ReactNode {
   const { screen, opening } = props;
@@ -667,8 +674,7 @@ function Copy(props: {
     headingRef.current?.focus({ preventScroll: true });
   }, []);
   const floor = typeof screen === "number" ? screen : null;
-  const sandboxesClosed = useSandboxesAreClosed();
-  const words = wordsOf(screen, opening, props.setsUp, sandboxesClosed);
+  const words = wordsOf(screen, opening, props.setsUp, props.sandboxesClosed);
   return (
     <section
       ref={keepNoticesAbove}
@@ -697,7 +703,7 @@ function Copy(props: {
           <p>{words.text}</p>
           {floor === null ? null : (
             <p className="whats-new-start-here">
-              {floorWords(floor, opening, sandboxesClosed).start}
+              {floorWords(floor, opening, props.sandboxesClosed).start}
             </p>
           )}
         </div>
