@@ -432,6 +432,14 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
     if (afterSettle) this.reportHostSignIn(hostId, sessionId, hostSignIn);
   }
 
+  reportRelayDemand(hostId: string): void {
+    void this.options.client.reportEvidence({
+      kind: "relay-demand",
+      hostId,
+      at: this.options.now(),
+    });
+  }
+
   /**
    * A loss seen asleep, or of a host that still settles, waits for the settle:
    * the session it ends was opened before the sleep.
@@ -441,11 +449,24 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
     sessionId: string,
     transportKind: SelectionTransportKind,
   ): void {
+    this.endSession(hostId, sessionId, transportKind, false);
+  }
+
+  relayRetired(hostId: string, sessionId: string): void {
+    this.endSession(hostId, sessionId, "remote-relay", true);
+  }
+
+  private endSession(
+    hostId: string,
+    sessionId: string,
+    transportKind: SelectionTransportKind,
+    idle: boolean,
+  ): void {
     this.sessions.delete(sessionId);
     if (this.asleep || this.settlingHosts.has(hostId)) {
       this.settlingHosts.add(hostId);
       const report = (): void => {
-        this.reportSessionLost(hostId, sessionId, transportKind);
+        this.reportSessionLost(hostId, sessionId, transportKind, false);
       };
       this.held.push({
         hostId,
@@ -455,19 +476,21 @@ export class SelectionEvidenceKernel implements SelectionEvidenceTarget {
       });
       return;
     }
-    this.reportSessionLost(hostId, sessionId, transportKind);
+    this.reportSessionLost(hostId, sessionId, transportKind, idle);
   }
 
   private reportSessionLost(
     hostId: string,
     sessionId: string,
     transportKind: SelectionTransportKind,
+    idle: boolean,
   ): void {
     void this.options.client.reportEvidence({
       kind: "session",
       hostId,
       sessionId,
       transition: "lost",
+      ...(idle ? { idleRetirement: true as const } : {}),
       transportKind,
       at: this.options.now(),
     });

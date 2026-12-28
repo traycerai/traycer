@@ -152,6 +152,8 @@ export interface RemoteSessionIdentity {
 }
 
 interface CacheEntry {
+  /** A lazy binding alone is not a connection attempt. */
+  beganDial: boolean;
   readonly dialDemand: RemoteDialDemand;
   readonly session: IRemoteSession<
     VersionedRpcRegistry,
@@ -411,6 +413,7 @@ export function acquireRemoteSession<
     identityCurrent: () => boolean,
     dialDemand: RemoteDialInterest,
     mayFinishLocalWork: () => boolean,
+    noteDial: () => void,
   ) => IRemoteSession<RpcRegistry, StreamRegistry>,
 ): IRemoteSession<RpcRegistry, StreamRegistry> & {
   readonly isIdentityCurrent: () => boolean;
@@ -495,8 +498,15 @@ export function acquireRemoteSession<
         !entry.proactiveWakeEligible &&
         !entry.keyRetired &&
         (!entry.superseded || entry.localGenerationOnly),
+      () => {
+        if (!entry || entry.superseded || entry.keyRetired) return;
+        entry.beganDial = true;
+        // Re-admission after waiting for a permit need not change refCount.
+        notifyReadinessChanged();
+      },
     );
     const created: CacheEntry = {
+      beganDial: false,
       dialDemand,
       session,
       identity,
@@ -681,7 +691,15 @@ export function acquireRemoteSession<
       }
       entriesByKey.delete(key);
       entry.disposeReadinessWiring();
-      entry.session.close();
+      if (
+        entry.identity.openAuth === "session-grant-or-sign-in" &&
+        !entry.keyRetired &&
+        !entry.superseded &&
+        entry.session.isHostAttached() &&
+        entry.session.closeAfterLinger
+      ) {
+        entry.session.closeAfterLinger();
+      } else entry.session.close();
       notifyReadinessChanged();
     }, REMOTE_SESSION_LINGER_MS);
     // BORROWABILITY changed (1 -> 0 consumers, linger now armed): this entry
@@ -1345,6 +1363,31 @@ function isReadyRemoteEntry(entry: CacheEntry): boolean {
     suiteMatchesIdentity(entry) &&
     entry.session.isReady()
   );
+}
+
+/** Readers awaiting a relay grant or handshake for this account. */
+export function waitingRemoteSessionHostIds(
+  userId: string,
+  authEpoch: string,
+): ReadonlySet<string> {
+  const hosts = new Set<string>();
+  for (const entry of entriesByKey.values()) {
+    const { identity, session } = entry;
+    if (
+      identity.openAuth === "session-grant-or-sign-in" &&
+      identity.userId === userId &&
+      identity.authEpoch === authEpoch &&
+      entry.refCount > 0 &&
+      entry.beganDial &&
+      !entry.superseded &&
+      !entry.keyRetired &&
+      entry.dialDemand.read() !== "waiting" &&
+      !session.isClosed() &&
+      !session.isReady()
+    )
+      hosts.add(identity.hostId);
+  }
+  return hosts;
 }
 
 export function hasReadyRemoteSession(hostId: string): boolean {
