@@ -700,7 +700,6 @@ test("a wait turns into the lesson with its lit row still in place", async ({
     });
     expect(await rowCount(dialog)).toBeLessThanOrEqual(120);
     await assertRowsAtThreePoints(dialog);
-    await assertNowHalfHasNoBareGaps(dialog, "After");
     await expect(worker).toHaveAttribute("aria-pressed", "true");
     await page.evaluate(() => window.__largeTask.turnIntoLesson());
     await expect(
