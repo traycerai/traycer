@@ -21,18 +21,11 @@ import {
   isCursorAfter,
   normalizeCloudEvent,
 } from "@/lib/comm-graph/comm-graph-cloud-subscription";
-import {
-  compareCommGraphEvents,
-  type CommGraphEvent,
-} from "@/lib/comm-graph/comm-graph-events";
+import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import { isPersonCommGraphFeed } from "@/lib/comm-graph/comm-graph-feed";
 import {
-  isPairReachPaused,
   isReadBackTo,
-  pairReachFrom,
   pairReachHolding,
-  withPairReachAsked,
-  withPairReachPage,
   type PairReach,
 } from "@/lib/comm-graph/comm-graph-pair-reach";
 
@@ -79,6 +72,7 @@ export interface DrawnMessages {
   readonly readId: number;
   readonly sides: AgentConversationSides;
   readonly feed: string | null;
+  /** In no order. */
   readonly events: ReadonlyArray<CommGraphEvent>;
   /** No message of the feed is missing among them back to here. */
   readonly reach: PairReach;
@@ -172,7 +166,7 @@ function pairReads(
     fewest = aChunks.flatMap((aChunk) =>
       bChunks.map((bChunk) => ({
         sides: { a: aChunk, b: bChunk },
-        ...pairReachFrom(null),
+        before: null,
       })),
     );
     most = fewest.length - 1;
@@ -185,7 +179,7 @@ function pairReads(
  * least far.
  */
 function reachOf({ reads }: Pick<PairState, "reads">): PairReach {
-  return pairReachHolding(reads) ?? pairReachFrom(null);
+  return pairReachHolding(reads) ?? { before: null };
 }
 
 /**
@@ -266,7 +260,7 @@ function withNewest(
       ...read,
       reads: read.reads.map((share, index) => ({
         ...share,
-        ...pairReachFrom(pages[index].next),
+        before: pages[index].next,
       })),
       opening: { cursor: oldestCursor(heads) },
       unreplayed: unreplayedAfter(heads),
@@ -276,7 +270,7 @@ function withNewest(
 }
 
 /**
- * What `read` has brought that can be shown, in display order: the messages sent
+ * What `read` has brought that can be shown, in no order: the messages sent
  * since the oldest time every one of its reads has reached, as far as they and
  * the live feed have come. Among those none is missing. One uploaded late
  * appears at its own time: among those shown, or once the reads have reached it.
@@ -292,8 +286,7 @@ function broughtMessages(
       const arrived = { ingestVersion: event.ingestVersion ?? 0, eventId };
       return unreplayed === null || !isCursorAfter(arrived, unreplayed.after);
     })
-    .map(([, event]) => event)
-    .sort(compareCommGraphEvents);
+    .map(([, event]) => event);
 }
 
 /** What the tab draws of its pages. */
@@ -321,8 +314,6 @@ export interface PairConversation {
    * `null` with none left.
    */
   readonly before: PairPosition | null;
-  /** The last pages had nothing to show, and the reader is to say to go on. */
-  readonly isPaused: boolean;
   readonly loadingOlder: boolean;
   /** Asks for the next older page; `null` while none can be asked for. */
   readonly loadOlder: (() => void) | null;
@@ -343,7 +334,6 @@ export function conversationOf(
     replaying,
     complete: hasJoined && reach.before === null && !replaying,
     before: reach.before,
-    isPaused: isPairReachPaused(reach),
   };
 }
 
@@ -364,9 +354,7 @@ export type PairStep =
   /** The cloud has deleted every message below the version. */
   | { readonly type: "deleted"; readonly below: number }
   /** The live feed has brought everything through the version. */
-  | { readonly type: "caughtUp"; readonly version: number }
-  /** The reader wants to go on past pages that had nothing to show. */
-  | { readonly type: "goOn" };
+  | { readonly type: "caughtUp"; readonly version: number };
 
 /** `read`, drawn from now on if it goes back to `keptFrom`. */
 function withJoin(read: PairState, keptFrom: PairPosition | null): PairState {
@@ -389,13 +377,10 @@ export function withStep(
       return { ...read, olderAsked: step.of };
     case "older": {
       const { asked, page } = step;
-      const isSilent = page.events.length === 0;
       const next = {
         ...withEvents(read, page.events),
         reads: read.reads.map((share) =>
-          share === asked
-            ? withPairReachPage(share, page.next, isSilent)
-            : share,
+          share === asked ? { ...share, before: page.next } : share,
         ),
         olderAsked: null,
       };
@@ -410,8 +395,6 @@ export function withStep(
         step.version >= read.unreplayed.throughVersion
         ? { ...read, unreplayed: null }
         : read;
-    case "goOn":
-      return { ...read, reads: read.reads.map(withPairReachAsked) };
   }
 }
 
@@ -518,7 +501,7 @@ export function openedPages(
       ...read,
       previous: onScreen?.events.length === 0 ? null : onScreen,
       hasJoined: false,
-      reads: pairs ?? [{ sides: null, ...pairReachFrom(null) }],
+      reads: pairs ?? [{ sides: null, before: null }],
       suppliers: new Map(),
       opening: null,
       events: new Map(),

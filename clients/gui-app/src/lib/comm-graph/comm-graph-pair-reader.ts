@@ -22,16 +22,13 @@ import {
 import {
   environmentFeedReads,
   personFeedReads,
+  readFeedPageBefore,
+  withFeedTexts,
   type CommGraphFeedReads,
   type CommGraphPairFeedPage,
 } from "@/lib/comm-graph/comm-graph-feed-reads";
 import type { CommGraphForeignEndOf } from "@/lib/comm-graph/comm-graph-model";
-import {
-  compareStretchPlaces,
-  STRETCH_PAGE_ROWS,
-  type StretchPlace,
-  type StretchRow,
-} from "@/lib/comm-graph/held-stretch";
+import type { StretchPlace, StretchRow } from "@/lib/comm-graph/held-stretch";
 import { stretchRowOfPage } from "@/lib/comm-graph/held-stretch-page";
 
 /** The most the cloud gives of a pair in one answer. */
@@ -190,8 +187,8 @@ export function createCommGraphPairReader(input: {
         if (page !== null) return rowsOfPairPage(page, environmentId);
         withoutPairPages.add(environmentId);
       }
-      const page = await feed.reads.page(olderThan(before), signal);
-      return rowsOfFeedPage(page, before, environmentId);
+      const page = await readFeedPageBefore(feed.reads, before, signal);
+      return rowsOfFeedPage(page, environmentId);
     };
 
     let asked = feed.appliedThrough();
@@ -210,10 +207,12 @@ export function createCommGraphPairReader(input: {
         !feed.isDeleted(row) &&
         isMessageOfCommGraphPair(pair, row),
     );
+    // A page has the texts of all its rows or of none.
+    const lacksTexts = rows.some((row) => row.detailsMissing === true);
+    if (!feed.areTextsRead || !lacksTexts) return { rows, next: page.next };
+    const whole = await withFeedTexts(feed.reads, rows, signal);
     return {
-      rows: feed.areTextsRead
-        ? await withTexts(feed.reads, rows, signal)
-        : rows,
+      rows: whole.map((row) => ({ ...row, detailsMissing: false })),
       next: page.next,
     };
   };
@@ -234,13 +233,6 @@ function isAsNewAs(
     : !isCursorAfter(applied, readAt);
 }
 
-const olderThan = (before: StretchPlace) => ({
-  direction: "before" as const,
-  cursor: before,
-  includeCursor: false,
-  maxRows: STRETCH_PAGE_ROWS,
-});
-
 function rowsOfPairPage(
   { events, next, resumeCursor }: CommGraphPairFeedPage,
   environmentId: string | null,
@@ -260,38 +252,13 @@ function rowsOfPairPage(
 
 function rowsOfFeedPage(
   { events, next, resumeCursor }: HostCommunicationGraphFeedPageResponseV10,
-  before: StretchPlace,
   environmentId: string | null,
 ): FeedPage {
-  if (next !== null && compareStretchPlaces(next, before) >= 0) {
-    throw new Error("The feed's page leads no further back");
-  }
   return {
     rows: events.map((event) => stretchRowOfPage(event, environmentId)),
     next,
     readAt: resumeCursor,
   };
-}
-
-/** `rows` with their texts. One the cloud gives none for is not to be shown. */
-async function withTexts(
-  reads: CommGraphFeedReads,
-  rows: ReadonlyArray<StretchRow>,
-  signal: AbortSignal,
-): Promise<ReadonlyArray<StretchRow>> {
-  const missing = rows.filter((row) => row.detailsMissing === true);
-  if (missing.length === 0) return rows;
-  const texts = await reads.details(
-    missing.map((row) => row.eventId),
-    signal,
-  );
-  return rows.flatMap((row) => {
-    if (row.detailsMissing !== true) return [row];
-    const text = texts.get(row.eventId);
-    return text === undefined
-      ? []
-      : [{ ...row, ...text, detailsMissing: false }];
-  });
 }
 
 /**

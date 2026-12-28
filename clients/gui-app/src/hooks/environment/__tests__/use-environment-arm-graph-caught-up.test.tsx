@@ -264,6 +264,44 @@ describe("useEnvironmentArmGraphEvents history gate", () => {
     expect(view.result.current.historySettled).toBe(true);
   });
 
+  it("starts an arm that is read over when the task is attached to it anew", () => {
+    const view = renderHook(() => useEnvironmentArmGraphEvents(EPIC_ID));
+    const bring = (
+      events: ReadonlyArray<HostCommunicationGraphCloudFeedEvent>,
+    ): void =>
+      act(() =>
+        armOf(FIRST_ENVIRONMENT).emit(
+          eventsFrame({
+            epicId: EPIC_ID,
+            generation: 0,
+            events,
+            caughtUp: true,
+          }),
+          null,
+        ),
+      );
+    bring([armEvent("before", 90)]);
+    const { lifetime } = view.result.current.histories[0];
+    expect(lifetime).not.toBeNull();
+
+    act(() => reopenEnvironmentArms(FIRST_TEAM, EPIC_ID));
+
+    const opens = opensOf(FIRST_ENVIRONMENT);
+    expect(opens).toHaveLength(2);
+    expect(pool.subscribes[opens[1]].params).toMatchObject({
+      sinceCursor: null,
+    });
+    expect(view.result.current.histories[0]).toMatchObject({
+      events: [],
+      cursor: null,
+      lifetime: null,
+    });
+
+    bring([armEvent("after", 3)]);
+    expect(eventIds(view.result.current)).toEqual(["after"]);
+    expect(view.result.current.histories[0].lifetime).not.toBe(lifetime);
+  });
+
   it("reports a live message alone as an arrival, not the history nor what a redial made up for", () => {
     const view = renderHook(() => useEnvironmentArmGraphEvents(EPIC_ID));
     const arm = armOf(FIRST_ENVIRONMENT);

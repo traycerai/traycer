@@ -29,7 +29,6 @@ import type {
   CommGraphHostStatus,
 } from "@/lib/comm-graph/comm-graph-events";
 import { personFeedReads } from "@/lib/comm-graph/comm-graph-feed-reads";
-import { pairReachFrom } from "@/lib/comm-graph/comm-graph-pair-reach";
 import { getCommGraphCloudSubscriptionOpenerOverride } from "@/lib/comm-graph/comm-graph-opener-override";
 import { useDurableStreamTransportFactory } from "@/lib/host/use-durable-stream-transport";
 import {
@@ -176,7 +175,7 @@ function AccountConversationTile(props: AgentConversationTileProps): ReactNode {
       <ConversationTeamReaders
         epicId={node.epicId}
         teams={feeds.teams}
-        scope={teams.scope}
+        pool={teams.pool}
         visible={shown}
         dispatch={dispatch}
         onRead={onRead}
@@ -247,6 +246,7 @@ function PairConversationBody(
     from: source.kind,
     read,
     relay,
+    askedOf: relay,
     opener,
     visible,
     readers,
@@ -335,7 +335,7 @@ export function PairConversationView(
   // reader left it. It is looked for as far back as there are messages.
   const isSearching = landing.pending || restorePending;
   const firstRowId = conversation.rows.at(0)?.id ?? null;
-  const { older, goOn } = useOlderPages({
+  const older = useOlderPages({
     list,
     firstRowId,
     // The live feed can be about to bring it, so that comes first.
@@ -346,7 +346,7 @@ export function PairConversationView(
   const history = pairHistoryState({
     unavailable: undeliverable || list.hasFailed,
     // Empty is only a fact once no page is left and no message is held back.
-    settled: opened && (firstRowId !== null || list.complete || goOn !== null),
+    settled: opened && (firstRowId !== null || list.complete),
   });
   return (
     <AgentConversationView
@@ -359,7 +359,6 @@ export function PairConversationView(
       landing={landing}
       older={older}
       retry={props.retry}
-      goOn={goOn}
     />
   );
 }
@@ -372,10 +371,6 @@ export function PairConversationView(
  *
  * Asked again whenever the read can be (its relay back, a page landed), so a
  * reader resting there is not left waiting for a scroll.
- *
- * After pages that had nothing to show, only a search goes on by itself. For
- * anyone else `goOn` does, wherever they are in the list, until there is more to
- * see.
  */
 function useOlderPages(args: {
   readonly list: ConversationList;
@@ -385,36 +380,24 @@ function useOlderPages(args: {
   readonly canMiss: boolean;
   readonly isSearching: boolean;
   readonly visible: boolean;
-}): {
-  readonly older: AgentConversationOlderPages;
-  /** `null` with nothing that waits for it. */
-  readonly goOn: (() => void) | null;
-} {
+}): AgentConversationOlderPages {
   const { list, firstRowId, canMiss, isSearching, visible } = args;
-  const { goOn, isPaused, loadOlder, loadingOlder } = list;
+  const { loadOlder, loadingOlder } = list;
   // The first message in view, as the list last said.
   const [topRowId, setTopRowId] = useState<string | null>(null);
-  // Where the list started when the reader said to go on.
-  const [askedRowId, setAskedRowId] = useState<string | null>(null);
   const wantsMore =
     firstRowId === null
       ? visible && canMiss
-      : list.before !== null &&
-        (topRowId === firstRowId || askedRowId === firstRowId);
-  const wantsOlder = (isSearching && canMiss) || (wantsMore && !isPaused);
+      : list.before !== null && topRowId === firstRowId;
+  const wantsOlder = wantsMore || (isSearching && canMiss);
   useEffect(() => {
     if (wantsOlder) loadOlder?.();
   }, [loadOlder, wantsOlder]);
   const loading = loadingOlder || (wantsOlder && loadOlder !== null);
-  const older = useMemo(
+  return useMemo(
     () => ({ loading, onTopMessageChange: setTopRowId }),
     [loading],
   );
-  const goOnFrom = useCallback(() => {
-    if (isPaused) setAskedRowId(firstRowId);
-    goOn?.();
-  }, [firstRowId, goOn, isPaused]);
-  return { older, goOn: isSearching || goOn === null ? null : goOnFrom };
 }
 
 /** The host this conversation is read through. */
@@ -592,7 +575,7 @@ function UndeliveredConversationBody(
         sides,
         feed: null,
         events: held,
-        reach: pairReachFrom(null),
+        reach: { before: null },
         suppliers: NO_SUPPLIERS,
       },
       hasJoined: true,
@@ -600,7 +583,6 @@ function UndeliveredConversationBody(
       replaying: false,
       complete: true,
       before: null,
-      isPaused: false,
       loadingOlder: false,
       loadOlder: null,
     }),
@@ -674,8 +656,6 @@ export function AgentConversationView(props: {
   readonly landing: AgentConversationLanding;
   readonly older: AgentConversationOlderPages;
   readonly retry: (() => void) | null;
-  /** Reads on past pages that had nothing to show, `null` with none such. */
-  readonly goOn: (() => void) | null;
 }): ReactNode {
   const { node, tileId, conversation, history, landing, older } = props;
   const subagentDrillIn = useSubagentDrillIn(true);
@@ -698,7 +678,6 @@ export function AgentConversationView(props: {
         empty={conversation.rows.length === 0}
         visible={props.visible}
         retry={props.retry}
-        goOn={props.goOn}
       />
 
       {conversation.rows.length === 0 ? null : (
@@ -754,8 +733,6 @@ export function AgentConversationView(props: {
   );
 }
 
-const PAUSED_NOTICE = "There may be more messages.";
-
 const HISTORY_NOTICE: Readonly<Record<CommGraphHistoryState, string>> = {
   loading: "Loading this task's messages…",
   unavailable: "Messages can't be loaded right now.",
@@ -774,11 +751,9 @@ function HistoryNotice(props: {
   readonly empty: boolean;
   readonly visible: boolean;
   readonly retry: (() => void) | null;
-  readonly goOn: (() => void) | null;
 }): ReactNode {
-  const { history, empty, visible, retry, goOn } = props;
-  const isPaused = history === "complete" && goOn !== null;
-  const silent = history === "complete" && !empty && !isPaused;
+  const { history, empty, visible, retry } = props;
+  const silent = history === "complete" && !empty;
   return (
     <div
       role="status"
@@ -793,21 +768,14 @@ function HistoryNotice(props: {
             empty ? "p-6 text-ui-sm" : "py-1 text-ui-xs",
           )}
         >
-          {isPaused ? PAUSED_NOTICE : HISTORY_NOTICE[history]}
+          {HISTORY_NOTICE[history]}
         </p>
       )}
-      {retry === null && goOn === null ? null : (
-        <div className="flex justify-center gap-2 pb-2">
-          {retry === null ? null : (
-            <Button type="button" variant="outline" size="xs" onClick={retry}>
-              Try again
-            </Button>
-          )}
-          {goOn === null ? null : (
-            <Button type="button" variant="outline" size="xs" onClick={goOn}>
-              Keep looking
-            </Button>
-          )}
+      {retry === null ? null : (
+        <div className="flex justify-center pb-2">
+          <Button type="button" variant="outline" size="xs" onClick={retry}>
+            Try again
+          </Button>
         </div>
       )}
     </div>

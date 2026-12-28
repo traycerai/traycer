@@ -11,12 +11,8 @@
  */
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import {
-  isPairReachPaused,
   isReadBackTo,
-  pairReachFrom,
   pairReachHolding,
-  withPairReachAsked,
-  withPairReachPage,
   type PairReach,
 } from "@/lib/comm-graph/comm-graph-pair-reach";
 import {
@@ -24,10 +20,12 @@ import {
   withCommGraphPairRows,
   type CommGraphPairPage,
 } from "@/lib/comm-graph/comm-graph-pair-reader";
+import { COMM_GRAPH_PICTURE_BEHIND } from "@/lib/comm-graph/comm-graph-picture";
 import { countRowsTo, type HeldRange } from "@/lib/comm-graph/held-feed-merge";
 import {
   compareStretchPlaces,
   placeOfStretchRow,
+  STRETCH_PAGE_ROWS,
   type StretchPlace,
   type StretchRow,
 } from "@/lib/comm-graph/held-stretch";
@@ -37,6 +35,14 @@ import {
  * page reaches that far even where every one of them is the pair's.
  */
 const READ_AHEAD_ROWS = COMM_GRAPH_PAIR_PAGE_ROWS;
+
+/**
+ * How many pages with nothing to show are read of one feed before the reader is
+ * asked again: as many pages of the feed as the graph's own picture takes.
+ */
+const SILENT_PAGES = Math.ceil(
+  (COMM_GRAPH_PICTURE_BEHIND + 1) / STRETCH_PAGE_ROWS,
+);
 
 /** What the graph holds, and which messages are deleted by now. */
 export interface CommGraphPairGraph {
@@ -50,8 +56,13 @@ export interface CommGraphPairGraph {
   readonly isDeleted: (row: CommGraphEvent) => boolean;
 }
 
+interface CountedReach extends PairReach {
+  /** How many of the feed's pages in a row had nothing to show. */
+  readonly silentPages: number;
+}
+
 /** By feed, how far back it was read. */
-type PairReaches = ReadonlyMap<string | null, PairReach>;
+type PairReaches = ReadonlyMap<string | null, CountedReach>;
 
 /** Messages read without a gap: from `from` on, up to but without `to`. */
 interface PairSpan {
@@ -171,7 +182,10 @@ export function withCommGraphPairPages(
     // A page on the way down to `span` can reach into it, and bring that again.
     const held = isAhead ? countRowsTo(rows, span.to, false) : 0;
     const isSilent = countRowsTo(rows, edge, false) <= held;
-    reaches.set(feed, withPairReachPage(reach, page.next, isSilent));
+    reaches.set(feed, {
+      before: page.next,
+      silentPages: isSilent ? reach.silentPages + 1 : 0,
+    });
     added = withCommGraphPairRows(added, rows);
   }
   const hasFailed = [...pages.values()].includes(null);
@@ -221,7 +235,7 @@ export function withCommGraphPairAsked(
   const asked = (piece: PairSpan): PairSpan => ({
     ...piece,
     isAsked: true,
-    reaches: withEachReach(piece.reaches, withPairReachAsked),
+    reaches: withEachReach(piece.reaches, { silentPages: 0 }),
   });
   return withNextRead({
     ...history,
@@ -325,7 +339,8 @@ function spanFrom(
 const reachesAt = (
   feeds: ReadonlyArray<string | null>,
   place: StretchPlace,
-): PairReaches => new Map(feeds.map((feed) => [feed, pairReachFrom(place)]));
+): PairReaches =>
+  new Map(feeds.map((feed) => [feed, { before: place, silentPages: 0 }]));
 
 /** `piece` with nothing in it and all to be read from `place` back. */
 function standingAt(piece: PairSpan, place: StretchPlace): PairSpan {
@@ -334,19 +349,18 @@ function standingAt(piece: PairSpan, place: StretchPlace): PairSpan {
     from: place,
     to: place,
     rows: [],
-    reaches: withEachReach(piece.reaches, (reach) => ({
-      ...reach,
-      before: place,
-    })),
+    reaches: withEachReach(piece.reaches, { before: place }),
     beyond: [],
   };
 }
 
 function withEachReach(
   reaches: PairReaches,
-  change: (reach: PairReach) => PairReach,
+  change: Partial<CountedReach>,
 ): PairReaches {
-  return new Map([...reaches].map(([feed, reach]) => [feed, change(reach)]));
+  return new Map(
+    [...reaches].map(([feed, reach]) => [feed, { ...reach, ...change }]),
+  );
 }
 
 /** `piece` with its feeds read back as far as `reaches`, which brought `added`. */
@@ -373,7 +387,7 @@ function feedsToRead({ from, reaches }: PairSpan): Array<string | null> {
     from !== null &&
     reach.before !== null &&
     compareStretchPlaces(reach.before, from) === 0 &&
-    !isPairReachPaused(reach)
+    reach.silentPages < SILENT_PAGES
       ? [feed]
       : [],
   );

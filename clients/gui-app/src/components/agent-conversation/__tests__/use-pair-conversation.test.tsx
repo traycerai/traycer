@@ -34,6 +34,10 @@ import {
 } from "@/components/agent-conversation/conversation-source";
 import type { AgentConversationSides } from "@/components/agent-conversation/agent-conversation-rows";
 import {
+  conversationList,
+  type ConversationTeams,
+} from "@/components/agent-conversation/conversation-feeds";
+import {
   usePairConversation,
   type ConversationTurn,
   type PairReaders,
@@ -255,10 +259,12 @@ const NOTHING_SHOWN: Shown = {
   replaying: false,
   complete: false,
   before: null,
-  isPaused: false,
   loadingOlder: false,
   loadOlder: null,
 };
+
+const NO_TEAMS: ConversationTeams = new Map();
+const NOBODY = { pool: null, askOlder: null };
 
 function PairBody(props: {
   readonly current: Relayed;
@@ -294,21 +300,19 @@ function PairBody(props: {
           },
     [client, held],
   );
-  const {
-    drawn,
-    hasJoined: _,
-    opened,
-    ...pair
-  } = usePairConversation({
+  const conversation = usePairConversation({
     epicId: EPIC_ID,
     from: "pair",
     opener,
     visible,
     relay,
+    askedOf: relay,
     read,
     readers,
   });
   useLayoutEffect(() => {
+    const { hasJoined: _, opened, ...pair } = conversation;
+    const { drawn } = conversationList(conversation, NO_TEAMS, NOBODY);
     shownRef.current = {
       ...pair,
       events: drawn.events,

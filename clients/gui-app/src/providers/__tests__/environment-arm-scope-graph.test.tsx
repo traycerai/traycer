@@ -654,6 +654,17 @@ describe("a position held on a team environment's message", () => {
         end: () => change({ environments: { environments: [] } }),
       },
       {
+        event:
+          "the person has left the team, before the list for the others is in",
+        end: () =>
+          act(() => {
+            useAuthStore.setState({
+              shareableTeams: [{ ...TEAM, teamId: "team-2" }],
+            });
+            edge.write({ ...edge.read(), environments: undefined });
+          }),
+      },
+      {
         event: "the sign-in lapses",
         end: () => act(() => useAuthStore.setState({ status: "unverified" })),
       },

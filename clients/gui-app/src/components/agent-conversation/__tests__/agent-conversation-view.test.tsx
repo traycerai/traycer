@@ -256,7 +256,6 @@ function renderView(options: {
                     readerMoved: vi.fn(),
                   }}
                   older={older}
-                  goOn={null}
                   retry={null}
                 />
               </TileMinimapScope>

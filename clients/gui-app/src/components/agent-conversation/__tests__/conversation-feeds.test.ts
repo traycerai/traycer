@@ -7,6 +7,7 @@ import {
   type ConversationFeedsAction,
   type ConversationTeamAction,
   type ReadTeam,
+  type TeamReadStatus,
 } from "@/components/agent-conversation/conversation-feeds";
 import {
   conversationOf,
@@ -102,25 +103,13 @@ function newest(ids: ReadonlyArray<number>, next: number | null): PairStep {
   return { type: "newest", pages: [page(ids, next)] };
 }
 
-/** The next older page of a feed, with a reader who has no place in the list. */
-function older(
-  feeds: ConversationFeeds,
-  environmentId: string,
-  ids: ReadonlyArray<number>,
-  next: number | null,
-): ConversationFeeds {
-  const [asked] = readTeam(feeds, environmentId).read.reads;
-  const step: PairStep = { type: "older", asked, page: page(ids, next) };
-  return brings(feeds, environmentId, step, null);
-}
-
 const NO_ASKS = { loadingOlder: false, loadOlder: null };
 
 function listOf(feeds: ConversationFeeds) {
   return conversationList(
     conversationOf(person(feeds).read, NO_ASKS),
     feeds.teams,
-    { teamOlder: () => undefined, goOn: () => undefined },
+    { pool: {}, askOlder: () => undefined },
   );
 }
 
@@ -176,70 +165,34 @@ describe("the list of a conversation's feeds", () => {
     expect(listedIds(feeds)).toEqual([5, 7, 8, 9]);
   });
 
-  it("asks the feed that ends it for older messages, and none while that one starts again", () => {
+  it("asks the feed that ends it for older messages once, and none while that one starts again", () => {
     const held = brings(READ, DOCS, newest([6], 6), null);
+    const pool = {};
     const asked = vi.fn();
-    const asks = { teamOlder: asked, goOn: () => undefined };
     const listed = (feeds: ConversationFeeds) =>
       conversationList(
         conversationOf(person(feeds).read, NO_ASKS),
         feeds.teams,
-        asks,
+        { pool, askOlder: asked },
       );
 
     listed(held).loadOlder?.();
-    expect(asked).toHaveBeenCalledExactlyOnceWith(DOCS);
+    const { readId } = readTeam(held, DOCS).read;
+    expect(asked).toHaveBeenCalledExactlyOnceWith(DOCS, readId);
+    const out = brings(held, DOCS, { type: "askOlder", of: pool }, null);
+    expect(listed(out)).toMatchObject({ loadOlder: null, loadingOlder: true });
 
-    const again = tell(held, DOCS, { type: "attached" });
+    const again = after(held, {
+      type: "teams",
+      environmentIds: [LAUNCH, DOCS],
+      chats: WITH_THREAD,
+    });
     expect(listed(again).loadOlder).toBeNull();
     expect(listedIds(again)).toEqual(listedIds(held));
   });
 });
 
 describe("a team's part of a conversation", () => {
-  it("joins the list of a reader in it once it goes back as far, and until then draws nothing", () => {
-    const keptFrom = pairPosition(5);
-    const other = after(READ, {
-      type: "teams",
-      environmentIds: [LAUNCH, DOCS, "late"],
-      chats: CHATS,
-    });
-    const started = brings(other, "late", newest([10], 6), keptFrom);
-    expect(listedIds(started)).toEqual([5, 7, 8, 9]);
-    expect(listOf(started).opened).toBe(false);
-
-    const [asked] = readTeam(started, "late").read.reads;
-    const joined = brings(
-      started,
-      "late",
-      { type: "older", asked, page: page([4, 6], 4) },
-      keptFrom,
-    );
-
-    expect(listedIds(joined)).toEqual([4, 5, 6, 7, 8, 9, 10]);
-    expect(listOf(joined).opened).toBe(true);
-  });
-
-  it("is counted by itself when its pages have nothing to show", () => {
-    let feeds = brings(READ, LAUNCH, newest([], 90), null);
-    feeds = brings(feeds, DOCS, newest([], 90), null);
-    for (const next of [80, 70, 60]) {
-      feeds = older(feeds, LAUNCH, [], next);
-      feeds = older(feeds, DOCS, [], next);
-    }
-    expect(listOf(feeds).goOn).toBeNull();
-
-    // One finds something, and the other does not.
-    feeds = older(older(feeds, LAUNCH, [55], 50), DOCS, [], 55);
-    expect(listOf(feeds)).toMatchObject({
-      before: pairPosition(55),
-      isPaused: true,
-    });
-
-    feeds = after(feeds, { type: "goOn" });
-    expect(listOf(feeds)).toMatchObject({ isPaused: false, goOn: null });
-  });
-
   it("is read anew for other chats, with what there was in the list until it is in", () => {
     const started = after(READ, {
       type: "teams",
@@ -264,12 +217,23 @@ describe("a team's part of a conversation", () => {
 
     for (const action of [
       { type: "read", readId, step: newest([1], null) },
-      { type: "failed", readId },
+      { type: "status", readId, status: "failed" },
       { type: "leave", readId },
       { type: "replaced", readId },
     ] as const) {
       expect(tell(replaced, LAUNCH, action)).toBe(replaced);
     }
+  });
+
+  it("has failed until it is asked again, whatever its stream still says", () => {
+    const { readId } = readTeam(READ, LAUNCH).read;
+    const said = (status: TeamReadStatus) =>
+      ({ type: "status", readId, status }) as const;
+    const failed = tell(READ, LAUNCH, said("failed"));
+    expect(listOf(failed).hasFailed).toBe(true);
+
+    expect(tell(failed, LAUNCH, said("running"))).toBe(failed);
+    expect(listOf(after(failed, { type: "retry" })).hasFailed).toBe(false);
   });
 
   it("reads the feed's own pages once the pair's cannot be had", () => {
@@ -301,18 +265,6 @@ describe("a team's part of a conversation", () => {
         previous: null,
       });
     }
-  });
-
-  it("keeps what it has while it has failed, and goes on from there", () => {
-    const { readId } = readTeam(READ, LAUNCH).read;
-    const failed = tell(READ, LAUNCH, { type: "failed", readId });
-    expect(listedIds(failed)).toEqual([5, 7, 8, 9]);
-    expect(listOf(failed).hasFailed).toBe(true);
-
-    const again = after(failed, { type: "retry" });
-
-    expect(readTeam(again, LAUNCH).read).toBe(readTeam(READ, LAUNCH).read);
-    expect(listOf(again).hasFailed).toBe(false);
   });
 });
 

@@ -91,7 +91,12 @@ export function createEnvironmentArmStream<Frame, End>(
     try {
       session = spec.open();
     } catch {
-      closed(attempt, null);
+      if (current === attempt) closed(attempt, null);
+      return;
+    }
+    // Opening can tell whoever holds the arm, who may let it go or replace it.
+    if (current !== attempt) {
+      session.close();
       return;
     }
     attempt.session = session;

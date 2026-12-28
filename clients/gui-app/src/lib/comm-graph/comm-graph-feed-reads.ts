@@ -16,7 +16,11 @@ import {
   readCommGraphEventDetails,
   readEnvironmentCommGraphEventDetails,
 } from "@/lib/comm-graph/comm-graph-event-details";
-import type { StretchPlace } from "@/lib/comm-graph/held-stretch";
+import {
+  compareStretchPlaces,
+  STRETCH_PAGE_ROWS,
+  type StretchPlace,
+} from "@/lib/comm-graph/held-stretch";
 import {
   readEnvironmentGraphPage,
   readGraphPage,
@@ -95,6 +99,50 @@ export function environmentFeedReads(
     details: (eventIds, signal) =>
       readEnvironmentCommGraphEventDetails(pool, feed, eventIds, signal),
   };
+}
+
+/**
+ * The page of a feed's own messages, of any agents, from before `before`, or its
+ * newest with `null`. Throws where it leads no further back.
+ */
+export async function readFeedPageBefore(
+  reads: CommGraphFeedReads,
+  before: StretchPlace | null,
+  signal: AbortSignal,
+): Promise<HostCommunicationGraphFeedPageResponseV10> {
+  const page = await reads.page(
+    {
+      direction: "before",
+      cursor: before,
+      includeCursor: false,
+      maxRows: STRETCH_PAGE_ROWS,
+    },
+    signal,
+  );
+  if (
+    before !== null &&
+    page.next !== null &&
+    compareStretchPlaces(page.next, before) >= 0
+  ) {
+    throw new Error("The feed's page leads no further back");
+  }
+  return page;
+}
+
+/** `rows` with their texts. One the cloud gives none for is not to be shown. */
+export async function withFeedTexts<Row extends { readonly eventId: string }>(
+  reads: CommGraphFeedReads,
+  rows: ReadonlyArray<Row>,
+  signal: AbortSignal,
+): Promise<ReadonlyArray<Row & HostCommunicationGraphEventDetailsV10>> {
+  const texts = await reads.details(
+    rows.map((row) => row.eventId),
+    signal,
+  );
+  return rows.flatMap((row) => {
+    const text = texts.get(row.eventId);
+    return text === undefined ? [] : [{ ...row, ...text }];
+  });
 }
 
 async function servedPairPage(

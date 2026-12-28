@@ -1,6 +1,8 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import {
+  addThreads,
+  CHAT_A,
   chatMessagesFixture,
   configureFeed,
   EMPTY_PAGE,
@@ -8,6 +10,7 @@ import {
   EPIC_ID,
   expectNotice,
   feedConfiguration,
+  joinTeams,
   listTeams,
   NODE,
   onlyPage,
@@ -20,6 +23,7 @@ import {
   rowTop,
   sent,
   setup,
+  setupWithThreads,
   tabTile,
   TEAM,
   teamGives,
@@ -28,7 +32,9 @@ import {
   teamReads,
   teamSent,
   teamStreamBrings,
+  teamStreamReplays,
   teamStreams,
+  threadOf,
   UNAVAILABLE_NOTICE,
   type PairReadPageFixture,
 } from "./agent-conversation-tab-test-support";
@@ -161,6 +167,36 @@ describe("a conversation in a task of a team", () => {
     expect(teamStreams.client.armSessions[1].closed).toBe(true);
   });
 
+  it.each([
+    { shown: "nothing", events: [] },
+    { shown: "a message from before its end", events: [teamSent(22, "Live")] },
+  ])(
+    "goes on from the end of a page of the replay that shows $shown, and finds another feed by it",
+    async ({ events }) => {
+      pairReadFixture.pages = [onlyPage("Page row")];
+      teamGives(
+        { ...pageAt([teamSent(4, "Team 4")], 10), next: null },
+        { ...pageAt([teamSent(3, "Team 3")], 23), next: null },
+      );
+      const handle = openTask(true);
+      const view = render(tabTile(handle, true));
+      await reads(1);
+      await teamReads(1);
+      await teamStreamReplays(0, events, 25);
+
+      view.rerender(tabTile(handle, false));
+      await settleLegendList();
+      view.rerender(tabTile(handle, true));
+      await settleLegendList();
+      expect(streamStarts()[1]).toMatchObject({ sinceCursor: pairCursor(25) });
+
+      await teamStreamBrings(1, [], 23);
+      await teamReads(2);
+      expect(screen.queryByText("Team 4")).toBeNull();
+      expect(screen.getByText("Team 3")).toBeTruthy();
+    },
+  );
+
   it("lands on a team's message that is some pages back", async () => {
     useAgentConversationFocus.getState().focus(NODE.id, "receipt-team-32");
     pairReadFixture.pages = [ownRows(60, 99, null)];
@@ -213,6 +249,27 @@ describe("a conversation in a task of a team", () => {
     expect(chatMessagesFixture.drawnRows).toBe(86);
     expectNotice("");
     expect(teamReadFixture.requests).toHaveLength(3);
+  });
+
+  it("lands on a message of a team that comes late, past pages with nothing to show before it has joined", async () => {
+    pairReadFixture.pages = [ownRows(60, 99, null)];
+    setup(true, true);
+    await reads(1);
+    readUpFrom("Row 99", 900);
+    await settleLegendList();
+
+    act(() => {
+      useAgentConversationFocus.getState().focus(NODE.id, "receipt-team-32");
+    });
+    teamGives(
+      ...[98, 96, 94, 92, 90].map(emptyPageBefore),
+      teamRows([50, 52], teamPosition(50)),
+      teamRows([30, 32, 34], null),
+    );
+    await teamReads(7);
+
+    expect(screen.getByText("Team 32")).toBeTruthy();
+    expectNotice("");
   });
 
   it("stops the reads of a team that comes late while the tab is hidden", async () => {
@@ -323,26 +380,27 @@ describe("a conversation in a task of a team", () => {
     expect(screen.getByText("Team 40")).toBeTruthy();
   });
 
-  it("stops at a team whose pages have nothing to show, and goes on when told to", async () => {
+  it("reads on past a team's pages with nothing to show for as long as the tab is shown", async () => {
     pairReadFixture.pages = [ownRows(60, 99, null)];
-    teamGives(
-      ...[98, 96, 94, 92, 90].map(emptyPageBefore),
-      // With no message of the person's on the way there either.
-      { ...EMPTY_PAGE, next: teamPosition(89) },
-      teamRows([40], null),
-    );
-    setup(true, true);
+    const silent = [98, 97, 96, 95, 94].map(emptyPageBefore);
+    const last = deferred<PairReadPageFixture>();
+    teamGives(...silent, last.promise, teamRows([40], null));
+    const handle = openTask(true);
+    const view = render(tabTile(handle, true));
     await reads(1);
-    await teamReads(5);
-    expect(teamReadFixture.requests).toHaveLength(5);
-    expect(chatMessagesFixture.drawnRows).toBe(10);
-    expect(screen.getByText("There may be more messages.")).toBeTruthy();
+    await teamReads(6);
 
-    // The reader is at the newest message, not where the list starts.
-    press("Keep looking");
+    view.rerender(tabTile(handle, false));
+    await act(async () => {
+      last.resolve(emptyPageBefore(93));
+      await last.promise;
+    });
+    await settleLegendList();
+    expect(teamReadFixture.requests).toHaveLength(6);
+
+    view.rerender(tabTile(handle, true));
     await teamReads(7);
-
-    expect(teamStarts().slice(5)).toEqual([pairPosition(90), teamPosition(89)]);
+    expect(teamStarts().at(-1)).toEqual(pairPosition(93));
     expect(chatMessagesFixture.drawnRows).toBe(41);
     expectNotice("");
   });
@@ -405,6 +463,22 @@ describe("a conversation in a task of a team", () => {
     },
   );
 
+  it("takes a team's messages away when the task is attached to it anew, also where they cannot be read again", async () => {
+    pairReadFixture.pages = [onlyPage("Page row")];
+    teamGives(teamRows([40], null), "fail");
+    setup(true, true);
+    await reads(1);
+    await teamReads(1);
+    expect(screen.getByText("Team 40")).toBeTruthy();
+
+    act(() => reopenEnvironmentArms(TEAM, EPIC_ID));
+    await teamReads(2);
+
+    expect(screen.queryByText("Team 40")).toBeNull();
+    expect(screen.getByText("Page row")).toBeTruthy();
+    expect(screen.getByText(UNAVAILABLE_NOTICE)).toBeTruthy();
+  });
+
   it("starts a team over when its stream is of another feed", async () => {
     pairReadFixture.pages = [onlyPage("Page row")];
     teamGives(teamRows([40], null), {
@@ -437,6 +511,160 @@ describe("a conversation in a task of a team", () => {
     expect(screen.queryByText("Team 40")).toBeNull();
     expect(screen.getByText("Page row")).toBeTruthy();
     expect(teamStreams.client.armSessions[0].closed).toBe(true);
+  });
+
+  it.each([
+    { tab: "shown", isShown: true },
+    { tab: "hidden", isShown: false },
+  ])(
+    "drops the messages of a team the person has left from a tab that is $tab, before the list for the others is in",
+    async ({ isShown }) => {
+      pairReadFixture.pages = [onlyPage("Page row")];
+      teamReadFixture.pages.set(TEAM, [teamRows([40], null)]);
+      teamReadFixture.pages.set(OTHER_TEAM, [
+        pageAt([teamSent(50, "Of the other")], 90),
+      ]);
+      listTeams([TEAM, OTHER_TEAM]);
+      const handle = openTask(true);
+      const view = render(tabTile(handle, true));
+      await reads(1);
+      await teamReads(2);
+      expect(screen.getByText("Team 40")).toBeTruthy();
+      view.rerender(tabTile(handle, isShown));
+      const expectOthersOnly = (): void => {
+        expect(screen.queryByText("Team 40")).toBeNull();
+        expect(screen.getByText("Of the other")).toBeTruthy();
+        expect(screen.getByText("Page row")).toBeTruthy();
+      };
+
+      act(() => {
+        joinTeams([OTHER_TEAM]);
+        publishEnvironmentArmScope(null, "ready", true);
+      });
+      await settleLegendList();
+      expectOthersOnly();
+
+      act(() => publishEnvironmentArmScope(null, "ready", "failed"));
+      view.rerender(tabTile(handle, true));
+      await settleLegendList();
+      expectOthersOnly();
+
+      listTeams([OTHER_TEAM]);
+      await settleLegendList();
+      expectOthersOnly();
+      expect(teamReadFixture.requests).toHaveLength(2);
+    },
+  );
+
+  it("draws a thread's message that a team brings before the person's own are read as far back", async () => {
+    useAgentConversationFocus.getState().focus(NODE.id, null);
+    pairReadFixture.pages = [
+      ownRows(60, 99, null),
+      ownRows(80, 99, pairPosition(80)),
+      deferred<PairReadPageFixture>().promise,
+    ];
+    teamGives(teamRows([65], null), {
+      ...teamRows([65], null),
+      events: [
+        teamSent(65, "Team 65"),
+        {
+          ...teamSent(75, "From the thread"),
+          senderAgentId: threadOf(CHAT_A, 0),
+        },
+      ],
+    });
+    const { handle } = setup(true, true);
+    await reads(1);
+    await teamReads(1);
+    readUpFrom("Row 99", 900);
+    await settleLegendList();
+
+    act(() => {
+      addThreads(handle, 1);
+      useAgentConversationFocus.getState().focus(NODE.id, "receipt-team-75");
+    });
+    await teamReads(2);
+    await reads(3);
+
+    expect(screen.getByText("From the thread")).toBeTruthy();
+    expect(chatMessagesFixture.drawnRows).toBe(42);
+    expect(
+      useAgentConversationFocus.getState().targets[NODE.id],
+    ).toBeUndefined();
+  });
+
+  describe("a message on the person's older pages, with a team's replay on its way", () => {
+    /** Of ten chats a side, the team's read at different moments. */
+    async function lookFor(ownOlder: PairReadPageFixture[]): Promise<void> {
+      useAgentConversationFocus.getState().focus(NODE.id, "receipt-7");
+      chatMessagesFixture.captureCallbacks = true;
+      pairReadFixture.pages = [
+        ownRows(60, 99, pairPosition(60)),
+        pageAt([], 99),
+        pageAt([], 99),
+        pageAt([], 99),
+        ...ownOlder,
+      ];
+      teamGives(
+        pageAt([teamSent(80, "Team 80")], 100),
+        pageAt([teamSent(102, "Team 102")], 102),
+        pageAt([], 100),
+        pageAt([], 100),
+      );
+      setupWithThreads(9);
+      await reads(4);
+      await teamReads(4);
+      expect(pairReadFixture.requests).toHaveLength(4);
+    }
+
+    it.each([
+      {
+        event: "has ended for good",
+        stop: () => {
+          teamStreams.client.armSessions[0].refuse("INCOMPATIBLE");
+        },
+      },
+      {
+        event: "is interrupted",
+        stop: () => {
+          teamStreams.client.armSessions[0].emitStatus("reconnecting");
+        },
+      },
+      {
+        event: "has nobody to bring it",
+        stop: () => publishEnvironmentArmScope(null, "ready", true),
+      },
+    ])("is looked for once that $event", async ({ stop }) => {
+      await lookFor([ownRows(1, 59, null)]);
+
+      act(stop);
+      await reads(5);
+
+      expect(pairReadFixture.requests[4]?.before).toEqual(pairPosition(60));
+      expect(chatMessagesFixture.drawnRows).toBe(100);
+    });
+
+    it("waits again once an interrupted replay goes on", async () => {
+      const older = deferred<PairReadPageFixture>();
+      await lookFor([]);
+      pairReadFixture.pages = [older.promise, ownRows(1, 39, null)];
+      act(() => {
+        teamStreams.client.armSessions[0].emitStatus("reconnecting");
+      });
+      await act(() => pairReadFixture.asked(5));
+      await teamStreamReplays(0, [], 101);
+
+      await act(async () => {
+        older.resolve(emptyPageBefore(40));
+        await older.promise;
+      });
+      await settleLegendList();
+      expect(pairReadFixture.requests).toHaveLength(5);
+
+      await teamStreamBrings(0, [], 102);
+      await reads(6);
+      expect(pairReadFixture.requests[5]?.before).toEqual(pairPosition(40));
+    });
   });
 
   it("says that messages can be missing until it is known which teams there are", async () => {

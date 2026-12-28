@@ -361,7 +361,6 @@ function fixtureContent(): ReactNode {
       landing={LANDING}
       older={ALL_READ}
       retry={null}
-      goOn={null}
     />
   );
 }
@@ -377,7 +376,6 @@ const PAIR_RELAY = {
   },
   reads: personFeedReads(pairBrowserClient, EPIC_ID),
 };
-const GO_ON = { type: "goOn" } as const;
 const NO_TEAMS: ConversationTeams = new Map();
 const TEAM_ID = "agent-conversation-team";
 /** A team's messages, each half a second after one of the person's. */
@@ -461,17 +459,14 @@ function PairBrowserBody(props: {
     from: "pair",
     read,
     relay: PAIR_RELAY,
+    askedOf: PAIR_RELAY,
     opener: PAIR_FEED,
     visible: selected,
     readers,
   });
   const list = useMemo(
-    () =>
-      conversationList(pair, teams, {
-        teamOlder: null,
-        goOn: () => dispatch({ type: "read", readId: 0, step: GO_ON }),
-      }),
-    [dispatch, pair, teams],
+    () => conversationList(pair, teams, { pool: null, askOlder: null }),
+    [pair, teams],
   );
   useEffect(() => {
     window.__pairPageRequests = pairPageRequests;

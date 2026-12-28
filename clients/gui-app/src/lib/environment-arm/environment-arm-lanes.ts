@@ -28,9 +28,10 @@ export interface EnvironmentArmLaneSpec<State, Frame> {
   /** What it holds once it has ended (see `endsTheArm`). */
   readonly ended: State;
   /**
-   * What an ended arm holds once `reopen` gives it a fresh stream, until that
-   * stream's first frame: the stream reads from `readState` again, so a state
-   * that claims more than `ended` holds would outlive the end it described.
+   * What an ended arm holds once `reopen` gives it a fresh stream, and any arm
+   * once it restarts, until that stream's first frame: the stream reads from
+   * `readState` again, so a state that claims more than `ended` holds would
+   * outlive the end it described.
    */
   readonly reopenedFromEnd: State;
   /**
@@ -55,19 +56,21 @@ export interface EnvironmentArmLaneSpec<State, Frame> {
   readonly dropped?: (state: State) => State;
   /** The arm has ended: its stream was closed for `reason`. */
   readonly onEnded?: (reason: StreamCloseReason | null) => void;
-  /** Follows what else ends or reopens the arm, for as long as it is held. */
+  /** Follows what else ends or restarts the arm, for as long as it is held. */
   readonly watch?: (lane: EnvironmentArmLaneControl) => () => void;
 }
 
 export interface EnvironmentArmLaneControl {
   /** Ends the arm as a close of its stream would. */
   readonly end: () => void;
-  readonly reopen: () => void;
+  /** Gives up what the arm holds, and opens a fresh stream. */
+  readonly restart: () => void;
 }
 
 interface Lane<State> extends EnvironmentArmLaneControl {
   refs: number;
   state: State;
+  readonly reopen: () => void;
   readonly dispose: () => void;
 }
 
@@ -131,6 +134,11 @@ function openLane<State, Frame>(
       publish(spec.ended);
     },
     reopen: stream.open,
+    restart: () => {
+      stream.close();
+      publish(spec.reopenedFromEnd);
+      stream.open();
+    },
     dispose: () => {
       unwatch?.();
       stream.dispose();

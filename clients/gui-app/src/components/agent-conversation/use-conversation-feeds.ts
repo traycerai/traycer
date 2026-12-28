@@ -7,6 +7,8 @@ import {
   useRef,
   type Dispatch,
 } from "react";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
   conversationRowId,
   type AgentConversationSides,
@@ -21,6 +23,7 @@ import {
   type ConversationFeedsAction,
   type ConversationList,
   type ConversationTeams,
+  type TeamsAsked,
 } from "@/components/agent-conversation/conversation-feeds";
 import {
   feedToRead,
@@ -41,15 +44,16 @@ import {
   type GraphArmsPending,
 } from "@/hooks/environment/use-environment-arms";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
+import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import { hasReclassifiedCommGraphSupplier } from "@/lib/comm-graph/comm-graph-feed";
+import type { HostRpcRegistry } from "@/lib/host";
 import { chatViewPersistenceIdentity } from "@/stores/chats/chat-tab-persistence-key";
 import { peekSavedChatTabState } from "@/stores/chats/chat-tab-state-cache";
 import { flushChatTabViewportHandoff } from "@/stores/chats/chat-tab-viewport-handoff";
 import type { AgentConversationTileRef } from "@/stores/epics/canvas/types";
 
 const NO_EVENTS: ReadonlyArray<CommGraphEvent> = [];
-const NO_ENVIRONMENTS: ReadonlyArray<string> = [];
 
 /**
  * What the tab reads the conversation from, the person's feed by the rules
@@ -200,15 +204,19 @@ function placeKept(
     : null;
 }
 
+/** Who the teams' feeds are read from. */
+export interface TeamsPool {
+  readonly scope: EnvironmentGraphScope;
+  /** `null` while no request can be made. */
+  readonly client: HostClient<HostRpcRegistry> | null;
+}
+
 /** What the task's team environments add to a conversation. */
-export interface TeamFeeds {
+export interface TeamFeeds extends TeamsAsked {
   readonly teams: ConversationTeams;
-  readonly scope: EnvironmentGraphScope | null;
+  readonly pool: TeamsPool | null;
   /** Which teams there are is not known. */
   readonly pending: GraphArmsPending;
-  /** `null` while no older messages can be asked for. */
-  readonly askOlder: ((environmentId: string) => void) | null;
-  readonly goOn: () => void;
   /** Asks the teams that failed again, `null` with none. */
   readonly retry: (() => void) | null;
 }
@@ -221,13 +229,15 @@ export function useTeamFeeds(args: {
   readonly dispatch: Dispatch<ConversationFeedsAction>;
 }): TeamFeeds {
   const { teams, chats, visible, dispatch } = args;
-  const { scope, pending } = useEnvironmentGraphFeeds();
-  const isUnknown = scope === null && pending !== false;
-  const environmentIds = scope?.environmentIds ?? NO_ENVIRONMENTS;
+  const { environmentIds, pending, scope } = useEnvironmentGraphFeeds();
+  const client = useHostClientForHostId(POOL_HOST_ID);
+  const pool = useMemo(
+    () => (scope === null ? null : { scope, client }),
+    [client, scope],
+  );
   useLayoutEffect(() => {
-    // Until it is known again, the teams are those there were.
-    if (!isUnknown) dispatch({ type: "teams", environmentIds, chats });
-  }, [chats, dispatch, environmentIds, isUnknown]);
+    dispatch({ type: "teams", environmentIds, chats });
+  }, [chats, dispatch, environmentIds]);
   useEffect(() => {
     if (pending === false) dispatch({ type: "connected" });
   }, [dispatch, pending]);
@@ -235,50 +245,48 @@ export function useTeamFeeds(args: {
     if (visible) dispatch({ type: "retry" });
   }, [dispatch, visible]);
   const hasFailed = [...teams.values()].some(
-    (team) => team.kind !== "denied" && team.hasFailed,
+    (team) => team.kind !== "denied" && team.status === "failed",
   );
   return useMemo(
     () => ({
       teams,
-      scope,
-      pending: isUnknown ? pending : false,
+      pool,
+      pending: pool === null ? pending : false,
       askOlder:
-        visible && scope !== null
-          ? (environmentId) => {
+        visible && pool !== null
+          ? (environmentId, readId) => {
+              const step = { type: "askOlder" as const, of: pool };
               dispatch({
                 type: "team",
                 environmentId,
-                action: { type: "wantOlder" },
+                action: { type: "read", readId, step },
               });
             }
           : null,
-      goOn: () => {
-        dispatch({ type: "goOn" });
-      },
       retry: hasFailed
         ? () => {
             dispatch({ type: "retry" });
           }
         : null,
     }),
-    [dispatch, hasFailed, isUnknown, pending, scope, teams, visible],
+    [dispatch, hasFailed, pending, pool, teams, visible],
   );
 }
 
 /** The one list of what `person` has and what the teams add. */
 export function useConversationList(
   person: PairConversation,
-  { teams, pending, askOlder, goOn }: TeamFeeds,
+  { teams, pending, askOlder, pool }: TeamFeeds,
 ): ConversationList {
   return useMemo(() => {
-    const list = conversationList(person, teams, { teamOlder: askOlder, goOn });
+    const list = conversationList(person, teams, { askOlder, pool });
     return {
       ...list,
       opened: list.opened && pending !== true,
       complete: list.complete && pending === false,
       hasFailed: list.hasFailed || pending === "failed",
     };
-  }, [askOlder, goOn, pending, person, teams]);
+  }, [askOlder, pending, person, pool, teams]);
 }
 
 /**

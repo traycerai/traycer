@@ -3,6 +3,7 @@ import {
   useEffect,
   useMemo,
   useRef,
+  useState,
   useSyncExternalStore,
 } from "react";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
@@ -42,6 +43,8 @@ import {
   parseEnvironmentGraphFrame,
   type EnvironmentGraphFrame,
 } from "@/lib/environment-arm/environment-graph-tail";
+
+import { useAuthStore } from "@/stores/auth/auth-store";
 
 export type EnvironmentArmMethod =
   | "environment.chats.subscribe"
@@ -504,8 +507,8 @@ function graphLaneSpec(
         refuseEnvironmentGraph(feed, grant);
       }
     },
-    watch: ({ end, reopen }) =>
-      watchEnvironmentGraph(feed, { onRefused: end, onAttached: reopen }),
+    watch: ({ end, restart }) =>
+      watchEnvironmentGraph(feed, { onRefused: end, onAttached: restart }),
   };
 }
 
@@ -544,7 +547,15 @@ interface EnvironmentGraphFeeds {
    */
   readonly scope: EnvironmentGraphScope | null;
   readonly pending: GraphArmsPending;
+  /**
+   * The environments whose feeds may be kept. While it is not known which there
+   * are, they are those of the last answer, less each whose team the person has
+   * left since.
+   */
+  readonly environmentIds: readonly string[];
 }
+
+const NO_TEAMS: ReadonlyMap<string, string> = new Map();
 
 export function useEnvironmentGraphFeeds(): EnvironmentGraphFeeds {
   const { graphPending: pending } = useSyncExternalStore(
@@ -569,7 +580,29 @@ export function useEnvironmentGraphFeeds(): EnvironmentGraphFeeds {
         : { poolHostId, client, viewerId, environmentIds },
     [client, environmentIds, poolHostId, viewerId],
   );
-  return { scope, pending };
+  // `null` while it is not known.
+  const answer =
+    published?.environmentIdByTeamId ?? (pending === false ? NO_TEAMS : null);
+  const [lastAnswer, setLastAnswer] = useState(answer ?? NO_TEAMS);
+  if (answer !== null && answer !== lastAnswer) setLastAnswer(answer);
+  // Only a signed-in list is the membership: another one is empty because no
+  // verdict is held.
+  const memberships = useAuthStore((state) =>
+    state.status === "signed-in" ? state.shareableTeams : null,
+  );
+  const kept = useMemo(
+    () =>
+      answer !== null
+        ? [...answer.values()]
+        : [...lastAnswer].flatMap(([teamId, environmentId]) =>
+            memberships === null ||
+            memberships.some((team) => team.teamId === teamId)
+              ? [environmentId]
+              : [],
+          ),
+    [answer, lastAnswer, memberships],
+  );
+  return { scope, pending, environmentIds: kept };
 }
 
 /**

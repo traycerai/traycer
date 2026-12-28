@@ -277,6 +277,21 @@ describe("a pair panel's reader", () => {
     expect(page.rows[0].detailsMissing).toBe(true);
   });
 
+  it("takes no page of the feed that leads no further back", async () => {
+    const feed = (): FeedAnswer => ({
+      taskId: "epic-1",
+      events: [],
+      next: pairPosition(9),
+      resumeCursor: pairCursor(10),
+      chats: [],
+    });
+    const read = readWith(relay({ pair: noPairPage, feed }), new Feeds());
+
+    await expect(read(OTHER_TASK, pairPosition(9))).rejects.toThrow(
+      "leads no further back",
+    );
+  });
+
   it("reads the feed from then on where the cloud has no pages of a pair", async () => {
     let pairPages = 0;
     const client = relay({

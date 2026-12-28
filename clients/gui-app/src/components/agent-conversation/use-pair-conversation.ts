@@ -19,16 +19,17 @@ import {
   type PairStep,
 } from "@/components/agent-conversation/conversation-source";
 import type { CommGraphRelayTurn } from "@/lib/comm-graph/comm-graph-cloud-relay";
-import type { CommGraphFeedReads } from "@/lib/comm-graph/comm-graph-feed-reads";
 import {
-  isPairReachPaused,
-  pairReachHolding,
-} from "@/lib/comm-graph/comm-graph-pair-reach";
-import { compareStretchPlaces } from "@/lib/comm-graph/held-stretch";
+  readFeedPageBefore,
+  withFeedTexts,
+  type CommGraphFeedReads,
+} from "@/lib/comm-graph/comm-graph-feed-reads";
+import { pairReachHolding } from "@/lib/comm-graph/comm-graph-pair-reach";
 import {
   isCursorAfter,
   type CommGraphCloudSubscriptionHandle,
-  type CommGraphCloudSubscriptionOpener,
+  type CommGraphCloudSubscriptionHandlers,
+  type CommGraphCloudSubscriptionRequest,
 } from "@/lib/comm-graph/comm-graph-cloud-subscription";
 
 /** A host's turn, and the word that it is over, given in the call that ends it. */
@@ -58,6 +59,18 @@ export interface PairReaders {
   readonly onDenied: (feed: string) => void;
 }
 
+/** What a live feed tells the tab. */
+interface PairFeedHandlers extends CommGraphCloudSubscriptionHandlers {
+  /** The feed has come as far as `cursor`, whatever it brought. */
+  readonly onProgress: (cursor: PairCursor) => void;
+}
+
+export type PairFeedOpener = (
+  request: CommGraphCloudSubscriptionRequest & {
+    readonly handlers: PairFeedHandlers;
+  },
+) => CommGraphCloudSubscriptionHandle;
+
 /** What a batch of reads came to. */
 type PairAnswer =
   | { readonly kind: "pages"; readonly pages: ReadonlyArray<PairPageOf> }
@@ -86,41 +99,24 @@ function readFailureOf(error: unknown): PairReadFailure {
     : "failed";
 }
 
+/** A page of the feed's own, with the messages of `sides` alone. */
 async function readFeedPage(
   reads: CommGraphFeedReads,
   before: PairPosition | null,
   sides: AgentConversationSides,
   signal: AbortSignal,
 ): Promise<PairPageOf> {
-  const { events, next, resumeCursor } = await reads.page(
-    { direction: "before", cursor: before, includeCursor: false, maxRows: 500 },
-    signal,
-  );
-  if (
-    before !== null &&
-    next !== null &&
-    compareStretchPlaces(next, before) >= 0
-  ) {
-    throw new Error("The feed page does not extend the conversation read");
-  }
-  const messages = events.filter(
+  const page = await readFeedPageBefore(reads, before, signal);
+  const messages = page.events.filter(
     (event) =>
       event.kind === "a2a_message" && isConversationMessage(sides, event),
   );
-  const details = await reads.details(
-    messages.map((event) => event.eventId),
-    signal,
-  );
+  const whole = await withFeedTexts(reads, messages, signal);
   return {
     result: "page",
-    events: messages.flatMap((event) => {
-      const detail = details.get(event.eventId);
-      return detail === undefined
-        ? []
-        : [{ ...event, ...detail, kind: "a2a_message" as const }];
-    }),
-    next,
-    resumeCursor,
+    events: whole.map((event) => ({ ...event, kind: "a2a_message" as const })),
+    next: page.next,
+    resumeCursor: page.resumeCursor,
   };
 }
 
@@ -137,6 +133,7 @@ async function readPages(input: {
 }): Promise<PairAnswer> {
   const { reads, sides, asked, batch } = input;
   const { signal } = batch;
+  // One read of the conversation, which `pairReads` split for its many chats.
   const answers = await Promise.all(
     asked.map(
       async ({
@@ -248,16 +245,15 @@ function usePages(args: {
 
 /**
  * Follows the cloud feed `relay` reads, in its turn, from where the pages of
- * `opening` left it on, past each row and `caughtUp` it has applied since. With
- * no relay or no pages it is closed. While pages cannot be asked for it stays
- * open.
+ * `opening` left it on, past all it has applied since. With no relay or no pages
+ * it is closed. While pages cannot be asked for it stays open.
  */
 function useLiveTail(args: {
   readonly epicId: string;
   readonly sides: AgentConversationSides;
   readonly relay: PairRelay | null;
   readonly opening: PairOpening | null;
-  readonly opener: CommGraphCloudSubscriptionOpener;
+  readonly opener: PairFeedOpener;
   readonly readers: PairReaders;
 }): void {
   const { epicId, sides, relay, opening, opener, readers } = args;
@@ -308,6 +304,9 @@ function useLiveTail(args: {
             if (!turn.isCurrent()) return;
             add([event]);
           },
+          onProgress: (cursor) => {
+            if (turn.isCurrent()) moveTo(cursor);
+          },
           onCaughtUp: (cursor, headVersion) => {
             if (!turn.isCurrent()) return;
             const advanced = cursor !== null && moveTo(cursor);
@@ -346,7 +345,7 @@ function useLiveTail(args: {
  * stopped as it ends, so it can neither add a row nor end the turn after it.
  *
  * The live cursor moves with the feed alone: an older page never touches it,
- * and a feed that redials resumes after the last row or `caughtUp` it applied.
+ * and a feed that redials resumes after the last of it that was applied.
  */
 export function usePairConversation(args: {
   readonly epicId: string;
@@ -354,15 +353,17 @@ export function usePairConversation(args: {
   readonly read: PairState;
   /** Whom to read from, `null` while no host can be asked. */
   readonly relay: PairRelay | null;
-  readonly opener: CommGraphCloudSubscriptionOpener;
+  /** Of whom an older page is asked. It is given up once that is another. */
+  readonly askedOf: object | null;
+  readonly opener: PairFeedOpener;
   readonly visible: boolean;
   readonly readers: PairReaders;
 }): PairConversation {
-  const { epicId, from, read, relay, opener, visible, readers } = args;
+  const { epicId, from, read, relay, askedOf, opener, visible, readers } = args;
   const { sides, reads, opening, olderAsked } = read;
   const older = useMemo(() => pairReachHolding(reads), [reads]);
-  // An older page has been asked of this relay and is not back.
-  const olderOut = relay !== null && olderAsked === relay;
+  // An older page has been asked for and is not back.
+  const olderOut = relay !== null && olderAsked === askedOf;
   const asked = useMemo((): ReadonlyArray<PairRead> | null => {
     if (opening === null) return reads;
     return olderOut && older !== null ? [older] : null;
@@ -385,19 +386,15 @@ export function usePairConversation(args: {
     readers,
   });
   const askOlder = useCallback(() => {
-    if (relay !== null)
-      readers.onStep({ type: "askOlder", of: relay }, undefined);
-  }, [readers, relay]);
+    if (askedOf !== null)
+      readers.onStep({ type: "askOlder", of: askedOf }, undefined);
+  }, [askedOf, readers]);
   const canAskOlder = relay !== null && relay.reads !== null && older !== null;
   const loadingOlder = canAskOlder && olderOut;
   // A hidden tab asks for nothing more. What it has out still comes in, and
   // is not asked for again when it does not.
   const loadOlder = visible && canAskOlder && !olderOut ? askOlder : null;
-  const readsOn =
-    !read.hasJoined &&
-    opening !== null &&
-    older !== null &&
-    !isPairReachPaused(older);
+  const readsOn = !read.hasJoined && opening !== null && older !== null;
   useEffect(() => {
     if (readsOn) loadOlder?.();
   }, [loadOlder, readsOn]);

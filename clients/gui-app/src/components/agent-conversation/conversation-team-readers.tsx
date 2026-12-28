@@ -1,26 +1,22 @@
-import {
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  type Dispatch,
-  type ReactNode,
-} from "react";
+import { useLayoutEffect, useMemo, type Dispatch, type ReactNode } from "react";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type {
   ConversationFeedsAction,
   ConversationTeams,
   ReadTeam,
+  TeamReadStatus,
 } from "@/components/agent-conversation/conversation-feeds";
 import type { ReadStep } from "@/components/agent-conversation/conversation-source";
+import type { TeamsPool } from "@/components/agent-conversation/use-conversation-feeds";
 import {
   usePairConversation,
   type ConversationTurn,
+  type PairFeedOpener,
   type PairReaders,
   type PairRelay,
 } from "@/components/agent-conversation/use-pair-conversation";
 import type { EnvironmentGraphScope } from "@/hooks/environment/use-environment-arms";
-import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
-import type { CommGraphCloudSubscriptionOpener } from "@/lib/comm-graph/comm-graph-cloud-subscription";
+import type { CommGraphHostStatus } from "@/lib/comm-graph/comm-graph-events";
 import { environmentFeedReads } from "@/lib/comm-graph/comm-graph-feed-reads";
 import type { EnvironmentFeed } from "@/lib/comm-graph/held-stretch-page";
 import { watchEnvironmentGraph } from "@/lib/environment-arm/environment-graph-access";
@@ -29,8 +25,7 @@ import { createEnvironmentGraphTail } from "@/lib/environment-arm/environment-gr
 interface ConversationTeamReadersProps {
   readonly epicId: string;
   readonly teams: ConversationTeams;
-  /** Where they are read, `null` while the pool cannot be asked. */
-  readonly scope: EnvironmentGraphScope | null;
+  readonly pool: TeamsPool | null;
   readonly visible: boolean;
   readonly dispatch: Dispatch<ConversationFeedsAction>;
   readonly onRead: (environmentId: string, read: ReadStep) => void;
@@ -89,28 +84,46 @@ function TeamReader(
     readonly team: ReadTeam;
   },
 ): null {
-  const { epicId, environmentId, team, scope, visible, dispatch, onRead } =
+  const { epicId, environmentId, team, pool, visible, dispatch, onRead } =
     props;
-  const { hasFailed, isOlderWanted, kind, read } = team;
+  const { kind, read, status } = team;
   const { readId } = read;
   const feed = useMemo(
     (): EnvironmentFeed => ({ epicId, environmentId }),
     [environmentId, epicId],
   );
   const send = useMemo(
-    () => (type: "failed" | "leave" | "replaced") => {
+    () => (type: "leave" | "replaced") => {
       dispatch({ type: "team", environmentId, action: { type, readId } });
     },
     [dispatch, environmentId, readId],
   );
-  const client = useHostClientForHostId(POOL_HOST_ID);
+  const turn = useMemo(
+    (): ConversationTurn => ({
+      hostId: POOL_HOST_ID,
+      feed: environmentId,
+      ended: NEVER_ENDED,
+      isCurrent: () => true,
+      report: (said) => {
+        const action = {
+          type: "status" as const,
+          readId,
+          status: teamReadStatus(said),
+        };
+        dispatch({ type: "team", environmentId, action });
+      },
+    }),
+    [dispatch, environmentId, readId],
+  );
+  const client = pool?.client ?? null;
   const relay = useMemo(
     (): PairRelay => ({
-      turn: teamTurn(environmentId, () => send("failed")),
+      turn,
       reads: client === null ? null : environmentFeedReads(client, feed),
     }),
-    [client, environmentId, feed, send],
+    [client, feed, turn],
   );
+  const scope = pool?.scope ?? null;
   const opener = useMemo(
     () => teamFeedOpener(scope, feed, () => send("replaced")),
     [feed, scope, send],
@@ -124,43 +137,42 @@ function TeamReader(
     }),
     [environmentId, onRead, readId, send],
   );
-  const { loadOlder } = usePairConversation({
+  usePairConversation({
     epicId,
     from: kind,
     read,
-    relay: scope === null || hasFailed ? null : relay,
+    relay: pool === null || status === "failed" ? null : relay,
+    askedOf: pool,
     opener,
     visible,
     readers,
   });
-  useEffect(() => {
-    if (isOlderWanted) loadOlder?.();
-  }, [isOlderWanted, loadOlder]);
   return null;
 }
 
 /** The pool alone reads the feed, so its turn never passes to another host. */
 const NEVER_ENDED = new AbortController().signal;
 
-function teamTurn(
-  environmentId: string,
-  onFailed: () => void,
-): ConversationTurn {
-  return {
-    hostId: POOL_HOST_ID,
-    feed: environmentId,
-    ended: NEVER_ENDED,
-    isCurrent: () => true,
-    // It is told only of what no other try follows.
-    report: onFailed,
-  };
+/** What becomes of the read when its stream or a page says `status`. */
+function teamReadStatus(status: CommGraphHostStatus): TeamReadStatus {
+  switch (status) {
+    case "connecting":
+    case "live":
+      return "running";
+    case "reconnecting":
+      return "interrupted";
+    case "failed":
+    case "unreachable":
+    case "unsupported":
+      return "failed";
+  }
 }
 
 function teamFeedOpener(
   scope: EnvironmentGraphScope | null,
   feed: EnvironmentFeed,
   onReplaced: () => void,
-): CommGraphCloudSubscriptionOpener {
+): PairFeedOpener {
   return ({ handlers, readSinceCursor }) => {
     if (scope === null) throw new Error("Nobody reads the team's feed");
     const tail = createEnvironmentGraphTail({
@@ -170,11 +182,13 @@ function teamFeedOpener(
       readSinceCursor,
       appliedThrough: readSinceCursor,
       onFrame: ({ caughtUp, cursor, events, headVersion }) => {
+        handlers.onStatus("live");
         handlers.onSnapshot(events, headVersion, null);
+        if (cursor !== null) handlers.onProgress(cursor);
         if (caughtUp) handlers.onCaughtUp(cursor, headVersion);
       },
       onReplaced,
-      onInterrupted: () => {},
+      onInterrupted: () => handlers.onStatus("reconnecting"),
       onFailed: () => handlers.onStatus("unreachable"),
     });
     tail.open();

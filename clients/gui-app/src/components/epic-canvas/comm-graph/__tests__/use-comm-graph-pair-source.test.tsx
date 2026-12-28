@@ -35,6 +35,7 @@ import {
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import {
+  deferred,
   pairCursor,
   pairEvent,
   pairPosition,
@@ -44,7 +45,10 @@ import {
   eventsFrame,
   PoolArmClient,
 } from "@/hooks/environment/__tests__/arm-pool-test-support";
-import { publishEnvironmentArmScope } from "@/hooks/environment/use-environment-arms";
+import {
+  publishEnvironmentArmScope,
+  reopenEnvironmentArms,
+} from "@/hooks/environment/use-environment-arms";
 import { setPagedGraphOpenerForTests } from "@/lib/comm-graph/__tests__/cloud-page-ports";
 import { personComputer } from "@/lib/comm-graph/__tests__/listed-computers";
 import { __resetCommGraphCloudRegistryForTests } from "@/lib/comm-graph/comm-graph-cloud-registry";
@@ -94,9 +98,12 @@ describe("a pair panel's source of earlier messages", () => {
     RequestOfMethod<HostRpcRegistry, typeof TEAM_METHOD>
   > = [];
   let isTeamRefused = false;
+  /** A team's page is given once this is over. */
+  let teamPageHeld: Promise<void> = Promise.resolve();
 
   beforeEach(() => {
     isTeamRefused = false;
+    teamPageHeld = Promise.resolve();
     teamRequests.length = 0;
     __setCommGraphDataCommitWindowMsForTests(0);
     signIn("user-a");
@@ -132,8 +139,9 @@ describe("a pair panel's source of earlier messages", () => {
               resumeCursor: HEAD,
             };
           },
-          [TEAM_METHOD]: (request) => {
+          [TEAM_METHOD]: async (request) => {
             teamRequests.push(request);
+            await teamPageHeld;
             if (isTeamRefused) {
               throw new HostRpcError({
                 code: "FORBIDDEN",
@@ -209,7 +217,8 @@ describe("a pair panel's source of earlier messages", () => {
     expect(requests).toHaveLength(1);
   });
 
-  it("asks the pool for a team's, and gives the team up once a page of it is refused", async () => {
+  /** The graph with a team in it, whose feed stands at 8. */
+  async function openWithTeam() {
     const streams = new PoolArmClient();
     publishEnvironmentArmScope(
       {
@@ -226,20 +235,23 @@ describe("a pair panel's source of earlier messages", () => {
     const { result } = renderHook(() =>
       useCommGraphHeldFeed("epic-1", [RELAY], null),
     );
-    act(() =>
-      streams.armSessions[0].emit(
-        eventsFrame({
-          epicId: "epic-1",
-          generation: 0,
-          events: [message(8, "a team's message")],
-          caughtUp: true,
-        }),
-        null,
-      ),
-    );
-    await waitFor(() =>
-      expect(result.current.pairSource?.feeds).toEqual([null, TEAM]),
-    );
+    const bring = async (text: string): Promise<void> => {
+      act(() =>
+        streams.armSessions.at(-1)?.emit(
+          eventsFrame({
+            epicId: "epic-1",
+            generation: 0,
+            events: [message(8, text)],
+            caughtUp: true,
+          }),
+          null,
+        ),
+      );
+      await waitFor(() =>
+        expect(result.current.pairSource?.feeds).toEqual([null, TEAM]),
+      );
+    };
+    await bring("a team's message");
     const readOlder = () => {
       const read = result.current.pairSource?.read ?? null;
       if (read === null) throw new Error("no reader");
@@ -249,6 +261,26 @@ describe("a pair panel's source of earlier messages", () => {
         new AbortController().signal,
       );
     };
+    return { result, bring, readOlder };
+  }
+
+  it("takes no page of a team that was asked for before the task was attached to it anew", async () => {
+    const { bring, readOlder } = await openWithTeam();
+    const answered = deferred<void>();
+    teamPageHeld = answered.promise;
+    const page = readOlder();
+    await waitFor(() => expect(teamRequests).toHaveLength(1));
+
+    act(() => reopenEnvironmentArms("team-1", "epic-1"));
+    await bring("the team's message anew");
+    answered.resolve();
+
+    await expect(page).rejects.toThrow("The team's feed changed");
+    expect((await readOlder()).rows).toHaveLength(1);
+  });
+
+  it("asks the pool for a team's, and gives the team up once a page of it is refused", async () => {
+    const { result, readOlder } = await openWithTeam();
 
     expect((await readOlder()).rows).toEqual([
       expect.objectContaining({

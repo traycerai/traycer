@@ -26,6 +26,7 @@ import {
   type HostDirectoryEntry,
 } from "@traycer-clients/shared/host-client/host-directory";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import type { StreamFrameEnvelope } from "@traycer-clients/shared/host-transport/i-stream-session";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { AgentConversationTile } from "@/components/agent-conversation/agent-conversation-tile";
 import { useAgentConversationFocus } from "@/components/agent-conversation/agent-conversation-focus";
@@ -580,11 +581,16 @@ export function openTask(secondChat: boolean): OpenEpicStoreHandle {
   return handle;
 }
 
+/** The `index`th thread that `addThreads` puts under `bot`. */
+export function threadOf(bot: string, index: number): string {
+  return `${bot}-thread-${String(index)}`;
+}
+
 /** `count` more threads under each of the two bots. */
 export function addThreads(handle: OpenEpicStoreHandle, count: number): void {
   const threads = [CHAT_A, CHAT_B].flatMap((bot) =>
     Array.from({ length: count }, (_, index) =>
-      chatProjection(`${bot}-thread-${String(index)}`, {
+      chatProjection(threadOf(bot, index), {
         title: `Thread ${String(index)}`,
         chatKind: "thread",
         threadOf: bot,
@@ -604,8 +610,9 @@ export function addThreads(handle: OpenEpicStoreHandle, count: number): void {
 }
 
 export function setup(secondChat: boolean, signedIn: boolean) {
-  if (signedIn) useAuthStore.getState().setSignedIn(PROFILE, AUTH_CONTEXT, []);
-  else useAuthStore.getState().setSignedOut();
+  const auth = useAuthStore.getState();
+  if (signedIn) auth.setSignedIn(PROFILE, AUTH_CONTEXT, auth.shareableTeams);
+  else auth.setSignedOut();
   const handle = openTask(secondChat);
   return { handle, view: render(tile(handle)) };
 }
@@ -821,9 +828,24 @@ export const OTHER_TEAM = "environment-docs";
 /** The pool's streams of this test, made anew for each. */
 export const teamStreams = { client: new PoolArmClient() };
 
-/** The task's teams are those of `environmentIds`, as the app finds them. */
+/** The signed-in person is in the teams of `environmentIds` and no others. */
+export function joinTeams(environmentIds: ReadonlyArray<string>): void {
+  useAuthStore.setState({
+    shareableTeams: environmentIds.map((teamId) => ({
+      teamId,
+      slug: teamId,
+      avatarUrl: null,
+    })),
+  });
+}
+
+/**
+ * The task's teams are those of `environmentIds`, as the app finds them. Each
+ * environment has its team's id.
+ */
 export function listTeams(environmentIds: ReadonlyArray<string>): void {
   act(() => {
+    joinTeams(environmentIds);
     publishEnvironmentArmScope(
       {
         poolHostId: POOL_HOST_ID,
@@ -890,8 +912,30 @@ export async function teamStreamBrings(
     events,
     caughtUp: true,
   });
+  await teamStreamSends(index, { ...frame, headVersion });
+}
+
+/** One page of the replay of the `index`th stream, which goes to `through`. */
+export async function teamStreamReplays(
+  index: number,
+  events: ReadonlyArray<HostCommunicationGraphCloudFeedEvent>,
+  through: number,
+): Promise<void> {
+  const frame = eventsFrame({
+    epicId: EPIC_ID,
+    generation: 0,
+    events,
+    caughtUp: false,
+  });
+  await teamStreamSends(index, { ...frame, cursor: pairCursor(through) });
+}
+
+async function teamStreamSends(
+  index: number,
+  frame: StreamFrameEnvelope,
+): Promise<void> {
   act(() => {
-    teamStreams.client.armSessions[index].emit({ ...frame, headVersion }, null);
+    teamStreams.client.armSessions[index].emit(frame, null);
   });
   await settleLegendList();
 }
