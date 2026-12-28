@@ -4,6 +4,7 @@ import type {
   TooltipComponentOption,
 } from "echarts/components";
 import type { ComposeOption } from "echarts/core";
+import type { HostSandboxUsageSummaryResponse } from "@traycer/protocol/host/usage-analytics/schemas";
 import { formatDayLabel } from "@/lib/usage-analytics/format-metric-value";
 import { formatSandboxMillicredits } from "@/lib/usage-analytics/format-sandbox-millicredits";
 
@@ -20,6 +21,97 @@ export interface SandboxDailyCostBar {
 export interface SandboxDailyCostPoint {
   readonly date: string;
   readonly settledAmountMc: number;
+}
+
+/**
+ * Whether the negotiated `host.usage.sandboxSummary` version carries daily
+ * totals (`totals.days`) and account single-sandbox reads (`@2.0+`). `null`
+ * means no negotiated manifest is registered (e.g. direct unit-test clients).
+ */
+export function supportsSandboxDailyTotals(
+  negotiatedVersion: { readonly major: number } | false | null,
+): boolean {
+  return (
+    negotiatedVersion === null ||
+    (negotiatedVersion !== false && negotiatedVersion.major >= 2)
+  );
+}
+
+/**
+ * Confirmed empty summary: complete coverage, no rows, and zero settled total
+ * with no daily breakdown points.
+ */
+export function isSandboxSummaryEmpty(
+  summary: HostSandboxUsageSummaryResponse,
+): boolean {
+  if (summary.coverage !== "complete") return false;
+  if (summary.sandboxes.length > 0) return false;
+  const totals = summary.totals;
+  if (totals === null) return true;
+  return totals.settledAmountMc === 0 && totals.days.length === 0;
+}
+
+function dailyPointsMatchTotal(
+  points: readonly SandboxDailyCostPoint[],
+  totalMc: number | null,
+  days: readonly string[],
+): boolean {
+  if (totalMc === null) return false;
+  const inWindow = new Set(days);
+  let plottedSum = 0;
+  for (const point of points) {
+    if (!inWindow.has(point.date)) return false;
+    plottedSum += point.settledAmountMc;
+  }
+  return plottedSum === totalMc;
+}
+
+/**
+ * True when an account summary carries daily totals usable for the bar chart
+ * and accessible table: every daily point falls inside the plotted `days` axis
+ * and their sum equals `totals.settledAmountMc`. Rejects upgraded `@1`
+ * responses, older servers that omitted `days` on a nonzero total, partial
+ * responses whose count is still zero, and out-of-window points, while allowing
+ * legitimate `@2` net-zero periods whose same-day offsets collapse to `days: []`.
+ */
+export function hasUsableDailyTotals(
+  summary: HostSandboxUsageSummaryResponse | null,
+  days: readonly string[],
+  supportsDailyTotals: boolean,
+): boolean {
+  if (!supportsDailyTotals || summary === null || summary.totals === null) {
+    return false;
+  }
+  if (summary.coverage === "partial" && summary.totals.sandboxCount === 0) {
+    return false;
+  }
+  return dailyPointsMatchTotal(
+    summary.totals.days,
+    summary.totals.settledAmountMc,
+    days,
+  );
+}
+
+/**
+ * True when a single-sandbox read carries daily charges usable for its chart:
+ * every point falls inside `days`, its settled total agrees with the Highest
+ * charges row when known, and the daily points sum to that total.
+ */
+export function hasUsableSandboxDailyTotals(
+  entry: HostSandboxUsageSummaryResponse["sandboxes"][number] | null,
+  days: readonly string[],
+  expectedTotalMc: number | null,
+  supportsDailyTotals: boolean,
+): boolean {
+  if (!supportsDailyTotals || entry === null) return false;
+  if (expectedTotalMc !== null && entry.settledAmountMc !== expectedTotalMc) {
+    return false;
+  }
+  return dailyPointsMatchTotal(
+    entry.days,
+    expectedTotalMc ?? entry.settledAmountMc,
+    days,
+  );
 }
 
 /**

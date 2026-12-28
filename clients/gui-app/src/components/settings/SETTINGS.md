@@ -7467,18 +7467,23 @@ level`, `Host log level` and the host's log tails described the selected host.
     and off the `local-only` plane; otherwise the page is the Models content
     alone.
     - **Models** is everything the bullets below describe.
-    - **Sandboxes** (`SandboxUsageSummary` with `scope="account"`) leads with
-      "Sandbox charges", which covers every sandbox charged in the period,
-      then lists them largest charge first. The list is read ten at a time
-      from `host.usage.sandboxSummary` (`useSandboxUsagePages`, which a task's
-      list uses too), and "Show more" reads the next page.
-      A row's name selects that sandbox and draws its `ResourceCharts` under
-      the list, with `HistoricalSandboxDetails` for a destroyed one. The
-      owner-wide `host.usage.sandboxResources` read is kept for its roster,
-      which names the destroyed sandboxes; its totals are never drawn. When
-      it fails, the rows it would have named stay, with a Retry under the
-      list. The installed mobile app draws no resource charts, so its rows
-      select nothing.
+    - **Sandboxes** (`SandboxUsageSummary` with `scope="account"`) shows four
+      top figures (**Charged**, **Sandboxes charged**, and when the live
+      sandbox list can answer for the picked owner, **Awake now** and **Awake
+      with nothing running** with **Review** opening Settings › Sandboxes
+      filtered to idle sandboxes), a wide **Cost per day** bar chart shared
+      with Settings › Sandboxes, and the **Highest charges** table read ten
+      at a time from `host.usage.sandboxSummary` (`useSandboxUsagePages`,
+      which a task's list uses too) with "Show more".
+      Selecting a row's name draws that sandbox's own **Cost per day** chart
+      first (from `host.usage.sandboxSummary@2.0` with `sandboxId` and
+      `page: null`), then its `ResourceCharts` and `HistoricalSandboxDetails`
+      for a destroyed one. The owner-wide `host.usage.sandboxResources` read
+      is kept for its roster, which names the destroyed sandboxes; its totals
+      are never drawn. When it fails, the rows it would have named stay, with
+      a Retry under the table. The installed mobile app omits `ResourceCharts`
+      and makes no `sandboxResources` reads, while still allowing a row to
+      show its daily cost chart on `@2.0+` hosts.
   - **Ticket 11 dashboard build-out (t3code shape).** Window picker
     (7/30/90 days) + a date-range label beside it; a cost/token/turns toggle
     in the daily chart's header row, beside its Harness/Model toggle, which
