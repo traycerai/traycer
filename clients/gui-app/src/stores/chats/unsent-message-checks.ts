@@ -61,18 +61,29 @@ function removal(message: UnsentMessage): (() => boolean) | null {
     return null;
   const revision = saved?.revision ?? null;
   return () => {
-    if (revision !== null) {
-      const result = writeUndeliveredSends(
-        [{ kind: "put", key, expected, value: UNDELIVERED_SEND_TOMBSTONE }],
-        revision,
-      );
-      if (result.kind !== "written" || result.outcomes[0] !== "written")
-        return false;
-    } else {
-      if (localStorage.getItem(key) !== expected) return false;
-      localStorage.setItem(key, UNDELIVERED_SEND_TOMBSTONE);
-      if (localStorage.getItem(key) !== UNDELIVERED_SEND_TOMBSTONE)
-        return false;
+    if (revision === null && localStorage.getItem(key) !== expected)
+      return false;
+    let confirmed = false;
+    try {
+      if (revision === null) {
+        localStorage.setItem(key, UNDELIVERED_SEND_TOMBSTONE);
+      } else {
+        const result = writeUndeliveredSends(
+          [{ kind: "put", key, expected, value: UNDELIVERED_SEND_TOMBSTONE }],
+          revision,
+        );
+        confirmed =
+          result.kind === "written" && result.outcomes[0] === "written";
+      }
+    } catch {
+      // Main can commit before its reply is lost. The writer gets no change notice.
+    }
+    if (!confirmed) {
+      const value =
+        revision === null
+          ? localStorage.getItem(key)
+          : readUndeliveredSendAt(key).value;
+      if (value !== null && value !== UNDELIVERED_SEND_TOMBSTONE) return false;
     }
     void useUnsentMessageStore.persist.rehydrate();
     return true;
