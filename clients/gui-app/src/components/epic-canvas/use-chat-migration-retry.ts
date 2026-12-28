@@ -103,18 +103,13 @@ export function useRetryChatMigrationOnReturn(epicId: string): void {
       hostId === null
     )
       return;
-    const unreachable = new Set(
-      result.uncheckedChatIds
-        .filter((chat) => chat.reason === "unreachable")
-        .map((chat) => chat.chatId),
-    );
-    if (unreachable.size === 0) {
+    // The native task lane reports counts without individual chat IDs.
+    // Only the chat's current connection can tell us which refusal it has.
+    if (result.counts.unchecked === 0) {
       recovery.pending = false;
       return;
     }
-    // Demand and the connection's verdict arrive independently. Listen only
-    // while this return needs an answer, and only to the named open chats.
-    return watchUnreachable(epicId, hostId, unreachable, (retry) => {
+    return watchUnreachable(epicId, hostId, () => {
       if (
         getEpicSessionHandleHostId(session) !== hostId ||
         readyResult(session.store.getState()) !== result ||
@@ -122,7 +117,7 @@ export function useRetryChatMigrationOnReturn(epicId: string): void {
       )
         return;
       recovery.pending = false;
-      if (retry) session.store.getState().retryChatMigration();
+      session.store.getState().retryChatMigration();
     });
   }, [
     epicId,
@@ -147,8 +142,7 @@ function awaitingVerdict(verdict: ChatAccessVerdict) {
 function watchUnreachable(
   epicId: string,
   hostId: string,
-  unreachable: ReadonlySet<string>,
-  settle: (retry: boolean) => void,
+  retryOnce: () => void,
 ): () => void {
   const registry = getChatSessionRegistry();
   const subscriptions: (() => void)[] = [];
@@ -157,13 +151,10 @@ function watchUnreachable(
   }
   const check = () => {
     clear();
-    let demanded = 0;
     const retry = registry.hasSessionWhere(
       epicId,
-      (id, host, handle, demand) => {
-        if (host !== hostId || !unreachable.has(id) || demand === 0)
-          return false;
-        demanded += 1;
+      (_id, host, handle, demand) => {
+        if (host !== hostId || demand === 0) return false;
         const chat = handle.store.getState();
         if (chat.fatalClose !== null) return false;
         const verdict = connectionChatAccessVerdict(chat);
@@ -183,10 +174,12 @@ function watchUnreachable(
         );
       },
     );
-    if (!retry && (demanded === 0 || subscriptions.length > 0)) return;
+    // A resolved sibling does not spend the return. Demand for the
+    // unreachable chat can arrive later than its task's status.
+    if (!retry) return;
     stop();
     clear();
-    settle(retry);
+    retryOnce();
   };
   const stop = registry.subscribe(check);
   check();

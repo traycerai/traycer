@@ -300,10 +300,8 @@ function finishedCheck() {
     reason: null,
     kindlessAreUpdating: false,
     chatCreateReadiness: "ready",
-    uncheckedChatIds: [
-      { ownerUserId: VIEWER_ID, chatId: CHAT_ID, reason: "unreachable" },
-      { ownerUserId: VIEWER_ID, chatId: "second", reason: "unreachable" },
-    ],
+    // Native task storage reports the aggregate, without per-chat rows.
+    uncheckedChatIds: [],
     setAsideChatIds: [],
     counts: { labelled: 0, unchecked: 2, setAside: 0, waiting: 0 },
   } as const;
@@ -448,6 +446,44 @@ describe("epic route record polls across a park (plan C, C1)", () => {
     );
     expect(retry).not.toHaveBeenCalled();
     act(() => handle.store.setState({ hostTransportStatus: "open" }));
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits for late demand even when another open chat is already writable", () => {
+    const { handle } = buildParkableSession();
+    __getOpenEpicRegistryForTests().acquireMounted(EPIC_ID, () => handle);
+    handleHostIds.set(handle, CHAT_HOST_ID);
+    const retry = vi.fn();
+    recordNegotiatedHostManifest(CHAT_HOST_ID, {
+      "epic.retryChatMigration": { major: 1, minor: 0 },
+    });
+    handle.store.setState({
+      retryChatMigration: retry,
+      chatMigration: finishedCheck(),
+    });
+    const other = acquireChatLease("writable");
+    other.store.setState({
+      accessVerdictEpoch: other.store.getState().connectionEpoch,
+      accessVerdict: { kind: "allowed" },
+    });
+    render(
+      <EpicSurfaceActiveContext value>
+        <BodyHarness handle={handle} fixture={fixture} />
+      </EpicSurfaceActiveContext>,
+    );
+    act(() =>
+      handle.store.setState({
+        statusCycle: handle.store.getState().statusCycle + 1,
+      }),
+    );
+    expect(retry).not.toHaveBeenCalled();
+    const chat = acquireChatLease(CHAT_ID);
+    act(() =>
+      chat.store.setState({
+        accessVerdictEpoch: chat.store.getState().connectionEpoch,
+        accessVerdict: { kind: "refused", code: "unchecked-unreachable" },
+      }),
+    );
     expect(retry).toHaveBeenCalledTimes(1);
   });
 
