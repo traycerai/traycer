@@ -56,6 +56,7 @@ import type { CommGraphCanvasProps } from "@/components/epic-canvas/comm-graph/c
 import {
   aggregateCommGraphEdges,
   commGraphPairRows,
+  emptyCommGraphPair,
   type CommGraphAgentNode,
 } from "@/lib/comm-graph/comm-graph-model";
 import { useCommGraphDetail } from "@/components/epic-canvas/comm-graph/use-comm-graph-detail";
@@ -3856,12 +3857,12 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
     () =>
       selectedEdgeId === null
         ? null
-        : commGraphPairRows(
+        : (commGraphPairRows(
             asOfEvents,
             epicAgentIds,
             selectedEdgeId,
             foreignEndOf,
-          ),
+          ) ?? emptyCommGraphPair(selectedEdgeId)),
     [asOfEvents, epicAgentIds, foreignEndOf, selectedEdgeId],
   );
 

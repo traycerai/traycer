@@ -1084,7 +1084,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
     await act(async () => {
       pending.resolve({
         ...answer(second),
-        totals: { settledAmountMc: 90_000, sandboxCount: 12 },
+        totals: { settledAmountMc: 90_000, sandboxCount: 12, days: [] },
       });
       await pending.promise;
     });
@@ -1127,7 +1127,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
       (request: SandboxUsageRequest): SandboxUsageResponse => ({
         window: { fromAtMs: 0, toAtMs: 1 },
         coverage: "complete",
-        totals: { settledAmountMc: 63_000, sandboxCount: 3 },
+        totals: { settledAmountMc: 63_000, sandboxCount: 3, days: [] },
         sortedBy: "charge",
         ...(request.page?.cursor === null
           ? { nextCursor: "after-20", sandboxes: [usage(30), usage(20)] }

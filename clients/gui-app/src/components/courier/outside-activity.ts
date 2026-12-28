@@ -45,6 +45,7 @@ export interface Conversation {
   answered: number;
   resolved: number;
   unanswered: number;
+  held?: number;
   active: number;
   failed: number;
 }
@@ -59,6 +60,7 @@ export interface ActivityLine {
   readonly answered: number;
   readonly unanswered: number;
   readonly count: number;
+  readonly held?: number;
   readonly active: number;
   readonly failed: number;
   readonly complete: boolean;
@@ -81,6 +83,17 @@ export function deliveries(): Delivery {
     checking: new Set(),
     failed: new Set(),
   };
+}
+
+/** Older posts and turn fallbacks can name the row, explicit replies the delivery. */
+export function hasReplyFor(
+  ids: ReadonlySet<string>,
+  arrival: OutsideArrival,
+): boolean {
+  return (
+    ids.has(arrival.messageId) ||
+    (arrival.deliveryId !== undefined && ids.has(arrival.deliveryId))
+  );
 }
 
 export function recordDelivery(
@@ -204,8 +217,8 @@ export function groupPostedAnswers(
       const { arrival } = part;
       if (
         arrival &&
-        (index.posted.has(arrival.messageId) ||
-          index.stampedAnswers.has(arrival.messageId))
+        (hasReplyFor(index.posted, arrival) ||
+          hasReplyFor(index.stampedAnswers, arrival))
       )
         questions.set(arrival, { line: item.parts, last: part });
       const earlier = replyPosition(part, index, questions);
@@ -274,7 +287,7 @@ function conversationFor(
 
 function priority(group: Conversation): number {
   if (group.failed) return 0;
-  return group.active ? 1 : 2;
+  return group.active || group.held ? 1 : 2;
 }
 
 // A channel post can answer a message even when direct replies are unavailable.
@@ -287,21 +300,21 @@ function countMessage(
   arrival: OutsideArrival,
   index: Delivery,
 ): void {
-  const { messageId, activity, replyable, count } = arrival;
+  const { activity, replyable, count } = arrival;
   const answered =
-    arrival.workerAnswer !== undefined || index.posted.has(messageId);
+    arrival.workerAnswer !== undefined || hasReplyFor(index.posted, arrival);
   // Older indexes marked every trigger delivery active, even after its turn.
   const active =
     (activity === "active" &&
       (arrival.category === "message" || arrival.category === "comment")) ||
-    index.checking.has(messageId);
+    hasReplyFor(index.checking, arrival);
   if (active) group.active += count;
   if (answered) group.answered += count;
   else if (
     replyable &&
     !active &&
     activity === "ended" &&
-    !index.failed.has(messageId)
+    !hasReplyFor(index.failed, arrival)
   )
     group.unanswered += count;
 }
@@ -395,11 +408,15 @@ function collect(parts: readonly OutsidePart[], index: Delivery) {
     recordPlace(places, group, source);
     if (post?.status === "posted") posted++;
     else postsOnly = false;
-    if (!arrival || counted.has(arrival.messageId)) continue;
-    counted.add(arrival.messageId);
+    if (!arrival) continue;
+    const delivery = arrival.deliveryId ?? arrival.messageId;
+    if (counted.has(delivery)) continue;
+    counted.add(delivery);
     if (arrival.count > 0) kinds.add(arrival.category);
     group.count += arrival.count;
-    if (arrival.category === "incident") {
+    if (part.row.kind === "hydrated" && part.row.model.heldOutside) {
+      group.held = (group.held ?? 0) + arrival.count;
+    } else if (arrival.category === "incident") {
       if (index.checking.has(arrival.messageId)) group.active++;
       if (!countIncidents(group, arrival, incidents)) knownResolution = false;
     } else countMessage(group, arrival, index);
@@ -429,15 +446,25 @@ function activityCounts(
     active = sum("active"),
     failed = sum("failed");
 
+  const held = conversations.reduce((n, group) => n + (group.held ?? 0), 0);
   const counts: string[] = [];
   if (complete) {
     if (count) counts.push(noun(kinds, count));
     if (answered) counts.push(`${formatCount(answered)} answered`);
     if (resolved) counts.push(`${formatCount(resolved)} resolved`);
+    if (held) counts.push(`${formatCount(held)} held`);
     if (active) counts.push(`${formatCount(active)} in progress`);
     if (failed) counts.push(`${formatCount(failed)} not sent`);
   } else if (failed) counts.push("Not sent");
-  return { counts, count, answered, unanswered, active, failed };
+  return {
+    counts,
+    count,
+    answered,
+    unanswered,
+    active,
+    failed,
+    ...(held ? { held } : {}),
+  };
 }
 
 export function activityLine(
@@ -647,12 +674,16 @@ export function activityTabWaiting(
 
 export function conversationPreviewParts(group: Conversation) {
   const first = group.parts.find((part) => part.arrival) ?? group.parts[0];
-  const question = first.arrival?.messageId;
+  const question = first.arrival;
   const reply =
-    question === undefined
+    question === null
       ? undefined
       : group.parts.findLast(
-          (part) => part.post?.status === "posted" && part.answers === question,
+          (part) =>
+            part.post?.status === "posted" &&
+            part.answers !== undefined &&
+            (part.answers === question.messageId ||
+              part.answers === question.deliveryId),
         );
   return { first, reply };
 }

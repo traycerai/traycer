@@ -77,6 +77,21 @@ function openedItem(messages: ReadonlyArray<Message>): {
 }
 
 describe("opened outside activity cards", () => {
+  it("hides the per-row Held label at phone width", () => {
+    const { drawn, item } = openedItem([outsideRow(priya("queued", DAY_ONE))]);
+    if (item.content.kind !== "preview") throw new Error("expected a preview");
+    const group = item.content.cards[0].rows[0].group;
+    group.held = 1;
+    render(
+      <ActivityGroupOpenStoreProvider store={null}>
+        <OutsideActivityRow item={item} message={drawn.rendered[0]}>
+          {null}
+        </OutsideActivityRow>
+      </ActivityGroupOpenStoreProvider>,
+    );
+    expect(screen.getByText("Held").className).toContain("@max-sm:sr-only");
+  });
+
   it.each([true, false])(
     "shows only the first writer’s own reply (answered=%s)",
     (answered) => {

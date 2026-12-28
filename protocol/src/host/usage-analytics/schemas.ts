@@ -481,6 +481,13 @@ export type HostSandboxUsageSummaryRequestV10 = z.infer<
   typeof hostSandboxUsageSummaryRequestSchema
 >;
 
+const sandboxUsageDaySchema = lazySchema(() =>
+  z.object({
+    date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    settledAmountMc: z.number().int(),
+  }),
+);
+
 export const hostSandboxUsageSummaryResponseSchema = lazySchema(() =>
   z.object({
     window: z.object({
@@ -508,12 +515,7 @@ export const hostSandboxUsageSummaryResponseSchema = lazySchema(() =>
         suspendedMinutes: nonNegativeIntSchema.nullable(),
         lifetimeAwakeMinutes: nonNegativeIntSchema.nullable(),
         /** Its charge on each day of the request's timezone. Empty on a page. */
-        days: z.array(
-          z.object({
-            date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-            settledAmountMc: z.number().int(),
-          }),
-        ),
+        days: z.array(sandboxUsageDaySchema),
       }),
     ),
   }),
@@ -524,7 +526,9 @@ export type HostSandboxUsageSummaryResponseV10 = z.infer<
 
 /**
  * `host.usage.sandboxSummary@2.0`: a page also says its order, by charge
- * (largest first, as `@1`) or by time awake (longest first).
+ * (largest first, as `@1`) or by time awake (longest first), and an account
+ * read may name one `sandboxId` without a page to read that sandbox's daily
+ * charges for the owner.
  */
 export const hostSandboxUsageSummaryRequestSchemaV20 = lazySchema(() =>
   hostSandboxUsageSummaryRequestSchema
@@ -545,11 +549,22 @@ export type HostSandboxUsageSummaryRequest = z.infer<
 >;
 
 /**
+ * `totals.days` is the daily sum over every sandbox charged in the window (in
+ * the request's timezone), empty while charges are unavailable; each sandbox
+ * row's own `days` stays empty on a page.
+ *
  * `sortedBy` is the order a page was answered in, which is by charge when
  * there are too many sandboxes to order by time awake. Null without a page.
  */
 export const hostSandboxUsageSummaryResponseSchemaV20 = lazySchema(() =>
   hostSandboxUsageSummaryResponseSchema.extend({
+    totals: z
+      .object({
+        settledAmountMc: z.number().int().nullable(),
+        sandboxCount: nonNegativeIntSchema.nullable(),
+        days: z.array(sandboxUsageDaySchema),
+      })
+      .nullable(),
     sortedBy: z.enum(["charge", "awake"]).nullable(),
   }),
 );

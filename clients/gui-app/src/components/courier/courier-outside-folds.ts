@@ -2,6 +2,7 @@ import { shallow } from "zustand/shallow";
 import { isTranscriptListRowUnchanged } from "@/components/chat/chat-stable-rows";
 import {
   outsideArrival,
+  retryDeliveryId,
   outsidePost,
   outsidePartTime,
   outsideBlockDisposition,
@@ -40,6 +41,7 @@ import {
   canHaveActivityReply,
   deliveries,
   groupPostedAnswers,
+  hasReplyFor,
   previewConversations,
   recordDelivery,
   type Delivery,
@@ -253,7 +255,11 @@ function addPart(walk: Walk, part: OutsidePart): void {
   )
     walk.current.replySearchAfter = part.row.ordinal;
   walk.current.parts.push(part);
-  if (part.arrival) walk.index.arrivals.set(part.arrival.messageId, part);
+  if (part.arrival) {
+    walk.index.arrivals.set(part.arrival.messageId, part);
+    if (part.arrival.deliveryId)
+      walk.index.arrivals.set(part.arrival.deliveryId, part);
+  }
   if (part.post) recordDelivery(walk.index, part.post);
   if (part.stampedAnswer) walk.index.stampedAnswers.add(part.stampedAnswer);
 }
@@ -352,7 +358,13 @@ function incoming(
   fact: OutsideRow | undefined,
 ): OutsideArrival | null {
   const { externalMessage, id } = row.model;
-  if (fact?.kind === "arrival") return fact;
+  if (fact?.kind === "arrival") {
+    // Older indexes only know the row id. The loaded body still knows the delivery.
+    if (fact.deliveryId || !externalMessage || fact.messageId !== id)
+      return fact;
+    const deliveryId = retryDeliveryId(externalMessage, fact.messageId);
+    return deliveryId ? { ...fact, deliveryId } : fact;
+  }
   if (
     !externalMessage ||
     row.model.excludedOutside ||
@@ -675,7 +687,15 @@ function linkPart(
   if (!targets.has(row.key)) targets.set(row.key, target);
   targets.set(partKey, target);
   if (part.post) targets.set(part.post.blockId, target);
-  if (part.arrival) targets.set(part.arrival.messageId, target);
+  if (part.arrival) {
+    targets.set(part.arrival.messageId, target);
+    const delivery =
+      part.arrival.deliveryId ??
+      (row.kind === "hydrated"
+        ? row.model.externalMessage?.deliveryId
+        : undefined);
+    if (delivery && !targets.has(delivery)) targets.set(delivery, target);
+  }
   if (row.kind === "hydrated") {
     if (!targets.has(row.model.id)) targets.set(row.model.id, target);
     for (const segment of assistantTurnPartSegments(
@@ -817,6 +837,20 @@ function supersededDrafts(decisions: readonly Decision[]): ReadonlySet<string> {
   return answers;
 }
 
+// A stopped steer comes back with a fresh message id but keeps the same
+// delivery. Its first arrival used the delivery id as its message id, which
+// the transcript index still has even when the body is outside the window.
+function waitingServiceDeliveries(decisions: readonly Decision[]) {
+  const ids = new Set<string>();
+  for (const { row } of decisions) {
+    if (row.kind !== "hydrated" || row.model.persistentMessageId !== null)
+      continue;
+    const delivery = row.model.externalMessage?.deliveryId;
+    if (delivery) ids.add(delivery);
+  }
+  return ids;
+}
+
 function groupRows(input: Inputs, decisions: readonly Decision[]): Walk {
   const walk: Walk = {
     activityReplies: input.activityReplies,
@@ -829,16 +863,29 @@ function groupRows(input: Inputs, decisions: readonly Decision[]): Walk {
     uncertain: false,
     lastMixedGap: -1,
   };
-  let superseded: ReadonlySet<string> | undefined;
+  function superseded(
+    decision: Extract<Decision, { kind: "activity" }>,
+  ): boolean {
+    if (!input.focused) return false;
+    if (decision.row.kind === "placeholder") {
+      const arrival = decision.row.entry?.outside;
+      if (arrival?.kind === "arrival") {
+        waiting ??= waitingServiceDeliveries(decisions);
+        return waiting.has(arrival.deliveryId ?? arrival.messageId);
+      }
+    }
+    if (!decision.proseFor) return false;
+    drafts ??= supersededDrafts(decisions);
+    return drafts.has(decision.proseFor);
+  }
+  let drafts: ReadonlySet<string> | undefined;
+  let waiting: ReadonlySet<string> | undefined;
   for (const decision of decisions) {
     decision.copies?.forEach((copy) => {
       if (copy.confirmed) walk.index.posted.add(copy.target);
     });
     if (decision.kind === "activity") {
-      if (input.focused && decision.proseFor) {
-        superseded ??= supersededDrafts(decisions);
-        if (superseded.has(decision.proseFor)) continue;
-      }
+      if (superseded(decision)) continue;
       if (decision.pieces) walk.pieces.set(decision.row.key, decision.pieces);
       for (const action of decision.actions) applyAction(walk, action);
     } else applyAction(walk, decision);
@@ -856,11 +903,16 @@ interface CachedInterval {
   readonly opened: readonly string[];
 }
 
-function sameDelivery(id: string, before: Delivery, now: Delivery): boolean {
+function sameDelivery(
+  arrival: OutsideArrival,
+  before: Delivery,
+  now: Delivery,
+): boolean {
   return (
-    before.posted.has(id) === now.posted.has(id) &&
-    before.checking.has(id) === now.checking.has(id) &&
-    before.failed.has(id) === now.failed.has(id)
+    hasReplyFor(before.posted, arrival) === hasReplyFor(now.posted, arrival) &&
+    hasReplyFor(before.checking, arrival) ===
+      hasReplyFor(now.checking, arrival) &&
+    hasReplyFor(before.failed, arrival) === hasReplyFor(now.failed, arrival)
   );
 }
 
@@ -893,8 +945,7 @@ function samePart(
   )
     return false;
   if (!shallow(a.post, b.post) || !shallow(a.arrival, b.arrival)) return false;
-  if (a.arrival && !sameDelivery(a.arrival.messageId, before, now))
-    return false;
+  if (a.arrival && !sameDelivery(a.arrival, before, now)) return false;
   return sameAnswerTarget(a, before, now);
 }
 

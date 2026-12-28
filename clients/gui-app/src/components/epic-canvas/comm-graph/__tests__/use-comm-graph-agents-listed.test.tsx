@@ -1462,7 +1462,7 @@ describe("useCommGraphKnownAgents model read of workers", () => {
     },
   );
 
-  it("reads no message of the whole history again when the chat list alone changes", async () => {
+  it("does not read held messages again when the chat list alone changes", async () => {
     addHost(
       HOST_A,
       answering(() => settingsOf(OPUS, "claude")),
@@ -1477,7 +1477,6 @@ describe("useCommGraphKnownAgents model read of workers", () => {
     const picture = countingReads(events);
     const held = heldFeedOf({
       events: history.rows,
-      wholeSnapshot: { isComplete: true, isWhole: true },
     });
     const { result } = renderKnown(held, picture.rows);
     expect(history.reads()).toBeGreaterThan(0);

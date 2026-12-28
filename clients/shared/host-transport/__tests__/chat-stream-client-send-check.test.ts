@@ -21,7 +21,7 @@ const reply = { ...identity, kind: "sendStatus", status: "changed" } as const;
 it("passes only well-formed send answers on the negotiated chat stream", () => {
   const { wsStreamClient, session } = stubClientAtVersion({
     major: 1,
-    minor: 79,
+    minor: 80,
   });
   const onSendStatus = vi.fn();
   const client = new ChatStreamClient({
@@ -39,13 +39,20 @@ it("passes only well-formed send answers on the negotiated chat stream", () => {
   expect(onSendStatus.mock.calls).toEqual([[reply]]);
   expect(client.sendCheckProtocolSupported()).toBe(true);
   const version = vi.spyOn(session, "getNegotiatedSchemaVersion");
-  for (const line of [{ major: 1, minor: 78 }, null]) {
+  for (const line of [
+    { major: 1, minor: 79 },
+    { major: 1, minor: 78 },
+    { major: 1, minor: 70 },
+    null,
+  ]) {
     version.mockReturnValue(line);
-    expect(client.sendCheckProtocolSupported()).toBe(false);
     client.sendAction(check);
+    expect(session.sent, "no receipt request on minor " + line?.minor).toEqual([
+      check,
+    ]);
+    expect(client.sendCheckProtocolSupported()).toBe(false);
     session.deliver(reply);
   }
   expect(onSendStatus).toHaveBeenCalledOnce();
-  expect(session.sent).toEqual([check]);
   client.close();
 });

@@ -20,6 +20,7 @@ import type {
   CommGraphCloudSubscriptionRequest,
 } from "@/lib/comm-graph/comm-graph-cloud-subscription";
 import { normalizeCloudEvent } from "@/lib/comm-graph/comm-graph-cloud-subscription";
+import { personFeedReads } from "@/lib/comm-graph/comm-graph-feed-reads";
 import type {
   CommGraphEvent,
   CommGraphHostStatus,
@@ -28,14 +29,17 @@ import {
   conversationSource,
   openedConversation,
   type ConversationAction,
-  type ConversationSource,
+  type PairConversation,
   type PairState,
 } from "@/components/agent-conversation/conversation-source";
 import type { AgentConversationSides } from "@/components/agent-conversation/agent-conversation-rows";
 import {
+  conversationList,
+  type ConversationTeams,
+} from "@/components/agent-conversation/conversation-feeds";
+import {
   usePairConversation,
   type ConversationTurn,
-  type PairConversation,
   type PairReaders,
 } from "@/components/agent-conversation/use-pair-conversation";
 import {
@@ -237,7 +241,10 @@ interface Relayed {
 }
 
 /** What the tab has to draw: the pair read's own, or what is left of it. */
-interface Shown extends Omit<PairConversation, "drawn" | "opened"> {
+interface Shown extends Omit<
+  PairConversation,
+  "drawn" | "hasJoined" | "opened"
+> {
   readonly status: "loading" | "ready" | "feed" | "denied";
   readonly events: ReadonlyArray<CommGraphEvent>;
 }
@@ -255,6 +262,9 @@ const NOTHING_SHOWN: Shown = {
   loadingOlder: false,
   loadOlder: null,
 };
+
+const NO_TEAMS: ConversationTeams = new Map();
+const NOBODY = { pool: null, askOlder: null };
 
 function PairBody(props: {
   readonly current: Relayed;
@@ -281,18 +291,28 @@ function PairBody(props: {
   const { client, turn: held, opener, visible } = current;
   // The same object while nothing in it is another, as the tile keeps it.
   const relay = useMemo(
-    () => (held === null ? null : { turn: held, client }),
+    () =>
+      held === null
+        ? null
+        : {
+            turn: held,
+            reads: client === null ? null : personFeedReads(client, EPIC_ID),
+          },
     [client, held],
   );
-  const { drawn, opened, ...pair } = usePairConversation({
+  const conversation = usePairConversation({
     epicId: EPIC_ID,
+    from: "pair",
     opener,
     visible,
     relay,
+    askedOf: relay,
     read,
     readers,
   });
   useLayoutEffect(() => {
+    const { hasJoined: _, opened, ...pair } = conversation;
+    const { drawn } = conversationList(conversation, NO_TEAMS, NOBODY);
     shownRef.current = {
       ...pair,
       events: drawn.events,
@@ -303,14 +323,14 @@ function PairBody(props: {
 }
 
 function LeftPair(props: {
-  readonly source: Exclude<ConversationSource, { readonly kind: "pair" }>;
+  readonly status: "feed" | "denied";
   readonly shownRef: ShownRef;
 }): null {
-  const { source, shownRef } = props;
+  const { status, shownRef } = props;
   useLayoutEffect(() => {
     shownRef.current = {
       ...NOTHING_SHOWN,
-      status: source.kind,
+      status,
     };
   });
   return null;
@@ -343,7 +363,7 @@ function Tab(props: {
       shownRef={shownRef}
     />
   ) : (
-    <LeftPair source={source} shownRef={shownRef} />
+    <LeftPair status={source.kind} shownRef={shownRef} />
   );
 }
 

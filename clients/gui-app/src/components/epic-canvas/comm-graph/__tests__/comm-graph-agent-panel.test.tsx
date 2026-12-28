@@ -169,6 +169,10 @@ describe("the note on messages older than the ones held", () => {
   });
 
   it("waits for the oldest row to be drawn", () => {
+    // Every row is in view, and the list at its top.
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(
+      DOMRect.fromRect({ height: 20 }),
+    );
     renderPanel({ ...EMPTY_PANEL, events: numbered(1, 250), older: "more" });
     expect(note()).toBeNull();
 

@@ -6,6 +6,7 @@ import type {
   WriteCommandOutcome,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { HELD_BODY_RESTORE_HOLD_MS } from "./held-body-restore-hold";
+import { mintIngestFenceIdentity } from "./ingest-fence-identity";
 import {
   NO_SESSION_RECORDS,
   askedDocuments,
@@ -784,6 +785,8 @@ export interface OpenEpicState {
   readonly permissionRole: PermissionRole | null;
   /** See `EpicControlProjection.confirmedPermissionRole`. */
   readonly confirmedPermissionRole: PermissionRole | null;
+  /** See `EpicControlProjection.permissionRevision`. */
+  readonly permissionRevision: number;
   /** See `EpicControlProjection.statusAuthorityEpoch`. */
   readonly statusAuthorityEpoch: string | null;
   /**
@@ -1969,13 +1972,6 @@ export interface OpenEpicStoreHandle {
 }
 
 /**
- * Mints {@link OpenEpicState.ingestFenceIdentity} - one value per store
- * construction, module-monotonic so no two generations (even of the same
- * epic) ever share one.
- */
-let nextIngestFenceIdentity = 1;
-
-/**
  * A published slice, as far as this layer checks.
  *
  * A predicate rather than an assertion, and a CHEAP one on purpose: the
@@ -2172,8 +2168,7 @@ export function createOpenEpicStore(
       readonly release: () => void;
     }
   >();
-  const mintedIngestFenceIdentity = nextIngestFenceIdentity;
-  nextIngestFenceIdentity += 1;
+  const mintedIngestFenceIdentity = mintIngestFenceIdentity();
 
   let storeApi: StoreApi<OpenEpicState> | null = null;
   const externalWriterLoss = new Map<string, "writable" | "lost" | undefined>();

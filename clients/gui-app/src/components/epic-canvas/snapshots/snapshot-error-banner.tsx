@@ -1,5 +1,6 @@
+import { useConfirmedSandboxLine } from "@/hooks/sandboxes/use-confirmed-sandbox-line";
 import { useState } from "react";
-import { AlertTriangle } from "lucide-react";
+import { AlertTriangle, Box } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import { useLocalStoreRebindMutation } from "@/hooks/local-store/use-local-store-rebind-mutation";
@@ -30,6 +31,24 @@ export function SnapshotErrorBanner(props: SnapshotErrorBannerProps) {
   const requestFreshSnapshot = useEpicRequestFreshSnapshot();
   const clock = useServerClockSkew();
   const sessionHostId = useEpicSessionHostId();
+  const line = useConfirmedSandboxLine(sessionHostId);
+  if (props.error.hostAccessRevoked && line !== null)
+    return (
+      <div
+        className={cn(
+          "flex h-full min-h-0 w-full items-center justify-center p-4",
+          props.className,
+        )}
+      >
+        <div
+          role="status"
+          className="flex max-w-sm flex-col items-center gap-2 text-center text-ui-sm text-foreground"
+        >
+          <Box className="size-6 text-muted-foreground" aria-hidden />
+          <p className="font-medium">{line}</p>
+        </div>
+      </div>
+    );
   // Direction-aware copy only for a genuine INCOMPATIBLE close — every
   // other fatal code keeps its plain message.
   const skew =

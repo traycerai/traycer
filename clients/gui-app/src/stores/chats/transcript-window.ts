@@ -8911,6 +8911,33 @@ function sharedTurnMatchesIndexedBodies(input: {
   });
 }
 
+/** Add only positions. A confirmation carries no record and cannot change its serve stamp. */
+export function insertHeldTurnSpan(
+  window: TranscriptWindow,
+  source: HydratedSpan,
+  sliceId: string,
+  { fromOrdinal, rowIds }: Pick<HydratedSpan, "fromOrdinal" | "rowIds">,
+): TranscriptWindow {
+  // A confirmed gap cannot overlap a seat. Keep the alias independently
+  // evictable. A merge would price a deferred streaming record once per
+  // neighbor before eviction settles the very same record.
+  const alias: HydratedSpan = {
+    fromOrdinal,
+    rowIds,
+    messageIds: source.messageIds,
+    eventIds: source.eventIds,
+    ...sharedTurnContext(source, sliceId, rowIds),
+  };
+  return {
+    ...window,
+    spans: [...window.spans, alias].sort(
+      (a, b) => a.fromOrdinal - b.fromOrdinal,
+    ),
+    clock: window.clock + 1,
+    hydratedBytes: window.hydratedBytes + alias.contextBytes,
+  };
+}
+
 function sharedTurnContext(
   span: HydratedSpan,
   sliceId: string,

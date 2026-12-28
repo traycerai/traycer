@@ -8,8 +8,8 @@ import {
 } from "../chat-frame-compat";
 import {
   chatSubscribeClientFrameSchema,
-  chatSubscribeV178,
   chatSubscribeV179,
+  chatSubscribeV180,
   chatSubscribeWindowedServerFrameSchema,
   matchesChatSendCheck,
   openChatSubscribeWindowedServerFrameSchema,
@@ -17,8 +17,8 @@ import {
 import { typedSend } from "./chat-subscribe-frame-fixtures";
 
 const line = hostStreamRpcRegistry["chat.subscribe"][1];
-const previous = chatSubscribeV178.schemaVersion;
-const current = { major: 1, minor: 79 } as const;
+const previous = chatSubscribeV179.schemaVersion;
+const current = { major: 1, minor: 80 } as const;
 const target = {
   messageId: typedSend.messageId,
   clientActionId: typedSend.clientActionId,
@@ -37,12 +37,12 @@ const accepted = {
   status: "accepted",
 } as const;
 
-describe("chat.subscribe@1.79 send checks", () => {
+describe("chat.subscribe@1.80 send checks", () => {
   it("installs a new line with the same open request", () => {
-    expect(line.latestMinor).toBe(79);
-    expect(line.versions[79].contract).toBe(chatSubscribeV179);
-    expect(chatSubscribeV179.openRequestSchema).toBe(
-      chatSubscribeV178.openRequestSchema,
+    expect(line.latestMinor).toBe(80);
+    expect(line.versions[80].contract).toBe(chatSubscribeV180);
+    expect(chatSubscribeV180.openRequestSchema).toBe(
+      chatSubscribeV179.openRequestSchema,
     );
   });
 
@@ -57,7 +57,7 @@ describe("chat.subscribe@1.79 send checks", () => {
   });
 
   it.each(["client", "host"] as const)(
-    "bridges a 1.79 %s with a 1.78 peer",
+    "bridges a 1.80 %s with a 1.79 peer",
     (role) => {
       const mine = { "chat.subscribe": current };
       const theirs = { "chat.subscribe": previous };
@@ -84,28 +84,28 @@ describe("chat.subscribe@1.79 send checks", () => {
     },
   );
 
-  it("carries the original send identity on a check, and never sends a check to 1.78", () => {
+  it("carries the original send identity on a check, and never sends a check to 1.79", () => {
     const frame = chatSubscribeClientFrameSchema.parse(check);
     expect(
-      chatSubscribeV179.clientFrameSchema.parse(
+      chatSubscribeV180.clientFrameSchema.parse(
         projectChatClientFrameForVersion(frame, current),
       ),
     ).toEqual(check);
     expect(() => projectChatClientFrameForVersion(frame, previous)).toThrow(
-      /1\.79/,
+      /1\.80/,
     );
-    expect(chatSubscribeV178.clientFrameSchema.safeParse(check).success).toBe(
+    expect(chatSubscribeV179.clientFrameSchema.safeParse(check).success).toBe(
       false,
     );
   });
 
   it("refuses checks before negotiation and keeps ordinary sends unchanged", () => {
     expect(() => projectChatClientFrameForVersion(check, null)).toThrow(
-      /1\.79/,
+      /1\.80/,
     );
     const ordinary = chatSubscribeClientFrameSchema.parse(typedSend);
     expect(
-      chatSubscribeV178.clientFrameSchema.parse(
+      chatSubscribeV179.clientFrameSchema.parse(
         projectChatClientFrameForVersion(ordinary, previous),
       ),
     ).toEqual(ordinary);
@@ -116,13 +116,13 @@ describe("chat.subscribe@1.79 send checks", () => {
     (status) => {
       const reply = { ...accepted, status };
       expect(() => projectChatServerFrameForVersion(reply, previous)).toThrow(
-        /1\.79/,
+        /1\.80/,
       );
-      expect(chatSubscribeV178.serverFrameSchema.safeParse(reply).success).toBe(
+      expect(chatSubscribeV179.serverFrameSchema.safeParse(reply).success).toBe(
         false,
       );
       const projected = projectChatServerFrameForVersion(reply, current);
-      expect(chatSubscribeV179.serverFrameSchema.parse(projected)).toEqual(
+      expect(chatSubscribeV180.serverFrameSchema.parse(projected)).toEqual(
         reply,
       );
       expect(
@@ -135,7 +135,7 @@ describe("chat.subscribe@1.79 send checks", () => {
   );
 
   it("rejects mutation IDs on the envelope, missing targets and malformed answers", () => {
-    const { clientFrameSchema, serverFrameSchema } = chatSubscribeV179;
+    const { clientFrameSchema, serverFrameSchema } = chatSubscribeV180;
     expect(
       clientFrameSchema.safeParse({
         ...check,

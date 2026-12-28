@@ -147,9 +147,14 @@ for (const kind of ["message", "picture", "interview", "answer"] as const) {
           });
         }
       } else {
-        const other = body.getByRole("button", { name: /^Other/ }).last();
-        await expect(other).toBeVisible();
-        await other.click({ timeout: 5000 });
+        const typedAnswer = body
+          .getByRole("button", {
+            name: "Something else",
+            exact: true,
+          })
+          .last();
+        await expect(typedAnswer).toBeVisible();
+        await typedAnswer.click({ timeout: 5000 });
         const answer =
           kind === "answer"
             ? body

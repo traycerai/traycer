@@ -92,6 +92,7 @@ function HostKindIcon(props: {
 
 /** Inline `Differs on … ›` link on a row that one or more hosts override. */
 export function DiffersOnLink(props: {
+  readonly inMenu?: boolean;
   readonly hosts:
     | readonly EnvironmentOverrideHost[]
     | ReadonlyMap<string, EnvironmentOverrideHost>;
@@ -119,7 +120,7 @@ export function DiffersOnLink(props: {
   if (activeDiffingIds.length === 0) return null;
   const firstHostId = activeDiffingIds[0];
   const label = formatDiffersLabel(members, activeDiffingIds);
-  return (
+  const button = (
     <button
       type="button"
       data-testid="differs-on-link"
@@ -159,6 +160,11 @@ export function DiffersOnLink(props: {
       <span>{label}</span>
       <ChevronRight className="size-3 shrink-0" aria-hidden />
     </button>
+  );
+  return props.inMenu ? (
+    <DropdownMenuItem asChild>{button}</DropdownMenuItem>
+  ) : (
+    button
   );
 }
 

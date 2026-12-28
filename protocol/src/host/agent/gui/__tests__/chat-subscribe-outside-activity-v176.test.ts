@@ -13,6 +13,7 @@ import {
   chatSubscribeV177,
   chatSubscribeV178,
   chatSubscribeV179,
+  chatSubscribeV180,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
   rowSkeletonEntriesForLine,
@@ -151,6 +152,7 @@ describe("chat.subscribe outside activity", () => {
     chatSubscribeV177,
     chatSubscribeV178,
     chatSubscribeV179,
+    chatSubscribeV180,
   ])(
     "projects chunks, updates, suffixes and resume digests for $schemaVersion.minor",
     (contract) => {
@@ -198,7 +200,7 @@ describe("chat.subscribe outside activity", () => {
       );
     },
   );
-  it.each([74, 75, 76, 77, 78, 79])(
+  it.each([74, 75, 76, 77, 78, 79, 80])(
     "projects reading before parsing a snapshot, range, completion or opening on 1.%i",
     (minor) => {
       const stamps = { reading: "skippable" };
@@ -215,7 +217,7 @@ describe("chat.subscribe outside activity", () => {
   );
 });
 
-it.each([75, 76, 77, 78, 79])(
+it.each([75, 76, 77, 78, 79, 80])(
   "reuses a credited arrival from a 1.%i range while charging the full worker answer",
   (minor) => {
     const workerAnswer = { chatId: "jo", sendId: "reply" };

@@ -47,7 +47,7 @@ it.each(["accepted", "changed", "unknown", "silent", "blocked"] as const)(
   },
 );
 
-it("does not check a healthy send or ask a pre-1.79 host", async () => {
+it("does not check a healthy send or ask a pre-1.80 host", async () => {
   const a = await openTab(identity.userId);
   const id = dispatchCaptured(a);
   const row = await controls(a, id);

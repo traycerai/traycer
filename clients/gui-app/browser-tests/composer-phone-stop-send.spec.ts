@@ -23,8 +23,43 @@ async function stopCount(page: Page): Promise<number> {
   });
 }
 
+async function wireMessageSends(page: Page): Promise<number> {
+  return page.evaluate(() => {
+    if (window.__followDriver === undefined) throw new Error("no driver");
+    return window.__followDriver.wireMessageSends();
+  });
+}
+
 test.describe("phone composer mid-turn", () => {
   test.use({ viewport: { width: 390, height: 800 }, hasTouch: true });
+
+  test("sends a draft entered after Stop only when the turn settles", async ({
+    page,
+  }) => {
+    await openRunningChat(page, "");
+
+    const stop = page.getByRole("button", { name: "Stop", exact: true });
+    await stop.tap();
+    expect(await stopCount(page)).toBe(1);
+    await page.evaluate(() =>
+      window.__followDriver?.host.earlierTurnStopping(),
+    );
+    await expect(
+      page.getByRole("button", { name: "Stopping", exact: true }),
+    ).toBeVisible();
+
+    const editor = page.getByRole("textbox");
+    await editor.tap();
+    await page.keyboard.type("send after stop settles");
+    await page.getByRole("button", { name: "Send", exact: true }).tap();
+    await nextFrames(page, 2);
+    expect(await wireMessageSends(page)).toBe(0);
+
+    await page.evaluate(() => window.__followDriver?.host.earlierTurnEnded());
+    await expect.poll(() => wireMessageSends(page)).toBe(1);
+    await nextFrames(page, 2);
+    expect(await wireMessageSends(page)).toBe(1);
+  });
 
   test("shows a single enabled Stop button while a turn runs with an empty composer", async ({
     page,

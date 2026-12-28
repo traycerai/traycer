@@ -27,10 +27,7 @@ import {
   useCloudChatDeletions,
 } from "@/lib/chats/cloud-chat-deletions";
 import type { CloudChatIdentity } from "@traycer/protocol/host/epic/cloud-chat";
-import type {
-  CloudChatSummaryV17,
-  ListCloudChatsResponseV17,
-} from "@traycer/protocol/host/epic/cloud-chat-kind";
+import type { CloudChatSummaryV17 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import {
   useHostQuery,
@@ -42,7 +39,10 @@ import {
   uniteTaskChats,
 } from "@/lib/chats/compose-task-chat-list";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
-import { cloudChatListCacheKeyIdentity } from "@/lib/chats/cloud-chat-list-cache";
+import {
+  cloudChatListCacheKeyIdentity,
+  type CachedCloudChatList,
+} from "@/lib/chats/cloud-chat-list-cache";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import {
   cloudChatReadRefusedWithoutVerdict,
@@ -56,6 +56,7 @@ import {
   type AuthState,
   useAuthStore,
 } from "@/stores/auth/auth-store";
+import { newestIngestFenceIdentity } from "@/stores/epics/open-epic/ingest-fence-identity";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
@@ -130,6 +131,12 @@ export function useCloudChatHasCloudAuthorization(): boolean {
   return useAuthStore((state) => authorizesCloudCapability(state.status));
 }
 
+/** What {@link useCloudChatList} has of the list, for a reader it is handed to. */
+export type CloudChatListAnswer = Pick<
+  UseQueryResult<CachedCloudChatList, HostRpcError>,
+  "data" | "errorUpdateCount" | "isFetching" | "refetch"
+>;
+
 export interface UseCloudChatListArgs {
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly taskId: string;
@@ -153,17 +160,14 @@ export interface UseCloudChatListArgs {
  */
 export function useCloudChatList(
   args: UseCloudChatListArgs,
-): UseQueryResult<
-  ResponseOfMethod<HostRpcRegistry, "epic.listCloudChats">,
-  HostRpcError
-> {
+): UseQueryResult<CachedCloudChatList, HostRpcError> {
   const viewerUserId = useCloudChatViewerId();
   const cloudAuthorized = useCloudChatHasCloudAuthorization();
   const params = useMemo(() => ({ taskId: args.taskId }), [args.taskId]);
   const deletions = useCloudChatDeletions();
   const armChats = useEnvironmentArmChats(args.enabled ? args.taskId : "");
   const select = useCallback(
-    (data: ListCloudChatsResponseV17): ListCloudChatsResponseV17 => {
+    (data: CachedCloudChatList): CachedCloudChatList => {
       const viewer = retainKnownCloudChatPublicIds(data.chats, armChats);
       const united = uniteTaskChats<CloudChatSummaryV17>(viewer, armChats);
       const chats = filterDeletedCloudChats(united, deletions);
@@ -174,7 +178,8 @@ export function useCloudChatList(
   const viewerList = useHostQueryWithResponseMap<
     HostRpcRegistry,
     "epic.listCloudChats",
-    ListCloudChatsResponseV17
+    CachedCloudChatList,
+    number
   >({
     // The one shared spelling of this key's viewer component -
     // `cloudChatListQueryKey` (the imperative reader's builder) appends the
@@ -187,16 +192,23 @@ export function useCloudChatList(
     // The verdict is re-read at DISPATCH, as the head, part and payload reads
     // do (see `cloudVerdictPreflight`).
     preflight: cloudVerdictPreflight("epic.listCloudChats"),
-    mapResponse: ({ response, queryClient, queryKey }) => {
-      const held =
-        queryClient.getQueryData<ListCloudChatsResponseV17>(queryKey);
-      const chats = retainKnownCloudChatPublicIds(
-        response.chats,
-        held?.chats ?? [],
-      );
-      return chats === response.chats
-        ? response
-        : { ...response, chats: [...chats] };
+    captureRequestContext: newestIngestFenceIdentity,
+    mapResponse: ({ response, queryClient, queryKey, requestContext }) => {
+      const held = queryClient.getQueryState<CachedCloudChatList>(queryKey);
+      return {
+        ...response,
+        chats: [
+          ...retainKnownCloudChatPublicIds(
+            response.chats,
+            held?.data?.chats ?? [],
+          ),
+        ],
+        lastRead: {
+          chats: response.chats,
+          askedIn: requestContext ?? 0,
+          failuresBefore: held?.errorUpdateCount ?? 0,
+        },
+      };
     },
     options: {
       select,
@@ -232,7 +244,7 @@ export function useCloudChatList(
       return viewerList;
     }
     const withArm: QueryObserverRefetchErrorResult<
-      ListCloudChatsResponseV17,
+      CachedCloudChatList,
       HostRpcError
     > = {
       ...viewerList,

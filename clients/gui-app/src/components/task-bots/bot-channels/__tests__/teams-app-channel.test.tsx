@@ -334,7 +334,7 @@ afterEach(() => {
 describe("adding a bot with full access", () => {
   it("announces setup after creation whenever every team is still adding the bot", async () => {
     const note =
-      "Teams is still setting up this bot. This can take a few hours. Traycer tells you when it's ready.";
+      "Teams is still setting up this bot. This can take a few hours.";
     const server = teamsServer(TEAMS_PAGE_STATES.adding.app, {});
     const view = open(server);
     await screen.findByText("Adding @Reviewer");

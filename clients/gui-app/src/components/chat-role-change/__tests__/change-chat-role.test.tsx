@@ -30,7 +30,7 @@ import {
 } from "@/lib/chat-role-change/role-change-store";
 import type { ChangeChatRoleRequest } from "@traycer/protocol/host/epic/chat-role-change";
 
-const OWN = "A bot of its own";
+const OWN = "Make bot…";
 const parent = roleChangeChat("parent", { createdAt: 1, chatKind: "bot" });
 const worker = roleChangeChat("worker", {
   createdAt: 2,
