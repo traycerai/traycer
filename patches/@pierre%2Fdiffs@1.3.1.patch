@@ -44,7 +44,18 @@ diff --git a/dist/components/FileDiff.js b/dist/components/FileDiff.js
  		this.expandHunk(hunkIndex, direction, expansionLineCountOverride);
  	};
  	expandHunk = (hunkIndex, direction, expansionLineCountOverride) => {
-@@ -592,10 +598,18 @@ var FileDiff = class {
+@@ -564,7 +570,9 @@
+ 		} catch (error) {
+ 			if (disableErrorHandling) throw error;
+ 			console.error(error);
+-			if (error instanceof Error) this.applyErrorToDOM(error, fileContainer);
++			// Removing a live editor on a failed repaint takes away its keyboard input and undo history.
++			const editing = this.editor != null && this.fileDiffCache?.isPartial === false && this.pre?.querySelector('[contenteditable="true"]') != null;
++			if (error instanceof Error && !editing) this.applyErrorToDOM(error, fileContainer);
+ 		}
+ 		if (!preventEmit) this.emitPostRender();
+ 		return true;
+@@ -592,10 +600,18 @@ var FileDiff = class {
  		const fileDiff = this.fileDiffCache;
  		const lineAnnotations = this.lineAnnotations;
  		const renderRange = this.computeEditorRenderRange(this.renderRange);
@@ -195,6 +206,19 @@ diff --git a/dist/renderers/DiffHunksRenderer.js b/dist/renderers/DiffHunksRende
  	}));
  	if (type !== "additions") context.incrementRowCount(1);
  	context.hunkData.push({
+diff --git a/dist/utils/renderDiffWithHighlighter.js b/dist/utils/renderDiffWithHighlighter.js
+--- a/dist/utils/renderDiffWithHighlighter.js
++++ b/dist/utils/renderDiffWithHighlighter.js
+@@ -250,7 +250,8 @@
+ 			return getLineNodes(highlighter.codeToHast(cleanLastNewline(deletionFile.contents), hastConfig));
+ 		})(),
+ 		additionLines: (() => {
+-			if (additionFile.contents === "") return [];
++			// An emptied editor still has one editable line. Only a missing addition has no rows.
++			if (additionInfo.length === 0) return [];
+ 			hastConfig.lang = additionLang;
+ 			hastConfig.decorations = additionDecorations;
+ 			state.lineInfo = additionInfo;
 diff --git a/dist/utils/createSeparator.js b/dist/utils/createSeparator.js
 --- a/dist/utils/createSeparator.js
 +++ b/dist/utils/createSeparator.js
