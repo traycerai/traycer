@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import type { HostRpcRegistry } from "@/lib/host";
 import { cn } from "@/lib/utils";
 import { useMaybeChatTranscript } from "@/components/chat/chat-transcript-context";
+import { useRunIsSignedOut } from "@/components/chat/composer/use-provider-reauth-gate";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-registry";
@@ -420,6 +421,8 @@ function ManualRungAffordances({
   useHoldFailedTurnRefusal({ hostId, chatId }, attempt.turnId);
   const chatSettings = useChatPersistedSettings({ epicId, chatId, hostId });
   const seedTuple = failedTurnSwitchSeed(attempt, chatSettings);
+  // Retry runs the same account again, which a sign-out fails again.
+  const signedOut = useRunIsSignedOut(client, seedTuple);
   // Any rung in flight for this chat - a bare button here or a pick in the
   // picker - quiets every control, so one press cannot race another.
   const rungsInFlight =
@@ -462,7 +465,8 @@ function ManualRungAffordances({
   const actions = orderedManualActions({
     switchLeads: switchLeadsFor(attempt),
     offers: {
-      retry: attempt.eligibleRungs.includes("retry") && leaves.retry,
+      retry:
+        attempt.eligibleRungs.includes("retry") && leaves.retry && !signedOut,
       // The composer's banner predicate asks the same function, so the card
       // and the banner cannot disagree about whether "Switch to…" is here.
       switch: failedTurnSwitchOffered({ attempt, refusal, seedTuple }),

@@ -1,3 +1,4 @@
+import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { useEffect, useRef } from "react";
 import { useSurfacePresence } from "@/components/epic-tabs/surface-presence";
 import { useListActivity } from "@/components/home/composer/surface-activity-hooks";
@@ -239,6 +240,27 @@ export function useLandingProviderReauthGate(
     enabled,
     authoritative: false,
   });
+}
+
+/** Whether a turn on these settings would fail for a sign-in. */
+export function useRunIsSignedOut(
+  client: HostClient<HostRpcRegistry> | null,
+  run: Pick<ChatRunSettings, "harnessId" | "profileId"> | null,
+): boolean {
+  const providerId =
+    run === null ? null : providerCliIdForHarness(run.harnessId);
+  const enabled = providerId !== null;
+  const query = useProvidersListForClient(client, {
+    enabled,
+    subscribed: enabled,
+  });
+  return resolveProviderReauthGate({
+    list: query.data,
+    providerId,
+    profileId: run?.profileId ?? null,
+    enabled,
+    authoritative: false,
+  }).signedOut;
 }
 
 export function useProviderReauthGate(

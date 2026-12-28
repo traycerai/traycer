@@ -14,6 +14,8 @@ import type {
   LastFailedAttempt,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { FallbackRungRefusalDetail } from "@traycer/protocol/host/chat-fallback";
+import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
+import { provider } from "@/components/settings/panels/permissions/__tests__/judge-test-support";
 import { REASON_ELIGIBLE_RUNGS } from "@traycer/protocol/host/fallback-policy";
 import { AGENT_FAILURE_REASONS } from "@traycer/protocol/persistence/epic/content-blocks";
 import { ChatTranscriptProvider } from "@/components/chat/chat-transcript-context";
@@ -27,6 +29,7 @@ import {
   FAILED_CLAUDE_TUPLE,
   chatRunSettings,
   lastFailedAttempt,
+  providerProfile,
 } from "./fallback-fixtures";
 
 const EPIC_ID = "epic-manual";
@@ -154,8 +157,13 @@ vi.mock("sonner", () => ({
   toast: harness.toast,
 }));
 
+const providersList = vi.hoisted(
+  (): { current: { readonly providers: ProviderCliState[] } | undefined } => ({
+    current: undefined,
+  }),
+);
 vi.mock("@/hooks/providers/use-providers-list-query", () => ({
-  useProvidersListForClient: () => ({ data: undefined }),
+  useProvidersListForClient: () => ({ data: providersList.current }),
 }));
 
 /**
@@ -457,6 +465,7 @@ function renderActions(turnId: string) {
 describe("FallbackManualRungActions", () => {
   beforeEach(() => {
     harness.mutate.mockReset();
+    providersList.current = undefined;
     harness.mutating = 0;
     harness.mutatingArgs = [];
     harness.pickerProps = [];
@@ -518,6 +527,39 @@ describe("FallbackManualRungActions", () => {
     expect(text).not.toContain("rate_limit");
     // The retired text-link entry into settings is gone from this card.
     expect(screen.queryByRole("button", { name: "Model routing" })).toBeNull();
+  });
+
+  it("draws no Retry while the failed account is signed out, and draws it once it is signed in", () => {
+    const listed = (authenticated: boolean) => ({
+      providers: [
+        provider("claude-code", [
+          providerProfile({
+            profileId: "failed01-profile",
+            kind: "managed",
+            label: "Work",
+            authenticated,
+          }),
+        ]),
+      ],
+    });
+    seedAttempt(
+      positiveAttempt({
+        userMessageId: USER_MESSAGE_ID,
+        turnId: TURN_ID,
+        reason: "auth",
+        eligibleRungs: ["retry", "switch"],
+        resetsAt: undefined,
+        waitDisposition: "no_verified_reset",
+      }),
+    );
+    providersList.current = listed(false);
+    const signedOut = renderActions(TURN_ID);
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Switch to…" })).toBeTruthy();
+    signedOut.unmount();
+    providersList.current = listed(true);
+    renderActions(TURN_ID);
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
   });
 
   // The policy's wait cap reaches seven days, so "Wait until" needs its
