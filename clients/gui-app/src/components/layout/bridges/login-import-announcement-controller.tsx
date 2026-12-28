@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { toast } from "sonner";
-import { ActionToastContent } from "@/components/layout/bridges/action-toast-content";
+import { OfferToastContent } from "@/components/layout/bridges/offer-toast-content";
 import {
   narratorDialogOverApp,
   useHostReadinessController,
@@ -127,7 +127,7 @@ export function LoginImportAnnouncementController(): null {
       if (!won || !openRef.current) return;
       shownRef.current = true;
       toast(
-        <ActionToastContent
+        <OfferToastContent
           toastId={LOGIN_IMPORT_ANNOUNCEMENT_TOAST_ID}
           eyebrow="New in this release"
           title="Your browser logins, in Traycer"

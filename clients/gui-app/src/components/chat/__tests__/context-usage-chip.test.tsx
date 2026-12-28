@@ -345,6 +345,31 @@ describe("buildContextUsageRows", () => {
 });
 
 describe("ContextUsageChip", () => {
+  it("keeps token context when the provider sends an empty reading", () => {
+    render(<ContextUsageChip usage={RELIABLE_USAGE} providerUsage={{}} />);
+    expect(
+      screen.getByRole("button", { name: /Context window 75% left/ }),
+    ).toBeTruthy();
+  });
+
+  it.each([
+    [
+      { contextUsedPercent: 11.2, sessionCredits: 0.75 },
+      "11.2% context used · 0.75 session credits",
+    ],
+    [{ contextUsedPercent: 0 }, "0% context used"],
+    [{ sessionCredits: 0 }, "0 session credits"],
+    [{ sessionCredits: 1 }, "1 session credit"],
+  ] as const)(
+    "renders provider-only usage in its native units (%o)",
+    (providerUsage, expected) => {
+      render(<ContextUsageChip usage={null} providerUsage={providerUsage} />);
+      expect(screen.getByTestId("context-usage-chip").textContent).toBe(
+        expected,
+      );
+    },
+  );
+
   it("renders nothing when usage is null", () => {
     const { container } = render(<ContextUsageChip usage={null} />);
     expect(container.firstChild).toBe(null);

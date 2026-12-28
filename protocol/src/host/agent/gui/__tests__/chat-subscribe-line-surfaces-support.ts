@@ -144,10 +144,10 @@ const CLAUDE_PARITY_MINOR = 20;
 // answered message and webhook card, and `1.75` the text before the first
 // snapshot (`openingTranscript`). `1.76` adds outside activity and reading.
 // `1.77` includes the owner's other computers in the opening list.
-// `1.78` credits worker replies. `1.79` permits a running-turn range answer
-// to confirm content installed on this subscription. Earlier thresholds read `>=`
-// against the live line.
-const LIVE_MINOR = 79;
+// `1.78` credits worker replies. `1.79` confirms a held range.
+// `1.80` reads a send receipt. `1.81` adds provider usage.
+// Earlier thresholds still read `>=` against the live line.
+const LIVE_MINOR = 81;
 // `1.40`: `queueSteerNow.restartConfirmed` on the client frames and
 // `actionAck.steerRestartReasons` on the server frames.
 const STEER_RESTART_CONFIRM_MINOR = 40;
@@ -493,31 +493,42 @@ function actionAckPropertyNames(serverFrameSchema: z.ZodType): string[] {
   return Object.keys(ack.properties);
 }
 
-describe("chat.subscribe line surfaces", () => {
-  it("covers chat.subscribe@1.0 through @1.79 (a line added later cannot drop out)", () => {
-    // RESTATED on purpose: this is the change-detector for the line SET, so a
-    // derived list would assert the registry against itself. When a new minor
-    // lands, extending this by hand is the acknowledgement.
-    expect(MINORS).toEqual([
-      0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
-      21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38,
-      39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56,
-      57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74,
-      75, 76, 77, 78, 79,
-    ]);
-    expect(chatSubscribeLine.latestMinor).toBe(LIVE_MINOR);
-  });
+// Partition the exhaustive surface checks once so each test file stays
+// within the test budget and new lines automatically join the latest set.
+type Range = "early" | "middle" | "latest";
 
-  it("derives the fallback vocabulary it searches for (5 notice kinds, 2 actions, 1 background kind)", () => {
-    expect(fallbackNoticeKinds).toHaveLength(5);
-    expect(fallbackActions).toEqual([
-      "fallback.holdForChoice",
-      "fallback.releaseChoice",
-    ]);
-    expect(fallbackBackgroundKinds).toEqual(["fallback-wait"]);
-  });
+export function checkLineSurfaces(range: Range) {
+  describe("chat.subscribe line surfaces", () => registerSurfaces(range));
+}
 
+function registerSurfaces(range: Range) {
+  if (range === "early") {
+    it("covers chat.subscribe@1.0 through @1.81 (a line added later cannot drop out)", () => {
+      // RESTATED on purpose: this is the change-detector for the line SET, so a
+      // derived list would assert the registry against itself. When a new minor
+      // lands, extending this by hand is the acknowledgement.
+      expect(MINORS).toEqual([
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
+        20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37,
+        38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
+        56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73,
+        74, 75, 76, 77, 78, 79, 80, 81,
+      ]);
+      expect(chatSubscribeLine.latestMinor).toBe(LIVE_MINOR);
+    });
+
+    it("derives the fallback vocabulary it searches for (5 notice kinds, 2 actions, 1 background kind)", () => {
+      expect(fallbackNoticeKinds).toHaveLength(5);
+      expect(fallbackActions).toEqual([
+        "fallback.holdForChoice",
+        "fallback.releaseChoice",
+      ]);
+      expect(fallbackBackgroundKinds).toEqual(["fallback-wait"]);
+    });
+  }
   for (const minor of MINORS) {
+    const group = minor < 30 ? "early" : minor < 56 ? "middle" : "latest";
+    if (range !== group) continue;
     describe(`chat.subscribe@1.${minor}`, () => {
       const { contract } = chatSubscribeLine.versions[minor];
       const carriesFallback = minor >= FALLBACK_MINOR;
@@ -930,4 +941,4 @@ describe("chat.subscribe line surfaces", () => {
       });
     });
   }
-});
+}

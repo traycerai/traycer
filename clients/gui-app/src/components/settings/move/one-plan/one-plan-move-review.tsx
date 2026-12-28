@@ -60,6 +60,16 @@ export function OnePlanMoveDialogFrame(props: {
   );
 }
 
+export function MoveIntro(props: {
+  readonly lines: readonly string[];
+}): ReactNode {
+  return props.lines.map((line) => (
+    <p key={line} className="text-ui-sm wrap-anywhere">
+      {line}
+    </p>
+  ));
+}
+
 export function OnePlanMoveReviewView(props: {
   readonly review: MoveReview;
   readonly destination: MoveReviewDestination;
@@ -117,6 +127,7 @@ export function OnePlanMoveReviewView(props: {
             {PLAN_CHANGED_NOTICE}
           </p>
         ) : null}
+        <MoveIntro lines={review.intro} />
         {review.sections.map((section) => (
           <ReviewSectionCard key={sectionKey(section)} section={section} />
         ))}

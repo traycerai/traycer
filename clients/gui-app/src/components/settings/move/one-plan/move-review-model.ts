@@ -70,6 +70,8 @@ export type MoveReviewSection =
 export interface MoveReview {
   readonly title: string;
   readonly subtitle: string | null;
+  /** Lines above the sections, which can be empty. */
+  readonly intro: readonly string[];
   readonly sections: readonly MoveReviewSection[];
   readonly footer: string;
   readonly confirmLabel: string;
@@ -306,8 +308,20 @@ export function destinationLabel(destination: MoveReviewDestination): string {
   }
 }
 
+/** What a move to Personal does and leaves alone; no other destination has it. */
+export function personalMoveIntro(
+  destinationKind: MoveReviewDestination["kind"],
+): readonly string[] {
+  return destinationKind === "personal"
+    ? [
+        "Computers in Personal share your settings. Your chats still run on the same computers.",
+      ]
+    : [];
+}
+
 interface MoveReviewBase {
   readonly title: string;
+  readonly intro: readonly string[];
   readonly footer: string;
   readonly confirmLabel: string;
 }
@@ -454,6 +468,7 @@ export function buildMoveReview(input: {
   }
   const base: MoveReviewBase = {
     title: `Move ${hostName} to ${dn}`,
+    intro: personalMoveIntro(destination.kind),
     footer: plan.summary.footerNote,
     confirmLabel: `Move to ${dn}`,
   };
@@ -514,6 +529,12 @@ export function buildMoveReview(input: {
     sections.push(namesSection("same", "Already the same", plainNames(same)));
   return {
     ...base,
+    intro:
+      destination.kind === "personal" &&
+      sections.length === 0 &&
+      rowsIn(plan, "move").length === 0
+        ? [...base.intro, "There are no settings to move."]
+        : base.intro,
     subtitle: cloudReviewSubtitle({
       destinationKind: destination.kind,
       moveCount: moves.length,

@@ -54,7 +54,7 @@ export const GETTING_STARTED = defineSettingsSection("getting-started", {
     search: { contributesTo: "page" },
     label: "Move this computer to Personal",
     description:
-      "Computers in Personal share your settings. Your chats keep running where they are.",
+      "Computers in Personal share your settings. Your chats still run on the same computers.",
     availableWhen: alwaysAvailable,
     keywords: ["move", "personal", "this computer", "settings"],
   },
