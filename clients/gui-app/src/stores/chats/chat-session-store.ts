@@ -7021,9 +7021,13 @@ function buildChatSessionStore(
   };
 
   const store = create<ChatSessionState>()((rawSet, get) => {
+    // A pool reader belongs to one opening. Replacing its stream must not
+    // give it another automatic attempt, even if the next stream opens.
+    let openingPoolRead = poolSessionId !== null;
     let openTiming: OpenStreamMark | undefined;
     const finishOpen = (outcome: "snapshot" | "failed"): void => {
       awaitingRetryAfterRefusal = false;
+      openingPoolRead = false;
       if (!openTiming) return;
       if (outcome === "snapshot") openTiming.receive(outcome);
       else openTiming.failed();
@@ -19934,10 +19938,31 @@ function buildChatSessionStore(
           set({ poolChatIdentityMismatch: true });
         }
       };
+      const retryFailedPoolOpen = (event: ChatStreamStatus): boolean => {
+        if (
+          !openingPoolRead ||
+          event.status !== "closed" ||
+          poolIndexCloseCode(event.reason) !== "CHAT_INDEX_BUILD_FAILED"
+        )
+          return false;
+        finishOpen("failed");
+        try {
+          return retryStream(requiredHandshake, !attempt.mayNotify, false);
+        } catch {
+          // Keep the original failure and manual retry if construction fails.
+          return false;
+        }
+      };
+      const shouldNotifyClose = (reason: StreamCloseReason): boolean =>
+        attempt.mayNotify &&
+        !get().poolChatIdentityMismatch &&
+        options.fatalCloseNotification !== "silent" &&
+        !closeHasOwnSurface(reason);
       const applyConnectionStatus = (event: ChatStreamStatus): void => {
         if (!streamGuard.isCurrent(streamGeneration)) return;
         const { status, reason, poolHandshake } = event;
         recordConnectionChange(event);
+        if (retryFailedPoolOpen(event)) return;
         const poolCopyRefusal =
           poolSessionId !== null &&
           status === "closed" &&
@@ -19959,12 +19984,7 @@ function buildChatSessionStore(
           finishOpen("failed");
           fatalCloseNotificationGeneration = streamGeneration;
           fatalCloseTurnId = get().activeTurn?.turnId ?? null;
-          if (
-            attempt.mayNotify &&
-            !get().poolChatIdentityMismatch &&
-            options.fatalCloseNotification !== "silent" &&
-            !closeHasOwnSurface(reason)
-          ) {
+          if (shouldNotifyClose(reason)) {
             notificationDependencies.appLocalNotifications
               .getState()
               .upsertRecurringFailure(
