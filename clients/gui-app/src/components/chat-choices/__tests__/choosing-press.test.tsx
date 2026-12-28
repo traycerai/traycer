@@ -193,6 +193,11 @@ it("keeps the old row while a save is unanswered and disables other presses", as
   expect(
     screen.getByRole("button", { name: "Undo" }).hasAttribute("disabled"),
   ).toBe(true);
+  expect(
+    screen
+      .getByRole("button", { name: "Change to… Plan the Stripe move" })
+      .hasAttribute("disabled"),
+  ).toBe(true);
   expect(choosingLine()).toContain("Load test will be a worker");
   act(() =>
     resolveSave(
@@ -221,6 +226,11 @@ it("keeps the old row while a save is unanswered and disables other presses", as
   );
   expect(
     screen.getByRole("button", { name: "Undo" }).hasAttribute("disabled"),
+  ).toBe(false);
+  expect(
+    screen
+      .getByRole("button", { name: "Change to… Plan the Stripe move" })
+      .hasAttribute("disabled"),
   ).toBe(false);
   expect(
     task.chatChoiceRequests().filter(({ kind }) => kind === "save"),
