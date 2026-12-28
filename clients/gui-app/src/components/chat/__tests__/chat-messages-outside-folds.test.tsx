@@ -1,3 +1,8 @@
+import {
+  span,
+  windowOf,
+} from "@/stores/chats/__tests__/transcript-list-rows-fixtures";
+import { indexedIssue } from "./chat-activity-navigation-fixtures";
 import { formatMessageTime } from "@/lib/relative-time";
 import {
   act,
@@ -111,7 +116,7 @@ describe("outside activity in the list", () => {
     { name: "previous day", minutes: 14 * 60 },
     { name: "no service time", minutes: null },
   ])(
-    "shows the same instant in Detailed and the Focused preview ($name)",
+    "uses Detailed’s timestamp and adds the date only when the arrival day differs ($name)",
     async ({ minutes }) => {
       const arrived = new Date(2026, 11, 12, 13).getTime();
       const occurredAt =
@@ -139,6 +144,43 @@ describe("outside activity in the list", () => {
       expect(time.textContent).toBe(formatMessageTime(expected, arrived));
     },
   );
+
+  it("waits for the service time when an open preview loads its message", async () => {
+    const arrived = new Date(2026, 11, 12, 13).getTime();
+    const row = outsideMessage(0, QUESTION, arrived);
+    if (!row.externalMessage) throw new Error("Expected an outside message");
+    const occurredAt = arrived - 60_000;
+    const message = {
+      ...row,
+      externalMessage: { ...row.externalMessage, occurredAt },
+    };
+    const skeleton = [{ ...indexedIssue(message), createdAt: arrived }];
+    const transcriptWindow = (loaded: boolean) =>
+      windowOf({
+        rowCount: 1,
+        skeleton,
+        skeletonComplete: true,
+        invalidated: false,
+        spans: loaded ? [span(0, [message.id])] : [],
+      });
+    const view = mount({
+      ...scene(null, []),
+      transcriptWindow: transcriptWindow(false),
+    });
+    await settle();
+    await press(divider());
+    const preview = screen.getByTestId("outside-activity-cards");
+    expect(within(preview).queryByRole("time")).toBeNull();
+
+    view.update({
+      messages: [message],
+      transcriptWindow: transcriptWindow(true),
+    });
+    await settle();
+    expect(within(preview).getByRole("time").getAttribute("datetime")).toBe(
+      new Date(occurredAt).toISOString(),
+    );
+  });
 
   it("shows an activity line and expands its conversation into transcript rows", async () => {
     mount(scene(null, [outsideMessage(0, QUESTION, 100), answer()]));

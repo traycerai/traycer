@@ -211,11 +211,8 @@ function ActivityClock({
   readonly className?: string;
 }): ReactNode {
   // Keep the line on its arrival day. A delayed message can show an earlier date.
-  const occurredAt =
-    part.row.kind === "hydrated"
-      ? part.row.model.externalMessage?.occurredAt
-      : undefined;
-  const at = occurredAt ?? part.at;
+  if (part.row.kind === "placeholder") return null;
+  const at = part.row.model.externalMessage?.occurredAt ?? part.at;
   if (!hasRenderableMessageTime(at)) return null;
   return (
     <TooltipWrapper
@@ -399,7 +396,19 @@ function CardMessage({
 }): ReactNode {
   const scope = useCourierChatScope();
   if (part.row.kind === "placeholder")
-    return <span className="my-1 h-3 w-2/3 rounded-sm bg-foreground/10" />;
+    // Match the avatar or heading row, plus the second line in a narrow preview.
+    return (
+      <span
+        className={cn(
+          "flex w-2/3 items-center",
+          single
+            ? "h-5.5 @max-xs/preview:col-span-full @max-xs/preview:h-[calc(1.375rem+1px+1lh)]"
+            : "h-lh @max-xs:h-[2lh]",
+        )}
+      >
+        <span className="h-3 w-full rounded-sm bg-foreground/10" />
+      </span>
+    );
   const model = part.row.model;
   const writer = writerOf(model, scope?.botName ?? "Bot");
   let text: string | undefined;
