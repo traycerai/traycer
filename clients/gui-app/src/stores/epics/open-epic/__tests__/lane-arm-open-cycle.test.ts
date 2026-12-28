@@ -923,9 +923,13 @@ describe("a lane-selected session retries a failed migration", () => {
     });
     await settle(rig.handle);
     expect(rig.handle.store.getState().migration.status).toBe("error");
+    expect(
+      rig.handle.store.getState().migration.retryIsUnanswered,
+    ).toBeUndefined();
 
     rig.handle.store.getState().retryMigration();
     await settle(rig.handle);
+    expect(rig.handle.store.getState().migration.retryIsUnanswered).toBe(true);
     expect(rig.handle.store.getState().migration.status).toBe("running");
     expect(retryCalls).toBe(0);
     rig.openStatusLane({});
@@ -999,6 +1003,9 @@ describe("a lane-selected session retries a failed migration", () => {
     // but that path is a status-lane migration frame, and a refused retry
     // never produces one, so the state stayed `running` forever.
     expect(rig.handle.store.getState().migration.status).toBe("error");
+    expect(
+      rig.handle.store.getState().migration.retryIsUnanswered,
+    ).toBeUndefined();
 
     rig.handle.dispose();
   });
@@ -1042,6 +1049,9 @@ describe("a lane-selected session retries a failed migration", () => {
     });
     await settle(rig.handle);
     expect(rig.handle.store.getState().migration.phase).toBe("upload");
+    expect(
+      rig.handle.store.getState().migration.retryIsUnanswered,
+    ).toBeUndefined();
 
     rejectRetry();
     await settle(rig.handle);

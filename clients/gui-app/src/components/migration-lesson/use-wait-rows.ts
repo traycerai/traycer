@@ -13,6 +13,13 @@ import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 
 const NO_CHATS: readonly CloudChatSummary[] = [];
 
+/** The person's own chats of the server's list. */
+interface WaitRows {
+  readonly rows: readonly CloudChatSummary[];
+  /** Whether they are of a good read of this wait, so that none is missing. */
+  readonly isAnswered: boolean;
+}
+
 /**
  * The person's own chats for the wait that began in the session `beganIn`, as
  * the last read of the list answered them, and none once a read has failed. An
@@ -24,7 +31,7 @@ export function useWaitRows(
   list: CloudChatListAnswer,
   beganIn: number,
   isOn: boolean,
-): readonly CloudChatSummary[] {
+): WaitRows {
   const { epicId } = useOpenEpicHandle();
   const personId = useCloudChatViewerId();
   const mayUseCloud = useCloudChatHasCloudAuthorization();
@@ -44,7 +51,7 @@ export function useWaitRows(
   useEffect(() => {
     if (isToRead) void refetch({ cancelRefetch: false });
   }, [isToRead, refetch]);
-  return useMemo(
+  const rows = useMemo(
     () =>
       filterDeletedCloudChats(
         answered.filter(
@@ -55,4 +62,5 @@ export function useWaitRows(
       ),
     [answered, epicId, personId, deletions],
   );
+  return { rows, isAnswered: isAnswered && !isOlder };
 }

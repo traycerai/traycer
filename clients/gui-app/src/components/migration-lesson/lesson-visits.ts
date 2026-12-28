@@ -5,6 +5,7 @@ import {
   NOTHING_LIT_OR_OPEN,
   type BeforeNowState,
 } from "@/components/migration-lesson/before-now-state";
+import type { ComputerChats } from "@/components/migration-lesson/use-computer-chats";
 import type { WaitProgress } from "@/components/migration-lesson/wait-progress";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
@@ -214,6 +215,7 @@ export interface MigrationWait {
   readonly progress: WaitProgress | null;
   /** The session it began in. A retry goes on with the wait in a new one. */
   readonly beganIn: number;
+  readonly computer: ComputerChats;
   readonly view: BeforeNowState;
 }
 

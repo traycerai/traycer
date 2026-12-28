@@ -8,14 +8,17 @@ import {
   within,
 } from "@testing-library/react";
 import { listCloudChatsResponseV17Schema } from "@traycer/protocol/host/epic/cloud-chat-kind";
-import type { ChatRecordSummaryV116 } from "@traycer/protocol/host/epic/chat-records";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { CloudChatSummaryV17 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import {
   defaultTask,
+  disconnectNameObservers,
+  handOverToLesson,
   HOST_ID,
-  listOf,
+  observeAddedName,
   openTask,
+  recordFor,
+  replaceWithExpectedSession,
 } from "@/components/migration-lesson/test-support/lesson-task-rig";
 import type {
   CloudListResponse,
@@ -42,7 +45,6 @@ import { patchCachedCloudChatOwnerHost } from "@/lib/chats/chat-tab-ownership";
 const FIRST_EPOCH = "wait-names-epoch-1";
 const NEXT_EPOCH = "wait-names-epoch-2";
 const TASK_ID = "migration-wait-names-task";
-const activeObservers = new Set<MutationObserver>();
 const environmentArm = vi.hoisted(() => ({
   chats: [] as readonly CloudChatSummaryV17[],
 }));
@@ -67,66 +69,6 @@ function deferredCloudList() {
     reject = fail;
   });
   return { promise, resolve, reject };
-}
-
-function observeAddedName(name: string) {
-  let observed = false;
-  let tracking = false;
-  const includesName = (node: Node): boolean =>
-    node.textContent?.includes(name) ?? false;
-  const observer = new MutationObserver((records) => {
-    if (!tracking) return;
-    for (const record of records) {
-      for (const node of record.addedNodes) {
-        if (includesName(node)) observed = true;
-      }
-    }
-    if (document.body.textContent.includes(name)) observed = true;
-  });
-  observer.observe(document.body, {
-    characterData: true,
-    childList: true,
-    subtree: true,
-  });
-  activeObservers.add(observer);
-  return {
-    start: () => {
-      tracking = true;
-    },
-    stop: () => {
-      const records = observer.takeRecords();
-      records.forEach((record) => {
-        for (const node of record.addedNodes) {
-          if (includesName(node)) observed = true;
-        }
-      });
-      if (tracking && document.body.textContent.includes(name)) observed = true;
-      observer.disconnect();
-      activeObservers.delete(observer);
-      return observed;
-    },
-  };
-}
-
-async function replaceWithExpectedSession(task: OpenedTask): Promise<void> {
-  const replacement = await openRigWithoutRecordsOfTask(6, task.epicId);
-  await act(async () => {
-    replacement.transport.send({
-      ...lessonSnapshot({ state: "expected" }, NEXT_EPOCH, null),
-      migration: {
-        state: "running",
-        progress: { phase: "upload", chunksDone: 1, chunksTotal: 3 },
-      },
-    });
-    await replacement.rig.handle.flush();
-  });
-  task.renderAgain({
-    sessionHandle: replacement.rig.handle,
-    sessionPresentation: null,
-  });
-  await waitFor(() => {
-    expect(task.windowNode()?.getAttribute("data-layout")).toBe("banded");
-  });
 }
 
 function ownChat(input: {
@@ -175,49 +117,6 @@ function ownNineForTask(taskId: string): CloudChatSummaryV17[] {
 
 function parsedCloudList(chats: readonly CloudChatSummaryV17[]) {
   return listCloudChatsResponseV17Schema.parse({ chats: [...chats] });
-}
-
-function recordFor(row: CloudChatSummaryV17): ChatRecordSummaryV116 {
-  return {
-    chatId: row.identity.chatId,
-    ownerUserId: row.identity.ownerUserId,
-    originHostId: row.ownerHostId,
-    title: row.title ?? "Untitled agent",
-    isTitleEditedByUser: false,
-    parentChatId: row.parentChatId,
-    parentKind: row.parentChatId === null ? "none" : "chat",
-    createdAt: row.createdAt,
-    updatedAt: row.createdAt,
-    archived: row.isArchived,
-    archivedAt: row.isArchived ? row.createdAt : null,
-    runSettingsSummary: null,
-    revision: 1,
-    visibility: "private",
-    origin: "own",
-    docResident: false,
-    evicted: false,
-    publicId: null,
-    pendingMove: false,
-    ownerEpoch: 0,
-  };
-}
-
-async function handOverToLesson(
-  task: OpenedTask,
-  recordRows: readonly ChatRecordSummaryV116[],
-): Promise<HTMLElement | null> {
-  const window = task.windowNode();
-  task.setListAnswer(() => Promise.resolve(listOf(recordRows)));
-  await task.say(
-    { state: "due", migratedAt: 87, hideForOtherTasks: "off" },
-    "wait-names-epoch-due",
-  );
-  await task.deliverStateSnapshot("wait-names-epoch-due", "cold", 1);
-  await task.refreshList();
-  await waitFor(() =>
-    expect(screen.getByRole("heading", { name: "Now" })).not.toBeNull(),
-  );
-  return window;
 }
 
 function rpcError(
@@ -307,8 +206,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  for (const observer of activeObservers) observer.disconnect();
-  activeObservers.clear();
+  disconnectNameObservers();
   vi.useRealTimers();
   cleanup();
   useWhatsNewStore.getState().close();
@@ -419,7 +317,7 @@ describe("migration wait names", () => {
     const observed = observeAddedName("Conversation 0");
 
     observed.start();
-    await replaceWithExpectedSession(task);
+    await replaceWithExpectedSession(task, NEXT_EPOCH);
     await waitFor(() =>
       expect(task.cloudListCalls()).toBe(callsBeforeReplacement + 1),
     );
@@ -456,7 +354,7 @@ describe("migration wait names", () => {
     const observed = observeAddedName("Conversation 0");
 
     observed.start();
-    await replaceWithExpectedSession(task);
+    await replaceWithExpectedSession(task, NEXT_EPOCH);
     await waitForCachedCloudRows(task, 1);
     await waitForRows(1);
     expect(observed.stop()).toBe(false);
@@ -475,7 +373,7 @@ describe("migration wait names", () => {
     const observed = observeAddedName("Conversation 0");
 
     observed.start();
-    await replaceWithExpectedSession(task);
+    await replaceWithExpectedSession(task, NEXT_EPOCH);
     task.setCloudListAnswer(() => following.promise);
     held.resolve(parsedCloudList(rows));
     await waitForCachedCloudRows(task, 9);
@@ -509,7 +407,7 @@ describe("migration wait names", () => {
 
     const observed = observeAddedName("Conversation 0");
     observed.start();
-    await replaceWithExpectedSession(task);
+    await replaceWithExpectedSession(task, NEXT_EPOCH);
     await waitForRows(0);
     expect(task.cloudListCalls()).toBe(callsBeforeOldRead + 1);
 
@@ -1025,7 +923,7 @@ describe("migration wait names", () => {
       task.retries()[0].accept();
       await task.rig.handle.flush();
     });
-    await replaceWithExpectedSession(task);
+    await replaceWithExpectedSession(task, NEXT_EPOCH);
     await waitForCachedCloudRows(task, 9);
     await waitFor(() => expect(sideRows("Before")).toHaveLength(9));
   });
@@ -1137,7 +1035,7 @@ describe("migration wait names", () => {
     await waitForCachedCloudRows(task, 9);
     const held = deferredCloudList();
     task.setCloudListAnswer(() => held.promise);
-    await replaceWithExpectedSession(task);
+    await replaceWithExpectedSession(task, NEXT_EPOCH);
     await waitFor(() => expect(task.cloudListCalls()).toBe(2));
 
     task.leave();
@@ -1234,7 +1132,11 @@ describe("migration wait names", () => {
         isOwnedByViewer: true,
       }),
     ];
-    const window = await handOverToLesson(task, recordRows.map(recordFor));
+    const window = await handOverToLesson(
+      task,
+      recordRows.map(recordFor),
+      "wait-names-epoch-due",
+    );
     expect(task.windowNode()).toBe(window);
     expect(
       sideRows("Now")
@@ -1338,7 +1240,11 @@ describe("migration wait names", () => {
         chatKind: "agent" as const,
       },
     ];
-    const window = await handOverToLesson(task, recordRows);
+    const window = await handOverToLesson(
+      task,
+      recordRows,
+      "wait-names-epoch-due",
+    );
     expect(task.windowNode()).toBe(window);
     expect(
       sideRows("Now")

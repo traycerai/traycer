@@ -124,6 +124,8 @@ export interface EpicMigrationSlice {
   readonly failureCode?: string;
   readonly waitingForConnection?: boolean;
   readonly waitingFor?: "removal";
+  /** Retry was pressed, and the host has not said yet that it runs again. */
+  readonly retryIsUnanswered?: true;
   readonly phase: EpicMigrationPhase | null;
   readonly chunksDone: number;
   readonly chunksTotal: number;

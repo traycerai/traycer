@@ -1094,7 +1094,9 @@ export function createEpicControlReplica(
     },
 
     markMigrationRetrying(): number {
-      publish({ migration: PREPARING_MIGRATION });
+      publish({
+        migration: { ...PREPARING_MIGRATION, retryIsUnanswered: true },
+      });
       // AFTER the publish, which advanced the counter itself. The token means
       // "nothing has touched the migration slice since this flip", so it has
       // to include the flip.
@@ -1107,8 +1109,8 @@ export function createEpicControlReplica(
       // way the status lane owns the slice now, and restoring an error over a
       // running migration would be this method inventing a failure.
       //
-      // A token rather than a value comparison, because the two states are
-      // INDISTINGUISHABLE by value: `markMigrationRetrying` publishes exactly
+      // A token rather than a value comparison, because the two states SHOW
+      // alike: but for its mark, `markMigrationRetrying` publishes exactly
       // the shape a genuine `migrationStarted` publishes, deliberately, so the
       // modal does not flicker between them.
       if (migrationEventSeq !== retryToken) return;
