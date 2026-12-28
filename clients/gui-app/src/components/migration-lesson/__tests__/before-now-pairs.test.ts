@@ -6,6 +6,7 @@ import {
   chatWithAllUnder,
   countChats,
   nowCounts,
+  pairsWithName,
   type BeforeNowChat,
   type BeforeNowPair,
 } from "@/components/migration-lesson/before-now-pairs";
@@ -73,6 +74,20 @@ function summarize(pairs: readonly BeforeNowPair[]) {
 }
 
 describe("beforeNowPairs", () => {
+  it("keeps a search match that exists only on Now", () => {
+    const newChat = { ...chat("new-chat", "bot", null), isNew: true };
+    const found = pairsWithName(
+      beforeNowPairs([chat("old-chat", "bot", null), newChat]),
+      "new-chat",
+    );
+
+    expect(found.flatMap(({ before }) => before.map(({ chat: row }) => row.id)))
+      .toEqual([]);
+    expect(found.flatMap(({ now }) => now.map(({ top }) => top.id))).toEqual([
+      "new-chat",
+    ]);
+  });
+
   it("returns a chat and every chat under it at any depth, or nothing for an unknown id", () => {
     const groups = beforeNowPairs([
       chat("bot", "bot", null),
