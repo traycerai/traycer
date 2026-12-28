@@ -226,3 +226,30 @@ it("closes the sheet after a choice and undoes it with an empty list", async () 
     task.chatChoiceRequests().filter(({ kind }) => kind === "save")[1],
   ).toMatchObject({ choices: [] });
 });
+
+it("keeps After selected and lights the moved row so its new place can be changed", async () => {
+  phone();
+  await openChoosingTask({
+    chats: choosingChats(),
+    chatChoicesAnswer: keepsChoices({ initial: [] }),
+  });
+  await tapChat("Load test");
+  fireEvent.click(
+    screen.getByRole("option", { name: "Checkout page redesign" }),
+  );
+  await waitFor(() =>
+    expect(choosingLine()).toContain("Load test will be a worker"),
+  );
+  expect(
+    screen.getByRole("tab", { name: /^After/ }).getAttribute("aria-selected"),
+  ).toBe("true");
+  const row = await tapChat("Load test");
+  expect(row.closest<HTMLElement>("[data-lit]")?.getAttribute("data-lit")).toBe(
+    "true",
+  );
+  expect(
+    screen
+      .getByRole("option", { name: "Checkout page redesign" })
+      .getAttribute("data-checked"),
+  ).toBe("true");
+});
