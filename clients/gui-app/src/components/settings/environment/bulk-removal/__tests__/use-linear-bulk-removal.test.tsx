@@ -26,6 +26,7 @@ import {
 } from "@/components/task-bots/bot-channels/__tests__/linear-test-fixtures";
 import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import { DISCONNECT_FAILED } from "@/hooks/environment/use-direct-connector-action";
+import { botConnectorMutationKeys } from "@/lib/query-keys";
 import { createAppQueryClient } from "@/lib/query-client";
 import type { ServiceBulkRemoval } from "../types";
 import { useLinearBulkRemoval } from "../use-linear-bulk-removal";
@@ -229,6 +230,28 @@ describe("the question about several bots in Linear", () => {
 });
 
 describe("removing several bots from Linear", () => {
+  it("registers the removal under the bot's write key and refuses a concurrent removal", async () => {
+    const view = await mountRead([A]);
+    const client = CLIENT;
+    const mutationKey = botConnectorMutationKeys.writeLinearApp(
+      { client, signIn: client.signIn() },
+      A,
+    );
+    const { remove } = view.result.current;
+    await act(async () => {
+      const first = remove(A);
+      const pending = queryClient.isMutating({ mutationKey });
+      const results = await Promise.allSettled([first, remove(A)]);
+      expect(pending).toBe(1);
+      expect(results.map((result) => result.status)).toEqual([
+        "fulfilled",
+        "rejected",
+      ]);
+    });
+    expect(changes()).toHaveLength(1);
+    expect(queryClient.isMutating({ mutationKey })).toBe(0);
+  });
+
   it("takes out each bot's own app and keeps the names on screen", async () => {
     const view = await mountRead([A, B, C]);
     expect(await removeAll(view, [A, B, C])).toEqual([null, null, null]);

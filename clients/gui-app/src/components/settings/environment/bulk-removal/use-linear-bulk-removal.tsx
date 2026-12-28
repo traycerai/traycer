@@ -92,6 +92,17 @@ export const useLinearBulkRemoval: UseServiceBulkRemoval = ({
     if (client.isMutating({ mutationKey }) > 0)
       throw new Error(DISCONNECT_FAILED);
     setAsked((now) => new Map(now).set(id, app));
+    await client
+      .getMutationCache()
+      .build<void, Error, { action: "disconnect" }, unknown>(client, {
+        mutationKey,
+        retry: false,
+        mutationFn: () => disconnect(key, app),
+      })
+      .execute({ action: "disconnect" });
+  };
+
+  async function disconnect(key: Key, app: Shown) {
     // The removal names the app's latest stamp. It may have moved since the
     // question was read.
     const { linearApp } = await sendBotConnectorRead(viewer, {
@@ -130,7 +141,7 @@ export const useLinearBulkRemoval: UseServiceBulkRemoval = ({
         isBotConnectorRead(query.queryKey, viewer, key),
     });
     if (!gone) throw new Error(DISCONNECT_FAILED);
-  };
+  }
 
   return {
     body:
