@@ -14,7 +14,7 @@ async function checking() {
 }
 
 it.each(["edit", "remove", "retry"] as const)(
-  "ignores an answer after pressing %s",
+  "keeps a receipt from preempting %s",
   async (button) => {
     const { session, check, key, row } = await checking();
     const consent = Promise.withResolvers<boolean>();
@@ -32,7 +32,8 @@ it.each(["edit", "remove", "retry"] as const)(
         consent.resolve(false);
         return consent.promise;
       });
-      expect(row.visible()).toBe(true);
+      expect(row.visible()).toBe(false);
+      expect(localStorage.getItem(key)).toBe("null");
     } else {
       expect(after).toBe("null");
       if (button === "edit") expect(row.draft()).toEqual(MESSAGE_CONTENT);

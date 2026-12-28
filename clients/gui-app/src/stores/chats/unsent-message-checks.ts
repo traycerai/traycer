@@ -36,7 +36,7 @@ interface Request {
   readonly current: () => boolean;
   readonly retire: () => boolean;
   answered: boolean;
-  withdrawals: number;
+  presses: number;
   resume?: () => void;
 }
 
@@ -109,21 +109,21 @@ export class UnsentMessageChecks {
     this.requests.clear();
   }
 
-  cancel(id: string): void {
+  private cancel(id: string): void {
     if (this.requests.has(id)) this.requests.set(id, null);
   }
 
-  // Edit and Remove may wait for the same grant as the receipt. A refused
+  // All three controls may wait for the same grant as the receipt. A refused
   // press leaves the offer in place, so its original answer still counts.
-  beginWithdrawal(id: string): ((taken: boolean) => void) | undefined {
+  beginPress(id: string): ((taken: boolean) => void) | undefined {
     const request = this.requests.get(id);
     if (!request || request.answered) return undefined;
-    request.withdrawals++;
+    request.presses++;
     return (taken) => {
       if (this.requests.get(id) !== request) return;
-      request.withdrawals--;
+      request.presses--;
       if (taken) this.cancel(id);
-      else if (request.withdrawals === 0) request.resume?.();
+      else if (request.presses === 0) request.resume?.();
     };
   }
 
@@ -184,7 +184,7 @@ export class UnsentMessageChecks {
       current,
       retire,
       answered: false,
-      withdrawals: 0,
+      presses: 0,
     });
     client.sendAction(frame);
   }
@@ -204,7 +204,7 @@ export class UnsentMessageChecks {
       !matchesChatSendCheck(request.frame, reply)
     )
       return;
-    if (request.withdrawals) {
+    if (request.presses) {
       request.resume ??= () => this.receive(reply, withRecovery);
       return;
     }
