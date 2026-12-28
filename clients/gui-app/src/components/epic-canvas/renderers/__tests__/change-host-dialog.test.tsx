@@ -546,14 +546,46 @@ describe("choosing a computer", () => {
     },
   );
 
-  it("lists a verified alternative even while the pick is unanswered", () => {
+  it("keeps alternatives selectable and offers Fork when the pick stays unanswered", () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    onTestFinished(registerChatCloneOpener(CHAT.chatId, vi.fn()));
     harness.directory.push(computer("other", "Other"));
     openDialog("other");
+    expect(screen.getByRole("option", { name: /This Mac/ })).toBeTruthy();
+    expect(noButton("Fork conversation")).toBe(true);
+    act(() => {
+      vi.advanceTimersByTime(5000);
+    });
+    expect(screen.getByText(/check the computer you picked/)).toBeTruthy();
+    expect(button("Fork conversation")).toBeTruthy();
     fireEvent.click(screen.getByRole("option", { name: /This Mac/ }));
     expect(
       screen.getByRole("dialog", { name: "Move to This Mac?" }),
     ).toBeTruthy();
     expect(request).not.toHaveBeenCalled();
+  });
+
+  it("keeps the Local explanation when only an unrelated computer is slow", () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    onTestFinished(registerChatCloneOpener(CHAT.chatId, vi.fn()));
+    harness.directory.push(
+      computer("local", "Linux"),
+      computer("other", "Other"),
+    );
+    harness.ownSettingsHostIds = ["local"];
+    openDialog("local");
+    act(() => {
+      vi.advanceTimersByTime(5000);
+    });
+    expect(screen.getByText(/uses its own settings/)).toBeTruthy();
+    expect(screen.getByRole("option", { name: /This Mac/ })).toBeTruthy();
+    expect(noButton("Fork conversation")).toBe(true);
   });
 
   it("bounds an unanswered lookup and accepts a late answer without moving", () => {

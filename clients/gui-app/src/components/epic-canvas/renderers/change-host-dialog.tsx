@@ -272,9 +272,8 @@ function chooseStep(input: {
       description: `Update Traycer on ${sourceName(destinations)} to move this ${noun}.`,
     };
   }
-  const local =
-    pickedHostId !== null &&
-    destinations.ownSettingsHostIds.includes(pickedHostId);
+  const pickedId = pickedHostId ?? "";
+  const local = destinations.ownSettingsHostIds.includes(pickedId);
   const reason = local
     ? `That computer uses its own settings. ${receiversLine(destinations, noun)}`
     : receiversLine(destinations, noun);
@@ -288,6 +287,15 @@ function chooseStep(input: {
       fork,
       clones,
     });
+  }
+  if (input.late && destinations.pendingHostIds.includes(pickedId)) {
+    return {
+      ...step,
+      description: `Couldn’t check the computer you picked in time. Choose another computer to move this ${noun}.`,
+      showsList: true,
+      offersRetry: destinations.failed,
+      offersFork: fork,
+    };
   }
   const explain = local || (pickedHostId !== null && !destinations.isLoading);
   return {
