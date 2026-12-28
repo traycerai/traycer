@@ -159,7 +159,7 @@ export interface EpicLaneArmSources {
   readonly onProbeSucceeded: () => void;
   /** The current selection cannot reopen its records lane at this epoch. */
   readonly onArtifactMembershipLaneEnded?: (code: string) => void;
-  readonly onArtifactMembershipReadClosed?: () => void;
+  readonly onArtifactMembershipReadSettled?: (applied: boolean) => void;
   /** A required status, records or body lane was refused by the host. */
   readonly onRequiredLaneUnsupported: (
     lane: "status" | "other",
@@ -201,6 +201,7 @@ export interface EpicLaneArm {
   /** Re-open only the records subscription under the current resume policy. */
   reopenRecordsTransport(): void;
   refreshArtifactMembership(): boolean;
+  interruptArtifactMembershipRead(): boolean;
   /** Re-evaluate a selected state line when the effective offer changes. */
   syncTaskStateSelection(): void;
   /**
@@ -462,11 +463,27 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
     return !refusedAttempt || (epoch !== null && epoch !== refusedEpoch);
   }
 
+  function transitionArtifactMembershipRead(
+    state: "pending" | "applied" | "interrupted",
+  ): boolean {
+    const wasReading = readingArtifactMembership;
+    readingArtifactMembership = state === "pending";
+    if (!wasReading || state === "pending") return false;
+    if (state === "interrupted") needsFreshRecordsLead = true;
+    sources.onArtifactMembershipReadSettled?.(state === "applied");
+    return true;
+  }
+
+  function closeRecordsTransport(): void {
+    stateAdapter.closeTransport();
+    transitionArtifactMembershipRead("interrupted");
+  }
+
   function refuseRecordsPair(): void {
     refusedAttempt = true;
     refusedEpoch = attemptEpoch;
     activeTaskSelection = null;
-    stateAdapter.closeTransport();
+    closeRecordsTransport();
     if (canOpenRecords()) scheduleRecordsReopen();
     else if (attemptStatusCycle === statusCycle)
       sources.onArtifactMembershipLaneEnded?.(
@@ -484,7 +501,7 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
     forgetRecordsLead();
   }
 
-  function refreshRecordsTransport(): boolean {
+  function refreshRecordsTransport(purpose: "records" | "membership"): boolean {
     if (!stateAttached || isDisposed() || !canOpenRecords()) return false;
     const selected = readTaskStateSelection();
     if (
@@ -492,9 +509,10 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
       (selected === null || !sources.taskSelectedState.hasDeclarationProof())
     )
       return false;
-    stateAdapter.closeTransport();
+    closeRecordsTransport();
     activeTaskSelection = selected;
     beginRecordsAttempt();
+    if (purpose === "membership") transitionArtifactMembershipRead("pending");
     stateAdapter.openTransport();
     return true;
   }
@@ -502,10 +520,7 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
   function refreshArtifactMembership(): boolean {
     if (readingArtifactMembership) return true;
     if (!recordsOpen || !statusOpen || stateMajor !== 1) return false;
-    readingArtifactMembership = true;
-    if (refreshRecordsTransport()) return true;
-    readingArtifactMembership = false;
-    return false;
+    return refreshRecordsTransport("membership");
   }
 
   function noteRecordsConnection(
@@ -513,7 +528,7 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
   ): void {
     recordsOpen = connection === "open";
     if (connection === "reconnecting" || connection === "closed")
-      readingArtifactMembership = false;
+      transitionArtifactMembershipRead("interrupted");
   }
 
   function refuseMissingIndex(): boolean {
@@ -537,14 +552,8 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
   function closeSelectedRecords(): void {
     activeTaskSelection = null;
     recordsOpen = false;
-    const interruptedMembership = readingArtifactMembership;
-    if (interruptedMembership) {
-      readingArtifactMembership = false;
-      needsFreshRecordsLead = true;
-    }
-    stateAdapter.closeTransport();
+    closeRecordsTransport();
     forgetRecordsLead();
-    if (interruptedMembership) sources.onArtifactMembershipReadClosed?.();
   }
 
   /**
@@ -606,7 +615,7 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
         statusAdapter.closeTransport();
         statusAdapter.openTransport();
       }
-      refreshRecordsTransport();
+      refreshRecordsTransport("records");
     });
   }
 
@@ -617,7 +626,7 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
     environment.scheduler.scheduleMicrotask(() => {
       if (queuedReopen !== attempt) return;
       queuedReopen = null;
-      if (recordsAttempt === attempt) refreshRecordsTransport();
+      if (recordsAttempt === attempt) refreshRecordsTransport("records");
     });
   }
 
@@ -801,7 +810,10 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
         sources.onLegacyRecordsResumed?.(cursor.authorityEpoch);
       }
     },
-    onRedeclare: beginRecordsAttempt,
+    onRedeclare: () => {
+      transitionArtifactMembershipRead("interrupted");
+      beginRecordsAttempt();
+    },
     onNegotiatedMajor: (major) => {
       stateMajor = major;
     },
@@ -884,7 +896,11 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
         // is harmless and honest: the answer really was replaced.
         if (event.kind === "record-snapshot" && outcome.kind === "applied") {
           needsFreshRecordsLead = false;
-          readingArtifactMembership = false;
+          transitionArtifactMembershipRead(
+            event.watermark.lane === EPIC_STATE_V2_LANE_ID
+              ? "interrupted"
+              : "applied",
+          );
           onStateLeadSnapshot(
             event.watermark.authorityEpoch,
             false,
@@ -925,7 +941,7 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
             : null;
         if (fatalCode === STREAM_DECLARATION_REQUIRES_SELECTION) {
           activeTaskSelection = null;
-          stateAdapter.closeTransport();
+          closeRecordsTransport();
           syncTaskStateSelection();
           return;
         }
@@ -942,7 +958,7 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
           const refusedCurrentSelection =
             activeTaskSelection !== null && attemptStatusCycle === statusCycle;
           activeTaskSelection = null;
-          stateAdapter.closeTransport();
+          closeRecordsTransport();
           if (refusedCurrentSelection) {
             onRequiredLaneUnsupported("other", reason.details);
           } else {
@@ -1062,6 +1078,8 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
         statusOpen = status.connection === "open";
         statusHeld = status.continuity === "held";
         statusClosed = status.connection === "closed";
+        if (status.connection === "reconnecting" || statusClosed)
+          transitionArtifactMembershipRead("interrupted");
         if (status.continuity === null) {
           forgetStatusCycle();
           syncTaskStateSelection();
@@ -1169,7 +1187,7 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
     },
 
     detach(reason: AdapterDetachReason): void {
-      readingArtifactMembership = false;
+      transitionArtifactMembershipRead("interrupted");
       statusOpen = false;
       statusHeld = false;
       recordsOpen = false;
@@ -1207,7 +1225,7 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
       recordsAttempt += 1;
       forgetRecordsLead();
       if (statusAttached) statusAdapter.closeTransport();
-      if (stateAttached) stateAdapter.closeTransport();
+      if (stateAttached) closeRecordsTransport();
       bodies.closeTransport();
     },
 
@@ -1221,8 +1239,10 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
       bodies.openTransport();
     },
 
-    reopenRecordsTransport: refreshRecordsTransport,
+    reopenRecordsTransport: () => refreshRecordsTransport("records"),
     refreshArtifactMembership,
+    interruptArtifactMembershipRead: () =>
+      transitionArtifactMembershipRead("interrupted"),
     syncTaskStateSelection,
 
     requiresMatchedArtifactMode,
@@ -1235,6 +1255,8 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
     artifactRevision: (artifactId) => stateReplica.artifactRevision(artifactId),
 
     reset(cause: ReplicaResetCause): void {
+      if (cause.origin === "authority" && cause.reason !== "resume-too-old")
+        transitionArtifactMembershipRead("interrupted");
       forgetRecordsLead();
       if (
         cause.origin === "authority" &&

@@ -1793,10 +1793,7 @@ export function createEpicReplicaRuntime(
           delivery.publish({ artifactMembershipNeedsSnapshot });
         }
         if (!wholeList) failArtifactMembership();
-        if (!resumed) {
-          records.publishLaneSnapshotLoaded();
-          if (wholeList) settleArtifactMembershipRead(true);
-        }
+        if (!resumed) records.publishLaneSnapshotLoaded();
         recordsAuthority = authorityEpoch;
         if (hasUsedState2Records && !laneArm.requiresMatchedArtifactMode())
           legacyRecordsAuthority = authorityEpoch;
@@ -1909,7 +1906,10 @@ export function createEpicReplicaRuntime(
       if (!onPool) installLanes();
     },
     onArtifactMembershipLaneEnded: endArtifactMembershipLane,
-    onArtifactMembershipReadClosed: failArtifactMembership,
+    onArtifactMembershipReadSettled: (applied) => {
+      if (applied) settleArtifactMembershipRead(true);
+      else failArtifactMembership();
+    },
     onRequiredLaneUnsupported: applyRequiredLaneUnsupported,
   });
 
@@ -1982,8 +1982,6 @@ export function createEpicReplicaRuntime(
           ? event.reason.details.code
           : "closed",
       );
-    else if (event.status === "reconnecting" && membershipRead !== null)
-      failArtifactMembership();
   }
 
   /**
@@ -2604,7 +2602,7 @@ export function createEpicReplicaRuntime(
   function endArtifactMembershipLane(reason: string): void {
     if (membershipLane.endReason !== null) return;
     membershipLane.endReason = reason;
-    failArtifactMembership();
+    if (!laneArm.interruptArtifactMembershipRead()) failArtifactMembership();
   }
 
   function settleArtifactMembershipRead(applied: boolean): void {
@@ -3209,13 +3207,13 @@ export function createEpicReplicaRuntime(
     dispose(): void {
       if (disposed) return;
       disposed = true;
-      settleArtifactMembershipRead(false);
       stopRefusalProbe?.();
       // Transport first, replica second - the closure's order. Nothing may be
       // decoded into a doc that is about to be destroyed, and while the guards
       // above would already refuse it, "already refused" is a weaker property
       // than "the socket was gone first".
       laneArm.detach("disposed");
+      settleArtifactMembershipRead(false);
       unsubscribeLaneSupport?.();
       unsubscribeLaneSupport = null;
       unsubscribeCommandQueue();

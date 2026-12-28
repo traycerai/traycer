@@ -3,7 +3,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { classifyEpicWriteCommandFailure } from "../../epic-write-command";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
-import { STATE_STREAM_VERSION_UNAVAILABLE } from "@traycer/protocol/host-transport/remote/stream-codec";
+import {
+  STATE_STREAM_VERSION_UNAVAILABLE,
+  STREAM_DECLARATION_REQUIRES_SELECTION,
+} from "@traycer/protocol/host-transport/remote/stream-codec";
 import type { WriteCommandOutcome } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { RecordedSession } from "@traycer-clients/shared/replica-runtime/worker/test-support/recording-stream-client";
 import {
@@ -589,6 +592,36 @@ it("refreshes whole-list membership only on demand after a resume", async () => 
   ]);
   expect(worker.view().epic?.title).toBe("Fresh");
   expect(worker.view().artifactMembershipNeedsSnapshot).toBe(false);
+});
+
+it("settles the membership read and starts cold after declaration refusal", async () => {
+  const worker = await openResumableWholeList();
+  const answered = vi.fn();
+  void requestMembership(worker).then(answered);
+  await worker.settle();
+  expect(worker.sessions(RECORDS)).toHaveLength(3);
+  const waiting = worker.latest(RECORDS);
+  waiting.setNegotiatedVersion({ major: 1, minor: 7 });
+  expect(waiting.declare()).toMatchObject({ resume: null });
+  waiting.emitStatus("closed", {
+    kind: "fatalError",
+    signInVerdict: null,
+    details: {
+      code: STREAM_DECLARATION_REQUIRES_SELECTION,
+      reason: "The records declaration needs a selection",
+      retryable: false,
+      incompatibleMethods: null,
+      upgradeGuidance: null,
+    },
+  });
+  await worker.settle();
+
+  expect(answered).toHaveBeenCalledExactlyOnceWith({ applied: false });
+  expect(waiting.closeCount()).toBe(1);
+  expect(worker.sessions(RECORDS)).toHaveLength(4);
+  const next = worker.latest(RECORDS);
+  next.setNegotiatedVersion({ major: 1, minor: 7 });
+  expect(next.declare()).toMatchObject({ resume: null });
 });
 
 it("fails a fresh membership read when the task's read grant ends", async () => {
