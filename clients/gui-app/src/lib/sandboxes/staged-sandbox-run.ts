@@ -76,7 +76,11 @@ import type { AuthService } from "@/lib/auth/auth-service";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { isDocumentVisible } from "@/lib/dom/document-visibility";
 import type { HostDirectoryService } from "@/lib/host";
-import { NewSandboxStart, type RowTrigger } from "./new-sandbox-start";
+import {
+  NewSandboxStart,
+  type RecordSettingsCheck,
+  type RowTrigger,
+} from "./new-sandbox-start";
 import { refreshDirectoryPaced } from "@/lib/host/paced-directory-refresh";
 import { dialableHostEndpoint } from "@/lib/host/transport-key";
 import { rereadMountedQueries } from "@/lib/host/reread-mounted-queries";
@@ -1992,7 +1996,7 @@ async function settleSettings(
   ) {
     const after = matchingSetup(started);
     if (!after) return "waiting";
-    started.newSend?.dial();
+    const record = started.newSend?.beginSettingsCheck();
     const { registration, settings } = await readRegisteredSettings(
       deps,
       started.hostId,
@@ -2004,35 +2008,54 @@ async function settleSettings(
       started.hostId,
       nextEntry,
     );
-    if (
-      setup.setupFor(started.hostId)?.stamp !== after.stamp ||
-      dialableHostEndpoint(nextEntry) === null
-    )
+    if (setup.setupFor(started.hostId)?.stamp !== after.stamp) {
+      record?.("stamp-changed");
       return "waiting";
+    }
+    if (dialableHostEndpoint(nextEntry) === null) {
+      record?.("offline");
+      return "waiting";
+    }
     if (nextRegistration.epoch !== registration.epoch) {
+      record?.("registration-changed");
       entry = nextEntry;
       continue;
     }
     // A registration can change in the next microtask. Consume the answer
     // in the same turn as the final registration and stage checks.
-    if (settings === null) return "waiting";
-    if (settings !== "unsupported") {
-      const { ready, failure } = sandboxSettingsReadiness(settings);
-      if (failure !== null) {
-        const problem: StagedSandboxFailure = {
-          kind: "settings",
-          code: "SBX-0520",
-          steps: failure,
-        };
-        after.proof?.add(problem);
-        fail(surfaceKey, problem);
-        return "finished";
-      }
-      if (!ready) return "settings";
-    }
-    return handOffReadySandbox(input);
+    return consumeSettings(input, after.proof, settings, record);
   }
   return "waiting";
+}
+
+function consumeSettings(
+  input: SandboxSettlement,
+  proof: WeakSet<object> | null,
+  settings: EnvironmentStatusResponseV11 | "unsupported" | null,
+  record: RecordSettingsCheck | undefined,
+): "waiting" | "settings" | "finished" {
+  if (settings === null) {
+    record?.("unavailable");
+    return "waiting";
+  }
+  if (settings === "unsupported") {
+    record?.("unsupported");
+    return handOffReadySandbox(input);
+  }
+  const { ready, failure } = sandboxSettingsReadiness(settings);
+  if (failure !== null) {
+    record?.("failed");
+    const problem: StagedSandboxFailure = {
+      kind: "settings",
+      code: "SBX-0520",
+      steps: failure,
+    };
+    proof?.add(problem);
+    fail(input.surfaceKey, problem);
+    return "finished";
+  }
+  record?.(ready ? "ready" : "applying");
+  return ready ? handOffReadySandbox(input) : "settings";
 }
 
 function handOffReadySandbox(

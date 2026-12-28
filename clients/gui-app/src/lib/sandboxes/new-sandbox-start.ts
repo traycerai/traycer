@@ -10,7 +10,25 @@ export type RowTrigger =
   | "status";
 type DialGate = "registration" | "stamp" | "proof";
 
+const MAX_SETTINGS_CHECKS = 6;
+type SettingsCheck = {
+  afterCreateMs: number;
+  durationMs: number;
+  verdict:
+    | "stamp-changed"
+    | "offline"
+    | "registration-changed"
+    | "unavailable"
+    | "unsupported"
+    | "failed"
+    | "applying"
+    | "ready";
+};
+
+export type RecordSettingsCheck = (verdict: SettingsCheck["verdict"]) => void;
+
 export interface StartTiming {
+  settingsChecks: SettingsCheck[];
   awakeWokenBy?: RowTrigger;
   awakeRowSource?: SandboxSingleRowAnswer["kind"];
   awakeAfterCreateMs?: number;
@@ -24,7 +42,7 @@ export class NewSandboxStart {
   private readyAt: number | undefined;
   private checkedDirectory = false;
   private lastGate: DialGate | "none" = "none";
-  readonly timing: StartTiming = {};
+  readonly timing: StartTiming = { settingsChecks: [] };
   private readonly now: () => number;
 
   constructor(now: () => number, createdAt: number) {
@@ -62,11 +80,21 @@ export class NewSandboxStart {
     this.lastGate = "stamp";
   }
 
-  /** First request for registered settings, before any settings retries. */
-  dial(): void {
-    if (this.readyAt === undefined || this.timing.readyToDialMs !== undefined)
-      return;
-    this.timing.readyToDialMs = Math.round(this.now() - this.readyAt);
-    this.timing.dialWaitFor = this.lastGate;
+  /** Only the runner's own reads count, even if a mounted query wakes it. */
+  beginSettingsCheck(): RecordSettingsCheck | undefined {
+    const checks = this.timing.settingsChecks;
+    if (checks.length >= MAX_SETTINGS_CHECKS) return undefined;
+    const start = this.now();
+    if (this.readyAt !== undefined && this.timing.readyToDialMs === undefined) {
+      this.timing.readyToDialMs = Math.round(start - this.readyAt);
+      this.timing.dialWaitFor = this.lastGate;
+    }
+    return (verdict) => {
+      checks.push({
+        afterCreateMs: Math.round(start - this.createdAt),
+        durationMs: Math.round(this.now() - start),
+        verdict,
+      });
+    };
   }
 }

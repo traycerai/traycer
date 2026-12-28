@@ -9,7 +9,10 @@ import {
   row,
 } from "./staged-sandbox-run-harness";
 import { stagedSandboxRuns } from "./staged-sandbox-run-test-support";
-import { runStagedSandbox } from "@/lib/sandboxes/staged-sandbox-run";
+import {
+  runStagedSandbox,
+  type StagedSandboxRunDeps,
+} from "@/lib/sandboxes/staged-sandbox-run";
 import { refreshDirectoryPaced } from "@/lib/host/paced-directory-refresh";
 import { composerSurfaceKey } from "@/stores/host/surface-host-selection-store";
 import {
@@ -50,11 +53,13 @@ function startRun(options: {
   readonly retainedRequest?: boolean;
   readonly primeDirectory?: boolean;
   readonly answers: SandboxSummary[];
+  readonly readSettings?: StagedSandboxRunDeps["readSettings"];
 }) {
   const base = harness({}, true, 0);
   onTestFinished(() => base.directory.dispose());
   vi.spyOn(base.directory, "findById").mockReturnValue(null);
-  const readSettings = vi.fn(() => Promise.resolve(LEGACY_READY_SETTINGS));
+  const readSettings =
+    options.readSettings ?? vi.fn(() => Promise.resolve(LEGACY_READY_SETTINGS));
   const getSandbox = vi
     .spyOn(base.auth, "getSandbox")
     .mockImplementation(() => {
@@ -281,5 +286,80 @@ it("writes the actual start readiness timing on the delivery line after handoff"
     awakeAfterCreateMs: 2_031,
     readyToDialMs: 0,
     dialWaitFor: "none",
+    settingsChecks: [{ afterCreateMs: 2_031, durationMs: 0, verdict: "ready" }],
+  });
+});
+
+it("keeps only the first six settings checks on the delivery line", async () => {
+  const applying = {
+    ...LEGACY_READY_SETTINGS,
+    receivedRevision: null,
+    appliedRevision: 0,
+  };
+  const settingsAnswers = [
+    null,
+    applying,
+    applying,
+    applying,
+    applying,
+    applying,
+    applying,
+    LEGACY_READY_SETTINGS,
+  ];
+  let settingsIndex = 0;
+  const readSettings = vi.fn<StagedSandboxRunDeps["readSettings"]>(() => {
+    const answer = settingsAnswers.at(settingsIndex);
+    if (answer === undefined)
+      throw new Error("Settings read exceeded the scripted answers");
+    settingsIndex += 1;
+    if (settingsIndex === 3)
+      return new Promise((resolve) => setTimeout(() => resolve(answer), 125));
+    return Promise.resolve(answer);
+  });
+  let now = 0;
+  setSandboxDeliveryClockForTests(() => now);
+  const info = vi.spyOn(appLogger, "info").mockImplementation(() => undefined);
+  onTestFinished(() => info.mockRestore());
+  const { base } = startRun({
+    answers: Array.from({ length: 8 }, () =>
+      row({
+        state: "awake",
+        frozen: false,
+        guestConfigured: true,
+        phase: "ready",
+      }),
+    ),
+    readSettings,
+  });
+  vi.spyOn(base.directory, "findById").mockReturnValue(DIALABLE);
+  onTestFinished(holdHandoffOwner(surfaceKey, null, ownerGoneOnUnmount));
+
+  await vi.advanceTimersByTimeAsync(4_000);
+  const stage = readStagedSandbox(surfaceKey);
+  if (stage === null) throw new Error("Expected staged handoff");
+  expect(stage.phase).toBe("handoff");
+
+  now = 1;
+  markSandboxDeliveryReadiness(
+    "pending-settings-checks",
+    { settingsReady: true, agentReady: true, modelReady: true },
+    { agents: true, providers: true },
+    stage,
+  );
+  finishSandboxDelivery("pending-settings-checks", "delivered");
+
+  const line = info.mock.calls.find(
+    ([message]) => message === "[sandbox-delivery]",
+  );
+  expect(readSettings).toHaveBeenCalledTimes(8);
+  expect(line?.[1]).toMatchObject({
+    settingsChecks: [
+      { afterCreateMs: 0, durationMs: 0, verdict: "unavailable" },
+      { afterCreateMs: 250, durationMs: 0, verdict: "applying" },
+      { afterCreateMs: 500, durationMs: 125, verdict: "applying" },
+      { afterCreateMs: 875, durationMs: 0, verdict: "applying" },
+      { afterCreateMs: 1_125, durationMs: 0, verdict: "applying" },
+      { afterCreateMs: 1_375, durationMs: 0, verdict: "applying" },
+    ],
   });
 });
