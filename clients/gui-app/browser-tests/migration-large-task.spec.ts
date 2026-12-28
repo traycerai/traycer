@@ -677,7 +677,7 @@ test("a wait turns into the lesson with its lit row still in place", async ({
       dialog.getByRole("heading", { name: "Migrating your task" }),
     ).toBeVisible();
     await openAllLargeWorkers(dialog);
-    const rows = await scrollUntilRowsAreVisible(dialog, "Worker 200", 1);
+    const rows = await scrollUntilRowsAreVisible(dialog, "Worker 200", 2);
     const worker = rows.first();
     await worker.click();
     const list = await listOf(dialog);
