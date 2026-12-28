@@ -153,6 +153,7 @@ function OtherHostPill(props: {
       align={undefined}
     >
       <span
+        data-other-host=""
         data-testid={`managed-command-host-pill-${props.hostId}`}
         className={cn(
           "inline-flex min-w-0 items-center gap-1 text-ui-xs text-muted-foreground",

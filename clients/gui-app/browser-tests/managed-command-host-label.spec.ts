@@ -7,6 +7,15 @@ import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
 // the command is.
 
 const SANDBOX_NAME = "Host source checks and build comparison";
+/** Shell headers holding the most they can: `?view=crowded`. */
+const CROWDED_SURFACES = [
+  "start-card",
+  "restart-card",
+  "resume-card",
+  "start-row",
+  "restart-row",
+  "resume-row",
+];
 const HOST_SURFACES = [
   "start-card-monitor-sandbox",
   "start-card-monitor-deleted",
@@ -17,6 +26,17 @@ async function openBackground(page: Page): Promise<void> {
   await page.goto(fixture("managed-command-host-label"));
   await page.getByRole("button", { name: /^Background/ }).click();
   await nextFrames(page, 2);
+}
+
+/** Presses Tab until `control` has the focus, as a keyboard user would. */
+async function tabTo(page: Page, control: Locator): Promise<void> {
+  for (let presses = 0; presses < 4; presses += 1) {
+    await page.keyboard.press("Tab");
+    if (await control.evaluate((node) => node === document.activeElement)) {
+      return;
+    }
+  }
+  throw new Error("Tab did not reach the control");
 }
 
 /** The cube that tells a sandbox's name from a command is drawn whole. */
@@ -52,6 +72,11 @@ async function expectUncutHost(surface: Locator): Promise<void> {
   expect(cut).toBeNull();
 }
 
+async function openCrowded(page: Page): Promise<void> {
+  await page.goto(`${fixture("managed-command-host-label")}?view=crowded`);
+  await expect(page.getByTestId("resume-row")).toBeVisible();
+}
+
 async function openDetails(page: Page): Promise<void> {
   await page.goto(`${fixture("managed-command-host-label")}?view=output`);
   await page.getByTestId("managed-command-output-details").click();
@@ -79,6 +104,33 @@ test.describe("a narrow pane with a mouse", () => {
     expect(
       await title.evaluate((node) => node.scrollWidth > node.clientWidth),
     ).toBe(true);
+  });
+
+  test("a full header leaves room for the shell's title and host", async ({
+    page,
+  }) => {
+    await openCrowded(page);
+    for (const surface of CROWDED_SURFACES) {
+      const card = page.getByTestId(surface);
+      const host = card.getByText(SANDBOX_NAME, { exact: true });
+      const title = card.getByText(/pinned Linux host/).first();
+      expect((await boxOf(host)).width).toBeGreaterThan(80);
+      expect((await boxOf(title)).width).toBeGreaterThan(80);
+      expect((await boxOf(card)).height).toBeLessThan(80);
+    }
+  });
+
+  test("Tab reaches the full name of a cut host", async ({ page }) => {
+    await openCrowded(page);
+    for (const surface of CROWDED_SURFACES) {
+      const door = page
+        .getByTestId(surface)
+        .getByRole("button", { name: /^Open in tab/ });
+      await tabTo(page, door);
+      const tooltip = page.getByRole("tooltip");
+      await expect(tooltip).toHaveCount(1);
+      await expect(tooltip).toContainText(`On ${SANDBOX_NAME}`);
+    }
   });
 
   test("a cut host name keeps its sandbox cube", async ({ page }) => {
@@ -124,6 +176,27 @@ test.describe("a phone", () => {
       await expectUncutHost(page.getByTestId(surface));
     });
   }
+
+  test("a full header leaves the shell's host uncut, on four lines at most", async ({
+    page,
+  }) => {
+    await openCrowded(page);
+    for (const surface of CROWDED_SURFACES) {
+      const card = page.getByTestId(surface);
+      await expectUncutHost(card);
+      expect((await boxOf(card)).height).toBeLessThan(100);
+    }
+  });
+
+  test("a short shell on the chat's own host keeps one line", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 360, height: 640 });
+    await openCrowded(page);
+    const card = page.getByTestId("start-plain");
+    await expect(card.getByText("Running")).toBeVisible();
+    expect((await boxOf(card)).height).toBeLessThan(45);
+  });
 
   test("a wrapped host leaves the queued text and Cancel in view", async ({
     page,

@@ -20,6 +20,7 @@ import { ManagedCommandMonitorIcon } from "@/components/managed-commands/managed
 import { chatFindGoalUnitId } from "@/components/chat/chat-find";
 import {
   ChatHostContext,
+  useChatServedElsewhere,
   useMaybeChatTranscript,
 } from "@/components/chat/chat-transcript-context";
 import { managedCommandNoun } from "@/lib/managed-commands/managed-command-copy";
@@ -38,6 +39,10 @@ import { useHostLease } from "@/hooks/host/use-host-lease";
 import type { HostRpcRegistry } from "@/lib/host";
 import { collapseToSingleLine } from "@/lib/text/format-single-line";
 import { AgentReferenceMarkdown } from "./agent-reference-markdown";
+import {
+  ManagedCommandHeader,
+  ManagedCommandHeaderTitle,
+} from "./managed-command-header";
 import { SegmentCard, SegmentCardHeaderActionCell } from "./segment-card";
 import { SegmentRow } from "./segment-row";
 import { SegmentPanel } from "./segment-panel";
@@ -153,40 +158,41 @@ function ResumeCompletionCard(props: {
   const header = (
     <>
       {resumeStatusIcon(trigger)}
-      <span className="shrink-0 text-ui-sm font-medium text-foreground/85">
-        {resumeStatusTitle(trigger)}
-      </span>
-      <span aria-hidden className="shrink-0 text-muted-foreground/40">
-        ·
-      </span>
-      <ManagedCommandTitleWithHost
-        shellHostId={shellHostId}
-        chatHostId={chatHostId}
-        showTooltip
-      >
-        <TooltipWrapper
-          label={rawTitle}
-          side="top"
-          sideOffset={undefined}
-          align={undefined}
-        >
-          <span className="min-w-0 truncate text-ui-sm font-medium text-foreground/85">
-            {title}
-          </span>
-        </TooltipWrapper>
-      </ManagedCommandTitleWithHost>
-      {compact && deliverySummary.length > 0 ? (
-        <TooltipWrapper
-          label={trigger.summary}
-          side="top"
-          sideOffset={undefined}
-          align={undefined}
-        >
-          <span className="max-w-[40%] shrink truncate text-ui-xs text-muted-foreground">
-            {deliverySummary}
-          </span>
-        </TooltipWrapper>
-      ) : null}
+      <ManagedCommandHeader stacks={compact}>
+        <span className="shrink-0 pl-5 text-ui-sm font-medium text-foreground/85">
+          {resumeStatusTitle(trigger)}
+        </span>
+        <ManagedCommandHeaderTitle dot>
+          <ManagedCommandTitleWithHost
+            shellHostId={shellHostId}
+            chatHostId={chatHostId}
+            showTooltip
+          >
+            <TooltipWrapper
+              label={rawTitle}
+              side="top"
+              sideOffset={undefined}
+              align={undefined}
+            >
+              <span className="min-w-0 truncate text-ui-sm font-medium text-foreground/85">
+                {title}
+              </span>
+            </TooltipWrapper>
+          </ManagedCommandTitleWithHost>
+        </ManagedCommandHeaderTitle>
+        {compact && deliverySummary.length > 0 ? (
+          <TooltipWrapper
+            label={trigger.summary}
+            side="top"
+            sideOffset={undefined}
+            align={undefined}
+          >
+            <span className="max-w-[max(40%,17rem)] min-w-0 truncate pl-5 text-ui-xs text-muted-foreground">
+              {deliverySummary}
+            </span>
+          </TooltipWrapper>
+        ) : null}
+      </ManagedCommandHeader>
     </>
   );
 
@@ -588,13 +594,16 @@ function ResumeManagedCommandDoor(props: {
     commandId: managedCommand?.commandId ?? "",
     owner: originHostId === null ? transcript : null,
   });
+  const chatHostId = use(ChatHostContext);
+  const servedElsewhere = useChatServedElsewhere();
   const openOutput = useManagedCommandDoor();
   if (managedCommand === null || openOutput === null) return null;
   const door = (
     <ManagedCommandTranscriptDoor
       commandId={managedCommand.commandId}
       hostId={originHostId}
-      gone={presence.kind === "absent"}
+      chatHostId={chatHostId}
+      gone={presence.kind === "absent" && !servedElsewhere}
       onOpen={(commandId) => {
         openOutput(commandId, originHostId);
       }}

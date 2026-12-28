@@ -10,17 +10,18 @@ import {
   managedCommandRestartTitle,
 } from "@/lib/managed-commands/managed-command-copy";
 import { useManagedCommandDoor } from "@/lib/managed-commands/use-managed-command-door";
-import { useChatContainerId } from "@/components/chat/chat-container-context";
-import { useManagedCommandPresence } from "@/stores/managed-commands/managed-commands-for-chat";
-import {
-  ChatHostContext,
-  useMaybeChatTranscript,
-} from "@/components/chat/chat-transcript-context";
+import { ChatHostContext } from "@/components/chat/chat-transcript-context";
 import { SegmentCard, SegmentCardHeaderActionCell } from "./segment-card";
+import {
+  ManagedCommandHeader,
+  ManagedCommandHeaderFact,
+  ManagedCommandHeaderTitle,
+} from "./managed-command-header";
 import { ManagedCommandName } from "./managed-command-name";
 import { ManagedCommandPanel } from "./managed-command-panel";
 import { useManagedCommandOpen } from "./use-managed-command-open";
 import { SegmentRow } from "./segment-row";
+import { useTranscriptShell } from "./use-transcript-shell";
 
 /**
  * One successful `traycer_restart_shell`, rendered as the event it was.
@@ -52,21 +53,8 @@ export function ManagedCommandRestartSegment(
   props: ManagedCommandRestartSegmentProps,
 ) {
   const { restart, variant } = props;
-  const epicId = useChatContainerId();
-  const owner = useMaybeChatTranscript();
   const chatHostId = use(ChatHostContext);
-  const presence = useManagedCommandPresence({
-    epicId,
-    commandId: restart.commandId,
-    owner,
-  });
-  const known =
-    presence.kind === "present" || presence.kind === "stale"
-      ? presence.command
-      : null;
-  // Same host rule as the start card: the live entry settles it, else the
-  // card's own stamp, else unknown.
-  const shellHostId = (known ?? restart).hostId ?? null;
+  const { presence, shellHostId } = useTranscriptShell(restart);
   const door = useManagedCommandDoor();
   const [open, setOpen] = useManagedCommandOpen(props.id);
 
@@ -82,53 +70,53 @@ export function ManagedCommandRestartSegment(
         aria-hidden
         className="size-3.5 shrink-0 text-muted-foreground/80"
       />
-      {/* No cwd on the card, same as the start card: the delta phrase says
+      <ManagedCommandHeader stacks>
+        {/* No cwd on the card, same as the start card: the delta phrase says
           "cwd changed" when that is what this restart did, and the output
           window's details popover has the effective directory. */}
-      <ManagedCommandTitleWithHost
-        shellHostId={shellHostId}
-        chatHostId={chatHostId}
-        showTooltip
-      >
-        <ManagedCommandName
-          title={managedCommandRestartTitle(restart)}
-          description={restart.description}
-          findUnitId={props.headerFindUnitId}
-        />
-      </ManagedCommandTitleWithHost>
-      <span aria-hidden className="shrink-0 text-muted-foreground/40">
-        ·
-      </span>
-      <span
-        className="shrink-0 text-ui-xs text-muted-foreground"
-        data-testid={`managed-command-restart-delta-${restart.commandId}`}
-      >
-        {managedCommandRestartDeltaPhrase(restart)}
-      </span>
-      {/* The outcome the result reported, FROZEN - but only when it is news.
+        <ManagedCommandHeaderTitle dot={false}>
+          <ManagedCommandTitleWithHost
+            shellHostId={shellHostId}
+            chatHostId={chatHostId}
+            showTooltip
+          >
+            <ManagedCommandName
+              title={managedCommandRestartTitle(restart)}
+              description={restart.description}
+              findUnitId={props.headerFindUnitId}
+            />
+          </ManagedCommandTitleWithHost>
+        </ManagedCommandHeaderTitle>
+        <ManagedCommandHeaderFact>
+          <span
+            className="truncate"
+            data-testid={`managed-command-restart-delta-${restart.commandId}`}
+          >
+            {managedCommandRestartDeltaPhrase(restart)}
+          </span>
+        </ManagedCommandHeaderFact>
+        {/* The outcome the result reported, FROZEN - but only when it is news.
           A restart that came up running is the normal case and says nothing;
           worse, a frozen "● Running" reads as a live claim beside the start
           card's real one, and stays green after the shell is stopped. So the
           header stays quiet unless the relaunch did NOT come up: a spawn
           failure ("Failed to start"), or a command that had already exited by
           the time the tool returned. Never re-read from the live record. */}
-      {restart.outcome.state === "running" ? null : (
-        <>
-          <span aria-hidden className="shrink-0 text-muted-foreground/40">
-            ·
-          </span>
-          <span
-            className="flex shrink-0 items-center gap-1.5 text-ui-xs text-muted-foreground"
-            data-testid={`managed-command-restart-outcome-${restart.commandId}`}
-          >
-            <ManagedCommandStatusDot
-              status={restart.outcome}
-              className={undefined}
-            />
-            {managedCommandRestartOutcomeLabel(restart.outcome)}
-          </span>
-        </>
-      )}
+        {restart.outcome.state === "running" ? null : (
+          <ManagedCommandHeaderFact>
+            <span
+              className="flex items-center gap-1.5"
+              data-testid={`managed-command-restart-outcome-${restart.commandId}`}
+            >
+              <ManagedCommandStatusDot
+                status={restart.outcome}
+                className={undefined}
+              />
+              {managedCommandRestartOutcomeLabel(restart.outcome)}
+            </span>
+          </ManagedCommandHeaderFact>
+        )}
+      </ManagedCommandHeader>
     </>
   );
 
@@ -136,6 +124,7 @@ export function ManagedCommandRestartSegment(
     <ManagedCommandTranscriptDoor
       commandId={restart.commandId}
       hostId={shellHostId}
+      chatHostId={chatHostId}
       gone={gone}
       onOpen={
         door === null

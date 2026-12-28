@@ -39,3 +39,18 @@ export const ChatTranscriptProvider = ChatTranscriptContext.Provider;
 export function useMaybeChatTranscript(): ChatTranscriptIdentity | null {
   return use(ChatTranscriptContext);
 }
+
+/**
+ * Whether the shown chat is read from another host than the one it runs on, as
+ * a published copy can be. A live session there is another chat's, even under
+ * the same id.
+ */
+export function useChatServedElsewhere(): boolean {
+  const chatHostId = use(ChatHostContext);
+  const transcript = useMaybeChatTranscript();
+  return (
+    chatHostId !== null &&
+    transcript !== null &&
+    chatHostId !== transcript.hostId
+  );
+}

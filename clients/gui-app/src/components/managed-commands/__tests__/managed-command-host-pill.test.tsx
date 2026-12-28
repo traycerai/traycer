@@ -531,18 +531,18 @@ interface Surface {
   readonly tooltipTrigger: (shellHostId: string) => HTMLElement;
 }
 
-function startCard(shellHostId: string): ReactNode {
+/** `shellHostId` null is a card stamped before hosts were recorded. */
+function startCard(shellHostId: string | null): ReactNode {
   return toolCard({
     event: "started",
     commandId: COMMAND_ID,
     description: "deploy watcher",
     monitoring: true,
     cwd: "/work/repo",
-    hostId: shellHostId,
+    ...(shellHostId === null ? {} : { hostId: shellHostId }),
   });
 }
 
-/** `shellHostId` null is a card stamped before hosts were recorded. */
 function restartCard(shellHostId: string | null): ReactNode {
   return toolCard({
     event: "restarted",
@@ -558,7 +558,7 @@ function restartCard(shellHostId: string | null): ReactNode {
   });
 }
 
-function resumeCard(shellHostId: string): ReactNode {
+function resumeCard(shellHostId: string | null): ReactNode {
   return (
     <AutonomousResumeSegment
       variant="card"
@@ -701,17 +701,17 @@ describe.each([
 });
 
 describe.each([
-  { card: "start card", element: () => startCard(CHAT_HOST) },
+  { card: "start card", element: () => startCard(null) },
   { card: "restart card", element: () => restartCard(null) },
 ])("the $card of a live shell that names no host", ({ element }) => {
-  it("claims no host, and opens the output on the serving host", async () => {
+  it("reads it as on the chat's own host, and opens the output there", async () => {
     await mountDirectory([computer(SHELL_HOST, "Build Mac")], VIEWER_HOST);
     const session = installManagedCommandChatSession({
       epicId: EPIC_ID,
       chatId: CHAT_ID,
       hostId: SHELL_HOST,
     });
-    mountServed(element(), SHELL_HOST, CHAT_HOST);
+    mount(element(), SHELL_HOST);
     act(() => {
       session.setConnectionStatus("open");
       session.setCommands([{ ...shell(SHELL_HOST), hostId: undefined }]);
@@ -720,6 +720,77 @@ describe.each([
     expect(anyLabel()).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Open in tab" }));
     expect(openedOutputHost()).toBe(SHELL_HOST);
+  });
+});
+
+describe.each([
+  {
+    door: "start card",
+    says: "Open in tab",
+    element: (shellHostId: string) => startCard(shellHostId),
+  },
+  {
+    door: "start card of a deleted shell",
+    says: "This shell was deleted",
+    element: (shellHostId: string) =>
+      toolCard({
+        event: "started",
+        commandId: COMMAND_ID,
+        description: "deploy watcher",
+        monitoring: true,
+        cwd: "/work/repo",
+        hostId: shellHostId,
+        deleted: true,
+      }),
+  },
+  {
+    door: "restart card",
+    says: "Open in tab",
+    element: (shellHostId: string) => restartCard(shellHostId),
+  },
+  {
+    door: "resume card",
+    says: "Open in tab",
+    element: (shellHostId: string) => resumeCard(shellHostId),
+  },
+])("the door on the $door, focused", ({ says, element }) => {
+  async function doorTooltip(shellHostId: string): Promise<string> {
+    await mountDirectory(
+      [computer(CHAT_HOST, "Chat Mac"), computer(SHELL_HOST, "Build Mac")],
+      VIEWER_HOST,
+    );
+    mount(element(shellHostId), CHAT_HOST);
+    return tooltipOf(screen.getByRole("button", { name: /^Open in tab/ }));
+  }
+
+  it("names another host under what it says", async () => {
+    expect(await doorTooltip(SHELL_HOST)).toBe(`${says}On Build Mac`);
+  });
+
+  it("names no host for a shell on the chat's own", async () => {
+    expect(await doorTooltip(CHAT_HOST)).toBe(says);
+  });
+});
+
+describe("the resume card of a chat served from another host, with a same-id chat there", () => {
+  it("keeps its door, whatever that chat's shells are", async () => {
+    await mountDirectory([computer(CHAT_HOST, "Chat Mac")], VIEWER_HOST);
+    const session = installManagedCommandChatSession({
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      hostId: SHELL_HOST,
+    });
+    act(() => {
+      session.setConnectionStatus("open");
+      session.setCommands([]);
+    });
+    mountServed(resumeCard(null), SHELL_HOST, CHAT_HOST);
+
+    expect(
+      screen
+        .getByRole("button", { name: /^Open in tab/ })
+        .getAttribute("aria-disabled"),
+    ).toBeNull();
   });
 });
 

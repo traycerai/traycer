@@ -10,6 +10,8 @@ import {
   ChatTranscriptProvider,
 } from "@/components/chat/chat-transcript-context";
 import { QueuedMessagePanel } from "@/components/chat/queued-message-surface";
+import { AutonomousResumeSegment } from "@/components/chat/segments/autonomous-resume-segment";
+import { ManagedCommandRestartSegment } from "@/components/chat/segments/managed-command-restart-segment";
 import { ManagedCommandStartSegment } from "@/components/chat/segments/managed-command-start-segment";
 import { courierWorker } from "@/components/courier/__tests__/courier-workers-fixture";
 import { CourierWorkerList } from "@/components/courier/courier-working-line";
@@ -46,7 +48,9 @@ import "@/index.css";
  * laptop whose monitor runs in a sandbox and whose worker and shell run on
  * another computer, and the output tile's details over a long command.
  *
- * - `?view=output` draws the output tile; without it, the chat's surfaces.
+ * - `?view=output` draws the output tile, and `?view=crowded` the transcript's
+ *   shell cards and rows with the most their headers can hold; without it, the
+ *   chat's surfaces.
  * - `?shell=1` makes the tile's command a plain shell instead of a monitor.
  * - `?theme=dark` draws the dark theme.
  */
@@ -80,13 +84,15 @@ const LONG_COMMAND = Array.from(
     `step_${String(index + 1)}() { bash scripts/check-host-sources.sh "$1/reports" > "$evidence/step-${String(index + 1)}.log" 2>&1; }`,
 ).join("\n");
 
+const CWD = "/var/lib/traycer/.traycer/epics/filler/scratch";
+
 function command(overrides: Partial<ChatManagedCommand>): ChatManagedCommand {
   return {
     id: "monitor-sandbox",
     monitoring: true,
     description: "pinned Linux host source checks and build differential",
     command: LONG_COMMAND,
-    cwd: "/var/lib/traycer/.traycer/epics/filler/scratch",
+    cwd: CWD,
     cadence: { debounceMs: 1_000, maxWaitMs: 20_000, throttleMs: 300_000 },
     status: { state: "running", pid: 1767, startedAtMs: NOW - 541_000 },
     chatId: CHAT_ID,
@@ -103,10 +109,16 @@ function shell(overrides: Partial<ChatManagedCommand>): ChatManagedCommand {
 }
 
 const MONITOR = command({});
+const STOPPING = command({ id: "monitor-stopping", stopPending: true });
+const PLAIN = shell({
+  id: "shell-laptop",
+  description: "type watcher",
+  hostId: LAPTOP,
+});
 const COMMANDS = [
   MONITOR,
   shell({ id: "shell-mini", description: "dev server", hostId: MINI }),
-  shell({ id: "shell-laptop", description: "type watcher", hostId: LAPTOP }),
+  PLAIN,
 ];
 
 const queryClient = createPageQueryClient();
@@ -157,7 +169,9 @@ const chatSession = installManagedCommandChatSession({
   hostId: LAPTOP,
 });
 chatSession.setConnectionStatus("open");
-chatSession.setCommands(COMMANDS);
+chatSession.setCommands(
+  query.get("view") === "crowded" ? [MONITOR, STOPPING, PLAIN] : COMMANDS,
+);
 
 const OUTPUT_COMMAND = query.get("shell") === "1" ? shell({}) : MONITOR;
 __setManagedCommandOutputStreamClientFactoryForTests(
@@ -224,6 +238,117 @@ function StartCard(props: {
         headerFindUnitId={null}
       />
     </div>
+  );
+}
+
+/** The usual card: a shell with a short name, on the chat's own host. */
+function PlainCard(): ReactNode {
+  return (
+    <div data-testid="start-plain">
+      <ManagedCommandStartSegment
+        id="start-plain"
+        managedCommand={{
+          event: "started",
+          commandId: PLAIN.id,
+          description: PLAIN.description,
+          monitoring: false,
+          cwd: PLAIN.cwd,
+          hostId: LAPTOP,
+        }}
+        command={PLAIN.command}
+        variant="card"
+        headerFindUnitId={null}
+      />
+    </div>
+  );
+}
+
+function Crowded(props: { readonly variant: "card" | "row" }): ReactNode {
+  const { variant } = props;
+  return (
+    <>
+      <div data-testid={`start-${variant}`}>
+        <ManagedCommandStartSegment
+          id={`start-${variant}`}
+          managedCommand={{
+            event: "started",
+            commandId: STOPPING.id,
+            description: STOPPING.description,
+            monitoring: true,
+            cwd: STOPPING.cwd,
+            hostId: SANDBOX,
+          }}
+          command={STOPPING.command}
+          variant={variant}
+          headerFindUnitId={null}
+        />
+      </div>
+      <div data-testid={`restart-${variant}`}>
+        <ManagedCommandRestartSegment
+          id={`restart-${variant}`}
+          restart={{
+            event: "restarted",
+            commandId: "monitor-deleted",
+            description: MONITOR.description,
+            monitoring: true,
+            hostId: SANDBOX,
+            effectiveCommand: LONG_COMMAND,
+            effectiveCwd: CWD,
+            commandChanged: true,
+            cwdChanged: true,
+            outcome: {
+              state: "exited",
+              exitCode: null,
+              signal: null,
+              exitedAtMs: NOW,
+            },
+            deleted: true,
+          }}
+          variant={variant}
+          headerFindUnitId={null}
+        />
+      </div>
+      <div data-testid={`resume-${variant}`}>
+        <AutonomousResumeSegment
+          variant={variant}
+          ending={null}
+          folded={[]}
+          triggers={[
+            {
+              kind: "monitor",
+              blockId: `resume-${variant}`,
+              title: MONITOR.description,
+              status: "completed",
+              summary:
+                "All 214 host source checks passed; the build comparison found no differences against the pinned image",
+              live: false,
+              outputFile: null,
+              mcp: null,
+              managedCommand: {
+                commandId: MONITOR.id,
+                monitoring: true,
+                hostId: SANDBOX,
+              },
+              conversationMessage: null,
+            },
+          ]}
+        />
+      </div>
+    </>
+  );
+}
+
+function CrowdedCards(): ReactNode {
+  return (
+    <ChatTranscriptProvider
+      value={{ chatId: CHAT_ID, hostId: LAPTOP, payerHostId: LAPTOP }}
+    >
+      <div className="mx-auto flex w-full max-w-4xl flex-col gap-3 p-4">
+        <PlainCard />
+        <Crowded variant="card" />
+        <Crowded variant="row" />
+      </div>
+    </ChatTranscriptProvider>
   );
 }
 
@@ -347,7 +472,11 @@ export function HostLabelFixture(): ReactNode {
           <OutputTile />
         ) : (
           <ChatHostContext value={LAPTOP}>
-            <ChatSurfaces />
+            {query.get("view") === "crowded" ? (
+              <CrowdedCards />
+            ) : (
+              <ChatSurfaces />
+            )}
           </ChatHostContext>
         )}
       </div>

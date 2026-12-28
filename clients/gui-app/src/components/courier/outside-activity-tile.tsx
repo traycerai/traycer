@@ -243,7 +243,7 @@ function ActivitySession(
   return (
     <ChatTileSessionContext value={{ epicId, address, hostId }}>
       <ChatOwnerContext value={ownerUserId ?? null}>
-        <ChatHostContext value={chat?.hostId ?? null}>
+        <ChatHostContext value={hostId}>
           <ChatTranscriptProvider
             value={{ chatId, hostId, payerHostId: hostId }}
           >
