@@ -3,6 +3,7 @@ import {
   useEffectEvent,
   useId,
   useMemo,
+  useState,
   type KeyboardEvent,
   type PointerEvent,
   type ReactNode,
@@ -74,6 +75,7 @@ export interface DiffContentPrimitiveProps {
      */
     readonly oldFile: FileContents | null;
     readonly newFile: FileContents;
+    readonly seedDiffersFromDisk?: boolean;
   };
   /**
    * Host metadata hint that the target file has zero bytes on disk. The
@@ -175,13 +177,18 @@ export function DiffContentPrimitive(
     [props.patch, themeName, props.cacheScope],
   );
   const privateKey = `${readKey}:${surface}`;
-  // Expansion hydrates the parsed object in place. Reparse before editing
-  // so an earlier expansion cannot supply the wrong full file.
-  const parseKey = props.editSession === undefined ? readKey : privateKey;
-  const parsed = useMemo(
-    () => parsePatchFiles(props.patch, parseKey),
-    [props.patch, parseKey],
-  );
+  // Expansion fills in the read model in place. Never hand it to the editor.
+  const readComparison = () => {
+    const files = parsePatchFiles(props.patch, readKey).flatMap(
+      (group) => group.files,
+    );
+    return {
+      key: readKey,
+      files,
+      partialAtParse: files.map((file) => file.isPartial),
+    };
+  };
+  const [comparison, setComparison] = useState(readComparison);
   const load = props.loadDiffFiles;
   const loadDiffFiles = useMemo<FileDiffContentsLoader | undefined>(() => {
     if (load === undefined) return undefined;
@@ -192,25 +199,42 @@ export function DiffContentPrimitive(
       return files;
     };
   }, [load, privateKey]);
-  const parsedFileDiffs = useMemo(
-    () => parsed.flatMap((patchGroup) => patchGroup.files),
-    [parsed],
-  );
   const editOldFile = props.editSession?.oldFile;
   const editNewFile = props.editSession?.newFile;
   const fileDiffs = useMemo(() => {
-    if (editNewFile === undefined) return parsedFileDiffs;
-    return parsedFileDiffs.map((fileDiff) =>
-      hydrateFileDiffForEdit(
-        {
-          ...fileDiff,
-          cacheKey: hydrationKey(privateKey, editOldFile ?? null, editNewFile),
-        },
-        editOldFile ?? null,
-        editNewFile,
-      ),
-    );
-  }, [parsedFileDiffs, privateKey, editOldFile, editNewFile]);
+    if (editNewFile === undefined) return comparison.files;
+    return parsePatchFiles(props.patch, privateKey)
+      .flatMap((group) => group.files)
+      .map((fileDiff) =>
+        hydrateFileDiffForEdit(
+          {
+            ...fileDiff,
+            cacheKey: hydrationKey(
+              privateKey,
+              editOldFile ?? null,
+              editNewFile,
+            ),
+          },
+          editOldFile ?? null,
+          editNewFile,
+        ),
+      );
+  }, [comparison.files, props.patch, privateKey, editOldFile, editNewFile]);
+  // Git can still report the old OID after an outside write. An expanded
+  // pair is reusable only if it matches both the seed and the fresh read.
+  if (
+    comparison.key !== readKey ||
+    (editNewFile !== undefined &&
+      comparison.files.some(
+        (file, index) =>
+          comparison.partialAtParse[index] &&
+          !file.isPartial &&
+          (file.cacheKey !== fileDiffs[index]?.cacheKey ||
+            props.editSession?.seedDiffersFromDisk === true),
+      ))
+  ) {
+    setComparison(readComparison());
+  }
   const highlightReady = useDiffsDiffHighlightReady({
     fileDiffs,
     theme: themeName,
@@ -243,13 +267,7 @@ export function DiffContentPrimitive(
     !props.editAdapter.attached
       ? props.editAdapter
       : null;
-  // File edits its input in place. Comparing live contents here would
-  // unmount the editor on the first key. The pinned patch and its rebuilt
-  // hunks describe the same edit session until the next hydration.
-  const reverted =
-    fileDiffs.length === 1 &&
-    parsedFileDiffs[0].hunks.length > 0 &&
-    fileDiffs[0].hunks.length === 0;
+  const reverted = isRevertedFileDiff(comparison.files, fileDiffs);
   const plainFileEditSession =
     (confirmedEmptyNewFile || reverted) && props.editSession !== undefined
       ? props.editSession
@@ -293,6 +311,20 @@ function hydrationKey(
 
 function resolvePierreOverflow(wordWrap: boolean): "wrap" | "scroll" {
   return wordWrap ? "wrap" : "scroll";
+}
+
+// File edits its input in place. Comparing live contents would unmount
+// the editor on the first key. The patch and its rebuilt hunks stay pinned.
+function isRevertedFileDiff(
+  original: ReadonlyArray<FileDiffMetadata>,
+  hydrated: ReadonlyArray<FileDiffMetadata>,
+): boolean {
+  return (
+    original.length === 1 &&
+    original[0].hunks.length > 0 &&
+    hydrated.length === 1 &&
+    hydrated[0].hunks.length === 0
+  );
 }
 
 /**

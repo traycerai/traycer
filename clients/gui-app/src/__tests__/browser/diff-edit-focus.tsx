@@ -1,3 +1,5 @@
+import { indexedDbFileEditRecoveryJournal as journal } from "@/lib/workspace/file-edit-recovery-store";
+import { fileEditIdentityKey } from "@/lib/workspace/file-edit-runtime";
 import {
   useLayoutEffect,
   useMemo,
@@ -41,10 +43,12 @@ const params = new URLSearchParams(location.search);
 const untracked = params.has("untracked");
 const FILE_NAME = "src/wrapped-lines.ts";
 const RUNNING_DIR = "/work/repo";
-const NEW_CONTENT = createFileContents(true);
+const long = params.has("long");
+const NEW_CONTENT = params.has("empty") ? "" : createFileContents(true);
 const OLD_CONTENT = params.has("insertion")
   ? NEW_CONTENT.replace("const editedValue = 'new value';\n", "")
   : createFileContents(false);
+const context = long ? 1770 : 115;
 const PATCH = createTwoFilesPatch(
   FILE_NAME,
   FILE_NAME,
@@ -52,7 +56,7 @@ const PATCH = createTwoFilesPatch(
   NEW_CONTENT,
   "",
   "",
-  { context: 3 },
+  { context: params.has("scroll") ? context : 3 },
 );
 const DIFF: GitGetFileDiffResponse = {
   filePath: FILE_NAME,
@@ -81,7 +85,7 @@ const FILE: GitChangedFile = {
 };
 
 function createFileContents(changed: boolean): string {
-  return Array.from({ length: 220 }, (_, index) => {
+  return Array.from({ length: long ? 3000 : 220 }, (_, index) => {
     const lineNumber = index + 1;
     if (params.has("moved") && lineNumber === 138 && changed)
       return "const edited138 = 138;";
@@ -99,7 +103,59 @@ function createFileContents(changed: boolean): string {
   }).join("\n");
 }
 
+let conflictGate: Promise<void> | undefined;
+
+async function stageRecovery() {
+  await journal.save(fileEditIdentityKey(identity), {
+    version: 2,
+    identity,
+    baselineRevision: await fileContentRevision(
+      params.has("conflict") ? NEW_CONTENT : OLD_CONTENT,
+    ),
+    contentRevision: 1,
+    draftContent: NEW_CONTENT.replace("value30", "restored30").replace(
+      "value50",
+      "restored50",
+    ),
+  });
+  document
+    .querySelector("#test-state")
+    ?.setAttribute("data-recovery-ready", "true");
+}
+
+if (params.has("recover")) {
+  // Hold the real journal read until the recovering render has committed.
+  const load = journal.load;
+  const gate = new Promise<void>((resolve) =>
+    window.addEventListener("read-recovery", () => resolve(), { once: true }),
+  );
+  Object.assign(journal, {
+    load: async (key: string) => {
+      await gate;
+      return load(key);
+    },
+  });
+  window.addEventListener("inspect-journal", () => {
+    void journal.load(fileEditIdentityKey(identity)).then((entry) => {
+      document
+        .querySelector("#test-state")
+        ?.setAttribute("data-journal", entry?.draftContent ?? "");
+    });
+  });
+}
+
+// Keep the recovery entry available until the test has read it back.
+const writeGate =
+  params.has("recover") && params.has("insertion")
+    ? new Promise<void>((resolve) =>
+        window.addEventListener("release-write", () => resolve(), {
+          once: true,
+        }),
+      )
+    : undefined;
+
 const harness = {
+  active: true,
   version: 0,
   comparisonIdentity: "cmp-1",
   diff: DIFF,
@@ -167,10 +223,12 @@ const spine = new HostClient({
         return response;
       },
       "workspace.writeFile": async (params) => {
+        if (writeGate) await writeGate;
         const currentRevision = await fileContentRevision(
           harness.worktreeContent,
         );
         if (params.expectedRevision !== currentRevision) {
+          await conflictGate;
           return {
             status: "conflict" as const,
             workspacePath: params.workspacePath,
@@ -212,7 +270,7 @@ function useFixtureEditing(surfaceId: string) {
     runningDir: RUNNING_DIR,
     file: FILE,
     surfaceId,
-    isActive: true,
+    isActive: harness.active,
     interactionEnabled: true,
     currentDiff: harness.diff,
     currentComparisonIdentity: harness.comparisonIdentity,
@@ -246,11 +304,16 @@ function GitView({
   );
   if (!diff) throw new Error("Missing comparison");
   return (
-    <div id={id}>
+    <div
+      id={id}
+      style={
+        params.has("tab") && !harness.active ? { display: "none" } : undefined
+      }
+    >
       <FileDiffContent
         diff={diff}
         fileIdentity={null}
-        isEmptyFile={false}
+        isEmptyFile={FILE.sizeBytes === 0}
         mode="split"
         wordWrap
         backgrounds
@@ -261,6 +324,7 @@ function GitView({
         sizing="fill"
         scrollContainerRef={null}
         onScroll={null}
+        editState={editing.state}
         editAdapter={editing.editAdapter}
         editSession={editSession}
       />
@@ -326,13 +390,7 @@ export function DiffEditFocusFixture() {
   const hookSession = editing.editSession;
   const editSession = useMemo(
     () =>
-      hookSession === undefined
-        ? undefined
-        : {
-            editorOptions,
-            oldFile: hookSession.oldFile,
-            newFile: hookSession.newFile,
-          },
+      hookSession === undefined ? undefined : { ...hookSession, editorOptions },
     [editorOptions, hookSession],
   );
   useLayoutEffect(() => {
@@ -376,6 +434,7 @@ export function DiffEditFocusFixture() {
           data-write-count="0"
           data-comparison-identity={harness.comparisonIdentity}
           data-status={editing.state?.status}
+          data-recovery-status={editing.state?.recoveryStatus}
           data-model={editing.state?.draftContent}
           data-live-patch={
             harness.diff === DIFF ? undefined : harness.diff.patch
@@ -385,16 +444,47 @@ export function DiffEditFocusFixture() {
           data-stale={editing.stale ? "true" : "false"}
           data-activation-error={editing.notice ?? ""}
         />
+        {params.has("recover") && (
+          <>
+            <GitDiffEditStatusContent editing={editing} appearance="pill" />
+            <button id="recover" onClick={() => void stageRecovery()}>
+              Stage recovery
+            </button>
+          </>
+        )}
+        <button
+          id="insert-above"
+          onClick={() => {
+            // Let the user finish selecting text before the write replies.
+            conflictGate = new Promise<void>((resolve) => {
+              window.addEventListener("release-conflict", () => resolve(), {
+                once: true,
+              });
+            });
+            harness.worktreeContent =
+              "const outside = 1;\n" + harness.worktreeContent;
+            harness.notify();
+          }}
+        >
+          Insert a line above
+        </button>
         <button
           id="rewrite"
           onClick={() => {
-            harness.worktreeContent =
-              "agent-" +
-              harness.worktreeContent.replace("value30", "outside30");
+            harness.worktreeContent = params.has("scroll")
+              ? harness.worktreeContent.replace(
+                  /value145|outside145/,
+                  (name) => (name === "value145" ? "outside145" : "value145"),
+                )
+              : "agent-" +
+                harness.worktreeContent.replace("value30", "outside30");
             harness.notify();
           }}
         >
           Rewrite file
+        </button>
+        <button id="keep-mine" onClick={editing.keepMine}>
+          Keep mine
         </button>
         <button id="use-disk" onClick={editing.useDisk}>
           Use disk
@@ -408,6 +498,17 @@ export function DiffEditFocusFixture() {
               Open second tile
             </button>
           </>
+        )}
+        {params.has("scroll") && (
+          <button
+            id="switch"
+            onClick={() => {
+              harness.active = !harness.active;
+              harness.notify();
+            }}
+          >
+            Switch focus
+          </button>
         )}
         <GitView
           key={generation}

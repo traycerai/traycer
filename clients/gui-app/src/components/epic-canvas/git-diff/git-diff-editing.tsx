@@ -66,41 +66,44 @@ interface EditSeed {
 }
 
 /**
- * Pure decision for the render-phase `editSeed` state adjustment: whether
- * `editRuntime`'s current draft should be captured as the frozen seed for
- * this `hydration` cycle. `null` means no capture is due yet (already
- * captured for this cycle/conflict state, or the runtime hasn't attached
- * yet).
+ * A conflict discovered during editing leaves the pinned diff and its live
+ * document intact. Replacing the seed would reattach the editor and lose
+ * the current selection.
  *
- * A `"conflict"` runtime (recovered draft built on a disk baseline this
- * hydration cycle's fresh content no longer matches - e.g. an external
- * reset) must NOT have its draft fed into the structural diff model: the
- * hunks in `hydration.pinnedDiff` were parsed against the FRESH content, so
- * pairing them with stale draft text produces an internally inconsistent
- * model that crashes the Diffs renderer (a "trailing context mismatch").
- * Seed from the fresh content instead in that case - the draft itself is
- * untouched in `editRuntime.store`, so `keepMine`/`useDisk` can still act on
- * it, and re-capturing whenever `conflicted` flips (not just when
- * `hydration` changes) picks the resolved draft back up afterward instead of
- * leaving the editor stuck showing the fresh content post-resolution.
+ * A draft already in conflict when we attach can have a different line
+ * count from the fresh patch. Use the patch's text until resolution, then
+ * capture the resolved draft. The runtime keeps both versions meanwhile.
  */
-function computeEditSeedCapture(
-  hydration: GitDiffHydration | null,
-  editRuntime: FileEditRuntime | null,
-  editSeed: EditSeed | null,
-): EditSeed | null {
-  if (hydration === null || editRuntime === null) return null;
-  const state = editRuntime.store.getState();
+function computeEditSeedCapture(args: {
+  readonly hydration: GitDiffHydration | null;
+  readonly state: FileEditRuntimeState | null;
+  readonly active: boolean;
+  readonly attached: boolean;
+  readonly editSeed: EditSeed | null;
+}): EditSeed | null {
+  const { hydration, state, active, attached, editSeed } = args;
+  if (!active || hydration === null || state === null) return null;
   const conflicted = state.status === "conflict";
   if (
     editSeed !== null &&
     editSeed.hydration === hydration &&
-    editSeed.conflicted === conflicted
+    (editSeed.conflicted === conflicted || (conflicted && attached))
   ) {
     return null;
   }
   const content = conflicted ? hydration.newFile.contents : state.draftContent;
   return { hydration, conflicted, content };
+}
+
+function editAccess(
+  canOfferEdit: boolean,
+  active: boolean,
+  editSeed: EditSeed | null,
+) {
+  // A recovered conflict shows disk text. Editing that view would replace
+  // the retained draft before the user has chosen which version to keep.
+  const readOnly = active && editSeed?.conflicted === true;
+  return { enabled: canOfferEdit && !readOnly, editable: active && !readOnly };
 }
 
 /** Exponential backoff for the drift-comparison retry, capped at 30s. */
@@ -114,15 +117,14 @@ export const DRIFT_RETRY_MAX_DELAY_MS = 30_000;
  * `@pierre/diffs`' own async (and single-attempt) `loadDiffFiles` path.
  */
 export interface EditableDiffFiles {
+  readonly seedDiffersFromDisk: boolean;
   readonly oldFile: FileContents | null;
   readonly newFile: FileContents;
 }
 
 /** The `editSession` prop shape `DiffContentPrimitive`/`FileDiffContent` expect. */
-export interface GitDiffEditSession {
+export interface GitDiffEditSession extends EditableDiffFiles {
   readonly editorOptions: EditorOptions<undefined>;
-  readonly oldFile: FileContents | null;
-  readonly newFile: FileContents;
 }
 
 export interface GitDiffEditingModel {
@@ -410,9 +412,11 @@ export function useGitDiffEditing(
     queryClient,
   ]);
 
+  const [editSeed, setEditSeed] = useState<EditSeed | null>(null);
+  const access = editAccess(canOfferEdit, active, editSeed);
   const editAdapter = useDiffClickToEdit({
     surfaceId: args.surfaceId,
-    enabled: canOfferEdit,
+    enabled: access.enabled,
     active,
     onActivate: begin,
     onActivationError: () => {
@@ -434,42 +438,25 @@ export function useGitDiffEditing(
 
   const hydratedOldFile = hydration?.oldFile;
   const hydratedNewFile = hydration?.newFile;
-  const editRuntime = fileSession.runtime;
-  // Captures the seed `newFile.contents` exactly once per `hydration` object
-  // identity, as a render-phase state adjustment (React's documented
-  // "storing information from previous renders" pattern -
-  // https://react.dev/reference/react/useState#storing-information-from-previous-renders)
-  // rather than inside the memo below: reading external mutable state (the
-  // zustand store) inside a `useMemo` body makes it impure, since React may
-  // re-invoke that body for reasons unrelated to the dependency list (a
-  // discarded render, a Strict Mode double-invoke) and observe a different,
-  // now-typed `draftContent` each time. Calling `setState` directly during
-  // render like this - guarded so it only fires when `hydration`/`editRuntime`
-  // genuinely changed since the last capture - lets React restart the render
-  // immediately with the new state before ever committing, so it does not
-  // cost an extra visible frame or cascading effect the way scheduling this
-  // same read from a `useEffect` would. It runs once the runtime is actually
-  // attached (so a resumed detached draft's live content is read correctly,
-  // rather than the disk baseline `begin` fetched before activation
-  // finished), then the state it sets stays fixed until a genuinely new
-  // `hydration` cycle starts.
-  const [editSeed, setEditSeed] = useState<EditSeed | null>(null);
-  const capturedEditSeed = computeEditSeedCapture(
+  // Activation claims ownership only after journal recovery. An earlier
+  // snapshot can still contain the disk baseline or another tile's draft.
+  // Freeze the seed during render so a later keystroke cannot rebuild it.
+  const capturedEditSeed = computeEditSeedCapture({
     hydration,
-    editRuntime,
+    state: fileSession.state,
+    active,
+    attached: editAdapter.attached,
     editSeed,
-  );
+  });
   if (capturedEditSeed !== null) setEditSeed(capturedEditSeed);
   const editableFiles = useMemo<EditableDiffFiles | null>(() => {
     if (hydration === null || hydratedNewFile === undefined) return null;
-    // Activation hasn't attached a runtime yet (the capture above hasn't run
-    // for this cycle) - use the disk baseline for now; the re-render once it
-    // attaches picks up the captured seed instead.
     const seedContent =
       editSeed !== null && editSeed.hydration === hydration
         ? editSeed.content
         : hydratedNewFile.contents;
     return {
+      seedDiffersFromDisk: seedContent !== hydratedNewFile.contents,
       oldFile: hydratedOldFile ?? null,
       newFile: { ...hydratedNewFile, contents: seedContent },
     };
@@ -519,7 +506,7 @@ export function useGitDiffEditing(
   }, [args.hostId, conflictDiskContent, fileSession, readLatestDisk]);
 
   const gitDiffEditSession = computeGitDiffEditSession(
-    active,
+    access.editable,
     hydration !== null,
     editableFiles,
     editAdapter.editorOptions,
@@ -860,11 +847,7 @@ function computeGitDiffEditSession(
   editorOptions: EditorOptions<undefined>,
 ): GitDiffEditSession | undefined {
   if (!active || !hydrated || editableFiles === null) return undefined;
-  return {
-    editorOptions,
-    oldFile: editableFiles.oldFile,
-    newFile: editableFiles.newFile,
-  };
+  return { ...editableFiles, editorOptions };
 }
 
 function canOfferGitDiffEdit(args: {

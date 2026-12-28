@@ -57,6 +57,7 @@ vi.mock("@pierre/diffs", () => ({
           : {
               name: "src/app.ts",
               type: "change",
+              isPartial: false,
               hunks: [{}],
               additionLines: ["new"],
               deletionLines: ["old"],
@@ -72,13 +73,7 @@ vi.mock("@pierre/diffs/react", () => ({
     readonly createEditor: unknown;
   }) => props.children,
   useWorkerPool: () => captured.pool ?? undefined,
-  FileDiff: (props: {
-    readonly edit?: boolean;
-    readonly options: {
-      readonly overflow: "wrap" | "scroll";
-      readonly unsafeCSS: string;
-    };
-  }) => <MockFileDiff {...props} />,
+  FileDiff: MockFileDiff,
   File: (props: {
     readonly file: { readonly name: string; readonly contents: string };
     readonly edit?: boolean;
@@ -91,6 +86,7 @@ vi.mock("@pierre/diffs/react", () => ({
 }));
 
 function MockFileDiff(props: {
+  readonly fileDiff: { readonly additionLines: readonly string[] };
   readonly edit?: boolean;
   readonly options: {
     readonly overflow: "wrap" | "scroll";
@@ -118,7 +114,9 @@ function MockFileDiff(props: {
     <DiffsContainer
       data-testid="file-diff"
       data-edit={String(props.edit === true)}
-    />
+    >
+      {props.fileDiff.additionLines.join("")}
+    </DiffsContainer>
   );
 }
 
@@ -174,61 +172,68 @@ describe("<DiffContentPrimitive />", () => {
     );
   });
 
-  it("keeps the same diffs-container host node across read → edit", () => {
-    const editAdapter = createEditAdapter();
-    const rendered = render(
-      <DiffContentPrimitive
-        patch="@@ -1 +1 @@\n-old\n+new\n"
-        cacheScope="stable"
-        mode="unified"
-        wordWrap={false}
-        backgrounds
-        lineNumbers
-        indicatorStyle="bars"
-        fileHeaders={false}
-        isEmptyFile={false}
-        editAdapter={editAdapter}
-      />,
-    );
+  it.each([false, true])(
+    "keeps the same host across read → edit for a complete parse (seed differs from disk: %s)",
+    (seedDiffersFromDisk) => {
+      const editAdapter = createEditAdapter();
+      const rendered = render(
+        <DiffContentPrimitive
+          patch="@@ -1 +1 @@\n-old\n+new\n"
+          cacheScope="stable"
+          mode="unified"
+          wordWrap={false}
+          backgrounds
+          lineNumbers
+          indicatorStyle="bars"
+          fileHeaders={false}
+          isEmptyFile={false}
+          editAdapter={editAdapter}
+        />,
+      );
 
-    const readContainer = document.querySelector("diffs-container");
-    expect(readContainer).toBeInstanceOf(HTMLElement);
-    // StrictMode may double-invoke mount effects; require at least one live mount.
-    expect(captured.mountCount).toBeGreaterThan(0);
-    const mountsBeforeEdit = captured.mountCount;
-    const unmountsBeforeEdit = captured.unmountCount;
-    const rendersBeforeEdit = captured.editRenderHistory.length;
-    expect(captured.lastEdit).toBe(false);
+      const readContainer = document.querySelector("diffs-container");
+      expect(readContainer).toBeInstanceOf(HTMLElement);
+      // StrictMode may double-invoke mount effects; require at least one live mount.
+      expect(captured.mountCount).toBeGreaterThan(0);
+      const mountsBeforeEdit = captured.mountCount;
+      const unmountsBeforeEdit = captured.unmountCount;
+      const rendersBeforeEdit = captured.editRenderHistory.length;
+      expect(captured.lastEdit).toBe(false);
 
-    rendered.rerender(
-      <DiffContentPrimitive
-        patch="@@ -1 +1 @@\n-old\n+new\n"
-        cacheScope="stable"
-        mode="unified"
-        wordWrap={false}
-        backgrounds
-        lineNumbers
-        indicatorStyle="bars"
-        fileHeaders={false}
-        isEmptyFile={false}
-        editAdapter={editAdapter}
-        editSession={{
-          editorOptions: editAdapter.editorOptions,
-          oldFile: { name: "src/app.ts", contents: "old\n" },
-          newFile: { name: "src/app.ts", contents: "new\n" },
-        }}
-      />,
-    );
+      rendered.rerender(
+        <DiffContentPrimitive
+          patch="@@ -1 +1 @@\n-old\n+new\n"
+          cacheScope="stable"
+          mode="unified"
+          wordWrap={false}
+          backgrounds
+          lineNumbers
+          indicatorStyle="bars"
+          fileHeaders={false}
+          isEmptyFile={false}
+          editAdapter={editAdapter}
+          editSession={{
+            seedDiffersFromDisk,
+            editorOptions: editAdapter.editorOptions,
+            oldFile: { name: "src/app.ts", contents: "old\n" },
+            newFile: { name: "src/app.ts", contents: "new\n" },
+          }}
+        />,
+      );
 
-    const editContainer = document.querySelector("diffs-container");
-    expect(editContainer).toBe(readContainer);
-    // No replacement: host identity stable and no additional mount/unmount cycle.
-    expect(captured.mountCount).toBe(mountsBeforeEdit);
-    expect(captured.unmountCount).toBe(unmountsBeforeEdit);
-    expect(captured.editRenderHistory.slice(rendersBeforeEdit)).toEqual([true]);
-    expect(captured.lastEdit).toBe(true);
-    expect(editContainer?.getAttribute("data-edit")).toBe("true");
-  });
+      const editContainer = document.querySelector("diffs-container");
+      expect(editContainer).toBe(readContainer);
+      expect(editContainer?.textContent).toBe("new");
+      // No replacement: host identity stable and no additional mount/unmount cycle.
+      expect(captured.mountCount).toBe(mountsBeforeEdit);
+      expect(captured.unmountCount).toBe(unmountsBeforeEdit);
+      expect(captured.editRenderHistory.slice(rendersBeforeEdit)).toEqual([
+        true,
+      ]);
+      expect(captured.lastEdit).toBe(true);
+      expect(editContainer?.getAttribute("data-edit")).toBe("true");
+    },
+  );
 
   it("keeps the same host read-only until the hydrated worker cache is ready, then enables edit", async () => {
     let resolvePrime: (() => void) | null = null;
