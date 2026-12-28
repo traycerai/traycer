@@ -5634,6 +5634,81 @@ describe("useChatTimelineFollowLatch", () => {
       },
     );
 
+    // The card settles a pixel taller. Then rows above the field load with a
+    // reply, which puts the field at `grown`, and the list moves the view by
+    // about as much. `seen` is where the field stood in the view until then.
+    it.each([
+      {
+        name: "after its card settled a pixel taller",
+        seen: [399],
+        grown: 1599.375,
+      },
+      {
+        name: "both before and after its card settled a pixel taller",
+        seen: [400, 399],
+        grown: 1599.75,
+      },
+      {
+        name: "with the list's write ahead of the row it was for",
+        seen: [400],
+        grown: 1601.75,
+      },
+    ])(
+      "keeps a focused answer within a pixel of where it was seen $name",
+      ({ seen, grown }) => {
+        const { node, listRef, result, onFollowIntentChange } =
+          mountHeldFollowing();
+        const { content, place } = installContentLayout(node);
+        const field = content.appendChild(document.createElement("textarea"));
+        place(field, { offset: 1400, height: 40 });
+        listRef.setContentLength(1500);
+        field.focus();
+        fireAnnouncedListAdjust(node, { scrollTop: 1001, scrollHeight: 1501 });
+
+        place(field, { offset: grown, height: 40 });
+        fireAnnouncedListAdjust(node, { scrollTop: 1201, scrollHeight: 2447 });
+        result.current.followEndIfPermitted();
+
+        // The browser puts the view on whole pixels.
+        const scrollTop = Math.round(node.scrollTop);
+        shim.setGeometry(node, { scrollTop });
+        for (const top of seen) {
+          expect(Math.abs(grown - scrollTop - top)).toBeLessThanOrEqual(1);
+        }
+        result.current.followEndIfPermitted();
+        expect(node.scrollTop).toBe(scrollTop);
+        expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
+      },
+    );
+
+    it("leaves a focused answer a fraction of a pixel off when the page is zoomed out", () => {
+      // At 80 % the browser moves the view in steps of 1.25 px.
+      vi.stubGlobal("devicePixelRatio", 0.8);
+      const { node, listRef, result, onFollowIntentChange } =
+        mountHeldFollowing();
+      const { content, place } = installContentLayout(node);
+      const field = content.appendChild(document.createElement("textarea"));
+      place(field, { offset: 1400, height: 40 });
+      listRef.setContentLength(1500);
+      field.focus();
+      // The list moves the view before the row it is for has all its height.
+      place(field, { offset: 1400.28125, height: 40 });
+      fireAnnouncedListAdjust(node, {
+        scrollTop: 1001.25,
+        scrollHeight: 1501.25,
+      });
+
+      place(field, { offset: 1601.421875, height: 40 });
+      fireAnnouncedListAdjust(node, {
+        scrollTop: 1201.25,
+        scrollHeight: 2447,
+      });
+      result.current.followEndIfPermitted();
+
+      expect(node.scrollTop).toBe(1201.25);
+      expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
+    });
+
     /** A followed chat at its end, 500 px high of 1500, with the caret in the
      *  answer of its last row: 150 px of it, and nothing below. The list places
      *  its rows from the foot of its header. */

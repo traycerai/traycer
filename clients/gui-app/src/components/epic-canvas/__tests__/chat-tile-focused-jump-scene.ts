@@ -30,6 +30,7 @@ import {
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import {
   type ChatTranscriptJumpTarget,
+  type TakeBackJump,
   useChatTranscriptJumpStore,
 } from "@/stores/chats/chat-transcript-jump-store";
 import { useToolOpenStore } from "@/stores/chats/tool-open-store";
@@ -110,15 +111,17 @@ export function personMessage(messageId: string, at: number): UserMessage {
   });
 }
 
-export function jumpTo(target: ChatTranscriptJumpTarget): void {
+export function jumpTo(target: ChatTranscriptJumpTarget): TakeBackJump {
+  let takeBack: TakeBackJump = () => undefined;
   act(() => {
-    useChatTranscriptJumpStore.getState().requestJump({
+    takeBack = useChatTranscriptJumpStore.getState().requestJump({
       tileInstanceId: CHAT_ARTIFACT.instanceId,
       chatId: CHAT_ARTIFACT.id,
       publicId: null,
       target: target,
     });
   });
+  return takeBack;
 }
 
 export function mountedRow(rowId: string): HTMLElement | null {

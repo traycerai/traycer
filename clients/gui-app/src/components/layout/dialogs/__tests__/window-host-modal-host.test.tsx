@@ -2067,13 +2067,36 @@ describe("<WindowHostModalHost />", () => {
   function watchSessions() {
     const started = vi.spyOn(RemoteSession.prototype, "start");
     const closed = vi.spyOn(RemoteSession.prototype, "close");
+    const retired = vi.spyOn(RemoteSession.prototype, "closeAfterLastReader");
     onTestFinished(() => {
       started.mockRestore();
       closed.mockRestore();
+      retired.mockRestore();
     });
+    const closes = () => [...closed.mock.contexts, ...retired.mock.contexts];
     return {
-      closed,
+      closes,
       startedCount: () => new Set(started.mock.contexts).size,
+      async expectCloseAtLingerExpiry() {
+        // Attached relays retire via closeAfterLastReader, refused ones via close.
+        // Both must close the original session exactly at the deadline.
+        const sessions = [...new Set(started.mock.contexts)];
+        expect(sessions).toHaveLength(1);
+        const [session] = sessions;
+        if (!(session instanceof RemoteSession))
+          throw new Error("Expected a remote session");
+        const onClosed = vi.fn();
+        session.onClosed(onClosed);
+        await advance(REMOTE_SESSION_LINGER_MS - 1);
+        expect(closes()).toHaveLength(0);
+        expect(session.isClosed()).toBe(false);
+        expect(onClosed).not.toHaveBeenCalled();
+        await advance(1);
+        expect(closes()).toHaveLength(1);
+        expect(closes()[0]).toBe(session);
+        expect(session.isClosed()).toBe(true);
+        expect(onClosed).toHaveBeenCalledTimes(1);
+      },
     };
   }
 
@@ -2125,7 +2148,7 @@ describe("<WindowHostModalHost />", () => {
       await advance(rungMs / 2 - 1);
       expect(dialed.count()).toBe(loss);
       await advance(rungMs / 2 + 1);
-      expect(sessions.closed).not.toHaveBeenCalled();
+      expect(sessions.closes()).toHaveLength(0);
       await reached(dialed.nth(loss + 1));
       waitedMs += rungMs;
     }
@@ -2138,7 +2161,7 @@ describe("<WindowHostModalHost />", () => {
     expect(hostDoorStateFor(hostId)).toBeNull();
     expect(screen.queryByTestId("tile-door-cover")).toBeNull();
     expect(sessions.startedCount()).toBe(1);
-    expect(sessions.closed).not.toHaveBeenCalled();
+    expect(sessions.closes()).toHaveLength(0);
   });
 
   it.each([
@@ -2173,11 +2196,7 @@ describe("<WindowHostModalHost />", () => {
         });
         expect(hostDoorStateFor(hostId)?.kind).toBe("membership-removed");
       }
-      await advance(REMOTE_SESSION_LINGER_MS - 1);
-      expect(sessions.closed).not.toHaveBeenCalled();
-      await advance(1);
-
-      expect(sessions.closed).toHaveBeenCalledTimes(1);
+      await sessions.expectCloseAtLingerExpiry();
     },
   );
 
@@ -2199,7 +2218,7 @@ describe("<WindowHostModalHost />", () => {
     ]);
 
     expect(sessions.startedCount()).toBe(2);
-    expect(sessions.closed).toHaveBeenCalledTimes(1);
+    expect(sessions.closes()).toHaveLength(1);
     await until(() => dialed.count() > dialsBefore);
     expect(hostDoorStateFor(hostId)?.kind).toBe("nobody-signed-in");
   });
@@ -2225,10 +2244,7 @@ describe("<WindowHostModalHost />", () => {
         remoteStatus: { ...entry.remoteStatus, connectivity: "offline" },
       },
     ]);
-    await advance(REMOTE_SESSION_LINGER_MS - 1);
-    expect(sessions.closed).not.toHaveBeenCalled();
-    await advance(1);
-    expect(sessions.closed).toHaveBeenCalledTimes(1);
+    await sessions.expectCloseAtLingerExpiry();
 
     const dialsAtClose = dialed.count();
     const mintsAtClose = mints.mock.calls.length;
@@ -2289,7 +2305,7 @@ describe("<WindowHostModalHost />", () => {
       await advance(rungMs / 2 - 1);
       expect(dialed.count()).toBe(loss);
       await advance(rungMs / 2 + 1);
-      expect(sessions.closed).not.toHaveBeenCalled();
+      expect(sessions.closes()).toHaveLength(0);
       await reached(dialed.nth(loss + 1));
       expect(coverTitle()).toBe(NOBODY_SIGNED_IN_CASE.coverTitle);
       waitedMs += rungMs;
@@ -2302,7 +2318,7 @@ describe("<WindowHostModalHost />", () => {
 
     expect(screen.queryByText(NOBODY_SIGNED_IN_CASE.coverTitle)).toBeNull();
     expect(sessions.startedCount()).toBe(1);
-    expect(sessions.closed).not.toHaveBeenCalled();
+    expect(sessions.closes()).toHaveLength(0);
   });
 
   it.each([
@@ -2322,10 +2338,7 @@ describe("<WindowHostModalHost />", () => {
       } else {
         cleanup();
       }
-      await advance(REMOTE_SESSION_LINGER_MS - 1);
-      expect(sessions.closed).not.toHaveBeenCalled();
-      await advance(1);
-      expect(sessions.closed).toHaveBeenCalledTimes(1);
+      await sessions.expectCloseAtLingerExpiry();
 
       const dialsAtClose = dialed.count();
       await advance(4 * 30_000);
@@ -2468,7 +2481,7 @@ describe("<WindowHostModalHost />", () => {
     );
     const read = messengerReads(fixture);
     read(hostId, entry.websocketUrl ?? "");
-    const closedSession = (): boolean => sessions.closed.mock.calls.length > 0;
+    const closedSession = (): boolean => sessions.closes().length > 0;
     await until(() => lost.count() >= 1);
     read(ELSEWHERE_HOST_ID, "ws://elsewhere.test/rpc");
 
@@ -2517,7 +2530,7 @@ describe("<WindowHostModalHost />", () => {
     expect(peer.openCount - opensBefore).toBe(1);
     expect(statusReads()).toBe(1);
     expect(sessions.startedCount()).toBe(1);
-    expect(sessions.closed).not.toHaveBeenCalled();
+    expect(sessions.closes()).toHaveLength(0);
   });
 
   /**

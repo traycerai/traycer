@@ -8649,12 +8649,10 @@ describe("<ChatTile />", () => {
     expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
   });
 
-  it.each([
-    ["before its first window", false],
-    ["after its first window", true],
-  ] as const)(
-    "shows the pool build failure and retries from a real handle %s",
-    async (_state, loaded) => {
+  it.each(["transient", "persistent", "after loading"] as const)(
+    "retries a failed pool read only once and only on opening (%s)",
+    async (scenario) => {
+      const loaded = scenario === "after loading";
       const ownerHostId = HOST_ID;
       poolChatRoutingTestState.enabled = true;
       harness.teardown();
@@ -8688,34 +8686,56 @@ describe("<ChatTile />", () => {
       const notificationIdsBefore = Object.keys(
         useAppLocalNotificationsStore.getState().byId,
       );
-      act(() => {
-        chatHarness
-          .callbacks()
-          .onConnectionStatus(
-            "closed",
-            poolIndexClose("CHAT_INDEX_BUILD_FAILED"),
-            null,
-            null,
+      const failRead = () =>
+        act(() => {
+          chatHarness
+            .callbacks()
+            .onConnectionStatus(
+              "closed",
+              poolIndexClose("CHAT_INDEX_BUILD_FAILED"),
+              null,
+              null,
+            );
+        });
+
+      failRead();
+      if (!loaded) {
+        expect(chatHarness.streamCreations()).toBe(2);
+        expect(handle?.store.getState().fatalClose).toBeNull();
+        expect(
+          screen.queryByText("This agent could not be opened."),
+        ).toBeNull();
+        if (scenario === "persistent") {
+          act(() =>
+            chatHarness
+              .callbacks()
+              .onConnectionStatus("open", null, null, null),
           );
-      });
+          failRead();
+        }
+      }
 
-      const card = screen.getByTestId("chat-tile-pre-content-chat-1");
-      expect(card.textContent).toContain("This agent could not be opened.");
-      expect(card.textContent).toContain(
-        "this chat could not be read right now.",
-      );
-      expect(card.textContent).not.toContain("CHAT_INDEX_BUILD_FAILED");
-      expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
-      expect(screen.getByRole("button", { name: "Report issue" })).toBeTruthy();
-      expect(screen.queryByTestId("chat-dead-tile-chat-1")).toBeNull();
-      expect(screen.queryByTestId("chat-tile-host-update")).toBeNull();
-      if (loaded) expect(screen.queryByText("Loaded pool copy")).toBeNull();
-      expect(
-        Object.keys(useAppLocalNotificationsStore.getState().byId),
-      ).toEqual(notificationIdsBefore);
+      if (scenario !== "transient") {
+        const card = screen.getByTestId("chat-tile-pre-content-chat-1");
+        expect(card.textContent).toContain("This agent could not be opened.");
+        expect(card.textContent).toContain(
+          "This chat could not be read right now.",
+        );
+        expect(card.textContent).not.toContain("CHAT_INDEX_BUILD_FAILED");
+        expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+        expect(
+          screen.getByRole("button", { name: "Report issue" }),
+        ).toBeTruthy();
+        expect(screen.queryByTestId("chat-dead-tile-chat-1")).toBeNull();
+        expect(screen.queryByTestId("chat-tile-host-update")).toBeNull();
+        if (loaded) expect(screen.queryByText("Loaded pool copy")).toBeNull();
+        expect(
+          Object.keys(useAppLocalNotificationsStore.getState().byId),
+        ).toEqual(notificationIdsBefore);
 
-      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-      expect(chatHarness.streamCreations()).toBe(2);
+        fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+        expect(chatHarness.streamCreations()).toBe(loaded ? 2 : 3);
+      }
       expect(handle?.store.getState().fatalClose).toBeNull();
       expect(handle?.store.getState().connectionStatus).toBe("connecting");
       expect(
@@ -8941,6 +8961,7 @@ describe("<ChatTile />", () => {
       );
     });
 
+    expect(chatHarness.streamCreations()).toBe(1);
     expect(pool?.store.getState().fatalClose?.code).toBe("CHAT_NOT_VISIBLE");
     expect(
       Object.values(useAppLocalNotificationsStore.getState().byId),
@@ -26754,10 +26775,7 @@ describe("<ChatTile />", () => {
       onTestFinished(unsubscribe);
 
       fireEvent.click(screen.getByTestId("chat-dock-requests-chip"));
-      const list = screen.getByTestId("open-requests-list");
-      fireEvent.click(
-        within(list).getByRole("button", { name: "Next request" }),
-      );
+      fireEvent.click(screen.getByRole("button", { name: "Go to request" }));
 
       expect(parked).toHaveLength(1);
       expect(parked[0]?.glide).toBeUndefined();

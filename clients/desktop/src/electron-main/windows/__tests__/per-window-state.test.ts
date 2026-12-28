@@ -361,6 +361,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
     const edited = {
       ...original,
       content: text("fix login today"),
+      authoredDigest: "b".repeat(64),
       localContentEditId: "acknowledged",
       lastTouchedAt: 2,
     };
@@ -427,6 +428,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
               siblingDraft: row,
               fields: {
                 content: row.content,
+                authoredDigest: row.authoredDigest ?? null,
                 localContentEdit: true,
                 localContentEditId: row.localContentEditId,
               },
@@ -557,7 +559,66 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
         const rows = cold.windows.get("peer").landingDrafts;
         expect(rows).toMatchObject([{ content: edited.content }]);
         expect(rows[0]?.id).not.toBe(original.id);
+        expect(rows[0]?.keptSource).toEqual({
+          draftId: original.id,
+          digest: edited.authoredDigest,
+        });
         expect(cold.windows.get("writer").landingDrafts).toEqual([]);
+      } finally {
+        await cold.close();
+      }
+    });
+
+    it("keeps the original copy and last seven distinct redirects across restart", async ({
+      signal,
+    }) => {
+      const path = join(tempDir, "redirected.json");
+      const world = await pair(path, signal, true);
+      const { windows, sends, admission, create, set, store } = world;
+      const digest = (n: number) => n.toString(16).repeat(64);
+      const expected = {
+        draftId: original.id,
+        digest: digest(4),
+        earlier: [11, 3, 5, 6, 7, 8, 9].map(digest),
+      };
+      try {
+        await create("writer", original);
+        await create("peer", edited);
+        await store.flush();
+        expect(retire(windows, sends, admission, original).response.kind).toBe(
+          "draft-retired",
+        );
+        await windows.removeDeliveredLandingDraft(original.id, "writer");
+        for (const [i, n] of [1, 2, 3, 4, 5, 6, 7, 8, 9, 4].entries()) {
+          await set(i + 1, {
+            ...edited,
+            content: text(String(n)),
+            authoredDigest: digest(n),
+            localContentEditId: "late-" + i,
+          });
+        }
+        const kept = windows.get("peer").landingDrafts[0];
+        if (!kept) throw new Error("missing sibling");
+        expect(kept.keptSource).toEqual(expected);
+        await set(11, {
+          ...kept,
+          content: text("direct edit"),
+          authoredDigest: digest(0),
+          localContentEditId: "direct",
+        });
+        await store.flush();
+        expect(windows.get("peer").landingDrafts[0]).toMatchObject({
+          keptSource: expected,
+          content: text("direct edit"),
+        });
+      } finally {
+        await world.close();
+      }
+      const cold = await pair(path, signal, true);
+      try {
+        expect(cold.windows.get("peer").landingDrafts[0]?.keptSource).toEqual(
+          expected,
+        );
       } finally {
         await cold.close();
       }
@@ -597,6 +658,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
                 ? mirror
                 : {
                     ...edited,
+                    authoredDigest: "a".repeat(64),
                     content: text("first"),
                     localContentEditId: "first",
                   },
@@ -630,6 +692,14 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
           await store.flush();
           const rows = windows.get("peer").landingDrafts;
           expect(rows).toMatchObject([{ content: edited.content }]);
+          expect(rows[0]?.keptSource).toEqual({
+            draftId: id,
+            digest: edited.authoredDigest,
+            ...(initial === "typed" &&
+            (when === "after" || (failures === 0 && when === "during"))
+              ? { earlier: ["a".repeat(64)] }
+              : {}),
+          });
           expect(
             sends.call({ kind: "landing-sibling", draftId: id }, "peer", {})
               .response,

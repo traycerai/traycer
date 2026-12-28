@@ -1,3 +1,19 @@
+import { keepUnsentLandingContent } from "@/stores/home/landing-draft-store";
+import { forgetLandingSave } from "@/lib/drafts/landing-save-evidence";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import * as mirror from "@/lib/drafts/draft-mirror-coordinator";
+import {
+  checkedComputerDrafts,
+  CHECKED_DRAFT_MANIFEST,
+  mirrorComputer,
+} from "@/lib/drafts/__tests__/listing-draft-host";
+import {
+  registerPersonalDraftComputers,
+  forgetDraftComputers,
+} from "@/lib/drafts/__tests__/draft-computers";
 import {
   afterEach,
   beforeEach,
@@ -38,6 +54,7 @@ import { resetLandingDraftRetirementsForTests } from "@/lib/drafts/landing-draft
 import { setMobileApp } from "@/lib/mobile-app";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
+  landingDraftOpenHere,
   resumableLandingDraftId,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
@@ -1296,3 +1313,663 @@ describe("a replacement after an open draft is deleted", () => {
     if (mobile) expect(resumableLandingDraftId()).toBe(first.draftId);
   });
 });
+
+it.each([
+  "unchanged",
+  "same-text",
+  "changed",
+  "relist-unchanged",
+  "relist-changed",
+  "edited",
+])("keeps a background close across a checked save (%s)", async (order) => {
+  registerPersonalDraftComputers(ACCOUNT_A, [HOST]);
+  recordNegotiatedHostManifest(HOST, CHECKED_DRAFT_MANIFEST);
+  onTestFinished(() => {
+    resetNegotiatedManifests();
+    forgetDraftComputers();
+  });
+  const computer = checkedComputerDrafts(HOST, ACCOUNT_A);
+  computer.rows.set(OLD_ID, landingDocument(OLD_ID, 1, "old words"));
+  let live = mirrorComputer(mirror, computer);
+  await live.listed;
+  await settleLandingAppliesForTests();
+  openTab(OLD_ID, "old words");
+  if (order === "edited")
+    useLandingDraftStore
+      .getState()
+      .setDraftContent(OLD_ID, typed("local words"), null);
+  const task = addTaskTab("task");
+  selectRef(task);
+  if (order.startsWith("relist")) {
+    live.release();
+    live = mirrorComputer(mirror, computer);
+  }
+  const revision = order.endsWith("unchanged") ? 1 : 2;
+  const words =
+    order === "same-text" || revision === 1
+      ? "old words"
+      : "other computer typed";
+  if (revision === 2)
+    computer.rows.set(OLD_ID, landingDocument(OLD_ID, 2, words));
+  tabCommandCoordinator.closeRef({ kind: "draft", id: OLD_ID });
+  expect(stripKeys()).toEqual(["epic:task"]);
+  await live.listed;
+  await live.session.flush([OLD_ID]);
+  await live.session.drainWrites([OLD_ID]);
+  await live.session.refresh();
+  await settleLandingAppliesForTests();
+  expect(stripKeys()).toEqual(["epic:task"]);
+  const rows = useLandingDraftStore.getState().drafts;
+  if (order === "edited") {
+    expect(rows).toHaveLength(2);
+    expect(rows.find((row) => row.id !== OLD_ID)).toMatchObject({
+      closed: true,
+      content: typed("local words"),
+    });
+    expect(computer.rows.get(OLD_ID)).toMatchObject({
+      revision,
+      portable: { content: typed(words) },
+    });
+    return;
+  }
+  expect(rows).toMatchObject([
+    {
+      id: OLD_ID,
+      closed: true,
+      content: typed(words),
+      hostRevision: revision + 1,
+    },
+  ]);
+  expect(computer.rows.get(OLD_ID)).toMatchObject({
+    revision: revision + 1,
+    portable: { closed: true, content: typed(words) },
+  });
+});
+
+it("rolls back an independent copy when storage refuses the replacement", async () => {
+  await loadOldDraft();
+  const before = useLandingDraftStore.getState();
+  const storage = refuseLongLandingDraftWrites();
+  onTestFinished(storage.restore);
+  expect(() =>
+    before.forkDraft({ preserve: OLD_ID }, "refused-copy"),
+  ).toThrow();
+  expect(storage.refusals()).toBeGreaterThan(0);
+  expectOpenInFront(OLD_ID, "old draft text", [OLD_ID]);
+  expect(useLandingDraftStore.getState().drafts).toEqual(before.drafts);
+  expect(useLandingDraftStore.getState().resumeDraftId).toBe(
+    before.resumeDraftId,
+  );
+});
+
+it.each(["open revert", "closed revert", "closed distinct", "view only"])(
+  "keeps authored edits across a competing save (%s)",
+  async (mode) => {
+    registerPersonalDraftComputers(ACCOUNT_A, [HOST]);
+    recordNegotiatedHostManifest(HOST, CHECKED_DRAFT_MANIFEST);
+    onTestFinished(() => {
+      resetNegotiatedManifests();
+      forgetDraftComputers();
+    });
+    const computer = checkedComputerDrafts(HOST, ACCOUNT_A);
+    const state = () => useLandingDraftStore.getState();
+    computer.rows.set(OLD_ID, landingDocument(OLD_ID, 1, "ship today"));
+    const live = mirrorComputer(mirror, computer);
+    await live.listed;
+    await settleLandingAppliesForTests();
+    openTab(OLD_ID, "ship today");
+    if (mode !== "view only") {
+      state().setDraftContent(OLD_ID, typed("ship tomorrow"), null);
+      const lost = Promise.withResolvers<void>();
+      computer.answers = lost.promise;
+      computer.onStored = () => lost.reject(new Error("lost reply"));
+      await live.session.flush([OLD_ID]);
+      await live.session.drainWrites([OLD_ID]);
+      expect(computer.rows.get(OLD_ID)).toMatchObject({
+        revision: 2,
+        portable: { content: typed("ship tomorrow") },
+      });
+      computer.answers = Promise.resolve();
+      delete computer.onStored;
+    }
+    const local = mode === "closed distinct" ? "ship Wednesday" : "ship today";
+    if (mode !== "view only")
+      state().setDraftContent(OLD_ID, typed(local), null);
+    if (mode !== "open revert") {
+      const task = addTaskTab("task");
+      selectRef(task);
+      tabCommandCoordinator.closeRef({ kind: "draft", id: OLD_ID });
+    }
+    computer.rows.set(
+      OLD_ID,
+      landingDocument(OLD_ID, mode === "view only" ? 2 : 3, "ship next week"),
+    );
+    await live.session.flush([OLD_ID]);
+    await live.session.drainWrites([OLD_ID]);
+    await live.session.refresh();
+    await settleLandingAppliesForTests();
+    if (mode !== "view only")
+      expect(state().drafts.find((d) => d.id !== OLD_ID)).toMatchObject({
+        content: typed(local),
+        closed: mode !== "open revert",
+      });
+    else expect(state().drafts).toHaveLength(1);
+    expect(computer.rows.get(OLD_ID)).toMatchObject({
+      portable: { content: typed("ship next week") },
+    });
+  },
+);
+
+it.each(
+  ["refresh", "reconnect", "upgrade"].flatMap((order) =>
+    ["folder", "blank", "close", "unchanged", "different"].map((change) => ({
+      order,
+      change,
+    })),
+  ),
+)(
+  "guards the installed edit when a store becomes known ($order, $change)",
+  async ({ order, change }) => {
+    registerPersonalDraftComputers(ACCOUNT_A, [HOST]);
+    onTestFinished(() => {
+      resetNegotiatedManifests();
+      forgetDraftComputers();
+    });
+    recordNegotiatedHostManifest(HOST, {
+      ...CHECKED_DRAFT_MANIFEST,
+      "drafts.upsert": { major: 2, minor: order === "upgrade" ? 0 : 1 },
+    });
+    let id: string | null = null;
+    const computer = {
+      ...checkedComputerDrafts(HOST, ACCOUNT_A),
+      timing: { debounceMs: 40, maxWaitMs: 120 },
+      get storeId() {
+        return id;
+      },
+    };
+    computer.rows.set(OLD_ID, landingDocument(OLD_ID, 1, "base"));
+    mirror.bindLandingAdoptionHost(HOST);
+    let live = mirrorComputer(mirror, computer);
+    await live.listed;
+    await settleLandingAppliesForTests();
+    openTab(OLD_ID, "base");
+    if (change === "close") {
+      selectRef(addTaskTab("task"));
+      tabCommandCoordinator.closeRef({ kind: "draft", id: OLD_ID });
+    } else
+      useLandingDraftStore
+        .getState()
+        .setDraftContent(OLD_ID, typed("written here"), null);
+    await live.session.flush([OLD_ID]);
+    await live.session.drainWrites([OLD_ID]);
+    expect(computer.upserts).toEqual([]);
+    if (order !== "refresh") live.release();
+    const doc = landingDocument(OLD_ID, change === "different" ? 1 : 2, "");
+    const peer = {
+      ...doc,
+      workspace:
+        change === "blank"
+          ? null
+          : { folders: ["/peer"], primaryPath: "/peer", folderInfoByPath: {} },
+      portable: {
+        ...doc.portable,
+        content: { type: "doc", content: [{ type: "paragraph" }] },
+      },
+    };
+    if (change !== "unchanged") computer.rows.set(OLD_ID, peer);
+    id = crypto.randomUUID();
+    recordNegotiatedHostManifest(HOST, CHECKED_DRAFT_MANIFEST);
+    if (order !== "refresh") {
+      live = mirrorComputer(mirror, computer);
+      await live.listed;
+    }
+    await live.session.refresh();
+    await settleLandingAppliesForTests();
+    if (change === "close") {
+      await live.session.flush(null);
+      await live.session.drainWrites([OLD_ID]);
+      await settleLandingAppliesForTests();
+      expect(stripKeys()).toEqual(["epic:task"]);
+      const remaining = useLandingDraftStore.getState().drafts;
+      expect(remaining).toMatchObject([
+        { id: OLD_ID, hostRevision: 2, content: peer.portable.content },
+      ]);
+      expect(remaining.filter(landingDraftOpenHere)).toEqual([]);
+      expect(remaining[0].syncedGeneration).toBe(remaining[0].generation);
+    } else {
+      await vi.waitFor(
+        () =>
+          expect(
+            [...computer.rows.values()].map((r) =>
+              r.kind === "landing" ? r.portable.content : null,
+            ),
+          ).toContainEqual(typed("written here")),
+        { timeout: 2200, interval: 25 },
+      );
+    }
+    if (change === "unchanged") {
+      expect(computer.rows.get(OLD_ID)).toMatchObject({
+        revision: 2,
+        portable: { content: typed("written here") },
+      });
+      expect(computer.rows.size).toBe(1);
+    } else expect(computer.rows.get(OLD_ID)).toEqual(peer);
+  },
+);
+
+function bindCheckedComputer() {
+  registerPersonalDraftComputers(ACCOUNT_A, [HOST]);
+  recordNegotiatedHostManifest(HOST, CHECKED_DRAFT_MANIFEST);
+  onTestFinished(() => {
+    resetNegotiatedManifests();
+    forgetDraftComputers();
+    forgetLandingSave(OLD_ID, HOST);
+  });
+  return checkedComputerDrafts(HOST, ACCOUNT_A);
+}
+
+it.each(
+  ["text", "folder", "setting"].flatMap((field) =>
+    ["undo", "restart", "phone"].map((mode) => ({ field, mode })),
+  ),
+)(
+  "preserves a deliberate $field revert before autosave ($mode)",
+  async ({ field, mode }) => {
+    setMobileApp(mode === "phone");
+    const computer = bindCheckedComputer();
+    const settings = {
+      harnessId: "claude",
+      model: "claude-opus-4-7",
+      permissionMode: "supervised",
+      reasoningEffort: "high",
+      serviceTier: null,
+      agentMode: "regular",
+      profileId: null,
+      ultracode: false,
+    } as const;
+    const folder = {
+      path: "/tmp/workspace-a",
+      name: "workspace-a",
+      repoIdentifier: { owner: "traycerai", repo: "workspace-a" },
+      hostId: null,
+    };
+    const state = useLandingDraftStore.getState;
+    const seed = landingDocument(OLD_ID, 1, "ship today");
+    computer.rows.set(
+      OLD_ID,
+      field === "setting"
+        ? { ...seed, portable: { ...seed.portable, runSettings: settings } }
+        : seed,
+    );
+    let live = mirrorComputer(mirror, computer);
+    await live.listed;
+    await settleLandingAppliesForTests();
+    openTab(OLD_ID, "ship today");
+    if (field === "folder") {
+      state().addDraftResolvedFolders(OLD_ID, [folder]);
+      state().removeDraftFolder(OLD_ID, folder.path);
+    } else if (field === "setting") {
+      state().setDraftSettings(OLD_ID, {
+        ...settings,
+        reasoningEffort: "medium",
+      });
+      state().setDraftSettings(OLD_ID, settings);
+    } else {
+      state().setDraftContent(OLD_ID, typed("ship tomorrow"), null);
+      state().setDraftContent(OLD_ID, typed("ship today"), null);
+    }
+    const [target] = state().drafts;
+    if (mode !== "undo") {
+      live.release();
+      draftRuntimeRegistry.resetForTesting();
+      forgetLandingSave(OLD_ID, HOST);
+      await reloadLandingAndTabs();
+    }
+    const peer = landingDocument(OLD_ID, 2, "ship next week");
+    computer.rows.set(OLD_ID, peer);
+    if (mode !== "undo") {
+      live = mirrorComputer(mirror, computer);
+      await live.listed;
+    }
+    await live.session.flush([OLD_ID]);
+    await live.session.drainWrites([OLD_ID]);
+    await live.session.refresh();
+    await settleLandingAppliesForTests();
+    expect(computer.rows.get(OLD_ID)).toEqual(peer);
+    expect(state().drafts.find((row) => row.id !== OLD_ID)).toMatchObject({
+      content: target.content,
+      workspace: target.workspace,
+      settings: target.settings,
+    });
+  },
+);
+
+it.each([
+  "unknown-equal",
+  "unknown-lower",
+  "unknown-higher",
+  "switch-equal",
+  "switch-lower",
+  "switch-higher",
+  "same-store",
+])(
+  "reopens a closed draft with the current store's text (%s)",
+  async (order) => {
+    let id: string | null = order.startsWith("unknown")
+      ? null
+      : crypto.randomUUID();
+    const computer = {
+      ...bindCheckedComputer(),
+      get storeId() {
+        return id;
+      },
+    };
+    computer.rows.set(OLD_ID, landingDocument(OLD_ID, 2, "base"));
+    mirror.bindLandingAdoptionHost(HOST);
+    let live = mirrorComputer(mirror, computer);
+    await live.listed;
+    await settleLandingAppliesForTests();
+    openTab(OLD_ID, "base");
+    selectRef(addTaskTab("task"));
+    tabCommandCoordinator.closeRef({ kind: "draft", id: OLD_ID });
+    expect(stripKeys()).toEqual(["epic:task"]);
+    if (id === null) {
+      await live.session.flush([OLD_ID]);
+      await live.session.drainWrites([OLD_ID]);
+      expect(computer.upserts).toEqual([]);
+    }
+    live.release();
+    const rev =
+      ["lower", "equal", "higher"].findIndex((level) => order.endsWith(level)) +
+        1 || 3;
+    computer.rows.set(OLD_ID, landingDocument(OLD_ID, rev, "peer words"));
+    if (order !== "same-store") id = crypto.randomUUID();
+    live = mirrorComputer(mirror, computer);
+    await live.listed;
+    await live.session.refresh();
+    await settleLandingAppliesForTests();
+    await live.session.flush(null);
+    await live.session.drainWrites([...computer.rows.keys()]);
+    await live.session.refresh();
+    await settleLandingAppliesForTests();
+    expect(stripKeys()).toEqual(["epic:task"]);
+    openTab(OLD_ID, "base");
+    await live.session.flush(null);
+    await live.session.drainWrites([OLD_ID]);
+    await live.session.refresh();
+    await settleLandingAppliesForTests();
+    expect(computer.rows.get(OLD_ID)).toMatchObject({
+      portable: { content: typed("peer words") },
+    });
+    expect(useLandingDraftStore.getState().drafts).toMatchObject([
+      { id: OLD_ID, content: typed("peer words") },
+    ]);
+  },
+);
+
+it.each(["during", "after"])(
+  "keeps refused Send text when a peer deletion arrives %s create",
+  async (order) => {
+    const stream = await loadOldDraft();
+    const runtime = draftRuntimeRegistry.getOrHydrate(OLD_ID);
+    const attempt = runtime?.startSubmission(
+      {
+        refKey: "draft:test",
+        activeItemId: "tab:draft:test",
+        focusedRefKey: "draft:test",
+        layoutRevision: "test-layout",
+      },
+      null,
+    );
+    if (!attempt || !runtime?.markCreateStarted(attempt))
+      throw new Error("expected a started create");
+    if (order === "during") {
+      emitDelete(stream, OLD_ID, 1);
+      await settleLandingAppliesForTests();
+      expect(stripIds()).toEqual([OLD_ID]);
+    }
+    keepUnsentLandingContent(attempt);
+    draftRuntimeRegistry.complete(attempt);
+    if (order === "after") emitDelete(stream, OLD_ID, 1);
+    await vi.waitFor(() => expect(stripIds()).not.toContain(OLD_ID));
+    const [copy] = useLandingDraftStore.getState().drafts;
+    expect(copy).toMatchObject({
+      content: typed("old draft text"),
+      supersedes: null,
+    });
+    expect(stripIds()).toEqual([copy.id]);
+    expect(selectedRefKey()).toBe("draft:" + copy.id);
+  },
+);
+
+it.each(["peer-first", "clear-first"])(
+  "preserves an unseen save on empty close (%s)",
+  async (order) => {
+    registerPersonalDraftComputers(ACCOUNT_A, [HOST]);
+    recordNegotiatedHostManifest(HOST, CHECKED_DRAFT_MANIFEST);
+    onTestFinished(() => {
+      resetNegotiatedManifests();
+      forgetDraftComputers();
+    });
+    const computer = checkedComputerDrafts(HOST, ACCOUNT_A);
+    computer.rows.set(OLD_ID, landingDocument(OLD_ID, 1, "base"));
+    mirror.bindLandingAdoptionHost(HOST);
+    const live = mirrorComputer(mirror, computer);
+    await live.listed;
+    await settleLandingAppliesForTests();
+    expect(
+      useLandingDraftStore.getState().drafts.find((d) => d.id === OLD_ID)
+        ?.hostRevision,
+    ).toBe(1);
+    openTab(OLD_ID, "base");
+    const newer = landingDocument(OLD_ID, 2, "other");
+    if (order === "peer-first") computer.rows.set(OLD_ID, newer);
+    useLandingDraftStore
+      .getState()
+      .setDraftContent(
+        OLD_ID,
+        { type: "doc", content: [{ type: "paragraph" }] },
+        null,
+      );
+    if (order === "clear-first") computer.rows.set(OLD_ID, newer);
+    selectRef(addTaskTab("task"));
+    tabCommandCoordinator.closeRef({ kind: "draft", id: OLD_ID });
+    await live.session.flush(null);
+    await live.session.drainWrites([OLD_ID]);
+    await live.session.refresh();
+    await settleLandingAppliesForTests();
+    await live.session.flush(null);
+    await live.session.drainWrites([OLD_ID]);
+    expect(stripIds()).toEqual([]);
+    expect(computer.rows.get(OLD_ID)).toEqual(newer);
+    expect(useLandingDraftStore.getState().drafts).toMatchObject([
+      { closedOnThisDevice: true, content: typed("other") },
+    ]);
+  },
+);
+
+it.each(["reconnect and restart", "close and reopen"])(
+  "keeps a refused Send in its own tab through %s",
+  async (order) => {
+    const computer = bindCheckedComputer();
+    computer.rows.set(OLD_ID, landingDocument(OLD_ID, 1, "base"));
+    mirror.bindLandingAdoptionHost(HOST);
+    let live = mirrorComputer(mirror, computer);
+    await live.listed;
+    await settleLandingAppliesForTests();
+    openTab(OLD_ID, "base");
+    const runtime = draftRuntimeRegistry.getOrHydrate(OLD_ID);
+    const attempt = runtime?.startSubmission(
+      {
+        refKey: "draft:" + OLD_ID,
+        activeItemId: useTabsStore.getState().activeItemId,
+        focusedRefKey: "draft:" + OLD_ID,
+        layoutRevision: "test-layout",
+      },
+      null,
+    );
+    if (!attempt || !runtime?.markCreateStarted(attempt))
+      throw new Error("expected a started create");
+    if (order === "close and reopen") {
+      selectRef(addTaskTab("task"));
+      tabCommandCoordinator.closeRef({ kind: "draft", id: OLD_ID });
+    }
+    keepUnsentLandingContent(attempt);
+    draftRuntimeRegistry.complete(attempt);
+    const peer = landingDocument(OLD_ID, 2, "other");
+    computer.rows.set(OLD_ID, peer);
+    if (order === "close and reopen") openTab(OLD_ID, "base");
+    else {
+      live.release();
+      live = mirrorComputer(mirror, computer);
+      await live.listed;
+      await settleLandingAppliesForTests();
+      live.release();
+      draftRuntimeRegistry.resetForTesting();
+      await reloadLandingAndTabs();
+      mirror.bindLandingAdoptionHost(HOST);
+      live = mirrorComputer(mirror, computer);
+      await live.listed;
+      await settleLandingAppliesForTests();
+    }
+    await live.session.flush(null);
+    await live.session.drainWrites([OLD_ID]);
+    await live.session.refresh();
+    await settleLandingAppliesForTests();
+    await live.session.flush(null);
+    await live.session.drainWrites([...computer.rows.keys()]);
+    const { drafts, activeDraftId } = useLandingDraftStore.getState();
+    expect(drafts.find((row) => row.id === activeDraftId)?.content).toEqual(
+      typed("base"),
+    );
+    expect(activeDraftId).not.toBe(OLD_ID);
+    expect(computer.rows.get(OLD_ID)).toEqual(peer);
+  },
+);
+
+async function conflictCopyDuringListing() {
+  const computer = bindCheckedComputer();
+  computer.rows.set(OLD_ID, landingDocument(OLD_ID, 1, "base"));
+  mirror.bindLandingAdoptionHost(HOST);
+  const live = mirrorComputer(mirror, computer);
+  await live.listed;
+  await settleLandingAppliesForTests();
+  openTab(OLD_ID, "base");
+  computer.rows.set(OLD_ID, landingDocument(OLD_ID, 2, "other"));
+  const captured = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  computer.beforeListReply = () => {
+    captured.resolve();
+    return release.promise;
+  };
+  useLandingDraftStore.getState().setDraftContent(OLD_ID, typed("local"), null);
+  // The rejected save makes the copy and requests a fresh listing.
+  await live.session.flush([OLD_ID]);
+  await captured.promise;
+  const [copy] = stripIds();
+  expect(copy).not.toBe(OLD_ID);
+  onTestFinished(() => release.resolve());
+  return { computer, live, release, copy };
+}
+
+it("keeps the saved conflict copy focused when an earlier listing arrives", async () => {
+  const { computer, live, release, copy } = await conflictCopyDuringListing();
+  try {
+    await live.session.flush([copy]);
+    await live.session.drainWrites([copy]);
+    expect(computer.rows.get(copy)).toMatchObject({
+      kind: "landing",
+      portable: { content: typed("local") },
+    });
+    expect(selectedRefKey()).toBe("draft:" + copy);
+  } finally {
+    release.resolve();
+  }
+  await live.session.refresh();
+  await settleLandingAppliesForTests();
+  expect(stripIds()).toEqual([copy]);
+  await live.session.refresh();
+  await settleLandingAppliesForTests();
+  expect(selectedRefKey()).toBe("draft:" + copy);
+  expect(computer.rows.get(OLD_ID)).toMatchObject({
+    kind: "landing",
+    portable: { content: typed("other") },
+  });
+});
+
+it.each([
+  "before reply",
+  "after reply",
+  "after listing",
+  "later typing",
+  "no delete",
+])(
+  "orders a peer deletion of a newly saved copy against a stale listing (%s)",
+  async (order) => {
+    const { computer, live, release, copy } = await conflictCopyDuringListing();
+    const stored = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<void>();
+    onTestFinished(() => answer.resolve());
+    computer.onStored = () => stored.resolve();
+    computer.answers = answer.promise;
+    const erase = () => {
+      expect(computer.rows.delete(copy)).toBe(true);
+      live.emitFrame({
+        kind: "delete",
+        draftId: copy,
+        revision: 2,
+        storeSeq: 3,
+        hasBinaryPayload: false,
+      });
+    };
+    const writing = live.session.flush([copy]);
+    await stored.promise;
+    const saved = computer.rows.get(copy);
+    if (!saved) throw new Error("missing saved copy");
+    live.emitFrame({
+      kind: "upsert",
+      draftId: copy,
+      revision: 1,
+      storeSeq: 2,
+      draft: saved,
+      hasBinaryPayload: false,
+    });
+    if (order === "before reply" || order === "later typing") erase();
+    if (order === "later typing")
+      useLandingDraftStore
+        .getState()
+        .setDraftContent(copy, typed("more typing"), null);
+    answer.resolve();
+    await writing;
+    await live.session.drainWrites([copy]);
+    if (order === "after reply") erase();
+    const seen = Promise.withResolvers<void>();
+    const stop = mirror.subscribeDraftMirrorSessions(() => seen.resolve());
+    release.resolve();
+    await seen.promise;
+    stop();
+    if (order === "after listing") erase();
+    await settleLandingAppliesForTests();
+    const { drafts, activeDraftId } = useLandingDraftStore.getState();
+    if (order === "later typing") {
+      expect(drafts.find((d) => d.id === activeDraftId)?.content).toEqual(
+        typed("more typing"),
+      );
+      await live.session.flush(null);
+      await live.session.drainWrites([copy]);
+      await live.session.flush(null);
+      const focused = useLandingDraftStore.getState().activeDraftId;
+      expect(computer.rows.has(copy)).toBe(false);
+      expect(computer.rows.get(focused ?? "")).toMatchObject({
+        kind: "landing",
+        portable: { content: typed("more typing") },
+      });
+    } else if (order === "no delete") {
+      expect(stripIds()).toEqual([copy]);
+      expect(activeDraftId).toBe(copy);
+    } else {
+      expect(drafts.some((d) => d.id === copy)).toBe(false);
+      expect(stripIds()).not.toContain(copy);
+    }
+  },
+);

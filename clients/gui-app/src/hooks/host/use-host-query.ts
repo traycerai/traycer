@@ -934,6 +934,8 @@ export interface UseHostMutationOptions<
    * way to have a command applied twice under one name.
    */
   readonly idempotencyKey?: (variables: TVariables) => string | null;
+  /** Use the original press when an operation issues several mutations. */
+  readonly writePressFor?: (variables: TVariables) => WritePress;
   /** Keep a refused write pending on its original press, before any settlement. */
   readonly sendPending?: (
     client: HostRequester<Registry>,
@@ -1089,7 +1091,7 @@ export function useHostMutation<
     TContext
   >(
     (variables) => {
-      const write = press();
+      const write = args.writePressFor?.(variables) ?? press();
       const follow = args.followSettingsSave;
       if (follow === undefined) return { write, settings: null };
       try {

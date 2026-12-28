@@ -75,17 +75,13 @@ export function useIndexArtifactNestedExportOffer(
     session.store,
     (state) => shouldRead && reconnecting && heldLeaf(state, artifactId),
   );
-  const { answer } = useEpicIndexSubtreeRead(
-    {
-      session: serving,
-      client,
-      epicId: session.epicId,
-      artifactId: shouldRead ? artifactId : null,
-    },
-    undefined,
-  );
-  const current =
-    answer === null ? null : countsNestedMarkdown(answer.descendantsByKind);
+  const answer = useEpicIndexSubtreeRead({
+    session: serving,
+    client,
+    epicId: session.epicId,
+    artifactId: shouldRead ? artifactId : null,
+  });
+  const current = answer === null ? null : countsNestedMarkdown(answer);
   const previous = useHeldNestedAnswer(
     session,
     artifactId,

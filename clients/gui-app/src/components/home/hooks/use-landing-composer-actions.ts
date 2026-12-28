@@ -12,7 +12,10 @@ import {
   currentDesktopClearRevision,
   type AccountWriteLifetime,
 } from "@/lib/persist/preference-storage";
-import { captureConfirmedLandingSource } from "@/lib/persist/confirmed-landing-source";
+import {
+  captureSentLanding,
+  captureConfirmedLandingSource,
+} from "@/lib/persist/confirmed-landing-source";
 import {
   HELD_LANDING_SEND_DEADLINE_MS,
   type ConfirmedLandingDraftSource,
@@ -99,6 +102,7 @@ import { useWorktreeIntentMemoryStore } from "@/stores/worktree/worktree-intent-
 import type { WorkspaceFolderInfo } from "@/stores/workspace/workspace-folders-store";
 import {
   consumeConfirmedLandingDraft,
+  keepUnsentLandingContent,
   flushLandingDraftProjection,
   placeConfirmedLandingDraft,
   retireDesktopDraftRunSelection,
@@ -199,7 +203,10 @@ import {
 } from "@/lib/tab-recovery/history";
 import { draftImageByteTargetForHost } from "@/lib/drafts/draft-image-byte-target";
 import { openLandingDraft } from "@/lib/drafts/open-landing-draft";
-import { recordDesktopLandingDraftRetirement } from "@/lib/drafts/landing-draft-retirement";
+import {
+  placePhoneLandingSend,
+  recordDesktopLandingDraftRetirement,
+} from "@/lib/drafts/landing-draft-retirement";
 import {
   draftImageByteWaitEnded,
   resolveDraftImageBytes,
@@ -561,6 +568,7 @@ function settleUncommittedLiveCreateResponse(input: {
   } = input;
   if (response.refusal !== undefined) {
     if (response.refusal.kind === "mismatch") {
+      keepUnsentLandingContent(attempt);
       useInitialChatHandoffStore
         .getState()
         .markFailedByAction(
@@ -587,13 +595,19 @@ function settleUncommittedLiveCreateResponse(input: {
       draftRuntimeRegistry.complete(attempt);
       return true;
     }
-    settleUnlandedLandingEpic({ epicId, chatId, hostId: activeHostId, userId });
+    settleUnlandedLandingEpic(attempt, {
+      epicId,
+      chatId,
+      hostId: activeHostId,
+      userId,
+    });
     draftRuntimeRegistry.complete(attempt);
     return true;
   }
   const intentStep = response.intent?.step;
   if (intentStep === undefined) return false;
   if (isEpicCreatePendingIntentStep(intentStep)) {
+    keepUnsentLandingContent(attempt);
     runtime.pendingTask.pendingIntent(
       attempt,
       epicCreatePendingIntentMessage(intentStep),
@@ -609,7 +623,12 @@ function settleUncommittedLiveCreateResponse(input: {
       draftRuntimeRegistry.complete(attempt);
       return true;
     }
-    settleUnlandedLandingEpic({ epicId, chatId, hostId: activeHostId, userId });
+    settleUnlandedLandingEpic(attempt, {
+      epicId,
+      chatId,
+      hostId: activeHostId,
+      userId,
+    });
     draftRuntimeRegistry.complete(attempt);
     return true;
   }
@@ -901,9 +920,12 @@ function settleConfirmedOpening(
   const { draftId } = opening;
   placeConfirmedLandingDraft(draftId, () => {
     const released = releaseConfirmedOpening(row, opening, hostId, userId);
-    if (released && replaceShownDraft(draftId, epicId, navigate)) return;
-    placeCreatedEpicInBackground(epicId, "");
-    if (released) useLandingDraftStore.getState().deleteDraft(draftId);
+    if (!released) return placeCreatedEpicInBackground(epicId, "");
+    placePhoneLandingSend(draftId, opening.sentLanding, () => {
+      if (replaceShownDraft(draftId, epicId, navigate)) return;
+      placeCreatedEpicInBackground(epicId, "");
+      useLandingDraftStore.getState().deleteDraft(draftId);
+    });
   });
 }
 
@@ -1708,6 +1730,7 @@ export function useLandingComposerActions(
             currentDraftBlobOwnerId() === confirmedAccountId);
 
         let confirmedSource: ConfirmedLandingDraftSource | null = null;
+        let sentLanding: TaskOpening["sentLanding"];
         const ownsSubmittedRow = (): boolean => {
           if (
             args.originalEpoch === undefined ||
@@ -1861,26 +1884,31 @@ export function useLandingComposerActions(
             );
             return;
           }
-          args.onCreated?.(epicId);
-          if (asSent) {
-            placeCreatedDraftEpic({
-              draftId: attempt.draftId,
-              epicId,
-              tabId,
-              epicTitle,
-              editor,
-              placement: attempt.placement,
-              activate: activateCreatedEpic,
-            });
-            return;
-          }
-          // Content or marker changed after send: keep that later edit. A
-          // close during create used to be the same branch because close
-          // destroyed the row; now close retains, so `"closed"` must still
-          // delete, or the sent text stays as a draft alongside the new epic.
-          placeCreatedEpicInBackground(epicId, epicTitle);
-          if (settlement.kind === "closed")
-            useLandingDraftStore.getState().deleteDraft(attempt.draftId);
+          const place = () => {
+            args.onCreated?.(epicId);
+            if (asSent) {
+              placeCreatedDraftEpic({
+                draftId: attempt.draftId,
+                epicId,
+                tabId,
+                epicTitle,
+                editor,
+                placement: attempt.placement,
+                activate: activateCreatedEpic,
+              });
+              return;
+            }
+            // Content or marker changed after send: keep that later edit. A
+            // close during create used to be the same branch because close
+            // destroyed the row; now close retains, so `"closed"` must still
+            // delete, or the sent text stays as a draft alongside the new epic.
+            placeCreatedEpicInBackground(epicId, epicTitle);
+            if (settlement.kind === "closed")
+              useLandingDraftStore.getState().deleteDraft(attempt.draftId);
+          };
+          if (asSent || settlement.kind === "closed")
+            placePhoneLandingSend(attempt.draftId, sentLanding, place);
+          else place();
         };
 
         // Filled synchronously by `createLandingEpic` before it dispatches, and
@@ -1956,11 +1984,13 @@ export function useLandingComposerActions(
         };
         const keepUnanswered = (): void => {
           if (!finish()) return;
-          if (sameSendingAccount() && !clearPassed())
+          if (sameSendingAccount() && !clearPassed()) {
+            keepUnsentLandingContent(attempt);
             runtime.pendingTask.pendingIntent(
               attempt,
               "Couldn’t confirm task creation. Retry to check.",
             );
+          }
           discardRetiredLandingEpic({ epicId, chatId });
           draftRuntimeRegistry.complete(attempt);
         };
@@ -2015,7 +2045,7 @@ export function useLandingComposerActions(
                 if (outcome === "deadline-absent")
                   runtime.pendingTask.madeNothing(attempt);
                 if (createDispatched)
-                  settleUnlandedLandingEpic({
+                  settleUnlandedLandingEpic(attempt, {
                     epicId,
                     chatId,
                     hostId: activeHostId,
@@ -2238,14 +2268,15 @@ export function useLandingComposerActions(
             }
             /** False when a confirmed desktop Send cannot capture main's exact source. */
             const captureDispatchSource = (): boolean => {
-              if (
-                (!args.desktopAtPress && !desktopClearRequired) ||
-                initialMessage === null
-              )
-                return true;
+              if (initialMessage === null) return true;
               const row = useLandingDraftStore
                 .getState()
                 .drafts.find((draft) => draft.id === attempt.draftId);
+              if (!args.desktopAtPress && !desktopClearRequired) {
+                if (row && userId)
+                  sentLanding = captureSentLanding(row, userId);
+                return true;
+              }
               if (confirmedAccountId === null || row === undefined)
                 return false;
               confirmedSource = captureConfirmedLandingSource({
@@ -2401,6 +2432,7 @@ export function useLandingComposerActions(
                             },
                           },
                     ...(confirmedSource === null ? {} : { confirmedSource }),
+                    ...(sentLanding ? { sentLanding } : {}),
                     request: {
                       ...request,
                       chat: {
@@ -2631,7 +2663,7 @@ export function useLandingComposerActions(
                 ) {
                   if (!leftToDeadline) {
                     finish();
-                    settleUnlandedLandingEpic({
+                    settleUnlandedLandingEpic(attempt, {
                       epicId,
                       chatId,
                       hostId: activeHostId,
@@ -2662,7 +2694,7 @@ export function useLandingComposerActions(
                         if (verdict === "absent")
                           runtime.pendingTask.madeNothing(attempt);
                         toastCreateOutcomeUnknown(error);
-                        settleUnlandedLandingEpic({
+                        settleUnlandedLandingEpic(attempt, {
                           epicId,
                           chatId,
                           hostId: activeHostId,
@@ -2724,7 +2756,7 @@ export function useLandingComposerActions(
                     if (!leftToDeadline) {
                       finish();
                       toastCreateOutcomeUnknown(error);
-                      settleUnlandedLandingEpic({
+                      settleUnlandedLandingEpic(attempt, {
                         epicId,
                         chatId,
                         hostId: activeHostId,
@@ -4369,42 +4401,51 @@ function openEpicBeforeCreate(
     });
   };
   const finishLaunch = (): void => recordRetirement(1_000);
-  const { epicId, tabId, epicTitle } = input;
-  const replaced =
-    input.draftId === null
-      ? null
-      : tabCommandCoordinator.replaceDraftWithEpic({
-          draftId: input.draftId,
-          pendingLaunch: true,
+  const place = () => {
+    const { epicId, tabId, epicTitle } = input;
+    const replaced =
+      input.draftId === null
+        ? null
+        : tabCommandCoordinator.replaceDraftWithEpic({
+            draftId: input.draftId,
+            pendingLaunch: true,
+            epicId,
+            epicTabId: tabId,
+            epicName: epicTitle,
+          });
+    if (replaced === null) {
+      // A draft with no tab to replace is still the message being sent: the
+      // replace is what removes a draft's row, so it is removed here.
+      if (input.draftId !== null) {
+        useLandingDraftStore
+          .getState()
+          .deleteDraft({ pendingLaunchId: input.draftId });
+      }
+      activateTabIntent(
+        navigate,
+        openExactEpicTabIntent({
           epicId,
-          epicTabId: tabId,
-          epicName: epicTitle,
-        });
-  if (replaced === null) {
-    // A draft with no tab to replace is still the message being sent: the
-    // replace is what removes a draft's row, so it is removed here.
-    if (input.draftId !== null) {
-      useLandingDraftStore
-        .getState()
-        .deleteDraft({ pendingLaunchId: input.draftId });
+          tabId,
+          name: epicTitle,
+          focus: undefined,
+        }),
+        undefined,
+      );
+      return;
     }
-    activateTabIntent(
+    navigateToTabIntent(
       navigate,
-      openExactEpicTabIntent({
-        epicId,
-        tabId,
-        name: epicTitle,
-        focus: undefined,
-      }),
+      existingEpicTabIntent({ epicId, tabId, focus: undefined }),
       undefined,
     );
-    return finishLaunch;
-  }
-  navigateToTabIntent(
-    navigate,
-    existingEpicTabIntent({ epicId, tabId, focus: undefined }),
-    undefined,
-  );
+  };
+  if (draft && lifetime.accountId && !desktopLandingSends())
+    placePhoneLandingSend(
+      draft.id,
+      captureSentLanding(draft, lifetime.accountId),
+      place,
+    );
+  else place();
   return finishLaunch;
 }
 
@@ -4606,12 +4647,16 @@ function discardRetiredLandingEpic(input: {
  * identity and an ambiguous create has not been proven to have failed. A
  * definite refusal takes this exit instead.
  */
-function settleUnlandedLandingEpic(input: {
-  readonly epicId: string;
-  readonly chatId: string;
-  readonly hostId: string;
-  readonly userId: string | null;
-}): void {
+function settleUnlandedLandingEpic(
+  attempt: DraftSubmissionAttempt,
+  input: {
+    readonly epicId: string;
+    readonly chatId: string;
+    readonly hostId: string;
+    readonly userId: string | null;
+  },
+): void {
+  keepUnsentLandingContent(attempt);
   discardRetiredLandingEpic(input);
   useInitialChatHandoffStore
     .getState()

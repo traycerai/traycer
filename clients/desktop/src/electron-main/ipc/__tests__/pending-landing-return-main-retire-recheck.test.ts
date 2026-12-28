@@ -84,6 +84,16 @@ const draft: PerWindowLandingDraft = {
   runSettingsKey: "original-key",
   mirrorHostId: "mirror-1",
 };
+const sentLanding = {
+  accountId: ACCOUNT,
+  hostId: "mirror-1",
+  landing: {
+    storeId: "70e92a44-6a36-49cd-8253-7c612b8d72ad",
+    expectedRevision: 7,
+    operationId: "f2661777-1221-49d8-88f9-c99049663fb6",
+    contentFingerprint: "submitted",
+  },
+};
 /** The unissued marked send its landing left unconfirmed, naming the staged source. */
 const unconfirmed = {
   ...pendingSend({
@@ -93,6 +103,7 @@ const unconfirmed = {
     dispatch: null,
     epicConfirmed: false,
     landingSource: {
+      sentLanding,
       draftId: draft.id,
       windowId: WRITER,
       ownershipEpoch: null,
@@ -171,6 +182,7 @@ type IpcHandler = (
 
 /** Real desktop stores and main behind the real IPC handlers, one set per test. */
 interface World {
+  readonly landingSends: LandingSendStore;
   readonly store: DesktopStateStore;
   put(key: string, value: string, expected: string | null): void;
   served(key: string): string | null;
@@ -462,6 +474,7 @@ async function loadWorld(
     await preferences.flush();
   };
   return {
+    landingSends,
     writeThird,
     thirdDrafts: () => windows.get(THIRD).landingDrafts,
     async reload() {
@@ -628,6 +641,22 @@ describe("a new sandbox send in two windows", () => {
     },
   );
 
+  it("keeps the staged Send's exact delete operation after restart", async () => {
+    let world = await openWorld(null, draft);
+    try {
+      const token = await world.retire();
+      expect(world.confirm(token)).toMatchObject({ kind: "confirmed" });
+      expect(world.served(pendingKey)).toBe(confirmedRaw);
+      world = await world.reload();
+      expect(
+        world.landingSends
+          .view()
+          ?.deliveries.find((item) => item.draftId === draft.id)?.deleteTarget,
+      ).toEqual(sentLanding);
+    } finally {
+      await world.close();
+    }
+  });
   it("sweeps a host copy arriving after source removal but before acceptance", async () => {
     const world = await openWorld("late", draft);
     try {

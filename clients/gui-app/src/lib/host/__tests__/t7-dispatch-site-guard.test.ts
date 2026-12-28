@@ -379,12 +379,11 @@ const censusRows: ReadonlyArray<{
   },
   {
     firstId: 32,
-    route: "task-session-queue-confirmed-delete",
+    route: "task-session-queue-artifact-delete",
     sites: [
       {
-        name: "Tree artifact Delete",
-        source:
-          "src/components/epic-canvas/sidebar/use-artifact-rename-delete.ts",
+        name: "Whole-list artifact row Delete",
+        source: "src/hooks/epic/use-artifact-row-delete.ts",
         evidence: "deleteArtifact.mutate(",
       },
       {
@@ -398,7 +397,7 @@ const censusRows: ReadonlyArray<{
       {
         name: "Phone switcher artifact Delete",
         source: "src/components/epic-canvas/mobile/switcher-row-actions.tsx",
-        evidence: "deleteArtifact.mutate(",
+        evidence: "onDeleted: closeOpenTile,",
       },
     ],
   },
@@ -522,17 +521,17 @@ const censusRows: ReadonlyArray<{
   },
   {
     firstId: 45,
-    route: "task-session-index-confirmed-delete",
+    route: "task-session-index-delete",
     exceptionReason:
-      "The fallback is tied to the confirmed index selection and its pins. Passing it to the replayable queue would let it outlive that proof.",
+      "A paged Delete sends the chosen id to the task’s serving computer under the same replay key.",
     sites: [
       {
-        name: "Indexed artifact Delete on a host without checked Delete",
-        source: "src/hooks/epic/use-epic-index-checked-delete.ts",
-        evidence: "legacyDispatchOptions,",
+        name: "Indexed artifact Delete",
+        source: "src/hooks/epic/use-epic-index-artifact-delete.ts",
+        evidence: "writePressFor: ({ press }) => press,",
         relatedEvidence: [
-          "() => batch.isCurrent() && pinIsCurrent(),",
-          "requester: client.createRequesterForHostId(authority.hostId),",
+          "guardHostDispatch(new AbortController().signal, canSend)",
+          "const deleteRequester = client.createRequesterForHostId(hostId);",
         ],
       },
     ],
@@ -684,8 +683,8 @@ const methodCensus: readonly (readonly [
     },
   ],
   [
-    "src/hooks/epic/use-epic-index-checked-delete.ts",
-    "Addressed indexed Delete under the live summary and pin guard",
+    "src/hooks/epic/use-epic-index-artifact-delete.ts",
+    "Addressed indexed Delete on the serving session",
     { "epic.deleteArtifact": 1 },
   ],
   [
@@ -777,12 +776,9 @@ const methodCensus: readonly (readonly [
   ],
   [
     "src/components/epic-canvas/sidebar/epic-sidebar.tsx",
-    "Mention: names methods for failure labels",
-    { "epic.deleteArtifact": 2 },
-    [
-      '): "epic.deleteArtifact" | "epic.deleteChat" {',
-      'return kind === "artifact" ? "epic.deleteArtifact" : "epic.deleteChat";',
-    ],
+    "Mention: names the method for a failure label",
+    { "epic.deleteArtifact": 1 },
+    ['toHostRpcError(reason, "epic.deleteArtifact")'],
   ],
   [
     "src/lib/host-rpc-policy/host-method-policy-table.ts",
@@ -1120,7 +1116,7 @@ describe("T7 task-write dispatch census", () => {
           "tab-requester-exception",
           "named-creation-host",
           "original-pin-requester",
-          "task-session-index-confirmed-delete",
+          "task-session-index-delete",
         ].includes(site.route)
       ) {
         expect(site.exceptionReason, site.name).not.toBeNull();
@@ -1397,8 +1393,8 @@ describe("T7 task-write dispatch census", () => {
         "task-session-artifact-create",
         "task-session-queue",
         "task-session-reparent",
-        "task-session-queue-confirmed-delete",
-        "task-session-index-confirmed-delete",
+        "task-session-queue-artifact-delete",
+        "task-session-index-delete",
         "task-session-image-finish",
         "task-session-stream",
       ]),

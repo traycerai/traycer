@@ -16,7 +16,6 @@ import type {
 } from "@traycer/protocol/host/epic/index-questions";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { EpicLeftPanelLoneSection } from "@/components/epic-canvas/sidebar/epic-sidebar";
-import type { ArtifactDescendantCounts } from "@/lib/epic-tree-cascade";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { IndexLaneRig } from "@/lib/host/test-support/index-lane-session-rig";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
@@ -26,7 +25,10 @@ import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { usePanelHeaderMenuStore } from "@/stores/epics/panel-header-menu-store";
 import { usePanelHeaderSearchStore } from "@/stores/epics/panel-header-search-store";
 
-export const NO_DESCENDANTS: ArtifactDescendantCounts = {
+export const NO_DESCENDANTS: Extract<
+  EpicIndexSummarizeSubtreesResponse,
+  { kind: "answer" }
+>["descendantsByKind"] = {
   spec: 0,
   ticket: 0,
   story: 0,
