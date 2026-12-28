@@ -15,6 +15,11 @@ import { listCloudChatsResponseV17Schema } from "@traycer/protocol/host/epic/clo
 import { EpicMigrationModal } from "@/components/epic-canvas/dialogs/epic-migration-modal";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { PENDING_CLOUD_CHATS } from "@/components/migration-lesson/test-support/pending-cloud-chat-answer";
+import {
+  NOTHING_LIT_OR_OPEN,
+  onSide,
+} from "@/components/migration-lesson/before-now-state";
+import { openLesson as openLessonVisit } from "@/components/migration-lesson/lesson-visits";
 import type { CloudChatListAnswer } from "@/hooks/chats/use-cloud-chat-queries";
 import { cloudRowOwnedBy } from "@/lib/chats/__tests__/cloud-row-fixtures";
 import {
@@ -66,6 +71,7 @@ const WAIT: EpicMigrationSlice = {
   chunksTotal: 3,
 };
 const mode = new URLSearchParams(location.search).get("mode") ?? "lesson";
+const largeBotOnly = new URLSearchParams(location.search).has("largeBot");
 const computerName = new URLSearchParams(location.search).has(
   "longComputerName",
 )
@@ -239,7 +245,13 @@ function madeChats(): ChatProjection[] {
   return [...bots, ...workers, ...archived];
 }
 
-let currentChats = madeChats();
+let currentChats = largeBotOnly
+  ? madeChats().filter(
+      ({ id }) =>
+        id === "bot-0" ||
+        (/^worker-(\d+)$/.test(id) && Number(id.slice(7)) <= 340),
+    )
+  : madeChats();
 
 function cloudRow(chat: ChatProjection): CloudChatSummaryV17 {
   return {
@@ -322,13 +334,62 @@ window.__largeTask = {
     return [...roleRequests];
   },
   replace: publish,
+  openAll() {
+    const place = JSON.stringify([ME, hostId, handle.epicId]);
+    const topIds = currentChats.some(({ id }) => id === "bot-0")
+      ? ["bot-0"]
+      : [];
+    const keys = new Set([
+      ...topIds.map((id) => onSide("before", id)),
+      ...topIds.map((id) => onSide("now", id)),
+    ]);
+    openLessonVisit(
+      {
+        place,
+        migratedAt: 2,
+        hideForOthers: false,
+      },
+      handle.store.getState().ingestFenceIdentity,
+      {
+        ...NOTHING_LIT_OR_OPEN,
+        open: keys,
+        whole: new Set([onSide("before", "bot-0"), onSide("now", "bot-0")]),
+      },
+    );
+  },
+  openFirst() {
+    const place = JSON.stringify([ME, hostId, handle.epicId]);
+    const open = new Set([onSide("before", "bot-0"), onSide("now", "bot-0")]);
+    openLessonVisit(
+      { place, migratedAt: 2, hideForOthers: false },
+      handle.store.getState().ingestFenceIdentity,
+      { ...NOTHING_LIT_OR_OPEN, open },
+    );
+  },
   onlyLargeBot() {
     publish(
       currentChats.filter(
         ({ id }) =>
           id === "bot-0" ||
-          (/^worker-(\d+)$/.test(id) && Number(id.slice(7)) <= 340) ||
-          id.startsWith("archived-"),
+          (/^worker-(\d+)$/.test(id) && Number(id.slice(7)) <= 340),
+      ),
+    );
+  },
+  archiveParentTask() {
+    publish(
+      currentChats.map((chat) =>
+        chat.id === "worker-7"
+          ? {
+              ...chat,
+              parentId: "worker-6",
+              parentKind: "agent",
+              oldHistory: {
+                version: 1,
+                state: "unfolded",
+                parentBefore: "worker-6",
+              },
+            }
+          : chat,
       ),
     );
   },
@@ -362,6 +423,15 @@ window.__largeTask = {
       }),
     );
   },
+  setArchived(chatId, archived) {
+    publish(
+      currentChats.map((chat) =>
+        chat.id === chatId
+          ? { ...chat, archivedAt: archived ? 2 : null }
+          : chat,
+      ),
+    );
+  },
   nameMany(count) {
     publish(
       currentChats.map((chat) => {
@@ -387,6 +457,16 @@ window.__largeTask = {
         done: { order: 1, hostId, chatId, place: { kind: "bot" } },
       }),
     }));
+  },
+  markManyChanging(count) {
+    for (let number = 1; number <= count; number += 1) {
+      const chatId = `worker-${String(number)}`;
+      putChange(roleChangeKey(ME, handle.epicId, chatId), {
+        kind: "on-its-way",
+        order: number,
+        sentAt: null,
+      });
+    }
   },
   refuse(chatId) {
     putChange(roleChangeKey(ME, handle.epicId, chatId), {

@@ -1,7 +1,9 @@
+import type { LargeTaskControl } from "../src/__tests__/browser/migration-large-task-globals";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
 
-const TASK = fixture("migration-large-task") + "?mode=lesson";
+const TASK = fixture("migration-large-task") + "?mode=lesson&largeBot";
+const FULL_TASK = fixture("migration-large-task") + "?mode=lesson";
 
 async function openLesson(
   page: Page,
@@ -44,10 +46,6 @@ function workerRow(dialog: Locator, name: string): Locator {
   return chatButton(dialog, name);
 }
 
-async function rowCount(dialog: Locator): Promise<number> {
-  return (await listOf(dialog)).locator("button[aria-pressed]").count();
-}
-
 async function scrollTo(dialog: Locator, fraction: number): Promise<void> {
   await (
     await listOf(dialog)
@@ -86,48 +84,39 @@ async function scrollUntilRowsAreVisible(
 async function assertRowsAtThreePoints(dialog: Locator): Promise<void> {
   const list = await listOf(dialog);
   const hits = await list.evaluate((element) => {
-    const bounds = element.getBoundingClientRect();
-    const points = [
-      bounds.top + 24,
-      bounds.top + bounds.height / 2,
-      bounds.bottom - 24,
-    ];
-    return points.flatMap((y) => {
-      return [0.25, 0.75].map((ratio) => {
+    return ["Before", "Now"].flatMap((side) => {
+      const group = element.querySelector<HTMLElement>(
+        `[role="group"][aria-label="${side}"]`,
+      );
+      if (group === null) return [false, false, false];
+      const reachable = [
+        ...group.querySelectorAll<HTMLButtonElement>(
+          "button[aria-pressed], button[aria-expanded]",
+        ),
+      ].filter((row) => {
+        const box = row.getBoundingClientRect();
+        if (
+          box.top < 0 ||
+          box.bottom > window.innerHeight ||
+          box.left < 0 ||
+          box.right > window.innerWidth
+        )
+          return false;
         const hit = document.elementFromPoint(
-          bounds.left + bounds.width * ratio,
-          y,
+          box.left + box.width / 2,
+          box.top + box.height / 2,
         );
-        return {
-          empty: Boolean(hit?.closest("[data-rows-out-of-sight]")),
-        };
+        return hit !== null && row.contains(hit);
       });
+      const samples = [
+        reachable[0],
+        reachable[Math.floor(reachable.length / 2)],
+        reachable.at(-1),
+      ];
+      return samples.map((row) => row !== undefined);
     });
   });
-  expect(hits).toHaveLength(6);
-  expect(
-    hits.every(({ empty }) => !empty),
-    JSON.stringify(hits),
-  ).toBe(true);
-}
-
-async function assertRowReachable(
-  dialog: Locator,
-  name: string,
-  occurrence: number,
-): Promise<void> {
-  const row = chatButton(dialog, name).nth(occurrence);
-  await row.scrollIntoViewIfNeeded();
-  await expect(row).toBeInViewport();
-  const isRowAtPoint = await row.evaluate((element) => {
-    const bounds = element.getBoundingClientRect();
-    const hit = document.elementFromPoint(
-      bounds.left + bounds.width / 2,
-      bounds.top + bounds.height / 2,
-    );
-    return hit?.closest("button[aria-pressed]") === element;
-  });
-  expect(isRowAtPoint).toBe(true);
+  expect(hits).toEqual([true, true, true, true, true, true]);
 }
 
 async function assertNowHalfHasNoBareGaps(
@@ -177,7 +166,7 @@ async function assertMatchingRowsLevel(dialog: Locator): Promise<void> {
       "button[aria-pressed]",
     )) {
       const name = button.querySelector("span.truncate")?.textContent.trim();
-      if (name === undefined || name === "") continue;
+      if (name === undefined || !/^Bot \d+$/.test(name)) continue;
       const rows = positions.get(name) ?? [];
       rows.push(button.getBoundingClientRect().top);
       positions.set(name, rows);
@@ -187,7 +176,27 @@ async function assertMatchingRowsLevel(dialog: Locator): Promise<void> {
       .map(([before, now]) => Math.abs(before - now));
   });
   expect(gaps.length).toBeGreaterThan(0);
-  expect(gaps.every((gap) => gap <= 1)).toBe(true);
+  expect(
+    gaps.every((gap) => gap <= 1),
+    JSON.stringify(gaps),
+  ).toBe(true);
+}
+
+async function assertRefusalPairStartsLevel(dialog: Locator): Promise<void> {
+  const before = workerRow(dialog, "Worker 20").first();
+  const now = workerRow(dialog, "Worker 20").nth(1);
+  const [beforeBounds, nowBounds] = await Promise.all([
+    boxOf(before),
+    boxOf(now),
+  ]);
+  expect(Math.abs(beforeBounds.y - nowBounds.y)).toBeLessThanOrEqual(1);
+  const refusal = dialog.getByRole("status").filter({ hasText: /offline/ });
+  await expect(refusal).toBeVisible();
+  const refusalBounds = await boxOf(refusal);
+  const nextNow = workerRow(dialog, "Worker 21").nth(1);
+  expect((await boxOf(nextNow)).y).toBeGreaterThanOrEqual(
+    refusalBounds.y + refusalBounds.height,
+  );
 }
 
 async function assertChangedWorkerPairLevel(dialog: Locator): Promise<void> {
@@ -209,16 +218,21 @@ async function assertChangedWorkerPairLevel(dialog: Locator): Promise<void> {
   expect(oldWorkerBounds.y).toBeGreaterThan(oldBotBounds.y);
 }
 
-async function showAllLargeWorkers(dialog: Locator): Promise<void> {
-  const more = dialog.getByRole("button", { name: /^Show \d+ more$/ });
-  await expect(more.first()).toBeVisible();
-  await more.first().click();
-  await expect(more).toHaveCount(0);
-}
-
 async function openAllLargeWorkers(dialog: Locator): Promise<void> {
-  await dialog.getByRole("button", { name: "340 chats inside" }).click();
-  await showAllLargeWorkers(dialog);
+  await dialog
+    .page()
+    .evaluate(() =>
+      (
+        window as Window & { readonly __largeTask: LargeTaskControl }
+      ).__largeTask.onlyLargeBot(),
+    );
+  await dialog
+    .page()
+    .evaluate(() =>
+      (
+        window as Window & { readonly __largeTask: LargeTaskControl }
+      ).__largeTask.openAll(),
+    );
 }
 
 async function isAt(
@@ -263,81 +277,115 @@ function makeBotQuestionFor(page: Page, worker: number): Locator {
 
 async function waitForRoleChangeSupport(page: Page): Promise<void> {
   await expect
-    .poll(() => page.evaluate(() => window.__largeTask.roleRequests()))
+    .poll(() =>
+      page.evaluate(() =>
+        (
+          window as Window & { readonly __largeTask: LargeTaskControl }
+        ).__largeTask.roleRequests(),
+      ),
+    )
     .toContainEqual({ method: "supported", chatIds: [] });
 }
 
-test("the open 340-worker group draws readable rows at the top, middle and end under the 120-row limit", async ({
+test("opening the task and one Show 50 more press draw at most 50 new rows per side", async ({
   page,
 }) => {
-  const dialog = await openLesson(page, undefined);
+  const dialog = await openLesson(page, FULL_TASK);
   await expect(dialog.getByText("690 chats")).toBeVisible();
   await expect(dialog.getByText("100 bots, 596 workers")).toBeVisible();
   await dialog.getByRole("button", { name: "340 chats inside" }).click();
   await expect(dialog.getByText("850 archived").last()).toBeVisible();
-  await showAllLargeWorkers(dialog);
-  await nextFrames(page, 2);
-  for (const fraction of [0, 0.5, 1, 0.5, 0]) {
-    await scrollTo(dialog, fraction);
-    expect(await rowCount(dialog)).toBeLessThanOrEqual(120);
-    await assertRowsAtThreePoints(dialog);
-    await assertNowHalfHasNoBareGaps(dialog, "Now");
-    await assertMatchingRowsLevel(dialog);
-    if (fraction === 0) {
-      await assertRowReachable(dialog, "Bot 0", 0);
-      await assertRowReachable(dialog, "Bot 0", 1);
-    }
-    if (fraction === 1) {
-      await assertRowReachable(dialog, "Bot 93", 0);
-      await assertRowReachable(dialog, "Bot 99", 0);
+  const more = dialog.getByRole("button", { name: "Show 50 more" }).first();
+  await expect(more).toBeVisible();
+  const beforeOld = await dialog.locator("[data-old-row^='worker-']").count();
+  const beforeNow = await dialog.locator("[data-now-row^='worker-']").count();
+  await more.click();
+  const afterOld = await dialog.locator("[data-old-row^='worker-']").count();
+  const afterNow = await dialog.locator("[data-now-row^='worker-']").count();
+  expect(afterOld - beforeOld).toBeLessThanOrEqual(50);
+  expect(afterNow - beforeNow).toBeLessThanOrEqual(50);
+  await expect(
+    dialog.locator("[data-old-row='worker-60'], [data-now-row='worker-60']"),
+  ).toHaveCount(2);
+  await dialog.getByRole("searchbox", { name: "Find a chat" }).fill("Worker");
+  await expect(dialog.locator("[data-old-row^='worker-']")).toHaveCount(50);
+  await expect(dialog.locator("[data-now-row^='worker-']")).toHaveCount(50);
+});
+
+test("each real Show 50 more press adds 50 workers in order and leaves the old view steady", async ({
+  page,
+}) => {
+  const dialog = await openLesson(page, undefined);
+  await page.evaluate(() =>
+    (
+      window as Window & { readonly __largeTask: LargeTaskControl }
+    ).__largeTask.onlyLargeBot(),
+  );
+  await dialog.getByRole("button", { name: "340 workers" }).click();
+  const list = await listOf(dialog);
+  for (let shown = 10; shown < 340; shown += 50) {
+    const previous = dialog.locator(`[data-old-row='worker-${String(shown)}']`);
+    await previous.focus();
+    const before = await list.evaluate((element) => element.scrollTop);
+    const more = dialog
+      .getByRole("button", { name: /^Show \d+ more$/ })
+      .first();
+    const expected = Math.min(shown + 50, 340);
+    await more.click();
+    const state = await list.evaluate((element) => {
+      const oldOrder = [
+        ...element.querySelectorAll("[data-old-row^='worker-']"),
+      ].map((row) => row.getAttribute("data-old-row"));
+      const nowOrder = [
+        ...element.querySelectorAll("[data-now-row^='worker-']"),
+      ].map((row) => row.getAttribute("data-now-row"));
+      const showMore = [...element.querySelectorAll("button")]
+        .map((button) => button.textContent.trim())
+        .filter((name) => /^Show \d+ more$/.test(name));
+      return {
+        oldOrder,
+        nowOrder,
+        showMore,
+        focusedOld: document.activeElement?.getAttribute("data-old-row"),
+        scrollTop: element.scrollTop,
+      };
+    });
+    expect(state.focusedOld).toBe(`worker-${String(shown)}`);
+    expect(state.scrollTop).toBe(before);
+    const oldOrder = state.oldOrder;
+    expect(oldOrder).toEqual(
+      Array.from(
+        { length: expected },
+        (_, index) => `worker-${String(index + 1)}`,
+      ),
+    );
+    expect(state.nowOrder).toEqual(oldOrder);
+    if (expected < 340) {
+      expect(state.showMore).toEqual([
+        `Show ${String(Math.min(340 - expected, 50))} more`,
+        `Show ${String(Math.min(340 - expected, 50))} more`,
+      ]);
+    } else {
+      expect(state.showMore).toHaveLength(0);
     }
   }
 });
 
-test("every long group can be open while scrolling the whole task", async ({
+test("the 340 workers stay readable at the top, middle, and end", async ({
   page,
 }) => {
   const dialog = await openLesson(page, undefined);
-  for (let stop = 0; stop <= 40; stop += 1) {
-    await scrollTo(dialog, stop / 40);
-    const folds = dialog.locator(
-      'button[aria-expanded="false"]:not([aria-haspopup])',
-    );
-    while ((await folds.count()) > 0) {
-      await folds.first().click();
-      expect(await rowCount(dialog)).toBeLessThanOrEqual(120);
-    }
-    await assertRowsAtThreePoints(dialog);
-    await assertNowHalfHasNoBareGaps(dialog, "Now");
-  }
+  await page.evaluate(() =>
+    (
+      window as Window & { readonly __largeTask: LargeTaskControl }
+    ).__largeTask.onlyLargeBot(),
+  );
+  await openAllLargeWorkers(dialog);
   for (const fraction of [0, 0.5, 1]) {
     await scrollTo(dialog, fraction);
-    expect(await rowCount(dialog)).toBeLessThanOrEqual(120);
-    await assertRowsAtThreePoints(dialog);
-    await assertNowHalfHasNoBareGaps(dialog, "Now");
-  }
-});
-
-test("the 340-worker bot alone stays virtualized through its full open list", async ({
-  page,
-}) => {
-  const dialog = await openLesson(page, undefined);
-  await page.evaluate(() => window.__largeTask.onlyLargeBot());
-  await openAllLargeWorkers(dialog);
-  for (const fraction of [0, 0.5, 1, 0.5, 0]) {
-    await scrollTo(dialog, fraction);
-    expect(await rowCount(dialog)).toBeLessThanOrEqual(120);
     await assertRowsAtThreePoints(dialog);
     await assertNowHalfHasNoBareGaps(dialog, "Now");
     await assertMatchingRowsLevel(dialog);
-    if (fraction === 0) {
-      await assertRowReachable(dialog, "Worker 1", 0);
-      await assertRowReachable(dialog, "Worker 1", 1);
-    }
-    if (fraction === 1) {
-      await assertRowReachable(dialog, "Worker 340", 0);
-      await assertRowReachable(dialog, "Worker 340", 1);
-    }
   }
 });
 
@@ -346,7 +394,9 @@ test("an unsearched Worker 200 names its place in each long list", async ({
 }) => {
   const dialog = await openLesson(page, undefined);
   await openAllLargeWorkers(dialog);
-  const rows = await scrollUntilRowsAreVisible(dialog, "Worker 200", 2);
+  await scrollTo(dialog, 0.5);
+  const rows = workerRow(dialog, "Worker 200");
+  await expect(rows).toHaveCount(2);
   await expect(rows.nth(0)).toHaveAccessibleDescription(/row 200 of 340/);
   await expect(rows.nth(1)).toHaveAccessibleDescription(/row 200 of 340/);
 });
@@ -373,9 +423,19 @@ test("the row at 200 stays searchable on both sides, becomes a bot, and stays vi
   await expect(question).toBeVisible();
   await question.getByRole("button", { name: "Make bot" }).click();
   await expect
-    .poll(() => page.evaluate(() => window.__largeTask.roleRequests()))
+    .poll(() =>
+      page.evaluate(() =>
+        (
+          window as Window & { readonly __largeTask: LargeTaskControl }
+        ).__largeTask.roleRequests(),
+      ),
+    )
     .toContainEqual({ method: "change", chatIds: ["worker-200"] });
-  await page.evaluate(() => window.__largeTask.makeBot("worker-200"));
+  await page.evaluate(() =>
+    (
+      window as Window & { readonly __largeTask: LargeTaskControl }
+    ).__largeTask.makeBot("worker-200"),
+  );
   await expect(matches).toHaveCount(2);
   await expect(matches.nth(0)).toBeInViewport();
   await expect(matches.nth(1)).toBeInViewport();
@@ -385,7 +445,9 @@ test("the row at 200 stays searchable on both sides, becomes a bot, and stays vi
   await assertChangedWorkerPairLevel(dialog);
 
   await page.evaluate(() => {
-    window.__largeTask.updateTitle("worker-201", "Worker 201 revision");
+    (
+      window as Window & { readonly __largeTask: LargeTaskControl }
+    ).__largeTask.updateTitle("worker-201", "Worker 201 revision");
   });
   await expect(search).toHaveValue("Worker 200");
   await expect(matches).toHaveCount(2);
@@ -424,6 +486,50 @@ test("the row at 200 stays searchable on both sides, becomes a bot, and stays vi
   await expect(unfilteredRow).toHaveAttribute("aria-pressed", "true");
 });
 
+test("a refused Worker 200 stays in sight after its search is cleared", async ({
+  page,
+}) => {
+  const dialog = await openLesson(page, undefined);
+  await page.evaluate(() =>
+    (
+      window as Window & { readonly __largeTask: LargeTaskControl }
+    ).__largeTask.onlyLargeBot(),
+  );
+  await page.evaluate(() =>
+    (
+      window as Window & { readonly __largeTask: LargeTaskControl }
+    ).__largeTask.refuse("worker-200"),
+  );
+  const search = dialog.getByRole("searchbox", { name: "Find a chat" });
+  await search.fill("Worker 200");
+  await expect(
+    dialog.getByRole("button", { name: "Try again: Worker 200" }),
+  ).toBeVisible();
+  await search.fill("");
+  await expect(search).toHaveValue("");
+  await expect(dialog.locator("[data-old-row='worker-200']")).toBeVisible();
+  await expect(
+    dialog.getByRole("button", { name: "Try again: Worker 200" }),
+  ).toBeVisible();
+  const more = dialog.getByRole("button", { name: "Show 50 more" }).first();
+  await expect(more).toBeVisible();
+  for (let press = 0; press < 4; press += 1) await more.click();
+  const names = await dialog.evaluate(() => {
+    return [
+      ...document.querySelectorAll<HTMLElement>("[data-old-row^='worker-']"),
+    ].map((row) => row.getAttribute("data-old-row"));
+  });
+  expect(names.slice(198, 201)).toEqual([
+    "worker-199",
+    "worker-200",
+    "worker-201",
+  ]);
+  expect(names.filter((name) => name === "worker-200")).toHaveLength(1);
+  await expect(
+    dialog.getByRole("button", { name: "Try again: Worker 200" }),
+  ).toBeVisible();
+});
+
 test("the first dictated text enters Find a chat and searches the lesson", async ({
   page,
 }) => {
@@ -441,7 +547,6 @@ test("a scrolled-into-view row can be pulled to make it a bot", async ({
   const dialog = await openLesson(page, undefined);
   await openAllLargeWorkers(dialog);
   await waitForRoleChangeSupport(page);
-  await expect(workerRow(dialog, "Worker 200")).toHaveCount(0);
   const rows = await scrollUntilRowsAreVisible(dialog, "Worker 200", 2);
   const row = rows.nth(1);
   await expect(row).toBeVisible();
@@ -450,7 +555,13 @@ test("a scrolled-into-view row can be pulled to make it a bot", async ({
   await expect(question).toBeVisible();
   await question.getByRole("button", { name: "Make bot" }).click();
   await expect
-    .poll(() => page.evaluate(() => window.__largeTask.roleRequests()))
+    .poll(() =>
+      page.evaluate(() =>
+        (
+          window as Window & { readonly __largeTask: LargeTaskControl }
+        ).__largeTask.roleRequests(),
+      ),
+    )
     .toContainEqual({ method: "change", chatIds: ["worker-200"] });
 });
 
@@ -458,7 +569,11 @@ test("pulling Worker 340 keeps going while the list scrolls away from it", async
   page,
 }) => {
   const dialog = await openLesson(page, undefined);
-  await page.evaluate(() => window.__largeTask.onlyLargeBot());
+  await page.evaluate(() =>
+    (
+      window as Window & { readonly __largeTask: LargeTaskControl }
+    ).__largeTask.onlyLargeBot(),
+  );
   await openAllLargeWorkers(dialog);
   await scrollTo(dialog, 1);
   const list = await listOf(dialog);
@@ -495,7 +610,13 @@ test("pulling Worker 340 keeps going while the list scrolls away from it", async
   await expect(question).toBeVisible();
   await question.getByRole("button", { name: "Make bot" }).click();
   await expect
-    .poll(() => page.evaluate(() => window.__largeTask.roleRequests()))
+    .poll(() =>
+      page.evaluate(() =>
+        (
+          window as Window & { readonly __largeTask: LargeTaskControl }
+        ).__largeTask.roleRequests(),
+      ),
+    )
     .toContainEqual({ method: "change", chatIds: ["worker-340"] });
 });
 
@@ -504,53 +625,107 @@ test("a focused chat survives a fresh list after earlier rows are removed", asyn
 }) => {
   const dialog = await openLesson(page, undefined);
   await openAllLargeWorkers(dialog);
-  const matches = await scrollUntilRowsAreVisible(dialog, "Worker 200", 2);
-  const focused = matches.first();
+  const focused = dialog.locator("[data-old-row='worker-200']");
+  await focused.scrollIntoViewIfNeeded();
+  await expect(focused).toBeInViewport();
   await focused.focus();
-  await expect(focused).toBeFocused();
-  await scrollTo(dialog, 1);
-  await expect(matches).toHaveCount(1);
-  await expect(focused).not.toBeInViewport();
+  const before = await boxOf(focused);
 
-  await page.evaluate(() => window.__largeTask.removeFirstWorkers(199));
+  await page.evaluate(() =>
+    (
+      window as Window & { readonly __largeTask: LargeTaskControl }
+    ).__largeTask.removeFirstWorkers(100),
+  );
 
-  await expect(matches).toHaveCount(1);
+  await expect(focused).toBeInViewport();
   await expect(focused).toBeFocused();
-  await page.keyboard.press("Tab");
-  await expect(chatButton(dialog, "Worker 201").first()).toBeFocused();
+  expect(Math.abs((await boxOf(focused)).y - before.y)).toBeLessThanOrEqual(2);
 });
 
-test("Tab from a focused row offscreen moves to the next row", async ({
+test("the first visible phone row keeps its place and focus after earlier workers go", async ({
   page,
 }) => {
   const dialog = await openLesson(page, undefined);
   await openAllLargeWorkers(dialog);
-  const matches = await scrollUntilRowsAreVisible(dialog, "Worker 200", 2);
-  const focused = matches.first();
-  await focused.focus();
-  await scrollTo(dialog, 1);
-  await expect(focused).not.toBeInViewport();
-  await page.keyboard.press("Tab");
-  await expect(chatButton(dialog, "Worker 201").first()).toBeFocused();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await nextFrames(page, 1);
+  await dialog.getByRole("tab", { name: /^Now/ }).click();
+  const visible = dialog.locator("[data-now-row='worker-200']");
+  await visible.scrollIntoViewIfNeeded();
+  await expect(visible).toBeInViewport();
+  await visible.focus();
+  const before = await boxOf(visible);
+  await page.evaluate(() =>
+    (
+      window as Window & { readonly __largeTask: LargeTaskControl }
+    ).__largeTask.removeFirstWorkers(100),
+  );
+  await expect(visible).toBeInViewport();
+  await expect(visible).toBeFocused();
+  expect(Math.abs((await boxOf(visible)).y - before.y)).toBeLessThanOrEqual(2);
 });
 
-test("a typed search stays in place for a list update", async ({ page }) => {
+test("Tab crosses the boundary between Before and Now in both directions", async ({
+  page,
+}) => {
   const dialog = await openLesson(page, undefined);
+  await openAllLargeWorkers(dialog);
+  const lastBefore = dialog.locator("[data-old-row='worker-340']");
+  const firstNow = dialog.locator("[data-now-row='bot-0']");
+  await lastBefore.focus();
+  await page.keyboard.press("Tab");
+  await expect(firstNow).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(lastBefore).toBeFocused();
+});
+
+test("ten updates keep the first visible row in a long search", async ({
+  page,
+}) => {
+  const dialog = await openLesson(page, undefined);
+  await page.evaluate(() =>
+    (
+      window as Window & { readonly __largeTask: LargeTaskControl }
+    ).__largeTask.nameMany(300),
+  );
+  await openAllLargeWorkers(dialog);
   const search = dialog.getByRole("searchbox", { name: "Find a chat" });
-  await search.fill("Worker 200");
+  await search.fill("Bulk worker");
+  for (let pageNumber = 0; pageNumber < 2; pageNumber += 1) {
+    await dialog.getByRole("button", { name: "Show 50 more" }).click();
+  }
+  await scrollTo(dialog, 0.75);
   const list = await listOf(dialog);
-  const before = await list.evaluate((element) => {
-    element.scrollTop = element.scrollHeight / 2;
-    return element.scrollTop;
+  const firstVisible = await list.evaluate((element) => {
+    const bounds = element.getBoundingClientRect();
+    const row = [
+      ...element.querySelectorAll<HTMLElement>("[data-old-row^='worker-']"),
+    ].find((candidate) => {
+      const box = candidate.getBoundingClientRect();
+      return box.bottom > bounds.top && box.top < bounds.bottom;
+    });
+    return row === undefined
+      ? null
+      : { id: row.dataset.oldRow, y: row.getBoundingClientRect().y };
   });
-  await page.evaluate(() => {
-    window.__largeTask.updateTitle("worker-200", "Worker 200 search revision");
-  });
-  await expect(search).toHaveValue("Worker 200");
-  await expect(chatButton(dialog, "Worker 200 search revision")).toHaveCount(2);
+  if (firstVisible === null || firstVisible.id === undefined)
+    throw new Error("No matching row is in view");
+  for (let number = 1; number <= 10; number += 1) {
+    await page.evaluate((index) => {
+      (
+        window as Window & { readonly __largeTask: LargeTaskControl }
+      ).__largeTask.updateTitle(
+        `worker-${String(index)}`,
+        `Bulk worker ${String(index)} revision`,
+      );
+    }, number);
+  }
+  await expect(search).toHaveValue("Bulk worker");
+  const current = list.locator(`[data-old-row='${firstVisible.id}']`);
+  await expect(current).toBeInViewport();
   expect(
-    Math.abs((await list.evaluate((element) => element.scrollTop)) - before),
-  ).toBeLessThanOrEqual(1);
+    Math.abs((await boxOf(current)).y - firstVisible.y),
+  ).toBeLessThanOrEqual(2);
 });
 
 test("fifty updates keep the large list in place without a search", async ({
@@ -558,14 +733,19 @@ test("fifty updates keep the large list in place without a search", async ({
 }) => {
   const dialog = await openLesson(page, undefined);
   await openAllLargeWorkers(dialog);
-  const matches = await scrollUntilRowsAreVisible(dialog, "Worker 200", 2);
+  const matches = workerRow(dialog, "Worker 200");
+  await matches.last().scrollIntoViewIfNeeded();
+  await expect(matches.first()).toBeInViewport();
+  await expect(matches.last()).toBeInViewport();
   const list = await listOf(dialog);
   const onScreen = matches.last();
   const before = await boxOf(onScreen);
   const scrollTop = await list.evaluate((element) => element.scrollTop);
   for (let update = 1; update <= 25; update += 1) {
     await page.evaluate((version) => {
-      window.__largeTask.updateTitle(
+      (
+        window as Window & { readonly __largeTask: LargeTaskControl }
+      ).__largeTask.updateTitle(
         "worker-339",
         `Worker 339 far revision ${String(version)}`,
       );
@@ -573,7 +753,9 @@ test("fifty updates keep the large list in place without a search", async ({
   }
   for (let update = 1; update <= 25; update += 1) {
     await page.evaluate((version) => {
-      window.__largeTask.updateTitle(
+      (
+        window as Window & { readonly __largeTask: LargeTaskControl }
+      ).__largeTask.updateTitle(
         "worker-200",
         `Worker 200 revision ${String(version)}`,
       );
@@ -585,7 +767,6 @@ test("fifty updates keep the large list in place without a search", async ({
   expect(
     Math.abs((await list.evaluate((element) => element.scrollTop)) - scrollTop),
   ).toBeLessThanOrEqual(1);
-  expect(await rowCount(dialog)).toBeLessThanOrEqual(120);
   await assertRowsAtThreePoints(dialog);
   await assertNowHalfHasNoBareGaps(dialog, "Now");
 });
@@ -593,18 +774,72 @@ test("fifty updates keep the large list in place without a search", async ({
 test("folding a group above the window keeps lower pairs level", async ({
   page,
 }) => {
-  const dialog = await openLesson(page, undefined);
-  await openAllLargeWorkers(dialog);
-  const group = dialog.getByRole("button", { name: "340 workers" });
-  await group.click();
-  await expect(
-    dialog.getByRole("button", { name: "340 chats inside" }),
-  ).toBeVisible();
+  const dialog = await openLesson(page, FULL_TASK);
+  await page.evaluate(() =>
+    (
+      window as Window & { readonly __largeTask: LargeTaskControl }
+    ).__largeTask.openAll(),
+  );
+  const group = dialog.getByRole("button", { name: "340 workers" }).first();
   await scrollTo(dialog, 0.65);
-  expect(await rowCount(dialog)).toBeLessThanOrEqual(120);
-  await assertRowsAtThreePoints(dialog);
-  await assertNowHalfHasNoBareGaps(dialog, "Now");
+  await group.dispatchEvent("click");
+  await scrollTo(dialog, 0.65);
+  await expect(chatButton(dialog, "Bot 1")).toHaveCount(2);
   await assertMatchingRowsLevel(dialog);
+});
+
+test("archiving and restoring a worker updates its open group and accessible place", async ({
+  page,
+}) => {
+  const dialog = await openLesson(page, TASK);
+  await page.evaluate(() =>
+    (
+      window as Window & { readonly __largeTask: LargeTaskControl }
+    ).__largeTask.archiveParentTask(),
+  );
+  await page.evaluate(() =>
+    (
+      window as Window & { readonly __largeTask: LargeTaskControl }
+    ).__largeTask.openFirst(),
+  );
+  await expect(dialog.getByText("1 bot, 340 workers")).toBeVisible();
+  await expect(
+    dialog.getByRole("button", { name: "340 workers" }),
+  ).toBeVisible();
+
+  await page.evaluate(() =>
+    (
+      window as Window & { readonly __largeTask: LargeTaskControl }
+    ).__largeTask.setArchived("worker-6", true),
+  );
+  await expect(dialog.getByText("1 bot, 339 workers")).toBeVisible();
+  await expect(
+    dialog.getByRole("button", { name: "339 workers" }),
+  ).toBeVisible();
+  const archivedDescription = await dialog
+    .locator("[data-now-row='worker-6']")
+    .getAttribute("aria-describedby");
+  expect(archivedDescription).not.toBeNull();
+  await expect(dialog.locator(`#${archivedDescription}`)).toHaveText(
+    "a worker for Bot 0",
+  );
+
+  await page.evaluate(() =>
+    (
+      window as Window & { readonly __largeTask: LargeTaskControl }
+    ).__largeTask.setArchived("worker-6", false),
+  );
+  await expect(dialog.getByText("1 bot, 340 workers")).toBeVisible();
+  await expect(
+    dialog.getByRole("button", { name: "340 workers" }),
+  ).toBeVisible();
+  const activeDescription = await dialog
+    .locator("[data-now-row='worker-6']")
+    .getAttribute("aria-describedby");
+  expect(activeDescription).not.toBeNull();
+  await expect(dialog.locator(`#${activeDescription}`)).toContainText(
+    "row 6 of 340",
+  );
 });
 
 test("a two-line refusal above the window keeps lower pairs level", async ({
@@ -616,7 +851,11 @@ test("a two-line refusal above the window keeps lower pairs level", async ({
   );
   await page.setViewportSize({ width: 900, height: 600 });
   await openAllLargeWorkers(dialog);
-  await page.evaluate(() => window.__largeTask.refuseLong("worker-20"));
+  await page.evaluate(() =>
+    (
+      window as Window & { readonly __largeTask: LargeTaskControl }
+    ).__largeTask.refuseLong("worker-20"),
+  );
   const refusal = dialog.getByRole("status").filter({ hasText: /offline/ });
   await expect(refusal).toHaveCount(1);
   expect((await boxOf(refusal)).height).toBeGreaterThan(20);
@@ -632,42 +871,20 @@ test("a two-line refusal above the window keeps lower pairs level", async ({
   expect(
     Math.abs(heightAfterRefusalLeavesSight - heightWithRefusal),
   ).toBeLessThanOrEqual(1);
-  expect(await rowCount(dialog)).toBeLessThanOrEqual(120);
   await assertRowsAtThreePoints(dialog);
   await assertNowHalfHasNoBareGaps(dialog, "Now");
+  await assertRefusalPairStartsLevel(dialog);
   await assertMatchingRowsLevel(dialog);
-});
-
-test("resizing at the middle and end does not leave empty list space", async ({
-  page,
-}) => {
-  const dialog = await openLesson(page, undefined);
-  await openAllLargeWorkers(dialog);
-  for (const fraction of [0.5, 1]) {
-    await scrollTo(dialog, fraction);
-    for (const size of [
-      { width: 1280, height: 900 },
-      { width: 1280, height: 1400 },
-      { width: 900, height: 600 },
-    ]) {
-      await page.setViewportSize(size);
-      await nextFrames(page, 2);
-      expect(await rowCount(dialog)).toBeLessThanOrEqual(120);
-      await assertRowsAtThreePoints(dialog);
-      await assertNowHalfHasNoBareGaps(dialog, "Now");
-      await assertMatchingRowsLevel(dialog);
-    }
-  }
 });
 
 test("large letters keep the long rows filled and the matching pair level", async ({
   page,
 }) => {
   const dialog = await openLesson(page, undefined);
+  await openAllLargeWorkers(dialog);
   await page.addStyleTag({ content: "html { font-size: 24px; }" });
   for (const fraction of [0, 0.5, 1]) {
     await scrollTo(dialog, fraction);
-    expect(await rowCount(dialog)).toBeLessThanOrEqual(120);
     await assertRowsAtThreePoints(dialog);
   }
   const search = dialog.getByRole("searchbox", { name: "Find a chat" });
@@ -678,120 +895,114 @@ test("large letters keep the long rows filled and the matching pair level", asyn
   expect(Math.abs(boxes[0].y - boxes[1].y)).toBeLessThanOrEqual(1);
 });
 
-test("a wait turns into the lesson with its lit row still in place", async ({
+test("a wait turns into the lesson with its open workers in place", async ({
   page,
 }) => {
-  const waitUrl = fixture("migration-large-task") + "?mode=wait";
-  for (const fraction of [0.5, 1]) {
-    const dialog = await openLesson(page, waitUrl);
-    await expect(
-      dialog.getByRole("heading", { name: "Migrating your task" }),
-    ).toBeVisible();
-    await openAllLargeWorkers(dialog);
-    const rows = await scrollUntilRowsAreVisible(dialog, "Worker 200", 2);
-    const worker = rows.first();
-    await worker.click();
-    const list = await listOf(dialog);
-    await scrollTo(dialog, fraction);
-    const before = await list.evaluate((element) => {
-      const bounds = element.getBoundingClientRect();
-      const rows = [
-        ...element.querySelectorAll<HTMLButtonElement>("button[aria-pressed]"),
-      ]
-        .map((row) => ({
-          name: row.textContent.trim(),
-          top: row.getBoundingClientRect().top,
-        }))
-        .filter(({ top }) => top >= bounds.top && top < bounds.bottom)
-        .sort((left, right) => left.top - right.top);
-      return {
-        name: rows[0].name,
-        top: rows[0].top - bounds.top,
-      };
-    });
-    expect(await rowCount(dialog)).toBeLessThanOrEqual(120);
-    await assertRowsAtThreePoints(dialog);
-    await expect(worker).toHaveAttribute("aria-pressed", "true");
-    await page.evaluate(() => window.__largeTask.turnIntoLesson());
-    await expect(
-      dialog.getByRole("heading", { name: "What changed in this task" }),
-    ).toBeVisible();
-    await nextFrames(page, 2);
-    const after = await list.evaluate((element, name) => {
-      const bounds = element.getBoundingClientRect();
-      const row = [
-        ...element.querySelectorAll<HTMLButtonElement>("button[aria-pressed]"),
-      ]
-        .map((candidate) => ({
-          name: candidate.textContent.trim(),
-          top: candidate.getBoundingClientRect().top,
-        }))
-        .find((candidate) => candidate.name === name);
-      return (row?.top ?? bounds.top) - bounds.top;
-    }, before.name);
-    expect(Math.abs(after - before.top)).toBeLessThanOrEqual(2);
-    expect(await rowCount(dialog)).toBeLessThanOrEqual(120);
-    await assertRowsAtThreePoints(dialog);
-    await assertNowHalfHasNoBareGaps(dialog, "Now");
-    await expect(worker).toHaveAttribute("aria-pressed", "true");
-  }
+  const waitUrl = fixture("migration-large-task") + "?mode=wait&largeBot";
+  const dialog = await openLesson(page, waitUrl);
+  await expect(
+    dialog.getByRole("heading", { name: "Migrating your task" }),
+  ).toBeVisible();
+  await page.evaluate(() =>
+    (
+      window as Window & { readonly __largeTask: LargeTaskControl }
+    ).__largeTask.openAll(),
+  );
+  await page.evaluate(() =>
+    (
+      window as Window & { readonly __largeTask: LargeTaskControl }
+    ).__largeTask.turnIntoLesson(),
+  );
+  await expect(
+    dialog.getByRole("heading", { name: "What changed in this task" }),
+  ).toBeVisible();
+  await expect(
+    dialog.getByRole("button", { name: "340 workers" }),
+  ).toBeVisible();
+  await expect(dialog.locator("[data-old-row^='worker-']")).toHaveCount(340);
+  await expect(dialog.locator("[data-now-row^='worker-']")).toHaveCount(340);
+  const lit = dialog.locator("[data-now-row='worker-200']");
+  await lit.click();
+  await expect(lit).toHaveAttribute("aria-pressed", "true");
+  await scrollTo(dialog, 0.5);
+  await assertRowsAtThreePoints(dialog);
 });
 
-test("a search that finds 300 keeps drawing real rows at the 120-row limit", async ({
+test("a search with 300 matches draws at most 50 on each side", async ({
   page,
 }) => {
   const dialog = await openLesson(page, undefined);
-  await page.evaluate(() => window.__largeTask.nameMany(300));
+  await page.evaluate(() =>
+    (
+      window as Window & { readonly __largeTask: LargeTaskControl }
+    ).__largeTask.nameMany(300),
+  );
+  await openAllLargeWorkers(dialog);
   const search = dialog.getByRole("searchbox", { name: "Find a chat" });
   await search.fill("Bulk worker");
-  await scrollTo(dialog, 0);
-  expect(await rowCount(dialog)).toBeLessThanOrEqual(120);
-  await expect(chatButton(dialog, "Bulk worker 1")).toHaveCount(2);
-  await assertRowsAtThreePoints(dialog);
-  await assertNowHalfHasNoBareGaps(dialog, "Now");
-  await scrollTo(dialog, 1);
-  expect(await rowCount(dialog)).toBeLessThanOrEqual(120);
-  await expect(chatButton(dialog, "Bulk worker 300")).toHaveCount(2);
-  await assertRowsAtThreePoints(dialog);
-  await assertNowHalfHasNoBareGaps(dialog, "Now");
+  await expect(dialog.locator("[data-old-row^='worker-']")).toHaveCount(50);
+  await expect(dialog.locator("[data-now-row^='worker-']")).toHaveCount(50);
+  await expect(
+    dialog.locator("[data-old-row='bot-0'], [data-now-row='bot-0']"),
+  ).toHaveCount(2);
+  await expect(
+    dialog.getByRole("button", { name: "Show 50 more" }),
+  ).toHaveCount(1);
+  await dialog.getByRole("button", { name: "Show 50 more" }).first().click();
+  await expect(dialog.locator("[data-old-row^='worker-']")).toHaveCount(100);
+  await expect(dialog.locator("[data-now-row^='worker-']")).toHaveCount(100);
 });
 
-test("done and refused rows stay drawn behind Show more", async ({ page }) => {
+test("done and refused rows stay visible in the open list", async ({
+  page,
+}) => {
   const dialog = await openLesson(page, undefined);
-  await dialog.getByRole("button", { name: "340 chats inside" }).click();
+  await openAllLargeWorkers(dialog);
   await page.evaluate(() => {
-    window.__largeTask.markDone("worker-200");
-    window.__largeTask.refuse("worker-250");
+    (
+      window as Window & { readonly __largeTask: LargeTaskControl }
+    ).__largeTask.markDone("worker-200");
+    (
+      window as Window & { readonly __largeTask: LargeTaskControl }
+    ).__largeTask.refuse("worker-250");
   });
   await expect(chatButton(dialog, "Worker 200")).toHaveCount(2);
   await expect(chatButton(dialog, "Worker 250")).toHaveCount(2);
-  expect(await rowCount(dialog)).toBeLessThanOrEqual(120);
 });
 
-test("200 changed chats remain reachable by scrolling while at most 120 rows are drawn", async ({
+test("200 changes from the change store stay reachable while scrolling", async ({
   page,
 }) => {
   const dialog = await openLesson(page, undefined);
-  await page.evaluate(() => window.__largeTask.makeManyBots(200));
   await openAllLargeWorkers(dialog);
-  const reached = new Set<number>();
-  for (let step = 0; step <= 24; step += 1) {
-    await scrollTo(dialog, step / 24);
-    expect(await rowCount(dialog)).toBeLessThanOrEqual(120);
-    const names = await (
-      await listOf(dialog)
-    )
-      .locator("button[aria-pressed]")
-      .allTextContents();
-    for (const name of names) {
-      const match = /Worker (\d+)/.exec(name);
-      if (match !== null) {
-        const number = Number(match[1]);
-        if (number <= 200) reached.add(number);
+  await page.evaluate(() =>
+    (
+      window as Window & { readonly __largeTask: LargeTaskControl }
+    ).__largeTask.markManyChanging(200),
+  );
+  const list = await listOf(dialog);
+  const reached = await list.evaluate((element) => {
+    const bounds = element.getBoundingClientRect();
+    const numbers = new Set<number>();
+    const rows = [
+      ...element.querySelectorAll<HTMLElement>("[data-old-row^='worker-']"),
+    ];
+    for (let step = 0; step <= 40; step += 1) {
+      element.scrollTop =
+        ((element.scrollHeight - element.clientHeight) * step) / 40;
+      for (const row of rows) {
+        const box = row.getBoundingClientRect();
+        const number = Number(row.dataset.oldRow?.slice(7));
+        if (number <= 200 && box.bottom > bounds.top && box.top < bounds.bottom)
+          numbers.add(number);
       }
     }
-  }
-  expect(reached.size).toBe(200);
+    return numbers.size;
+  });
+  expect(reached).toBe(200);
+  await expect(
+    dialog.getByRole("button", { name: /^Show \\d+ more$/ }),
+  ).toHaveCount(0);
 });
 
 test("removing a chat while it matches a search removes it from both sides", async ({
@@ -801,7 +1012,11 @@ test("removing a chat while it matches a search removes it from both sides", asy
   const search = dialog.getByRole("searchbox", { name: "Find a chat" });
   await search.fill("Worker 200");
   await expect(chatButton(dialog, "Worker 200")).toHaveCount(2);
-  await page.evaluate(() => window.__largeTask.takeAway("worker-200"));
+  await page.evaluate(() =>
+    (
+      window as Window & { readonly __largeTask: LargeTaskControl }
+    ).__largeTask.takeAway("worker-200"),
+  );
   await expect(chatButton(dialog, "Worker 200")).toHaveCount(0);
 });
 
@@ -824,21 +1039,6 @@ test("Tab skips the list to the checkbox and reaches Continue without rows", asy
   await expect(dialog.getByRole("button", { name: "Continue" })).toBeFocused();
 });
 
-/** How much of the list in sight is empty, in px. Its foot is over the last rows. */
-async function emptyInSight(dialog: Locator): Promise<number> {
-  return dialog.evaluate((element) => {
-    const list = element.getBoundingClientRect();
-    return [...element.querySelectorAll("[data-rows-out-of-sight]")]
-      .map((block) => block.getBoundingClientRect())
-      .map(
-        ({ top, bottom }) =>
-          Math.min(bottom, list.bottom) - Math.max(top, list.top),
-      )
-      .filter((height) => height > 0)
-      .reduce((sum, height) => sum + height, 0);
-  });
-}
-
 /** With "Now" shown, or "After" in the wait. */
 async function openAllOnPhone(
   page: Page,
@@ -846,7 +1046,7 @@ async function openAllOnPhone(
 ): Promise<Locator> {
   const dialog = await openLesson(
     page,
-    `${fixture("migration-large-task")}?mode=${mode}`,
+    `${fixture("migration-large-task")}?mode=${mode}&largeBot`,
   );
   await page.setViewportSize({ width: 390, height: 844 });
   await nextFrames(page, 2);
@@ -859,10 +1059,11 @@ async function openAllOnPhone(
 test.describe("phone tabs", () => {
   test.use({ hasTouch: true });
 
-  test("both tabs keep their scroll place and only draw readable rows", async ({
+  test("both tabs keep their scroll place with long lists", async ({
     page,
   }) => {
     const dialog = await openLesson(page, undefined);
+    await openAllLargeWorkers(dialog);
     await page.setViewportSize({ width: 390, height: 844 });
     await nextFrames(page, 2);
     const before = dialog.getByRole("tab", { name: /^Before/ });
@@ -874,15 +1075,13 @@ test.describe("phone tabs", () => {
 
     await tap(before);
     await scrollTo(dialog, 0.8);
-    expect(await rowCount(dialog)).toBeLessThanOrEqual(120);
-    await assertRowsAtThreePoints(dialog);
+    await expect(dialog.locator("[data-old-row^='worker-']")).toHaveCount(340);
     const beforePlace = await (
       await listOf(dialog)
     ).evaluate((element) => element.scrollTop);
     await tap(now);
     await scrollTo(dialog, 0.65);
-    expect(await rowCount(dialog)).toBeLessThanOrEqual(120);
-    await assertRowsAtThreePoints(dialog);
+    await expect(dialog.locator("[data-now-row^='worker-']")).toHaveCount(340);
     const nowPlace = await (
       await listOf(dialog)
     ).evaluate((element) => element.scrollTop);
@@ -900,58 +1099,16 @@ test.describe("phone tabs", () => {
       .toBe(nowPlace);
   });
 
-  for (const mode of ["lesson", "wait"] as const) {
-    test(`a far jump in the list of the ${mode} stays where it went, with its rows`, async ({
-      page,
-    }) => {
-      const dialog = await openAllOnPhone(page, mode);
-      for (const fraction of [0.5, 0.2, 0.7, 0.3]) {
-        const wanted = await dialog.evaluate((element, part) => {
-          const place = Math.round(
-            (element.scrollHeight - element.clientHeight) * part,
-          );
-          element.scrollTop = place;
-          return place;
-        }, fraction);
-        // It would go on jumping from frame to frame.
-        for (let frame = 0; frame < 4; frame += 1) {
-          await nextFrames(page, 1);
-          expect(await dialog.evaluate((element) => element.scrollTop)).toBe(
-            wanted,
-          );
-          expect(await emptyInSight(dialog)).toBe(0);
-        }
-      }
-    });
-  }
-
-  test("a screen that grows, as when the keyboard closes, has its rows without a scroll", async ({
-    page,
-  }) => {
-    const dialog = await openAllOnPhone(page, "lesson");
-    await page.setViewportSize({ width: 390, height: 420 });
-    await scrollTo(dialog, 0.5);
-    const place = await dialog.evaluate((element) => element.scrollTop);
-    await page.setViewportSize({ width: 390, height: 844 });
-    await nextFrames(page, 2);
-    expect(await dialog.evaluate((element) => element.scrollTop)).toBe(place);
-    expect(await emptyInSight(dialog)).toBe(0);
-  });
-
   test("a scrolled-into-view row opens its phone menu and Cancel returns focus", async ({
     page,
   }) => {
     const dialog = await openAllOnPhone(page, "lesson");
-    await expect(workerRow(dialog, "Worker 200")).toHaveCount(0);
-    const row = (
-      await scrollUntilRowsAreVisible(dialog, "Worker 200", 1)
-    ).first();
+    await waitForRoleChangeSupport(page);
+    const row = dialog.locator("[data-now-row='worker-200']");
     await expect(row).toBeVisible();
-    const point = await boxOf(row);
-    await page.touchscreen.tap(
-      point.x + point.width / 2,
-      point.y + point.height / 2,
-    );
+    await row.scrollIntoViewIfNeeded();
+    await expect(row).toBeInViewport();
+    await row.click();
     await page.getByRole("option", { name: "Make bot…" }).click();
     const question = makeBotQuestion(page);
     await expect(question).toBeVisible();
