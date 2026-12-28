@@ -171,6 +171,25 @@ interface UseGitDiffEditingArgs {
   readonly resumeDetachedDraft: boolean;
 }
 
+function useContextRevision(args: UseGitDiffEditingArgs) {
+  // Keep the loader stable so holding a selection doesn't rebuild the rows.
+  // Full contents always describe the latest revision, never a held patch.
+  const contextRevision = useRef<symbol | null>(null);
+  const patch = args.currentDiff?.patch;
+  useLayoutEffect(() => {
+    contextRevision.current = patch === undefined ? null : Symbol();
+    return () => {
+      contextRevision.current = null;
+    };
+  }, [
+    args.currentComparisonIdentity,
+    args.hostId,
+    args.currentDiff?.worktreeOid,
+    patch,
+  ]);
+  return contextRevision;
+}
+
 export function useGitDiffEditing(
   args: UseGitDiffEditingArgs,
 ): GitDiffEditingModel {
@@ -214,9 +233,13 @@ export function useGitDiffEditing(
   );
   const identityKey = useMemo(() => fileEditIdentityKey(identity), [identity]);
   const refetchContents = contentsQuery.refetch;
+  const contextRevision = useContextRevision(args);
   const loadDiffFiles = useCallback<FileDiffContentsLoader>(
     async (fileDiff) => {
+      const revision = contextRevision.current;
+      if (revision === null) throw new Error("Diff changed");
       const result = await refetchContents();
+      if (revision !== contextRevision.current) throw new Error("Diff changed");
       if (result.error !== null) throw result.error;
       const contents = result.data;
       if (contents === undefined) {
@@ -234,7 +257,7 @@ export function useGitDiffEditing(
       }
       return { oldFile: contents.oldFile, newFile: contents.newFile };
     },
-    [refetchContents],
+    [refetchContents, contextRevision],
   );
   const fileSession = useFileEditSession({
     client: args.client,
