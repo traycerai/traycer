@@ -873,17 +873,21 @@ export function createBuilding(options: {
 
   // ------------------------------------------------------------------ loop
 
-  function measure(): void {
-    const box = canvas.getBoundingClientRect();
+  function measureGround(box: DOMRect): void {
     const floor = ground.getBoundingClientRect();
-    width = box.width;
-    height = box.height;
-    narrow = width < NARROW_STAGE_WIDTH;
     floorBox = {
       middle: floor.left + floor.width / 2 - box.left,
       bottom: floor.bottom - box.top,
       height: floor.height,
     };
+  }
+
+  function measure(): void {
+    const box = canvas.getBoundingClientRect();
+    width = box.width;
+    height = box.height;
+    narrow = width < NARROW_STAGE_WIDTH;
+    measureGround(box);
     density = Math.min(window.devicePixelRatio, 2);
     canvas.width = Math.round(width * density);
     canvas.height = Math.round(height * density);
@@ -955,6 +959,8 @@ export function createBuilding(options: {
       letCrewIn(past, next);
       carryBoxesIn(past, next);
       if (past.step === next.step) return;
+      // A floor can move the ground without resizing it, which ResizeObserver misses.
+      measureGround(canvas.getBoundingClientRect());
       if ((next.step === "lighting" || next.step === "end") && !lightsOn) {
         lightsOn = true;
         lightsOnAt = clock;

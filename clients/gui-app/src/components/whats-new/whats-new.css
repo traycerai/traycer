@@ -2755,7 +2755,7 @@
   }
 
   .whats-new:has(.whats-new-window[data-floor="4"]) .whats-new-ground {
-    top: calc(var(--safe-area-inset-top) + 62px + var(--tall) * 0.355);
+    top: calc(var(--safe-area-inset-top) + 62px + var(--tall) * 0.365);
   }
 
   .whats-new-copy {
