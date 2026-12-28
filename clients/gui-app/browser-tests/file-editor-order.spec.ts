@@ -423,6 +423,22 @@ test("cold colours preserve both Find ranges after focus leaves the editor", asy
   await checkFile(page, "a" + original);
 });
 
+async function firstWordBox(page: Page) {
+  return lines(page)
+    .first()
+    .evaluate((row) => {
+      const text = document
+        .createTreeWalker(row, NodeFilter.SHOW_TEXT)
+        .nextNode();
+      if (!text) throw new Error("No text to drag over");
+      const range = new Range();
+      range.setStart(text, 7);
+      range.setEnd(text, 12);
+      const { left, right, top, height } = range.getBoundingClientRect();
+      return { left, right, y: top + height / 2 };
+    });
+}
+
 for (const mode of ["drag", "composition"]) {
   test(
     "cold colours reach the untouched row after " + mode,
@@ -440,19 +456,7 @@ for (const mode of ["drag", "composition"]) {
           selectionEnd: 1,
         });
       } else {
-        const box = await lines(page)
-          .first()
-          .evaluate((row) => {
-            const text = document
-              .createTreeWalker(row, NodeFilter.SHOW_TEXT)
-              .nextNode();
-            if (!text) throw new Error("No text to drag over");
-            const range = new Range();
-            range.setStart(text, 7);
-            range.setEnd(text, 12);
-            const { left, right, top, height } = range.getBoundingClientRect();
-            return { left, right, y: top + height / 2 };
-          });
+        const box = await firstWordBox(page);
         await page.mouse.move(box.left, box.y);
         await page.mouse.down();
         await page.mouse.move(box.right, box.y, { steps: 5 });
@@ -469,6 +473,72 @@ for (const mode of ["drag", "composition"]) {
           : "a" + original.replace("first", "bc"),
       );
       await expect(last.first()).toBeAttached();
+    },
+  );
+}
+
+test("cold colours resume when dragging selected text ends without pointerup", async ({
+  page,
+}) => {
+  await start(page, "cold");
+  await page.keyboard.type("a");
+  await checkFile(page, "a" + original);
+  const { left, right, y } = await firstWordBox(page);
+  const middle = (left + right) / 2;
+  await page.mouse.dblclick(middle, y);
+  await expect(
+    page.locator("diffs-container [data-selection-range]").first(),
+  ).toBeAttached();
+  const events = await page.evaluateHandle(() => {
+    const recorded: string[] = [];
+    for (const type of ["dragstart", "pointercancel", "pointerup", "dragend"]) {
+      document.addEventListener(type, () => recorded.push(type), true);
+    }
+    return recorded;
+  });
+  await page.mouse.move(middle, y);
+  await page.mouse.down();
+  await page.mouse.move(right + 50, y, { steps: 8 });
+  await releaseOverInteraction(page);
+  await expect(lines(page).last().locator("span[style]")).toHaveCount(0);
+  await page.mouse.up();
+  await expect
+    .poll(() => events.jsonValue())
+    .toEqual(["dragstart", "pointercancel", "dragend"]);
+  await expect(
+    lines(page).last().locator("span[style]").first(),
+  ).toBeAttached();
+  await checkFile(page, "a" + original);
+});
+
+for (const end of ["blur", "return"]) {
+  test(
+    "cold colours recover after a selection drag with " + end,
+    async ({ page }) => {
+      await start(page, "cold");
+      await page.keyboard.type("a");
+      await checkFile(page, "a" + original);
+      const { left, right, y } = await firstWordBox(page);
+      await page.mouse.move(left, y);
+      await page.mouse.down();
+      await page.mouse.move(right, y, { steps: 5 });
+      const last = lines(page).last().locator("span[style]");
+      await releaseOverInteraction(page);
+      await expect(last).toHaveCount(0);
+      if (end === "blur") {
+        await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+        await expect(last.first()).toBeAttached();
+        await page.mouse.up();
+        await checkFile(page, "a" + original);
+      } else {
+        await page.mouse.move(-10, y);
+        await page.mouse.move(right, y);
+        await expect(last).toHaveCount(0);
+        await page.mouse.up();
+        await page.keyboard.type("bc");
+        await checkFile(page, "a" + original.replace("first", "bc"));
+        await expect(last.first()).toBeAttached();
+      }
     },
   );
 }

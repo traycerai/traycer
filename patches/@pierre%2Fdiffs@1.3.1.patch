@@ -88,15 +88,65 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  	}
  	getState() {
  		const fileInstance = this.#fileInstance;
-@@ -779,6 +838,7 @@
- 				if (e.pointerType !== "mouse") return;
- 				this.#selectEventDisposes?.forEach((dispose) => dispose());
- 				this.#selectEventDisposes = void 0;
-+				if (this.#isContentMouseDown || this.#isGutterMouseDown) this.#tokenizer?.resumeBackgroundTokenize();
- 				if (this.#isGutterMouseDown) {
- 					this.#isGutterMouseDown = false;
- 					this.#focus();
-@@ -958,6 +1018,7 @@
+@@ -740,6 +799,29 @@
+ 			this.#contentHasFocus = false;
+ 			this.#shouldIgnoreSelectionChange = false;
+ 		};
++		// A native drag cancels the pointer at dragstart. Repainting before
++		// dragend would detach its source and swallow the drop.
++		let draggingText = false;
++		const finishSelection = (event) => {
++			const released = event.type === "pointerup";
++			if (event.type === "pointercancel" && draggingText) return;
++			if ((released || event.type === "pointercancel") && event.pointerType !== "mouse") return;
++			draggingText = false;
++			if (!released && !this.#isContentMouseDown && !this.#isGutterMouseDown) return;
++			this.#selectEventDisposes?.forEach((dispose) => dispose());
++			this.#selectEventDisposes = void 0;
++			if (this.#isContentMouseDown || this.#isGutterMouseDown) this.#tokenizer?.resumeBackgroundTokenize();
++			if (this.#isGutterMouseDown) {
++				this.#isGutterMouseDown = false;
++				if (released) this.#focus();
++			}
++			if (!this.#isComposing) this.#shouldIgnoreSelectionChange = false;
++			this.#isContentMouseDown = false;
++			this.#shiftKeyPressed = false;
++			this.#selectionStart = void 0;
++			this.#reservedSelections = void 0;
++			if (released && this.#options.enabledSelectionAction === true && this.#selections !== void 0 && this.#selections.length > 0 && !isCollapsedSelection(this.#selections.at(-1))) this.#updateSelections(this.#selections);
++		};
+ 		this.#globalEventDisposes = [
+ 			addEventListener(document, "focusin", (event) => {
+ 				if (!replacementFocusTargetIsContent(event)) cancelReplacementFocus();
+@@ -775,21 +857,13 @@
+ 				if (this.#reservedSelections !== void 0) this.#updateSelections([...this.#reservedSelections.filter((reservedSelection) => !selectionIntersects(reservedSelection, selection)), selection]);
+ 				else this.#updateSelections([selection]);
+ 			}, { passive: true }),
+-			addEventListener(document, "pointerup", (e) => {
+-				if (e.pointerType !== "mouse") return;
+-				this.#selectEventDisposes?.forEach((dispose) => dispose());
+-				this.#selectEventDisposes = void 0;
+-				if (this.#isGutterMouseDown) {
+-					this.#isGutterMouseDown = false;
+-					this.#focus();
+-				}
+-				this.#shouldIgnoreSelectionChange = false;
+-				this.#isContentMouseDown = false;
+-				this.#shiftKeyPressed = false;
+-				this.#selectionStart = void 0;
+-				this.#reservedSelections = void 0;
+-				if (this.#options.enabledSelectionAction === true && this.#selections !== void 0 && this.#selections.length > 0 && !isCollapsedSelection(this.#selections.at(-1))) this.#updateSelections(this.#selections);
++			addEventListener(document, "pointerup", finishSelection, { passive: true }),
++			addEventListener(document, "pointercancel", finishSelection, { passive: true }),
++			addEventListener(document, "dragstart", () => {
++				draggingText = this.#isContentMouseDown;
+ 			}, { passive: true }),
++			addEventListener(document, "dragend", finishSelection, { passive: true }),
++			addEventListener(window, "blur", finishSelection, { passive: true }),
+ 			addEventListener(document, "keydown", (e) => {
+ 				if (e.key === "Shift") this.#selectionStart = this.#selections?.at(-1);
+ 			}, { passive: true }),
+@@ -958,6 +1032,7 @@
  				if (!targetIsContentElement(e)) return;
  				e.preventDefault();
  			}),
@@ -104,7 +154,7 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  			addEventListener(contentEl, "compositionstart", (e) => {
  				if (!targetIsContentElement(e)) return;
  				this.#isComposing = true;
-@@ -968,6 +1029,7 @@
+@@ -968,6 +1043,7 @@
  				this.#shouldIgnoreSelectionChange = false;
  				const wasComposing = this.#isComposing;
  				this.#isComposing = false;
@@ -112,7 +162,7 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  				if (e.data !== "" || !wasComposing) this.#handleInput("insertText", e.data);
  			}, { passive: true })
  		];
-@@ -1527,7 +1589,8 @@
+@@ -1527,7 +1603,8 @@
  		}
  		if (this.#selections !== void 0 || this.#matches !== void 0 || this.#markerRenderer !== void 0) {
  			this.#updateSelections(this.#selections ?? []);
@@ -122,7 +172,7 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  		}
  		this.#markerRenderer?.removePopover();
  		this.#computeContentOffset(this.#contentElement);
-@@ -1642,6 +1705,7 @@
+@@ -1642,6 +1719,7 @@
  			renderLineAnnotations(newLineAnnotations, contentEl, gutterEl);
  		}
  		if (this.#options.__debug === true) console.log(`[diffs/editor] re-render in: ${round(performance.now() - t2)}ms,`, `tokenize in: ${round(t2 - t)}ms (${dirtyLines.size} dirty lines)`);
@@ -130,7 +180,7 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  	}
  	#handleInput(inputType, data) {
  		switch (inputType) {
-@@ -2562,7 +2626,7 @@
+@@ -2562,7 +2640,7 @@
  	}
  	#applyChange(change, newSelections, newLineAnnotations, options) {
  		const fileRef = this.getFile();
@@ -139,7 +189,7 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  		if (fileRef !== void 0 && onChange !== void 0) {
  			const lineAnnotations = newLineAnnotations ?? this.#lineAnnotations;
  			onChange(fileRef, lineAnnotations, {
-@@ -2597,8 +2661,27 @@
+@@ -2597,8 +2675,27 @@
  				} else shouldUpdateBuffer = true;
  			}
  		}
@@ -169,7 +219,7 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  		if (newSelections !== void 0) {
  			this.#updateSelections(newSelections);
  			if (options?.skipFocus !== true) {
-@@ -2691,8 +2774,7 @@
+@@ -2691,8 +2788,7 @@
  		if (cachedY !== void 0) return cachedY;
  		const lineElement = this.#getLineElement(line);
  		if (lineElement === void 0) return -1;
