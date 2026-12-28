@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { finishTestFile, resetTestFileState } from "./test-file-reset";
+import { createElement, type ReactElement } from "react";
+import { createRoot } from "react-dom/client";
+import { flushSync } from "react-dom";
 import type {
   File as DiffsFile,
   FileDiff as DiffsFileDiff,
@@ -187,37 +190,93 @@ describe("what one test file leaves for the next", () => {
     expect(document.hasFocus()).toBe(false);
   });
 
-  it("attaches an empty editor after reset cancels a detached diff's final frame", async () => {
+  // Each side of the reset needs its own jsdom shims.
+  function editorContainer(): HTMLDivElement {
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe = vi.fn();
+        unobserve = vi.fn();
+        disconnect = vi.fn();
+      },
+    );
+    vi.stubGlobal("matchMedia", () => ({
+      matches: false,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    Object.defineProperty(HTMLCanvasElement.prototype, "getContext", {
+      configurable: true,
+      value: () => ({
+        font: "",
+        measureText: (text: string) => ({ width: text.length * 8 }),
+      }),
+    });
+    const post = window.postMessage.bind(window);
+    window.postMessage = (message: unknown) => post(message, "*");
+    const element = document.createElement("div");
+    document.body.append(element);
+    return element;
+  }
+
+  it("resets a frame from a React diff without loading the main entry", async () => {
+    const { File, MultiFileDiff, EditProvider } =
+      await import("@pierre/diffs/react");
+    const { Editor } = await import("@pierre/diffs/edit");
+    const withEditor = (child: ReactElement) =>
+      createElement(
+        EditProvider<undefined>,
+        { createEditor: (options) => new Editor(options) },
+        child,
+      );
+    const ready =
+      Promise.withResolvers<import("@pierre/diffs/edit").Editor<undefined>>();
+    const root = createRoot(editorContainer());
+    const render = (edit: boolean) =>
+      flushSync(() =>
+        root.render(
+          withEditor(
+            createElement(MultiFileDiff<undefined>, {
+              oldFile: { name: "a.txt", contents: "before" },
+              newFile: { name: "a.txt", contents: "after" },
+              edit,
+              editorOptions: { onAttach: (editor) => ready.resolve(editor) },
+            }),
+          ),
+        ),
+      );
+    render(true);
+    const editor = await ready.promise;
+    const start = { line: 0, character: 0 };
+    editor.applyEdits([{ range: { start, end: start }, newText: "x" }]);
+    const frame = vi.spyOn(window, "requestAnimationFrame");
+    render(false);
+    expect(frame).toHaveBeenCalled();
+    resetTestFileState();
+    const attached = Promise.withResolvers<void>();
+    const next = createRoot(editorContainer());
+    flushSync(() =>
+      next.render(
+        withEditor(
+          createElement(File<undefined>, {
+            file: { name: "empty.txt", contents: "" },
+            edit: true,
+            editorOptions: { onAttach: () => attached.resolve() },
+          }),
+        ),
+      ),
+    );
+    try {
+      await attached.promise;
+    } finally {
+      next.unmount();
+      root.unmount();
+    }
+  });
+
+  it("attaches an empty editor after vi.resetModules and a detached diff's final frame", async () => {
     const { File, FileDiff, parseDiffFromFile } = await import("@pierre/diffs");
     const { Editor } = await import("@pierre/diffs/edit");
-    // Each side of the reset needs its own jsdom shims.
-    const container = () => {
-      vi.stubGlobal(
-        "ResizeObserver",
-        class {
-          observe = vi.fn();
-          unobserve = vi.fn();
-          disconnect = vi.fn();
-        },
-      );
-      vi.stubGlobal("matchMedia", () => ({
-        matches: false,
-        addEventListener: vi.fn(),
-        removeEventListener: vi.fn(),
-      }));
-      Object.defineProperty(HTMLCanvasElement.prototype, "getContext", {
-        configurable: true,
-        value: () => ({
-          font: "",
-          measureText: (text: string) => ({ width: text.length * 8 }),
-        }),
-      });
-      const post = window.postMessage.bind(window);
-      window.postMessage = (message: unknown) => post(message, "*");
-      const element = document.createElement("div");
-      document.body.append(element);
-      return element;
-    };
     const attach = async (instance: DiffsFileDiff | DiffsFile) => {
       const ready = Promise.withResolvers<void>();
       const editor = new Editor<undefined>({ onAttach: () => ready.resolve() });
@@ -231,7 +290,7 @@ describe("what one test file leaves for the next", () => {
         { name: "a.txt", contents: "before" },
         { name: "a.txt", contents: "after" },
       ),
-      fileContainer: container(),
+      fileContainer: editorContainer(),
     });
     const { editor, detach } = await attach(diff);
     const start = { line: 0, character: 0 };
@@ -239,11 +298,12 @@ describe("what one test file leaves for the next", () => {
     const frame = vi.spyOn(window, "requestAnimationFrame");
     detach();
     expect(frame).toHaveBeenCalled();
+    vi.resetModules();
     resetTestFileState();
     const file = new File<undefined>({}, undefined, true);
     file.hydrate({
       file: { name: "empty.txt", contents: "" },
-      fileContainer: container(),
+      fileContainer: editorContainer(),
     });
     const next = await attach(file);
     next.detach();

@@ -1,3 +1,4 @@
+import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { cleanup } from "@testing-library/react";
 import { afterAll, vi } from "vitest";
@@ -422,10 +423,18 @@ export function resetTestFileState(): void {
   // Node keeps Diffs across files. Cancelling its frame alone leaves the
   // queue waiting forever, including the next editor's onAttach callback.
   if (baseline.frames.size > 0) {
-    const id = fileURLToPath(import.meta.resolve("@pierre/diffs"));
-    const diffs =
-      workerMocker().evaluatedModules.idToModuleMap.get(id)?.exports;
-    if (hasRenderQueue(diffs)) diffs.clearRenderQueue();
+    // Vitest may have discarded the exports, or evaluated only a subpath.
+    // Resolve Node's shared queue only in workers that have loaded Diffs.
+    const modules = workerMocker().evaluatedModules.idToModuleMap;
+    const main = fileURLToPath(import.meta.resolve("@pierre/diffs"));
+    if (
+      modules.has(main) ||
+      modules.has(fileURLToPath(import.meta.resolve("@pierre/diffs/react"))) ||
+      modules.has(fileURLToPath(import.meta.resolve("@pierre/diffs/edit")))
+    ) {
+      const diffs: unknown = createRequire(import.meta.url)(main);
+      if (hasRenderQueue(diffs)) diffs.clearRenderQueue();
+    }
   }
   if (typeof globalThis.cancelAnimationFrame === "function") {
     for (const frame of baseline.frames) globalThis.cancelAnimationFrame(frame);
