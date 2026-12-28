@@ -3608,22 +3608,15 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
           get().setDraftAccountFollowsDefault(id, followsDefault);
           return;
         }
+        // Desktop keeps the pick in account preferences. The mirror row
+        // has no portable settings to publish for this change.
         const draft = get().drafts.find((row) => row.id === id);
-        if (!draft || !boundAccountPreferences()) return;
-        const key = draft.runSettingsKey ?? id;
-        const current = selectLandingDraftRunSelection(
-          useComposerRunSettingsStore.getState(),
-          key,
-        );
-        writeDesktopDraftRunSelection(key, settings, followsDefault);
-        if (current && sameChatRunSettings(current.settings, settings)) return;
-        // The actual desktop preference stays in the account store.
-        set((state) => ({
-          drafts: state.drafts.map((row) =>
-            row.id === id ? { ...row, ...landingContentEdit(row) } : row,
-          ),
-        }));
-        notifyDraftLocalEdit(id);
+        if (draft !== undefined)
+          writeDesktopDraftRunSelection(
+            draft.runSettingsKey ?? id,
+            settings,
+            followsDefault,
+          );
       },
 
       setDraftSettings: (id, settings) => {
@@ -3635,8 +3628,8 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
             useComposerRunSettingsStore.getState(),
             key,
           );
-          get().setDraftRunSelection(
-            id,
+          writeDesktopDraftRunSelection(
+            key,
             settings,
             current?.followsDefault ?? true,
           );
@@ -3848,13 +3841,7 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
         return {
           drafts: drafts.map((draft) => ({
             ...draft,
-            // Zero distinguishes a pending tab gesture from a legacy dirty
-            // row whose authoring history is unknown.
-            localContentGeneration:
-              draft.localContentGeneration ??
-              (draft.generation > draft.syncedGeneration && draft.mirrorBase
-                ? 0
-                : undefined),
+            localContentGeneration: persistedContentGeneration(draft),
             settings:
               draft.settings === null
                 ? null
@@ -5170,6 +5157,18 @@ export function freshLandingMirrorState(): Omit<
     accountFollowsDefault: false,
     namedHostId: null,
   };
+}
+
+function persistedContentGeneration(draft: LandingDraftTab) {
+  // A missing marker already restores as the current dirty generation.
+  // Avoid expanding every legacy draft when saving the first new edit.
+  if (draft.localContentGeneration === draft.generation) return undefined;
+  if (draft.localContentGeneration !== undefined)
+    return draft.localContentGeneration;
+  // Zero distinguishes a pending tab gesture from an authored edit.
+  return draft.generation > draft.syncedGeneration && draft.mirrorBase
+    ? 0
+    : undefined;
 }
 
 function restoredContentGeneration(

@@ -545,7 +545,7 @@ export class DraftMirrorSession {
     DraftDocument | DraftListTombstone
   >();
   private readonly checkedComposers = new Set<string>();
-  private readingComputer = false;
+  private savesDuringComputerList: Set<string> | null = null;
   private readonly unavailableComposers = new Set<string>();
   /** An unanswered save may be the next row we read back from this store. */
   private readonly unansweredComposers = new Map<
@@ -1359,6 +1359,7 @@ export class DraftMirrorSession {
     this.unavailableComposers.clear();
     this.held.clear();
     this.savedHere.clear();
+    this.savesDuringComputerList?.clear();
     this.seenWhileUnsaved.clear();
     this.waitingComposers.clear();
     this.checkedComposers.clear();
@@ -1447,11 +1448,11 @@ export class DraftMirrorSession {
         await this.runCloudListing(guards, bootOwner, signal);
       else {
         this.checkedComposers.clear();
-        this.readingComputer = true;
+        this.savesDuringComputerList = new Set();
         try {
           await this.runComputerListing(guards, bootOwner, signal);
         } finally {
-          this.readingComputer = false;
+          this.savesDuringComputerList = null;
         }
       }
     } catch (error: unknown) {
@@ -1525,11 +1526,15 @@ export class DraftMirrorSession {
     // Tombstone ids and live subscribe frames received during bootstrap are
     // in `listedIds` so they are not also dropped.
     this.held.forEach((_, draftId) => listedIds.add(draftId));
+    // A conflict copy can be saved while this snapshot is in flight.
+    // Its acknowledgement has no stream sequence, so beginSnapshot can
+    // discard its held entry. Absence here says nothing about that save.
+    this.savesDuringComputerList?.forEach((id) => listedIds.add(id));
     this.sink.dropAbsentFromList(this.hostId, listedIds);
     // An identical local row can acquire or lose a deletion witness without a store edit.
     this.onListed?.();
     if (!stillCurrent()) return;
-    this.readingComputer = false;
+    this.savesDuringComputerList = null;
     this.listingEnded(settled);
     if (this.streamSession === null) {
       this.stopped = false;
@@ -2194,7 +2199,8 @@ export class DraftMirrorSession {
     if (
       (entry.composerGeneration || entry.write.kind === "landing") &&
       entry.write.revision > 0 &&
-      (this.readingComputer || this.touchedSinceListing !== null)
+      (this.savesDuringComputerList !== null ||
+        this.touchedSinceListing !== null)
     ) {
       // The listing drains dirty drafts after installing its rows.
       this.scheduleRetry(draftId);
@@ -2726,7 +2732,7 @@ export class DraftMirrorSession {
         : this.reconcileWaiting(draftId, signal);
     }
     if (
-      this.readingComputer ||
+      this.savesDuringComputerList !== null ||
       (this.held.get(draftId)?.kind === "row" &&
         this.revisionOfHeld(draftId) > basedOn) ||
       (this.seenWhileUnsaved.get(draftId) ?? 0) > basedOn
@@ -3010,6 +3016,13 @@ export class DraftMirrorSession {
     this.scheduleRetry(draftId);
   }
 
+  private rememberAcceptedSave(document: DraftDocument): void {
+    this.rememberLanding(document);
+    this.savedHere.set(document.draftId, document.revision);
+    if (document.kind === "landing")
+      this.savesDuringComputerList?.add(document.draftId);
+  }
+
   private async acceptUpsert(
     ready: CollectedWrite,
     response: DraftsUpsertResponse,
@@ -3025,8 +3038,7 @@ export class DraftMirrorSession {
     // stream alone cannot tell us that another device hasn't just saved.
     if (ready.composerGeneration?.() === ready.generation)
       this.checkedComposers.delete(draftId);
-    this.rememberLanding(response.draft);
-    this.savedHere.set(draftId, response.draft.revision);
+    this.rememberAcceptedSave(response.draft);
     if (
       (this.waitingComposers.get(draftId)?.revision ?? 0) <=
       response.draft.revision

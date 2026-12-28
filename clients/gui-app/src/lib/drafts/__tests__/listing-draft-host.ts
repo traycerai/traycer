@@ -30,6 +30,8 @@ export interface ComputerDrafts {
   /** What the answer to a save waits for once the draft is stored. */
   answers: Promise<void>;
   onStored?: () => void;
+  /** Hold the captured snapshot while the window continues to save. */
+  beforeListReply?: () => Promise<void>;
   /** How long a window waits with a save. */
   readonly timing: { readonly debounceMs: number; readonly maxWaitMs: number };
 }
@@ -153,12 +155,18 @@ export function mirrorComputer(
   messenger.setHandlerAtVersion(
     "drafts.list",
     DRAFT_LIST_OPTIONS.callerVersion,
-    () => ({
-      drafts: [...rows.values()].sort((a, b) => emptyText(a) - emptyText(b)),
-      tombstones: [],
-      snapshotSeq: computer.storeId === null ? 0 : computer.upserts.length + 1,
-      ...(computer.storeId !== null && { storeId: computer.storeId }),
-    }),
+    () => {
+      const snapshot = {
+        drafts: [...rows.values()].sort((a, b) => emptyText(a) - emptyText(b)),
+        tombstones: [],
+        snapshotSeq:
+          computer.storeId === null ? 0 : computer.upserts.length + 1,
+        ...(computer.storeId !== null && { storeId: computer.storeId }),
+      };
+      if (computer.beforeListReply)
+        return computer.beforeListReply().then(() => snapshot);
+      return snapshot;
+    },
   );
   messenger.setHandlerAtVersion(
     "drafts.upsert",

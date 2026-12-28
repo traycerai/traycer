@@ -1846,3 +1846,47 @@ it.each(["reconnect and restart", "close and reopen"])(
     expect(computer.rows.get(OLD_ID)).toEqual(peer);
   },
 );
+
+it("keeps the saved conflict copy focused when an earlier listing arrives", async () => {
+  const computer = bindCheckedComputer();
+  computer.rows.set(OLD_ID, landingDocument(OLD_ID, 1, "base"));
+  mirror.bindLandingAdoptionHost(HOST);
+  const live = mirrorComputer(mirror, computer);
+  await live.listed;
+  await settleLandingAppliesForTests();
+  openTab(OLD_ID, "base");
+  computer.rows.set(OLD_ID, landingDocument(OLD_ID, 2, "other"));
+  const captured = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  computer.beforeListReply = () => {
+    captured.resolve();
+    return release.promise;
+  };
+  useLandingDraftStore.getState().setDraftContent(OLD_ID, typed("local"), null);
+  // The rejected save makes the copy and requests a fresh listing.
+  await live.session.flush([OLD_ID]);
+  await captured.promise;
+  const [copy] = stripIds();
+  try {
+    expect(copy).not.toBe(OLD_ID);
+    await live.session.flush([copy]);
+    await live.session.drainWrites([copy]);
+    expect(computer.rows.get(copy)).toMatchObject({
+      kind: "landing",
+      portable: { content: typed("local") },
+    });
+    expect(selectedRefKey()).toBe("draft:" + copy);
+  } finally {
+    release.resolve();
+  }
+  await live.session.refresh();
+  await settleLandingAppliesForTests();
+  expect(stripIds()).toEqual([copy]);
+  await live.session.refresh();
+  await settleLandingAppliesForTests();
+  expect(selectedRefKey()).toBe("draft:" + copy);
+  expect(computer.rows.get(OLD_ID)).toMatchObject({
+    kind: "landing",
+    portable: { content: typed("other") },
+  });
+});

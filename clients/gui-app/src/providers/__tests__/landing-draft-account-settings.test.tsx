@@ -1190,9 +1190,11 @@ describe("landing draft settings", () => {
       await switchAccount(main, ALICE);
       act(() => mirrorHostListing([hostDraft("original", null)], []));
       await waitFor(() => expect(savedDraft("original").id).toBe("original"));
+      const beforePick = savedDraft("original").generation;
       act(() =>
         useLandingDraftStore.getState().setDraftSettings("original", TERRA),
       );
+      expect(savedDraft("original").generation).toBe(beforePick);
       await main.flush();
       act(() =>
         mirrorHostListing(
