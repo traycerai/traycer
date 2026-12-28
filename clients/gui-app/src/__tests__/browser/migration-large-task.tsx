@@ -85,7 +85,7 @@ const runnerHost = new MockRunnerHost({
   },
   hosts: [],
   workspaceFolderPickerPaths: undefined,
-  hasLocalHost: undefined,
+  hasLocalHost: true,
   traycerCli: undefined,
 });
 const roleRequests: Array<{
