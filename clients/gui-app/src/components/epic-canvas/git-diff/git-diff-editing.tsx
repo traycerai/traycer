@@ -117,15 +117,14 @@ export const DRIFT_RETRY_MAX_DELAY_MS = 30_000;
  * `@pierre/diffs`' own async (and single-attempt) `loadDiffFiles` path.
  */
 export interface EditableDiffFiles {
+  readonly seedDiffersFromDisk: boolean;
   readonly oldFile: FileContents | null;
   readonly newFile: FileContents;
 }
 
 /** The `editSession` prop shape `DiffContentPrimitive`/`FileDiffContent` expect. */
-export interface GitDiffEditSession {
+export interface GitDiffEditSession extends EditableDiffFiles {
   readonly editorOptions: EditorOptions<undefined>;
-  readonly oldFile: FileContents | null;
-  readonly newFile: FileContents;
 }
 
 export interface GitDiffEditingModel {
@@ -457,6 +456,7 @@ export function useGitDiffEditing(
         ? editSeed.content
         : hydratedNewFile.contents;
     return {
+      seedDiffersFromDisk: seedContent !== hydratedNewFile.contents,
       oldFile: hydratedOldFile ?? null,
       newFile: { ...hydratedNewFile, contents: seedContent },
     };
@@ -847,11 +847,7 @@ function computeGitDiffEditSession(
   editorOptions: EditorOptions<undefined>,
 ): GitDiffEditSession | undefined {
   if (!active || !hydrated || editableFiles === null) return undefined;
-  return {
-    editorOptions,
-    oldFile: editableFiles.oldFile,
-    newFile: editableFiles.newFile,
-  };
+  return { ...editableFiles, editorOptions };
 }
 
 function canOfferGitDiffEdit(args: {

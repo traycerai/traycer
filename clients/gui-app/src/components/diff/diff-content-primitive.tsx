@@ -75,6 +75,7 @@ export interface DiffContentPrimitiveProps {
      */
     readonly oldFile: FileContents | null;
     readonly newFile: FileContents;
+    readonly seedDiffersFromDisk?: boolean;
   };
   /**
    * Host metadata hint that the target file has zero bytes on disk. The
@@ -219,8 +220,8 @@ export function DiffContentPrimitive(
         ),
       );
   }, [comparison.files, props.patch, privateKey, editOldFile, editNewFile]);
-  // Git can still report the old OID after an outside write. Both hydrated
-  // keys include the complete file pair, even when no keystroke followed.
+  // Git can still report the old OID after an outside write. An expanded
+  // pair is reusable only if it matches both the seed and the fresh read.
   if (
     comparison.key !== readKey ||
     (editNewFile !== undefined &&
@@ -228,7 +229,8 @@ export function DiffContentPrimitive(
         (file, index) =>
           comparison.partialAtParse[index] &&
           !file.isPartial &&
-          file.cacheKey !== fileDiffs[index]?.cacheKey,
+          (file.cacheKey !== fileDiffs[index]?.cacheKey ||
+            props.editSession?.seedDiffersFromDisk === true),
       ))
   ) {
     setComparison(readComparison());

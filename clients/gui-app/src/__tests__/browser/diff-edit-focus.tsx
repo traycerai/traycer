@@ -331,13 +331,7 @@ export function DiffEditFocusFixture() {
   const hookSession = editing.editSession;
   const editSession = useMemo(
     () =>
-      hookSession === undefined
-        ? undefined
-        : {
-            editorOptions,
-            oldFile: hookSession.oldFile,
-            newFile: hookSession.newFile,
-          },
+      hookSession === undefined ? undefined : { ...hookSession, editorOptions },
     [editorOptions, hookSession],
   );
   useLayoutEffect(() => {
@@ -415,7 +409,10 @@ export function DiffEditFocusFixture() {
           id="rewrite"
           onClick={() => {
             harness.worktreeContent = params.has("scroll")
-              ? harness.worktreeContent.replace("value145", "outside145")
+              ? harness.worktreeContent.replace(
+                  /value145|outside145/,
+                  (name) => (name === "value145" ? "outside145" : "value145"),
+                )
               : "agent-" +
                 harness.worktreeContent.replace("value30", "outside30");
             harness.notify();

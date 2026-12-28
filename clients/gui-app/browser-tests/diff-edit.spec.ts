@@ -1107,4 +1107,15 @@ test("leaving an unchanged edit drops context superseded on disk", async ({
   await expect(row).toHaveCount(0);
   await expand.click();
   await expect(row).toHaveText("const outside145 = 145;");
+
+  // The retained clean draft now matches the expanded row, but disk changes again.
+  await page.locator("#rewrite").click();
+  await row.click();
+  await expect(root.locator("[data-caret]")).toBeAttached();
+  await page.locator("#switch").click();
+  await expect(root.locator('[contenteditable="true"]')).toHaveCount(0);
+  await page.locator("#switch").click();
+  await expect(row).toHaveCount(0);
+  await expand.click();
+  await expect(row).toHaveText("const value145 = 145;");
 });
