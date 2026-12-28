@@ -1,4 +1,4 @@
-import type { ChatTranscriptJumpRequest } from "@/stores/chats/chat-tab-transcript-jump-store";
+import { useTranscriptJump } from "@/components/chat/use-open-chat-requests";
 import { readHeldActivity } from "./held-activity";
 import { outsideActivityView } from "@/stores/chats/outside-activity-view";
 import { WebhookRequestArrival } from "./segments/webhook/webhook-request-arrival";
@@ -158,9 +158,9 @@ import {
 import { ChatFindIndexSource } from "@/components/chat/chat-find-index-source";
 import { ChatFindIndexReadSource } from "@/components/chat/chat-find-index-read-source";
 import {
-  useChatTranscriptJumpStore,
+  type ChatTranscriptJumpRequest,
   type BotChatView,
-} from "@/stores/chats/chat-transcript-jump-store";
+} from "@/stores/chats/chat-tab-transcript-jump-store";
 import {
   CHAT_NAVIGATION_HIGHLIGHT_DURATION_MS,
   chatBlockCenteredScrollTop,
@@ -849,6 +849,7 @@ export type ChatScrollRequestOutcome = "landed" | "exhausted" | "cancelled";
  * not hydrated yet.
  */
 interface PendingScrollRequestLanding {
+  readonly stopJump?: () => void;
   readonly nextProbe?: (rows: CourierUnreadLine["probeRows"]) => boolean;
   readonly waitingForUnread?: CourierUnreadLine["showing"];
   /** Identity of the reply the host counted for this visit. */
@@ -5643,6 +5644,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       const pending = pendingScrollRequestLandingRef.current;
       if (pending === null || pending.requestId !== requestId) return;
       pendingScrollRequestLandingRef.current = null;
+      pending.stopJump?.();
       pending.holdAt?.(null);
       if (pending.kind === "message" && pending.source === "owner")
         findLandingSettledRef.current(pending.messageId, outcome);
@@ -5654,7 +5656,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   useLayoutEffect(
     () => () => {
       const pending = pendingScrollRequestLandingRef.current;
-      if (pending?.unread || pending?.holdAt || pending?.waitingForUnread)
+      if (
+        pending?.stopJump ||
+        pending?.unread ||
+        pending?.holdAt ||
+        pending?.waitingForUnread
+      )
         settleScrollRequest(pending.requestId, "cancelled");
     },
     [settleScrollRequest],
@@ -9251,6 +9258,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       animated: boolean,
       blockId: string | null,
     ): void => {
+      onReaderMovedRef.current?.();
       releaseForExplicitNavigation();
       setScrolledActiveUserMessageIdIfChanged(messageId);
       // The PART that draws the named card, which is the row the reveal below
@@ -10169,6 +10177,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         navigateToMessage(messageId, false, true, null);
         return;
       }
+      onReaderMovedRef.current?.();
       const superseded = pendingScrollRequestLandingRef.current;
       if (superseded) settleScrollRequest(superseded.requestId, "cancelled");
       releaseForExplicitNavigation();
@@ -10215,17 +10224,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // resolves it - a row id through the skeleton, a message id through the
   // rows or the host - and hydrates the row. Addressed to this tile, since
   // the chat may be open in another.
+  const requestTranscriptJump = useTranscriptJump();
   const requestFindIndexJump = useCallback(
-    (target: string): void => {
-      if (hostId === null) return;
-      useChatTranscriptJumpStore
-        .getState()
-        .requestTileJump(hostId, taskId, instanceId, {
-          kind: "message",
-          messageId: target,
-        });
-    },
-    [hostId, instanceId, taskId],
+    (messageId: string) =>
+      requestTranscriptJump({ kind: "message", messageId }),
+    [requestTranscriptJump],
   );
   // The index hit find is confirming: its row is hydrated where it stands, and
   // the client scan then keeps or drops the hit. See `ChatFindIndexReadSource`.
@@ -10890,34 +10893,30 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     onChatFindRenderedDataChange();
   }, [listRows, scheduleActiveViewportUpdate, onChatFindRenderedDataChange]);
 
+  const watchRequestAbort = useCallback(
+    (signal: AbortSignal | undefined, requestId: number) => {
+      if (signal === undefined) return undefined;
+      const cancel = () => {
+        if (pendingScrollRequestLandingRef.current?.requestId !== requestId)
+          return;
+        const action = activeNavigationSettleCleanupRef.current;
+        if (action?.owner === "request") action.cancel();
+        settleScrollRequest(requestId, "cancelled");
+      };
+      signal.addEventListener("abort", cancel, { once: true });
+      return () => signal.removeEventListener("abort", cancel);
+    },
+    [settleScrollRequest],
+  );
+
   useLayoutEffect(() => {
     const request = scrollRequestRef.current;
-    if (request === null) return;
+    if (request === null || request.jump?.signal.aborted) return;
     if (handledScrollRequestIdRef.current === request.requestId) return;
     handledScrollRequestIdRef.current = request.requestId;
     // A jump from outside the tile targets the transcript: an open-as-chat
     // view covering it would hide where the jump lands.
     closeSubagentDrillIn();
-    if (request.kind === "end") {
-      // The same supersession the message branch below performs: an `end`
-      // request is a reader action, so it is always the newer intent. Not
-      // redundant with `scrollToEnd`'s own cancel below - that ends only a
-      // landing whose loop is live, and the one this reaches was never ISSUED,
-      // which the `listRows` retry would otherwise place after the end.
-      const superseded = pendingScrollRequestLandingRef.current;
-      if (superseded !== null)
-        settleScrollRequest(superseded.requestId, "cancelled");
-      // The owner sends the reader to the end, as a message they send does:
-      // the chip is not owed after it.
-      unreadChipArmedRef.current = false;
-      unreadChipRetiredRef.current = true;
-      setUnreadChipSide(null);
-      scrollToEnd(request.animated ?? true, "end-request", undefined, () =>
-        onEndRequestTaken?.(request.requestId),
-      );
-      scrollRequestRef.current = null;
-      return;
-    }
     if (quoteGlideOutsideItsView(request, botChatView(courierSkin))) {
       // A reply quote's jump belongs to the view it was pressed in. The
       // chat's other view, mounted by a switch while it was on its
@@ -10927,18 +10926,35 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       scrollRequestRef.current = null;
       return;
     }
-    const messageId =
-      request.kind === "boundary" ? request.rowId : request.messageId;
-    const blockId = request.kind === "boundary" ? null : request.blockId;
     // A newer request supersedes whatever the previous one was still doing.
     const superseded = pendingScrollRequestLandingRef.current;
     if (superseded !== null)
       settleScrollRequest(superseded.requestId, "cancelled");
+    if (request.kind === "end") {
+      // The owner sends the reader to the end, as a message they send does:
+      // the chip is not owed after it.
+      unreadChipArmedRef.current = false;
+      unreadChipRetiredRef.current = true;
+      setUnreadChipSide(null);
+      scrollToEnd(
+        request.animated ?? true,
+        "end-request",
+        () => request.jump?.signal.aborted !== true,
+        () => onEndRequestTaken?.(request.requestId),
+      );
+      scrollRequestRef.current = null;
+      return;
+    }
+    const messageId =
+      request.kind === "boundary" ? request.rowId : request.messageId;
+    const blockId = request.kind === "boundary" ? null : request.blockId;
+    const stopJump = watchRequestAbort(request.jump?.signal, request.requestId);
     const landing: PendingScrollRequestLanding = {
       kind: request.kind,
       source: "owner",
       requestId: request.requestId,
       holdAt: holdActivityTarget(messageId),
+      ...(stopJump === undefined ? {} : { stopJump }),
       messageId: messageId,
       blockId: resolvedScrollBlockId(blockId),
       ...quoteLandingGlide(request),
@@ -10977,6 +10993,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     scrollToEnd,
     setScrolledActiveUserMessageIdIfChanged,
     settleScrollRequest,
+    watchRequestAbort,
     showNavigationHighlight,
   ]);
 

@@ -1,4 +1,4 @@
-import { use, useCallback, useMemo, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { create, useStore } from "zustand";
 import type {
   ChatApprovalState,
@@ -15,7 +15,6 @@ import {
 } from "@/stores/notifications/host-copy-delta";
 import { useChatAttachmentScope } from "@/components/chat/chat-attachment-scope-context";
 import { humanActionableApprovals } from "@/components/epic-canvas/renderers/chat-approval-visibility";
-import { TileMinimapContext } from "@/components/epic-canvas/tile-minimap/tile-minimap-context";
 import {
   censusOf,
   classifiableChat,
@@ -34,7 +33,7 @@ import type {
 import {
   useChatTranscriptJumpStore,
   type ChatTranscriptJumpTarget,
-} from "@/stores/chats/chat-transcript-jump-store";
+} from "@/stores/chats/chat-tab-transcript-jump-store";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import type { ChatsSlice } from "@/stores/epics/open-epic/types";
@@ -84,19 +83,19 @@ export function useTranscriptJump(): (
   target: ChatTranscriptJumpTarget,
 ) => void {
   const scope = useChatAttachmentScope();
-  const requestJump = useChatTranscriptJumpStore((state) => state.requestJump);
-  const requestTileJump = useChatTranscriptJumpStore(
-    (state) => state.requestTileJump,
+  const tileInstanceId = scope?.transcriptJump?.tileInstanceId;
+  const publicId = scope?.transcriptJump?.publicId ?? null;
+  const chatId = scope?.chatId;
+  return useCallback(
+    (target) => {
+      if (tileInstanceId !== undefined && chatId !== undefined) {
+        useChatTranscriptJumpStore
+          .getState()
+          .requestJump({ tileInstanceId, publicId, chatId, target });
+      }
+    },
+    [tileInstanceId, publicId, chatId],
   );
-  const tileInstanceId = use(TileMinimapContext);
-  return (target) => {
-    if (scope === null) return;
-    if (tileInstanceId === null) {
-      requestJump(scope.hostId, scope.chatId, target);
-    } else {
-      requestTileJump(scope.hostId, scope.chatId, tileInstanceId, target);
-    }
-  };
 }
 
 /**

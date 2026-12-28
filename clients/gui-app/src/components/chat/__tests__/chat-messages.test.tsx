@@ -1,3 +1,7 @@
+import {
+  TRANSCRIPT_JUMP_TTL_MS,
+  useChatTranscriptJumpStore,
+} from "@/stores/chats/chat-tab-transcript-jump-store";
 import { rememberDrawnScreen } from "@/stores/chats/drawn-screen";
 import { transcriptListRows } from "@/stores/chats/transcript-list-rows";
 import { appLogger } from "@/lib/logger";
@@ -14474,6 +14478,55 @@ describe("ChatMessages scroll policy", () => {
         } finally {
           held.spy.mockRestore();
         }
+      });
+
+      it("expires a jump already handed to a hidden list and never reissues its scroll", async () => {
+        const messages = makeCompletedTranscript(30);
+        const target = messages[10];
+        const onScrollRequestSettled = vi.fn();
+        const { rerenderWith } = renderChatMessages({
+          messages,
+          scrollStateKey: "landing-expires-hidden",
+          onScrollRequestSettled,
+        });
+        await settleLegendList();
+
+        const jumps = useChatTranscriptJumpStore;
+        jumps.getState().requestJump({
+          tileInstanceId: "hidden-landing",
+          chatId: "chat",
+          publicId: null,
+          target: { kind: "message", messageId: target.id },
+        });
+        const jump = jumps.getState().requestsByTileId["hidden-landing"];
+        if (jump === undefined) throw new Error("expected the pending jump");
+        const held = holdScrollToOffsetWrites(requireList());
+        onTestFinished(() => held.spy.mockRestore());
+        rerenderWith({
+          scrollRequest: {
+            kind: "message",
+            messageId: target.id,
+            blockId: null,
+            requestId: 401,
+            jump,
+          },
+        });
+        expect(held.callCount()).toBe(1);
+        await hideWithCollapsedScrollBox(rerenderWith);
+        expect(onScrollRequestSettled).not.toHaveBeenCalled();
+
+        await advanceLegendListTime(TRANSCRIPT_JUMP_TTL_MS);
+        expect(onScrollRequestSettled).toHaveBeenCalledExactlyOnceWith(
+          401,
+          "cancelled",
+        );
+        expect(
+          jumps.getState().requestsByTileId["hidden-landing"],
+        ).toBeUndefined();
+
+        rerenderWith({ visible: true });
+        await settleLegendList();
+        expect(held.callCount()).toBe(1);
       });
 
       it("a pending landing survives an intact conceal and settles while still hidden", async () => {
