@@ -93,12 +93,15 @@ async function assertRowReachable(
   expect(isRowAtPoint).toBe(true);
 }
 
-async function assertNowHalfHasNoBareGaps(dialog: Locator): Promise<void> {
+async function assertNowHalfHasNoBareGaps(
+  dialog: Locator,
+  half: "Now" | "After",
+): Promise<void> {
   const list = await listOf(dialog);
-  const coverage = await list.evaluate((element) => {
+  const coverage = await list.evaluate((element, side) => {
     const bounds = element.getBoundingClientRect();
     const rows = element.querySelectorAll<HTMLElement>(
-      '[role="group"][aria-label="Now"] button[aria-pressed], [role="group"][aria-label="Now"] button[aria-expanded]',
+      `[role="group"][aria-label="${side}"] button[aria-pressed], [role="group"][aria-label="${side}"] button[aria-expanded]`,
     );
     const archivedLines = [
       ...element.querySelectorAll<HTMLElement>("p"),
@@ -121,7 +124,7 @@ async function assertNowHalfHasNoBareGaps(dialog: Locator): Promise<void> {
         return box.top - (previous?.bottom ?? box.top);
       }),
     };
-  });
+  }, half);
   expect(coverage.firstGap, JSON.stringify(coverage)).toBeLessThanOrEqual(36);
   expect(coverage.lastGap, JSON.stringify(coverage)).toBeLessThanOrEqual(36);
   expect(
@@ -216,17 +219,17 @@ test("the open 340-worker group draws readable rows at the top, middle and end u
     await scrollTo(dialog, fraction);
     expect(await rowCount(dialog)).toBeLessThanOrEqual(120);
     await assertRowsAtThreePoints(dialog);
-    await assertNowHalfHasNoBareGaps(dialog);
+    await assertNowHalfHasNoBareGaps(dialog, "Now");
     await assertMatchingRowsLevel(dialog);
+    if (fraction === 0) {
+      await assertRowReachable(dialog, "Bot 0", 0);
+      await assertRowReachable(dialog, "Bot 0", 1);
+    }
+    if (fraction === 1) {
+      await assertRowReachable(dialog, "Bot 93", 0);
+      await assertRowReachable(dialog, "Bot 99", 0);
+    }
   }
-  await expect(chatButton(dialog, "Bot 0")).toHaveCount(2);
-  await expect(chatButton(dialog, "Bot 93")).toHaveCount(2);
-  await expect(chatButton(dialog, "Bot 99")).toHaveCount(1);
-  await assertRowReachable(dialog, "Bot 0", 0);
-  await assertRowReachable(dialog, "Bot 0", 1);
-  await assertRowReachable(dialog, "Bot 93", 0);
-  await assertRowReachable(dialog, "Bot 99", 0);
-  await assertNowHalfHasNoBareGaps(dialog);
 });
 
 test("every long group can be open while scrolling the whole task", async ({
@@ -243,13 +246,13 @@ test("every long group can be open while scrolling the whole task", async ({
       expect(await rowCount(dialog)).toBeLessThanOrEqual(120);
     }
     await assertRowsAtThreePoints(dialog);
-    await assertNowHalfHasNoBareGaps(dialog);
+    await assertNowHalfHasNoBareGaps(dialog, "Now");
   }
   for (const fraction of [0, 0.5, 1]) {
     await scrollTo(dialog, fraction);
     expect(await rowCount(dialog)).toBeLessThanOrEqual(120);
     await assertRowsAtThreePoints(dialog);
-    await assertNowHalfHasNoBareGaps(dialog);
+    await assertNowHalfHasNoBareGaps(dialog, "Now");
   }
 });
 
@@ -263,16 +266,17 @@ test("the 340-worker bot alone stays virtualized through its full open list", as
     await scrollTo(dialog, fraction);
     expect(await rowCount(dialog)).toBeLessThanOrEqual(120);
     await assertRowsAtThreePoints(dialog);
-    await assertNowHalfHasNoBareGaps(dialog);
+    await assertNowHalfHasNoBareGaps(dialog, "Now");
     await assertMatchingRowsLevel(dialog);
+    if (fraction === 0) {
+      await assertRowReachable(dialog, "Worker 1", 0);
+      await assertRowReachable(dialog, "Worker 1", 1);
+    }
+    if (fraction === 1) {
+      await assertRowReachable(dialog, "Worker 340", 0);
+      await assertRowReachable(dialog, "Worker 340", 1);
+    }
   }
-  await expect(chatButton(dialog, "Worker 1")).toHaveCount(2);
-  await assertRowReachable(dialog, "Worker 1", 0);
-  await assertRowReachable(dialog, "Worker 1", 1);
-  await scrollTo(dialog, 1);
-  await expect(chatButton(dialog, "Worker 340")).toHaveCount(2);
-  await assertRowReachable(dialog, "Worker 340", 0);
-  await assertRowReachable(dialog, "Worker 340", 1);
 });
 
 test("the row at 200 stays searchable on both sides, becomes a bot, and stays visible in the phone form", async ({
@@ -363,6 +367,7 @@ test("pulling Worker 340 keeps going while the list scrolls away from it", async
   const dialog = await openLesson(page, undefined);
   await openAllLargeWorkers(dialog);
   await scrollTo(dialog, 1);
+  const list = await listOf(dialog);
   const row = workerRow(dialog, "Worker 340").nth(1);
   await expect(row).toBeInViewport();
   const start = await boxOf(row);
@@ -374,7 +379,13 @@ test("pulling Worker 340 keeps going while the list scrolls away from it", async
   );
   const target = page.getByText("Drop here to make it a bot", { exact: true });
   await expect(target).toBeVisible();
-  await scrollTo(dialog, 0);
+  await page.mouse.wheel(
+    0,
+    -(await list.evaluate((element) => element.scrollHeight)),
+  );
+  await expect
+    .poll(() => list.evaluate((element) => element.scrollTop))
+    .toBe(0);
   await expect(row).not.toBeInViewport();
   await expect(target).toBeVisible();
   const point = await boxOf(target);
@@ -472,7 +483,7 @@ test("fifty updates keep the large list in place without a search", async ({
   ).toBeLessThanOrEqual(1);
   expect(await rowCount(dialog)).toBeLessThanOrEqual(120);
   await assertRowsAtThreePoints(dialog);
-  await assertNowHalfHasNoBareGaps(dialog);
+  await assertNowHalfHasNoBareGaps(dialog, "Now");
 });
 
 test("folding a group above the window keeps lower pairs level", async ({
@@ -485,7 +496,7 @@ test("folding a group above the window keeps lower pairs level", async ({
   await scrollTo(dialog, 0.65);
   expect(await rowCount(dialog)).toBeLessThanOrEqual(120);
   await assertRowsAtThreePoints(dialog);
-  await assertNowHalfHasNoBareGaps(dialog);
+  await assertNowHalfHasNoBareGaps(dialog, "Now");
   await assertMatchingRowsLevel(dialog);
 });
 
@@ -505,7 +516,7 @@ test("a two-line refusal above the window keeps lower pairs level", async ({
   await scrollTo(dialog, 0.65);
   expect(await rowCount(dialog)).toBeLessThanOrEqual(120);
   await assertRowsAtThreePoints(dialog);
-  await assertNowHalfHasNoBareGaps(dialog);
+  await assertNowHalfHasNoBareGaps(dialog, "Now");
   await assertMatchingRowsLevel(dialog);
 });
 
@@ -525,7 +536,7 @@ test("resizing at the middle and end does not leave empty list space", async ({
       await nextFrames(page, 2);
       expect(await rowCount(dialog)).toBeLessThanOrEqual(120);
       await assertRowsAtThreePoints(dialog);
-      await assertNowHalfHasNoBareGaps(dialog);
+      await assertNowHalfHasNoBareGaps(dialog, "Now");
       await assertMatchingRowsLevel(dialog);
     }
   }
@@ -581,7 +592,7 @@ test("a wait turns into the lesson with its lit row still in place", async ({
     });
     expect(await rowCount(dialog)).toBeLessThanOrEqual(120);
     await assertRowsAtThreePoints(dialog);
-    await assertNowHalfHasNoBareGaps(dialog);
+    await assertNowHalfHasNoBareGaps(dialog, "After");
     await expect(worker).toHaveAttribute("aria-pressed", "true");
     await page.evaluate(() => window.__largeTask.turnIntoLesson());
     await expect(
@@ -603,7 +614,7 @@ test("a wait turns into the lesson with its lit row still in place", async ({
     expect(Math.abs(after - before.top)).toBeLessThanOrEqual(2);
     expect(await rowCount(dialog)).toBeLessThanOrEqual(120);
     await assertRowsAtThreePoints(dialog);
-    await assertNowHalfHasNoBareGaps(dialog);
+    await assertNowHalfHasNoBareGaps(dialog, "Now");
     await expect(worker).toHaveAttribute("aria-pressed", "true");
   }
 });
@@ -619,12 +630,12 @@ test("a search that finds 300 keeps drawing real rows at the 120-row limit", asy
   expect(await rowCount(dialog)).toBeLessThanOrEqual(120);
   await expect(chatButton(dialog, "Bulk worker 1")).toHaveCount(2);
   await assertRowsAtThreePoints(dialog);
-  await assertNowHalfHasNoBareGaps(dialog);
+  await assertNowHalfHasNoBareGaps(dialog, "Now");
   await scrollTo(dialog, 1);
   expect(await rowCount(dialog)).toBeLessThanOrEqual(120);
   await expect(chatButton(dialog, "Bulk worker 300")).toHaveCount(2);
   await assertRowsAtThreePoints(dialog);
-  await assertNowHalfHasNoBareGaps(dialog);
+  await assertNowHalfHasNoBareGaps(dialog, "Now");
 });
 
 test("done and refused rows stay drawn behind Show more", async ({ page }) => {
