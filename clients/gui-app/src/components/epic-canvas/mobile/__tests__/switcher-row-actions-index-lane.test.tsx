@@ -33,6 +33,7 @@ import {
   disposeIndexLaneRig,
   type IndexLaneRig,
 } from "@/lib/host/test-support/index-lane-session-rig";
+import { observeInFlightIndexQuestion } from "@/lib/host/test-support/fake-epic-index-questions";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import {
   EpicSessionContext,
@@ -781,12 +782,24 @@ describe("a switcher artifact row's menu on the index lane as the answers move",
 
     await earlier.requested;
     expect(isDisabled(screen.getByTestId(NESTED[0]))).toBe(true);
-    loseConfirmation();
-    act(() => laneRig.lane.setIndexConfirmed(true));
-    expect((await resumed.requested).selection.include).toEqual([ROW]);
+    const previous = observeInFlightIndexQuestion(
+      laneRig.queryClient,
+      "summarizeSubtrees",
+    );
+    try {
+      loseConfirmation();
+      act(() => laneRig.lane.setIndexConfirmed(true));
 
-    act(() => earlier.release(answerOf(NONE)));
-    expect(isDisabled(screen.getByTestId(NESTED[0]))).toBe(true);
+      const answer = answerOf(NONE);
+      await act(async () => {
+        earlier.release(answer);
+        expect(await previous.processed).toEqual(answer);
+      });
+      expect((await resumed.requested).selection.include).toEqual([ROW]);
+      expect(isDisabled(screen.getByTestId(NESTED[0]))).toBe(true);
+    } finally {
+      previous.unsubscribe();
+    }
     act(() => resumed.release(answerOf({ ...NONE, spec: 1 })));
     await waitFor(() =>
       expect(isDisabled(screen.getByTestId(NESTED[0]))).toBe(false),

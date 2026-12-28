@@ -19,6 +19,7 @@ import type { EpicIndexCanExportSelectionResponse } from "@traycer/protocol/host
 import { useIndexExportEligibility } from "@/hooks/epic/use-index-export-eligibility";
 import type { HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import { observeInFlightIndexQuestion } from "@/lib/host/test-support/fake-epic-index-questions";
 import {
   createIndexLaneRig,
   disposeIndexLaneRig,
@@ -316,10 +317,21 @@ describe("useIndexExportEligibility", () => {
     const { view } = await mount(["a-1", "a-2"]);
     expect((await earlier.requested).selection.include).toEqual(["a-1", "a-2"]);
 
-    view.rerender({ include: ["a-1", "a-3"] });
-    expect((await later.requested).selection.include).toEqual(["a-1", "a-3"]);
-    act(() => earlier.release(YES));
-    expect(view.result.current.eligible).toBe(false);
+    const previous = observeInFlightIndexQuestion(
+      rig.queryClient,
+      "canExportSelection",
+    );
+    try {
+      view.rerender({ include: ["a-1", "a-3"] });
+      expect((await later.requested).selection.include).toEqual(["a-1", "a-3"]);
+      await act(async () => {
+        earlier.release(YES);
+        expect(await previous.processed).toEqual(YES);
+      });
+      expect(view.result.current.eligible).toBe(false);
+    } finally {
+      previous.unsubscribe();
+    }
 
     act(() => later.release(YES));
     await waitFor(() => expect(view.result.current.eligible).toBe(true));
