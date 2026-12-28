@@ -6170,18 +6170,21 @@ function buildChatSessionStore(
         state.chat.hostId !== servingHostId
       )
         return null;
-      if (
-        messageDeliveryNames(state.messageDelivery, message.messageId) ||
-        chatSendConfirmed(state, message.messageId) ||
-        Object.values(state.pendingActions).some(
-          (row) => row.messageId === message.messageId,
-        ) ||
-        Object.values(state.hashOnlyRecoveries).some(
-          (row) => row.messageId === message.messageId,
-        )
-      )
-        return null;
       return streamClient;
+    },
+    // A range can add the message to history without retiring its saved row.
+    // Only an active delivery or recovery should prevent starting the check.
+    (messageId) => {
+      const state = store.getState();
+      return (
+        !messageDeliveryNames(state.messageDelivery, messageId) &&
+        !Object.values(state.pendingActions).some(
+          (row) => row.messageId === messageId,
+        ) &&
+        !Object.values(state.hashOnlyRecoveries).some(
+          (row) => row.messageId === messageId,
+        )
+      );
     },
   );
 

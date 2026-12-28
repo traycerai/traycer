@@ -100,6 +100,7 @@ export class UnsentMessageChecks {
     private readonly client: (
       message: UnsentMessage,
     ) => ChatStreamClientHandle | null,
+    private readonly canStart: (messageId: string) => boolean,
   ) {}
 
   reset(): void {
@@ -130,7 +131,13 @@ export class UnsentMessageChecks {
   private check(message: UnsentMessage): void {
     const { messageId, unconfirmedActionId, epicId, chatId } = message;
     const client = this.client(message);
-    if (!unconfirmedActionId || !client || !this.supported()) return;
+    if (
+      !unconfirmedActionId ||
+      !client ||
+      !this.supported() ||
+      !this.canStart(messageId)
+    )
+      return;
     const owner = captureDraftOwnerLifetime();
     const lifetime = captureAccountWriteLifetime();
     if (

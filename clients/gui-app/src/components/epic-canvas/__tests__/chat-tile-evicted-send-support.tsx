@@ -22,6 +22,7 @@ import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtur
 import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import type { ChatLoadRangeRequest } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import type { ChatSubscribeServerFrame } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
@@ -265,6 +266,7 @@ interface ChatStream {
   readonly callbacks: ChatStreamCallbacks;
   readonly sent: readonly ChatSubscribeClientFrame[];
   sendCheckProtocolSupported?: boolean;
+  readonly ranges?: ChatLoadRangeRequest[];
 }
 
 export const streams: ChatStream[] = [];
@@ -283,7 +285,13 @@ export const snapshotMessages: SnapshotMessage[] = [];
 function installChatStreams(): void {
   __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
     const sent: ChatSubscribeClientFrame[] = [];
-    const stream = { callbacks, sent, sendCheckProtocolSupported: false };
+    const ranges: ChatLoadRangeRequest[] = [];
+    const stream = {
+      callbacks,
+      sent,
+      ranges,
+      sendCheckProtocolSupported: false,
+    };
     streams.push(stream);
     return {
       sendAction: (frame) => {
@@ -294,7 +302,9 @@ function installChatStreams(): void {
       accessPublicationProtocolSupported: () => true,
       autoPermissionModeProtocolSupported: () => true,
       draftBlobBridgeSupported: () => true,
-      requestTranscriptRange: () => undefined,
+      requestTranscriptRange: (request) => {
+        ranges.push(request);
+      },
       requestResnapshot: () => undefined,
       heldRecordsLine: () => null,
       close: () => undefined,
