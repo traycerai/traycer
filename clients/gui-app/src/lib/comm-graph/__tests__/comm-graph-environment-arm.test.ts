@@ -271,7 +271,7 @@ it("cancels the other half of a failed opening before it can establish a lifetim
     },
     { kind: "at", place: pairPosition(10) },
   );
-  await pages.whenCount(2);
+  await pages.whenCount(2, "both directions of the first team page");
   expect(view.messenger.calls).toHaveLength(2);
   const pending = view.messenger.calls.find(
     ({ params }) =>
@@ -291,7 +291,7 @@ it("cancels the other half of a failed opening before it can establish a lifetim
   });
   expect(view.streams.sessions).toHaveLength(0);
   view.arm.retry();
-  await pages.whenCount(4);
+  await pages.whenCount(4, "both directions of the retried team page");
   expect(view.messenger.calls).toHaveLength(4);
 });
 
@@ -316,7 +316,10 @@ it("retains the ready window after a failed seek and retries that arm", async ()
 
   read.mockReturnValueOnce(page(1000, 1000));
   view.arm.retry();
-  await view.streams.opened.whenCount(2);
+  await view.streams.opened.whenCount(
+    2,
+    "the team tail to reopen after retrying the seek",
+  );
   expect(view.streams.sessions).toHaveLength(2);
   expect(view.arm.getSnapshot()).toMatchObject({
     state: "loading",
@@ -407,7 +410,10 @@ it("publishes the recovered stretch after an overflow restarts a failed page", a
     });
   }
 
-  await view.streams.opened.whenCount(2);
+  await view.streams.opened.whenCount(
+    2,
+    "the team tail to reopen after overflow",
+  );
   expect(view.streams.subscribes).toHaveLength(2);
   expect(view.arm.getSnapshot().state).toBe("loading");
   view.streams.frame({

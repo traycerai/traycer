@@ -130,7 +130,7 @@ async function catchUpArm() {
   if (scope === null || !(scope.client instanceof PoolArmClient))
     throw new Error("Expected a team stream client");
   const { client } = scope;
-  await client.openedArms.whenCount(1);
+  await client.openedArms.whenCount(1, "the team tail to open");
   expect(client.armSessions).toHaveLength(1);
   const head = arm.events.at(-1)?.ingestVersion ?? 0;
   act(() =>
@@ -181,7 +181,7 @@ async function openFeedOf(
   const closes: Array<Mock<() => void>> = [];
   const requests = captureSubscriptions(closes);
   const view = renderTransport();
-  await requests.whenCount(1);
+  await requests.whenCount(1, "the personal feed to open");
   expect(requests.calls).toHaveLength(1);
   const { handlers } = requests.calls[0];
   act(() => {
@@ -215,14 +215,17 @@ async function whenHolding(expected: {
   readonly cursor: CommGraphTimeCursor | null;
   readonly playing: boolean;
 }): Promise<void> {
-  await waitForGraphSignal(useCommGraphTimelineStore.subscribe, () => {
-    const current = held();
-    return (
+  await waitForGraphSignal(
+    expected.cursor === null
+      ? "the graph to return to Live"
+      : `the graph to hold ${expected.cursor.eventId ?? String(expected.cursor.timestamp)}`,
+    useCommGraphTimelineStore.subscribe,
+    held,
+    (current) =>
       current.cursor?.eventId === expected.cursor?.eventId &&
       current.cursor?.timestamp === expected.cursor?.timestamp &&
-      current.playing === expected.playing
-    );
-  });
+      current.playing === expected.playing,
+  );
   expect(held()).toEqual(expected);
 }
 
@@ -336,7 +339,10 @@ describe("a held position without a message at or before it", () => {
     const view = renderHook(() =>
       useCommGraphHeldFeed(EPIC, ["origin-a"], null),
     );
-    await requests.whenCount(1);
+    await requests.whenCount(
+      1,
+      "the personal feed to open while the team list is pending",
+    );
     expect(requests.calls).toHaveLength(1);
 
     act(() => {
@@ -492,8 +498,10 @@ describe("a held position without a message at or before it", () => {
       finish();
 
       await waitForGraphSignal(
+        "the saved cursor to resolve to its event id",
         useCommGraphTimelineStore.subscribe,
-        () => readCommGraphTimelineEpicState(EPIC).cursor?.eventId === eventId,
+        () => readCommGraphTimelineEpicState(EPIC).cursor,
+        (cursor) => cursor?.eventId === eventId,
       );
       expect(readCommGraphTimelineEpicState(EPIC)).toMatchObject({
         cursor: { ...saved, eventId },
@@ -505,8 +513,10 @@ describe("a held position without a message at or before it", () => {
       view.rerender();
 
       await waitForGraphSignal(
+        "the queued step to land on row-2",
         useCommGraphTimelineStore.subscribe,
-        () => readCommGraphTimelineEpicState(EPIC).cursor?.eventId === "row-2",
+        () => readCommGraphTimelineEpicState(EPIC).cursor,
+        (cursor) => cursor?.eventId === "row-2",
       );
       expect(readCommGraphTimelineEpicState(EPIC)).toMatchObject({
         cursor: {
@@ -715,7 +725,9 @@ describe("play and a held position while the feed is closed", () => {
           .setCursor(EPIC, COMM_GRAPH_FIRST_POSITION),
       );
       const view = renderTransport();
-      await act(() => requests.whenCount(1));
+      await act(() =>
+        requests.whenCount(1, "the personal feed to open at Home"),
+      );
       expect(requests.calls).toHaveLength(1);
       expect(view.result.current.shown?.eventId).toBe("row-1");
       act(() => requests.calls[0].handlers.onAvailability("available"));
@@ -862,7 +874,7 @@ describe("play and a held position while the feed is closed", () => {
     expect(held()).toEqual({ cursor: gone(500), playing: true });
 
     act(() => useAuthStore.setState({ status: "signed-in" }));
-    await requests.whenCount(2);
+    await requests.whenCount(2, "the personal feed to reopen after sign-in");
     expect(requests.calls).toHaveLength(2);
     act(() => {
       requests.calls[1].handlers.onAvailability("available");

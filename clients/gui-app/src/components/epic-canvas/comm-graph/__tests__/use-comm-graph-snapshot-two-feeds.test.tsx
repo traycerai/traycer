@@ -558,7 +558,7 @@ describe("the graph's feed over the person's feed and a team's", () => {
 
     const graph = renderGraph(TEAM.hostId);
 
-    await own.relayed.whenCount(1);
+    await own.relayed.whenCount(1, "the person’s computer to open the feed");
     expect(own.asked).toEqual([[OWN.hostId, 500]]);
     graph.list([TEAM, offline(OWN)]);
     expect(own.asked).toEqual([
@@ -576,7 +576,10 @@ describe("the graph's feed over the person's feed and a team's", () => {
     app.listFailed = true;
     graph.list(null);
 
-    await own.relayed.whenCount(1);
+    await own.relayed.whenCount(
+      1,
+      "the pool to open the feed after directory failure",
+    );
     expect(own.asked).toEqual([[POOL_HOST_ID, 500]]);
     await armBrings([], true);
     await waitFor(() => expect(graph.shown()).toEqual(all(own.rows)));
@@ -593,7 +596,10 @@ describe("the graph's feed over the person's feed and a team's", () => {
 
     graph.list([teamComputer(OWN.hostId, "team-1"), TEAM]);
 
-    await own.relayed.whenCount(2);
+    await own.relayed.whenCount(
+      2,
+      "the pool to reopen the feed after the computer changes hands",
+    );
     expect(own.asked).toEqual([
       [OWN.hostId, 500],
       [POOL_HOST_ID, 501],
@@ -605,7 +611,10 @@ describe("the graph's feed over the person's feed and a team's", () => {
   it("asks a team's computer in a build without a pool, and no pool", async () => {
     app.hasPool = false;
     const graph = renderGraph(TEAM.hostId);
-    await team.relayed.whenCount(1);
+    await team.relayed.whenCount(
+      1,
+      "the team computer to open the feed in a build with no pool",
+    );
     expect(team.asked).toEqual([[TEAM.hostId, 40]]);
 
     graph.list([]);
@@ -672,9 +681,10 @@ describe("the graph's feed over the person's feed and a team's", () => {
     await armBrings([row], true);
 
     await waitForGraphSignal(
+      "the queued step to land on the newly read team message",
       useCommGraphTimelineStore.subscribe,
-      () =>
-        readCommGraphTimelineEpicState(EPIC).cursor?.eventId === row.eventId,
+      () => readCommGraphTimelineEpicState(EPIC).cursor,
+      (cursor) => cursor?.eventId === row.eventId,
     );
     expect(readCommGraphTimelineEpicState(EPIC)).toMatchObject({
       cursor: { eventId: row.eventId, timestamp: 15 },

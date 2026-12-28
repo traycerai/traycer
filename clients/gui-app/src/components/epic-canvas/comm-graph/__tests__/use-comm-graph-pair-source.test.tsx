@@ -244,7 +244,10 @@ describe("a pair panel's source of earlier messages", () => {
       useCommGraphHeldFeed("epic-1", [RELAY], null),
     );
     const bring = async (count: number): Promise<void> => {
-      await streams.openedArms.whenCount(count);
+      await streams.openedArms.whenCount(
+        count,
+        "the panel’s team stream to open",
+      );
       expect(streams.armSessions).toHaveLength(count);
       act(() =>
         streams.armSessions[count - 1].emit(
@@ -274,7 +277,10 @@ describe("a pair panel's source of earlier messages", () => {
     const answered = deferred<void>();
     teamPageHeld = answered.promise;
     const page = readOlder();
-    await teamRequests.whenCount(1);
+    await teamRequests.whenCount(
+      1,
+      "the panel to request an earlier team page",
+    );
     expect(teamRequests.calls).toHaveLength(1);
 
     act(() => reopenEnvironmentArms("team-1", "epic-1"));

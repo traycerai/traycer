@@ -127,11 +127,7 @@ it("limits outstanding reads and gathers new rows for the next free slot", async
   view.rerender(detailView(away, waiting));
   expect(read.mock.calls.every(([, signal]) => !signal.aborted)).toBe(true);
 
-  const resumedRequested = Promise.withResolvers<void>();
-  const resumed = vi.fn<CommGraphDetailsReader>(() => {
-    resumedRequested.resolve();
-    return held.promise;
-  });
+  const resumed = vi.fn<CommGraphDetailsReader>(() => held.promise);
   const returned = { scope, relayHostId: source.relayHostId, read: resumed };
   view.rerender(detailView(returned, waiting));
   expect(resumed).not.toHaveBeenCalled();
@@ -142,7 +138,6 @@ it("limits outstanding reads and gathers new rows for the next free slot", async
   });
 
   const gathered = rows.slice(2, 23).map(({ eventId }) => eventId);
-  await resumedRequested.promise;
   expect(resumed.mock.calls.map(([ids]) => ids)).toEqual([gathered]);
 
   const next = vi.fn<CommGraphDetailsReader>(() => held.promise);

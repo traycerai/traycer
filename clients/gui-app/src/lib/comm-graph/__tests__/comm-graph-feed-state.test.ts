@@ -123,8 +123,10 @@ it.each(transitionsByFeed)(
     const { manager } = view;
     const state = () => manager.getComposedGraph().state;
     await waitForGraphSignal(
+      "the first graph picture to be ready",
       (listen) => manager.subscribe(listen),
-      () => state() === "ready",
+      state,
+      (status) => status === "ready",
     );
     const session = view[feed].sessions[0];
     const catchUp = (stream: typeof session) => {
@@ -187,11 +189,16 @@ it.each(transitionsByFeed)(
 it("offers retry for a failed first team page when no personal relay is available", async () => {
   const { manager, pages } = open(true, false);
   await waitForGraphSignal(
+    "the first team page failure to reach the graph",
     (listen) => manager.subscribe(listen),
-    () => manager.getComposedGraph().hasReadFailure,
+    () => {
+      const { state, hasReadFailure } = manager.getComposedGraph();
+      return { state, hasReadFailure };
+    },
+    ({ hasReadFailure }) => hasReadFailure,
   );
   expect(manager.getComposedGraph().state).toBe("failed");
   manager.retry();
-  await pages.whenCount(2);
+  await pages.whenCount(2, "Try again to request a new team page");
   expect(pages.calls).toHaveLength(2);
 });

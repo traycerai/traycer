@@ -222,8 +222,8 @@ const ORDERS = [
 
 let cloudCalls: GraphTestCalls<CommGraphCloudSubscriptionRequest>;
 
-async function whenCloudOpened(count: number): Promise<void> {
-  await cloudCalls.whenCount(count);
+async function whenCloudOpened(count: number, step: string): Promise<void> {
+  await cloudCalls.whenCount(count, step);
   expect(cloudCalls.calls).toHaveLength(count);
 }
 
@@ -282,7 +282,7 @@ function openApp(mountFirst: boolean) {
 }
 
 async function catchUpCloud(): Promise<void> {
-  await whenCloudOpened(1);
+  await whenCloudOpened(1, "the personal feed to open");
   catchUp(cloudCalls.calls[0], [CLOUD_ROW]);
 }
 
@@ -358,10 +358,14 @@ function cursor(): CommGraphTimeCursor | null {
 
 function whenCursorMovesTo(wanted: CommGraphTimeCursor | null): Promise<void> {
   return waitForGraphSignal(
+    wanted === null
+      ? "the timeline to return to Live"
+      : `the timeline to reach ${wanted.eventId ?? String(wanted.timestamp)}`,
     useCommGraphTimelineStore.subscribe,
-    () =>
-      cursor()?.eventId === wanted?.eventId &&
-      cursor()?.timestamp === wanted?.timestamp,
+    cursor,
+    (actual) =>
+      actual?.eventId === wanted?.eventId &&
+      actual?.timestamp === wanted?.timestamp,
   );
 }
 
@@ -525,7 +529,7 @@ describe("a position held on a team environment's message", () => {
       act(() => useAuthStore.setState({ status: "signed-in" }));
       expect(cursor()).toEqual(ON_TEAM_ROW);
 
-      await whenCloudOpened(2);
+      await whenCloudOpened(2, "the personal feed to reopen after sign-in");
       catchUp(cloudCalls.calls[1], [CLOUD_ROW]);
       await bringTeamRow(client);
       expect(cursor()).toEqual(ON_TEAM_ROW);
@@ -871,9 +875,9 @@ describe("a position held on a team environment's message", () => {
 
       personUnavailable = false;
       fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-      await teamPages.whenCount(2);
+      await teamPages.whenCount(2, "Try again to request the team page");
       expect(teamPages.calls).toHaveLength(2);
-      await whenCloudOpened(1);
+      await whenCloudOpened(1, "Try again to open the personal feed");
     });
 
     it("queues a step while an exhausted personal feed opens again", async () => {
@@ -900,7 +904,7 @@ describe("a position held on a team environment's message", () => {
         pendingSteps: [1],
       });
       openAgain.resolve();
-      await whenCloudOpened(1);
+      await whenCloudOpened(1, "Try again to open the personal feed");
       catchUp(cloudCalls.calls[0], [CLOUD_ROW, next]);
       expect(cursor()).toEqual(cursorOn(next));
     });
@@ -915,7 +919,7 @@ describe("a position held on a team environment's message", () => {
       const first = cursorOn(CLOUD_ROW);
       change({ environments: { environments: [] } });
       const owner = openApp(true);
-      await whenCloudOpened(1);
+      await whenCloudOpened(1, "the personal feed to open");
       catchUp(cloudCalls.calls[0], [CLOUD_ROW, last]);
       act(() => useCommGraphTimelineStore.getState().setCursor(EPIC, first));
       const other = openApp(true);
@@ -944,21 +948,24 @@ describe("a position held on a team environment's message", () => {
       const first = cursorOn(CLOUD_ROW);
       change({ environments: { environments: [] } });
       const app = openApp(true);
-      await whenCloudOpened(1);
+      await whenCloudOpened(1, "the personal feed to open");
       catchUp(cloudCalls.calls[0], [CLOUD_ROW, last]);
       act(() => useCommGraphTimelineStore.getState().setCursor(EPIC, first));
       act(() => cloudCalls.calls[0].handlers.onStatus("unreachable"));
       act(() => app.step());
       expect(cursor()).toEqual(first);
 
-      await whenCloudOpened(2);
+      await whenCloudOpened(
+        2,
+        "the personal relay to redial after the first relay was lost",
+      );
       act(() => cloudCalls.calls[1].handlers.onStatus("unreachable"));
       act(() => app.step());
       expect(cursor()).toEqual(first);
       expect(app.eventIds).toEqual([CLOUD_ROW.eventId, last.eventId]);
 
       fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-      await whenCloudOpened(3);
+      await whenCloudOpened(3, "Try again to open the exhausted personal feed");
       act(() => cloudCalls.calls[2].handlers.onStatus("live"));
       act(() => app.step());
       expect(cursor()).toEqual(first);
@@ -983,7 +990,10 @@ describe("a position held on a team environment's message", () => {
       render(<EnvironmentArmScopeMount />);
       useCommGraphTimelineStore.getState().setCursor(EPIC, ON_TEAM_ROW);
       openApp(true);
-      await pages.whenCount(1);
+      await pages.whenCount(
+        1,
+        "the team feed to request a page at the saved position",
+      );
       expect(pages.calls[0].cursor).toEqual({
         capturedAt: TEAM_ROW.capturedAt,
         eventId: TEAM_ROW.eventId,
