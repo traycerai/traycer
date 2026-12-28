@@ -1,3 +1,4 @@
+import { selectProviderUsage } from "@/components/epic-canvas/renderers/chat-tile-session-state";
 /**
  * A chat's text ahead of its first snapshot, while the host still asks the
  * cloud whether the reader may open the chat. It says nothing of the queue, the
@@ -14,7 +15,10 @@ import {
 } from "@/stores/composer/interview-draft-store";
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import { transcriptIndexOf } from "@/stores/chats/transcript-window";
-import { noteOpeningPainted } from "@/stores/chats/opening-transcript";
+import {
+  noteOpeningPainted,
+  sessionWithOpening,
+} from "@/stores/chats/opening-transcript";
 import {
   answer,
   connect,
@@ -658,4 +662,21 @@ describe("asking for that text", () => {
 
     expect(wants(streamAt(harness.beside, 0))).toBeUndefined();
   });
+});
+
+it("shows credits in the opening text before the snapshot", () => {
+  const current = { sessionCredits: 0.75, contextUsedPercent: 11.2 };
+  const frame = firstSnapshot({
+    derived: {
+      ...firstSnapshot({}).snapshot.derived,
+      latestProviderUsage: current,
+    },
+  });
+  emitOpeningText(stream.callbacks, frame, TASK_CHATS);
+  expect(session().snapshotLoaded).toBe(false);
+  const drawn = sessionWithOpening(session(), session().openingTranscript);
+  expect(drawn.snapshotLoaded).toBe(true);
+  expect(selectProviderUsage(drawn)).toEqual(current);
+  stream.callbacks.onWindowedSnapshot(firstSnapshot({}));
+  expect(selectProviderUsage(session())).toBeUndefined();
 });

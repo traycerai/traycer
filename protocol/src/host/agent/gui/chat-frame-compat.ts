@@ -14,6 +14,7 @@ import {
   CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR,
   CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR,
   CHAT_SUBSCRIBE_WORKER_ANSWER_MINOR,
+  CHAT_SUBSCRIBE_PROVIDER_USAGE_MINOR,
   CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR,
 } from "./chat-subscribe-connector-minors";
 export {
@@ -2864,6 +2865,43 @@ export function projectChatServerFrameForVersion(
   frame: ProjectedChatSubscribeServerFrame,
   negotiated: SchemaVersion | null,
 ): ProjectedChatSubscribeServerFrame {
+  if (
+    frame.kind === "blockDelta" &&
+    isRecord(frame.event) &&
+    frame.event.type === "turn.completed" &&
+    "providerUsage" in frame.event &&
+    (negotiated?.major !== 1 ||
+      negotiated.minor < CHAT_SUBSCRIBE_PROVIDER_USAGE_MINOR)
+  ) {
+    frame = { ...frame, event: withoutKeys(frame.event, ["providerUsage"]) };
+  }
+  if (
+    negotiated?.major !== 1 ||
+    negotiated.minor < CHAT_SUBSCRIBE_PROVIDER_USAGE_MINOR
+  ) {
+    if (
+      frame.kind === "snapshot" &&
+      isRecord(frame.snapshot) &&
+      isRecord(frame.snapshot.derived) &&
+      "latestProviderUsage" in frame.snapshot.derived
+    )
+      frame = {
+        ...frame,
+        snapshot: {
+          ...frame.snapshot,
+          derived: withoutKeys(frame.snapshot.derived, ["latestProviderUsage"]),
+        },
+      };
+    else if (
+      (frame.kind === "openingTranscript" || frame.kind === "indexChanged") &&
+      isRecord(frame.derived) &&
+      "latestProviderUsage" in frame.derived
+    )
+      frame = {
+        ...frame,
+        derived: withoutKeys(frame.derived, ["latestProviderUsage"]),
+      };
+  }
   const projected = projectChatServerFrameBeforeUltracode(
     projectMessageDeliveryFrame(
       projectFeedbackDraftFrame(

@@ -2001,7 +2001,17 @@ export type UserMessageAnchorTailUpdatedEvent = z.infer<
   typeof userMessageAnchorTailUpdatedEventSchema
 >;
 
-export const turnCompletedEventSchema = lazySchema(() =>
+/** Provider readings independent of token counts and currency. */
+export const providerUsageSchema = lazySchema(() =>
+  z.object({
+    contextUsedPercent: z.number().min(0).max(100).optional(),
+    sessionCredits: z.number().nonnegative().optional(),
+  }),
+);
+export type ProviderUsage = z.infer<typeof providerUsageSchema>;
+
+/** Completion shape on chat.subscribe through 1.78. */
+export const turnCompletedEventSchemaPreProviderUsage = lazySchema(() =>
   z.object({
     ...baseRuntimeEventFields,
     type: z.literal("turn.completed"),
@@ -2014,6 +2024,11 @@ export const turnCompletedEventSchema = lazySchema(() =>
      * NOT here - it routes to the `error` lane instead.
      */
     reason: z.string().optional(),
+  }),
+);
+export const turnCompletedEventSchema = lazySchema(() =>
+  turnCompletedEventSchemaPreProviderUsage.extend({
+    providerUsage: providerUsageSchema.optional(),
   }),
 );
 export type TurnCompletedEvent = z.infer<typeof turnCompletedEventSchema>;
@@ -2303,11 +2318,15 @@ function runtimeEventOptions<
   Q extends
     | typeof interviewRequestedEventSchema
     | typeof interviewRequestedEventSchemaPreOutsideConversations,
+  C extends
+    | typeof turnCompletedEventSchema
+    | typeof turnCompletedEventSchemaPreProviderUsage,
 >(
   toolCallCompleted: T,
   artifactOperation: A,
   textDelta: D,
   interviewRequested: Q,
+  completion: C,
 ) {
   return [
     textDelta,
@@ -2342,7 +2361,7 @@ function runtimeEventOptions<
     sessionResumedEventSchema,
     turnStartedEventSchema,
     userMessageAnchorResolvedEventSchema,
-    turnCompletedEventSchema,
+    completion,
     turnStoppedEventSchema,
     turnInterruptedEventSchema,
     steerSubmittedEventSchema,
@@ -2360,6 +2379,7 @@ export const runtimeEventSchemaV12 = lazySchema(() =>
       artifactOperationEventSchemaPreHtml,
       textDeltaEventSchemaPreOutsideConversations,
       interviewRequestedEventSchemaPreOutsideConversations,
+      turnCompletedEventSchemaPreProviderUsage,
     ),
   ),
 );
@@ -2374,13 +2394,17 @@ function runtimeEvents<
   Q extends
     | typeof interviewRequestedEventSchema
     | typeof interviewRequestedEventSchemaPreOutsideConversations,
->(toolCallCompleted: T, textDelta: D, interviewRequested: Q) {
+  C extends
+    | typeof turnCompletedEventSchema
+    | typeof turnCompletedEventSchemaPreProviderUsage,
+>(toolCallCompleted: T, textDelta: D, interviewRequested: Q, completion: C) {
   return [
     ...runtimeEventOptions(
       toolCallCompleted,
       artifactOperationEventSchema,
       textDelta,
       interviewRequested,
+      completion,
     ),
     workflowStartedEventSchema,
     workflowProgressEventSchema,
@@ -2398,6 +2422,7 @@ export const runtimeEventSchemaPreSandboxSetupProposal = lazySchema(() =>
       toolCallCompletedEventSchemaPreSandboxSetupProposal,
       textDeltaEventSchemaPreOutsideConversations,
       interviewRequestedEventSchemaPreOutsideConversations,
+      turnCompletedEventSchemaPreProviderUsage,
     ),
   ),
 );
@@ -2407,6 +2432,7 @@ export const runtimeEventSchema = lazySchema(() =>
       toolCallCompletedEventSchema,
       textDeltaEventSchema,
       interviewRequestedEventSchema,
+      turnCompletedEventSchema,
     ),
     requestStampedEventSchema,
     connectorLineStampedEventSchema,
@@ -2455,7 +2481,7 @@ export const runtimeEventSchemaPreDisplayFacts = lazySchema(() =>
     sessionResumedEventSchema,
     turnStartedEventSchema,
     userMessageAnchorResolvedEventSchema,
-    turnCompletedEventSchema,
+    turnCompletedEventSchemaPreProviderUsage,
     turnStoppedEventSchema,
     turnInterruptedEventSchema,
     steerSubmittedEventSchema,
@@ -2509,7 +2535,7 @@ export const runtimeEventSchemaPreMcpApp = lazySchema(() =>
     sessionResumedEventSchema,
     turnStartedEventSchema,
     userMessageAnchorResolvedEventSchema,
-    turnCompletedEventSchema,
+    turnCompletedEventSchemaPreProviderUsage,
     turnStoppedEventSchema,
     turnInterruptedEventSchema,
     steerSubmittedEventSchema,
@@ -2562,7 +2588,7 @@ export const runtimeEventSchemaPreBrowser = lazySchema(() =>
     sessionResumedEventSchema,
     turnStartedEventSchema,
     userMessageAnchorResolvedEventSchema,
-    turnCompletedEventSchema,
+    turnCompletedEventSchemaPreProviderUsage,
     turnStoppedEventSchema,
     turnInterruptedEventSchema,
     steerSubmittedEventSchema,
@@ -2624,7 +2650,7 @@ export const runtimeEventSchemaPreImage = lazySchema(() =>
     sessionResumedEventSchemaPreReasonix,
     turnStartedEventSchemaPreEnvCredential,
     userMessageAnchorResolvedEventSchemaPreReasonix,
-    turnCompletedEventSchema,
+    turnCompletedEventSchemaPreProviderUsage,
     turnStoppedEventSchema,
     turnInterruptedEventSchemaPreFallback,
     steerSubmittedEventSchemaPreReasonix,
@@ -2677,7 +2703,7 @@ export const runtimeEventSchemaV12PreInReplyTo = lazySchema(() =>
     sessionResumedEventSchemaPreReasonix,
     turnStartedEventSchemaPreEnvCredential,
     userMessageAnchorResolvedEventSchemaPreReasonix,
-    turnCompletedEventSchema,
+    turnCompletedEventSchemaPreProviderUsage,
     turnStoppedEventSchema,
     turnInterruptedEventSchemaPreFallback,
     steerSubmittedEventSchemaPreInReplyTo,
@@ -2741,7 +2767,7 @@ export const runtimeEventSchemaPreSettlement = lazySchema(() =>
     sessionResumedEventSchemaPreReasonix,
     turnStartedEventSchemaPreEnvCredential,
     userMessageAnchorResolvedEventSchemaPreReasonix,
-    turnCompletedEventSchema,
+    turnCompletedEventSchemaPreProviderUsage,
     turnStoppedEventSchema,
     turnInterruptedEventSchemaPreFallback,
     steerSubmittedEventSchemaPreReasonix,
@@ -2799,7 +2825,7 @@ export const runtimeEventSchemaPreFallback = lazySchema(() =>
     sessionResumedEventSchema,
     turnStartedEventSchema,
     userMessageAnchorResolvedEventSchema,
-    turnCompletedEventSchema,
+    turnCompletedEventSchemaPreProviderUsage,
     turnStoppedEventSchema,
     turnInterruptedEventSchemaPreFallback,
     steerSubmittedEventSchema,
