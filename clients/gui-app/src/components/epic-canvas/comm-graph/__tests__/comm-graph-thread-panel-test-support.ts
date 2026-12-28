@@ -161,17 +161,19 @@ export const WRAPPING_TEXT = "wraps past its preview";
 /**
  * jsdom has no layout. This gives the list a view `LIST_HEIGHT` tall over rows
  * stacked in their order and moved by `scrollTop`, which stays in range as a
- * browser's does. A row is `ROW_HEIGHT` tall, twice that once it has its
- * toggle.
+ * browser's does. A row is `ROW_HEIGHT` tall, half of that without a text and
+ * twice that once it has its toggle.
  */
 export function layOutList(): void {
   const scrollTops = new WeakMap<Element, number>();
   const isList = (element: Element): boolean =>
     element.getAttribute("data-testid") === LIST_TEST_ID;
-  const heightOfRow = (row: Element): number =>
-    row.getAttribute("data-collapsible") === "true"
-      ? ROW_HEIGHT * 2
-      : ROW_HEIGHT;
+  const heightOfRow = (row: Element): number => {
+    const isCollapsible = row.getAttribute("data-collapsible");
+    if (isCollapsible === "true") return ROW_HEIGHT * 2;
+    const isBare = isCollapsible === "false" && row.childElementCount === 1;
+    return isBare ? ROW_HEIGHT / 2 : ROW_HEIGHT;
+  };
   const heightOfFirst = (list: Element, count: number): number =>
     Array.from(list.children)
       .slice(0, count)

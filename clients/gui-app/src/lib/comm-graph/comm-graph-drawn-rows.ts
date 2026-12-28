@@ -68,18 +68,19 @@ export function commGraphDrawnRange({
   reading,
 }: CommGraphDrawnRows): {
   readonly start: number;
-  /** Where `reading` is, one of them. */
-  readonly reading: number;
   readonly end: number;
+  /** Which of the drawn rows `reading` is. */
+  readonly reading: number;
 } {
   const place =
     reading === null
       ? 0
       : commGraphUpperBoundIndex(events, commGraphCursorForEvent(reading));
+  const start = Math.max(0, place - before);
   return {
-    start: Math.max(0, place - before),
-    reading: place - 1,
+    start,
     end: Math.min(events.length, place + after),
+    reading: place - 1 - start,
   };
 }
 

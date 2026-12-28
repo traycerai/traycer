@@ -44,9 +44,6 @@ const rowsOf = (drawn: CommGraphDrawnRows): ReadonlyArray<CommGraphEvent> => {
   return drawn.events.slice(start, end);
 };
 
-const readingOf = (drawn: CommGraphDrawnRows): CommGraphEvent =>
-  drawn.events[commGraphDrawnRange(drawn).reading];
-
 /** Has the reader scroll to `first` of the drawn rows, or as far as it goes. */
 function scrollTo(drawn: CommGraphDrawnRows, to: number): CommGraphDrawnRows {
   const count = rowsOf(drawn).length;
@@ -64,8 +61,7 @@ const scrollBy = (
   drawn: CommGraphDrawnRows,
   rows: number,
 ): CommGraphDrawnRows => {
-  const { reading, start } = commGraphDrawnRange(drawn);
-  return scrollTo(drawn, reading - start + rows);
+  return scrollTo(drawn, commGraphDrawnRange(drawn).reading + rows);
 };
 
 describe("the rows a panel draws", () => {
@@ -84,7 +80,7 @@ describe("the rows a panel draws", () => {
         ...events.slice(at),
       ]);
       expect(rowsOf(after)).toHaveLength(100);
-      expect(readingOf(after)).toEqual(events[440]);
+      expect(after.reading).toEqual(events[440]);
     }
   });
 
@@ -113,8 +109,8 @@ describe("the rows a panel draws", () => {
     let most = 0;
     const scrollAll = (rows: number) => {
       let last: CommGraphEvent | null = null;
-      while (last !== readingOf(drawn)) {
-        last = readingOf(drawn);
+      while (last !== drawn.reading) {
+        last = drawn.reading;
         drawn = scrollBy(drawn, rows);
         most = Math.max(most, rowsOf(drawn).length);
       }
@@ -129,13 +125,13 @@ describe("the rows a panel draws", () => {
 
   it("are as many around the next message once the one being read has left", () => {
     const drawn = scrollTo(opened(rowsAt(1, 500)), 49);
-    expect(readingOf(drawn)).toEqual(rowsAt(450, 450)[0]);
+    expect(drawn.reading).toEqual(rowsAt(450, 450)[0]);
 
     const next = follow(drawn, [...rowsAt(1, 440), ...rowsAt(471, 600)]);
     expect(rowsOf(next)).toEqual([...rowsAt(392, 440), ...rowsAt(471, 521)]);
 
     const last = follow(next, rowsAt(1, 440));
     expect(rowsOf(last)).toEqual(rowsAt(391, 440));
-    expect(readingOf(last)).toEqual(rowsAt(440, 440)[0]);
+    expect(last.reading).toEqual(rowsAt(440, 440)[0]);
   });
 });

@@ -19,7 +19,9 @@ import {
   scrollList,
   readAt,
   placeOf,
+  rowNumbered,
   bottomScrollTop,
+  WRAPPING_TEXT,
 } from "./comm-graph-thread-panel-test-support";
 
 cleanUpPanelAfterEach();
@@ -36,6 +38,10 @@ function longPanel(
     />
   );
 }
+
+/** The same rows, each twice as tall. */
+const wrapping = (events: ReadonlyArray<CommGraphEvent>): CommGraphEvent[] =>
+  events.map((row) => ({ ...row, messageText: WRAPPING_TEXT }));
 
 describe("CommGraphThreadPanel long threads", () => {
   beforeEach(layOutList);
@@ -160,11 +166,33 @@ describe("CommGraphThreadPanel long threads", () => {
     readAt(180);
 
     rerender(
-      longPanel([...numberedEvents(1, 140), ...numberedEvents(261, 400)], true),
+      longPanel(
+        [...wrapping(numberedEvents(1, 140)), ...numberedEvents(261, 400)],
+        true,
+      ),
     );
 
     expectDrawnRows([...numberedEvents(112, 140), ...numberedEvents(261, 331)]);
     expect(placeOf(261)).toBe(0);
+  });
+
+  it("stays at the newest row, or at the reader's, as the texts come in", () => {
+    const events = numberedEvents(1, 250);
+    const bare = events.map((row) => ({ ...row, messageText: null }));
+    const { rerender } = render(longPanel(bare, true));
+
+    rerender(longPanel(wrapping(events), true));
+    expect(eventList().scrollHeight).toBe(100 * 2 * ROW_HEIGHT);
+    expect(eventList().scrollTop).toBe(bottomScrollTop());
+
+    rerender(longPanel(bare, true));
+    scrollList((29 * ROW_HEIGHT) / 2);
+    expect(placeOf(180)).toBe(0);
+    const agent = rowNumbered(180).querySelector("button");
+    agent?.focus();
+    rerender(longPanel(wrapping(events), true));
+    expect(placeOf(180)).toBe(0);
+    expect(document.activeElement).toBe(agent);
   });
 
   it("draws no more for a burst of late messages between two that are drawn", () => {
