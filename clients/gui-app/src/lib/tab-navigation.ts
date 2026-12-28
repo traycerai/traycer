@@ -984,7 +984,7 @@ export class TabNavigationController {
       focusedRef,
       options?.search,
     );
-    this.supersedeAll();
+    this.supersedeAll(null);
     const envelope = this.createAuthorityEnvelope(
       destinationForRef(focusedRef),
       replace ? "focus-replace" : "activate-push",
@@ -1323,7 +1323,7 @@ export class TabNavigationController {
       activation.ref,
       options?.search,
     );
-    this.supersedeAll();
+    this.supersedeAll(null);
     awaitRecordPlacement(requestedIntent, intent);
 
     const envelope = this.createAuthorityEnvelope(
@@ -1577,7 +1577,7 @@ export class TabNavigationController {
       tabId: swap.epicTabId,
       focus: requested.focus,
     });
-    this.supersedeAll();
+    this.supersedeAll(null);
     const ref: TabRef = { kind: "epic", id: swap.epicTabId };
     const envelope = this.createAuthorityEnvelope(
       destinationForRef(ref),
@@ -1649,7 +1649,7 @@ export class TabNavigationController {
   }
 
   private establishExternalAuthority(): void {
-    this.supersedeAll();
+    this.supersedeAll(null);
     this.nextAuthoritySerial();
   }
 
@@ -1780,8 +1780,15 @@ export class TabNavigationController {
     }
   }
 
-  private supersedeAll(): void {
-    cancelRecordPlacement();
+  private supersedeAll(repairIntent: TabNavigationIntent | null): void {
+    const waiting = queuedRecordPlacement;
+    if (
+      waiting !== null &&
+      (repairIntent?.kind !== "epic" ||
+        repairIntent.tabId !== waiting.tabId ||
+        repairIntent.focus.focusedAt !== waiting.focusedAt)
+    )
+      cancelRecordPlacement();
     this.pending.forEach((pending, token) => {
       if (pending.correctionKey !== null) {
         this.correctionKeys.delete(pending.correctionKey);
@@ -1899,7 +1906,7 @@ export class TabNavigationController {
   ): void {
     const { navigation, kind, attempt, correctionKey } = request;
     if (this.correctionKeys.has(correctionKey)) return;
-    this.supersedeAll();
+    this.supersedeAll(kind === "repair-replace" ? navigation.intent : null);
     this.correctionKeys.add(correctionKey);
     const envelope = this.createAuthorityEnvelope(navigation.destination, kind);
     const routeOptions = {
@@ -1966,6 +1973,7 @@ export class TabNavigationController {
       });
       return;
     }
+    cancelRecordPlacement();
     const current = this.currentLocationOrLanding();
     this.resolutionFailure = {
       key: locationKey(current.state),

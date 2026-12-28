@@ -18,6 +18,7 @@ import {
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import {
   createMemoryHistory,
+  type NavigateOptions,
   type RouterHistory,
   type UseNavigateResult,
 } from "@tanstack/react-router";
@@ -61,7 +62,12 @@ import {
   type NotificationPayload,
   routeNotificationForHost,
 } from "@/lib/notifications/payload";
-import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
+import {
+  __resetTabNavigationControllerForTesting,
+  activateTabIntent,
+  existingEpicTabIntent,
+  tabNavigationController,
+} from "@/lib/tab-navigation";
 import {
   __resetTabSyncCoordinatorForTesting,
   installTabSyncCoordinator,
@@ -158,7 +164,10 @@ const chatListState = vi.hoisted(() => ({ authoritative: true }));
  * and indexing it to inspect the emitted search is then a type error rather
  * than an assertion.
  */
-interface NavigateCallOptions {
+interface NavigateCallOptions extends Pick<
+  NavigateOptions,
+  "state" | "replace"
+> {
   readonly search?:
     | ((prev: Record<string, unknown>) => Record<string, unknown>)
     | Record<string, unknown>;
@@ -731,6 +740,101 @@ describe("route focus opens the requested artifact", () => {
           kind: "message",
           messageId: "the-notified-row",
         });
+    },
+  );
+
+  it.each(["repair", "retry", "expires", "superseded"] as const)(
+    "keeps a cold notification's jump only while its repaired focus is awaited (%s)",
+    async (outcome) => {
+      vi.useFakeTimers();
+      onTestFinished(() => {
+        useChatTranscriptJumpStore.setState({ requestsByTileId: {} });
+        vi.useRealTimers();
+      });
+      snapshotLoadedState.loaded = false;
+      const canvas = useEpicCanvasStore.getState();
+      const otherTab = canvas.openEpicTab("other-epic", "Other");
+      const navigate = navigateMock as UseNavigateResult<string>;
+      const activateOther = () =>
+        activateTabIntent(
+          navigate,
+          existingEpicTabIntent({
+            epicId: "other-epic",
+            tabId: otherTab,
+            focus: undefined,
+          }),
+          undefined,
+        );
+      const commit = (index: number, pathname: string) => {
+        const [options] = navigateMock.mock.calls[index];
+        const { state } = options;
+        if (typeof state !== "function")
+          throw new Error("expected an activation");
+        const search = applyNavigateSearch(options.search, {}) ?? {};
+        tabNavigationController.observeLocation(
+          {
+            pathname,
+            state: state({
+              key: undefined,
+              __TSR_key: `entry-${index}`,
+              __TSR_index: index,
+            }),
+            search,
+          },
+          options.replace ? "REPLACE" : "PUSH",
+          navigate,
+        );
+        return search;
+      };
+
+      activateOther();
+      const chatId = "cold-repaired-chat";
+      routeNotification(
+        { kind: "chat", epicId: EPIC_ID, chatId, messageId: "notified-row" },
+        8_200,
+      );
+      const halfWait = TRANSCRIPT_JUMP_TTL_MS / 2;
+      await vi.advanceTimersByTimeAsync(halfWait);
+      if (outcome === "retry")
+        navigateMock.mockRejectedValueOnce(new Error("first repair failed"));
+      commit(0, `/epics/other-epic/${otherTab}`);
+      if (outcome === "retry") await Promise.resolve();
+      const repairIndex = navigateMock.mock.calls.length - 1;
+      expect(repairIndex).toBe(outcome === "retry" ? 3 : 2);
+      const focus = commit(repairIndex, `/epics/${EPIC_ID}/${TAB_ID}`);
+      const view = mountHook(routeFocusIntentFromSearch(focus));
+      const jumps = useChatTranscriptJumpStore;
+      expect(jumps.getState().requestsByTileId).toEqual({});
+
+      await act(async () => {
+        if (outcome === "expires") await vi.advanceTimersByTimeAsync(halfWait);
+        if (outcome === "superseded") {
+          activateOther();
+          commit(
+            navigateMock.mock.calls.length - 1,
+            `/epics/other-epic/${otherTab}`,
+          );
+        }
+        snapshotLoadedState.loaded = true;
+        recordsStore.set([
+          record({ id: chatId, type: "chat", name: "Cold chat" }),
+        ]);
+      });
+      const placed = openTiles(TAB_ID).find((tile) => tile.id === chatId);
+      if (placed === undefined)
+        throw new Error("expected the cold chat to open");
+      const requests = jumps.getState().requestsByTileId;
+      if (outcome === "expires" || outcome === "superseded") {
+        expect(requests).toEqual({});
+      } else {
+        expect(Object.keys(requests)).toEqual([placed.instanceId]);
+        expect(requests[placed.instanceId]?.target).toEqual({
+          kind: "message",
+          messageId: "notified-row",
+        });
+        view.rerender(routeFocusIntentFromSearch(focus));
+        expect(jumps.getState().requestsByTileId).toBe(requests);
+      }
     },
   );
 

@@ -8632,6 +8632,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       ...pending,
       state: "suspended",
     };
+    const issued = scrollRequestLandingIssuedRef.current === pending.requestId;
     scrollRequestLandingIssuedRef.current = null;
     // Parking the landing is unconditional; tearing a loop down is not. A
     // request whose row was never in the rendered index is pending with no
@@ -8639,11 +8640,14 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     // end - `endNavigationSettleForConcealment` has already dealt with that
     // one.
     const active = activeNavigationSettleCleanupRef.current;
-    if (active === null || active.owner !== "request") return;
+    if (!issued || active?.owner !== "request") return;
     reissuingScrollRequestIdRef.current = pending.requestId;
     active.cancel();
-    activeNavigationSettleCleanupRef.current = null;
     reissuingScrollRequestIdRef.current = null;
+    if (activeNavigationSettleCleanupRef.current === active) {
+      activeNavigationSettleCleanupRef.current = null;
+      chatTimelineRef.current?.cancelPendingScroll();
+    }
   }, []);
   // Ahead of the show replay below, which may restore the view: the latch
   // must already know the tile is shown.
