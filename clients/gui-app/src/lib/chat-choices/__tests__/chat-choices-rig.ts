@@ -87,14 +87,17 @@ export function choicesAnswer(
     readonly status: "waiting" | "changed";
   }[],
   open: boolean,
-): ChatChoicesResponse {
-  return chatChoicesResponseSchema.parse({
+): Extract<ChatChoicesResponse, { readonly kind: "choices" }> {
+  const parsed = chatChoicesResponseSchema.parse({
     kind: "choices",
     mark,
     open,
     choices,
     refused: [],
   });
+  if (parsed.kind !== "choices")
+    throw new Error("choices fixture did not produce choices");
+  return parsed;
 }
 
 export function choicesRefusalAnswer(

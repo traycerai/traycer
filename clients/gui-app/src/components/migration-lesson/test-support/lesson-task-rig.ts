@@ -143,6 +143,18 @@ export type ComputerChatsResponse = ResponseOfMethod<
   HostRpcRegistry,
   "epic.listChatsDuringMigration"
 >;
+export type MigrationChatChoicesResponse = ResponseOfMethod<
+  HostRpcRegistry,
+  "epic.chatChoices"
+>;
+export type MigrationChatChoicesRequest = RequestOfMethod<
+  HostRpcRegistry,
+  "epic.chatChoices"
+>;
+const NO_CHAT_CHOICES: MigrationChatChoicesResponse = {
+  kind: "none",
+  reason: "not available",
+};
 export interface TaskProps {
   readonly revision: number;
   readonly dialogOpen: boolean;
@@ -162,6 +174,9 @@ export interface WindowTaskOptions {
   readonly listAnswer: () => Promise<ListResponse>;
   readonly cloudListAnswer: () => Promise<CloudListResponse>;
   readonly computerChatsAnswer: () => Promise<ComputerChatsResponse>;
+  readonly chatChoicesAnswer: (
+    request: MigrationChatChoicesRequest,
+  ) => Promise<MigrationChatChoicesResponse>;
   readonly closeAnswer: () => Promise<CloseResponse>;
 }
 
@@ -189,6 +204,14 @@ export interface OpenedTask {
   ) => void;
   readonly cloudListCalls: () => number;
   readonly computerChatsCalls: () => number;
+  readonly chatChoicesCalls: () => number;
+  readonly chatChoiceRequests: () => readonly MigrationChatChoicesRequest[];
+  readonly setChatChoicesAnswer: (
+    answer: (
+      request: MigrationChatChoicesRequest,
+    ) => Promise<MigrationChatChoicesResponse>,
+  ) => void;
+  readonly setChatChoicesSupport: () => void;
   readonly setComputerChatsAnswer: (
     answer: () => Promise<ComputerChatsResponse>,
   ) => void;
@@ -326,11 +349,14 @@ export async function openTask(
   const calls = { list: 0 };
   const cloudCalls = { list: 0 };
   const computerCalls = { list: 0 };
+  const choiceCalls = { list: 0 };
+  const choiceRequests: MigrationChatChoicesRequest[] = [];
   let sendClicks = 0;
   const requestIds = { next: 0 };
   let listAnswer = options.listAnswer;
   let cloudListAnswer = options.cloudListAnswer;
   let computerChatsAnswer = options.computerChatsAnswer;
+  let chatChoicesAnswer = options.chatChoicesAnswer;
   let closeAnswer = options.closeAnswer;
   let roleChangeSupportAnswer:
     | (() => Extract<PreviewChatRoleChangeResponse, { kind: "supported" }>)
@@ -354,6 +380,11 @@ export async function openTask(
       "epic.listChatsDuringMigration": () => {
         computerCalls.list += 1;
         return computerChatsAnswer();
+      },
+      "epic.chatChoices": (request: MigrationChatChoicesRequest) => {
+        choiceCalls.list += 1;
+        choiceRequests.push(request);
+        return chatChoicesAnswer(request);
       },
       "epic.closeMigrationLesson": () => closeAnswer(),
       "epic.previewChatRoleChange": () => {
@@ -679,6 +710,26 @@ export async function openTask(
     },
     cloudListCalls: () => cloudCalls.list,
     computerChatsCalls: () => computerCalls.list,
+    chatChoicesCalls: () => choiceCalls.list,
+    chatChoiceRequests: () => choiceRequests,
+    setChatChoicesAnswer: (answer) => {
+      chatChoicesAnswer = answer;
+    },
+    setChatChoicesSupport: () => {
+      recordNegotiatedHostManifest(
+        HOST_ID,
+        manifestOf(
+          [
+            ...BRANCH_COMPUTER_METHODS,
+            "epic.listChatsDuringMigration",
+            "epic.chatChoices",
+          ],
+          {
+            "epic.listChatRecords": { major: 1, minor: 18 },
+          },
+        ),
+      );
+    },
     setComputerChatsAnswer: (answer) => {
       computerChatsAnswer = answer;
     },
@@ -785,6 +836,7 @@ export function defaultTask(): WindowTaskOptions {
     cloudListAnswer: () => Promise.resolve({ chats: [] }),
     computerChatsAnswer: () =>
       Promise.resolve({ kind: "none", reason: "not available" }),
+    chatChoicesAnswer: () => Promise.resolve(NO_CHAT_CHOICES),
     closeAnswer: () => Promise.resolve(saved()),
   };
 }

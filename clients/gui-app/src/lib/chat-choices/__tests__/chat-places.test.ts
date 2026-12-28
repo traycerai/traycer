@@ -413,17 +413,13 @@ describe("where chats will be during migration", () => {
     const open = choicesAnswer("open", [], true);
     const closed = choicesAnswer("closed", [], false);
 
-    expect(
-      chatsToChoose(chats, open, "owner").map(({ chatId }) => chatId),
-    ).toEqual(["available"]);
-    expect(
-      chatsToChoose(chats, open, "editor").map(({ chatId }) => chatId),
-    ).toEqual(["available"]);
-    expect(chatsToChoose(chats, open, null)).toEqual([]);
-    expect(chatsToChoose(chats, closed, "owner")).toEqual([]);
-    expect(chatsToChoose(chats, null, "owner")).toEqual([]);
-    expect(
-      chatsToChoose(chats, { kind: "none", reason: "not-kept" }, "owner"),
-    ).toEqual([]);
+    expect(chatsToChoose(chats, open).map(({ chatId }) => chatId)).toEqual([
+      "available",
+    ]);
+    expect(chatsToChoose(chats, closed)).toEqual([]);
+    expect(chatsToChoose(chats, null)).toEqual([]);
+    expect(chatsToChoose(chats, { kind: "none", reason: "not-kept" })).toEqual(
+      [],
+    );
   });
 });
