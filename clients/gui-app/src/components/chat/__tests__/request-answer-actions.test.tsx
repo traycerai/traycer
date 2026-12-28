@@ -217,21 +217,18 @@ describe("question answer bubble actions", () => {
     const fields = questionInput("Deploy", [
       choiceField("region", {
         label: "Region",
-        options: [plainOption("west", "West")],
       }),
       choiceField("theme", { label: "Theme" }),
     ]);
     const partial = settlement({
       outcome: "answered",
-      answers: [
-        { fieldId: "region", value: { optionIds: ["west"], text: null } },
-      ],
+      answers: [{ fieldId: "region", value: { optionIds: ["a"], text: null } }],
     });
     seatAskingBlock(session, stampOf("q1", fields, partial), null);
     renderAnswer("q1", true);
 
     const bubble = document.querySelector("[data-courier-bubble-box]");
-    expect(bubble?.textContent).toContain("West");
+    expect(bubble?.textContent).toContain("Option A");
     expect(bubble?.textContent).toContain("Not answered");
   });
 });

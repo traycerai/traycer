@@ -313,7 +313,6 @@ describe("RequestQuestionCard open", () => {
     fireEvent.click(press("Option A"));
     finishHighlight();
     expect(screen.getByText("Answered 1/2")).toBeDefined();
-    expect(screen.queryByRole("button", { name: "Send answer" })).toBeNull();
     expect(screen.getByText("2 of 2")).toBeDefined();
     expect(press("Send answers")).toBeDefined();
     expect(screen.queryByRole("button", { name: "Send answer" })).toBeNull();
@@ -352,8 +351,10 @@ describe("RequestQuestionCard open", () => {
       within(ownerOnly).queryByRole("button", { name: "Send answer" }),
     ).toBeNull();
     expect(
-      within(ownerOnly).getByRole("textbox", { name: "Project name" }),
-    ).toBeDefined();
+      within(ownerOnly)
+        .getByRole("textbox", { name: "Project name" })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
 
     fireEvent.click(within(open).getByRole("button", { name: "US dollars" }));
     finishHighlight();
@@ -446,9 +447,7 @@ describe("RequestQuestionCard settled", () => {
     ]);
     const partial = settlement({
       outcome: "answered",
-      answers: [
-        { fieldId: "region", value: { optionIds: ["west"], text: null } },
-      ],
+      answers: [{ fieldId: "region", value: { optionIds: ["a"], text: null } }],
     });
     render(
       withScope(
@@ -460,6 +459,7 @@ describe("RequestQuestionCard settled", () => {
     );
 
     const closed = screen.getByRole("button", { expanded: false });
+    expect(closed.textContent).toContain("Option A");
     expect(closed.textContent).toContain("Not answered");
     fireEvent.click(closed);
     fireEvent.click(press("Next question"));
@@ -1280,6 +1280,62 @@ function finishHighlight(): void {
 }
 
 describe("Answering a numbered question", () => {
+  it("ignores the second click on Send answers after Next turns the page", () => {
+    renderCard("double-next-send", LAYOUT, "open");
+    fireEvent.click(press("Next"));
+    const send = press("Send answers");
+    fireEvent.click(send, { detail: 2 });
+    expect(answersSent()).toEqual([]);
+
+    fireEvent.click(send, { detail: 1 });
+    expect(answersSent()).toEqual([[]]);
+  });
+
+  it("accepts a keyboard Send answers activation with click detail zero", () => {
+    renderCard("keyboard-send", LAYOUT, "open");
+    fireEvent.click(press("Next"));
+    fireEvent.click(press("Send answers"), { detail: 0 });
+
+    expect(answersSent()).toEqual([[]]);
+  });
+
+  it("ignores a second click on the last single-choice question after a pick", () => {
+    const fields = questionInput("Deploy", [
+      choiceField("first", { label: "First" }),
+      choiceField("second", { label: "Second" }),
+    ]);
+    renderCard("double-pick", fields, "open");
+    fireEvent.click(press("Option A"), { detail: 1 });
+    finishHighlight();
+    expect(screen.getByText("2 of 2")).toBeDefined();
+
+    fireEvent.click(press("Option A"), { detail: 2 });
+    finishHighlight();
+    expect(answersSent()).toEqual([]);
+
+    fireEvent.click(press("Option A"), { detail: 1 });
+    finishHighlight();
+    expect(answersSent()).toEqual([
+      [
+        { fieldId: "first", value: { optionIds: ["a"], text: null } },
+        { fieldId: "second", value: { optionIds: ["a"], text: null } },
+      ],
+    ]);
+  });
+
+  it("keeps two clicks on multi-choice options as independent toggles", () => {
+    const fields = questionInput("Colors", [
+      choiceField("colors", { label: "Colors", type: "multiChoice" }),
+    ]);
+    renderCard("multi-detail", fields, "open");
+    fireEvent.click(press("Option A"), { detail: 1 });
+    fireEvent.click(press("Option B"), { detail: 2 });
+
+    expect(press("Option A").getAttribute("aria-pressed")).toBe("true");
+    expect(press("Option B").getAttribute("aria-pressed")).toBe("true");
+    expect(answersSent()).toEqual([]);
+  });
+
   it("protects a picked answer across unmount only until the one-click send", () => {
     const card = renderCard("delete-after-pick", CURRENCY, "open");
     fireEvent.click(press("US dollars"));

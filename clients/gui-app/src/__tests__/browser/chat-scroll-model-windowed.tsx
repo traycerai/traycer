@@ -263,9 +263,9 @@ const SETTINGS: ChatRunSettings = {
 };
 
 /**
- * `?question=text`, `=choice` or `=two`: the probe's `askQuestion` puts an
+ * `?question=text`, `=choice`, `=two` or `=picks`: the probe's `askQuestion` puts an
  * open question card at the end of the last reply, with a typed answer, with
- * choices and "Other", or with two typed questions on two pages. What streams
+ * choices and "Other", two typed questions on two pages, or two choice pages. What streams
  * next lands below it, in its own block. The host accepts its answer at once.
  */
 const QUESTION = params.get("question");
@@ -282,15 +282,15 @@ function questionFor(requestId: string): ChatRequestInput {
   const typed = { pick: null, type: "text" as const, options: [] };
   const first = choiceField("first", {
     label: "What should the release note say?",
-    ...(QUESTION === "choice" ? { pick: null } : typed),
+    ...(QUESTION === "choice" || QUESTION === "picks" ? { pick: null } : typed),
   });
   const second = choiceField("second", {
     label: "Who signs it off?",
-    ...typed,
+    ...(QUESTION === "picks" ? { pick: null } : typed),
   });
   return questionInput(
     `Question ${requestId}`,
-    QUESTION === "two" ? [first, second] : [first],
+    QUESTION === "two" || QUESTION === "picks" ? [first, second] : [first],
   );
 }
 
