@@ -4170,16 +4170,20 @@ export function useChatTimelineFollowLatch(
   // Puts a field the person types in back where it stood with the view at the
   // end and nothing yet come in below it. Its card can have settled by a pixel
   // there (`shownBelowPx`), and the person can have seen it before or after:
-  // halfway between is within a pixel of both, also once the browser rounds.
+  // halfway between is within a pixel of both, also once the browser rounds to
+  // a pixel of the screen. Zoomed out, that pixel is too coarse for it, and only
+  // the place where the field took the caret counts.
   const keepTypedFieldInPlace = useCallback(
     (typed: TypedField, field: HTMLElement, node: HTMLElement): void => {
       const belowPx = node.clientHeight - fieldFootFromEdge(field, node);
-      const isInPlace = [typed.contentBelowPx, typed.shownBelowPx].every(
+      const shownBelowPx =
+        window.devicePixelRatio < 1 ? typed.contentBelowPx : typed.shownBelowPx;
+      const isInPlace = [typed.contentBelowPx, shownBelowPx].every(
         (seenPx) =>
           Math.abs(belowPx - seenPx) <= CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX,
       );
       if (isInPlace) return;
-      const placePx = (typed.contentBelowPx + typed.shownBelowPx) / 2;
+      const placePx = (typed.contentBelowPx + shownBelowPx) / 2;
       const top = node.scrollTop + placePx - belowPx;
       moveChatTimelineScroller(node, top, () => {
         node.scrollTop = top;
