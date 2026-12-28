@@ -8505,7 +8505,74 @@ function preferFresherHeldMessages(
     );
   });
   if (substitutions.size === 0) return messages;
-  return messages.map((message, index) => substitutions.get(index) ?? message);
+  return messages.map((message, index) => {
+    const held = substitutions.get(index);
+    if (
+      !held ||
+      held === message ||
+      index === messages.length - 1 ||
+      held.role !== "assistant" ||
+      message.role !== "assistant"
+    )
+      return held ?? message;
+    const chosen = withoutMisplacedPosts(held, message, messages, index);
+    if (chosen !== held && chosen !== message)
+      witnesses?.carryRewrittenCopy(held, chosen);
+    return chosen;
+  });
+}
+
+// A checking delta can beat the snapshot of a steer split. It carries no
+// message ID, so it lands on the last assistant record the client knows.
+// Once the host places the same send on a later record of the turn, undo
+// that write and its version bump on the copy we would keep. Otherwise
+// the extra checking mark makes the frozen record look newer even after Stop.
+function withoutMisplacedPosts(
+  held: Extract<OpenMessage, { role: "assistant" }>,
+  served: Extract<OpenMessage, { role: "assistant" }>,
+  messages: readonly OpenMessage[],
+  index: number,
+): OpenMessage {
+  const turn = assistantTurnKey(served);
+  const siblings = messages.filter(
+    (other, at) =>
+      at > index &&
+      other.role === "assistant" &&
+      assistantTurnKey(other) === turn,
+  );
+  if (siblings.length === 0) return held;
+  let owners: ReadonlyMap<string, OpenContentBlock> | undefined;
+  const misplaced = new Set<OpenContentBlock>();
+  for (const block of held.blocks) {
+    if (
+      block.type !== "tool_call" ||
+      block.connectorPost?.status !== "checking"
+    )
+      continue;
+    owners ??= contentBlocksById(siblings);
+    const owner = owners.get(block.blockId);
+    if (
+      owner?.type === "tool_call" &&
+      owner.connectorPost?.sendId === block.connectorPost.sendId
+    )
+      misplaced.add(block);
+  }
+  if (misplaced.size === 0) return held;
+  const blocks = held.blocks.filter((block) => !misplaced.has(block));
+  if (
+    jsonValuesEqual(blocks, served.blocks) &&
+    jsonValuesEqual(held.imageResolutions, served.imageResolutions)
+  )
+    return served;
+  const version = held.blocksVersion;
+  const corrected = {
+    ...held,
+    blocks,
+    ...(version === undefined
+      ? {}
+      : { blocksVersion: Math.max(0, version - misplaced.size) }),
+  };
+  return heldCopyIsBehindServed(corrected, served) ? served : corrected;
 }
 
 /**
