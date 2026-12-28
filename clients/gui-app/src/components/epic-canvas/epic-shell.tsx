@@ -69,7 +69,10 @@ import {
   hostDirectoryEntryNeedsUpdate,
 } from "@traycer-clients/shared/host-client/minimum-host-version";
 import { HostUpdateAction } from "@/components/settings/host-scope/host-update-required-action";
-import { ClientUpdateAction } from "@/components/host/client-update-required-action";
+import {
+  ClientUpdateAction,
+  ClientUpdateRequiredAction,
+} from "@/components/host/client-update-required-action";
 import {
   createEditorFocusScope,
   type EditorFocusScope,
@@ -77,7 +80,10 @@ import {
 import { EditorFocusScopeContext } from "./renderers/editor-focus-scope-context";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { hostNameFromLabel, UNNAMED_HOST_LABEL } from "@/lib/host/host-name";
-import { HOST_UPDATE_SKEW_COPY } from "@/lib/host/version-skew-copy";
+import {
+  CLIENT_UPDATE_SKEW_COPY,
+  HOST_UPDATE_SKEW_COPY,
+} from "@/lib/host/version-skew-copy";
 import { useIsDoorCoverDrawn } from "@/stores/host/drawn-door-cover-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import {
@@ -464,7 +470,12 @@ function EpicRepointFailureCard(props: {
       />
     );
   }
+  const clientUpdate =
+    props.presentation.kind === "failed"
+      ? props.presentation.clientUpdate
+      : undefined;
   if (
+    clientUpdate === undefined &&
     targetHostId !== null &&
     targetEntry !== null &&
     hostDirectoryEntryNeedsUpdate(targetEntry, MINIMUM_HOST_VERSION)
@@ -478,6 +489,15 @@ function EpicRepointFailureCard(props: {
       />
     );
   }
+  let action = null;
+  if (clientUpdate !== undefined) {
+    action =
+      clientUpdate === "no-floor" ? (
+        <ClientUpdateAction />
+      ) : (
+        <ClientUpdateRequiredAction requirement={clientUpdate} />
+      );
+  }
   const hostLabel = repointTargetLabel(
     targetHostId,
     targetEntry?.label ?? null,
@@ -488,8 +508,13 @@ function EpicRepointFailureCard(props: {
       className="pointer-events-auto flex max-w-md flex-col gap-3 rounded-lg border border-border bg-card p-5 text-card-foreground shadow-sm"
     >
       <p className="text-ui-sm font-medium">
-        Couldn&apos;t load this task from {hostLabel}.
+        {clientUpdate === undefined
+          ? `Couldn't load this task from ${hostLabel}.`
+          : CLIENT_UPDATE_SKEW_COPY.title}
       </p>
+      {action === null ? null : (
+        <div className="flex flex-wrap gap-2">{action}</div>
+      )}
       <RepointActions presentation={props.presentation} />
     </div>
   );
@@ -542,6 +567,12 @@ function RepointActions(props: {
     <div className="flex flex-wrap gap-2">
       <Button
         size="sm"
+        variant={
+          props.presentation.kind === "failed" &&
+          props.presentation.clientUpdate !== undefined
+            ? "outline"
+            : "default"
+        }
         disabled={
           props.presentation.kind === "failed" &&
           props.presentation.retryAtCapacity
