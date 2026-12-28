@@ -179,7 +179,7 @@ export class PoolSessionPresence implements RemoteSessionEvidence<"pool-direct">
     }
     this.stopWatchingSessions = subscribeRemoteSessionReadiness(() => {
       for (const [hostId, userId] of [...this.versionRefusals]) {
-        if (!liveRemoteSessionHostIds(userId).includes(hostId)) {
+        if (!liveRemoteSessionHostIds(userId, "presence").includes(hostId)) {
           this.forgetVersionRefusal(hostId);
         }
       }

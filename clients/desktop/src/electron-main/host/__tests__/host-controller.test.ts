@@ -189,6 +189,13 @@ vi.mock("@traycer-clients/shared/host-client/host-activity-probe", () => ({
   probeHostActivityBusy: vi.fn(async () => false),
 }));
 
+const olderHostActivityRead = vi.hoisted(() => ({
+  read: vi.fn<() => Promise<OlderHostActivity | "idle" | null>>(),
+}));
+vi.mock("../older-host-activity", () => ({
+  readOlderHostActivity: olderHostActivityRead.read,
+}));
+
 vi.mock("../../app/update-preferences", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../../app/update-preferences")>();
@@ -331,6 +338,12 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       return entries;
     },
     open: async (...args: Parameters<typeof actual.open>) => {
+      if (
+        process.platform === "win32" &&
+        String(args[0]) === attemptOpenGap.path
+      ) {
+        rmSync(attemptOpenGap.path);
+      }
       try {
         return await actual.open(...args);
       } catch (error) {
@@ -575,6 +588,7 @@ import {
 } from "../../startup/host-launch-converge";
 import { MINIMUM_HOST_VERSION } from "@traycer/protocol/host/minimum-host-version";
 import { probeHostActivityBusy } from "@traycer-clients/shared/host-client/host-activity-probe";
+import type { OlderHostActivity } from "@traycer-clients/shared/platform/runner-host";
 import { ownProcessStartIdentity } from "@traycer-clients/shared/host-lock/process-identity";
 import { encodeInstallGeneration } from "@traycer-clients/shared/host-version/install-generation";
 import {
@@ -754,6 +768,8 @@ beforeEach(() => {
   vi.mocked(registerHostLoginItem).mockResolvedValue("enabled");
   vi.mocked(unregisterHostLoginItemGuarded).mockResolvedValue(true);
   vi.mocked(probeHostActivityBusy).mockResolvedValue(false);
+  olderHostActivityRead.read.mockReset();
+  olderHostActivityRead.read.mockResolvedValue(null);
   vi.mocked(resolveBundledCliPath).mockResolvedValue(null);
   readSupervisorRunMock.mockReset();
   readSupervisorRunMock.mockResolvedValue({
@@ -11369,7 +11385,9 @@ describe("RM: Remove Traycer and uninstall --all refuse first over a terminal-st
 
   const IN_MOTION_CAUSES = [
     "record-claimed-aside",
-    "attempt-record-appeared-at-open",
+    process.platform === "win32"
+      ? "attempt-record-swapped-at-open"
+      : "attempt-record-appeared-at-open",
     "record-moved-during-read",
   ] as const;
 
@@ -11404,7 +11422,13 @@ describe("RM: Remove Traycer and uninstall --all refuse first over a terminal-st
         case "record-claimed-aside":
           writeFileSync(claimPath, "claimed");
           break;
+        case "attempt-record-swapped-at-open":
         case "attempt-record-appeared-at-open":
+          // Windows checks for a regular file before open. Leave one for
+          // that check, then remove it in the open hook to reach ENOENT.
+          if (cause === "attempt-record-swapped-at-open") {
+            writeFileSync(recordPath, readableSupervisorRecord());
+          }
           attemptOpenGap.path = recordPath;
           attemptOpenGap.step = () =>
             writeFileSync(recordPath, readableSupervisorRecord());
@@ -11419,6 +11443,7 @@ describe("RM: Remove Traycer and uninstall --all refuse first over a terminal-st
 
       const outcome = await teardown(newController("production"));
 
+      expect(attemptOpenGap.path).toBeNull();
       expect(outcome).toEqual({
         kind: "deferred",
         message: HOST_RUN_UNCONFIRMED_MESSAGE,
@@ -12949,15 +12974,25 @@ describe("HostControllerStatus.lastEnsureFailure", () => {
   });
 
   it("keeps a failure recorded after the reachability probe answered, while the status is still being read", async () => {
-    const answered = deferred<void>();
-    const controller = newControllerWithReachability("production", async () => {
-      answered.resolve();
-      return true;
-    });
+    const controller = newController("production");
     writeInstallRecord("production", {
       version: "1.7.0",
       runtimeVersion: "1.7.0",
     });
+    // The endpoint answer precedes the process identity check. Wait for
+    // the controller to clear a prior failure after both have completed.
+    vi.mocked(streamBundledTraycerCliJson).mockRejectedValueOnce(
+      new Error("earlier failure"),
+    );
+    await controller.convergeReady(
+      false,
+      { kind: "background" },
+      "keep-installed",
+    );
+    const cleared = deferred<void>();
+    const unsubscribe = controller.onStatusInputsChanged(() =>
+      cleared.resolve(),
+    );
     writePidMetadata("production", { version: "1.7.0", pid: process.pid });
     const reading = deferred<void>();
     const release = deferred<void>();
@@ -12967,17 +13002,21 @@ describe("HostControllerStatus.lastEnsureFailure", () => {
     };
 
     const status = controller.getStatus();
-    await Promise.all([answered.promise, reading.promise]);
-    vi.mocked(streamBundledTraycerCliJson).mockRejectedValueOnce(
-      new Error("ECONNRESET"),
-    );
-    const outcome = await controller.convergeReady(
-      false,
-      { kind: "background" },
-      "keep-installed",
-    );
-    expect(outcome.kind).toBe("failed");
-    release.resolve();
+    try {
+      await Promise.all([cleared.promise, reading.promise]);
+      vi.mocked(streamBundledTraycerCliJson).mockRejectedValueOnce(
+        new Error("ECONNRESET"),
+      );
+      const outcome = await controller.convergeReady(
+        false,
+        { kind: "background" },
+        "keep-installed",
+      );
+      expect(outcome.kind).toBe("failed");
+    } finally {
+      unsubscribe();
+      release.resolve();
+    }
 
     expect((await status).lastEnsureFailure).toEqual({
       message: "ECONNRESET",
@@ -21835,6 +21874,60 @@ describe("manual Update now selects the carried archive", () => {
     });
   });
 
+  it("refreshes older-host activity on each timed read and skips the helper for compatible hosts", async () => {
+    writeInstallRecord("production", {
+      version: "1.5.4",
+      runtimeVersion: "1.5.4",
+    });
+    writePidMetadata("production", { version: "1.5.4", pid: process.pid });
+    const activity = {
+      workingAgents: [{ agentId: "agent-1", epicId: "epic-1" }],
+      activeTerminalAgents: 0,
+      busyTerminals: 1,
+      pendingCreates: 0,
+    };
+    const oldController = newController("production");
+    oldController.followLaunchUpdate({
+      kind: "busy",
+      continuation: "retry-with-force",
+      message: "busy",
+    });
+    await vi.waitFor(async () => {
+      expect((await oldController.getStatus()).olderHostUpdate?.kind).toBe(
+        "host-busy",
+      );
+    });
+
+    olderHostActivityRead.read
+      .mockClear()
+      .mockResolvedValueOnce(activity)
+      .mockResolvedValueOnce("idle");
+    const first = await oldController.readTimedStatus();
+    expect(first.status.olderHostUpdate).toMatchObject({
+      kind: "host-busy",
+      activity,
+    });
+    expect(olderHostActivityRead.read).toHaveBeenCalledTimes(1);
+    expect(first.expiresAtMs).not.toBeNull();
+    expect(first.expiresAtMs).toBeLessThanOrEqual(Date.now() + 5_000);
+
+    const refreshed = await oldController.readTimedStatus();
+    expect(olderHostActivityRead.read).toHaveBeenCalledTimes(2);
+    expect(refreshed.status.olderHostUpdate).toMatchObject({
+      kind: "host-busy",
+      activity: "idle",
+    });
+
+    writeInstallRecord("production", {
+      version: "2.0.0",
+      runtimeVersion: "2.0.0",
+    });
+    writePidMetadata("production", { version: "2.0.0", pid: process.pid });
+    const compatible = await oldController.readTimedStatus();
+    expect(compatible.status.olderHostUpdate?.kind).not.toBe("host-busy");
+    expect(olderHostActivityRead.read).toHaveBeenCalledTimes(2);
+  });
+
   it("tries the start's own update again as the start does, never with the carried archive", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
@@ -22005,5 +22098,133 @@ describe("manual Update now selects the carried archive", () => {
     expect(commands("apply")).toHaveLength(1);
     expect(commands("apply")[0]?.[0].args).toContain("--respect-hold");
     assertNoHostDial();
+  });
+
+  it("stages the latest registry release explicitly on manual Update now over a below-floor local-* install", async () => {
+    writeInstallRecord("production", {
+      version: "local-host-1.5.6-1798400000",
+      runtimeVersion: "1.5.6",
+    });
+    writePidMetadata("production", { version: "1.5.6", pid: process.pid });
+    writeCarriedDescriptor(MINIMUM_HOST_VERSION);
+    const newerRegistry = "2.1.0";
+    vi.mocked(runBundledTraycerCliJson).mockResolvedValue(
+      availableSnapshotFixture(newerRegistry, [newerRegistry]),
+    );
+    vi.mocked(waitForHostReady).mockResolvedValue(ready(newerRegistry));
+    vi.mocked(streamBundledTraycerCliJson).mockImplementation(async (opts) => {
+      if (opts.args[1] === "download" && opts.args[2] === newerRegistry) {
+        writeStagedRecord("production", newerRegistry, newerRegistry);
+        return { data: {} };
+      }
+      if (opts.args[1] === "apply") {
+        return {
+          data: {
+            outcome: "applied",
+            record: { version: newerRegistry, runtimeVersion: newerRegistry },
+            runningActivated: true,
+            installGeneration: null,
+          },
+        };
+      }
+      throw new Error(`unexpected CLI stream: ${opts.args.join(" ")}`);
+    });
+
+    const outcome = await newController("production").applyStaged(
+      "manual",
+      false,
+    );
+
+    expect(outcome).toEqual({
+      kind: "ok",
+      value: {
+        applied: true,
+        appliedVersion: newerRegistry,
+        runningActivated: true,
+      },
+    });
+    expect(commands("download").map((call) => call[0].args)).toContainEqual([
+      "host",
+      "download",
+      newerRegistry,
+    ]);
+    expect(commands("apply")).toHaveLength(1);
+    expect(commands("ensure")).toHaveLength(0);
+  });
+
+  it("falls back to the carried archive on manual Update now when staging a newer registry release fails", async () => {
+    writeInstallRecord("production", {
+      version: "local-host-1.5.6-1798400000",
+      runtimeVersion: "1.5.6",
+    });
+    writePidMetadata("production", { version: "1.5.6", pid: process.pid });
+    writeCarriedDescriptor(MINIMUM_HOST_VERSION);
+    vi.mocked(runBundledTraycerCliJson).mockResolvedValue(
+      availableSnapshotFixture("2.1.0", ["2.1.0"]),
+    );
+    vi.mocked(waitForHostReady).mockResolvedValue(ready(MINIMUM_HOST_VERSION));
+    vi.mocked(streamBundledTraycerCliJson).mockImplementation(async (opts) => {
+      if (opts.args[1] === "download") {
+        throw new Error("download failed");
+      }
+      if (opts.args[1] === "ensure") {
+        return {
+          data: {
+            installed: true,
+            running: true,
+            version: MINIMUM_HOST_VERSION,
+            runtimeVersion: MINIMUM_HOST_VERSION,
+            action: "installed" as const,
+          },
+        };
+      }
+      throw new Error(`unexpected CLI stream: ${opts.args.join(" ")}`);
+    });
+
+    const outcome = await newController("production").applyStaged(
+      "manual",
+      false,
+    );
+
+    expect(outcome).toEqual({
+      kind: "ok",
+      value: {
+        applied: true,
+        appliedVersion: MINIMUM_HOST_VERSION,
+        runningActivated: true,
+      },
+    });
+    expect(commands("ensure")).toHaveLength(1);
+    expect(commands("apply")).toHaveLength(0);
+  });
+
+  it("reports check-failed instead of no-update for an incomparable local-* install when latest cannot be staged and no carried archive exists", async () => {
+    writeInstallRecord("production", {
+      version: "local-host-1.5.6-1798400000",
+      runtimeVersion: "1.5.6",
+    });
+    writePidMetadata("production", { version: "1.5.6", pid: process.pid });
+    vi.mocked(runBundledTraycerCliJson).mockResolvedValue(
+      availableSnapshotFixture("2.1.0", ["2.1.0"]),
+    );
+    vi.mocked(streamBundledTraycerCliJson).mockRejectedValue(
+      new Error("download failed"),
+    );
+    const controller = newController("production");
+
+    await expect(controller.applyStaged("manual", false)).resolves.toEqual({
+      kind: "ok",
+      value: {
+        appliedVersion: "local-host-1.5.6-1798400000",
+        runningActivated: true,
+        applied: false,
+      },
+    });
+
+    await vi.waitFor(async () => {
+      expect((await controller.getStatus()).olderHostUpdate).toEqual({
+        kind: "check-failed",
+      });
+    });
   });
 });

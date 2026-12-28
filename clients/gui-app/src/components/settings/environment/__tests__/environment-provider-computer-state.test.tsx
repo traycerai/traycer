@@ -610,6 +610,70 @@ describe("a local sign-in on an environment's Providers page", () => {
     expect(screen.queryByText("No rate limits reported.")).toBeNull();
   });
 
+  it("keeps a non-default provider disabled in environment settings when only a computer local sign-in exists", async () => {
+    const harness = mountTeamPageThroughBoundary(
+      "editor",
+      {
+        ...handlers(() => []),
+        "environment.host.list": () => ({ hosts: [LOCAL_SIGN_IN_HOST] }),
+        "providers.list": () => ({
+          providers: [
+            {
+              ...claudeLoginProviderRow(),
+              providerId: "opencode",
+              localSignIn: { status: "signed-in", needsSignIn: false },
+            },
+          ],
+          native: null,
+          offersSignIns: true,
+        }),
+        "environment.configuration.items.put": () => ({
+          outcome: "saved" as const,
+          revision: 1,
+        }),
+      },
+      "providers",
+    );
+    const methods = { "providers.list": { major: 10, minor: 20 } };
+    negotiateMethods(methods);
+    negotiateMethodsOn(LOCAL_SIGN_IN_HOST.hostId, methods);
+    await admit();
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
+
+    await waitFor(() => {
+      expect(hostIdsOf(harness, "providers.list")).toEqual([
+        LOCAL_SIGN_IN_HOST.hostId,
+      ]);
+    });
+
+    const openCodeRow = await screen.findByRole("button", {
+      name: /^OpenCode/,
+    });
+    expect(openCodeRow.getAttribute("data-settings-provider-enabled")).toBe(
+      "false",
+    );
+    expect(railPieces("OpenCode").subtitle).toBe("off");
+
+    await userEvent.click(openCodeRow);
+    const toggle = await screen.findByRole("switch", {
+      name: "OpenCode enabled",
+    });
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+
+    await userEvent.click(toggle);
+    await waitFor(() => {
+      expect(
+        harness.paramsOf("environment.configuration.items.put"),
+      ).toContainEqual(
+        expect.objectContaining({
+          kind: "provider_enabled",
+          key: "opencode",
+          value: { enabled: true },
+        }),
+      );
+    });
+  });
+
   it("is offered to Personal on a computer that serves the window read-only", async () => {
     await mountReadOnlyPersonal("owner");
 

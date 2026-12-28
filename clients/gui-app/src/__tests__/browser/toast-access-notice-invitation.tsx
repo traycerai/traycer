@@ -11,7 +11,12 @@ import { setMobileApp } from "@/lib/mobile-app";
 import {
   MOVE_INVITATION_TOAST_ID,
   markMoveInvitationShown,
+  markMoveInvitationAnswered,
 } from "@/lib/toast/onboarding-reminder-toast";
+import {
+  openMoveDialog,
+  useOnePlanMoveStore,
+} from "@/stores/settings/one-plan-move-store";
 import "@/index.css";
 
 function publishAccessNotice(): void {
@@ -30,6 +35,12 @@ function publishMoveInvitation(): void {
       description={GETTING_STARTED.definitions.move.description ?? ""}
       actionLabel="Move to Personal"
       onAction={() => {
+        markMoveInvitationAnswered();
+        openMoveDialog({
+          hostId: "this-computer",
+          from: "local",
+          to: { kind: "personal" },
+        });
         document.title = "Move selected";
       }}
       onLater={() => undefined}
@@ -87,8 +98,20 @@ export function ToastAccessNoticeInvitationFixture(): React.ReactElement {
     publishMoveInvitation();
   }, []);
 
+  const moving = useOnePlanMoveStore((state) => state.request !== null);
   return (
     <>
+      <button type="button" onClick={publishMoveInvitation}>
+        Finish sign-in
+      </button>
+      {moving ? (
+        <button
+          type="button"
+          onClick={() => useOnePlanMoveStore.getState().close()}
+        >
+          Close move
+        </button>
+      ) : null}
       <button
         type="button"
         onClick={() =>

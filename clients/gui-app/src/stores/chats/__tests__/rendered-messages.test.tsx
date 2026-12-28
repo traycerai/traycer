@@ -1,3 +1,4 @@
+import { savedToolCall } from "@/__tests__/browser/saved-conversation-messages";
 import { describe, expect, it, vi } from "vitest";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import { PLAIN_FIND_RENDERING } from "@/components/chat/__tests__/chat-find-rendering-fixture";
@@ -5856,6 +5857,64 @@ describe("Session ended after a later turn", () => {
     startedAt: 3000,
     updatedAt: 3000,
   };
+  it("hides just the interrupted reply badge with the live move ending", () => {
+    const tools = ["mcp__traycer_a2a__traycer_reply", "Read"].map((name) =>
+      savedToolCall(name, name, 1900, {
+        detail: "",
+        stamps: { status: "interrupted" },
+      }),
+    );
+    const row = { ...cut, blocks: [...tools, ...cut.blocks] };
+    const hook = renderRenderedMessages({
+      messages: [row],
+      events: [cutStart],
+    });
+    const badges = () =>
+      hook.result.current.flatMap((item) =>
+        item.segments.flatMap((segment) =>
+          segment.kind === "tool" ? [segment.endState] : [],
+        ),
+      );
+    expect(badges()).toEqual(["interrupted", "interrupted"]);
+    hook.patch({ runStatus: "running" });
+    expect(badges()).toEqual([null, "interrupted"]);
+    hook.patch({ activeTurn: continuing });
+    expect(badges()).toEqual([null, "interrupted"]);
+    hook.patch({ activeTurn: { ...continuing, userMessageId: "another" } });
+    expect(badges()).toEqual(["interrupted", "interrupted"]);
+    hook.patch({ activeTurn: null, runStatus: "idle" });
+    expect(badges()).toEqual(["interrupted", "interrupted"]);
+    const interrupted: ChatEvent = {
+      ...cutStart,
+      type: "turn.interrupted",
+      eventId: "move",
+      timestamp: 2000,
+      messageId: null,
+      metadata: { moved: true },
+    };
+    hook.patch({
+      messages: [{ ...cut, blocks: tools }],
+      events: [
+        cutStart,
+        interrupted,
+        { ...cutStart, eventId: "resume", turnId: "resume", timestamp: 3000 },
+      ],
+    });
+    expect(badges()).toEqual([null, "interrupted"]);
+    hook.patch({
+      events: [
+        cutStart,
+        {
+          ...interrupted,
+          type: "turn.stopped",
+          metadata: null,
+          messageId: "original",
+        },
+      ],
+    });
+    expect(badges()).toEqual(["interrupted", "interrupted"]);
+  });
+
   it.each(["original", "different"])(
     "only hides the cut while the %s request runs",
     (userMessageId) => {

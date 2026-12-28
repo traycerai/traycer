@@ -143,6 +143,7 @@ import {
   type DesktopHostInstallRecord,
   type HostEndpointReachabilityProbe,
 } from "./host-state";
+import { readOlderHostActivity } from "./older-host-activity";
 import { appliedLocalHostCapability } from "./local-host-capability";
 import { readPidMetadataState } from "./host-lifecycle";
 import { getPublishedProcessIdentityVerdict } from "./process-identity";
@@ -1503,7 +1504,12 @@ export class HostController {
     updateCheckFailed: (installedVersion) =>
       this.updateCheckFailed ||
       (this.latestVersionCache !== null &&
-        isStrictlyNewerHostVersion(this.latestVersionCache, installedVersion)),
+        (isStrictlyNewerHostVersion(
+          this.latestVersionCache,
+          installedVersion,
+        ) ||
+          !compareHostVersions(this.latestVersionCache, installedVersion)
+            .comparable)),
     onChange: () => this.notifyStatusInputsChanged(),
   });
 
@@ -1839,6 +1845,25 @@ export class HostController {
       (updateReady || installIndeterminate) && staged !== null
         ? await this.readUpdateDeferral(staged.stageId, noteDeferralError)
         : { value: null, expiresAtMs: null };
+    // A new host can take over before the next update retry. Its normal
+    // host.status RPC owns the dialog as soon as it is compatible again.
+    let olderHostUpdate = this.olderHostUpdate.current;
+    if (
+      olderHostUpdate?.kind === "host-busy" &&
+      runningRuntimeVersion !== null
+    ) {
+      if (!isHostVersionBelow(runningRuntimeVersion, MINIMUM_HOST_VERSION)) {
+        olderHostUpdate = null;
+      } else if (hostEndpoint !== null) {
+        // This read is for display only. An update can finish while we wait.
+        const activity = await readOlderHostActivity(hostEndpoint);
+        const current = this.olderHostUpdate.current;
+        olderHostUpdate =
+          current === olderHostUpdate && activity !== null
+            ? { ...olderHostUpdate, activity }
+            : current;
+      }
+    }
     const status: HostControllerStatus = {
       localAttempt: localAttempt.value,
       download: this.downloadStatus,
@@ -1862,7 +1887,7 @@ export class HostController {
           ? null
           : WINDOWS_HOST_REOPEN_REQUIRED),
       updateDeferral: updateDeferral.value,
-      olderHostUpdate: this.olderHostUpdate.current,
+      olderHostUpdate,
     };
     const retryStatusFilesOnChangeCheck =
       installIndeterminate ||
@@ -1901,6 +1926,8 @@ export class HostController {
       directRepairs,
       hostEndpoint,
       expiresAtMs: earliestExpiry(
+        // Refresh all open windows together, including after a failed read.
+        olderHostUpdate?.kind === "host-busy" ? Date.now() + 5_000 : null,
         localAttempt.expiresAtMs,
         updateDeferral.expiresAtMs,
       ),
@@ -5784,24 +5811,71 @@ export class HostController {
           await this.stageLatest();
           await this.awaitDownloadLaneIdle();
 
-          const eligibleStage = this.eligibleStage;
           const installed = await readDesktopHostInstallRecord(
             this.layout,
             null,
           );
-          const staged = await readDesktopHostStagedRecord(this.layout, null);
+          let staged = await readDesktopHostStagedRecord(this.layout, null);
+          const installedBelowFloor = await this.hasPublishedBelowFloorHost();
+          // `host download --automatic` refuses incomparable `local-*` installs
+          // (`host install --from`) so background updates never clobber a local
+          // build. When the user explicitly clicks "Update now" on a below-floor
+          // `local-*` host, stage the latest registry release by exact version.
+          if (
+            trigger === "manual" &&
+            this.eligibleStage === null &&
+            staged === null &&
+            installed !== null &&
+            installedBelowFloor &&
+            this.latestVersionCache !== null &&
+            !compareHostVersions(this.latestVersionCache, installed.version)
+              .comparable &&
+            !isHostVersionBelow(this.latestVersionCache, MINIMUM_HOST_VERSION)
+          ) {
+            const requestedVersion = this.latestVersionCache;
+            await this.runDownloadLane(requestedVersion);
+            await this.awaitDownloadLaneIdle();
+            staged = await readDesktopHostStagedRecord(this.layout, null);
+            if (
+              staged !== null &&
+              staged.stageId !== null &&
+              staged.version === requestedVersion
+            ) {
+              this.eligibleStage = {
+                version: staged.version,
+                fingerprint: encodeStageFingerprint(staged.stageId),
+              };
+            }
+          }
+          const eligibleStage = this.eligibleStage;
           const carriedVersion =
             trigger === "manual" ? await carriedHostVersion() : null;
-          if (
+          const carriedNewerThanInstalled =
             carriedVersion !== null &&
             (installed === null ||
-              isStrictlyNewerHostVersion(carriedVersion, installed.version)) &&
+              isStrictlyNewerHostVersion(carriedVersion, installed.version) ||
+              (!compareHostVersions(carriedVersion, installed.version)
+                .comparable &&
+                (installed.runtimeVersion !== null
+                  ? isStrictlyNewerHostVersion(
+                      carriedVersion,
+                      installed.runtimeVersion,
+                    )
+                  : installedBelowFloor &&
+                    !isHostVersionBelow(
+                      carriedVersion,
+                      MINIMUM_HOST_VERSION,
+                    ))));
+          if (
+            carriedVersion !== null &&
+            carriedNewerThanInstalled &&
             (eligibleStage === null ||
               isStrictlyNewerHostVersion(
                 carriedVersion,
                 eligibleStage.version,
               )) &&
-            (this.latestVersionCache === null ||
+            ((eligibleStage === null && staged === null) ||
+              this.latestVersionCache === null ||
               !isStrictlyNewerHostVersion(
                 this.latestVersionCache,
                 carriedVersion,

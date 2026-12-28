@@ -21,7 +21,7 @@ import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import { useSessionImportRunStore } from "@/stores/session-import/session-import-run-store";
 import { useFirstTaskGuideStore } from "@/stores/onboarding/first-task-guide-store";
 import { useThisComputer } from "@/components/settings/move/this-computer";
-import { useThisComputersMove } from "@/components/settings/move/use-this-computers-move";
+import { useMoveInvitation } from "@/components/settings/move/use-move-invitation";
 import { GETTING_STARTED } from "@/components/settings/panels/getting-started-settings.definitions";
 import type { MoveSheetTarget } from "@/stores/settings/move-sheet-store";
 import { openMoveDialog } from "@/stores/settings/one-plan-move-store";
@@ -102,7 +102,8 @@ export function FirstTaskChatGuide(props: {
 
 /**
  * The Start toast. The move's invitation is asked once on a computer that
- * runs its own settings, worded as the Getting started card is.
+ * runs its own settings, worded as the Getting started card is, and only once
+ * a coding agent is signed in there: until then a sign-in is the next step.
 
  * Once answered, the card is the only place it waits. A computer that runs a
  * team's settings (`team`) or has moved is never asked.
@@ -110,16 +111,12 @@ export function FirstTaskChatGuide(props: {
 function GettingStartedToast() {
   const computer = useThisComputer();
   const completedAt = useOnboardingStore((state) => state.completedAt);
-  const invitationAnswered = useOnboardingStore(
-    (state) => state.moveInvitationAnswered,
-  );
-  const remindersOn = completedAt !== null;
-  const move = useThisComputersMove(computer, remindersOn);
-  // No toast until the status answers, so none shows for a moment before
+  const invitation = useMoveInvitation(computer, completedAt !== null);
+  // No toast until the answers are in, so none shows for a moment before
   // another replaces it.
-  if (move === "pending") return null;
+  if (invitation === "pending") return null;
   const moveTarget =
-    move === "not_moved" && !invitationAnswered && computer.hostId !== null
+    invitation === "asked" && computer.hostId !== null
       ? { hostId: computer.hostId, hostName: computer.hostName }
       : null;
   return <StartToast completedAt={completedAt} moveTarget={moveTarget} />;
