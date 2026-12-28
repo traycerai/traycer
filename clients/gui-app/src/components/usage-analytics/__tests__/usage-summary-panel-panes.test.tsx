@@ -22,10 +22,13 @@ import {
   chargesSection,
   SELECT_PROMPT,
   resourceAnswer,
+  sandboxDailyAnswer,
 } from "@/components/usage-analytics/__tests__/usage-summary-panel-sandbox-harness";
 import { sandboxUsageAnswer } from "@/components/usage-analytics/__tests__/sandbox-usage-answers";
 import userEvent from "@testing-library/user-event";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 
 // The real one draws nothing without a host runtime; its own suite covers it.
 // Here only which sandbox the pane asks it for matters.
@@ -50,7 +53,7 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
 
 /** The sandbox names in the table, in the order drawn. */
 function rowNames(): (string | null)[] {
-  return within(chargesSection())
+  return within(screen.getByTestId("usage-sandboxes-highest-charges"))
     .getAllByRole("row")
     .slice(1)
     .map((row) => within(row).getAllByRole("cell")[0].textContent);
@@ -145,23 +148,242 @@ function sandboxReads(): readonly string[] {
   );
 }
 
+const DAILY_PROMPT = "Select a sandbox to see its cost per day.";
+
+/** A host that answers sandbox charges as `@1.0`, without daily totals. */
+function negotiateSandboxSummaryV1(): void {
+  recordNegotiatedHostManifest(mockLocalHostEntry.hostId, {
+    "host.usage.summary": { major: 1, minor: 0 },
+    "host.usage.sandboxSummary": { major: 1, minor: 0 },
+    "host.usage.sandboxResources": { major: 1, minor: 0 },
+  });
+}
+
+/** The amounts in a daily chart's accessible table, added up in millicredits. */
+function chartTableTotalMc(testId: string): number {
+  return within(screen.getByTestId(`${testId}-table`))
+    .getAllByRole("row")
+    .slice(1)
+    .reduce((sum, row) => {
+      const amount = within(row).getAllByRole("cell")[1].textContent;
+      return sum + Math.round(Number(amount.replace("$", "")) * 1000);
+    }, 0);
+}
+
+/** Alpha's charge over two days of a week, as both reads of it answer. */
+function datedAlphaReport(): SandboxResponse {
+  return {
+    ...completeReport([
+      {
+        ...chargedRow("sandbox-a", 1250),
+        days: [
+          { date: "2026-03-08", settledAmountMc: 750 },
+          { date: "2026-03-10", settledAmountMc: 500 },
+        ],
+      },
+    ]),
+    window: {
+      fromAtMs: new Date(2026, 2, 4).getTime(),
+      toAtMs: new Date(2026, 2, 11).getTime(),
+    },
+  };
+}
+
+function singleSandboxRead(sandboxId: string) {
+  return {
+    epicId: null,
+    owner: { kind: "environment", environmentId: PERSONAL_ID },
+    page: null,
+    sandboxId,
+  };
+}
+
+/** The two places that draw no resource charts, with their resources reads. */
+const UNCHARTED_CASES = [
+  {
+    where: "in the installed mobile app",
+    arrange: () => setMobileApp(true),
+    resourceScopes: [],
+  },
+  {
+    where: "where the resources read is not offered",
+    arrange: () => {
+      fixture.resourceReply = () => ({
+        ...resourceAnswer,
+        coverage: "not-offered",
+      });
+    },
+    resourceScopes: ["owner"],
+  },
+];
+
 beforeEach(() => {
   resetSandboxPanelFixture();
 });
 afterEach(cleanUpSandboxPanel);
 
 describe("usage panel panes", () => {
-  it("reads no resources and offers no selection in installed mobile", async () => {
-    setMobileApp(true);
-    const { queryClient } = await renderSandboxes();
-    await findChargesTotal("$1.25");
-    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+  it.each(UNCHARTED_CASES)(
+    "shows only a picked sandbox's cost per day $where",
+    async ({ arrange, resourceScopes }) => {
+      arrange();
+      const user = userEvent.setup();
+      const { sandboxRequests, queryClient } = await renderSandboxes();
+
+      expect(await screen.findByText(DAILY_PROMPT)).toBeDefined();
+      expect(screen.queryByText(SELECT_PROMPT)).toBeNull();
+      await user.click(screen.getByRole("button", { name: "Alpha" }));
+
+      expect(
+        await screen.findByTestId("usage-selected-sandbox-cost-chart"),
+      ).toBeDefined();
+      expect(sandboxRequests.at(-1)).toMatchObject(
+        singleSandboxRead("sandbox-a"),
+      );
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      expect(screen.queryByText("CPU")).toBeNull();
+      expect(screen.queryByText(DAILY_PROMPT)).toBeNull();
+      expect(
+        fixture.resourceRequests.map((request) => request.scope.kind),
+      ).toEqual(resourceScopes);
+    },
+  );
+
+  it.each(UNCHARTED_CASES)(
+    "offers no selection on a @1.0 host $where",
+    async ({ arrange, resourceScopes }) => {
+      arrange();
+      negotiateSandboxSummaryV1();
+      const { sandboxRequests, queryClient } = await renderSandboxes();
+      await findChargesTotal("$1.25");
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+
+      await waitFor(() =>
+        expect(screen.queryByRole("button", { name: "Alpha" })).toBeNull(),
+      );
+      expect(
+        within(chargesSection()).getByRole("row", { name: /Alpha/ }),
+      ).toBeDefined();
+      expect(screen.queryByText(SELECT_PROMPT)).toBeNull();
+      expect(screen.queryByText(DAILY_PROMPT)).toBeNull();
+      expect(screen.queryByTestId("usage-selected-sandbox")).toBeNull();
+      expect(sandboxRequests).toHaveLength(1);
+      expect(
+        fixture.resourceRequests.map((request) => request.scope.kind),
+      ).toEqual(resourceScopes);
+    },
+  );
+
+  it("draws the owner's cost per day above the highest charges", async () => {
+    fixture.initialSandboxReply = datedAlphaReport();
+    await renderSandboxes();
+
+    const chart = await screen.findByTestId("usage-sandboxes-cost-chart");
     expect(
-      within(chargesSection()).getByRole("row", { name: /Alpha/ }),
+      chart.compareDocumentPosition(
+        screen.getByTestId("usage-sandboxes-highest-charges"),
+      ) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).not.toBe(0);
+    expect(chartTableTotalMc("usage-sandboxes-cost-chart")).toBe(1250);
+    expect(
+      screen.queryByTestId("usage-sandboxes-daily-unavailable"),
+    ).toBeNull();
+  });
+
+  it.each([
+    {
+      why: "a @1.0 host",
+      arrange: negotiateSandboxSummaryV1,
+      report: datedAlphaReport(),
+    },
+    {
+      why: "daily totals that do not add up to the period's charge",
+      arrange: () => undefined,
+      report: {
+        ...datedAlphaReport(),
+        totals: {
+          settledAmountMc: 1250,
+          sandboxCount: 1,
+          days: [{ date: "2026-03-10", settledAmountMc: 500 }],
+        },
+      },
+    },
+  ])(
+    "says the daily breakdown is unavailable for $why",
+    async ({ arrange, report }) => {
+      arrange();
+      fixture.initialSandboxReply = report;
+      await renderSandboxes();
+      await findChargesTotal("$1.25");
+
+      expect(
+        screen.getByTestId("usage-sandboxes-daily-unavailable").textContent,
+      ).toBe("Daily breakdown unavailable.");
+      expect(screen.queryByTestId("usage-sandboxes-cost-chart")).toBeNull();
+    },
+  );
+
+  it("draws the picked sandbox's cost per day, adding up to its charge, above its resources", async () => {
+    fixture.initialSandboxReply = datedAlphaReport();
+    const user = userEvent.setup();
+    const { sandboxRequests } = await renderSandboxes();
+
+    await user.click(await screen.findByRole("button", { name: "Alpha" }));
+
+    const chart = await screen.findByTestId(
+      "usage-selected-sandbox-cost-chart",
+    );
+    expect(sandboxRequests.at(-1)).toMatchObject(
+      singleSandboxRead("sandbox-a"),
+    );
+    expect(chartTableTotalMc("usage-selected-sandbox-cost-chart")).toBe(1250);
+    expect(
+      chart.compareDocumentPosition(screen.getByText("CPU")) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).not.toBe(0);
+  });
+
+  it("says a sandbox's daily cost is unavailable and reads it again on Retry", async () => {
+    const user = userEvent.setup();
+    const { sandboxRequests, setSandboxReply } = renderPanel(null);
+    const report = datedAlphaReport();
+    let refuseSingle = true;
+    setSandboxReply((request) => {
+      if (request.page !== null) return report;
+      return refuseSingle
+        ? Promise.reject(
+            new HostRpcError({
+              code: "FORBIDDEN",
+              message: "Access denied",
+              requestId: "sandbox-read",
+              method: "host.usage.sandboxSummary",
+              fatalDetails: null,
+            }),
+          )
+        : sandboxDailyAnswer(request, report);
+    });
+    await openPane("Sandboxes");
+    await user.click(await screen.findByRole("button", { name: "Alpha" }));
+
+    expect(await screen.findByText("Daily cost unavailable.")).toBeDefined();
+    expect(
+      screen.queryByTestId("usage-selected-sandbox-cost-chart"),
+    ).toBeNull();
+    expect(chargesTotal()).toBe("$1.25");
+
+    refuseSingle = false;
+    const before = sandboxRequests.length;
+    await user.click(
+      screen.getByRole("button", { name: "Retry sandbox daily cost" }),
+    );
+
+    expect(
+      await screen.findByTestId("usage-selected-sandbox-cost-chart"),
     ).toBeDefined();
-    expect(screen.queryByRole("button", { name: "Alpha" })).toBeNull();
-    expect(screen.queryByText(SELECT_PROMPT)).toBeNull();
-    expect(fixture.resourceRequests).toHaveLength(0);
+    expect(screen.queryByText("Daily cost unavailable.")).toBeNull();
+    expect(sandboxRequests.slice(before)).toMatchObject([
+      singleSandboxRead("sandbox-a"),
+    ]);
   });
 
   it("draws the picked sandbox's charts, and only after one is picked", async () => {
@@ -241,25 +463,6 @@ describe("usage panel panes", () => {
 
     await user.click(screen.getByTestId("usage-window-30"));
     expect(await screen.findByRole("heading", { name: "Alpha" })).toBeDefined();
-  });
-
-  it("offers no selection where the resources read is not offered", async () => {
-    fixture.resourceReply = () => ({
-      ...resourceAnswer,
-      coverage: "not-offered",
-    });
-    const { queryClient } = await renderSandboxes();
-    await findChargesTotal("$1.25");
-    await waitFor(() => expect(fixture.resourceRequests).toHaveLength(1));
-    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-
-    await waitFor(() =>
-      expect(screen.queryByRole("button", { name: "Alpha" })).toBeNull(),
-    );
-    expect(
-      within(chargesSection()).getByRole("row", { name: /Alpha/ }),
-    ).toBeDefined();
-    expect(screen.queryByText(SELECT_PROMPT)).toBeNull();
   });
 
   it("reads the caller's own resources when the owner is No environment", async () => {
@@ -428,9 +631,7 @@ describe("usage panel panes", () => {
 
     await openPane("Models");
     expect(screen.getByTestId("usage-host-filter").textContent).toBe(picked);
-    expect(
-      screen.queryByRole("heading", { name: "Sandbox charges" }),
-    ).toBeNull();
+    expect(screen.queryByTestId("usage-sandboxes-figures")).toBeNull();
   });
 
   it("draws no figure that adds model cost to sandbox charges, on either pane", async () => {

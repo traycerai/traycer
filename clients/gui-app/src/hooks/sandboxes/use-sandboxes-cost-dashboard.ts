@@ -22,6 +22,11 @@ import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { isMobileApp } from "@/lib/mobile-app";
 import type { SandboxPageConfiguration } from "@/lib/sandboxes/sandbox-row-lines";
 import { lastNCalendarDays } from "@/lib/usage-analytics/day-window";
+import {
+  hasUsableDailyTotals,
+  isSandboxSummaryEmpty,
+  supportsSandboxDailyTotals,
+} from "@/lib/usage-analytics/sandbox-daily-cost-chart";
 import { sandboxRosterName } from "@/lib/usage-analytics/sandbox-roster-name";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 import { requestUsageSandboxesPage } from "@/stores/usage-analytics/usage-page-request-store";
@@ -71,40 +76,6 @@ function ownerForConfiguration(
     : { kind: "environment", environmentId: configuration.environmentId };
 }
 
-function isSummaryEmpty(summary: HostSandboxUsageSummaryResponse): boolean {
-  if (summary.coverage !== "complete") return false;
-  if (summary.sandboxes.length > 0) return false;
-  const totals = summary.totals;
-  if (totals === null) return true;
-  return totals.settledAmountMc === 0 && totals.days.length === 0;
-}
-
-/**
- * True when the summary carries daily totals usable for the bar chart and
- * accessible table: every daily point falls inside the plotted `days` axis and
- * their sum equals `totals.settledAmountMc`. Rejects upgraded `@1` responses,
- * older servers that omitted `days` on a nonzero total, and out-of-window
- * points, while allowing legitimate `@2` net-zero periods whose same-day
- * offsets collapse to `days: []`.
- */
-function hasUsableDailyTotals(
-  summary: HostSandboxUsageSummaryResponse | null,
-  days: readonly string[],
-  supportsDailyTotals: boolean,
-): boolean {
-  if (!supportsDailyTotals || summary === null || summary.totals === null) {
-    return false;
-  }
-  const { totals } = summary;
-  const inWindow = new Set(days);
-  let plottedSum = 0;
-  for (const point of totals.days) {
-    if (!inWindow.has(point.date)) return false;
-    plottedSum += point.settledAmountMc;
-  }
-  return plottedSum === totals.settledAmountMc;
-}
-
 function hasSandboxActivity(input: {
   readonly listedTotal: number | null;
   readonly todayMc: number | null;
@@ -144,7 +115,7 @@ function deriveDashboardFlags(input: {
       ? (input.queryData ?? null)
       : null;
   const summary = loading ? null : readableSummary(rawSummary);
-  const empty = summary !== null && isSummaryEmpty(summary);
+  const empty = summary !== null && isSandboxSummaryEmpty(summary);
   return {
     loading,
     summary,
@@ -208,7 +179,7 @@ function useHistoricalSandboxActivity(input: {
   });
   if (!input.enabled || probe.query.isLoading || probe.unread) return false;
   const summary = readableSummary(probe.query.data ?? null);
-  return summary !== null && !isSummaryEmpty(summary);
+  return summary !== null && !isSandboxSummaryEmpty(summary);
 }
 
 function useDashboardHostReadiness() {
@@ -232,9 +203,7 @@ function useDashboardHostReadiness() {
     canRead,
     queryEnabled: canRead && (!pool || support === true),
     waitingForHost: canRead && pool && support === null,
-    supportsDailyTotals:
-      negotiatedVersion === null ||
-      (negotiatedVersion !== false && negotiatedVersion.major >= 2),
+    supportsDailyTotals: supportsSandboxDailyTotals(negotiatedVersion),
   };
 }
 

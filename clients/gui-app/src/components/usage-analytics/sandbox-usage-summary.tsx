@@ -1,33 +1,53 @@
-import { useMemo, type ReactNode } from "react";
-import { listedSandboxRows } from "@/lib/sandboxes/listed-sandbox-rows";
+import { use, useMemo, useState, type ReactNode } from "react";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { HostRpcRegistry } from "@/lib/host";
+import { isTransientHostRpcFailure } from "@traycer-clients/shared/host-transport/host-messenger";
+import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type {
   HostSandboxResourcesResponse,
   HostSandboxUsageSummaryResponse,
   UsageOwnerScope,
 } from "@traycer/protocol/host/usage-analytics/schemas";
-import { isMobileApp } from "@/lib/mobile-app";
-import { useSandboxResourcesQuery } from "@/hooks/sandboxes/use-sandbox-resources-query";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
 import { HistoricalSandboxDetails } from "@/components/usage-analytics/historical-sandbox-details";
 import {
   historicalSelection,
   type Selection,
 } from "@/components/usage-analytics/historical-sandbox-target";
 import { ResourceCharts } from "@/components/usage-analytics/resource-charts";
-import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
-import { Button } from "@/components/ui/button";
-import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import { SandboxDailyCostChart } from "@/components/usage-analytics/sandbox-daily-cost-chart";
+import { UsageSandboxLiveFiguresProvider } from "@/components/usage-analytics/usage-sandbox-live-figures";
+import type { UsageSandboxLiveFigures } from "@/lib/usage-analytics/usage-sandbox-live-figures";
 import type { TaskHostsView } from "@/hooks/epic/use-task-hosts-view";
+import { useHostNegotiatedMethodVersion } from "@/hooks/host/use-host-negotiated-method-version";
+import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
+import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
+import { useSandboxResourcesQuery } from "@/hooks/sandboxes/use-sandbox-resources-query";
+import { useAccountSandboxUsageSummary } from "@/hooks/usage-analytics/use-sandbox-usage-summary-query";
 import {
   readableSummary,
   useTaskSandboxView,
   type SandboxUsageRow,
 } from "@/hooks/usage-analytics/use-task-sandbox-view";
-import { formatSandboxMillicredits } from "@/lib/usage-analytics/format-sandbox-millicredits";
-import { sandboxRosterName } from "@/lib/usage-analytics/sandbox-roster-name";
+import { HostRuntimeContext, type HostRpcRegistry } from "@/lib/host";
+import { redialHostForRetry } from "@/lib/host/session-connectivity";
+import { isMobileApp } from "@/lib/mobile-app";
 import { formatSandboxUsageMinutes } from "@/lib/sandboxes/format-usage-duration";
+import { listedSandboxRows } from "@/lib/sandboxes/listed-sandbox-rows";
+import { lastNCalendarDays } from "@/lib/usage-analytics/day-window";
+import { formatSandboxMillicredits } from "@/lib/usage-analytics/format-sandbox-millicredits";
+import {
+  hasUsableDailyTotals,
+  hasUsableSandboxDailyTotals,
+  isSandboxSummaryEmpty,
+  supportsSandboxDailyTotals,
+  type SandboxDailyCostPoint,
+} from "@/lib/usage-analytics/sandbox-daily-cost-chart";
+import { sandboxRosterName } from "@/lib/usage-analytics/sandbox-roster-name";
+import { usageOwnerValue } from "@/lib/usage-analytics/usage-owner-scope";
 import { cn } from "@/lib/utils";
 
 interface SandboxUsageReportProps {
@@ -42,6 +62,7 @@ interface AccountSandboxUsageProps extends SandboxUsageReportProps {
   readonly owner: UsageOwnerScope;
   readonly windowDays: number;
   readonly timezone: string;
+  readonly todayDate: string;
   readonly selectedSandboxId: string | null;
   readonly onSelectSandboxId: (sandboxId: string | null) => void;
 }
@@ -69,11 +90,11 @@ type SandboxUsageSummaryProps =
   | TaskSandboxUsageProps;
 
 /**
- * The account report leads with its total and draws the resources of the
- * sandbox picked from its list. A task's report draws only the sandbox list,
- * and nothing for a task no sandbox was charged to in the period. Neither
- * adds sandbox charges to model cost: a charge is billed, model cost is an
- * estimate.
+ * The account report leads with its four summary figures, daily cost chart,
+ * and highest-charged table, and draws the selected sandbox's daily cost and
+ * resources beneath it. A task's report draws only the sandbox list, and
+ * nothing for a task no sandbox was charged to in the period. Neither adds
+ * sandbox charges to model cost: a charge is billed, model cost is an estimate.
  */
 export function SandboxUsageSummary(
   props: SandboxUsageSummaryProps,
@@ -101,28 +122,65 @@ function ReportSandboxUsageSummary(props: SandboxUsageSummaryProps): ReactNode {
         : listedSandboxRows(data),
     [data],
   );
+  const liveSandboxes =
+    list.isError || data === undefined || data === null ? null : sandboxes;
   return props.scope === "task" ? (
     <TaskSandboxUsage {...props} sandboxes={sandboxes} />
   ) : (
-    <AccountSandboxUsage {...props} sandboxes={sandboxes} />
+    <AccountSandboxUsage
+      {...props}
+      sandboxes={sandboxes}
+      liveSandboxes={liveSandboxes}
+    />
   );
 }
 
-function AccountSandboxUsage(
-  props: AccountSandboxUsageProps & {
-    readonly sandboxes: readonly SandboxSummary[];
+interface AccountSandboxUsageInput extends AccountSandboxUsageProps {
+  readonly sandboxes: readonly SandboxSummary[];
+  readonly liveSandboxes: readonly SandboxSummary[] | null;
+}
+
+function AccountSandboxUsage(props: AccountSandboxUsageInput): ReactNode {
+  const hasHostRuntime = use(HostRuntimeContext) !== null;
+  if (!hasHostRuntime) {
+    return <AccountSandboxUsageBody {...props} live={null} />;
+  }
+  return (
+    <UsageSandboxLiveFiguresProvider
+      key={usageOwnerValue(props.owner)}
+      owner={props.owner}
+      sandboxes={props.liveSandboxes}
+      renderBody={(live) => <AccountSandboxUsageBody {...props} live={live} />}
+    />
+  );
+}
+
+function selectionPromptText(
+  resourcesSelectable: boolean,
+  canReadSelectedDailyCost: boolean,
+): string | null {
+  if (resourcesSelectable) {
+    return "Select a sandbox to see its CPU, memory and disk.";
+  }
+  if (canReadSelectedDailyCost) {
+    return "Select a sandbox to see its cost per day.";
+  }
+  return null;
+}
+
+function AccountSandboxUsageBody(
+  props: AccountSandboxUsageInput & {
+    readonly live: UsageSandboxLiveFigures | null;
   },
 ): ReactNode {
-  const {
-    client,
-    owner,
-    windowDays,
-    timezone,
-    selectedSandboxId: selectedId,
-    onSelectSandboxId: setSelectedId,
-  } = props;
+  const { client, owner, windowDays, timezone } = props;
   // The installed mobile app draws no resource charts.
   const charted = !isMobileApp();
+  const negotiatedVersion = useHostNegotiatedMethodVersion(
+    client,
+    "host.usage.sandboxSummary",
+  );
+  const supportsDailyTotals = supportsSandboxDailyTotals(negotiatedVersion);
   // Read for its sandboxes alone, which name the destroyed ones. Its series
   // add every sandbox together and are never drawn.
   const roster = useSandboxResourcesQuery({
@@ -134,92 +192,584 @@ function AccountSandboxUsage(
   });
   const loading = props.loading === true;
   const summary = loading ? null : readableSummary(props.summary);
-  if (summary === null)
+  if (summary === null) {
     return (
-      <section className="space-y-2">
-        <SandboxChargesFigure total={null} />
-        <SandboxUsageStatus loading={loading} unavailable />
-      </section>
+      <div className="@container/usage-sandboxes flex flex-col gap-5">
+        <UsageSandboxFiguresStrip
+          charged={null}
+          sandboxesCharged={null}
+          live={props.live}
+        />
+        <SandboxUsageStatus loading={loading} unavailable={!loading} />
+      </div>
     );
+  }
+  return (
+    <AccountSandboxReportBody
+      client={client}
+      owner={owner}
+      windowDays={windowDays}
+      timezone={timezone}
+      todayDate={props.todayDate}
+      summary={summary}
+      sandboxes={props.sandboxes}
+      paging={props.paging}
+      selectedSandboxId={props.selectedSandboxId}
+      onSelectSandboxId={props.onSelectSandboxId}
+      live={props.live}
+      charted={charted}
+      supportsDailyTotals={supportsDailyTotals}
+      roster={roster}
+    />
+  );
+}
+
+type SandboxResourcesRoster = Selection["roster"] & {
+  readonly data: HostSandboxResourcesResponse | undefined;
+  readonly errorUpdatedAt: number;
+  readonly isFetching: boolean;
+};
+
+interface AccountReportView {
+  readonly rows: readonly SandboxUsageRow[];
+  readonly empty: boolean;
+  readonly showDailyCard: boolean;
+  readonly showTableCard: boolean;
+  readonly catchingUp: boolean;
+  readonly charged: string;
+  readonly sandboxesCharged: string;
+  readonly days: readonly string[];
+  readonly dailyTotals: readonly SandboxDailyCostPoint[];
+  readonly dailyAvailable: boolean;
+  readonly resourcesSelectable: boolean;
+  readonly canReadSelectedDailyCost: boolean;
+  readonly rowSelectable: boolean;
+  readonly selected: SandboxUsageRow | undefined;
+  readonly prompt: string | null;
+  readonly rosterFailed: boolean;
+}
+
+function deriveAccountSelection(input: {
+  readonly rows: readonly SandboxUsageRow[];
+  readonly selectedSandboxId: string | null;
+  readonly charted: boolean;
+  readonly rosterCoverage: HostSandboxResourcesResponse["coverage"] | undefined;
+  readonly supportsDailyTotals: boolean;
+  readonly hasClient: boolean;
+}) {
+  const resourcesSelectable =
+    input.charted && input.rosterCoverage !== "not-offered";
+  const canReadSelectedDailyCost = input.supportsDailyTotals && input.hasClient;
+  const selected = input.rows.find(
+    (row) => row.sandboxId === input.selectedSandboxId,
+  );
+  return {
+    resourcesSelectable,
+    canReadSelectedDailyCost,
+    rowSelectable: resourcesSelectable || canReadSelectedDailyCost,
+    selected,
+    prompt:
+      selected === undefined
+        ? selectionPromptText(resourcesSelectable, canReadSelectedDailyCost)
+        : null,
+  };
+}
+
+function deriveAccountReportView(input: {
+  readonly summary: HostSandboxUsageSummaryResponse;
+  readonly sandboxes: readonly SandboxSummary[];
+  readonly roster: SandboxResourcesRoster;
+  readonly windowDays: number;
+  readonly timezone: string;
+  readonly charted: boolean;
+  readonly supportsDailyTotals: boolean;
+  readonly hasClient: boolean;
+  readonly paging: SandboxUsagePaging;
+  readonly selectedSandboxId: string | null;
+}): AccountReportView {
+  const { summary, roster, windowDays, timezone, supportsDailyTotals } = input;
   const rows = accountSummaryRows(
     summary,
-    props.sandboxes,
+    input.sandboxes,
     roster.data?.sandboxes ?? [],
   );
-  const resourcesSelectable =
-    charted && roster.data?.coverage !== "not-offered";
-  // A sandbox the period has no usage for is not in the list to select.
-  // Keep a requested selection marked on its row even when resource charts are
-  // withheld (installed mobile or not-offered); only resource charts wait on that gate.
-  const selected = rows.find((row) => row.sandboxId === selectedId);
+  const empty = isSandboxSummaryEmpty(summary);
+  const partialUnready =
+    summary.coverage === "partial" && summary.totals?.sandboxCount === 0;
+  const days = lastNCalendarDays(
+    windowDays,
+    timezone,
+    summary.window.toAtMs - 1,
+  );
+  const selection = deriveAccountSelection({
+    rows,
+    selectedSandboxId: input.selectedSandboxId,
+    charted: input.charted,
+    rosterCoverage: roster.data?.coverage,
+    supportsDailyTotals,
+    hasClient: input.hasClient,
+  });
+  return {
+    rows,
+    empty,
+    showDailyCard: !empty && !partialUnready,
+    showTableCard:
+      rows.length > 0 || input.paging.hasMore || input.paging.failed,
+    catchingUp: summary.coverage === "partial",
+    charged: empty ? formatSandboxMillicredits(0) : sandboxTotal(summary),
+    sandboxesCharged: empty ? "0" : formatSandboxCount(summary),
+    days,
+    dailyTotals: summary.totals?.days ?? [],
+    dailyAvailable: hasUsableDailyTotals(summary, days, supportsDailyTotals),
+    ...selection,
+    rosterFailed: roster.data === undefined && roster.errorUpdatedAt > 0,
+  };
+}
+
+function AccountSandboxReportBody(props: {
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly owner: UsageOwnerScope;
+  readonly windowDays: number;
+  readonly timezone: string;
+  readonly todayDate: string;
+  readonly summary: HostSandboxUsageSummaryResponse;
+  readonly sandboxes: readonly SandboxSummary[];
+  readonly paging: SandboxUsagePaging;
+  readonly selectedSandboxId: string | null;
+  readonly onSelectSandboxId: (sandboxId: string | null) => void;
+  readonly live: UsageSandboxLiveFigures | null;
+  readonly charted: boolean;
+  readonly supportsDailyTotals: boolean;
+  readonly roster: SandboxResourcesRoster;
+}): ReactNode {
+  const view = deriveAccountReportView({
+    summary: props.summary,
+    sandboxes: props.sandboxes,
+    roster: props.roster,
+    windowDays: props.windowDays,
+    timezone: props.timezone,
+    charted: props.charted,
+    supportsDailyTotals: props.supportsDailyTotals,
+    hasClient: props.client !== null,
+    paging: props.paging,
+    selectedSandboxId: props.selectedSandboxId,
+  });
+  const selectedName = view.selected?.name;
   return (
-    <div className="flex flex-col gap-5">
-      <AccountSandboxCharges
-        summary={summary}
-        rows={rows}
-        paging={props.paging}
-        selectedId={selected?.sandboxId ?? null}
-        onSelect={
-          resourcesSelectable ? (sandboxId) => setSelectedId(sandboxId) : null
-        }
+    <div className="@container/usage-sandboxes flex flex-col gap-5">
+      <UsageSandboxFiguresStrip
+        charged={view.charged}
+        sandboxesCharged={view.sandboxesCharged}
+        live={props.live}
       />
-      <SandboxNamesFailed
-        rows={rows}
-        failed={roster.data === undefined && roster.errorUpdatedAt > 0}
-        retrying={roster.isFetching}
-        onRetry={() => {
-          void roster.refetch({ cancelRefetch: false });
-        }}
-      />
-      {resourcesSelectable && selected === undefined ? (
-        <SelectSandboxPrompt rows={rows} />
+      {view.empty ? (
+        <p className="text-ui-sm text-muted-foreground">
+          No sandbox usage in this period.
+        </p>
       ) : null}
-      {!resourcesSelectable || selected?.name === undefined ? null : (
-        <SelectedSandboxResources
-          client={client}
-          owner={owner}
-          windowDays={windowDays}
-          timezone={timezone}
-          sandboxId={selected.sandboxId}
-          name={selected.name}
-          roster={roster}
-          rosterData={roster.data}
+      {view.catchingUp ? <SandboxChargesCatchingUp /> : null}
+      {view.showDailyCard ? (
+        <AccountSandboxDailyCostCard
+          days={view.days}
+          dailyTotals={view.dailyTotals}
+          dailyAvailable={view.dailyAvailable}
+          todayDate={props.todayDate}
+          windowDays={props.windowDays}
         />
+      ) : null}
+      {view.showTableCard ? (
+        <AccountSandboxHighestChargesCard
+          rows={view.rows}
+          paging={props.paging}
+          selectedId={view.selected?.sandboxId ?? null}
+          onSelect={
+            view.rowSelectable
+              ? (sandboxId) => props.onSelectSandboxId(sandboxId)
+              : null
+          }
+          rosterFailed={view.rosterFailed}
+          rosterRetrying={props.roster.isFetching}
+          onRetryRoster={() => {
+            void props.roster.refetch({ cancelRefetch: false });
+          }}
+          prompt={view.prompt}
+        />
+      ) : null}
+      {view.rowSelectable &&
+      view.selected !== undefined &&
+      selectedName !== undefined ? (
+        <SelectedSandboxPanel
+          client={props.client}
+          owner={props.owner}
+          windowDays={props.windowDays}
+          timezone={props.timezone}
+          sandboxId={view.selected.sandboxId}
+          name={selectedName}
+          supportsDailyTotals={props.supportsDailyTotals}
+          showDailyCost={view.canReadSelectedDailyCost}
+          showResources={view.resourcesSelectable}
+          roster={props.roster}
+          rosterData={props.roster.data}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+function UsageSandboxFiguresStrip(props: {
+  readonly charged: string | null;
+  readonly sandboxesCharged: string | null;
+  readonly live: UsageSandboxLiveFigures | null;
+}): ReactNode {
+  const { live } = props;
+  return (
+    <section
+      aria-label="Sandbox summary"
+      data-testid="usage-sandboxes-figures"
+      className={cn(
+        "grid grid-cols-1 divide-y divide-border/60 rounded-xl border border-border/60 bg-card/40",
+        live !== null
+          ? "@min-[44rem]/usage-sandboxes:grid-cols-4 @min-[44rem]/usage-sandboxes:divide-x @min-[44rem]/usage-sandboxes:divide-y-0"
+          : "@min-[28rem]/usage-sandboxes:grid-cols-2 @min-[28rem]/usage-sandboxes:divide-x @min-[28rem]/usage-sandboxes:divide-y-0",
+      )}
+    >
+      <UsageFigureCell
+        label="Charged"
+        value={props.charged}
+        unit={null}
+        testId="usage-sandboxes-charged"
+      />
+      <UsageFigureCell
+        label="Sandboxes charged"
+        value={props.sandboxesCharged}
+        unit={null}
+        testId="usage-sandboxes-count"
+      />
+      {live === null ? null : (
+        <>
+          <UsageFigureCell
+            label={
+              <>
+                <span
+                  aria-hidden
+                  className="size-2 shrink-0 rounded-full bg-success"
+                />
+                Awake now
+              </>
+            }
+            value={String(live.awake)}
+            unit={`of ${String(live.total)}`}
+            testId="usage-sandboxes-awake"
+          />
+          <UsageFigureCell
+            label="Awake with nothing running"
+            value={String(live.nothingRunning)}
+            unit={
+              live.nothingRunning === 0 ? null : (
+                <Button
+                  type="button"
+                  variant="link"
+                  size="inline"
+                  data-testid="usage-sandboxes-review"
+                  onClick={live.onReview}
+                >
+                  Review
+                </Button>
+              )
+            }
+            testId="usage-sandboxes-idle"
+          />
+        </>
+      )}
+    </section>
+  );
+}
+
+function UsageFigureCell(props: {
+  readonly label: ReactNode;
+  readonly value: string | null;
+  readonly unit: ReactNode;
+  readonly testId: string;
+}): ReactNode {
+  return (
+    <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 px-3.5 py-2.5 @min-[44rem]/usage-sandboxes:flex-col @min-[44rem]/usage-sandboxes:flex-nowrap @min-[44rem]/usage-sandboxes:items-start @min-[44rem]/usage-sandboxes:justify-start @min-[44rem]/usage-sandboxes:gap-y-0.5 @min-[44rem]/usage-sandboxes:px-4 @min-[44rem]/usage-sandboxes:py-3.5">
+      <h3 className="flex items-center gap-2 text-ui-xs font-normal text-muted-foreground">
+        {props.label}
+      </h3>
+      {props.value === null ? null : (
+        <p
+          className="flex flex-wrap items-baseline gap-x-1.5 text-ui-md font-semibold tabular-nums @min-[44rem]/usage-sandboxes:text-title-md"
+          data-testid={props.testId}
+        >
+          <span>{props.value}</span>
+          {props.unit === null ? null : (
+            <span className="text-ui-sm font-normal text-muted-foreground">
+              {props.unit}
+            </span>
+          )}
+        </p>
       )}
     </div>
   );
 }
 
-function AccountSandboxCharges(props: {
-  readonly summary: HostSandboxUsageSummaryResponse;
+function AccountSandboxDailyCostCard(props: {
+  readonly days: readonly string[];
+  readonly dailyTotals: readonly SandboxDailyCostPoint[];
+  readonly dailyAvailable: boolean;
+  readonly todayDate: string;
+  readonly windowDays: number;
+}): ReactNode {
+  return (
+    <section
+      aria-label="Cost per day"
+      data-testid="usage-sandboxes-daily-cost"
+      className="flex flex-col gap-3 rounded-xl border border-border/60 bg-card/40 p-4"
+    >
+      <h2 className="text-ui-sm font-semibold">Cost per day</h2>
+      {props.dailyAvailable ? (
+        <SandboxDailyCostChart
+          days={props.days}
+          dailyTotals={props.dailyTotals}
+          todayDate={props.todayDate}
+          caption={`Cost per day, last ${String(props.windowDays)} days`}
+          size="wide"
+          testId="usage-sandboxes-cost-chart"
+        />
+      ) : (
+        <p
+          className="text-ui-sm text-muted-foreground"
+          data-testid="usage-sandboxes-daily-unavailable"
+        >
+          Daily breakdown unavailable.
+        </p>
+      )}
+    </section>
+  );
+}
+
+function AccountSandboxHighestChargesCard(props: {
   readonly rows: readonly SandboxUsageRow[];
   readonly paging: SandboxUsagePaging;
   readonly selectedId: string | null;
   readonly onSelect: OnSelectSandbox | null;
+  readonly rosterFailed: boolean;
+  readonly rosterRetrying: boolean;
+  readonly onRetryRoster: () => void;
+  readonly prompt: string | null;
 }): ReactNode {
-  const { summary, rows } = props;
-  // A destroyed sandbox can leave the account list while its charges remain,
-  // so only the report itself says there was no usage.
-  const empty = summary.coverage === "complete" && rows.length === 0;
   return (
-    <section className="space-y-2">
-      <SandboxChargesFigure total={empty ? null : sandboxTotal(summary)} />
-      {empty ? (
-        <p className="text-ui-sm text-muted-foreground">
-          No sandbox usage in this period.
-        </p>
-      ) : null}
-      {summary.coverage === "partial" ? <SandboxChargesCatchingUp /> : null}
-      {rows.length === 0 ? null : (
+    <section
+      aria-label="Highest charges"
+      data-testid="usage-sandboxes-highest-charges"
+      className="flex flex-col gap-3 rounded-xl border border-border/60 bg-card/40 p-4"
+    >
+      <h2 className="text-ui-sm font-semibold">Highest charges</h2>
+      {props.rows.length === 0 ? null : (
         <SandboxSummaryTable
-          rows={rows}
+          rows={props.rows}
           loading={false}
           selectedId={props.selectedId}
           onSelect={props.onSelect}
         />
       )}
       <MoreSandboxes paging={props.paging} offered disabled={false} />
+      <SandboxNamesFailed
+        rows={props.rows}
+        failed={props.rosterFailed}
+        retrying={props.rosterRetrying}
+        onRetry={props.onRetryRoster}
+      />
+      {props.prompt === null ? null : (
+        <SelectSandboxPrompt rows={props.rows} text={props.prompt} />
+      )}
     </section>
+  );
+}
+
+function SelectedSandboxPanel(props: {
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly owner: UsageOwnerScope;
+  readonly windowDays: number;
+  readonly timezone: string;
+  readonly sandboxId: string;
+  readonly name: string;
+  readonly supportsDailyTotals: boolean;
+  readonly showDailyCost: boolean;
+  readonly showResources: boolean;
+  readonly roster: Selection["roster"];
+  readonly rosterData: HostSandboxResourcesResponse | undefined;
+}): ReactNode {
+  return (
+    <section
+      aria-label={props.name}
+      data-testid="usage-selected-sandbox"
+      className="flex flex-col gap-4 rounded-xl border border-border/60 bg-card/40 p-4"
+    >
+      <h3 className="text-ui-sm font-semibold">{props.name}</h3>
+      {props.showDailyCost ? (
+        <SelectedSandboxDailyCost
+          client={props.client}
+          owner={props.owner}
+          windowDays={props.windowDays}
+          sandboxId={props.sandboxId}
+          name={props.name}
+          supportsDailyTotals={props.supportsDailyTotals}
+        />
+      ) : null}
+      {props.showResources ? (
+        <SelectedSandboxResources
+          client={props.client}
+          owner={props.owner}
+          windowDays={props.windowDays}
+          timezone={props.timezone}
+          sandboxId={props.sandboxId}
+          roster={props.roster}
+          rosterData={props.rosterData}
+        />
+      ) : null}
+    </section>
+  );
+}
+
+function SelectedSandboxDailyCost(props: {
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly owner: UsageOwnerScope;
+  readonly windowDays: number;
+  readonly sandboxId: string;
+  readonly name: string;
+  readonly supportsDailyTotals: boolean;
+}): ReactNode {
+  const { client, owner, windowDays, sandboxId, supportsDailyTotals } = props;
+  const targetHostId = useRequesterHostId(client);
+  const pool = targetHostId === POOL_HOST_ID;
+  const support = useHostMethodSupport(
+    targetHostId,
+    "host.usage.sandboxSummary",
+  );
+  const read = useAccountSandboxUsageSummary({
+    client,
+    owner,
+    sandboxId,
+    windowDays,
+    enabled:
+      supportsDailyTotals && client !== null && (!pool || support === true),
+  });
+  const { query, timezone, todayDate } = read;
+  const scopeKey = `${sandboxId}:${usageOwnerValue(owner)}:${String(windowDays)}:${timezone}`;
+  const [pendingRetry, setPendingRetry] = useState<string | null>(null);
+  const loading = query.isLoading || (pool && support === null);
+  if (loading) {
+    return (
+      <div className="space-y-2">
+        <h4 className="text-ui-xs font-medium text-muted-foreground">
+          Cost per day
+        </h4>
+        <Skeleton
+          className="h-52 w-full"
+          data-testid="usage-selected-sandbox-cost-loading"
+        />
+      </div>
+    );
+  }
+  const response = query.isError ? null : readableSummary(read.data ?? null);
+  if (response === null) {
+    const retrying = query.isFetching && pendingRetry === scopeKey;
+    const onRetry = (): void => {
+      if (
+        query.error !== null &&
+        isTransientHostRpcFailure(query.error) &&
+        targetHostId !== null
+      ) {
+        redialHostForRetry(targetHostId);
+      }
+      setPendingRetry(scopeKey);
+      void query.refetch({ cancelRefetch: false }).finally(() => {
+        setPendingRetry((current) => (current === scopeKey ? null : current));
+      });
+    };
+    return (
+      <SelectedSandboxDailyCostError retrying={retrying} onRetry={onRetry} />
+    );
+  }
+  const entry =
+    response.sandboxes.find((row) => row.sandboxId === sandboxId) ?? null;
+  const days = lastNCalendarDays(
+    windowDays,
+    timezone,
+    response.window.toAtMs - 1,
+  );
+  const dailyAvailable = hasUsableSandboxDailyTotals(
+    entry,
+    days,
+    supportsDailyTotals,
+  );
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h4 className="text-ui-xs font-medium text-muted-foreground">
+          Cost per day
+        </h4>
+        {response.coverage === "partial" ? (
+          <span className="text-ui-xs text-muted-foreground">
+            Sandbox charges are still catching up.
+          </span>
+        ) : null}
+      </div>
+      {dailyAvailable && entry !== null ? (
+        <SandboxDailyCostChart
+          days={days}
+          dailyTotals={entry.days}
+          todayDate={todayDate}
+          caption={`${props.name} cost per day, last ${String(windowDays)} days`}
+          size="wide"
+          testId="usage-selected-sandbox-cost-chart"
+        />
+      ) : (
+        <p
+          className="text-ui-sm text-muted-foreground"
+          data-testid="usage-selected-sandbox-daily-unavailable"
+        >
+          Daily breakdown unavailable.
+        </p>
+      )}
+    </div>
+  );
+}
+
+function SelectedSandboxDailyCostError(props: {
+  readonly retrying: boolean;
+  readonly onRetry: () => void;
+}): ReactNode {
+  return (
+    <div className="space-y-2">
+      <h4 className="text-ui-xs font-medium text-muted-foreground">
+        Cost per day
+      </h4>
+      <div className="flex flex-wrap items-center gap-2">
+        <p className="text-ui-sm text-muted-foreground">
+          Daily cost unavailable.
+        </p>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          aria-label="Retry sandbox daily cost"
+          disabled={props.retrying}
+          aria-busy={props.retrying}
+          onClick={props.onRetry}
+        >
+          {props.retrying ? (
+            <AgentSpinningDots
+              className={undefined}
+              testId={undefined}
+              variant={undefined}
+            />
+          ) : null}
+          Retry
+        </Button>
+      </div>
+    </div>
   );
 }
 
@@ -261,14 +811,11 @@ function SandboxNamesFailed(props: {
 
 function SelectSandboxPrompt(props: {
   readonly rows: readonly SandboxUsageRow[];
+  readonly text: string;
 }): ReactNode {
   // A row with no name has no button to press.
   if (props.rows.every((row) => row.name === undefined)) return null;
-  return (
-    <p className="text-ui-sm text-muted-foreground">
-      Select a sandbox to see its CPU, memory and disk.
-    </p>
-  );
+  return <p className="text-ui-sm text-muted-foreground">{props.text}</p>;
 }
 
 /** The sandbox summary reads none and mine as the caller's own payer. */
@@ -278,28 +825,12 @@ function resourcesOwner(
   return owner.kind === "none" ? { kind: "mine" } : owner;
 }
 
-function SandboxChargesFigure(props: {
-  readonly total: string | null;
-}): ReactNode {
-  return (
-    <div>
-      <h3 className="text-ui-xs text-muted-foreground">Sandbox charges</h3>
-      {props.total === null ? null : (
-        <p className="text-title-md font-semibold tabular-nums">
-          {props.total}
-        </p>
-      )}
-    </div>
-  );
-}
-
 function SelectedSandboxResources(props: {
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly owner: UsageOwnerScope;
   readonly windowDays: number;
   readonly timezone: string;
   readonly sandboxId: string;
-  readonly name: string;
   readonly roster: Selection["roster"];
   readonly rosterData: HostSandboxResourcesResponse | undefined;
 }): ReactNode {
@@ -317,8 +848,7 @@ function SelectedSandboxResources(props: {
     rosterData?.coverage === "complete" ? rosterData.sandboxes : null,
   );
   return (
-    <section className="space-y-3">
-      <h3 className="text-ui-sm font-semibold">{props.name}</h3>
+    <div className="space-y-3">
       {historical === null ? null : (
         <HistoricalSandboxDetails
           key={JSON.stringify([sandboxId, owner, windowDays, timezone])}
@@ -337,7 +867,7 @@ function SelectedSandboxResources(props: {
         }}
         layout="wide"
       />
-    </section>
+    </div>
   );
 }
 
@@ -433,6 +963,7 @@ function MoreSandboxes(props: {
           type="button"
           variant="ghost"
           size="sm"
+          className="self-start"
           disabled={props.disabled || paging.loadingMore}
           data-testid="sandbox-usage-show-more"
           onClick={paging.onMore}
@@ -497,7 +1028,7 @@ function SandboxUsageStatus(props: {
 function SandboxSummaryTable(props: {
   readonly rows: readonly SandboxUsageRow[];
   readonly loading: boolean;
-  /** The row whose resources are drawn under the list, if any. */
+  /** The row whose charts are drawn under the list, if any. */
   readonly selectedId: string | null;
   readonly onSelect: OnSelectSandbox | null;
 }): ReactNode {
@@ -505,11 +1036,17 @@ function SandboxSummaryTable(props: {
     <div className="overflow-x-auto">
       <table className="w-full text-ui-sm">
         <thead>
-          <tr>
-            <th className="text-left">Sandbox</th>
-            <th className="text-right">Awake</th>
-            <th className="text-right">Suspended</th>
-            <th className="text-right">Charged</th>
+          <tr className="text-ui-xs text-muted-foreground">
+            <th className="pb-1.5 pr-3 text-left font-medium">Sandbox</th>
+            <th className="pb-1.5 pl-3 text-right font-medium whitespace-nowrap">
+              Awake
+            </th>
+            <th className="pb-1.5 pl-3 text-right font-medium whitespace-nowrap">
+              Suspended
+            </th>
+            <th className="pb-1.5 pl-3 text-right font-medium whitespace-nowrap">
+              Charged
+            </th>
           </tr>
         </thead>
         <tbody>
@@ -542,7 +1079,7 @@ function SandboxSummaryTableRow(props: {
     nameCell = (
       <button
         type="button"
-        className="text-left underline"
+        className="text-left underline underline-offset-2"
         data-sandbox-id={row.sandboxId}
         aria-current={props.selected ? "true" : undefined}
         onClick={() => onSelect(row.sandboxId, name)}
@@ -553,18 +1090,21 @@ function SandboxSummaryTableRow(props: {
   }
   return (
     <tr
-      className={cn("border-t", props.selected && "bg-foreground/5")}
+      className={cn(
+        "border-t border-border/60",
+        props.selected && "bg-foreground/5",
+      )}
       aria-current={props.selected ? "true" : undefined}
       data-sandbox-row-id={row.sandboxId}
     >
-      <td>{nameCell}</td>
-      <td className="text-right">
+      <td className="py-2 pr-3">{nameCell}</td>
+      <td className="py-2 pl-3 text-right tabular-nums whitespace-nowrap">
         {props.loading ? "Loading…" : formatMinutes(report?.awakeMinutes)}
       </td>
-      <td className="text-right">
+      <td className="py-2 pl-3 text-right tabular-nums whitespace-nowrap">
         {props.loading ? "Loading…" : formatMinutes(report?.suspendedMinutes)}
       </td>
-      <td className="text-right">
+      <td className="py-2 pl-3 text-right tabular-nums whitespace-nowrap">
         {props.loading ? "Loading…" : formatCharge(report?.settledAmountMc)}
       </td>
     </tr>
@@ -587,10 +1127,18 @@ function formatCharge(value: number | null | undefined): string {
  * The charge of every sandbox in the period, not only the rows read so far,
  * once at least one is known while others catch up.
  */
-function sandboxTotal({ totals }: HostSandboxUsageSummaryResponse): string {
-  return formatCharge(
-    totals?.sandboxCount === 0 ? null : totals?.settledAmountMc,
-  );
+function sandboxTotal(summary: HostSandboxUsageSummaryResponse): string {
+  if (summary.coverage === "partial" && summary.totals?.sandboxCount === 0) {
+    return "Unavailable";
+  }
+  return formatCharge(summary.totals?.settledAmountMc);
+}
+
+function formatSandboxCount(summary: HostSandboxUsageSummaryResponse): string {
+  const count = summary.totals?.sandboxCount;
+  if (count === null || count === undefined) return "Unavailable";
+  if (summary.coverage === "partial" && count === 0) return "Unavailable";
+  return String(count);
 }
 
 function accountSummaryRows(

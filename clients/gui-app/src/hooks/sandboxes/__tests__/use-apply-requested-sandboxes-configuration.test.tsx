@@ -286,4 +286,78 @@ describe("useApplyRequestedSandboxesConfiguration", () => {
     expect(useSandboxPageRequestStore.getState().request).toBeNull();
     expect(useSandboxesPageStore.getState().requestedConfiguration).toBeNull();
   });
+
+  const IDLE_FILTER = { ...SANDBOX_ROW_FILTER_NONE, nothingRunning: true };
+
+  function requestIdle(
+    configuration:
+      | { readonly kind: "personal" }
+      | { readonly kind: "team"; readonly teamId: string },
+  ): void {
+    act(() => {
+      requestSandboxesPageConfiguration({
+        kind: "filter",
+        configuration,
+        filter: IDLE_FILTER,
+      });
+    });
+  }
+
+  it("opens Personal's list with the requested filter", () => {
+    reads.configurations = [{ kind: "personal" }, TEAM];
+    reads.complete = true;
+    selectSandboxesTab("personal", "setup");
+    renderHook(() => useApplyRequestedSandboxesConfiguration());
+
+    requestIdle({ kind: "personal" });
+
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+      PERSONAL_PICK,
+    );
+    expect(
+      useSandboxesPageStore.getState().views.get("personal"),
+    ).toMatchObject({ tab: "list", filter: IDLE_FILTER });
+    expect(useSandboxesPageStore.getState().requestedConfiguration).toBeNull();
+  });
+
+  it("applies a team's filter once its environment is known", () => {
+    selectSandboxesTab("team:team-a", "setup");
+    const view = renderHook(() => useApplyRequestedSandboxesConfiguration());
+
+    requestIdle({ kind: "team", teamId: "team-a" });
+    expect(
+      useSandboxesPageStore.getState().requestedConfiguration,
+    ).not.toBeNull();
+
+    reads.configurations = [TEAM];
+    reads.complete = true;
+    view.rerender();
+
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "team",
+      environmentId: "env-a",
+    });
+    expect(
+      useSandboxesPageStore.getState().views.get("team:team-a"),
+    ).toMatchObject({ tab: "list", filter: IDLE_FILTER });
+    expect(useSandboxesPageStore.getState().requestedConfiguration).toBeNull();
+  });
+
+  it("leaves the shown configuration's filter when the requested team never resolves", () => {
+    reads.configurations = [OTHER_TEAM];
+    reads.complete = true;
+    useSettingsEnvironmentPickStore
+      .getState()
+      .setPick({ kind: "team", environmentId: "env-b" });
+    const kept = { ...SANDBOX_ROW_FILTER_NONE, search: "api" };
+    filterSandboxesList("team:team-b", kept);
+    renderHook(() => useApplyRequestedSandboxesConfiguration());
+
+    requestIdle({ kind: "team", teamId: "team-a" });
+
+    expect(
+      useSandboxesPageStore.getState().views.get("team:team-b")?.filter,
+    ).toEqual(kept);
+    expect(useSandboxesPageStore.getState().requestedConfiguration).toBeNull();
+  });
 });

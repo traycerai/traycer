@@ -76,6 +76,51 @@ export function useSandboxUsageSummary(input: {
   };
 }
 
+/**
+ * One sandbox's daily charges under an account owner (`host.usage.sandboxSummary@2.0`),
+ * without a page. Callers must gate `enabled` on negotiated `@2.0+` support.
+ */
+export function useAccountSandboxUsageSummary(input: {
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly owner: UsageOwnerScope;
+  readonly sandboxId: string;
+  readonly windowDays: number;
+  readonly enabled: boolean;
+}) {
+  const viewerId = useCloudChatViewerId();
+  const authorized = useCloudChatHasCloudAuthorization() && viewerId.length > 0;
+  const localDay = useViewerLocalDay();
+  const params = useMemo(
+    (): SandboxUsageRequest => ({
+      epicId: null,
+      owner: input.owner,
+      timezone: localDay.timezone,
+      windowDays: input.windowDays,
+      page: null,
+      sandboxId: input.sandboxId,
+    }),
+    [input.owner, input.windowDays, input.sandboxId, localDay.timezone],
+  );
+  const query = useHostQuery<HostRpcRegistry, typeof METHOD>({
+    cacheKeyIdentity: [viewerId, localDay.date],
+    client: input.client,
+    method: METHOD,
+    responseTimeoutMs: USAGE_SUMMARY_RESPONSE_TIMEOUT_MS,
+    params,
+    preflight: refuseWithoutVerdict,
+    options: {
+      enabled: input.enabled && authorized,
+      poll: false,
+    },
+  });
+  return {
+    query,
+    timezone: params.timezone,
+    todayDate: localDay.date,
+    data: query.isEnabled ? query.data : undefined,
+  };
+}
+
 /** Whose sandboxes a list holds: a task's, or an account's by its owner. */
 type SandboxListScope =
   | { readonly epicId: string; readonly owner: null }

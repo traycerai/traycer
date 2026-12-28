@@ -654,7 +654,7 @@ function useAccountSandboxReport(props: {
 }
 
 function AccountSandboxUsage(props: AccountSandboxUsageProps): ReactNode {
-  const { targetHostId, query, timezone, unread, paging, loading } =
+  const { targetHostId, query, timezone, todayDate, unread, paging, loading } =
     useAccountSandboxReport(props);
   const viewerId = useCloudChatViewerId();
   const ownerScope = JSON.stringify(props.owner);
@@ -695,6 +695,7 @@ function AccountSandboxUsage(props: AccountSandboxUsageProps): ReactNode {
         owner={props.owner}
         windowDays={props.windowDays}
         timezone={timezone}
+        todayDate={todayDate}
         selectedSandboxId={props.selectedSandboxId}
         onSelectSandboxId={props.onSelectSandboxId}
       />

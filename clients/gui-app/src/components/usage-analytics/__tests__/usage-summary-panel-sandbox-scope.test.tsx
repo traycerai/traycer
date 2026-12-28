@@ -118,8 +118,8 @@ describe("account sandbox usage scope", () => {
       };
       const visibleStatus = visibleStatusByCase[expected];
       const status = await screen.findByText(visibleStatus);
-      const sandboxSection = status.closest("section");
-      if (sandboxSection === null) throw new Error("missing sandbox summary");
+      const sandboxSection = chargesSection();
+      expect(sandboxSection.contains(status)).toBe(true);
       if (expected !== "empty") {
         expect(
           within(sandboxSection).queryByText(
@@ -138,7 +138,8 @@ describe("account sandbox usage scope", () => {
         ).toBeNull();
         expect(within(sandboxSection).queryByRole("table")).toBeNull();
       }
-      expect(within(sandboxSection).queryByText("$0.00")).toBeNull();
+      // Only a confirmed empty period is a zero.
+      expect(chargesTotal() === "$0.00").toBe(expected === "empty");
     },
   );
 
@@ -753,9 +754,7 @@ describe("account sandbox usage scope", () => {
     await screen.findByTestId("usage-cost-figure");
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     expect(screen.queryByRole("tablist", { name: "Usage" })).toBeNull();
-    expect(
-      screen.queryByRole("heading", { name: "Sandbox charges" }),
-    ).toBeNull();
+    expect(screen.queryByTestId("usage-sandboxes-figures")).toBeNull();
     expect(sandboxRequests).toEqual([]);
     expect(fixture.resourceRequests).toEqual([]);
   });
