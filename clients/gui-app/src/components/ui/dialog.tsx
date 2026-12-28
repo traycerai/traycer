@@ -35,6 +35,25 @@ const OPEN_OVERLAY_SELECTOR = [
 
 const NATIVE_OPEN_DIALOG_SELECTOR = 'dialog[open]:not([data-state="closed"])';
 
+// A recovery flow can open several dialogs while the window prompt remains
+// mounted at z-60. Keep their backdrops and content together above it.
+const dialogLayers = {
+  default: { overlay: undefined, content: undefined },
+  "above-window": { overlay: "z-65", content: "z-70" },
+};
+const DialogLayerContext =
+  React.createContext<keyof typeof dialogLayers>("default");
+
+export function AboveWindowDialogs(props: {
+  readonly children: React.ReactNode;
+}) {
+  return (
+    <DialogLayerContext value="above-window">
+      {props.children}
+    </DialogLayerContext>
+  );
+}
+
 const DialogDismissContext = React.createContext<(() => void) | null>(null);
 
 interface PreArmMountPhase {
@@ -537,6 +556,7 @@ function DialogContent({
   // re-present when the region returns.
   const concealed = usePortalConcealed();
   const requestClose = React.useContext(DialogDismissContext);
+  const layer = dialogLayers[React.useContext(DialogLayerContext)];
   const contentRef = useDialogSurfaceRef(useOverlayDragSuppressionRef(ref));
   const { ref: focusReturnRef, onCloseAutoFocus: returnFocusOnClose } =
     useOverlayFocusReturnWithCompletion(
@@ -558,7 +578,10 @@ function DialogContent({
   return (
     <DialogPortal>
       <PaneFocusedContent>
-        <DialogOverlay backdrop={touchMenu ? "scrim" : "blur"} />
+        <DialogOverlay
+          className={layer.overlay}
+          backdrop={touchMenu ? "scrim" : "blur"}
+        />
       </PaneFocusedContent>
       <PaneFocusedContent>
         <DialogPrimitive.Content
@@ -608,6 +631,7 @@ function DialogContent({
             touchMenu &&
               "pointer-coarse:touch-chrome max-h-[calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)-2rem)] w-[77%] max-w-[min(22rem,var(--safe-area-width))] rounded-md shadow-xl sm:max-w-[min(22rem,var(--safe-area-width))]",
             className,
+            layer.content,
           )}
           onOpenAutoFocus={declineListSearchAutoFocus}
           onCloseAutoFocus={returnFocusOnClose}

@@ -641,6 +641,11 @@ export const botConnectorMutationKeys = {
       "bot-connector-settings.claimTelegram",
       hashAppQueryKey(botConnectorQueryKeys.telegram(scope, bot)),
     ] as const,
+  endTelegramLink: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+    [
+      "bot-connector-settings.endTelegramLink",
+      hashAppQueryKey(botConnectorQueryKeys.telegram(scope, bot)),
+    ] as const,
   writeTelegram: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
     [
       "bot-connector-settings.writeTelegram",

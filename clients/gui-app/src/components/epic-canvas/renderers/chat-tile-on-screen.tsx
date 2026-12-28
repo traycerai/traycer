@@ -1,4 +1,9 @@
-import { useEffect } from "react";
+import { use, useEffect } from "react";
+import {
+  FirstChatInstance,
+  isFirstChatHidden,
+  useFirstChatHidden,
+} from "../first-chat-pending";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import type { ChatSurfaceAttentionStore } from "@/components/chat/chat-surface-attention-context";
 import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
@@ -109,11 +114,14 @@ export function ChatTileOnScreen(props: ChatTileOnScreenProps): null {
       handle.clearSurfaceVisibility(viewTabId);
     };
   }, [handle, visible, viewTabId]);
+  const instance = use(FirstChatInstance) ?? "";
+  const covered = useFirstChatHidden(instance);
   // Attention for requests an agent raised: this surface shows the chat, it
   // is the focused one, and the window is visible and has focus. The agent
   // waits briefly for a live answer only while some surface attends.
   useEffect(() => {
-    if (!visible || !focused) return;
+    // The pane can register its cover in layout after this render.
+    if (!visible || !focused || covered || isFirstChatHidden(instance)) return;
     const report = (): void => {
       const now = isDocumentVisible() && document.hasFocus();
       surfaceAttention.setAttending(now);
@@ -130,7 +138,15 @@ export function ChatTileOnScreen(props: ChatTileOnScreenProps): null {
       surfaceAttention.setAttending(false);
       handle.setSurfaceAttending(viewTabId, false);
     };
-  }, [focused, handle, surfaceAttention, viewTabId, visible]);
+  }, [
+    covered,
+    focused,
+    handle,
+    instance,
+    surfaceAttention,
+    viewTabId,
+    visible,
+  ]);
   const asks = chatTileActivationQueryPolicy({
     isCopy: props.isCopy,
     readOnlyNotice: props.readOnlyNotice,

@@ -756,6 +756,42 @@ describe("the selection's Delete dialog across a loss of the index's standing", 
     },
   );
 
+  it.each(["success", "partial", "replacement"] as const)(
+    "reports only unanswered selections after both rows leave before their replies (%s)",
+    async (scenario) => {
+      act(() =>
+        recordNegotiatedHostMethods(mockLocalHostEntry.hostId, LEGACY_COMPUTER),
+      );
+      const first = rig.questions.holdNext("deleteArtifact");
+      const second = rig.questions.holdNext("deleteArtifact");
+      await openBulkDialog(["a-1", "a-3"]);
+      fireEvent.click(await confirmEnabled());
+      await waitFor(() => expect(legacyIds()).toEqual(["a-1", "a-3"]));
+      act(() => rig.lane.remove([markerOf("a-1"), markerOf("a-3")]));
+      loseStanding(rig);
+      regainStanding(rig);
+      if (scenario === "replacement")
+        act(() => rig.lane.changeAuthorityEpoch("another-task"));
+      await waitFor(() => expect(screen.queryByText("Spec one")).toBeNull());
+      expect(toasts.messages).toEqual([]);
+      act(() => {
+        first.release({ deleted: true });
+        second.release({ deleted: scenario !== "partial" });
+      });
+      await waitFor(() => expect(rig.queryClient.isMutating()).toBe(0));
+      expect(legacyIds()).toEqual(["a-1", "a-3"]);
+      expect(toasts.messages).toEqual(
+        scenario === "success"
+          ? []
+          : [
+              expect.stringContaining(
+                scenario === "partial" ? "1 selected" : "2 selected",
+              ),
+            ],
+      );
+    },
+  );
+
   it("stays up for its own delete's reply when the lane reports the rows gone first, after a hold", async () => {
     tiles.open(["a-1", "a-3"]);
     await openBulkDialog(["a-1", "a-3"]);

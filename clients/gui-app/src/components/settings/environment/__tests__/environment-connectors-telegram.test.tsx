@@ -5,6 +5,7 @@ import {
   act,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
   within,
@@ -26,6 +27,7 @@ import {
   BotConnectorSettingsClientContext,
   type BotConnectorSettingsClient,
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
+import { useBotTelegram } from "@/hooks/bot-connectors/use-bot-telegram";
 import { historyTask } from "@/components/epics/__tests__/history-item-fixture";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
 import {
@@ -110,7 +112,7 @@ const UNFINISHED: TelegramState = {
 };
 const YOURS = /^Your connectors/u;
 const ADD = /^Add a connector/u;
-const SCAN = "Scan to create your Telegram bot";
+const SCAN = "Or scan with your phone";
 const INITIAL_WIDTH = window.innerWidth;
 
 afterEach(() => {
@@ -591,6 +593,82 @@ describe("Telegram in the list of connectors", () => {
 
     await waitFor(() => expect(partTab(ADD, true)).toBeTruthy());
     await waitFor(() => expect(document.activeElement).toBe(telegramTile()));
+  });
+
+  it("keeps the bot's row after Cancel until a link still being made has ended", async () => {
+    const server = telegramServer();
+    const page = await openPage(server, "editor");
+    await pickFrom(telegramTile(), /Build bot/u);
+    await codeDrawn();
+    const gate = Promise.withResolvers<undefined>();
+    server.claimGate = gate.promise;
+    await setupConnectorUser().click(
+      screen.getByRole("button", { name: "Copy link" }),
+    );
+
+    await pressCancel();
+    await waitFor(() => expect(server.sent("telegram.cancel")).toHaveLength(1));
+    await waitFor(() => {
+      // The link, and the wait for it to end.
+      expect(page.harness.queryClient.isMutating()).toBe(2);
+      expect(page.harness.queryClient.isFetching()).toBe(0);
+    });
+    expect(isTile(connectorNamed("Telegram"))).toBe(false);
+
+    await act(async () => {
+      gate.resolve(undefined);
+      await gate.promise;
+    });
+    await waitFor(() => expect(server.sent("telegram.cancel")).toHaveLength(2));
+    await waitFor(() => expect(isTile(connectorNamed("Telegram"))).toBe(true));
+  });
+
+  it("asks for a picked bot's code only once a link cancelled in its own window has ended", async () => {
+    const server = telegramServer();
+    const { harness } = await openPage(server, "editor");
+    const Router = withRouter(harness);
+    const ownWindow = renderHook(
+      () =>
+        useBotTelegram({
+          bot: keyOf(BUILD),
+          offered: true,
+          canEdit: true,
+          listedLook: undefined,
+        }),
+      {
+        wrapper: ({ children }) => (
+          <Router>
+            <BotConnectorSettingsClientContext value={server.client}>
+              {children}
+            </BotConnectorSettingsClientContext>
+          </Router>
+        ),
+      },
+    );
+    await waitFor(() => expect(ownWindow.result.current.canEdit).toBe(true));
+    await act(async () => {
+      await ownWindow.result.current.openCode();
+    });
+    const gate = Promise.withResolvers<undefined>();
+    server.claimGate = gate.promise;
+    act(() => {
+      ownWindow.result.current.plainLink().catch(() => undefined);
+    });
+    act(() => ownWindow.result.current.cancel());
+    await waitFor(() => expect(server.sent("telegram.cancel")).toHaveLength(1));
+    ownWindow.unmount();
+
+    await pickFrom(telegramTile(), /Build bot/u);
+    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+    expect(server.sent("telegram.claim")).toHaveLength(2);
+
+    await act(async () => {
+      gate.resolve(undefined);
+      await gate.promise;
+    });
+    expect(await codeDrawn()).toBeTruthy();
+    expect(server.sent("telegram.claim")).toHaveLength(3);
+    expect(server.sent("telegram.cancel")).toHaveLength(2);
   });
 
   it("asks for no code while a search hides a setup that waits, nor once the search is cleared", async () => {

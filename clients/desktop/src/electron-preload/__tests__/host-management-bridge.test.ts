@@ -1,9 +1,3 @@
-// The preload's `restartHostServiceIfHostIdle` method,
-// mirroring `host-lifecycle-bridge.test.ts`'s mock-`ipcRenderer` pattern.
-// Scoped to just this method - `buildHostManagementBridge`'s other ~25
-// passthroughs have no dedicated preload suite today (see that file's
-// module comment); adding one here is this ticket's concern, not a
-// reason to grow into a full-bridge test.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { RunnerHostInvoke } from "../../ipc-contracts/ipc-channels";
 import type { HostServiceRestartResult } from "../../ipc-contracts/host-management-types";
@@ -86,4 +80,30 @@ describe("buildHostManagementBridge - restartHostServiceIfHostIdle", () => {
       RunnerHostInvoke.traycerHostServiceRestartIfHostIdle,
     ]);
   });
+});
+
+it("exposes Start and Login Items only on macOS, forwarding the consent generation", async () => {
+  const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform");
+  if (!originalPlatform) throw new Error("Missing platform");
+  try {
+    Object.defineProperty(process, "platform", { value: "linux" });
+    expect(buildHostManagementBridge().getHostStartStatus).toBeUndefined();
+    Object.defineProperty(process, "platform", { value: "darwin" });
+    const bridge = buildHostManagementBridge();
+    const input = {
+      expectedHostId: "host-local",
+      expectedInstallGeneration: "install-generation-a",
+      enableFallback: true,
+    };
+    await bridge.getHostStartStatus?.();
+    await bridge.startStoppedHost?.(input);
+    await bridge.openHostLoginItems?.();
+    expect(fake.invokeCalls).toEqual([
+      { channel: RunnerHostInvoke.traycerHostStartStatus, args: [] },
+      { channel: RunnerHostInvoke.traycerHostStartStopped, args: [input] },
+      { channel: RunnerHostInvoke.traycerHostOpenLoginItems, args: [] },
+    ]);
+  } finally {
+    Object.defineProperty(process, "platform", originalPlatform);
+  }
 });

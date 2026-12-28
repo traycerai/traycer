@@ -1,4 +1,6 @@
 import {
+  use,
+  useRef,
   useCallback,
   useEffect,
   useState,
@@ -18,6 +20,7 @@ import {
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
 
+import { ComposerCompositionContext } from "@/components/chat/composer/composer-composition";
 interface Binding {
   readonly draftId: string | null;
   readonly runtime: DraftRuntime | null;
@@ -111,10 +114,27 @@ export function DraftSurfaceProvider(props: {
     return () => draftRuntimeRegistry.detachRuntime(runtime);
   }, [binding]);
 
+  const report = use(ComposerCompositionContext);
+  const finishComposition = useRef<(() => void) | undefined>(undefined);
+  const composing = useCallback(
+    (active: boolean) => {
+      if (active) {
+        if (!finishComposition.current)
+          finishComposition.current = binding.runtime?.beginWork();
+      } else {
+        finishComposition.current?.();
+        finishComposition.current = undefined;
+      }
+      report?.(active);
+    },
+    [binding.runtime, report],
+  );
   return (
     <DraftSurfaceContext.Provider value={props.draftId}>
       <DraftSurfaceIncarnationContext.Provider value={binding.incarnation}>
-        {props.children}
+        <ComposerCompositionContext.Provider value={composing}>
+          {props.children}
+        </ComposerCompositionContext.Provider>
       </DraftSurfaceIncarnationContext.Provider>
     </DraftSurfaceContext.Provider>
   );

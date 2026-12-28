@@ -615,7 +615,10 @@ export interface DesktopFileDropsBridge {
  * every method. The desktop preload composes this via
  * `buildHostManagementBridge()`.
  */
-export interface DesktopHostManagementBridge {
+export interface DesktopHostManagementBridge extends Pick<
+  IHostManagement,
+  "getHostStartStatus" | "startStoppedHost" | "openHostLoginItems"
+> {
   getHostControllerStatus(): Promise<HostControllerStatus>;
   reopenForHostUpdate(): Promise<void>;
   convergeReady(force: boolean): Promise<MutationOutcome<ConvergeReadyOk>>;
@@ -2000,6 +2003,18 @@ function buildDesktopHostManagement(
   managementBridge: DesktopHostManagementBridge,
 ): IHostManagement {
   return {
+    ...(managementBridge.getHostStartStatus !== undefined &&
+    managementBridge.startStoppedHost !== undefined &&
+    managementBridge.openHostLoginItems !== undefined
+      ? {
+          getHostStartStatus:
+            managementBridge.getHostStartStatus.bind(managementBridge),
+          startStoppedHost:
+            managementBridge.startStoppedHost.bind(managementBridge),
+          openHostLoginItems:
+            managementBridge.openHostLoginItems.bind(managementBridge),
+        }
+      : {}),
     getHostControllerStatus: () => managementBridge.getHostControllerStatus(),
     reopenForHostUpdate: () => managementBridge.reopenForHostUpdate(),
     convergeReady: (force) => managementBridge.convergeReady(force),

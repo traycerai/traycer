@@ -193,11 +193,6 @@ vi.mock("@/stores/epics/canvas/workspace-file-reveal-store", () => ({
   useWorkspaceFileRevealTarget: () => null,
 }));
 
-vi.mock("@/stores/auth/auth-store", () => ({
-  useAuthStore: (selector: (value: { contextMetadata: null }) => unknown) =>
-    selector({ contextMetadata: null }),
-}));
-
 vi.mock("@/stores/settings/settings-store", () => ({
   useSettingsStore: (selector: (value: { defaultEditor: string }) => unknown) =>
     selector({ defaultEditor: "cursor" }),

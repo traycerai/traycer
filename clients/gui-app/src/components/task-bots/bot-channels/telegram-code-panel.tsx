@@ -8,13 +8,15 @@ import type {
   BotTelegram,
   TelegramCode,
 } from "@/hooks/bot-connectors/use-bot-telegram";
-import { useTelegramInstalledQuery } from "@/hooks/bot-connectors/use-telegram-installed-query";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
+import type { LinkKind } from "@/lib/links/link-kind";
 import { useOpenLink } from "@/lib/links/open-link";
 import { BotEditorOverlay } from "../bot-editor-overlay";
 import { ChannelTitle } from "./channel-row";
 import { ChannelSubmenu } from "./channel-submenu";
+import { copyTelegramLink } from "./copy-telegram-link";
 
+const SCAN = "Or scan with your phone";
 const MINUTE_MS = 60_000;
 /** Between two codes, whatever the two clocks say. */
 const SOONEST_RENEWAL_MS = MINUTE_MS;
@@ -50,19 +52,38 @@ export function TelegramPanel(props: {
   );
 }
 
-/** A link to scan with a phone, or a place for one that is on its way. */
+/** A link into Telegram, for this computer or a phone; null while it is made. */
 export function TelegramScan(props: {
-  readonly text: string;
+  readonly title: string;
   readonly url: string | null;
+  readonly kind: LinkKind;
+  /** What stands beside the button that opens the link. */
   readonly children: ReactNode;
 }): ReactNode {
+  const { kind, url } = props;
+  const openLink = useOpenLink();
   return (
     <div className="flex flex-col items-center gap-4 py-2">
       <p className="text-center text-ui font-medium text-foreground">
-        {props.text}
+        {props.title}
       </p>
-      <div className="relative aspect-square w-full max-w-62">
-        {props.url === null ? (
+      <div className="flex flex-wrap justify-center gap-2">
+        <Button
+          type="button"
+          size="sm"
+          disabled={url === null}
+          onClick={() => {
+            if (url !== null) void openLink(url, kind, null);
+          }}
+        >
+          Open Telegram
+          <ArrowUpRight aria-hidden />
+        </Button>
+        {props.children}
+      </div>
+      <p className="text-center text-ui-sm text-muted-foreground">{SCAN}</p>
+      <div className="relative aspect-square w-full max-w-52">
+        {url === null ? (
           <Skeleton className="flex size-full items-center justify-center">
             <AgentSpinningDots
               className={undefined}
@@ -71,10 +92,9 @@ export function TelegramScan(props: {
             />
           </Skeleton>
         ) : (
-          <LinkQrCode url={props.url} label={props.text} />
+          <LinkQrCode url={url} label={SCAN} />
         )}
       </div>
-      {props.children}
     </div>
   );
 }
@@ -97,8 +117,6 @@ export function TelegramCodePanel(props: {
 }): ReactNode {
   const { anchor } = props;
   const { code, renewCode } = props.telegram;
-  const openLink = useOpenLink();
-  const installed = useTelegramInstalledQuery();
   const renew = useEffectEvent(renewCode);
   useEffect(() => {
     if (code === null || code.endsAt >= code.setupEndsAt) return;
@@ -124,23 +142,19 @@ export function TelegramCodePanel(props: {
       onClose={props.onClose}
     >
       <TelegramScan
-        text="Scan to create your Telegram bot"
+        title="Create your Telegram bot"
         url={code === null ? null : code.url}
+        kind="auth"
       >
-        {installed.data === true ? (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={code === null}
-            onClick={() => {
-              if (code !== null) void openLink(code.url, "auth", null);
-            }}
-          >
-            Open on this computer
-            <ArrowUpRight aria-hidden />
-          </Button>
-        ) : null}
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={code === null}
+          onClick={() => copyTelegramLink(props.telegram)}
+        >
+          Copy link
+        </Button>
       </TelegramScan>
     </TelegramPanel>
   );

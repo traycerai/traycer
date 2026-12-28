@@ -157,6 +157,8 @@ import {
   useLandingDraftNamedHostId,
   useLandingDraftRunSelection,
   isOpenLandingDraft,
+  landingSiblingPending,
+  useLandingSiblingPending,
   useLandingDraftStore,
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
@@ -1293,6 +1295,14 @@ function useSettleDraftPlacement(
   }, [draftId, listed, named, placedByRule, resolvedHostId, stagedAhead]);
 }
 
+function useDraftSendAvailable(
+  draftId: string | null,
+  ownerReadPending: boolean,
+) {
+  const held = useLandingSiblingPending(draftId);
+  return !held && !ownerReadPending;
+}
+
 function ComputerLandingComposer(
   props: LandingComposerProps & {
     readonly composerSurfaceKey: string;
@@ -1976,8 +1986,12 @@ function ComputerLandingComposer(
     sendPending: capturedChatSendPending(stagedNow, stagedOwnerId),
     defaultAccountReady,
   });
+  const sendAvailable = useDraftSendAvailable(
+    draftId,
+    actions.ownerReadPending,
+  );
   const canSubmitCaptured = composerDraftReadyToSend({
-    canMutate: !actions.ownerReadPending,
+    canMutate: sendAvailable,
     isSubmitting,
     attachmentPending,
     workspaceGate,
@@ -2899,6 +2913,7 @@ function ComputerLandingComposer(
           currentDraftId.current ?? createdUnboundDraftIdRef.current;
         return (
           composerMountedRef.current &&
+          !landingSiblingPending(pressedDraftId) &&
           draftStillPressed(
             pressed,
             liveDraftId,
@@ -3139,6 +3154,7 @@ function ComputerLandingComposer(
   /** Whether the submit went ahead. */
   const handleSubmit = useCallback((): boolean | Promise<boolean> => {
     if (!canSubmit || stagedHandoffRetryBusy(composerSurfaceKey)) return false;
+    if (landingSiblingPending(currentDraftId.current)) return false;
     takeDraftStart();
     const authority = captureManualAuthority(true);
     const stage = readStagedSandbox(composerSurfaceKey);

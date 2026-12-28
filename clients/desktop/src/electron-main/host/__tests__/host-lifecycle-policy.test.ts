@@ -711,6 +711,14 @@ describe("HostLifecyclePolicyStore.readSupervisorRun", () => {
 });
 
 describe("HostLifecyclePolicyStore proving reads and terminal hold", () => {
+  it("requires evidence the supervisor is gone before offering Start", async () => {
+    const store = makeStore(OWN_IDENTITY);
+    await mkdir(hostHome, { recursive: true });
+    expect(await store.supervisorProvenGone()).toBe(true);
+    await writeFile(store.supervisorPath, "{", "utf8");
+    expect(await store.supervisorProvenGone()).toBe(false);
+  });
+
   it("reports a held supervisor record in motion and keeps the live pid held", async () => {
     const store = makeStore(OWN_IDENTITY);
     await mkdir(hostHome, { recursive: true });

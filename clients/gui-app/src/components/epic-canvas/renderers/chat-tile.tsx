@@ -21,6 +21,12 @@ import {
   ChatRecovery,
   ChatPreparation,
 } from "../first-chat-wait";
+import {
+  FirstChatInstance,
+  isFirstChatHidden,
+  useFirstChatHidden,
+  useFirstTranscript,
+} from "../first-chat-pending";
 import { CHAT_SET_ASIDE_CODE } from "@traycer/protocol/host/agent/gui/subscribe";
 import { ChatUnreadScope } from "@/components/courier/courier-thread-provider";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
@@ -382,6 +388,7 @@ import {
   useChatById,
   useEpicPermissionRole,
   useEpicChatPendingMove,
+  useEpicChatRetraction,
   useOpenEpicId,
   useOwnerCheckedLiveChatTitle,
   type ChatTitleOwner,
@@ -5525,10 +5532,12 @@ interface ChatReadReceiptProps {
   readonly transcriptWindow: TranscriptWindow | null;
 }
 
-// Keep presence changes local to the receipt. The transcript can install a
-// history hold in layout before the receipt rechecks focus in its effect.
+// Keep presence changes local to the receipt. The pane and transcript can
+// still register a cover or a history hold in layout after this render.
 function ChatReadReceipt(props: ChatReadReceiptProps) {
-  const visible = useTileBodyVisible();
+  const instance = use(FirstChatInstance) ?? "";
+  const covered = useFirstChatHidden(instance);
+  const visible = useTileBodyVisible() && !covered;
   const { session, snapshotLoaded, failed } = props;
   const identity = props.opening?.identity;
   const scope =
@@ -5536,10 +5545,20 @@ function ChatReadReceipt(props: ChatReadReceiptProps) {
       ? props.wholeMessages
       : props.transcriptWindow.screenScope;
   const hasRows = props.messages.length > 0;
-  useLayoutEffect(() => {
-    if (visible && snapshotLoaded && !failed && hasRows && identity && scope)
+  useEffect(() => {
+    if (!visible || isFirstChatHidden(instance)) return;
+    if (snapshotLoaded && !failed && hasRows && identity && scope)
       noteShownTranscript(scope, identity, session);
-  }, [visible, snapshotLoaded, failed, hasRows, identity, scope, session]);
+  }, [
+    visible,
+    instance,
+    snapshotLoaded,
+    failed,
+    hasRows,
+    identity,
+    scope,
+    session,
+  ]);
   useMarkCourierChatSeen({ ...props, visible });
   return null;
 }
@@ -5647,6 +5666,10 @@ function useChatArrival(
   const { access, runtime } = view.lower;
   const opening =
     hasOpeningDock || view.drawsOpening || runtime.movingInPlace === true;
+  useFirstTranscript(
+    view.transcriptLoaded,
+    view.fatalClose !== null || access.accessPending,
+  );
   const paint = useFirstChatPaint({
     canResume: () =>
       props.opening !== null &&
@@ -6371,6 +6394,11 @@ function useChatTileSessionViewModel(
     [accessVerdict, chatHostId, laneHostId, taskMoving],
   );
   const readOnlyReason = closedInput.reason;
+  const retraction = useEpicChatRetraction(
+    readOnlyReason === "unchecked" ? node.id : null,
+    chatHostId,
+    sourceOwnerUserId,
+  );
   const inputClosed = closedInput.closed;
   // Read live: a send that waits for its files outlives the draw it began in.
   const taskMovingNow = useCallback(
@@ -10080,7 +10108,15 @@ function useChatTileSessionViewModel(
         backgroundStopPendingTaskIds.size > 0,
       backgroundSessionStopPending: state.pendingBackgroundSessionStop !== null,
       fallback: lowerProviderFallback,
-      readOnlyReason,
+      // The transcript can retain an old refusal after the task retracts
+      // the chat or its stream closes. Only offer retry on a current one.
+      readOnlyReason:
+        readOnlyReason === "unchecked" &&
+        (retraction !== null ||
+          state.fatalClose !== null ||
+          connectionAccessVerdict.kind === "pending")
+          ? "unchecked-elsewhere"
+          : readOnlyReason,
     },
     todo: pinnedTodo,
     revertOnEdit,
