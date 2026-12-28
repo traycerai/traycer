@@ -152,6 +152,7 @@ function answer(chats: readonly SeedChat[]): void {
   });
   setAnswer({
     errorUpdateCount: 0,
+    isFetching: false,
     refetch: PENDING_CLOUD_CHATS.refetch,
     data: {
       ...response,
@@ -182,6 +183,7 @@ const messengerFactory = createFixtureMessengerFactory({
 export function Page(): ReactNode {
   const [cloudChats, setCloudChats] = useState<CloudChatListAnswer>({
     errorUpdateCount: 0,
+    isFetching: false,
     refetch: PENDING_CLOUD_CHATS.refetch,
     data: {
       chats: [],

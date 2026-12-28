@@ -17,8 +17,8 @@ const NO_CHATS: readonly CloudChatSummary[] = [];
  * The person's own chats for the wait that began in the session `beganIn`, as
  * the last read of the list answered them, and none once a read has failed. An
  * answer asked for before that session can be of a task that had this id earlier.
- * While the wait `isOn` the list is read once for such an answer: nothing else
- * may read it before the wait ends.
+ * While the wait `isOn` the list is read once more after such an answer: nothing
+ * else may read it before the wait ends.
  */
 export function useWaitRows(
   list: CloudChatListAnswer,
@@ -34,15 +34,16 @@ export function useWaitRows(
   const isAnswered =
     mayUseCloud &&
     read !== undefined &&
-    list.errorUpdateCount === read.failuresBefore &&
-    read.askedIn >= beganIn;
-  const answered = isAnswered ? read.chats : NO_CHATS;
-  const askedIn = read?.askedIn ?? beganIn;
-  const askedBefore = isOn && mayUseCloud && askedIn < beganIn ? askedIn : null;
+    list.errorUpdateCount === read.failuresBefore;
+  const isOlder = isAnswered && read.askedIn < beganIn;
+  const answered = isAnswered && !isOlder ? read.chats : NO_CHATS;
+  // Not before a read on its way has ended: only its answer tells which session
+  // asked for it.
+  const isToRead = isOn && isOlder && !list.isFetching;
   const { refetch } = list;
   useEffect(() => {
-    if (askedBefore !== null) void refetch({ cancelRefetch: false });
-  }, [askedBefore, refetch]);
+    if (isToRead) void refetch({ cancelRefetch: false });
+  }, [isToRead, refetch]);
   return useMemo(
     () =>
       filterDeletedCloudChats(
