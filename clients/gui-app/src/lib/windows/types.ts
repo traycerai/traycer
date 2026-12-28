@@ -75,7 +75,15 @@ export interface DesktopPerWindowStateCapabilities {
   readonly features: readonly DesktopPerWindowStateFeature[];
 }
 
+export interface LandingSiblingSave {
+  readonly sequence: number;
+  readonly draftId: string;
+  readonly successorId: string;
+  readonly editId: string;
+}
+
 export interface DesktopPerWindowStateUpdateAcknowledgement {
+  readonly landingSiblingSaves?: readonly LandingSiblingSave[];
   readonly capabilities: DesktopPerWindowStateCapabilities;
   readonly revision: number;
   readonly landingRejected?: true;
