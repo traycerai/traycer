@@ -10104,6 +10104,116 @@ describe("idle relay retirement", () => {
     },
   );
 
+  it.each(["first", "last", "prior loss"] as const)(
+    "preserves loss history when a sibling hands over its live session (%s)",
+    (order) => {
+      const { authority, clock, report, state, cutoffs } = setup();
+      const { engine } = authority;
+      report("sibling", "open");
+      if (order === "prior loss") {
+        report("another", "open");
+        report("another", "lost");
+      }
+      const result = engine.attach(
+        "other",
+        attachRequest(engine.allocateAttachSeq("other"), [
+          liveSession("B", "sibling"),
+        ]),
+      );
+      if (!result.ok) throw new Error("Expected reattachment");
+      if (order === "last") report("one", "idle");
+      engine.ingestEvidence("other", result.incarnationId, {
+        ...sessionEvidence("B", "sibling", "lost", clock.now()),
+        idleRetirement: true,
+      });
+      if (order !== "last") report("one", "idle");
+      expect(cutoffs()).toEqual(order === "prior loss" ? [90_000] : []);
+      clock.advance(90_000);
+      expect(state()).toBe(order === "prior loss" ? "dead" : "connecting");
+      authority.dispose();
+    },
+  );
+
+  it.each([
+    "missing",
+    "malformed",
+    "different session",
+    "different instance",
+  ] as const)(
+    "retains a loss when the handover does not restore a sibling (%s)",
+    (mode) => {
+      const { authority, clock, report, state, cutoffs } = setup();
+      const { engine } = authority;
+      report("sibling", "open");
+      const seq = engine.allocateAttachSeq("other");
+      if (mode === "malformed") {
+        expect(engine.refuseMalformedAttach("other", seq)).toBe(true);
+      } else {
+        const sessions: LiveSessionAnnouncement[] = [];
+        if (mode === "different session")
+          sessions.push(liveSession("B", "new"));
+        if (mode === "different instance")
+          sessions.push({
+            ...liveSession("B", "sibling"),
+            hostInstanceId: "new",
+          });
+        const result = engine.attach("other", attachRequest(seq, sessions));
+        if (!result.ok) throw new Error("Expected reattachment");
+        for (const session of sessions) {
+          engine.ingestEvidence("other", result.incarnationId, {
+            ...sessionEvidence("B", session.sessionId, "lost", clock.now()),
+            idleRetirement: true,
+          });
+        }
+      }
+      report("one", "idle");
+      expect(cutoffs()).toEqual([90_000]);
+      clock.advance(90_000);
+      expect(state()).toBe("dead");
+      authority.dispose();
+    },
+  );
+
+  it.each([30_000, 91_000])(
+    "keeps the original demand deadline when the route changes to direct at %i ms",
+    (elapsed) => {
+      const { authority, clock, report, demand, state, cutoffs } = setup();
+      report("one", "idle");
+      demand();
+      clock.advance(elapsed);
+      authority.fleet.publish(0, null, [
+        fleetHost("A", "remote"),
+        routedHost("B", "direct"),
+      ]);
+      expect(cutoffs()).toEqual([]);
+      if (elapsed < 90_000) {
+        clock.advance(89_999 - elapsed);
+        expect(state()).toBe("connecting");
+        clock.advance(1);
+      }
+      expect(state()).toBe("dead");
+      report("back", "open");
+      expect(state()).toBe("ready");
+      authority.dispose();
+    },
+  );
+
+  it("keeps a real sibling loss across a change to direct and back", () => {
+    const { authority, clock, report, cutoffs, state } = setup();
+    report("sibling", "open");
+    report("sibling", "lost");
+    authority.fleet.publish(0, null, [
+      fleetHost("A", "remote"),
+      routedHost("B", "direct"),
+    ]);
+    authority.fleet.publish(0, null, computers);
+    report("one", "idle");
+    expect(cutoffs()).toEqual([90_000]);
+    clock.advance(90_000);
+    expect(state()).toBe("dead");
+    authority.dispose();
+  });
+
   it("preserves a pinned editor cutoff across another window's brief return", () => {
     const { authority, clock, report, cutoffs, state } = setup();
     report("one", "lost");

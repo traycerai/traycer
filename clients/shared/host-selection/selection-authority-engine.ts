@@ -1106,11 +1106,11 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     // The claim is consumed; the previous attachment is retired inside the
     // same synchronous call, and (on success) replaced before anything is
     // emitted - so no observer ever sees the reporter session-less.
-    this.retireAttachment(record);
     if (
       request.callerContractVersion !== SELECTION_AUTHORITY_CONTRACT_VERSION
     ) {
       // Terminal for that renderer load: retired, seq consumed, no replay.
+      this.replaceAttachment(record, null);
       this.commit("failover");
       return {
         ok: false,
@@ -1131,8 +1131,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       sessionOrdinals: new Map<string, Map<string, number>>(),
       evictedOrdinalFloor: new Map<string, number>(),
     };
-    record.attachment = attachment;
     this.installInventory(attachment, request.liveSessions);
+    this.replaceAttachment(record, attachment);
     // SEAL BEFORE DELIVERY. The result is captured between staging and
     // draining, so a listener that re-enters (an identity transition driven
     // from a lease callback, say) mints its `reattachRequired` at a revision
@@ -1153,7 +1153,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     if (record === null || !this.claimSeq(record, attachSeq)) {
       return false;
     }
-    record.attachment = null;
+    this.replaceAttachment(record, null);
     this.commit("failover");
     return true;
   }
@@ -1165,7 +1165,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     // for the ceiling to retire.
     this.clearHandoverTimer(record);
     if (record.attachment === null) return;
-    this.retireAttachment(record);
+    this.replaceAttachment(record, null);
     this.commit("failover");
   }
 
@@ -1347,7 +1347,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
           "[selection-authority] attach handover expired; retiring the held attachment",
           { reporterId, attachSeq: record.latestIssuedSeq },
         );
-        this.retireAttachment(record);
+        this.replaceAttachment(record, null);
         this.commit("failover");
       },
     );
@@ -1566,18 +1566,26 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       this.options.clock.now() + EFFECTIVE_HOST_POST_SESSION_CEILING_MS;
   }
 
-  /**
-   * A window can disappear without ever reporting its sessions lost.
-   * An attach rotation installs its replacement inventory before the commit.
-   */
-  private retireAttachment(record: ReporterRecord): void {
-    const attachment = record.attachment;
-    if (attachment === null) return;
+  // A handover can carry the same live sessions into the new attachment.
+  // Count only missing sessions as losses, with all survivors already visible.
+  private replaceAttachment(
+    record: ReporterRecord,
+    replacement: AttachmentRecord | null,
+  ): void {
+    const previous = record.attachment;
+    record.attachment = replacement;
+    if (previous === null) return;
     const hostIds = new Set<string>();
-    for (const session of attachment.sessions.values()) {
+    for (const [id, session] of previous.sessions) {
+      const restored = replacement?.sessions.get(id);
+      if (
+        restored?.hostId === session.hostId &&
+        restored.transportKind === session.transportKind &&
+        restored.hostInstanceId === session.hostInstanceId
+      )
+        continue;
       hostIds.add(session.hostId);
     }
-    record.attachment = null;
     for (const hostId of hostIds) {
       this.armPostSessionCeiling(hostId, false);
     }
@@ -2106,17 +2114,16 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
         evidence.relayWait = null;
       } else {
         const old = previousEntries.get(hostId);
-        // Sessions can precede the first listing. Only a change to a known
-        // owner or transport invalidates their wait. Relay reachability can
-        // change independently of both.
+        // Only dormancy belongs to the old route or owner. A listing
+        // cannot disprove a sibling loss or satisfy a waiting reader. Keep
+        // the demand tag with its deadline so it never pins an editor.
         if (
-          evidence.relayWait !== null &&
+          evidence.relayWait === "idle" &&
           old !== undefined &&
           (old.kind !== host.kind ||
             usesRelay(old.route) !== usesRelay(host.route) ||
             old.teamOwned !== host.teamOwned)
         ) {
-          if (evidence.relayWait === "demand") evidence.sessionDeadline = null;
           evidence.relayWait = null;
         }
       }
@@ -2233,9 +2240,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     for (const record of this.reporters.values()) {
       // Generation high-waters survive (rule 4); only the attachment dies -
       // and with it any handover ceiling that was waiting to retire it. Plain
-      // null here, not `retireAttachment`: the evidence map is cleared two
-      // lines below, so a ceiling armed now would be wiped anyway, and the
-      // outgoing identity's hosts are not this identity's to judge.
+      // assignment avoids recording losses for the outgoing identity.
+      // Its evidence is cleared below.
       record.attachment = null;
       this.clearHandoverTimer(record);
     }
