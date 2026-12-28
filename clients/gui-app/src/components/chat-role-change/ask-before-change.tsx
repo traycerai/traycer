@@ -60,8 +60,6 @@ export function AskBeforeChange(
         onClose();
         changeTo(place);
       }}
-    >
-      {null}
-    </MakeRoleQuestion>
+    />
   );
 }

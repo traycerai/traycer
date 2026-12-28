@@ -175,8 +175,8 @@ function ChangeButton(
     ) : null;
   const list = (
     <ChangeTo
-      // An open list closes when the chat moves or its computer goes off.
-      key={JSON.stringify([standingOf(chat), isOff])}
+      // An open list closes when the chat moves.
+      key={standingOf(chat)}
       chat={chat}
       onChoose={(chosen) => {
         const opener = button.current;

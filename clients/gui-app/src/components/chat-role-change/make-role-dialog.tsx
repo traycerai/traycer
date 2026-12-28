@@ -148,7 +148,7 @@ export function MakeRoleQuestion(props: {
   readonly close: () => void;
   readonly onMake: () => void;
   /** What stands between the sentences and the buttons. */
-  readonly children: ReactNode;
+  readonly children?: ReactNode;
 }): ReactNode {
   const { place, isPending, close } = props;
   return (

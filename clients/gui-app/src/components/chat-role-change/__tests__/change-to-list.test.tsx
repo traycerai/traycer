@@ -9,6 +9,7 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   asBot,
+  asWorkerOf,
   changedAnswer,
   makeRoleChangeRig,
   openRoleChangeWindow,
@@ -31,6 +32,13 @@ const worker = roleChangeChat("worker", {
   parentChatId: "parent",
   parentKind: "chat",
 });
+const lead = roleChangeChat("lead", {
+  createdAt: 3,
+  chatKind: "agent",
+  parentChatId: "parent",
+  parentKind: "chat",
+});
+const ofLead = { ...worker, parentChatId: "lead" };
 
 const assistant = vi.hoisted(() => ({ task: false }));
 afterEach(() => {
@@ -287,11 +295,15 @@ describe("Change to…", () => {
   });
 
   it.each([
-    { label: "changes", next: [parent, asBot(worker)] },
-    { label: "goes away", next: [parent] },
+    { label: "changes", next: [parent, lead, asBot(ofLead)] },
+    {
+      label: "moves up in its bot's list",
+      next: [parent, lead, asWorkerOf(ofLead, "parent")],
+    },
+    { label: "goes away", next: [parent, lead] },
   ])("closes the open list when its chat $label", async ({ next }) => {
-    const rig = await openRoleChangeWindow([parent, worker]);
-    await openWorkers(1);
+    const rig = await openRoleChangeWindow([parent, lead, ofLead]);
+    await openWorkers(2);
     fireEvent.click(
       await screen.findByRole("button", { name: "Change to… worker" }),
     );

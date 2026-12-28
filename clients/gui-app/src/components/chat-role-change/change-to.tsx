@@ -26,6 +26,8 @@ export function ChangeTo(props: {
 }): ReactNode {
   const { onPressInstead } = props;
   const [open, setOpen] = useState(false);
+  // The button stays, because a question gives the focus back to it.
+  if (open && onPressInstead !== null) setOpen(false);
   const name = displayTitle(props.chat.title, props.chat.chatKind ?? "chat");
   return (
     <Popover

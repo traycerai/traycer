@@ -1,5 +1,6 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { Toaster } from "sonner";
 import { describe, expect, it } from "vitest";
 import type { ChangeChatRoleResponse } from "@traycer/protocol/host/epic/chat-role-change";
 import {
@@ -15,6 +16,7 @@ import {
   ROLE_CHANGE_HOST_ID,
 } from "./role-change-rig";
 import type { RoleChangeRig } from "./role-change-rig";
+import { RoleChangeNotices } from "@/components/chat-role-change/role-change-notices";
 import { invalidateEpicChatRecords } from "@/hooks/chats/use-epic-chat-records";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { computerIsOff } from "@/lib/chat-role-change/supported-changes";
@@ -92,7 +94,10 @@ describe.each(windows)("asking before a change in %s", (windowName, open) => {
       chatIds: ["worker"],
       place: { kind: "bot" },
     });
-    screen.getByText("Changing");
+    // The end of the row.
+    expect(document.activeElement).toBe(
+      screen.getByText("Changing").closest("div"),
+    );
     rig.host.respondNext(previewChange(rig.epicId, ["worker"]));
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
 
@@ -103,6 +108,7 @@ describe.each(windows)("asking before a change in %s", (windowName, open) => {
 
   it.each([
     ["Cancel", (dialog: HTMLElement) => pressIn(dialog, "Cancel")],
+    ["Close", (dialog: HTMLElement) => pressIn(dialog, "Close")],
     ["Escape", () => userEvent.setup().keyboard("{Escape}")],
     ["a press outside", pressOutside],
   ])(
@@ -120,13 +126,21 @@ describe.each(windows)("asking before a change in %s", (windowName, open) => {
     },
   );
 
-  it("keeps a refusal in the row and lets Try again send without asking again", async () => {
+  it("keeps one refusal in the row and lets Try again send without asking again", async () => {
     const rig = await open([bot, worker]);
     await openWorkers(1);
+    render(
+      <>
+        <Toaster />
+        <RoleChangeNotices />
+      </>,
+      { wrapper: rig.wrapper },
+    );
     rig.host.respondNext(previewChange(rig.epicId, ["worker"]));
     rig.host.respondNext(BUSY);
     await pressIn(await chooseBot(), "Make bot");
     expect(await screen.findAllByText(/Couldn't change:/)).toHaveLength(1);
+    expect(document.querySelector("[data-sonner-toast]")).toBeNull();
     expect(screen.queryByRole("dialog", QUESTION)).toBeNull();
 
     await userEvent
@@ -138,17 +152,67 @@ describe.each(windows)("asking before a change in %s", (windowName, open) => {
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(2));
   });
 
-  it("sends only one change when Make bot is pressed twice", async () => {
+  it.each([
+    [
+      "is pressed twice",
+      (user: UserEvent, make: HTMLElement) => user.dblClick(make),
+    ],
+    [
+      "has the focus and Enter is held",
+      (user: UserEvent, make: HTMLElement) => {
+        make.focus();
+        return user.keyboard("{Enter>5/}");
+      },
+    ],
+  ])("sends only one change when Make bot %s", async (_way, press) => {
     const rig = await open([bot, worker]);
     await openWorkers(1);
     const dialog = await chooseBot();
-    await userEvent
-      .setup()
-      .dblClick(within(dialog).getByRole("button", { name: "Make bot" }));
+    await press(
+      userEvent.setup(),
+      within(dialog).getByRole("button", { name: "Make bot" }),
+    );
+    await waitFor(() => expect(rig.host.asked).toHaveLength(1));
     rig.host.respondNext(previewChange(rig.epicId, ["worker"]));
     await waitFor(() => expect(rig.host.changeRequests).toHaveLength(1));
     expect(rig.host.asked).toHaveLength(1);
+    expect(screen.queryByRole("option")).toBeNull();
   });
+
+  it.each([
+    ["goes off", false],
+    ["goes off and comes back", true],
+  ])(
+    "gives the focus back on Cancel when the computer %s meanwhile",
+    async (_state, cameBack) => {
+      const rig = await open([bot, worker]);
+      await openWorkers(1);
+      const dialog = await chooseBot();
+      rig.turnComputerOff();
+      await waitFor(() =>
+        expect(computerIsOff(ROLE_CHANGE_HOST_ID)).toBe(true),
+      );
+      screen.getByRole("dialog", QUESTION);
+      if (cameBack) {
+        rig.turnComputerOn();
+        await waitFor(() =>
+          expect(computerIsOff(ROLE_CHANGE_HOST_ID)).toBe(false),
+        );
+      }
+      await pressIn(dialog, "Cancel");
+      expect(document.activeElement).toBe(
+        screen.getByRole("button", CHANGE_TO),
+      );
+      await userEvent.setup().keyboard("{Enter}");
+      if (cameBack) {
+        await screen.findByRole("option", { name: "Make bot…" });
+      } else {
+        await screen.findByText("Couldn't change: Studio Mac is offline");
+        expect(screen.queryByRole("option")).toBeNull();
+      }
+      expectNothingSent(rig);
+    },
+  );
 });
 
 it("asks the computer again after changed-since-asked without asking the person again", async () => {
