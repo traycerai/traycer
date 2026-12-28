@@ -565,7 +565,7 @@ function heldChatOpening(
   if (row.pendingMove) return CHAT_NOT_READY;
   const opened = (): boolean =>
     isOwnListedChat(row)
-      ? openTaskChat(taskId, row.record.id, mobileTarget)
+      ? openTaskChat(taskId, row.record.id, mobileTarget) !== null
       : openListedTaskChat(
           taskId,
           {

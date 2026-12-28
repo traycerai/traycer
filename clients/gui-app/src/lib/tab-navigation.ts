@@ -1,3 +1,5 @@
+import type { TilePlacement } from "@/stores/epics/canvas/actions";
+import { TRANSCRIPT_JUMP_TTL_MS } from "@/stores/chats/chat-tab-transcript-jump-store";
 import { deferDraftUntilBound } from "@/lib/drafts/defer-draft-until-bound";
 import { desktopSavedTabsPending } from "@/stores/tabs/desktop-landing-admission";
 import { noteNewDraftOpened } from "@/lib/drafts/new-draft-opened";
@@ -36,7 +38,7 @@ import { parseNestedFocusTargetFromSearch } from "@/lib/epic-nested-focus-route"
 import {
   commitWithoutNavigation,
   MANUAL_TILE_OPEN,
-  openTileWithNavigation,
+  openTileReportingPlacement,
 } from "@/lib/canvas/tile-open/open-tile";
 import { hasRestoredTabs } from "@/lib/has-restored-tabs";
 import {
@@ -155,6 +157,56 @@ export type TabNavigationOptions = Pick<
   /** Rejected before navigate runs, including a superseded hydration queue entry. */
   readonly onRejected?: (error: Error) => void;
 };
+
+let queuedRecordPlacement: {
+  readonly tabId: string;
+  readonly focusedAt: number | undefined;
+  readonly onPlacement: (placement: TilePlacement) => void;
+  readonly dispose: () => void;
+} | null = null;
+
+function cancelRecordPlacement(): void {
+  queuedRecordPlacement?.dispose();
+  queuedRecordPlacement = null;
+}
+
+export function reportRecordPlacement(
+  tabId: string,
+  focusedAt: number | undefined,
+  placement: TilePlacement,
+): void {
+  const queued = queuedRecordPlacement;
+  if (queued?.tabId !== tabId || queued.focusedAt !== focusedAt) return;
+  cancelRecordPlacement();
+  queued.onPlacement(placement);
+}
+
+function awaitRecordPlacement(
+  requested: TabActivationIntent,
+  resolved: TabNavigationIntent,
+): void {
+  if (
+    requested.kind !== "open-epic" ||
+    requested.preparation?.kind !== "await-record" ||
+    resolved.kind !== "epic"
+  )
+    return;
+
+  const { tabId } = resolved;
+  const stop = useEpicCanvasStore.subscribe(({ openTabOrder }) => {
+    if (!openTabOrder.includes(tabId)) cancelRecordPlacement();
+  });
+  const timer = setTimeout(cancelRecordPlacement, TRANSCRIPT_JUMP_TTL_MS);
+  queuedRecordPlacement = {
+    tabId,
+    focusedAt: resolved.focus.focusedAt,
+    onPlacement: requested.preparation.onPlacement,
+    dispose: () => {
+      stop();
+      clearTimeout(timer);
+    },
+  };
+}
 
 export interface TabNavigationDiagnostics {
   readonly pendingTokenCount: number;
@@ -1259,6 +1311,8 @@ export class TabNavigationController {
       options?.search,
     );
     this.supersedeAll();
+    awaitRecordPlacement(requestedIntent, intent);
+
     const envelope = this.createAuthorityEnvelope(
       destinationForRef(activation.ref),
       replace ? "focus-replace" : "activate-push",
@@ -1430,13 +1484,14 @@ export class TabNavigationController {
     tabId: string,
     preparation: EpicPostResolvePreparation | null,
   ) {
-    if (preparation === null) return null;
+    if (preparation === null || preparation.kind === "await-record")
+      return null;
     const canvas = useEpicCanvasStore.getState();
     if (preparation.kind === "open-tile") {
       // `commitWithoutNavigation`: this target is folded into the tab
       // navigation envelope being built here, so the open must not issue a
       // route write of its own.
-      return openTileWithNavigation(
+      const { target, placement } = openTileReportingPlacement(
         {
           ...tileIntent(
             preparation.node,
@@ -1451,6 +1506,8 @@ export class TabNavigationController {
         // route write, so this claim reaches no commit of its own.
         { ...MANUAL_TILE_OPEN, provenance: "user" },
       );
+      preparation.onPlacement?.(placement);
+      return target;
     }
     return canvas.prepareSetActiveTileTabFocusTarget(
       tabId,
@@ -1670,6 +1727,7 @@ export class TabNavigationController {
   private cancelUserNavigation(token: string, navigate: NavigateFn): void {
     const pending = this.pending.get(token);
     if (pending === undefined) return;
+    cancelRecordPlacement();
     if (pending.correctionKind !== null) {
       this.handleCorrectionFailure(pending, navigate);
       return;
@@ -1696,6 +1754,7 @@ export class TabNavigationController {
   }
 
   private supersedeAll(): void {
+    cancelRecordPlacement();
     this.pending.forEach((pending, token) => {
       if (pending.correctionKey !== null) {
         this.correctionKeys.delete(pending.correctionKey);
