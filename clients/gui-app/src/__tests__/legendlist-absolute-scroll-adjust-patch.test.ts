@@ -2128,7 +2128,8 @@ function loadRuntime(source) {
   const tolerance = source.match(/\nvar CROSS_WIDTH_CHANGE_PX = ([\d.]+);/)?.[1];
   const runtime = runInNewContext(
     functions.map((name) => readFunction(source, name)).join('\n') +
-      '\n({ onScroll, updateScroll, recordEdgeAnchor, deferredSizePassWaits, runOrScheduleMVCPRecalculate, applyItemSize, flushItemSizeUpdates, updateAnchorLock, updateItemPositions, prepareMVCP, getDeferredSizePassBaseline, requestAdjust, setPaddingTop })',
+      '\n' + readFunction(source, 'hasMisplacedRowInView').replace('function hasMisplacedRowInView', 'function installedMisplacedRow') +
+      '\n({ hasMisplacedRowInView: installedMisplacedRow, onScroll, updateScroll, recordEdgeAnchor, deferredSizePassWaits, runOrScheduleMVCPRecalculate, applyItemSize, flushItemSizeUpdates, updateAnchorLock, updateItemPositions, prepareMVCP, getDeferredSizePassBaseline, requestAdjust, setPaddingTop })',
     {
       peek$: (ctx, signal) => ctx.values.get(signal),
       set$: (ctx, signal, value) => ctx.values.set(signal, value),
@@ -2155,8 +2156,8 @@ function loadRuntime(source) {
         pass?.();
       },
       getReaderAnchor: () => undefined,
-      // These scenarios are of a size pass that waits for its frame.
-      hasMisplacedRowInView: () => false,
+      // Most scenarios are of a size pass that waits for its frame.
+      hasMisplacedRowInView: (ctx) => !!ctx.placesAtOnce && runtime.hasMisplacedRowInView(ctx),
       maybeUpdateAnchoredEndSpace: () => {},
       resumeReaderAnchor: (ctx) => { ctx.resumes++; },
       updateAdaptiveRender: (ctx) => { ctx.adaptiveReports++; },
@@ -2390,6 +2391,25 @@ function review(runtime, source, mode) {
       handoff: ctx.layouts.slice(layouts).some((pass) => pass.handoff && pass.follows),
       adjustments: ctx.adjustments.slice(start),
     };
+  }
+  if (mode.startsWith('owed-')) {
+    // The reader is 100px into the locked row; the row above grows out of view.
+    ctx.placesAtOnce = !mode.endsWith('-frame');
+    state.sizesKnown.set('edge', 200);
+    state.positions = [0, 700, 900, 1000];
+    Object.assign(state.mvcpAnchorLock, { id: 'edge', position: 700 });
+    ctx.grow(50, 'before');
+    assert(state.scheduledWork.has('mvcpRecalculate'), 'growth above the view waits');
+    ctx.report(800, insets);
+    assert.equal(state.positions[1], 750, 'the report lays the growth out');
+    if (mode.startsWith('owed-release')) state.mvcpAnchorLock.releaseRequested = true;
+    if (mode.startsWith('owed-expiry')) state.mvcpAnchorLock.expiresAt = 0;
+    if (mode.startsWith('owed-data-off')) state.props.maintainVisibleContentPosition.data = false;
+    ctx.grow(25, 'next');
+    const waits = state.scheduledWork.has('mvcpRecalculate');
+    const resumes = ctx.resumes;
+    if (waits) ctx.runFrame();
+    return { waits, resumes, intoRow: ctx.scroller.scrollTop - state.positions[1], after: state.positions[3] };
   }
   if (mode.startsWith('far-jump-')) {
     ctx.report(1300);
@@ -6061,6 +6081,28 @@ recheckReaderAnchor(ctx);`,
       },
     );
 
+    // The native web builds drop an expired lock in the frame's pass as well.
+    it.each(["held", "release", "expiry", "data-off"])(
+      `${file} compensates growth above the view alike at once and in the frame (lock: %s)`,
+      (lock) => {
+        const source = readFileSync(join(packageDir, file), "utf8");
+        const drops =
+          file.startsWith("react-native.") &&
+          (lock === "expiry" || lock === "data-off");
+        const landed = { intoRow: drops ? 50 : 100, after: 1075 };
+        expect(tallRowScenario(source, `owed-${lock}-frame`)).toEqual({
+          waits: true,
+          resumes: 0,
+          ...landed,
+        });
+        expect(tallRowScenario(source, `owed-${lock}`)).toEqual({
+          waits: false,
+          resumes: 1,
+          ...landed,
+        });
+      },
+    );
+
     it(`${file} keeps the deferred pass visible during its running layout`, () => {
       const result = tallRowScenario(
         readFileSync(join(packageDir, file), "utf8"),
@@ -7356,6 +7398,7 @@ recheckReaderAnchor(ctx);`,
           {
             getReaderAnchor: () => undefined,
             getStartOffsetAdjustment: () => 0,
+            resumeReaderAnchor: () => undefined,
             peek$: (_ctx: unknown, key: string) =>
               key === "numColumns" && "columns" in scenario
                 ? scenario.columns
