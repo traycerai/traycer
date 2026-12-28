@@ -495,21 +495,32 @@ test("a focused chat survives a fresh list after earlier rows are removed", asyn
 }) => {
   const dialog = await openLesson(page, undefined);
   await openAllLargeWorkers(dialog);
-  const search = dialog.getByRole("searchbox", { name: "Find a chat" });
-  await search.fill("Worker 200");
-  const matches = workerRow(dialog, "Worker 200");
-  await expect(matches).toHaveCount(2);
-  await matches.first().focus();
-  await expect(matches.first()).toBeFocused();
-  await search.fill("");
+  const matches = await scrollUntilRowsAreVisible(dialog, "Worker 200", 2);
+  const focused = matches.first();
+  await focused.focus();
+  await expect(focused).toBeFocused();
   await scrollTo(dialog, 1);
   await expect(matches).toHaveCount(1);
-  await expect(matches.first()).not.toBeInViewport();
+  await expect(focused).not.toBeInViewport();
 
   await page.evaluate(() => window.__largeTask.removeFirstWorkers(199));
 
   await expect(matches).toHaveCount(1);
-  await expect(matches.first()).toBeFocused();
+  await expect(focused).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(chatButton(dialog, "Worker 201").first()).toBeFocused();
+});
+
+test("Tab from a focused row offscreen moves to the next row", async ({
+  page,
+}) => {
+  const dialog = await openLesson(page, undefined);
+  await openAllLargeWorkers(dialog);
+  const matches = await scrollUntilRowsAreVisible(dialog, "Worker 200", 2);
+  const focused = matches.first();
+  await focused.focus();
+  await scrollTo(dialog, 1);
+  await expect(focused).not.toBeInViewport();
   await page.keyboard.press("Tab");
   await expect(chatButton(dialog, "Worker 201").first()).toBeFocused();
 });
