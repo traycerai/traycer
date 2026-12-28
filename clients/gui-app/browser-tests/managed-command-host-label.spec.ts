@@ -1,6 +1,13 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
+import {
+  boxOf,
+  centreOf,
+  fixture,
+  nextFrames,
+  waitForFiniteAnimations,
+  wheelsDelivered,
+} from "./support/fixtures.ts";
 
 // Where a shell runs, as its surfaces lay it out: its host stays in view beside
 // a title too long for the row, and its details open on the host however long
@@ -72,6 +79,43 @@ async function expectUncutHost(surface: Locator): Promise<void> {
   expect(cut).toBeNull();
 }
 
+interface Rect {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/** The box around the glyphs of `text`, which can spill past a box cutting them. */
+async function drawnBoxOf(text: Locator): Promise<Rect> {
+  return text.evaluate((node) => {
+    const contents = document.createRange();
+    contents.selectNodeContents(node);
+    const { x, y, width, height } = contents.getBoundingClientRect();
+    return { x, y, width, height };
+  });
+}
+
+/** `drawn` has a size and lies wholly inside each of `frames`. */
+async function expectInside(
+  drawn: Rect,
+  frames: readonly Locator[],
+): Promise<void> {
+  expect(drawn.width).toBeGreaterThan(0);
+  expect(drawn.height).toBeGreaterThan(0);
+  for (const frame of frames) {
+    const edge = await boxOf(frame);
+    expect(drawn.x).toBeGreaterThanOrEqual(edge.x - 0.5);
+    expect(drawn.y).toBeGreaterThanOrEqual(edge.y - 0.5);
+    expect(drawn.x + drawn.width).toBeLessThanOrEqual(
+      edge.x + edge.width + 0.5,
+    );
+    expect(drawn.y + drawn.height).toBeLessThanOrEqual(
+      edge.y + edge.height + 0.5,
+    );
+  }
+}
+
 async function openCrowded(page: Page): Promise<void> {
   await page.goto(`${fixture("managed-command-host-label")}?view=crowded`);
   await expect(page.getByTestId("resume-row")).toBeVisible();
@@ -80,6 +124,8 @@ async function openCrowded(page: Page): Promise<void> {
 async function openDetails(page: Page): Promise<void> {
   await page.goto(`${fixture("managed-command-host-label")}?view=output`);
   await page.getByTestId("managed-command-output-details").click();
+  // The popover zooms in, and a box read on the way is not where it rests.
+  await waitForFiniteAnimations(page);
   await expect(
     page.getByTestId("managed-command-output-details-host"),
   ).toHaveText(SANDBOX_NAME);
@@ -205,9 +251,17 @@ test.describe("a phone", () => {
     const row = page.getByTestId("queued-message-row");
     await expectUncutHost(row);
     const box = row.getByTestId("queued-message-content-scroll");
-    expect(
-      await box.evaluate((node) => node.scrollHeight - node.clientHeight),
-    ).toBeLessThanOrEqual(0);
+    const text = row.getByText(
+      "pinned Linux host source checks and build differential",
+      { exact: true },
+    );
+    await expect(text).toBeVisible();
+    await expectInside(await drawnBoxOf(text), [text, box, row]);
+    const cancel = row.getByRole("button", {
+      name: "Cancel queued command output",
+    });
+    await expect(cancel).toBeVisible();
+    await expectInside(await boxOf(cancel), [box, row]);
   });
 });
 
@@ -232,9 +286,24 @@ for (const viewport of [
       expect(hostBox.y + hostBox.height).toBeLessThanOrEqual(
         (await boxOf(command)).y,
       );
-      expect(
-        await command.evaluate((node) => node.scrollHeight),
-      ).toBeGreaterThan(viewport.height);
+      // The command, not the panel around it, is what scrolls.
+      const scroller = await command.evaluate((node) => ({
+        overflowY: getComputedStyle(node).overflowY,
+        full: node.scrollHeight,
+        range: node.scrollHeight - node.clientHeight,
+      }));
+      expect(scroller.full).toBeGreaterThan(viewport.height);
+      expect(["auto", "scroll"]).toContain(scroller.overflowY);
+      expect(scroller.range).toBeGreaterThan(0);
+      const centre = await centreOf(command);
+      await page.mouse.move(centre.x, centre.y);
+      await wheelsDelivered(page, [{ deltaX: 0, deltaY: scroller.range }], 0);
+      await expect
+        .poll(() => command.evaluate((node) => node.scrollTop))
+        .toBeGreaterThanOrEqual(scroller.range - 1);
+      await expect(host).toBeInViewport({ ratio: 1 });
+      expect(await boxOf(host)).toEqual(hostBox);
+      // A short window scrolls the panel itself to reach its last rows.
       const relaunch = page.getByTestId(
         "managed-command-output-details-relaunch",
       );

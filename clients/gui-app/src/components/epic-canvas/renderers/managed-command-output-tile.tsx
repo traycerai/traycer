@@ -975,8 +975,8 @@ function ManagedCommandOutputDetails(props: {
           <DetailRow label="Command">
             {/* Wrapping, not truncated: a shell command is the one value here
                 worth reading in full. A long one scrolls in its own box, which
-                ends mid-line to show there is more, so the rows after it stay
-                in view. Copyable for the "run it myself" move. */}
+                ends mid-line to show there is more and keeps the rows after it
+                close. Copyable for the "run it myself" move. */}
             <span className="flex items-start gap-1">
               <span
                 className="max-h-38 min-w-0 overflow-y-auto font-mono wrap-anywhere"
