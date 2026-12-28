@@ -39,6 +39,7 @@ import {
   useEpicSyncChatRecords,
 } from "@/hooks/chats/use-epic-chat-records";
 import { useDictationInTask } from "@/lib/epics/writing-in-task";
+import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
@@ -80,6 +81,10 @@ export type ListResponse = ResponseOfMethod<
   HostRpcRegistry,
   "epic.listChatRecords"
 >;
+export type CloudListResponse = ResponseOfMethod<
+  HostRpcRegistry,
+  "epic.listCloudChats"
+>;
 export type CloseResponse = ResponseOfMethod<
   HostRpcRegistry,
   "epic.closeMigrationLesson"
@@ -100,6 +105,7 @@ export interface WindowTaskOptions {
   readonly epicId: string | undefined;
   readonly firstFrameIsMigration: boolean;
   readonly listAnswer: () => Promise<ListResponse>;
+  readonly cloudListAnswer: () => Promise<CloudListResponse>;
   readonly closeAnswer: () => Promise<CloseResponse>;
 }
 
@@ -122,6 +128,10 @@ export interface OpenedTask {
   readonly retries: () => readonly HeldRetry[];
   readonly sendClicks: () => number;
   readonly setListAnswer: (answer: () => Promise<ListResponse>) => void;
+  readonly setCloudListAnswer: (
+    answer: () => Promise<CloudListResponse>,
+  ) => void;
+  readonly cloudListCalls: () => number;
   readonly setCloseAnswer: (answer: () => Promise<CloseResponse>) => void;
   readonly setRoleChangeSupport: (
     methods: ReadonlyArray<
@@ -229,9 +239,11 @@ export async function openTask(
     },
   });
   const calls = { list: 0 };
+  const cloudCalls = { list: 0 };
   let sendClicks = 0;
   const requestIds = { next: 0 };
   let listAnswer = options.listAnswer;
+  let cloudListAnswer = options.cloudListAnswer;
   let closeAnswer = options.closeAnswer;
   let roleChangeSupportAnswer:
     | (() => Extract<PreviewChatRoleChangeResponse, { kind: "supported" }>)
@@ -247,6 +259,10 @@ export async function openTask(
       "epic.listChatRecords": () => {
         calls.list += 1;
         return listAnswer();
+      },
+      "epic.listCloudChats": () => {
+        cloudCalls.list += 1;
+        return cloudListAnswer();
       },
       "epic.closeMigrationLesson": () => closeAnswer(),
       "epic.previewChatRoleChange": () => {
@@ -307,6 +323,11 @@ export async function openTask(
     const whatsNewPhase = useWhatsNewStore((state) => state.phase);
     const tourIsShown = props.tourOpen && whatsNewPhase === "over-app";
     useEpicSyncChatRecords(epicId);
+    const cloudChats = useCloudChatList({
+      client,
+      taskId: epicId,
+      enabled: true,
+    });
     useDictationInTask(props.dictationEpicId, props.dictationPending);
     return createElement(
       Fragment,
@@ -327,9 +348,12 @@ export async function openTask(
           "data-testid": "epic-shell",
           "data-epic-shell-root": "true",
         }),
-        createElement(EpicMigrationModal, { tabId: "lesson-tab" }),
+        createElement(EpicMigrationModal, { tabId: "lesson-tab", cloudChats }),
         props.secondMigrationWindowMounted
-          ? createElement(EpicMigrationModal, { tabId: "lesson-tab-secondary" })
+          ? createElement(EpicMigrationModal, {
+              tabId: "lesson-tab-secondary",
+              cloudChats,
+            })
           : null,
         createElement(ChatMigrationProgressWindow),
         createElement(EpicConversionLossDialog, { epicId }),
@@ -559,6 +583,10 @@ export async function openTask(
     setListAnswer: (answer: () => Promise<ListResponse>) => {
       listAnswer = answer;
     },
+    setCloudListAnswer: (answer: () => Promise<CloudListResponse>) => {
+      cloudListAnswer = answer;
+    },
+    cloudListCalls: () => cloudCalls.list,
     setCloseAnswer: (answer: () => Promise<CloseResponse>) => {
       closeAnswer = answer;
     },
@@ -610,6 +638,7 @@ export function defaultTask(): WindowTaskOptions {
     firstFrameIsMigration: false,
     epicId: undefined,
     listAnswer: () => Promise.resolve(listOf([])),
+    cloudListAnswer: () => Promise.resolve({ chats: [] }),
     closeAnswer: () => Promise.resolve(saved()),
   };
 }

@@ -183,7 +183,7 @@ function confirmStep(
   noun: string,
 ): ChangeHostStep {
   let description =
-    "If the current computer doesn’t respond, only saved messages will move.";
+    "Commands this chat is running on the current computer will stop. If that computer doesn’t respond, they may keep running and only saved messages will move.";
   if (!available)
     description = `This ${noun} can’t move to that computer right now.`;
   else if (!hostAnswersNow(target))

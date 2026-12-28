@@ -363,9 +363,12 @@ describe("choosing a computer", () => {
     expect(screen.getByRole("dialog", { name: "Change host" })).toBeTruthy();
     fireEvent.click(screen.getByRole("option", { name: /This Mac/ }));
 
-    expect(
-      screen.getByRole("dialog", { name: "Move to This Mac?" }),
-    ).toBeTruthy();
+    const confirmation = screen.getByRole("dialog", {
+      name: "Move to This Mac?",
+    });
+    expect(confirmation.textContent).toContain(
+      "Commands this chat is running on the current computer will stop. If that computer doesn’t respond, they may keep running and only saved messages will move.",
+    );
     expect(request).not.toHaveBeenCalled();
     fireEvent.click(button("Move"));
 
