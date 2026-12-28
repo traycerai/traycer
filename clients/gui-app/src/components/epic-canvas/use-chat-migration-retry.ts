@@ -1,4 +1,7 @@
+import type { ChatAccessVerdict } from "@traycer/protocol/host/agent/gui/chat-subscribe-access-publication";
 import { use, useEffect, useRef, useSyncExternalStore } from "react";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { useEpicSurfaceActive } from "@/components/epic-tabs/epic-surface-route-context";
 import {
   isWindowOnScreen,
@@ -13,6 +16,7 @@ import { connectionChatAccessVerdict } from "@/stores/chats/chat-session-store";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import {
   readHostMethodSupport,
+  useHostMethodSupport,
   useHostSupportsMethod,
 } from "@/hooks/host/use-host-supports-method";
 import {
@@ -42,50 +46,167 @@ export function useChatMigrationRetry(): ChatMigrationRetry {
   return { available, pending, onRetry };
 }
 
-/**
- * A warm tab keeps its lane through a hide. A new or unparked lane already
- * runs a check on open. Only a return on the same lane needs a request here.
- */
+/** One request per warm return or recovery of the same task on this host. */
 export function useRetryChatMigrationOnReturn(epicId: string): void {
   const session = use(EpicSessionContext);
+  const hostId = useEpicSessionHostId();
   const active = useEpicSurfaceActive();
   const onScreen = useSyncExternalStore(
     subscribeDocumentVisibility,
     isWindowOnScreen,
   );
   const shown = active && onScreen;
-  const hidden = useRef<typeof session>(null);
+  const supported = useHostMethodSupport(hostId, RETRY_CHAT_MIGRATION_METHOD);
+  const cycle = useMaybeEpicStore((s) => s.statusCycle, 0);
+  const generation = useMaybeEpicStore((s) => s.chatMigration.generation, null);
+  const result = useMaybeEpicStore(readyResult, null);
+  const previous = useRef<{
+    epicId: string;
+    session: typeof session;
+    hostId: string | null;
+    shown: boolean;
+    cycle: number;
+    generation: string | null;
+    supported: boolean | null;
+    pending: boolean;
+  } | null>(null);
+
+  const bindingReady = shown && supported === true && result !== null;
   useEffect(() => {
-    if (!shown) {
-      hidden.current = session;
+    const last = previous.current;
+    const same =
+      last !== null &&
+      last.session === session &&
+      last.epicId === epicId &&
+      last.hostId === hostId;
+    const recovery = {
+      epicId,
+      session,
+      hostId,
+      shown,
+      cycle,
+      generation,
+      supported,
+      pending:
+        same &&
+        (last.pending ||
+          !last.shown ||
+          last.cycle !== cycle ||
+          (last.generation !== null && last.generation !== generation) ||
+          (last.supported === false && supported === true)),
+    };
+    previous.current = recovery;
+    if (
+      !bindingReady ||
+      !recovery.pending ||
+      session === null ||
+      hostId === null
+    )
+      return;
+    const unreachable = new Set(
+      result.uncheckedChatIds
+        .filter((chat) => chat.reason === "unreachable")
+        .map((chat) => chat.chatId),
+    );
+    if (unreachable.size === 0) {
+      recovery.pending = false;
       return;
     }
-    const returning = session !== null && hidden.current === session;
-    hidden.current = null;
-    if (!returning) return;
-    const hostId = getEpicSessionHandleHostId(session);
-    if (
-      hostId === null ||
-      !readHostMethodSupport(hostId, RETRY_CHAT_MIGRATION_METHOD)
-    )
-      return;
-    const state = session.store.getState();
-    if (state.chatMigrationRetryPending) return;
-    if (
-      getChatSessionRegistry().hasSessionWhere(
-        epicId,
-        (_id, host, handle, demand) => {
-          if (host !== hostId || demand === 0) return false;
-          const chat = handle.store.getState();
-          const verdict = connectionChatAccessVerdict(chat);
-          return (
-            chat.fatalClose === null &&
-            verdict.kind === "refused" &&
-            verdict.code === "unchecked-unreachable"
-          );
-        },
+    // Demand and the connection's verdict arrive independently. Listen only
+    // while this return needs an answer, and only to the named open chats.
+    return watchUnreachable(epicId, hostId, unreachable, (retry) => {
+      if (
+        getEpicSessionHandleHostId(session) !== hostId ||
+        readyResult(session.store.getState()) !== result ||
+        !readHostMethodSupport(hostId, RETRY_CHAT_MIGRATION_METHOD)
       )
-    )
-      state.retryChatMigration();
-  }, [epicId, session, shown]);
+        return;
+      recovery.pending = false;
+      if (retry) session.store.getState().retryChatMigration();
+    });
+  }, [
+    epicId,
+    session,
+    hostId,
+    shown,
+    cycle,
+    generation,
+    supported,
+    result,
+    bindingReady,
+  ]);
+}
+
+function awaitingVerdict(verdict: ChatAccessVerdict) {
+  return (
+    verdict.kind === "pending" ||
+    (verdict.kind === "refused" && verdict.code === "updating")
+  );
+}
+
+function watchUnreachable(
+  epicId: string,
+  hostId: string,
+  unreachable: ReadonlySet<string>,
+  settle: (retry: boolean) => void,
+): () => void {
+  const registry = getChatSessionRegistry();
+  const subscriptions: (() => void)[] = [];
+  function clear() {
+    for (const stop of subscriptions.splice(0)) stop();
+  }
+  const check = () => {
+    clear();
+    let demanded = 0;
+    const retry = registry.hasSessionWhere(
+      epicId,
+      (id, host, handle, demand) => {
+        if (host !== hostId || !unreachable.has(id) || demand === 0)
+          return false;
+        demanded += 1;
+        const chat = handle.store.getState();
+        if (chat.fatalClose !== null) return false;
+        const verdict = connectionChatAccessVerdict(chat);
+        if (awaitingVerdict(verdict)) {
+          subscriptions.push(
+            handle.store.subscribe((now) => {
+              if (
+                now.fatalClose !== null ||
+                !awaitingVerdict(connectionChatAccessVerdict(now))
+              )
+                check();
+            }),
+          );
+        }
+        return (
+          verdict.kind === "refused" && verdict.code === "unchecked-unreachable"
+        );
+      },
+    );
+    if (!retry && (demanded === 0 || subscriptions.length > 0)) return;
+    stop();
+    clear();
+    settle(retry);
+  };
+  const stop = registry.subscribe(check);
+  check();
+  return () => {
+    stop();
+    clear();
+  };
+}
+
+function readyResult(state: OpenEpicState) {
+  const { generation, result } = state.chatMigration;
+  return state.hostTransportStatus === "open" &&
+    state.hasCurrentStatusSnapshot &&
+    state.artifactRecordMode !== null &&
+    generation !== null &&
+    !state.chatMigrationRetryPending &&
+    // A generation's initial done/0 precedes the first state lead's run.
+    result !== null &&
+    result.runId > 0 &&
+    result.outcome !== "updating"
+    ? result
+    : null;
 }
