@@ -33,13 +33,12 @@ import {
   peers,
   hookState,
 } from "./browser-peek-tile-video-fixture";
-import { act, cleanup, fireEvent, screen } from "@testing-library/react";
+import { act, fireEvent, screen } from "@testing-library/react";
 import { renderPeekTile } from "@/components/browser-tile/__tests__/browser-peek-tile-render";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CURRENT_SCREENCAST_LINE,
   type FakeStreamSession,
-  clearScreencastOwner,
   fakeMediaStream,
   ScreencastLineStreamClient,
 } from "@/components/browser-tile/__tests__/browser-peek-tile-stream-fixture";
@@ -631,9 +630,7 @@ describe("BrowserPeekTile input ack", () => {
   beforeEach(resetVideoPlane);
 
   afterEach(() => {
-    cleanup();
-    clearScreencastOwner();
-    vi.useRealTimers();
+    restoreVideoPlane();
     vi.restoreAllMocks();
   });
 
