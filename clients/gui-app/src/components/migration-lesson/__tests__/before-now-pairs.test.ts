@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { EXAMPLE_PAIRS } from "@/components/migration-lesson/before-now-example";
 import {
+  archivedChats,
   beforeNowPairs,
   chatWithAllUnder,
+  countChats,
   nowCounts,
   type BeforeNowChat,
   type BeforeNowPair,
@@ -471,5 +473,25 @@ describe("beforeNowPairs", () => {
         movedUnder: null,
       },
     ]);
+  });
+
+  it("keeps an archived parent grey without counting it or its live worker as archived", () => {
+    const chats = [
+      { ...chat("archived-parent", "bot", null), isArchived: true },
+      placedChat("live-worker", "worker", "archived-parent", "archived-parent"),
+    ];
+    const pairs = beforeNowPairs(chats);
+
+    expect(pairs[0]?.before.map(({ chat: row }) => row.id)).toEqual([
+      "archived-parent",
+      "live-worker",
+    ]);
+    expect(pairs[0]?.now[0]?.top.isArchived).toBe(true);
+    expect(pairs[0]?.now[0]?.workers.map(({ chat: row }) => row.id)).toEqual([
+      "live-worker",
+    ]);
+    expect(countChats(pairs[0]?.before ?? [])).toBe(1);
+    expect(nowCounts(pairs)).toBe("1 worker");
+    expect(archivedChats(chats, pairs)).toEqual({ before: 0, now: 0 });
   });
 });

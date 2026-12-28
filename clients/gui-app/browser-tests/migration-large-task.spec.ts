@@ -61,9 +61,7 @@ async function assertRowsAtThreePoints(dialog: Locator): Promise<void> {
           bounds.left + bounds.width * ratio,
           y,
         );
-        const row = hit?.closest<HTMLButtonElement>("button[aria-pressed]");
         return {
-          name: row?.textContent.trim() ?? null,
           empty: Boolean(hit?.closest("[data-rows-out-of-sight]")),
         };
       });
@@ -93,6 +91,43 @@ async function assertRowReachable(
     return hit?.closest("button[aria-pressed]") === element;
   });
   expect(isRowAtPoint).toBe(true);
+}
+
+async function assertNowHalfHasNoBareGaps(dialog: Locator): Promise<void> {
+  const list = await listOf(dialog);
+  const coverage = await list.evaluate((element) => {
+    const bounds = element.getBoundingClientRect();
+    const rows = element.querySelectorAll<HTMLElement>(
+      '[role="group"][aria-label="Now"] button[aria-pressed], [role="group"][aria-label="Now"] button[aria-expanded]',
+    );
+    const archivedLines = [
+      ...element.querySelectorAll<HTMLElement>("p"),
+    ].filter((line) => line.textContent.includes("archived"));
+    const boxes = [...rows, ...archivedLines]
+      .map((item) => item.getBoundingClientRect())
+      .filter((box) => box.bottom > bounds.top && box.top < bounds.bottom)
+      .map((box) => ({
+        top: Math.max(box.top, bounds.top),
+        bottom: Math.min(box.bottom, bounds.bottom),
+      }))
+      .sort((left, right) => left.top - right.top);
+    const first = boxes.at(0);
+    const last = boxes.at(-1);
+    return {
+      firstGap: first === undefined ? bounds.height : first.top - bounds.top,
+      lastGap: last === undefined ? bounds.height : bounds.bottom - last.bottom,
+      gaps: boxes.slice(1).map((box, index) => {
+        const previous = boxes.at(index);
+        return box.top - (previous?.bottom ?? box.top);
+      }),
+    };
+  });
+  expect(coverage.firstGap, JSON.stringify(coverage)).toBeLessThanOrEqual(36);
+  expect(coverage.lastGap, JSON.stringify(coverage)).toBeLessThanOrEqual(36);
+  expect(
+    coverage.gaps.every((gap) => gap <= 32),
+    JSON.stringify(coverage),
+  ).toBe(true);
 }
 
 async function assertMatchingRowsLevel(dialog: Locator): Promise<void> {
@@ -161,6 +196,12 @@ function makeBotQuestion(page: Page): Locator {
   return page.getByRole("dialog", { name: /Make .Worker 200. a bot\?/ });
 }
 
+function makeBotQuestionFor(page: Page, worker: number): Locator {
+  return page.getByRole("dialog", {
+    name: new RegExp(`Make .Worker ${String(worker)}. a bot\\?`),
+  });
+}
+
 test("the open 340-worker group draws readable rows at the top, middle and end under the 120-row limit", async ({
   page,
 }) => {
@@ -175,6 +216,7 @@ test("the open 340-worker group draws readable rows at the top, middle and end u
     await scrollTo(dialog, fraction);
     expect(await rowCount(dialog)).toBeLessThanOrEqual(120);
     await assertRowsAtThreePoints(dialog);
+    await assertNowHalfHasNoBareGaps(dialog);
     await assertMatchingRowsLevel(dialog);
   }
   await expect(chatButton(dialog, "Bot 0")).toHaveCount(2);
@@ -184,6 +226,7 @@ test("the open 340-worker group draws readable rows at the top, middle and end u
   await assertRowReachable(dialog, "Bot 0", 1);
   await assertRowReachable(dialog, "Bot 93", 0);
   await assertRowReachable(dialog, "Bot 99", 0);
+  await assertNowHalfHasNoBareGaps(dialog);
 });
 
 test("every long group can be open while scrolling the whole task", async ({
@@ -200,11 +243,13 @@ test("every long group can be open while scrolling the whole task", async ({
       expect(await rowCount(dialog)).toBeLessThanOrEqual(120);
     }
     await assertRowsAtThreePoints(dialog);
+    await assertNowHalfHasNoBareGaps(dialog);
   }
   for (const fraction of [0, 0.5, 1]) {
     await scrollTo(dialog, fraction);
     expect(await rowCount(dialog)).toBeLessThanOrEqual(120);
     await assertRowsAtThreePoints(dialog);
+    await assertNowHalfHasNoBareGaps(dialog);
   }
 });
 
@@ -218,11 +263,16 @@ test("the 340-worker bot alone stays virtualized through its full open list", as
     await scrollTo(dialog, fraction);
     expect(await rowCount(dialog)).toBeLessThanOrEqual(120);
     await assertRowsAtThreePoints(dialog);
+    await assertNowHalfHasNoBareGaps(dialog);
     await assertMatchingRowsLevel(dialog);
   }
   await expect(chatButton(dialog, "Worker 1")).toHaveCount(2);
+  await assertRowReachable(dialog, "Worker 1", 0);
+  await assertRowReachable(dialog, "Worker 1", 1);
   await scrollTo(dialog, 1);
   await expect(chatButton(dialog, "Worker 340")).toHaveCount(2);
+  await assertRowReachable(dialog, "Worker 340", 0);
+  await assertRowReachable(dialog, "Worker 340", 1);
 });
 
 test("the row at 200 stays searchable on both sides, becomes a bot, and stays visible in the phone form", async ({
@@ -236,14 +286,33 @@ test("the row at 200 stays searchable on both sides, becomes a bot, and stays vi
   await expect(matches).toHaveCount(2);
   await expect(matches.nth(0)).toHaveAccessibleDescription(/row 200 of 340/);
   await expect(matches.nth(1)).toHaveAccessibleDescription(/row 200 of 340/);
+  const change = dialog.getByRole("button", {
+    name: "Change to… Worker 200",
+  });
+  await change.click();
+  await dialog.getByRole("option", { name: "Make bot…" }).click();
+  const question = makeBotQuestion(page);
+  await expect(question).toBeVisible();
+  await question.getByRole("button", { name: "Make bot" }).click();
+  await expect
+    .poll(() => page.evaluate(() => window.__largeTask.roleRequests()))
+    .toContainEqual({ method: "change", chatIds: ["worker-200"] });
   await page.evaluate(() => window.__largeTask.makeBot("worker-200"));
+  await search.fill("");
   await expect(matches).toHaveCount(2);
+  await expect(matches.nth(0)).toHaveAttribute("aria-pressed", "true");
+  await expect(matches.nth(1)).toHaveAttribute("aria-pressed", "true");
+  await expect(matches.nth(1)).toHaveAccessibleDescription(/a bot/);
   const boxes = await Promise.all([matches.nth(0), matches.nth(1)].map(boxOf));
   expect(Math.abs(boxes[0].y - boxes[1].y)).toBeLessThanOrEqual(1);
 
   await page.setViewportSize({ width: 390, height: 844 });
   await nextFrames(page, 2);
   await expect(dialog.getByRole("tablist")).toBeVisible();
+  await expect(dialog.getByRole("tab", { name: /^Now/ })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
   await expect(chatButton(dialog, "Worker 200")).toHaveCount(1);
   await expect(chatButton(dialog, "Worker 200")).toBeInViewport();
   await expect(dialog.getByRole("tab", { name: /^Now/ })).toHaveAttribute(
@@ -288,6 +357,43 @@ test("a scrolled-into-view row can be pulled to make it a bot", async ({
     .toContainEqual({ method: "change", chatIds: ["worker-200"] });
 });
 
+test("pulling Worker 340 keeps going while the list scrolls away from it", async ({
+  page,
+}) => {
+  const dialog = await openLesson(page, undefined);
+  await openAllLargeWorkers(dialog);
+  await scrollTo(dialog, 1);
+  const row = workerRow(dialog, "Worker 340").nth(1);
+  await expect(row).toBeInViewport();
+  const start = await boxOf(row);
+  await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(
+    start.x + start.width / 2 + 12,
+    start.y + start.height / 2 + 8,
+  );
+  const target = page.getByText("Drop here to make it a bot", { exact: true });
+  await expect(target).toBeVisible();
+  await scrollTo(dialog, 0);
+  await expect(row).not.toBeInViewport();
+  await expect(target).toBeVisible();
+  const point = await boxOf(target);
+  const centre = {
+    x: point.x + point.width / 2,
+    y: point.y + point.height / 2,
+  };
+  await page.mouse.move(centre.x, centre.y);
+  await expect.poll(() => isAt(target, centre)).toBe(true);
+  await nextFrames(page, 3);
+  await page.mouse.up();
+  const question = makeBotQuestionFor(page, 340);
+  await expect(question).toBeVisible();
+  await question.getByRole("button", { name: "Make bot" }).click();
+  await expect
+    .poll(() => page.evaluate(() => window.__largeTask.roleRequests()))
+    .toContainEqual({ method: "change", chatIds: ["worker-340"] });
+});
+
 test("a focused chat survives a fresh list after earlier rows are removed", async ({
   page,
 }) => {
@@ -312,9 +418,7 @@ test("a focused chat survives a fresh list after earlier rows are removed", asyn
   await expect(matches.nth(1)).toBeFocused();
 });
 
-test("fifty small list updates keep the search, scroll place and current names", async ({
-  page,
-}) => {
+test("a typed search stays in place for a list update", async ({ page }) => {
   const dialog = await openLesson(page, undefined);
   const search = dialog.getByRole("searchbox", { name: "Find a chat" });
   await search.fill("Worker 200");
@@ -323,7 +427,36 @@ test("fifty small list updates keep the search, scroll place and current names",
     element.scrollTop = element.scrollHeight / 2;
     return element.scrollTop;
   });
-  for (let update = 1; update <= 50; update += 1) {
+  await page.evaluate(() => {
+    window.__largeTask.updateTitle("worker-200", "Worker 200 search revision");
+  });
+  await expect(search).toHaveValue("Worker 200");
+  await expect(chatButton(dialog, "Worker 200 search revision")).toHaveCount(2);
+  expect(
+    Math.abs((await list.evaluate((element) => element.scrollTop)) - before),
+  ).toBeLessThanOrEqual(1);
+});
+
+test("fifty updates keep the large list in place without a search", async ({
+  page,
+}) => {
+  const dialog = await openLesson(page, undefined);
+  await openAllLargeWorkers(dialog);
+  await scrollTo(dialog, 0.5);
+  const list = await listOf(dialog);
+  const onScreen = workerRow(dialog, "Worker 200").last();
+  await onScreen.scrollIntoViewIfNeeded();
+  const before = await boxOf(onScreen);
+  const scrollTop = await list.evaluate((element) => element.scrollTop);
+  for (let update = 1; update <= 25; update += 1) {
+    await page.evaluate((version) => {
+      window.__largeTask.updateTitle(
+        "worker-339",
+        `Worker 339 far revision ${String(version)}`,
+      );
+    }, update);
+  }
+  for (let update = 1; update <= 25; update += 1) {
     await page.evaluate((version) => {
       window.__largeTask.updateTitle(
         "worker-200",
@@ -331,11 +464,71 @@ test("fifty small list updates keep the search, scroll place and current names",
       );
     }, update);
   }
-  await expect(search).toHaveValue("Worker 200");
-  await expect(chatButton(dialog, "Worker 200 revision 50")).toHaveCount(2);
+  const current = workerRow(dialog, "Worker 200 revision 25").last();
+  await expect(current).toBeInViewport();
+  expect(Math.abs((await boxOf(current)).y - before.y)).toBeLessThanOrEqual(2);
   expect(
-    Math.abs((await list.evaluate((element) => element.scrollTop)) - before),
+    Math.abs((await list.evaluate((element) => element.scrollTop)) - scrollTop),
   ).toBeLessThanOrEqual(1);
+  expect(await rowCount(dialog)).toBeLessThanOrEqual(120);
+  await assertRowsAtThreePoints(dialog);
+  await assertNowHalfHasNoBareGaps(dialog);
+});
+
+test("folding a group above the window keeps lower pairs level", async ({
+  page,
+}) => {
+  const dialog = await openLesson(page, undefined);
+  await openAllLargeWorkers(dialog);
+  await scrollTo(dialog, 0.65);
+  await dialog.getByRole("button", { name: "340 workers" }).click();
+  await scrollTo(dialog, 0.65);
+  expect(await rowCount(dialog)).toBeLessThanOrEqual(120);
+  await assertRowsAtThreePoints(dialog);
+  await assertNowHalfHasNoBareGaps(dialog);
+  await assertMatchingRowsLevel(dialog);
+});
+
+test("a two-line refusal above the window keeps lower pairs level", async ({
+  page,
+}) => {
+  const dialog = await openLesson(
+    page,
+    fixture("migration-large-task") + "?mode=lesson&longComputerName",
+  );
+  await page.setViewportSize({ width: 900, height: 600 });
+  await openAllLargeWorkers(dialog);
+  await page.evaluate(() => window.__largeTask.refuseLong("worker-20"));
+  const refusal = dialog.getByRole("status").filter({ hasText: /offline/ });
+  await expect(refusal).toHaveCount(1);
+  expect((await boxOf(refusal)).height).toBeGreaterThan(20);
+  await scrollTo(dialog, 0.65);
+  expect(await rowCount(dialog)).toBeLessThanOrEqual(120);
+  await assertRowsAtThreePoints(dialog);
+  await assertNowHalfHasNoBareGaps(dialog);
+  await assertMatchingRowsLevel(dialog);
+});
+
+test("resizing at the middle and end does not leave empty list space", async ({
+  page,
+}) => {
+  const dialog = await openLesson(page, undefined);
+  await openAllLargeWorkers(dialog);
+  for (const fraction of [0.5, 1]) {
+    await scrollTo(dialog, fraction);
+    for (const size of [
+      { width: 1280, height: 900 },
+      { width: 1280, height: 1400 },
+      { width: 900, height: 600 },
+    ]) {
+      await page.setViewportSize(size);
+      await nextFrames(page, 2);
+      expect(await rowCount(dialog)).toBeLessThanOrEqual(120);
+      await assertRowsAtThreePoints(dialog);
+      await assertNowHalfHasNoBareGaps(dialog);
+      await assertMatchingRowsLevel(dialog);
+    }
+  }
 });
 
 test("large letters keep the long rows filled and the matching pair level", async ({
@@ -356,30 +549,63 @@ test("large letters keep the long rows filled and the matching pair level", asyn
   expect(Math.abs(boxes[0].y - boxes[1].y)).toBeLessThanOrEqual(1);
 });
 
-test("the wait becomes the lesson without moving the scrolled and lit row", async ({
+test("a wait turns into the lesson with its lit row still in place", async ({
   page,
 }) => {
-  const dialog = await openLesson(page, undefined);
-  await openAllLargeWorkers(dialog);
-  await scrollTo(dialog, 0.5);
-  const worker = workerRow(dialog, "Worker 200").first();
-  await worker.click();
-  const list = await listOf(dialog);
-  await scrollTo(dialog, 0.55);
-  const top = (await boxOf(worker)).y;
-  const scrollTop = await list.evaluate((element) => element.scrollTop);
-  await page.evaluate(() => window.__largeTask.turnIntoWait());
-  await expect(
-    dialog.getByRole("heading", { name: "Migrating your task" }),
-  ).toBeVisible();
-  await page.evaluate(() => window.__largeTask.turnIntoLesson());
-  await expect(
-    dialog.getByRole("heading", { name: "What changed in this task" }),
-  ).toBeVisible();
-  await nextFrames(page, 2);
-  expect(Math.abs((await boxOf(worker)).y - top)).toBeLessThanOrEqual(2);
-  expect(await list.evaluate((element) => element.scrollTop)).toBe(scrollTop);
-  await expect(worker).toHaveAttribute("aria-pressed", "true");
+  const waitUrl = fixture("migration-large-task") + "?mode=wait";
+  for (const fraction of [0.5, 1]) {
+    const dialog = await openLesson(page, waitUrl);
+    await expect(
+      dialog.getByRole("heading", { name: "Migrating your task" }),
+    ).toBeVisible();
+    await openAllLargeWorkers(dialog);
+    const worker = workerRow(dialog, "Worker 200").first();
+    await worker.click();
+    const list = await listOf(dialog);
+    await scrollTo(dialog, fraction);
+    const before = await list.evaluate((element) => {
+      const bounds = element.getBoundingClientRect();
+      const rows = [
+        ...element.querySelectorAll<HTMLButtonElement>("button[aria-pressed]"),
+      ]
+        .map((row) => ({
+          name: row.textContent.trim(),
+          top: row.getBoundingClientRect().top,
+        }))
+        .filter(({ top }) => top >= bounds.top && top < bounds.bottom)
+        .sort((left, right) => left.top - right.top);
+      return {
+        name: rows[0].name,
+        top: rows[0].top - bounds.top,
+      };
+    });
+    expect(await rowCount(dialog)).toBeLessThanOrEqual(120);
+    await assertRowsAtThreePoints(dialog);
+    await assertNowHalfHasNoBareGaps(dialog);
+    await expect(worker).toHaveAttribute("aria-pressed", "true");
+    await page.evaluate(() => window.__largeTask.turnIntoLesson());
+    await expect(
+      dialog.getByRole("heading", { name: "What changed in this task" }),
+    ).toBeVisible();
+    await nextFrames(page, 2);
+    const after = await list.evaluate((element, name) => {
+      const bounds = element.getBoundingClientRect();
+      const row = [
+        ...element.querySelectorAll<HTMLButtonElement>("button[aria-pressed]"),
+      ]
+        .map((candidate) => ({
+          name: candidate.textContent.trim(),
+          top: candidate.getBoundingClientRect().top,
+        }))
+        .find((candidate) => candidate.name === name);
+      return (row?.top ?? bounds.top) - bounds.top;
+    }, before.name);
+    expect(Math.abs(after - before.top)).toBeLessThanOrEqual(2);
+    expect(await rowCount(dialog)).toBeLessThanOrEqual(120);
+    await assertRowsAtThreePoints(dialog);
+    await assertNowHalfHasNoBareGaps(dialog);
+    await expect(worker).toHaveAttribute("aria-pressed", "true");
+  }
 });
 
 test("a search that finds 300 keeps drawing real rows at the 120-row limit", async ({
@@ -393,10 +619,12 @@ test("a search that finds 300 keeps drawing real rows at the 120-row limit", asy
   expect(await rowCount(dialog)).toBeLessThanOrEqual(120);
   await expect(chatButton(dialog, "Bulk worker 1")).toHaveCount(2);
   await assertRowsAtThreePoints(dialog);
+  await assertNowHalfHasNoBareGaps(dialog);
   await scrollTo(dialog, 1);
   expect(await rowCount(dialog)).toBeLessThanOrEqual(120);
   await expect(chatButton(dialog, "Bulk worker 300")).toHaveCount(2);
   await assertRowsAtThreePoints(dialog);
+  await assertNowHalfHasNoBareGaps(dialog);
 });
 
 test("done and refused rows stay drawn behind Show more", async ({ page }) => {

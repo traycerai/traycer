@@ -23,6 +23,7 @@ import {
   type HostRpcRegistry,
 } from "@/lib/host";
 import {
+  COMPUTER_IS_OFF,
   putChange,
   roleChangeKey,
   useRoleChangeStore,
@@ -64,6 +65,11 @@ const WAIT: EpicMigrationSlice = {
   chunksTotal: 3,
 };
 const mode = new URLSearchParams(location.search).get("mode") ?? "lesson";
+const computerName = new URLSearchParams(location.search).has(
+  "longComputerName",
+)
+  ? "Rowan's computer that is taking a long time to finish another task"
+  : "Rowan";
 const queryClient = createPageQueryClient();
 const runnerHost = new MockRunnerHost({
   signInUrl: "http://127.0.0.1:9/sign-in",
@@ -73,8 +79,8 @@ const runnerHost = new MockRunnerHost({
     websocketUrl: "ws://127.0.0.1:9",
     version: "2.0.0",
     pid: 1,
-    systemHostName: "Rowan",
-    displayName: "Rowan",
+    systemHostName: computerName,
+    displayName: computerName,
     availability: "available",
   },
   hosts: [],
@@ -383,6 +389,20 @@ window.__largeTask = {
     putChange(roleChangeKey(ME, handle.epicId, chatId), {
       kind: "refused",
       refusal: { hostId, reason: "busy", connections: [] },
+      place: null,
+      stoodAtPress: null,
+      stood: null,
+      isListLate: false,
+    });
+  },
+  refuseLong(chatId) {
+    putChange(roleChangeKey(ME, handle.epicId, chatId), {
+      kind: "refused",
+      refusal: {
+        hostId,
+        reason: COMPUTER_IS_OFF,
+        connections: [],
+      },
       place: null,
       stoodAtPress: null,
       stood: null,
