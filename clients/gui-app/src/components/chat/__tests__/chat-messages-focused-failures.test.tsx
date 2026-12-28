@@ -1,3 +1,4 @@
+import { providerSignedOutMessage } from "@traycer/protocol/host/provider-display";
 import { anchorErrorCopy } from "@traycer/protocol/persistence/chat-transcript/focused-copies";
 import { errorBlockSchema } from "@traycer/protocol/persistence/epic/content-blocks";
 import {
@@ -140,6 +141,30 @@ function offerRecovery(routing: boolean): void {
 }
 
 describe("failed turns in a row, in a bot's focused view", () => {
+  it.each(["Focused", "Detailed"])(
+    "finds the past sign-out instead of reconnect advice above a later reply in %s",
+    async (view) => {
+      const row = failedRowAt(1, 0, {
+        ...brokenTurn(1),
+        failure: { reason: "auth" },
+        code: view === "Focused" ? "-" : "auth",
+        message: providerSignedOutMessage("codex"),
+      });
+      const { adapter } = mountWithFind({
+        ...scene(null, movedOnFrom([row])),
+        courierSkin: view === "Focused",
+      });
+      await settle();
+      await search(adapter(), "Reconnect to continue");
+      expect(adapter().getSnapshot().total).toBe(0);
+      await search(adapter(), "was signed out");
+      expect(adapter().getSnapshot().total).toBe(1);
+      expect(
+        screen.getByText("Codex was signed out for this turn."),
+      ).toBeDefined();
+    },
+  );
+
   it.each(["Focused", "Detailed"])(
     "shows a turn interrupted by a move in %s",
     async (view) => {
