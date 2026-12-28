@@ -69,7 +69,7 @@ export function startHostTokenRenewals(deps: HostTokenRenewalDeps): () => void {
   // once, with the next sign-in: due meanwhile, it is looked at again a floor
   // later, and no attempt is made, so nothing cools.
   const renewableAt = (userId: string, now: number): Map<string, number> => {
-    const hostIds = [...liveRemoteSessionHostIds(userId)];
+    const hostIds = [...liveRemoteSessionHostIds(userId, "host-token-renewal")];
     const localHostId = deps.localHostId();
     if (localHostId !== null) hostIds.push(localHostId);
     const at = new Map<string, number>();
