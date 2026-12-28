@@ -123,7 +123,7 @@ async function showAllLargeWorkers(dialog: Locator): Promise<void> {
   const more = dialog.getByRole("button", { name: /^Show \d+ more$/ });
   await expect(more).toHaveCount(2);
   await more.first().click();
-  await more.first().click();
+  await expect(more).toHaveCount(0);
 }
 
 async function openAllLargeWorkers(dialog: Locator): Promise<void> {
