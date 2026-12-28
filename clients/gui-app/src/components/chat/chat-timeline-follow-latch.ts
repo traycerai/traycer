@@ -4794,6 +4794,18 @@ export function useChatTimelineFollowLatch(
     [isCorrectionSuppressed, publishArmedDeparture],
   );
 
+  const noteTypedFieldShown = useCallback(
+    (node: HTMLElement | null): void => {
+      if (node === null || !permissionRef.current) return;
+      typedFieldRef.current = typedFieldShownAtEnd(
+        typedFieldRef.current,
+        listRef.current,
+        node,
+      );
+    },
+    [listRef],
+  );
+
   // An announced write moves the ledger, a published departure and a
   // gesture's offset by what it moved the view: none of it is the reader's,
   // so a gesture whose scroll has not landed still awaits it. A view on the
@@ -4884,15 +4896,14 @@ export function useChatTimelineFollowLatch(
       }
       if (geometry !== null) noteEndWrite(move, geometry);
       noteReaderAnchorWrite(move, geometry, droppedEndWrite);
-      if (node !== null && permissionRef.current) {
-        typedFieldRef.current = typedFieldShownAtEnd(
-          typedFieldRef.current,
-          listRef.current,
-          node,
-        );
-      }
+      noteTypedFieldShown(node);
     },
-    [isDroppedEndWriteAtOrigin, listRef, noteEndWrite, noteReaderAnchorWrite],
+    [
+      isDroppedEndWriteAtOrigin,
+      noteEndWrite,
+      noteReaderAnchorWrite,
+      noteTypedFieldShown,
+    ],
   );
 
   // The first report after a lift that a held-back write may land after: a
