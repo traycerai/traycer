@@ -14,9 +14,13 @@ import {
   createFakeAuthorityClock,
   createTestAuthority,
   fleetHost,
+  routedHost,
 } from "@traycer-clients/shared/host-selection/__tests__/selection-authority-harness";
 import { createInProcessSelectionAuthorityClient } from "@traycer-clients/shared/host-selection/in-process-selection-authority";
-import type { SelectionAuthorityClient } from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import type {
+  HostFleetRoute,
+  SelectionAuthorityClient,
+} from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { SelectionEvidenceKernel } from "@traycer-clients/shared/host-selection/selection-evidence-kernel";
 import { silentAuthorityLog } from "@traycer-clients/shared/host-selection/selection-authority-engine";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
@@ -364,8 +368,62 @@ describe("an idle, reachable fleet", () => {
       kernel.dispose();
       a.dispose();
     };
-    return { ids, clock, kernel, reattach, reports, establish, dispose };
+    const publishRoute = (id: string, route: HostFleetRoute) =>
+      a.fleet.publishRegistry(
+        0,
+        null,
+        hosts.map((host) =>
+          host.hostId === id ? routedHost(id, route) : host,
+        ),
+        [primary, ...ids],
+      );
+    return {
+      ids,
+      clock,
+      kernel,
+      reattach,
+      reports,
+      establish,
+      publishRoute,
+      dispose,
+    };
   }
+
+  it.each([
+    "relay",
+    "relay-unconfirmed",
+    "relay-recovery",
+    "relay-refused",
+  ] as const)(
+    "does not restart a healthy relay retired during a %s listing, but watches an actual loss",
+    async (route) => {
+      const { clock, kernel, establish, publishRoute, dispose } = await fleet();
+      const id = "remote-1";
+      try {
+        establish(id, "healthy");
+        clock.advance(59_000);
+        publishRoute(id, route);
+        clock.advance(1_000);
+        kernel.relayRetired(id, "healthy");
+        clock.advance(1_000);
+        publishRoute(id, "relay");
+        clock.advance(89_000);
+        expect(sessions.acquired).toEqual([]);
+        establish(id, "reader");
+        publishRoute(id, route);
+        kernel.sessionLost(id, "reader", "remote-relay");
+        publishRoute(id, "relay");
+        clock.advance(89_999);
+        expect(sessions.acquired).toEqual([]);
+        clock.advance(1);
+        expect(sessions.acquired).toEqual([id]);
+        establish(id, "back");
+        expect(sessions.released).toEqual([id]);
+      } finally {
+        dispose();
+      }
+    },
+  );
 
   it("does not reopen 21 healthy computers over twelve minutes of idle closes", async () => {
     const { ids, clock, kernel, establish, dispose } = await fleet();

@@ -368,6 +368,11 @@ function dispositionCounts(disposition: DialDisposition): boolean {
   return disposition === "counted" || disposition === "counted-reached-death";
 }
 
+/** Registry reachability can change without changing the transport. */
+function usesRelay(route: HostFleetRoute): boolean {
+  return route !== "direct";
+}
+
 /** {@link compareAutomaticCandidates}'s order over routes. */
 const AUTOMATIC_ROUTE_ORDER: Readonly<Record<HostFleetRoute, number>> = {
   direct: 0,
@@ -1533,7 +1538,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       this.hasFleetAnswer &&
       host?.kind === "remote" &&
       !host.teamOwned &&
-      host.route === "relay" &&
+      usesRelay(host.route) &&
       !this.selection.editorRecoveries?.some(
         (row) =>
           row.hostId === hostId && row.deadline > this.options.clock.now(),
@@ -2096,20 +2101,24 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     for (const [hostId, evidence] of this.evidence) {
       const host = present.get(hostId);
       if (host === undefined) this.evidence.delete(hostId);
-      else {
+      else if (host.kind === "sandbox") {
+        evidence.sessionDeadline = null;
+        evidence.relayWait = null;
+      } else {
         const old = previousEntries.get(hostId);
-        // An inconclusive listing or a changed relay reachability verdict
-        // still describes the same transport. Keep its original wait.
+        // Sessions can precede the first listing. Only a change to a known
+        // owner or transport invalidates their wait. Relay reachability can
+        // change independently of both.
         if (
           evidence.relayWait !== null &&
-          (old?.kind !== host.kind ||
-            (old.route === "direct") !== (host.route === "direct") ||
+          old !== undefined &&
+          (old.kind !== host.kind ||
+            usesRelay(old.route) !== usesRelay(host.route) ||
             old.teamOwned !== host.teamOwned)
         ) {
           if (evidence.relayWait === "demand") evidence.sessionDeadline = null;
           evidence.relayWait = null;
         }
-        if (host.kind === "sandbox") evidence.sessionDeadline = null;
       }
     }
     for (const hostId of Array.from(this.seenTombstoneIds.keys())) {

@@ -9931,9 +9931,14 @@ describe("idle relay retirement", () => {
     expect(parseSelectionEvidenceReport({ ...demand, at: null })).toBeNull();
   });
 
+  const computers = [fleetHost("A", "remote"), fleetHost("B", "remote")];
+
   function setup() {
+    return setupWithFleet(computers);
+  }
+
+  function setupWithFleet(hosts: readonly HostFleetEntry[]) {
     const clock = createFakeAuthorityClock(0);
-    const hosts = [fleetHost("A", "remote"), fleetHost("B", "remote")];
     const authority = createTestAuthority({
       initialFleet: { identityGeneration: 0, localHostId: null, hosts },
       initialIdentityKey: "acct-1",
@@ -9983,6 +9988,27 @@ describe("idle relay retirement", () => {
   }
 
   it.each(["lost", "detach", "idle"] as const)(
+    "handles a sibling session ending before the first fleet answer (%s) when the survivor idles",
+    (action) => {
+      const { authority, clock, report, state, cutoffs } = setupWithFleet([]);
+      report("sibling", "open");
+      report("sibling", action);
+      clock.advance(10_000);
+      authority.fleet.publish(0, null, computers);
+      expect(authority.engine.snapshot().effectiveHostId).toBe("A");
+      expect(state()).toBe("ready");
+      clock.advance(50_000);
+      report("one", "idle");
+      expect(cutoffs()).toEqual(action === "idle" ? [] : [150_000]);
+      clock.advance(89_999);
+      expect(state()).toBe("connecting");
+      clock.advance(1);
+      expect(state()).toBe(action === "idle" ? "connecting" : "dead");
+      authority.dispose();
+    },
+  );
+
+  it.each(["lost", "detach", "idle"] as const)(
     "does not lose a sibling %s when another window idles last",
     (action) => {
       const { authority, clock, report, state } = setup();
@@ -10013,6 +10039,25 @@ describe("idle relay retirement", () => {
       expect(state()).toBe("dead");
       report("back", "open");
       expect(state()).toBe("ready");
+      authority.dispose();
+    },
+  );
+
+  it.each(["lost", "idle"] as const)(
+    "forgets the %s session history of a removed computer even if the ID returns",
+    (outcome) => {
+      const { authority, clock, report, demand, state } = setup();
+      if (outcome === "lost") {
+        report("sibling", "open");
+        report("sibling", "lost");
+      } else report("one", "idle");
+      authority.fleet.publish(0, null, [fleetHost("A", "remote")]);
+      expect(state()).toBeUndefined();
+      authority.fleet.publish(0, null, computers);
+      if (outcome === "lost") report("one", "idle");
+      else demand();
+      clock.advance(150_000);
+      expect(state()).toBe("connecting");
       authority.dispose();
     },
   );
