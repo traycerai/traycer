@@ -54,8 +54,12 @@ export function composerStopAction(
     "pendingActions" | "heldStop" | "lastAcceptedStopId" | "connectionEpoch"
   >,
 ): NonNullable<QueuedMessageStages["stop"]> {
+  // A lost connection cannot answer its Stop. The next snapshot sweeps
+  // the old action, but the button and the draft must let go immediately.
   const pending = Object.values(state.pendingActions).find(
-    (action) => action.action === "stop",
+    (action) =>
+      action.action === "stop" &&
+      action.connectionEpoch === state.connectionEpoch,
   );
   const acceptedId = state.lastAcceptedStopId;
   return {
