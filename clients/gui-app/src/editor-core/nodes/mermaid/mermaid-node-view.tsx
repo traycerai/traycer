@@ -92,7 +92,6 @@ function scheduleDiagram(draw: () => void, saved: boolean): () => void {
 }
 
 interface RenderState {
-  readonly code: string;
   readonly status: "idle" | "pending" | "ready" | "error";
   readonly svg: string;
   readonly error: string;
@@ -361,18 +360,23 @@ export function MermaidPreview({
   readonly handleToggleEdit: () => void;
   readonly children: ReactNode;
 }) {
-  const [result, setRender] = useState<RenderState>({
-    code: activeCode,
+  const [render, setRender] = useState<RenderState>({
     status: "idle",
     svg: "",
     error: "",
   });
-  // A peer can change the source before a previous draw finishes. Never
-  // show or export that picture alongside the replacement source.
-  const render =
-    result.code === activeCode
-      ? result
-      : { status: "idle", svg: "", error: "" };
+  // A peer edit and a completed draw can land in the same React render,
+  // before effect cleanup invalidates the draw. Only commit a matching result.
+  const [completed, setCompleted] = useState<{
+    code: string;
+    svg: string;
+  } | null>(null);
+  if (completed !== null) {
+    setCompleted(null);
+    if (completed.code === activeCode) {
+      setRender({ status: "ready", svg: completed.svg, error: "" });
+    }
+  }
   const [fullscreenOpen, setFullscreenOpen] = useState(false);
   useEffect(
     () => observeEditorOverlay(editor, () => () => setFullscreenOpen(false)),
@@ -388,23 +392,23 @@ export function MermaidPreview({
   const triggerRender = useCallback((code: string) => {
     const token = (renderTokenRef.current += 1);
     if (code.trim().length === 0) {
-      setRender({ code, status: "idle", svg: "", error: "" });
+      setRender({ status: "idle", svg: "", error: "" });
       return;
     }
-    setRender({ code, status: "pending", svg: "", error: "" });
+    setRender((prev) => ({ ...prev, status: "pending" }));
     void (async (): Promise<void> => {
       try {
         await parseMermaid(code);
         if (token === renderTokenRef.current) {
           const { svg } = await renderMermaidSvg(code);
           if (token === renderTokenRef.current) {
-            setRender({ code, status: "ready", svg, error: "" });
+            setCompleted({ code, svg });
           }
         }
       } catch (err) {
         if (token !== renderTokenRef.current) return;
         const message = deriveMermaidErrorMessage(err);
-        setRender({ code, status: "error", svg: "", error: message });
+        setRender({ status: "error", svg: "", error: message });
       }
     })();
   }, []);
@@ -461,12 +465,12 @@ export function MermaidPreview({
     () => deriveMermaidAriaLabel(activeCode),
     [activeCode],
   );
+  // Keep the last picture in place while drawing its replacement.
+  const showSkeleton = render.status === "pending" && render.svg === "";
   const renderedSvg = useMemo(
     () =>
-      render.status === "ready"
-        ? trustedMarkupToReactNodes(render.svg, "svg")
-        : null,
-    [render.status, render.svg],
+      render.svg !== "" ? trustedMarkupToReactNodes(render.svg, "svg") : null,
+    [render.svg],
   );
 
   return (
@@ -485,10 +489,10 @@ export function MermaidPreview({
 
       <figure
         className="tc-node-mermaid__preview m-0"
-        role={render.status === "pending" ? "img" : undefined}
-        aria-label={render.status === "pending" ? ariaLabel : undefined}
+        role={showSkeleton ? "img" : undefined}
+        aria-label={showSkeleton ? ariaLabel : undefined}
       >
-        {render.status === "pending" && (
+        {showSkeleton ? (
           <div className="tc-node-block__skeleton" aria-hidden="true">
             <AgentSpinningDots
               className={undefined}
@@ -496,8 +500,8 @@ export function MermaidPreview({
               variant={undefined}
             />
           </div>
-        )}
-        {render.status === "ready" && (
+        ) : null}
+        {renderedSvg !== null && (
           <MermaidExpandButton ariaLabel={ariaLabel} onExpand={openFullscreen}>
             {renderedSvg}
           </MermaidExpandButton>

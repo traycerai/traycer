@@ -233,13 +233,50 @@ it("starts one saved diagram per frame and removes a superseded draw before its 
   try {
     act(() => middle.setAttribute("code", "graph TD; C-->X"));
     await act(() => vi.advanceTimersByTimeAsync(16));
-    expect(draw.mock.calls).toEqual([["graph TD; A-->B"]]);
+    expect(draw).toHaveBeenCalledTimes(1);
     await act(() => vi.advanceTimersByTimeAsync(16));
-    expect(draw.mock.calls).toEqual([["graph TD; A-->B"], ["graph TD; E-->F"]]);
+    // The editor can mount the other two portals in either order.
+    expect(draw.mock.calls.map(([code]) => code).sort()).toEqual([
+      "graph TD; A-->B",
+      "graph TD; E-->F",
+    ]);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(500);
     });
     expect(draw).toHaveBeenLastCalledWith("graph TD; C-->X");
+  } finally {
+    view.unmount();
+    hook.unmount();
+    vi.useRealTimers();
+    first.doc.destroy();
+  }
+});
+
+it("keeps a finished picture through the next edit and draw", async () => {
+  const first = body(["graph TD; A-->B"]);
+  const node = first.fragment.get(0);
+  if (!(node instanceof Y.XmlElement)) throw new Error("Missing graph");
+  const pending = Promise.withResolvers<{ svg: string }>();
+  const draw = vi.mocked(renderMermaidSvg);
+  draw
+    .mockResolvedValueOnce({ svg: "<svg><text>first</text></svg>" })
+    .mockReturnValueOnce(pending.promise);
+  const { hook, view } = await mount(first, "fake");
+  try {
+    await act(() => vi.advanceTimersByTimeAsync(16));
+    const picture = view.getByText("first");
+    act(() => node.setAttribute("code", "graph TD; A-->C"));
+    await act(() => vi.advanceTimersByTimeAsync(499));
+    expect(view.queryByText("first")).toBe(picture);
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(draw).toHaveBeenLastCalledWith("graph TD; A-->C");
+    expect(view.queryByText("first")).toBe(picture);
+    await act(async () => {
+      pending.resolve({ svg: "<svg><text>second</text></svg>" });
+      await pending.promise;
+    });
+    expect(view.queryByText("first")).toBeNull();
+    expect(view.queryByText("second")).not.toBeNull();
   } finally {
     view.unmount();
     hook.unmount();
