@@ -204,7 +204,7 @@ import {
 import { draftImageByteTargetForHost } from "@/lib/drafts/draft-image-byte-target";
 import { openLandingDraft } from "@/lib/drafts/open-landing-draft";
 import {
-  retirePhoneLandingSend,
+  placePhoneLandingSend,
   recordDesktopLandingDraftRetirement,
 } from "@/lib/drafts/landing-draft-retirement";
 import {
@@ -797,7 +797,6 @@ function releaseConfirmedOpening(
     !sameDraftHostContent(runtime.store.getState().content, row.content)
   )
     return false;
-  retirePhoneLandingSend(draftId, opening.sentLanding);
   const owner = landingDraftOwner(draftId);
   if (
     confirmedSource !== undefined &&
@@ -921,9 +920,12 @@ function settleConfirmedOpening(
   const { draftId } = opening;
   placeConfirmedLandingDraft(draftId, () => {
     const released = releaseConfirmedOpening(row, opening, hostId, userId);
-    if (released && replaceShownDraft(draftId, epicId, navigate)) return;
-    placeCreatedEpicInBackground(epicId, "");
-    if (released) useLandingDraftStore.getState().deleteDraft(draftId);
+    if (!released) return placeCreatedEpicInBackground(epicId, "");
+    placePhoneLandingSend(draftId, opening.sentLanding, () => {
+      if (replaceShownDraft(draftId, epicId, navigate)) return;
+      placeCreatedEpicInBackground(epicId, "");
+      useLandingDraftStore.getState().deleteDraft(draftId);
+    });
   });
 }
 
@@ -1882,28 +1884,31 @@ export function useLandingComposerActions(
             );
             return;
           }
+          const place = () => {
+            args.onCreated?.(epicId);
+            if (asSent) {
+              placeCreatedDraftEpic({
+                draftId: attempt.draftId,
+                epicId,
+                tabId,
+                epicTitle,
+                editor,
+                placement: attempt.placement,
+                activate: activateCreatedEpic,
+              });
+              return;
+            }
+            // Content or marker changed after send: keep that later edit. A
+            // close during create used to be the same branch because close
+            // destroyed the row; now close retains, so `"closed"` must still
+            // delete, or the sent text stays as a draft alongside the new epic.
+            placeCreatedEpicInBackground(epicId, epicTitle);
+            if (settlement.kind === "closed")
+              useLandingDraftStore.getState().deleteDraft(attempt.draftId);
+          };
           if (asSent || settlement.kind === "closed")
-            retirePhoneLandingSend(attempt.draftId, sentLanding);
-          args.onCreated?.(epicId);
-          if (asSent) {
-            placeCreatedDraftEpic({
-              draftId: attempt.draftId,
-              epicId,
-              tabId,
-              epicTitle,
-              editor,
-              placement: attempt.placement,
-              activate: activateCreatedEpic,
-            });
-            return;
-          }
-          // Content or marker changed after send: keep that later edit. A
-          // close during create used to be the same branch because close
-          // destroyed the row; now close retains, so `"closed"` must still
-          // delete, or the sent text stays as a draft alongside the new epic.
-          placeCreatedEpicInBackground(epicId, epicTitle);
-          if (settlement.kind === "closed")
-            useLandingDraftStore.getState().deleteDraft(attempt.draftId);
+            placePhoneLandingSend(attempt.draftId, sentLanding, place);
+          else place();
         };
 
         // Filled synchronously by `createLandingEpic` before it dispatches, and
@@ -4379,11 +4384,6 @@ function openEpicBeforeCreate(
     .drafts.find(({ id }) => id === input.draftId);
   const ownerHostId =
     draft?.adoption.state === "adopted" ? draft.adoption.hostId : null;
-  if (draft && lifetime.accountId && !desktopLandingSends())
-    retirePhoneLandingSend(
-      draft.id,
-      captureSentLanding(draft, lifetime.accountId),
-    );
   const recordRetirement = (retryMs: number): void => {
     if (draft === undefined) return;
     applyAccountWrite(lifetime, () => {
@@ -4401,42 +4401,51 @@ function openEpicBeforeCreate(
     });
   };
   const finishLaunch = (): void => recordRetirement(1_000);
-  const { epicId, tabId, epicTitle } = input;
-  const replaced =
-    input.draftId === null
-      ? null
-      : tabCommandCoordinator.replaceDraftWithEpic({
-          draftId: input.draftId,
-          pendingLaunch: true,
+  const place = () => {
+    const { epicId, tabId, epicTitle } = input;
+    const replaced =
+      input.draftId === null
+        ? null
+        : tabCommandCoordinator.replaceDraftWithEpic({
+            draftId: input.draftId,
+            pendingLaunch: true,
+            epicId,
+            epicTabId: tabId,
+            epicName: epicTitle,
+          });
+    if (replaced === null) {
+      // A draft with no tab to replace is still the message being sent: the
+      // replace is what removes a draft's row, so it is removed here.
+      if (input.draftId !== null) {
+        useLandingDraftStore
+          .getState()
+          .deleteDraft({ pendingLaunchId: input.draftId });
+      }
+      activateTabIntent(
+        navigate,
+        openExactEpicTabIntent({
           epicId,
-          epicTabId: tabId,
-          epicName: epicTitle,
-        });
-  if (replaced === null) {
-    // A draft with no tab to replace is still the message being sent: the
-    // replace is what removes a draft's row, so it is removed here.
-    if (input.draftId !== null) {
-      useLandingDraftStore
-        .getState()
-        .deleteDraft({ pendingLaunchId: input.draftId });
+          tabId,
+          name: epicTitle,
+          focus: undefined,
+        }),
+        undefined,
+      );
+      return;
     }
-    activateTabIntent(
+    navigateToTabIntent(
       navigate,
-      openExactEpicTabIntent({
-        epicId,
-        tabId,
-        name: epicTitle,
-        focus: undefined,
-      }),
+      existingEpicTabIntent({ epicId, tabId, focus: undefined }),
       undefined,
     );
-    return finishLaunch;
-  }
-  navigateToTabIntent(
-    navigate,
-    existingEpicTabIntent({ epicId, tabId, focus: undefined }),
-    undefined,
-  );
+  };
+  if (draft && lifetime.accountId && !desktopLandingSends())
+    placePhoneLandingSend(
+      draft.id,
+      captureSentLanding(draft, lifetime.accountId),
+      place,
+    );
+  else place();
   return finishLaunch;
 }
 

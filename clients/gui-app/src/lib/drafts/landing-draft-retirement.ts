@@ -101,6 +101,26 @@ export function recordDesktopLandingDraftRetirement(
   );
 }
 
+// A reload must see the receipt immediately. Only the presenting renderer
+// keeps its existing surface until the tab command actually removes the row.
+const placingPhoneDrafts = new Set<string>();
+
+export function placePhoneLandingSend(
+  draftId: string,
+  sent: SentLanding | undefined,
+  place: () => void,
+): void {
+  if (desktopLandingSends() || readRetirement(draftId)) return place();
+  const key = receiptKey(draftId);
+  placingPhoneDrafts.add(key);
+  try {
+    retirePhoneLandingSend(draftId, sent);
+    place();
+  } finally {
+    placingPhoneDrafts.delete(key);
+  }
+}
+
 /** The Send owns this local retirement. Manual discards have no such proof. */
 export function retirePhoneLandingSend(
   draftId: string,
@@ -172,6 +192,7 @@ export function retireLandingDraft(
 ): boolean {
   if (desktopLandingSends())
     return recordDesktopLandingDraftRetirement(draftId, hostId, false);
+  placingPhoneDrafts.delete(receiptKey(draftId));
   if (readRetirement(draftId) !== undefined) return true;
   writeRetirement(draftId, {
     hostId,
@@ -321,7 +342,10 @@ export function landingDraftPresentation(
   view: LandingDraftRetirementMirror | undefined,
 ): LandingDraftAdmission {
   if (!desktopLandingSends())
-    return readRetirement(draftId) === undefined ? "allowed" : "retired";
+    return placingPhoneDrafts.has(receiptKey(draftId)) ||
+      readRetirement(draftId) === undefined
+      ? "allowed"
+      : "retired";
   return desktopLandingDraftPresentation(draftId, view);
 }
 
