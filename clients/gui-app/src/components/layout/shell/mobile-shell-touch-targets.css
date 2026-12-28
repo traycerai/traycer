@@ -71,6 +71,19 @@
     transform: translateY(-50%);
   }
 
+  /* The button in the screen's top left corner takes taps out to the glass at
+     its left and up into the status bar's space. It stops 20px from the top: the
+     iPhone Duo gives a tap above that to the page and to the status bar both, and
+     `use-status-bar-tap-scroll-to-top.ts` presses the button for the latter. */
+  [data-mobile-shell-touch-scope] [data-status-bar-press]::before {
+    content: "";
+    position: absolute;
+    top: calc(-1 * max(0px, var(--safe-area-inset-top) - 20px));
+    right: 0;
+    bottom: 0;
+    left: calc(-8px - var(--safe-area-inset-left));
+  }
+
   /* Command-palette opener rows (e.g. the empty-pane opener) stack vertically,
      so enlarge the row itself to the 44px target instead of adding vertical
      hit-slop that would overlap the neighbouring row. */

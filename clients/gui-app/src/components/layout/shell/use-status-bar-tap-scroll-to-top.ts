@@ -14,6 +14,10 @@ import { useRunnerHostOrNull } from "@/providers/use-runner-host";
  * without knowing about this hook. The chat transcript answers the request
  * itself, since it keeps its own position while following a reply.
  *
+ * The exception is the button in the screen's top left corner
+ * (`data-status-bar-press`). It is small and right under the status bar, so a
+ * finger that lands over it meant the button.
+ *
  * Gated on the capability alone, like `useSystemBack`: every other shell
  * passes `null` and this attaches nothing.
  */
@@ -23,7 +27,12 @@ export function useStatusBarTapScrollToTop(): void {
   useEffect(() => {
     const statusBarTap = runnerHost?.statusBarTap ?? null;
     if (statusBarTap === null) return;
-    const subscription = statusBarTap.onTap(() => {
+    const subscription = statusBarTap.onTap((x) => {
+      const button = x === null ? null : pressableButtonUnder(x);
+      if (button !== null) {
+        button.click();
+        return;
+      }
       const scroller = frontmostScroller();
       if (scroller !== null) requestScrollToTop(scroller, motionEnabled);
     });
@@ -31,6 +40,30 @@ export function useStatusBarTapScrollToTop(): void {
       subscription.dispose();
     };
   }, [motionEnabled, runnerHost]);
+}
+
+/** How far a corner button takes taps beside itself, as its CSS says. */
+const CORNER_GAP_PX = 8;
+
+/** The corner button below a status-bar tap, unless something covers it. */
+function pressableButtonUnder(x: number): HTMLElement | null {
+  const buttons = document.querySelectorAll<HTMLElement>(
+    "[data-status-bar-press]",
+  );
+  return (
+    Array.from(buttons).find((button) => {
+      const box = button.getBoundingClientRect();
+      if (box.width === 0 || x < box.left - CORNER_GAP_PX || x > box.right) {
+        return false;
+      }
+      return button.contains(
+        document.elementFromPoint(
+          box.left + box.width / 2,
+          box.top + box.height / 2,
+        ),
+      );
+    }) ?? null
+  );
 }
 
 /** Probes per layer, spread evenly down its middle. */
