@@ -2912,10 +2912,12 @@ export class HostController {
   // handshake is not sufficient by itself: the renderer-facing snapshot must
   // still derive as reachable at the moment we report a live outcome.
   private async publishReachableHostSnapshot(): Promise<boolean> {
+    const observedTakeover = this.failedTakeover;
     this.hostLifecycle.ensureWatcherInstalled();
     const reachable =
       (await this.hostLifecycle.reloadSnapshotFromDisk()) !== null;
-    if (reachable) this.failedTakeover = null;
+    if (reachable && this.failedTakeover === observedTakeover)
+      this.failedTakeover = null;
     return reachable;
   }
 
@@ -8260,6 +8262,8 @@ export class HostController {
   }
 
   async getHostStartStatus(): Promise<HostStartStatus | null> {
+    // A slow read can finish after a newer takeover has failed.
+    const observedTakeover = this.failedTakeover;
     if (!(await this.isPackagedMacOwned())) return null;
     const [installed, reachable, removed] = await Promise.all([
       readDesktopHostInstallRecord(this.layout, null),
@@ -8269,7 +8273,11 @@ export class HostController {
     const installedVersion = installed?.version ?? null;
     const installGeneration =
       installed === null ? null : attestedInstallGenerationFromDisk(installed);
-    if (removed || reachable !== null) this.failedTakeover = null;
+    if (
+      (removed || reachable !== null) &&
+      this.failedTakeover === observedTakeover
+    )
+      this.failedTakeover = null;
     if (reachable !== null) {
       return {
         state: "running",

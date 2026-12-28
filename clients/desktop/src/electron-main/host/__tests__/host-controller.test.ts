@@ -17912,6 +17912,55 @@ describe("restart with no launchd job to restart (packaged macOS, neither host l
       ).toBe(false);
     });
 
+    it.each(["status", "publication"] as const)(
+      "keeps newer takeover evidence when a stale %s read completes",
+      async (read) => {
+        const { controller, lifecycle } = stageNoLaunchdJobWorld();
+        const blocked = deferred<void>();
+        const resume = deferred<void>();
+        if (read === "status") {
+          statusReadGate.hold = async (source) => {
+            if (source === "removed-by-user") {
+              statusReadGate.hold = null;
+              blocked.resolve();
+              await resume.promise;
+            }
+          };
+        } else {
+          const snapshot = await lifecycle.reloadSnapshotFromDisk();
+          vi.mocked(lifecycle.reloadSnapshotFromDisk).mockImplementationOnce(
+            async () => {
+              blocked.resolve();
+              await resume.promise;
+              return snapshot;
+            },
+          );
+        }
+        const earlier =
+          read === "status"
+            ? controller.getHostStartStatus()
+            : controller["publishReachableHostSnapshot"]();
+        await blocked.promise;
+        vi.mocked(registerHostLoginItem).mockResolvedValue(
+          "enabled-without-job",
+        );
+        vi.mocked(streamBundledTraycerCliJson).mockRejectedValue(
+          new TraycerCliError("E_HOST_FALLBACK_DISABLED", "disabled"),
+        );
+        await controller.activateInstalled(false, true);
+        expect((await controller.getHostStartStatus())?.fallbackDisabled).toBe(
+          true,
+        );
+        if (read === "status") await markHostRemovedByUser();
+        resume.resolve();
+        await earlier;
+        if (read === "status") await clearHostRemovedByUser();
+        expect((await controller.getHostStartStatus())?.fallbackDisabled).toBe(
+          true,
+        );
+      },
+    );
+
     it("rejects consent for generation A after the installed generation changes to B", async () => {
       const { controller } = stageNoLaunchdJobWorld();
       vi.mocked(registerHostLoginItem).mockResolvedValue("enabled-without-job");

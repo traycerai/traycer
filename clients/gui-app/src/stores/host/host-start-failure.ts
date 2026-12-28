@@ -19,7 +19,7 @@ import { useHostBinding } from "@/lib/host";
 import { hostAppVersionFromDirectoryEntry } from "@/lib/host/version-skew-copy";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 
-interface Target {
+export interface HostStartTarget {
   readonly hostId: string | null;
   readonly lastVersion: string | null;
 }
@@ -27,7 +27,7 @@ interface Target {
 // The update card can unmount when the host goes offline during installation.
 // Keep the offer in the window that requested the update.
 export const useHostStartFailure = create<
-  | (Target & {
+  | (HostStartTarget & {
       readonly id: number;
       readonly status: HostStartStatus;
       readonly mode: "offer" | "dismissed" | "recheck";
@@ -40,10 +40,14 @@ function advanceObservation() {
   return ++observationId;
 }
 
-function clearHostStartFailure() {
+function clearHostStartFailure(reason: "removed" | "reachable") {
   // A live process can still need permission for its next launch.
-  if (useHostStartFailure.getState()?.status.state === "running") return;
-  // Ignore any outage probe that was still in flight when the host returned.
+  if (
+    reason === "reachable" &&
+    useHostStartFailure.getState()?.status.state === "running"
+  )
+    return;
+  // Ignore any outage probe that was still in flight when the host returned or was removed.
   advanceObservation();
   useHostStartFailure.setState(null, true);
 }
@@ -59,7 +63,7 @@ export function reopenHostStart(hostId: string) {
 
 export async function handleHostRestartFailure(
   management: IHostManagement | null,
-  target: Target,
+  target: HostStartTarget,
   error: Error,
 ): Promise<void> {
   if (!(await showHostStartFailure(management, target, "start"))) {
@@ -69,7 +73,7 @@ export async function handleHostRestartFailure(
 
 async function showHostStartFailure(
   management: IHostManagement | null,
-  target: Target,
+  target: HostStartTarget,
   evidence: "start" | "unknown",
 ): Promise<boolean> {
   if (!management?.getHostStartStatus || !management.startStoppedHost)
@@ -81,7 +85,7 @@ async function showHostStartFailure(
 
 function presentFailure(
   id: number,
-  target: Target,
+  target: HostStartTarget,
   status: HostStartStatus | null,
   evidence: "start" | "unknown",
 ): boolean {
@@ -121,7 +125,7 @@ function failureEvidence(code: string | null): "start" | "unknown" | null {
 // registry row or handshake that belongs to this Mac's last known identity.
 export function useLocalStartTarget() {
   const directory = useHostBinding()?.directory;
-  return (): Target => {
+  return (): HostStartTarget => {
     const hostId = directory?.getLocalHostId() ?? null;
     if (!directory || !hostId) return { hostId, lastVersion: null };
     const refusal = useSelectionAuthorityStore
@@ -161,7 +165,8 @@ export function useHostLaunchRecovery() {
   const readTarget = useLocalStartTarget();
   const { data } = useRunnerHostControllerStatusQuery();
   const failure = settledEnsureFailure(data, false);
-  const recovered = data?.reachable || data?.removedByUser;
+  const reachable = data?.reachable;
+  const removed = data?.removedByUser;
   const checkLaunch = useEffectEvent((code: string | null) => {
     const management = runner.hostManagement;
     const read = management?.getHostStartStatus;
@@ -198,12 +203,13 @@ export function useHostLaunchRecovery() {
   useEffect(() => {
     const subscription = runner.onLocalHostChange((snapshot) => {
       if (snapshot?.availability === "available" && snapshot.websocketUrl)
-        clearHostStartFailure();
+        clearHostStartFailure("reachable");
     });
     return () => subscription.dispose();
   }, [runner]);
   useEffect(() => {
-    if (recovered) clearHostStartFailure();
+    if (removed) clearHostStartFailure("removed");
+    else if (reachable) clearHostStartFailure("reachable");
     else if (failure) checkLaunch(failure.code);
-  }, [failure, recovered]);
+  }, [failure, reachable, removed]);
 }

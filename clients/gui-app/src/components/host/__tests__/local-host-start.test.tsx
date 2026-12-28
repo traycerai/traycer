@@ -7,6 +7,8 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import { runnerQueryKeys } from "@/lib/query-keys/runner-mutation-keys";
+import { useRunnerForceRestartUnresponsiveHost } from "@/hooks/runner/use-runner-force-restart-unresponsive-host-mutation";
 import { useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import type {
@@ -36,6 +38,7 @@ const entry = {
   transportDialability: "not-dialable",
 } as const;
 
+const localId = vi.fn((): string | null => entry.hostId);
 const liveEntry = vi.fn((): typeof entry | null => entry);
 const registryEntry = {
   kind: "remote",
@@ -51,7 +54,7 @@ vi.mock("@/lib/host", async (original) => ({
     hostId: "other-computer",
     directory: {
       getLocalEntry: liveEntry,
-      getLocalHostId: () => entry.hostId,
+      getLocalHostId: localId,
       findById: (id: string) =>
         id === entry.hostId ? (liveEntry() ?? registryEntry) : null,
       onChange: () => ({ dispose: vi.fn() }),
@@ -187,6 +190,7 @@ function mount(overrides: Partial<IHostManagement>) {
 afterEach(() => {
   cleanup();
   liveEntry.mockReset();
+  localId.mockReset();
   useHostStartFailure.setState(null, true);
 });
 
@@ -603,4 +607,87 @@ it("keeps approval visible until the running host is allowed and never starts it
     ),
   );
   expect(startStoppedHost).not.toHaveBeenCalled();
+});
+
+it("keeps the local identity from before a failed force restart", async () => {
+  function ForceRestart() {
+    const restart = useRunnerForceRestartUnresponsiveHost();
+    return (
+      <button
+        type="button"
+        onClick={() => restart.mutate({ pid: 42, offerId: 1 })}
+      >
+        Force restart
+      </button>
+    );
+  }
+  const hostManagement = buildOverviewManagement({
+    getHostStartStatus: () => Promise.resolve(stopped),
+    startStoppedHost: vi.fn(),
+  });
+  const runnerHost = createFakeRunnerHost({
+    hostManagement,
+    forceRestartUnresponsiveHost: () => {
+      localId.mockReturnValue(null);
+      liveEntry.mockReturnValue(null);
+      return Promise.reject(new Error("Restart failed"));
+    },
+  });
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <RunnerHostProvider runnerHost={runnerHost}>
+        <ForceRestart />
+      </RunnerHostProvider>
+    </QueryClientProvider>,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Force restart" }));
+  await waitFor(() =>
+    expect(useHostStartFailure.getState()).toMatchObject({
+      hostId: entry.hostId,
+      lastVersion: entry.version,
+    }),
+  );
+});
+
+it("clears a running approval when removal follows reachability", async () => {
+  const client = new QueryClient();
+  const hostManagement = buildOverviewManagement({
+    getHostStartStatus: () =>
+      Promise.resolve<HostStartStatus>({
+        ...stopped,
+        state: "running",
+        reason: "requires-approval",
+      }),
+    startStoppedHost: vi.fn(),
+    openHostLoginItems: () => Promise.resolve(),
+  });
+  const key = runnerQueryKeys.hostControllerStatus(hostManagement);
+  const running = { ...NOT_INSTALLED_CONTROLLER_STATUS, reachable: true };
+  client.setQueryData(key, running);
+  useHostStartFailure.setState(
+    {
+      id: 1,
+      mode: "offer",
+      hostId: entry.hostId,
+      lastVersion: entry.version,
+      status: { ...stopped, state: "running", reason: "requires-approval" },
+    },
+    true,
+  );
+  render(
+    <QueryClientProvider client={client}>
+      <RunnerHostProvider runnerHost={createFakeRunnerHost({ hostManagement })}>
+        <HostUnresponsivePrompt />
+      </RunnerHostProvider>
+    </QueryClientProvider>,
+  );
+  await screen.findByRole("button", { name: "Open Login Items" });
+  act(() => {
+    client.setQueryData(key, {
+      ...running,
+      removedByUser: true,
+      reachable: false,
+    });
+  });
+  await waitFor(() => expect(useHostStartFailure.getState()).toBeNull());
 });
