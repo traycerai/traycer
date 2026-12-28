@@ -111,9 +111,10 @@ export function composerPickerKeyDown(
     // handling - the behaviour is implemented for the event actually
     // arriving and tested by invoking the handler directly.)
     if (event.shiftKey) return focusMentionStepChrome(pickerStore);
-    if (state.items.length === 0) return false;
+    if (state.items.length === 0) return state.fetching;
     if (activePickerItemDisabledReason(state) !== null) return true;
-    return state.commitActiveItem();
+    state.commitActiveItem();
+    return true;
   }
   if (event.key === "Escape") {
     // Tiptap itself dispatches the plugin exit for Escape, synchronously

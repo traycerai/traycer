@@ -119,6 +119,7 @@ import {
   taskBotMentionEntries,
   type TaskBotMentionEntries,
 } from "./task-bot-mention-entries";
+import { useSettingsStore } from "@/stores/settings/settings-store";
 import {
   isPersonalTaskCollaborators,
   useTracyMentionEntry,
@@ -563,10 +564,13 @@ export function useMentionItems(params: UseMentionItemsParams): void {
   );
   const collaborators = useMentionTeam(params, slice, cloudAuthorized);
   const tracyMention = useTracyMentionEntry({
+    pickerStore,
     active,
     step,
     currentEpicId,
-    personalTask: isPersonalTaskCollaborators(collaborators.data),
+    personalTask: isPersonalTaskCollaborators(collaborators),
+    tracyEnabled: collaborators.tracyEnabled,
+    refetchCollaborators: collaborators.refetch,
     hostClient,
     hostId: readiness.hostId,
     cloudAuthorized,
@@ -960,6 +964,7 @@ function useMentionTeam(
   { active, step }: MentionPickerSlice,
   cloudAuthorized: boolean,
 ) {
+  const tracyEnabled = useSettingsStore((state) => state.tracyEnabled);
   const enabled =
     active &&
     cloudAuthorized &&
@@ -971,10 +976,12 @@ function useMentionTeam(
     client: hostClient,
     enabled,
     poll: true,
-    staleTime: undefined,
+    staleTime: tracyEnabled ? 0 : undefined,
   });
   return {
     ...collaborators,
+    tracyEnabled,
+    refetch: tracyEnabled ? collaborators.query.refetch : null,
     errored:
       enabled &&
       collaborators.isError &&
