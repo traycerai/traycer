@@ -133,7 +133,7 @@ describe("a pair panel's source of earlier messages", () => {
     const readOlder = () =>
       read(
         { a: "agent-a", b: "agent-b", farTask: null, isFarIdKnownHere: true },
-        pairPosition(5),
+        { feed: null, before: pairPosition(5) },
         new AbortController().signal,
       );
 

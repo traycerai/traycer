@@ -139,6 +139,7 @@ class CloudFeed {
         ...normalizeCloudEvent(event),
         eventId: event.eventId,
         ingestVersion: event.ingestVersion,
+        environmentId: null,
         peerEnd: null,
         get senderAgentId() {
           visit();
@@ -412,7 +413,7 @@ describe("the graph's feed over the person's feed and a team's", () => {
       ),
     );
     armBrings(team.rows.slice(0, 20), false);
-    expect(graph.manager().teamRows).toEqual([]);
+    expect(graph.manager().drawnArms).toEqual([]);
     expect(graph.latest().pairSource?.feeds).toBe(pairSource?.feeds);
     armBrings(team.rows.slice(20), true);
     await waitFor(() =>
@@ -421,7 +422,17 @@ describe("the graph's feed over the person's feed and a team's", () => {
 
     expect(graph.latest().selectionScope).toBe(selectionScope);
     expect(graph.latest().pairSource?.feeds).not.toBe(pairSource?.feeds);
-    expect(graph.manager().teamRows.map(idsOf)).toEqual([idsOf(team.rows)]);
+    expect(graph.latest().pairSource?.feeds).toEqual([null, "environment-1"]);
+    const newest = team.rows[team.rows.length - 1];
+    expect(graph.manager().drawnArms).toMatchObject([
+      {
+        environmentId: "environment-1",
+        appliedThrough: {
+          ingestVersion: newest.ingestVersion,
+          eventId: newest.eventId,
+        },
+      },
+    ]);
   });
 
   it("does not ask a team's computer, the task's own host and first in the list", async () => {

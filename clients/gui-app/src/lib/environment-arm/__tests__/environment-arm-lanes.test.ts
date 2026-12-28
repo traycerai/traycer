@@ -13,9 +13,9 @@ import type {
 import { installHostRow } from "@/hooks/host/__tests__/installed-host-row";
 import {
   createEnvironmentArmLanes,
-  type EnvironmentArmFrame,
   type EnvironmentArmLaneSpec,
 } from "../environment-arm-lanes";
+import type { EnvironmentArmFrame } from "../environment-arm-stream";
 
 type State = readonly string[];
 type Frame = { readonly value: string };

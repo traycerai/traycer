@@ -766,6 +766,7 @@ describe("a position held on a team environment's message", () => {
                 ...normalizeCloudEvent(CLOUD_ROW),
                 eventId: CLOUD_ROW.eventId,
                 ingestVersion: CLOUD_ROW.ingestVersion,
+                environmentId: null,
                 peerEnd: null,
               },
             ],

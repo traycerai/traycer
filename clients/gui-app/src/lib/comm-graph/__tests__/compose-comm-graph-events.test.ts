@@ -32,12 +32,15 @@ function armEvent(
 
 describe("team arm rows in the person window", () => {
   it("includes only the covered arm rows once, with the arm’s original details", () => {
-    const arms = createArmRowIndex()([
-      armEvent("e", 50),
-      armEvent("b", 20),
-      armEvent("c", 30),
-      armEvent("a", 10),
-    ]);
+    const arms = createArmRowIndex()(
+      [
+        armEvent("e", 50),
+        armEvent("b", 20),
+        armEvent("c", 30),
+        armEvent("a", 10),
+      ],
+      "environment-1",
+    );
     const merged = mergeHeldRanges([
       {
         rows: [paged("b", 20, 1), paged("d", 40, 2)],
@@ -50,6 +53,7 @@ describe("team arm rows in the person window", () => {
     expect(merged.rows.map(({ eventId }) => eventId)).toEqual(["b", "c", "d"]);
     expect(merged.rows[1]).toMatchObject({
       hostId: "host-2",
+      environmentId: "environment-1",
       timestamp: 30,
       messageText: "c",
     });
