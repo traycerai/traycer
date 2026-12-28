@@ -10,7 +10,13 @@ import {
 } from "node:http";
 import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import fs, {
+  readFileSync,
+  mkdtempSync,
+  mkdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -18,6 +24,8 @@ import type { Mock } from "vitest";
 import type { AppAdapter } from "electron-updater/out/AppAdapter";
 import { ElectronHttpExecutor } from "electron-updater/out/electronHttpExecutor";
 import { NsisUpdater } from "electron-updater/out/NsisUpdater";
+
+const blockSize = 16 * 1024;
 
 interface FixtureRelease {
   readonly tag: string;
@@ -46,6 +54,7 @@ interface FixtureState {
   readonly releaseList: unknown[];
   index: string;
   latest: string;
+  lastRangeStatus: 503 | 200 | null;
   firstRangeStatus: 200 | 206 | 503;
   failCdnInstaller: boolean;
   // Runs once, as the server answers the CDN installer with its 503, so a test
@@ -171,6 +180,144 @@ afterEach(async ({ task }) => {
 });
 
 describe("desktop release reader against electron-updater 6.8.9", () => {
+  async function prepareInstaller(
+    multiple: boolean,
+    status: FixtureState["lastRangeStatus"],
+  ) {
+    const block = (letter: string) => Buffer.alloc(blockSize, letter);
+    const previous = makeRelease(
+      "1.0.0",
+      "stable",
+      [block(multiple ? "B" : "A"), block(multiple ? "A" : "D"), block("C")],
+      null,
+    );
+    const selected = makeRelease(
+      "1.2.0",
+      "stable",
+      [block("B"), block("C"), block("E")],
+      null,
+    );
+    const state = makeFixtureState(
+      [previous, selected],
+      selected.version,
+      "stable",
+    );
+    state.lastRangeStatus = status;
+    const { serverUrl } = await startFixtureServer(state);
+    const { autoUpdater } = await loadRealUpdater(serverUrl, previous.version, {
+      environment: "production",
+    });
+    autoUpdater.autoDownload = false;
+    autoUpdater.autoInstallOnAppQuit = false;
+    autoUpdater.setFeedURL({
+      provider: "generic",
+      url: "https://example.invalid/desktop/1.2.0/",
+      useMultipleRangeRequest: multiple,
+    });
+    const cache = join(
+      fixtureDirectory ?? tmpdir(),
+      "cache",
+      "test-updater-cache",
+    );
+    mkdirSync(cache, { recursive: true });
+    writeFileSync(join(cache, "installer.exe"), previous.installer);
+    await autoUpdater.checkForUpdates();
+    return { state, autoUpdater, selected, cache };
+  }
+
+  it.each([true, false])(
+    "rejects a damaged file on disk and retries cleanly (full=%s)",
+    async (full) => {
+      const { autoUpdater, cache, selected } = await prepareInstaller(
+        false,
+        null,
+      );
+      autoUpdater.disableDifferentialDownload = full;
+      const ready = vi.fn();
+      autoUpdater.on("update-downloaded", ready);
+      const create = fs.createWriteStream;
+      const spy = vi
+        .spyOn(fs, "createWriteStream")
+        .mockImplementation((path, options) => {
+          const stream = create(path, options);
+          if (typeof path === "string" && path.endsWith(".exe")) {
+            stream.once("finish", () => fs.appendFileSync(path, "extra"));
+          }
+          return stream;
+        });
+      await expect(autoUpdater.downloadUpdate()).rejects.toThrow(
+        "SHA512 checksum mismatch on disk",
+      );
+      expect(ready).not.toHaveBeenCalled();
+      expect(fs.readdirSync(join(cache, "pending"))).toEqual([]);
+      spy.mockRestore();
+      const [file] = await autoUpdater.downloadUpdate();
+      expect(readFileSync(file).equals(selected.installer)).toBe(true);
+      expect(ready).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([
+    { multiple: false, status: 503 },
+    { multiple: false, status: 200 },
+    { multiple: true, status: 503 },
+  ] as const)(
+    "closes the partial file before retrying a $status with multiple=$multiple",
+    async ({ multiple, status }) => {
+      const { state, autoUpdater, selected } = await prepareInstaller(
+        multiple,
+        status,
+      );
+      // Hold the first write callback while the copy queues and the last range fails.
+      const create = fs.createWriteStream;
+      let partial: fs.WriteStream | undefined;
+      let closedBeforeRetry = false;
+      vi.spyOn(fs, "createWriteStream").mockImplementation((path, options) => {
+        if (!String(path).endsWith(".exe") || typeof options === "string")
+          return create(path, options);
+        if (partial !== undefined) {
+          closedBeforeRetry = partial.closed;
+          return create(path, options);
+        }
+        partial = create(path, {
+          ...options,
+          fs: {
+            open: fs.open,
+            close: fs.close,
+            write(
+              fd: number,
+              buffer: Buffer,
+              offset: number,
+              length: number,
+              position: number | null,
+              callback: (
+                err: NodeJS.ErrnoException | null,
+                written: number,
+              ) => void,
+            ) {
+              fs.write(fd, buffer, offset, length, position, (err, written) =>
+                setTimeout(() => callback(err, written), 80),
+              );
+            },
+          },
+        });
+        return partial;
+      });
+      const [file] = await autoUpdater.downloadUpdate();
+      expect(readFileSync(file).equals(selected.installer)).toBe(true);
+      expect(closedBeforeRetry).toBe(true);
+      expect(
+        state.requests
+          .filter((r) => r.path.endsWith(".exe"))
+          .map((r) => r.range),
+      ).toEqual(
+        multiple
+          ? ["bytes=32768-49151", null]
+          : ["bytes=0-16383", "bytes=32768-49151", null],
+      );
+    },
+  );
+
   it.each([
     {
       versionlessAsset: false,
@@ -1595,6 +1742,23 @@ async function routeRequest(
       );
       return;
     }
+    if (state.lastRangeStatus !== null && path.endsWith(".exe")) {
+      if (range === "bytes=32768-49151") {
+        send(
+          response,
+          state.lastRangeStatus,
+          state.lastRangeStatus === 503 ? Buffer.alloc(0) : asset,
+          "application/octet-stream",
+        );
+        return;
+      }
+      if (range === null) {
+        response.writeHead(200, { "content-length": asset.length });
+        response.write(asset.subarray(0, blockSize));
+        setTimeout(() => response.end(asset.subarray(blockSize)), 150);
+        return;
+      }
+    }
     if (range === "bytes=0-2" && state.firstRangeStatus !== 206) {
       send(
         response,
@@ -1660,6 +1824,7 @@ function makeFixtureState(
     index: "",
     latest: "",
     firstRangeStatus: 206,
+    lastRangeStatus: null,
     failCdnInstaller: false,
     onCdnInstallerFailure: null,
     failGithubInstaller: false,
@@ -1770,12 +1935,14 @@ function setIndex(
 function makeRelease(
   version: string,
   channel: "stable" | "rc" | "staging",
-  zipPayload: Buffer,
+  zipPayload: Buffer | Buffer[],
   sharedAssetName: string | null,
 ): FixtureRelease {
-  const blocks: Buffer[] = [];
-  for (let offset = 0; offset < zipPayload.length; offset += 3) {
-    blocks.push(zipPayload.subarray(offset, offset + 3));
+  const blocks: Buffer[] = Array.isArray(zipPayload) ? zipPayload : [];
+  if (Buffer.isBuffer(zipPayload)) {
+    for (let offset = 0; offset < zipPayload.length; offset += 3) {
+      blocks.push(zipPayload.subarray(offset, offset + 3));
+    }
   }
   const blockmapObject = {
     version: "1",
@@ -1795,7 +1962,7 @@ function makeRelease(
     version,
     channel,
     assetName: sharedAssetName ?? installerName(version),
-    installer: zipPayload,
+    installer: Buffer.concat(blocks),
     blockmap,
   };
 }
