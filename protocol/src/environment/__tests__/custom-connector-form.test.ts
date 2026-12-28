@@ -316,6 +316,52 @@ function submit(form: CustomConnectorForm) {
   return submitCustomConnector(form, []);
 }
 
+describe("an invalid connector address", () => {
+  it.each([
+    "https://wrong address.invalid",
+    "http://localhost:3000/a b",
+    "https://",
+    "https://[::1",
+    "https://mcp.linear.app:bad/mcp",
+    "https://example.com:65536",
+    "https://bad%host.test",
+    "https://256.0.0.1",
+    "https:/example.com/mcp",
+    "https:///example.com",
+    "https://example.com\\mcp",
+    "tools.acme.example/bad path",
+    "ftp://example.com/mcp",
+    "localhost:99999/mcp",
+    "tools.acme.example:bad/mcp",
+  ])("keeps %s in the box without checking or saving it", (text) => {
+    for (const form of [
+      pasted(text),
+      typedByLetter(text),
+      typed(openAddForm(SERVICES), text),
+    ]) {
+      expect(addressToCheck(form)).toBeNull();
+      const result = submit(form);
+      expect(result.step).toBe("stopped");
+      expect(boxText(result.form)).toBe(text);
+      expect(result.form.errors.box).toBe("Enter a valid address");
+      expect(result.form.boxOffer).toBeNull();
+    }
+  });
+
+  it("does not turn a broken address into a command during an edit", () => {
+    const saved = savedConnector(
+      { url: null, command: "npx", args: ["tools"] },
+      {},
+    );
+    const stopped = submit(
+      typed(openEditForm(saved), "https://wrong address.invalid"),
+    );
+    expect(stopped.step).toBe("stopped");
+    expect(stopped.form.errors.box).toBe("Enter a valid address");
+    expect(addressToCheck(typed(stopped.form, ADDRESS))).toBe(ADDRESS);
+  });
+});
+
 function lineTexts(form: CustomConnectorForm) {
   return boxLines(form).map((line) => line.text);
 }

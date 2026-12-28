@@ -649,7 +649,11 @@ function isAddress(value: string): boolean {
 export function webAddress(text: string): string | null {
   const value = text.trim();
   if (value.length > 2048 || /\s/.test(value)) return null;
-  if (/^https?:\/\//i.test(value)) return isAddress(value) ? value : null;
+  if (/^https?:\/\//i.test(value)) {
+    // URL would silently repair extra slashes and backslashes.
+    if (/^https?:\/\/\//i.test(value) || value.includes("\\")) return null;
+    return isAddress(value) ? value : null;
+  }
   if (value.includes("@")) return null;
   const url = LOCAL_SITE.test(value)
     ? `http://${value}`
@@ -657,6 +661,22 @@ export function webAddress(text: string): string | null {
       ? `https://${value}`
       : null;
   return url !== null && isAddress(url) ? url : null;
+}
+
+/** A single address must parse in full. A paste with several links or
+ * separate lines may instead be setup instructions with a key. */
+export function invalidAddress(text: string): boolean {
+  const [first = ""] = text.split(/\s/, 1);
+  if (
+    !/^(?:https?:|[a-z][\w+.-]+:\/\/|(?:localhost|[\w.-]+\.[\w-]+):)/i.test(
+      first,
+    ) &&
+    !isBareSite(first) &&
+    !LOCAL_SITE.test(first)
+  )
+    return false;
+  if (webAddress(text) !== null) return false;
+  return webAddress(first) === null || !/[\r\n]|\shttps?:\/\//i.test(text);
 }
 
 /** Splits a command line as a shell would, without running or expanding any of it. */
@@ -1814,6 +1834,9 @@ export function readPaste(pasted: string): PasteReading {
     .trim();
   const [, fenced] = /```[\w-]*\s*\n([\s\S]*?)```/.exec(text) ?? [];
   const body = (fenced ?? text).trim().replace(/^`([^`]+)`$/, "$1");
+
+  if (invalidAddress(body))
+    return { servers: [], key: null, keys: [], notes: [], text: body };
 
   const [, variable = "", , assigned = ""] =
     /^(?:export\s+|set\s+)?([A-Za-z_]\w*)=(["']?)(\S+?)\2;?$/.exec(body) ?? [];

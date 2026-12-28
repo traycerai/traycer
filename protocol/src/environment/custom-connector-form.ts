@@ -10,6 +10,7 @@ import {
   hideSecretsWith,
   holdsBrokenMark,
   mistakesMark,
+  invalidAddress,
   isCommandLine,
   isConfigText,
   isPlaceholder,
@@ -878,20 +879,27 @@ function isUnknownWord(text: string): boolean {
   return text.length >= 8 && !/\s/.test(text) && !isCommandLine(text);
 }
 
-const UNREADABLE_CONFIG = "Couldn't read this config.";
+function unreadProblem(text: string): string | null {
+  if (isConfigText(text)) return "Couldn't read this config.";
+  if (!invalidAddress(text)) return null;
+  return text.length > ADDRESS_LIMIT
+    ? "This address is too long"
+    : "Enter a valid address";
+}
 
 function takeUnread(
   form: CustomConnectorForm,
   reading: PasteReading,
 ): CustomConnectorForm {
   const { text } = reading;
-  if (text !== null && isConfigText(text))
+  const problem = text === null ? null : unreadProblem(text);
+  if (text !== null && problem !== null)
     return {
       ...showText(form, text, false),
       target: null,
       asCommand: false,
       read: text,
-      errors: { box: UNREADABLE_CONFIG },
+      errors: { box: problem },
     };
   const service =
     text === null || form.mode.kind !== "add" || isCommandLine(text)
@@ -1146,7 +1154,7 @@ export function settleBox(form: CustomConnectorForm): CustomConnectorForm {
   const text = boxText(form);
   if (holdsBrokenMark(text)) return { ...form, target: null, read: "" };
   if (text === form.read) return showSettled(form, text);
-  if (isConfigText(text)) return takeTyped(form, readPaste(text));
+  if (unreadProblem(text) !== null) return takeTyped(form, readPaste(text));
   if (editsCommand(form)) {
     const url = webAddress(text);
     if (url !== null) return settleAddress(showSettled(form, text), text, url);
@@ -1513,9 +1521,8 @@ function boxProblem(form: CustomConnectorForm): CustomConnectorForm | null {
     );
   const { target } = form;
   if (target === null || text !== form.read) {
-    if (isConfigText(text)) return stopped(UNREADABLE_CONFIG, null);
-    if (/^https?:\/\//i.test(text) && text.length > ADDRESS_LIMIT)
-      return stopped("This address is too long", null);
+    const problem = unreadProblem(text);
+    if (problem !== null) return stopped(problem, null);
     if (isUnknownWord(text))
       return stopped("Not an address or a command", "key");
     return mayBeCommand(text)
