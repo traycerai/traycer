@@ -369,12 +369,12 @@ export function MermaidPreview({
   // before effect cleanup invalidates the draw. Only commit a matching result.
   const [completed, setCompleted] = useState<{
     code: string;
-    svg: string;
+    result: RenderState;
   } | null>(null);
   if (completed !== null) {
     setCompleted(null);
     if (completed.code === activeCode) {
-      setRender({ status: "ready", svg: completed.svg, error: "" });
+      setRender(completed.result);
     }
   }
   const [fullscreenOpen, setFullscreenOpen] = useState(false);
@@ -402,13 +402,16 @@ export function MermaidPreview({
         if (token === renderTokenRef.current) {
           const { svg } = await renderMermaidSvg(code);
           if (token === renderTokenRef.current) {
-            setCompleted({ code, svg });
+            setCompleted({ code, result: { status: "ready", svg, error: "" } });
           }
         }
       } catch (err) {
         if (token !== renderTokenRef.current) return;
         const message = deriveMermaidErrorMessage(err);
-        setRender({ status: "error", svg: "", error: message });
+        setCompleted({
+          code,
+          result: { status: "error", svg: "", error: message },
+        });
       }
     })();
   }, []);
@@ -465,12 +468,12 @@ export function MermaidPreview({
     () => deriveMermaidAriaLabel(activeCode),
     [activeCode],
   );
-  // Keep the last picture in place while drawing its replacement.
-  const showSkeleton = render.status === "pending" && render.svg === "";
   const renderedSvg = useMemo(
     () =>
-      render.svg !== "" ? trustedMarkupToReactNodes(render.svg, "svg") : null,
-    [render.svg],
+      render.status === "ready"
+        ? trustedMarkupToReactNodes(render.svg, "svg")
+        : null,
+    [render.status, render.svg],
   );
 
   return (
@@ -489,10 +492,10 @@ export function MermaidPreview({
 
       <figure
         className="tc-node-mermaid__preview m-0"
-        role={showSkeleton ? "img" : undefined}
-        aria-label={showSkeleton ? ariaLabel : undefined}
+        role={render.status === "pending" ? "img" : undefined}
+        aria-label={render.status === "pending" ? ariaLabel : undefined}
       >
-        {showSkeleton ? (
+        {render.status === "pending" && (
           <div className="tc-node-block__skeleton" aria-hidden="true">
             <AgentSpinningDots
               className={undefined}
@@ -500,8 +503,8 @@ export function MermaidPreview({
               variant={undefined}
             />
           </div>
-        ) : null}
-        {renderedSvg !== null && (
+        )}
+        {render.status === "ready" && (
           <MermaidExpandButton ariaLabel={ariaLabel} onExpand={openFullscreen}>
             {renderedSvg}
           </MermaidExpandButton>

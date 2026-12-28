@@ -163,43 +163,49 @@ it("cancels an already drained source timer when ordinary reconciliation reuses 
   }
 });
 
-it("draws saved code on mount and discards a late picture when the next edit is waiting", async () => {
-  const first = body(["graph TD; A-->B"]);
-  const node = first.fragment.get(0);
-  if (!(node instanceof Y.XmlElement)) throw new Error("Missing graph");
-  const draw = vi.mocked(renderMermaidSvg);
-  draw.mockClear();
-  const pending = Promise.withResolvers<{ svg: string }>();
-  draw
-    .mockReturnValueOnce(pending.promise)
-    .mockResolvedValueOnce({ svg: "<svg><text>latest</text></svg>" });
-  const { hook, view } = await mount(first, "fake");
-  try {
-    await act(() => vi.advanceTimersByTimeAsync(16));
-    expect(draw).toHaveBeenCalledWith("graph TD; A-->B");
-    act(() => node.setAttribute("code", "graph TD; B-->C"));
-    await act(async () => {
-      pending.resolve({ svg: "<svg><text>stale</text></svg>" });
-      await vi.advanceTimersByTimeAsync(200);
-    });
-    expect(view.queryByText("stale")).toBeNull();
-    act(() => node.setAttribute("code", "graph TD; B-->D"));
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(499);
-    });
-    expect(draw).toHaveBeenCalledTimes(1);
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1);
-    });
-    expect(draw).toHaveBeenLastCalledWith("graph TD; B-->D");
-    expect(view.queryByText("latest")).not.toBeNull();
-  } finally {
-    view.unmount();
-    hook.unmount();
-    vi.useRealTimers();
-    first.doc.destroy();
-  }
-});
+it.each(["picture", "parse error"])(
+  "draws saved code on mount and discards a late %s when the next edit is waiting",
+  async (outcome) => {
+    const first = body(["graph TD; A-->B"]);
+    const node = first.fragment.get(0);
+    if (!(node instanceof Y.XmlElement)) throw new Error("Missing graph");
+    const draw = vi.mocked(renderMermaidSvg);
+    draw.mockClear();
+    const pending = Promise.withResolvers<{ svg: string }>();
+    draw
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce({ svg: "<svg><text>latest</text></svg>" });
+    const { hook, view } = await mount(first, "fake");
+    try {
+      await act(() => vi.advanceTimersByTimeAsync(16));
+      expect(draw).toHaveBeenCalledWith("graph TD; A-->B");
+      act(() => node.setAttribute("code", "graph TD; B-->C"));
+      await act(async () => {
+        if (outcome === "picture")
+          pending.resolve({ svg: "<svg><text>stale</text></svg>" });
+        else pending.reject(new Error("Invalid diagram"));
+        await vi.advanceTimersByTimeAsync(200);
+      });
+      expect(view.queryByText("stale")).toBeNull();
+      expect(view.queryByText("Mermaid parse error")).toBeNull();
+      act(() => node.setAttribute("code", "graph TD; B-->D"));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(499);
+      });
+      expect(draw).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(draw).toHaveBeenLastCalledWith("graph TD; B-->D");
+      expect(view.queryByText("latest")).not.toBeNull();
+    } finally {
+      view.unmount();
+      hook.unmount();
+      vi.useRealTimers();
+      first.doc.destroy();
+    }
+  },
+);
 
 it("debounces a new empty diagram even though the editor seeds a placeholder", async () => {
   const first = body([""]);
@@ -252,7 +258,7 @@ it("starts one saved diagram per frame and removes a superseded draw before its 
   }
 });
 
-it("keeps a finished picture through the next edit and draw", async () => {
+it("keeps a finished picture through the debounce and shows the spinner while redrawing", async () => {
   const first = body(["graph TD; A-->B"]);
   const node = first.fragment.get(0);
   if (!(node instanceof Y.XmlElement)) throw new Error("Missing graph");
@@ -270,12 +276,14 @@ it("keeps a finished picture through the next edit and draw", async () => {
     expect(view.queryByText("first")).toBe(picture);
     await act(() => vi.advanceTimersByTimeAsync(1));
     expect(draw).toHaveBeenLastCalledWith("graph TD; A-->C");
-    expect(view.queryByText("first")).toBe(picture);
+    expect(view.queryByText("first")).toBeNull();
+    expect(
+      view.container.querySelector(".tc-node-block__skeleton"),
+    ).not.toBeNull();
     await act(async () => {
       pending.resolve({ svg: "<svg><text>second</text></svg>" });
       await pending.promise;
     });
-    expect(view.queryByText("first")).toBeNull();
     expect(view.queryByText("second")).not.toBeNull();
   } finally {
     view.unmount();
