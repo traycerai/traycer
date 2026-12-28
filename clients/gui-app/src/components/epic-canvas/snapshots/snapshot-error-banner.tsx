@@ -1,8 +1,9 @@
-import { useEndedSandboxesStore } from "@/stores/sandboxes/listed-sandbox-states-store";
-import { ChatSandboxDestroyedLine } from "@/components/chat/chat-sandbox-destroyed-line";
+import { useConfirmedSandboxEnd } from "@/stores/sandboxes/listed-sandbox-states-store";
+import { sandboxDestroyedLine } from "@/lib/sandboxes/sandbox-row-lines";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEndedSandboxHost } from "@/stores/sandboxes/ended-sandbox-hosts-store";
 import { useState } from "react";
-import { AlertTriangle } from "lucide-react";
+import { AlertTriangle, Box } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import { useLocalStoreRebindMutation } from "@/hooks/local-store/use-local-store-rebind-mutation";
@@ -34,17 +35,28 @@ export function SnapshotErrorBanner(props: SnapshotErrorBannerProps) {
   const clock = useServerClockSkew();
   const sessionHostId = useEpicSessionHostId();
   const ended = useEndedSandboxHost(sessionHostId);
-  // The task can confirm an end even after the sandbox list has dropped
-  // the row with the member and time. A sign-in refusal alone says neither.
-  const taskReportsEnd = useEndedSandboxesStore(
-    (state) => sessionHostId !== null && state.hostIds.has(sessionHostId),
-  );
-  if (props.error.hostAccessRevoked && (ended !== null || taskReportsEnd))
+  const confirmed = useConfirmedSandboxEnd(sessionHostId);
+  const viewerUserId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
+  if (props.error.hostAccessRevoked && confirmed)
     return (
-      <ChatSandboxDestroyedLine
-        hostId={sessionHostId}
-        taskReportsEnd={taskReportsEnd}
-      />
+      <div
+        className={cn(
+          "flex h-full min-h-0 w-full items-center justify-center p-4",
+          props.className,
+        )}
+      >
+        <div
+          role="status"
+          className="flex max-w-sm flex-col items-center gap-2 text-center text-ui-sm text-foreground"
+        >
+          <Box className="size-6 text-muted-foreground" aria-hidden />
+          <p className="font-medium">
+            {ended === null
+              ? "This sandbox was destroyed."
+              : sandboxDestroyedLine(ended, viewerUserId)}
+          </p>
+        </div>
+      </div>
     );
   // Direction-aware copy only for a genuine INCOMPATIBLE close — every
   // other fatal code keeps its plain message.

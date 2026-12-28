@@ -21,6 +21,7 @@ import type {
   SandboxControlFailure,
   SandboxDestroyGuard,
   SandboxListFetchResult,
+  SandboxVerbFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
@@ -50,6 +51,23 @@ import {
   forgetEndedSandboxHost,
   recordEndedSandboxHost,
 } from "@/stores/sandboxes/ended-sandbox-hosts-store";
+import { recordConfirmedSandboxEnds } from "@/stores/sandboxes/listed-sandbox-states-store";
+
+// A 202 can still be in flight. A returned row must describe the end
+// of this host. The idempotent 404 path never reaches this check.
+function recordDestroyConfirmation(
+  result: Extract<SandboxVerbFetchResult, { kind: "ok" }>,
+  hostId: string,
+  startedFor: string | null,
+): void {
+  if (startedFor === null || signedInUserId() !== startedFor) return;
+  const row = result.sandbox;
+  const confirmed =
+    row === undefined
+      ? result.settled
+      : row.hostId === hostId && row.state === "destroyed";
+  if (confirmed) recordConfirmedSandboxEnds([hostId]);
+}
 
 interface SandboxDestroyContext {
   readonly directory: HostDirectoryService | null;
@@ -254,8 +272,7 @@ export function sandboxDestroyMutationOptions(
           // Ordinary Destroy is idempotent on a 404. A batch cannot tell
           // an already destroyed row from lost authority, so it records a skip.
           if (result.kind === "ok") {
-            // The server's own row, from the answer to this press, never a
-            // guess. It belongs to the account that pressed.
+            recordDestroyConfirmation(result, target.hostId, startedFor);
             if (result.sandbox !== undefined) {
               const stillThisAccount = (): boolean =>
                 signedInUserId() === startedFor;

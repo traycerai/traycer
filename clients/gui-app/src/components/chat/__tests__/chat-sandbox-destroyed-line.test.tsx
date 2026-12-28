@@ -1,3 +1,7 @@
+import {
+  recordConfirmedSandboxEnds,
+  forgetEndedSandboxes,
+} from "@/stores/sandboxes/listed-sandbox-states-store";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { ChatSandboxDestroyedLine } from "@/components/chat/chat-sandbox-destroyed-line";
@@ -21,6 +25,7 @@ describe("<ChatSandboxDestroyedLine />", () => {
     });
   });
   afterEach(() => {
+    forgetEndedSandboxes();
     cleanup();
     act(() => {
       useAuthStore.setState({ status: "signed-out", contextMetadata: null });
@@ -28,6 +33,7 @@ describe("<ChatSandboxDestroyedLine />", () => {
   });
 
   it("says the viewer destroyed it, and when", () => {
+    recordConfirmedSandboxEnds(["host-win2"]);
     recordEndedSandboxHost("host-win2", {
       name: "e2e-sbx-win2",
       at: DESTROYED_AT,
@@ -42,6 +48,7 @@ describe("<ChatSandboxDestroyedLine />", () => {
   });
 
   it("names the member who destroyed it", () => {
+    recordConfirmedSandboxEnds(["host-win2"]);
     recordEndedSandboxHost("host-win2", {
       name: "e2e-sbx-win2",
       at: DESTROYED_AT,
@@ -56,6 +63,7 @@ describe("<ChatSandboxDestroyedLine />", () => {
   });
 
   it("renders nothing for a host with no record, or no host", () => {
+    recordConfirmedSandboxEnds(["host-win2"]);
     recordEndedSandboxHost("host-win2", {
       name: "e2e-sbx-win2",
       at: DESTROYED_AT,

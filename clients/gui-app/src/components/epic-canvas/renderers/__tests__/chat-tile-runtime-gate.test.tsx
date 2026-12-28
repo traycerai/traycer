@@ -1,3 +1,7 @@
+import {
+  recordConfirmedSandboxEnds,
+  forgetEndedSandboxes,
+} from "@/stores/sandboxes/listed-sandbox-states-store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -253,6 +257,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  forgetEndedSandboxes();
   cleanup();
   vi.useRealTimers();
   useSelectionAuthorityStore.getState().reset();
@@ -267,7 +272,21 @@ describe("<ChatTilePreContent />: a sandbox a member destroyed", () => {
     upgradeGuidance: null,
   };
 
+  it("keeps the failure body when the only evidence is a local Destroy press", () => {
+    recordEndedSandboxHost(HOST_ID, {
+      name: "build-box",
+      at: 1_000,
+      actor: { userId: "u-me", displayName: null },
+    });
+    renderPreContent(
+      frameFor(firstRenderWait(), "reachable", vi.fn()),
+      session({ connectionStatus: "closed", fatalClose: FATAL }),
+    );
+    expect(arm()).toBe("failed");
+  });
+
   it("renders no failure body for a fatal close on an ended host, since the chat says who destroyed it", () => {
+    recordConfirmedSandboxEnds([HOST_ID]);
     recordEndedSandboxHost(HOST_ID, {
       name: "e2e-sbx-win2",
       at: 1_000,

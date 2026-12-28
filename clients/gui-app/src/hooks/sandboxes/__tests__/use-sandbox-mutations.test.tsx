@@ -1,3 +1,11 @@
+import { ChatSandboxDestroyedLine } from "@/components/chat/chat-sandbox-destroyed-line";
+import { SnapshotErrorBanner } from "@/components/epic-canvas/snapshots/snapshot-error-banner";
+import {
+  forgetEndedSandboxes,
+  recordListedSandboxState,
+  recordListedSandboxStates,
+  forgetListedSandboxStates,
+} from "@/stores/sandboxes/listed-sandbox-states-store";
 import {
   afterEach,
   beforeEach,
@@ -8,7 +16,13 @@ import {
   vi,
   type Mock,
 } from "vitest";
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  waitFor,
+} from "@testing-library/react";
 import {
   QueryClient,
   QueryClientProvider,
@@ -132,6 +146,17 @@ function invalidatedKeys(invalidate: Mock<QueryClient["invalidateQueries"]>) {
 
 const REGISTERED_HOSTS_KEY = ["auth", "registered-hosts"];
 const COSTS_KEY = ["auth", "sandbox-costs"];
+
+vi.mock("@/hooks/epic/use-epic-session-host-id", () => ({
+  useEpicSessionHostId: () => "host-sbx-1",
+}));
+vi.mock("@/lib/epic-selectors", async (get) => ({
+  ...(await get<typeof import("@/lib/epic-selectors")>()),
+  useEpicRequestFreshSnapshot: () => () => {},
+}));
+vi.mock("@/lib/clock/use-server-clock-skew", () => ({
+  useServerClockSkew: () => ({ verdict: "ok", offsetMs: 0 }),
+}));
 
 describe("useSandboxVerb", () => {
   beforeEach(() => {
@@ -2388,10 +2413,104 @@ describe("a destroy records its host as ended", () => {
     signInAs(null);
   });
 
+  beforeEach(() => {
+    forgetEndedSandboxes();
+    recordListedSandboxStates([
+      sandboxSummaryFixture({ state: "released", environmentId: "team-1" }),
+    ]);
+  });
+  afterEach(() => {
+    forgetEndedSandboxes();
+    forgetListedSandboxStates();
+  });
   function renderDestroy() {
     const { wrapper } = setup();
     return renderHook(() => useSandboxDestroy(DESTROYED_SANDBOX), { wrapper });
   }
+
+  function renderRevokedTaskAndChat() {
+    const { wrapper } = setup();
+    return render(
+      <>
+        <SnapshotErrorBanner
+          className={undefined}
+          error={{
+            code: "UNAUTHORIZED",
+            hostAccessRevoked: true,
+            upgradeGuidance: null,
+            message: "This computer couldn't verify your sign-in. Try again.",
+          }}
+        />
+        <ChatSandboxDestroyedLine hostId="host-sbx-1" />
+      </>,
+      { wrapper },
+    );
+  }
+
+  it("keeps Retry and the chat while a released pod's destroy is pending, until success", async () => {
+    const pending = deferred<{ kind: "ok"; settled: boolean }>();
+    state.binding?.auth.destroySandbox.mockImplementation(
+      () => pending.promise,
+    );
+    const view = renderDestroy();
+    const current = renderRevokedTaskAndChat();
+    act(() => view.result.current.mutate());
+    await waitFor(() =>
+      expect(state.binding?.auth.destroySandbox).toHaveBeenCalledTimes(1),
+    );
+    expect(current.queryByTestId("snapshot-error-retry")).not.toBeNull();
+    expect(current.queryByTestId("chat-sandbox-destroyed")).toBeNull();
+    await act(async () => {
+      pending.resolve({ kind: "ok", settled: true });
+      await pending.promise;
+    });
+    await waitFor(() =>
+      expect(current.getByRole("status").textContent).toContain(
+        "build-box was destroyed by you",
+      ),
+    );
+    expect(current.getByTestId("chat-sandbox-destroyed").textContent).toContain(
+      "build-box was destroyed by you",
+    );
+    expect(current.queryByTestId("snapshot-error-retry")).toBeNull();
+  });
+
+  it("waits for the service to report destroyed after an accepted but unfinished Destroy", async () => {
+    state.binding?.auth.destroySandbox.mockResolvedValue({
+      kind: "ok",
+      settled: false,
+    });
+    const view = renderDestroy();
+    await act(async () => {
+      await view.result.current.mutateAsync();
+    });
+    const current = renderRevokedTaskAndChat();
+    act(() =>
+      recordListedSandboxState(sandboxSummaryFixture({ state: "destroying" })),
+    );
+    expect(current.queryByTestId("snapshot-error-retry")).not.toBeNull();
+    expect(current.queryByTestId("chat-sandbox-destroyed")).toBeNull();
+    act(() =>
+      recordListedSandboxState(sandboxSummaryFixture({ state: "destroyed" })),
+    );
+    expect(current.queryByTestId("snapshot-error-retry")).toBeNull();
+    expect(current.getByTestId("chat-sandbox-destroyed").textContent).toContain(
+      "build-box was destroyed",
+    );
+  });
+
+  it("keeps Retry without a destroyed line on a 404 when access to a team pod was lost", async () => {
+    state.binding?.auth.destroySandbox.mockResolvedValue(
+      refusal(404, "sandbox_not_found"),
+    );
+    const view = renderDestroy();
+    await act(async () => {
+      await view.result.current.mutateAsync();
+    });
+    const current = renderRevokedTaskAndChat();
+    expect(current.queryByTestId("snapshot-error-retry")).not.toBeNull();
+    expect(current.queryByTestId("chat-sandbox-destroyed")).toBeNull();
+  });
 
   it("records the viewer's destroy before the request resolves", async () => {
     const pending = deferred<{ kind: "ok"; settled: boolean }>();

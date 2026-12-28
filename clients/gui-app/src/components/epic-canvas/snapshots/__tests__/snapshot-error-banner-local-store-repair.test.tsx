@@ -128,13 +128,15 @@ describe("SnapshotErrorBanner", () => {
     useEndedSandboxesStore.setState({ hostIds: new Set([SESSION_HOST_ID]) });
 
     renderBannerForError(HOST_ACCESS_REVOKED_ERROR, []);
-    expect(screen.getByTestId("chat-sandbox-destroyed").textContent).toContain(
+    expect(screen.getByRole("status").textContent).toContain(
       "This sandbox was destroyed.",
     );
     expect(screen.queryByText("Failed to load task")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
   });
 
   it("shows the ended sandbox line for a revoked session whose host is confirmed ended", () => {
+    useEndedSandboxesStore.setState({ hostIds: new Set([SESSION_HOST_ID]) });
     recordEndedSandboxHost(SESSION_HOST_ID, {
       name: "task-sandbox",
       at: 1_798_430_460_000,
@@ -143,10 +145,11 @@ describe("SnapshotErrorBanner", () => {
 
     renderBannerForError(HOST_ACCESS_REVOKED_ERROR, []);
 
-    expect(screen.getByTestId("chat-sandbox-destroyed").textContent).toContain(
+    expect(screen.getByRole("status").textContent).toContain(
       "task-sandbox was destroyed by Priya",
     );
     expect(screen.queryByText("Failed to load task")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
   });
 
   it("keeps the failure banner when revoked access has no confirmed ended-host record", () => {
@@ -158,6 +161,7 @@ describe("SnapshotErrorBanner", () => {
   });
 
   it("keeps a genuine unauthorized failure even when the session host is ended", () => {
+    useEndedSandboxesStore.setState({ hostIds: new Set([SESSION_HOST_ID]) });
     recordEndedSandboxHost(SESSION_HOST_ID, {
       name: "task-sandbox",
       at: 1_798_430_460_000,
