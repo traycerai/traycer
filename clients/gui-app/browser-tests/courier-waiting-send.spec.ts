@@ -166,6 +166,7 @@ for (const width of [390, 320]) {
     test("a double tap on Waiting does not end the turn, a later tap on the button does", async ({
       page,
     }) => {
+      await page.clock.install();
       await page.setViewportSize({ width, height: 470 });
       await openRunning(page, "end_turn");
       await sendHeldForNextTurn(page, LONG_MESSAGE);
@@ -175,9 +176,20 @@ for (const width of [390, 320]) {
       const x = box.x + box.width / 2;
       const y = box.y + box.height / 2;
 
-      for (const gapMs of [100, 300]) {
+      // Freeze before opening so the guard measures only the requested gap,
+      // even when Playwright takes time to locate the button and deliver the tap.
+      const tapWaiting = async (gapMs: number) => {
+        const now = await page.evaluate(() => Date.now());
+        await page.clock.pauseAt(now + 5_000);
         await page.touchscreen.tap(x, y);
-        await page.waitForTimeout(gapMs);
+        await expect(
+          page.getByTestId("steer-settings-conflict-confirm"),
+        ).toBeVisible();
+        await page.clock.runFor(gapMs);
+      };
+
+      for (const gapMs of [100, 300]) {
+        await tapWaiting(gapMs);
         // The second tap lands on the send button wherever the dialog draws
         // it: under the finger at 390, above it at 320 where the footer
         // stacks.
@@ -196,6 +208,7 @@ for (const width of [390, 320]) {
           throw new Error("the dialog's send button is not the hit target");
         }
         await page.touchscreen.tap(target.px, target.py);
+        await page.clock.resume();
         await nextFrames(page, 5);
         expect(await sentFromDialog(page)).toBe(0);
         await page.keyboard.press("Escape");
@@ -204,8 +217,7 @@ for (const width of [390, 320]) {
         ).toHaveCount(0);
       }
 
-      await page.touchscreen.tap(x, y);
-      await page.waitForTimeout(700);
+      await tapWaiting(700);
       const confirm = await page
         .getByTestId("steer-settings-conflict-confirm")
         .boundingBox();
@@ -214,6 +226,7 @@ for (const width of [390, 320]) {
         confirm.x + confirm.width / 2,
         confirm.y + confirm.height / 2,
       );
+      await page.clock.resume();
       await nextFrames(page, 5);
       expect(await sentFromDialog(page)).toBe(1);
     });
