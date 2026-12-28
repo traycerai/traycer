@@ -19,7 +19,7 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  		}
  		this.#markerRenderer?.removePopover();
  		this.#computeContentOffset(this.#contentElement);
-@@ -2597,8 +2599,16 @@
+@@ -2597,8 +2599,18 @@
  				} else shouldUpdateBuffer = true;
  			}
  		}
@@ -30,6 +30,8 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
 +			this.#rerender(change, newLineAnnotations, renderRange, shouldUpdateBuffer);
 +			if (options?.skipSearchRefresh !== true && this.#searchPanel !== void 0 && this.#matches !== void 0) this.#searchPanel.updateMatches({ syncSelection: false });
 +		} catch (error) {
++			// Partial rows cannot represent the attached document. Preserve the diff hydration error.
++			if (this.#isDiff && this.#fileInstance.fileDiffCache?.isPartial) throw error;
 +			if (!this.#reportedRenderError) {
 +				this.#reportedRenderError = true;
 +				console.error("[diffs/editor] redraw failed", error);
@@ -38,7 +40,7 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  		if (newSelections !== void 0) {
  			this.#updateSelections(newSelections);
  			if (options?.skipFocus !== true) {
-@@ -2691,8 +2701,7 @@ class Editor {
+@@ -2691,8 +2703,7 @@ class Editor {
  		if (cachedY !== void 0) return cachedY;
  		const lineElement = this.#getLineElement(line);
  		if (lineElement === void 0) return -1;
