@@ -1437,3 +1437,86 @@ describe("outside activity intervals", () => {
     ]);
   });
 });
+
+it.each([
+  ["linear", "issue#root", "comment-id", "1 comment"],
+  ["linear", "issue/session", "session", "1 event"],
+  ["jira", "42", "issue:42", "1 issue"],
+  ["jira", "42", "assigned:42:23", "1 issue"],
+  ["jira", "42", "asked:42:call", "1 event"],
+  ["jira", "42", "comment:123", "1 comment"],
+  ["github", "#42", "issue-42", "1 event"],
+  ["github", "#42", "discussion-42", "1 event"],
+  ["github", "#42", "#42/pullrequestreview-1", "1 event"],
+  ["github", "#42", "issuecomment-42", "1 comment"],
+  ["github", "#42", "discussion_r42", "1 comment"],
+  ["github", "#42", "discussioncomment-DC_kw", "1 comment"],
+])(
+  "counts %s %s %s by the post it represents",
+  (provider, thread, id, expected) => {
+    const post = priya(id, DAY_ONE);
+    const row = outsideRow({
+      ...post,
+      provider,
+      place: { ...post.place, thread },
+    });
+    expect(lineAt(draw([row]), 0).counts).toEqual([expected]);
+  },
+);
+
+it("names alerts and comments on their cards and combines them as events", () => {
+  const trigger = (provider: string, fact: string) => {
+    const row = eventRow(provider, DAY_ONE, {
+      title: "Checkout",
+      reference: "PAY-42",
+    });
+    const { message } = row;
+    if (message.kind !== "external" || !message.event)
+      throw new Error("Expected an event");
+    return {
+      ...row,
+      message: {
+        ...message,
+        sender: { ...message.sender, provider },
+        event: { ...message.event, facts: [fact] },
+      },
+    };
+  };
+  const alert = trigger("sentry", "Alert triggered");
+  const comment = trigger("jira", "Comment mention");
+  expect(lineAt(draw([trigger("sentry", "Issue created")]), 0).counts).toEqual([
+    "1 issue",
+  ]);
+  expect(
+    lineAt(draw([trigger("linear", "Session started")]), 0).counts,
+  ).toEqual(["1 event"]);
+  const line = lineAt(draw([alert, comment]), 0);
+  expect(line.counts).toEqual(["2 events"]);
+  expect(previewConversations(line).map((card) => card.counts)).toEqual([
+    ["1 alert"],
+    ["1 comment"],
+  ]);
+});
+
+it("uses a general count until the post id is loaded", () => {
+  const post = priya("issue-42", DAY_ONE);
+  const messages = [
+    outsideRow({
+      ...post,
+      provider: "github",
+      place: { ...post.place, thread: "#42" },
+    }),
+  ];
+  const skeleton = buildRowSkeleton(
+    { messages, events: [], activeTurnId: null, chatId: "chat" },
+    transcriptPreviewProjection,
+    null,
+  );
+  const { lines } = foldOutsideActivity({
+    rows: coldRows(skeleton),
+    skeleton,
+    turnEvents: new Map(),
+    opened: new Set(),
+  });
+  expect([...lines.values()]).toMatchObject([{ counts: ["1 event"] }]);
+});

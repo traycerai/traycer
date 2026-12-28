@@ -268,3 +268,34 @@ it("keeps separate lines on either side of a waiting local send", async () => {
   await settle();
   expect(screen.getAllByTestId("outside-fold")[1]).toBe(after);
 });
+
+it("keeps Linear assignments separate from comments in both views", async () => {
+  const assignment = "Assigned by Priya Shah. Check the release build.";
+  const message = outsideMessage(0, assignment, 100);
+  const external = message.externalMessage;
+  if (!external?.place) throw new Error("Expected a place");
+  const row = {
+    ...message,
+    externalMessage: {
+      ...external,
+      sender: { ...external.sender, provider: "linear" },
+      place: {
+        ...external.place,
+        id: "team:release",
+        name: "Release",
+        kind: "team" as const,
+        thread: "issue/session",
+        threadKey: "REL-42",
+      },
+    },
+  };
+  const mounted = mount(scene(null, [row]));
+  await settle();
+  expect(divider().getAttribute("aria-label")).toBe("REL-42 · 1 event");
+  await press(divider());
+  expect(screen.getByText(assignment)).toBeTruthy();
+  mounted.update({ courierSkin: false });
+  await settle();
+  expect(screen.queryByTestId("outside-fold")).toBeNull();
+  expect(screen.getByText(assignment)).toBeTruthy();
+});
