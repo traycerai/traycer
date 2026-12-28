@@ -27,6 +27,7 @@ import { useFileEditSession } from "@/hooks/workspace/use-file-edit-session";
 import { GitDiffEditStatusContent } from "@/components/epic-canvas/git-diff/git-diff-edit-status";
 import { FileDiffContent } from "@/components/epic-canvas/git-diff/file-diff-content";
 import {
+  displayedGitDiff,
   useGitDiffEditing,
   type GitDiffEditingModel,
 } from "@/components/epic-canvas/git-diff/git-diff-editing";
@@ -101,6 +102,7 @@ function createFileContents(changed: boolean): string {
 const harness = {
   version: 0,
   comparisonIdentity: "cmp-1",
+  diff: DIFF,
   worktreeContent: NEW_CONTENT,
   contentsSettledCount: 0,
   writeCount: 0,
@@ -121,6 +123,21 @@ window.addEventListener("replace-worktree", (event) => {
   if (!(event instanceof CustomEvent) || typeof event.detail !== "string")
     return;
   harness.worktreeContent = event.detail;
+  harness.notify();
+});
+
+window.addEventListener("refresh-comparison", () => {
+  harness.comparisonIdentity = "refreshed";
+  harness.diff = {
+    ...DIFF,
+    worktreeOid: harness.comparisonIdentity,
+    patch: createTwoFilesPatch(
+      FILE_NAME,
+      FILE_NAME,
+      OLD_CONTENT,
+      harness.worktreeContent,
+    ),
+  };
   harness.notify();
 });
 
@@ -197,7 +214,7 @@ function useFixtureEditing(surfaceId: string) {
     surfaceId,
     isActive: true,
     interactionEnabled: true,
-    currentDiff: DIFF,
+    currentDiff: harness.diff,
     currentComparisonIdentity: harness.comparisonIdentity,
     resumeDetachedDraft: false,
   });
@@ -222,10 +239,16 @@ function GitView({
   readonly editing: GitDiffEditingModel;
   readonly editSession: GitDiffEditingModel["editSession"];
 }) {
+  const diff = displayedGitDiff(
+    editing.active,
+    editing.pinnedDiff,
+    harness.diff,
+  );
+  if (!diff) throw new Error("Missing comparison");
   return (
     <div id={id}>
       <FileDiffContent
-        diff={DIFF}
+        diff={diff}
         fileIdentity={null}
         isEmptyFile={false}
         mode="split"
@@ -354,6 +377,9 @@ export function DiffEditFocusFixture() {
           data-comparison-identity={harness.comparisonIdentity}
           data-status={editing.state?.status}
           data-model={editing.state?.draftContent}
+          data-live-patch={
+            harness.diff === DIFF ? undefined : harness.diff.patch
+          }
           data-saved={harness.worktreeContent}
           data-saved-line={harness.worktreeContent.split("\n")[29]}
           data-stale={editing.stale ? "true" : "false"}

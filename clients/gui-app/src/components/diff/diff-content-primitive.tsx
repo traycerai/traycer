@@ -243,7 +243,13 @@ export function DiffContentPrimitive(
     !props.editAdapter.attached
       ? props.editAdapter
       : null;
-  const reverted = isRevertedFileDiff(fileDiffs, props.editSession);
+  // File edits its input in place. Comparing live contents here would
+  // unmount the editor on the first key. The pinned patch and its rebuilt
+  // hunks describe the same edit session until the next hydration.
+  const reverted =
+    fileDiffs.length === 1 &&
+    parsedFileDiffs[0].hunks.length > 0 &&
+    fileDiffs[0].hunks.length === 0;
   const plainFileEditSession =
     (confirmedEmptyNewFile || reverted) && props.editSession !== undefined
       ? props.editSession
@@ -287,20 +293,6 @@ function hydrationKey(
 
 function resolvePierreOverflow(wordWrap: boolean): "wrap" | "scroll" {
   return wordWrap ? "wrap" : "scroll";
-}
-
-// FileDiff needs a hunk to attach an editor. A reverted change has
-// none, just like an empty new file, but can still have text to edit.
-function isRevertedFileDiff(
-  fileDiffs: ReadonlyArray<FileDiffMetadata>,
-  session: DiffContentPrimitiveProps["editSession"],
-): boolean {
-  return (
-    fileDiffs.length === 1 &&
-    fileDiffs[0].hunks.length === 0 &&
-    session?.oldFile?.contents !== undefined &&
-    session.oldFile.contents === session.newFile.contents
-  );
 }
 
 /**

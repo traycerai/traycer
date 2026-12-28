@@ -808,7 +808,7 @@ async function openInsertion(page: Page) {
   };
 }
 
-test("a reverted insertion shows the file and needs a fresh click before typing", async ({
+test("a reverted insertion needs a fresh click and keeps typing and undo through Git refresh", async ({
   page,
 }) => {
   const { row, reverted } = await openInsertion(page);
@@ -822,11 +822,37 @@ test("a reverted insertion shows the file and needs a fresh click before typing"
   await expect(state).toHaveAttribute("data-change-count", "0");
   await current.click({ position: { x: 1, y: 8 } });
   await expect(diffRoot(page).locator("[data-caret]")).toBeAttached();
-  await page.keyboard.type("h");
+  // Let the real autosave land inside the word, before Git refreshes.
+  await page.keyboard.type("he", { delay: 110 });
   await expect(state).toHaveAttribute(
     "data-saved",
-    reverted.replace("const value25", "hconst value25"),
+    reverted.replace("const value25", "heconst value25"),
   );
+  await page.keyboard.type("llo", { delay: 110 });
+  const hello = reverted.replace("const value25", "helloconst value25");
+  await expect(state).toHaveAttribute("data-saved", hello);
+  await expect(state).toHaveAttribute("data-worker-quiet", "true");
+  const settledReads = async () =>
+    Number(await state.getAttribute("data-contents-settled-count"));
+  const beforeRefresh = await settledReads();
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("refresh-comparison")),
+  );
+  await expect(state).toHaveAttribute(
+    "data-live-patch",
+    /\+helloconst value25/,
+  );
+  await expect.poll(settledReads).toBeGreaterThan(beforeRefresh);
+  await expect(current).toHaveText("helloconst value25 = 25;");
+  await expect(diffRoot(page).locator("[data-caret]")).toBeAttached();
+  await page.keyboard.type(" world", { delay: 110 });
+  await expect(state).toHaveAttribute(
+    "data-saved",
+    hello.replace("helloconst", "hello worldconst"),
+  );
+  await expect(state).toHaveAttribute("data-attach-count", "1");
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(state).toHaveAttribute("data-saved", reverted);
 });
 
 test("a reverted insertion keeps unsaved typing in the comparison", async ({
