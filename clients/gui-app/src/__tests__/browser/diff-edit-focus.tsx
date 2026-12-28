@@ -129,6 +129,18 @@ const spine = new HostClient({
         return response;
       },
       "workspace.writeFile": async (params) => {
+        const currentRevision = await fileContentRevision(
+          harness.worktreeContent,
+        );
+        if (params.expectedRevision !== currentRevision) {
+          return {
+            status: "conflict" as const,
+            workspacePath: params.workspacePath,
+            filePath: params.filePath,
+            currentRevision,
+            error: "File changed on disk",
+          };
+        }
         harness.worktreeContent = params.content;
         harness.comparisonIdentity = "cmp-2";
         harness.writeCount += 1;
@@ -321,14 +333,17 @@ const identity = {
 };
 const initialText = "const first = 1;\nconst second = 2;";
 
+if (params.has("file")) harness.worktreeContent = initialText;
+
 function FileEditorFixture() {
   const [wrap, setWrap] = useState(false);
+  const [disk, setDisk] = useState(initialText);
   const surfaceId = "file-editor";
   const session = useFileEditSession({
     identity,
     surfaceId,
     client: hostClient,
-    diskContent: initialText,
+    diskContent: disk,
     autoAttach: true,
   });
   const editing = session.state?.ownerSurfaceId === surfaceId;
@@ -339,7 +354,7 @@ function FileEditorFixture() {
     enabled: true,
     onActivate: async (request) => {
       await request.editorReady;
-      return session.activate(request, initialText);
+      return session.activate(request, disk);
     },
     onChange: session.setDraft,
     onBlur: session.flush,
@@ -361,11 +376,37 @@ function FileEditorFixture() {
           id="test-state"
           data-status={session.state?.status}
           data-model={content}
+          data-revision={session.state?.baselineRevision}
           data-saved={saved}
+          data-read={disk}
           data-attached={String(adapter.attached)}
         />
         <button id="wrap" onClick={() => setWrap(true)}>
           Wrap lines
+        </button>
+        <button
+          id="format"
+          onClick={() => {
+            const prefix = params.has("multiline") ? "header\n" : "agent-";
+            harness.worktreeContent =
+              params.get("rewrite") ?? prefix + harness.worktreeContent;
+            harness.notify();
+            setDisk(harness.worktreeContent);
+          }}
+        >
+          Format and reread
+        </button>
+        <button
+          id="revert-format"
+          onClick={() => {
+            harness.worktreeContent = harness.worktreeContent.slice(
+              "agent-".length,
+            );
+            harness.notify();
+            setDisk(harness.worktreeContent);
+          }}
+        >
+          Revert format and reread
         </button>
         <div id="tile">
           <WorkspaceFileRenderer
@@ -389,15 +430,29 @@ function FileEditorFixture() {
 
 if (params.has("missing") || params.has("cold")) {
   // The worker can colour the read view even when the editor's own
-  // highlighter cannot load a grammar. Keep this page cold for every key.
+  // highlighter cannot load a grammar. Hold the editor cold through autosave.
   const highlighter = await getSharedHighlighter({ themes: [], langs: [] });
   const load = highlighter.loadLanguage.bind(highlighter);
   const loaded = highlighter.getLoadedLanguages.bind(highlighter);
+  const grammarReady = new Promise<void>((resolve) => {
+    window.addEventListener("release-grammar", () => resolve(), { once: true });
+  });
+  if (params.has("cold")) {
+    // Full renders use the shared highlighter independently of the editor.
+    const render = highlighter.codeToHast.bind(highlighter);
+    highlighter.codeToHast = (text, options) =>
+      render(text, { ...options, lang: "text" });
+    void grammarReady.then(() => {
+      highlighter.codeToHast = render;
+    });
+  }
   highlighter.getLoadedLanguages = () => [];
   highlighter.loadLanguage = async (...languages) => {
     if (params.has("missing")) throw new Error("test grammar unavailable");
-    highlighter.getLoadedLanguages = loaded;
+    await grammarReady;
     await load(...languages);
+    highlighter.getLoadedLanguages = loaded;
+    document.documentElement.dataset.grammarLoaded = "true";
   };
 }
 

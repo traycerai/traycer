@@ -32,7 +32,7 @@ declare global {
 
 async function open(page: Page, options: string): Promise<void> {
   await page.goto(
-    `${fixture("chat-scroll-model")}?line=windowed&turns=30&${options}`,
+    `${fixture("chat-scroll-model")}?line=windowed&${options}&turns=30`,
   );
   await expect(page.locator(SCROLL)).toBeVisible();
   await nextFrames(page, 12);
@@ -479,6 +479,99 @@ test.describe("answer field stays in view while the chat grows", () => {
         return top;
       });
       expect(Math.max(...tops) - Math.min(...tops)).toBeLessThanOrEqual(1);
+    });
+  }
+
+  for (const [arriving, mode] of [
+    ["older messages load", "following-end"],
+    ["older messages load with a short reply", "free-scrolling"],
+  ] as const) {
+    test(`bots view answer stays in place while ${arriving}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await open(page, "view=bots&botSends=12&botSendLines=2&question=text");
+      await page.evaluate(() => window.__chatScrollProbe.holdRanges());
+      await watchField(page);
+      await ask(page, "q1");
+      await focusAnswer(page, false);
+      await page.keyboard.type("Ship it Friday");
+      await nextFrames(page, 2);
+      const stop = await checkBaseline(page);
+      // The older messages come in shorter than the list expected, by more
+      // than the reply adds. Released within a frame, what the list puts off
+      // to the next one is painted before it runs.
+      await page.evaluate(
+        (withReply) =>
+          new Promise<void>((resolve) => {
+            requestAnimationFrame(() => {
+              window.__chatScrollProbe.releaseRangeBatch();
+              if (withReply) {
+                window.__chatScrollProbe.sendToPerson("The answer is here.");
+              }
+              resolve();
+            });
+          }),
+        mode === "free-scrolling",
+      );
+      await expect(page.locator(SCROLL)).toHaveAttribute(
+        "data-scroll-mode",
+        mode,
+      );
+      await settle(page, 12);
+      expectStayed(await stop(), `bots view answer while ${arriving}`);
+      // Only the reply, which comes in below the field, stops the chat
+      // following its end.
+      await expect(page.locator(SCROLL)).toHaveAttribute(
+        "data-scroll-mode",
+        mode,
+      );
+    });
+  }
+
+  for (const [change, run] of [
+    [
+      "the window gets taller than the chat and back",
+      async (page: Page) => {
+        await page.setViewportSize({ width: 1280, height: 867 });
+        await settle(page, 12);
+        await page.setViewportSize({ width: 1280, height: 540 });
+      },
+    ],
+    [
+      "a long answer is replaced with a short one",
+      async (page: Page) => {
+        await page.keyboard.insertText(
+          "a paragraph about shipping. ".repeat(10),
+        );
+        await settle(page, 12);
+        await page.keyboard.press("ControlOrMeta+a");
+        await page.keyboard.type("Ship it Friday");
+      },
+    ],
+  ] as const) {
+    test(`bots view keeps following its end while ${change}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1280, height: 540 });
+      await open(
+        page,
+        "turns=3&view=bots&botSends=2&botSendLines=2&question=text",
+      );
+      await ask(page, "q1");
+      await focusAnswer(page, false);
+      await page.keyboard.type("Ship it Friday");
+      await settle(page, 12);
+      const scroller = page.locator(SCROLL);
+      const before = await scroller.evaluate((node) => node.scrollTop);
+      expect(before).toBeGreaterThan(0);
+      await run(page);
+      await settle(page, 12);
+      await expect(scroller).toHaveAttribute(
+        "data-scroll-mode",
+        "following-end",
+      );
+      expect(await scroller.evaluate((node) => node.scrollTop)).toBe(before);
     });
   }
 
@@ -1438,7 +1531,12 @@ for (const view of ["bots", "detailed"]) {
       }
       await expect(cards).toHaveCount(3);
       await settle(page, 8);
-      const first = cards.first();
+      // In the bots view each request has a row of its own, and the virtual
+      // list can mount those rows in any DOM order.
+      const first =
+        view === "bots"
+          ? page.locator('[data-row-key*="block-q1"] [data-request-card]')
+          : cards.first();
       const openDeny = first.getByRole("button", {
         name: "Deny…",
         exact: true,
