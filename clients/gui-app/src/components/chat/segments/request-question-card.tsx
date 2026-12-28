@@ -27,6 +27,7 @@ import type {
 } from "@traycer/protocol/persistence/epic/content-blocks";
 import {
   InterviewMarkdown,
+  InterviewProgress,
   InterviewQuestionPager,
 } from "@/components/chat/segments/interview-visuals";
 import {
@@ -63,7 +64,10 @@ import {
   type RequestSettler,
 } from "@/components/chat/segments/request-answer-links";
 import {
+  hasAnswer,
+  NOT_ANSWERED,
   requestTitle,
+  sentAnswerText,
   settledFieldValue,
   valueText,
 } from "@/components/chat/segments/request-question-values";
@@ -117,6 +121,21 @@ function answerOf(
     optionIds: [...draft.optionIds],
     text: draft.otherSelected && text.length > 0 ? text : null,
   };
+}
+
+type SentAnswers = ChatRequestSettlement["answers"];
+
+/**
+ * The answers to send. A question left out is left off the list: the host
+ * refuses an empty value, and tells the agent of a missing one to decide it.
+ */
+function answersGiven(answers: SentAnswers): SentAnswers {
+  return answers.filter(({ value }) => hasAnswer(value));
+}
+
+/** One question needs its answer; a card with several can leave any out. */
+function canSendAnswers(input: ChatRequestInput, answered: number): boolean {
+  return input.fields.length > 1 || answered > 0;
 }
 
 /**
@@ -187,6 +206,7 @@ function OpenQuestionCard(props: {
     fieldId: field.fieldId,
     value: answerOf(field, draftOf(field)),
   }));
+  const answeredCount = answersGiven(answers).length;
   const send = (answerList: typeof answers | null): void => {
     if (session.requestAnswer(requestId, answerList) === null) return;
     updateRequestDraft(requestId, (current) => ({
@@ -223,19 +243,16 @@ function OpenQuestionCard(props: {
     window.setTimeout(() => {
       if (!selected || readRequestDraft(requestId) !== selected) return;
       const allowed = session.canStillAnswer();
-      const missing = values.findIndex(
-        (item) => item.value.optionIds.length === 0 && item.value.text === null,
-      );
-      const next = page + 1 < input.fields.length ? page + 1 : missing;
+      const isLast = page + 1 === input.fields.length;
       const sent =
         allowed &&
-        next < 0 &&
-        session.requestAnswer(requestId, values) !== null;
+        isLast &&
+        session.requestAnswer(requestId, answersGiven(values)) !== null;
       updateRequestDraft(requestId, (current) =>
         current === selected
           ? {
               ...current,
-              page: allowed && next >= 0 ? next : page,
+              page: allowed && !isLast ? page + 1 : page,
               highlight: null,
               sent: sent ? "send" : null,
             }
@@ -263,15 +280,13 @@ function OpenQuestionCard(props: {
       }}
       askedAt={props.askedAt}
       actions={{
-        canSend: answers.every(
-          (answer) =>
-            answer.value.optionIds.length > 0 || answer.value.text !== null,
-        ),
+        canSend: canSendAnswers(input, answeredCount),
+        answeredCount,
         pending: session.busy && draft !== null ? draft.sent : null,
         page: draft?.page ?? 0,
         highlight: draft?.highlight ?? null,
         choose,
-        onSend: () => send(answers),
+        onSend: () => send(answersGiven(answers)),
         onSkip: () => send(null),
       }}
       footerOverride={
@@ -444,6 +459,7 @@ const FROZEN_ACTIONS: CardActions = {
   highlight: null,
   choose: () => undefined,
   canSend: false,
+  answeredCount: null,
   pending: null,
   onSend: () => undefined,
   onSkip: () => undefined,
@@ -478,8 +494,10 @@ function QuestionSummary(props: {
   readonly answerOnly: boolean;
 }): ReactNode {
   const { input, settlement } = props;
-  const valueOf = (field: RequestField): ChatRequestFieldValue | null =>
-    settledFieldValue(settlement, field);
+  const textOf = (field: RequestField): string =>
+    settlement.outcome === "answered"
+      ? sentAnswerText(settlement, field)
+      : valueText(field, settledFieldValue(settlement, field));
   const answered = (text: string): ReactNode =>
     text.length === 0 ? null : (
       <>
@@ -489,7 +507,7 @@ function QuestionSummary(props: {
     );
   if (props.answerOnly || input.title !== null || input.fields.length <= 1) {
     const answer = input.fields
-      .map((field) => valueText(field, valueOf(field)))
+      .map(textOf)
       .filter((text) => text.length > 0)
       .join("; ");
     if (props.answerOnly && answer.length > 0) return answer;
@@ -504,7 +522,7 @@ function QuestionSummary(props: {
     <span key={field.fieldId}>
       {index === 0 ? null : "; "}
       {field.label}
-      {answered(valueText(field, valueOf(field)))}
+      {answered(textOf(field))}
     </span>
   ));
 }
@@ -656,6 +674,8 @@ interface CardActions {
   readonly highlight: string | null;
   readonly choose: (page: number, optionId: string) => void;
   readonly canSend: boolean;
+  /** How many questions have an answer; `null` on a frozen card. */
+  readonly answeredCount: number | null;
   /** The press whose answer is in flight; its button shows the spinner. */
   readonly pending: "send" | "skip" | null;
   readonly onSend: () => void;
@@ -704,7 +724,8 @@ function QuestionCardBody(props: {
   const disabled = props.disabled || highlight !== null;
   useMobileQuestionCardCleanup(cardScopeRef, settled === null && !disabled);
   const onEnter = enterAction(disabled, isLast, actions, next);
-  const sentence = settled && settled.outcomeLine;
+  const draft = props.draftOf(field);
+  const sentence = settled && frozenSentence(settled, answerOf(field, draft));
   const inPlace = answersInPlace(props, input.fields);
   return (
     <RequestShell
@@ -716,12 +737,11 @@ function QuestionCardBody(props: {
       settled={settled?.head ?? null}
       aside={
         paged ? (
-          <InterviewQuestionPager
-            current={safePage + 1}
+          <CardPager
+            page={safePage}
             total={input.fields.length}
-            disabled={Boolean(highlight ?? actions.pending)}
-            onPrevious={() => setPage(safePage - 1)}
-            onNext={next}
+            actions={actions}
+            onPage={setPage}
           />
         ) : null
       }
@@ -760,7 +780,7 @@ function QuestionCardBody(props: {
         }}
         field={field}
         showLabel={!titleIsLabel}
-        draft={props.draftOf(field)}
+        draft={draft}
         disabled={disabled}
         mentionRoots={props.mentionRoots}
         onEnter={onEnter}
@@ -778,6 +798,47 @@ function QuestionCardBody(props: {
       {sentence === null ? null : <RequestWhy>{sentence}</RequestWhy>}
     </RequestShell>
   );
+}
+
+/** Which question the card shows and, with room beside it, how many are answered. */
+function CardPager(props: {
+  readonly page: number;
+  readonly total: number;
+  readonly actions: CardActions;
+  readonly onPage: (page: number) => void;
+}): ReactNode {
+  const { page, total, actions, onPage } = props;
+  return (
+    <>
+      <InterviewQuestionPager
+        current={page + 1}
+        total={total}
+        disabled={Boolean(actions.highlight ?? actions.pending)}
+        onPrevious={() => onPage(page - 1)}
+        onNext={() => onPage(page + 1)}
+      />
+      {actions.answeredCount === null ? null : (
+        <div className="@max-md:hidden">
+          <InterviewProgress
+            answeredCount={actions.answeredCount}
+            total={total}
+          />
+        </div>
+      )}
+    </>
+  );
+}
+
+/** Under a frozen question: that it was left out, or what became of the card. */
+function frozenSentence(
+  settled: {
+    readonly frozen: FrozenAnswer;
+    readonly outcomeLine: string | null;
+  },
+  value: ChatRequestFieldValue,
+): string | null {
+  if (settled.frozen === "sent" && !hasAnswer(value)) return NOT_ANSWERED;
+  return settled.outcomeLine;
 }
 
 /** What the card asks: `field`'s question where the page shows it alone, else the title. */
