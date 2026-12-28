@@ -132,7 +132,7 @@ export default defineConfig({
         test: {
           name: "store-fuzz",
           isolate: true,
-          sequence: { groupOrder: 1 },
+          sequence: { setupFiles: "list", groupOrder: 1 },
           include: [STORE_FUZZ_FILE],
           exclude: projectExclude,
         },
