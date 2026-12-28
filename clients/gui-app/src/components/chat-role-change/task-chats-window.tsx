@@ -3,6 +3,8 @@ import { BotMessageSquare, Search } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { AskWhatCanChange } from "@/components/chat-role-change/ask-what-can-change";
 import { ChatChangeRowEnd } from "@/components/chat-role-change/chat-change-row-end";
+import { ChatPullArea } from "@/components/chat-role-change/chat-pull-area";
+import { PullLine } from "@/components/chat-role-change/pull-line";
 import { RoleChangeHeading } from "@/components/chat-role-change/role-change-heading";
 import { useLightDoneChange } from "@/components/chat-role-change/use-light-done-change";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
@@ -219,7 +221,10 @@ function Content(props: {
     >
       <AskWhatCanChange epicId={epicId} hostIds={hostIds} />
       <DialogHeader className="flex-row flex-wrap items-center justify-between">
-        <DialogTitle size="lg">{TITLE}</DialogTitle>
+        <div>
+          <DialogTitle size="lg">{TITLE}</DialogTitle>
+          <PullLine groups={found} />
+        </div>
         {/* The header keeps room for a close button, which is not here. */}
         <InputGroup className="-mr-7 grow max-sm:basis-full sm:max-w-60 sm:basis-0">
           <InputGroupAddon align="inline-start">
@@ -236,28 +241,33 @@ function Content(props: {
           />
         </InputGroup>
       </DialogHeader>
-      <NowView
-        groups={found}
-        isSearched={wanted !== ""}
-        state={view}
-        onStateChange={setView}
-        count={areWhole ? nowCounts(pairs) : null}
-        slot={<RoleChangeHeading epicId={epicId} />}
-        notKnownLine={notKnownLine}
-        nowRowEnd={nowRowEnd}
-      >
-        {wanted === "" && areWhole && archived > 0 ? (
-          <ArchivedLine count={archived} />
-        ) : null}
-        {found.length === 0 && wanted !== "" ? (
-          <p
-            role="status"
-            className="px-3 py-2 text-muted-foreground @2xl:px-5"
+      <ChatPullArea groups={groups}>
+        {(pull) => (
+          <NowView
+            groups={found}
+            isSearched={wanted !== ""}
+            state={view}
+            onStateChange={setView}
+            count={areWhole ? nowCounts(pairs) : null}
+            slot={<RoleChangeHeading epicId={epicId} otherwise={null} />}
+            notKnownLine={notKnownLine}
+            nowRowEnd={nowRowEnd}
+            pull={pull}
           >
-            No chat with that name.
-          </p>
-        ) : null}
-      </NowView>
+            {wanted === "" && areWhole && archived > 0 ? (
+              <ArchivedLine count={archived} />
+            ) : null}
+            {found.length === 0 && wanted !== "" ? (
+              <p
+                role="status"
+                className="px-3 py-2 text-muted-foreground @2xl:px-5"
+              >
+                No chat with that name.
+              </p>
+            ) : null}
+          </NowView>
+        )}
+      </ChatPullArea>
       <DialogFooter ref={keepNoticesAbove}>
         <Button type="button" onClick={onClose}>
           Done
