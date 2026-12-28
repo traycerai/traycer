@@ -1,4 +1,5 @@
 import {
+  WINDOWS_HOST_REOPEN_REQUIRED,
   HOST_MAINTENANCE_TARGET_CHANGED,
   HOST_MAINTENANCE_TARGET_UNVERIFIED,
 } from "@traycer-clients/shared/platform/runner-host";
@@ -1100,6 +1101,21 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
       );
     },
   );
+
+  bridge.handleInvoke(RunnerHostInvoke.traycerHostReopenForUpdate, async () => {
+    if (
+      process.platform !== "win32" ||
+      !("reopenForHostUpdate" in bridge.options)
+    )
+      return;
+    const status = await bridge.options.hostController.getStatus();
+    if (
+      !status.removedByUser &&
+      status.lastEnsureFailure?.code === WINDOWS_HOST_REOPEN_REQUIRED.code
+    ) {
+      bridge.options.reopenForHostUpdate?.();
+    }
+  });
 
   bridge.handleInvoke(
     RunnerHostInvoke.traycerHostConvergeReady,

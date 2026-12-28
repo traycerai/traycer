@@ -1,3 +1,4 @@
+import { LocalHostUpdateRecovery } from "@/components/host/local-host-update-recovery";
 import { useState, type ReactNode } from "react";
 import type { SelectionIncompatibility } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { Button } from "@/components/ui/button";
@@ -30,12 +31,22 @@ export function HostUpdateRequiredAction(props: {
   return <HostUpdateAction key={action.hostId} {...action} />;
 }
 
-/** Updates the named host even while the surface has no host connection. */
-export function HostUpdateAction(props: {
+interface HostUpdateActionProps {
   readonly hostId: string;
   readonly testId: string;
   readonly buttonVariant?: "default" | "outline";
-}): ReactNode {
+}
+
+/** Updates the named host even while the surface has no host connection. */
+export function HostUpdateAction(props: HostUpdateActionProps): ReactNode {
+  return (
+    <LocalHostUpdateRecovery hostId={props.hostId}>
+      <UpdateControls {...props} />
+    </LocalHostUpdateRecovery>
+  );
+}
+
+function UpdateControls(props: HostUpdateActionProps): ReactNode {
   const update = useOlderHostUpdate(props.hostId);
   const localHostId = useReactiveLocalHostId();
   const progress = useHostProvisioningProgress();

@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { chatSubscribeV178, chatSubscribeV179 } from "../subscribe";
+import {
+  chatSubscribeV178,
+  chatSubscribeV179,
+  chatSubscribeV180,
+} from "../subscribe";
 import {
   chatRangeResponseSchema,
   chatLoadRangeRequestSchema,
@@ -55,7 +59,7 @@ const assistant = messageSchema.parse({
 });
 
 describe("chat.subscribe@1.79 held turn range wire", () => {
-  it("accepts the bounded held-turn offer only on 1.79", () => {
+  it("accepts the bounded held-turn offer from 1.79 onward", () => {
     expect(chatLoadRangeRequestSchema.parse(request).heldTurn).toEqual(
       heldTurn,
     );
@@ -66,13 +70,12 @@ describe("chat.subscribe@1.79 held turn range wire", () => {
       hasBinaryPayload: false,
       request,
     };
-    expect(chatSubscribeV179.clientFrameSchema.safeParse(frame).success).toBe(
-      true,
+    for (const line of [chatSubscribeV179, chatSubscribeV180]) {
+      expect(line.clientFrameSchema.parse(frame)).toEqual(frame);
+    }
+    expect(chatSubscribeV178.clientFrameSchema.parse(frame)).not.toHaveProperty(
+      "request.heldTurn",
     );
-    const oldFrame = chatSubscribeV178.clientFrameSchema.safeParse(frame);
-    expect(oldFrame.success).toBe(true);
-    if (oldFrame.success && oldFrame.data.kind === "loadRange")
-      expect(oldFrame.data.request).not.toHaveProperty("heldTurn");
     expect(chatSubscribeV179.schemaVersion).toEqual({ major: 1, minor: 79 });
   });
 
@@ -129,11 +132,13 @@ describe("chat.subscribe@1.79 held turn range wire", () => {
       hasBinaryPayload: false,
       range: { ...response, heldTurn: { ...heldTurn, kind: "unchanged" } },
     } as const;
-    const current = projectChatServerFrameForVersion(frame, {
-      major: 1,
-      minor: 79,
-    });
-    if (current.kind === "range") expect(current.range).toEqual(frame.range);
+    for (const line of [chatSubscribeV179, chatSubscribeV180]) {
+      const current = projectChatServerFrameForVersion(
+        frame,
+        line.schemaVersion,
+      );
+      expect(line.serverFrameSchema.parse(current)).toEqual(frame);
+    }
     for (let minor = 0; minor <= 78; minor += 1) {
       const old = projectChatServerFrameForVersion(frame, { major: 1, minor });
       if (old.kind === "range")

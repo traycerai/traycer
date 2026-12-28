@@ -6,7 +6,7 @@ import { normalizeCloudEvent } from "@/lib/comm-graph/comm-graph-cloud-subscript
  * A held position whose message the history does not hold, with none before it:
  * there is nothing to show at it, so the graph is live again.
  */
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, renderHook } from "@testing-library/react";
 import {
   afterEach,
   beforeEach,
@@ -24,6 +24,10 @@ import { useCommGraphPlayback } from "@/components/epic-canvas/comm-graph/use-co
 import { useCommGraphTransport } from "@/components/epic-canvas/comm-graph/use-comm-graph-transport";
 import { useCommGraphHeldFeed } from "@/components/epic-canvas/comm-graph/use-comm-graph-held-feed";
 import { useCommGraphPictureRows } from "@/components/epic-canvas/comm-graph/use-comm-graph-timeline";
+import {
+  GraphTestCalls,
+  waitForGraphSignal,
+} from "@/lib/comm-graph/__tests__/graph-test-signals";
 import { setPagedGraphOpenerForTests } from "@/lib/comm-graph/__tests__/cloud-page-ports";
 import { __resetCommGraphCloudRegistryForTests } from "@/lib/comm-graph/comm-graph-cloud-registry";
 import { __resetCommGraphRegistryForTests } from "@/lib/comm-graph/comm-graph-registry";
@@ -36,6 +40,29 @@ import {
   useCommGraphTimelineStore,
 } from "@/stores/epics/comm-graph-timeline-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+
+import { pairCursor } from "@/components/agent-conversation/__tests__/pair-read-fixtures";
+import {
+  graphPageFrom,
+  teamPageFrame,
+  testGraphPool,
+} from "@/hooks/environment/__tests__/graph-pool-pages";
+import { PoolArmClient } from "@/hooks/environment/__tests__/arm-pool-test-support";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import type { EnvironmentGraphScope } from "@/hooks/environment/use-environment-arms";
+import type { HostRpcRegistry } from "@/lib/host";
+import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
+
+const binding = vi.hoisted(() => ({
+  current: null as Pick<
+    HostRuntimeBinding<HostRpcRegistry>,
+    "hostClient"
+  > | null,
+}));
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useHostBinding: () => binding.current,
+}));
 
 const openTransportStub = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/host/use-durable-stream-transport", () => ({
@@ -55,22 +82,15 @@ vi.mock("@/hooks/host/use-listed-hosts", async () => {
 const arm = vi.hoisted(() => ({
   historySettled: true,
   pending: false,
-  failed: false,
   events: [] as HostCommunicationGraphCloudFeedEvent[],
-  arrivals: [],
+  scope: null as EnvironmentGraphScope | null,
+  environmentIds: ["environment-1"],
 }));
 vi.mock("@/hooks/environment/use-environment-arms", () => ({
-  useEnvironmentArmGraphEvents: () => ({
-    ...arm,
-    histories: [
-      {
-        key: "test-arm",
-        environmentId: "environment-1",
-        lifetime: null,
-        cursor: null,
-        events: arm.events,
-      },
-    ],
+  useEnvironmentGraphFeeds: () => ({
+    scope: arm.events.length > 0 ? arm.scope : null,
+    environmentIds: arm.events.length > 0 ? arm.environmentIds : [],
+    pending: arm.pending || !arm.historySettled,
   }),
 }));
 
@@ -103,6 +123,21 @@ function cloudRow(
   };
 }
 
+const TEAM_EVENT_ID = pairCursor(7).eventId;
+
+async function catchUpArm() {
+  const scope = arm.scope;
+  if (scope === null || !(scope.client instanceof PoolArmClient))
+    throw new Error("Expected a team stream client");
+  const { client } = scope;
+  await client.openedArms.whenCount(1, "the team tail to open");
+  expect(client.armSessions).toHaveLength(1);
+  const head = arm.events.at(-1)?.ingestVersion ?? 0;
+  act(() =>
+    client.armSessions[0].emit(teamPageFrame(EPIC, [], head, true), null),
+  );
+}
+
 const ROWS = [cloudRow("row-1", 1, 1_000), cloudRow("row-2", 2, 2_000)];
 const HEAD = { ingestVersion: 2, eventId: "row-2" };
 
@@ -114,10 +149,10 @@ function gone(timestamp: number): CommGraphTimeCursor {
 /** The cloud subscriptions the graph opens from here on. */
 function captureSubscriptions(
   closes: Array<Mock<() => void>>,
-): CommGraphCloudSubscriptionRequest[] {
-  const requests: CommGraphCloudSubscriptionRequest[] = [];
+): GraphTestCalls<CommGraphCloudSubscriptionRequest> {
+  const requests = new GraphTestCalls<CommGraphCloudSubscriptionRequest>();
   setPagedGraphOpenerForTests((request) => {
-    requests.push(request);
+    requests.record(request);
     const close = vi.fn<() => void>();
     closes.push(close);
     return { close };
@@ -146,8 +181,9 @@ async function openFeedOf(
   const closes: Array<Mock<() => void>> = [];
   const requests = captureSubscriptions(closes);
   const view = renderTransport();
-  await waitFor(() => expect(requests).toHaveLength(1));
-  const { handlers } = requests[0];
+  await requests.whenCount(1, "the personal feed to open");
+  expect(requests.calls).toHaveLength(1);
+  const { handlers } = requests.calls[0];
   act(() => {
     handlers.onAvailability("available");
     handlers.onSnapshot(rows, head.ingestVersion, null);
@@ -175,6 +211,24 @@ function held() {
   return { cursor, playing };
 }
 
+async function whenHolding(expected: {
+  readonly cursor: CommGraphTimeCursor | null;
+  readonly playing: boolean;
+}): Promise<void> {
+  await waitForGraphSignal(
+    expected.cursor === null
+      ? "the graph to return to Live"
+      : `the graph to hold ${expected.cursor.eventId ?? String(expected.cursor.timestamp)}`,
+    useCommGraphTimelineStore.subscribe,
+    held,
+    (current) =>
+      current.cursor?.eventId === expected.cursor?.eventId &&
+      current.cursor?.timestamp === expected.cursor?.timestamp &&
+      current.playing === expected.playing,
+  );
+  expect(held()).toEqual(expected);
+}
+
 const LIVE = { cursor: null, playing: false };
 
 describe("a held position without a message at or before it", () => {
@@ -194,6 +248,15 @@ describe("a held position without a message at or before it", () => {
     arm.historySettled = true;
     arm.pending = false;
     arm.events = [];
+    arm.scope = {
+      poolHostId: POOL_HOST_ID,
+      client: new PoolArmClient(),
+      viewerId: "user-1",
+    };
+    binding.current = testGraphPool({
+      "environment.communicationGraph.readPage": (request) =>
+        graphPageFrom(arm.events, request),
+    });
     __resetCommGraphCloudRegistryForTests();
     __resetCommGraphRegistryForTests();
   });
@@ -214,7 +277,7 @@ describe("a held position without a message at or before it", () => {
 
     hold(gone(500));
 
-    await waitFor(() => expect(held()).toEqual(LIVE));
+    await whenHolding(LIVE);
     expect(view.result.current.position).toBeNull();
   });
 
@@ -228,7 +291,7 @@ describe("a held position without a message at or before it", () => {
 
     finish();
 
-    await waitFor(() => expect(held()).toEqual(LIVE));
+    await whenHolding(LIVE);
   });
 
   it("is kept while an environment's history is still loading", async () => {
@@ -243,7 +306,7 @@ describe("a held position without a message at or before it", () => {
     arm.historySettled = true;
     view.rerender();
 
-    await waitFor(() => expect(held()).toEqual(LIVE));
+    await whenHolding(LIVE);
   });
 
   it.each([
@@ -266,7 +329,7 @@ describe("a held position without a message at or before it", () => {
       arm.pending = false;
       view.rerender();
 
-      await waitFor(() => expect(held()).toEqual(LIVE));
+      await whenHolding(LIVE);
     },
   );
 
@@ -276,12 +339,16 @@ describe("a held position without a message at or before it", () => {
     const view = renderHook(() =>
       useCommGraphHeldFeed(EPIC, ["origin-a"], null),
     );
-    await waitFor(() => expect(requests).toHaveLength(1));
+    await requests.whenCount(
+      1,
+      "the personal feed to open while the team list is pending",
+    );
+    expect(requests.calls).toHaveLength(1);
 
     act(() => {
-      requests[0].handlers.onAvailability("available");
-      requests[0].handlers.onSnapshot(ROWS, 2, null);
-      requests[0].handlers.onCaughtUp(HEAD, 2);
+      requests.calls[0].handlers.onAvailability("available");
+      requests.calls[0].handlers.onSnapshot(ROWS, 2, null);
+      requests.calls[0].handlers.onCaughtUp(HEAD, 2);
     });
 
     expect(view.result.current.state).toBe("loading");
@@ -326,7 +393,7 @@ describe("a held position without a message at or before it", () => {
 
       act(() => view.result.current.returnToReplay());
 
-      await waitFor(() => expect(held()).toEqual({ cursor, playing: false }));
+      await whenHolding({ cursor, playing: false });
       expect(view.result.current.shown?.eventId).toBe(shown);
     },
   );
@@ -348,12 +415,13 @@ describe("a held position without a message at or before it", () => {
     expect(held()).toEqual({ cursor: SAVED, playing: true });
 
     arm.events = [
-      { ...cloudRow("row-env", 7, 1_500), originHostId: "env-host" },
+      { ...cloudRow(TEAM_EVENT_ID, 7, 1_500), originHostId: "env-host" },
     ];
     view.rerender();
+    await catchUpArm();
 
     expect(held()).toEqual({
-      cursor: { ...SAVED, eventId: "row-env" },
+      cursor: { ...SAVED, eventId: TEAM_EVENT_ID },
       playing: true,
     });
   });
@@ -406,7 +474,7 @@ describe("a held position without a message at or before it", () => {
       saved: { timestamp: 1_000, hostId: "origin-a", id: 1 },
       eventId: "row-1",
     },
-    { feed: "team", saved: SAVED, eventId: "row-env" },
+    { feed: "team", saved: SAVED, eventId: TEAM_EVENT_ID },
   ])(
     "keeps queued steps while resolving a saved $feed position",
     async ({ saved, eventId }) => {
@@ -417,7 +485,7 @@ describe("a held position without a message at or before it", () => {
       const before = readCommGraphTimelineEpicState(EPIC);
       expect(before.pendingSteps).toEqual([1]);
 
-      if (eventId === "row-env") {
+      if (eventId === TEAM_EVENT_ID) {
         arm.events = [
           {
             ...cloudRow(eventId, saved.id, saved.timestamp),
@@ -425,32 +493,41 @@ describe("a held position without a message at or before it", () => {
           },
         ];
         view.rerender();
+        await catchUpArm();
       }
       finish();
 
-      await waitFor(() =>
-        expect(readCommGraphTimelineEpicState(EPIC)).toMatchObject({
-          cursor: { ...saved, eventId },
-          pendingSteps: [1],
-          jumps: before.jumps,
-        }),
+      await waitForGraphSignal(
+        "the saved cursor to resolve to its event id",
+        useCommGraphTimelineStore.subscribe,
+        () => readCommGraphTimelineEpicState(EPIC).cursor,
+        (cursor) => cursor?.eventId === eventId,
       );
+      expect(readCommGraphTimelineEpicState(EPIC)).toMatchObject({
+        cursor: { ...saved, eventId },
+        pendingSteps: [1],
+        jumps: before.jumps,
+      });
 
       arm.historySettled = true;
       view.rerender();
 
-      await waitFor(() =>
-        expect(readCommGraphTimelineEpicState(EPIC)).toMatchObject({
-          cursor: {
-            timestamp: 2_000,
-            hostId: "origin-a",
-            id: 2,
-            eventId: "row-2",
-          },
-          pendingSteps: [],
-          jumps: before.jumps + 1,
-        }),
+      await waitForGraphSignal(
+        "the queued step to land on row-2",
+        useCommGraphTimelineStore.subscribe,
+        () => readCommGraphTimelineEpicState(EPIC).cursor,
+        (cursor) => cursor?.eventId === "row-2",
       );
+      expect(readCommGraphTimelineEpicState(EPIC)).toMatchObject({
+        cursor: {
+          timestamp: 2_000,
+          hostId: "origin-a",
+          id: 2,
+          eventId: "row-2",
+        },
+        pendingSteps: [],
+        jumps: before.jumps + 1,
+      });
     },
   );
 
@@ -519,7 +596,7 @@ describe("a held position without a message at or before it", () => {
 
       deleteBefore(3);
 
-      await waitFor(() => expect(held()).toEqual(LIVE));
+      await whenHolding(LIVE);
       expect(view.result.current.position).toBeNull();
     },
   );
@@ -554,14 +631,13 @@ describe("play and a held position while the feed is closed", () => {
   });
 
   /** The sign-in can no longer be vouched for, which closes the feed. */
-  async function closeFeed(close: Mock<() => void>): Promise<void> {
+  function closeFeed(close: Mock<() => void>): void {
     act(() => useAuthStore.setState({ status: "unverified" }));
-    await waitFor(() => expect(close).toHaveBeenCalled());
+    expect(close).toHaveBeenCalled();
   }
 
   /** Plays from the last row but one for two ticks of the first speed. */
   function playFromLastButOne(): void {
-    // Fake from here on: `waitFor` needs the real ones.
     vi.useFakeTimers();
     hold({ timestamp: 1_000, hostId: "origin-a", id: 1, eventId: "row-1" });
     for (let tick = 0; tick < 2; tick += 1) {
@@ -574,7 +650,7 @@ describe("play and a held position while the feed is closed", () => {
   it("plays off the end to live once the history has been read", async () => {
     const { finish, closes } = await openFeed();
     finish();
-    await closeFeed(closes[0]);
+    closeFeed(closes[0]);
 
     playFromLastButOne();
 
@@ -649,9 +725,12 @@ describe("play and a held position while the feed is closed", () => {
           .setCursor(EPIC, COMM_GRAPH_FIRST_POSITION),
       );
       const view = renderTransport();
-      await waitFor(() => expect(requests).toHaveLength(1));
+      await act(() =>
+        requests.whenCount(1, "the personal feed to open at Home"),
+      );
+      expect(requests.calls).toHaveLength(1);
       expect(view.result.current.shown?.eventId).toBe("row-1");
-      act(() => requests[0].handlers.onAvailability("available"));
+      act(() => requests.calls[0].handlers.onAvailability("available"));
 
       const atLast = {
         eventId: last.eventId,
@@ -705,7 +784,7 @@ describe("play and a held position while the feed is closed", () => {
     });
     act(() => useAuthStore.setState({ status: "unverified" }));
     expect(closes[0]).toHaveBeenCalled();
-    const resumed = reopenFeed(requests);
+    const resumed = reopenFeed(requests.calls);
     act(() => {
       resumed.onAvailability("available");
       resumed.onSnapshot([], 3, 2);
@@ -788,20 +867,21 @@ describe("play and a held position while the feed is closed", () => {
   it("keeps a position with no message before it until the feed is back and caught up", async () => {
     const { finish, closes, requests } = await openFeed();
     finish();
-    await closeFeed(closes[0]);
+    closeFeed(closes[0]);
 
     hold(gone(500));
 
     expect(held()).toEqual({ cursor: gone(500), playing: true });
 
     act(() => useAuthStore.setState({ status: "signed-in" }));
-    await waitFor(() => expect(requests).toHaveLength(2));
+    await requests.whenCount(2, "the personal feed to reopen after sign-in");
+    expect(requests.calls).toHaveLength(2);
     act(() => {
-      requests[1].handlers.onAvailability("available");
-      requests[1].handlers.onSnapshot(ROWS, HEAD.ingestVersion, null);
-      requests[1].handlers.onCaughtUp(HEAD, HEAD.ingestVersion);
+      requests.calls[1].handlers.onAvailability("available");
+      requests.calls[1].handlers.onSnapshot(ROWS, HEAD.ingestVersion, null);
+      requests.calls[1].handlers.onCaughtUp(HEAD, HEAD.ingestVersion);
     });
 
-    await waitFor(() => expect(held()).toEqual(LIVE));
+    await whenHolding(LIVE);
   });
 });

@@ -12813,7 +12813,63 @@ describe("failed outcomes carry the CLI error code", () => {
 // round-trip. Absent today (`undefined`), so every row here is red on
 // current bytes.
 // ---------------------------------------------------------------------------
+const cliMessage = "Run the command from a terminal outside Traycer.";
+const reopenMessage =
+  "Traycer needs to reopen to update the host on this computer.";
+
+function windowsHandoffRefusal(): TraycerCliError {
+  return Object.assign(
+    new TraycerCliError("E_SERVICE_CONTROL_FAILED", cliMessage),
+    { details: { reason: "windows-host-ancestry" } },
+  );
+}
+
+it("keeps terminal instructions out of a host stop refusal", async () => {
+  const controller = newController("production");
+  vi.mocked(streamBundledTraycerCliJson).mockRejectedValueOnce(
+    windowsHandoffRefusal(),
+  );
+  expect(
+    await controller.stopHost({
+      mode: "force",
+      spawn: "attached",
+      withdrawal: null,
+    }),
+  ).toEqual({
+    kind: "failed",
+    message:
+      "Choose File → Exit, then open Traycer from the Start menu and try again.",
+  });
+  expect((await controller.getStatus()).lastEnsureFailure).toBeNull();
+});
+
 describe("HostControllerStatus.lastEnsureFailure", () => {
+  it("keeps the Windows reopen action while the reachable host is too old", async () => {
+    const controller = newController("production");
+    writeInstallRecord("production", {
+      version: "1.5.4",
+      runtimeVersion: "1.5.4",
+    });
+    vi.mocked(streamBundledTraycerCliJson).mockRejectedValueOnce(
+      windowsHandoffRefusal(),
+    );
+    const outcome = await controller.convergeReady(
+      false,
+      { kind: "background" },
+      "keep-installed",
+    );
+    expect(outcome).toMatchObject({
+      kind: "failed",
+      message: "Traycer needs to reopen to update the host on this computer.",
+    });
+    writePidMetadata("production", { version: "1.5.4", pid: process.pid });
+    expect((await controller.getStatus()).lastEnsureFailure?.code).toBe(
+      "E_WINDOWS_HOST_REOPEN_REQUIRED",
+    );
+    writePidMetadata("production", { version: "2.0.0-rc.1", pid: process.pid });
+    expect((await controller.getStatus()).lastEnsureFailure).toBeNull();
+  });
+
   it("a failed convergeReady with a TraycerCliError records {message, code}", async () => {
     const controller = newController("production");
     writeInstallRecord("production", {
@@ -21627,6 +21683,81 @@ describe("manual Update now selects the carried archive", () => {
     runtimeVersion: "1.6.0",
     action: "installed" as const,
   };
+
+  it.each([
+    ["ensure", "1.5.4", "2.0.0-rc.1"],
+    ["apply", "1.5.4", "2.0.0-rc.1"],
+    ["ensure", "2.0.0-rc.1", "2.0.0-rc.2"],
+    ["apply", "2.0.0-rc.1", "2.0.0-rc.2"],
+  ] as const)(
+    "keeps a refused manual %s on %s actionable until %s is running",
+    async (command, current, target) => {
+      const controller = newController("production");
+      writeInstallRecord("production", {
+        version: current,
+        runtimeVersion: current,
+      });
+      writePidMetadata("production", { version: current, pid: process.pid });
+      if (command === "ensure") writeCarriedDescriptor(target);
+      else writeStagedRecord("production", target, target);
+      const latest = command === "ensure" ? current : target;
+      vi.mocked(runBundledTraycerCliJson).mockResolvedValue(
+        availableSnapshotFixture(latest, [latest]),
+      );
+      vi.mocked(streamBundledTraycerCliJson).mockImplementation(
+        async (opts) => {
+          if (opts.args.includes("download")) return { data: {} };
+          throw windowsHandoffRefusal();
+        },
+      );
+      const result = await controller.applyStaged("manual", false);
+      expect(commands(command)).toHaveLength(1);
+      expect((await controller.getStatus()).lastEnsureFailure).toEqual({
+        code: "E_WINDOWS_HOST_REOPEN_REQUIRED",
+        message: reopenMessage,
+      });
+      expect(result).toMatchObject({
+        kind: "failed",
+        message: reopenMessage,
+        errorCode: "E_WINDOWS_HOST_REOPEN_REQUIRED",
+      });
+      writePidMetadata("production", { version: target, pid: process.pid });
+      expect((await controller.getStatus()).lastEnsureFailure).toBeNull();
+    },
+  );
+
+  it("shows a later startup failure ahead of a refused update while down", async () => {
+    const controller = newController("production");
+    writeInstallRecord("production", {
+      version: "1.5.4",
+      runtimeVersion: "1.5.4",
+    });
+    writeCarriedDescriptor("2.0.0-rc.1");
+    vi.mocked(runBundledTraycerCliJson).mockResolvedValue(
+      availableSnapshotFixture("1.5.4", ["1.5.4"]),
+    );
+    vi.mocked(streamBundledTraycerCliJson).mockRejectedValueOnce(
+      windowsHandoffRefusal(),
+    );
+    await controller.applyStaged("manual", false);
+    expect((await controller.getStatus()).lastEnsureFailure?.code).toBe(
+      "E_WINDOWS_HOST_REOPEN_REQUIRED",
+    );
+    vi.mocked(streamBundledTraycerCliJson).mockRejectedValueOnce(
+      new TraycerCliError(
+        "E_SERVICE_REGISTRATION_DISABLED",
+        "service registration is disabled",
+      ),
+    );
+    await controller.convergeReady(
+      false,
+      { kind: "background" },
+      "keep-installed",
+    );
+    expect((await controller.getStatus()).lastEnsureFailure?.code).toBe(
+      "E_SERVICE_REGISTRATION_DISABLED",
+    );
+  });
 
   it("installs the carried 1.6.0 while the registry latest is still 1.5.4, and launch does not", async () => {
     writeInstallRecord("production", {

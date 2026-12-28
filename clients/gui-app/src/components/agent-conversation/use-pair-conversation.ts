@@ -26,6 +26,7 @@ import {
 } from "@/lib/comm-graph/comm-graph-feed-reads";
 import { pairReachHolding } from "@/lib/comm-graph/comm-graph-pair-reach";
 import {
+  commGraphRelayStatus,
   isCursorAfter,
   type CommGraphCloudSubscriptionHandle,
   type CommGraphCloudSubscriptionHandlers,
@@ -317,7 +318,7 @@ function useLiveTail(args: {
             );
           },
           onStatus: (status) => {
-            if (status !== "denied") turn.report(status);
+            if (status !== "denied") turn.report(commGraphRelayStatus(status));
             else if (turn.isCurrent()) readers.onDenied(turn.feed);
           },
         },

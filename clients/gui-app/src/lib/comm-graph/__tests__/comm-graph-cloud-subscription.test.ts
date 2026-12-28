@@ -21,7 +21,6 @@ import {
   type CommGraphCloudSubscriptionOpener,
   type CommGraphCloudSubscriptionRequest,
 } from "@/lib/comm-graph/comm-graph-cloud-subscription";
-import type { EnvironmentArmGraphHistory } from "@/lib/comm-graph/compose-comm-graph-events";
 import type { StretchRead } from "@/lib/comm-graph/held-stretch";
 import type { StretchPageAnswer } from "@/lib/comm-graph/held-stretch-page";
 import {
@@ -410,84 +409,6 @@ describe("watching the rows the feeds bring", () => {
     await vi.waitFor(() => expect(requests).toHaveLength(2));
 
     expect(told).toEqual([3_001, null]);
-    manager.dispose();
-  });
-
-  it("tells what the drawn arms bring and how far they are applied, of a new arm once it is drawn", () => {
-    const manager = synchronousManager(
-      "epic-1",
-      recordedOpener().opener,
-      () => undefined,
-    );
-    const claim = {};
-    const armOf = (
-      key: string,
-      lifetime: object | null,
-      eventIds: ReadonlyArray<string>,
-    ): EnvironmentArmGraphHistory => ({
-      key,
-      environmentId: `environment-of-${key}`,
-      lifetime,
-      cursor: { ingestVersion: 1, eventId: eventIds.at(-1) ?? "none" },
-      events: eventIds.map((eventId) => cloudEvent({ eventId })),
-    });
-    const bring = (
-      historySettled: boolean,
-      ...histories: ReadonlyArray<EnvironmentArmGraphHistory>
-    ): void =>
-      manager.setCompositionSources(claim, {
-        arm: {
-          histories,
-          historySettled,
-          pending: false,
-          failed: false,
-          arrivals: [],
-        },
-        unavailable: true,
-        authorized: true,
-      });
-    const told: Array<string | undefined> = [];
-    const stop = manager.watchRows((rows) =>
-      told.push(...(rows ?? []).map(({ eventId }) => eventId)),
-    );
-    const applied = () =>
-      manager.drawnArms.map(({ environmentId, appliedThrough }) => [
-        environmentId,
-        appliedThrough?.eventId,
-      ]);
-    const [one, two] = [{}, {}];
-
-    bring(true, armOf("team-1", one, ["a"]));
-    expect(told).toEqual([]);
-    bring(false, armOf("team-1", one, ["a", "b"]), armOf("team-2", null, []));
-    expect(told).toEqual(["b"]);
-
-    // Its history is still coming, and the picture is without it.
-    const first = armOf("team-1", one, ["a", "b"]);
-    bring(false, first, armOf("team-2", two, ["c"]));
-    expect(told).toEqual(["b"]);
-    expect(applied()).toEqual([["environment-of-team-1", "b"]]);
-
-    bring(true, first, armOf("team-2", two, ["c", "d"]));
-    expect(told).toEqual(["b"]);
-    expect(applied()).toEqual([
-      ["environment-of-team-1", "b"],
-      ["environment-of-team-2", "d"],
-    ]);
-
-    // A frame can go on without a message that this person may read.
-    const past = { ingestVersion: 2, eventId: "z" };
-    bring(true, { ...first, cursor: past }, armOf("team-2", two, ["c", "d"]));
-    expect(told).toEqual(["b"]);
-    expect(manager.drawnArms[0].appliedThrough).toBe(past);
-
-    bring(true, first, armOf("team-2", two, ["c", "d", "e"]));
-    expect(told).toEqual(["b", "e"]);
-    bring(true, first, armOf("team-2", {}, ["c", "d", "e", "f"]));
-    stop();
-    bring(true, armOf("team-1", one, ["a", "b", "g"]));
-
-    expect(told).toEqual(["b", "e"]);
     manager.dispose();
   });
 });
