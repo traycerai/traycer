@@ -292,3 +292,40 @@ for (const cluster of ["😀", "👨‍👩‍👧‍👦", "👍🏽", "e\u0301
     },
   );
 }
+
+test("typing in a saved file preserves the untouched row and saves every key", async ({
+  page,
+}) => {
+  await start(page, "plain");
+  await page.keyboard.type("a");
+  await checkFile(page, "a" + original);
+  const untouched = await lines(page).last().elementHandle();
+  await page.keyboard.type("bcdef");
+  await checkFile(page, "abcdef" + original);
+  expect(await untouched.evaluate((row) => row.isConnected)).toBe(true);
+});
+
+test("a failed incremental redraw leaves the full file render available", async ({
+  page,
+}) => {
+  await start(page, "plain");
+  await page.keyboard.type("a");
+  await checkFile(page, "a" + original);
+  await lines(page)
+    .first()
+    .evaluate((row) => {
+      Object.defineProperty(row, "replaceChildren", {
+        configurable: true,
+        value() {
+          Reflect.deleteProperty(row, "replaceChildren");
+          throw new Error("failed incremental paint");
+        },
+      });
+    });
+  const failure = page.waitForEvent("console", (message) =>
+    message.text().includes("failed incremental paint"),
+  );
+  await page.keyboard.type("b");
+  await failure;
+  await checkFile(page, "ab" + original);
+});

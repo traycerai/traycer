@@ -71,7 +71,15 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  		}
  		this.#markerRenderer?.removePopover();
  		this.#computeContentOffset(this.#contentElement);
-@@ -2562,7 +2605,7 @@
+@@ -1642,6 +1685,7 @@
+ 			renderLineAnnotations(newLineAnnotations, contentEl, gutterEl);
+ 		}
+ 		if (this.#options.__debug === true) console.log(`[diffs/editor] re-render in: ${round(performance.now() - t2)}ms,`, `tokenize in: ${round(t2 - t)}ms (${dirtyLines.size} dirty lines)`);
++		return !tokenizer.needsRecolor && !didLineCountChange && dirtyLines.size > 0 && renderRange === void 0;
+ 	}
+ 	#handleInput(inputType, data) {
+ 		switch (inputType) {
+@@ -2562,7 +2606,7 @@
  	}
  	#applyChange(change, newSelections, newLineAnnotations, options) {
  		const fileRef = this.getFile();
@@ -80,7 +88,7 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  		if (fileRef !== void 0 && onChange !== void 0) {
  			const lineAnnotations = newLineAnnotations ?? this.#lineAnnotations;
  			onChange(fileRef, lineAnnotations, {
-@@ -2597,8 +2640,19 @@
+@@ -2597,8 +2641,27 @@
  				} else shouldUpdateBuffer = true;
  			}
  		}
@@ -88,7 +96,15 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
 -		if (options?.skipSearchRefresh !== true && this.#searchPanel !== void 0 && this.#matches !== void 0) this.#searchPanel.updateMatches({ syncSelection: false });
 +		// The edit is already published. A paint failure must not leave the next key at the old selection.
 +		try {
-+			this.#rerender(change, newLineAnnotations, renderRange, shouldUpdateBuffer);
++			const painted = this.#rerender(change, newLineAnnotations, renderRange, shouldUpdateBuffer);
++			// File compares the next React value with its last full render. Include rows already painted
++			// by this editor in that comparison without mutating the caller's file or its render cache.
++			const instance = this.#fileInstance;
++			if (painted && onChange && !this.#reportedRenderError && this.#isStatePersistenceEnabled &&
++				instance.editor === this && instance.file?.cacheKey === fileRef.cacheKey &&
++				instance.file.name === fileRef.name && instance.file.lang === fileRef.lang) {
++				instance.file = { ...instance.file, contents: fileRef.contents };
++			}
 +			if (options?.skipSearchRefresh !== true && this.#searchPanel !== void 0 && this.#matches !== void 0) this.#searchPanel.updateMatches({ syncSelection: false });
 +		} catch (error) {
 +			// Partial rows cannot represent the attached document. Preserve the diff hydration error.
@@ -102,7 +118,7 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  		if (newSelections !== void 0) {
  			this.#updateSelections(newSelections);
  			if (options?.skipFocus !== true) {
-@@ -2691,8 +2745,7 @@
+@@ -2691,8 +2754,7 @@
  		if (cachedY !== void 0) return cachedY;
  		const lineElement = this.#getLineElement(line);
  		if (lineElement === void 0) return -1;
@@ -217,7 +233,17 @@ diff --git a/dist/editor/tokenizer.js b/dist/editor/tokenizer.js
  		this.#scheduleStatePrebuild(endLine);
  	}, 500);
  	#onMessage = ({ data }) => {
-@@ -187,7 +203,8 @@
+@@ -55,6 +71,9 @@
+ 		if (type === "tokenize" && tokenizerId === this.#tokenizerId && typeof jobId === "number" && jobId === this.#backgroundJobId) if (this.#backgroundPrebuildEndLine >= 0) this.#backgroundPrebuild(jobId);
+ 		else this.#backgroundTokenize(jobId);
+ 	};
++	get needsRecolor() {
++		return this.#needsRecolor;
++	}
+ 	get themeType() {
+ 		return this.#themeType;
+ 	}
+@@ -187,7 +206,8 @@
  	tokenize(change, renderRange) {
  		this.#ensureGrammar();
  		this.#ensureActiveTheme();
