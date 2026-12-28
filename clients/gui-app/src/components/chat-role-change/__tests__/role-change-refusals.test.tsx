@@ -12,10 +12,12 @@ import {
   roleChangeChat,
   ROLE_CHANGE_HOST_ID,
   ROLE_CHANGE_OFFICE_HOST_ID,
+  ROLE_CHANGE_VIEWER,
   type RoleChangeRig,
 } from "./role-change-rig";
 import { invalidateEpicChatRecords } from "@/hooks/chats/use-epic-chat-records";
 import { canTryAgain } from "@/lib/chat-role-change/refusal-words";
+import { readSupportedChanges } from "@/lib/chat-role-change/supported-changes";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import type {
   ChangeChatRoleResponse,
@@ -160,6 +162,30 @@ async function pressThreadPlace(
 }
 
 describe("role change refusals", () => {
+  it("hides Change to when a computer supports only making a thread", async () => {
+    const rig = await makeRoleChangeRig([parent, worker]);
+    rig.host.setSupported(rig.epicId, {
+      kind: "supported",
+      changes: [{ from: "agent", to: "thread" }],
+      undo: false,
+    });
+    await rig.render();
+    await openWorkers(1);
+    await waitFor(() =>
+      expect(
+        readSupportedChanges(
+          rig.queryClient,
+          ROLE_CHANGE_VIEWER,
+          rig.epicId,
+          ROLE_CHANGE_HOST_ID,
+        ),
+      ).not.toBeNull(),
+    );
+    expect(
+      screen.queryByRole("button", { name: "Change to… worker" }),
+    ).toBeNull();
+  });
+
   it.each(previewRefusals)(
     "$label in the preview shows its words and retry rule",
     async ({ reason, connections, words, tryAgain, wholeStop }) => {

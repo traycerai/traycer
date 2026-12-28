@@ -522,43 +522,6 @@ describe("commGraphStep", () => {
     expect(commGraphStep(rows, null, 1)).toEqual({ to: null });
   });
 
-  it("waits for a missing position until the whole snapshot catches up", () => {
-    const kept = [EVENTS[0], EVENTS[2]];
-    const from = at(EVENTS[1]);
-    expect(
-      commGraphStep(
-        held(kept, { wholeSnapshot: { isWhole: true, isComplete: false } }),
-        from,
-        1,
-      ),
-    ).toBe("unheld");
-    expect(
-      commGraphStep(
-        held(kept, { wholeSnapshot: { isWhole: true, isComplete: true } }),
-        from,
-        1,
-      ),
-    ).toEqual({ to: at(EVENTS[2]) });
-  });
-
-  it("waits at the last message until the snapshot reaches the end", () => {
-    const from = at(EVENTS[2]);
-    expect(
-      commGraphStep(
-        held(EVENTS, { wholeSnapshot: { isWhole: false, isComplete: false } }),
-        from,
-        1,
-      ),
-    ).toBe("unheld");
-    expect(
-      commGraphStep(
-        held(EVENTS, { wholeSnapshot: { isWhole: true, isComplete: false } }),
-        from,
-        1,
-      ),
-    ).toEqual({ to: null });
-  });
-
   it("does not move past an end with more messages", () => {
     expect(
       commGraphStep(held(EVENTS, { newer: "more" }), at(EVENTS[2]), 1),
@@ -631,17 +594,14 @@ describe("commGraphStep", () => {
 });
 
 describe("commGraphIsShown", () => {
-  it("has a whole feed at the position asked for while messages are loading, and no other feed", () => {
+  it("waits for a complete picture of the asked position", () => {
     const position = commGraphCursorForEvent(EVENTS[1]);
     const loading = heldFeedOf({ events: EVENTS, position, state: "loading" });
     expect(commGraphIsShown(loading, position)).toBe(false);
 
-    const whole = {
-      ...loading,
-      wholeSnapshot: { isComplete: false, isWhole: false },
-    };
-    expect(commGraphIsShown(whole, position)).toBe(true);
-    expect(commGraphIsShown(whole, null)).toBe(false);
+    const ready = heldFeedOf({ events: EVENTS, position });
+    expect(commGraphIsShown(ready, position)).toBe(true);
+    expect(commGraphIsShown(ready, null)).toBe(false);
   });
 });
 

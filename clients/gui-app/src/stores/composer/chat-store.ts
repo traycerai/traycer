@@ -963,6 +963,8 @@ export interface ChatMessage {
   };
   joiningOutside?: boolean;
   excludedOutside?: true;
+  /** A service message waiting for this bot's paused queue to resume. */
+  heldOutside?: true;
   /** Attributed vendor sender, present only on an external message. */
   externalMessage?: Pick<
     ExternalUserMessage,

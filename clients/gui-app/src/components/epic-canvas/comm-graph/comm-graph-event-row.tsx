@@ -548,26 +548,6 @@ function CommGraphSectionedRow(props: {
   const position = isOneLine
     ? "sticky comm-graph-names-alone:static"
     : "static";
-  const header = (trailing: ReactNode) => (
-    <CommGraphRowHeader
-      namesRef={namesRef}
-      event={event}
-      agentNames={agentNames}
-      foreignEnd={foreignEnd}
-      kind={kind}
-      testIdPrefix={testIdPrefix}
-      rowId={rowId}
-      trailing={trailing}
-      canJump={canJump}
-      onJump={onJump}
-      canJumpToSender={canJumpToSender}
-      onJumpToSender={onJumpToSender}
-      canJumpToCreated={canJumpToCreated}
-      onJumpToCreated={onJumpToCreated}
-      openerOf={openerOf}
-    />
-  );
-
   const body = hasBody ? (
     // Framed like chat's A2A body, so a long report reads as a quoted block
     // rather than as loose text abutting the next row. No max-height: the panel
@@ -599,46 +579,28 @@ function CommGraphSectionedRow(props: {
 
   // Nothing to collapse: the complete projected body fits in the rendered
   // preview. No chevron or toggle - the row is simply itself.
-  if (!collapsible) {
-    return (
-      <div
-        data-testid={`${testIdPrefix}-row-${rowId}`}
-        data-selected="false"
-        data-kind={event.kind}
-        data-collapsible="false"
-        className="w-full min-w-0 border-b border-border/60"
-      >
-        <div
-          className={cn(
-            "top-0 z-10 flex min-w-0 items-stretch bg-background",
-            position,
-            // Elevated only when a preview sits under it - a bodyless notice
-            // row has nothing to separate itself from.
-            hasBody && "border-b border-border/30 shadow-sm",
-          )}
-        >
-          <div className="min-w-0 flex-1 px-2.5 py-2">{header(null)}</div>
-        </div>
-        {preview}
-      </div>
-    );
-  }
+  const isOpen = collapsible && open;
 
   return (
+    // One element with a toggle or without, so that the list keeps the reader's
+    // place, and the row its focus, as the text comes in.
     <Collapsible
-      open={open}
+      open={isOpen}
       onOpenChange={handleOpenChange}
       data-testid={`${testIdPrefix}-row-${rowId}`}
       data-selected="false"
       data-kind={event.kind}
-      data-collapsible="true"
+      data-collapsible={collapsible}
       className="w-full min-w-0 border-b border-border/60"
     >
       <div
         className={cn(
           "top-0 z-10 flex min-w-0 items-stretch bg-background",
           position,
-          open && "border-b border-border/30 shadow-sm",
+          // Elevated only when text that is not a preview to expand sits under
+          // it - a bodyless notice row has nothing to separate itself from.
+          (collapsible ? open : hasBody) &&
+            "border-b border-border/30 shadow-sm",
         )}
       >
         {/*
@@ -648,22 +610,44 @@ function CommGraphSectionedRow(props: {
           own control and the heading is plain content beside it - the smaller
           hit target is the price of the endpoints being reachable at all.
         */}
-        <div className="min-w-0 flex-1 px-2.5 py-2">{header(null)}</div>
-        <CollapsibleTrigger
-          data-testid={`${testIdPrefix}-toggle-${rowId}`}
-          aria-label={open ? "Collapse message" : "Expand message"}
-          className="group/comm-row flex shrink-0 items-start px-1.5 py-2.5 text-muted-foreground/60 hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
-        >
-          <ChevronDown
-            aria-hidden
-            className="size-3.5 shrink-0 transition-transform group-data-[state=open]/comm-row:rotate-180"
+        <div className="min-w-0 flex-1 px-2.5 py-2">
+          <CommGraphRowHeader
+            namesRef={namesRef}
+            event={event}
+            agentNames={agentNames}
+            foreignEnd={foreignEnd}
+            kind={kind}
+            testIdPrefix={testIdPrefix}
+            rowId={rowId}
+            trailing={null}
+            canJump={canJump}
+            onJump={onJump}
+            canJumpToSender={canJumpToSender}
+            onJumpToSender={onJumpToSender}
+            canJumpToCreated={canJumpToCreated}
+            onJumpToCreated={onJumpToCreated}
+            openerOf={openerOf}
           />
-        </CollapsibleTrigger>
+        </div>
+        {collapsible ? (
+          <CollapsibleTrigger
+            data-testid={`${testIdPrefix}-toggle-${rowId}`}
+            aria-label={open ? "Collapse message" : "Expand message"}
+            className="group/comm-row flex shrink-0 items-start px-1.5 py-2.5 text-muted-foreground/60 hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+          >
+            <ChevronDown
+              aria-hidden
+              className="size-3.5 shrink-0 transition-transform group-data-[state=open]/comm-row:rotate-180"
+            />
+          </CollapsibleTrigger>
+        ) : null}
       </div>
-      {open ? null : preview}
-      <CollapsibleContent className="overflow-hidden">
-        {body}
-      </CollapsibleContent>
+      {isOpen ? null : preview}
+      {collapsible ? (
+        <CollapsibleContent className="overflow-hidden">
+          {body}
+        </CollapsibleContent>
+      ) : null}
     </Collapsible>
   );
 }
