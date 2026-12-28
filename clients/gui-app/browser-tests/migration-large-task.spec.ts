@@ -824,14 +824,35 @@ test("Tab skips the list to the checkbox and reaches Continue without rows", asy
   await expect(dialog.getByRole("button", { name: "Continue" })).toBeFocused();
 });
 
-/** With "Now" shown. */
-async function openAllOnPhone(page: Page): Promise<Locator> {
-  const dialog = await openLesson(page, undefined);
+/** How much of the list in sight is empty, in px. Its foot is over the last rows. */
+async function emptyInSight(dialog: Locator): Promise<number> {
+  return dialog.evaluate((element) => {
+    const list = element.getBoundingClientRect();
+    return [...element.querySelectorAll("[data-rows-out-of-sight]")]
+      .map((block) => block.getBoundingClientRect())
+      .map(
+        ({ top, bottom }) =>
+          Math.min(bottom, list.bottom) - Math.max(top, list.top),
+      )
+      .filter((height) => height > 0)
+      .reduce((sum, height) => sum + height, 0);
+  });
+}
+
+/** With "Now" shown, or "After" in the wait. */
+async function openAllOnPhone(
+  page: Page,
+  mode: "lesson" | "wait",
+): Promise<Locator> {
+  const dialog = await openLesson(
+    page,
+    `${fixture("migration-large-task")}?mode=${mode}`,
+  );
   await page.setViewportSize({ width: 390, height: 844 });
   await nextFrames(page, 2);
   await dialog.getByRole("tab", { name: /^Before/ }).click();
   await openAllLargeWorkers(dialog);
-  await dialog.getByRole("tab", { name: /^Now/ }).click();
+  await dialog.getByRole("tab", { name: /^(Now|After)/ }).click();
   return dialog;
 }
 
@@ -879,46 +900,48 @@ test.describe("phone tabs", () => {
       .toBe(nowPlace);
   });
 
-  test("a far jump in the list stays where it went, with its rows", async ({
-    page,
-  }) => {
-    const dialog = await openAllOnPhone(page);
-    for (const fraction of [0.5, 0.2, 0.7, 0.3]) {
-      await scrollTo(dialog, fraction);
-      const place = await dialog.evaluate((element) => element.scrollTop);
-      const wanted = await dialog.evaluate(
-        (element, part) => (element.scrollHeight - element.clientHeight) * part,
-        fraction,
-      );
-      expect(Math.abs(place - wanted)).toBeLessThanOrEqual(1);
-      // It would go on jumping from frame to frame.
-      for (let frame = 0; frame < 4; frame += 1) {
-        await nextFrames(page, 1);
-        expect(await dialog.evaluate((element) => element.scrollTop)).toBe(
-          place,
-        );
-        await assertRowsAtThreePoints(dialog);
+  for (const mode of ["lesson", "wait"] as const) {
+    test(`a far jump in the list of the ${mode} stays where it went, with its rows`, async ({
+      page,
+    }) => {
+      const dialog = await openAllOnPhone(page, mode);
+      for (const fraction of [0.5, 0.2, 0.7, 0.3]) {
+        const wanted = await dialog.evaluate((element, part) => {
+          const place = Math.round(
+            (element.scrollHeight - element.clientHeight) * part,
+          );
+          element.scrollTop = place;
+          return place;
+        }, fraction);
+        // It would go on jumping from frame to frame.
+        for (let frame = 0; frame < 4; frame += 1) {
+          await nextFrames(page, 1);
+          expect(await dialog.evaluate((element) => element.scrollTop)).toBe(
+            wanted,
+          );
+          expect(await emptyInSight(dialog)).toBe(0);
+        }
       }
-    }
-  });
+    });
+  }
 
   test("a screen that grows, as when the keyboard closes, has its rows without a scroll", async ({
     page,
   }) => {
-    const dialog = await openAllOnPhone(page);
+    const dialog = await openAllOnPhone(page, "lesson");
     await page.setViewportSize({ width: 390, height: 420 });
     await scrollTo(dialog, 0.5);
     const place = await dialog.evaluate((element) => element.scrollTop);
     await page.setViewportSize({ width: 390, height: 844 });
     await nextFrames(page, 2);
     expect(await dialog.evaluate((element) => element.scrollTop)).toBe(place);
-    await assertRowsAtThreePoints(dialog);
+    expect(await emptyInSight(dialog)).toBe(0);
   });
 
   test("a scrolled-into-view row opens its phone menu and Cancel returns focus", async ({
     page,
   }) => {
-    const dialog = await openAllOnPhone(page);
+    const dialog = await openAllOnPhone(page, "lesson");
     await expect(workerRow(dialog, "Worker 200")).toHaveCount(0);
     const row = (
       await scrollUntilRowsAreVisible(dialog, "Worker 200", 1)
