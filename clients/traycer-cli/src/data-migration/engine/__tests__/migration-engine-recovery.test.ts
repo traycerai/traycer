@@ -10,6 +10,7 @@ import { describe, expect, it, vi } from "vitest";
 import { MIGRATION_COORDINATOR_LOCK_FILENAME } from "@traycer/protocol/config/data-migration-admission";
 import type { MigrationEngineDeps } from "../engine-deps";
 import type { EngineResult } from "../engine-types";
+import { OS_HOME_PROBE } from "../../../service/home-binding";
 import { cliLogPath } from "../../../store/paths";
 import { setWindowsTaskActionDepsForTests } from "../../external-actions/windows-task-actions";
 import {
@@ -213,6 +214,11 @@ describe.skipIf(process.platform === "win32")(
         const logTarget = join(harness.externalDir, "cli-log-target");
         await writeFile(logTarget, "external log");
         vi.stubEnv("HOME", harness.home);
+        vi.stubEnv("USERPROFILE", harness.home);
+        // The injected task belongs to this home, just as it would on the account's machine.
+        const accountHome = vi
+          .spyOn(OS_HOME_PROBE, "accountHome")
+          .mockReturnValue(harness.home);
         setWindowsTaskActionDepsForTests(task.deps);
         try {
           const log = cliLogPath(task.label.environment);
@@ -248,6 +254,7 @@ describe.skipIf(process.platform === "win32")(
           expect(await readlink(log)).toBe(logTarget);
           expect(await readFile(logTarget, "utf8")).toBe("external log");
         } finally {
+          accountHome.mockRestore();
           setWindowsTaskActionDepsForTests(null);
           vi.unstubAllEnvs();
         }
