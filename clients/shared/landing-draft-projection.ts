@@ -52,6 +52,23 @@ export function parseLandingMirrorSaves(row: Record<string, unknown>) {
   };
 }
 
+// A folder change needs its own save and sibling identity, but must not
+// prevent recovery of the fallback editor document. Once the editor changed,
+// keep that fact through later folder changes, even after undo or restart.
+// Older opaque IDs conservatively count as editor changes.
+const metadataPrefix = "metadata:";
+
+export function hasLandingEditorEdit(editId: string | undefined): boolean {
+  return editId !== undefined && !editId.startsWith(metadataPrefix);
+}
+
+export function landingMetadataEditId(
+  previous: string | undefined,
+  next: string,
+): string {
+  return hasLandingEditorEdit(previous) ? next : metadataPrefix + next;
+}
+
 export interface LandingRecoveryUpgrade {
   readonly token: string;
   readonly previousFingerprint: string;
