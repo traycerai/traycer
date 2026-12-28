@@ -147,11 +147,6 @@ export function ChatTilePreContent(props: {
       </PreContentLayer>
     );
   const view = describeChatPreContent(input);
-  if (
-    overTranscript &&
-    (view.kind === "loading" || view.kind === "waiting-for-host")
-  )
-    return null;
   const onTryAgain = view.offersTryAgain
     ? chatPreContentRetry(frame, session)
     : null;
@@ -182,8 +177,12 @@ export function ChatTilePreContent(props: {
       report={report}
     />
   );
-  const body = (
-    <>
+  return (
+    <ChatWaitLayer
+      overTranscript={overTranscript}
+      hostId={tabHostId}
+      view={view}
+    >
       <CalmChatWait active={calmWait(input, view)} />
       <ChatTilePreContentBody
         testId={props.testId}
@@ -192,18 +191,32 @@ export function ChatTilePreContent(props: {
         waitBeganAt={waitBeganAt}
         actions={actions}
       />
-    </>
+    </ChatWaitLayer>
   );
+}
+
+function ChatWaitLayer(props: {
+  readonly overTranscript: boolean;
+  readonly hostId: string;
+  readonly view: ChatPreContentView;
+  readonly children: ReactNode;
+}): ReactNode {
+  const kind = props.view.kind;
+  if (
+    props.overTranscript &&
+    (kind === "loading" || kind === "waiting-for-host")
+  )
+    return null;
+  // A definitive refusal owns its own actions. A wait can instead be blocked
+  // by the local host even when the current reader is the cloud.
   return (
-    <PreContentLayer overTranscript={overTranscript}>
-      {["waiting-for-host", "loading", "taking-too-long", "host-gone"].includes(
-        view.kind,
-      ) ? (
-        <LocalHostUpdateRecovery hostId={tabHostId}>
-          {body}
-        </LocalHostUpdateRecovery>
+    <PreContentLayer overTranscript={props.overTranscript}>
+      {kind === "failed" || kind === "failed-host-update" ? (
+        props.children
       ) : (
-        body
+        <LocalHostUpdateRecovery hostId={props.hostId}>
+          {props.children}
+        </LocalHostUpdateRecovery>
       )}
     </PreContentLayer>
   );
