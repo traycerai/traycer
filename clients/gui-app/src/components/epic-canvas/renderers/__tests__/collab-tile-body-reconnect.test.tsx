@@ -2330,86 +2330,122 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
     args.view.unmount();
   });
 
-  it.each([
-    ["at the end", "quoted words"],
-    ["inside", "quoted-changed words"],
-    ["partial deletion", "words"],
-  ])(
-    "keeps the typed comment after a remote edit (%s)",
-    async (change, quote) => {
+  it("still posts to the original words when a peer types at the end", async () => {
+    const args = await prepareBoundDraft(
+      "The quoted words remain visible here!",
+    );
+    await applyRemoteBodyMutation(
+      args.editor,
+      args.bodyDoc,
+      NODE_A.id,
+      (body) => {
+        paragraphText(body).insert(
+          "The quoted words".length,
+          " appended remotely",
+        );
+      },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Comment" }));
+    await waitFor(() => expect(args.submitted).toHaveLength(1));
+    expect(args.submitted[0]?.quotedText).toBe(args.quote);
+    await waitFor(() =>
+      expect(
+        args.editor.state.doc.rangeHasMark(
+          args.rangeStart,
+          args.rangeStart + args.quote.length,
+          args.editor.schema.marks.threadAnchor,
+        ),
+      ).toBe(true),
+    );
+    args.view.unmount();
+  });
+
+  function expectCopyOnly(submitted: CreateCommentThreadRequest[]) {
+    expect(composerEditorAt(0).getText()).toBe("Unsent words stay attached");
+    expect(
+      screen.getByRole("dialog", { name: "New comment" }).textContent,
+    ).toContain('"quoted words"');
+    expect(screen.getByText(/Copy your comment/)).toBeTruthy();
+    const button = screen.getByRole("button", { name: "Comment" });
+    expect(button.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(button);
+    expect(submitted).toEqual([]);
+  }
+
+  it.each(["inside", "whole quote", "word by word"])(
+    "keeps the comment for copying after local changes (%s)",
+    async (change) => {
       const args = await prepareBoundDraft(
         "The quoted words remain visible here!",
       );
-      await applyRemoteBodyMutation(
-        args.editor,
-        args.bodyDoc,
-        NODE_A.id,
-        (body) => {
-          const text = paragraphText(body);
-          if (change === "at the end")
-            text.insert("The quoted words".length, " appended remotely");
-          else if (change === "inside")
-            text.insert("The quoted".length, "-changed");
-          else text.delete("The ".length, "quoted ".length);
-        },
-      );
-      expect(composerEditorAt(0).getText()).toBe("Unsent words stay attached");
-      expect(screen.getByText(`"${quote}"`)).toBeTruthy();
-      fireEvent.click(screen.getByRole("button", { name: "Comment" }));
-      await waitFor(() => expect(args.submitted).toHaveLength(1));
-      expect(args.submitted[0]?.quotedText).toBe(quote);
-      await waitFor(() =>
-        expect(
-          args.editor.state.doc.rangeHasMark(
-            args.rangeStart,
-            args.rangeStart + quote.length,
-            args.editor.schema.marks.threadAnchor,
-          ),
-        ).toBe(true),
-      );
+      const from = args.rangeStart;
+      const to = from + args.quote.length;
+      act(() => {
+        if (change === "inside")
+          args.editor.commands.insertContentAt(from + 6, "-changed");
+        else if (change === "whole quote")
+          args.editor.commands.insertContentAt({ from, to }, "other plans");
+        else {
+          args.editor.commands.insertContentAt({ from: to - 5, to }, "plans");
+          args.editor.commands.insertContentAt({ from, to: from + 6 }, "other");
+        }
+      });
+      expectCopyOnly(args.submitted);
       args.view.unmount();
     },
   );
 
-  it("keeps a typed draft on the locally edited quote", async () => {
-    const args = await prepareBoundDraft(
-      "The quoted words remain visible here!",
-    );
-    act(() => {
-      args.editor.commands.insertContentAt(args.rangeStart + 6, "-changed");
-    });
-    expect(composerEditorAt(0).getText()).toBe("Unsent words stay attached");
-    expect(screen.getByText('"quoted-changed words"')).toBeTruthy();
-    args.view.unmount();
-  });
-
-  it.each(["quote", "paragraph", "quote and replaces it"])(
-    "keeps the typed comment for copying when a peer deletes its %s",
-    async (part) => {
+  it.each([
+    "inside",
+    "partial deletion",
+    "quote",
+    "paragraph",
+    "replacement",
+    "only space left",
+    "one update",
+    "three updates",
+  ])(
+    "keeps the comment for copying after a peer changes the quote (%s)",
+    async (change) => {
       const args = await prepareBoundDraft(
         "The quoted words remain visible here!",
       );
-      await applyRemoteBodyMutation(
-        args.editor,
-        args.bodyDoc,
-        NODE_A.id,
-        (body) => {
-          if (part === "paragraph") return body.delete(0, body.length);
+      const remote = (changeBody: (body: Y.XmlFragment) => void) =>
+        applyRemoteBodyMutation(
+          args.editor,
+          args.bodyDoc,
+          NODE_A.id,
+          changeBody,
+        );
+      const from = "The ".length;
+      const insert = (text: Y.XmlText) => text.insert(from + 6, "other plans");
+      const removeEnd = (text: Y.XmlText) =>
+        text.delete(from + "quotedother plans".length, 6);
+      if (change === "three updates") {
+        await remote((body) => insert(paragraphText(body)));
+        await remote((body) => removeEnd(paragraphText(body)));
+        await remote((body) => paragraphText(body).delete(from, 6));
+      } else {
+        await remote((body) => {
+          if (change === "paragraph") return body.delete(0, body.length);
           const text = paragraphText(body);
-          text.delete("The ".length, args.quote.length);
-          if (part === "quote and replaces it")
-            text.insert("The ".length, "other words");
-        },
-      );
-      expect(composerEditorAt(0).getText()).toBe("Unsent words stay attached");
-      expect(
-        screen.getByRole("dialog", { name: "New comment" }).textContent,
-      ).toContain('"quoted words"');
-      expect(screen.getByText(/Copy your comment/)).toBeTruthy();
-      const button = screen.getByRole("button", { name: "Comment" });
-      expect(button.hasAttribute("disabled")).toBe(true);
-      fireEvent.click(button);
-      expect(args.submitted).toEqual([]);
+          if (change === "inside") return insert(text);
+          if (change === "partial deletion") return text.delete(from, 7);
+          if (change === "one update") {
+            insert(text);
+            removeEnd(text);
+            return text.delete(from, 6);
+          }
+          if (change === "only space left") {
+            text.delete(from + 7, 5);
+            text.insert(from + 6, "other");
+            return text.delete(from, 6);
+          }
+          text.delete(from, args.quote.length);
+          if (change === "replacement") text.insert(from, "other words");
+        });
+      }
+      expectCopyOnly(args.submitted);
       args.view.unmount();
     },
   );

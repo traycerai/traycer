@@ -60,7 +60,7 @@ export interface DraftRange {
   readonly from: number;
   readonly to: number;
   readonly lostAnchor?: true;
-  /** The selected words, frozen on submission. */
+  /** The original words. A draft can only be posted on this exact quote. */
   readonly quotedText: string;
 }
 

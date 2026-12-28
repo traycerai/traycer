@@ -22,7 +22,9 @@ export interface StartCommentDraftResult {
  * `Cmd+Opt+M` keyboard shortcut so both paths produce the exact same draft
  * shape - the floating draft popover then renders against the saved range.
  *
- * The draft follows the selection until submission freezes the quote.
+ * Quoted text snapshot is taken **once** here, frozen for the thread's
+ * lifetime: subsequent edits inside the range never mutate the stored
+ * `quotedText`, matching Views' freeze-at-creation behavior.
  */
 export interface CommentDraftTarget {
   readonly epicId: string;

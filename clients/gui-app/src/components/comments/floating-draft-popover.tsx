@@ -84,10 +84,6 @@ function afterMapping(
   return draft.composer?.dirty ? { ...draft, lostAnchor: true } : null;
 }
 
-function followsQuote(draft: DraftRange): boolean {
-  return draft.composer?.dirty === true && !draft.composer.submission;
-}
-
 function updateDraftComposer(
   epicId: string,
   draftId: string,
@@ -419,7 +415,6 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
         return;
       const mapped = remapDraftAnchor(editor, current, transaction, {
         anchorKey,
-        followQuote: followsQuote(current),
         appendedTransactions: appendedTransactions ?? [],
       });
       // A deleted anchor cannot move to the new body, but its unsent text
@@ -485,7 +480,6 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
             transaction,
             {
               anchorKey: undefined,
-              followQuote: false,
               appendedTransactions: [],
             },
           );
@@ -568,7 +562,8 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
         {/* A picture can be commented on too, and has no words. */}
         {ownedDraft.lostAnchor ? (
           <p role="status" className="mb-2 text-ui-xs text-muted-foreground">
-            The selection changed. Copy your comment to post it elsewhere.
+            The selected words changed. Copy your comment and select the words
+            again.
             {ownedDraft.quotedText.trim() !== "" && (
               <span className="block truncate">{`"${ownedDraft.quotedText}"`}</span>
             )}
