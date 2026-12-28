@@ -85,7 +85,10 @@ export function FileDiffContent(props: FileDiffContentProps) {
           ) : null
         }
       >
+        {/* Retire the editable rows on release, before the replacement
+            comparison finishes highlighting and accepts a click. */}
         <DiffContentPrimitive
+          key={session.generation}
           patch={props.diff.patch}
           cacheScope={cacheScope}
           mode={props.mode}

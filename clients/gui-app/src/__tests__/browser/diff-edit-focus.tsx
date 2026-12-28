@@ -1,3 +1,5 @@
+import { indexedDbFileEditRecoveryJournal as journal } from "@/lib/workspace/file-edit-recovery-store";
+import { fileEditIdentityKey } from "@/lib/workspace/file-edit-runtime";
 import {
   useLayoutEffect,
   useMemo,
@@ -41,7 +43,7 @@ const untracked = params.has("untracked");
 const FILE_NAME = "src/wrapped-lines.ts";
 const RUNNING_DIR = "/work/repo";
 const OLD_CONTENT = createFileContents(false);
-const NEW_CONTENT = createFileContents(true);
+const NEW_CONTENT = params.has("empty") ? "" : createFileContents(true);
 const PATCH = createTwoFilesPatch(
   FILE_NAME,
   FILE_NAME,
@@ -90,6 +92,35 @@ function createFileContents(changed: boolean): string {
     }
     return `const value${lineNumber} = ${lineNumber};`;
   }).join("\n");
+}
+
+let conflictGate: Promise<void> | undefined;
+
+async function stageRecovery() {
+  await journal.save(fileEditIdentityKey(identity), {
+    version: 2,
+    identity,
+    baselineRevision: await fileContentRevision(OLD_CONTENT),
+    contentRevision: 1,
+    draftContent: NEW_CONTENT.replace("value30", "restored30").replace(
+      "value50",
+      "restored50",
+    ),
+  });
+  // Hold the real journal read until the recovering render has committed.
+  const load = journal.load;
+  const gate = new Promise<void>((resolve) =>
+    window.addEventListener("read-recovery", () => resolve(), { once: true }),
+  );
+  Object.assign(journal, {
+    load: async (key: string) => {
+      await gate;
+      return load(key);
+    },
+  });
+  document
+    .querySelector("#test-state")
+    ?.setAttribute("data-recovery-ready", "true");
 }
 
 const harness = {
@@ -141,6 +172,7 @@ const spine = new HostClient({
           harness.worktreeContent,
         );
         if (params.expectedRevision !== currentRevision) {
+          await conflictGate;
           return {
             status: "conflict" as const,
             workspacePath: params.workspacePath,
@@ -214,7 +246,7 @@ function GitView({
       <FileDiffContent
         diff={DIFF}
         fileIdentity={null}
-        isEmptyFile={false}
+        isEmptyFile={FILE.sizeBytes === 0}
         mode="split"
         wordWrap
         backgrounds
@@ -346,6 +378,27 @@ export function DiffEditFocusFixture() {
           data-stale={editing.stale ? "true" : "false"}
           data-activation-error={editing.notice ?? ""}
         />
+        {params.has("recover") && (
+          <button id="recover" onClick={() => void stageRecovery()}>
+            Stage recovery
+          </button>
+        )}
+        <button
+          id="insert-above"
+          onClick={() => {
+            // Let the user finish selecting text before the write replies.
+            conflictGate = new Promise<void>((resolve) => {
+              window.addEventListener("release-conflict", () => resolve(), {
+                once: true,
+              });
+            });
+            harness.worktreeContent =
+              "const outside = 1;\n" + harness.worktreeContent;
+            harness.notify();
+          }}
+        >
+          Insert a line above
+        </button>
         <button
           id="rewrite"
           onClick={() => {
@@ -356,6 +409,9 @@ export function DiffEditFocusFixture() {
           }}
         >
           Rewrite file
+        </button>
+        <button id="keep-mine" onClick={editing.keepMine}>
+          Keep mine
         </button>
         <button id="use-disk" onClick={editing.useDisk}>
           Use disk
