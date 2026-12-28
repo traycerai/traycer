@@ -45,17 +45,18 @@ vi.mock("node:fs/promises", async (importActual) => {
     // Signal only after the selected read of the lock has completed.
     readFile: async (...args: Parameters<typeof actual.readFile>) => {
       const seam = h.readPark;
-      if (seam !== null && args[0] === lockPath()) {
+      const content = await actual.readFile(...args);
+      // A failed read must leave the gate armed. A slower read must not
+      // count against a new gate installed while it was in flight.
+      if (seam !== null && h.readPark === seam && args[0] === lockPath()) {
         h.readsUntilPark -= 1;
         if (h.readsUntilPark === 0) {
           h.readPark = null;
-          const content = await actual.readFile(...args);
           seam.markParked();
           await seam.gate;
-          return content;
         }
       }
-      return actual.readFile(...args);
+      return content;
     },
     // Parks the first link into a break token, before it links.
     link: async (existing: string, linkPath: string) => {
