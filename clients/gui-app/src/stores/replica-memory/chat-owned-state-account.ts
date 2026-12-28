@@ -243,6 +243,7 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
   currentComposerSettings: true,
   liveAssistantMessage: true,
   liveTurnUsage: true,
+  liveProviderUsage: true,
   worktreeBinding: true,
   missingWorktreePaths: true,
   opencodeLineHeld: true,

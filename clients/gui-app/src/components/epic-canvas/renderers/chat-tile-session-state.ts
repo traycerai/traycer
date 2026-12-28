@@ -1,3 +1,4 @@
+import { providerReading } from "@/components/chat/context-usage";
 import type { ChatLiveMoveState } from "@/lib/chats/chat-live-move-state";
 import { createElement } from "react";
 import { toast } from "sonner";
@@ -989,6 +990,18 @@ export function findUnanswerableInterviews(
   // blocking the chat, so it reads first in the notice.
   unanswerable.sort((left, right) => left.requestedAt - right.requestedAt);
   return unanswerable;
+}
+
+export function selectProviderUsage(
+  state: Pick<ChatSessionState, "liveProviderUsage" | "transcriptDerived">,
+) {
+  // A turn can clear its predecessor before the host publishes new derived
+  // state. Only an untouched live value falls back to the drawn transcript.
+  return providerReading(
+    state.liveProviderUsage === undefined
+      ? state.transcriptDerived?.latestProviderUsage
+      : state.liveProviderUsage,
+  );
 }
 
 /**

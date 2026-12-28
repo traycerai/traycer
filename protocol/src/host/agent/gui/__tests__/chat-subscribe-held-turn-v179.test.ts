@@ -3,6 +3,7 @@ import {
   chatSubscribeV178,
   chatSubscribeV179,
   chatSubscribeV180,
+  chatSubscribeV181,
 } from "../subscribe";
 import {
   chatRangeResponseSchema,
@@ -70,7 +71,11 @@ describe("chat.subscribe@1.79 held turn range wire", () => {
       hasBinaryPayload: false,
       request,
     };
-    for (const line of [chatSubscribeV179, chatSubscribeV180]) {
+    for (const line of [
+      chatSubscribeV179,
+      chatSubscribeV180,
+      chatSubscribeV181,
+    ]) {
       expect(line.clientFrameSchema.parse(frame)).toEqual(frame);
     }
     expect(chatSubscribeV178.clientFrameSchema.parse(frame)).not.toHaveProperty(
@@ -132,7 +137,11 @@ describe("chat.subscribe@1.79 held turn range wire", () => {
       hasBinaryPayload: false,
       range: { ...response, heldTurn: { ...heldTurn, kind: "unchanged" } },
     } as const;
-    for (const line of [chatSubscribeV179, chatSubscribeV180]) {
+    for (const line of [
+      chatSubscribeV179,
+      chatSubscribeV180,
+      chatSubscribeV181,
+    ]) {
       const current = projectChatServerFrameForVersion(
         frame,
         line.schemaVersion,
