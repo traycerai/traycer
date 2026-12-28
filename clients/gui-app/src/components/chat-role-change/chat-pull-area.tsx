@@ -58,7 +58,9 @@ export function ChatPullArea(props: {
   const [droppedId, setDroppedId] = useState<string | null>(null);
   const shown = useRef<ShownPull>(null);
   const endPress = useRef<(() => void) | null>(null);
-  const wasPull = useRef(false);
+  /** The pointer that pulled last, until it presses anew. */
+  const pulledBy = useRef<number | null>(null);
+  const isClickOfPull = useRef(false);
   const end = (): void => {
     endPress.current?.();
   };
@@ -72,13 +74,15 @@ export function ChatPullArea(props: {
     currentTarget,
     nativeEvent,
   }: ReactPointerEvent<HTMLDivElement>): void => {
-    wasPull.current = false;
+    const { pointerId } = nativeEvent;
+    // A finger can press while the mouse that pulled is still down.
+    if (pointerId === pulledBy.current) pulledBy.current = null;
     const chatId = pulledChatOf(nativeEvent);
     if (chatId === null) return;
     end();
     endPress.current = followPress(nativeEvent, currentTarget, {
       start: (from) => {
-        wasPull.current = true;
+        pulledBy.current = pointerId;
         setPull({ chatId, from });
       },
       move: (at) => {
@@ -99,9 +103,13 @@ export function ChatPullArea(props: {
       <div
         className="contents"
         onPointerDown={press}
+        onPointerUpCapture={({ pointerId }) => {
+          isClickOfPull.current = pointerId === pulledBy.current;
+        }}
         onClickCapture={(event) => {
           // The press was a pull, so it picks no row. A key has no `detail`.
-          if (wasPull.current && event.detail > 0) event.stopPropagation();
+          if (isClickOfPull.current && event.detail > 0)
+            event.stopPropagation();
         }}
       >
         {props.children({

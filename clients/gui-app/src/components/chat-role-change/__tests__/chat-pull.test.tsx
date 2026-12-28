@@ -219,6 +219,22 @@ function down(target: HTMLElement, pointerType: string, button: number): void {
   });
 }
 
+function upOn(
+  target: HTMLElement,
+  pointerId: number,
+  pointerType: string,
+): void {
+  fireEvent.pointerUp(target, {
+    isPrimary: true,
+    pointerId,
+    pointerType,
+    button: 0,
+    buttons: 0,
+    clientX: 20,
+    clientY: 20,
+  });
+}
+
 function move(x: number, y: number, buttons: number): void {
   fireEvent.pointerMove(document, {
     pointerId: 1,
@@ -553,8 +569,8 @@ describe("pulling a worker onto the bot strip", () => {
     const button = pullableRow("worker");
     beginPull(button);
     fireEvent.keyDown(window, { key: "Escape" });
-    up(20, 20);
-    fireEvent.click(button, { detail: 1 });
+    upOn(button, 1, "mouse");
+    fireEvent.click(button, { detail: 1, pointerId: 1 });
     expect(button.getAttribute("aria-pressed")).toBe("false");
     fireEvent.click(button, { detail: 0 });
     expect(button.getAttribute("aria-pressed")).toBe("true");
@@ -562,9 +578,36 @@ describe("pulling a worker onto the bot strip", () => {
     expect(button.getAttribute("aria-pressed")).toBe("false");
 
     downMouse(button);
-    up(20, 20);
-    fireEvent.click(button, { detail: 1 });
+    upOn(button, 1, "mouse");
+    fireEvent.click(button, { detail: 1, pointerId: 1 });
     expect(button.getAttribute("aria-pressed")).toBe("true");
+    expectNoChangeAsked(rig);
+  });
+
+  it("ignores the pulled mouse click while preserving another pointer's click", async () => {
+    const rig = await openTaskChatsWindow([bot, worker, secondWorker]);
+    await openWorkers(2);
+    const pulled = pullableRow("worker");
+    const touched = pullableRow("second worker");
+    beginPull(pulled);
+    fireEvent.pointerDown(touched, {
+      isPrimary: true,
+      button: 0,
+      buttons: 1,
+      pointerType: "touch",
+      pointerId: 2,
+      clientX: 10,
+      clientY: 10,
+    });
+    await userEvent.setup().keyboard("{Escape}");
+
+    upOn(pulled, 1, "mouse");
+    fireEvent.click(pulled, { detail: 1, pointerId: 1 });
+    expect(pulled.getAttribute("aria-pressed")).toBe("false");
+
+    upOn(touched, 2, "touch");
+    fireEvent.click(touched, { detail: 1, pointerId: 2 });
+    expect(touched.getAttribute("aria-pressed")).toBe("true");
     expectNoChangeAsked(rig);
   });
 
