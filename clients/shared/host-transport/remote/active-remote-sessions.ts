@@ -400,6 +400,26 @@ function suiteMatchesIdentity(entry: CacheEntry): boolean {
   return suite !== null && suite === entry.admittedSuite;
 }
 
+// Both the last background release and a keep-warm expiry end an
+// unused session. Remove it before closing so onClosed can reacquire
+// the same key. The carrier checks for outstanding RPCs and streams.
+function closeAfterLastReader(key: string, entry: CacheEntry): void {
+  entriesByKey.delete(key);
+  entry.disposeReadinessWiring();
+  if (
+    entry.identity.openAuth === "session-grant-or-sign-in" &&
+    !entry.keyRetired &&
+    !entry.superseded &&
+    !entry.session.isClosed() &&
+    entry.session.isHostAttached() &&
+    suiteMatchesIdentity(entry) &&
+    entry.session.closeAfterLastReader
+  ) {
+    entry.session.closeAfterLastReader();
+  } else entry.session.close();
+  notifyReadinessChanged();
+}
+
 export class UnusableRemoteIdentityError extends Error {}
 
 export function acquireRemoteSession<
@@ -666,10 +686,7 @@ export function acquireRemoteSession<
       // occupying the key for the window for no possible adopter - the next
       // acquire evicts closed entries anyway, so drop it now. (`close()` on
       // an already-closed session is an idempotent no-op.)
-      entriesByKey.delete(key);
-      entry.disposeReadinessWiring();
-      entry.session.close();
-      notifyReadinessChanged();
+      closeAfterLastReader(key, entry);
       return;
     }
     // Keep-warm: defer the real teardown by the linger window. The entry
@@ -689,18 +706,7 @@ export function acquireRemoteSession<
       if (entriesByKey.get(key) !== entry || entry.refCount > 0) {
         return;
       }
-      entriesByKey.delete(key);
-      entry.disposeReadinessWiring();
-      if (
-        entry.identity.openAuth === "session-grant-or-sign-in" &&
-        !entry.keyRetired &&
-        !entry.superseded &&
-        entry.session.isHostAttached() &&
-        entry.session.closeAfterLinger
-      ) {
-        entry.session.closeAfterLinger();
-      } else entry.session.close();
-      notifyReadinessChanged();
+      closeAfterLastReader(key, entry);
     }, REMOTE_SESSION_LINGER_MS);
     // BORROWABILITY changed (1 -> 0 consumers, linger now armed): this entry
     // has just become a zero-consumer lingering session, which

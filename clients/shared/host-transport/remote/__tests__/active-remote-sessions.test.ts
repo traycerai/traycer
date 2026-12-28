@@ -3236,11 +3236,90 @@ describe("pending relay demand", () => {
     expect(carrier.isClosed()).toBe(true);
   });
 
+  const background: RemoteSessionAcquirePolicy = {
+    proactiveWakeEligible: false,
+    dialDemand: { read: () => "background", subscribe: () => () => undefined },
+  };
+
+  it.each(["feed", "interactive"])(
+    "retires a shared relay when the %s reader leaves last",
+    (last) => {
+      const identity = freshIdentity();
+      const carrier = fakeSession();
+      carrier.ready = true;
+      const retire = vi.fn(() => carrier.close());
+      carrier.closeAfterLastReader = retire;
+      const feed = acquireRemoteSession(identity, background, () => carrier);
+      const interactive = acquireRemoteSession(
+        identity,
+        ELIGIBLE_POLICY,
+        () => carrier,
+      );
+      const [first, final] =
+        last === "feed" ? [interactive, feed] : [feed, interactive];
+      first.close();
+      expect(carrier.isClosed()).toBe(false);
+      final.close();
+      expect(carrier.isClosed()).toBe(last === "feed");
+      expireLinger();
+      expect(retire).toHaveBeenCalledOnce();
+      expect(carrier.closeCalls).toBe(1);
+    },
+  );
+
+  it.each(["unready", "detached", "superseded", "sign out", "wrong suite"])(
+    "does not mark a %s background session idle",
+    (reason) => {
+      const identity = freshIdentity();
+      const carrier = fakeSession();
+      carrier.ready = reason !== "unready";
+      if (reason === "detached")
+        vi.spyOn(carrier, "isHostAttached").mockReturnValue(false);
+      const retire = vi.fn(() => carrier.close());
+      carrier.closeAfterLastReader = retire;
+      const feed = acquireRemoteSession(identity, background, () => carrier);
+      if (reason === "wrong suite") carrier.suite = NOISE_SUITE_V2;
+      if (reason === "sign out") retireAllRemoteSessions();
+      if (reason === "superseded") {
+        const replacement = acquireRemoteSession(
+          { ...identity, relayAttachUrl: "wss://replacement.test" },
+          background,
+          fakeSession,
+        );
+        replacement.close();
+      }
+      feed.close();
+      expect(retire).not.toHaveBeenCalled();
+      expect(carrier.isClosed()).toBe(true);
+    },
+  );
+
+  it("lets a close listener reacquire the same key during immediate retirement", () => {
+    const identity = freshIdentity();
+    const carrier = fakeSession();
+    carrier.ready = true;
+    const replacement = fakeSession();
+    const feed = acquireRemoteSession(identity, background, () => carrier);
+    feed.onClosed(() => {
+      acquireRemoteSession(identity, background, () => replacement);
+    });
+    const close = carrier.close.bind(carrier);
+    carrier.close = () => {
+      close();
+      carrier.emitClosed();
+    };
+    carrier.closeAfterLastReader = () => carrier.close();
+    feed.close();
+    expect(remoteSessionRefCountForTest(identity)).toBe(1);
+    expect(replacement.isClosed()).toBe(false);
+    retireAllRemoteSessions();
+  });
+
   it("only marks a healthy attached close after the last release", () => {
     const carrier = fakeSession();
     carrier.ready = true;
     const retire = vi.fn(() => carrier.close());
-    carrier.closeAfterLinger = retire;
+    carrier.closeAfterLastReader = retire;
     const view = acquireRemoteSession(
       freshIdentity(),
       ELIGIBLE_POLICY,
