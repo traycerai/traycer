@@ -47,7 +47,11 @@ export type SupportedChanges = Extract<
 >;
 
 /** The changes this app offers. A computer can name more. */
-const OFFERED_CHANGES = [{ from: "agent", to: "bot" }] as const;
+const OFFERED_CHANGES = [
+  { from: "agent", to: "bot" },
+  { from: "agent", to: "thread" },
+  { from: "thread", to: "bot" },
+] as const;
 
 export type OfferedPlace = (typeof OFFERED_CHANGES)[number]["to"];
 
@@ -74,10 +78,13 @@ export function isOwnWorker(chat: ChatProjection): boolean {
   );
 }
 
-/** Whether the computer can make one of the changes this app offers. */
+/** Whether the computer can make one of the changes the windows' lists offer. */
 export function canChangeAny(supported: SupportedChanges): boolean {
   return OFFERED_CHANGES.some(
-    ({ from }) => offeredPlaces(supported, from).length > 0,
+    ({ from, to }) =>
+      from !== "thread" &&
+      to !== "thread" &&
+      offeredPlaces(supported, from).includes(to),
   );
 }
 
@@ -119,6 +126,13 @@ export function useLacksRoleChange(hostId: string): boolean {
   return isOff
     ? canAsk !== true || canChange !== true
     : canAsk === false || canChange === false;
+}
+
+/** Whether the computer is known to have both methods. */
+export function useHasRoleChange(hostId: string | null): boolean {
+  const canAsk = useHostMethodSupport(hostId, ASK_METHOD);
+  const canChange = useHostMethodSupport(hostId, CHANGE_METHOD);
+  return canAsk === true && canChange === true;
 }
 
 /** What {@link useAskSupportedChanges} was told, `null` until then. */

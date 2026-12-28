@@ -44,6 +44,9 @@ export function useOfferedPlaces({
   )
     return null;
   if (supported === null) return isOff && !lacksChange ? [] : null;
-  const offered = offeredPlaces(supported, "agent");
+  // This list has no threads to choose.
+  const offered = offeredPlaces(supported, "agent").filter(
+    (place) => place !== "thread",
+  );
   return offered.length === 0 ? null : offered;
 }
