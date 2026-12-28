@@ -212,6 +212,68 @@ test("a partial Settings search survives resizing but clears on close", async ({
   await expect(search).toHaveValue("");
 });
 
+test("Escape clears visible search but closes Settings after a page result", async ({
+  page,
+}) => {
+  await openSettings(page, 1280, true);
+  const dialog = page.getByRole("dialog");
+  const back = dialog.getByRole("button", { name: "Settings", exact: true });
+  await page.setViewportSize({ width: 390, height: 800 });
+  await back.click();
+  const search = dialog.getByRole("combobox", { name: "Search settings" });
+  await search.fill("Gen");
+  await search.press("Escape");
+  await expect(search).toHaveValue("");
+  await search.fill("General");
+  await search.press("Enter");
+  await expect(back).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+});
+
+test("focus follows the narrow Settings page when its menu is hidden", async ({
+  page,
+}) => {
+  await openSettings(page, 1280, true);
+  const dialog = page.getByRole("dialog");
+  const back = dialog.getByRole("button", { name: "Settings", exact: true });
+  const search = dialog.getByRole("combobox", { name: "Search settings" });
+  await search.focus();
+  await page.setViewportSize({ width: 390, height: 800 });
+  await expect(back).toBeFocused();
+  await back.press("Enter");
+  await dialog.getByTestId("settings-sidebar-item-general").focus();
+  await page.keyboard.press("Tab");
+  await expect(
+    dialog.getByTestId("settings-sidebar-item-appearance"),
+  ).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(back).toBeFocused();
+  await back.press("Enter");
+  await search.fill("General");
+  await search.press("Enter");
+  await expect(back).toBeFocused();
+});
+
+test("narrow Settings leaves focus with a page control and a search landing", async ({
+  page,
+}) => {
+  await openSettings(page, 1280, true);
+  const dialog = page.getByRole("dialog");
+  const back = dialog.getByRole("button", { name: "Settings", exact: true });
+  const name = "Quote reply on text selection";
+  const setting = dialog.getByRole("switch", { name });
+  await setting.focus();
+  await page.setViewportSize({ width: 390, height: 800 });
+  await expect(back).toBeVisible();
+  await expect(setting).toBeFocused();
+  await back.click();
+  const search = dialog.getByRole("combobox", { name: "Search settings" });
+  await search.fill(name);
+  await search.press("Enter");
+  await expect(setting).toBeFocused();
+});
+
 test("the open Settings modal becomes a phone sheet without promotion", async ({
   page,
 }) => {

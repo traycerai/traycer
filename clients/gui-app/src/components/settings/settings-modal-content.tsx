@@ -113,6 +113,15 @@ export function SettingsModalContent(
   )
     setListFrom(null);
   const showBack = narrow && listFrom === null;
+  const backRef = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    // Let a pending row landing take focus first. Page results have no
+    // control to focus, and hiding the menu can leave focus on the body.
+    if (!showBack || reveal?.anchor || reveal?.place) return;
+    const active = document.activeElement;
+    if (active === document.body || active?.closest("[data-settings-sidebar]"))
+      backRef.current?.focus({ preventScroll: true });
+  }, [showBack, reveal]);
   const content = (
     <SettingsDensityContext.Provider value="compact">
       <div
@@ -123,6 +132,7 @@ export function SettingsModalContent(
       >
         {showBack ? (
           <button
+            ref={backRef}
             type="button"
             className="flex min-h-11 shrink-0 items-center gap-1 self-start px-4 text-ui-sm font-medium text-muted-foreground hover:text-foreground"
             onClick={() => setListFrom({ section, reveal })}
