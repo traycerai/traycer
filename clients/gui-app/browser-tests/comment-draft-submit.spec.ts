@@ -244,3 +244,32 @@ test("a very long new comment scrolls inside the editor and follows the caret", 
     )
     .toEqual({ overflows: true, atEnd: true });
 });
+
+test("a comment on removed words stays readable after the window shrinks", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 900, height: 1000 });
+  await page.locator("#artifact").evaluate((element) => {
+    element.style.marginTop = "390px";
+  });
+  const box = page.getByRole("dialog", { name: "New comment" });
+  await startDraft(page, "commentable", "keep this thought");
+  // An outside edit leaves the comment box focused.
+  await page
+    .getByRole("button", { name: "Remove quoted words" })
+    .dispatchEvent("click");
+  const warning = box.getByText(/Copy your comment/);
+  await expect(warning).toBeVisible();
+  const height = 350;
+  await expect
+    .poll(async () => (await box.boundingBox())?.y)
+    .toBeGreaterThan(height);
+
+  await page.setViewportSize({ width: 900, height });
+  await expect(box).toBeInViewport({ ratio: 1 });
+  await expect(warning).toBeInViewport({ ratio: 1 });
+  await expect(composerEditor(page)).toHaveText("keep this thought");
+  await expect(
+    box.getByRole("button", { name: "Comment", exact: true }),
+  ).toBeDisabled();
+});

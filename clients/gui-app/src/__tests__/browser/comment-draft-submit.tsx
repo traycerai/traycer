@@ -221,6 +221,20 @@ export function CommentDraftSubmitFixture(): ReactElement {
           <button type="button" onClick={() => openDraftOn("world")}>
             Draft on world
           </button>
+          <button
+            type="button"
+            onClick={() => {
+              const draft =
+                useCommentThreadsStore.getState().draftByEpicId[EPIC_ID];
+              if (!draft) throw new Error("Expected an active draft");
+              artifactEditor.commands.deleteRange({
+                from: draft.from,
+                to: draft.to,
+              });
+            }}
+          >
+            Remove quoted words
+          </button>
           <button type="button" onClick={answerOldestCreate}>
             Answer oldest create
           </button>
