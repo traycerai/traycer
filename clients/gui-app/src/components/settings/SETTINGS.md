@@ -1414,13 +1414,24 @@ switch. The list and switch labels show tool names as words, keeping the
 original names when labels would coincide. Reads and writes use the original
 names. Reading never changes a toggle. Each provider keeps its existing cache
 and discovery polling.
+With a connected GitHub App account, editors see **Add a bot** even while the
+bot count loads. Pick a bot to add a GitHub trigger, choosing an account when
+several are connected, or **New bot** to write its first message over Settings.
+Only a single connected account is named in that message. When only a
+hand-added server connects GitHub, **New bot** stays in the row's ⋯.
+
 GitHub's row (`github-list-row.tsx`) has a line for each account
 (`github-account-line.tsx`), with **Change repositories**, **Agents** and
-**Disconnect** in its own ⋯. **Add account** lists the accounts the person's
-GitHub user reaches (`github-account-list-dialog.tsx`), and one of them connects
-without a browser. A person has one GitHub user per environment: GitHub's own ⋯
-switches or unlinks theirs, after a question that says what goes with it
-(`github-questions.tsx`). What GitHub is busy with is kept beside the page
+**Disconnect** in its own ⋯. **Use another account** in GitHub's own ⋯
+opens **Choose a GitHub account** (`github-account-list-dialog.tsx`). With no
+known user, GitHub handles the first sign-in. From the list a person can
+connect an account directly, **Switch user** or **Install on another account**.
+If sign-in ended or the account needs sign-in after unlinking, the chooser
+shows **Switch user** beside **Sign in**. The row's **Sign in** still goes to
+GitHub directly. **Switch user** also works while the list loads or beside
+**Try again** if the read fails. Switching users and unlinking keep their
+questions about what goes with the current user (`github-questions.tsx`).
+What GitHub is busy with is kept beside the page
 (`stores/settings/github-accounts-store.ts`), so it goes on when the page
 closes; the view in front asks its questions. Every line's words and buttons
 come from the protocol's `github-account-view.ts`, which the dashboard shares.

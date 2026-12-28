@@ -1,3 +1,4 @@
+import { WifiOff } from "lucide-react";
 import { use, useState, type ReactNode } from "react";
 import { useLoadDeadline } from "@/hooks/host/use-load-deadline";
 import { UnsentSendContext } from "@/components/chat/waiting-send-context";
@@ -83,12 +84,34 @@ function useReconnectTime(
   return prolonged || retryable ? KEPT_COPY : CHAT_STREAM_RECONNECTING_COPY;
 }
 
-export function ChatComposerDeliveryStatus(): ReactNode {
+export function ChatComposerDeliveryStatus({
+  offlineComputer,
+  returning,
+}: {
+  readonly returning?: string | null;
+  readonly offlineComputer?: string | null;
+}): ReactNode {
   const stages = use(QueuedMessageStagesContext);
   const reconnecting = use(ReconnectNotice);
+  if (stages.accessDenial === null && offlineComputer && !returning) {
+    if (stages.unconfirmedSendActionIds.size > 0)
+      return <UnconfirmedDelivery />;
+    return (
+      <div
+        role="status"
+        data-testid="chat-composer-offline"
+        className="mb-2 flex items-center gap-2 rounded-md border border-canvas-border/70 bg-canvas px-3 py-2 text-ui-sm text-muted-foreground"
+      >
+        <WifiOff aria-hidden="true" className="size-4 shrink-0" />
+        <span className="min-w-0 truncate">
+          {offlineComputer} is offline — sending is paused
+        </span>
+      </div>
+    );
+  }
   const notice =
     stages.accessDenial === null
-      ? reconnecting
+      ? (returning ?? reconnecting)
       : accessCopy[stages.accessDenial];
   if (notice === null) return <UnconfirmedDelivery />;
   const connecting = stages.accessDenial === null;

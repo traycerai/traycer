@@ -1,4 +1,17 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { writeTransferDraft } from "@/lib/drafts/__tests__/chat-transfer-draft.fixture";
+import {
+  readComposerDraftSnapshot,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { QueryObserver, type QueryClient } from "@tanstack/react-query";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { HostBindingAuthorityRegistry } from "@traycer-clients/shared/host-client/host-binding-authority-registry";
@@ -1126,6 +1139,58 @@ describe("cloneChatOnHostSwitch: listed harness fallback", () => {
 });
 
 describe("cloneChatOnHostSwitch: run settings", () => {
+  it.each(["success", "edited target", "signed out", "refused"])(
+    "carries only the current draft to the confirmed clone on %s",
+    async (ending) => {
+      const source = { epicId: "epic-1", chatId: "source-chat-1" };
+      const target = { ...source, chatId: "cloned-chat" };
+      const prior = useAuthStore.getState();
+      useAuthStore.setState({
+        contextMetadata: { userId: "viewer", username: "Viewer" },
+      });
+      onTestFinished(() => useAuthStore.setState(prior));
+      useComposerDraftStore.setState({ drafts: {} });
+      const write = (address: typeof source, text: string) =>
+        useComposerDraftStore.getState().replaceDraft(
+          address,
+          {
+            type: "doc",
+            content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+          },
+          null,
+        );
+      write(source, "before");
+      let current = true;
+      const { createChat, settled } = scriptedCreateChat(
+        ending === "refused" ? unrelatedError("refused") : null,
+        null,
+      );
+      cloneChatOnHostSwitch(
+        baseCloneArgs({
+          signInUnchanged: () => current,
+          createChat: (request, callbacks) => {
+            writeTransferDraft(source, "edited during create");
+            if (ending === "edited target") write(target, "their edit");
+            current = ending !== "signed out";
+            createChat(request, callbacks);
+          },
+        }),
+      );
+      await settled;
+      const latest = readComposerDraftSnapshot(source);
+      expect(JSON.stringify(latest.content)).toContain("edited during create");
+      const copy = readComposerDraftSnapshot(target);
+      if (ending === "success") {
+        expect(copy.content).toEqual(latest.content);
+        expect(copy.selection).toEqual(latest.selection);
+        expect(copy.browserAnnotations).toEqual(latest.browserAnnotations);
+        expect(copy.browserAnnotations).toHaveLength(1);
+      } else if (ending === "edited target")
+        expect(JSON.stringify(copy.content)).toContain("their edit");
+      else expect(copy.draftId).toBeNull();
+    },
+  );
+
   it("names no settings on the fork attempt, and never reads the retry's tuple when the fork lands", async () => {
     const { createChat, requests, settled } = scriptedCreateChat(null, null);
     const readRetryTuple = vi.fn(liveTuple(NAMED_ACCOUNT_SETTINGS));

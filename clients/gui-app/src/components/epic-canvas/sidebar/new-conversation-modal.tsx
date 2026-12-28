@@ -657,7 +657,7 @@ function refuseModalCreate(
   if (hostId !== null)
     useEpicCanvasStore
       .getState()
-      .closeConfirmedDeletedAgentTiles(epicId, chatId, hostId);
+      .closeConfirmedDeletedAgentTiles(epicId, chatId, hostId, null);
 }
 
 /** What the preparation of a document settled for the create it goes out in. */

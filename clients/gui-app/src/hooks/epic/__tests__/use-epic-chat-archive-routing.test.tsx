@@ -2414,7 +2414,12 @@ describe("a write enacted by a stand-in", () => {
         ),
       ).toBe(false);
       expect(spies.closeTiles.mock.calls).toEqual([
-        [EPIC_ID, REMOTE_CHAT_ID, OTHER.hostId],
+        [
+          EPIC_ID,
+          REMOTE_CHAT_ID,
+          OTHER.hostId,
+          { ownerUserId: VIEWER_ID, publicationChatId: REMOTE_CHAT_ID },
+        ],
       ]);
 
       // Task delete: OTHER deleted ITS local-homed copy. This window holds
@@ -2498,7 +2503,12 @@ describe("a write enacted by a stand-in", () => {
         ),
       ).toBe(false);
       expect(spies.closeTiles.mock.calls).toEqual([
-        [EPIC_ID, REMOTE_CHAT_ID, MOVED.hostId],
+        [
+          EPIC_ID,
+          REMOTE_CHAT_ID,
+          MOVED.hostId,
+          { ownerUserId: VIEWER_ID, publicationChatId: REMOTE_CHAT_ID },
+        ],
       ]);
       // The requested notices name the owner the stand-in reports.
       expect(successToasts()).toEqual(

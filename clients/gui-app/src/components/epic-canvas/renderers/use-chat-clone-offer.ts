@@ -1,3 +1,5 @@
+import { useKnownOwnedByViewer } from "@/hooks/chats/use-owned-by-viewer";
+import { useTeamEnvironmentOwnership } from "@/hooks/environment/use-team-environment-ownership";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import {
   useCloneSourceProjection,
@@ -113,4 +115,18 @@ export function useChatCloneOffer(props: ChatOfferSource) {
     environmentOwned,
     offer,
   };
+}
+
+/**
+ * Whether the viewer is known to be one who may move the chat: it is theirs,
+ * or a team's of theirs. The clone offer's own facts read as the viewer's
+ * until the owner is told apart.
+ */
+export function useMayMoveChat(
+  chat: ChatOfferSource,
+  ownerUserId: string | null,
+): boolean {
+  const owned = useKnownOwnedByViewer(ownerUserId, chat.chatId);
+  const ownership = useTeamEnvironmentOwnership(ownerUserId, chat.sourceHostId);
+  return owned || ownership === "team";
 }

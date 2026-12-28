@@ -1277,15 +1277,11 @@ const CHAT_SESSION_NOT_VISIBLE_CODE = "CHAT_NOT_VISIBLE";
 const noopBannerAction = (): void => undefined;
 
 /**
- * CONSISTENCY over ref provenance (user ruling, 2026-08-09): a live chat tab
- * whose serving host is unreachable renders what a fresh click on its row
- * renders - the published copy, locked - instead of a dead dial wearing a
- * live tab's face. The ref itself is untouched (bind-for-life protects DATA
- * identity: we never show a different host's chat under this tab); only the
- * SURFACE follows reachability, and it flips back to live the moment the
- * serving host returns. The copy ref uses the captured reading host (or the
- * pool for an index-unavailable fallback), and an owner user id from the
- * projection or cloud row.
+ * A tab may read a published transcript when its computer goes away.
+ * Keep the hosted occurrence for a writer already editing here, even with
+ * an empty box. Its reader can change without moving the editor or giving
+ * the copy permission to send. A fresh read-only copy has no such editor.
+ * The original ref still names the same chat on its own computer.
  *
  * ## Extended for a REACHABLE owner with a confirmed-absent chat
  *

@@ -181,3 +181,30 @@ it.each([true, false])(
     );
   },
 );
+
+it("keeps a sibling's new text when the clone reply beats the target projection", async () => {
+  const { main, ledger, renderer: sibling } = await syncedSource();
+  const delayed = holdComposerProjections(main, "w2");
+  harness.cleanup.push(() => delayed.release());
+  const renderer = await harness.openRenderer(main, ledger, "w2");
+  const { carryComposerDraft } =
+    await import("@/lib/drafts/carry-composer-draft");
+  delayed.hold();
+  const typed = composerDoc("started in the other window");
+  sibling.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(clone, typed, null);
+  sibling.composer.recordComposerAuthoredEdit(clone);
+  await main.flush();
+  expect(renderer.composer.readComposerDraftSnapshot(clone).draftId).toBeNull();
+  carryComposerDraft(address, clone);
+  await main.flush();
+  delayed.release();
+  const reopened = await harness.openRenderer(main, ledger, "w3");
+  expect(reopened.composer.readComposerDraftSnapshot(clone).content).toEqual(
+    typed,
+  );
+  expect(reopened.composer.readComposerDraftSnapshot(address).content).toEqual(
+    composerDoc("refused"),
+  );
+});

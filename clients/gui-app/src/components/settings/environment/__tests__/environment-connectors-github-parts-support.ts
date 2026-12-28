@@ -169,7 +169,9 @@ export async function openAccountList(): Promise<HTMLElement> {
   await userEvent.click(
     within(github()).getByRole("button", { name: "More for GitHub" }),
   );
-  await userEvent.click(screen.getByRole("menuitem", { name: "Add account" }));
+  await userEvent.click(
+    screen.getByRole("menuitem", { name: "Use another account" }),
+  );
   return screen.findByRole("dialog", { name: LIST_TITLE });
 }
 
@@ -181,7 +183,9 @@ export async function leaveFromRow(): Promise<Page> {
   await userEvent.click(
     within(github()).getByRole("button", { name: "More for GitHub" }),
   );
-  await userEvent.click(screen.getByRole("menuitem", { name: "Add account" }));
+  await userEvent.click(
+    screen.getByRole("menuitem", { name: "Use another account" }),
+  );
   await within(github()).findByText(WAITING_LINE);
   await waitFor(() => expect(page.runtime.opened).toHaveLength(1));
   await settled(page.harness);

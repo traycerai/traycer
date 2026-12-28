@@ -387,6 +387,7 @@ import {
 } from "@/lib/sandboxes/staged-sandbox-run";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { carryComposerDraft } from "@/lib/drafts/carry-composer-draft";
 import {
   holdHandoffOwner,
   readStagedSandbox,
@@ -4707,6 +4708,17 @@ function finishDispatchUi(
     return;
   }
   if (send.request.kind !== "fork") return;
+  if (
+    send.request.carriesComposerDraft === true &&
+    send.request.forkSource.boundary === "latest" &&
+    response.refusal === undefined &&
+    useAuthStore.getState().profile?.userId === send.userId
+  ) {
+    carryComposerDraft(
+      { epicId: send.epicId, chatId: send.request.forkSource.sourceChatId },
+      { epicId: send.epicId, chatId: response.chatId },
+    );
+  }
   Analytics.getInstance().track(AnalyticsEvent.ChatForked, {
     source: "direct_ui",
     include_history: true,

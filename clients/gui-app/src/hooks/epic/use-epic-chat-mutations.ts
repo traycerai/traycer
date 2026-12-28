@@ -1,3 +1,4 @@
+import { publishChatDeletion } from "@/lib/chats/deleted-chat-tabs";
 import { toast } from "sonner";
 import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import {
@@ -1665,6 +1666,13 @@ function useEpicDeleteChatMutation(
         // owner the row names. `onMutate`'s provisional suppression is keyed
         // to the row (no answer exists yet); the confirm below re-keys it.
         const ownerHostId = enactedOwnerHostId(data, ctx);
+        if (
+          ctx.viewerUserId !== currentProfileUserId() ||
+          ctx.viewerGeneration !== currentViewerGeneration()
+        ) {
+          settleCloudChatDeletion(ctx.cloudDeletionToken, false);
+          return;
+        }
         if (!data.deleted) {
           settleCloudChatDeletion(ctx.cloudDeletionToken, false);
           useEpicCanvasStore
@@ -1695,13 +1703,38 @@ function useEpicDeleteChatMutation(
           // unmounting. Per-call callbacks owned by that row do not, which can
           // otherwise leave a deleted chat tile visible indefinitely while the
           // cloud record query is unresolved.
+          const identity = {
+            ownerUserId: ctx.ownerUserId,
+            // A 1.0 answer has no publication id. Only the enacted owner's
+            // redirect can identify the copy, never the viewer host's row.
+            publicationChatId:
+              data.publicationChatId ??
+              readCachedChatPublicationId(
+                queryClient,
+                ownerHostId,
+                variables.epicId,
+                {
+                  chatId: variables.chatId,
+                  viewerUserId: ctx.viewerUserId,
+                },
+              ),
+          };
           useEpicCanvasStore
             .getState()
             .closeConfirmedDeletedAgentTiles(
               variables.epicId,
               variables.chatId,
               ownerHostId,
+              identity,
             );
+          if (ctx.viewerUserId !== null)
+            publishChatDeletion({
+              ...identity,
+              viewerUserId: ctx.viewerUserId,
+              epicId: variables.epicId,
+              chatId: variables.chatId,
+              hostId: ownerHostId,
+            });
           notifyDraftTargetsGone({
             hostId: ownerHostId,
             includes: (target, computer) =>
@@ -1737,9 +1770,7 @@ function useEpicDeleteChatMutation(
         if (
           handle !== null &&
           ownerHostId !== null &&
-          ctx.ownerUserId !== null &&
-          ctx.viewerUserId === currentProfileUserId() &&
-          ctx.viewerGeneration === currentViewerGeneration()
+          ctx.ownerUserId !== null
         ) {
           handle.store.getState().applyConfirmedChatMutation({
             kind: "remove",
