@@ -5,6 +5,7 @@ import {
   ChoosingContext,
   useChoosingInWindow,
 } from "@/components/chat-choices/use-choosing";
+import { useShowsPressed } from "@/components/chat-choices/use-shows-pressed";
 import { archivedChats } from "@/components/migration-lesson/before-now-pairs";
 import {
   BeforeNowWait,
@@ -49,7 +50,7 @@ export function MigrationWaitContent(props: {
 }): ReactNode {
   const { shown } = props;
   const { choosing, isWhole, view, onViewChange } = props.list;
-  const inWindow = useChoosingInWindow(choosing, () => {
+  const inWindow = useChoosingInWindow(choosing, view.sought, () => {
     shown.onSideChange("now");
   });
   const isPhone = useIsMobileViewport();
@@ -58,6 +59,7 @@ export function MigrationWaitContent(props: {
     const sides = waitPairs(chats);
     return { pairs: sides, archived: archivedChats(chats, sides) };
   }, [chats]);
+  useShowsPressed({ choosing: inWindow, pairs, view, onViewChange });
   return (
     <ChoosingContext value={inWindow}>
       <DialogHeader>

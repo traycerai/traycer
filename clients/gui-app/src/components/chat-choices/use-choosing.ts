@@ -1,6 +1,7 @@
 import { createContext, use, useMemo, useState } from "react";
 import type { ChatChoicePlace } from "@traycer/protocol/host/epic/chat-choices";
 import type { ChatDuringMigration } from "@traycer/protocol/host/epic/chats-during-migration";
+import type { BeforeNowState } from "@/components/migration-lesson/before-now-state";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
@@ -73,6 +74,8 @@ export interface ChoosingInWindow extends Choosing {
   /** The chat whose list is open. It stays open when the chat moves. */
   readonly listOf: string | null;
   readonly onListChange: (chatId: string | null) => void;
+  /** The chat whose row was just brought into sight. */
+  readonly sought: BeforeNowState["sought"];
   /** `null` takes the choice back. */
   readonly choose: (chatId: string, place: ChatChoicePlace | null) => void;
   readonly undo: () => void;
@@ -83,6 +86,7 @@ export const ChoosingContext = createContext<ChoosingInWindow | null>(null);
 /** Opens the list of a chat, and sends what is chosen in it. */
 export function useChoosingInWindow(
   choosing: Choosing,
+  sought: BeforeNowState["sought"],
   /** It is about to say how a press went. */
   onSay: () => void,
 ): ChoosingInWindow {
@@ -92,6 +96,7 @@ export function useChoosingInWindow(
     ...choosing,
     listOf,
     onListChange: setListOf,
+    sought,
     choose: (chatId, place) => {
       setListOf(null);
       if (way === null || chats === null) return;

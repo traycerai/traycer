@@ -942,6 +942,11 @@ function rowUnderNow(chat: BeforeNowChat, use: RowUse): RowUnderNow {
   };
 }
 
+/** Of the mark in front of a chat's name on the right, with its gap. */
+function markWidth({ kind }: BeforeNowChat): string {
+  return kind === "bot" || kind === "not-known" ? "2rem" : "1.375rem";
+}
+
 function ChatRow(
   props: OwnOfRow & {
     readonly chat: BeforeNowChat;
@@ -960,11 +965,9 @@ function ChatRow(
   const opens = useRef<PhoneTap | null>(null);
   const lit = props.lit !== null;
   const showsOtherRow = useShowsOtherRow(props.lit, side, use.showsOtherRow);
-  const hasLargeMark = chat.kind === "bot" || chat.kind === "not-known";
   const phone: PhoneRow | null = use.isPhone
     ? {
-        // After the mark and its gap.
-        nameStart: `calc(${props.paddingLeft} + ${hasLargeMark ? "2rem" : "1.375rem"})`,
+        nameStart: `calc(${props.paddingLeft} + ${markWidth(chat)})`,
         opens,
       }
     : null;

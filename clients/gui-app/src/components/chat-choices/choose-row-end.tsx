@@ -1,4 +1,4 @@
-import { useImperativeHandle, useRef, type ReactNode } from "react";
+import { useEffect, useImperativeHandle, useRef, type ReactNode } from "react";
 import type { ChatDuringMigration } from "@traycer/protocol/host/epic/chats-during-migration";
 import {
   ChangeThisTo,
@@ -43,8 +43,12 @@ export function ChooseRowEnd(props: {
 }): ReactNode {
   const { chatId, phone } = props;
   const choosing = useChoosingAround();
-  const { task, way } = choosing;
+  const { sought, task, way } = choosing;
   const end = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (sought?.chatId === chatId && hasNoFocus())
+      end.current?.focus({ preventScroll: true });
+  }, [chatId, sought]);
   const isOnItsWay = task.onTheWay.has(chatId);
   const notChosen = task.notChosen.get(chatId) ?? null;
   const chat = isOnItsWay ? null : chatToChoose(choosing, chatId);
@@ -67,6 +71,14 @@ export function ChooseRowEnd(props: {
         />
       )}
     </RowEndLine>
+  );
+}
+
+/** A row that moved took the focus with it. The window has it then, or nothing. */
+function hasNoFocus(): boolean {
+  const at = document.activeElement;
+  return (
+    at === null || at === document.body || at.getAttribute("role") === "dialog"
   );
 }
 
