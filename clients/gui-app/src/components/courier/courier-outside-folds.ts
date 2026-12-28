@@ -2,6 +2,7 @@ import { shallow } from "zustand/shallow";
 import { isTranscriptListRowUnchanged } from "@/components/chat/chat-stable-rows";
 import {
   outsideArrival,
+  retryDeliveryId,
   outsidePost,
   outsidePartTime,
   outsideBlockDisposition,
@@ -40,6 +41,7 @@ import {
   canHaveActivityReply,
   deliveries,
   groupPostedAnswers,
+  hasReplyFor,
   previewConversations,
   recordDelivery,
   type Delivery,
@@ -253,7 +255,11 @@ function addPart(walk: Walk, part: OutsidePart): void {
   )
     walk.current.replySearchAfter = part.row.ordinal;
   walk.current.parts.push(part);
-  if (part.arrival) walk.index.arrivals.set(part.arrival.messageId, part);
+  if (part.arrival) {
+    walk.index.arrivals.set(part.arrival.messageId, part);
+    if (part.arrival.deliveryId)
+      walk.index.arrivals.set(part.arrival.deliveryId, part);
+  }
   if (part.post) recordDelivery(walk.index, part.post);
   if (part.stampedAnswer) walk.index.stampedAnswers.add(part.stampedAnswer);
 }
@@ -352,7 +358,13 @@ function incoming(
   fact: OutsideRow | undefined,
 ): OutsideArrival | null {
   const { externalMessage, id } = row.model;
-  if (fact?.kind === "arrival") return fact;
+  if (fact?.kind === "arrival") {
+    // Older indexes only know the row id. The loaded body still knows the delivery.
+    if (fact.deliveryId || !externalMessage || fact.messageId !== id)
+      return fact;
+    const deliveryId = retryDeliveryId(externalMessage, fact.messageId);
+    return deliveryId ? { ...fact, deliveryId } : fact;
+  }
   if (
     !externalMessage ||
     row.model.excludedOutside ||
@@ -675,13 +687,17 @@ function linkPart(
   if (!targets.has(row.key)) targets.set(row.key, target);
   targets.set(partKey, target);
   if (part.post) targets.set(part.post.blockId, target);
-  if (part.arrival) targets.set(part.arrival.messageId, target);
+  if (part.arrival) {
+    targets.set(part.arrival.messageId, target);
+    const delivery =
+      part.arrival.deliveryId ??
+      (row.kind === "hydrated"
+        ? row.model.externalMessage?.deliveryId
+        : undefined);
+    if (delivery && !targets.has(delivery)) targets.set(delivery, target);
+  }
   if (row.kind === "hydrated") {
     if (!targets.has(row.model.id)) targets.set(row.model.id, target);
-    // A tab opened before Stop remembers the first arrival, even after the
-    // same delivery is queued or answered under a fresh message id.
-    const delivery = part.arrival && row.model.externalMessage?.deliveryId;
-    if (delivery && !targets.has(delivery)) targets.set(delivery, target);
     for (const segment of assistantTurnPartSegments(
       row.model.segments,
       row.part,
@@ -855,7 +871,7 @@ function groupRows(input: Inputs, decisions: readonly Decision[]): Walk {
       const arrival = decision.row.entry?.outside;
       if (arrival?.kind === "arrival") {
         waiting ??= waitingServiceDeliveries(decisions);
-        return waiting.has(arrival.messageId);
+        return waiting.has(arrival.deliveryId ?? arrival.messageId);
       }
     }
     if (!decision.proseFor) return false;
@@ -887,11 +903,16 @@ interface CachedInterval {
   readonly opened: readonly string[];
 }
 
-function sameDelivery(id: string, before: Delivery, now: Delivery): boolean {
+function sameDelivery(
+  arrival: OutsideArrival,
+  before: Delivery,
+  now: Delivery,
+): boolean {
   return (
-    before.posted.has(id) === now.posted.has(id) &&
-    before.checking.has(id) === now.checking.has(id) &&
-    before.failed.has(id) === now.failed.has(id)
+    hasReplyFor(before.posted, arrival) === hasReplyFor(now.posted, arrival) &&
+    hasReplyFor(before.checking, arrival) ===
+      hasReplyFor(now.checking, arrival) &&
+    hasReplyFor(before.failed, arrival) === hasReplyFor(now.failed, arrival)
   );
 }
 
@@ -924,8 +945,7 @@ function samePart(
   )
     return false;
   if (!shallow(a.post, b.post) || !shallow(a.arrival, b.arrival)) return false;
-  if (a.arrival && !sameDelivery(a.arrival.messageId, before, now))
-    return false;
+  if (a.arrival && !sameDelivery(a.arrival, before, now)) return false;
   return sameAnswerTarget(a, before, now);
 }
 

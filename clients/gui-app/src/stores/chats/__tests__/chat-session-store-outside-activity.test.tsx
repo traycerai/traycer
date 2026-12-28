@@ -1129,6 +1129,75 @@ it("reveals an offscreen credit when the reader reaches its line without another
   stop();
 });
 
+it("reads an unloaded mixed post for a late watch on a retried delivery", () => {
+  const originalDeliveryId = "original-delivery";
+  const retryRowId = "retry-row";
+  const source = outsideRow(priya(retryRowId, 0));
+  if (source.message.kind !== "external")
+    throw new Error("Expected an external arrival");
+  const retry: typeof source = {
+    ...source,
+    message: {
+      ...source.message,
+      deliveryId: originalDeliveryId,
+      ended: true,
+    },
+  };
+  const transcript = hostChat(
+    [
+      retry,
+      userMessage("boundary", 1),
+      turn("answer", 2, [
+        posted("post", 2, originalDeliveryId),
+        reply("send", 2, null),
+      ]),
+    ],
+    () => false,
+  );
+  const skeleton = transcript.entries;
+  // The old host supplied only the row id when the mixed post was read.
+  const oldIndex = skeleton.map((entry) =>
+    entry.outside?.kind === "arrival"
+      ? { ...entry, outside: { ...entry.outside, deliveryId: undefined } }
+      : entry,
+  );
+  expect(skeleton.some((entry) => entry.outside?.kind === "mixed")).toBe(true);
+  const chat = coldChat("focused", "bot", current, null);
+  const window: TranscriptWindow = {
+    ...chat.state().transcriptWindow,
+    skeleton: oldIndex,
+    rowCount: skeleton.length,
+    spans: [],
+  };
+  const search = activityReplyReads(() => undefined);
+  const release = search.watch(0, [retryRowId]);
+  const gap = search.next(window, window.epoch);
+  if (!gap) throw new Error("Expected an unloaded mixed post");
+  const response = hostAnswer(
+    transcript,
+    {
+      requestId: "retry-delivery-post",
+      epoch: window.epoch,
+      fromOrdinal: gap.fromOrdinal,
+      toOrdinal: gap.toOrdinal - 1,
+      maxBytes: TRANSCRIPT_RANGE_MAX_BYTES,
+    },
+    window.epoch,
+  );
+  const next = search.accept(window, response.range, CHAT_ID, gap.toOrdinal);
+  expect(next).toBe(window);
+  const revealed = search.reveal(next, [originalDeliveryId]);
+  const [line] = foldOutsideActivity({
+    skeleton,
+    activityReplies: revealed.activityReplies,
+    rows: indexRows(skeleton),
+    turnEvents: new Map(),
+    opened: new Set(),
+  }).lines.values();
+  expect(line.answered).toBe(1);
+  release();
+});
+
 it.each(
   [64, 128, 256].flatMap((count) =>
     ["unrelated", "offscreen", "repeated", "watched"].map((target) => ({

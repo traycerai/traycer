@@ -1,3 +1,4 @@
+import { HeaderTabLabels } from "./header-tab-label";
 import { tabRefKey } from "@/stores/tabs/layout";
 import { useLayoutSurface } from "@/components/layout-editor/use-layout-surface";
 import { HiddenTabsMenu } from "./hidden-tabs-menu";
@@ -291,7 +292,7 @@ function TabStripSectionsScope(props: {
     <StripNeedsYouScope controller={controller}>
       <TabStripIndicatorScope indicators={controller.indicators}>
         <StripSectionsScope controller={controller}>
-          {props.children}
+          <HeaderTabLabels>{props.children}</HeaderTabLabels>
         </StripSectionsScope>
       </TabStripIndicatorScope>
     </StripNeedsYouScope>
