@@ -124,6 +124,10 @@ describe("pool-only stream subscriptions use the routed client", () => {
           "environment.plainTerminals.subscribe",
         ]),
       ],
+      [
+        "lib/environment-arm/environment-graph-tail.ts",
+        new Set(["environment.communicationGraph.subscribe"]),
+      ],
     ]);
     const subscriberMethods = new Map<string, Set<string>>();
     const methodsPattern = poolOnlyMethods.join("|");

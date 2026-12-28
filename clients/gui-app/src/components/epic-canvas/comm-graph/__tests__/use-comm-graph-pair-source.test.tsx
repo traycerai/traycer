@@ -23,8 +23,16 @@ import { QueryClient } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
+import {
+  POOL_HOST_ID,
+  poolHostDirectoryEntry,
+} from "@traycer-clients/shared/host-client/host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
-import type { RequestOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  HostRpcError,
+  type RequestOfMethod,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import {
   pairCursor,
@@ -32,6 +40,11 @@ import {
   pairPosition,
 } from "@/components/agent-conversation/__tests__/pair-read-fixtures";
 import { useCommGraphHeldFeed } from "@/components/epic-canvas/comm-graph/use-comm-graph-held-feed";
+import {
+  eventsFrame,
+  PoolArmClient,
+} from "@/hooks/environment/__tests__/arm-pool-test-support";
+import { publishEnvironmentArmScope } from "@/hooks/environment/use-environment-arms";
 import { setPagedGraphOpenerForTests } from "@/lib/comm-graph/__tests__/cloud-page-ports";
 import { personComputer } from "@/lib/comm-graph/__tests__/listed-computers";
 import { __resetCommGraphCloudRegistryForTests } from "@/lib/comm-graph/comm-graph-cloud-registry";
@@ -43,6 +56,8 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useCommGraphTimelineStore } from "@/stores/epics/comm-graph-timeline-store";
 
 const METHOD = "host.communicationGraph.readPairPage";
+const TEAM_METHOD = "environment.communicationGraph.readPairPage";
+const TEAM = "environment-1";
 const RELAY = "computer-1";
 const LISTED = [personComputer(RELAY)];
 const HEAD = {
@@ -60,10 +75,29 @@ function signIn(userId: string): void {
     );
 }
 
+const PAIR = {
+  a: "agent-a",
+  b: "agent-b",
+  farTask: null,
+  isFarIdKnownHere: true,
+};
+
+function message(id: number, messageText: string) {
+  const [from, to] = [PAIR.a, PAIR.b];
+  const originRefId = `receipt-${String(id)}`;
+  return pairEvent({ id, from, to, messageText, originRefId });
+}
+
 describe("a pair panel's source of earlier messages", () => {
   const requests: Array<RequestOfMethod<HostRpcRegistry, typeof METHOD>> = [];
+  const teamRequests: Array<
+    RequestOfMethod<HostRpcRegistry, typeof TEAM_METHOD>
+  > = [];
+  let isTeamRefused = false;
 
   beforeEach(() => {
+    isTeamRefused = false;
+    teamRequests.length = 0;
     __setCommGraphDataCommitWindowMsForTests(0);
     signIn("user-a");
     useCommGraphTimelineStore.setState({ stateByEpicId: {} });
@@ -80,7 +114,11 @@ describe("a pair panel's source of earlier messages", () => {
     const hostClient = new HostClient<HostRpcRegistry>({
       registry: hostRpcRegistry,
       invalidator: createHostQueryInvalidator(new QueryClient()),
-      findHostById: (hostId) => (hostId === RELAY ? LISTED[0] : null),
+      findHostById: (hostId) => {
+        if (hostId === POOL_HOST_ID)
+          return poolHostDirectoryEntry("wss://pool.invalid/rpc");
+        return hostId === RELAY ? LISTED[0] : null;
+      },
       messenger: new MockHostMessenger<HostRpcRegistry>({
         registry: hostRpcRegistry,
         requestId: () => `pair-page-${requests.length}`,
@@ -89,17 +127,27 @@ describe("a pair panel's source of earlier messages", () => {
             requests.push(request);
             return {
               result: "page",
-              events: [
-                pairEvent({
-                  id: 4,
-                  from: "agent-a",
-                  to: "agent-b",
-                  messageText: "an earlier message",
-                  originRefId: "receipt-4",
-                }),
-              ],
+              events: [message(4, "an earlier message")],
               next: pairPosition(4),
               resumeCursor: HEAD,
+            };
+          },
+          [TEAM_METHOD]: (request) => {
+            teamRequests.push(request);
+            if (isTeamRefused) {
+              throw new HostRpcError({
+                code: "FORBIDDEN",
+                message: "not a member",
+                requestId: "team-page",
+                method: TEAM_METHOD,
+                fatalDetails: null,
+              });
+            }
+            return {
+              result: "page",
+              events: [message(3, "a team's earlier message")],
+              next: null,
+              resumeCursor: pairCursor(8),
             };
           },
         },
@@ -113,6 +161,8 @@ describe("a pair panel's source of earlier messages", () => {
 
   afterEach(() => {
     cleanup();
+    publishEnvironmentArmScope(null, "ready", false);
+    resetHostConnectionRegistryForTest();
     bindingMock.current = null;
     useAuthStore.getState().setSignedOut();
     setPagedGraphOpenerForTests(null);
@@ -132,7 +182,7 @@ describe("a pair panel's source of earlier messages", () => {
     if (read === null || read === undefined) throw new Error("no reader");
     const readOlder = () =>
       read(
-        { a: "agent-a", b: "agent-b", farTask: null, isFarIdKnownHere: true },
+        PAIR,
         { feed: null, before: pairPosition(5) },
         new AbortController().signal,
       );
@@ -157,5 +207,65 @@ describe("a pair panel's source of earlier messages", () => {
 
     await expect(readOlder()).rejects.toThrow("The graph feed changed");
     expect(requests).toHaveLength(1);
+  });
+
+  it("asks the pool for a team's, and gives the team up once a page of it is refused", async () => {
+    const streams = new PoolArmClient();
+    publishEnvironmentArmScope(
+      {
+        poolHostId: POOL_HOST_ID,
+        client: streams,
+        viewerId: "user-a",
+        environmentIds: [TEAM],
+        environmentIdByTeamId: new Map([["team-1", TEAM]]),
+        supported: new Set(["environment.communicationGraph.subscribe"]),
+      },
+      "ready",
+      false,
+    );
+    const { result } = renderHook(() =>
+      useCommGraphHeldFeed("epic-1", [RELAY], null),
+    );
+    act(() =>
+      streams.armSessions[0].emit(
+        eventsFrame({
+          epicId: "epic-1",
+          generation: 0,
+          events: [message(8, "a team's message")],
+          caughtUp: true,
+        }),
+        null,
+      ),
+    );
+    await waitFor(() =>
+      expect(result.current.pairSource?.feeds).toEqual([null, TEAM]),
+    );
+    const readOlder = () => {
+      const read = result.current.pairSource?.read ?? null;
+      if (read === null) throw new Error("no reader");
+      return read(
+        PAIR,
+        { feed: TEAM, before: pairPosition(5) },
+        new AbortController().signal,
+      );
+    };
+
+    expect((await readOlder()).rows).toEqual([
+      expect.objectContaining({
+        environmentId: TEAM,
+        messageText: "a team's earlier message",
+      }),
+    ]);
+    expect(teamRequests).toEqual([
+      expect.objectContaining({ epicId: "epic-1", environmentId: TEAM }),
+    ]);
+
+    isTeamRefused = true;
+    await act(() => expect(readOlder()).rejects.toThrow("not a member"));
+
+    await waitFor(() =>
+      expect(result.current.pairSource?.feeds).toEqual([null]),
+    );
+    expect(result.current.events).toEqual([]);
   });
 });

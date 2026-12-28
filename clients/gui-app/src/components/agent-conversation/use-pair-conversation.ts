@@ -1,20 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
-import { readCommunicationGraphPairPage } from "@traycer-clients/shared/host-client/communication-graph-reads";
-import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { hostRefusalOf } from "@traycer-clients/shared/host-transport/host-door-state";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostCommunicationGraphCloudFeedEvent } from "@traycer/protocol/host/epic/communication-graph";
-import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import {
   isConversationMessage,
   type AgentConversationSides,
 } from "@/components/agent-conversation/agent-conversation-rows";
 import {
-  drawnMessages,
-  leastFarBack,
-  sentAfter,
-  type DrawnMessages,
+  conversationOf,
+  type PairConversation,
   type PairCursor,
   type PairOpening,
   type PairPageOf,
@@ -24,31 +19,17 @@ import {
   type PairStep,
 } from "@/components/agent-conversation/conversation-source";
 import type { CommGraphRelayTurn } from "@/lib/comm-graph/comm-graph-cloud-relay";
-import { readCommGraphEventDetails } from "@/lib/comm-graph/comm-graph-event-details";
-import { readGraphPage } from "@/lib/comm-graph/held-stretch-page";
+import type { CommGraphFeedReads } from "@/lib/comm-graph/comm-graph-feed-reads";
+import {
+  isPairReachPaused,
+  pairReachHolding,
+} from "@/lib/comm-graph/comm-graph-pair-reach";
+import { compareStretchPlaces } from "@/lib/comm-graph/held-stretch";
 import {
   isCursorAfter,
   type CommGraphCloudSubscriptionHandle,
   type CommGraphCloudSubscriptionOpener,
 } from "@/lib/comm-graph/comm-graph-cloud-subscription";
-
-export interface PairConversation {
-  readonly drawn: DrawnMessages;
-  /** The newest messages are in, or those of the read before are still drawn. */
-  readonly opened: boolean;
-  /** The live feed has yet to bring messages the newest pages told of. */
-  readonly replaying: boolean;
-  /** No message is left to read or held back. */
-  readonly complete: boolean;
-  /**
-   * Where the messages break off: those sent before then are on older pages.
-   * `null` with none left.
-   */
-  readonly before: PairPosition | null;
-  readonly loadingOlder: boolean;
-  /** Asks for the next older page; `null` while none can be asked for. */
-  readonly loadOlder: (() => void) | null;
-}
 
 /** A host's turn, and the word that it is over, given in the call that ends it. */
 export interface ConversationTurn extends CommGraphRelayTurn {
@@ -62,7 +43,7 @@ export interface ConversationTurn extends CommGraphRelayTurn {
 export interface PairRelay {
   readonly turn: ConversationTurn;
   /** `null` while no request can be made. */
-  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly reads: CommGraphFeedReads | null;
 }
 
 /** What a read or a live feed tells the tab, whose state they are kept in. */
@@ -105,30 +86,28 @@ function readFailureOf(error: unknown): PairReadFailure {
     : "failed";
 }
 
-async function readFeedPage(input: {
-  readonly client: HostClient<HostRpcRegistry>;
-  readonly epicId: string;
-  readonly before: PairPosition | null;
-  readonly sides: AgentConversationSides;
-  readonly signal: AbortSignal;
-}): Promise<PairPageOf> {
-  const { client, epicId, before, sides, signal } = input;
-  const { events, next, resumeCursor } = await readGraphPage(
-    client,
-    epicId,
+async function readFeedPage(
+  reads: CommGraphFeedReads,
+  before: PairPosition | null,
+  sides: AgentConversationSides,
+  signal: AbortSignal,
+): Promise<PairPageOf> {
+  const { events, next, resumeCursor } = await reads.page(
     { direction: "before", cursor: before, includeCursor: false, maxRows: 500 },
     signal,
   );
-  if (before !== null && next !== null && !sentAfter(before, next)) {
+  if (
+    before !== null &&
+    next !== null &&
+    compareStretchPlaces(next, before) >= 0
+  ) {
     throw new Error("The feed page does not extend the conversation read");
   }
   const messages = events.filter(
     (event) =>
       event.kind === "a2a_message" && isConversationMessage(sides, event),
   );
-  const details = await readCommGraphEventDetails(
-    client,
-    epicId,
+  const details = await reads.details(
     messages.map((event) => event.eventId),
     signal,
   );
@@ -151,13 +130,13 @@ async function readFeedPage(input: {
  * with a denial, which goes first.
  */
 async function readPages(input: {
-  readonly client: HostClient<HostRpcRegistry>;
-  readonly epicId: string;
+  readonly reads: CommGraphFeedReads;
   readonly sides: AgentConversationSides;
   readonly asked: ReadonlyArray<PairRead>;
   readonly batch: AbortController;
 }): Promise<PairAnswer> {
-  const { client, epicId, sides, asked, batch } = input;
+  const { reads, sides, asked, batch } = input;
+  const { signal } = batch;
   const answers = await Promise.all(
     asked.map(
       async ({
@@ -166,21 +145,13 @@ async function readPages(input: {
       }): Promise<PairPageOf | PairReadFailure> => {
         try {
           if (pair === null) {
-            return await readFeedPage({
-              client,
-              epicId,
-              before,
-              sides,
-              signal: batch.signal,
-            });
+            return await readFeedPage(reads, before, sides, signal);
           }
-          const answer = await readCommunicationGraphPairPage(
-            client,
-            "host.communicationGraph.readPairPage",
-            { epicId, sides: pair, before, maxRows: 50, maxBytes: 256 * 1024 },
-            { responseTimeoutMs: null, signal: batch.signal },
+          const page = await reads.pairPage(
+            { sides: pair, before, maxRows: 50, maxBytes: 256 * 1024 },
+            signal,
           );
-          return answer.result === "unavailable" ? "unserved" : answer;
+          return page ?? "unserved";
         } catch (error) {
           const failure = readFailureOf(error);
           if (failure === "denied") batch.abort();
@@ -221,12 +192,11 @@ function stopWithTurn(turn: ConversationTurn, stop: () => void): () => void {
 }
 
 /**
- * Reads the pages of `asked` in the relay's turn. With nothing asked, or no
- * client, nothing is read. A read that fails ends the turn, and the next host
- * is asked. An answer that comes once its turn is over says nothing.
+ * Reads the pages of `asked` in the relay's turn. With nothing asked, or nobody
+ * to ask it of, nothing is read. A read that fails ends the turn, and the next
+ * host is asked. An answer that comes once its turn is over says nothing.
  */
 function usePages(args: {
-  readonly epicId: string;
   readonly from: "pair" | "feed";
   readonly sides: AgentConversationSides;
   readonly relay: PairRelay | null;
@@ -235,14 +205,14 @@ function usePages(args: {
   readonly newest: boolean;
   readonly readers: PairReaders;
 }): void {
-  const { epicId, from, sides, relay, asked, newest, readers } = args;
+  const { from, sides, relay, asked, newest, readers } = args;
   useEffect(() => {
     if (relay === null || asked === null) return;
-    const { turn, client } = relay;
-    if (client === null || !turn.isCurrent()) return;
+    const { turn, reads } = relay;
+    if (reads === null || !turn.isCurrent()) return;
     const batch = new AbortController();
     let over = false;
-    void readPages({ client, epicId, sides, asked, batch }).then((answer) => {
+    void readPages({ reads, sides, asked, batch }).then((answer) => {
       if (over || !turn.isCurrent()) return;
       switch (answer.kind) {
         case "denied":
@@ -273,13 +243,14 @@ function usePages(args: {
       over = true;
       stop();
     };
-  }, [asked, epicId, from, newest, readers, relay, sides]);
+  }, [asked, from, newest, readers, relay, sides]);
 }
 
 /**
  * Follows the cloud feed `relay` reads, in its turn, from where the pages of
  * `opening` left it on, past each row and `caughtUp` it has applied since. With
- * no relay or no pages it is closed. A client that comes and goes leaves it open.
+ * no relay or no pages it is closed. While pages cannot be asked for it stays
+ * open.
  */
 function useLiveTail(args: {
   readonly epicId: string;
@@ -362,10 +333,10 @@ function useLiveTail(args: {
 }
 
 /**
- * The messages the two sides sent each other, read one page at a time from
- * cloud history. The newest page comes first, then older ones on demand.
- * They are followed live
- * through the task's cloud feed, opened where the newest page left it, only while
+ * The messages the two sides sent each other in one feed, read one page at a time
+ * from cloud history. The newest page comes first. Older ones come on demand,
+ * and by themselves until the read has joined the list. They are followed live
+ * through the feed's stream, opened where the newest page left it, only while
  * `visible`. What comes in goes to the tab's state (`readers`), and comes back as
  * `read`.
  *
@@ -389,7 +360,7 @@ export function usePairConversation(args: {
 }): PairConversation {
   const { epicId, from, read, relay, opener, visible, readers } = args;
   const { sides, reads, opening, olderAsked } = read;
-  const older = useMemo(() => leastFarBack(reads), [reads]);
+  const older = useMemo(() => pairReachHolding(reads), [reads]);
   // An older page has been asked of this relay and is not back.
   const olderOut = relay !== null && olderAsked === relay;
   const asked = useMemo((): ReadonlyArray<PairRead> | null => {
@@ -397,7 +368,6 @@ export function usePairConversation(args: {
     return olderOut && older !== null ? [older] : null;
   }, [older, olderOut, opening, reads]);
   usePages({
-    epicId,
     from,
     sides,
     relay,
@@ -414,21 +384,25 @@ export function usePairConversation(args: {
     opener,
     readers,
   });
-  const drawn = useMemo(() => drawnMessages(read), [read]);
   const askOlder = useCallback(() => {
     if (relay !== null)
       readers.onStep({ type: "askOlder", of: relay }, undefined);
   }, [readers, relay]);
-  const canAskOlder = relay !== null && relay.client !== null && older !== null;
-  return {
-    drawn,
-    opened: opening !== null || read.previous !== null,
-    replaying: read.unreplayed !== null,
-    complete: opening !== null && older === null && read.unreplayed === null,
-    before: older?.before ?? null,
-    loadingOlder: canAskOlder && olderOut,
-    // A hidden tab asks for nothing more. What it has out still comes in, and
-    // is not asked for again when it does not.
-    loadOlder: visible && canAskOlder && !olderOut ? askOlder : null,
-  };
+  const canAskOlder = relay !== null && relay.reads !== null && older !== null;
+  const loadingOlder = canAskOlder && olderOut;
+  // A hidden tab asks for nothing more. What it has out still comes in, and
+  // is not asked for again when it does not.
+  const loadOlder = visible && canAskOlder && !olderOut ? askOlder : null;
+  const readsOn =
+    !read.hasJoined &&
+    opening !== null &&
+    older !== null &&
+    !isPairReachPaused(older);
+  useEffect(() => {
+    if (readsOn) loadOlder?.();
+  }, [loadOlder, readsOn]);
+  return useMemo(
+    () => conversationOf(read, { loadingOlder, loadOlder }),
+    [loadOlder, loadingOlder, read],
+  );
 }

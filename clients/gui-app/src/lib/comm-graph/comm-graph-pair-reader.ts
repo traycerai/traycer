@@ -2,14 +2,10 @@
  * Reads the older messages of one pair for its panel, a page of one feed at a
  * time: the person's own, or a team environment's.
  */
-import { readCommunicationGraphPairPage } from "@traycer-clients/shared/host-client/communication-graph-reads";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type {
   HostCommunicationGraphCloudFeedCursor,
   HostCommunicationGraphFeedPageResponseV10,
-  HostCommunicationGraphPairPageResponseV20,
 } from "@traycer/protocol/host/epic/communication-graph";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import {
@@ -23,7 +19,12 @@ import {
   compareCommGraphEvents,
   type CommGraphEvent,
 } from "@/lib/comm-graph/comm-graph-events";
-import { readEnvironmentCommGraphEventDetails } from "@/lib/comm-graph/comm-graph-event-details";
+import {
+  environmentFeedReads,
+  personFeedReads,
+  type CommGraphFeedReads,
+  type CommGraphPairFeedPage,
+} from "@/lib/comm-graph/comm-graph-feed-reads";
 import type { CommGraphForeignEndOf } from "@/lib/comm-graph/comm-graph-model";
 import {
   compareStretchPlaces,
@@ -31,13 +32,7 @@ import {
   type StretchPlace,
   type StretchRow,
 } from "@/lib/comm-graph/held-stretch";
-import {
-  readEnvironmentGraphPage,
-  readGraphPage,
-  stretchRowOfPage,
-  type EnvironmentFeed,
-} from "@/lib/comm-graph/held-stretch-page";
-import { askEnvironmentGraph } from "@/lib/environment-arm/environment-graph-access";
+import { stretchRowOfPage } from "@/lib/comm-graph/held-stretch-page";
 
 /** The most the cloud gives of a pair in one answer. */
 export const COMM_GRAPH_PAIR_PAGE_ROWS = 200;
@@ -63,7 +58,7 @@ export interface CommGraphPairPage {
 }
 
 /** What a page is read of: a feed, by its team environment, and up to where. */
-export interface CommGraphPairPageStart {
+interface CommGraphPairPageStart {
   /** `null` for the person's own feed. */
   readonly feed: string | null;
   readonly before: StretchPlace;
@@ -111,25 +106,14 @@ export function isMessageOfCommGraphPair(
   return peerEnd !== null && commGraphAgentAt(row, peerEnd) === b;
 }
 
-/** What the cloud is asked for of one feed, and what the graph has of it. */
+/** One feed as it is read, and what the graph has of it. */
 interface PairFeed {
-  /** `null` where the cloud or the computer does not serve such a page. */
-  readonly pairPage: (
-    request: PairPageRequest,
-    signal: AbortSignal,
-  ) => Promise<PairPage | null>;
-  readonly feedPage: (
-    before: StretchPlace,
-    signal: AbortSignal,
-  ) => Promise<HostCommunicationGraphFeedPageResponseV10>;
+  readonly reads: CommGraphFeedReads;
   /** Throws once it is not a feed that the graph draws from any more. */
   readonly appliedThrough: () => HostCommunicationGraphCloudFeedCursor | null;
   readonly isDeleted: (row: StretchRow) => boolean;
-  /** `rows` as the panel can show them. */
-  readonly finished: (
-    rows: ReadonlyArray<StretchRow>,
-    signal: AbortSignal,
-  ) => Promise<ReadonlyArray<StretchRow>>;
+  /** Whether the texts are read with a page. The panel reads the others'. */
+  readonly areTextsRead: boolean;
 }
 
 /**
@@ -156,17 +140,7 @@ export function createCommGraphPairReader(input: {
   const personFeed = (): PairFeed => {
     if (client === null) throw new Error("Nobody reads the person's feed");
     return {
-      pairPage: (request, signal) =>
-        servedPairPage(
-          readCommunicationGraphPairPage(
-            client,
-            "host.communicationGraph.readPairPage",
-            { epicId, ...request },
-            { responseTimeoutMs: null, signal },
-          ),
-        ),
-      feedPage: (before, signal) =>
-        readGraphPage(client, epicId, olderThan(before), signal),
+      reads: personFeedReads(client, epicId),
       appliedThrough: () => {
         const cursor = graph.isDisposed() ? null : graph.appliedThrough;
         if (cursor === null) throw new Error("The graph feed changed");
@@ -174,23 +148,19 @@ export function createCommGraphPairReader(input: {
       },
       isDeleted: ({ ingestVersion }) =>
         ingestVersion < graph.getPublishedGraph().deletedBelow,
-      finished: (rows) => Promise.resolve(rows),
+      areTextsRead: false,
     };
   };
 
   const teamFeed = (environmentId: string): PairFeed => {
     if (pool === null) throw new Error("Nobody reads the teams' feeds");
-    const feed = { epicId, environmentId };
     const drawn = () =>
       graph.isDisposed()
         ? undefined
         : graph.drawnArms.find((arm) => arm.environmentId === environmentId);
     const lifetime = drawn()?.lifetime;
     return {
-      pairPage: (request, signal) =>
-        readEnvironmentPairPage(pool, feed, request, signal),
-      feedPage: (before, signal) =>
-        readEnvironmentGraphPage(pool, feed, olderThan(before), signal),
+      reads: environmentFeedReads(pool, { epicId, environmentId }),
       appliedThrough: () => {
         const arm = drawn();
         if (arm === undefined || arm.lifetime !== lifetime) {
@@ -199,7 +169,7 @@ export function createCommGraphPairReader(input: {
         return arm.appliedThrough;
       },
       isDeleted: () => false,
-      finished: (rows, signal) => withTexts(pool, feed, rows, signal),
+      areTextsRead: true,
     };
   };
 
@@ -216,11 +186,11 @@ export function createCommGraphPairReader(input: {
           maxRows: COMM_GRAPH_PAIR_PAGE_ROWS,
           maxBytes: PAIR_PAGE_BYTES,
         };
-        const page = await feed.pairPage(request, signal);
+        const page = await feed.reads.pairPage(request, signal);
         if (page !== null) return rowsOfPairPage(page, environmentId);
         withoutPairPages.add(environmentId);
       }
-      const page = await feed.feedPage(before, signal);
+      const page = await feed.reads.page(olderThan(before), signal);
       return rowsOfFeedPage(page, before, environmentId);
     };
 
@@ -240,7 +210,12 @@ export function createCommGraphPairReader(input: {
         !feed.isDeleted(row) &&
         isMessageOfCommGraphPair(pair, row),
     );
-    return { rows: await feed.finished(rows, signal), next: page.next };
+    return {
+      rows: feed.areTextsRead
+        ? await withTexts(feed.reads, rows, signal)
+        : rows,
+      next: page.next,
+    };
   };
 }
 
@@ -266,56 +241,8 @@ const olderThan = (before: StretchPlace) => ({
   maxRows: STRETCH_PAGE_ROWS,
 });
 
-type PairPage = Extract<
-  HostCommunicationGraphPairPageResponseV20,
-  { readonly result: "page" }
->;
-
-interface PairPageRequest {
-  readonly sides: { readonly a: string[]; readonly b: string[] };
-  readonly before: StretchPlace | null;
-  readonly maxRows: number;
-  readonly maxBytes: number;
-}
-
-/**
- * A page of one pair's messages in a team environment's feed, `null` where the
- * cloud serves none. `client` is the pool's.
- */
-export function readEnvironmentPairPage(
-  client: HostClient<HostRpcRegistry>,
-  feed: EnvironmentFeed,
-  request: PairPageRequest,
-  signal: AbortSignal,
-): Promise<PairPage | null> {
-  return servedPairPage(
-    askEnvironmentGraph(feed, () =>
-      readCommunicationGraphPairPage(
-        client,
-        "environment.communicationGraph.readPairPage",
-        { ...feed, ...request },
-        { responseTimeoutMs: null, signal },
-      ),
-    ),
-  );
-}
-
-async function servedPairPage(
-  answer: Promise<HostCommunicationGraphPairPageResponseV20>,
-): Promise<PairPage | null> {
-  try {
-    const page = await answer;
-    return page.result === "unavailable" ? null : page;
-  } catch (error) {
-    if (error instanceof HostRpcError && isUnservedMethodCode(error.code)) {
-      return null;
-    }
-    throw error;
-  }
-}
-
 function rowsOfPairPage(
-  { events, next, resumeCursor }: PairPage,
+  { events, next, resumeCursor }: CommGraphPairFeedPage,
   environmentId: string | null,
 ): FeedPage {
   return {
@@ -348,16 +275,13 @@ function rowsOfFeedPage(
 
 /** `rows` with their texts. One the cloud gives none for is not to be shown. */
 async function withTexts(
-  client: HostClient<HostRpcRegistry>,
-  feed: EnvironmentFeed,
+  reads: CommGraphFeedReads,
   rows: ReadonlyArray<StretchRow>,
   signal: AbortSignal,
 ): Promise<ReadonlyArray<StretchRow>> {
   const missing = rows.filter((row) => row.detailsMissing === true);
   if (missing.length === 0) return rows;
-  const texts = await readEnvironmentCommGraphEventDetails(
-    client,
-    feed,
+  const texts = await reads.details(
     missing.map((row) => row.eventId),
     signal,
   );

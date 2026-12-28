@@ -464,13 +464,14 @@ const graphLanes = createEnvironmentArmLanes<
   EnvironmentGraphFrame
 >();
 
-type GraphArmScope = Pick<
+/** Where a task's team environments keep their graph feeds. */
+export type EnvironmentGraphScope = Pick<
   EnvironmentArmScope,
   "poolHostId" | "client" | "viewerId" | "environmentIds"
 >;
 
 function graphLaneSpec(
-  scope: GraphArmScope,
+  scope: EnvironmentGraphScope,
   environmentId: string,
   epicId: string,
 ): EnvironmentArmLaneSpec<GraphState, EnvironmentGraphFrame> {
@@ -535,12 +536,22 @@ function reduceGraphFrame(
   };
 }
 
-/**
- * Where a task's team environments keep their graph feeds, `null` with none to
- * read. Not the published scope: each new connection to the pool makes another,
- * and what was read of the feeds goes on through it.
- */
-function useGraphArmScope(): GraphArmScope | null {
+/** The team environments whose graph feeds a surface reads for itself. */
+interface EnvironmentGraphFeeds {
+  /**
+   * `null` with none to read. It stays through a new connection to the pool, and
+   * so does what was read of the feeds.
+   */
+  readonly scope: EnvironmentGraphScope | null;
+  readonly pending: GraphArmsPending;
+}
+
+export function useEnvironmentGraphFeeds(): EnvironmentGraphFeeds {
+  const { graphPending: pending } = useSyncExternalStore(
+    subscribeEnvironmentArmScope,
+    readEnvironmentArmState,
+    readEnvironmentArmState,
+  );
   const published = useEnvironmentArmScope(
     "environment.communicationGraph.subscribe",
   );
@@ -548,7 +559,7 @@ function useGraphArmScope(): GraphArmScope | null {
   const client = published?.client;
   const viewerId = published?.viewerId;
   const environmentIds = published?.environmentIds;
-  return useMemo(
+  const scope = useMemo(
     () =>
       poolHostId === undefined ||
       client === undefined ||
@@ -558,6 +569,7 @@ function useGraphArmScope(): GraphArmScope | null {
         : { poolHostId, client, viewerId, environmentIds },
     [client, environmentIds, poolHostId, viewerId],
   );
+  return { scope, pending };
 }
 
 /**
@@ -568,13 +580,8 @@ function useGraphArmScope(): GraphArmScope | null {
 export function useEnvironmentArmGraphEvents(
   epicId: string,
 ): EnvironmentArmGraph {
-  const { graphPending } = useSyncExternalStore(
-    subscribeEnvironmentArmScope,
-    readEnvironmentArmState,
-    readEnvironmentArmState,
-  );
+  const { pending: graphPending, scope } = useEnvironmentGraphFeeds();
   const pending = graphPending !== false;
-  const scope = useGraphArmScope();
   const specs = useMemo(
     () =>
       scope === null || epicId.length === 0
@@ -596,42 +603,25 @@ export function useEnvironmentArmGraphEvents(
   }, [pending, specs]);
   const states = useEnvironmentArmStates(graphLanes, specs, NO_GRAPH);
   return useMemo(
-    () =>
-      withFlatArmEvents({
-        histories: states.flatMap((state, index) =>
-          state.ended
-            ? []
-            : [
-                {
-                  key: specs[index].key,
-                  environmentId: specs[index].environmentId,
-                  lifetime: state.lifetime,
-                  cursor: state.cursor,
-                  events: state.events,
-                },
-              ],
-        ),
-        historySettled: states.every((state) => state.live || state.ended),
-        pending,
-        failed: graphPending === "failed",
-        arrivals: states.flatMap((state) => state.lastArrival ?? []),
-      }),
+    () => ({
+      histories: states.flatMap((state, index) =>
+        state.ended
+          ? []
+          : [
+              {
+                key: specs[index].key,
+                environmentId: specs[index].environmentId,
+                lifetime: state.lifetime,
+                cursor: state.cursor,
+                events: state.events,
+              },
+            ],
+      ),
+      historySettled: states.every((state) => state.live || state.ended),
+      pending,
+      failed: graphPending === "failed",
+      arrivals: states.flatMap((state) => state.lastArrival ?? []),
+    }),
     [graphPending, pending, specs, states],
   );
-}
-
-/**
- * A conversation reads the flat log. Ended arms are absent from `histories`
- * and hold no rows: ending a lane replaces its state with `ENDED_GRAPH`.
- */
-function withFlatArmEvents(
-  graph: Omit<EnvironmentArmGraph, "events">,
-): EnvironmentArmGraph {
-  let events: EnvironmentArmGraph["events"] | null = null;
-  return {
-    ...graph,
-    get events() {
-      return (events ??= graph.histories.flatMap((arm) => arm.events));
-    },
-  };
 }

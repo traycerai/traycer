@@ -20,6 +20,7 @@ import type {
   CommGraphCloudSubscriptionRequest,
 } from "@/lib/comm-graph/comm-graph-cloud-subscription";
 import { normalizeCloudEvent } from "@/lib/comm-graph/comm-graph-cloud-subscription";
+import { personFeedReads } from "@/lib/comm-graph/comm-graph-feed-reads";
 import type {
   CommGraphEvent,
   CommGraphHostStatus,
@@ -28,13 +29,13 @@ import {
   conversationSource,
   openedConversation,
   type ConversationAction,
+  type PairConversation,
   type PairState,
 } from "@/components/agent-conversation/conversation-source";
 import type { AgentConversationSides } from "@/components/agent-conversation/agent-conversation-rows";
 import {
   usePairConversation,
   type ConversationTurn,
-  type PairConversation,
   type PairReaders,
 } from "@/components/agent-conversation/use-pair-conversation";
 import {
@@ -236,7 +237,10 @@ interface Relayed {
 }
 
 /** What the tab has to draw: the pair read's own, or what is left of it. */
-interface Shown extends Omit<PairConversation, "drawn" | "opened"> {
+interface Shown extends Omit<
+  PairConversation,
+  "drawn" | "hasJoined" | "opened"
+> {
   readonly status: "loading" | "ready" | "feed" | "denied";
   readonly events: ReadonlyArray<CommGraphEvent>;
 }
@@ -251,6 +255,7 @@ const NOTHING_SHOWN: Shown = {
   replaying: false,
   complete: false,
   before: null,
+  isPaused: false,
   loadingOlder: false,
   loadOlder: null,
 };
@@ -280,10 +285,21 @@ function PairBody(props: {
   const { client, turn: held, opener, visible } = current;
   // The same object while nothing in it is another, as the tile keeps it.
   const relay = useMemo(
-    () => (held === null ? null : { turn: held, client }),
+    () =>
+      held === null
+        ? null
+        : {
+            turn: held,
+            reads: client === null ? null : personFeedReads(client, EPIC_ID),
+          },
     [client, held],
   );
-  const { drawn, opened, ...pair } = usePairConversation({
+  const {
+    drawn,
+    hasJoined: _,
+    opened,
+    ...pair
+  } = usePairConversation({
     epicId: EPIC_ID,
     from: "pair",
     opener,

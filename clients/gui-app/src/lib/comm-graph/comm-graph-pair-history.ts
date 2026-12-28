@@ -78,10 +78,7 @@ export interface CommGraphPairRead {
 }
 
 /** By feed, the page that was read of it, `null` where none could be. */
-export type CommGraphPairPages = ReadonlyMap<
-  string | null,
-  CommGraphPairPage | null
->;
+type CommGraphPairPages = ReadonlyMap<string | null, CommGraphPairPage | null>;
 
 export interface CommGraphPairHistory {
   /** Where the graph's part begins. */

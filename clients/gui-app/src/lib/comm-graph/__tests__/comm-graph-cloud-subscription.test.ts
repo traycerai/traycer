@@ -438,7 +438,6 @@ describe("watching the rows the feeds bring", () => {
       manager.setCompositionSources(claim, {
         arm: {
           histories,
-          events: histories.flatMap(({ events }) => events),
           historySettled,
           pending: false,
           failed: false,

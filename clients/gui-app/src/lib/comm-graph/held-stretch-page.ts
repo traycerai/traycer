@@ -24,7 +24,7 @@ export interface EnvironmentFeed {
   readonly environmentId: string;
 }
 
-type PageRequest = Omit<StretchRead, "purpose">;
+export type GraphPageRequest = Omit<StretchRead, "purpose">;
 
 /** A page, and where the live feed goes on from the moment it was read at. */
 export interface StretchPageAnswer {
@@ -66,7 +66,7 @@ export async function readStretchPage(
 export async function readGraphPage(
   client: HostClient<HostRpcRegistry>,
   epicId: string,
-  read: PageRequest,
+  read: GraphPageRequest,
   signal: AbortSignal,
 ): Promise<HostCommunicationGraphFeedPageResponseV10> {
   const answer = await client.requestWithOptions(
@@ -81,7 +81,7 @@ export async function readGraphPage(
 export async function readEnvironmentGraphPage(
   client: HostClient<HostRpcRegistry>,
   feed: EnvironmentFeed,
-  read: PageRequest,
+  read: GraphPageRequest,
   signal: AbortSignal,
 ): Promise<HostCommunicationGraphFeedPageResponseV10> {
   const answer = await askEnvironmentGraph(feed, () =>
@@ -94,7 +94,7 @@ export async function readEnvironmentGraphPage(
   return hostCommunicationGraphFeedPageResponseSchemaV10.parse(answer);
 }
 
-const pageParams = (read: PageRequest) => ({
+const pageParams = (read: GraphPageRequest) => ({
   direction: read.direction,
   cursor: read.cursor,
   includeCursor: read.includeCursor,

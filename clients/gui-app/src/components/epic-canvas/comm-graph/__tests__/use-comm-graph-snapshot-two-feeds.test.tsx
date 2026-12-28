@@ -571,7 +571,7 @@ describe("the graph's feed over the person's feed and a team's", () => {
   it("lets go of the team rows only when the last graph leaves", async () => {
     const one = renderGraph(OWN.hostId);
     const two = renderGraph(TEAM.hostId);
-    const conversation = renderHook(() => useEnvironmentArmGraphEvents(EPIC));
+    const arms = renderHook(() => useEnvironmentArmGraphEvents(EPIC));
     armBrings(team.rows, true);
     await waitFor(() => expect(two.shown()).toEqual(all(own.rows, team.rows)));
     const manager = one.manager();
@@ -583,11 +583,13 @@ describe("the graph's feed over the person's feed and a team's", () => {
     expect(idsOf(manager.getComposedGraph().picture?.range.rows ?? [])).toEqual(
       idsOf(own.rows),
     );
-    expect(conversation.result.current.events).toHaveLength(team.rows.length);
+    expect(
+      arms.result.current.histories.map((arm) => idsOf(arm.events)),
+    ).toEqual([idsOf(team.rows)]);
 
     act(() => pool.armSessions[0].forbid());
-    expect(conversation.result.current.events).toEqual([]);
-    conversation.unmount();
+    expect(arms.result.current.histories).toEqual([]);
+    arms.unmount();
 
     const reopened = renderGraph(OWN.hostId);
     expect(reopened.manager()).toBe(manager);

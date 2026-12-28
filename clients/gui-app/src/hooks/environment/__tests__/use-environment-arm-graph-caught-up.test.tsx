@@ -13,14 +13,18 @@ import {
   reopenEnvironmentArms,
   useEnvironmentArmGraphEvents,
 } from "@/hooks/environment/use-environment-arms";
+import type { EnvironmentArmGraph } from "@/lib/comm-graph/compose-comm-graph-events";
 
 const EPIC_ID = "epic-test";
 const FIRST_ENVIRONMENT = "environment-first";
 const SECOND_ENVIRONMENT = "environment-second";
 const FIRST_TEAM = "team-first";
 
-function eventIds(events: readonly HostCommunicationGraphCloudFeedEvent[]) {
-  return events.map((event) => event.eventId);
+/** The messages of every environment, in the environments' order. */
+function eventIds({ histories }: EnvironmentArmGraph): ReadonlyArray<string> {
+  return histories.flatMap(({ events }) =>
+    events.map((event) => event.eventId),
+  );
 }
 
 describe("useEnvironmentArmGraphEvents history gate", () => {
@@ -72,7 +76,6 @@ describe("useEnvironmentArmGraphEvents history gate", () => {
       [],
     ]);
     expect(view.result.current).toMatchObject({
-      events: [],
       historySettled: false,
       pending: false,
       failed: false,
@@ -92,7 +95,7 @@ describe("useEnvironmentArmGraphEvents history gate", () => {
         null,
       );
     });
-    expect(eventIds(view.result.current.events)).toEqual(["second-1"]);
+    expect(eventIds(view.result.current)).toEqual(["second-1"]);
     expect(view.result.current.historySettled).toBe(false);
 
     // The first arm's first page is not its head yet.
@@ -107,10 +110,7 @@ describe("useEnvironmentArmGraphEvents history gate", () => {
         null,
       );
     });
-    expect(eventIds(view.result.current.events)).toEqual([
-      "first-1",
-      "second-1",
-    ]);
+    expect(eventIds(view.result.current)).toEqual(["first-1", "second-1"]);
     expect(view.result.current.historySettled).toBe(false);
 
     act(() => {
@@ -124,7 +124,7 @@ describe("useEnvironmentArmGraphEvents history gate", () => {
         null,
       );
     });
-    expect(eventIds(view.result.current.events)).toEqual([
+    expect(eventIds(view.result.current)).toEqual([
       "first-1",
       "first-2",
       "second-1",
@@ -168,7 +168,7 @@ describe("useEnvironmentArmGraphEvents history gate", () => {
       );
     });
 
-    expect(eventIds(view.result.current.events)).toContain("first-2");
+    expect(eventIds(view.result.current)).toContain("first-2");
     expect(view.result.current.historySettled).toBe(true);
   });
 
@@ -192,7 +192,7 @@ describe("useEnvironmentArmGraphEvents history gate", () => {
       armOf(SECOND_ENVIRONMENT).forbid();
     });
 
-    expect(eventIds(view.result.current.events)).toEqual(["first-1"]);
+    expect(eventIds(view.result.current)).toEqual(["first-1"]);
     expect(view.result.current.historySettled).toBe(true);
 
     // On the same connection the answer stands, for another reader too.
@@ -242,10 +242,7 @@ describe("useEnvironmentArmGraphEvents history gate", () => {
         null,
       );
     });
-    expect(eventIds(view.result.current.events)).toEqual([
-      "first-1",
-      "second-1",
-    ]);
+    expect(eventIds(view.result.current)).toEqual(["first-1", "second-1"]);
     expect(view.result.current.historySettled).toBe(false);
 
     act(() => {
@@ -259,7 +256,7 @@ describe("useEnvironmentArmGraphEvents history gate", () => {
         null,
       );
     });
-    expect(eventIds(view.result.current.events)).toEqual([
+    expect(eventIds(view.result.current)).toEqual([
       "first-1",
       "first-2",
       "second-1",
@@ -305,7 +302,7 @@ describe("useEnvironmentArmGraphEvents history gate", () => {
     bring([], false);
     bring([armEvent("missed", 6)], false);
     bring([], true);
-    expect(eventIds(view.result.current.events)).toContain("missed");
+    expect(eventIds(view.result.current)).toContain("missed");
     expect(arrivals()).toEqual(["live-2"]);
 
     bring([armEvent("live-3", 7)], true);
@@ -330,7 +327,6 @@ describe("useEnvironmentArmGraphEvents history gate", () => {
     const view = renderHook(() => useEnvironmentArmGraphEvents(EPIC_ID));
 
     expect(view.result.current).toEqual({
-      events: [],
       histories: [],
       historySettled: true,
       pending: false,

@@ -45,7 +45,6 @@ export interface EnvironmentArmGraphHistory {
 /** What the task's environment arms have handed over so far. */
 export interface EnvironmentArmGraph {
   readonly histories: ReadonlyArray<EnvironmentArmGraphHistory>;
-  readonly events: readonly HostCommunicationGraphCloudFeedEvent[];
   /**
    * Every arm the task reads has handed over its history up to the head the
    * server read when the stream open now began, or has ended. True with no arm
