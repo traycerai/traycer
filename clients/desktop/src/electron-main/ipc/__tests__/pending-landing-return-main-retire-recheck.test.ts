@@ -368,8 +368,9 @@ async function loadWorld(
       await windows.bindLandingAccount(windowId, ACCOUNT, admission()),
     ).toBe(true);
   };
-  await bind(WRITER);
+  // On restart the sibling can bind first and keep its renderer lock.
   await bind(OTHER);
+  await bind(WRITER);
   const write = async (windowId: string, row: PerWindowLandingDraft) => {
     const writing = windows.update(windowId, {
       landingAdmissionId: admission(),
@@ -670,6 +671,62 @@ describe("a new sandbox send in two windows", () => {
       await w.close();
     }
   });
+  it("saves the pick before retiring the exact send, even if the renderer loses the reply", async () => {
+    let w = await openWorld(draft, draft);
+    try {
+      await w.tryRemove(draft);
+      expect(w.served(pendingKey)).toBe("null");
+      w = await w.reload();
+      expect(w.drafts()).toMatchObject([
+        {
+          ...draft,
+          returnedSandbox: {
+            userId: ACCOUNT,
+            target: newStage.target,
+            clientRequestId: newStage.clientRequestId,
+          },
+        },
+      ]);
+      expect(w.siblingDrafts()).toEqual([draft]);
+      expect(w.served(pendingKey)).toBe("null");
+    } finally {
+      await w.close();
+    }
+  });
+
+  it.each([false, true])(
+    "finishes only the refused send after restart between saves (changed %s)",
+    async (changed) => {
+      let w = await openWorld(draft, draft);
+      try {
+        const save = w.store.savePendingLandingReturn.bind(w.store);
+        const cut = vi
+          .spyOn(w.store, "savePendingLandingReturn")
+          .mockImplementationOnce(async (...args) => {
+            await save(...args);
+            w.revoke();
+          });
+        expect(await w.tryRemove(draft)).toEqual({ kind: "held" });
+        expect(cut).toHaveBeenCalledOnce();
+        expect(w.served(pendingKey)).toBe(unconfirmedRaw);
+        if (changed) w.put(pendingKey, movedRaw, unconfirmedRaw);
+        w = await w.reload();
+        expect(w.drafts()).toMatchObject([
+          {
+            ...draft,
+            returnedSandbox: {
+              userId: ACCOUNT,
+              target: newStage.target,
+              clientRequestId: newStage.clientRequestId,
+            },
+          },
+        ]);
+        expect(w.served(pendingKey)).toBe(changed ? movedRaw : "null");
+      } finally {
+        await w.close();
+      }
+    },
+  );
   it("does not offer an edited source as the submitted draft", async () => {
     const edited = { ...draft, content: lagging.content };
     const w = await openWorld(draft, edited);

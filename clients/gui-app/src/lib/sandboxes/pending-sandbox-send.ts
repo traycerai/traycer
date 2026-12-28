@@ -1145,46 +1145,6 @@ function dropReservedSourcePresentSend(
   }
 }
 
-// An explicit pick belongs to this send's draft, even when drafts share a
-// surface. Rehydration can replace the send object while keeping its id.
-const supersededDestinations = new Set<string>();
-
-function pendingLandingSources(draftId: string): PendingSandboxSend[] {
-  if (!desktopUndeliveredSends()) return [];
-  const draft = useLandingDraftStore
-    .getState()
-    .drafts.find((row) => row.id === draftId);
-  if (!draft) return [];
-  return Object.values(usePendingSandboxSendStore.getState().sends).filter(
-    (send) => {
-      if (send.landingSource?.draftId !== draftId) return false;
-      const source = idleMarkedSendSource(send);
-      return (
-        source !== null &&
-        markedSendAccountCurrent(send.userId) &&
-        source.clearRevision === currentDesktopClearRevision() &&
-        source.ownershipEpoch === (draft.ownershipEpoch ?? null)
-      );
-    },
-  );
-}
-
-export function supersedePendingLandingSandbox(draftId: string): void {
-  for (const { id } of pendingLandingSources(draftId)) {
-    if (supersededDestinations.has(id)) continue;
-    supersededDestinations.add(id);
-    const stop = usePendingSandboxSendStore.subscribe(({ sends }) => {
-      if (Object.hasOwn(sends, id)) return;
-      supersededDestinations.delete(id);
-      stop();
-    });
-  }
-}
-
-export function awaitingLandingSandboxReturn(draftId: string): boolean {
-  return pendingLandingSources(draftId).length > 0;
-}
-
 /** This window's unconfirmed, undispatched marked sends of `draftId` that no landing or return holds. */
 function leftMarkedSendsForDraft(draftId: string): PendingSandboxSend[] {
   return Object.values(usePendingSandboxSendStore.getState().sends).filter(
@@ -1338,22 +1298,28 @@ function tombstoneMarkedSend(
     )
       return false;
     const stage = readStagedSandbox(pendingSendSurfaceKey(id));
-    if (keepSandbox && stage !== null && !supersededDestinations.has(id))
+    if (keepSandbox && stage !== null)
       useLandingDraftStore
         .getState()
         .setDraftReturnedSandbox(draftId, stagedSandboxDestination(stage));
-    noteOpeningLeavesTask(id, "text-elsewhere");
-    usePendingSandboxSendStore.setState((state) => {
-      if (state.sends[id] !== send) return state;
-      const sends = { ...state.sends };
-      delete sends[id];
-      return { sends };
-    });
-    clearEndedPendingStage(id);
-    return !Object.hasOwn(usePendingSandboxSendStore.getState().sends, id);
+    return forgetReturnedSend(send);
   } catch {
     return false;
   }
+}
+
+/** After main has tombstoned this exact send, release its renderer reservation. */
+export function forgetReturnedSend(send: PendingSandboxSend): boolean {
+  const { id } = send;
+  noteOpeningLeavesTask(id, "text-elsewhere");
+  usePendingSandboxSendStore.setState((state) => {
+    if (state.sends[id] !== send) return state;
+    const sends = { ...state.sends };
+    delete sends[id];
+    return { sends };
+  });
+  clearEndedPendingStage(id);
+  return !Object.hasOwn(usePendingSandboxSendStore.getState().sends, id);
 }
 
 /** Hand the caller an unwind of the durable copy; `true` once it is captured and still current. */

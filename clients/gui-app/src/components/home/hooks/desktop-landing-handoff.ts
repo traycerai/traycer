@@ -1,3 +1,4 @@
+import { UNDELIVERED_SEND_TOMBSTONE } from "@traycer-clients/shared/undelivered-sends-operations";
 import { isFieldRecord } from "@traycer-clients/shared/preference-field-edits";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { SubmittedCommandWitness } from "@/lib/composer/tiptap-json-content";
@@ -27,6 +28,7 @@ import {
   waitPendingSandboxSendReservation,
 } from "@/lib/sandboxes/pending-sandbox-send-ownership";
 import {
+  forgetReturnedSend,
   pendingSandboxRecoveryDraftId,
   returnUnissuedLandingSandboxSend,
   type PendingSandboxSendInput,
@@ -43,6 +45,7 @@ import {
   type DraftRuntimeConsumeClaim,
 } from "@/stores/home/draft-runtime-registry";
 import {
+  watchDraftRestore,
   projectLandingDraftForDesktop,
   useLandingDraftStore,
   type LandingDraftTab,
@@ -70,7 +73,7 @@ export interface PreparedDesktopLandingSource {
   readonly postConsumeCurrent: () => boolean;
 }
 
-type SourceRemoval = "removed" | "kept" | "held";
+type SourceRemoval = "removed" | "kept" | "retired" | "held";
 
 export interface DesktopLandingHandoff {
   readonly draftId: string;
@@ -419,6 +422,52 @@ export function createDesktopLandingHandoff(
     logLandingSendStop("remove-source-refused", { pendingId: id, check });
     return "held";
   };
+  const requestRemoval = async (
+    expectedStageRaw: string,
+  ): Promise<SourceRemoval> => {
+    const restore = watchDraftRestore(expected.id);
+    try {
+      const answer = await port.removeSource({
+        kind: "remove-source",
+        pendingId: id,
+        accountId: source.accountId,
+        clearRevision: revision,
+        expectedRaw: raw,
+        writeAdmissionId: source.writeAdmissionId,
+        expectedStageRaw,
+        expectedSource: expected,
+        restoreIfKept: true,
+        command: source.command,
+      });
+      if (answer.kind !== "source-removed") {
+        // A lost reply alone proves nothing. The restore notice and
+        // main's tombstone together also prove a completed give-back.
+        if (
+          (answer.kind === "source-kept" || restore.read() !== null) &&
+          currentDesktopClearRevision() === revision &&
+          localIssueCurrent()
+        ) {
+          const saved = readUndeliveredSendAt(key);
+          if (
+            saved.revision === revision &&
+            saved.value === UNDELIVERED_SEND_TOMBSTONE &&
+            localIssueCurrent() &&
+            forgetReturnedSend(selectedSend)
+          )
+            return restore.read() === "retired" ? "retired" : "kept";
+        }
+        return refuseRemoval(4);
+      }
+      if (!checkIssue(answer.token)) {
+        port.finish({ kind: "cancel", pendingId: id, token: answer.token });
+        return refuseRemoval(5);
+      }
+      sourceToken = answer.token;
+      return "removed";
+    } finally {
+      restore.stop();
+    }
+  };
   const removeSource = (): Promise<SourceRemoval> => {
     if (removal !== null) return removal;
     removal = (async (): Promise<SourceRemoval> => {
@@ -435,33 +484,7 @@ export function createDesktopLandingHandoff(
           !localIssueCurrent()
         )
           return refuseRemoval(3);
-        const answer = await port.removeSource({
-          kind: "remove-source",
-          pendingId: id,
-          accountId: source.accountId,
-          clearRevision: revision,
-          expectedRaw: raw,
-          writeAdmissionId: source.writeAdmissionId,
-          expectedStageRaw: storedStageRaw,
-          expectedSource: expected,
-          restoreIfKept: true,
-          command: source.command,
-        });
-        if (answer.kind !== "source-removed") {
-          if (
-            answer.kind === "source-kept" &&
-            localIssueCurrent() &&
-            currentDesktopClearRevision() === revision
-          )
-            return "kept";
-          return refuseRemoval(4);
-        }
-        if (!checkIssue(answer.token)) {
-          port.finish({ kind: "cancel", pendingId: id, token: answer.token });
-          return refuseRemoval(5);
-        }
-        sourceToken = answer.token;
-        return "removed";
+        return await requestRemoval(storedStageRaw);
       } catch {
         return refuseRemoval(6);
       }

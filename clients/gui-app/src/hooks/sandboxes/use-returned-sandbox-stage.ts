@@ -10,7 +10,6 @@ import {
   takeReturnedSandboxRestored,
   type StoredReturnedSandbox,
 } from "@/lib/sandboxes/returned-sandbox";
-import { supersedePendingLandingSandbox } from "@/lib/sandboxes/pending-sandbox-send";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   readTerminalRequest,
@@ -156,21 +155,17 @@ export function useLandingReturnedSandbox(
       (draftId === null ? null : readTerminalRequest(signedIn, draftId))
     );
   }, [draftId]);
-  const forget = useCallback(
-    (reason: "picked" | "left") => {
-      if (draftId === null) return;
-      if (reason === "picked") supersedePendingLandingSandbox(draftId);
-      useLandingDraftStore.getState().setDraftReturnedSandbox(draftId, null);
-      // A pick in its place replaces the restored terminal request. This
-      // surface's own run lets go first; another window's live run keeps it.
-      const owner = saved?.userId ?? null;
-      if (saved === null || owner === null) return;
-      void releaseTerminalRequestLive(surfaceKey, null).then(() =>
-        swapTerminalRequest(owner, draftId, saved, null),
-      );
-    },
-    [draftId, saved, surfaceKey],
-  );
+  const forget = useCallback(() => {
+    if (draftId === null) return;
+    useLandingDraftStore.getState().setDraftReturnedSandbox(draftId, null);
+    // A pick in its place replaces the restored terminal request. This
+    // surface's own run lets go first; another window's live run keeps it.
+    const owner = saved?.userId ?? null;
+    if (saved === null || owner === null) return;
+    void releaseTerminalRequestLive(surfaceKey, null).then(() =>
+      swapTerminalRequest(owner, draftId, saved, null),
+    );
+  }, [draftId, saved, surfaceKey]);
   const setupTarget = useLandingDraftStore((state) =>
     landingSetupTarget(state.drafts, draftId, userId),
   );
@@ -244,14 +239,14 @@ function useReturnedSandboxStage(
   destination: {
     readonly returned: StoredReturnedSandbox | null;
     readonly read: () => StoredReturnedSandbox | null;
-    readonly forget: (reason: "picked" | "left") => void;
+    readonly forget: () => void;
     readonly setup: SetupStageFallback | null;
   },
 ): void {
   const { returned, read, forget, setup } = destination;
   useEffect(() => {
     if (surfaceKey === null) return;
-    return onReturnedSandboxSuperseded(surfaceKey, () => forget("picked"));
+    return onReturnedSandboxSuperseded(surfaceKey, forget);
   }, [forget, surfaceKey]);
 
   useEffect(() => {
@@ -328,7 +323,7 @@ function useReturnedSandboxStage(
       stageIsReturnedSandbox(previous.stage, returned) &&
       !stageIsReturnedSandbox(stage, returned)
     )
-      forget("left");
+      forget();
     // A setup draft follows the person's pick of another sandbox, and stops
     // coming back staged once a pick of a computer, a send or a handoff takes
     // its stage. A stage put on an empty surface is a restore, not a pick.

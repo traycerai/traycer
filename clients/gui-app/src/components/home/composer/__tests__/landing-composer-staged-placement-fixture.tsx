@@ -193,7 +193,14 @@ type StagedSendScenario =
   | keyof typeof CREATE_ANSWERS
   | {
       readonly beforeCreate: "kept" | "uncertain";
-      readonly challenge?: "press" | "ipc" | "split" | "peer" | "unavailable";
+      readonly challenge?:
+        | "press"
+        | "ipc"
+        | "split"
+        | "peer"
+        | "unavailable"
+        | "retired"
+        | "lost";
     }
   | { readonly reloadAfterRetirement: "exists" | "absent" };
 
@@ -571,6 +578,10 @@ export const stagedSend = async (
     signal.throwIfAborted();
     let beforeRemoval = (): void => undefined;
     let removalReply: unknown;
+    const submittedIds: string[] = [];
+    const siblingReady = Promise.withResolvers<void>();
+    const siblingRelease = Promise.withResolvers<void>();
+    releaseBeforeDrain.push(() => siblingRelease.resolve());
     let absenceWhileHeld: unknown;
     let staleConfirmation: unknown;
     sendsPort.installDesktopUndeliveredSends({
@@ -578,12 +589,25 @@ export const stagedSend = async (
       async prepareLandingReturn(request) {
         if (!pendingBridge.prepareLandingReturn)
           throw new Error("missing prepare IPC");
-        if ("kind" in request && request.kind === "remove-source")
+        if ("kind" in request && request.kind === "remove-source") {
+          submittedIds.push(request.pendingId);
+          if (challenge === "press" && submittedIds.length === 1) {
+            // The sibling queues behind the originating window and keeps the
+            // first reservation until the second press has finished.
+            void navigator.locks.request(
+              "traycer:pending-sandbox-send:" + request.pendingId,
+              async () => {
+                siblingReady.resolve();
+                await siblingRelease.promise;
+              },
+            );
+          }
           beforeRemoval();
+        }
         const result = await pendingBridge.prepareLandingReturn(request);
         if ("kind" in request && request.kind === "remove-source") {
           removalReply = result;
-          if (beforeCreate === "uncertain")
+          if (beforeCreate === "uncertain" || challenge === "lost")
             throw new Error("lost removal reply");
         }
         return result;
@@ -795,7 +819,9 @@ export const stagedSend = async (
     let lostChecks = 0;
     window.onSnapshot((snapshot) => {
       if (
-        (challenge !== "ipc" && challenge !== "unavailable") ||
+        (challenge !== "ipc" &&
+          challenge !== "unavailable" &&
+          challenge !== "retired") ||
         !snapshot.landingDraftsRestored
       )
         return applyLandingDraftDesktopProjection(snapshot);
@@ -803,6 +829,15 @@ export const stagedSend = async (
       const spy = vi
         .spyOn(window.landingSends, "call")
         .mockImplementation((request) => {
+          if (
+            request.kind === "check-draft" &&
+            request.draftId === draftId &&
+            challenge === "retired" &&
+            lostChecks === 1
+          ) {
+            lostChecks++;
+            return { kind: "draft-checked", delivered: true };
+          }
           if (
             request.kind === "check-draft" &&
             (lostChecks === 0 || challenge === "unavailable")
@@ -918,14 +953,20 @@ export const stagedSend = async (
     // The desktop renderer has Web Locks and jsdom does not. The send's
     // reservation is granted as the API grants it: after the request returns.
     const originalLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
+    const locks = new Map<string, Promise<void>>();
     Object.defineProperty(navigator, "locks", {
       configurable: true,
       value: {
         request: (
-          _name: string,
-          _options: LockOptions,
-          callback: () => Promise<void>,
-        ) => Promise.resolve().then(callback),
+          name: string,
+          options: LockOptions | (() => Promise<void>),
+          callback: (() => Promise<void>) | undefined,
+        ) => {
+          const grant = typeof options === "function" ? options : callback;
+          const done = (locks.get(name) ?? Promise.resolve()).then(grant);
+          locks.set(name, done);
+          return done;
+        },
       },
     });
     testSpies.push(() => {
@@ -988,7 +1029,7 @@ export const stagedSend = async (
       host.observeSubmit = null;
     });
     // The staged launch: main removes the source, then the task is created.
-    const launch = Promise.withResolvers<void>();
+    let launch = Promise.withResolvers<void>();
     // The first press's owner read and the second press's admission, held.
     const ownerHeld = Promise.withResolvers<void>();
     const releaseOwner = Promise.withResolvers<void>();
@@ -1044,7 +1085,10 @@ export const stagedSend = async (
               },
             });
             actionCalls += 1;
-            if (actionCalls > presses || cleanupStarted)
+            if (
+              actionCalls > presses + Number(challenge === "press") ||
+              cleanupStarted
+            )
               duplicateActivity = true;
             actionObservation = {
               desktop: args.stagedDesktop === true,
@@ -1154,13 +1198,18 @@ export const stagedSend = async (
     };
     await prepareRefusal();
     const prepareSplit = () => {
-      if (challenge !== "split" && challenge !== "peer") return null;
+      if (
+        challenge !== "split" &&
+        challenge !== "peer" &&
+        challenge !== "unavailable"
+      )
+        return null;
       const peer = {
         kind: "draft" as const,
         id: useLandingDraftStore.getState().createDraft(EMPTY_TERMINAL),
       };
       const source = { kind: "draft" as const, id: draftId };
-      const otherFocused = challenge === "peer";
+      const otherFocused = challenge === "peer" || challenge === "unavailable";
       const left = otherFocused ? peer : source;
       const right = otherFocused ? source : peer;
       const side = otherFocused ? "right" : "left";
@@ -1529,106 +1578,88 @@ export const stagedSend = async (
     expect(actionCalls).toBe(launches);
     expect(actionObservation).toEqual({ desktop: true, handCalled: true });
 
-    // One pending row, in memory and in main, holding the staged sandbox.
-    const pendingIds = Object.keys(
-      pendingStore.usePendingSandboxSendStore.getState().sends,
-    ).filter((id) => !Object.hasOwn(pendingBefore, id));
-    expect(pendingIds).toHaveLength(1);
-    const [pendingId] = pendingIds;
-    const pendingKey = recordMapStorageKey(pendingName, pendingId);
-    expect(Object.hasOwn(mainPendingBefore.entries, pendingKey)).toBe(false);
-    expect(
-      sendsPort.listUndeliveredSends(pendingName).entries[pendingKey],
-    ).toBeDefined();
-    expect(sendsPort.listUndeliveredSends(stageName)).not.toEqual(
-      mainStagesBefore,
-    );
-    expect(readStagedSandbox(SURFACE)).toBeNull();
+    const issuedKey = async () => {
+      // A definite refusal can finish in main before submit resolves.
+      if (beforeCreate === "kept") await wait(launch.promise);
+      const pendingIds =
+        beforeCreate === "kept"
+          ? submittedIds
+          : Object.keys(
+              pendingStore.usePendingSandboxSendStore.getState().sends,
+            ).filter((id) => !Object.hasOwn(pendingBefore, id));
+      expect(pendingIds).toHaveLength(1);
+      const [pendingId] = pendingIds;
+      const pendingKey = recordMapStorageKey(pendingName, pendingId);
+      expect(Object.hasOwn(mainPendingBefore.entries, pendingKey)).toBe(false);
+      expect(
+        sendsPort.listUndeliveredSends(pendingName).entries[pendingKey],
+      ).toBeDefined();
+      if (beforeCreate !== "kept") {
+        expect(sendsPort.listUndeliveredSends(stageName)).not.toEqual(
+          mainStagesBefore,
+        );
+        expect(readStagedSandbox(SURFACE)).toBeNull();
+      }
+
+      return { pendingId, pendingKey };
+    };
+    const { pendingId, pendingKey } = await issuedKey();
 
     const checkSecondPress = async (): Promise<void> => {
-      const write = sendsPort.writeUndeliveredSends;
-      const paused = Promise.withResolvers<void>();
-      const spy = vi
-        .spyOn(sendsPort, "writeUndeliveredSends")
-        .mockImplementation((writes, revision) => {
-          if (
-            writes.some(
-              (w) =>
-                w.kind === "put" && w.key === pendingKey && w.value === "null",
-            )
-          ) {
-            paused.resolve();
-            return {
-              kind: "written",
-              revision,
-              outcomes: writes.map(() => "conflict" as const),
-            };
-          }
-          return write(writes, revision);
-        });
-      testSpies.push(() => spy.mockRestore());
-      const driver = await mountDriver(() =>
-        Promise.resolve({ kind: "unauthorized" }),
-      );
-      await wait(paused.promise);
+      await wait(siblingReady.promise);
       view?.unmount();
+      await act(async () => {
+        await pendingStore.usePendingSandboxSendStore.persist.rehydrate();
+      });
+      expect(pendingStore.readPendingSandboxSend(pendingId)).toBeNull();
       view = mountComposerWithDraftSurface(draftId, null, binding);
       act(() => host.installEditor?.());
       const button = screen.getByRole<HTMLButtonElement>("button", {
         name: "Submit landing",
       });
       await wait(waitFor(() => expect(button.disabled).toBe(false)));
+      expect(readStagedSandbox(SURFACE)?.target).toEqual(NEW_STAGE);
       submitTerminal = Promise.withResolvers<SubmitTerminal>();
+      launch = Promise.withResolvers<void>();
       fireEvent.click(button);
       expect(await observe(submitTerminal.promise)).toEqual({
         kind: "resolved",
-        value: false,
+        value: true,
       });
-      expect(submitCalls).toBe(2);
-      expect(driver.calls()).toBe(0);
+      expect(actionCalls).toBe(2);
+      await wait(launch.promise);
+      expect(submittedIds).toHaveLength(2);
+      expect(submittedIds[1]).not.toBe(pendingId);
+      expect(
+        sendsPort.listUndeliveredSends(pendingName).entries[
+          recordMapStorageKey(pendingName, submittedIds[1])
+        ],
+      ).toBe("null");
       expect(requester.sockets()).toHaveLength(0);
-      expect(
-        requester
-          .requestCompletions()
-          .filter(({ method }) => method === "epic.create"),
-      ).toEqual([]);
-      expect(
-        useLandingDraftStore.getState().drafts.find((row) => row.id === draftId)
-          ?.content,
-      ).toEqual(TYPED);
-      // Pick a different sandbox while the first reconciliation is still held.
+      expect(removalReply).toEqual({ kind: "source-kept" });
       const { supersedeReturnedSandbox } = await load(
         import("@/lib/sandboxes/returned-sandbox"),
-      );
-      const { dropSourcePresentMarkedSend } = await load(
-        import("@/lib/sandboxes/pending-sandbox-send"),
       );
       const alternate = { ...NEW_STAGE, name: "other-work" };
       act(() => {
         supersedeReturnedSandbox(SURFACE);
         useStagedSandboxStore.getState().stage(SURFACE, alternate);
       });
-      // A cross-window refresh can replace the in-memory send before the write.
-      const held = pendingStore.readPendingSandboxSend(pendingId);
       await act(async () => {
+        await projection.flush();
         await pendingStore.usePendingSandboxSendStore.persist.rehydrate();
       });
-      expect(pendingStore.readPendingSandboxSend(pendingId)).not.toBe(held);
-      spy.mockRestore();
-      await act(async () => {
-        expect(await dropSourcePresentMarkedSend(pendingId, () => true)).toBe(
-          true,
-        );
-      });
-      expect(pendingStore.readPendingSandboxSend(pendingId)).toBeNull();
+      expect(
+        activeLedger.windows
+          .get("window-1")
+          .landingDrafts.find((row) => row.id === draftId)?.returnedSandbox,
+      ).toBeUndefined();
       expect(readStagedSandbox(SURFACE)?.target).toEqual(alternate);
       expect(
         useLandingDraftStore
           .getState()
           .drafts.find((row) => row.id === draftId),
       ).toMatchObject({ content: TYPED, returnedSandbox: null });
-      expect(driver.calls()).toBe(0);
-      expect(requester.sockets()).toHaveLength(0);
     };
 
     const expectUnissued = async (): Promise<void> => {
@@ -1645,10 +1676,33 @@ export const stagedSend = async (
       const state = useLandingDraftStore.getState();
       if (beforeCreate === "kept") {
         expect(removalReply).toEqual({ kind: "source-kept" });
-        expect(source).toEqual(saved);
-        if (challenge === "unavailable") {
+        expect(source).toMatchObject({
+          ...saved,
+          returnedSandbox: { target: NEW_STAGE, userId: "user-a" },
+        });
+        expect(
+          sendsPort.listUndeliveredSends(pendingName).entries[pendingKey],
+        ).toBe("null");
+        if (challenge === "retired" || challenge === "unavailable") {
           expect(lostChecks).toBe(2);
+          expect(tabs.useTabsStore.getState().stripOrder).toEqual(
+            expectedPair ? [expectedPair.left.ref] : [],
+          );
           expect(state.drafts.some((row) => row.id === draftId)).toBe(false);
+          const titles = toast
+            .getToasts()
+            .map((item) => ("title" in item ? item.title : null));
+          expect(titles).not.toContain(
+            "Your message wasn't sent. It's saved in your drafts.",
+          );
+          if (challenge === "retired") {
+            expect(failureToast).toHaveBeenCalledOnce();
+            expect(failureToast).toHaveBeenCalledWith(
+              "This draft is no longer available.",
+            );
+            return;
+          }
+          expect(failureToast).toHaveBeenCalledOnce();
           expect(failureToast).toHaveBeenCalledWith(
             "Your message wasn't sent. Reopen this window and check Drafts.",
           );
@@ -1779,6 +1833,25 @@ export const stagedSend = async (
     const serveAbsentLookup = async (): Promise<void> => {
       mark("observe-task-lookup");
       const lookup = await wait(requester.nextRequest("epic.getTaskContexts"));
+      // The first create has no answer. Its pending ID is still the only
+      // copy and a renderer refresh cannot make the original draft sendable.
+      expect(submittedIds).toEqual([pendingId]);
+      expect(
+        pendingStore.readPendingSandboxSend(pendingId)?.epicConfirmed,
+      ).toBe(false);
+      expect(
+        activeLedger.windows
+          .get("window-1")
+          .landingDrafts.some((d) => d.id === draftId),
+      ).toBe(false);
+      expect(
+        useLandingDraftStore.getState().drafts.some((d) => d.id === draftId),
+      ).toBe(false);
+      expect(
+        requester
+          .requestCompletions()
+          .filter((r) => r.method === "epic.create"),
+      ).toHaveLength(1);
       const lookupSocket = await wait(requester.nextSocket());
       await wait(queueFixture.writeOpen(lookupSocket));
       const lookupFrame = lookupSocket.nextSend();

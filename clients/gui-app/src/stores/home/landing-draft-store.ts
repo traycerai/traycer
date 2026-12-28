@@ -1,4 +1,5 @@
 import {
+  type LandingDraftAdmission,
   allocateLandingDraftId,
   desktopLandingDraftIsDelivered,
   desktopLandingSends,
@@ -1801,6 +1802,25 @@ function applyLandingDraftOwnershipChange(
   adoptProjectedLandingImages(restored);
 }
 
+// The restore notice can arrive before the IPC answer. Keep its admission
+// result only for the handoff that is currently awaiting that notice.
+const restoreChecks = new Map<
+  string,
+  { result: LandingDraftAdmission | null }
+>();
+export function watchDraftRestore(id: string) {
+  const check: { result: LandingDraftAdmission | null } = {
+    result: null,
+  };
+  restoreChecks.set(id, check);
+  return {
+    read: () => check.result,
+    stop: () => {
+      if (restoreChecks.get(id) === check) restoreChecks.delete(id);
+    },
+  };
+}
+
 function readProjectedDrafts(
   snapshot: DesktopPerWindowSnapshot,
 ): ReadonlyArray<LandingDraftTab> {
@@ -1808,15 +1828,21 @@ function readProjectedDrafts(
     snapshot.landingDrafts.map(({ id }) => id),
   );
   const mayRestore = (draftId: string): boolean => {
-    if (allowed !== null) return allowed.has(draftId);
-    const admission = landingDraftAdmission(draftId);
-    // Main may send the restore only once. Ask again only for a missing reply.
+    const check =
+      snapshot.landingDraftsRestoredIfMissing === true
+        ? restoreChecks.get(draftId)
+        : undefined;
+    if (allowed !== null && !check) return allowed.has(draftId);
+    let admission = landingDraftAdmission(draftId);
     if (
       snapshot.landingDraftsRestoredIfMissing === true &&
       admission === "unavailable"
     )
-      return landingDraftMayRestore(draftId);
-    return admission === "allowed";
+      admission = landingDraftAdmission(draftId);
+    if (check) check.result = admission;
+    return (
+      admission === "allowed" && (allowed === null || allowed.has(draftId))
+    );
   };
   return snapshot.landingDrafts.flatMap((draft) => {
     if (!mayRestore(draft.id)) return [];

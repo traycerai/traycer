@@ -250,7 +250,6 @@ import type { PreparedDesktopLandingSource } from "@/components/home/hooks/deskt
 import type { GuardedDraftSnapshotLease } from "@/lib/drafts/guarded-draft-snapshot-lease";
 import type { ComposerEditorIncarnation } from "@/lib/composer/composer-editor-incarnation";
 import {
-  awaitingLandingSandboxReturn,
   pendingSendLosesDisplayText,
   pendingSendLosesInlineImage,
   stagedChatAgentReadiness,
@@ -2716,16 +2715,6 @@ function ComputerLandingComposer(
         );
       }
       const submitOnHost = (handoffStage: StagedSandbox | null): boolean => {
-        const sourceId = draftId ?? createdUnboundDraftIdRef.current;
-        if (sourceId !== null && awaitingLandingSandboxReturn(sourceId)) {
-          raiseHostNotice({
-            kind: "refused",
-            message:
-              "Your message wasn't sent. Wait for the draft to finish saving, then send again.",
-            action: null,
-          });
-          return false;
-        }
         const toolbar = capturedToolbar ?? liveSubmitToolbar(toolbarStore);
         if (toolbar.selection.modelSlug.length === 0) return false;
         // Submit is "delete the draft here, create the chat". A draft this host

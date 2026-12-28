@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
 import { isFieldRecord } from "@traycer-clients/shared/preference-field-edits";
 import {
   UNDELIVERED_SEND_STORE_NAMES,
@@ -33,7 +35,10 @@ import type {
 import type { DraftImageStore } from "../draft-images/draft-image-store";
 import type { PerWindowState } from "../windows/per-window-state";
 import type { PerWindowLandingDraft } from "../../ipc-contracts/window-types";
-import { parseLandingDraft } from "../../ipc-contracts/window-state-parsers";
+import {
+  parseLandingDraft,
+  parseJsonValue,
+} from "../../ipc-contracts/window-state-parsers";
 import {
   pendingLandingIssueRecord,
   pendingLandingConfirmedUnclaimedRecord,
@@ -67,6 +72,49 @@ import {
   PendingReturnProofSlot,
   type ProofDocument,
 } from "./pending-return-proof-slot";
+
+// A source ID alone cannot distinguish a refusal from a later send.
+// The window file carries only a fingerprint, never a second message.
+function refusalFingerprint(
+  raw: string,
+  stage: string,
+  row: PerWindowLandingDraft,
+): string {
+  return createHash("sha256")
+    .update(raw)
+    .update("\0")
+    .update(stage)
+    .update("\0")
+    .update(landingDraftContentFingerprint(row))
+    .digest("hex");
+}
+
+function keptDestination(
+  stage: PendingLandingDriverRecord["stage"],
+  userId: string,
+) {
+  if (!stage || !isFieldRecord(stage.target)) return null;
+  const existing = stage.target.kind === "existing";
+  if (
+    !existing &&
+    (stage.createdHostId !== null || stage.createdSandboxId !== null)
+  )
+    return null;
+  if (
+    !existing &&
+    stage.createTaskId != null &&
+    (typeof stage.createTaskId !== "string" || !stage.createTaskId.trim())
+  )
+    return null;
+  return parseJsonValue({
+    target: stage.target,
+    userId,
+    clientRequestId: existing ? null : stage.clientRequestId,
+    ...(!existing && stage.createTaskId !== undefined
+      ? { createTaskId: stage.createTaskId }
+      : {}),
+  });
+}
 
 interface Admission {
   readonly accountId: string;
@@ -217,7 +265,68 @@ export class PendingLandingReturnMain {
         }
         return false;
       },
+      (windowId, accountId, clearRevision, pendingId, fingerprint, source) => {
+        try {
+          const read = (
+            name: (typeof UNDELIVERED_SEND_STORE_NAMES)[number],
+            id: string,
+          ) => {
+            const key = undeliveredSendRecordKey(name, id);
+            const { response } = sends.call({ kind: "get", key }, { windowId });
+            return response.kind === "value" &&
+              response.revision === clearRevision
+              ? response.value
+              : null;
+          };
+          const expectedRaw = read(UNDELIVERED_SEND_STORE_NAMES[2], pendingId);
+          if (expectedRaw === UNDELIVERED_SEND_TOMBSTONE) return true;
+          if (expectedRaw === null) return false;
+          const record = pendingLandingIssueRecord(
+            expectedRaw,
+            pendingId,
+            accountId,
+            clearRevision,
+          );
+          if (record?.landingSource.windowId !== windowId) return false;
+          const surface = PENDING_SEND_SURFACE_PREFIX + pendingId;
+          const stage = read(UNDELIVERED_SEND_STORE_NAMES[1], surface);
+          const admission = this.admit(windowId, {
+            accountId,
+            clearRevision,
+            pendingId,
+            expectedRaw,
+          });
+          if (!admission || !stage) return false;
+          return this.finishKept(admission, pendingId, expectedRaw, () => {
+            const row = source(record.landingSource.draftId);
+            return (
+              row !== undefined &&
+              refusalFingerprint(expectedRaw, stage, row) === fingerprint &&
+              this.slots.holders(
+                undeliveredSendRecordKey(
+                  UNDELIVERED_SEND_STORE_NAMES[2],
+                  pendingId,
+                ),
+              ) === 0 &&
+              read(UNDELIVERED_SEND_STORE_NAMES[1], surface) === stage &&
+              this.admitted(admission)
+            );
+          });
+        } catch {
+          return false;
+        }
+      },
     );
+  }
+
+  private finishKept(
+    admission: Admission,
+    id: string,
+    raw: string,
+    current: () => boolean,
+  ): boolean {
+    const outcome = this.commit(admission, id, raw, current);
+    return outcome === "committed" || outcome === "committed-notify-failed";
   }
 
   private admit(
@@ -2059,18 +2168,31 @@ export class PendingLandingReturnMain {
       );
       if (!current()) return { kind: "held" };
       if (!removed) {
-        if (
+        const destination =
           request.restoreIfKept &&
-          this.windows.restoreKeptStagedDraft(
+          keptDestination(future.stage, admission.accountId);
+        if (destination) {
+          const kept = { ...expected, returnedSandbox: destination };
+          const { pendingId, expectedRaw, expectedStageRaw } = request;
+          const restored = await this.windows.restoreKeptStagedDraft(
             windowId,
             admission.accountId,
-            admission.writeId,
             admission.clearRevision,
             expected,
-          ) &&
-          current()
-        )
-          return { kind: "source-kept" };
+            kept,
+            {
+              id: pendingId,
+              fingerprint: refusalFingerprint(
+                expectedRaw,
+                expectedStageRaw,
+                kept,
+              ),
+            },
+            current,
+            () => this.finishKept(admission, pendingId, expectedRaw, current),
+          );
+          if (restored) return { kind: "source-kept" };
+        }
         return { kind: "held" };
       }
       const evidence: SourceEvidence = {

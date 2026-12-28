@@ -3539,7 +3539,9 @@ export function useLandingComposerActions(
         return "issue-not-current";
       };
       let finishLaunch: (() => void) | null = null;
-      let discardUnissued: ((returnedDraftId: string) => boolean) | null = null;
+      let discardUnissued:
+        | ((returnedDraftId: string | null) => boolean)
+        | null = null;
       /** Opens the task's tab, or on desktop hands the source to main; false when it cannot. */
       const placeTask = (): boolean => {
         if (!desktopAtPress && desktop === undefined) {
@@ -3697,6 +3699,19 @@ export function useLandingComposerActions(
           if (discarded) forgetCreate();
         });
       };
+      // Only discard the original, untouched task. A moved or edited
+      // tab keeps its session and placement metadata.
+      const discardUnusedTask = (draftId: string | null): boolean => {
+        if (
+          !ownsTaskSync() ||
+          !discardUnissued?.(draftId) ||
+          !originCurrent() ||
+          !ownsTaskSync()
+        )
+          return false;
+        forgetCreate();
+        return true;
+      };
       /** The unused tab goes, and the draft the person sees next takes its place. */
       const presentReturn = (draftId: string): void =>
         onceReturnedDraftHeld(draftId, tabId, (shown) => {
@@ -3704,40 +3719,22 @@ export function useLandingComposerActions(
           const slot = epicStripIndex(tabId);
           let reopened = false;
           try {
-            // A moved or edited tab keeps its session and placement metadata.
-            if (
-              ownsTaskSync() &&
-              discardUnissued?.(draftId) &&
-              originCurrent() &&
-              ownsTaskSync()
-            ) {
-              forgetCreate();
-              if (shown) {
-                openLandingDraft(navigate, draftId);
-                reopened = true;
-                tabCommandCoordinator.placeSourceRefAtStripIndex({
-                  ref: { kind: "draft", id: draftId },
-                  targetIndex: slot,
-                });
-              }
+            if (discardUnusedTask(draftId) && shown) {
+              openLandingDraft(navigate, draftId);
+              reopened = true;
+              tabCommandCoordinator.placeSourceRefAtStripIndex({
+                ref: { kind: "draft", id: draftId },
+                targetIndex: slot,
+              });
             }
           } finally {
             if (authorized()) toast(returnedSandboxMessageLine(!reopened));
           }
         });
-      const showKeptDraft = (draftId: string): void => {
+      const showKeptDraft = (draftId: string, retired: boolean): void => {
         const chatId = pendingSandboxSendChatId(handed.sendId);
         afterOpeningComposed(chatId, () => {
           if (!authorized()) return;
-          if (
-            !useLandingDraftStore
-              .getState()
-              .drafts.some((row) => row.id === draftId)
-          ) {
-            toast.error(
-              "Your message wasn't sent. Reopen this window and check Drafts.",
-            );
-          }
           // Only the untouched opening belongs to this refusal. A moved
           // tile or text typed for the next message stays with its tab.
           const opening = readOpeningSend(chatId);
@@ -3749,7 +3746,22 @@ export function useLandingComposerActions(
             const tile = openingTilePlace(opening);
             if (tile?.tabId === tabId) retireOpeningTile(tile);
           }
-          presentReturn(draftId);
+          if (
+            !retired &&
+            useLandingDraftStore
+              .getState()
+              .drafts.some((row) => row.id === draftId)
+          ) {
+            presentReturn(draftId);
+            return;
+          }
+          discardUnusedTask(null);
+          if (authorized())
+            toast.error(
+              retired
+                ? "This draft is no longer available."
+                : "Your message wasn't sent. Reopen this window and check Drafts.",
+            );
         });
       };
       /** The team sandbox to attach after create, unless the created task already has that team. */
@@ -3915,7 +3927,7 @@ export function useLandingComposerActions(
         if (desktop !== undefined) {
           let ready = false;
           let step = "before-flush";
-          let kept = false;
+          let kept: "kept" | "retired" | null = null;
           try {
             if (
               !originCurrent() ||
@@ -3932,7 +3944,7 @@ export function useLandingComposerActions(
             if (!authorized() || !sourceStillGone()) return;
             const removal = await desktop.removeSource();
             if (removal !== "removed") {
-              kept = removal === "kept";
+              kept = removal === "held" ? null : removal;
               return;
             }
             markSandboxCreate(handed.sendId, "sourceRemoved");
@@ -3944,7 +3956,7 @@ export function useLandingComposerActions(
             // reply leaves the pending operation to the existing driver.
             if (!ready) {
               logLandingSendStop("launch-gate", launchChecks(step));
-              if (kept) showKeptDraft(desktop.draftId);
+              if (kept) showKeptDraft(desktop.draftId, kept === "retired");
               else reportHeld("launch-not-ready");
             }
           }
@@ -4293,7 +4305,7 @@ function epicStripIndex(tabId: string): number {
 /**
  * Calls `then` once this window holds the row of a draft main gave back, with
  * `shown` while the task that lost its message is still the tab the person
- * looks at. Without `shown`, and at once, when they have moved to another tab.
+ * looks at. Wait for the row even when another tab has focus.
  */
 function onceReturnedDraftHeld(
   draftId: string,
@@ -4304,7 +4316,7 @@ function onceReturnedDraftHeld(
   const settle = (): void => {
     const shown = epicTabFocused(epicTabId);
     const { drafts } = useLandingDraftStore.getState();
-    if (shown && !drafts.some((draft) => draft.id === draftId)) return;
+    if (!drafts.some((draft) => draft.id === draftId)) return;
     stop();
     then(shown);
   };
@@ -4323,7 +4335,7 @@ function placeStagedDesktopTask(input: {
   readonly current: () => boolean;
   readonly originCurrent: () => boolean;
   readonly publish: () => void;
-}): ((returnedDraftId: string) => boolean) | null {
+}): ((returnedDraftId: string | null) => boolean) | null {
   const { desktop, accountId, epicId, tabId, epicTitle, navigate } = input;
   const { draftId } = desktop;
   const current = (): boolean =>

@@ -477,17 +477,19 @@ function restoreSplitDraft(
   layout: PersistedTabStripLayout,
   placed: StripItem | null,
   task: TabRef,
-  draft: TabRef,
+  draft: TabRef | null,
 ): PersistedTabStripLayout | null {
-  if (placed?.kind !== "split" || !sourceHasRef(draft)) return null;
+  if (placed?.kind !== "split") return null;
   const live = findStripItemForRef(layout, task);
   if (live?.kind !== "split" || live.id !== placed.id) return null;
   const side = (item: typeof live) =>
     item.left.kind === "tab" && tabRefKey(item.left.ref) === tabRefKey(task)
       ? "left"
       : "right";
-  if (side(live) !== side(placed) || isTabStructurallyLocked(draft))
-    return null;
+  if (side(live) !== side(placed)) return null;
+  // With no listed draft, close only the untouched task side.
+  if (draft === null) return removeLayoutRef(layout, task);
+  if (!sourceHasRef(draft) || isTabStructurallyLocked(draft)) return null;
   const restored = findStripItemForRef(layout, draft);
   if (restored?.kind === "split") return null;
   return replaceLayoutRef(removeLayoutRef(layout, draft), {
@@ -1716,12 +1718,12 @@ export class TabCommandCoordinator {
       // object, so the canvas is judged by what it holds.
       discardUnissued: (authorized, returnedDraftId) => {
         const restoreSide = () =>
-          returnedDraftId === command.draftId
+          returnedDraftId === null || returnedDraftId === command.draftId
             ? restoreSplitDraft(
                 currentLayout(),
                 result.normalized,
                 nextRef,
-                previous,
+                returnedDraftId === null ? null : previous,
               )
             : null;
         const unusedCanvas = (): EpicCanvasState | null => {

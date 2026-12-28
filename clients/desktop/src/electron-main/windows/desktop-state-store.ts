@@ -137,6 +137,8 @@ interface DesktopStatePayload {
   readonly landingClearGeneration?: number;
   /** Draft identities written while the index could not supply a generation. */
   readonly pendingLandingWrites?: Readonly<Record<string, string>>;
+  /** Exact refused sends whose destination was saved in this window file. */
+  readonly keptLandingSends?: Readonly<Record<string, string>>;
   /** Main-issued transfer claims saved in the same write as their drafts. */
   readonly landingRecoveryWrites?: readonly string[];
   /**
@@ -1200,10 +1202,29 @@ export class DesktopStateStore {
       : null;
   }
 
+  keptLandingSends(): Readonly<Record<string, string>> {
+    return this.payload.keptLandingSends ?? {};
+  }
+
+  forgetKeptLandingSend(id: string): void {
+    const { [id]: _done, ...remaining } = this.keptLandingSends();
+    // A crash before the next window write only repeats a tombstone read.
+    this.payload = { ...this.payload, keptLandingSends: remaining };
+  }
+
   async savePendingLandingReturn(
     windowId: string,
     snapshot: PerWindowSnapshot,
+    refusal: { id: string; fingerprint: string } | null,
   ): Promise<void> {
+    if (refusal)
+      this.payload = {
+        ...this.payload,
+        keptLandingSends: {
+          ...this.keptLandingSends(),
+          [refusal.id]: refusal.fingerprint,
+        },
+      };
     await this.setWindowSnapshots({ [windowId]: snapshot }, [], null);
     await this.settleLandingWrite();
   }
@@ -2980,6 +3001,7 @@ export class DesktopStateStore {
       ...payload,
       windows,
       landingByAccount: sectionTasks(this.payload.landingByAccount ?? {}),
+      keptLandingSends: {},
       landingDraftLineage: {},
       landingClearGeneration: generation,
     };
@@ -3725,6 +3747,17 @@ function parseDesktopStatePayload(value: unknown): DesktopStatePayload {
               typeof marker === "string" && PENDING_INDEX_WRITE_ID.test(marker)
                 ? [[id, marker] as const]
                 : [],
+            ),
+          ),
+        }
+      : {}),
+    ...(typeof obj.keptLandingSends === "object" &&
+    obj.keptLandingSends !== null
+      ? {
+          keptLandingSends: Object.fromEntries(
+            Object.entries(obj.keptLandingSends).filter(
+              (entry): entry is [string, string] =>
+                typeof entry[1] === "string" && /^[0-9a-f]{64}$/.test(entry[1]),
             ),
           ),
         }

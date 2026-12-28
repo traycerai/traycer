@@ -302,6 +302,15 @@ function jsonObject(
   );
 }
 
+type ResumeKeptSend = (
+  windowId: string,
+  accountId: string,
+  revision: number,
+  id: string,
+  fingerprint: string,
+  source: (draftId: string) => PerWindowLandingDraft | undefined,
+) => boolean;
+
 type PendingSourceLookup = (
   windowId: string,
   accountId: string,
@@ -329,7 +338,12 @@ export class PerWindowState {
   private pendingSource: PendingSourceLookup | null = null;
   private owedDelivery: { revision: number; changeCount: number } | null = null;
 
-  bindPendingLandingSource(held: PendingSourceLookup): void {
+  private resumeKeptSend?: ResumeKeptSend;
+  bindPendingLandingSource(
+    held: PendingSourceLookup,
+    resume: ResumeKeptSend,
+  ): void {
+    this.resumeKeptSend = resume;
     this.pendingSource = held;
   }
 
@@ -580,6 +594,38 @@ export class PerWindowState {
       revision: Math.max((previous?.revision ?? 0) + 1, saved.revision ?? 0),
     };
     this.takeSnapshot(windowId, snapshot);
+    // A crash can leave the window file one write ahead of the send store.
+    // Finish before publishing the draft, regardless of renderer lock order.
+    if (this.store && this.resumeKeptSend) {
+      for (const [id, fingerprint] of Object.entries(
+        this.store.keptLandingSends(),
+      )) {
+        if (
+          this.resumeKeptSend(
+            windowId,
+            accountId,
+            current.clearRevision ?? 0,
+            id,
+            fingerprint,
+            (draftId) => {
+              const draft = snapshot.landingDrafts.find(
+                (row) => row.id === draftId,
+              );
+              return draft &&
+                this.keptStagedDraftMatches(
+                  windowId,
+                  accountId,
+                  current.clearRevision ?? 0,
+                  draft,
+                )
+                ? draft
+                : undefined;
+            },
+          )
+        )
+          this.store.forgetKeptLandingSend(id);
+      }
+    }
     const before = new Set(previous?.landingDrafts.map(({ id }) => id) ?? []);
     const projection = this.landingProjection(windowId);
     this.events.emit("change", {
@@ -1812,7 +1858,7 @@ export class PerWindowState {
       landingDrafts: [...current.landingDrafts, draft],
     });
     this.snapshots.set(windowId, next);
-    await store.savePendingLandingReturn(windowId, next);
+    await store.savePendingLandingReturn(windowId, next, null);
 
     // The saved draft belongs to the window even when the request that
     // inserted it expired during the write. Only that request may finish.
@@ -1830,21 +1876,13 @@ export class PerWindowState {
     return stillCurrent() && bound();
   }
 
-  /** A sibling can block removal while this window still has its exact draft. */
-  restoreKeptStagedDraft(
+  /** Ignore siblings only for proving the source that stays in this window. */
+  private keptStagedDraftMatches(
     windowId: string,
     accountId: string,
-    writeAdmissionId: number,
     clearRevision: number,
     expected: PerWindowLandingDraft,
   ): boolean {
-    if (
-      !isLandingDraftOpenHere(expected) ||
-      this.readAcceptedClear() !== clearRevision
-    )
-      return false;
-    // Ignore other windows only for display in this one. This proof cannot
-    // authorize removal, retirement or a create.
     const proof = this.checkLandingSource(
       windowId,
       accountId,
@@ -1854,12 +1892,43 @@ export class PerWindowState {
         isDeepStrictEqual(saved, expected) && isDeepStrictEqual(live, expected),
       (id) => id !== windowId,
     );
-    if (
-      proof.kind !== "match" ||
-      proof.windowId !== windowId ||
-      this.landingBindings.get(windowId)?.writeAdmissionId !== writeAdmissionId
-    )
+    return proof.kind === "match" && proof.windowId === windowId;
+  }
+
+  /** A sibling can block removal while this window still has its exact draft. */
+  async restoreKeptStagedDraft(
+    windowId: string,
+    accountId: string,
+    clearRevision: number,
+    expected: PerWindowLandingDraft,
+    kept: PerWindowLandingDraft,
+    refusal: { id: string; fingerprint: string },
+    current: () => boolean,
+    finish: () => boolean,
+  ): Promise<boolean> {
+    const store = this.store;
+    const matches = (row: PerWindowLandingDraft) =>
+      this.readAcceptedClear() === clearRevision &&
+      this.keptStagedDraftMatches(windowId, accountId, clearRevision, row) &&
+      current();
+    if (!store || !isLandingDraftOpenHere(expected) || !matches(expected))
       return false;
+    const snapshot = this.mountedSnapshot(windowId);
+    const next = {
+      ...snapshot,
+      revision:
+        Math.max(
+          snapshot.revision ?? 0,
+          this.snapshots.get(windowId)?.revision ?? 0,
+        ) + 1,
+      landingDrafts: snapshot.landingDrafts.map((row) =>
+        row.id === expected.id ? kept : row,
+      ),
+    };
+    this.snapshots.set(windowId, next);
+    await store.savePendingLandingReturn(windowId, next, refusal);
+    if (!matches(kept) || !finish()) return false;
+    store.forgetKeptLandingSend(refusal.id);
     this.publishRestoredDraft(windowId, expected.id);
     return true;
   }
