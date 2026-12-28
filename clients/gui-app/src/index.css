@@ -2408,9 +2408,56 @@ html[data-chips-as-twins]
     );
   }
 
-  /* The shortened name already fits. Its ending is what distinguishes it. */
-  .header-tab-title-text[data-abbreviated] {
+  /* The original title sets the tab width and accessible name. The split
+     copy reserves its ending first. Each strip keeps its normal cut. */
+  .tab-title-split {
+    display: none;
+  }
+
+  .tab-title-split[data-end] {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    pointer-events: none;
+  }
+
+  .truncate:has(> .tab-title-split[data-end]) {
+    text-overflow: clip;
+  }
+
+  .tab-title-split[data-end] + span {
+    opacity: 0;
+  }
+
+  .tab-title-split[data-end]::before,
+  .tab-title-split[data-end]::after {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .tab-title-split[data-end]::before {
+    content: attr(data-title);
+    flex: 1;
+  }
+
+  .tab-title-split[data-end]::after {
+    content: attr(data-end);
+    max-width: 70%;
+    flex-shrink: 0;
+  }
+
+  .header-tab-title-text:has(> .tab-title-split[data-end]) {
+    position: relative;
     mask-image: none;
+  }
+
+  .header-tab-title-text > .tab-title-split[data-end]::before {
+    text-overflow: clip;
+    mask-image: linear-gradient(
+      to right,
+      #000 calc(100% - 1.25rem),
+      transparent
+    );
   }
 
   /* Only the title's text box shrinks. Its full-width tooltip anchor stays

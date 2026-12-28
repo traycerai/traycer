@@ -5,61 +5,78 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { headerTabTitleForAvailableWidth } from "./header-tab-title-display";
+import { distinctTabEndings } from "./header-tab-title-display";
 
 interface Label {
   readonly node: HTMLSpanElement;
   readonly title: string;
-  readonly display: (text: string) => void;
+  readonly header: boolean;
 }
 
-// One measurement pass per strip, including split panes with different widths.
-// Register the actual labels so renaming, closing and resizing all recompute
-// the same set without changing the names used for drag, hover or navigation.
 type RegisterLabel = (label: Label) => () => void;
+
+// Measure the original text in its own font. The shortened copy is absolutely
+// positioned, so neither its length nor a hover can resize the natural title.
+function measure(labels: Set<Label>) {
+  const clipped = new Map<string, Label>();
+  for (const label of labels) {
+    const { node, title } = label;
+    const width = node.clientWidth;
+    if (width && node.scrollWidth > width) clipped.set(title, label);
+  }
+  const range = document.createRange();
+  const endings = distinctTabEndings([...clipped.keys()], (title, end) => {
+    const label = clipped.get(title);
+    const text = label?.node.lastElementChild?.firstChild;
+    if (!label || !(text instanceof Text) || text.length < end) return false;
+    range.setStart(text, 0);
+    range.setEnd(text, end);
+    // The header reserves close-button space only on hover. Compare the
+    // unhovered widths and let CSS shrink the beginning under the pointer.
+    const width = label.header
+      ? label.node.parentElement?.clientWidth
+      : label.node.clientWidth;
+    return range.getBoundingClientRect().width >= (width ?? 0);
+  });
+  for (const { node, title } of labels) {
+    const overlay = node.firstElementChild;
+    if (!overlay) continue;
+    const end = endings.get(title);
+    if (!end) overlay.removeAttribute("data-end");
+    else if (overlay.getAttribute("data-end") !== end)
+      overlay.setAttribute("data-end", end);
+  }
+}
 
 function createTracker(): RegisterLabel {
   const labels = new Set<Label>();
   let observer: ResizeObserver | undefined;
-  let removalPending = false;
-  function measure() {
-    const active = Array.from(labels);
-    if (!active.length) return;
-    const widths = active.map(({ node }) => node.clientWidth);
-    if (active.length === 1 || !widths.some(Boolean)) {
-      for (const label of active) label.display(label.title);
-      return;
-    }
-    const context = document.createElement("canvas").getContext("2d");
-    if (!context) return;
-    const fonts = active.map(({ node }) => getComputedStyle(node).font);
-    const titles = headerTabTitleForAvailableWidth(
-      active.map((label) => label.title),
-      widths,
-      (text, index) => {
-        context.font = fonts[index];
-        return context.measureText(text).width;
-      },
-    );
-    active.forEach((label, index) => label.display(titles[index]));
+  let scheduled = false;
+  function schedule() {
+    if (scheduled) return;
+    scheduled = true;
+    queueMicrotask(() => {
+      scheduled = false;
+      if (labels.size) measure(labels);
+    });
   }
-  return (label: Label) => {
-    observer ??= new ResizeObserver(measure);
+  return (label) => {
+    observer ??= new ResizeObserver(schedule);
+    // Web fonts can replace a wider fallback without resizing the strip.
+    if (!labels.size && typeof FontFaceSet !== "undefined")
+      document.fonts.addEventListener("loadingdone", schedule);
     labels.add(label);
     observer.observe(label.node);
+    schedule();
     return () => {
       labels.delete(label);
+      if (!labels.size && typeof FontFaceSet !== "undefined")
+        document.fonts.removeEventListener("loadingdone", schedule);
       observer?.unobserve(label.node);
-      if (!labels.size || removalPending) return;
-      removalPending = true;
-      queueMicrotask(() => {
-        removalPending = false;
-        measure();
-      });
+      schedule();
     };
   };
 }
-
 const StripLabels = createContext<RegisterLabel | null>(null);
 
 export function HeaderTabLabels({
@@ -71,38 +88,29 @@ export function HeaderTabLabels({
   return <StripLabels value={register}>{children}</StripLabels>;
 }
 
-export function HeaderTabLabel({ title }: { readonly title: string }) {
+export function HeaderTabLabel({
+  title,
+  className,
+}: {
+  readonly title: string;
+  readonly className?: string;
+}) {
   const register = use(StripLabels);
-  const [shown, setShown] = useState({ title, text: title });
+  const header = className === undefined;
   const ref = useCallback(
     (node: HTMLSpanElement | null) => {
-      if (!node || !register) return;
-      return register({
-        node,
-        title,
-        display: (text) =>
-          setShown((old) =>
-            old.title === title && old.text === text ? old : { title, text },
-          ),
-      });
+      if (node && register) return register({ node, title, header });
     },
-    [register, title],
+    [register, title, header],
   );
-  const abbreviated = shown.title === title && shown.text !== title;
   return (
     <span
       ref={ref}
-      className="header-tab-title-text"
-      data-abbreviated={abbreviated || undefined}
+      className={className ?? "header-tab-title-text"}
+      data-title={title}
     >
-      {abbreviated ? (
-        <>
-          <span aria-hidden="true">{shown.text}</span>
-          <span className="sr-only">{title}</span>
-        </>
-      ) : (
-        title
-      )}
+      <span aria-hidden="true" className="tab-title-split" data-title={title} />
+      <span>{title}</span>
     </span>
   );
 }

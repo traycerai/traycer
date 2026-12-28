@@ -1,59 +1,86 @@
 import { describe, expect, it } from "vitest";
-import { headerTabTitleForAvailableWidth } from "../header-tab-title-display";
+import { distinctTabEndings } from "../header-tab-title-display";
 
-const measureText = (text: string): number => text.length;
+const neverClipped = (_title: string, _offset: number): boolean => false;
+const clippedAfter =
+  (limit: number) =>
+  (title: string, offset: number): boolean =>
+    offset >= limit && offset < title.length;
 
-describe("headerTabTitleForAvailableWidth", () => {
-  it("preserves differing endings when a shared prefix would hide them", () => {
+describe("distinctTabEndings", () => {
+  it("returns distinguishing endings when a shared prefix is clipped", () => {
     const titles = [
       "Quarterly report-europe.pdf",
       "Quarterly report-america.pdf",
     ];
-    const result = headerTabTitleForAvailableWidth(titles, 12, measureText);
 
-    expect(result).toHaveLength(2);
-    expect(result[0]?.endsWith("europe.pdf")).toBe(true);
-    expect(result[1]?.endsWith("america.pdf")).toBe(true);
-    expect(result.every((title) => measureText(title) <= 12)).toBe(true);
-  });
-
-  it("leaves titles alone when their normal truncation already distinguishes them", () => {
-    const titles = ["report-europe.pdf", "report-america.pdf"];
-
-    expect(headerTabTitleForAvailableWidth(titles, 12, measureText)).toEqual(
-      titles,
+    expect(distinctTabEndings(titles, clippedAfter(12))).toEqual(
+      new Map([
+        [titles[0], "europe.pdf"],
+        [titles[1], "america.pdf"],
+      ]),
     );
   });
 
-  it("leaves titles unchanged when they fit", () => {
+  it("does not add endings when the ordinary clipped prefixes already differ", () => {
     const titles = ["report-europe.pdf", "report-america.pdf"];
 
-    expect(headerTabTitleForAvailableWidth(titles, 32, measureText)).toEqual(
-      titles,
+    expect(distinctTabEndings(titles, clippedAfter(12))).toEqual(new Map());
+  });
+
+  it("does not add endings when titles are not clipped", () => {
+    const titles = ["report-europe.pdf", "report-america.pdf"];
+
+    expect(distinctTabEndings(titles, neverClipped)).toEqual(new Map());
+  });
+
+  it("leaves exact duplicate titles unchanged", () => {
+    const titles = [
+      "Quarterly report-europe.pdf",
+      "Quarterly report-europe.pdf",
+    ];
+
+    expect(distinctTabEndings(titles, clippedAfter(12))).toEqual(new Map());
+  });
+
+  it("only adds suffixes for colliding members among multiple tabs", () => {
+    const titles = [
+      "Quarterly report-europe.pdf",
+      "Quarterly report-america.pdf",
+      "Daily notes.txt",
+      "Budget 2026.xlsx",
+    ];
+
+    expect(distinctTabEndings(titles, clippedAfter(12))).toEqual(
+      new Map([
+        [titles[0], "europe.pdf"],
+        [titles[1], "america.pdf"],
+      ]),
     );
   });
 
-  it("keeps differing endings ahead of a long shared tail when clipped", () => {
+  it("keeps the differing word before a long shared suffix", () => {
     const titles = [
       "Quarterly release report Europe-2026-approved.pdf",
       "Quarterly release report America-2026-approved.pdf",
     ];
-    const result = headerTabTitleForAvailableWidth(titles, 14, measureText);
 
-    expect(result[0]).toContain("Europe");
-    expect(result[1]).toContain("America");
-    expect(new Set(result).size).toBe(2);
-    expect(result.every((title) => measureText(title) <= 14)).toBe(true);
+    expect(distinctTabEndings(titles, clippedAfter(14))).toEqual(
+      new Map([
+        [titles[0], "Europe-2026-approved.pdf"],
+        [titles[1], "America-2026-approved.pdf"],
+      ]),
+    );
   });
 
-  it("does not disambiguate exact duplicate titles", () => {
-    const titles = [
-      "Quarterly report-europe.pdf",
-      "Quarterly report-europe.pdf",
-    ];
+  it("preserves a complete emoji in a distinguishing ending", () => {
+    const titles = ["Quarterly 🌍 report.pdf", "Quarterly 🌎 report.pdf"];
 
-    expect(headerTabTitleForAvailableWidth(titles, 12, measureText)).toEqual(
-      titles,
+    expect(distinctTabEndings(titles, clippedAfter(10))).toEqual(
+      new Map([
+        [titles[0], "🌍 report.pdf"],
+        [titles[1], "🌎 report.pdf"],
+      ]),
     );
   });
 });
