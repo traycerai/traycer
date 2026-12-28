@@ -126,13 +126,15 @@ useEpicCanvasStore.setState({
   activeTabId: TAB_ID,
 });
 
-function makeChat(
-  id: string,
-  title: string,
-  chatKind: ChatKind,
-  parentId: string | null,
-  options: { readonly archived: boolean; readonly isNew: boolean },
-): ChatProjection {
+function makeChat(props: {
+  readonly id: string;
+  readonly title: string;
+  readonly chatKind: ChatKind;
+  readonly parentId: string | null;
+  readonly archived: boolean;
+  readonly isNew: boolean;
+}): ChatProjection {
+  const { id, title, chatKind, parentId, archived, isNew } = props;
   return chatProjection(id, {
     title,
     chatKind,
@@ -140,10 +142,10 @@ function makeChat(
     hostId,
     userId: ME,
     createdAt: 1,
-    archivedAt: options.archived ? 2 : null,
+    archivedAt: archived ? 2 : null,
     oldHistory: {
       version: 1,
-      state: options.isNew ? "new" : "unfolded",
+      state: isNew ? "new" : "unfolded",
       ...(parentId === null ? {} : { parentBefore: parentId }),
     },
   });
@@ -151,29 +153,35 @@ function makeChat(
 
 function madeChats(): ChatProjection[] {
   const bots = Array.from({ length: 100 }, (_, i) =>
-    makeChat(`bot-${String(i)}`, `Bot ${String(i)}`, "bot", null, {
+    makeChat({
+      id: `bot-${String(i)}`,
+      title: `Bot ${String(i)}`,
+      chatKind: "bot",
+      parentId: null,
       archived: false,
       isNew: i >= 94,
     }),
   );
   const workers = Array.from({ length: 596 }, (_, i) => {
     const parent = i < 340 ? "bot-0" : `bot-${String(1 + ((i - 340) % 93))}`;
-    return makeChat(
-      `worker-${String(i + 1)}`,
-      `Worker ${String(i + 1)}`,
-      "agent",
-      parent,
-      { archived: false, isNew: false },
-    );
+    return makeChat({
+      id: `worker-${String(i + 1)}`,
+      title: `Worker ${String(i + 1)}`,
+      chatKind: "agent",
+      parentId: parent,
+      archived: false,
+      isNew: false,
+    });
   });
   const archived = Array.from({ length: 850 }, (_, i) =>
-    makeChat(
-      `archived-${String(i + 1)}`,
-      `Archived ${String(i + 1)}`,
-      "agent",
-      "bot-0",
-      { archived: true, isNew: false },
-    ),
+    makeChat({
+      id: `archived-${String(i + 1)}`,
+      title: `Archived ${String(i + 1)}`,
+      chatKind: "agent",
+      parentId: "bot-0",
+      archived: true,
+      isNew: false,
+    }),
   );
   return [...bots, ...workers, ...archived];
 }
