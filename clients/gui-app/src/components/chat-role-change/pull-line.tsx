@@ -9,13 +9,15 @@ import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 
 /** Says that a worker can be pulled while one can, also a folded one. */
 export function PullLine(props: {
-  /** All that stands under Now. */
+  /** What is shown under Now. */
   readonly groups: readonly NowGroup[];
 }): ReactNode {
-  const workers = props.groups.flatMap((group) => group.workers);
-  return useCoarsePointer() ? null : (
-    <LineOfFirst chatIds={workers.map(({ chat }) => chat.id)} />
-  );
+  // A worker whose upper chat is missing stands at the top.
+  const chatIds = props.groups.flatMap(({ top, workers }) => [
+    top.id,
+    ...workers.map(({ chat }) => chat.id),
+  ]);
+  return useCoarsePointer() ? null : <LineOfFirst chatIds={chatIds} />;
 }
 
 /** The line of the first of them that can be pulled. */

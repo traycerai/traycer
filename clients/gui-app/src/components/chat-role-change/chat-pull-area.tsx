@@ -2,6 +2,7 @@ import {
   useEffect,
   useEffectEvent,
   useImperativeHandle,
+  useLayoutEffect,
   useRef,
   useState,
   type CSSProperties,
@@ -9,7 +10,7 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { GripVertical } from "lucide-react";
 import {
   followPress,
@@ -181,13 +182,27 @@ function PulledRow(
     ...pull.from,
     isOver: false,
   });
+  const wasSeenLit = useRef(false);
+  useLayoutEffect(() => {
+    if (!isOver) return undefined;
+    const callOff = oncePainted(() => {
+      wasSeenLit.current = true;
+    });
+    return () => {
+      callOff();
+      wasSeenLit.current = false;
+    };
+  }, [isOver]);
   useImperativeHandle(ref, () => ({
     move: (at) => {
-      setAt({ ...at, isOver: isIn(strip.current, at) });
+      // At once: a strip that was left takes nothing, also in the same frame.
+      flushSync(() => {
+        setAt({ ...at, isOver: isOn(strip.current, at) });
+      });
     },
     drop: (at) => {
-      // Let go on a strip that is lit, not on where it was at the last move.
-      if (isOver && isIn(strip.current, at)) changeTo({ kind: "bot" });
+      if (wasSeenLit.current && isOn(strip.current, at))
+        changeTo({ kind: "bot" });
     },
   }));
   if (places === null) return <EndOfPull onEnd={onEnd} />;
@@ -230,11 +245,19 @@ function PulledRow(
   );
 }
 
-/** Measured each time: the strip can move while the list is scrolled. */
-function isIn(element: Element | null, { x, y }: PointerAt): boolean {
-  if (element === null) return false;
-  const { left, right, top, bottom } = element.getBoundingClientRect();
-  return x >= left && x <= right && y >= top && y <= bottom;
+/** Asked of the page each time: the strip can move, and its corners are round. */
+function isOn(element: Element | null, { x, y }: PointerAt): boolean {
+  return element?.contains(document.elementFromPoint(x, y)) ?? false;
+}
+
+/** Calls `act` in the frame after the one that paints what the page has now. */
+function oncePainted(act: () => void): () => void {
+  let frame = requestAnimationFrame(() => {
+    frame = requestAnimationFrame(act);
+  });
+  return () => {
+    cancelAnimationFrame(frame);
+  };
 }
 
 /** The chat went, or cannot be pulled any more. */

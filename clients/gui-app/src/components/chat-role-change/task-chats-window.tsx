@@ -223,7 +223,7 @@ function Content(props: {
       <DialogHeader className="flex-row flex-wrap items-center justify-between">
         <div>
           <DialogTitle size="lg">{TITLE}</DialogTitle>
-          <PullLine groups={groups} />
+          <PullLine groups={found} />
         </div>
         {/* The header keeps room for a close button, which is not here. */}
         <InputGroup className="-mr-7 grow max-sm:basis-full sm:max-w-60 sm:basis-0">

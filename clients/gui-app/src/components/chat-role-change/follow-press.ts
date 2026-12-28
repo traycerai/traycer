@@ -82,8 +82,8 @@ export function followPress(
     "keydown",
     (event) => {
       if (event.key !== "Escape") return;
-      // The window around would close.
-      event.stopPropagation();
+      // Only the pull ends, not the window around. A press leaves it to that.
+      if (isPull) event.stopPropagation();
       end();
     },
     { capture: true, signal },
