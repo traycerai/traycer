@@ -1,3 +1,4 @@
+import { tileIntent } from "@/lib/canvas/tile-open/intent";
 import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import {
   placedTranscriptJump,
@@ -249,15 +250,7 @@ export function openInMobileTile(
     return null;
   }
   const { placement } = openTileReportingPlacement(
-    {
-      node,
-      target: { tabId: mobileTarget.tabId },
-      gesture: "explicit",
-      modifiers: null,
-      placement: null,
-      dedupe: true,
-      source: "direct_ui",
-    },
+    tileIntent(node, { tabId: mobileTarget.tabId }, "explicit", "direct_ui"),
     readNestedFocusNavigation() ?? commitWithoutNavigation,
     { ...MANUAL_TILE_OPEN, provenance: "user", mobileTarget },
   );
@@ -313,15 +306,7 @@ function openInTaskPane(
     findPaneByRole(store.canvasByTabId[tabId]?.root ?? null, role) === null
   ) {
     const { placement } = openTileReportingPlacement(
-      {
-        node,
-        target: { tabId },
-        gesture: "explicit",
-        modifiers: null,
-        placement: null,
-        dedupe: true,
-        source: "direct_ui",
-      },
+      tileIntent(node, { tabId }, "explicit", "direct_ui"),
       navigate,
       { ...MANUAL_TILE_OPEN, provenance: "user" },
     );
@@ -364,13 +349,8 @@ export function openInBotsPane(
   }
   const { placement } = openTileReportingPlacement(
     {
-      node,
-      target: { tabId },
-      gesture: "explicit",
-      modifiers: null,
+      ...tileIntent(node, { tabId }, "explicit", "direct_ui"),
       placement: { kind: "tab", paneId: botsPane.id, index: null },
-      dedupe: true,
-      source: "direct_ui",
     },
     readNestedFocusNavigation() ?? commitWithoutNavigation,
     { ...MANUAL_TILE_OPEN, provenance: "user" },

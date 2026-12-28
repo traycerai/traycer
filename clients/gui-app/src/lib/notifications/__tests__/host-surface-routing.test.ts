@@ -1,3 +1,4 @@
+import { acceptingEpicNavigate } from "@/__tests__/accept-epic-navigation";
 import { postedJumpForChat } from "@/__tests__/posted-transcript-jump";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import {
@@ -507,13 +508,13 @@ describe("host surface notification routing", () => {
       personReply: { blockId: "first" },
     });
     if (payload === null) throw new Error("missing chat route");
-    routeNotification(vi.fn(), payload, 1000);
+    routeNotification(acceptingEpicNavigate, payload, 1000);
     expect(postedJumpForChat("chat-1", "host-a")).toMatchObject({
       target: { kind: "block", blockId: "first" },
     });
   });
 
-  it("opens a reply without a transcript anchor at the end", async () => {
+  it("opens a reply without a transcript anchor at the end", () => {
     const payload = parseNotificationPayload({
       kind: "chat",
       epicId: "epic-1",
@@ -523,9 +524,7 @@ describe("host surface notification routing", () => {
       personReply: {},
     });
     if (payload === null) throw new Error("missing chat route");
-    const accepted = Promise.resolve();
-    routeNotification(() => accepted, payload, 1000);
-    await accepted;
+    routeNotification(acceptingEpicNavigate, payload, 1000);
     expect(postedJumpForChat("chat-1", "host-a")).toMatchObject({
       target: { kind: "end" },
     });
@@ -693,7 +692,7 @@ describe("host surface notification routing", () => {
       told: {},
       target: { kind: "message", messageId: "answer-1" },
     },
-  ])("routes a told answer to $label", async ({ told, target }) => {
+  ])("routes a told answer to $label", ({ told, target }) => {
     const payload = parseNotificationPayload({
       kind: "chat",
       epicId: "epic-1",
@@ -704,9 +703,7 @@ describe("host surface notification routing", () => {
     });
     if (payload === null) throw new Error("missing told route");
 
-    const accepted = Promise.resolve();
-    routeNotification(() => accepted, payload, 1_000);
-    await accepted;
+    routeNotification(acceptingEpicNavigate, payload, 1_000);
 
     expect(postedJumpForChat("bot-1", "host-a")?.target).toEqual(target);
   });

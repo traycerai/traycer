@@ -672,20 +672,11 @@ function placeResolvedCanvasTile(
       dedupe: true,
       source: "direct_ui",
     };
-    if (source.kind !== SIDEBAR_NODE_DND_TYPE || source.jump === undefined) {
-      openTileWithNavigation(intent, navigateNested, {
-        ...MANUAL_TILE_OPEN,
-        provenance: "user",
-      });
-      if (
-        source.kind === WORKSPACE_FILE_DND_TYPE &&
-        source.reveal !== undefined
-      ) {
-        const opened = findOpenTileInTab(viewTabId, tile);
-        if (opened !== null)
-          goToDroppedPlace(source, tile, viewTabId, opened.instanceId);
-      }
-    } else {
+    if (
+      (source.kind === WORKSPACE_FILE_DND_TYPE &&
+        source.reveal !== undefined) ||
+      (source.kind === SIDEBAR_NODE_DND_TYPE && source.jump !== undefined)
+    ) {
       const { placement: reported } = openTileReportingPlacement(
         intent,
         navigateNested,
@@ -693,6 +684,11 @@ function placeResolvedCanvasTile(
       );
       if ("instanceId" in reported)
         goToDroppedPlace(source, tile, viewTabId, reported.instanceId);
+    } else {
+      openTileWithNavigation(intent, navigateNested, {
+        ...MANUAL_TILE_OPEN,
+        provenance: "user",
+      });
     }
     return true;
   };

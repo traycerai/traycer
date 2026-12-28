@@ -1,3 +1,4 @@
+import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import type { TilePlacement } from "@/stores/epics/canvas/actions";
 import { TRANSCRIPT_JUMP_TTL_MS } from "@/stores/chats/chat-transcript-jump-store";
 import { deferDraftUntilBound } from "@/lib/drafts/defer-draft-until-bound";
@@ -29,7 +30,6 @@ import {
   newMarkedDraftTabIntent,
   openEpicTabIntent,
   settingsTabIntent,
-  type EpicPostResolvePreparation,
   type EpicRouteFocus,
   type TabActivationIntent,
   type TabNavigationIntent,
@@ -111,8 +111,8 @@ export {
   promoteSettingsTabIntent,
   resourceEpicTabIntent,
   settingsTabIntent,
-  type EpicPostResolvePreparation,
   type EpicRouteFocus,
+  type EpicPostResolvePreparation,
   type TabActivationIntent,
   type TabNavigationIntent,
 } from "@/lib/tab-navigation/intents";
@@ -208,25 +208,6 @@ function awaitRecordPlacement(
   };
 }
 
-function activatedTileReport(
-  requested: TabActivationIntent,
-  resolved: TabNavigationIntent,
-): (() => void) | undefined {
-  if (
-    requested.kind !== "open-epic" ||
-    requested.preparation?.kind !== "activate-tile" ||
-    resolved.kind !== "epic"
-  )
-    return undefined;
-  const { tileTabId, onPlacement } = requested.preparation;
-  if (
-    onPlacement === undefined ||
-    resolved.nestedFocus?.tileInstanceId !== tileTabId
-  )
-    return undefined;
-  return () => onPlacement({ kind: "focused-existing", instanceId: tileTabId });
-}
-
 export interface TabNavigationDiagnostics {
   readonly pendingTokenCount: number;
   readonly repairCount: number;
@@ -270,7 +251,7 @@ interface PendingNavigation {
   readonly routeOptions: NavigateOptions;
   readonly historyOriginStamp: HistoryStamp | null;
   readonly activation: CoordinatedTabActivation | null;
-  readonly reportActivatedTile?: (() => void) | undefined;
+  readonly reportPlacement?: (() => void) | undefined;
   readonly preparedSwap: PreparedDraftSwap | null;
   readonly preparedPair: PreparedPairRestore | null;
   readonly correctionKind: CorrectionKind | null;
@@ -975,7 +956,8 @@ export class TabNavigationController {
     }
     const layoutBefore = currentLayout();
     const focusedRef = command.focusedRef;
-    const canonical = this.canonicalIntent(intent, focusedRef);
+    const prepared = this.prepareEpicTarget(intent, focusedRef);
+    const canonical = this.canonicalIntent(intent, focusedRef, prepared.target);
     if (canonical === null) {
       options?.onRejected?.(
         new Error("The tabs could not be paired. Try again."),
@@ -1015,6 +997,7 @@ export class TabNavigationController {
       routeOptions,
       historyOriginStamp: originHistoryStamp(canonical, routeOptions),
       activation: null,
+      reportPlacement: prepared.report,
       preparedSwap: null,
       preparedPair: {
         splitId: command.splitId,
@@ -1316,7 +1299,12 @@ export class TabNavigationController {
       return false;
     }
     if (activation === null) return false;
-    const intent = this.canonicalIntent(requestedIntent, activation.ref);
+    const prepared = this.prepareEpicTarget(requestedIntent, activation.ref);
+    const intent = this.canonicalIntent(
+      requestedIntent,
+      activation.ref,
+      prepared.target,
+    );
     if (intent === null) {
       tabCommandCoordinator.restoreTabActivation(activation);
       return false;
@@ -1350,7 +1338,7 @@ export class TabNavigationController {
       routeOptions,
       historyOriginStamp: originHistoryStamp(intent, routeOptions),
       activation,
-      reportActivatedTile: activatedTileReport(requestedIntent, intent),
+      reportPlacement: prepared.report,
       preparedSwap: null,
       preparedPair: null,
       correctionKind: null,
@@ -1413,6 +1401,7 @@ export class TabNavigationController {
   private canonicalIntent(
     requested: TabActivationIntent,
     ref: TabRef,
+    nestedFocus: NestedFocusTarget | null,
   ): TabNavigationIntent | null {
     if (requested.kind === "complete-epic-migration") {
       return ref.kind === "epic" && ref.id === requested.tabId
@@ -1433,7 +1422,6 @@ export class TabNavigationController {
     }
     if (requested.kind === "open-epic") {
       if (ref.kind !== "epic") return null;
-      const nestedFocus = this.prepareEpicTarget(ref.id, requested.preparation);
       return existingEpicTabIntentWithNestedFocus({
         epicId: requested.epicId,
         tabId: ref.id,
@@ -1501,13 +1489,14 @@ export class TabNavigationController {
     return requestedSearch ?? rememberedHistorySearch;
   }
 
-  private prepareEpicTarget(
-    tabId: string,
-    preparation: EpicPostResolvePreparation | null,
-  ) {
+  private prepareEpicTarget(requested: TabActivationIntent, ref: TabRef) {
+    if (requested.kind !== "open-epic" || ref.kind !== "epic")
+      return { target: null, report: undefined };
+    const { preparation } = requested;
     if (preparation === null || preparation.kind === "await-record")
-      return null;
-    const canvas = useEpicCanvasStore.getState();
+      return { target: null, report: undefined };
+    const tabId = ref.id;
+    const { onPlacement } = preparation;
     if (preparation.kind === "open-tile") {
       // `commitWithoutNavigation`: this target is folded into the tab
       // navigation envelope being built here, so the open must not issue a
@@ -1527,14 +1516,25 @@ export class TabNavigationController {
         // route write, so this claim reaches no commit of its own.
         { ...MANUAL_TILE_OPEN, provenance: "user" },
       );
-      preparation.onPlacement?.(placement);
-      return target;
+      return { target, report: onPlacement && (() => onPlacement(placement)) };
     }
-    return canvas.prepareSetActiveTileTabFocusTarget(
-      tabId,
-      preparation.paneId,
-      preparation.tileTabId,
-    );
+    const target = useEpicCanvasStore
+      .getState()
+      .prepareSetActiveTileTabFocusTarget(
+        tabId,
+        preparation.paneId,
+        preparation.tileTabId,
+      );
+    const instanceId = target?.tileInstanceId;
+    return {
+      target,
+      report:
+        onPlacement &&
+        instanceId !== undefined &&
+        instanceId === preparation.tileTabId
+          ? () => onPlacement({ kind: "focused-existing", instanceId })
+          : undefined,
+    };
   }
 
   private prepareDraftSwap(
@@ -1614,11 +1614,7 @@ export class TabNavigationController {
           pending.historyOriginStamp,
         ),
       ).then(
-        () => {
-          if (this.authoritySerial === pending.envelope.serial)
-            pending.reportActivatedTile?.();
-          this.settle(pending.envelope.token, navigate);
-        },
+        () => this.settle(pending.envelope.token, navigate),
         () => this.cancelUserNavigation(pending.envelope.token, navigate),
       );
     } catch {
@@ -1715,6 +1711,7 @@ export class TabNavigationController {
     // are complete. The session+serial envelope classifies any later delivery,
     // so the full record can compact even if TanStack's promise settles later.
     this.pending.delete(pending.envelope.token);
+    pending.reportPlacement?.();
   }
 
   private rememberAcknowledgedRoute(

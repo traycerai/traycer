@@ -1,3 +1,4 @@
+import { acceptingEpicNavigate } from "@/__tests__/accept-epic-navigation";
 import { QueryClient } from "@tanstack/react-query";
 import { cleanup, screen } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
@@ -63,9 +64,7 @@ vi.mock("@tanstack/react-virtual", async (importOriginal) =>
   ).mockReactVirtual(importOriginal),
 );
 
-const navigateSpy = vi.hoisted(() =>
-  vi.fn<(...args: unknown[]) => Promise<void>>(),
-);
+const navigateSpy = vi.hoisted(() => vi.fn<typeof acceptingEpicNavigate>());
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
   useNavigate: () => navigateSpy,
@@ -391,7 +390,7 @@ beforeEach(async () => {
     sessionClient: client,
   };
   navigateSpy.mockReset();
-  navigateSpy.mockResolvedValue(undefined);
+  navigateSpy.mockImplementation(acceptingEpicNavigate);
   useChatTranscriptJumpStore.setState({ requestsByTileId: {} });
 });
 

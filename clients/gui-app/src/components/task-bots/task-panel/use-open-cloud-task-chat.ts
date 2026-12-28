@@ -2,7 +2,6 @@ import {
   placedTranscriptJump,
   type TranscriptJumpPlacement,
 } from "@/lib/chats/request-placed-transcript-jump";
-import { statedCloudChatPublicId } from "@/lib/chats/held-chat-public-id";
 import { useCallback } from "react";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { statedChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
@@ -21,6 +20,7 @@ import {
   openInSidePane,
 } from "@/lib/bots-in-tasks/open-task-pane";
 import {
+  cloudChatIdentity,
   cloudChatOpensLive,
   makeCloudChatOpenTileRef,
 } from "@/lib/chats/chat-open-tile-ref";
@@ -81,10 +81,7 @@ export function useOpenCloudTaskChat(
       const open = pane === "bots" ? openInBotsPane : openInSidePane;
       return placedTranscriptJump(
         mobile === null ? open(epicId, opened) : mobile.opened,
-        {
-          chatId: chat.identity.chatId,
-          publicId: statedCloudChatPublicId(chat),
-        },
+        cloudChatIdentity(chat),
       );
     },
     [directory, epicId, mobileTarget, sessionHostId],

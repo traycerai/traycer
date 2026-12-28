@@ -1,4 +1,3 @@
-import { postedJumpForChat } from "@/__tests__/posted-transcript-jump";
 import { publishMountedSidebarTask } from "./mount-projected-sidebar-task";
 import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
 import {
@@ -678,11 +677,6 @@ const UNTITLED_AGENT: ChatProjection = {
   parentId: CHAT_ID,
 };
 
-/** The jump waiting for a tile of the chat, if any. */
-function jumpFor(chatId: string) {
-  return postedJumpForChat(chatId, HOST_ID);
-}
-
 const DROP_PLACES = ["the canvas", "the header strip"] as const;
 
 /** Drops `source` beside a tile of `tabId`, or on the header strip. */
@@ -795,10 +789,10 @@ describe.each(DROP_PLACES)("dropping a chat's name on %s", (place) => {
 
     const drop = dropOn(place, tabId, nameSource(tabId, CHAT_ID, AT_A_MESSAGE));
 
-    expect(jumpFor(CHAT_ID)).toMatchObject({
-      target: AT_A_MESSAGE,
-      tileInstanceId: drop.refs[0].instanceId,
-    });
+    const instanceId = drop.refs[0].instanceId;
+    const jumps = useChatTranscriptJumpStore.getState().requestsByTileId;
+    expect(Object.keys(jumps)).toEqual([instanceId]);
+    expect(jumps[instanceId]?.target).toEqual(AT_A_MESSAGE);
   });
 
   it("addresses the message to the published copy it opened", () => {
@@ -855,7 +849,9 @@ it("parks the jump for the new header tab alone when the chat is open in another
 
   const opened = drop.refs[0].instanceId;
   expect(opened).not.toBe(alreadyOpen.instanceId);
-  expect(jumpFor(CHAT_ID)?.tileInstanceId).toBe(opened);
+  const jumps = useChatTranscriptJumpStore.getState().requestsByTileId;
+  expect(Object.keys(jumps)).toEqual([opened]);
+  expect(jumps[opened]?.target).toEqual(AT_A_MESSAGE);
 });
 
 it("asks for no place when the pane a chat's name is dropped on has closed", () => {

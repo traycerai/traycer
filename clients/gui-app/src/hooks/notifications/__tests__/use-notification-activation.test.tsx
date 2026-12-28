@@ -1,3 +1,5 @@
+import { acceptingEpicNavigate } from "@/__tests__/accept-epic-navigation";
+import type { NavigateOptions } from "@tanstack/react-router";
 import { postedJumpForChat } from "@/__tests__/posted-transcript-jump";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, renderHook } from "@testing-library/react";
@@ -21,7 +23,7 @@ type CapturedNavigate = {
   readonly to: string;
   readonly params: { readonly epicId: string; readonly tabId: string };
   readonly replace: boolean;
-  readonly state: unknown;
+  readonly state: NavigateOptions["state"];
   readonly search: {
     readonly focusedAt: number;
     readonly focusArtifactId: string | undefined;
@@ -171,7 +173,7 @@ describe("useNotificationActivation", () => {
   beforeEach(() => {
     __resetTabNavigationControllerForTesting();
     navigateSpy.mockReset();
-    navigateSpy.mockResolvedValue(undefined);
+    navigateSpy.mockImplementation(acceptingEpicNavigate);
     explicitNavigateCalls.mockReset();
     activeHostIdStub.value = "stub-host";
     // The guard compares the client's captured id against the LIVE pointer;
@@ -1145,7 +1147,7 @@ describe("useNotificationActivation origin-host guard (P0-1)", () => {
 
   beforeEach(() => {
     navigateSpy.mockReset();
-    navigateSpy.mockResolvedValue(undefined);
+    navigateSpy.mockImplementation(acceptingEpicNavigate);
     const queryClient = createTestQueryClient();
     let requestSeq = 0;
     messenger = new MockHostMessenger<HostRpcRegistry>({

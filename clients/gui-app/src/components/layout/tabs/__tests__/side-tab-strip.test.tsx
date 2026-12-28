@@ -1,4 +1,3 @@
-import { postedJumpForChat } from "@/__tests__/posted-transcript-jump";
 import "@/components/layout/shell/__tests__/row-menu-list-host-stubs";
 
 /**
@@ -2930,10 +2929,6 @@ describe("<SideTabStrip />", () => {
             : "right";
         }
 
-        function requestedJump(chatId: string) {
-          return postedJumpForChat(chatId, HOST_ID)?.target;
-        }
-
         async function renderAlphaWithChats(): Promise<void> {
           openEpicTabs(["Alpha"]);
           warmEpic(
@@ -3145,7 +3140,18 @@ describe("<SideTabStrip />", () => {
             expect(focusedPaneOf("e-alpha")).toBe(focused);
             const flash = usePaneEmphasisStore.getState().flash;
             expect(flash?.instanceId).toBe(flashes ? "tile-c-side" : undefined);
-            expect(requestedJump(chat)).toEqual({ kind: "end" });
+            const canvas =
+              useEpicCanvasStore.getState().canvasByTabId["e-alpha"];
+            const pane = collectPanes(canvas?.root ?? null).find(
+              ({ id }) => id === canvas?.activePaneId,
+            );
+            const instanceId = pane?.activeTabId;
+            if (instanceId === null || instanceId === undefined)
+              throw new Error("expected the receiving tab");
+            const pending =
+              useChatTranscriptJumpStore.getState().requestsByTileId;
+            expect(Object.keys(pending)).toEqual([instanceId]);
+            expect(pending[instanceId]?.target).toEqual({ kind: "end" });
           },
         );
 
@@ -3183,7 +3189,9 @@ describe("<SideTabStrip />", () => {
             "tile-c-side",
           );
           // The prompt's own landing is the live point: nothing parks an end jump.
-          expect(requestedJump("c-side")).toBeUndefined();
+          expect(
+            useChatTranscriptJumpStore.getState().requestsByTileId,
+          ).toEqual({});
         });
       });
     });

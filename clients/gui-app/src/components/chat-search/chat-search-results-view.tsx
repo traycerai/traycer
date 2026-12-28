@@ -299,9 +299,6 @@ function ChatMatchRow(props: RowProps<ChatSearchChatMatch>) {
             epicId: match.epicId,
             chatId: match.chatId,
             ownerUserId: match.ownerUserId,
-            ...("publicId" in match && typeof match.publicId === "string"
-              ? { publicId: match.publicId }
-              : {}),
             best: null,
             matchCount: match.messageMatchCount,
             expanded,
@@ -409,9 +406,6 @@ export function MessageMatchRow(props: ChatSearchMessageMatchRowProps) {
             epicId: match.epicId,
             chatId: match.chatId,
             ownerUserId: match.ownerUserId,
-            ...("publicId" in match && typeof match.publicId === "string"
-              ? { publicId: match.publicId }
-              : {}),
             best: match.best,
             matchCount: match.matchCount,
             expanded,

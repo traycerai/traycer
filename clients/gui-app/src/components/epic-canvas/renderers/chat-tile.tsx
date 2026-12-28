@@ -1,5 +1,6 @@
 import {
   publicIdOfHeldChat,
+  publicIdOfListedChat,
   statedCloudChatPublicId,
 } from "@/lib/chats/held-chat-public-id";
 import {
@@ -4227,23 +4228,29 @@ function useDrawnChatJumpIdentity(
 ) {
   const drawnChat = useStore(view.drawnSession, (state) => state.chat);
   const chatId = drawnChat?.id ?? listed?.identity.chatId ?? view.node.id;
-  const ownerHostId =
-    listed?.ownerHostId ?? copyOwnerHostId ?? drawnChat?.hostId ?? null;
-  const ownerUserId = listed?.identity.ownerUserId ?? drawnChat?.userId ?? null;
+  const owner =
+    listed === undefined
+      ? {
+          ownerHostId: copyOwnerHostId ?? drawnChat?.hostId ?? null,
+          ownerUserId: drawnChat?.userId ?? null,
+        }
+      : {
+          ownerHostId: listed.ownerHostId,
+          ownerUserId: listed.identity.ownerUserId,
+        };
+  const address = { taskId: view.currentEpicId, chatId, ...owner };
   const recordPublicId = useMaybeEpicStore(
-    (state) =>
-      publicIdOfHeldChat(
-        { taskId: view.currentEpicId, chatId, ownerHostId, ownerUserId },
-        state.chatRecordRefs,
-      ),
+    (state) => publicIdOfHeldChat(address, state.chatRecordRefs),
     null,
   );
   return {
     chatId,
     publicId:
-      listed === undefined
-        ? recordPublicId
-        : (statedCloudChatPublicId(listed) ?? recordPublicId),
+      (listed === undefined ? null : statedCloudChatPublicId(listed)) ??
+      recordPublicId ??
+      (copyOwnerHostId === undefined && listed === undefined
+        ? null
+        : publicIdOfListedChat(address)),
   };
 }
 
@@ -4929,7 +4936,6 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
     view.lower.approvals.pendingFileEditApprovals,
     view.lower.backgroundItems,
     view.messages,
-    view.ownRowsLoaded,
     view.transcriptWindow,
   ]);
   // Canvas-owned implementation of the chat file-change contract. The chat

@@ -408,9 +408,26 @@ it("opens the team result on its own computer when the personal bot has the same
       },
     ]),
   );
+  const canvas = useEpicCanvasStore.getState();
+  const viewId = canvas.resolveTargetTabForEpic(EPIC_ID, undefined);
+  canvas.openTileInTab(viewId, {
+    type: "chat",
+    id: BOT_ID,
+    instanceId: "personal-bot",
+    name: "Personal bot",
+    hostId: HOST_ID,
+  });
   await search();
   fireEvent.click(await screen.findByText("team beacon"));
-  expect(postedJumpForChat(BOT_ID, OTHER_HOST_ID)?.target).toEqual({
+  const tiles = Object.values(
+    useEpicCanvasStore.getState().canvasByTabId[viewId]?.tilesByInstanceId ??
+      {},
+  );
+  const receiver = tiles.find((tile) => tile?.hostId === OTHER_HOST_ID);
+  if (receiver === undefined) throw new Error("expected the team bot tab");
+  const jumps = useChatTranscriptJumpStore.getState().requestsByTileId;
+  expect(Object.keys(jumps)).toEqual([receiver.instanceId]);
+  expect(jumps[receiver.instanceId]?.target).toEqual({
     kind: "message",
     messageId: BOT_ID + "-message",
   });

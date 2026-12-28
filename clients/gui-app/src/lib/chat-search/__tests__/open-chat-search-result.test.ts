@@ -1,3 +1,7 @@
+import {
+  acceptingEpicNavigate,
+  acceptEpicNavigation,
+} from "@/__tests__/accept-epic-navigation";
 import { postedJumpForChat } from "@/__tests__/posted-transcript-jump";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
@@ -64,12 +68,85 @@ describe("openChatSearchResult", () => {
     useChatTranscriptJumpStore.setState({ requestsByTileId: {} });
   });
 
+  it("does not file a jump for a fresh tab whose navigation is rejected", async () => {
+    const rejected = Promise.withResolvers<void>();
+    const navigate = vi
+      .fn(acceptingEpicNavigate)
+      .mockReturnValue(rejected.promise);
+    openChatSearchResult(
+      navigate,
+      {
+        hostId: "host-a",
+        epicId: "epic-1",
+        chatId: "chat-1",
+        messageId: "older",
+      },
+      { effectiveHostId: "host-a", now: 1_000 },
+    );
+
+    expect(navigate).toHaveBeenCalledOnce();
+    rejected.reject(new Error("navigation refused"));
+    await rejected.promise.catch(() => undefined);
+    expect(useChatTranscriptJumpStore.getState().requestsByTileId).toEqual({});
+  });
+
+  it("files at the accepted entry, before a newer action and a late navigate promise", async () => {
+    const canvas = useEpicCanvasStore.getState();
+    const tabId = canvas.openEpicTab("epic-1", "Search");
+    canvas.openTileInTab(tabId, {
+      type: "chat",
+      id: "chat-1",
+      instanceId: "first",
+      hostId: "host-a",
+      name: "Chat",
+    });
+    const delayed = Promise.withResolvers<void>();
+    const navigate = vi
+      .fn(acceptingEpicNavigate)
+      .mockReturnValue(delayed.promise);
+    openChatSearchResult(
+      navigate,
+      {
+        hostId: "host-a",
+        epicId: "epic-1",
+        chatId: "chat-1",
+        messageId: "older",
+      },
+      { effectiveHostId: "host-a", now: 1_000 },
+    );
+    expect(navigate).toHaveBeenCalledOnce();
+    const [[navigation]] = navigate.mock.calls;
+    const jumps = useChatTranscriptJumpStore.getState();
+    expect(jumps.requestsByTileId).toEqual({});
+    acceptEpicNavigation(navigation);
+    const pending = () =>
+      useChatTranscriptJumpStore.getState().requestsByTileId;
+    expect(pending().first?.target).toEqual({
+      kind: "message",
+      messageId: "older",
+    });
+
+    jumps.requestJump({
+      tileInstanceId: "first",
+      chatId: "chat-1",
+      publicId: null,
+      target: { kind: "message", messageId: "newer" },
+    });
+    delayed.resolve();
+    await delayed.promise;
+    expect(Object.keys(pending())).toEqual(["first"]);
+    expect(pending().first?.target).toEqual({
+      kind: "message",
+      messageId: "newer",
+    });
+  });
+
   it.each([
     { firstId: "agt-wrong", receiver: "agt-picked" },
     { firstId: undefined, receiver: "first" },
   ])(
     "keeps the search hit's stated public ID when $receiver is focused",
-    async ({ firstId, receiver }) => {
+    ({ firstId, receiver }) => {
       const { openEpicTab, openTileInTab } = useEpicCanvasStore.getState();
       const tabId = openEpicTab("epic-1", "Search");
       openTileInTab(tabId, {
@@ -90,9 +167,7 @@ describe("openChatSearchResult", () => {
           publicId: "agt-picked",
         });
       }
-      const navigate: NotificationNavigate = vi
-        .fn()
-        .mockResolvedValue(undefined);
+      const navigate = vi.fn(acceptingEpicNavigate);
       openChatSearchResult(
         navigate,
         {
@@ -105,7 +180,6 @@ describe("openChatSearchResult", () => {
         { effectiveHostId: "host-a", now: 1000 },
       );
 
-      await vi.mocked(navigate).mock.results[0]?.value;
       const jumps = useChatTranscriptJumpStore.getState().requestsByTileId;
       expect(Object.keys(jumps)).toEqual([receiver]);
       expect(jumps[receiver]).toMatchObject({
@@ -117,7 +191,7 @@ describe("openChatSearchResult", () => {
   );
 
   it("the parked target asks the host to locate a cold assistant row", () => {
-    const navigate: NotificationNavigate = vi.fn().mockResolvedValue(undefined);
+    const navigate: NotificationNavigate = vi.fn(acceptingEpicNavigate);
 
     openChatSearchResult(
       navigate,
@@ -147,7 +221,7 @@ describe("openChatSearchResult", () => {
   });
 
   it("navigates but parks no jump when messageId is null", () => {
-    const navigate: NotificationNavigate = vi.fn().mockResolvedValue(undefined);
+    const navigate: NotificationNavigate = vi.fn(acceptingEpicNavigate);
 
     openChatSearchResult(
       navigate,
@@ -165,7 +239,7 @@ describe("openChatSearchResult", () => {
   });
 
   it("opens the chat on the search host and parks its jump there when the effective host differs", () => {
-    const navigate: NotificationNavigate = vi.fn().mockResolvedValue(undefined);
+    const navigate: NotificationNavigate = vi.fn(acceptingEpicNavigate);
 
     openChatSearchResult(
       navigate,

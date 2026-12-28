@@ -1,3 +1,4 @@
+import { acceptingEpicNavigate } from "@/__tests__/accept-epic-navigation";
 import { postedJumpForChat } from "@/__tests__/posted-transcript-jump";
 /**
  * History's message-hit section, on its own: the gates that decide whether it
@@ -54,7 +55,7 @@ const testState = vi.hoisted(() => ({
   hostEntry: null as HostDirectoryEntry | null,
   status: { kind: "absent" } as ChatSearchMessageHitsStatus,
   historyOverlayActive: false,
-  // The row the stand-in expansion offers to open, when a case needs one.
+  // The reply returned by the expanded search page.
   expandedHit: null as ChatSearchMessageHit | null,
   hitsArgs: [] as Array<{
     readonly hostId: string | null;
@@ -111,32 +112,19 @@ vi.mock("@/hooks/chats/use-chat-search-tasks", () => ({
       ["epic-1", { title: "Listed task", kind: null, appearance: null }],
     ]),
 }));
-// Expanding a group renders this, and the real one issues a chat-scoped query
-// that needs a QueryClient and a live host. The section's contract with it is
-// which chat it is handed, so that is what the stand-in reports.
-vi.mock("@/components/chat-search/chat-search-expanded-rows", () => ({
-  ChatSearchExpandedRows: (props: {
-    readonly client: unknown;
-    readonly base: ChatSearchBaseRequest;
-    readonly epicId: string;
-    readonly chatId: string;
-    readonly onOpenMessage: (hit: ChatSearchMessageHit) => void;
-  }) => (
-    <div data-testid={`expanded-${props.chatId}`}>
-      {testState.expandedHit === null ? null : (
-        <button
-          type="button"
-          onClick={() => {
-            if (testState.expandedHit !== null) {
-              props.onOpenMessage(testState.expandedHit);
-            }
-          }}
-        >
-          Open expanded hit
-        </button>
-      )}
-    </div>
-  ),
+vi.mock("@/hooks/chats/use-chat-search-query", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/chats/use-chat-search-query")
+  >()),
+  useChatSearchMessageRows: () => ({
+    kind: "ready",
+    messages: testState.expandedHit === null ? [] : [testState.expandedHit],
+    matchCount: null,
+    nextCursor: null,
+    follow: null,
+    loadingMore: false,
+    loadMoreError: null,
+  }),
 }));
 vi.mock("@/lib/epic-selectors", () => ({
   useRegisteredEpicTitle: () => null,
@@ -712,6 +700,7 @@ describe("HistoryMessageHits: where an opened hit lands", () => {
       typeof import("@/lib/chat-search/open-chat-search-result")
     >("@/lib/chat-search/open-chat-search-result");
     testState.openResult.mockImplementation(actual.openChatSearchResult);
+    testState.navigate.mockImplementation(acceptingEpicNavigate);
   });
 
   const replyHit: ChatSearchMessageHit = {
@@ -753,8 +742,15 @@ describe("HistoryMessageHits: where an opened hit lands", () => {
 
     renderSection({});
     fireEvent.click(screen.getByRole("button", { name: "2 matches" }));
-    fireEvent.click(screen.getByRole("button", { name: "Open expanded hit" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: /The release shipped today/ }),
+    );
 
+    expect(testState.openResult.mock.calls.at(-1)?.[1]).toMatchObject({
+      chatId: "chat-1",
+      ownerUserId: "user-1",
+      messageId: replyHit.messageId,
+    });
     expect(parkedTarget()).toEqual(replyTarget);
   });
 

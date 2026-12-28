@@ -1,3 +1,4 @@
+import { acceptingEpicNavigate } from "@/__tests__/accept-epic-navigation";
 import { postedJumpForChat } from "@/__tests__/posted-transcript-jump";
 import { appLocalNotificationsKey } from "@/lib/persist";
 import { createAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
@@ -455,7 +456,7 @@ describe("open-chat notification routing, same-id tile in the same canvas", () =
       seedCanvasWithTiles(tiles);
       if (outcome === "overtaken while hydrating")
         __resetTabNavigationHydrationForTesting();
-      const navigate = vi.fn().mockResolvedValue(undefined);
+      const navigate = vi.fn(acceptingEpicNavigate);
       const route = (chatId: string, receivedAt: number): boolean =>
         routeNotificationForHost(
           navigate,
@@ -756,7 +757,7 @@ describe("prompt notifications for a chat already open on another host", () => {
       store.openTileInTab(tabId, hostATile);
       expect(requirePane(tabId).activeTabId).toBe(hostATile.instanceId);
 
-      const navigate = vi.fn();
+      const navigate = vi.fn(acceptingEpicNavigate);
       const routed = routeNotificationForHost(navigate, payload, 1_000, {
         originHostId: "host-B",
         effectiveHostId: "host-A",
@@ -774,7 +775,9 @@ describe("prompt notifications for a chat already open on another host", () => {
         type: "chat",
         hostId: "host-B",
       });
-      expect(postedJumpForChat("chat-C", "host-B")?.target).toEqual(jumpTarget);
+      const jumps = useChatTranscriptJumpStore.getState().requestsByTileId;
+      expect(Object.keys(jumps)).toEqual([activeTileId]);
+      expect(jumps[activeTileId]?.target).toEqual(jumpTarget);
     },
   );
 
@@ -794,7 +797,7 @@ describe("prompt notifications for a chat already open on another host", () => {
         hostId: "host-A",
       });
       store.openTileInTab(tabId, bystander);
-      const navigate = vi.fn();
+      const navigate = vi.fn(acceptingEpicNavigate);
       const jumpTarget = {
         kind: "approval" as const,
         approvalId: "approval-C",
@@ -836,7 +839,9 @@ describe("prompt notifications for a chat already open on another host", () => {
           focusTileInstanceId: activeTileId,
         },
       });
-      expect(postedJumpForChat("chat-C", "host-B")?.target).toEqual(jumpTarget);
+      const jumps = useChatTranscriptJumpStore.getState().requestsByTileId;
+      expect(Object.keys(jumps)).toEqual([activeTileId]);
+      expect(jumps[activeTileId]?.target).toEqual(jumpTarget);
     },
   );
 
@@ -851,7 +856,7 @@ describe("prompt notifications for a chat already open on another host", () => {
       hostId: "host-A",
     });
     store.openTileInTab(tabId, bystander);
-    const navigate = vi.fn();
+    const navigate = vi.fn(acceptingEpicNavigate);
 
     const routed = routeNotificationForHost(
       navigate,
@@ -1055,7 +1060,7 @@ describe("chat notifications with a durable host", () => {
     expect(requirePane(tabId).activeTabId).toBe(activeHostATile.instanceId);
 
     const routed = routeNotificationForHost(
-      vi.fn(),
+      acceptingEpicNavigate,
       {
         kind: "chat",
         epicId: "epic-1",
@@ -1083,7 +1088,9 @@ describe("chat notifications with a durable host", () => {
     expect(canvas.tilesByInstanceId[activeHostATile.instanceId]).toEqual(
       activeHostATile,
     );
-    expect(postedJumpForChat("chat-1", "host-B")?.target).toEqual({
+    const jumps = useChatTranscriptJumpStore.getState().requestsByTileId;
+    expect(Object.keys(jumps)).toEqual([activeTileId]);
+    expect(jumps[activeTileId]?.target).toEqual({
       kind: "message",
       messageId: "message-on-B",
     });
