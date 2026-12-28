@@ -162,7 +162,8 @@ Application. It uses the first settings leader digit; General uses the second.
 A new task offers the checklist through a persistent, dismissible toast once
 the first-task guide ends. Dismissing it is remembered locally across reloads;
 the checklist remains available in Settings. Completed checklists hide the toast.
-While this computer runs its own settings, the move's own invitation stands
+When this computer runs its own settings and a coding agent is signed in,
+the move invitation stands
 there instead, once, under an id of its own (`MOVE_INVITATION_TOAST_ID`), in
 the move card's words: "Move this computer to Personal" · "So your settings
 follow you to every computer and sandbox." · Move to Personal · Later, through
