@@ -269,6 +269,27 @@ export function mountGraphCanvas() {
     };
   }
 
+  /**
+   * A published copy shows once its digests are checked, and the browser
+   * computes those off this thread, in real time. The clock here is a fake
+   * one: its frames can all pass before a digest is back on a busy machine.
+   */
+  function digestInTurn(): void {
+    const digest = vi
+      .spyOn(crypto.subtle, "digest")
+      .mockImplementation((algorithm, data) => {
+        if (algorithm !== "SHA-256") {
+          throw new Error("expected a SHA-256 digest");
+        }
+        const bytes = ArrayBuffer.isView(data)
+          ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+          : new Uint8Array(data);
+        const hash = createHash("sha256").update(bytes).digest();
+        return Promise.resolve(new Uint8Array(hash).buffer);
+      });
+    onTestFinished(() => digest.mockRestore());
+  }
+
   beforeEach(() => {
     // A jump no tab took stays parked, and the next case opens the same tab.
     useChatTranscriptJumpStore.setState(
@@ -276,6 +297,7 @@ export function mountGraphCanvas() {
       true,
     );
     publishForEveryOwner();
+    digestInTurn();
     useGraph.setState({ agents: [AGENT, SENDER], events: [], panel: "agent" });
     offline.clear();
     const binding = fixtureState.accountBinding;
