@@ -59,10 +59,14 @@ function deferredCloudList() {
   let resolve: (response: CloudListResponse) => void = () => {
     throw new Error("cloud list answer was not initialized");
   };
-  const promise = new Promise<CloudListResponse>((complete) => {
+  let reject: (error: HostRpcError) => void = () => {
+    throw new Error("cloud list rejection was not initialized");
+  };
+  const promise = new Promise<CloudListResponse>((complete, fail) => {
     resolve = complete;
+    reject = fail;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
 }
 
 function observeAddedName(name: string) {
@@ -410,27 +414,21 @@ describe("migration wait names", () => {
     );
     await waitForCachedCloudRows(task, 9);
     const callsBeforeReplacement = task.cloudListCalls();
+    const nextAnswer = deferredCloudList();
+    task.setCloudListAnswer(() => nextAnswer.promise);
     const observed = observeAddedName("Conversation 0");
 
     observed.start();
     await replaceWithExpectedSession(task);
-    await waitForCachedCloudRows(task, 9);
-    await waitForRows(0);
-    expect(task.cloudListCalls()).toBe(callsBeforeReplacement);
-    expect(observed.stop()).toBe(false);
-
-    const callsBeforeInvalidation = task.cloudListCalls();
-    await task.queryClient.invalidateQueries({
-      queryKey: cloudChatListQueryKey({
-        hostId: HOST_ID,
-        viewerUserId: "lesson-viewer",
-        taskId: TASK_ID,
-      }),
-    });
     await waitFor(() =>
-      expect(task.cloudListCalls()).toBeGreaterThan(callsBeforeInvalidation),
+      expect(task.cloudListCalls()).toBe(callsBeforeReplacement + 1),
     );
+    await waitForRows(0);
+    expect(observed.stop()).toBe(false);
+    nextAnswer.resolve(parsedCloudList(rows));
+    await waitForCachedCloudRows(task, 9);
     await waitForRows(9);
+    expect(task.cloudListCalls()).toBe(callsBeforeReplacement + 1);
   });
 
   it("does not show an earlier-session cache when the task is made again with the same id", async () => {
@@ -440,29 +438,53 @@ describe("migration wait names", () => {
     await waitForRows(9);
     await task.changeAccess(null, 1, "wait-names-task-gone");
     await waitFor(() => expect(task.windowNode()).toBeNull());
+    const replacementRows = [
+      ownChat({
+        chatId: "replacement-only-chat",
+        createdAt: 1,
+        parentChatId: null,
+        title: "Replacement answer",
+        taskId: TASK_ID,
+        ownerUserId: "lesson-viewer",
+        isOwnedByViewer: true,
+      }),
+    ];
+    const callsBeforeReplacement = task.cloudListCalls();
+    task.setCloudListAnswer(() =>
+      Promise.resolve(parsedCloudList(replacementRows)),
+    );
     const observed = observeAddedName("Conversation 0");
 
     observed.start();
     await replaceWithExpectedSession(task);
-    await waitForCachedCloudRows(task, 9);
-    await waitForRows(0);
+    await waitForCachedCloudRows(task, 1);
+    await waitForRows(1);
     expect(observed.stop()).toBe(false);
-    expect(sideRows("After")).toHaveLength(0);
+    expect(sideRows("After").map((row) => row.textContent)).toEqual([
+      "Replacement answer",
+    ]);
+    expect(task.cloudListCalls()).toBe(callsBeforeReplacement + 1);
   });
 
   it("ignores an earlier-session cloud answer that arrives after replacement", async () => {
     const rows = ownNineForTask(TASK_ID);
     const held = deferredCloudList();
+    const following = deferredCloudList();
     const task = await openSmallMigrationTask(() => held.promise);
     await waitFor(() => expect(task.cloudListCalls()).toBe(1));
     const observed = observeAddedName("Conversation 0");
 
     observed.start();
     await replaceWithExpectedSession(task);
+    task.setCloudListAnswer(() => following.promise);
     held.resolve(parsedCloudList(rows));
     await waitForCachedCloudRows(task, 9);
     await waitForRows(0);
+    await waitFor(() => expect(task.cloudListCalls()).toBe(2));
     expect(observed.stop()).toBe(false);
+    following.resolve(parsedCloudList(rows));
+    await waitForRows(9);
+    expect(task.cloudListCalls()).toBe(2);
   });
 
   it.each([
@@ -978,9 +1000,24 @@ describe("migration wait names", () => {
   });
 
   it("does not add cloud-list requests during a long wait with expected", async () => {
-    const task = await openWait([]);
+    const task = await openTask({
+      ...defaultTask(),
+      firstFrameIsMigration: true,
+    });
+    await task.saySnapshot(undefined, FIRST_EPOCH, {
+      state: "running",
+      progress: { phase: "upload", chunksDone: 1, chunksTotal: 3 },
+    });
     await waitFor(() => expect(task.cloudListCalls()).toBeGreaterThan(0));
     const requests = task.cloudListCalls();
+    await task.saySnapshot({ state: "expected" }, NEXT_EPOCH, {
+      state: "running",
+      progress: { phase: "upload", chunksDone: 1, chunksTotal: 3 },
+    });
+    await waitFor(() =>
+      expect(task.windowNode()?.getAttribute("data-layout")).toBe("banded"),
+    );
+    expect(task.cloudListCalls()).toBe(requests);
     task.leave();
     vi.useFakeTimers();
     task.comeBack();
@@ -989,6 +1026,45 @@ describe("migration wait names", () => {
       await vi.advanceTimersByTimeAsync(90_000);
     });
     expect(task.cloudListCalls()).toBe(requests);
+  });
+
+  it("reads an older list once and stays grey when that read fails", async () => {
+    const rows = ownNineForTask(TASK_ID);
+    const task = await openSmallMigrationTask(() =>
+      Promise.resolve(parsedCloudList(rows)),
+    );
+    await waitForCachedCloudRows(task, 9);
+    const held = deferredCloudList();
+    task.setCloudListAnswer(() => held.promise);
+    await replaceWithExpectedSession(task);
+    await waitFor(() => expect(task.cloudListCalls()).toBe(2));
+
+    task.leave();
+    vi.useFakeTimers();
+    task.comeBack();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(task.windowNode()?.getAttribute("data-layout")).toBe("banded");
+    const requests = task.cloudListCalls();
+
+    held.reject(rpcError("RPC_ERROR"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    const queryKey = cloudChatListQueryKey({
+      hostId: HOST_ID,
+      viewerUserId: "lesson-viewer",
+      taskId: TASK_ID,
+    });
+    expect(task.queryClient.getQueryState(queryKey)?.status).toBe("error");
+    expect(sideRows("Before")).toHaveLength(0);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(90_000);
+    });
+    expect(task.cloudListCalls()).toBe(requests);
+    expect(sideRows("Before")).toHaveLength(0);
   });
 
   it("does not add cloud-list requests during a long wait without expected", async () => {
