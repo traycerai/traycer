@@ -2433,10 +2433,6 @@ html[data-chips-as-twins]
     content: "…";
   }
 
-  .header-tab-title-text > .tab-title-cut {
-    width: 1.25rem;
-  }
-
   .truncate:has(> .tab-title-split[data-end]) {
     /* Override the later utilities layer only while the split draws the dots. */
     text-overflow: clip !important;

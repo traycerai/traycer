@@ -7,6 +7,8 @@ import {
 } from "react";
 import { distinctTabEndings } from "./header-tab-title-display";
 
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
 interface Label {
   readonly node: HTMLSpanElement;
   readonly title: string;
@@ -25,19 +27,39 @@ function measure(labels: Set<Label>) {
     if (width && node.scrollWidth > width) clipped.set(title, label);
   }
   const range = document.createRange();
-  const endings = distinctTabEndings([...clipped.keys()], (title, end) => {
+  const fade =
+    parseFloat(getComputedStyle(document.documentElement).fontSize) * 1.25;
+  const endings = distinctTabEndings([...clipped.keys()], (title, ending) => {
     const label = clipped.get(title);
     const text = label?.node.lastElementChild?.firstChild;
-    if (!label || !(text instanceof Text) || text.length < end) return false;
-    range.setStart(text, 0);
-    range.setEnd(text, end);
-    // The header reserves close-button space only on hover. Compare the
-    // unhovered widths and let CSS shrink the beginning under the pointer.
+    if (!label || !(text instanceof Text)) return ending ?? title;
+    // Hover only shrinks the beginning. Always compare the normal widths.
     const width = label.header
-      ? label.node.parentElement?.clientWidth
+      ? (label.node.parentElement?.clientWidth ?? label.node.clientWidth)
       : label.node.clientWidth;
-    const cut = label.node.children[1].getBoundingClientRect().width;
-    return range.getBoundingClientRect().width + cut > (width ?? 0);
+    const dots = label.node.children[1].getBoundingClientRect().width;
+    const cut = ending === null && label.header ? fade : dots;
+    const limit = ending === null ? width : width * 0.7;
+    const part = ending ?? title;
+    const start = title.length - part.length;
+    range.setStart(text, start);
+    const size = (length: number) => {
+      range.setEnd(text, start + length);
+      return range.getBoundingClientRect().width;
+    };
+    if (size(part.length) <= limit) return part;
+    const boundaries = Array.from(
+      graphemes.segment(part),
+      (letter) => letter.index,
+    );
+    let low = 0,
+      high = boundaries.length;
+    while (low + 1 < high) {
+      const mid = Math.floor((low + high) / 2);
+      if (size(boundaries[mid]) + cut <= limit) low = mid;
+      else high = mid;
+    }
+    return part.slice(0, boundaries[low]) + "…";
   });
   for (const { node, title } of labels) {
     const overlay = node.firstElementChild;

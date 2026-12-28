@@ -1,11 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { distinctTabEndings } from "../header-tab-title-display";
 
-const neverClipped = (_title: string, _offset: number): boolean => false;
+const neverClipped = (title: string) => title;
 const clippedAfter =
-  (limit: number) =>
-  (title: string, offset: number): boolean =>
-    offset >= limit && offset < title.length;
+  (limit: number) => (title: string, ending: string | null) =>
+    ending ?? title.slice(0, limit);
 
 describe("distinctTabEndings", () => {
   it("returns distinguishing endings when a shared prefix is clipped", () => {
@@ -32,6 +31,22 @@ describe("distinctTabEndings", () => {
     const titles = ["report-europe.pdf", "report-america.pdf"];
 
     expect(distinctTabEndings(titles, neverClipped)).toEqual(new Map());
+  });
+
+  it("keeps both endings when the active weight hides another letter", () => {
+    const names = [
+      "Review customer onboarding for Europe",
+      "Review customer onboarding for America",
+    ];
+    const endings = distinctTabEndings(
+      names,
+      (title, ending) =>
+        ending ?? (title === names[0] ? "Review cust…" : "Review custo…"),
+    );
+    expect(names.map((title) => endings.get(title))).toEqual([
+      "Europe",
+      "America",
+    ]);
   });
 
   it("leaves exact duplicate titles unchanged", () => {
@@ -144,25 +159,80 @@ describe("distinctTabEndings across measured widths", () => {
     return visible + "…";
   };
 
-  it("keeps rendered labels distinct at every pixel width from 80 through 260", () => {
-    for (let width = 80; width <= 260; width += 1) {
-      for (const [left, right] of pairs) {
-        const titles = [left, right];
-        const clippedAt = (title: string, offset: number): boolean => {
-          if (widthOf(title) <= width) return false;
-          return widthOf(`${title.slice(0, offset)}…`) > width;
-        };
-        const suffixes = distinctTabEndings(titles, clippedAt);
-        const visible = (title: string): string => {
-          const suffix = suffixes.get(title);
-          return suffix === undefined
-            ? leadingLabel(title, width)
-            : leadingLabel(suffix, width * 0.7);
-        };
+  it("keeps visible labels distinct across groups of two through six tabs at every width from 80 through 260", () => {
+    const longPrefix =
+      "Investigate slow deployment in the production environment ";
+    const groups = [
+      ...pairs,
+      [`${longPrefix}1`, `${longPrefix}10`, `${longPrefix}11`],
+      ...["Sprint ", "International launch staging ", "Release "].flatMap(
+        (stem) =>
+          Array.from({ length: 5 }, (_, i) =>
+            ["1", "10", "11", "101", "110", "111"]
+              .slice(0, i + 2)
+              .map((value) => longPrefix + stem + value),
+          ),
+      ),
 
-        expect(visible(left), `${width}px: ${left} / ${right}`).not.toBe(
-          visible(right),
-        );
+      [
+        `${longPrefix}Quarterly report Europe-2026-approved.pdf`,
+        `${longPrefix}Quarterly report Europe-2026-rejected.pdf`,
+      ],
+      [
+        `${longPrefix}1`,
+        `${longPrefix}Europe staging 1`,
+        `${longPrefix}Europe staging 2`,
+      ],
+      [
+        `${longPrefix}report Europe.pdf`,
+        `${longPrefix}report America.pdf`,
+        `${longPrefix}report Asia.pdf`,
+        `${longPrefix}report Africa.pdf`,
+      ],
+      [
+        `${longPrefix}Asia`,
+        `${longPrefix}Europe operations staging 1`,
+        `${longPrefix}Europe operations staging 2`,
+        `${longPrefix}USA`,
+      ],
+      [
+        `${longPrefix}Asia operations staging 1`,
+        `${longPrefix}Asia operations staging 2`,
+        `${longPrefix}Europe operations staging 1`,
+        `${longPrefix}Europe operations staging 2`,
+        `${longPrefix}USA`,
+      ],
+      [
+        `${longPrefix}🧪 Europe staging 1`,
+        `${longPrefix}🧪 Europe staging 2`,
+        `${longPrefix}🧫 Europe staging 1`,
+        `${longPrefix}café staging 1`,
+        `${longPrefix}cafe\u0301 staging 2`,
+        `${longPrefix}USA staging 1`,
+      ],
+    ] as const;
+    for (let width = 80; width <= 260; width += 1) {
+      for (const group of groups) {
+        for (const titles of [group, group.toReversed()]) {
+          const endings = distinctTabEndings(titles, (title, ending) =>
+            leadingLabel(
+              ending ?? title,
+              ending === null ? width : width * 0.7,
+            ),
+          );
+          const visibleLabels = titles.map((title) => {
+            const ending = endings.get(title);
+            return (
+              ending === undefined
+                ? leadingLabel(title, width)
+                : leadingLabel(ending, width * 0.7)
+            ).normalize();
+          });
+          expect(
+            new Set(visibleLabels).size,
+            `${width}px: ${titles.join(" / ")}`,
+          ).toBe(titles.length);
+        }
       }
     }
   });
