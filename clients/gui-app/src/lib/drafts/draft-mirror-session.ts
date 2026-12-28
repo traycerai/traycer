@@ -249,6 +249,12 @@ export interface DraftMirrorSink {
     sessionOwner: string | null,
     storeId: string | null,
   ): Promise<boolean | void>;
+  applyLandingViewConflict?(
+    document: Extract<DraftDocument, { kind: "landing" }>,
+    stillCurrent: () => boolean,
+    sessionOwner: string | null,
+    storeId: string,
+  ): Promise<boolean>;
   openListing(input: {
     readonly storeId: string | null;
     readonly draftIds: ReadonlyArray<string>;
@@ -2417,7 +2423,8 @@ export class DraftMirrorSession {
       (row?.revision ?? 0) === revision
     )
       return true;
-    this.separateLandingEdit(entry);
+    if (!(await this.retryLandingView(entry, row, signal)))
+      this.separateLandingEdit(entry);
     return false;
   }
 
@@ -2440,7 +2447,10 @@ export class DraftMirrorSession {
     if (!storeId) {
       // Legacy computers cannot guard a replacement. Keep independent
       // edits local until a checked save becomes available.
-      if (this.held.has(draftId)) this.separateLandingEdit(entry);
+      // Until a listing identifies the store we cannot establish a
+      // competing copy. Leave the edit in its own tab and send nothing.
+      if (this.listedStoreId && this.held.has(draftId))
+        this.separateLandingEdit(entry);
       return null;
     }
     const saved =
@@ -2866,6 +2876,48 @@ export class DraftMirrorSession {
     if (copy !== null) this.noteDirty(copy);
   }
 
+  private async retryLandingView(
+    entry: CollectedWrite,
+    stored: DraftDocument | undefined,
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    const { draftId } = entry.write;
+    const storeId = this.listedStoreId;
+    if (
+      !storeId ||
+      stored?.kind !== "landing" ||
+      stored.origin !== "own" ||
+      stored.ownerHostId !== this.hostId ||
+      stored.draftId !== draftId ||
+      stored.revision <= entry.write.revision
+    )
+      return false;
+    const current = () =>
+      this.isCurrentWrite(signal) &&
+      this.listedStoreId === storeId &&
+      !this.writeIsRetired(draftId) &&
+      this.revisionOfHeld(draftId) <= stored.revision;
+    const installed = await this.sink.applyLandingViewConflict?.(
+      stored,
+      current,
+      this.sessionOwner,
+      storeId,
+    );
+    if (!current()) return true;
+    if (!installed) return false;
+    this.rememberLanding(stored);
+    this.rememberInstalledRevision(draftId, stored.revision);
+    this.holdRow(stored, this.snapshotSeq);
+    this.sink.rememberSynced(
+      draftId,
+      stored.revision,
+      entry.generation,
+      this.hostId,
+    );
+    if (this.sink.isDirty(draftId)) this.noteDirty(draftId);
+    return true;
+  }
+
   private async refusedLandingSave(
     entry: CollectedWrite,
     refusal: DraftSaveRefusal,
@@ -2896,6 +2948,11 @@ export class DraftMirrorSession {
       this.scheduleRetry(draftId);
       return;
     }
+    if (
+      refusal.kind === "conflict" &&
+      (await this.retryLandingView(entry, refusal.stored, signal))
+    )
+      return;
     this.separateLandingEdit(entry);
   }
 

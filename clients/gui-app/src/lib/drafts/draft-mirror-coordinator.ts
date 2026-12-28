@@ -35,7 +35,10 @@ import {
   endDraftMirrorWrites,
   mirroredDraftWriteSignal,
 } from "./draft-mirror-write-lifetime";
-import { landingAuthoredDigest } from "./landing-authored-digest";
+import {
+  landingAuthoredDigest,
+  localLandingAuthoredDigest,
+} from "./landing-authored-digest";
 import {
   closingDraftCopyId,
   landingDraftContentFingerprint,
@@ -134,6 +137,7 @@ import {
   applyLandingHostDelete,
   applyLandingHostDocument,
   applyLandingHostDocuments,
+  applyLandingViewConflict,
   collectLandingDirtyWrites,
   collectUnadoptedLandingDrafts,
   deleteLandingDraftOnHost,
@@ -1016,6 +1020,16 @@ const sink: DraftMirrorSink = {
           outcome === "unsupported" ? { unsupported: draftId } : draftId,
         );
   },
+  applyLandingViewConflict(document, stillCurrent, sessionOwner, storeId) {
+    return applyHostDocument(document, {
+      keepLandingView: true,
+      stashImages: null,
+      queue: null,
+      stillCurrent,
+      sessionOwner,
+      storeId,
+    });
+  },
   async applyUpsert(document, stillCurrent, sessionOwner, storeId) {
     if (
       !stillCurrent() ||
@@ -1472,6 +1486,7 @@ interface ApplyQueue extends ListingRowContext {
 }
 
 interface HostDocumentApplyContext {
+  readonly keepLandingView?: boolean;
   readonly storeId?: string | null;
   /**
    * Bytes for a STASH document's hashes, already fetched, or `null` when the
@@ -1985,6 +2000,7 @@ function dispatchAppliedHostDocument(
     return applyInterviewHostDocumentForOwner(document, sessionOwner);
   }
   if (document.kind === "landing") {
+    if (context.keepLandingView) return applyLandingViewConflict(document);
     return installLandingHostDocument(document, stillCurrent, queue);
   }
   if (document.kind === "chat-composer") {
@@ -2522,7 +2538,10 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
         return live?.adoption.state === "adopted" &&
           live.adoption.hostId === hostId &&
           live.origin !== "replica" &&
-          landingDraftIsDirty(draft.id)
+          landingDraftIsDirty(draft.id) &&
+          // A tab gesture also increments generation. It is not a second edit.
+          (!live.mirrorBase ||
+            live.mirrorBase.digest !== localLandingAuthoredDigest(live))
           ? copyConflictingLandingDraft(draft.id)
           : null;
       },

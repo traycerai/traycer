@@ -943,7 +943,8 @@ describe("landing draft store: accountFollowsDefault across an own echo and a pe
     expect(held.content).toEqual(NON_EMPTY_CONTENT);
     expect(held.accountFollowsDefault).toBe(true);
     expect(held.generation).toBeGreaterThan(held.syncedGeneration);
-    expect(held.hostRevision).toBe(ownRevision + 1);
+    // Observing another writer's body cannot rebase the pending edit.
+    expect(held.hostRevision).toBe(0);
     expect(held.ownerHostId).toBe("host-a");
 
     landingDraftRememberSynced("echo-clamped", ownRevision, held.generation, {
@@ -955,7 +956,7 @@ describe("landing draft store: accountFollowsDefault across an own echo and a pe
     if (acked === undefined)
       throw new Error("the acknowledgement dropped the draft");
     expect(acked.generation).toBe(acked.syncedGeneration);
-    expect(acked.hostRevision).toBe(ownRevision + 1);
+    expect(acked.hostRevision).toBe(ownRevision);
 
     expect(applyLandingHostDocument(foreign, foreignContent)).toBe(true);
     const after = useLandingDraftStore
@@ -964,6 +965,7 @@ describe("landing draft store: accountFollowsDefault across an own echo and a pe
     if (after === undefined) throw new Error("the replay dropped the draft");
     expect(after.accountFollowsDefault).toBe(false);
     expect(after.content).toEqual(foreignContent);
+    expect(after.hostRevision).toBe(ownRevision + 1);
     expect(after.settings?.profileId).toBeNull();
   });
 

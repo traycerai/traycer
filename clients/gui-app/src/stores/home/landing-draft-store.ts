@@ -3031,13 +3031,17 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
           // adopts and publishes it on the next sweep.
           generation: 1,
           localContentGeneration: 1,
-          // One-shot pointer for that first publish: the host retracts the
-          // ancestor's cloud row, and the ancestor's own host tombstones
-          // (or re-mints) its local row from there.
-          ...(!independent && {
-            supersedes: sourceId,
-            supersedesRevision: heldCloudRevision(source),
-          }),
+          // A conflict keeps the person's tab state. Only a replacement
+          // carries the one-shot pointer that retracts the ancestor.
+          ...(independent
+            ? {
+                closed: source.closed,
+                ...closedOnThisDeviceField(source.closedOnThisDevice),
+              }
+            : {
+                supersedes: sourceId,
+                supersedesRevision: heldCloudRevision(source),
+              }),
           returnedSandbox: source.returnedSandbox,
           accountFollowsDefault: source.accountFollowsDefault,
           // The fork is the same draft to the person: a host its opener
@@ -3046,13 +3050,23 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
           ...placementFieldsOf(source),
           ...introFieldOf(source.intro),
         };
-        set((state) => ({
-          drafts: [...uniqueLandingDrafts(state.drafts), next],
-          activeDraftId:
-            state.activeDraftId === sourceId ? nextId : state.activeDraftId,
-          resumeDraftId:
-            state.resumeDraftId === sourceId ? nextId : state.resumeDraftId,
-        }));
+        const { drafts, activeDraftId, resumeDraftId } = get();
+        try {
+          set({
+            drafts: [...uniqueLandingDrafts(drafts), next],
+            activeDraftId: activeDraftId === sourceId ? nextId : activeDraftId,
+            resumeDraftId: resumeDraftId === sourceId ? nextId : resumeDraftId,
+          });
+        } catch (error) {
+          // Persist publishes to memory before writing. A refused insert
+          // aborts tab replacement, so restore the source and its focus.
+          try {
+            set({ drafts, activeDraftId, resumeDraftId });
+          } catch {
+            // Memory was restored even if storage is still full.
+          }
+          throw error;
+        }
         if (next.runSettingsKey !== undefined)
           publishLandingLineage({
             kind: "link",
@@ -6071,6 +6085,49 @@ export function keepUnsentLandingContent(
   }
 }
 
+// A refused close or reopen may follow a save on another device. Check
+// again after image reads and the editor flush. Only the tab gesture can
+// move to that revision, never words typed on top of the older document.
+function planLandingViewConflict(
+  document: LandingHostDocument,
+  content: JsonContent,
+  existing: LandingDraftTab | undefined,
+): LandingHostDocumentPlan | null {
+  if (
+    !existing ||
+    existing.adoption.state !== "adopted" ||
+    existing.adoption.hostId !== document.ownerHostId ||
+    existing.origin === "replica" ||
+    draftHasWorkInFlight(existing) ||
+    existing.keepSubmittedContent ||
+    existing.generation <= existing.syncedGeneration
+  )
+    return null;
+  const digest = localLandingAuthoredDigest(existing);
+  if (
+    digest !== existing.mirrorBase?.digest &&
+    digest !== landingAuthoredDigest(document)
+  )
+    return null;
+  const row = landingRowFromHostDocument({
+    document,
+    content,
+    existing,
+    omitted: undefined,
+    sameBody: sameDraftHostContent(existing.content, content),
+  });
+  const pending = existing.closed !== document.portable.closed;
+  return {
+    kind: "row",
+    ...row,
+    next: {
+      ...row.next,
+      closed: existing.closed,
+      generation: existing.generation + Number(pending),
+    },
+  };
+}
+
 function planLandingHostDocument(
   document: LandingHostDocument,
   content: JsonContent,
@@ -6238,6 +6295,20 @@ export function applyLandingHostDocument(
   content: JsonContent,
 ): boolean {
   if (document.kind !== "landing") return false;
+  return installLandingRow(document, content, false);
+}
+
+export function applyLandingViewConflict(
+  document: LandingHostDocument,
+): boolean {
+  return installLandingRow(document, document.portable.content, true);
+}
+
+function installLandingRow(
+  document: LandingHostDocument,
+  content: JsonContent,
+  keepView: boolean,
+): boolean {
   let state = useLandingDraftStore.getState();
   let existing = state.drafts.find((draft) => draft.id === document.draftId);
   if (landingHostDocumentIsStale(document, existing, null)) return false;
@@ -6245,12 +6316,15 @@ export function applyLandingHostDocument(
   state = useLandingDraftStore.getState();
   existing = state.drafts.find((draft) => draft.id === document.draftId);
   if (landingHostDocumentIsStale(document, existing, null)) return false;
-  const plan = planLandingHostDocument(
-    document,
-    content,
-    existing,
-    state.omittedDrafts.get(document.draftId),
-  );
+  const plan = keepView
+    ? planLandingViewConflict(document, content, existing)
+    : planLandingHostDocument(
+        document,
+        content,
+        existing,
+        state.omittedDrafts.get(document.draftId),
+      );
+  if (!plan) return false;
   if (plan.kind === "merge") {
     mergeLandingHostDocument(document, plan.existing, plan.importedEdit);
     return true;

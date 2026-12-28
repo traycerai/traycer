@@ -6,6 +6,7 @@ import {
   type DraftOwnerLifetime,
 } from "@/lib/persist/draft-owner";
 import {
+  emptyLandingDraftWorkspaceSnapshot,
   useLandingDraftStore,
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
@@ -50,7 +51,8 @@ export function landingSaveDigest(row: LandingDocument | LandingWrite): string {
     kind,
     target,
     lastTouchedAt,
-    workspace,
+    // The store installs a missing workspace as the empty workspace.
+    workspace: workspace ?? emptyLandingDraftWorkspaceSnapshot(),
     portable,
     supersedes,
   });

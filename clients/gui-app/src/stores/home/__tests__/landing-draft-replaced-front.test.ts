@@ -1,4 +1,18 @@
 import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import * as mirror from "@/lib/drafts/draft-mirror-coordinator";
+import {
+  checkedComputerDrafts,
+  CHECKED_DRAFT_MANIFEST,
+  mirrorComputer,
+} from "@/lib/drafts/__tests__/listing-draft-host";
+import {
+  registerPersonalDraftComputers,
+  forgetDraftComputers,
+} from "@/lib/drafts/__tests__/draft-computers";
+import {
   afterEach,
   beforeEach,
   describe,
@@ -1295,4 +1309,92 @@ describe("a replacement after an open draft is deleted", () => {
     expectInDrafts(second.draftId, "second replacement words", first.draftId);
     if (mobile) expect(resumableLandingDraftId()).toBe(first.draftId);
   });
+});
+
+it.each([
+  "unchanged",
+  "same-text",
+  "changed",
+  "relist-unchanged",
+  "relist-changed",
+  "edited",
+])("keeps a background close across a checked save (%s)", async (order) => {
+  registerPersonalDraftComputers(ACCOUNT_A, [HOST]);
+  recordNegotiatedHostManifest(HOST, CHECKED_DRAFT_MANIFEST);
+  onTestFinished(() => {
+    resetNegotiatedManifests();
+    forgetDraftComputers();
+  });
+  const computer = checkedComputerDrafts(HOST, ACCOUNT_A);
+  computer.rows.set(OLD_ID, landingDocument(OLD_ID, 1, "old words"));
+  let live = mirrorComputer(mirror, computer);
+  await live.listed;
+  await settleLandingAppliesForTests();
+  openTab(OLD_ID, "old words");
+  if (order === "edited")
+    useLandingDraftStore
+      .getState()
+      .setDraftContent(OLD_ID, typed("local words"), null);
+  const task = addTaskTab("task");
+  selectRef(task);
+  if (order.startsWith("relist")) {
+    live.release();
+    live = mirrorComputer(mirror, computer);
+  }
+  const revision = order.endsWith("unchanged") ? 1 : 2;
+  const words =
+    order === "same-text" || revision === 1
+      ? "old words"
+      : "other computer typed";
+  if (revision === 2)
+    computer.rows.set(OLD_ID, landingDocument(OLD_ID, 2, words));
+  tabCommandCoordinator.closeRef({ kind: "draft", id: OLD_ID });
+  expect(stripKeys()).toEqual(["epic:task"]);
+  await live.listed;
+  await live.session.flush([OLD_ID]);
+  await live.session.drainWrites([OLD_ID]);
+  await live.session.refresh();
+  await settleLandingAppliesForTests();
+  expect(stripKeys()).toEqual(["epic:task"]);
+  const rows = useLandingDraftStore.getState().drafts;
+  if (order === "edited") {
+    expect(rows).toHaveLength(2);
+    expect(rows.find((row) => row.id !== OLD_ID)).toMatchObject({
+      closed: true,
+      content: typed("local words"),
+    });
+    expect(computer.rows.get(OLD_ID)).toMatchObject({
+      revision,
+      portable: { content: typed(words) },
+    });
+    return;
+  }
+  expect(rows).toMatchObject([
+    {
+      id: OLD_ID,
+      closed: true,
+      content: typed(words),
+      hostRevision: revision + 1,
+    },
+  ]);
+  expect(computer.rows.get(OLD_ID)).toMatchObject({
+    revision: revision + 1,
+    portable: { closed: true, content: typed(words) },
+  });
+});
+
+it("rolls back an independent copy when storage refuses the replacement", async () => {
+  await loadOldDraft();
+  const before = useLandingDraftStore.getState();
+  const storage = refuseLongLandingDraftWrites();
+  onTestFinished(storage.restore);
+  expect(() =>
+    before.forkDraft({ preserve: OLD_ID }, "refused-copy"),
+  ).toThrow();
+  expect(storage.refusals()).toBeGreaterThan(0);
+  expectOpenInFront(OLD_ID, "old draft text", [OLD_ID]);
+  expect(useLandingDraftStore.getState().drafts).toEqual(before.drafts);
+  expect(useLandingDraftStore.getState().resumeDraftId).toBe(
+    before.resumeDraftId,
+  );
 });
