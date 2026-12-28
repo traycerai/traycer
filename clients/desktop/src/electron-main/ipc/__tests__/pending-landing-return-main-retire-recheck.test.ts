@@ -408,7 +408,7 @@ async function loadWorld(
       expect(windows.get(OTHER).landingDrafts).toMatchObject([
         {
           closedOnThisDevice: true,
-          localContentEditId: "synced-edit",
+          localContentEdit: true,
           content: lagging.content,
         },
       ]);
@@ -419,7 +419,7 @@ async function loadWorld(
     put(pendingKey, unconfirmedRaw, null);
     put(stageKey, stageRaw, null);
     await store.flush();
-    if (sibling && sibling !== "late")
+    if (sibling && typeof sibling !== "string")
       expect(store.lookupPendingLandingReturn(ACCOUNT, draft.id)).toEqual({
         kind: "held",
       });
@@ -680,14 +680,22 @@ describe("a new sandbox send in two windows", () => {
       await w.close();
     }
   });
-  it("preserves an acknowledged edit handed to the sibling by a closing window", async () => {
-    const w = await openWorld("handoff", draft);
+  it("keeps a closing acknowledged edit under its own ID through a sibling's confirmed send", async () => {
+    let w = await openWorld("handoff", draft);
     try {
-      expect(await w.tryRemove()).toEqual({ kind: "held" });
-      expect(w.siblingDrafts()).toMatchObject([
-        { localContentEditId: "synced-edit", content: lagging.content },
+      const token = await w.remove();
+      const copies = w.siblingDrafts();
+      expect(copies).toMatchObject([
+        { content: lagging.content, closedOnThisDevice: true },
       ]);
-      expect(w.drafts()).toMatchObject([draft]);
+      expect(copies[0]?.id).not.toBe(draft.id);
+      expect(await w.retireSource(token)).toEqual({ kind: "source-retired" });
+      await w.store.flush();
+      expect(w.confirm(token)).toMatchObject({ kind: "confirmed" });
+      expect(w.served(pendingKey)).toBe(confirmedRaw);
+      w = await w.reload();
+      expect(w.drafts()).toEqual([]);
+      expect(w.siblingDrafts()).toEqual(copies);
     } finally {
       await w.close();
     }
@@ -720,6 +728,11 @@ describe("a new sandbox send in two windows", () => {
     [
       "a local edit",
       { ...lagging, localContentEdit: true, localContentEditId: "other-edit" },
+      draft,
+    ],
+    [
+      "a live acknowledged edit",
+      { ...lagging, localContentEditId: "synced-edit" },
       draft,
     ],
     ["a retained edit", { ...mirror, retainedEdit: true }, draft],

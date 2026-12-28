@@ -47,6 +47,20 @@ export type DisplacedDraftRecovery = z.infer<
 export function chatRecoveryDraftId(actionId: string): string {
   return uuidv5(`chat-teardown:${actionId}:recovered`, uuidv5.URL);
 }
+
+/** Replay of the same window close must name the same independent draft. */
+export function closingDraftCopyId(
+  windowId: string,
+  draftId: string,
+  editId: string | undefined,
+  content: unknown,
+): string {
+  return uuidv5(
+    canonicalJson(["closing-draft", windowId, draftId, editId, content]),
+    uuidv5.URL,
+  );
+}
+
 const queueEditDraftProofSchema = z.strictObject({
   messageId: idSchema,
   fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
