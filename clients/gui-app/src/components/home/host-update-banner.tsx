@@ -226,15 +226,14 @@ function localHostLabel(entry: HostDirectoryEntry | null): string {
 }
 
 function reopenBanner(input: {
+  readonly localCardDrawn: boolean;
   readonly status: HostControllerStatus | undefined;
   readonly management: IHostManagement;
   readonly mutationLane: MutationLaneStatus | null;
   readonly showOperation: boolean;
-  readonly busy: BusyState | null;
   readonly className: string | undefined;
 }): ReactNode {
-  const { status, management, mutationLane, showOperation, busy, className } =
-    input;
+  const { status, management, mutationLane, showOperation, className } = input;
   // This banner follows this computer even when a different host is
   // selected. Retrying the same update cannot restore a missing parent.
   if (
@@ -242,20 +241,44 @@ function reopenBanner(input: {
     !status.removedByUser &&
     management.reopenForHostUpdate &&
     mutationLane === null &&
-    !showOperation &&
-    busy === null
+    !showOperation
   ) {
     return (
-      <div className={deriveBannerClassName(false, className)}>
-        <span role="status" className="min-w-0 flex-1">
-          {WINDOWS_HOST_REOPEN_REQUIRED.message}
-        </span>
-        <HostUpdateReopenButton reopen={management.reopenForHostUpdate} />
-      </div>
+      <HostUpdateReopenButton
+        reopen={management.reopenForHostUpdate}
+        banner={{
+          className: deriveBannerClassName(false, className),
+          localCardDrawn: input.localCardDrawn,
+          runningRuntimeVersion: status.runningRuntimeVersion,
+        }}
+      />
     );
   }
 
   return null;
+}
+
+// Force can already be on its way when another window reports Reopen.
+// Success still has its toast. Keep a distinct failure here without Retry.
+function ForceOutcome(props: {
+  readonly outcome: TerminalOutcomeState | null;
+  readonly apply: { readonly force: boolean } | undefined;
+  readonly activate: { readonly force: boolean } | undefined;
+  readonly className: string | undefined;
+}): ReactNode {
+  const { outcome } = props;
+  if (
+    outcome === null ||
+    outcome.errorCode === WINDOWS_HOST_REOPEN_REQUIRED.code
+  )
+    return null;
+  const request = outcome.intent === "apply" ? props.apply : props.activate;
+  if (!request?.force) return null;
+  return (
+    <div role="alert" className={deriveBannerClassName(true, props.className)}>
+      {outcome.message}
+    </div>
+  );
 }
 
 function HostUpdateBannerInner(props: HostUpdateBannerInnerProps) {
@@ -424,8 +447,9 @@ function HostUpdateBannerInner(props: HostUpdateBannerInnerProps) {
     dismissedAttemptIds,
   });
   const updateDeferral = readyUpdateDeferral(showUpdate, status);
+  const localCardDrawn = useLocalUpdateCardDrawn();
   const shouldShow = shouldShowUpdateBanner({
-    localCardDrawn: useLocalUpdateCardDrawn(),
+    localCardDrawn,
     showBannerUpdate,
     updateDeferral,
     foregroundUpdateLine,
@@ -451,14 +475,30 @@ function HostUpdateBannerInner(props: HostUpdateBannerInnerProps) {
   );
 
   const recovery = reopenBanner({
+    localCardDrawn,
     status,
     management: props.management,
     mutationLane,
     showOperation,
-    busy,
     className,
   });
-  if (recovery !== null || !shouldShow) return recovery;
+  if (recovery !== null) {
+    // As on the card, Reopen replaces the update controls and their question.
+    // Forget the question so it cannot return when the host recovers.
+    if (busy !== null) setBusy(null);
+    return (
+      <>
+        {recovery}
+        <ForceOutcome
+          outcome={terminalOutcome}
+          apply={applyStagedMutation.variables}
+          activate={activateInstalledMutation.variables}
+          className={className}
+        />
+      </>
+    );
+  }
+  if (!shouldShow) return null;
 
   // Disables off the mutation lane only (never the download lane) - and off
   // the SHARED lane, not just this banner's own mutations, so a mutation

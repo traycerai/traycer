@@ -1,3 +1,4 @@
+import { WINDOWS_HOST_REOPEN_REQUIRED } from "@traycer-clients/shared/platform/runner-host";
 import { NO_SERVING_PEER_DECISION } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import {
   afterEach,
@@ -5092,18 +5093,30 @@ describe("<WindowHostModalHost />", () => {
       });
     }
 
-    async function startUpdating() {
+    async function startUpdating(
+      reopenForHostUpdate: (() => Promise<void>) | null,
+    ) {
+      const status: HostControllerStatus = {
+        ...controllerDataWithMutation(null),
+        lastEnsureFailure: reopenForHostUpdate
+          ? WINDOWS_HOST_REOPEN_REQUIRED
+          : null,
+      };
       const fixture = await createRuntimeWithManagement(
         remoteHostEntry("2.0.0", "current"),
         "normal",
-        bannerManagement(),
+        {
+          ...bannerManagement(),
+          ...(reopenForHostUpdate ? { reopenForHostUpdate } : {}),
+          getHostControllerStatus: () => Promise.resolve(status),
+        },
       );
       const controller = controllerFor(
         { ...EMPTY_PRESENTATION, targetKind: "local", localBootIntent: true },
         GATE_OPEN,
       );
       vi.useFakeTimers();
-      controllerStatus.data = controllerDataWithMutation(null);
+      controllerStatus.data = status;
       controllerStatus.dataUpdatedAt = Date.now();
       applySnapshot({
         targetHostId: LOCAL_HOST_ID,
@@ -5114,6 +5127,10 @@ describe("<WindowHostModalHost />", () => {
         controller,
         false,
       );
+      if (reopenForHostUpdate)
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(5);
+        });
       const offline = () => {
         applySnapshot({
           targetHostId: LOCAL_HOST_ID,
@@ -5138,7 +5155,7 @@ describe("<WindowHostModalHost />", () => {
     const updateButton = { name: "Update now" };
 
     it("keeps Enable background service beside the local update card before a press", async () => {
-      const { fixture, redraw, offline } = await startUpdating();
+      const { fixture, redraw, offline } = await startUpdating(null);
       await act(async () => {
         fixture.runnerHost.setLocalHost({
           hostId: LOCAL_HOST_ID,
@@ -5167,7 +5184,7 @@ describe("<WindowHostModalHost />", () => {
     });
 
     it("keeps the reason an update must wait for another account", async () => {
-      const { redraw } = await startUpdating();
+      const { redraw } = await startUpdating(null);
       controllerStatus.data = {
         ...controllerDataWithMutation(null),
         updateDeferral: {
@@ -5180,8 +5197,59 @@ describe("<WindowHostModalHost />", () => {
       expect(screen.getByText(SERVICE_TASK_NOT_OWNED_MESSAGE)).toBeTruthy();
     });
 
+    const reopen = { name: "Reopen Traycer" };
+    it("leaves one working Reopen on the card and restores the strip on its own", async () => {
+      const request = vi.fn(() => Promise.resolve());
+      const { offline } = await startUpdating(request);
+      expect(screen.getAllByRole("button", reopen)).toHaveLength(1);
+      fireEvent.click(within(card()).getByRole("button", reopen));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(request).toHaveBeenCalledTimes(1);
+      offline();
+      expect(screen.getByRole("button", reopen)).toBeTruthy();
+    });
+
+    it("keeps the local Reopen beside another computer's card", async () => {
+      const { redraw } = await startUpdating(() => Promise.resolve());
+      applySnapshot({
+        targetHostId: REMOTE_HOST_ID,
+        leases: [incompatible(REMOTE_HOST_ID, "1.4.9")],
+      });
+      redraw();
+      expect(card().textContent).toContain("1.4.9");
+      expect(screen.getByRole("button", reopen)).toBeTruthy();
+    });
+
+    it("keeps a running and then failed Reopen on the strip when the local card appears", async () => {
+      const request = Promise.withResolvers<void>();
+      const { redraw, offline } = await startUpdating(() => request.promise);
+      offline();
+      const strip = screen.getByRole("button", reopen);
+      fireEvent.click(strip);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5);
+      });
+      applySnapshot({
+        targetHostId: LOCAL_HOST_ID,
+        leases: [incompatible(LOCAL_HOST_ID, "1.5.4")],
+      });
+      redraw();
+      expect(within(card()).getByRole("button", reopen)).toBeTruthy();
+      expect(strip.isConnected && strip.hasAttribute("disabled")).toBe(true);
+      await act(async () => {
+        request.reject(new Error("reopen failed"));
+        await vi.advanceTimersByTimeAsync(5);
+      });
+      expect(screen.getByRole("alert").textContent).toContain(
+        "Couldn’t reopen Traycer",
+      );
+      expect(strip.isConnected).toBe(true);
+    });
+
     it("hides only the duplicate local offer and restores it when the card goes away", async () => {
-      const { offline } = await startUpdating();
+      const { offline } = await startUpdating(null);
       expect(within(card()).getByRole("button", updateButton)).toBeTruthy();
       expect(screen.getAllByRole("button", updateButton)).toHaveLength(1);
       offline();
@@ -5190,7 +5258,7 @@ describe("<WindowHostModalHost />", () => {
     });
 
     it("keeps the local offer when the card asks for an app update and lets that card go when the host stops", async () => {
-      const { begin, redraw } = await startUpdating();
+      const { begin, redraw } = await startUpdating(null);
       controllerStatus.data = {
         ...controllerDataWithMutation(null),
         installedVersion: "2.0.0",
@@ -5226,7 +5294,7 @@ describe("<WindowHostModalHost />", () => {
     });
 
     it("keeps the apply heading through the gap and takes a fresh refusal from a still too old host", async () => {
-      const { begin, redraw } = await startUpdating();
+      const { begin, redraw } = await startUpdating(null);
       begin("apply");
       expect(
         within(card()).getByText("Applying the host update…"),
@@ -5245,7 +5313,7 @@ describe("<WindowHostModalHost />", () => {
     it.each(["activate", "respawn"] as const)(
       "keeps the local card during %s and releases it on failure",
       async (kind) => {
-        const { begin, redraw } = await startUpdating();
+        const { begin, redraw } = await startUpdating(null);
         begin(kind);
         applySnapshot({
           targetHostId: LOCAL_HOST_ID,
@@ -5266,7 +5334,7 @@ describe("<WindowHostModalHost />", () => {
     );
 
     it("does not carry a local update onto another computer or hide its separate offer", async () => {
-      const { begin, redraw } = await startUpdating();
+      const { begin, redraw } = await startUpdating(null);
       begin("apply");
       applySnapshot({
         targetHostId: REMOTE_HOST_ID,
@@ -5287,7 +5355,7 @@ describe("<WindowHostModalHost />", () => {
     it.each(["ended", "failed", "stalled"] as const)(
       "rechecks lost progress and restores the offline card when the status read is %s",
       async (result) => {
-        const { begin, redraw } = await startUpdating();
+        const { begin, redraw } = await startUpdating(null);
         begin("apply");
         expect(card().getAttribute("data-variant")).toBe("update-host");
         await act(async () => {
