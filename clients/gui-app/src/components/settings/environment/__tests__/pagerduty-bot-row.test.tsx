@@ -860,7 +860,7 @@ describe("a paused PagerDuty bot", () => {
       screen.getByRole("button", { name: "More for PagerDuty" }),
     );
     await setupConnectorUser().click(
-      await screen.findByRole("menuitem", { name: "Disconnect" }),
+      await screen.findByRole("menuitem", { name: "Disconnect for Acme" }),
     );
 
     expect(

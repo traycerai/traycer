@@ -1068,7 +1068,8 @@ describe("adding a connector no bot uses to one", () => {
       <Row {...unused} catalogueId={catalogueId} canEdit={canEdit} />,
     );
 
-    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.getByRole("button", { name: "0 bots" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Add a bot" })).toBeNull();
   });
 
   it("waits for a fresh read rather than act on an earlier empty one", async () => {
@@ -1294,7 +1295,7 @@ describe("bots this person may not see", () => {
 
   it.each([
     { mine: "none", bots: [], offered: [] },
-    { mine: "one", bots: [BOT], offered: ["1 bot"] },
+    { mine: "one", bots: [BOT], offered: ["1 bot", "Add a bot"] },
   ])(
     "with $mine of this person's, the row offers only those",
     async ({ bots, offered }) => {

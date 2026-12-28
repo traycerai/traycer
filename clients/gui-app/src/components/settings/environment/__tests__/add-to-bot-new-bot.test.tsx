@@ -513,7 +513,8 @@ describe("making a new bot from Add a bot", () => {
       </NewBotWindowHost>
     ));
 
-    await userEvent.click(addButton());
+    const addBeforeRedraw = addButton();
+    await userEvent.click(addBeforeRedraw);
     await userEvent.click(
       screen.getByRole("button", { name: "Ship the release" }),
     );
@@ -527,12 +528,12 @@ describe("making a new bot from Add a bot", () => {
       redraw({ era: 2, bots: [USING_BOT] });
     });
 
-    expect(
-      screen.queryByRole("button", { name: "Add a bot", hidden: true }),
-    ).toBeNull();
-    expect(
-      screen.getByRole("button", { name: "1 bot", hidden: true }),
-    ).toBeTruthy();
+    expect(addBeforeRedraw.isConnected).toBe(false);
+    const addAfterRedraw = screen.getByRole("button", { name: "Add a bot", hidden: true });
+    expect(addAfterRedraw).not.toBe(addBeforeRedraw);
+    const count = screen.getByRole("button", { name: "1 bot", hidden: true });
+    expect(addAfterRedraw.parentElement).toBe(count.parentElement);
+    expect(count).toBeTruthy();
     expect(screen.getByRole("dialog", { name: /New bot/u })).toBeTruthy();
     expect(firstMessage().value).toBe("Review this issue");
   });

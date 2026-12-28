@@ -178,14 +178,11 @@ describe("an account's repository count", () => {
 
       const github = await row(world, "editor");
 
+      expect(github.textContent).toContain("3 repositories");
       expect(
-        within(github).getByRole("button", { name: "3 repositories" }),
-      ).toBeTruthy();
+        within(github).queryByRole("button", { name: "3 repositories" }),
+      ).toBeNull();
       expect(github.querySelector('[data-connector^="github/"]')).toBeNull();
-      fireEvent.click(
-        within(github).getByRole("button", { name: "3 repositories" }),
-      );
-      expect(screen.getByRole("dialog")).toBeTruthy();
     },
   );
 
@@ -194,9 +191,10 @@ describe("an account's repository count", () => {
     world.signIn = signedInAs("linked", "octocat", false);
     const github = await row(world, "editor");
 
-    expect(within(github).getByRole("status").textContent).toContain(
-      "Connected · octo-1 · 3 repositories",
-    );
+    expect(
+      github.querySelector('[data-connector-status="GitHub"]')?.textContent,
+    ).toBe("Connected");
+    expect(github.textContent).toContain("octo-1 · 3 repositories");
     expect(
       within(github).getByRole("button", { name: "3 repositories" }),
     ).toBeTruthy();

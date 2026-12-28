@@ -46,7 +46,7 @@ function mountConnected(provider: "discord" | "sentry") {
 /** Presses the row's Disconnect and leaves the question open. */
 async function askToDisconnect(name: string): Promise<void> {
   await screen.findByText(name, { exact: true });
-  await press(name, "Disconnect");
+  await press(name, "Disconnect for Acme");
 }
 
 /** The service is a tile again and the press has run to its end. */

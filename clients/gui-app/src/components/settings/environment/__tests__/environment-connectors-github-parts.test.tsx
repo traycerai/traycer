@@ -340,7 +340,7 @@ describe("what takes GitHub out of your connectors", () => {
         menu.focus();
         fireEvent.keyDown(menu, { key: "Enter" });
         fireEvent.click(
-          screen.getByRole("menuitem", { name: "Unlink octocat" }),
+          screen.getByRole("menuitem", { name: "Unlink my account" }),
         );
         fireEvent.click(
           within(

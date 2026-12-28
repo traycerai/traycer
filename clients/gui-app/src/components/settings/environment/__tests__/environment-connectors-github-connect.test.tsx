@@ -251,7 +251,11 @@ describe("GitHub Connect over the return wire", () => {
     );
     renderPage(harness);
     const github = await githubItem();
-    const add = within(github).getByRole("button", { name: CONNECT_ANOTHER });
+    fireEvent.keyDown(
+      within(github).getByRole("button", { name: "More for GitHub" }),
+      { key: "Enter" },
+    );
+    const add = screen.getByRole("menuitem", { name: CONNECT_ANOTHER });
 
     fireEvent.click(add);
     fireEvent.click(add);
@@ -664,18 +668,25 @@ describe("an account line's Reconnect", () => {
       {},
     );
     renderPage(harness);
-    const line = accountItem(await githubItem(), "octo-1");
+    const github = await githubItem();
+    const line = accountItem(github, "octo-1");
     const unsuspend = { name: "Unsuspend on GitHub" };
     await settled(harness);
     fireEvent.click(within(line).getByRole("button", unsuspend));
-    const standing = () => within(line).getByRole("status").textContent;
-    expect(standing()).not.toContain("Connected");
+    expect(within(line).getByRole("status").textContent).toBe(
+      "Suspended on GitHub",
+    );
 
     answerWithAccounts(harness, [githubAccount(1, {})], false);
     fireEvent.focus(window);
 
-    await waitFor(() => expect(standing()).toMatch(/^Connected/u));
-    expect(within(line).queryByRole("button", unsuspend)).toBeNull();
+    await waitFor(() =>
+      expect(
+        github.querySelector('[data-connector-status="GitHub"]')?.textContent,
+      ).toBe("Connected"),
+    );
+    expect(within(github).queryAllByRole("listitem")).toHaveLength(0);
+    expect(within(github).queryByRole("button", unsuspend)).toBeNull();
   });
 
   it.each([

@@ -84,7 +84,9 @@ function singleAccount(connection: GithubConnection) {
     return null;
   const account = row.github.accounts[0];
   const view = githubAccountView(account, row.github, null);
-  return view.tone === "done" ? { account, view } : null;
+  return account.status === "connected" && view.tone === "done"
+    ? { account, view }
+    : null;
 }
 
 export function GithubListRow(
@@ -325,7 +327,11 @@ function GithubHeadActions(props: {
   const { scope } = connection;
   const signsIn = view.signsInFor !== null;
   const connected = view.tone === "done";
-  const newBot = useNewBotItem();
+  const accounts = connection.row?.github.accounts;
+  const newBot = useNewBotItem(
+    "github",
+    accounts?.length === 1 ? accounts[0].accountLogin : null,
+  );
   return (
     <>
       {connected && props.usedBy?.bots.length === 0 ? (

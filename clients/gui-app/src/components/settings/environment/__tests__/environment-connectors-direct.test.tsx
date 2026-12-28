@@ -950,11 +950,7 @@ describe("GitHub beside the generic direct connectors", () => {
       { wrapper: withRouter(harness) },
     );
     const github = await githubItem();
-    const line = within(github)
-      .getByRole("button", { name: "More for octo-1" })
-      .closest("li");
-    if (line === null) throw new Error("octo-1 has no line.");
-    chooseDisconnect(line);
+    chooseDisconnect(github);
     confirmDisconnect();
 
     const posts = () =>

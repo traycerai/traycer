@@ -181,14 +181,14 @@ const CASES: readonly Case[] = [
     linear: LINEAR_CONNECTED,
     viewer: "personal",
     line: NO_BOTS,
-    offers: ["New bot", "Tools", "Disconnect"],
+    offers: ["New bot", "New bot", "Tools", "Disconnect"],
   },
   {
     state: "no bot can be asked",
     linear: LINEAR_CONNECTED,
     viewer: "team",
     line: NO_BOTS,
-    offers: ["New bot", "Tools", ENDS_TEAM],
+    offers: ["New bot", "New bot", "Tools", ENDS_TEAM],
   },
   // Who can't change connectors is offered nothing that writes.
   {

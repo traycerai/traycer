@@ -511,6 +511,7 @@ describe("the empty tools entry a cancelled sign-in leaves", () => {
 
     await waitForOffer(() =>
       expect(offeredBy(connectorNamed("Linear"))).toEqual([
+        "New bot",
         "Tools",
         "Disconnect for Acme",
       ]),

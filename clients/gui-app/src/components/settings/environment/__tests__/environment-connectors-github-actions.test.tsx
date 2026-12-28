@@ -76,7 +76,7 @@ describe("GitHub's per-account actions", () => {
         choose(accountItem(github, "octo-1"), "Connect octo-1"),
     },
   ])(
-    "shows one spinner on GitHub's line and none on a button while $pressed is held",
+    "shows one spinner on GitHub's row and none on a button while $pressed is held",
     async ({ account, press }) => {
       const world = newWorld([account]);
       const held = Promise.withResolvers<EnvironmentTransportAnswer>();

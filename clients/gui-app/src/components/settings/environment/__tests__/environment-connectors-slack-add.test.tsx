@@ -87,8 +87,8 @@ describe("Add a bot to Slack", () => {
       await mountPage(server, CONNECTED);
       await waitForOffer(() => expect(button(slack(), ADD)).not.toBeNull());
 
-      expect(await openPick()).toEqual(["Newcomer"]);
       expect(menuOf(slack())).not.toContain("Add a bot to Slack");
+      expect(await openPick()).toEqual(["Newcomer"]);
       expect(screen.getByText("Launch")).toBeTruthy();
     },
   );

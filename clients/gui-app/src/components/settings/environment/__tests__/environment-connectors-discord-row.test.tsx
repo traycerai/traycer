@@ -1403,9 +1403,9 @@ describe("the person's own Discord account", () => {
 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(unlinks).toEqual(["env-a"]);
-    expect(menuOf(await rowSaying(THREE))).toEqual([
-      "Open in Discord",
+    expect(offeredBy(await rowSaying(THREE))).toEqual([
       "Add a bot",
+      "Open in Discord",
       "Disconnect for Acme",
     ]);
   });
