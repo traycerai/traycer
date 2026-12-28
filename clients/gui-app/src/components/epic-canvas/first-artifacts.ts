@@ -28,11 +28,46 @@ function waitsFor(task: OpenEpicStoreHandle) {
   return waits;
 }
 
-export function useFirstArtifactPage(tabId: string, waiting: boolean) {
+// The loading layout precedes the task handle. Keep its expectation until
+// the live section replaces it. Each mounted section owns its own release.
+const sections = createTileSurfaceHolds();
+
+export type ArtifactPageAnswer = "waiting" | "ready" | "bypass";
+
+export function useFirstArtifactPage(
+  epicId: string,
+  tabId: string,
+  answer: ArtifactPageAnswer,
+) {
   const task = useMaybeOpenEpicHandle();
   useLayoutEffect(() => {
-    if (task && waiting) return waitsFor(task).pages.hold(tabId);
-  }, [task, tabId, waiting]);
+    if (answer !== "waiting") return;
+    const release = sections.hold(JSON.stringify([epicId, tabId]));
+    const page = task && waitsFor(task).pages.hold(tabId);
+    return () => {
+      page?.();
+      release();
+    };
+  }, [task, epicId, tabId, answer]);
+}
+
+// Start covered even if the chat was buffered before the layout mounted.
+// Sibling layout effects can register in either order before the first paint.
+export function useSectionPending(
+  epicId: string,
+  tabId: string,
+  engaged: boolean,
+) {
+  const [waiting, setWaiting] = useState(true);
+  useLayoutEffect(() => {
+    if (!engaged) return;
+    const key = JSON.stringify([epicId, tabId]);
+    const update = () => setWaiting(sections.isHeld(key));
+    const release = sections.subscribe(key, update);
+    update();
+    return release;
+  }, [epicId, tabId, engaged]);
+  return engaged && waiting;
 }
 
 export function useEngagedFirstChat(tabId: string, instance: string | null) {

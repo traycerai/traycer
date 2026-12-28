@@ -17,6 +17,7 @@ const covers = createTileSurfaceHolds();
 const mounted = createTileSurfaceHolds();
 const calm = createTileSurfaceHolds();
 const inline = createTileSurfaceHolds();
+const transcripts = createTileSurfaceHolds();
 export const FirstChatInstance = createContext<string | null>(null);
 
 function panelKey(epicId: string, tabId: string): string {
@@ -80,11 +81,24 @@ export function useInlineAnswer(id: string | null): void {
   }, [id]);
 }
 
-export function useFirstChatAnswered(id: string | null): boolean {
+// Only a real transcript waits for Artifacts. Unmarked surfaces include
+// a fatal refusal, an error boundary and recovery actions.
+export function useFirstTranscript(loaded: boolean, blocked: boolean) {
+  const waitingForPanel = loaded && !blocked;
+  const instance = use(FirstChatInstance);
+  useLayoutEffect(() => {
+    if (waitingForPanel && instance !== null) return transcripts.hold(instance);
+  }, [waitingForPanel, instance]);
+}
+
+export function useFirstChatAnswered(
+  id: string | null,
+  sectionPending: boolean,
+): boolean {
   const subscribe = useCallback(
     (notify: () => void) => {
       if (id === null) return () => {};
-      const unsubscribers = [mounted, calm, inline].map((store) =>
+      const unsubscribers = [mounted, calm, inline, transcripts].map((store) =>
         store.subscribe(id, notify),
       );
       return () => {
@@ -98,7 +112,9 @@ export function useFirstChatAnswered(id: string | null): boolean {
     () =>
       id === null ||
       inline.isHeld(id) ||
-      (mounted.isHeld(id) && !calm.isHeld(id)),
+      (mounted.isHeld(id) &&
+        !calm.isHeld(id) &&
+        (!sectionPending || !transcripts.isHeld(id))),
     () => true,
   );
 }
@@ -135,6 +151,7 @@ export function useFirstSelection(
   tile: EpicCanvasTileRef | null,
   paneId: string,
   slot: MobileTileSlot | undefined,
+  done: boolean,
 ): string | null {
   const scope = use(ScopeContext);
   // Two mobile slots can display different tabs of the same saved pane.
@@ -149,8 +166,9 @@ export function useFirstSelection(
   if (!cancelled && key !== original) cancel(true);
   const candidate = scope && !cancelled && key === original ? original : null;
   useLayoutEffect(() => {
-    if (scope?.initial) scope.selections.set(selectionId, candidate);
-  }, [scope, selectionId, candidate]);
+    if (scope?.initial)
+      scope.selections.set(selectionId, done ? null : candidate);
+  }, [scope, selectionId, candidate, done]);
   return candidate;
 }
 

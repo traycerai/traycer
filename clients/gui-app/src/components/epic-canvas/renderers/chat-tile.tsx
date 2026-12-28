@@ -21,6 +21,7 @@ import {
   ChatRecovery,
   ChatPreparation,
 } from "../first-chat-wait";
+import { useFirstTranscript } from "../first-chat-pending";
 import { CHAT_SET_ASIDE_CODE } from "@traycer/protocol/host/agent/gui/subscribe";
 import { ChatUnreadScope } from "@/components/courier/courier-thread-provider";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
@@ -5648,6 +5649,10 @@ function useChatArrival(
   const { access, runtime } = view.lower;
   const opening =
     hasOpeningDock || view.drawsOpening || runtime.movingInPlace === true;
+  useFirstTranscript(
+    view.transcriptLoaded,
+    view.fatalClose !== null || access.accessPending,
+  );
   const paint = useFirstChatPaint({
     canResume: () =>
       props.opening !== null &&

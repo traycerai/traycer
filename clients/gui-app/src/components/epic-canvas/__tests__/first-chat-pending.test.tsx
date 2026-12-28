@@ -309,3 +309,25 @@ it("uses the same engaged chat before and after a merged pane replaces an empty 
   view.rerender(shell(true));
   expect(screen.getByText("pending hidden")).toBeTruthy();
 });
+
+it("keeps the answer when the saved pane hands over to the live pane", () => {
+  function scene(saved: boolean) {
+    return (
+      <FirstChatScope epicId="task" tabId="tab" enabled>
+        <FirstChatPane
+          key={saved ? "saved" : "live"}
+          tile={chat}
+          paneId="p"
+          engaged
+        />
+        <FirstChatSurface instanceId="a">
+          {saved ? "message" : <CalmChatWait />}
+        </FirstChatSurface>
+      </FirstChatScope>
+    );
+  }
+  const view = render(scene(true));
+  expect(screen.queryByTestId("first-chat-cover")).toBeNull();
+  view.rerender(scene(false));
+  expect(screen.queryByTestId("first-chat-cover")).toBeNull();
+});
