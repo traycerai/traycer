@@ -60,6 +60,7 @@ import {
   releasedGithubRow,
 } from "./environment-connectors-support";
 import { settled } from "./environment-connectors-plain-row-support";
+import { mountConnectorReturns } from "./connector-return-runtime-test-support";
 import {
   choose,
   isTile,
@@ -408,56 +409,86 @@ describe("GitHub beside the tools read", () => {
   const unlink = "Unlink my account";
   const disconnect = "Disconnect for Acme";
   const remove = "Remove MCP server";
-  const connectedMenu = [another, "Change repositories", unlink, disconnect];
-  const activeMenu = [another, "New bot", unlink, remove];
-  const offMenu = [another, unlink, "Turn on", remove];
-  // The account-only row keeps both Add account and Use another account.
+  const bot = "New bot";
+  const turnOn = "Turn on";
+  const change = "Change repositories";
+  const add = ["Add account"];
+  const signIn = ["Sign in"];
+  const pick = ["Choose an account"];
+  const reconnect = ["Reconnect octo-1", disconnect];
+  const absent = { buttons: ["Connect"], menu: [] };
+  const noServer = { buttons: add, menu: [] };
+  const linkedOnly = { buttons: add, menu: [another, unlink] };
+  const signInOnly = { buttons: signIn, menu: [another, unlink] };
+  const active = { buttons: [], menu: [another, bot, remove] };
+  const activeLinked = { buttons: [], menu: [another, bot, unlink, remove] };
+  const off = { buttons: [], menu: [another, turnOn, remove] };
+  const offLinked = { buttons: [], menu: [another, unlink, turnOn, remove] };
+  // One column per user sign-in, independent of the account's status.
+  // Without a server the app keeps its existing Add account button.
   const inactive = [
-    ["none", ["Add account"], [another, unlink]],
-    ["active", [], activeMenu],
-    ["off", [], offMenu],
+    ["none", noServer, linkedOnly, linkedOnly],
+    ["active", active, activeLinked, activeLinked],
+    ["off", off, offLinked, offLinked],
   ] as const;
+  const connected = (tail: string[]) => {
+    const guest = { buttons: [], menu: [another, change, disconnect, ...tail] };
+    const signed = {
+      buttons: [],
+      menu: [another, change, unlink, disconnect, ...tail],
+    };
+    return [guest, signed, signed] as const;
+  };
   const actions = [
-    ["none", "none", ["Connect"], []],
-    ["none", "active", ["Choose an account"], ["New bot", remove]],
-    ["none", "off", ["Choose an account"], ["Turn on", remove]],
+    ["none", "none", absent, absent, absent],
+    [
+      "none",
+      "active",
+      { buttons: pick, menu: [bot, remove] },
+      { ...activeLinked, buttons: pick },
+      { ...activeLinked, buttons: pick },
+    ],
+    [
+      "none",
+      "off",
+      { buttons: pick, menu: [turnOn, remove] },
+      { ...offLinked, buttons: pick },
+      { ...offLinked, buttons: pick },
+    ],
     ...inactive.map((row) => ["waiting", ...row] as const),
     ...inactive.map((row) => ["suspended", ...row] as const),
-    ["ended", "none", ["Sign in"], [another, unlink]],
-    ["ended", "active", ["Sign in"], activeMenu],
-    ["ended", "off", ["Sign in"], offMenu],
-    ["connected", "none", [], connectedMenu],
-    ["connected", "active", [], [...connectedMenu, remove]],
-    ["connected", "off", [], [...connectedMenu, "Turn on", remove]],
+    ["ended", "none", noServer, linkedOnly, signInOnly],
+    [
+      "ended",
+      "active",
+      active,
+      activeLinked,
+      { ...activeLinked, buttons: signIn },
+    ],
+    ["ended", "off", off, offLinked, { ...offLinked, buttons: signIn }],
+    ["connected", "none", ...connected([])],
+    ["connected", "active", ...connected([remove])],
+    ["connected", "off", ...connected([turnOn, remove])],
   ] as const;
-  const accountActions = {
-    none: [],
-    waiting: ["Copy message", "Stop waiting"],
-    suspended: ["Unsuspend on GitHub", disconnect],
-    ended: [disconnect],
-    connected: [],
-  };
   const roles = ["editor", "viewer"] as const;
+  const users = ["none", "linked", "ended"] as const;
   it.each(
-    roles.flatMap((role) =>
-      actions.map(([state, server, buttons, menu]) => ({
-        role,
-        state,
-        server,
-        buttons,
-        menu,
-      })),
+    actions.flatMap(([state, server, none, linked, ended]) =>
+      users.flatMap((user) =>
+        roles.map((role) => ({
+          role,
+          state,
+          server,
+          user,
+          ...{ none, linked, ended }[user],
+        })),
+      ),
     ),
   )(
-    "$role actions for $state account and $server server",
-    async ({ role, state, server, buttons, menu }) => {
+    "$role actions for $state account, $server server and $user user",
+    async ({ role, state, server, user, buttons, menu }) => {
       const world = newWorld(accountCases[state]);
-      if (state !== "none")
-        world.signIn = signedInAs(
-          state === "ended" ? "ended" : "linked",
-          "octocat",
-          false,
-        );
+      if (user !== "none") world.signIn = signedInAs(user, "octocat", false);
       const servers =
         server === "none"
           ? []
@@ -476,11 +507,40 @@ describe("GitHub beside the tools read", () => {
       const editor = role === "editor";
       expect(offeredBy(github)).toEqual(editor ? [...buttons, ...menu] : []);
       expect(menuOf(github)).toEqual(editor ? menu : []);
+      const accountActions = {
+        none: [],
+        waiting: ["Copy message", "Stop waiting"],
+        suspended: ["Unsuspend on GitHub", disconnect],
+        ended: user === "ended" ? [disconnect] : reconnect,
+        connected: [],
+      };
       expect(
         within(github).queryAllByRole("listitem").flatMap(offeredBy),
       ).toEqual(editor ? accountActions[state] : []);
     },
   );
+
+  it("lets an editor switch users after sign-in ends with only a saved server", async () => {
+    const world = newWorld([]);
+    world.signIn = signedInAs("ended", "octocat", false);
+    world.servers = [oauthAuthnServer(custom, "CONNECTED", true)];
+    const harness = mountGithub(world, "editor", [custom], []);
+    const { wire } = await mountConnectorReturns(harness, {});
+    renderPage(harness);
+    await settled(harness);
+    choose(await githubItem(), "Use another account");
+    const dialog = await screen.findByRole("dialog", {
+      name: "Choose a GitHub account",
+    });
+    expect(wire.prepares()).toEqual([]);
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Switch user" }),
+    );
+    await waitFor(() => expect(wire.prepares()).toHaveLength(1));
+    expect(wire.prepares()[0].body.selection).toHaveProperty("github", {
+      trip: "switch",
+    });
+  });
 
   it("leaves GitHub absent without a service or a saved server", async () => {
     const harness = mountGithub(newWorld([]), "editor", [], []);

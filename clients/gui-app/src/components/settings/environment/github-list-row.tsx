@@ -664,7 +664,7 @@ function githubMenu({
   const hasApp = accounts.some((account) => account.status === "connected");
   const anotherAccount =
     servers.length > 0
-      ? accounts.length > 0
+      ? accounts.length > 0 || linked
       : hasApp || linked || connection.listNeedsSignIn;
   if (anotherAccount)
     items.push({
