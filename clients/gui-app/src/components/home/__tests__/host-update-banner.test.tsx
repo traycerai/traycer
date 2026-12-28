@@ -10,6 +10,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostUpdateBanner } from "@/components/home/host-update-banner";
 import { HostControllerStatusListener } from "@/components/layout/bridges/host-controller-status-listener";
+import { useLocalUpdateCardDrawn } from "@/stores/host/drawn-door-cover-store";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import {
   HOST_UPDATE_BANNER_SNOOZE_MS,
@@ -427,6 +428,7 @@ describe("HostUpdateBanner (Host Update Layer Redesign, D4)", () => {
   });
   afterEach(() => {
     cleanup();
+    useLocalUpdateCardDrawn.setState(false);
   });
 
   it("offers Reopen Traycer for a blocked local host even after switching computers", async () => {
@@ -856,6 +858,27 @@ describe("HostUpdateBanner (Host Update Layer Redesign, D4)", () => {
     expect(await findHostUpdateBanner()).toBeTruthy();
   });
 
+  it("keeps the strip's own pending request and result when the local card appears", async () => {
+    const request = Promise.withResolvers<{
+      kind: "deferred";
+      message: string;
+    }>();
+    const applyStaged = vi.fn(() => request.promise);
+    renderBanner(
+      makeHost(makeManagement({ status: READY_STATUS, applyStaged })),
+    );
+    const update = await screen.findByTestId("host-update-banner-action");
+    fireEvent.click(update);
+    await waitFor(() => expect(update.hasAttribute("disabled")).toBe(true));
+    act(() => useLocalUpdateCardDrawn.setState(true));
+    expect(update.isConnected).toBe(true);
+    request.resolve({
+      kind: "deferred",
+      message: "Another update is running.",
+    });
+    expect(await screen.findByText("Another update is running.")).toBeTruthy();
+  });
+
   describe("a foreground-admitted host cannot finish an update over itself", () => {
     it("[RED] update-ready + admittedAs:'foreground' replaces the action with the stop-it sentence", async () => {
       const management = makeManagement({ status: READY_STATUS });
@@ -873,6 +896,8 @@ describe("HostUpdateBanner (Host Update Layer Redesign, D4)", () => {
       ).toBeTruthy();
       expect(screen.queryByTestId("host-update-banner-action")).toBeNull();
       expect(screen.getByTestId("host-update-banner-snooze")).toBeTruthy();
+      act(() => useLocalUpdateCardDrawn.setState(true));
+      expect(screen.getByText(HOST_UPDATE_FOREGROUND_SENTENCE)).toBeTruthy();
       expect(management.applyStaged).not.toHaveBeenCalled();
     });
 

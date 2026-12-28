@@ -9,6 +9,7 @@ import { WINDOWS_HOST_REOPEN_REQUIRED } from "@traycer-clients/shared/platform/r
 import { HostUpdateReopenButton } from "@/components/host/local-host-update-recovery";
 import { HostUpdateBusyDialog } from "@/components/host/host-update-busy-dialog";
 import { cn } from "@/lib/utils";
+import { useLocalUpdateCardDrawn } from "@/stores/host/drawn-door-cover-store";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { toastFromRunnerError } from "@/lib/runner-error-toast";
 import { useHostBinding } from "@/lib/host/runtime";
@@ -422,7 +423,16 @@ function HostUpdateBannerInner(props: HostUpdateBannerInnerProps) {
     hasControllerOffer,
     dismissedAttemptIds,
   });
+  const updateDeferral = readyUpdateDeferral(showUpdate, status);
   const shouldShow = shouldShowUpdateBanner({
+    localCardDrawn: useLocalUpdateCardDrawn(),
+    showBannerUpdate,
+    updateDeferral,
+    foregroundUpdateLine,
+    applying: applyStagedMutation.isPending,
+    activating: activateInstalledMutation.isPending,
+    busy,
+    forceRestartRequested,
     handoff,
     manualActivation: manualActivationTarget !== undefined,
     withdrewDisplayedActivation,
@@ -505,7 +515,6 @@ function HostUpdateBannerInner(props: HostUpdateBannerInnerProps) {
     branch === "operation"
       ? localUpdate.view.kind === "failed"
       : branch === "terminal-outcome";
-  const updateDeferral = readyUpdateDeferral(showUpdate, status);
   const bannerAriaLabel = updateBannerAriaLabel({
     automatic: handoff !== null,
     branch,
@@ -801,7 +810,15 @@ function shouldShowUpdateOperation(input: {
   );
 }
 
-function shouldShowUpdateBanner(input: {
+interface UpdateBannerState {
+  readonly localCardDrawn: boolean;
+  readonly showBannerUpdate: boolean;
+  readonly updateDeferral: HostUpdateDeferral | null;
+  readonly foregroundUpdateLine: string | null;
+  readonly applying: boolean;
+  readonly activating: boolean;
+  readonly busy: BusyState | null;
+  readonly forceRestartRequested: boolean;
   readonly handoff: HostActivationDeferTarget | null;
   readonly manualActivation: boolean;
   readonly withdrewDisplayedActivation: boolean;
@@ -810,7 +827,24 @@ function shouldShowUpdateBanner(input: {
   readonly hasControllerOffer: boolean;
   readonly offeredVersion: string | null;
   readonly snoozed: boolean;
-}): boolean {
+}
+
+// The card repeats a plain offer. It cannot enable the service, explain a
+// foreground run or show progress for a request started on the strip.
+function repeatsCardOffer(input: UpdateBannerState): boolean {
+  return (
+    input.localCardDrawn &&
+    input.showBannerUpdate &&
+    input.updateDeferral === null &&
+    input.foregroundUpdateLine === null &&
+    !input.applying &&
+    !input.activating &&
+    input.busy === null &&
+    !input.forceRestartRequested
+  );
+}
+
+function shouldShowUpdateBanner(input: UpdateBannerState): boolean {
   return (
     input.handoff !== null ||
     input.manualActivation ||
@@ -818,6 +852,7 @@ function shouldShowUpdateBanner(input: {
     input.showOperation ||
     input.terminalOutcome !== null ||
     (input.hasControllerOffer &&
+      !repeatsCardOffer(input) &&
       input.offeredVersion !== null &&
       !input.snoozed)
   );
