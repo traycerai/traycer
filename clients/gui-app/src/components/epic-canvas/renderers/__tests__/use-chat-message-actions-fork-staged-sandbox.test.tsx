@@ -176,6 +176,16 @@ describe("an assistant message's fork action", () => {
 });
 
 describe("the chat's clone flow, opened from beside its tile", () => {
+  it("does not offer a fork until the thread’s bot is known", () => {
+    renderHook(() =>
+      useChatMessageActions({
+        ...inputFor(vi.fn()),
+        forkParent: { kind: "awaiting-bot" },
+      }),
+    );
+    expect(openChatClone("chat-1")).toBe(false);
+  });
+
   it("carries the draft from the whole-chat Clone button", () => {
     const setForkTarget =
       vi.fn<(target: ChatForkDialogTarget | null) => void>();

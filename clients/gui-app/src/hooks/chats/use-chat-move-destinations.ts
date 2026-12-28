@@ -39,6 +39,8 @@ export interface ChatMoveDestinations {
   readonly offered: readonly HostScopeOption[];
   /** One of the person's own hosts is known to be in another environment, or none. */
   readonly ownComputerLeftOut: boolean;
+  /** Computers known to use Local settings, outside Personal. */
+  readonly ownSettingsHostIds: readonly string[];
   /** The chat's current host, `null` when it is not in this account's list. */
   readonly source: HostScopeOption | null;
   /** The chat's host runs and is known to be too old to hand a chat over. */
@@ -201,6 +203,7 @@ export function useChatMoveDestinations(input: {
     offered: hosts.filter((host) =>
       isHostOptionSelectable(host, "pin", AVAILABLE_HOST_ROW_SURFACE_STATE),
     ),
+    ownSettingsHostIds: bindings.ownSettingsHostIds,
     ownComputerLeftOut: candidates.some(
       (host) =>
         hostOptionTeamOwner(host) === null && inChatEnvironment(host) === false,

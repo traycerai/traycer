@@ -1504,11 +1504,11 @@ export function useChatMessageActions(
   // A clone on another host is another bot, which the assistant task never gets.
   const assistantTask = useIsAssistantTask(currentEpicId);
   useEffect(() => {
-    if (assistantTask) return;
+    if (assistantTask || forkParent.kind !== "known") return;
     return registerChatCloneOpener(node.id, () => {
       forkAtAssistantMessage(null, CLONE_CARRYING_DRAFT);
     });
-  }, [assistantTask, forkAtAssistantMessage, node.id]);
+  }, [assistantTask, forkAtAssistantMessage, forkParent.kind, node.id]);
 
   return {
     messageActionsFor,
