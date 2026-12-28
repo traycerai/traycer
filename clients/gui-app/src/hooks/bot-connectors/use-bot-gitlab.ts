@@ -55,7 +55,10 @@ export function isGitlabAdding(bot: GitlabBotResponse["bot"]): boolean {
  * `GET /api/connector-bindings/gitlab`: this bot on GitLab. An older server
  * answers `not_found`.
  */
-function botGitlabRead(viewer: BotConnectorViewer, bot: ConnectorBotKey) {
+export function botGitlabRead(
+  viewer: BotConnectorViewer,
+  bot: ConnectorBotKey,
+) {
   return queryOptions<GitlabBotResponse>({
     queryKey: botConnectorQueryKeys.gitlab(viewer, bot),
     meta: signInReadMeta(viewer.userId, null),
@@ -288,6 +291,34 @@ async function runGitlabWrite(
   }
 }
 
+/** What every write to a bot on GitLab shares, wherever it was pressed. */
+function gitlabWriteLane(viewer: BotConnectorViewer, bot: ConnectorBotKey) {
+  return {
+    mutationKey: botConnectorMutationKeys.writeGitlab(viewer, bot),
+    // A write from an editor opened anew waits its turn, so answers land in order.
+    scope: { id: hashAppQueryKey(botConnectorQueryKeys.gitlab(viewer, bot)) },
+  };
+}
+
+/**
+ * Removes a bot whose editor isn't open, with the write its editor sends.
+ * Rejects when the bot stays on GitLab.
+ */
+export async function removeBotFromGitlab(
+  viewer: BotConnectorViewer,
+  client: QueryClient,
+  bot: ConnectorBotKey,
+): Promise<void> {
+  const pressed = pressGitlabWrite(viewer, client, bot, undefined);
+  const removal = client
+    .getMutationCache()
+    .build<GitlabBotResponse | null, Error, GitlabWrite, unknown>(client, {
+      ...gitlabWriteLane(viewer, bot),
+      mutationFn: (write) => runGitlabWrite(pressed, write),
+    });
+  await removal.execute({ op: "remove" });
+}
+
 export interface BotGitlabWrites {
   /** The write under way, from its press to its settling. */
   readonly holder: GitlabWrite["op"] | null;
@@ -319,9 +350,7 @@ export function useBotGitlabWrites(
     GitlabWrite,
     PressedGitlabWrite
   >(() => pressGitlabWrite(viewer, client, bot, undefined), {
-    mutationKey: botConnectorMutationKeys.writeGitlab(viewer, bot),
-    // A write from an editor opened anew waits its turn, so answers land in order.
-    scope: { id: hashAppQueryKey(botConnectorQueryKeys.gitlab(viewer, bot)) },
+    ...gitlabWriteLane(viewer, bot),
     mutationFn: (write, pressed) => runGitlabWrite(pressed, write),
   });
   const send = (
