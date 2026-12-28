@@ -904,16 +904,26 @@ function readInput(input: string): FormReading {
   return invalidAddress(text) ? { ...reading, refusedAddress: text } : reading;
 }
 
-/** Only restore a simple, single-line address. Prose can name a key after
- * its value, which the reader may recognize only as a word on its own. */
+/** After the reader has ruled out a key, only a single word or the two
+ * halves of a split address may replace the reader's display text. */
+function canRestoreAddress(text: string): boolean {
+  if (/[\r\n\u2028\u2029"'\x60“”‘’()[\]{}<>]/.test(text)) return false;
+  const [, end, extra] = text.split(/\s+/, 3);
+  if (end === undefined) return true;
+  return (
+    extra === undefined &&
+    /[./]/.test(end) &&
+    /^[a-zA-Z0-9./:_~%?=&#-]+$/.test(end) &&
+    !hasSensitiveInput(readPaste(end))
+  );
+}
+
 function refuseAddress(
   form: CustomConnectorForm,
   reading: PasteReading,
   text: string,
 ): CustomConnectorForm {
-  const restore =
-    !/[\r\n]/.test(text) &&
-    !text.split(/\s+/).some((word) => hasSensitiveInput(readPaste(word)));
+  const restore = canRestoreAddress(text);
   const service =
     !restore &&
     reading.text !== null &&

@@ -363,28 +363,45 @@ describe("an invalid connector address", () => {
     },
   );
 
-  it.each([" ", "\n"])(
-    "keeps the reader's address when a label follows a key after %j",
-    (separator) => {
-      const form = pasted(
-        `https://wrong address.invalid${separator}Use acme-test-123 as your API key`,
-      );
-      const result = submit(form);
-      expect(result.step).toBe("stopped");
-      for (const state of [form, result.form]) {
-        expect(state.box).toBe("https://wrong");
-        expect(state.errors.box).toBe("Enter a valid address");
-        expect(addressToCheck(state)).toBeNull();
-        expect(readable(state).join("\n")).not.toContain("acme-test-123");
-      }
-      expect(addressToCheck(typed(result.form, ADDRESS))).toBe(ADDRESS);
-    },
-  );
+  it.each([
+    'address.invalid Use "acme-test-123" as your API key',
+    "address.invalid Use acme-test-123 as your API key",
+    "address.invalid\nUse acme-test-123 as your API key",
+    "address.invalid here",
+    "instructions",
+    '"address.invalid"',
+    "[address.invalid]",
+    "(address.invalid)",
+    "address.invalid\nmore",
+  ])("keeps the reader's address when refusing prose: %j", (rest) => {
+    const form = pasted(`https://wrong ${rest}`);
+    const result = submit(form);
+    expect(result.step).toBe("stopped");
+    for (const state of [form, result.form]) {
+      expect(state.box).toBe("https://wrong");
+      expect(state.errors.box).toBe("Enter a valid address");
+      expect(addressToCheck(state)).toBeNull();
+      expect(readable(state).join("\n")).not.toContain("acme-test-123");
+    }
+    expect(addressToCheck(typed(result.form, ADDRESS))).toBe(ADDRESS);
+  });
 
-  it("leaves a split host visible when there are no key words", () => {
-    expect(pasted("https://wrong address.invalid").box).toBe(
-      "https://wrong address.invalid",
+  it("keeps a quoted key following its label out of the address", () => {
+    const form = pasted(
+      'https://wrong address.invalid API key: "acme-test-123"',
     );
+    expect(form.box).toBe("https://wrong");
+    expect(form.key).toMatchObject({ kind: "typed", value: "acme-test-123" });
+    expect(form.errors.box).toBeUndefined();
+  });
+
+  it.each([
+    "address.invalid",
+    "tools/mcp",
+    "address.invalid:8080/svc?ver=1&x=2#api",
+  ])("leaves a split address ending in %s visible", (rest) => {
+    const text = `https://wrong ${rest}`;
+    expect(pasted(text).box).toBe(text);
   });
 
   it("does not turn a broken address into a command during an edit", () => {
