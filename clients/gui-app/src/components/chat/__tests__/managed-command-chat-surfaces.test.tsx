@@ -16,6 +16,7 @@ import {
   within,
   type RenderResult,
 } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import type { BackgroundItem } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { AutonomousResumeTrigger } from "@traycer/protocol/persistence/epic/content-blocks";
@@ -223,11 +224,13 @@ function setHeldUpdates(
 
 function chatTileTree(node: ReactNode): ReactNode {
   return (
-    <EpicSessionContext.Provider value={epicHandle}>
-      <TabHostProvider hostId="host-1">
-        <TooltipProvider>{node}</TooltipProvider>
-      </TabHostProvider>
-    </EpicSessionContext.Provider>
+    <QueryClientProvider client={queryClient}>
+      <EpicSessionContext.Provider value={epicHandle}>
+        <TabHostProvider hostId="host-1">
+          <TooltipProvider>{node}</TooltipProvider>
+        </TabHostProvider>
+      </EpicSessionContext.Provider>
+    </QueryClientProvider>
   );
 }
 
@@ -236,6 +239,7 @@ function renderInChatTile(node: ReactNode): RenderResult {
 }
 
 let epicHandle: OpenedStoreForTest;
+let queryClient: QueryClient;
 
 beforeEach(() => {
   stopMutate.mockClear();
@@ -246,6 +250,7 @@ beforeEach(() => {
   deliverHeldOwnFlight.isPending = false;
   deliverHeldSharedFlight.isPending = false;
   streamSupport.value = "supported";
+  queryClient = new QueryClient();
   epicHandle = openStoreForTest({
     epicId: EPIC_ID,
     userId: null,

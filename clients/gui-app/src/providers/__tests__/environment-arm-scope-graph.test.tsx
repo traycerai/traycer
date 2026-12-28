@@ -7,10 +7,11 @@ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
 import type { HostCommunicationGraphCloudFeedEvent } from "@traycer/protocol/host/epic/communication-graph";
+import { setPagedGraphOpenerForTests } from "@/lib/comm-graph/__tests__/cloud-page-ports";
 import {
-  useCommGraphComposition,
-  type CommGraphHistoryState,
-} from "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot";
+  COMM_GRAPH_FIRST_POSITION,
+  type CommGraphHeldState,
+} from "@/lib/comm-graph/held-feed";
 import { useCommGraphPlayback } from "@/components/epic-canvas/comm-graph/use-comm-graph-playback";
 import { CommGraphNotice } from "@/components/epic-canvas/comm-graph/comm-graph-notice";
 import { useCommGraphHeldFeed } from "@/components/epic-canvas/comm-graph/use-comm-graph-held-feed";
@@ -22,9 +23,13 @@ import {
 } from "@/hooks/environment/__tests__/arm-pool-test-support";
 import { useEnvironmentArmGraphEvents } from "@/hooks/environment/use-environment-arms";
 import { __resetCommGraphCloudRegistryForTests } from "@/lib/comm-graph/comm-graph-cloud-registry";
-import type { CommGraphCloudSubscriptionRequest } from "@/lib/comm-graph/comm-graph-cloud-subscription";
+import {
+  normalizeCloudEvent,
+  type CommGraphCloudPageReader,
+  type CommGraphCloudSubscriptionRequest,
+} from "@/lib/comm-graph/comm-graph-cloud-subscription";
+import { __setCommGraphCloudPageReaderForTests } from "@/lib/comm-graph/comm-graph-opener-override";
 import { __setCommGraphDataCommitWindowMsForTests } from "@/lib/comm-graph/comm-graph-data-commit-window";
-import { __setCommGraphCloudSubscriptionOpenerForTests } from "@/lib/comm-graph/comm-graph-opener-override";
 import { __resetCommGraphRegistryForTests } from "@/lib/comm-graph/comm-graph-registry";
 import type { CommGraphTimeCursor } from "@/lib/comm-graph/comm-graph-timeline";
 import { commGraphPlaybackPace } from "@/lib/comm-graph/comm-graph-transport";
@@ -182,7 +187,8 @@ function openApp(mountFirst: boolean) {
     pending: boolean | null;
     isWhole: boolean | null;
     isComplete: boolean | null;
-    history: CommGraphHistoryState | null;
+    history: CommGraphHeldState | null;
+    older: "end" | "more";
     eventIds: ReadonlyArray<string | undefined>;
   } = {
     positionId: undefined,
@@ -190,27 +196,31 @@ function openApp(mountFirst: boolean) {
     isWhole: null,
     isComplete: null,
     history: null,
+    older: "end",
     eventIds: [],
   };
   const publish = (rendered: typeof latest) => Object.assign(latest, rendered);
   function Graph() {
-    const { history, isComplete, isWhole } = useCommGraphComposition(
-      EPIC,
-      ["origin-a"],
-      null,
-    );
     const held = useCommGraphHeldFeed(EPIC, ["origin-a"], null);
     const { asOfEvents } = useCommGraphPictureRows(held);
     useCommGraphPlayback(EPIC, held);
-    const { pending } = useEnvironmentArmGraphEvents(EPIC);
+    const { pending, failed } = useEnvironmentArmGraphEvents(EPIC);
     publish({
       positionId:
         held.position === null ? undefined : asOfEvents.at(-1)?.eventId,
       eventIds: held.events.map((event) => event.eventId),
+      older: held.older,
       pending,
-      isWhole,
-      isComplete,
-      history,
+      isWhole:
+        held.opened &&
+        held.older === "end" &&
+        held.newer === "end" &&
+        (!pending || failed),
+      isComplete: held.state === "ready",
+      history:
+        held.state === "ready" && held.isMissingArms === true
+          ? "unavailable"
+          : held.state,
     });
     return <CommGraphNotice epicId={EPIC} held={held} />;
   }
@@ -304,7 +314,7 @@ describe("a position held on a team environment's message", () => {
   beforeEach(() => {
     __setCommGraphDataCommitWindowMsForTests(0);
     requests = [];
-    __setCommGraphCloudSubscriptionOpenerForTests((request) => {
+    setPagedGraphOpenerForTests((request) => {
       requests.push(request);
       return { close: vi.fn() };
     });
@@ -330,7 +340,7 @@ describe("a position held on a team environment's message", () => {
       listFailed: false,
     });
     useAuthStore.getState().setSignedOut();
-    __setCommGraphCloudSubscriptionOpenerForTests(null);
+    setPagedGraphOpenerForTests(null);
     __resetCommGraphCloudRegistryForTests();
     __resetCommGraphRegistryForTests();
     __setCommGraphDataCommitWindowMsForTests(null);
@@ -596,7 +606,7 @@ describe("a position held on a team environment's message", () => {
     it("stay while the pool's connection is made anew, complete only once what was missed is in", async () => {
       const { app, client } = await holdOnTeamRow(true);
       const [arm] = client.armSessions;
-      expect(app).toMatchObject({ eventIds: BOTH, history: "complete" });
+      expect(app).toMatchObject({ eventIds: BOTH, history: "ready" });
 
       change({ support: "unknown" });
       act(() => arm.emitStatus("reconnecting"));
@@ -618,7 +628,7 @@ describe("a position held on a team environment's message", () => {
       bringTeamPage(client, [armEvent("missed-2", 3)], true);
       expect(app).toMatchObject({
         eventIds: [TEAM_ROW.eventId, "missed-1", "missed-2", CLOUD_ROW.eventId],
-        history: "complete",
+        history: "ready",
         isComplete: true,
       });
       expect(client.armSessions).toHaveLength(1);
@@ -631,7 +641,7 @@ describe("a position held on a team environment's message", () => {
       expect(app).toMatchObject({ eventIds: BOTH, history: "loading" });
 
       change({ support: "supported" });
-      expect(app).toMatchObject({ eventIds: BOTH, history: "complete" });
+      expect(app).toMatchObject({ eventIds: BOTH, history: "ready" });
     });
 
     it.each([
@@ -677,7 +687,7 @@ describe("a position held on a team environment's message", () => {
         act(() => client.armSessions[0].refuse(code));
         expect(app).toMatchObject({
           eventIds: [CLOUD_ROW.eventId],
-          history: "complete",
+          history: "ready",
         });
         expect(client.armSessions).toHaveLength(1);
 
@@ -691,11 +701,11 @@ describe("a position held on a team environment's message", () => {
         });
         expect(app.history).toBe("loading");
         bringTeamRow(client);
-        expect(app).toMatchObject({ eventIds: BOTH, history: "complete" });
+        expect(app).toMatchObject({ eventIds: BOTH, history: "ready" });
       },
     );
 
-    it("are said to be loading until then, over what is drawn already", async () => {
+    it("waits for both feeds before drawing its first picture", async () => {
       const client = new PoolArmClient();
       change({
         client,
@@ -706,13 +716,81 @@ describe("a position held on a team environment's message", () => {
       await catchUpCloud();
       const notice = () => screen.getByRole("status").textContent;
 
-      expect(app.eventIds).toEqual([CLOUD_ROW.eventId]);
+      expect(app.eventIds).toEqual([]);
       expect(notice()).toBe("Loading messages");
 
       bringTeamRow(client);
 
       expect(app.eventIds).toEqual(BOTH);
       expect(notice()).toBe("");
+    });
+
+    it("keeps the last picture while Home waits for the team's earlier first message", async () => {
+      const client = new PoolArmClient();
+      change({
+        client,
+        support: "supported",
+        environments: { environments: [] },
+      });
+      const app = openApp(true);
+      await catchUpCloud();
+      expect(app.eventIds).toEqual([CLOUD_ROW.eventId]);
+
+      change({ environments: undefined });
+      act(() =>
+        useCommGraphTimelineStore
+          .getState()
+          .jumpToCursor(EPIC, COMM_GRAPH_FIRST_POSITION),
+      );
+      expect(app).toMatchObject({
+        eventIds: [CLOUD_ROW.eventId],
+        history: "loading",
+      });
+      expect(cursor()).toEqual(COMM_GRAPH_FIRST_POSITION);
+
+      change({ environments: TEAM_ENVIRONMENTS });
+      bringTeamRow(client);
+
+      await waitFor(() => expect(cursor()).toEqual(ON_TEAM_ROW));
+      expect(app).toMatchObject({ eventIds: BOTH, history: "ready" });
+    });
+
+    it("keeps a failed person page visible as a failure beside a complete team feed", async () => {
+      const read = vi
+        .fn<CommGraphCloudPageReader>()
+        .mockResolvedValueOnce({
+          page: {
+            taskId: EPIC,
+            rows: [
+              {
+                ...normalizeCloudEvent(CLOUD_ROW),
+                eventId: CLOUD_ROW.eventId,
+                ingestVersion: CLOUD_ROW.ingestVersion,
+                peerEnd: null,
+              },
+            ],
+            next: {
+              capturedAt: CLOUD_ROW.capturedAt,
+              eventId: CLOUD_ROW.eventId,
+            },
+            chats: [],
+            readAt: CLOUD_ROW.ingestVersion,
+          },
+          resumeCursor: {
+            ingestVersion: CLOUD_ROW.ingestVersion,
+            eventId: CLOUD_ROW.eventId,
+          },
+        })
+        .mockRejectedValue(new Error("Earlier page unavailable"));
+      __setCommGraphCloudPageReaderForTests(read);
+      const client = new PoolArmClient();
+      change({ client, support: "supported", environments: TEAM_ENVIRONMENTS });
+      const app = openApp(true);
+      bringTeamRow(client);
+
+      await waitFor(() => expect(app.history).toBe("failed"));
+      expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+      expect(app).toMatchObject({ eventIds: [], older: "more" });
     });
 
     it("cannot be loaded once the list of environments has failed, and are loading again with its next read", async () => {
@@ -737,7 +815,7 @@ describe("a position held on a team environment's message", () => {
 
       change({ environments: TEAM_ENVIRONMENTS });
       bringTeamRow(client);
-      expect(app).toMatchObject({ eventIds: BOTH, history: "complete" });
+      expect(app).toMatchObject({ eventIds: BOTH, history: "ready" });
       expect(notice()).toBe("");
     });
 

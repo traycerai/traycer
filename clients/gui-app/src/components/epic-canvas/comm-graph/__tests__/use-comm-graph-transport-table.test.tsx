@@ -47,7 +47,7 @@ type Action =
   | "followLive";
 type Row = "here" | "missing";
 type Amount = "none" | "one" | "many";
-type History = "complete" | "whole" | "unread";
+type History = "complete" | "more ahead";
 type Place = "-3" | "-2" | "-1" | "0" | "+1" | "+2" | "+3";
 /** Where the position is after the move. */
 type Landing = Place | "live" | "no row to seek to";
@@ -65,17 +65,7 @@ const ACTIONS: ReadonlyArray<Action> = [
 ];
 const ROWS: ReadonlyArray<Row> = ["here", "missing"];
 const AMOUNTS: ReadonlyArray<Amount> = ["none", "one", "many"];
-const HISTORIES: ReadonlyArray<History> = ["complete", "whole", "unread"];
-
-/** `complete`: none is on its way. `whole`: they run to the history's end. */
-const KNOWN: Record<
-  History,
-  { readonly isWhole: boolean; readonly isComplete: boolean }
-> = {
-  complete: { isWhole: true, isComplete: true },
-  whole: { isWhole: true, isComplete: false },
-  unread: { isWhole: false, isComplete: false },
-};
+const HISTORIES: ReadonlyArray<History> = ["complete", "more ahead"];
 
 const EARLIER: Record<Amount, ReadonlyArray<Place>> = {
   none: [],
@@ -99,7 +89,7 @@ const TABLE: ReadonlyArray<Entry> = [
   {
     action: "tick",
     row: "here",
-    histories: ["complete", "whole"],
+    histories: ["complete"],
     lands: [
       ["live", "+1", "+1"],
       ["live", "+1", "+1"],
@@ -109,7 +99,7 @@ const TABLE: ReadonlyArray<Entry> = [
   {
     action: "tick",
     row: "here",
-    histories: ["unread"],
+    histories: ["more ahead"],
     lands: [
       ["0", "+1", "+1"],
       ["0", "+1", "+1"],
@@ -129,17 +119,17 @@ const TABLE: ReadonlyArray<Entry> = [
   {
     action: "tick",
     row: "missing",
-    histories: ["whole", "unread"],
+    histories: ["more ahead"],
     lands: [
-      ["0", "0", "0"],
-      ["0", "0", "0"],
-      ["0", "0", "0"],
+      ["0", "+1", "+1"],
+      ["0", "+1", "+1"],
+      ["0", "+1", "+1"],
     ],
   },
   {
     action: "forward",
     row: "here",
-    histories: ["complete", "whole"],
+    histories: ["complete"],
     lands: [
       ["live", "+1", "+1"],
       ["live", "+1", "+1"],
@@ -149,7 +139,7 @@ const TABLE: ReadonlyArray<Entry> = [
   {
     action: "forward",
     row: "here",
-    histories: ["unread"],
+    histories: ["more ahead"],
     lands: [
       ["0", "+1", "+1"],
       ["0", "+1", "+1"],
@@ -169,11 +159,11 @@ const TABLE: ReadonlyArray<Entry> = [
   {
     action: "forward",
     row: "missing",
-    histories: ["whole", "unread"],
+    histories: ["more ahead"],
     lands: [
-      ["0", "0", "0"],
-      ["0", "0", "0"],
-      ["0", "0", "0"],
+      ["0", "+1", "+1"],
+      ["0", "+1", "+1"],
+      ["0", "+1", "+1"],
     ],
   },
   {
@@ -199,11 +189,11 @@ const TABLE: ReadonlyArray<Entry> = [
   {
     action: "back",
     row: "missing",
-    histories: ["whole", "unread"],
+    histories: ["more ahead"],
     lands: [
       ["0", "0", "0"],
-      ["0", "0", "0"],
-      ["0", "0", "0"],
+      ["0", "-1", "-1"],
+      ["0", "-1", "-1"],
     ],
   },
   {
@@ -229,7 +219,7 @@ const TABLE: ReadonlyArray<Entry> = [
   {
     action: "seekNewest",
     row: "here",
-    histories: ["complete", "whole"],
+    histories: ["complete"],
     lands: [
       ["live", "live", "live"],
       ["live", "live", "live"],
@@ -239,7 +229,7 @@ const TABLE: ReadonlyArray<Entry> = [
   {
     action: "seekNewest",
     row: "missing",
-    histories: ["complete", "whole"],
+    histories: ["complete"],
     lands: [
       ["no row to seek to", "live", "live"],
       ["live", "live", "live"],
@@ -249,7 +239,7 @@ const TABLE: ReadonlyArray<Entry> = [
   {
     action: "seekNewest",
     row: "here",
-    histories: ["unread"],
+    histories: ["more ahead"],
     lands: [
       ["0", "+1", "+3"],
       ["0", "+1", "+3"],
@@ -259,7 +249,7 @@ const TABLE: ReadonlyArray<Entry> = [
   {
     action: "seekNewest",
     row: "missing",
-    histories: ["unread"],
+    histories: ["more ahead"],
     lands: [
       ["no row to seek to", "+1", "+3"],
       ["-1", "+1", "+3"],
@@ -339,13 +329,21 @@ const LIVE_CELLS = LIVE_TABLE.flatMap((entry) =>
       action: entry.action,
       rows,
       history,
-      lands:
-        history === "unread" && entry.action === "seekNewest" && rows !== "none"
-          ? "-1"
-          : entry.lands[column],
+      lands: landingFromLive(entry.action, entry.lands[column], history),
     })),
   ),
 );
+
+function landingFromLive(
+  action: LiveAction,
+  landing: Landing,
+  history: History,
+): Landing {
+  if (history === "complete") return landing;
+  if (action === "back") return "live";
+  if (action === "seekNewest" && landing === "live") return "-1";
+  return landing;
+}
 
 /** A row at its place, a tenth of a second from the ones beside it. */
 function row(place: Place): CommGraphEvent {
@@ -377,7 +375,7 @@ function cursorOn(place: Place): CommGraphTimeCursor {
 function mount(places: ReadonlyArray<Place>, history: History) {
   const held = heldFeedOf({
     events: places.map(row),
-    wholeSnapshot: KNOWN[history],
+    newer: history === "complete" ? "end" : "more",
   });
   return {
     held,
@@ -473,10 +471,10 @@ describe("the transport's table", () => {
     );
     expect(
       CELLS.filter((cell) => cell.lands === "no row to seek to").length,
-    ).toBe(6);
+    ).toBe(4);
     expect(
       LIVE_CELLS.filter((cell) => cell.lands === "no row to seek to").length,
-    ).toBe(6);
+    ).toBe(4);
   });
 });
 

@@ -1,10 +1,12 @@
 import {
+  use,
   useCallback,
   useLayoutEffect,
   useRef,
   useState,
   type RefObject,
 } from "react";
+import { CommGraphSelectionScopeContext } from "@/components/epic-canvas/comm-graph/comm-graph-details-context";
 import {
   focusInGraph,
   graphTileOf,
@@ -35,7 +37,13 @@ export interface CommGraphDetailSelection {
 export function useCommGraphDetail(
   canvas: RefObject<HTMLElement | null>,
 ): CommGraphDetailSelection {
-  const [detail, setDetail] = useState<CommGraphDetail | null>(null);
+  const scope = use(CommGraphSelectionScopeContext);
+  const [selection, setDetail] = useState<CommGraphDetail | null>(null);
+  const [priorScope, setPriorScope] = useState(scope);
+  const withdrawn = priorScope !== scope && selection?.kind === "pair";
+  if (priorScope !== scope) setPriorScope(scope);
+  if (withdrawn) setDetail(null);
+  const detail = withdrawn ? null : selection;
   const openerRef = useRef<Element | null>(null);
   const isClosingRef = useRef(false);
 

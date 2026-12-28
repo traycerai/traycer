@@ -1,5 +1,12 @@
-import { act, screen } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  CommGraphDetailsContext,
+  type CommGraphDetailsReader,
+  type CommGraphDetailsSource,
+} from "@/components/epic-canvas/comm-graph/comm-graph-details-context";
+import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
+import type { HostCommunicationGraphEventDetailsV10 } from "@traycer/protocol/host/epic/communication-graph";
 import { CommGraphReaderPlace } from "@/components/epic-canvas/comm-graph/comm-graph-reader-place";
 import type { CommGraphThreadPanelProps } from "@/components/epic-canvas/comm-graph/comm-graph-thread-panel";
 import { heldFeedOf } from "@/lib/comm-graph/__tests__/held-feed-fixture";
@@ -48,6 +55,253 @@ describe("CommGraphThreadPanel positions still loading", () => {
   ): ReactNode {
     return <LongPanel events={events} initialHistoryCaughtUp held={held} />;
   }
+
+  it("asks for details of displayed page rows when the panel is shown", async () => {
+    const older = "00000000-0000-7000-8000-000000000001";
+    const newest = "00000000-0000-7000-8000-000000000150";
+    const events = numberedEvents(1, 150);
+    events[0] = {
+      ...events[0],
+      eventId: older,
+      messageText: null,
+      detailsMissing: true,
+    };
+    events[149] = {
+      ...events[149],
+      eventId: newest,
+      messageText: null,
+      detailsMissing: true,
+    };
+    const read = vi.fn<CommGraphDetailsReader>(() =>
+      Promise.resolve(
+        new Map([
+          [
+            newest,
+            {
+              eventId: newest,
+              messageText: "Fetched for the open pair panel",
+              originKind: null,
+              originChatId: null,
+              originRefId: null,
+            },
+          ],
+        ]),
+      ),
+    );
+    const source = { scope: {}, relayHostId: "relay-a", read };
+    const detailPanel = (shown: boolean): ReactNode => (
+      <TabBodySelectedContext value={shown}>
+        <CommGraphDetailsContext value={source}>
+          {panel(events, HELD)}
+        </CommGraphDetailsContext>
+      </TabBodySelectedContext>
+    );
+    const { rerender } = render(detailPanel(false));
+    expect(read).not.toHaveBeenCalled();
+    rerender(detailPanel(true));
+
+    expect(
+      await screen.findByText("Fetched for the open pair panel"),
+    ).toBeTruthy();
+    expect(read).toHaveBeenCalledExactlyOnceWith([newest], expect.anything());
+  });
+
+  it("finishes a detail batch during playback and keeps its text through a relay change", async () => {
+    const first = "00000000-0000-7000-8000-000000000001";
+    const second = "00000000-0000-7000-8000-000000000002";
+    const [a, b] = numberedEvents(1, 2);
+    const before = [
+      { ...a, eventId: first, detailsMissing: true, messageText: null },
+    ];
+    const after = [
+      ...before,
+      { ...b, eventId: second, detailsMissing: true, messageText: null },
+    ];
+    const pending =
+      Promise.withResolvers<
+        ReadonlyMap<string, HostCommunicationGraphEventDetailsV10>
+      >();
+    const read = vi.fn<CommGraphDetailsReader>(() => pending.promise);
+    const detail = (
+      eventId: string,
+      messageText: string,
+    ): HostCommunicationGraphEventDetailsV10 => ({
+      eventId,
+      messageText,
+      originKind: null,
+      originChatId: null,
+      originRefId: null,
+    });
+    const pool = vi
+      .fn<CommGraphDetailsReader>()
+      .mockResolvedValue(new Map([[second, detail(second, "Second detail")]]));
+    const scope = {};
+    const detailPanel = (
+      source: CommGraphDetailsSource,
+      rows: ReadonlyArray<CommGraphEvent>,
+    ) => (
+      <CommGraphDetailsContext value={source}>
+        {panel(rows, HELD)}
+      </CommGraphDetailsContext>
+    );
+    const { rerender } = render(
+      detailPanel({ scope, relayHostId: "relay-a", read }, before),
+    );
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+
+    rerender(detailPanel({ scope, relayHostId: "relay-b", read: pool }, after));
+
+    expect(read.mock.calls[0][1].aborted).toBe(false);
+    expect(await screen.findByText("Second detail")).toBeTruthy();
+    expect(read.mock.calls[0][1].aborted).toBe(false);
+    pending.resolve(new Map([[first, detail(first, "First detail")]]));
+
+    expect(await screen.findByText("First detail")).toBeTruthy();
+    expect(pool).toHaveBeenCalledExactlyOnceWith([second], expect.anything());
+  });
+
+  it("retries failed details and clears them when the feed changes", async () => {
+    const id = "00000000-0000-7000-8000-000000000001";
+    const [row] = numberedEvents(1, 1);
+    const events = [
+      { ...row, eventId: id, messageText: null, detailsMissing: true },
+    ];
+    const read = vi
+      .fn<CommGraphDetailsReader>()
+      .mockRejectedValueOnce(new Error("details unavailable"))
+      .mockResolvedValueOnce(
+        new Map([
+          [
+            id,
+            {
+              eventId: id,
+              messageText: "Message after retry",
+              originKind: null,
+              originChatId: null,
+              originRefId: null,
+            },
+          ],
+        ]),
+      );
+    const detailPanel = (source: CommGraphDetailsSource | null): ReactNode => (
+      <CommGraphDetailsContext value={source}>
+        {panel(events, HELD)}
+      </CommGraphDetailsContext>
+    );
+    const { rerender } = render(
+      detailPanel({ scope: {}, relayHostId: "relay-a", read }),
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("Message after retry")).toBeTruthy();
+    expect(read.mock.calls.map(([ids]) => ids)).toEqual([[id], [id]]);
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+
+    rerender(detailPanel(null));
+
+    expect(screen.queryByText("Message after retry")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
+  it("reads other rows when a detail fails and offers retry only for the missing row shown", async () => {
+    const [a, b] = numberedEvents(1, 2);
+    const first = {
+      ...a,
+      eventId: "first",
+      detailsMissing: true,
+      messageText: null,
+    };
+    const second = {
+      ...b,
+      eventId: "second",
+      detailsMissing: true,
+      messageText: null,
+    };
+    const read = vi
+      .fn<CommGraphDetailsReader>()
+      .mockRejectedValueOnce(new Error("first row unavailable"))
+      .mockResolvedValueOnce(
+        new Map([
+          [
+            "second",
+            {
+              eventId: "second",
+              messageText: "Second row text",
+              originKind: null,
+              originChatId: null,
+              originRefId: null,
+            },
+          ],
+        ]),
+      );
+    const source = { scope: {}, relayHostId: "relay-a", read };
+    const viewOf = (rows: ReadonlyArray<CommGraphEvent>) => (
+      <CommGraphDetailsContext value={source}>
+        {panel(rows, HELD)}
+      </CommGraphDetailsContext>
+    );
+    const view = render(viewOf([first]));
+    expect(
+      await screen.findByRole("button", { name: "Try again" }),
+    ).toBeTruthy();
+
+    view.rerender(viewOf([first, second]));
+    expect(await screen.findByText("Second row text")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+
+    view.rerender(viewOf([second]));
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(read.mock.calls.map(([ids]) => ids)).toEqual([
+      ["first"],
+      ["second"],
+    ]);
+  });
+
+  it("aborts a text read once all its rows leave the panel", async () => {
+    const [a, b] = numberedEvents(1, 2);
+    const first = {
+      ...a,
+      eventId: "first",
+      detailsMissing: true,
+      messageText: null,
+    };
+    const second = {
+      ...b,
+      eventId: "second",
+      detailsMissing: true,
+      messageText: null,
+    };
+    const pending =
+      Promise.withResolvers<
+        ReadonlyMap<string, HostCommunicationGraphEventDetailsV10>
+      >();
+    const read = vi
+      .fn<CommGraphDetailsReader>()
+      .mockImplementationOnce(() => pending.promise)
+      .mockResolvedValueOnce(new Map());
+    const source = { scope: {}, relayHostId: "relay-a", read };
+    const viewOf = (row: CommGraphEvent) => (
+      <CommGraphDetailsContext value={source}>
+        {panel([row], HELD)}
+      </CommGraphDetailsContext>
+    );
+    const view = render(viewOf(first));
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+    view.rerender(viewOf(second));
+
+    await waitFor(() =>
+      expect(read.mock.calls.map(([ids]) => ids)).toEqual([
+        ["first"],
+        ["second"],
+      ]),
+    );
+    expect(read.mock.calls[0][1].aborted).toBe(true);
+    await act(async () => {
+      pending.reject(new Error("retired"));
+      await pending.promise.catch(() => undefined);
+    });
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
 
   it("moves nothing until the rows asked for come, then opens at them", () => {
     const { rerender } = render(panel(SHOWN, HELD));
@@ -170,7 +424,8 @@ describe("CommGraphThreadPanel positions still loading", () => {
       rerender(panel(numberedEvents(361, 500), HELD_LOADING));
     });
 
-    expectDrawn(361, 460);
+    // The next one, and as many after it as before.
+    expectDrawn(361, 461);
   });
 
   it("is done with a jump that ends on the same rows", () => {
@@ -182,7 +437,7 @@ describe("CommGraphThreadPanel positions still loading", () => {
     rerender(panel(SHOWN, heldAt(cursorOn(250))));
     rerender(panel(numberedEvents(1, 351), heldAt(cursorOn(250))));
 
-    expectDrawn(151, 350);
+    expectDrawn(151, 250);
     expect(placeOf(180)).toBe(0);
   });
 });
@@ -191,7 +446,7 @@ describe("CommGraphThreadPanel positions still loading", () => {
 function KeptList(props: { readonly rows: number }) {
   const list = useRef<HTMLDivElement>(null);
   return (
-    <CommGraphReaderPlace list={list}>
+    <CommGraphReaderPlace list={list} reading={0} edge="top">
       <div ref={list}>
         {Array.from({ length: props.rows }, (_unused, index) => (
           <p key={index}>row</p>

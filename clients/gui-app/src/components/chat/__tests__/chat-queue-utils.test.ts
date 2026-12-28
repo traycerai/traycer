@@ -1,4 +1,9 @@
 import { describe, expect, it } from "vitest";
+import {
+  outsideRow,
+  priya,
+  DAY_ONE,
+} from "@/components/courier/__tests__/courier-outside-folds-support";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
 import type {
@@ -908,5 +913,33 @@ describe("splitWaitingPersonSends: a person's reaction", () => {
       "reaction-2",
       "reaction-3",
     ]);
+  });
+});
+
+describe("Waiting service messages", () => {
+  it("shows paused external messages in Focused and leaves them in the Detailed queue", () => {
+    const source = outsideRow({
+      ...priya("service-message", DAY_ONE),
+      ended: false,
+    });
+    if (source.message.kind !== "external")
+      throw new Error("expected an outside service message");
+    const item = promptWith("service-message", {
+      message: source.message,
+      status: "paused",
+    });
+    const pausedQueue: OpenChatQueueState = {
+      ...queue([item]),
+      status: "paused",
+      pausedReason: "stopped",
+    };
+
+    const focused = splitWaitingPersonSends(pausedQueue, true);
+    expect(focused.waiting).toEqual([item]);
+    expect(focused.panel.items).toEqual([]);
+
+    const detailed = splitWaitingPersonSends(pausedQueue, false);
+    expect(detailed.waiting).toEqual([]);
+    expect(detailed.panel.items).toEqual([item]);
   });
 });

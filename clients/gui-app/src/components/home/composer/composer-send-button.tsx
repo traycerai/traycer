@@ -41,7 +41,7 @@ interface ComposerSendButtonProps {
   disabledHint: string | null;
 }
 
-const BUTTON_CLASS_NAME =
+export const BUTTON_CLASS_NAME =
   "size-8 rounded-full disabled:bg-foreground/8 disabled:text-muted-foreground aria-disabled:cursor-not-allowed aria-disabled:bg-foreground/8 aria-disabled:text-muted-foreground aria-disabled:hover:bg-foreground/8";
 
 /**
@@ -121,12 +121,9 @@ function ComposerSendButtonImpl(props: ComposerSendButtonProps) {
   // signal as the keymap, so the two can never disagree.
   const phone = useIsMobileViewport();
   const chatId = useComposerTileId();
-  // One button in one place: a phone turns Stop into Send while the draft can
-  // be sent, and back into Stop when it is cleared. Whenever nothing can be
-  // sent - the turn is stopping, an approval is pending, an attachment is
-  // still being prepared - Stop shows, as it does on desktop, so Stop is never
-  // out of reach during a turn.
-  const sendsMidTurn = phone && activeTurnStatus !== "stopping" && canSubmit;
+  // Once Stop is underway the draft can be submitted for the next turn
+  // on either screen. With no draft, keep showing the disabled Stop.
+  const sendsMidTurn = (phone || activeTurnStatus === "stopping") && canSubmit;
   const readStopHeld = (): boolean => stopHoldTimers.has(chatId);
   const stopHeldNow = useSyncExternalStore(
     subscribeStopHold,
@@ -145,7 +142,7 @@ function ComposerSendButtonImpl(props: ComposerSendButtonProps) {
           if (phone) holdStopAfterSend(chatId);
         }}
         disabledHint={disabledHint}
-        queueing={activeTurnStatus !== null}
+        queueing={activeTurnStatus !== null && activeTurnStatus !== "stopping"}
         touchSlop={touchSlop}
       />
     ) : (

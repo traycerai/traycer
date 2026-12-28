@@ -53,6 +53,7 @@ import {
 } from "@traycer/protocol/host/usage-analytics/contracts";
 import type {
   HostSandboxUsageSummaryRequestV10,
+  HostSandboxUsageSummaryResponse,
   HostSandboxUsageSummaryRequest,
   HostSandboxUsageSummaryResponseV10,
 } from "@traycer/protocol/host/usage-analytics/schemas";
@@ -586,22 +587,68 @@ describe("host.usage.sandboxSummary", () => {
     expect(downgradeRequest(one)).toEqual({ ok: true, value: one });
   });
 
+  it("refuses to downgrade an account's read of one sandbox", () => {
+    expect(
+      downgradeRequest({
+        epicId: null,
+        owner: { kind: "mine" },
+        timezone: "UTC",
+        windowDays: 7,
+        page: null,
+        sandboxId: "sandbox-1",
+      }),
+    ).toMatchObject(UNSUPPORTED);
+  });
+
+  const ANSWER_V1: HostSandboxUsageSummaryResponseV10 = {
+    window: { fromAtMs: 1000, toAtMs: 2000 },
+    coverage: "complete",
+    totals: { settledAmountMc: 5, sandboxCount: 1 },
+    nextCursor: null,
+    sandboxes: [],
+  };
+
   it.each<
-    [string, HostSandboxUsageSummaryResponseV10["totals"], "charge" | null]
+    [
+      string,
+      HostSandboxUsageSummaryResponseV10["totals"],
+      HostSandboxUsageSummaryResponse["totals"],
+      "charge" | null,
+    ]
   >([
-    ["a page", { settledAmountMc: 5, sandboxCount: 1 }, "charge"],
-    ["an answer without a page", null, null],
-  ])("says the order of %s, and drops it for @1", (_name, totals, sortedBy) => {
-    const answer: HostSandboxUsageSummaryResponseV10 = {
-      window: { fromAtMs: 1000, toAtMs: 2000 },
-      coverage: "complete",
-      totals,
-      nextCursor: null,
-      sandboxes: [],
-    };
-    const upgraded = upgradeResponse(answer);
-    expect(upgraded).toEqual({ ...answer, sortedBy });
-    expect(downgradeResponse(upgraded)).toEqual({ ok: true, value: answer });
+    [
+      "a page",
+      { settledAmountMc: 5, sandboxCount: 1 },
+      { settledAmountMc: 5, sandboxCount: 1, days: [] },
+      "charge",
+    ],
+    ["an answer without a page", null, null, null],
+  ])(
+    "says the order and daily totals of %s, and drops them for @1",
+    (_name, totals, upgradedTotals, sortedBy) => {
+      const answer = { ...ANSWER_V1, totals };
+      const upgraded = upgradeResponse(answer);
+      expect(upgraded).toEqual({
+        ...answer,
+        totals: upgradedTotals,
+        sortedBy,
+      });
+      expect(downgradeResponse(upgraded)).toEqual({ ok: true, value: answer });
+    },
+  );
+
+  it("drops a page's daily totals for @1", () => {
+    expect(
+      downgradeResponse({
+        ...ANSWER_V1,
+        totals: {
+          settledAmountMc: 5,
+          sandboxCount: 1,
+          days: [{ date: "2026-12-01", settledAmountMc: 5 }],
+        },
+        sortedBy: "charge",
+      }),
+    ).toEqual({ ok: true, value: ANSWER_V1 });
   });
 });
 

@@ -2,6 +2,11 @@ import { processReleasedHosts } from "@traycer-clients/shared/host-transport/rel
 // First, so that it takes the mocked `useHostBinding` below: loaded from inside
 // the runtime's own mock, through the runtime provider, it would get the real one.
 import "@/hooks/use-write-press";
+import { pruneAcceptedActions } from "@/stores/chats/chat-queue-reconciler";
+import {
+  heldActivityCases,
+  heldArrivals,
+} from "@/components/courier/__tests__/held-activity-cases";
 import { subscribeTeamMemberRemovedClose } from "@traycer-clients/shared/host-transport/team-member-removed-close";
 import { appHostDoorObserver } from "@/lib/host/host-door-observer";
 import {
@@ -21431,6 +21436,220 @@ describe("<ChatTile />", () => {
       });
     });
 
+    async function heldServiceMessage() {
+      const { DAY_ONE, ENG, outsideRow, priya } =
+        await import("@/components/courier/__tests__/courier-outside-folds-support");
+      const persisted = outsideRow({
+        ...priya("outside-held", DAY_ONE),
+        ended: false,
+        place: ENG,
+      });
+      if (persisted.message.kind !== "external") {
+        throw new Error("expected an outside-service message");
+      }
+      const message = {
+        ...persisted.message,
+        deliveryId: "slack-message-a",
+      };
+      return waitingPrompt("outside-held", {
+        message,
+        status: "paused",
+        delivery: "next_turn",
+        targetTurnId: null,
+      });
+    }
+
+    async function renderHeldActivity(
+      access: "owner" | "viewer",
+      mounted: boolean,
+      items: ChatQueuedItem[],
+      place: string | null,
+    ) {
+      const { OutsideActivityTile } =
+        await import("@/components/courier/outside-activity-tile");
+      const { makeOutsideActivityTileRef } =
+        await import("@/stores/epics/canvas/tile-schema/outside-activity-tile");
+
+      chatHarness.teardown();
+      chatHarness.installWithSettings(access, items, QUEUED_SETTINGS);
+      const node = makeOutsideActivityTileRef({
+        epicId: EPIC_ID,
+        hostId: HOST_ID,
+        chatId: CHAT_ARTIFACT.id,
+        ownerUserId: undefined,
+        courier: true,
+        lineId: "service",
+        memberKey: "message-outside-held",
+        day: 0,
+        place,
+        name: "Slack",
+        filter: "all",
+      });
+      render(
+        chatTileProviders(
+          new QueryClient({
+            defaultOptions: { queries: { retry: false, gcTime: 0 } },
+          }),
+          <>
+            {mounted ? (
+              <ChatTile
+                node={CHAT_ARTIFACT}
+                viewTabId="source"
+                tileId="chat"
+                isActive
+              />
+            ) : null}
+            <div data-testid="place-tab">
+              <OutsideActivityTile
+                node={node}
+                epicId={EPIC_ID}
+                viewTabId={CHAT_TILE_TAB_ID}
+              />
+            </div>
+          </>,
+          HOST_ID,
+        ),
+      );
+      await settleLegendList();
+      const tab = within(screen.getByTestId("place-tab"));
+      return tab;
+    }
+
+    it.each([
+      ["owner", false],
+      ["viewer", false],
+      ["owner", true],
+      ["viewer", true],
+    ] as const)(
+      "restores held service messages and their permissions in Show all (%s, chat mounted %s)",
+      async (access, mounted) => {
+        const tab = await renderHeldActivity(
+          access,
+          mounted,
+          [await heldServiceMessage()],
+          null,
+        );
+        const entry = await tab.findByRole("button", { name: /Priya Shah/ });
+        fireEvent.click(entry);
+        await settleLegendList();
+        expect(
+          tab.getByText("Held", { selector: '[aria-hidden="true"]' }),
+        ).toBeTruthy();
+        const cancel = { name: "Cancel held message" };
+        if (access === "viewer") {
+          expect(tab.queryByRole("button", cancel)).toBeNull();
+          return;
+        }
+        fireEvent.click(tab.getByRole("button", cancel));
+        expect(chatHarness.sent.at(-1)).toMatchObject({
+          kind: "queueCancel",
+          queueItemId: "queue-outside-held",
+        });
+        expect(tab.queryByRole("button", cancel)).toBeNull();
+        emitQueue({ status: "idle", items: [] });
+        await settleLegendList();
+        expect(tab.queryByRole("button", { name: /Priya Shah/ })).toBeNull();
+      },
+    );
+
+    for (const mounted of [true, false]) {
+      it.each(heldActivityCases)(
+        `retains other service messages in $scope ($layout, cancel $cancel, chat mounted ${mounted})`,
+        async (scenario) => {
+          const { before, place, cancelled, rest } =
+            await heldArrivals(scenario);
+          const tab = await renderHeldActivity("owner", mounted, before, place);
+          const thread = { name: /Sender [0-4]/ };
+          expect(await tab.findAllByRole("button", thread)).toHaveLength(4);
+          let remaining = before;
+          for (const victim of cancelled) {
+            fireEvent.click(
+              tab.getByRole("button", {
+                name: new RegExp(victim.message.sender.displayName),
+              }),
+            );
+            await settleLegendList();
+            fireEvent.click(
+              tab.getByRole("button", { name: "Cancel held message" }),
+            );
+            expect(chatHarness.sent.at(-1)).toMatchObject({
+              kind: "queueCancel",
+              queueItemId: victim.queueItemId,
+            });
+            remaining = remaining.filter((item) => item !== victim);
+            emitQueue(
+              remaining.length
+                ? {
+                    status: "paused",
+                    pausedReason: "stopped",
+                    items: remaining,
+                  }
+                : { status: "idle", items: [] },
+            );
+            await settleLegendList();
+          }
+          expect(tab.queryAllByRole("button", thread)).toHaveLength(
+            rest.length,
+          );
+          for (const item of rest)
+            expect(
+              tab.getByRole("button", {
+                name: new RegExp(item.message.sender.displayName),
+              }),
+            ).toBeTruthy();
+        },
+      );
+    }
+
+    it.each(["owner", "viewer"] as const)(
+      "offers cancellation of a held outside-service message only with permission (%s)",
+      async (access) => {
+        const item = await heldServiceMessage();
+        chatHarness.teardown();
+        chatHarness.installWithSettings(access, [item], QUEUED_SETTINGS);
+        renderChatTile();
+        await waitForChatTileLoaded();
+
+        expectNoQueueBlock("held outside-service message");
+        const line = screen.getByRole("button", { name: /1 held/ });
+        if (line.getAttribute("aria-expanded") !== "true")
+          fireEvent.click(line);
+        await settleLegendList();
+        const entry = screen.getByRole("button", { name: /Priya Shah/ });
+        if (entry.getAttribute("aria-expanded") !== "true")
+          fireEvent.click(entry);
+        await settleLegendList();
+        expect(
+          screen.getByText("Held", { selector: '[aria-hidden="true"]' }),
+        ).toBeTruthy();
+
+        if (access === "viewer") {
+          expect(
+            screen.queryByRole("button", { name: "Cancel held message" }),
+          ).toBeNull();
+          return;
+        }
+        fireEvent.click(
+          screen.getByRole("button", { name: "Cancel held message" }),
+        );
+        expect(
+          screen.queryByRole("button", { name: "Cancel held message" }),
+        ).toBeNull();
+        expect(chatHarness.sent.at(-1)).toMatchObject({
+          kind: "queueCancel",
+          queueItemId: "queue-outside-held",
+        });
+
+        emitQueue({ status: "idle", items: [] });
+        await settleLegendList();
+        expect(
+          screen.queryByText("Held", { selector: '[aria-hidden="true"]' }),
+        ).toBeNull();
+        expect(screen.queryByTestId("outside-fold")).toBeNull();
+        expectNoQueueBlock("cancelled outside-service message");
+      },
+    );
+
     it.each(["owner", "viewer"] as const)(
       "shows a held send once on its saved row for the %s",
       async (access) => {
@@ -21793,6 +22012,232 @@ describe("<ChatTile />", () => {
       expectNoQueueBlock("saved row");
       expect(screen.queryAllByText("Queued prompt").length).toBeGreaterThan(0);
     });
+
+    it("shows disabled Stopping for a Stop from another window and keeps the draft for a fresh Enter", async () => {
+      await openWith([]);
+      act(() =>
+        chatHarness.callbacks().onTurnStateChanged({
+          kind: "turnStateChanged",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          turnInProgress: true,
+          runStatus: "stopping",
+          activeTurn: stoppingActiveTurn(),
+        }),
+      );
+      act(() => {
+        useComposerDraftStore.getState().replaceDraft(
+          CHAT_ADDRESS,
+          {
+            type: "doc",
+            content: [
+              {
+                type: "paragraph",
+                content: [{ type: "text", text: "after the others" }],
+              },
+            ],
+          },
+          null,
+        );
+      });
+      const editor = screen.getByTestId("composer-editor");
+      await waitFor(() =>
+        expect(editor.textContent).toContain("after the others"),
+      );
+      await settleLegendList();
+      expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+      expect(
+        screen
+          .getByRole("button", { name: "Stopping" })
+          .hasAttribute("disabled"),
+      ).toBe(true);
+      fireEvent.keyDown(editor, { key: "Enter", code: "Enter" });
+      act(() =>
+        chatHarness.callbacks().onTurnStateChanged({
+          kind: "turnStateChanged",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          turnInProgress: false,
+          runStatus: "idle",
+          activeTurn: null,
+        }),
+      );
+      await settleLegendList();
+      expect(chatHarness.sent).toHaveLength(0);
+      expect(editor.textContent).toContain("after the others");
+      fireEvent.keyDown(editor, { key: "Enter", code: "Enter" });
+      await waitFor(() =>
+        expect(chatHarness.sent.map((row) => row.kind)).toEqual(["send"]),
+      );
+    });
+
+    function pruneStopHistory(actionId: string) {
+      const handle = __getChatSessionRegistryForTests().peek(
+        EPIC_ID,
+        CHAT_ARTIFACT.id,
+        HOST_ID,
+      );
+      if (handle === null) throw new Error("expected the chat session handle");
+      const actions = handle.store.getState().acceptedActions;
+      expect(actions[actionId]?.action).toBe("stop");
+      act(() =>
+        handle.store.setState({
+          acceptedActions: pruneAcceptedActions(actions, Date.now() + 301_000),
+        }),
+      );
+      expect(handle.store.getState().acceptedActions[actionId]).toBeUndefined();
+    }
+
+    const stopCases = (["starting", "running", "replaced"] as const).flatMap(
+      (turn) =>
+        (["empty", "paused", "runnable"] as const).flatMap((queueStatus) =>
+          (["accepted", "rejected", "disconnected"] as const).flatMap(
+            (result) =>
+              (["Enter", "Send"] as const).map((source) => ({
+                turn,
+                queueStatus,
+                result,
+                source,
+              })),
+          ),
+        ),
+    );
+    it.each([
+      ...stopCases,
+      ...(["Enter", "Send"] as const).map(
+        (source) =>
+          ({
+            source,
+            turn: "running",
+            queueStatus: "runnable",
+            result: "pruned",
+          }) as const,
+      ),
+    ])(
+      "waits for Stop before sending via $source ($turn, $queueStatus, $result)",
+      async ({ source, turn, queueStatus, result }) => {
+        await openWith([]);
+        const status = (
+          runStatus: "running" | "stopping" | "idle",
+          activeTurn: ChatActiveTurn | null,
+        ) =>
+          act(() => {
+            chatHarness.callbacks().onTurnStateChanged({
+              kind: "turnStateChanged",
+              hasBinaryPayload: false,
+              epicId: EPIC_ID,
+              chatId: CHAT_ARTIFACT.id,
+              turnInProgress: runStatus !== "idle",
+              runStatus,
+              activeTurn,
+            });
+          });
+        status("running", turn === "starting" ? null : runningActiveTurn());
+        fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+        const stop = chatHarness.sent[0];
+        if (stop.kind !== "stop") throw new Error("expected stop");
+        act(() => {
+          useComposerDraftStore.getState().replaceDraft(
+            CHAT_ADDRESS,
+            {
+              type: "doc",
+              content: [
+                {
+                  type: "paragraph",
+                  content: [{ type: "text", text: "after the others" }],
+                },
+              ],
+            },
+            null,
+          );
+        });
+        const editor = screen.getByTestId("composer-editor");
+        await waitFor(() =>
+          expect(editor.textContent).toContain("after the others"),
+        );
+        if (source === "Enter")
+          fireEvent.keyDown(editor, { key: "Enter", code: "Enter" });
+        else
+          fireEvent.click(await screen.findByRole("button", { name: "Send" }));
+        await settleLegendList();
+        expect(chatHarness.sent.map((row) => row.kind)).toEqual(["stop"]);
+        if (turn === "replaced")
+          status("running", { ...runningActiveTurn(), turnId: "provider-id" });
+        if (queueStatus === "runnable")
+          emitQueue({
+            status: "running",
+            items: [
+              waitingPrompt("first", {
+                status: "pending",
+                delivery: "next_turn",
+                targetTurnId: null,
+              }),
+            ],
+          });
+        if (queueStatus === "paused")
+          emitQueue({
+            status: "paused",
+            pausedReason: "stopped",
+            items: [waitingPrompt("first", { status: "paused" })],
+          });
+        const accepted = result === "accepted" || result === "pruned";
+        if (result === "disconnected") {
+          act(() =>
+            chatHarness
+              .callbacks()
+              .onConnectionStatus("closed", null, null, null),
+          );
+        } else {
+          if (accepted)
+            status(
+              "stopping",
+              turn === "starting" ? null : stoppingActiveTurn(),
+            );
+          act(() =>
+            chatHarness.callbacks().onActionAck({
+              kind: "actionAck",
+              hasBinaryPayload: false,
+              epicId: EPIC_ID,
+              chatId: CHAT_ARTIFACT.id,
+              clientActionId: stop.clientActionId,
+              action: "stop",
+              ...(accepted
+                ? { status: "accepted" as const, reason: null, code: null }
+                : {
+                    status: "rejected" as const,
+                    reason: "Stop target does not match the active turn.",
+                    code: "TURN_MISMATCH" as const,
+                  }),
+              backgroundStopTaskIds: [],
+              token: null,
+            }),
+          );
+        }
+        await settleLegendList();
+        expect(chatHarness.sent.map((row) => row.kind)).toEqual(["stop"]);
+        if (result === "pruned") pruneStopHistory(stop.clientActionId);
+        if (!accepted) {
+          expect(editor.textContent).toContain("after the others");
+          return;
+        }
+        if (queueStatus === "runnable" && turn === "running")
+          status("running", {
+            ...runningActiveTurn(),
+            turnId: "next-turn",
+            userMessageId: "first",
+          });
+        else status("idle", null);
+        await waitFor(() => expect(chatHarness.sent).toHaveLength(2));
+        const next = chatHarness.sent[1];
+        if (next.kind !== "send") throw new Error("expected send");
+        expect(next.deliveryPolicy).toBe("auto");
+        expect(extractPlainTextFromComposerJSONContent(next.content)).toBe(
+          "after the others",
+        );
+      },
+    );
 
     it("shows a pending send as held only while the whole queue is paused", async () => {
       await openWith([]);
