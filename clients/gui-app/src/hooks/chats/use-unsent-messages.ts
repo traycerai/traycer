@@ -144,33 +144,47 @@ export function useUnsentSends(
     sendNow.current = send;
   }, [send]);
 
+  useLayoutEffect(() => {
+    if (canAct && messages.length) handle.sendChecks?.checkRows(messages);
+  });
+
+  const recover = useCallback<ChatSessionState["recoverUnsentMessage"]>(
+    (messageId, action) => {
+      const finish = handle.sendChecks?.beginPress(messageId);
+      const result = handle.store
+        .getState()
+        .recoverUnsentMessage(messageId, action);
+      if (finish) void result.then(finish, () => finish(false));
+      return result;
+    },
+    [handle.sendChecks, handle.store],
+  );
+
   const retry = useCallback(
     (message: UnsentMessage): void => {
       const { messageId } = message;
       if (pressed.current.has(messageId)) return;
       pressed.current.add(messageId);
       setRetrying(new Set(pressed.current));
-      void handle.store
-        .getState()
-        .recoverUnsentMessage(messageId, {
-          kind: "retry",
-          prepare: async (dispatch, offer) => {
-            const files = suppliedOrTold(
-              await supplyFiles(offer.content),
-              "message",
-            );
-            if (files === null) return false;
-            const inlined = await reinlineRefusedSendContent({
-              content: offer.content,
-              hostId,
-            });
-            const content = sendableContent(inlined.content, files);
-            const sent =
-              content !== null && sendNow.current(offer, content, dispatch);
-            if (sent === false) toast("Message not sent. Try again.");
-            return sent;
-          },
-        })
+      void recover(messageId, {
+        kind: "retry",
+        prepare: async (dispatch, offer) => {
+          const files = suppliedOrTold(
+            await supplyFiles(offer.content),
+            "message",
+          );
+          if (files === null) return false;
+          const inlined = await reinlineRefusedSendContent({
+            content: offer.content,
+            hostId,
+          });
+          const content = sendableContent(inlined.content, files);
+          const sent =
+            content !== null && sendNow.current(offer, content, dispatch);
+          if (sent === false) toast("Message not sent. Try again.");
+          return sent;
+        },
+      })
         .then(async (sent) => {
           if (sent && !message.spoken)
             await chatSendSettled(handle.store, messageId, "retry");
@@ -185,7 +199,7 @@ export function useUnsentSends(
           setRetrying(new Set(pressed.current));
         });
     },
-    [handle.store, hostId, supplyFiles],
+    [handle.store, hostId, recover, supplyFiles],
   );
 
   const prepareRestore = useCallback(
@@ -263,15 +277,12 @@ export function useUnsentSends(
   const withdraw = useCallback(
     (messageId: string, kind: "edit" | "remove") => {
       if (pressed.current.has(messageId)) return;
-      void handle.store
-        .getState()
-        .recoverUnsentMessage(
-          messageId,
-          kind === "edit" ? { kind, prepareRestore } : { kind },
-        )
-        .catch(() => toast("Couldn't change this message. Try again."));
+      void recover(
+        messageId,
+        kind === "edit" ? { kind, prepareRestore } : { kind },
+      ).catch(() => toast("Couldn't change this message. Try again."));
     },
-    [handle.store, prepareRestore],
+    [recover, prepareRestore],
   );
 
   return useMemo(() => {

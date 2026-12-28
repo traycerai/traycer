@@ -53,6 +53,9 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostBinding: () => globalThis.__roleChangeBinding?.binding ?? null,
 }));
+vi.mock("@/providers/use-resolved-theme", () => ({
+  useResolvedTheme: () => ({ resolvedTheme: "light", themePreset: "default" }),
+}));
 vi.mock("@/hooks/host/use-host-directory-entry", () => ({
   useHostDirectoryEntry: (hostId: string) => ({
     ...mockLocalHostEntry,
@@ -333,6 +336,19 @@ function beginPull(button: HTMLElement): void {
   downMouse(button);
   moveMouse();
   expect(screen.getByText("Drop here to make it a bot")).toBeTruthy();
+}
+
+/** Makes the window as narrow as a phone, or wide again. */
+function setNarrow(isNarrow: boolean): void {
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true,
+    value: (query: string) => ({
+      matches: isNarrow && query === "(width < 768px)",
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    }),
+  });
+  fireEvent(window, new Event("resize"));
 }
 
 describe("pulling a worker onto the bot strip", () => {
@@ -1111,15 +1127,7 @@ describe("pulling a worker onto the bot strip", () => {
     await openWorkers(1);
     expect(pullableRow("worker")).toBeTruthy();
     expect(screen.getByText("Drag a worker to change it")).toBeTruthy();
-    Object.defineProperty(window, "matchMedia", {
-      configurable: true,
-      value: () => ({
-        matches: true,
-        addEventListener: () => undefined,
-        removeEventListener: () => undefined,
-      }),
-    });
-    fireEvent(window, new Event("resize"));
+    setNarrow(true);
     await waitFor(() =>
       expect(screen.queryByText("Drag a worker to change it")).toBeNull(),
     );
@@ -1130,6 +1138,35 @@ describe("pulling a worker onto the bot strip", () => {
     expect(screen.queryByText("Drop here to make it a bot")).toBeNull();
     expect(screen.queryByText("Drag a worker to change it")).toBeNull();
     expectNoChangeAsked(rig);
+  });
+
+  it("ends when the lesson gets as narrow as a phone during a pull", async () => {
+    const rig = await openRoleChangeWindow([bot, worker]);
+    await openWorkers(1);
+    pullOverStrip(pullableRow("worker"));
+    setNarrow(true);
+    setNarrow(false);
+    expectPullGone("worker");
+    up(120, 30);
+    expectNoChangeAsked(rig);
+  });
+
+  it("shows the change of a dropped worker under Now when the lesson narrows from Before", async () => {
+    const rig = await openRoleChangeWindow([bot, worker]);
+    await openWorkers(1);
+    setNarrow(true);
+    const before = screen.getByRole("tab", { name: /^Before/ });
+    fireEvent.mouseDown(before);
+    expect(before.getAttribute("aria-selected")).toBe("true");
+    setNarrow(false);
+    pullOverStrip(pullableRow("worker"));
+    up(120, 30);
+    await confirmBot("worker");
+    await waitFor(() => expect(rig.host.asked).toHaveLength(1));
+    setNarrow(true);
+    const now = screen.getByRole("tab", { name: /^Now/ });
+    expect(now.getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByText("Changing")).toBeTruthy();
   });
 
   it("hides the hint for a coarse pointer while leaving the worker pullable", async () => {

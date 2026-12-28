@@ -42,7 +42,8 @@ export function MigrationLessonContent(props: {
   readonly shown: ShownSide;
   readonly lesson: MigrationLessonWindow;
 }): ReactNode {
-  const { visit, proceed, close } = props.lesson;
+  const { shown, lesson } = props;
+  const { visit, proceed, close } = lesson;
   const epicId = useEpicStore((state) => state.epicId);
   const { rows, areWhole } = useLessonRows();
   const chats = useStableItems(
@@ -99,12 +100,12 @@ export function MigrationLessonContent(props: {
       <ChatPullArea
         groups={groups}
         onSay={() => {
-          props.shown.onSideChange("now");
+          shown.onSideChange("now");
         }}
       >
         {(pull) => (
           <BeforeNowView
-            shown={props.shown}
+            shown={shown}
             pairs={pairs}
             found={found}
             state={view}

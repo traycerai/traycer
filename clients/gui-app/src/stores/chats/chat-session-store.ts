@@ -1,3 +1,4 @@
+import type { ProviderUsage } from "@traycer/protocol/host/agent/gui/agent-runtime";
 import { updateRequestDraft } from "@/stores/composer/request-drafts";
 import { activityReplyReads } from "./activity-reply-reads";
 import { getEpicSessionHostId } from "@/lib/registries/epic-session-registry";
@@ -460,6 +461,7 @@ import {
   type JsonContent,
 } from "@traycer/protocol/common/registry";
 import { buildAttachmentsFromJSONContent } from "@/lib/composer/tiptap-json-content";
+import { UnsentMessageChecks } from "./unsent-message-checks";
 import { createMessageRecovery } from "./unsent-message-recovery";
 import {
   beginUnsentEdit,
@@ -682,6 +684,7 @@ export type ChatStreamClientHandle = Pick<
       | "managedCommandsOpenOnlyProtocolSupported"
       | "historyFactProtocolSupported"
       | "queuedWorktreeIntentProtocolSupported"
+      | "sendCheckProtocolSupported"
       | "accessPublicationProtocolSupported"
       | "focusedIndexProtocolSupported"
     >
@@ -2920,6 +2923,8 @@ export interface ChatSessionState {
    * message.updated, Cursor via SendOptions.onDelta.
    */
   readonly liveTurnUsage: TokenUsage | null;
+  /** Undefined uses the transcript. Null is a newer turn's explicit clear. */
+  readonly liveProviderUsage?: ProviderUsage | null | undefined;
   /**
    * Local-only worktree binding projected from the host's SQLite layer.
    * `null` until the host decides a binding for this owner. Populated by
@@ -3617,6 +3622,10 @@ interface StreamNotificationAttempt {
 }
 
 export interface ChatSessionStoreHandle {
+  readonly sendChecks?: Pick<
+    UnsentMessageChecks,
+    "checkRows" | "beginPress" | "supported"
+  >;
   /** Live streams only. A previous refusal is history once another try starts. */
   readonly awaitingRetryAfterRefusal?: () => boolean;
   readonly waitingTriggers?: WaitingTriggers;
@@ -5951,6 +5960,7 @@ function buildChatSessionStore(
     savedSecrets.paused(false);
     connectionEpoch += 1;
     // No answer crosses a connection.
+    sendChecks.reset();
     retiredReads.clear();
     captureOwnerRefusalAtRead();
     if (!storeReady) return;
@@ -6148,6 +6158,46 @@ function buildChatSessionStore(
       else waitingTriggers.reset();
     }
   };
+
+  const matchesReceiptOwner = (message: UnsentMessage) =>
+    namedOwner &&
+    message.hostId === servingHostId &&
+    message.chatId === options.chatId &&
+    message.epicId === options.epicId &&
+    message.userId === ownerUserId &&
+    message.sender.type === "user" &&
+    message.sender.userId === ownerUserId;
+  const sendChecks = new UnsentMessageChecks(
+    () => streamClient?.sendCheckProtocolSupported?.() === true,
+    (message): ChatStreamClientHandle | null => {
+      const state = store.getState();
+      if (
+        !matchesReceiptOwner(message) ||
+        !canSendAction(store.getState) ||
+        state.transcriptBaselineEpoch !== connectionEpoch ||
+        connectionChatAccessVerdict(state).kind !== "allowed" ||
+        !state.chat ||
+        state.chat.userId !== state.access?.ownerUserId ||
+        state.chat.hostId !== servingHostId
+      )
+        return null;
+      return streamClient;
+    },
+    // A range can add the message to history without retiring its saved row.
+    // Only an active delivery or recovery should prevent starting the check.
+    (messageId) => {
+      const state = store.getState();
+      return (
+        !messageDeliveryNames(state.messageDelivery, messageId) &&
+        !Object.values(state.pendingActions).some(
+          (row) => row.messageId === messageId,
+        ) &&
+        !Object.values(state.hashOnlyRecoveries).some(
+          (row) => row.messageId === messageId,
+        )
+      );
+    },
+  );
 
   const canSendAction = (get: () => ChatSessionState): boolean => {
     if (disposed) return false;
@@ -15655,6 +15705,7 @@ function buildChatSessionStore(
           frame,
           // The host's answer to a person's write lands with the transcript.
           {
+            liveProviderUsage: undefined,
             personWrite: personWriteOf(frame.snapshot),
             ...accessPublicationFromSnapshot(frame.snapshot),
             ...nextSnapshotHistory(frame.snapshot),
@@ -15723,6 +15774,7 @@ function buildChatSessionStore(
           codexGoal: frame.snapshot.codexGoal ?? null,
           transcriptWindow: emptyTranscriptWindow(),
           transcriptDerived: null,
+          liveProviderUsage: undefined,
           // The rest of the windowed line's aux state, back to its initial
           // values: nothing reads either once `transcriptDerived` is null,
           // but a LATER re-upgrade must start from the same blank state a
@@ -17363,6 +17415,7 @@ function buildChatSessionStore(
         ) {
           return;
         }
+        if (frame.accessVerdict.kind !== "allowed") sendChecks.revoke();
         set((state) => ({
           chatRole: frame.chatRole,
           historyIsDue: historyIsDueWith(frame.chatRole, state),
@@ -17632,6 +17685,7 @@ function buildChatSessionStore(
           ...nextSnapshotHistory(frame.snapshot),
           ...acceptedWindowedSnapshotState(frame.snapshot, snapshotAccepted),
           transcriptDerived: frame.snapshot.derived,
+          liveProviderUsage: undefined,
           // Seated at arrival on both paths: a card reads its block from the
           // transcript, so an entry ahead of its row draws nothing.
           pendingRequests: frame.snapshot.pendingRequests,
@@ -17864,7 +17918,14 @@ function buildChatSessionStore(
         const derived = window === beforeFold ? undefined : frame.derived;
         const changedPoolWindow = advancePoolWindow(beforeFold, window);
         publishPlacedRows(window, {
-          ...(derived === undefined ? {} : { transcriptDerived: derived }),
+          ...(derived === undefined
+            ? {}
+            : {
+                transcriptDerived: derived,
+                ...(activeTurnId === null
+                  ? { liveProviderUsage: undefined }
+                  : {}),
+              }),
           ...(changedPoolWindow
             ? { poolSnapshotSubscriptionId: poolWindowId() }
             : {}),
@@ -18952,7 +19013,7 @@ function buildChatSessionStore(
               activeTurn: frame.activeTurn,
               messages: nextMessages,
             }),
-            ...(turnIdChanged ? { liveTurnUsage: null } : {}),
+            ...usageAfterTransition(turnIdChanged, nextTurnId),
           };
         });
         returnReconciledDraftSends(returnedDraftSends);
@@ -19984,6 +20045,9 @@ function buildChatSessionStore(
             callbacks.openingTranscript?.onState(frame),
           ),
         },
+        onSendStatus: guarded((frame) =>
+          sendChecks.receive(frame, withRecovery),
+        ),
         onActionAck: guarded(callbacks.onActionAck),
         onMessageAccepted: guarded((frame) => {
           transcripts?.acceptMessage(frame);
@@ -20407,6 +20471,7 @@ function buildChatSessionStore(
       hashOnlyRecoveries: {},
       currentComposerSettings: null,
       liveAssistantMessage: null,
+      liveProviderUsage: undefined,
       liveTurnUsage: null,
       worktreeBinding: null,
       missingWorktreePaths: [],
@@ -22710,6 +22775,7 @@ function buildChatSessionStore(
     );
   }
   const handle: ChatSessionStoreHandle = {
+    sendChecks,
     awaitingRetryAfterRefusal: () => awaitingRetryAfterRefusal,
     transcripts: transcripts?.views,
     setExchangePeers: (peers) => {
@@ -25627,6 +25693,18 @@ function usageUpdateMatchesTurn(
   return true;
 }
 
+// Keep completed credits through the idle transition until the next
+// authoritative reading arrives. A new turn supersedes both live values.
+function usageAfterTransition(
+  changed: boolean,
+  nextTurnId: string | null,
+): Partial<ChatSessionState> {
+  if (!changed) return {};
+  return nextTurnId === null
+    ? { liveTurnUsage: null }
+    : { liveTurnUsage: null, liveProviderUsage: null };
+}
+
 function applyContentDelta(
   state: ChatSessionState,
   event: Exclude<OpenRuntimeEvent, { type: "image_resolution.updated" }>,
@@ -25642,7 +25720,7 @@ function applyContentDelta(
   // pollute the new turn's chip.
   if (event.type === "usage.updated") {
     return usageUpdateMatchesTurn(state, event.turnId, targetTurnId)
-      ? { liveTurnUsage: event.usage }
+      ? { liveTurnUsage: event.usage, liveProviderUsage: null }
       : {};
   }
   // `turn.started` opens a new turn - drop the previous turn's live
@@ -25657,12 +25735,12 @@ function applyContentDelta(
       targetTurnId,
     );
     if (
-      state.liveTurnUsage === null ||
+      (state.liveTurnUsage === null && state.liveProviderUsage === null) ||
       !usageUpdateMatchesTurn(state, event.turnId, targetTurnId)
     ) {
       return partial;
     }
-    return { ...partial, liveTurnUsage: null };
+    return { ...partial, liveProviderUsage: null, liveTurnUsage: null };
   }
   // `turn.completed` / `turn.stopped` / `turn.interrupted` / `error`:
   // CARRY the final usage forward instead of clearing. The persisted
@@ -25686,15 +25764,16 @@ function applyContentDelta(
       witnesses,
       targetTurnId,
     );
-    const finalUsage =
-      event.type === "turn.completed" &&
-      event.usage !== undefined &&
-      usageUpdateMatchesTurn(state, event.turnId, targetTurnId)
-        ? event.usage
-        : state.liveTurnUsage;
-    return finalUsage === state.liveTurnUsage
-      ? partial
-      : { ...partial, liveTurnUsage: finalUsage };
+    if (
+      event.type !== "turn.completed" ||
+      !usageUpdateMatchesTurn(state, event.turnId, targetTurnId)
+    )
+      return partial;
+    return {
+      ...partial,
+      liveTurnUsage: event.usage ?? state.liveTurnUsage,
+      liveProviderUsage: event.providerUsage ?? null,
+    };
   }
   return applyContentBlockDelta(state, event, witnesses, targetTurnId);
 }

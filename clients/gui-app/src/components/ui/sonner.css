@@ -70,6 +70,14 @@ html[data-mobile-menu-open] [data-sonner-toast][data-mounted="false"] {
 }
 
 /*
+ * An offer waits behind Settings instead of covering its controls
+ * (`offer-toast-content.tsx`). Hidden, it takes no press and no keyboard focus.
+ */
+[data-sonner-toaster] [data-sonner-toast]:has([data-offer-behind="true"]) {
+  visibility: hidden;
+}
+
+/*
  * Toast descriptions follow the active theme's muted foreground.
  *
  * Sonner's unlayered stylesheet hardcodes `[data-description]` to `#3f3f3f`

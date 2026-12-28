@@ -52,7 +52,7 @@ interface ShownPull {
 export function ChatPullArea(props: {
   /** All that stands under Now. */
   readonly groups: readonly NowGroup[];
-  /** Runs when the change of a drop is sent. `null` where nothing waits for it. */
+  /** The row is about to say how the change of a dropped chat goes. */
   readonly onSay: (() => void) | null;
   readonly children: (pull: NowPull) => ReactNode;
 }): ReactNode {

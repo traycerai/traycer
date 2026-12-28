@@ -165,7 +165,7 @@ the checklist remains available in Settings.
 While this computer runs its own settings, the move's own invitation stands
 there instead, once, under an id of its own (`MOVE_INVITATION_TOAST_ID`), in
 the move card's words: "Move this computer to Personal" · "Computers in
-Personal share your settings. Your chats keep running where they are." · Move to Personal ·
+Personal share your settings. Your chats still run on the same computers." · Move to Personal ·
 Later, through the import announcement's `ActionToastContent`. Later says where
 the move waits. Only the person
 takes it down - a status that stops naming a move does not, and the reminder
@@ -179,7 +179,9 @@ move waits for consent is asked again whatever its planes read. One ask at a tim
 while the invitation is owed, or the move sheet is open, the session-import
 and login-import announcements are held, unclaimed, and show once it is
 answered (`useMoveAskHoldsAnnouncements`); otherwise following the invitation
-would open the sheet under an announcement at the toaster's corner.
+would open the sheet under an announcement at the toaster's corner. While
+Settings is on screen all three wait behind it (`OfferToastContent`), hidden and
+unanswered.
 
 ## Search
 

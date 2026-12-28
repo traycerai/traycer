@@ -150,10 +150,10 @@ export function BeforeNowView(props: {
     ...listActions(pairs, props.state, props.onStateChange),
     notKnownLine: props.notKnownLine,
     nowRowEnd: props.nowRowEnd,
-    pull: props.pull,
     onSay: () => {
       shown.onSideChange("now");
     },
+    pull: props.pull,
     showsNumbers,
     foldsBefore: foldsBefore(pairs),
     isSearched: found !== null,
@@ -216,8 +216,8 @@ export function BeforeNowWait(props: {
     ...listActions(pairs, state, props.onStateChange),
     notKnownLine: null,
     nowRowEnd: null,
-    pull: null,
     onSay: null,
+    pull: null,
     // The workers of a bot are told from its roles alone.
     showsNumbers: true,
     foldsBefore: foldsBefore(pairs),
@@ -364,8 +364,8 @@ export function NowView(props: {
     ...listActions(pairs, state, props.onStateChange),
     notKnownLine: props.notKnownLine,
     nowRowEnd: props.nowRowEnd,
-    pull,
     onSay: null,
+    pull,
     showsNumbers: props.count !== null,
     foldsBefore: false,
     isSearched: props.isSearched,
@@ -380,9 +380,9 @@ export function NowView(props: {
     <div
       className={cn(
         "@container flex min-h-0 flex-1 flex-col",
-        isPulling && PULLING,
         // With the keyboard open a phone on its side has room for the list alone.
         isPhone && "short-landscape:overflow-y-auto",
+        isPulling && PULLING,
       )}
     >
       <p role="status" className="sr-only">
@@ -403,9 +403,9 @@ export function NowView(props: {
       <div
         className={cn(
           "min-h-0 flex-1 overflow-y-auto overscroll-contain",
-          isPulling && ROWS_WHILE_PULLING,
           isPhone &&
             "short-landscape:flex-none short-landscape:overflow-visible",
+          isPulling && ROWS_WHILE_PULLING,
         )}
       >
         <LongList rows={rows.length}>
@@ -439,7 +439,7 @@ function BeforeNowHalves(props: {
   /** What stands under them. */
   readonly children: ReactNode;
 }): ReactNode {
-  const { nowTitle, pairs } = props;
+  const { pairs } = props;
   const count = rowCount(pairs);
   const { viewRef, listRef, onScroll } = useListPlace(props.wait);
   const overHeading = props.pull?.overHeading ?? null;
@@ -478,7 +478,7 @@ function BeforeNowHalves(props: {
             <Heading title="Before" count={props.beforeCount} />
           </div>
           <div className="relative grid min-w-0">
-            <Heading title={nowTitle} count={props.nowCount}>
+            <Heading title={props.nowTitle} count={props.nowCount}>
               <HeadingEnd isPhone={false}>{props.nowSlot}</HeadingEnd>
             </Heading>
             {overHeading}
@@ -496,7 +496,7 @@ function BeforeNowHalves(props: {
         >
           <LongList rows={count}>
             {pairs.map((pair) => (
-              <PairRows key={pair.id} pair={pair} nowTitle={nowTitle} />
+              <PairRows key={pair.id} pair={pair} nowTitle={props.nowTitle} />
             ))}
           </LongList>
           {props.children}
@@ -543,8 +543,6 @@ function PhoneSides(props: {
       <p role="status" className="sr-only">
         {props.spoken}
       </p>
-      {/* One that was on its way in a wide window ends here. */}
-      {list.pull?.overHeading}
       <ThreeWords />
       <SkipList rows={count} />
       <LongList rows={count}>
@@ -590,6 +588,8 @@ function PhoneSides(props: {
           nowSlot={props.nowSlot}
         />
       </LongList>
+      {/* It draws nothing on a phone, and ends a pull that a wide window began. */}
+      {list.pull?.overHeading}
     </div>
   );
 }
@@ -702,12 +702,12 @@ interface ListActions extends BeforeNowState {
 interface List extends ListActions {
   readonly notKnownLine: ((chat: BeforeNowChat) => ReactNode) | null;
   readonly nowRowEnd: NowRowEnd | null;
-  readonly pull: NowPull | null;
   /**
    * A row under Now is about to say how a press went. A phone shows that side
    * then, also a window that gets narrow later.
    */
   readonly onSay: (() => void) | null;
+  readonly pull: NowPull | null;
   readonly showsNumbers: boolean;
   /** The chats inside an old top chat are folded away until it is opened. */
   readonly foldsBefore: boolean;
@@ -807,9 +807,16 @@ function useShowsOtherRow(
 interface RowUnderNow {
   readonly grip: ReactNode;
   readonly notKnownLine: ReactNode;
-  readonly isPulled: boolean;
+  readonly RowEnd: NowRowEnd | null;
   readonly className: string;
 }
+
+const ROW_UNDER_BEFORE: RowUnderNow = {
+  grip: null,
+  notKnownLine: null,
+  RowEnd: null,
+  className: "",
+};
 
 /** What only a row under Now has. */
 function rowUnderNow(chat: BeforeNowChat, list: List): RowUnderNow {
@@ -819,27 +826,13 @@ function rowUnderNow(chat: BeforeNowChat, list: List): RowUnderNow {
   return {
     grip: pull?.grip(chat),
     notKnownLine: chat.kind === "not-known" ? list.notKnownLine?.(chat) : null,
-    isPulled,
+    RowEnd: isPulled ? null : list.nowRowEnd,
     // Its row under Before stays as it is: the list there would jump to it.
     className: cn(
       isPulled && "opacity-40",
       pulled.at(0) === chat.id && LIT_ROW,
     ),
   };
-}
-
-function RowEnd(props: {
-  readonly chatId: string;
-  readonly list: List;
-  readonly paddingLeft: string;
-  readonly opens: RefObject<PhoneTap | null>;
-}): ReactNode {
-  const { nowRowEnd: End, isPhone, onSay } = props.list;
-  if (End === null) return null;
-  // After the small mark and its gap: only such a chat says something.
-  const nameStart = `calc(${props.paddingLeft} + 1.375rem)`;
-  const phone = isPhone ? { nameStart, opens: props.opens } : null;
-  return <End chatId={props.chatId} phone={phone} onSay={onSay} />;
 }
 
 function ChatRow(props: {
@@ -857,8 +850,16 @@ function ChatRow(props: {
   const descriptionId = useId();
   const opens = useRef<PhoneTap | null>(null);
   const lit = list.lit?.chatId === chat.id;
-  const now = side === "now" ? rowUnderNow(chat, list) : null;
   const showsOtherRow = useShowsOtherRow(list, chat.id, side);
+  const phone: PhoneRow | null = list.isPhone
+    ? {
+        // After the small mark and its gap: only such a chat says something.
+        nameStart: `calc(${props.paddingLeft} + 1.375rem)`,
+        opens,
+      }
+    : null;
+  const { RowEnd, ...now } =
+    side === "now" ? rowUnderNow(chat, list) : ROW_UNDER_BEFORE;
   return (
     <div
       data-lit={lit || undefined}
@@ -866,7 +867,7 @@ function ChatRow(props: {
         "group/chat-row relative flex flex-wrap items-center rounded-md",
         POINTED_ROW,
         lit && LIT_ROW,
-        now?.className,
+        now.className,
       )}
     >
       <button
@@ -895,11 +896,11 @@ function ChatRow(props: {
           lit && "text-foreground",
         )}
       >
-        {now?.grip}
+        {now.grip}
         {props.children}
         <span className="flex min-w-0 flex-col">
           <TruncatedTextWithTooltip text={chat.name} className="truncate" />
-          {now?.notKnownLine}
+          {now.notKnownLine}
         </span>
         {props.description === null ? null : (
           <span id={descriptionId} hidden>
@@ -907,13 +908,8 @@ function ChatRow(props: {
           </span>
         )}
       </button>
-      {now === null || now.isPulled ? null : (
-        <RowEnd
-          chatId={chat.id}
-          list={list}
-          paddingLeft={props.paddingLeft}
-          opens={opens}
-        />
+      {RowEnd === null ? null : (
+        <RowEnd chatId={chat.id} phone={phone} onSay={list.onSay} />
       )}
     </div>
   );

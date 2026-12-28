@@ -15,7 +15,9 @@ import {
   CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR,
   CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR,
   CHAT_SUBSCRIBE_WORKER_ANSWER_MINOR,
+  CHAT_SUBSCRIBE_PROVIDER_USAGE_MINOR,
   CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR,
+  CHAT_SUBSCRIBE_SEND_CHECK_MINOR,
 } from "./chat-subscribe-connector-minors";
 export {
   CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
@@ -33,6 +35,7 @@ export {
   CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR,
   CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR,
   CHAT_SUBSCRIBE_OUTSIDE_ACTIVITY_MINOR,
+  CHAT_SUBSCRIBE_SEND_CHECK_MINOR,
 } from "./chat-subscribe-connector-minors";
 import { chatSubscribeSupportsHeldRecords } from "./chat-subscribe-held-records";
 import {
@@ -2269,10 +2272,27 @@ function omitChatClientFrameSettingsField(
   }
 }
 
+export function chatSubscribeSupportsSendCheck(
+  negotiated: SchemaVersion | null,
+): boolean {
+  return (
+    negotiated?.major === 1 &&
+    negotiated.minor >= CHAT_SUBSCRIBE_SEND_CHECK_MINOR
+  );
+}
+
 export function projectChatClientFrameForVersion(
   frame: ChatSubscribeClientFrame,
   negotiated: SchemaVersion | null,
 ): ProjectedChatSubscribeClientFrame {
+  if (
+    frame.kind === "checkSend" &&
+    !chatSubscribeSupportsSendCheck(negotiated)
+  ) {
+    throw new Error(
+      `checkSend requires chat.subscribe@1.${CHAT_SUBSCRIBE_SEND_CHECK_MINOR} or newer`,
+    );
+  }
   if (
     frame.kind === "resolveWaitingTriggers" ||
     frame.kind === "dismissWaitingTrigger"
@@ -2876,6 +2896,51 @@ export function projectChatServerFrameForVersion(
   frame: ProjectedChatSubscribeServerFrame,
   negotiated: SchemaVersion | null,
 ): ProjectedChatSubscribeServerFrame {
+  if (
+    frame.kind === "sendStatus" &&
+    !chatSubscribeSupportsSendCheck(negotiated)
+  ) {
+    throw new Error(
+      `sendStatus requires chat.subscribe@1.${CHAT_SUBSCRIBE_SEND_CHECK_MINOR} or newer`,
+    );
+  }
+  if (
+    frame.kind === "blockDelta" &&
+    isRecord(frame.event) &&
+    frame.event.type === "turn.completed" &&
+    "providerUsage" in frame.event &&
+    (negotiated?.major !== 1 ||
+      negotiated.minor < CHAT_SUBSCRIBE_PROVIDER_USAGE_MINOR)
+  ) {
+    frame = { ...frame, event: withoutKeys(frame.event, ["providerUsage"]) };
+  }
+  if (
+    negotiated?.major !== 1 ||
+    negotiated.minor < CHAT_SUBSCRIBE_PROVIDER_USAGE_MINOR
+  ) {
+    if (
+      frame.kind === "snapshot" &&
+      isRecord(frame.snapshot) &&
+      isRecord(frame.snapshot.derived) &&
+      "latestProviderUsage" in frame.snapshot.derived
+    )
+      frame = {
+        ...frame,
+        snapshot: {
+          ...frame.snapshot,
+          derived: withoutKeys(frame.snapshot.derived, ["latestProviderUsage"]),
+        },
+      };
+    else if (
+      (frame.kind === "openingTranscript" || frame.kind === "indexChanged") &&
+      isRecord(frame.derived) &&
+      "latestProviderUsage" in frame.derived
+    )
+      frame = {
+        ...frame,
+        derived: withoutKeys(frame.derived, ["latestProviderUsage"]),
+      };
+  }
   const projected = projectChatServerFrameBeforeUltracode(
     projectMessageDeliveryFrame(
       projectFeedbackDraftFrame(

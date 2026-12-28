@@ -715,6 +715,7 @@ describe("Move review", () => {
             review={{
               title: "Move to Personal",
               subtitle: null,
+              intro: [],
               footer: "Review these replacements.",
               confirmLabel: "Move to Personal",
               sections: [
@@ -986,6 +987,7 @@ describe("Move review", () => {
       ).toEqual(groups);
       expect(review.subtitle).toBe(subtitle);
       expect(plannedMoveCount(plan)).toBe(count);
+      expect(review.intro).not.toContain("There are no settings to move.");
     },
   );
 

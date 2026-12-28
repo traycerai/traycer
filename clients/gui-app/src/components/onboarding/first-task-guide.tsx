@@ -10,7 +10,7 @@ import {
 } from "@/lib/toast/onboarding-reminder-toast";
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
 import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
-import { ActionToastContent } from "@/components/layout/bridges/action-toast-content";
+import { OfferToastContent } from "@/components/layout/bridges/offer-toast-content";
 import {
   useOnboardingStore,
   onboardingCompletedCount,
@@ -181,7 +181,7 @@ function StartToast(props: {
     // on its side it does not time out, and a sign-out retires it
     // (`retireOnboardingReminder`).
     toast(
-      <ActionToastContent
+      <OfferToastContent
         toastId={MOVE_INVITATION_TOAST_ID}
         eyebrow={null}
         title={GETTING_STARTED.definitions.move.label}

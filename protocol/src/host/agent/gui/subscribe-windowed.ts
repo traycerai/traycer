@@ -97,7 +97,10 @@ import {
   type RestorableSetupInterruption,
 } from "@traycer/protocol/persistence/chat-transcript/setup-interruption";
 import { utf8ByteLength } from "@traycer/protocol/utils/text/utf8";
-import { runtimeTodoStatusSchema } from "@traycer/protocol/host/agent/gui/agent-runtime";
+import {
+  providerUsageSchema,
+  runtimeTodoStatusSchema,
+} from "@traycer/protocol/host/agent/gui/agent-runtime";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
 /**
@@ -875,9 +878,14 @@ export const chatTranscriptDerivedSchemaPreCostEstimated = lazySchema(() =>
   }),
 );
 
-export const chatTranscriptDerivedSchema = lazySchema(() =>
+export const chatTranscriptDerivedSchemaPreProviderUsage = lazySchema(() =>
   chatTranscriptDerivedSchemaPreCostEstimated.extend({
     latestAssistantUsage: tokenUsageSchema.nullable(),
+  }),
+);
+export const chatTranscriptDerivedSchema = lazySchema(() =>
+  chatTranscriptDerivedSchemaPreProviderUsage.extend({
+    latestProviderUsage: providerUsageSchema.optional(),
   }),
 );
 export type ChatTranscriptDerived = z.infer<typeof chatTranscriptDerivedSchema>;
