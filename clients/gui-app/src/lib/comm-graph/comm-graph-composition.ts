@@ -1,3 +1,4 @@
+import type { HostCommunicationGraphCloudFeedCursor } from "@traycer/protocol/host/epic/communication-graph";
 import type { PublishedGraph } from "@/lib/comm-graph/comm-graph-cloud-subscription";
 import type {
   CommGraphArrival,
@@ -31,14 +32,25 @@ import {
 
 export const COMM_GRAPH_ARRIVAL_MS = 1_400;
 
+/** A team environment's arm that the graph is drawn from. */
+export interface CommGraphDrawnArm {
+  readonly environmentId: string;
+  /** Another object once the arm has started again. */
+  readonly lifetime: object | null;
+  /** How far the graph has taken in the arm's feed, `null` before its first row. */
+  readonly appliedThrough: HostCommunicationGraphCloudFeedCursor | null;
+}
+
 interface ArmHistory {
   readonly key: string;
+  readonly environmentId: string;
   readonly lifetime: object | null;
   readonly rows: ReadonlyArray<StretchRow>;
 }
 
 interface ArmWindow {
   readonly key: string;
+  readonly environmentId: string;
   readonly lifetime: object | null;
   readonly range: HeldRange;
 }
@@ -112,7 +124,11 @@ export class CommGraphComposer {
   setSources(sources: CommGraphCompositionSources): ReadonlyArray<StretchRow> {
     this.sources = sources;
     const { histories } = sources.arm;
-    if (sameHistories(this.histories, histories)) return [];
+    if (sameHistories(this.histories, histories)) {
+      // A cursor can go on with no message that the person may read.
+      this.histories = histories;
+      return [];
+    }
     const arrived = this.arrivedSince(histories);
     // An arm without a lifetime has brought nothing that could be selected.
     const isWithdrawn = this.histories.some(
@@ -120,10 +136,11 @@ export class CommGraphComposer {
     );
     if (isWithdrawn) this.selectionScope = {};
     this.histories = histories;
-    this.arms = histories.map(({ key, lifetime, events }) => ({
+    this.arms = histories.map(({ key, environmentId, lifetime, events }) => ({
       key,
+      environmentId,
       lifetime,
-      rows: this.indexArm(events),
+      rows: this.indexArm(events, environmentId),
     }));
     this.windowedAt = undefined;
     return arrived;
@@ -132,10 +149,13 @@ export class CommGraphComposer {
   private arrivedSince(
     histories: EnvironmentArmGraph["histories"],
   ): ReadonlyArray<StretchRow> {
-    return histories.filter(this.isDrawnArm).flatMap(({ key, events }) => {
-      const before = this.histories.find((arm) => arm.key === key);
+    return histories.filter(this.isDrawnArm).flatMap((arm) => {
+      const before = this.histories.find(({ key }) => key === arm.key);
       // An arm only ever adds to its events.
-      return this.indexArm(events.slice(before?.events.length));
+      return this.indexArm(
+        arm.events.slice(before?.events.length),
+        arm.environmentId,
+      );
     });
   }
 
@@ -143,9 +163,14 @@ export class CommGraphComposer {
     arm: Pick<ArmWindow, "key" | "lifetime">,
   ): boolean => hasArmLifetime(this.published.picture?.arms ?? [], arm);
 
-  /** Every message of each arm that is drawn, oldest first. */
-  get drawnArmRows(): ReadonlyArray<ReadonlyArray<StretchRow>> {
-    return this.arms.filter(this.isDrawnArm).map(({ rows }) => rows);
+  get drawnArms(): ReadonlyArray<CommGraphDrawnArm> {
+    return this.histories
+      .filter(this.isDrawnArm)
+      .map(({ environmentId, lifetime, cursor }) => ({
+        environmentId,
+        lifetime,
+        appliedThrough: cursor,
+      }));
   }
 
   releaseSources(cloud: PublishedGraph): void {
@@ -227,14 +252,15 @@ export class CommGraphComposer {
     asked: CommGraphTimeCursor | null,
   ): ReadonlyArray<ArmWindow> {
     if (asked === this.windowedAt) return this.windows;
-    this.windows = this.arms.map(({ key, lifetime, rows }) => {
+    this.windows = this.arms.map((arm) => {
+      const { key, environmentId, lifetime, rows } = arm;
       const prior = this.windows.find(
         (window) => window.key === key && window.lifetime === lifetime,
       );
       const range = heldRangeFromMemory(rows, asked);
       return prior !== undefined && sameRange(prior.range, range)
         ? prior
-        : { key, lifetime, range };
+        : { key, environmentId, lifetime, range };
     });
     this.windowedAt = asked;
     return this.windows;

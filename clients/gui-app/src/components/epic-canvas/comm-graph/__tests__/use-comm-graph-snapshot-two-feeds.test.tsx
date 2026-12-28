@@ -139,6 +139,7 @@ class CloudFeed {
         ...normalizeCloudEvent(event),
         eventId: event.eventId,
         ingestVersion: event.ingestVersion,
+        environmentId: null,
         peerEnd: null,
         get senderAgentId() {
           visit();
@@ -287,7 +288,7 @@ describe("the graph's feed over the person's feed and a team's", () => {
       .setSignedIn(
         { userId: "user-1", userName: "U", email: "u@example.com" },
         { userId: "user-1", username: "U" },
-        [],
+        [{ teamId: "team-1", slug: "team", avatarUrl: null }],
       );
     useCommGraphTimelineStore.setState({ stateByEpicId: {} });
     __resetCommGraphCloudRegistryForTests();
@@ -412,7 +413,7 @@ describe("the graph's feed over the person's feed and a team's", () => {
       ),
     );
     armBrings(team.rows.slice(0, 20), false);
-    expect(graph.manager().teamRows).toEqual([]);
+    expect(graph.manager().drawnArms).toEqual([]);
     expect(graph.latest().pairSource?.feeds).toBe(pairSource?.feeds);
     armBrings(team.rows.slice(20), true);
     await waitFor(() =>
@@ -421,7 +422,17 @@ describe("the graph's feed over the person's feed and a team's", () => {
 
     expect(graph.latest().selectionScope).toBe(selectionScope);
     expect(graph.latest().pairSource?.feeds).not.toBe(pairSource?.feeds);
-    expect(graph.manager().teamRows.map(idsOf)).toEqual([idsOf(team.rows)]);
+    expect(graph.latest().pairSource?.feeds).toEqual([null, "environment-1"]);
+    const newest = team.rows[team.rows.length - 1];
+    expect(graph.manager().drawnArms).toMatchObject([
+      {
+        environmentId: "environment-1",
+        appliedThrough: {
+          ingestVersion: newest.ingestVersion,
+          eventId: newest.eventId,
+        },
+      },
+    ]);
   });
 
   it("does not ask a team's computer, the task's own host and first in the list", async () => {
@@ -560,7 +571,7 @@ describe("the graph's feed over the person's feed and a team's", () => {
   it("lets go of the team rows only when the last graph leaves", async () => {
     const one = renderGraph(OWN.hostId);
     const two = renderGraph(TEAM.hostId);
-    const conversation = renderHook(() => useEnvironmentArmGraphEvents(EPIC));
+    const arms = renderHook(() => useEnvironmentArmGraphEvents(EPIC));
     armBrings(team.rows, true);
     await waitFor(() => expect(two.shown()).toEqual(all(own.rows, team.rows)));
     const manager = one.manager();
@@ -572,11 +583,13 @@ describe("the graph's feed over the person's feed and a team's", () => {
     expect(idsOf(manager.getComposedGraph().picture?.range.rows ?? [])).toEqual(
       idsOf(own.rows),
     );
-    expect(conversation.result.current.events).toHaveLength(team.rows.length);
+    expect(
+      arms.result.current.histories.map((arm) => idsOf(arm.events)),
+    ).toEqual([idsOf(team.rows)]);
 
     act(() => pool.armSessions[0].forbid());
-    expect(conversation.result.current.events).toEqual([]);
-    conversation.unmount();
+    expect(arms.result.current.histories).toEqual([]);
+    arms.unmount();
 
     const reopened = renderGraph(OWN.hostId);
     expect(reopened.manager()).toBe(manager);

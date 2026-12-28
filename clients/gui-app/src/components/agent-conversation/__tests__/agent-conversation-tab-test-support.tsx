@@ -21,8 +21,12 @@ import type {
   HostCommunicationGraphFeedPageResponseV10,
 } from "@traycer/protocol/host/epic/communication-graph";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
-import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import {
+  POOL_HOST_ID,
+  type HostDirectoryEntry,
+} from "@traycer-clients/shared/host-client/host-directory";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import type { StreamFrameEnvelope } from "@traycer-clients/shared/host-transport/i-stream-session";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { AgentConversationTile } from "@/components/agent-conversation/agent-conversation-tile";
 import { useAgentConversationFocus } from "@/components/agent-conversation/agent-conversation-focus";
@@ -38,6 +42,11 @@ import {
 } from "@/lib/comm-graph/comm-graph-cloud-registry";
 import type { CommGraphCloudSubscriptionRequest } from "@/lib/comm-graph/comm-graph-cloud-subscription";
 import { commGraphFeedsOf } from "@/lib/comm-graph/comm-graph-feed";
+import {
+  eventsFrame,
+  PoolArmClient,
+} from "@/hooks/environment/__tests__/arm-pool-test-support";
+import { publishEnvironmentArmScope } from "@/hooks/environment/use-environment-arms";
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { commGraphDataCommitWindowMs } from "@/lib/comm-graph/comm-graph-data-commit-window";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -97,13 +106,6 @@ export const SAVED_POSITION_IDENTITY = {
   hostId: null,
 } as const;
 
-/** What the task's team environments serve. */
-const armFixture = vi.hoisted(
-  (): { events: ReadonlyArray<HostCommunicationGraphCloudFeedEvent> } => ({
-    events: [],
-  }),
-);
-
 const feedConfiguration = vi.hoisted(
   (): {
     hostIds: ReadonlyArray<string>;
@@ -152,6 +154,30 @@ const arrivals = vi.hoisted(() => {
             }),
     };
   };
+});
+
+interface TeamReadRequestFixture extends PairReadRequestFixture {
+  readonly environmentId: string;
+}
+
+/** The pages the pool has of each team's feed, by its environment. */
+const teamReadFixture = vi.hoisted(() => {
+  const fixture: {
+    /** With nothing queued a team's read fails. */
+    pages: Map<string, PairReadQueued[]>;
+    requests: TeamReadRequestFixture[];
+    asked: (count: number) => Promise<void>;
+    reached: (count: number) => void;
+  } = {
+    pages: new Map(),
+    requests: [],
+    asked: (count) => reads.until(count, fixture.requests.length),
+    reached: (count) => {
+      reads.reached(count);
+    },
+  };
+  const reads = arrivals();
+  return fixture;
 });
 
 const openerCalls = vi.hoisted(
@@ -214,6 +240,7 @@ interface PairReadClientFixture {
     method: string,
     params:
       | PairReadRequestFixture
+      | TeamReadRequestFixture
       | FeedReadRequestFixture
       | DetailReadRequestFixture,
     options: { readonly signal: AbortSignal | undefined },
@@ -296,16 +323,16 @@ const pairReadFixture = vi.hoisted(() => {
           }
           if (!("before" in params))
             return Promise.reject(new Error("wrong request"));
+          if ("environmentId" in params) {
+            teamReadFixture.requests.push(params);
+            teamReadFixture.reached(teamReadFixture.requests.length);
+            return answerOf(teamReadFixture.pages.get(params.environmentId));
+          }
           fixture.requests.push(params);
           fixture.signals.push(signal);
           fixture.askedHosts.push(hostId);
           reads.reached(fixture.requests.length);
-          const response = fixture.pages.shift();
-          if (response === "denied") return Promise.reject(forbidden());
-          if (response === "outdated") return Promise.reject(unservedVersion());
-          return response === undefined || response === "fail"
-            ? Promise.reject(new Error("pair read unavailable"))
-            : Promise.resolve(response);
+          return answerOf(fixture.pages);
         },
       };
       clients.set(hostId, client);
@@ -317,6 +344,18 @@ const pairReadFixture = vi.hoisted(() => {
   const clients = new Map<string, PairReadClientFixture>();
   return fixture;
 });
+
+/** Takes the next of `queue` for the answer. */
+function answerOf(
+  queue: PairReadQueued[] | undefined,
+): Promise<PairReadAnswerFixture> {
+  const response = queue?.shift();
+  if (response === "denied") return Promise.reject(forbidden());
+  if (response === "outdated") return Promise.reject(unservedVersion());
+  return response === undefined || response === "fail"
+    ? Promise.reject(new Error("pair read unavailable"))
+    : Promise.resolve(response);
+}
 
 function emptyFeedPage(): HostCommunicationGraphFeedPageResponseV10 {
   return {
@@ -425,16 +464,6 @@ vi.mock("@/hooks/host/use-remote-sessions-poll-readiness", () => {
   const hasReadySessionFor = () => false;
   return { useRemoteSessionsPollReadiness: () => hasReadySessionFor };
 });
-vi.mock("@/hooks/environment/use-environment-arms", () => ({
-  useEnvironmentArmGraphEvents: () => ({
-    events: armFixture.events,
-    histories: [{ key: "test-arm", lifetime: null, events: armFixture.events }],
-    historySettled: true,
-    failed: false,
-    arrivals: [],
-  }),
-  useEnvironmentArmChats: () => [],
-}));
 
 vi.mock("@/components/epic-canvas/comm-graph/use-comm-graph-agents", () => ({
   useCommGraphAgents: () => ({
@@ -552,11 +581,16 @@ export function openTask(secondChat: boolean): OpenEpicStoreHandle {
   return handle;
 }
 
+/** The `index`th thread that `addThreads` puts under `bot`. */
+export function threadOf(bot: string, index: number): string {
+  return `${bot}-thread-${String(index)}`;
+}
+
 /** `count` more threads under each of the two bots. */
 export function addThreads(handle: OpenEpicStoreHandle, count: number): void {
   const threads = [CHAT_A, CHAT_B].flatMap((bot) =>
     Array.from({ length: count }, (_, index) =>
-      chatProjection(`${bot}-thread-${String(index)}`, {
+      chatProjection(threadOf(bot, index), {
         title: `Thread ${String(index)}`,
         chatKind: "thread",
         threadOf: bot,
@@ -576,8 +610,9 @@ export function addThreads(handle: OpenEpicStoreHandle, count: number): void {
 }
 
 export function setup(secondChat: boolean, signedIn: boolean) {
-  if (signedIn) useAuthStore.getState().setSignedIn(PROFILE, AUTH_CONTEXT, []);
-  else useAuthStore.getState().setSignedOut();
+  const auth = useAuthStore.getState();
+  if (signedIn) auth.setSignedIn(PROFILE, AUTH_CONTEXT, auth.shareableTeams);
+  else auth.setSignedOut();
   const handle = openTask(secondChat);
   return { handle, view: render(tile(handle)) };
 }
@@ -787,6 +822,132 @@ export async function deliver(
   await catchUpWith(request, events, head);
 }
 
+export const TEAM = "environment-launch";
+export const OTHER_TEAM = "environment-docs";
+
+/** The pool's streams of this test, made anew for each. */
+export const teamStreams = { client: new PoolArmClient() };
+
+/** The signed-in person is in the teams of `environmentIds` and no others. */
+export function joinTeams(environmentIds: ReadonlyArray<string>): void {
+  useAuthStore.setState({
+    shareableTeams: environmentIds.map((teamId) => ({
+      teamId,
+      slug: teamId,
+      avatarUrl: null,
+    })),
+  });
+}
+
+/**
+ * The task's teams are those of `environmentIds`, as the app finds them. Each
+ * environment has its team's id.
+ */
+export function listTeams(environmentIds: ReadonlyArray<string>): void {
+  act(() => {
+    joinTeams(environmentIds);
+    publishEnvironmentArmScope(
+      {
+        poolHostId: POOL_HOST_ID,
+        client: teamStreams.client,
+        viewerId: PROFILE.userId,
+        environmentIds,
+        environmentIdByTeamId: new Map(environmentIds.map((id) => [id, id])),
+        supported: new Set(["environment.communicationGraph.subscribe"]),
+      },
+      "ready",
+      false,
+    );
+  });
+}
+
+/** The task has one team, whose feed gives `pages`. */
+export function teamGives(...pages: PairReadQueued[]): void {
+  teamReadFixture.pages.set(TEAM, pages);
+  listTeams([TEAM]);
+}
+
+/** The task has one team, with `events` and no others in its feed. */
+export function teamHas(
+  events: ReadonlyArray<HostCommunicationGraphCloudFeedEvent>,
+): void {
+  const head = Math.max(0, ...events.map((event) => event.ingestVersion));
+  teamGives(pageAt(events, head));
+}
+
+/**
+ * A team's message numbered `id`, sent just after the person's of that number and
+ * drawn as `messageText`.
+ */
+export function teamSent(
+  id: number,
+  messageText: string,
+): HostCommunicationGraphCloudFeedEvent & { readonly kind: "a2a_message" } {
+  return {
+    ...sent(id, messageText),
+    eventId: teamPosition(id).eventId,
+    originHostId: "host-team",
+    capturedAt: teamPosition(id).capturedAt,
+    originRefId: `receipt-team-${String(id)}`,
+  };
+}
+
+/** The place in the pages of the team's message numbered `id`. */
+export function teamPosition(id: number): PairPosition {
+  return {
+    capturedAt: id * 1000 + 500,
+    eventId: pairCursor(0x100000 + id).eventId,
+  };
+}
+
+/** What the `index`th stream that the tile opened of a team brings. */
+export async function teamStreamBrings(
+  index: number,
+  events: ReadonlyArray<HostCommunicationGraphCloudFeedEvent>,
+  headVersion: number,
+): Promise<void> {
+  const frame = eventsFrame({
+    epicId: EPIC_ID,
+    generation: 0,
+    events,
+    caughtUp: true,
+  });
+  await teamStreamSends(index, { ...frame, headVersion });
+}
+
+/** One page of the replay of the `index`th stream, which goes to `through`. */
+export async function teamStreamReplays(
+  index: number,
+  events: ReadonlyArray<HostCommunicationGraphCloudFeedEvent>,
+  through: number,
+): Promise<void> {
+  const frame = eventsFrame({
+    epicId: EPIC_ID,
+    generation: 0,
+    events,
+    caughtUp: false,
+  });
+  await teamStreamSends(index, { ...frame, cursor: pairCursor(through) });
+}
+
+async function teamStreamSends(
+  index: number,
+  frame: StreamFrameEnvelope,
+): Promise<void> {
+  act(() => {
+    teamStreams.client.armSessions[index].emit(frame, null);
+  });
+  await settleLegendList();
+}
+
+/** Waits for the tile's first `count` reads of teams, and for their answers. */
+export async function teamReads(count: number): Promise<void> {
+  for (let next = 1; next <= count; next += 1) {
+    await act(() => teamReadFixture.asked(next));
+  }
+  await settleLegendList();
+}
+
 /** Every stream the tile opened breaks off, as with the computer it ran on. */
 export function endStreams(): void {
   act(() => {
@@ -930,7 +1091,9 @@ beforeEach(() => {
   feedReadFixture.details.clear();
   pairReadFixture.askedHosts = [];
   pairReadFixture.clientAvailable = true;
-  armFixture.events = [];
+  teamReadFixture.pages.clear();
+  teamReadFixture.requests = [];
+  teamStreams.client = new PoolArmClient();
   chatMessagesFixture.captureCallbacks = false;
   chatMessagesFixture.drawnRows = 0;
   chatMessagesFixture.readerMoved = null;
@@ -957,6 +1120,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  publishEnvironmentArmScope(null, "ready", false);
   restoreLegendListTestClock();
   setPagedGraphOpenerForTests(null);
   __resetCommGraphCloudRegistryForTests();
@@ -997,10 +1161,10 @@ export async function failRead<T>(read: Deferred<T>): Promise<void> {
 }
 
 export {
-  armFixture,
   feedConfiguration,
   openerCalls,
   chatMessagesFixture,
   pairReadFixture,
   feedReadFixture,
+  teamReadFixture,
 };

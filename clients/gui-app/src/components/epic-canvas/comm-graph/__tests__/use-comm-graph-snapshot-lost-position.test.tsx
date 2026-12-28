@@ -62,7 +62,15 @@ const arm = vi.hoisted(() => ({
 vi.mock("@/hooks/environment/use-environment-arms", () => ({
   useEnvironmentArmGraphEvents: () => ({
     ...arm,
-    histories: [{ key: "test-arm", lifetime: null, events: arm.events }],
+    histories: [
+      {
+        key: "test-arm",
+        environmentId: "environment-1",
+        lifetime: null,
+        cursor: null,
+        events: arm.events,
+      },
+    ],
   }),
 }));
 
@@ -605,6 +613,7 @@ describe("play and a held position while the feed is closed", () => {
           ...normalizeCloudEvent(wire),
           eventId: wire.eventId,
           ingestVersion: version,
+          environmentId: null,
           peerEnd: null,
         };
       });

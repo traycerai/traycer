@@ -420,6 +420,7 @@ vi.mock("@/components/home/hooks/use-composer-toolbar-store", () => {
   };
   type ToolbarMockState = {
     readonly accountChosen: boolean;
+    readonly checkingNewBot?: boolean;
     readonly defaultAccount: ToolbarAccount | null;
     readonly setAccountChosen: (chosen: boolean) => void;
     readonly setDefaultAccount: (account: ToolbarAccount | null) => void;
@@ -1206,6 +1207,7 @@ afterEach(() => {
   testState.workspaceReady = true;
   testState.profileDisabled = false;
   testState.packBlocked = false;
+  testState.toolbarStore?.setState({ checkingNewBot: false });
   testState.editorContent = null;
   testState.editContent = null;
   testState.refetchAuthUser.mockReset();
@@ -1766,6 +1768,12 @@ describe("LandingComposer direct submit gate", () => {
     expect(onlyPendingStage()).toMatchObject({ phase: "creating" });
   });
 
+  it("holds the saved model on the new task page until fresh lists arrive", async () => {
+    testState.toolbarStore?.setState({ checkingNewBot: true });
+    await sendFromComposer();
+    expect(testState.submit).not.toHaveBeenCalled();
+    expect(testState.startTask).not.toHaveBeenCalled();
+  });
   it.each([
     ["workspace folder is unresolved", "workspaceReady", false],
     ["selected profile is ineligible", "profileDisabled", true],

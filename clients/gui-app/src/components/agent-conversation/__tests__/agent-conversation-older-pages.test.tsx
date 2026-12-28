@@ -1,7 +1,6 @@
 import { act, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import {
-  armFixture,
   chatMessagesFixture,
   lookAt,
   pageAt,
@@ -11,7 +10,12 @@ import {
   rowTop,
   sent,
   setup,
-  tile,
+  teamGives,
+  teamHas,
+  teamPosition,
+  teamReadFixture,
+  teamReads,
+  teamSent,
   type PairReadPageFixture,
 } from "./agent-conversation-tab-test-support";
 import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
@@ -42,20 +46,28 @@ function rowId(id: number): string {
   return `agent-conversation:host-a:${String(id)}`;
 }
 
+function teamRow(id: number) {
+  return teamSent(id, `Team ${String(id)}`);
+}
+
+function teamRowId(id: number): string {
+  return `agent-conversation:host-team:${String(id)}`;
+}
+
 function olderNotice(): string | null {
   return screen.queryByTestId("agent-conversation-older")?.textContent ?? null;
 }
 
-describe("the older pages, under a team environment's older rows", () => {
-  it("come as the reader scrolls back to where they start, with the first row far above", async () => {
+describe("the older pages, beside a team environment's", () => {
+  it("bring the team's older rows with them, once they reach those, with the reader's row in place", async () => {
     const older = deferred<PairReadPageFixture>();
     pairReadFixture.pages = [rowsPage(60, 99, pairPosition(60)), older.promise];
-    const { handle, view } = setup(true, true);
+    teamHas(Array.from({ length: 40 }, (_, index) => teamRow(10 + index)));
+    setup(true, true);
     await reads(1);
+    await teamReads(1);
+    expect(chatMessagesFixture.drawnRows).toBe(40);
     readUpFrom("Row 99", 900);
-    await settleLegendList();
-    armFixture.events = rowsPage(10, 49, null).events;
-    view.rerender(tile(handle));
     await settleLegendList();
     expect(olderReads()).toEqual([]);
 
@@ -64,7 +76,6 @@ describe("the older pages, under a team environment's older rows", () => {
     await reads(2);
     expect(olderReads()).toEqual([pairPosition(60)]);
     expect(olderNotice()).toBe("Loading earlier messages…");
-    expect(screen.queryByText("Row 10")).toBeNull();
     const top = rowTop("Row 64");
     await act(async () => {
       older.resolve(rowsPage(50, 59, null));
@@ -74,29 +85,34 @@ describe("the older pages, under a team environment's older rows", () => {
 
     expect(rowTop("Row 64")).toBe(top);
     expect(screen.getByText("Row 59")).toBeTruthy();
+    expect(chatMessagesFixture.drawnRows).toBe(90);
     expect(olderNotice()).toBeNull();
   });
 
-  it("come until they reach a reader among those rows", async () => {
-    armFixture.events = [sent(20, "Old"), sent(40, "Old")];
+  it("come from the feed that has been read back the least far", async () => {
     chatMessagesFixture.captureCallbacks = true;
     pairReadFixture.pages = [
       rowsPage(80, 90, pairPosition(80)),
-      rowsPage(60, 70, pairPosition(60)),
-      rowsPage(30, 35, pairPosition(30)),
+      rowsPage(60, 70, null),
     ];
+    teamGives(
+      { ...pageAt([teamRow(85)], 90), next: teamPosition(85) },
+      { ...pageAt([teamRow(50)], 90), next: null },
+    );
     setup(true, true);
     await reads(1);
+    await teamReads(1);
 
-    lookAt(rowId(81));
-    await settleLegendList();
+    lookAt(teamRowId(85));
+    await teamReads(2);
     expect(olderReads()).toEqual([]);
+    expect(teamReadFixture.requests[1]?.before).toEqual(teamPosition(85));
 
-    lookAt(rowId(40));
-    await reads(3);
-
-    expect(olderReads()).toEqual([pairPosition(80), pairPosition(60)]);
-    expect(olderNotice()).toBeNull();
+    lookAt(rowId(80));
+    await reads(2);
+    expect(olderReads()).toEqual([pairPosition(80)]);
+    expect(teamReadFixture.requests).toHaveLength(2);
+    expect(chatMessagesFixture.drawnRows).toBe(24);
   });
 });
 

@@ -7977,6 +7977,7 @@ function useChatTileSessionViewModel(
       isActive,
       currentEpicId,
       node,
+      ownerHostId: chatHostId,
       chatTitle: projectedChatTitle ?? state.chat?.title ?? null,
       forkParent,
       messages: transcript.messages,

@@ -12,10 +12,19 @@ import type {
   StretchRead,
   StretchRow,
 } from "@/lib/comm-graph/held-stretch";
+import { askEnvironmentGraph } from "@/lib/environment-arm/environment-graph-access";
 import { COMMUNICATION_GRAPH_PAGE_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-policy/communication-graph-page-response-timeout";
 
 /** The most one answer may weigh. Its first message comes whatever its size. */
 const PAGE_BYTES = 512 * 1024;
+
+/** A team environment's feed of a task, which only the pool reads. */
+export interface EnvironmentFeed {
+  readonly epicId: string;
+  readonly environmentId: string;
+}
+
+export type GraphPageRequest = Omit<StretchRead, "purpose">;
 
 /** A page, and where the live feed goes on from the moment it was read at. */
 export interface StretchPageAnswer {
@@ -45,7 +54,7 @@ export async function readStretchPage(
   return {
     page: {
       taskId,
-      rows: events.map(pageRow),
+      rows: events.map((event) => stretchRowOfPage(event, null)),
       next,
       readAt: resumeCursor.ingestVersion,
       chats,
@@ -57,30 +66,54 @@ export async function readStretchPage(
 export async function readGraphPage(
   client: HostClient<HostRpcRegistry>,
   epicId: string,
-  read: Omit<StretchRead, "purpose">,
+  read: GraphPageRequest,
   signal: AbortSignal,
 ): Promise<HostCommunicationGraphFeedPageResponseV10> {
   const answer = await client.requestWithOptions(
     "host.communicationGraph.readPage",
-    {
-      epicId,
-      direction: read.direction,
-      cursor: read.cursor,
-      includeCursor: read.includeCursor,
-      maxRows: read.maxRows,
-      maxBytes: PAGE_BYTES,
-    },
-    {
-      idempotencyKey: null,
-      responseTimeoutMs: COMMUNICATION_GRAPH_PAGE_RESPONSE_TIMEOUT_MS,
-      requiredHostMethodVersion: null,
-      signal,
-    },
+    { epicId, ...pageParams(read) },
+    pageOptions(signal),
   );
   return hostCommunicationGraphFeedPageResponseSchemaV10.parse(answer);
 }
 
-function pageRow(event: HostCommunicationGraphFeedPageEventV10): StretchRow {
+/** The same page of a team environment's feed. `client` is the pool's. */
+export async function readEnvironmentGraphPage(
+  client: HostClient<HostRpcRegistry>,
+  feed: EnvironmentFeed,
+  read: GraphPageRequest,
+  signal: AbortSignal,
+): Promise<HostCommunicationGraphFeedPageResponseV10> {
+  const answer = await askEnvironmentGraph(feed, () =>
+    client.requestWithOptions(
+      "environment.communicationGraph.readPage",
+      { ...feed, ...pageParams(read) },
+      pageOptions(signal),
+    ),
+  );
+  return hostCommunicationGraphFeedPageResponseSchemaV10.parse(answer);
+}
+
+const pageParams = (read: GraphPageRequest) => ({
+  direction: read.direction,
+  cursor: read.cursor,
+  includeCursor: read.includeCursor,
+  maxRows: read.maxRows,
+  maxBytes: PAGE_BYTES,
+});
+
+const pageOptions = (signal: AbortSignal) => ({
+  idempotencyKey: null,
+  responseTimeoutMs: COMMUNICATION_GRAPH_PAGE_RESPONSE_TIMEOUT_MS,
+  requiredHostMethodVersion: null,
+  signal,
+});
+
+/** `environmentId` names the feed the page is of, `null` the person's own. */
+export function stretchRowOfPage(
+  event: HostCommunicationGraphFeedPageEventV10,
+  environmentId: string | null,
+): StretchRow {
   const { eventId, ingestVersion, peerEnd } = event;
   return {
     ...normalizeCloudEvent({
@@ -92,6 +125,7 @@ function pageRow(event: HostCommunicationGraphFeedPageEventV10): StretchRow {
     }),
     eventId,
     ingestVersion,
+    environmentId,
     peerEnd,
     detailsMissing: true,
   };

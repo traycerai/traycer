@@ -2893,6 +2893,7 @@ describe("CommGraphTile", () => {
       ...event,
       eventId: "head-" + String(event.id),
       ingestVersion: event.id,
+      environmentId: null,
       peerEnd: null,
     }));
     const last = headRows[headRows.length - 1];

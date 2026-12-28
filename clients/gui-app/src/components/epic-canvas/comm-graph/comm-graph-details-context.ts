@@ -26,8 +26,6 @@ export const CommGraphSelectionScopeContext = createContext<object | null>(
 
 /** Where a pair's panel gets the messages from before the graph's own. */
 export interface CommGraphPairSource extends CommGraphPairGraph {
-  /** The feeds the graph draws from. With others, what was read is not whole. */
-  readonly feeds: string;
   /** `null` while no computer can be asked. */
   readonly read: CommGraphPairReader | null;
   /** Follows every message the feeds bring, until told to stop. */

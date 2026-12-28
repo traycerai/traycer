@@ -1,3 +1,4 @@
+import * as landingImages from "@/lib/composer/landing-image-store";
 import { createRef, type RefObject } from "react";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -65,6 +66,7 @@ afterEach(() => {
 });
 
 function mountSubmit(args: {
+  readonly sidePrompt?: boolean;
   readonly taskId: string;
   readonly editorRef: RefObject<ComposerPromptEditorHandle | null>;
   readonly onSubmitMessage:
@@ -102,6 +104,7 @@ function mountSubmit(args: {
     ...renderHook(() =>
       useChatComposerSubmit({
         taskId: args.taskId,
+        sidePrompt: args.sidePrompt,
         draftAddress: epic1Chat(args.taskId),
         draftStored: true,
         textOnly: false,
@@ -298,6 +301,47 @@ describe("useChatComposerSubmit: an async side chat answering after the draft mo
     imageHash: null,
     droppedElementCount: 0,
   };
+
+  it.each([true, false])(
+    "a crop makes bare /btw a prompt, destination checked = %s",
+    async (sidePrompt) => {
+      const editor = createPromptTextEditorHandle("/btw");
+      const clear = vi.fn(editor.clear);
+      const editorRef = createRef<ComposerPromptEditorHandle | null>();
+      editorRef.current = { ...editor, clear };
+      const onSideChat = vi.fn(() => true);
+      const bytes = vi
+        .spyOn(landingImages, "sessionImageBytes")
+        .mockReturnValue(new Uint8Array([1, 2, 3]));
+      try {
+        useComposerDraftStore
+          .getState()
+          .setSnapshot(address, doc("/btw"), null);
+        useComposerDraftStore
+          .getState()
+          .restoreBrowserAnnotations(address, [
+            { ...annotation, imageHash: "crop" },
+          ]);
+        const { result } = mountSubmit({
+          taskId: TASK,
+          editorRef,
+          sidePrompt,
+          onSubmitMessage: null,
+          onSideChat,
+          supplyFiles: () => null,
+        });
+        await act(async () => {
+          result.current.submitDraft("enter");
+          await Promise.resolve();
+        });
+        expect(bytes).toHaveBeenCalledWith("crop");
+        expect(onSideChat).toHaveBeenCalledTimes(sidePrompt ? 1 : 0);
+        expect(clear).toHaveBeenCalledTimes(sidePrompt ? 1 : 0);
+      } finally {
+        bytes.mockRestore();
+      }
+    },
+  );
 
   /** Presses Send on `/btw ...` with the create still out, then returns the open answer. */
   function pressWithAnswerOut() {

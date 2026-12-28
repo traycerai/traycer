@@ -311,7 +311,14 @@ describe("the graph's feed and cloud authority", () => {
         : Promise.resolve({
             page: {
               taskId: "epic-1",
-              rows: [{ ...row, ...resumeCursor, peerEnd: null }],
+              rows: [
+                {
+                  ...row,
+                  ...resumeCursor,
+                  environmentId: null,
+                  peerEnd: null,
+                },
+              ],
               next: {
                 capturedAt: row.timestamp,
                 eventId: resumeCursor.eventId,
