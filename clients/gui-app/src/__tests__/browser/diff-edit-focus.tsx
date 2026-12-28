@@ -42,8 +42,10 @@ const params = new URLSearchParams(location.search);
 const untracked = params.has("untracked");
 const FILE_NAME = "src/wrapped-lines.ts";
 const RUNNING_DIR = "/work/repo";
+const long = params.has("long");
 const OLD_CONTENT = createFileContents(false);
 const NEW_CONTENT = params.has("empty") ? "" : createFileContents(true);
+const context = long ? 1770 : 115;
 const PATCH = createTwoFilesPatch(
   FILE_NAME,
   FILE_NAME,
@@ -51,7 +53,7 @@ const PATCH = createTwoFilesPatch(
   NEW_CONTENT,
   "",
   "",
-  { context: 3 },
+  { context: params.has("scroll") ? context : 3 },
 );
 const DIFF: GitGetFileDiffResponse = {
   filePath: FILE_NAME,
@@ -80,7 +82,7 @@ const FILE: GitChangedFile = {
 };
 
 function createFileContents(changed: boolean): string {
-  return Array.from({ length: 220 }, (_, index) => {
+  return Array.from({ length: long ? 3000 : 220 }, (_, index) => {
     const lineNumber = index + 1;
     if (lineNumber === 24) {
       return changed
@@ -124,6 +126,7 @@ async function stageRecovery() {
 }
 
 const harness = {
+  active: true,
   version: 0,
   comparisonIdentity: "cmp-1",
   worktreeContent: NEW_CONTENT,
@@ -214,7 +217,7 @@ function useFixtureEditing(surfaceId: string) {
     runningDir: RUNNING_DIR,
     file: FILE,
     surfaceId,
-    isActive: true,
+    isActive: harness.active,
     interactionEnabled: true,
     currentDiff: DIFF,
     currentComparisonIdentity: harness.comparisonIdentity,
@@ -242,7 +245,12 @@ function GitView({
   readonly editSession: GitDiffEditingModel["editSession"];
 }) {
   return (
-    <div id={id}>
+    <div
+      id={id}
+      style={
+        params.has("tab") && !harness.active ? { display: "none" } : undefined
+      }
+    >
       <FileDiffContent
         diff={DIFF}
         fileIdentity={null}
@@ -257,6 +265,7 @@ function GitView({
         sizing="fill"
         scrollContainerRef={null}
         onScroll={null}
+        editState={editing.state}
         editAdapter={editing.editAdapter}
         editSession={editSession}
       />
@@ -379,9 +388,12 @@ export function DiffEditFocusFixture() {
           data-activation-error={editing.notice ?? ""}
         />
         {params.has("recover") && (
-          <button id="recover" onClick={() => void stageRecovery()}>
-            Stage recovery
-          </button>
+          <>
+            <GitDiffEditStatusContent editing={editing} appearance="pill" />
+            <button id="recover" onClick={() => void stageRecovery()}>
+              Stage recovery
+            </button>
+          </>
         )}
         <button
           id="insert-above"
@@ -425,6 +437,17 @@ export function DiffEditFocusFixture() {
               Open second tile
             </button>
           </>
+        )}
+        {params.has("scroll") && (
+          <button
+            id="switch"
+            onClick={() => {
+              harness.active = !harness.active;
+              harness.notify();
+            }}
+          >
+            Switch focus
+          </button>
         )}
         <GitView
           key={generation}

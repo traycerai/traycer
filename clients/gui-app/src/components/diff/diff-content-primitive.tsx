@@ -175,12 +175,16 @@ export function DiffContentPrimitive(
     [props.patch, themeName, props.cacheScope],
   );
   const privateKey = `${readKey}:${surface}`;
-  // Expansion hydrates the parsed object in place. Reparse before editing
-  // so an earlier expansion cannot supply the wrong full file.
-  const parseKey = props.editSession === undefined ? readKey : privateKey;
+  // Expansion hydrates the read model in place. Keep it for a return
+  // from an unchanged edit, but never hand it to the editor.
+  const comparison = useMemo(
+    () => parsePatchFiles(props.patch, readKey),
+    [props.patch, readKey],
+  );
+  const editing = props.editSession !== undefined;
   const parsed = useMemo(
-    () => parsePatchFiles(props.patch, parseKey),
-    [props.patch, parseKey],
+    () => (editing ? parsePatchFiles(props.patch, privateKey) : comparison),
+    [editing, props.patch, privateKey, comparison],
   );
   const load = props.loadDiffFiles;
   const loadDiffFiles = useMemo<FileDiffContentsLoader | undefined>(() => {

@@ -986,6 +986,19 @@ test("Keep mine keeps a recovered draft on the next key", async ({ page }) => {
   const draft = await state.getAttribute("data-model");
   if (!draft?.includes("restored30") || !draft.includes("restored50"))
     throw new Error("Missing recovery");
+  await expect(page.getByRole("button", { name: "Conflict" })).toBeVisible();
+  await lineThirty(page).click();
+  await page.keyboard.type("q");
+  expect(await state.getAttribute("data-model")).toBe(draft);
+  await expect(diffRoot(page).locator('[contenteditable="true"]')).toHaveCount(
+    0,
+  );
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await lineThirty(page).dblclick({ position: { x: 12, y: 8 } });
+  await page.keyboard.press("ControlOrMeta+c");
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
+    "const",
+  );
   await page.locator("#keep-mine").click();
   await expect(state).toHaveAttribute("data-saved", draft);
   const restored = draft.split("\n")[29];
@@ -1031,3 +1044,44 @@ test("Keep mine leaves an initially empty Git file editable", async ({
   await expect(state).toHaveAttribute("data-attach-count", "1");
   expect(errors).toEqual([]);
 });
+
+for (const [mode, number] of [
+  ["tab", 145],
+  ["pane", 1800],
+] as const) {
+  test(`leaving a Git edit keeps the expanded row and scroll offset across a ${mode} switch`, async ({
+    page,
+  }) => {
+    await page.goto(
+      fixture("diff-edit-focus") +
+        (mode === "tab" ? "?scroll&tab" : "?scroll&long"),
+    );
+    const root = diffRoot(page);
+    await root.locator(TRAILING_EXPANDER).first().click();
+    const row = root.locator(
+      `[data-additions] [data-content] > [data-line="${number}"]`,
+    );
+    await row.evaluate((line) => line.scrollIntoView({ block: "center" }));
+    await row.click();
+    await expect(root.locator("[data-caret]")).toBeAttached();
+    const viewport = page.locator("#tile [data-diffs-host] > div").first();
+    const offset = await viewport.evaluate((el) => el.scrollTop);
+    expect(offset).toBeGreaterThan(0);
+    const host = await root.evaluateHandle((el) => el);
+    await page.locator("#switch").click();
+    await expect(root.locator('[contenteditable="true"]')).toHaveCount(0);
+    await page.locator("#switch").click();
+    await expect(root).toBeVisible();
+    expect(await viewport.evaluate((el) => el.scrollTop)).toBe(offset);
+    expect(await host.evaluate((el) => el.isConnected)).toBe(true);
+    await expect(row).toBeInViewport();
+    await expect(root.locator("[data-collapse-button]").first()).toBeAttached();
+    const next = root.locator(
+      `[data-additions] [data-content] > [data-line="${number + 1}"]`,
+    );
+    await next.click({ position: { x: 1, y: 8 } });
+    await expect(root.locator("[data-caret]")).toBeAttached();
+    await page.keyboard.type("h");
+    await expect(next).toHaveText(`hconst value${number + 1} = ${number + 1};`);
+  });
+}

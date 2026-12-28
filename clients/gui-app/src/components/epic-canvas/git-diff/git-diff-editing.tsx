@@ -95,6 +95,17 @@ function computeEditSeedCapture(args: {
   return { hydration, conflicted, content };
 }
 
+function editAccess(
+  canOfferEdit: boolean,
+  active: boolean,
+  editSeed: EditSeed | null,
+) {
+  // A recovered conflict shows disk text. Editing that view would replace
+  // the retained draft before the user has chosen which version to keep.
+  const readOnly = active && editSeed?.conflicted === true;
+  return { enabled: canOfferEdit && !readOnly, editable: active && !readOnly };
+}
+
 /** Exponential backoff for the drift-comparison retry, capped at 30s. */
 export const DRIFT_RETRY_BASE_DELAY_MS = 2_000;
 export const DRIFT_RETRY_MAX_DELAY_MS = 30_000;
@@ -402,9 +413,11 @@ export function useGitDiffEditing(
     queryClient,
   ]);
 
+  const [editSeed, setEditSeed] = useState<EditSeed | null>(null);
+  const access = editAccess(canOfferEdit, active, editSeed);
   const editAdapter = useDiffClickToEdit({
     surfaceId: args.surfaceId,
-    enabled: canOfferEdit,
+    enabled: access.enabled,
     active,
     onActivate: begin,
     onActivationError: () => {
@@ -429,7 +442,6 @@ export function useGitDiffEditing(
   // Activation claims ownership only after journal recovery. An earlier
   // snapshot can still contain the disk baseline or another tile's draft.
   // Freeze the seed during render so a later keystroke cannot rebuild it.
-  const [editSeed, setEditSeed] = useState<EditSeed | null>(null);
   const capturedEditSeed = computeEditSeedCapture({
     hydration,
     state: fileSession.state,
@@ -494,7 +506,7 @@ export function useGitDiffEditing(
   }, [args.hostId, conflictDiskContent, fileSession, readLatestDisk]);
 
   const gitDiffEditSession = computeGitDiffEditSession(
-    active,
+    access.editable,
     hydration !== null,
     editableFiles,
     editAdapter.editorOptions,
