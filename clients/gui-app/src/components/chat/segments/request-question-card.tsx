@@ -32,7 +32,7 @@ import {
 } from "@/components/chat/segments/interview-visuals";
 import {
   OptionRow,
-  OTHER_ANSWER_LABEL,
+  OTHER_LABEL,
   OTHER_PLACEHOLDER,
   OtherAnswerFrame,
   OtherPickRow,
@@ -662,7 +662,7 @@ function InterruptNow(props: {
         <AgentSpinningDots
           className={undefined}
           testId={undefined}
-          variant={undefined}
+          variant="dots2"
         />
       ) : null}
     </Button>
@@ -954,7 +954,7 @@ function CardActionsRow(props: {
             <AgentSpinningDots
               className={undefined}
               testId={undefined}
-              variant={undefined}
+              variant="dots2"
             />
           ) : null}
         </Button>
@@ -988,7 +988,7 @@ function CardActionsRow(props: {
           <AgentSpinningDots
             className={undefined}
             testId={undefined}
-            variant={undefined}
+            variant="dots2"
           />
         ) : null}
       </Button>
@@ -1227,7 +1227,7 @@ function FieldControl(props: {
   );
 }
 
-/** The "Other" row: a pickable row, then the answer field in its frame. */
+/** The typed-answer row: a pickable row, then the field in its frame. */
 function OtherAnswer(props: {
   readonly number: number | null;
   readonly draft: FieldDraft;
@@ -1261,7 +1261,7 @@ function OtherAnswer(props: {
       <RequestAnswerEditor
         content={draft.content}
         text={draft.text}
-        accessibleName={OTHER_ANSWER_LABEL}
+        accessibleName={OTHER_LABEL}
         placeholder={OTHER_PLACEHOLDER}
         disabled={props.disabled}
         startLive={props.startLive}

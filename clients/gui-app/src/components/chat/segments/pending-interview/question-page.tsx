@@ -29,7 +29,9 @@ import { cn } from "@/lib/utils";
 import type { DraftAnswer } from "./interview-draft";
 import { QUESTION_TRANSITION } from "./use-interview-card";
 
-const OTHER_LABEL = "Other";
+/** The typed answer's row, and the field it becomes. */
+export const OTHER_LABEL = "Type your answer";
+export const OTHER_PLACEHOLDER = `${OTHER_LABEL}…`;
 
 function interviewOptionKey(
   options: ReadonlyArray<InterviewQuestionOption>,
@@ -154,7 +156,7 @@ export function QuestionPage(props: QuestionPageProps) {
         ref={focusFieldIfActive}
         value={draft.otherText}
         onChange={(e) => onFreeTextChange(e.target.value)}
-        placeholder="Type your answer…"
+        placeholder={OTHER_PLACEHOLDER}
         className={ANSWER_TEXTAREA_CLASS}
         rows={2}
         aria-label="Interview answer"
@@ -237,7 +239,7 @@ export function OtherRow(props: OtherRowProps) {
           value={value}
           onChange={(e) => onValueChange(e.target.value)}
           placeholder={OTHER_PLACEHOLDER}
-          aria-label={OTHER_ANSWER_LABEL}
+          aria-label={OTHER_LABEL}
           data-native-scrollbar="true"
           rows={1}
           className="field-sizing-content max-h-[3lh] min-w-0 flex-1 resize-none overflow-y-auto bg-transparent text-ui-sm text-foreground outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-60"
@@ -257,10 +259,7 @@ export function OtherRow(props: OtherRowProps) {
   );
 }
 
-export const OTHER_ANSWER_LABEL = `${OTHER_LABEL} answer`;
-export const OTHER_PLACEHOLDER = "Type your answer…";
-
-/** The selected "Other" row's frame around its answer field. */
+/** The picked typed-answer row's frame around its field. */
 export function OtherAnswerFrame(props: {
   recommendedTag: ReactNode;
   /** A control at the frame's far end; `null` for none. */
@@ -281,7 +280,7 @@ export function OtherAnswerFrame(props: {
   );
 }
 
-/** The "Other" row before it is picked. */
+/** The typed-answer row before it is picked. */
 export function OtherPickRow(props: {
   number: number | null;
   disabled: boolean;
@@ -311,7 +310,7 @@ export function OtherPickRow(props: {
   );
 }
 
-// Circular pencil badge for the "Other" affordance - filled once it is the
+// Circular pencil badge for the typed answer - filled once it is the
 // active custom answer, mirroring the option number badges.
 function OtherIconBadge(props: { selected: boolean }) {
   return (
@@ -477,7 +476,7 @@ function ChoiceHint({ row }: { row: OptionRowProps }) {
         <AgentSpinningDots
           className={undefined}
           testId={undefined}
-          variant={undefined}
+          variant="dots2"
         />
       ) : (
         <OptionNumberBadge index={row.number} always />

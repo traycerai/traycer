@@ -1,6 +1,6 @@
 import type { MouseEvent } from "react";
 
-// The rich editor's line carries the role; the "Other" row is a native textarea.
+// The rich editor's line carries the role; the older card has a native textarea.
 const ANSWER_LINE = '[role="textbox"], textarea';
 
 /**
