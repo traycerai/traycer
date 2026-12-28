@@ -10,6 +10,7 @@ import { expect } from "vitest";
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import { openFixtureSessionAtHost } from "@/__tests__/browser/chat-tree-fixture-session";
+import { ChatOpencodeLineContext } from "@/hooks/harnesses/chat-opencode-line-context";
 import { ChatComposer } from "@/components/chat/composer/chat-composer";
 import { ChatComposerBannerPortalProvider } from "@/components/chat/composer/chat-composer-banner-portal";
 import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state";
@@ -41,6 +42,7 @@ import { KEPT_CHATS_HOST_ID, keptChatsHost } from "./kept-chats-host";
 
 /** One task's chat, which runs in a folder of its own. */
 export interface KeptChat {
+  readonly line?: 1 | 2;
   readonly epicId: string;
   readonly chatId: string;
   readonly folder: string;
@@ -127,7 +129,7 @@ function KeptChatComposer(props: {
   const { chat, viewTabId, saved } = props;
   const settings = useStore(saved, (byChat) => byChat[chat.chatId]);
   const awaitsAccess = useStore(chat.access, (access) => access.wait);
-  return (
+  const composer = (
     <ChatComposer
       taskId={chat.chatId}
       isActive
@@ -143,7 +145,7 @@ function KeptChatComposer(props: {
       fallbackSettingsSeed={settings}
       providerFallback={NO_PROVIDER_FALLBACK}
       onSubmitMessage={chat.send ?? (() => false)}
-      onSideChat={null}
+      onSideChat={chat.line ? () => true : null}
       onSettingsChange={null}
       activeTurnStatus={chat.turnRunning ? "running" : null}
       steerCapable={chat.turnRunning === true}
@@ -168,6 +170,13 @@ function KeptChatComposer(props: {
       restingSandbox={null}
       awaitsAccess={awaitsAccess}
     />
+  );
+  return chat.line ? (
+    <ChatOpencodeLineContext value={chat.line}>
+      {composer}
+    </ChatOpencodeLineContext>
+  ) : (
+    composer
   );
 }
 

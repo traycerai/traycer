@@ -2681,18 +2681,25 @@ function DraftEditor(props: {
           dispatch.started = true;
           const targetHostId = request.hostId;
           if (!hostClient || !currentTarget(targetHostId))
-            throw new Error("Reconnect to this computer and retry.");
+            throw new FirstSendValidationError(
+              "Reconnect to this computer and retry.",
+            );
           if (!request.initialMessage)
-            throw new Error("The draft has no opening message.");
+            throw new FirstSendValidationError(
+              "The draft has no opening message.",
+            );
           const resent = await reinlineRefusedSendContent({
             content: request.initialMessage.content,
             hostId: targetHostId,
           });
           const content = sendableContent(resent.content, files);
-          if (resent.unresolved.length > 0 || content === null)
-            throw new Error("An attachment isn't available. Try again.");
+          if (resent.unresolved.length > 0 || content === null) {
+            const message = "An attachment isn't available. Try again.";
+            if (!current.submission) toast.error(message);
+            throw new FirstSendValidationError(message);
+          }
           if (!currentTarget(targetHostId))
-            throw new Error(
+            throw new FirstSendValidationError(
               "Reconnect to the computer and account that started this draft.",
             );
           if (!stillReady())

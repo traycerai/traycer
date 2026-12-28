@@ -13,6 +13,7 @@ import { queryClient } from "@/lib/query-client";
 import {
   harnessRow,
   providerRow,
+  opencodeProviderRow,
 } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { claudeState, model, profile } from "./profile-rate-limit-fixtures";
 
@@ -60,6 +61,7 @@ const METHODS = {
 let reads: ListRead[] = [];
 let signedIn = true;
 let installingPi = false;
+let lineOne: string | null = null;
 let piVersion: string | null = null;
 let holdProviders: Promise<void> | null = null;
 let holdModels: Promise<void> | null = null;
@@ -69,6 +71,28 @@ let requestCounter = 0;
 
 function read(method: string, names: string | null): void {
   reads.push({ method, names });
+}
+
+function engineRows() {
+  if (!lineOne) return [];
+  const engine = opencodeProviderRow(
+    { status: "installed", version: "2.0.0" },
+    {},
+  );
+  const version = lineOne;
+  return [
+    {
+      ...engine,
+      managedLines: engine.managedLines?.map((item) =>
+        item.line === 1
+          ? {
+              ...item,
+              managedInstallState: { status: "installed" as const, version },
+            }
+          : item,
+      ),
+    },
+  ];
 }
 
 function piRows() {
@@ -88,14 +112,19 @@ const messenger = new MockHostMessenger<HostRpcRegistry>({
         harnesses: [
           harnessRow("claude", {}),
           harnessRow("codex", {}),
+          ...(lineOne ? [harnessRow("opencode", {})] : []),
           ...(installingPi || piVersion
             ? [harnessRow("pi", { available: !installingPi })]
             : []),
         ],
       };
     },
-    "agent.gui.listModels": async ({ harnessId }) => {
+    "agent.gui.listModels": async ({ harnessId, opencodeLine }) => {
       read("agent.gui.listModels", harnessId);
+      if (harnessId === "opencode") {
+        read("line", String(opencodeLine));
+        if (opencodeLine === 1 && holdModels) await holdModels;
+      }
       if (harnessId === "pi" && holdModels) await holdModels;
       return {
         harnessId,
@@ -120,6 +149,7 @@ const messenger = new MockHostMessenger<HostRpcRegistry>({
       return {
         providers: [
           ...piRows(),
+          ...engineRows(),
           signedIn
             ? state
             : { ...state, auth: { ...state.auth, status: "unauthenticated" } },
@@ -162,6 +192,9 @@ function freshSpine() {
 }
 let spine = freshSpine();
 export const keptChatsHost = {
+  lineOne: (version: string) => {
+    lineOne = version;
+  },
   installedPi: (version: string) => {
     installingPi = false;
     piVersion = version;
@@ -222,6 +255,7 @@ export const keptChatsHost = {
     missingFolders = [];
     signedIn = true;
     installingPi = false;
+    lineOne = null;
     piVersion = null;
     holdProviders = null;
     holdModels = null;

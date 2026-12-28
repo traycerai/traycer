@@ -14,9 +14,16 @@ import {
   startDraftTileCase,
   USER,
 } from "@/components/epic-canvas/renderers/__tests__/chat-draft-tile-test-support";
+import {
+  editChatDraft,
+  readChatDraft,
+} from "@/stores/task-bots/chat-draft-store";
+import { model } from "@/components/chat/composer/__tests__/profile-rate-limit-fixtures";
+import { inlineHashOnlyImageBytes } from "@/lib/composer/image-atoms";
+import * as images from "@/lib/drafts/draft-image-retry-content";
 import type { ComponentProps } from "react";
 import type { QueryClient } from "@tanstack/react-query";
-import { act } from "@testing-library/react";
+import { act, fireEvent, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
@@ -226,6 +233,112 @@ beforeEach(() => {
 
 afterEach(endDraftTileCase);
 
+it("keeps an unsent image draft editable and waits for installation before retry", async () => {
+  const hash = "a".repeat(64);
+  const content = {
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        content: [
+          {
+            type: "imageAttachment",
+            attrs: {
+              id: "pic",
+              fileName: "pic.png",
+              mimeType: "image/png",
+              hash,
+            },
+          },
+        ],
+      },
+    ],
+  };
+  const retry = vi
+    .spyOn(images, "reinlineRefusedSendContent")
+    .mockResolvedValueOnce({ content, unresolved: [hash] })
+    .mockResolvedValue({
+      content: inlineHashOnlyImageBytes(content, new Map([[hash, "AA=="]])),
+      unresolved: [],
+    });
+  let downloading = false;
+  const provider = () => ({
+    providers: [
+      providerRow(
+        "pi",
+        downloading
+          ? { status: "downloading", percent: null }
+          : { status: "installed", version: "1" },
+      ),
+    ],
+    native: null,
+  });
+  const { draft, messenger, queryClient } = await mountDraftTileRig({
+    thread: null,
+    remoteHosts: [],
+    rows: [],
+    prepareDraft: async (created) => {
+      await editChatDraft(created, { content });
+      useComposerRunSettingsStore
+        .getState()
+        .setEpicRunSettings(
+          EPIC,
+          HOST,
+          { ...CLAUDE_SETTINGS, harnessId: "pi", model: "saved-model" },
+          1,
+        );
+    },
+    handlers: {
+      ...claudeHandlers(),
+      "providers.list": provider,
+      "agent.gui.listHarnesses": () => ({
+        harnesses: [harnessRow("pi", { available: !downloading })],
+      }),
+      "agent.gui.listModels": ({ harnessId }) => ({
+        harnessId,
+        models: [{ ...model("saved-model", "Saved"), harnessId }],
+      }),
+      "epic.createChat": (request) => ({
+        chatId: request.chatId,
+        resolution: "created",
+      }),
+    },
+  });
+  try {
+    await untilClockless(() => !!bodySeam.latestProps?.canSubmit);
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await untilClockless(
+      () =>
+        retry.mock.calls.length === 1 &&
+        bodySeam.latestProps?.canSubmit === true,
+    );
+    expect(askedOf(messenger, HOST, "epic.createChat")).toBe(false);
+    expect((await readChatDraft(USER, draft.id))?.submission).toBeNull();
+    const update = async () => {
+      await act(async () => {
+        await queryClient.invalidateQueries({
+          predicate: (q) => q.queryKey.includes("providers.list"),
+        });
+      });
+    };
+    downloading = true;
+    await update();
+    await untilClockless(() => toolbarState().catalog.waitingForPack === true);
+    await act(async () => {
+      await bodySeam.latestProps?.onSubmit();
+    });
+    expect(bodySeam.latestProps?.canSubmit).toBe(false);
+    expect(askedOf(messenger, HOST, "epic.createChat")).toBe(false);
+    downloading = false;
+    await update();
+    await untilClockless(() => !!bodySeam.latestProps?.canSubmit);
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await untilClockless(() => askedOf(messenger, HOST, "epic.createChat"));
+    expect(retry).toHaveBeenCalledTimes(2);
+  } finally {
+    retry.mockRestore();
+  }
+});
 it("holds the saved model on a failed pack in an unsent New bot tab", async () => {
   const { messenger, queryClient } = await mountDraftTileRig({
     thread: null,

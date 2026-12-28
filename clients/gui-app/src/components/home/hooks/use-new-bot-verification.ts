@@ -18,6 +18,34 @@ function afterRecovery(check: Check): Check {
   return check === "installation" || check === "both" ? "both" : "recovery";
 }
 
+type CatalogHistory = Map<
+  string,
+  { version: string | undefined; waiting: boolean }
+>;
+
+// A side prompt temporarily uses the new chat's catalog. Leaving a
+// catalog cancels its reads, but its installation still needs checking.
+function needsInstallationRead(
+  history: CatalogHistory,
+  scope: string,
+  {
+    version,
+    installing,
+    entering,
+  }: { version: string | undefined; installing: boolean; entering: boolean },
+) {
+  const previous = history.get(scope);
+  // A version can be unknown during reconnect. Only two known versions
+  // of the same pack establish that the engine changed.
+  const changed =
+    version !== undefined &&
+    previous?.version !== undefined &&
+    previous.version !== version;
+  const waiting = installing || changed || previous?.waiting === true;
+  history.set(scope, { version: version ?? previous?.version, waiting });
+  return installing || changed || (entering && waiting);
+}
+
 type Read = Pick<SingleHostQueryResult<unknown>, "entryHash" | "refetch">;
 
 // Recovery already refreshes active provider and harness lists, except for
@@ -88,24 +116,26 @@ export function useNewBotVerification(input: {
   const owed = useRef<Check>(null);
   const checking = useStore(store, (state) => state.checkingNewBot === true);
   const { cached, strict, version, matches } = input;
-  const lastVersion = useRef<string | undefined>(undefined);
+  const history = useRef<CatalogHistory>(new Map());
   const [needsMatch, setNeedsMatch] = useState(false);
   // A refresh of the same slot changes isFetchedAfterMount. Only a
   // change in scope can turn that initial observation into a new check.
   useLayoutEffect(() => {
-    if (current.current !== scope) {
-      current.current = scope;
-      lastVersion.current = undefined;
+    const entering = current.current !== scope;
+    current.current = scope;
+    if (entering) {
       if (!strict) owed.current = null;
       else if (scope && cached && !installing) owed.current = "recovery";
       setNeedsMatch(false);
     }
-    // A host can finish an upgrade while disconnected. Only two known
-    // versions of the same pack establish that the engine changed.
-    const changed =
-      version && lastVersion.current && lastVersion.current !== version;
-    if (version) lastVersion.current = version;
-    if (installing || changed) {
+    if (!scope) return;
+    if (
+      needsInstallationRead(history.current, scope, {
+        version,
+        installing,
+        entering,
+      })
+    ) {
       owed.current =
         owed.current === "recovery" || owed.current === "both"
           ? "both"
@@ -184,7 +214,10 @@ export function useNewBotVerification(input: {
     readModels,
   ]);
   useLayoutEffect(() => {
-    if (matches && !checking && !owed.current) setNeedsMatch(false);
-  }, [matches, checking]);
+    if (!scope || !matches || checking || owed.current) return;
+    const entry = history.current.get(scope);
+    if (entry) entry.waiting = false;
+    setNeedsMatch(false);
+  }, [scope, matches, checking]);
   return managed && (checking || (needsMatch && !matches));
 }

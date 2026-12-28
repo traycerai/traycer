@@ -330,6 +330,39 @@ describe("a chat's message box, when its task leaves the screen and returns", ()
     fireEvent.keyDown(editor, { key: "Enter" });
     await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
   });
+  it("keeps the line 1 upgrade check when /btw switches to the default line and back", async () => {
+    const send = vi.fn(() => true);
+    const current = { ...FIRST, line: 1 as const, send };
+    const models = Promise.withResolvers<void>();
+    keptChatsHost.lineOne("1.0.0");
+    const chats = renderKeptChats([current], current);
+    chats.saveProvider(current, "opencode");
+    await chatsSettled();
+    const editor = await chat(current.chatId).findByTestId("composer-editor");
+    await waitFor(() => expect(editorOf(editor).isInitialized).toBe(true));
+    const lineRead = () =>
+      keptChatsHost
+        .takeReads()
+        .filter((r) => r.method === "line")
+        .map((r) => r.names);
+    expect(lineRead()).toContain("1");
+    keptChatsHost.lineOne("1.1.0");
+    keptChatsHost.holdLists(null, models.promise);
+    act(() => keptChatsHost.endTurn(50));
+    await waitFor(() => expect(lineRead()).toContain("1"));
+    typeInto(editor, "/btw question");
+    await waitFor(() => expect(lineRead()).toContain("undefined"));
+    act(() => {
+      editorOf(editor).commands.setContent("<p>question</p>");
+    });
+    await waitFor(() => expect(lineRead()).toContain("1"));
+    fireEvent.keyDown(editor, { key: "Enter" });
+    expect(send).not.toHaveBeenCalled();
+    models.resolve();
+    await chatsSettled();
+    fireEvent.keyDown(editor, { key: "Enter" });
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+  });
   it("holds the saved model on screen when a restored chat and its neighbour share a pending pack", async () => {
     keptChatsHost.installPi();
     const chats = renderKeptChats([FIRST, SECOND], FIRST);
