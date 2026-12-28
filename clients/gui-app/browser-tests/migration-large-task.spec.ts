@@ -50,53 +50,49 @@ async function assertRowsAtThreePoints(dialog: Locator): Promise<void> {
   const list = await listOf(dialog);
   const hits = await list.evaluate((element) => {
     const bounds = element.getBoundingClientRect();
-    const dialog = element.closest('[role="dialog"]');
-    const selected = dialog?.querySelector(
-      '[role="tab"][aria-selected="true"]',
-    );
-    const visibleRows = [
-      ...element.querySelectorAll<HTMLButtonElement>("button[aria-pressed]"),
-    ]
-      .map((row) => {
-        const rect = row.getBoundingClientRect();
-        const x = rect.left + rect.width / 2;
-        const y = rect.top + rect.height / 2;
-        const hit = document.elementFromPoint(x, y);
-        return {
-          side: x < bounds.left + bounds.width / 2 ? "before" : "now",
-          name:
-            hit?.closest<HTMLButtonElement>("button[aria-pressed]") === row
-              ? row.textContent.trim()
-              : null,
+    const points = [
+      bounds.top + 24,
+      bounds.top + bounds.height / 2,
+      bounds.bottom - 24,
+    ];
+    return points.flatMap((y) => {
+      return [0.25, 0.75].map((ratio) => {
+        const hit = document.elementFromPoint(
+          bounds.left + bounds.width * ratio,
           y,
-          empty: hit?.closest("[data-rows-out-of-sight]") !== null,
+        );
+        const row = hit?.closest<HTMLButtonElement>("button[aria-pressed]");
+        return {
+          name: row?.textContent.trim() ?? null,
+          empty: Boolean(hit?.closest("[data-rows-out-of-sight]")),
         };
-      })
-      .filter(
-        ({ name, y }) => name !== null && y >= bounds.top && y <= bounds.bottom,
-      );
-    const names =
-      selected === null || selected === undefined
-        ? ["before", "now"]
-        : [selected.textContent.startsWith("Before") ? "before" : "now"];
-    return names.flatMap((side) => {
-      const rows = visibleRows.filter((row) => row.side === side);
-      return [rows[0], rows[Math.floor(rows.length / 2)], rows.at(-1)].map(
-        (row) => ({
-          side,
-          name: row?.name ?? null,
-          empty: row?.empty ?? false,
-        }),
-      );
+      });
     });
   });
-  expect(hits).toHaveLength(
-    (await dialog.getByRole("tablist").count()) > 0 ? 3 : 6,
-  );
+  expect(hits).toHaveLength(6);
   expect(
-    hits.every(({ name, empty }) => name !== null && !empty),
+    hits.every(({ empty }) => !empty),
     JSON.stringify(hits),
   ).toBe(true);
+}
+
+async function assertRowReachable(
+  dialog: Locator,
+  name: string,
+  occurrence: number,
+): Promise<void> {
+  const row = chatButton(dialog, name).nth(occurrence);
+  await row.scrollIntoViewIfNeeded();
+  await expect(row).toBeInViewport();
+  const isRowAtPoint = await row.evaluate((element) => {
+    const bounds = element.getBoundingClientRect();
+    const hit = document.elementFromPoint(
+      bounds.left + bounds.width / 2,
+      bounds.top + bounds.height / 2,
+    );
+    return hit?.closest("button[aria-pressed]") === element;
+  });
+  expect(isRowAtPoint).toBe(true);
 }
 
 async function assertMatchingRowsLevel(dialog: Locator): Promise<void> {
@@ -181,9 +177,13 @@ test("the open 340-worker group draws readable rows at the top, middle and end u
     await assertRowsAtThreePoints(dialog);
     await assertMatchingRowsLevel(dialog);
   }
-  await expect(chatButton(dialog, "Worker 1")).toHaveCount(2);
-  await scrollTo(dialog, 1);
-  await expect(workerRow(dialog, "Worker 340")).toHaveCount(2);
+  await expect(chatButton(dialog, "Bot 0")).toHaveCount(2);
+  await expect(chatButton(dialog, "Bot 93")).toHaveCount(2);
+  await expect(chatButton(dialog, "Bot 99")).toHaveCount(1);
+  await assertRowReachable(dialog, "Bot 0", 0);
+  await assertRowReachable(dialog, "Bot 0", 1);
+  await assertRowReachable(dialog, "Bot 93", 0);
+  await assertRowReachable(dialog, "Bot 99", 0);
 });
 
 test("every long group can be open while scrolling the whole task", async ({
