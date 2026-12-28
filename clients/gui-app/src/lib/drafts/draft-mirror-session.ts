@@ -105,7 +105,10 @@ export interface DraftDirtyWrite {
   readonly landingRow?: LandingDraftTab;
   readonly readLanding?: () => LandingDraftTab | undefined;
   /** Re-key this open landing editor only while it still belongs to this mirror. */
-  readonly separateLandingEdit?: () => string | { viewOnly: true } | null;
+  readonly separateLandingEdit?: () =>
+    | string
+    | { dropMissingMirror: () => void }
+    | null;
   /** Send already chose the last version it can retire. Resume only on refusal. */
   readonly landingSubmitting?: () => boolean;
   readonly composerGeneration?: () => number | null;
@@ -2396,7 +2399,10 @@ export class DraftMirrorSession {
       });
   }
 
-  private separateLandingEdit(entry: CollectedWrite): void {
+  private separateLandingEdit(
+    entry: CollectedWrite,
+    refusal: DraftSaveRefusal | undefined,
+  ): void {
     const { draftId } = entry.write;
     if (entry.landingSubmitting?.()) {
       this.scheduleRetry(draftId);
@@ -2407,20 +2413,45 @@ export class DraftMirrorSession {
       if (this.sink.isDirty(draftId)) this.scheduleRetry(draftId);
       return;
     }
-    const held = this.held.get(draftId);
     if (typeof copy !== "string") {
-      if (held?.kind === "tombstone")
-        this.sink.applyDelete(draftId, held.revision, this.hostId);
-      else if (this.listedStoreId) this.scheduleRetry(draftId);
+      this.settleLandingView(draftId, copy.dropMissingMirror, refusal);
       return;
     }
+    this.stopLandingWrite(draftId);
+    this.noteDirty(copy);
+    // The listing skipped this ID while its editor was dirty. The cloud
+    // stream ignores our own writes, so list again once the ID is free.
+    void this.refresh();
+  }
+
+  private stopLandingWrite(draftId: string) {
     this.clearTimer(draftId);
     const pending = this.sendChain.get(draftId);
     if (pending) pending.next = null;
     forgetLandingSave(draftId, this.hostId);
-    this.noteDirty(copy);
-    // The listing skipped this ID while its editor was dirty. The cloud
-    // stream ignores our own writes, so list again once the ID is free.
+  }
+
+  private settleLandingView(
+    draftId: string,
+    dropMissingMirror: () => void,
+    refusal: DraftSaveRefusal | undefined,
+  ) {
+    const held = this.held.get(draftId);
+    if (held?.kind === "tombstone") {
+      this.stopLandingWrite(draftId);
+      this.sink.applyDelete(draftId, held.revision, this.hostId);
+      return;
+    }
+    if (refusal?.kind !== "spent" && refusal?.kind !== "missing") {
+      if (this.listedStoreId) this.scheduleRetry(draftId);
+      return;
+    }
+    // A checked refusal can precede the stream. Only a witnessed deletion
+    // retires the ID. Mere absence drops this mirror and permits a later row.
+    this.stopLandingWrite(draftId);
+    if (refusal.kind === "spent" && refusal.revision)
+      this.sink.applyDelete(draftId, refusal.revision, this.hostId);
+    else dropMissingMirror();
     void this.refresh();
   }
 
@@ -2524,7 +2555,7 @@ export class DraftMirrorSession {
       default:
         return null;
     }
-    this.separateLandingEdit(entry);
+    this.separateLandingEdit(entry, refusal);
     return null;
   }
 

@@ -2588,7 +2588,10 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
             "take" &&
           !draftHasWorkInFlight(live)
         )
-          return { viewOnly: true };
+          return {
+            dropMissingMirror: () =>
+              useLandingDraftStore.getState().dropLocalMirror(live.id),
+          };
         return copyConflictingLandingDraft(draft.id);
       },
     });

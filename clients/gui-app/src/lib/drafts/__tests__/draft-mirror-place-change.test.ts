@@ -2001,6 +2001,77 @@ describe("an open composer while its draft is being listed", () => {
     },
   );
 
+  it.each(["spent", "missing"])(
+    "settles a view-only %s refusal without a stream frame or a retry loop",
+    async (answer) => {
+      negotiateComputerDraftMethods(1);
+      bindLandingAdoptionHost(COMPUTER);
+      const id = "deleted-off-stream";
+      computer.rows = [startDraft(id, 1, "base", 10)];
+      const session = await openOnComputer();
+      const state = useLandingDraftStore.getState;
+      state().openDraft(id);
+      computer.rows = [];
+      if (answer === "spent") computer.tombstones.set(id, 2);
+      const listed = vi.fn();
+      computer.onList = listed;
+      state().closeDraft(id);
+      await session.flush([id]);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(computer.upsertRequests).toHaveLength(1);
+      expect(computer.upsertRequests[0]).toMatchObject({
+        expectedRevision: 1,
+        storeId: computer.storeId,
+        draft: { draftId: id, portable: { closed: true } },
+      });
+      expect(state().drafts).toEqual([]);
+      expect(computer.rows).toEqual([]);
+      expect(listed).toHaveBeenCalledOnce();
+      if (answer === "missing") {
+        // Without a tombstone the ID is still eligible to be listed.
+        computer.rows = [startDraft(id, 2, "returned", 20)];
+        const relisted = session.refresh();
+        await vi.advanceTimersByTimeAsync(1000);
+        await relisted;
+        expect(row(id)?.content).toEqual(typed("returned"));
+      }
+    },
+  );
+
+  it.each(["spent", "missing"])(
+    "keeps typing that overtakes a %s refusal of a close",
+    async (answer) => {
+      negotiateComputerDraftMethods(1);
+      bindLandingAdoptionHost(COMPUTER);
+      const id = "typed-during-close";
+      computer.rows = [startDraft(id, 1, "base", 10)];
+      const session = await openOnComputer();
+      const state = useLandingDraftStore.getState;
+      state().openDraft(id);
+      computer.rows = [];
+      if (answer === "spent") computer.tombstones.set(id, 2);
+      state().closeDraft(id);
+      computer.beforeSave = () => {
+        computer.beforeSave = null;
+        state().openDraft(id);
+        state().setDraftContent(id, typed("more typing"), null);
+      };
+      await session.flush([id]);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(row(id)).toBeUndefined();
+      expect(state().drafts).toMatchObject([
+        { closed: false, content: typed("more typing") },
+      ]);
+      expect(computer.rows).toMatchObject([
+        {
+          draftId: state().drafts[0].id,
+          revision: 1,
+          portable: { content: typed("more typing") },
+        },
+      ]);
+    },
+  );
+
   it.each(["close", "text edit"])(
     "honors a deletion during a conflict image read after a %s",
     async (action) => {
