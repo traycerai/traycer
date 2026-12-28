@@ -1,3 +1,4 @@
+import { isFieldRecord } from "@traycer-clients/shared/preference-field-edits";
 import type { LandingRecoveryUpgrade } from "@traycer-clients/shared/landing-draft-projection";
 import { isDeepStrictEqual } from "node:util";
 import { buildDraftInitialRoute } from "../ipc/ipc-parsers";
@@ -10,6 +11,7 @@ import {
   type LandingDraftLineageEdit,
 } from "@traycer-clients/shared/landing-draft-lineage";
 import {
+  closingDraftCopyId,
   landingDraftContentFingerprint,
   type ConfirmedLandingDraftSource,
   type DisplacedDraftRecovery,
@@ -137,6 +139,78 @@ function passiveHostCopy(row: PerWindowLandingDraft): boolean {
     row.retainedEdit !== true &&
     row.deviceOnly === undefined
   );
+}
+
+// Compare what the person would reopen, independent of window and mirror state.
+function closingDraftFields({
+  id: _id,
+  ownershipEpoch: _epoch,
+  mirrorHostId: _host,
+  closedOnThisDevice: _here,
+  closed: _closed,
+  lastTouchedAt: _time,
+  selection: _caret,
+  localContentEditId: _editId,
+  localContentEdit: _dirty,
+  retainedEdit: _retained,
+  sendDuringEdit: _send,
+  ...fields
+}: PerWindowLandingDraft) {
+  // The destination belongs to the copy. The old create request does not.
+  if (isFieldRecord(fields.returnedSandbox)) {
+    const { createTaskId: _task, ...destination } = fields.returnedSandbox;
+    fields.returnedSandbox = { ...destination, clientRequestId: null };
+  }
+  return fields;
+}
+
+function closingDraftContent(row: PerWindowLandingDraft) {
+  const fields = closingDraftFields(row);
+  const device = fields.deviceOnly;
+  if (!isFieldRecord(device) || !isFieldRecord(device.intro)) return fields;
+  const { openedAt: _opened, ...intro } = device.intro;
+  return { ...fields, deviceOnly: { ...device, intro } };
+}
+
+function closingDraftCopy(
+  windowId: string,
+  row: PerWindowLandingDraft,
+  survivors: readonly PerWindowSnapshot[],
+): PerWindowLandingDraft | null {
+  if (
+    !row.localContentEdit &&
+    row.localContentEditId === undefined &&
+    !row.retainedEdit &&
+    row.deviceOnly === undefined
+  )
+    return null;
+  const content = closingDraftContent(row);
+  if (
+    !survivors.some((snapshot) =>
+      snapshot.landingDrafts.some(
+        (other) =>
+          other.id === row.id &&
+          !isDeepStrictEqual(content, closingDraftContent(other)),
+      ),
+    )
+  )
+    return null;
+  const id = closingDraftCopyId(
+    windowId,
+    row.id,
+    row.localContentEditId,
+    content,
+  );
+  return {
+    ...closingDraftFields(row),
+    id,
+    lastTouchedAt: row.lastTouchedAt,
+    selection: row.selection,
+    closed: false,
+    closedOnThisDevice: true,
+    localContentEdit: true,
+    localContentEditId: randomUUID(),
+  };
 }
 
 export type PendingLandingReturnProof =
@@ -3005,19 +3079,21 @@ export class PerWindowState {
    * or a move is still waiting for admission. Send handles its own retirements.
    */
   closeWindow(windowId: string, survivors: readonly string[]): void {
-    const heir = survivors.find(
+    const remaining = survivors.filter(
       (id) => id !== windowId && this.isLandingBound(id),
     );
+    const [heir] = remaining;
     if (heir !== undefined) this.store?.handOverHeldDrafts(windowId, heir);
-    if (this.handOffClosingDrafts(windowId, heir)) this.clear(windowId);
+    if (this.handOffClosingDrafts(windowId, remaining)) this.clear(windowId);
     else this.clearWindow(windowId, true);
   }
 
   /** Answers whether the closing window's drafts are all accounted for. */
   private handOffClosingDrafts(
     windowId: string,
-    target: string | undefined,
+    survivors: readonly string[],
   ): boolean {
+    const [target] = survivors;
     if (!this.isLandingBound(windowId)) return false;
     const waiting = new Set(this.pendingLandingMoves.values());
     const owned = this.reconcileLandingSnapshot(
@@ -3043,9 +3119,24 @@ export class PerWindowState {
     if (target === undefined) return false;
     const destination = this.storedSnapshot(target);
     const present = new Set(destination.landingDrafts.map(({ id }) => id));
-    const handed = drafts
-      .filter(({ id }) => !present.has(id))
-      .map((draft) => ({ ...draft, closedOnThisDevice: true as const }));
+    // Any survivor can send the original ID, even if the heir has no copy.
+    const snapshots = survivors.map((id) => this.storedSnapshot(id));
+    const handed: PerWindowLandingDraft[] = [];
+    let recovered = false;
+    for (const draft of drafts) {
+      const copy = closingDraftCopy(windowId, draft, snapshots);
+      if (copy !== null) {
+        if (
+          !snapshots.some((snapshot) =>
+            snapshot.landingDrafts.some((row) => row.id === copy.id),
+          )
+        ) {
+          handed.push(copy);
+          recovered = true;
+        }
+      } else if (!present.has(draft.id))
+        handed.push({ ...draft, closedOnThisDevice: true });
+    }
     // A row keeps its incarnation; only its holder changes.
     for (const { id, ownershipEpoch } of handed)
       if (ownershipEpoch !== undefined)
@@ -3066,7 +3157,7 @@ export class PerWindowState {
           landingDrafts: [...destination.landingDrafts, ...handed],
         },
       },
-      returnsMarkedDraft
+      recovered || returnsMarkedDraft
         ? {
             restored: new Map(
               handed.map(({ id, ownershipEpoch }) => [
