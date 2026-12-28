@@ -127,6 +127,8 @@ export interface ChatChoicesRig {
   disconnect(): void;
 }
 
+const streamWatchCleanups = new Set<() => void>();
+
 export function makeRig(epicId: string): ChatChoicesRig {
   resetStores();
   const requests: ChoicesRequest[] = [];
@@ -143,6 +145,12 @@ export function makeRig(epicId: string): ChatChoicesRig {
     pin: () => undefined,
     unpin: () => undefined,
   };
+  const disconnect = (): void => {
+    stopWatching?.();
+    stopWatching = null;
+    streamWatchCleanups.delete(disconnect);
+  };
+  streamWatchCleanups.add(disconnect);
   const messenger = new MockHostMessenger<HostRpcRegistry>({
     registry: hostRpcRegistry,
     requestId: (() => {
@@ -190,14 +198,13 @@ export function makeRig(epicId: string): ChatChoicesRig {
       stream.recoverAvailability("reconnect");
     },
     reconnect: () => stream.recoverAvailability("reconnect"),
-    disconnect: () => {
-      stopWatching?.();
-      stopWatching = null;
-    },
+    disconnect,
   };
 }
 
 export function resetStores(): void {
+  for (const disconnect of streamWatchCleanups) disconnect();
+  streamWatchCleanups.clear();
   useChatChoicesStore.setState({ tasks: new Map() });
   useAuthStore.setState({
     status: "signed-in",
