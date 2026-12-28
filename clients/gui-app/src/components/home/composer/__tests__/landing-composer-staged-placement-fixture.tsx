@@ -189,11 +189,28 @@ function repeatedEpicCreate(requester: QueuedEpicRequester): boolean {
 // staged main-clear case on a loaded machine. The budget covers it, not a wait.
 vi.setConfig({ testTimeout: 60_000 });
 
-export const stagedSend = async (
-  scenario:
-    | keyof typeof CREATE_ANSWERS
-    | { readonly reloadAfterRetirement: "exists" | "absent" },
+type SiblingCase =
+  | "different"
+  | "equal"
+  | "mirror"
+  | "late"
+  | "unavailable"
+  | "ordinary";
+type PlacementCase =
+  | keyof typeof CREATE_ANSWERS
+  | { readonly reloadAfterRetirement: "exists" | "absent" };
+export const stagedSend = (
+  scenario: PlacementCase | { readonly sibling: SiblingCase },
   signal: AbortSignal,
+): Promise<void> =>
+  typeof scenario === "object" && "sibling" in scenario
+    ? runPlacement("accepted", signal, scenario.sibling)
+    : runPlacement(scenario, signal, null);
+
+const runPlacement = async (
+  scenario: PlacementCase,
+  signal: AbortSignal,
+  sibling: SiblingCase | null,
 ): Promise<void> => {
   const outcome = typeof scenario === "string" ? scenario : "accepted";
   // Each case loads its own bridges, stores and harness.
@@ -550,9 +567,26 @@ export const stagedSend = async (
     signal.throwIfAborted();
     let absenceWhileHeld: unknown;
     let staleConfirmation: unknown;
+    let checks = 0;
+    let beforeRemoval: (() => Promise<void>) | null = null;
     sendsPort.installDesktopUndeliveredSends({
       ...pendingBridge,
+      async prepareLandingReturn(request) {
+        if (
+          beforeRemoval &&
+          "kind" in request &&
+          request.kind === "remove-source"
+        )
+          await beforeRemoval();
+        if (!pendingBridge.prepareLandingReturn)
+          throw new Error("missing prepare");
+        return pendingBridge.prepareLandingReturn(request);
+      },
       finishLandingReturn(request) {
+        if (request.kind === "source-conflict") {
+          checks++;
+          if (sibling === "unavailable") throw new Error("IPC unavailable");
+        }
         if (typeof scenario === "string" || request.kind !== "confirm-source")
           return finishPendingReturn(request);
         // Retirement has committed, but the original frame still holds the proof.
@@ -693,6 +727,18 @@ export const stagedSend = async (
     );
     cleanupHarness = () => harness.cleanupComposerHarness();
     harness.setupComposerHarness();
+    const signInProvider = () => {
+      if (sibling !== "ordinary") return;
+      host.providers = host.providers?.map((provider) => ({
+        ...provider,
+        auth: { ...provider.auth, status: "authenticated" },
+        profiles: provider.profiles.map((profile) => ({
+          ...profile,
+          auth: { ...profile.auth, status: "authenticated" },
+        })),
+      }));
+    };
+    signInProvider();
     const activeLedger = ledger;
     const preferenceBridge = main.bridge;
     installDesktopLandingSends(window.landingSends);
@@ -996,7 +1042,14 @@ export const stagedSend = async (
     stopObservations.push(stopRequests);
     host.placementClient = requester.requester;
     host.hostlessSource = false;
-    const draftId = useLandingDraftStore.getState().createDraft(EMPTY_TERMINAL);
+    const prepareDraft = () => {
+      const draftId = useLandingDraftStore
+        .getState()
+        .createDraft(EMPTY_TERMINAL);
+      if (sibling === "mirror") landingStore.adoptLandingDraft(draftId, hostId);
+      return draftId;
+    };
+    const draftId = prepareDraft();
     // A refused send main kept, while it rests in this window.
     const resting: { key: string | null } = { key: null };
     useLandingDraftStore
@@ -1011,10 +1064,14 @@ export const stagedSend = async (
       id: draftId,
     });
     useSurfaceHostSelectionStore.getState().setSelection(SURFACE, hostId);
-    useStagedSandboxStore.getState().stage(SURFACE, NEW_STAGE);
-    useStagedSandboxStore
-      .getState()
-      .report(SURFACE, { phase: "creating", sendTaken: false });
+    const stageSandbox = () => {
+      if (sibling === "ordinary") return;
+      useStagedSandboxStore.getState().stage(SURFACE, NEW_STAGE);
+      useStagedSandboxStore
+        .getState()
+        .report(SURFACE, { phase: "creating", sendTaken: false });
+    };
+    stageSandbox();
     const pendingName = persistKey(STORE_KEYS.pendingSandboxSend);
     const stageName = persistKey(STORE_KEYS.stagedSandboxSend);
     expect(sendsPort.desktopUndeliveredSends()).toBe(true);
@@ -1035,6 +1092,98 @@ export const stagedSend = async (
       .get("window-1")
       .landingDrafts.find((draft) => draft.id === draftId);
     expect(saved?.content).toEqual(TYPED);
+    const otherContent = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "other" }],
+        },
+      ],
+    };
+    const prepareSibling = async () => {
+      if (
+        !saved ||
+        !sibling ||
+        sibling === "ordinary" ||
+        sibling === "unavailable"
+      )
+        return null;
+      const other = activeLedger.openWindow("window-2");
+      expect(
+        mainForWindows.admissions.bind(
+          "window-2",
+          admission.admissionId,
+          "user-a",
+          0,
+        ),
+      ).toBe(true);
+      expect(
+        await wait(
+          activeLedger.windows.bindLandingAccount(
+            "window-2",
+            "user-a",
+            admission.admissionId,
+          ),
+        ),
+      ).toBe(true);
+      const content = sibling === "equal" ? saved.content : otherContent;
+      const copy =
+        sibling === "mirror"
+          ? {
+              id: draftId,
+              content,
+              closedOnThisDevice: true as const,
+              lastTouchedAt: 1,
+              closed: false,
+              mirrorHostId: hostId,
+              settings: null,
+              workspace: null,
+              selection: null,
+            }
+          : { ...saved, content };
+      const insert = async () => {
+        await wait(
+          other.updateWindowState({
+            landingAdmissionId:
+              admission.writeAdmissionId ?? admission.admissionId,
+            landingDraftEdits: [
+              { kind: "create", draft: copy, clearRevision: 0 },
+            ],
+          }),
+        );
+        expect(other.firstSnapshot().landingDrafts).toContainEqual(copy);
+      };
+      if (sibling === "late") {
+        beforeRemoval = insert;
+        return null;
+      }
+      await insert();
+      if (sibling === "mirror") {
+        expect(saved.mirrorHostId).toBe(hostId);
+        return null;
+      }
+      const peer = useLandingDraftStore.getState().createDraft(EMPTY_TERMINAL);
+      const left = { kind: "draft", id: draftId } as const,
+        right = { kind: "draft", id: peer } as const;
+      const pair = {
+        kind: "split",
+        id: "pair",
+        left: { kind: "tab", ref: left },
+        right: { kind: "tab", ref: right },
+        focusedSide: "left",
+        routeBackingSide: "left",
+        leftRatio: 0.4,
+      } as const;
+      tabs.useTabsStore.setState({
+        items: [pair],
+        activeItemId: "pair",
+        stripOrder: [left, right],
+      });
+      useLandingDraftStore.getState().setActiveDraft(draftId);
+      return pair;
+    };
+    const pair = await prepareSibling();
     const ready = waitFor(
       () => {
         const button = screen.getByRole("button", { name: "Submit landing" });
@@ -1335,24 +1484,93 @@ export const stagedSend = async (
     const pressAgain = async (): Promise<void> => {
       if (outcome === "afterSupersededPress") await pressThenSupersede();
       else {
-        requireReadyStage();
+        if (sibling !== "ordinary") requireReadyStage();
         fireEvent.click(screen.getByRole("button", { name: "Submit landing" }));
       }
     };
-    // Teardown runs when the test finishes.
-    if (outcome === "restingThenDeleted") return;
-    await pressAgain();
-    mark("observe-submit-terminal");
-    const terminal = await observe(submitTerminal.promise);
-    expect(submitCalls).toBe(presses);
-    if (terminal.kind !== "resolved")
-      throw new Error(`staged gesture ${terminal.kind}`, {
-        cause: terminal.error,
-      });
-    expect(terminal.value).toBe(true);
-    expect(submittedPromise).not.toBeNull();
-    expect(actionCalls).toBe(launches);
-    expect(actionObservation).toEqual({ desktop: true, handCalled: true });
+    const checkPreflight = async (value: unknown) => {
+      if (!sibling) return false;
+      if (sibling === "ordinary") {
+        expect(value).toBe(true);
+        const request = await wait(requester.nextRequest("epic.create"));
+        const socket = await wait(requester.nextSocket());
+        await wait(queueFixture.writeOpen(socket));
+        const frame = socket.nextSend();
+        socket.fireMessage(queueFixture.acceptedCreateOpenAck());
+        const sent = await wait(frame);
+        if (sent.kind !== "request") throw new Error("missing ordinary create");
+        socket.fireMessage({
+          kind: "response",
+          requestId: sent.requestId,
+          method: sent.method,
+          schemaVersion: sent.schemaVersion,
+          ...CREATE_ANSWERS.accepted,
+        });
+        await wait(request.completion);
+        expect(sent.params).toMatchObject({
+          chat: { hostId, initialMessage: { content: TYPED } },
+        });
+        expect(actionCalls).toBe(0);
+        expect(checks).toBe(0);
+        return true;
+      }
+      if (pair) {
+        expect(value).toBe(false);
+        expect(tabs.useTabsStore.getState()).toMatchObject({
+          items: [pair],
+          activeItemId: "pair",
+        });
+        expect(
+          useLandingDraftStore.getState().drafts.find((d) => d.id === draftId)
+            ?.content,
+        ).toEqual(TYPED);
+        requireReadyStage();
+        expect(readStagedSandbox(SURFACE)?.target).toEqual(NEW_STAGE);
+        expect(useLandingDraftStore.getState().activeDraftId).toBe(draftId);
+        expect(
+          Object.keys(mainPendingBefore.entries).filter((key) =>
+            key.startsWith(recordMapStoragePrefix(pendingName)),
+          ),
+        ).toEqual([]);
+        expect(sendsPort.listUndeliveredSends(pendingName).entries).toEqual(
+          mainPendingBefore.entries,
+        );
+        expect(
+          pendingStore.usePendingSandboxSendStore.getState().sends,
+        ).toEqual(pendingBefore);
+        const notices = await wait(
+          screen.findAllByTestId("composer-host-notice"),
+        );
+        expect(notices.map((n) => n.textContent)).toEqual([
+          sibling === "equal"
+            ? "Another window has a copy of this draft. Review both copies before sending."
+            : "Another window has different text for this draft. Review both copies before sending.",
+        ]);
+        expect(requester.sockets()).toHaveLength(0);
+        expect(checks).toBe(1);
+      }
+      return pair !== null;
+    };
+    const submit = async () => {
+      // Teardown runs when the test finishes.
+      if (outcome === "restingThenDeleted") return false;
+      await pressAgain();
+      mark("observe-submit-terminal");
+      const terminal = await observe(submitTerminal.promise);
+      expect(submitCalls).toBe(presses);
+      if (terminal.kind !== "resolved")
+        throw new Error(`staged gesture ${terminal.kind}`, {
+          cause: terminal.error,
+        });
+      if (await checkPreflight(terminal.value)) return false;
+      expect(terminal.value).toBe(true);
+      expect(submittedPromise).not.toBeNull();
+      expect(actionCalls).toBe(launches);
+      expect(actionObservation).toEqual({ desktop: true, handCalled: true });
+
+      return true;
+    };
+    if (!(await submit())) return;
 
     // One pending row, in memory and in main, holding the staged sandbox.
     const pendingIds = Object.keys(
@@ -1370,6 +1588,23 @@ export const stagedSend = async (
     );
     expect(readStagedSandbox(SURFACE)).toBeNull();
 
+    if (sibling === "late") {
+      await wait(launch.promise);
+      expect(checks).toBe(1);
+      expect(
+        JSON.parse(
+          sendsPort.listUndeliveredSends(pendingName).entries[pendingKey],
+        ),
+      ).toMatchObject({ content: TYPED, epicConfirmed: false, dispatch: null });
+      expect(activeLedger.windows.get("window-1").landingDrafts).toContainEqual(
+        saved,
+      );
+      expect(activeLedger.windows.get("window-2").landingDrafts).toContainEqual(
+        { ...saved, content: otherContent },
+      );
+      expect(requester.sockets()).toHaveLength(0);
+      return;
+    }
     // Main removes the source, then exactly one create goes to the host.
     mark("observe-create");
     const create = await wait(requester.nextRequest("epic.create"));
@@ -1475,6 +1710,7 @@ export const stagedSend = async (
     mark("observe-launch");
     await wait(launch.promise);
     const expectAccepted = (): void => {
+      if (sibling) expect(checks).toBe(1);
       expect(
         activeLedger.windows
           .get("window-1")
@@ -1485,7 +1721,7 @@ export const stagedSend = async (
       // Main's record names the host the task was created on.
       expect(JSON.parse(stored)).toMatchObject({
         taskHostId: hostId,
-        sourceMirrorHostId: null,
+        sourceMirrorHostId: sibling === "mirror" ? hostId : null,
       });
     };
     // The host refused the create: no task holds the message, so it

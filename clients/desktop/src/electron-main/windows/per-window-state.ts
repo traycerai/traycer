@@ -139,6 +139,16 @@ function passiveHostCopy(row: PerWindowLandingDraft): boolean {
   );
 }
 
+function stagedMirror(
+  windowId: string,
+  expected: PerWindowLandingDraft,
+): StagedLandingMirror {
+  return (id, row) =>
+    id !== windowId &&
+    row.mirrorHostId === expected.mirrorHostId &&
+    passiveHostCopy(row);
+}
+
 export type PendingLandingReturnProof =
   | { readonly kind: "held" }
   | { readonly kind: "absent" }
@@ -1458,6 +1468,41 @@ export class PerWindowState {
     );
   }
 
+  /** Advisory only. Removal still checks the exact saved and live rows. */
+  stagedSourceConflict(
+    windowId: string,
+    accountId: string,
+    writeAdmissionId: number,
+    clearRevision: number,
+    expected: PerWindowLandingDraft,
+  ): "same-content" | "different-content" | "no-conflict" | "held" {
+    const binding = this.landingBindings.get(windowId);
+    if (
+      !this.isLandingBound(windowId) ||
+      binding?.accountId !== accountId ||
+      binding.writeAdmissionId !== writeAdmissionId ||
+      this.readAcceptedClear() !== clearRevision ||
+      this.landingClearRevision !== clearRevision
+    )
+      return "held";
+    const mirror = stagedMirror(windowId, expected);
+    let conflict = false;
+    for (const [id, snapshot] of [
+      ...this.snapshots,
+      ...Object.entries(this.store?.getWindowSnapshots() ?? {}),
+    ]) {
+      if (id === windowId) continue;
+      const row = snapshot.landingDrafts.find(
+        (draft) => draft.id === expected.id,
+      );
+      if (!row || mirror(id, row)) continue;
+      if (!isDeepStrictEqual(row.content, expected.content))
+        return "different-content";
+      conflict = true;
+    }
+    return conflict ? "same-content" : "no-conflict";
+  }
+
   /**
    * Whether a staged landing source can be removed and later retired here:
    * the window file, the followed accounts and the delivered ledger's
@@ -1700,10 +1745,7 @@ export class PerWindowState {
       if (!current()) return false;
     }
     if (expected.closedOnThisDevice) return false;
-    const mirror: StagedLandingMirror = (id, row) =>
-      id !== windowId &&
-      row.mirrorHostId === expected.mirrorHostId &&
-      passiveHostCopy(row);
+    const mirror = stagedMirror(windowId, expected);
     const source = this.checkLandingSource(
       windowId,
       accountId,

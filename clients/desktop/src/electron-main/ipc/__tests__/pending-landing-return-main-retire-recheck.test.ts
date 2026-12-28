@@ -171,6 +171,7 @@ type IpcHandler = (
 
 /** Real desktop stores and main behind the real IPC handlers, one set per test. */
 interface World {
+  preflight(): unknown;
   readonly store: DesktopStateStore;
   put(key: string, value: string, expected: string | null): void;
   served(key: string): string | null;
@@ -505,6 +506,14 @@ async function loadWorld(
         activeRoute: "/settings",
       }),
     revoke: () => accounts.forgetWindow(WRITER),
+    preflight: () =>
+      send(syncs, RunnerHostSync.pendingLandingReturn, {
+        kind: "source-conflict",
+        accountId: ACCOUNT,
+        clearRevision: REVISION,
+        writeAdmissionId: admission(),
+        expectedSource: draft,
+      }),
     recheck: () =>
       send(syncs, RunnerHostSync.pendingLandingReturn, {
         kind: "source-retired",
@@ -597,6 +606,28 @@ const lagging: PerWindowLandingDraft = {
 };
 
 describe("a new sandbox send in two windows", () => {
+  it.each([
+    ["passive", lagging, "no-conflict"],
+    ["active", draft, "same-content"],
+    ["edited", { ...lagging, localContentEditId: "edit" }, "different-content"],
+    ["another host", { ...mirror, mirrorHostId: "other" }, "same-content"],
+    ["owned", { ...mirror, ownershipEpoch: "epoch" }, "same-content"],
+  ] as const)(
+    "preflights a %s copy without changing either store",
+    async (_, row, result) => {
+      const w = await openWorld("late", draft);
+      try {
+        await w.writeSibling(row);
+        expect(w.preflight()).toBe(result);
+        expect(w.siblingDrafts()).toEqual([row]);
+        expect(w.served(pendingKey)).toBeNull();
+        w.revoke();
+        expect(w.preflight()).toBe("held");
+      } finally {
+        await w.close();
+      }
+    },
+  );
   it.each([
     ["matching", mirror],
     ["lagging", lagging],

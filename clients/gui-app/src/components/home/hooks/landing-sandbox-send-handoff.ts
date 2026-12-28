@@ -12,6 +12,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   captureDesktopStagedLandingRemovalCapability,
   desktopPendingLandingReturn,
+  desktopLandingSourceConflict,
   type PendingLandingReturnPort,
 } from "@/lib/persist/undelivered-sends-port";
 import type { DesktopPerWindowLandingDraft } from "@/lib/windows/types";
@@ -73,9 +74,22 @@ function preflightDesktopHandoff(
   source: PreparedDesktopLandingSource,
   input: PendingSandboxSendInput,
   ports: DesktopLandingPorts | null,
-): DesktopPerWindowLandingDraft | null {
+): DesktopPerWindowLandingDraft | string | null {
   const expected = preflightDesktopLandingSource(source, input);
   if (expected === null || ports?.bridgeCurrent() !== true) return null;
+  if (input.expectedStage?.target.kind === "new") {
+    const conflict = desktopLandingSourceConflict({
+      kind: "source-conflict",
+      accountId: source.accountId,
+      clearRevision: source.source.clearRevision,
+      writeAdmissionId: source.writeAdmissionId,
+      expectedSource: expected,
+    });
+    if (conflict === "different-content")
+      return "Another window has different text for this draft. Review both copies before sending.";
+    if (conflict === "same-content")
+      return "Another window has a copy of this draft. Review both copies before sending.";
+  }
   return dropLeftMarkedSendsForDraft(source.source.draftId) ? expected : null;
 }
 
@@ -169,13 +183,13 @@ export function handLandingSandboxSend(
     readonly landingMode: "desktop" | "browser";
     readonly desktopSource: PreparedDesktopLandingSource | null;
     /** Told when a desktop Send that began is refused; the draft keeps its message. */
-    readonly refused: () => void;
+    readonly refused: (message: string | null) => void;
   },
 ): LandingSandboxSendHandoff | null {
   const { desktopSource, landingMode, refused, ...handoffInput } = input;
   const refuseHand = (pendingId: string | null, check: number): null => {
     logLandingSendStop("hand-refused", { pendingId, check });
-    if (landingMode === "desktop") refused();
+    if (landingMode === "desktop") refused(null);
     return null;
   };
   if ((landingMode === "desktop") !== (desktopSource !== null))
@@ -194,6 +208,10 @@ export function handLandingSandboxSend(
       ? null
       : preflightDesktopHandoff(desktopSource, pendingInput, ports);
   if (desktopSource !== null && expected === null) return refuseHand(null, 3);
+  if (typeof expected === "string") {
+    refused(expected);
+    return null;
+  }
   let unwind = (): boolean => false;
   // Written by the issue's capture callback, which control flow cannot see.
   const preConsume: { text: string | null; revision: number | null } = {

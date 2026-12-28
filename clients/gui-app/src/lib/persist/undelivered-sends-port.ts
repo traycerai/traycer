@@ -137,6 +137,22 @@ export interface PendingLandingReturnPort {
   ) => PendingLandingDriverOutcomeResult;
 }
 
+/** Advisory only. An older or unavailable bridge leaves removal to main. */
+export function desktopLandingSourceConflict(
+  request: Extract<PendingLandingReturnSync, { kind: "source-conflict" }>,
+): "same-content" | "different-content" | null {
+  const current = bridge;
+  try {
+    const answer = current?.finishLandingReturn?.(request);
+    return current === bridge &&
+      (answer === "same-content" || answer === "different-content")
+      ? answer
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Capture the exact main bridge that proved it can remove a staged source. */
 export function captureDesktopStagedLandingRemovalCapability():
   | (() => boolean)

@@ -2547,7 +2547,7 @@ function ComputerLandingComposer(
       const settlePlacement = (
         placement: LandingStagedSandboxResult,
         handed: boolean,
-        handRefused: boolean,
+        handRefused: string | null,
       ): boolean => {
         // The handoff owns the message independently of this editor. A slow
         // launch must not keep the next draft's submit gate closed.
@@ -2556,7 +2556,7 @@ function ComputerLandingComposer(
         // A handoff refused once it began leaves the message here; the
         // press holds only while its stage has come back.
         if (!handed && handRefused && refusal === null && stillCurrent())
-          raiseHostNotice(MESSAGE_NOT_SENT_NOTICE);
+          raiseHostNotice({ ...MESSAGE_NOT_SENT_NOTICE, message: handRefused });
         if (!handed && (refusal === null || !stillCurrent())) return false;
         raiseHostNotice(refusalNotice(refusal));
         if (refusal === null) setComposerExpanded(false);
@@ -2592,7 +2592,10 @@ function ComputerLandingComposer(
           if (props.poolUnavailable || !actions.placementAdmitsTask())
             return interceptOnStagedSandbox();
           if (stagedDesktop && desktopPreparationRefused(text)) return false;
-          const handoff = { handed: false, refused: false };
+          const handoff: { handed: boolean; refused: string | null } = {
+            handed: false,
+            refused: null,
+          };
           const issueCurrent = captureIssueCurrent();
           const desktop = prepareDesktopSource(issueCurrent);
           if (desktop.refused) return false;
@@ -2645,8 +2648,8 @@ function ComputerLandingComposer(
                   ? { accountFollowsDefault: true as const }
                   : {}),
                 now: Date.now(),
-                refused: () => {
-                  handoff.refused = true;
+                refused: (message) => {
+                  handoff.refused = message ?? MESSAGE_NOT_SENT_NOTICE.message;
                 },
               });
               handoff.handed = result !== null;
