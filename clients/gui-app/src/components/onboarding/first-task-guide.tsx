@@ -230,14 +230,14 @@ function StartToast(props: {
     let mounted = true;
     const id = ONBOARDING_REMINDER_TOAST_ID;
     const identityIsCurrent = captureOnboardingReminderIdentity();
-    toast("You're all set", {
+    toast("Finish setting up", {
       id,
       // `text-pretty` rather than the default: on a phone this line wraps, and
       // the old sentence left "Getting started." alone on a second line with a
       // ›-separated path the user cannot tap. Shorter copy, and the wrap is
       // balanced where it does happen.
       description: (
-        <span className="text-pretty">More setup is in Settings.</span>
+        <span className="text-pretty">The steps are in Settings.</span>
       ),
       duration: startToastDuration(),
       closeButton: true,
