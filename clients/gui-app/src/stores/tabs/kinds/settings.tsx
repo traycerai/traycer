@@ -1,3 +1,4 @@
+import { leaveSettings } from "@/lib/settings-leave";
 import { createElement, lazy } from "react";
 import { Settings } from "lucide-react";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
@@ -86,7 +87,9 @@ export const settingsTabModule: TabKindModule<"settings", SystemTab> = {
       useLandingDraftStore.getState().clearActiveDraft();
     },
     requestClose: (_tab, close) => {
-      close({ kind: "settings", id: "settings" });
+      leaveSettings("settings", () =>
+        close({ kind: "settings", id: "settings" }),
+      );
     },
     openInNewWindow: () => undefined,
     matchesPath: (_tab, pathname) => isSettingsPath(pathname),

@@ -1,3 +1,4 @@
+import { guardSettingsLeave } from "@/lib/settings-leave";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactElement, ReactNode } from "react";
 import {
@@ -627,6 +628,30 @@ describe("<SettingsSidebar /> section navigation history", () => {
       router.history.back();
     });
     expect(router.state.location.pathname).toBe("/settings");
+  });
+
+  it("leaves the current section in place until a dirty editor agrees", async () => {
+    const router = buildRouter("/settings/general");
+    render(
+      <KeybindingProvider router={router}>
+        <RouterProvider router={router} />
+      </KeybindingProvider>,
+    );
+    const ask = vi.fn<(go: () => void) => void>();
+    const release = guardSettingsLeave("review", ask);
+    try {
+      fireEvent.click(
+        await screen.findByTestId("settings-sidebar-item-appearance"),
+      );
+      expect(router.state.location.pathname).toBe("/settings/general");
+      expect(ask).toHaveBeenCalledOnce();
+      act(() => ask.mock.calls[0][0]());
+      await waitFor(() =>
+        expect(router.state.location.pathname).toBe("/settings/appearance"),
+      );
+    } finally {
+      release();
+    }
   });
 
   // Byte-symmetric with the mobile-list case above: same initial entries,

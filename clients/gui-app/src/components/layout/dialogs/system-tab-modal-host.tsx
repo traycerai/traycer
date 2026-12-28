@@ -1,3 +1,4 @@
+import { leaveSettings } from "@/lib/settings-leave";
 import {
   SettingsDefaultHost,
   useOpenSettingsHost,
@@ -199,8 +200,10 @@ export function SystemTabModalSurface(
               // refused promotion leaves the modal open with no tab to take
               // what was handed over, so the body takes it back.
               onPromote: () => {
-                promotion.prepare();
-                onPromote(promotion.abandon);
+                leaveSettings("section", () => {
+                  promotion.prepare();
+                  onPromote(promotion.abandon);
+                });
               },
             }
       }

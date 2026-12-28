@@ -1,3 +1,4 @@
+import { useDiscardChanges } from "@/components/ui/use-discard-changes";
 import {
   cloneElement,
   isValidElement,
@@ -184,9 +185,35 @@ export function ProviderCustomModelProviderDialog(props: {
     props.onSubmit(values);
   }, [draft, props, scope]);
 
+  const { ask, question, onFocusCapture } = useDiscardChanges(null);
+  const close = () => {
+    const saved = initialValues;
+    const key = saved?.env?.length === 1 ? `{env:${saved.env[0]}}` : "";
+    const changed =
+      draft.providerId !== (saved?.modelProviderId ?? "") ||
+      draft.name !== (saved?.name ?? "") ||
+      draft.baseUrl !== (saved?.baseUrl ?? "") ||
+      draft.apiKey !== key ||
+      draft.models.some(
+        ({ id, name }, i) =>
+          id !== (saved?.models[i]?.id ?? "") ||
+          name !== (saved?.models[i]?.name ?? ""),
+      ) ||
+      draft.headers.some(
+        ({ key, value }, i) =>
+          key !== (saved?.headers[i]?.key ?? "") ||
+          value !== (saved?.headers[i]?.value ?? ""),
+      );
+    if (changed) ask(() => props.onOpenChange(false));
+    else props.onOpenChange(false);
+  };
   return (
-    <Dialog open={props.open} onOpenChange={props.onOpenChange}>
-      <DialogContent className="flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden">
+    <Dialog open={props.open} onOpenChange={close}>
+      {question}
+      <DialogContent
+        onFocusCapture={onFocusCapture}
+        className="flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden"
+      >
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             {/* Always the generic mark: a provider the user declared has no
@@ -442,14 +469,7 @@ export function ProviderCustomModelProviderDialog(props: {
           ) : null}
 
           <div className="flex w-full items-center justify-end gap-2">
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              onClick={() => {
-                props.onOpenChange(false);
-              }}
-            >
+            <Button type="button" size="sm" variant="ghost" onClick={close}>
               Cancel
             </Button>
             <Button type="submit" size="sm" disabled={props.isPending}>

@@ -1,3 +1,5 @@
+import { useUnsavedRules } from "@/components/settings/panels/permissions/rules-edit-store";
+import { useDiscardChanges } from "@/components/ui/use-discard-changes";
 import {
   SettingsDefaultHost,
   useOpenSettingsHost,
@@ -67,15 +69,20 @@ export function SettingsSurface(props: { readonly lastPath: string | null }) {
   const mobileHeader = useMobileHeaderActive();
 
   const held = useOpenSettingsHost();
+  const { question, onFocusCapture } = useDiscardChanges(
+    useUnsavedRules() ? "rules" : null,
+  );
   const paneRef = useRef<HTMLDivElement | null>(null);
   const content = (
     <div
+      onFocusCapture={onFocusCapture}
       data-settings-touch-scope
       className={cn(
         "relative flex min-h-0 min-w-0 flex-1 bg-background text-foreground",
         isMobile && "flex-col",
       )}
     >
+      {question}
       {isMobile ? null : (
         <SettingsSidebar
           // What this surface draws, which is not the route's section while a

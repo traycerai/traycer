@@ -39,6 +39,7 @@ import {
   ConfigurationSourceContext,
   type ConfigurationSource,
 } from "@/components/settings/environment/configuration-source";
+import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 import { TeamMessageReview } from "@/components/settings/environment/team-message-review";
 import { accountsOn } from "@/lib/auth/__tests__/sign-in-accounts-test-support";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
@@ -486,6 +487,32 @@ async function enabledAuto(): Promise<HTMLElement> {
 const AUTO_UNAVAILABLE = /Auto isn.t available to turn on right now\./u;
 
 describe("TeamMessageReview", () => {
+  it("asks before discarding typed text when leaving the review section", async () => {
+    const harness = mountWithStatus(teamSource("admin"));
+    holdPolicy(harness, ENV_A, SAVED);
+    function ReviewSection() {
+      const section = useSettingsSectionStore((state) => state.section);
+      return section === "appearance" ? (
+        <p>Appearance</p>
+      ) : (
+        <TeamMessageReview />
+      );
+    }
+    const settings = useSettingsSectionStore.getState();
+    const view = render(<ReviewSection />, { wrapper: harness.Wrapper });
+    await replaceInstructions("My unsaved instructions");
+    act(() => settings.setSection("appearance"));
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Keep editing" }),
+    );
+    expect(instructionsValue()).toBe("My unsaved instructions");
+    await replaceInstructions("No customer data.");
+    act(() => settings.setSection("appearance"));
+    expect(screen.getByText("Appearance")).toBeTruthy();
+    view.unmount();
+    settings.setSection(settings.section);
+  });
+
   describe("saving", () => {
     it("saves the mode against the revision read and shows the new mode's copy", async () => {
       const { authn } = mountReview(teamSource("admin"), SAVED);
@@ -520,6 +547,11 @@ describe("TeamMessageReview", () => {
         expect(save().hasAttribute("disabled")).toBe(true);
       });
       expect((await instructions()).value).toBe("Never share secrets.");
+      const settings = useSettingsSectionStore.getState();
+      const next = settings.section === "appearance" ? "general" : "appearance";
+      act(() => settings.setSection(next));
+      expect(useSettingsSectionStore.getState().section).toBe(next);
+      act(() => settings.setSection(settings.section));
       expect(screen.queryByTestId("team-message-review-unsaved")).toBeNull();
     });
 

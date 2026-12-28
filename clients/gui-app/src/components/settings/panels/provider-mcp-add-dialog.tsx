@@ -1,3 +1,4 @@
+import { useDiscardChanges } from "@/components/ui/use-discard-changes";
 import { reportedSaveFailure } from "@/lib/environment/settings-save-follow";
 import {
   useEffect,
@@ -310,7 +311,28 @@ export function ProviderMcpAddDialog(props: {
     form.reset(defaultValues);
   }, [defaultValues, form, open]);
 
+  const { ask, question, onFocusCapture } = useDiscardChanges(null);
   function handleOpenChange(next: boolean): void {
+    const values = form.state.values;
+    const changed =
+      values.name !== defaultValues.name ||
+      values.url !== defaultValues.url ||
+      values.command !== defaultValues.command ||
+      values.argsText !== "" ||
+      values.envAuthVarName !== defaultValues.envAuthVarName ||
+      values.oauthClientId !== "" ||
+      values.oauthResource !== "" ||
+      (["envRows", "headerRows"] as const).some((key) =>
+        values[key].some(
+          ({ name, value }, i) =>
+            name !== (defaultValues[key][i]?.name ?? "") || value !== "",
+        ),
+      );
+    if (!next && !mutate.isPending && changed) ask(() => finish(false));
+    else finish(next);
+  }
+
+  function finish(next: boolean): void {
     if (mutate.isPending) return;
     if (!next) {
       form.reset();
@@ -487,7 +509,7 @@ export function ProviderMcpAddDialog(props: {
           if (mode === "add" && onAdded !== null) {
             onAdded({ name, oauthUrl });
           }
-          handleOpenChange(false);
+          finish(false);
         },
         onError: (error) => {
           const failure = reportedSaveFailure(
@@ -514,7 +536,9 @@ export function ProviderMcpAddDialog(props: {
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
+      {question}
       <DialogContent
+        onFocusCapture={onFocusCapture}
         layout="banded"
         className="top-[15vh] flex max-h-[min(calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)-15vh),42rem)] w-[min(92vw,28rem,var(--safe-area-width))] translate-y-0 flex-col overflow-hidden sm:max-w-md"
         data-testid="provider-mcp-add-dialog"

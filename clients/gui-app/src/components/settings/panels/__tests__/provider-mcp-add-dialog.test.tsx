@@ -180,6 +180,31 @@ function renderDialog(args: {
 }
 
 describe("<ProviderMcpAddDialog />", () => {
+  it("asks before discarding typed text and closes normally after a revert", async () => {
+    const { onOpenChange } = renderDialog({
+      capabilities: REMOTE_HTTP_SSE_CAPS,
+      providerId: "amp",
+      mode: "add",
+      initialServer: null,
+      existingNames: [],
+    });
+    onOpenChange.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Header" }));
+    const input = screen.getByLabelText("Header 1 value");
+    const close = () =>
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.change(input, { target: { value: "changed" } });
+    close();
+    expect(onOpenChange).not.toHaveBeenCalled();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Keep editing" }),
+    );
+    expect(input).toHaveProperty("value", "changed");
+    fireEvent.change(input, { target: { value: "" } });
+    close();
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
   beforeEach(() => {
     mcpMocks.mutate.mockReset();
     mcpMocks.readTransport = null;

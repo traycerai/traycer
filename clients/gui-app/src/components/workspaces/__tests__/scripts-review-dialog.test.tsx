@@ -34,6 +34,7 @@ const seed = {
   },
 };
 
+const onOpenChange = vi.fn();
 function renderDialog(overrides: {
   readonly onSave:
     | ((scripts: WorktreeEntryScripts) => Promise<unknown>)
@@ -54,12 +55,32 @@ function renderDialog(overrides: {
       saveLabel="Save"
       onSave={overrides.onSave ?? (() => Promise.resolve())}
       onEscapeKeyDown={() => {}}
-      onOpenChange={() => {}}
+      onOpenChange={onOpenChange}
     />,
   );
 }
 
 describe("<ScriptsReviewDialog />", () => {
+  it("asks before discarding typed text and closes normally after a revert", async () => {
+    renderDialog({ onSave: undefined });
+    onOpenChange.mockClear();
+    const input = screen.getByRole("textbox", {
+      name: "Setup script (Default)",
+    });
+    const close = () =>
+      fireEvent.click(screen.getByText("Close", { selector: "button" }));
+    fireEvent.change(input, { target: { value: "changed" } });
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(onOpenChange).not.toHaveBeenCalled();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Keep editing" }),
+    );
+    expect(input).toHaveProperty("value", "changed");
+    fireEvent.change(input, { target: { value: "echo setup" } });
+    close();
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
   afterEach(() => {
     cleanup();
   });
@@ -98,6 +119,7 @@ describe("<ScriptsReviewDialog /> save gates", () => {
   });
 
   it("disables the complete editor while a write is pending and re-enables after rejection", async () => {
+    onOpenChange.mockClear();
     const scriptsWrite = deferred<unknown>();
     renderDialog({
       onSave: () => scriptsWrite.promise,
@@ -130,5 +152,11 @@ describe("<ScriptsReviewDialog /> save gates", () => {
           .matches(":disabled"),
       ).toBe(false);
     });
+    fireEvent.change(
+      screen.getByRole("textbox", { name: "Setup script (Default)" }),
+      { target: { value: "echo setup" } },
+    );
+    fireEvent.click(screen.getByText("Close", { selector: "button" }));
+    expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 });

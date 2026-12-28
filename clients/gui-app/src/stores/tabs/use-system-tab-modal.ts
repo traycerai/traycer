@@ -1,3 +1,4 @@
+import { leaveSettings } from "@/lib/settings-leave";
 import {
   useCallback,
   useEffect,
@@ -275,8 +276,8 @@ export function useSystemTabModalActions(): SystemTabModalActions {
   return useMemo(
     () => ({
       openSettings,
-      openHistory,
-      close,
+      openHistory: () => leaveSettings("settings", openHistory),
+      close: () => leaveSettings("settings", close),
       setSection,
     }),
     [openSettings, openHistory, close, setSection],
