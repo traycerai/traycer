@@ -8852,6 +8852,10 @@ function buildChatSessionStore(
         observeDesktopChatDraftSends(scope, [take.messageId]);
         return;
       }
+      // Losing a window leaves the unconfirmed send with the person. Keep the
+      // existing startup hand-back for earlier processes and draft-only takes.
+      const pending = pendingActionForId(state.pendingActions, take.actionId);
+      if (pending?.wireContent && (take.abandoned || pending.resent)) return;
       if (
         returnDesktopDraftTake(scope, take.messageId, {
           clientActionId: take.actionId,
@@ -8903,10 +8907,13 @@ function buildChatSessionStore(
           ),
       );
       const pending = { ...state.pendingActions };
+      const unconfirmed = new Set(state.unconfirmedSendActionIds);
       let users = state.pendingUserMessages;
       if (obsolete.length > 0) {
-        for (const { clientActionId } of obsolete)
+        for (const { clientActionId } of obsolete) {
+          unconfirmed.delete(clientActionId);
           delete pending[clientActionId];
+        }
         users = users.filter(
           (user) =>
             Object.hasOwn(pending, user.clientActionId) ||
@@ -8919,10 +8926,7 @@ function buildChatSessionStore(
         const { actionId, messageId } = take;
         if (
           Object.hasOwn(pending, actionId) ||
-          state.messages.some((message) => message.messageId === messageId) ||
-          state.queue.items.some(
-            (item) => item.kind === "prompt" && item.messageId === messageId,
-          ) ||
+          resumedSendMatches(state, messageId) ||
           users.some((user) => user.messageId === messageId)
         )
           continue;
@@ -8934,10 +8938,15 @@ function buildChatSessionStore(
         );
         if (projected === null) continue;
         pending[actionId] = projected.pending;
+        if (projected.pending.wireContent !== null) unconfirmed.add(actionId);
         users = [...users, projected.user];
       }
       if (users !== state.pendingUserMessages)
-        set({ pendingActions: pending, pendingUserMessages: users });
+        set({
+          pendingActions: pending,
+          pendingUserMessages: users,
+          unconfirmedSendActionIds: unconfirmed,
+        });
     };
 
     const restoreDisplacedChatDrafts = (): void => {

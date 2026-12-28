@@ -187,6 +187,8 @@ export interface ChatDraftTakeProjection {
   readonly wire?: string | undefined;
   readonly returned: boolean;
   readonly resumed: boolean;
+  /** The dispatching document ended while this desktop process was still alive. */
+  readonly abandoned?: boolean;
   readonly initialCreate: boolean;
   readonly queueEdit: boolean;
   readonly queueEditProof: QueueEditDraftEvidence | undefined;

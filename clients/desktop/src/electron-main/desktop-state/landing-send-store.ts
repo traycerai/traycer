@@ -2307,7 +2307,19 @@ export class LandingSendStore {
       if (this.abandonChatTakes((owner) => !live.has(owner))) this.emit();
     }
     const state = this.readyState();
-    const takes = state.chatSends.flatMap((send): ChatDraftTakeProjection[] => {
+    // A failed initial write leaves a live send in memory. A pending return
+    // must not replace the stored take until the return itself commits.
+    const held = [...this.heldChatSends.values()].flatMap(
+      ({ send, outcome }) =>
+        outcome === "pending" &&
+        send.wire &&
+        !send.returned &&
+        !state.chatSends.some((row) => sameChatSendAction(row, send))
+          ? [send]
+          : [],
+    );
+    const sends = held.length ? [...state.chatSends, ...held] : state.chatSends;
+    const takes = sends.flatMap((send): ChatDraftTakeProjection[] => {
       if (
         send.accountId !== accountId ||
         send.messageId === send.sandboxReservation ||
@@ -2332,6 +2344,7 @@ export class LandingSendStore {
                 actionId: send.clientActionId ?? send.messageId,
                 messageId: send.messageId,
                 submitted: take.submitted,
+                abandoned: this.abandonedChatTakes.has(take.draftId),
                 wire: this.chatTakeOwners.has(take.draftId)
                   ? undefined
                   : send.wire,
