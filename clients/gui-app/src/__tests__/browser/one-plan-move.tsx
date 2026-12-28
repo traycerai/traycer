@@ -154,6 +154,7 @@ function manyConnectorsReview(): MoveReview {
 const longReview: MoveReview = {
   title: "Move Studio to Personal",
   subtitle: null,
+  intro: [],
   sections: [
     {
       kind: "replaced",
