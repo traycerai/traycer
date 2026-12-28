@@ -479,6 +479,7 @@ function useConversationRelay(args: {
             : { ...current, status, exhausted };
         });
       },
+      null,
     );
     return made;
   }, [epicId, readId]);

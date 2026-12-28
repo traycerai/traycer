@@ -6,6 +6,10 @@ import type {
   HostStreamRpcRegistry,
 } from "@traycer/protocol/host/registry";
 import {
+  graphReplayAfterLoss,
+  type GraphFeedReplay,
+} from "@/lib/comm-graph/comm-graph-feed-state";
+import {
   isCursorAfter,
   normalizeCloudEvent,
 } from "@/lib/comm-graph/comm-graph-cloud-subscription";
@@ -86,9 +90,8 @@ export class PagedEnvironmentGraphArm {
   private readonly stopWatching: () => void;
   private stopWatchingConnection: () => void;
   private lifetime: object | null = null;
-  private caughtUp = false;
+  private replay: GraphFeedReplay = "opening";
   private tailFailed = false;
-  private replaying = false;
   private applyingFrame = false;
   private withdrawn = false;
   private disposed = false;
@@ -158,8 +161,8 @@ export class PagedEnvironmentGraphArm {
   retry(): void {
     if (this.disposed || this.withdrawn) return;
     this.tailFailed = false;
-    this.replaying ||= this.caughtUp;
-    this.closeTail();
+    this.loseTail();
+    this.tail.close();
     this.begin();
     this.publish();
   }
@@ -228,15 +231,12 @@ export class PagedEnvironmentGraphArm {
       onFrame: (frame) => this.takeFrame(frame),
       onReplaced: () => this.restartFeed(),
       onInterrupted: (held) => {
-        if (!held && this.caughtUp) {
-          this.replaying = true;
-          this.caughtUp = false;
-          this.publish();
-        }
+        if (held) return;
+        this.loseTail();
+        this.publish();
       },
       onFailed: () => {
-        this.replaying ||= this.caughtUp;
-        this.caughtUp = false;
+        this.loseTail();
         this.tailFailed = true;
         this.publish();
       },
@@ -256,7 +256,7 @@ export class PagedEnvironmentGraphArm {
         environmentId: this.ports.environmentId,
         peerEnd: undefined,
       }));
-    const wasCaughtUp = this.caughtUp;
+    const wasCaughtUp = this.replay === "caught-up";
     this.applyingFrame = true;
     try {
       reader.takeRows(rows, frame.cursor);
@@ -268,14 +268,13 @@ export class PagedEnvironmentGraphArm {
     // On a backlog overflow the reader opens a fresh page and drops the tail.
     if (reader.liveCursor === null) {
       this.readScope = {};
-      this.closeTail();
-      this.replaying = false;
+      this.loseTail();
+      this.tail.close();
       this.publish();
       if (!this.disposed && this.reader === reader) this.ports.onRows(null);
       return;
     }
-    if (frame.caughtUp) this.replaying = false;
-    this.caughtUp = wasCaughtUp || frame.caughtUp;
+    if (frame.caughtUp) this.replay = "caught-up";
     const arrival = wasCaughtUp
       ? rows.findLast((row) => !row.historicalUpload)
       : undefined;
@@ -306,30 +305,31 @@ export class PagedEnvironmentGraphArm {
 
   private clearFeed(): void {
     this.reader.endTurn();
-    this.closeTail();
+    this.tail.close();
     this.lifetime = null;
     this.readScope = {};
     this.arrival = null;
-    this.replaying = false;
+    this.replay = "opening";
     this.reader = this.newReader();
   }
 
-  private closeTail(): void {
-    this.caughtUp = false;
-    this.tail.close();
+  private loseTail(): void {
+    this.replay = graphReplayAfterLoss(this.lifetime !== null);
   }
 
   private publish(): void {
     if (this.disposed || this.applyingFrame) return;
     const previous = this.snapshot;
     const failed = this.tailFailed || this.reader.pageFailed;
-    const ready = !failed && !this.replaying && this.reader.isReady();
+    const caughtUp = this.replay === "caught-up";
+    const ready =
+      !failed && this.replay !== "replaying" && this.reader.isReady();
     const window = this.windowFor(ready);
     const state = armState(this.withdrawn, failed, ready);
     if (
       previous.window === window &&
       previous.state === state &&
-      previous.caughtUp === this.caughtUp &&
+      previous.caughtUp === caughtUp &&
       previous.lifetime === this.lifetime &&
       previous.arrival === this.arrival
     ) {
@@ -338,7 +338,7 @@ export class PagedEnvironmentGraphArm {
     this.snapshot = {
       window,
       state,
-      caughtUp: this.caughtUp,
+      caughtUp,
       lifetime: this.lifetime,
       arrival: this.arrival,
     };

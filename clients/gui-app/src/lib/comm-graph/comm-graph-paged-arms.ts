@@ -6,7 +6,7 @@ import {
   type PagedArmSnapshot,
 } from "@/lib/comm-graph/comm-graph-environment-arm";
 import {
-  failedGraphFeed,
+  graphFeedState,
   graphFeedRules,
   type GraphFeedState,
 } from "@/lib/comm-graph/comm-graph-feed-state";
@@ -24,8 +24,7 @@ export interface GraphArmRanges {
   readonly ranges: ReadonlyArray<GraphArmRange>;
   readonly ready: boolean;
   readonly failed: boolean;
-  readonly failedAfterPage: boolean;
-  readonly caughtUp: boolean;
+  readonly blocked: boolean;
   readonly mayOwnMissingPlace: boolean;
   readonly arrivals: ReadonlyArray<CommGraphArrival>;
 }
@@ -139,8 +138,7 @@ export class CommGraphPagedArmSet {
     const arrivals: CommGraphArrival[] = [];
     let ready = true;
     let failed = false;
-    let failedAfterPage = false;
-    let caughtUp = true;
+    let blocked = false;
     let mayOwnMissingPlace = false;
     for (const arm of this.entries.values()) {
       const snapshot = arm.getSnapshot();
@@ -148,9 +146,9 @@ export class CommGraphPagedArmSet {
       const rule = graphFeedRules[state];
       ready &&= !rule.waits;
       failed ||= rule.retry;
-      failedAfterPage ||= state === "failed-after-page";
-      mayOwnMissingPlace ||= rule.mayOwnMissingPlace;
-      if (state === "ready") caughtUp &&= snapshot.caughtUp;
+      blocked ||= rule.blocks;
+      mayOwnMissingPlace ||=
+        rule.mayOwnMissingPlace || (rule.draws && !snapshot.caughtUp);
       if (snapshot.window !== null) ranges.push(snapshot.window);
       if (snapshot.arrival !== null) arrivals.push(snapshot.arrival);
     }
@@ -158,8 +156,7 @@ export class CommGraphPagedArmSet {
       ranges,
       ready,
       failed,
-      failedAfterPage,
-      caughtUp,
+      blocked,
       mayOwnMissingPlace,
       arrivals,
     };
@@ -192,7 +189,10 @@ export class CommGraphPagedArmSet {
 }
 
 function armFeedState(snapshot: PagedArmSnapshot): GraphFeedState {
-  return snapshot.state === "failed"
-    ? failedGraphFeed(snapshot.lifetime !== null)
-    : snapshot.state;
+  return graphFeedState({
+    supplied: snapshot.lifetime !== null,
+    failed: snapshot.state === "failed",
+    ready: snapshot.state === "ready",
+    withdrawn: snapshot.state === "withdrawn",
+  });
 }

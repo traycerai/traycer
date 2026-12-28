@@ -36,6 +36,7 @@ export class CommGraphCloudRelay {
     turn: CommGraphRelayTurn,
   ) => CommGraphCloudSubscriptionHandle;
   private readonly onChange: () => void;
+  private readonly onTurnLost: (() => void) | null;
   private relayHostIds: ReadonlyArray<string> = [];
   private relayReadinessKeys = new Map<string, string>();
   private feeds: ReadonlyMap<string, string> = new Map();
@@ -54,10 +55,12 @@ export class CommGraphCloudRelay {
     epicId: string,
     openTurn: (turn: CommGraphRelayTurn) => CommGraphCloudSubscriptionHandle,
     onChange: () => void,
+    onTurnLost: (() => void) | null,
   ) {
     this.epicId = epicId;
     this.openTurn = openTurn;
     this.onChange = onChange;
+    this.onTurnLost = onTurnLost;
   }
 
   setRelayHostIds(hostIds: ReadonlyArray<string>): void {
@@ -204,6 +207,7 @@ export class CommGraphCloudRelay {
     }
     this.closeCurrent();
     this.openNextRelay();
+    this.onChange();
   }
 
   isAttached(): boolean {
@@ -394,7 +398,9 @@ export class CommGraphCloudRelay {
     this.generation += 1;
     const handle = this.handle;
     this.handle = null;
+    const hadTurn = this.relayHostId !== null;
     this.relayHostId = null;
+    if (hadTurn) this.onTurnLost?.();
     if (handle === null) return;
     this.closeHandle(handle, null);
   }

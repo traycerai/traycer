@@ -268,8 +268,8 @@ function openApp(mountFirst: boolean) {
   }
   const mount = <EnvironmentArmScopeMount key="mount" />;
   const graph = <Graph key="graph" />;
-  render(<>{mountFirst ? [mount, graph] : [graph, mount]}</>);
-  return latest;
+  const view = render(<>{mountFirst ? [mount, graph] : [graph, mount]}</>);
+  return Object.assign(latest, { close: view.unmount });
 }
 
 async function catchUpCloud(): Promise<void> {
@@ -507,6 +507,8 @@ describe("a position held on a team environment's message", () => {
       act(() => useAuthStore.setState({ status: "signed-in" }));
       expect(cursor()).toEqual(ON_TEAM_ROW);
 
+      await waitFor(() => expect(requests).toHaveLength(2));
+      catchUp(requests[1], [CLOUD_ROW]);
       await bringTeamRow(client);
       expect(cursor()).toEqual(ON_TEAM_ROW);
       expect(app.positionId).toBe(TEAM_ROW.eventId);
@@ -877,6 +879,35 @@ describe("a position held on a team environment's message", () => {
       openAgain.resolve();
       await waitFor(() => expect(requests).toHaveLength(1));
       catchUp(requests[0], [CLOUD_ROW, next]);
+      expect(cursor()).toEqual(cursorOn(next));
+    });
+
+    it("queues Right when the tile that owns the personal relay closes", async () => {
+      const last = { ...armEvent("cloud-3", 203), originHostId: "origin-a" };
+      const next = {
+        ...armEvent("cloud-2", 204),
+        originHostId: "origin-a",
+        capturedAt: 2010,
+      };
+      const first = cursorOn(CLOUD_ROW);
+      change({ environments: { environments: [] } });
+      const owner = openApp(true);
+      await waitFor(() => expect(requests).toHaveLength(1));
+      catchUp(requests[0], [CLOUD_ROW, last]);
+      act(() => useCommGraphTimelineStore.getState().setCursor(EPIC, first));
+      const other = openApp(true);
+      expect(other.history).toBe("ready");
+
+      owner.close();
+
+      expect(requests).toHaveLength(2);
+      expect(other.history).toBe("loading");
+      act(() => other.step());
+      expect(readCommGraphTimelineEpicState(EPIC)).toMatchObject({
+        cursor: first,
+        pendingSteps: [1],
+      });
+      catchUp(requests[1], [next]);
       expect(cursor()).toEqual(cursorOn(next));
     });
 

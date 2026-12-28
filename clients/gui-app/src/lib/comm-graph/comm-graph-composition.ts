@@ -11,8 +11,8 @@ import {
   type CommGraphTimeCursor,
 } from "@/lib/comm-graph/comm-graph-timeline";
 import {
-  failedGraphFeed,
   graphFeedRules,
+  graphFeedState,
   type GraphFeedState,
 } from "@/lib/comm-graph/comm-graph-feed-state";
 import type { GraphArmRange } from "@/lib/comm-graph/comm-graph-environment-arm";
@@ -135,7 +135,7 @@ export class CommGraphComposer {
     const { authorized, arm, armsDiscoveryFailed } = sources;
     const { asked } = cloud;
     const { ranges: arms } = arm;
-    const { state, recovery } = readinessOf(cloud, sources);
+    const { state, recovery, hasReadFailure } = readinessOf(cloud, sources);
     this.recovery = recovery;
     const previous = this.published;
     if (previous.picture?.arms.some((drawn) => !hasArmLifetime(arms, drawn))) {
@@ -172,7 +172,7 @@ export class CommGraphComposer {
           : null,
       hosts: stableHosts(previous.hosts, cloud.snapshot.hosts),
       isMissingArms: armsDiscoveryFailed,
-      hasReadFailure: arm.failed || (cloud.exhausted && !cloud.unsupported),
+      hasReadFailure,
       pendingEdges:
         sources.armsPending || !arm.ready
           ? UNREAD_ARM_EDGES
@@ -188,48 +188,78 @@ export class CommGraphComposer {
 function readinessOf(
   cloud: PublishedGraph,
   sources: CommGraphCompositionSources,
-): { readonly state: CommGraphHeldState; readonly recovery: Recovery | null } {
+): {
+  readonly state: CommGraphHeldState;
+  readonly recovery: Recovery | null;
+  readonly hasReadFailure: boolean;
+} {
   const { authorized, arm, armsPending, unavailable, armsDiscoveryFailed } =
     sources;
   const window = settledWindow(cloud);
-  const person = personFeedState(cloud, sources, window);
-  const personRules = graphFeedRules[person];
+  const person =
+    graphFeedRules[personGraphFeedState(cloud, authorized, unavailable)];
   const replayed = authorized && cloud.snapshot.initialHistoryCaughtUp;
   const armsReady = arm.ready && !armsPending;
   const canGiveUp =
     armsReady &&
-    arm.caughtUp &&
     !arm.mayOwnMissingPlace &&
     !armsDiscoveryFailed &&
-    !personRules.mayOwnMissingPlace;
+    !person.mayOwnMissingPlace;
   const place =
     window === null
       ? null
       : knownPlace(cloud.asked, window, arm.ranges, canGiveUp);
   const recovery = replayed ? place : null;
-  if (arm.failedAfterPage || person === "failed-after-page")
-    return { state: "failed", recovery };
-  if (!armsReady) {
-    return { state: authorized ? "loading" : "unavailable", recovery };
-  }
-  if (personRules.waits)
-    return { state: stateOf(cloud, unavailable, false), recovery };
-  const ready =
-    person === "ready"
-      ? mayDrawBeforeFirst(place, sources, replayed, canGiveUp)
-      : arm.ranges.some(({ stretch }) => stretch.rows.length > 0);
-  return { recovery, state: stateOf(cloud, unavailable, ready) };
+  const hasReadFailure = arm.failed || (person.retry && !cloud.unsupported);
+  return {
+    state: pictureState(cloud, sources, person, {
+      armsReady,
+      place,
+      replayed,
+      canGiveUp,
+    }),
+    recovery,
+    hasReadFailure,
+  };
 }
 
-function personFeedState(
+function pictureState(
   cloud: PublishedGraph,
   sources: CommGraphCompositionSources,
-  window: HeldStretch | null,
+  person: (typeof graphFeedRules)[GraphFeedState],
+  coverage: {
+    readonly armsReady: boolean;
+    readonly place: Recovery | null;
+    readonly replayed: boolean;
+    readonly canGiveUp: boolean;
+  },
+): CommGraphHeldState {
+  const { arm, authorized, unavailable } = sources;
+  if (arm.blocked || person.blocks) return "failed";
+  if (!coverage.armsReady) return authorized ? "loading" : "unavailable";
+  if (person.waits) return waitingForPerson(cloud, unavailable);
+  const { place, replayed, canGiveUp } = coverage;
+  const ready = person.draws
+    ? mayDrawBeforeFirst(place, sources, replayed, canGiveUp)
+    : arm.ranges.some(({ stretch }) => stretch.rows.length > 0);
+  if (ready) return "ready";
+  if (arm.failed) return "failed";
+  if (person.retry) return cloud.unsupported ? "unsupported" : "failed";
+  return waitingForPerson(cloud, unavailable);
+}
+
+export function personGraphFeedState(
+  cloud: PublishedGraph,
+  authorized: boolean,
+  unavailable: boolean,
 ): GraphFeedState {
-  if (cloud.exhausted) return failedGraphFeed(cloud.supplied);
-  if (cloud.awaitingReplay && sources.authorized) return "loading";
-  if (window !== null) return "ready";
-  return sources.unavailable ? "withdrawn" : "loading";
+  const hasWindow = settledWindow(cloud) !== null;
+  return graphFeedState({
+    supplied: cloud.supplied,
+    failed: cloud.exhausted,
+    ready: hasWindow && (!authorized || !cloud.awaitingReplay),
+    withdrawn: unavailable && !hasWindow,
+  });
 }
 
 function mayDrawBeforeFirst(
@@ -292,14 +322,11 @@ function precedes(range: HeldRange, asked: CommGraphTimeCursor): boolean {
   );
 }
 
-function stateOf(
+function waitingForPerson(
   cloud: PublishedGraph,
   unavailable: boolean,
-  ready: boolean,
 ): CommGraphHeldState {
-  if (ready) return "ready";
   if (unavailable) return "unavailable";
-  if (cloud.exhausted) return cloud.unsupported ? "unsupported" : "failed";
   if (cloud.awaitingReplay) return "loading";
   return UNDELIVERABLE_STATUSES.has(cloud.relayStatus)
     ? "unavailable"
