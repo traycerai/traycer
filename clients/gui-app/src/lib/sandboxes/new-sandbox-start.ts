@@ -1,4 +1,5 @@
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import type { SandboxSingleRowAnswer } from "@/hooks/sandboxes/use-sandbox-list-query";
 import type { HostDirectoryService } from "@/lib/host/host-directory-service";
 
 export type RowTrigger =
@@ -6,12 +7,12 @@ export type RowTrigger =
   | "sleep"
   | "registration"
   | "stamp"
-  | "status"
-  | "shared";
+  | "status";
 type DialGate = "registration" | "stamp" | "proof";
 
 export interface StartTiming {
-  awakeReadTrigger?: RowTrigger;
+  awakeWokenBy?: RowTrigger;
+  awakeRowSource?: SandboxSingleRowAnswer["kind"];
   awakeAfterCreateMs?: number;
   readyToDialMs?: number;
   dialWaitFor?: DialGate | "none";
@@ -26,14 +27,19 @@ export class NewSandboxStart {
   readonly timing: StartTiming = {};
   private readonly now: () => number;
 
-  constructor(now: () => number) {
+  constructor(now: () => number, createdAt: number) {
     this.now = now;
-    this.createdAt = now();
+    this.createdAt = createdAt;
   }
 
-  awake(row: SandboxSummary, trigger: RowTrigger): void {
+  awake(
+    row: SandboxSummary,
+    trigger: RowTrigger,
+    source: SandboxSingleRowAnswer["kind"],
+  ): void {
     const now = this.now();
-    this.timing.awakeReadTrigger ??= trigger;
+    this.timing.awakeWokenBy ??= trigger;
+    this.timing.awakeRowSource ??= source;
     this.timing.awakeAfterCreateMs ??= Math.round(now - this.createdAt);
     if (row.phase === "ready" && row.guestConfigured === true)
       this.readyAt ??= now;

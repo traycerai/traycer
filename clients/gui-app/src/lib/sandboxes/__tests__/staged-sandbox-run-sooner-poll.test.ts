@@ -231,10 +231,20 @@ it.each([
 );
 
 it("writes the actual start readiness timing on the delivery line after handoff", async () => {
+  vi.setSystemTime(0);
   let now = 0;
   setSandboxDeliveryClockForTests(() => now);
   const info = vi.spyOn(appLogger, "info").mockImplementation(() => undefined);
   onTestFinished(() => info.mockRestore());
+  const report = useStagedSandboxStore.getState().report;
+  const reportSpy = vi
+    .spyOn(useStagedSandboxStore.getState(), "report")
+    .mockImplementation((key, patch) => {
+      if (patch.createdSandboxId !== undefined)
+        vi.setSystemTime(Date.now() + 31);
+      report(key, patch);
+    });
+  onTestFinished(() => reportSpy.mockRestore());
   const { base } = startRun({
     answers: [
       row({ state: "creating", phase: "proxy-reachable" }),
@@ -266,8 +276,9 @@ it("writes the actual start readiness timing on the delivery line after handoff"
     ([message]) => message === "[sandbox-delivery]",
   );
   expect(line?.[1]).toMatchObject({
-    awakeReadTrigger: "sleep",
-    awakeAfterCreateMs: 2_000,
+    awakeWokenBy: "sleep",
+    awakeRowSource: "row",
+    awakeAfterCreateMs: 2_031,
     readyToDialMs: 0,
     dialWaitFor: "none",
   });

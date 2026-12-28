@@ -1315,6 +1315,7 @@ async function startTarget(
   const pendingId = pendingSendIdOfSurfaceKey(surfaceKey);
   markSandboxCreate(pendingId, "boundary");
   const { result, missingRowAfter } = await createSandbox(run, request, deps);
+  const createAnsweredAt = deps.now();
   markSandboxCreate(pendingId, "answered");
   finishSandboxCreateTiming(pendingId);
   if (!stillCurrent(surfaceKey, clientRequestId)) {
@@ -1344,7 +1345,7 @@ async function startTarget(
   });
   const started = { sandboxId, hostId, missingRowAfter };
   return isNewSend(run)
-    ? { ...started, newSend: new NewSandboxStart(deps.now) }
+    ? { ...started, newSend: new NewSandboxStart(deps.now, createAnsweredAt) }
     : started;
 }
 
@@ -1352,6 +1353,7 @@ function isNewSend(run: StagedRun): boolean {
   const stage = readStagedSandbox(run.surfaceKey);
   return (
     !run.resume &&
+    !isTaskTerminalSurface(run.surfaceKey) &&
     !!stage?.sendTaken &&
     !stage.openTerminal &&
     !stage.draftStart
@@ -2070,9 +2072,6 @@ async function readRow(
     sandboxId,
     true,
   );
-  const shared =
-    deps.queryClient.getQueryState(options.queryKey)?.fetchStatus ===
-    "fetching";
   const answer = await deps.queryClient
     .fetchQuery({ ...options, staleTime: 0 })
     .catch(() => undefined);
@@ -2088,7 +2087,7 @@ async function readRow(
   if (selected === null) return undefined;
   const { row, sentAt, sequence } = selected;
   if (row?.hostId === started.hostId && setup.needsSetup(row))
-    started.newSend?.awake(row, shared ? "shared" : trigger);
+    started.newSend?.awake(row, trigger, selected.kind);
   if (!rowAnswerIsCurrent(selected.kind, sequence, started, row)) {
     driveBeforeAdmission(input, before, row);
     return undefined;
