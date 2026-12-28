@@ -116,13 +116,20 @@ export const botConnectorQueryKeys = {
     ...scopeParts(scope),
     environmentId,
   ],
-  /** When each of them was last active there. */
+  /**
+   * When these bots were last active in Telegram. A bot's own changes don't
+   * read it again: one that comes or goes gives the read another key.
+   */
   telegramActivity: (
     scope: BotConnectorReadScope,
     environmentId: string,
+    bots: readonly string[],
   ): readonly unknown[] => [
-    ...botConnectorQueryKeys.telegramBots(scope, environmentId),
-    "activity",
+    "bot-connector-settings",
+    "telegram-activity",
+    ...scopeParts(scope),
+    environmentId,
+    ...bots,
   ],
   proposal: (
     scope: BotConnectorReadScope,

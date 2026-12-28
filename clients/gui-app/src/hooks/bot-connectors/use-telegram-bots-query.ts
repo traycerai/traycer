@@ -4,6 +4,7 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type { ConnectorBotActivity } from "@traycer/protocol/environment/connector-bindings";
+import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { TelegramBotsResponse } from "@traycer/protocol/environment/connector-telegram";
 import { usageBotKey } from "@traycer/protocol/environment/connector-usage";
 import {
@@ -68,21 +69,30 @@ function activityByBot({
 }
 
 /**
- * When this person's bots in Telegram were last active there. Apart from the
- * list, which is read every few seconds while a bot waits: this goes through
- * each bot's history.
+ * When these bots were last active in Telegram. Apart from the list, which is
+ * read every few seconds while a bot waits: this goes through each bot's
+ * history. A failed read leaves no times, since bots are removed by them.
  */
 export function useTelegramActivityQuery(
   environmentId: string,
+  inTelegram: readonly ConnectorBotKey[] | undefined,
 ): ReadonlyMap<string, ConnectorBotActivity> | undefined {
   const viewer = useBotConnectorViewer();
-  const { data } = useQuery(
+  const bots = (inTelegram ?? []).map(usageBotKey).sort();
+  const enabled = viewer.ready && bots.length > 0;
+  const { data, isError, refetch } = useQuery(
     queryOptions({
-      queryKey: botConnectorQueryKeys.telegramActivity(viewer, environmentId),
+      queryKey: botConnectorQueryKeys.telegramActivity(
+        viewer,
+        environmentId,
+        bots,
+      ),
       meta: signInReadMeta(viewer.userId, null),
-      enabled: viewer.ready,
+      enabled,
       retry: false,
       staleTime: 0,
+      // A bot that left and came back may have been active since.
+      gcTime: 0,
       queryFn: async () => {
         const { telegram } = await sendBotConnectorRead(viewer, {
           op: "bots.telegram",
@@ -94,5 +104,6 @@ export function useTelegramActivityQuery(
       select: activityByBot,
     }),
   );
-  return data;
+  useReadOnReturn(refetch, enabled);
+  return isError ? undefined : data;
 }

@@ -151,7 +151,10 @@ function TelegramConnectedRow(props: TelegramEntryProps): ReactNode {
 /** The bots in Telegram that this person may change. */
 function TelegramBots(props: TelegramEntryProps): ReactNode {
   const { environmentId, telegram } = props;
-  const activity = useTelegramActivityQuery(environmentId);
+  const activity = useTelegramActivityQuery(
+    environmentId,
+    telegram.read.data?.taken,
+  );
   const bots = editableBots(
     useEditableBots(environmentId, true),
     telegram.read,

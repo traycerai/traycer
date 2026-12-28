@@ -154,6 +154,7 @@ interface TelegramServerState {
   listFailure: "not_found" | "unavailable" | null;
   /** Bots whose times the server knows. A server from before sends none. */
   readonly activity: Map<string, ConnectorBotActivity>;
+  activityFails: boolean;
   /** Holds each `bots.telegram` answer until it settles. */
   listGate: Promise<void> | null;
   cancelFails: boolean;
@@ -182,6 +183,7 @@ function telegramServer(): TelegramServer {
     staleWaiting: [],
     listFailure: null,
     activity: new Map(),
+    activityFails: false,
     listGate: null,
     cancelFails: false,
     dismissFails: false,
@@ -320,7 +322,9 @@ function telegramServer(): TelegramServer {
       }
       if (request.op !== "bots.telegram") return answer(request);
       await server.listGate;
-      return list(request.activity);
+      return request.activity && server.activityFails
+        ? { kind: "unavailable" }
+        : list(request.activity);
     },
   };
   const sent = (op: BotConnectorSettingsRequest["op"]) =>
@@ -690,6 +694,58 @@ describe("Telegram in the list of connectors", () => {
     expect(within(row).getByText("Build bot")).toBeTruthy();
     expect(within(row).queryByText("Release bot")).toBeNull();
     expect(within(row).queryByText("Docs bot")).toBeNull();
+  });
+
+  it("reads the times again when a bot comes back, not each time the list is read", async () => {
+    const server = telegramServer();
+    for (const bot of [BUILD, RELEASE]) {
+      server.states.set(bot.botChatId, telegramConnected({}));
+      server.activity.set(bot.botChatId, { lastAt: null, addedAt: null });
+    }
+    const page = await openPage(server, "editor");
+    const row = connectorNamed("Telegram");
+    const reads = () =>
+      server.requests.filter(
+        (request) => request.op === "bots.telegram" && request.activity,
+      ).length;
+    await addButton("2 bots");
+    await waitFor(() =>
+      expect(within(row).getAllByText("Never active")).toHaveLength(2),
+    );
+    await page.reread("telegram-bots");
+    expect(reads()).toBe(1);
+
+    server.states.delete(BUILD.botChatId);
+    await page.reread("telegram-bots");
+    await waitFor(() =>
+      expect(within(row).getAllByText("Never active")).toHaveLength(1),
+    );
+    server.activity.set(BUILD.botChatId, { lastAt: STAMP, addedAt: null });
+    server.states.set(BUILD.botChatId, telegramConnected({}));
+    await page.reread("telegram-bots");
+
+    await within(row).findByText(/^Active .+ ago$/u);
+    expect(within(row).getAllByText("Never active")).toHaveLength(1);
+    expect(reads()).toBe(3);
+  });
+
+  it("drops the times when they can't be read again", async () => {
+    const server = telegramServer();
+    server.states.set(BUILD.botChatId, telegramConnected({}));
+    server.activity.set(BUILD.botChatId, { lastAt: null, addedAt: null });
+    await openPage(server, "editor");
+    const row = connectorNamed("Telegram");
+    await addButton("1 bot");
+    await within(row).findByText("Never active");
+
+    server.activityFails = true;
+    fireEvent.focus(window);
+
+    await waitFor(() =>
+      expect(within(row).queryByText("Never active")).toBeNull(),
+    );
+    expect(within(row).getByText("Build bot")).toBeTruthy();
+    expect(within(row).queryByRole("button", { name: "Filter" })).toBeNull();
   });
 
   it("shows no times and no filter with a server that doesn't know them", async () => {
