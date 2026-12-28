@@ -6,14 +6,23 @@ export type LandingDraftRetiredState = "retired" | "live" | "unknown";
 // Replay an ordinary retirement even when the window file still has the
 // preceding version. Only the exact witnessed edit may be discarded.
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
-const siblingCopiesSchema = z.record(
+const siblingPlans = z.record(
   digest,
   z.strictObject({
     successorId: z.uuid(),
     witnessed: digest.optional(),
   }),
 );
+// The seed also covers a window whose first projection followed the
+// initial ledger attempt. Earlier ledgers only recorded known windows.
+const siblingCopiesSchema = z.strictObject({
+  plans: siblingPlans,
+  removal: z.strictObject({ writer: digest, seed: z.uuid() }).optional(),
+});
 export type SiblingCopies = z.infer<typeof siblingCopiesSchema>;
+const savedSiblingCopies = siblingCopiesSchema.or(
+  siblingPlans.transform((plans) => ({ plans })),
+);
 
 interface LandingDraftRetirement {
   readonly siblingCopies?: SiblingCopies;
@@ -186,7 +195,7 @@ function readEntry(value: unknown, now: number): LandingDraftRetirement | null {
   const copies =
     value.siblingCopies === undefined
       ? undefined
-      : siblingCopiesSchema.safeParse(value.siblingCopies);
+      : savedSiblingCopies.safeParse(value.siblingCopies);
   if (copies && !copies.success) return null;
   const confirmedAt = value.hostDeleteConfirmedAt;
   if (

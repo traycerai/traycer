@@ -1771,7 +1771,25 @@ export class DesktopStateStore {
       };
     }
     const lineage = this.getLandingDraftLineage();
-    const nextLineage = applyLandingDraftLineageEdits(lineage, lineageEdits);
+    let nextLineage = applyLandingDraftLineageEdits(lineage, lineageEdits);
+    // An independently kept copy shares the pick without replacing its
+    // predecessor. The submitted draft must still get its own retirement.
+    for (const snapshot of Object.values(entries)) {
+      for (const row of snapshot.landingDrafts) {
+        if (
+          !row.closedOnThisDevice ||
+          !row.localContentEditId ||
+          !row.runSettingsKey ||
+          row.runSettingsKey === row.id ||
+          Object.hasOwn(nextLineage, row.id)
+        )
+          continue;
+        nextLineage = {
+          ...nextLineage,
+          [row.id]: { key: row.runSettingsKey, status: "live", sequence: 0 },
+        };
+      }
+    }
     this.payload = {
       ...this.payload,
       windows: { ...this.payload.windows, ...entries },

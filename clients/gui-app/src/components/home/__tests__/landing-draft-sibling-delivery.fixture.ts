@@ -414,6 +414,7 @@ export async function checkSiblingDelivery(
   const successor = rows.at(0);
   if (kept) {
     expect(successor).toMatchObject({
+      runSettingsKey: id,
       content: snapshot.content,
       selection: snapshot.selection,
     });
@@ -435,6 +436,7 @@ export async function checkSiblingDelivery(
           ...independentRows(),
           {
             id: successor.id,
+            runSettingsKey: id,
             content: snapshot.content,
             selection: snapshot.selection,
           },
