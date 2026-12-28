@@ -5,7 +5,9 @@ import {
   fireEvent,
   render,
   screen,
+  within,
 } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   managedCommandSubscribeOutputServerFrameSchema,
   type ManagedCommandLogLine,
@@ -22,6 +24,7 @@ import {
   useSettingsStore,
 } from "@/stores/settings/settings-store";
 import type { StreamMethodSupportSource } from "@/lib/host/stream-runtime-context";
+import type { FakeSandboxBinding } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 
 /**
  * The output window: one interleaved timeline with timestamps,
@@ -43,6 +46,16 @@ const defaultHostSupport = vi.hoisted<{ value: StreamMethodSupport }>(() => ({
 
 const boundHostSupport = vi.hoisted<{ value: StreamMethodSupport }>(() => ({
   value: "supported",
+}));
+
+/** The directory the Host row reads; `null` is a window with none bound. */
+const host = vi.hoisted<{ binding: FakeSandboxBinding | null }>(() => ({
+  binding: null,
+}));
+
+vi.mock("@/lib/host/runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
+  useHostBinding: () => host.binding,
 }));
 
 const virtualizerConfig = vi.hoisted<{
@@ -142,6 +155,9 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { findOpenArtifactInTab } from "@/stores/epics/canvas/canvas-selectors";
 import { makeManagedCommandOutputTileRef } from "@/stores/epics/canvas/tile-schema/managed-command-output-tile";
 import { ManagedCommandOutputTile } from "../managed-command-output-tile";
+import { createFakeSandboxBinding } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
+import { listedComputerEntry } from "@/lib/host/test-support/listed-computer-entries";
+import { sandboxHostEntryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 
 const EPIC_ID = "epic-1";
 const TAB_ID = "tab-1";
@@ -229,16 +245,18 @@ function renderTile(): { readonly instanceId: string } {
   const opened = findOpenArtifactInTab(TAB_ID, COMMAND_ID);
   if (opened === null) throw new Error("tile did not open");
   render(
-    <EpicSessionContext.Provider value={epicHandle}>
-      <TooltipProvider>
-        <ManagedCommandOutputTile
-          node={node}
-          viewTabId={TAB_ID}
-          tileId={opened.paneId}
-          epicId={EPIC_ID}
-        />
-      </TooltipProvider>
-    </EpicSessionContext.Provider>,
+    <QueryClientProvider client={new QueryClient()}>
+      <EpicSessionContext.Provider value={epicHandle}>
+        <TooltipProvider>
+          <ManagedCommandOutputTile
+            node={node}
+            viewTabId={TAB_ID}
+            tileId={opened.paneId}
+            epicId={EPIC_ID}
+          />
+        </TooltipProvider>
+      </EpicSessionContext.Provider>
+    </QueryClientProvider>,
   );
   return { instanceId: node.instanceId };
 }
@@ -369,6 +387,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  host.binding = null;
   cleanup();
   restoreLayoutGeometry();
   __setManagedCommandOutputStreamClientFactoryForTests(null);
@@ -500,6 +519,68 @@ describe("managed-command output window", () => {
     expect(
       screen.getByTestId("managed-command-output-details-relaunch").textContent,
     ).toBe("Stays down after a host restart");
+  });
+
+  it.each([
+    { kind: "monitor", monitoring: true, hostKind: "computer" },
+    { kind: "shell", monitoring: false, hostKind: "sandbox" },
+  ])(
+    "leads a $kind's details with its $hostKind's full name, and gives a cadence to a monitor only",
+    ({ monitoring, hostKind }) => {
+      const name =
+        "Ada's build computer in the second floor server room by the window";
+      const binding = createFakeSandboxBinding();
+      const entry =
+        hostKind === "sandbox"
+          ? {
+              ...sandboxHostEntryFixture("host-1", "awake", false),
+              label: name,
+            }
+          : listedComputerEntry("host-1", name, "connectable");
+      binding.directory.findById.mockImplementation((hostId) =>
+        hostId === "host-1" ? entry : null,
+      );
+      host.binding = binding;
+      const stub = installOutputStub();
+      renderTile();
+      openAtTail(stub.emit, [line("stdout", "watching src/")]);
+      act(() => {
+        stub.emit().onStatus({
+          ...COMMAND,
+          monitoring,
+          cadence: monitoring ? COMMAND.cadence : null,
+        });
+      });
+
+      fireEvent.click(screen.getByTestId("managed-command-output-details"));
+
+      expect(
+        screen
+          .getAllByRole("term")
+          .slice(0, 2)
+          .map((term) => term.textContent),
+      ).toEqual(["Host", "Command"]);
+      const hostValue = screen.getByTestId(
+        "managed-command-output-details-host",
+      );
+      expect(hostValue.textContent).toBe(name);
+      expect(
+        within(hostValue).queryByRole("img", { name: "Sandbox" }) !== null,
+      ).toBe(hostKind === "sandbox");
+      expect(screen.queryByText("Notifies") !== null).toBe(monitoring);
+    },
+  );
+
+  it("calls the host unknown in the details when nothing names it", () => {
+    const stub = installOutputStub();
+    renderTile();
+    openAtTail(stub.emit, [line("stdout", "watching src/")]);
+
+    fireEvent.click(screen.getByTestId("managed-command-output-details"));
+
+    expect(
+      screen.getByTestId("managed-command-output-details-host").textContent,
+    ).toBe("Unknown host");
   });
 
   it("shows the relaunch value an answered write derived, not the stale streamed one", () => {
