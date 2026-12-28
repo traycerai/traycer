@@ -47,7 +47,9 @@ export function useChatMigrationRetry(): ChatMigrationRetry {
   return { available, pending, onRetry };
 }
 
-/** One request per warm return or recovery of the same task on this host. */
+type RetryOpportunity = "initial" | "recovery";
+
+/** One recheck on first display for missing evidence, then one per return or reconnect. */
 export function useRetryChatMigrationOnReturn(epicId: string): void {
   const session = use(EpicSessionContext);
   const hostId = useEpicSessionHostId();
@@ -69,17 +71,30 @@ export function useRetryChatMigrationOnReturn(epicId: string): void {
     cycle: number;
     generation: string | null;
     supported: boolean | null;
-    pending: boolean;
+    pending: RetryOpportunity | null;
   } | null>(null);
 
   const bindingReady = shown && supported === true && result !== null;
   useEffect(() => {
     const last = previous.current;
-    const same =
-      last !== null &&
-      last.session === session &&
-      last.epicId === epicId &&
-      last.hostId === hostId;
+    let pending: RetryOpportunity | null;
+    if (
+      last === null ||
+      last.session !== session ||
+      last.epicId !== epicId ||
+      last.hostId !== hostId
+    ) {
+      pending = "initial";
+    } else if (
+      !last.shown ||
+      last.cycle !== cycle ||
+      (last.generation !== null && last.generation !== generation) ||
+      (last.supported === false && supported === true)
+    ) {
+      pending = "recovery";
+    } else {
+      pending = last.pending;
+    }
     const recovery = {
       epicId,
       session,
@@ -88,18 +103,12 @@ export function useRetryChatMigrationOnReturn(epicId: string): void {
       cycle,
       generation,
       supported,
-      pending:
-        same &&
-        (last.pending ||
-          !last.shown ||
-          last.cycle !== cycle ||
-          (last.generation !== null && last.generation !== generation) ||
-          (last.supported === false && supported === true)),
+      pending,
     };
     previous.current = recovery;
     if (
       !bindingReady ||
-      !recovery.pending ||
+      pending === null ||
       session === null ||
       hostId === null
     )
@@ -107,17 +116,17 @@ export function useRetryChatMigrationOnReturn(epicId: string): void {
     // The native task lane reports counts without individual chat IDs.
     // Only the chat's current connection can tell us which refusal it has.
     if (allChatsChecked(result)) {
-      recovery.pending = false;
+      recovery.pending = null;
       return;
     }
-    return watchUnreachable(epicId, hostId, () => {
+    return watchUnchecked(epicId, hostId, pending, () => {
       if (
         getEpicSessionHandleHostId(session) !== hostId ||
         readyResult(session.store.getState()) !== result ||
         !readHostMethodSupport(hostId, RETRY_CHAT_MIGRATION_METHOD)
       )
         return;
-      recovery.pending = false;
+      recovery.pending = null;
       session.store.getState().retryChatMigration();
     });
   }, [
@@ -134,7 +143,7 @@ export function useRetryChatMigrationOnReturn(epicId: string): void {
 }
 
 // A pass that failed before listing the chats can report zero while the
-// chat stream still has the previous run's unreachable verdict.
+// chat stream still has the previous run's unchecked verdict.
 function allChatsChecked(result: ChatMigrationResult): boolean {
   return (
     result.outcome === "done" &&
@@ -143,16 +152,26 @@ function allChatsChecked(result: ChatMigrationResult): boolean {
   );
 }
 
-function awaitingVerdict(verdict: ChatAccessVerdict) {
+// On first display a task can finish before the chat stream replaces a
+// previous unreachable verdict. Watch for missing evidence without retrying
+// the unreachable verdict until a genuine return or reconnect.
+function awaitingVerdict(
+  verdict: ChatAccessVerdict,
+  opportunity: RetryOpportunity,
+) {
   return (
     verdict.kind === "pending" ||
-    (verdict.kind === "refused" && verdict.code === "updating")
+    (verdict.kind === "refused" &&
+      (verdict.code === "updating" ||
+        (opportunity === "initial" &&
+          verdict.code === "unchecked-unreachable")))
   );
 }
 
-function watchUnreachable(
+function watchUnchecked(
   epicId: string,
   hostId: string,
+  opportunity: RetryOpportunity,
   retryOnce: () => void,
 ): () => void {
   const registry = getChatSessionRegistry();
@@ -169,24 +188,27 @@ function watchUnreachable(
         const chat = handle.store.getState();
         if (chat.fatalClose !== null) return false;
         const verdict = connectionChatAccessVerdict(chat);
-        if (awaitingVerdict(verdict)) {
+        if (awaitingVerdict(verdict, opportunity)) {
           subscriptions.push(
             handle.store.subscribe((now) => {
               if (
                 now.fatalClose !== null ||
-                !awaitingVerdict(connectionChatAccessVerdict(now))
+                !awaitingVerdict(connectionChatAccessVerdict(now), opportunity)
               )
                 check();
             }),
           );
         }
         return (
-          verdict.kind === "refused" && verdict.code === "unchecked-unreachable"
+          verdict.kind === "refused" &&
+          (verdict.code === "unchecked-no-evidence" ||
+            (opportunity === "recovery" &&
+              verdict.code === "unchecked-unreachable"))
         );
       },
     );
     // A resolved sibling does not spend the return. Demand for the
-    // unreachable chat can arrive later than its task's status.
+    // unchecked chat can arrive later than its task's status.
     if (!retry) return;
     stop();
     clear();

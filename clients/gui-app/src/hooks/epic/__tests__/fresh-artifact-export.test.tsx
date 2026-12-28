@@ -40,9 +40,10 @@ import {
 const saveNames = vi.hoisted(() => [] as string[]);
 const saves = vi.hoisted(() => [] as Blob[]);
 const notify = vi.hoisted(() => vi.fn());
+const success = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/runner-error-toast", () => ({ toastFromRunnerError: notify }));
 vi.mock("@/lib/files/saved-file-toast", () => ({
-  toastSavedFile: () => undefined,
+  toastSavedFile: success,
 }));
 vi.mock("@/lib/files/save-blob-to-disk", async (original) => ({
   ...(await original<typeof import("@/lib/files/save-blob-to-disk")>()),
@@ -63,6 +64,7 @@ afterEach(() => {
   saves.length = 0;
   saveNames.length = 0;
   notify.mockClear();
+  success.mockClear();
   vi.useRealTimers();
 });
 
@@ -201,6 +203,7 @@ async function exportRig(
     refresh,
     stream,
     start,
+    exportWhole: result.current.full.mutate,
     connection,
     changeAuthority: () => lane.changeAuthorityEpoch("replacement-epoch"),
     isPending: () =>
@@ -299,6 +302,49 @@ it.each([
     });
     expect(await savedText(nested)).toContain("Before and typed just now");
     if (mode === "whole") expect(rig.refresh).toHaveBeenCalledOnce();
+  },
+);
+
+it.each(["removed", "html"] as const)(
+  "counts a selected artifact once when it is %s after the whole-list refresh",
+  async (change) => {
+    const rig = await exportRig("whole", {
+      includeNested: false,
+      hostHasNested: false,
+    });
+    if (change === "html") {
+      rig.refresh.mockImplementationOnce(() => {
+        const { allIds, byId } = currentList(true);
+        const artifacts: ArtifactsSlice = {
+          allIds,
+          byId: { ...byId, [CHILD]: { ...byId[CHILD], kind: "html" } },
+        };
+        rig.handle.store.setState({
+          artifacts,
+          tree: projectTreeSlice(artifacts, EMPTY_CHATS_SLICE),
+        });
+        return Promise.resolve(true);
+      });
+    }
+    const warning = vi.spyOn(toast, "warning");
+    dispose.push(() => warning.mockRestore());
+    rig.stream.serveBodies((body) => body.emitDoc(body.artifactId));
+    act(() =>
+      rig.exportWhole({
+        artifacts: [ROOT, CHILD, CHILD].map((id) => ({ id, title: id })),
+        format: "markdown",
+        archive: true,
+        archiveTitle: "Selected",
+        includeNested: false,
+      }),
+    );
+
+    await waitFor(() =>
+      expect(warning).toHaveBeenCalledWith("Exported 1 of 2 artifacts."),
+    );
+    expect(success).not.toHaveBeenCalled();
+    const files = unzipSync(new Uint8Array(await saves[0].arrayBuffer()));
+    expect(Object.keys(files)).toEqual(["Plan.md"]);
   },
 );
 

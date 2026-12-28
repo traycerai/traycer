@@ -14,7 +14,10 @@ import { Button } from "@/components/ui/button";
 import type { HostRpcRegistry } from "@/lib/host";
 import { cn } from "@/lib/utils";
 import { useMaybeChatTranscript } from "@/components/chat/chat-transcript-context";
-import { useRunIsSignedOut } from "@/components/chat/composer/use-provider-reauth-gate";
+import {
+  useRunReauthGate,
+  type ProviderReauthReason,
+} from "@/components/chat/composer/use-provider-reauth-gate";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-registry";
@@ -429,7 +432,7 @@ function ManualRungAffordances({
   });
   // Retry runs the failed account again, so only that account's sign-out
   // counts: the chat's own settings may name another one by now.
-  const signedOut = useRunIsSignedOut(client, attempt.failedTuple);
+  const { signedOut, reason } = useRunReauthGate(client, attempt.failedTuple);
   // Any rung in flight for this chat - a bare button here or a pick in the
   // picker - quiets every control, so one press cannot race another.
   const rungsInFlight =
@@ -469,14 +472,12 @@ function ManualRungAffordances({
   const busy = runManualRung.isPending || rungsInFlight || reconnecting;
   const waitExplanation = waitExplanationFor(attempt, now);
   const leaves = refusalLeaves(refusal);
+  const retryEligible = attempt.eligibleRungs.includes("retry") && leaves.retry;
   const actions = orderedManualActions({
     switchLeads: switchLeadsFor(attempt),
     offers: {
       // It stays where Switch isn't offered, so the card is never left bare.
-      retry:
-        attempt.eligibleRungs.includes("retry") &&
-        leaves.retry &&
-        !(signedOut && switchOffered),
+      retry: retryEligible && !(signedOut && switchOffered),
       // The composer's banner predicate asks the same function, so the card
       // and the banner cannot disagree about whether "Switch to…" is here.
       switch: switchOffered,
@@ -552,6 +553,11 @@ function ManualRungAffordances({
     // it, then - after a refusal - why that did not work and what to do next,
     // where the buttons are.
     <div className="mt-3 flex flex-col gap-2.5">
+      <CodexRetryHint
+        attempt={attempt}
+        reason={reason}
+        retryEligible={retryEligible}
+      />
       {waitExplanation === null ? null : (
         <span className="text-ui-xs text-muted-foreground">
           {waitExplanation}
@@ -572,6 +578,30 @@ function ManualRungAffordances({
       )}
       <RefusalNote text={refusal?.text ?? null} />
     </div>
+  );
+}
+
+function CodexRetryHint({
+  attempt,
+  reason,
+  retryEligible,
+}: {
+  readonly attempt: LastFailedAttempt;
+  readonly reason: ProviderReauthReason | null;
+  readonly retryEligible: boolean;
+}) {
+  if (
+    (reason !== "provider_unauthenticated" &&
+      reason !== "profile_unauthenticated") ||
+    !retryEligible ||
+    attempt.failure.reason !== "auth" ||
+    attempt.failedTuple?.harnessId !== "codex"
+  )
+    return null;
+  return (
+    <span className="text-ui-sm text-warning-foreground">
+      Sign in to Codex to retry.
+    </span>
   );
 }
 

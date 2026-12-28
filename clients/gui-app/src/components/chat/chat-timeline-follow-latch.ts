@@ -1380,6 +1380,35 @@ interface TypedField {
   readonly held: boolean;
 }
 
+/** The Deny form takes focus as it opens, before the list measures its taller
+ * row. Include that growth in the baseline so the buttons below the field
+ * don't look like an incoming reply when the measurement lands. */
+function endAtFieldFocus(
+  field: HTMLElement,
+  list: LegendListRef,
+  node: HTMLElement,
+): number {
+  const end = chatTimelineContentEnd(list, node);
+  if (!field.hasAttribute("data-request-deny-note")) return end;
+  const key = field.closest<HTMLElement>("[data-row-key]")?.dataset.rowKey;
+  if (!key) return end;
+  const state = list.getState();
+  const index = state.indexByKey(key);
+  if (index === undefined) return end;
+  const measured = state.sizeAtIndex(index);
+  const row: unknown = state.elementAtIndex(index);
+  if (
+    measured === undefined ||
+    !(row instanceof HTMLElement) ||
+    !row.contains(field)
+  )
+    return end;
+  const growth = row.getBoundingClientRect().height - measured;
+  return growth > 0
+    ? Math.max(end, state.contentLength + growth - node.clientHeight)
+    : end;
+}
+
 /** How far the foot of `field` stands above the end of the content, less the
  *  space kept for the message box: the field growing as it is typed in, or
  *  the message box growing, leaves it unchanged. */
@@ -6306,7 +6335,7 @@ export function useChatTimelineFollowLatch(
             : contentBelowField(
                 target,
                 node,
-                chatTimelineContentEnd(list, node),
+                endAtFieldFocus(target, list, node),
               ),
           listedBelowPx: listedBelowField(list, target),
           held,

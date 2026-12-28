@@ -2505,6 +2505,7 @@ describe("botConnectorSettingsViaHttp the Sentry redesign's routes", () => {
       await sendOne(json(200, { ...telegram, addedLater: true }), {
         op: "bots.telegram",
         environmentId: "env-1",
+        activity: false,
       }),
     ).toStrictEqual({
       result: { kind: "ok", answer: { op: "bots.telegram", telegram } },
@@ -2514,6 +2515,30 @@ describe("botConnectorSettingsViaHttp the Sentry redesign's routes", () => {
       body: null,
     });
   });
+
+  it.each([true, false])(
+    "asks when the bots in Telegram were last active only for a read of it: %s",
+    async (activity) => {
+      const times = { lastAt: "2026-12-12T08:30:00.000Z", addedAt: null };
+      const telegram = {
+        connected: 1,
+        waiting: [],
+        taken: [activity ? { ...BOT, activity: times } : BOT],
+      };
+      const { transport, sent } = transportAnswering(json(200, telegram));
+
+      expect(
+        await call(transport, {
+          op: "bots.telegram",
+          environmentId: "env-1",
+          activity,
+        }),
+      ).toEqual({ kind: "ok", answer: { op: "bots.telegram", telegram } });
+      expect(sent[0]?.request.headers["x-traycer-host-capabilities"]).toBe(
+        activity ? "connector-usage-activity" : undefined,
+      );
+    },
+  );
 
   it("asks for counts with one scopeKey each and answers in the order asked", async () => {
     const counted = (scopeKey: string, week: number) => ({
