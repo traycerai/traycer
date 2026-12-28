@@ -4,7 +4,11 @@ import {
   type CommGraphArmWindow,
   type CommGraphComposition,
 } from "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot";
-import { mergeHeldRanges } from "@/lib/comm-graph/held-feed-merge";
+import type { CommGraphPairSource } from "@/components/epic-canvas/comm-graph/comm-graph-details-context";
+import {
+  mergeHeldRanges,
+  type HeldRange,
+} from "@/lib/comm-graph/held-feed-merge";
 import {
   COMM_GRAPH_FIRST_POSITION,
   type CommGraphHeldEnd,
@@ -22,8 +26,7 @@ import {
   type CommGraphTimeCursor,
 } from "@/lib/comm-graph/comm-graph-timeline";
 
-type CombinedRange = Pick<CommGraphHeldFeed, "events" | "older" | "newer">;
-const EMPTY_RANGE: CombinedRange = { events: [], older: "end", newer: "end" };
+const NO_EVENTS: ReadonlyArray<CommGraphEvent> = [];
 
 interface CombinedPicture {
   readonly position: CommGraphTimeCursor | null;
@@ -31,7 +34,7 @@ interface CombinedPicture {
   readonly arms: ReadonlyArray<CommGraphArmWindow>;
   readonly feedScope: object | null;
   readonly asked: CommGraphTimeCursor | null;
-  readonly range: CombinedRange;
+  readonly range: HeldRange;
 }
 
 function pictureOf(input: Omit<CombinedPicture, "range">): CombinedPicture {
@@ -41,7 +44,7 @@ function pictureOf(input: Omit<CombinedPicture, "range">): CombinedPicture {
   const range = mergeHeldRanges(ranges);
   let position = input.position;
   if (position === COMM_GRAPH_FIRST_POSITION) {
-    const first = range.events.at(0);
+    const first = range.rows.at(0);
     position = first === undefined ? null : commGraphCursorForEvent(first);
   }
   return { ...input, position, range };
@@ -67,12 +70,17 @@ function keepPicture(
   return pictureOf({ ...previous, person, arms: armsKept, feedScope });
 }
 
+export interface CommGraphTileFeed
+  extends CommGraphHeldFeed, Pick<CommGraphComposition, "readDetails"> {
+  readonly pairSource: CommGraphPairSource | null;
+}
+
 /** Publishes one complete picture for the graph and office. */
 export function useCommGraphHeldFeed(
   epicId: string,
   hostIds: ReadonlyArray<string>,
   tabHostId: string | null,
-): CommGraphHeldFeed & Pick<CommGraphComposition, "readDetails"> {
+): CommGraphTileFeed {
   const {
     window,
     arms,
@@ -87,6 +95,8 @@ export function useCommGraphHeldFeed(
     asked,
     retry,
     readDetails,
+    readPairPage,
+    pairScope,
   } = useCommGraphComposition(epicId, hostIds, tabHostId);
 
   const [last, setLast] = useState<CombinedPicture | null>(null);
@@ -133,10 +143,21 @@ export function useCommGraphHeldFeed(
     };
   }, [stretch]);
 
+  const range = picture?.range;
+  const pairSource = useMemo(
+    () =>
+      range === undefined || pairScope === null
+        ? null
+        : { scope: pairScope, read: readPairPage, own: range },
+    [pairScope, range, readPairPage],
+  );
+
   return useMemo(
     () => ({
       position: picture?.position ?? null,
-      ...(picture?.range ?? { ...EMPTY_RANGE, ...pendingEdges }),
+      events: range?.rows ?? NO_EVENTS,
+      older: range?.older.kind ?? pendingEdges?.older ?? "end",
+      newer: range?.newer.kind ?? pendingEdges?.newer ?? "end",
       state,
       isMissingArms,
       opened: picture !== null,
@@ -144,6 +165,7 @@ export function useCommGraphHeldFeed(
       hosts,
       retry,
       readDetails,
+      pairSource,
       ...attachments,
     }),
     [
@@ -153,6 +175,8 @@ export function useCommGraphHeldFeed(
       lastArrival,
       picture,
       pendingEdges,
+      pairSource,
+      range,
       readDetails,
       retry,
       state,

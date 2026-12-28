@@ -29,13 +29,23 @@ import type { CommGraphRelayReconciliation } from "@/lib/comm-graph/comm-graph-c
 import { createCommGraphCloudSubscriptionOpener } from "@/lib/comm-graph/comm-graph-cloud-stream-opener";
 import {
   EMPTY_PUBLISHED_CLOUD_GRAPH,
+  normalizeCloudEvent,
   type CommGraphCloudPorts,
   type CommGraphCloudSubscriptionManager,
   type CommGraphCloudWindow,
   type PublishedGraph,
 } from "@/lib/comm-graph/comm-graph-cloud-subscription";
-import type { CommGraphDetailsSource } from "@/components/epic-canvas/comm-graph/comm-graph-details-context";
+import type {
+  CommGraphDetailsSource,
+  CommGraphPairPageReader,
+} from "@/components/epic-canvas/comm-graph/comm-graph-details-context";
+import {
+  mergeCommGraphPairPages,
+  readTeamPairPage,
+} from "@/lib/comm-graph/comm-graph-pair-history";
+import type { StretchRow } from "@/lib/comm-graph/held-stretch";
 import { readCommGraphEventDetails } from "@/lib/comm-graph/comm-graph-event-details";
+import { readCommGraphPairPage } from "@/lib/comm-graph/comm-graph-pair-page";
 import { readStretchPage } from "@/lib/comm-graph/held-stretch-page";
 import {
   heldRangeFromMemory,
@@ -319,6 +329,9 @@ export interface CommGraphComposition {
   readonly state: CommGraphHeldState;
   readonly retry: () => void;
   readonly readDetails: CommGraphDetailsSource | null;
+  readonly readPairPage: CommGraphPairPageReader | null;
+  /** Another object once nothing counts that a panel read of either feed. */
+  readonly pairScope: object | null;
 }
 
 /** Claims the task's shared stretch. Environment arms retain their own history. */
@@ -464,14 +477,34 @@ export function useCommGraphComposition(
     ...arm.arrivals,
   ]);
   const asked = useCommGraphCursor(epicId);
-  const arms = useMemo(
+  const indexedArms = useMemo(
     () =>
       arm.histories.map(({ key, events }) => ({
         key,
-        source: events,
-        range: heldRangeFromMemory(environmentArmGraphRows(events), asked),
+        rows: environmentArmGraphRows(events),
       })),
-    [arm.histories, asked],
+    [arm.histories],
+  );
+  const arms = useMemo(
+    () =>
+      indexedArms.map(({ key, rows }) => ({
+        key,
+        source: rows,
+        range: heldRangeFromMemory(rows, asked),
+      })),
+    [asked, indexedArms],
+  );
+  const teamRows = useRef<ReadonlyArray<ReadonlyArray<StretchRow>>>([]);
+  useEffect(() => {
+    teamRows.current = indexedArms.map(({ rows }) => rows);
+  }, [indexedArms]);
+  const armMembership = JSON.stringify(indexedArms.map(({ key }) => key));
+  const pairScope = useMemo(
+    () => ({
+      person: cloud.readScope,
+      armMembership,
+    }),
+    [armMembership, cloud.readScope],
   );
   const settled = asked === cloud.asked && cloud.settled;
   const pendingSteps = useCommGraphHasPendingSteps(epicId);
@@ -504,13 +537,15 @@ export function useCommGraphComposition(
     settled,
   });
   const retry = useCallback(() => cloudManager.retry(), [cloudManager]);
-  const readDetails = useGraphDetailsReader({
+  const { readDetails, readPairPage } = useGraphPanelReaders({
     binding,
     cloudAuthorized,
     cloudManager,
     epicId,
     relayHostId: cloud.relayHostId,
     scope: cloud.readScope,
+    onlyArms,
+    teamRows,
   });
   return {
     window,
@@ -526,6 +561,8 @@ export function useCommGraphComposition(
     state,
     retry,
     readDetails,
+    readPairPage,
+    pairScope: cloudAuthorized && cloud.readScope !== null ? pairScope : null,
   };
 }
 
@@ -578,7 +615,7 @@ function useResolveGraphPlace(input: {
       if (readCommGraphTimelineEpicState(epicId).cursor === asked) {
         reconcileCommGraphCloudAuthorityCursor(
           epicId,
-          mergeHeldRanges(arms.map(({ range }) => range)).events,
+          mergeHeldRanges(arms.map(({ range }) => range)).rows,
           armsSettled && !pendingSteps,
         );
       }
@@ -604,43 +641,98 @@ function useResolveGraphPlace(input: {
   ]);
 }
 
-function useGraphDetailsReader(input: {
+function useGraphPanelReaders(input: {
   readonly binding: HostRuntimeBinding<HostRpcRegistry> | null;
   readonly cloudAuthorized: boolean;
   readonly cloudManager: CommGraphCloudSubscriptionManager;
   readonly epicId: string;
   readonly relayHostId: string | null;
   readonly scope: object | null;
-}): CommGraphDetailsSource | null {
-  const { binding, cloudAuthorized, cloudManager, epicId, relayHostId, scope } =
-    input;
-  return useMemo<CommGraphDetailsSource | null>(() => {
-    if (!cloudAuthorized || scope === null) return null;
+  readonly onlyArms: boolean;
+  readonly teamRows: {
+    readonly current: ReadonlyArray<ReadonlyArray<StretchRow>>;
+  };
+}): Pick<CommGraphComposition, "readDetails" | "readPairPage"> {
+  const {
+    binding,
+    cloudAuthorized,
+    cloudManager,
+    epicId,
+    relayHostId,
+    scope,
+    onlyArms,
+    teamRows,
+  } = input;
+  return useMemo<
+    Pick<CommGraphComposition, "readDetails" | "readPairPage">
+  >(() => {
+    if (!cloudAuthorized || scope === null)
+      return { readDetails: null, readPairPage: null };
     const client =
       relayHostId !== null && binding !== null
         ? resolveNamedHostClient(binding, relayHostId)
         : null;
-    if (client === null) return { scope, read: null };
     const checkScope = (): void => {
       if (cloudManager.isDisposed() || cloudManager.getReadScope() !== scope) {
         throw new Error("The graph feed changed");
       }
     };
-    return {
+    const readDetails: CommGraphDetailsSource = {
       scope,
-      read: async (ids, signal) => {
-        checkScope();
-        const details = await readCommGraphEventDetails(
-          client,
-          epicId,
-          ids,
-          signal,
-        );
-        checkScope();
-        return details;
-      },
+      read:
+        client === null
+          ? null
+          : async (ids, signal) => {
+              checkScope();
+              const details = await readCommGraphEventDetails(
+                client,
+                epicId,
+                ids,
+                signal,
+              );
+              checkScope();
+              return details;
+            },
     };
-  }, [binding, cloudAuthorized, cloudManager, epicId, relayHostId, scope]);
+    const readPairPage: CommGraphPairPageReader | null =
+      client === null && !onlyArms
+        ? null
+        : async (sides, before, signal) => {
+            checkScope();
+            if (onlyArms || client === null)
+              return readTeamPairPage(teamRows.current, sides, before);
+            const answer = await readCommGraphPairPage({
+              client,
+              epicId,
+              sides,
+              before,
+              signal,
+            });
+            checkScope();
+            if (answer.result === "unavailable") throw new Error(answer.reason);
+            const person = {
+              rows: answer.events.map((event) => ({
+                ...normalizeCloudEvent(event),
+                eventId: event.eventId,
+              })),
+              next: answer.next,
+            };
+            return mergeCommGraphPairPages(
+              person,
+              readTeamPairPage(teamRows.current, sides, before),
+            );
+          };
+    return { readDetails, readPairPage };
+  }, [
+    binding,
+    cloudAuthorized,
+    cloudManager,
+    epicId,
+    onlyArms,
+    relayHostId,
+    scope,
+    teamRows,
+  ]);
 }
 
 /**

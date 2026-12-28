@@ -11,7 +11,8 @@
  *
  * Interleaving is free: the rows arrive in the merged array's order. They are
  * every held row of the pair up to the cursor, also the ones older than what the
- * graph draws.
+ * graph draws. A reader who goes back past the first of them is brought older
+ * ones by pages.
  */
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import { commGraphAgentLabel } from "@/lib/comm-graph/comm-graph-labels";
@@ -21,6 +22,7 @@ import type {
 } from "@/lib/comm-graph/comm-graph-model";
 import type { CommGraphShownFeed } from "@/lib/comm-graph/comm-graph-transport";
 import { CommGraphDetailPanel } from "@/components/epic-canvas/comm-graph/comm-graph-detail-panel";
+import { useCommGraphPairHistory } from "@/components/epic-canvas/comm-graph/use-comm-graph-pair-history";
 import type { CommGraphAgentOpener } from "@/components/epic-canvas/comm-graph/use-comm-graph-jump";
 
 export interface CommGraphThreadPanelProps {
@@ -63,6 +65,7 @@ export function CommGraphThreadPanel(props: CommGraphThreadPanelProps) {
     openerOf,
     pair,
   } = props;
+  const { events, olderPages } = useCommGraphPairHistory(pair);
   return (
     <CommGraphDetailPanel
       ariaLabel="Messages on this edge"
@@ -75,7 +78,7 @@ export function CommGraphThreadPanel(props: CommGraphThreadPanelProps) {
         </>
       }
       actions={null}
-      events={pair.events}
+      events={events}
       initialHistoryCaughtUp={initialHistoryCaughtUp}
       epicId={epicId}
       agentNames={agentNames}
@@ -83,6 +86,7 @@ export function CommGraphThreadPanel(props: CommGraphThreadPanelProps) {
       held={held}
       emptyLabel="No messages on this pair yet."
       olderNote={null}
+      olderPages={olderPages}
       canJump={canJump}
       onJump={onJump}
       canJumpToSender={canJumpToSender}

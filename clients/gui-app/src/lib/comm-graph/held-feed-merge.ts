@@ -1,11 +1,5 @@
-import {
-  mergeCommGraphEvents,
-  type CommGraphEvent,
-} from "@/lib/comm-graph/comm-graph-events";
-import {
-  COMM_GRAPH_FIRST_POSITION,
-  type CommGraphHeldFeed,
-} from "@/lib/comm-graph/held-feed";
+import { compareCommGraphEvents } from "@/lib/comm-graph/comm-graph-events";
+import { COMM_GRAPH_FIRST_POSITION } from "@/lib/comm-graph/held-feed";
 import {
   COMM_GRAPH_PICTURE_AHEAD,
   COMM_GRAPH_PICTURE_BEHIND,
@@ -61,16 +55,14 @@ export function heldRangeFromMemory(
  * cover. Beyond it one of them could lack a message, and nothing would show it.
  * One feed keeps its own array.
  */
-export function mergeHeldRanges(
-  ranges: ReadonlyArray<HeldRange>,
-): Pick<CommGraphHeldFeed, "events" | "older" | "newer"> {
+export function mergeHeldRanges(ranges: ReadonlyArray<HeldRange>): HeldRange {
   const older = placesOf(ranges.map((range) => range.older)).at(-1);
   const newer = placesOf(ranges.map((range) => range.newer)).at(0);
   return {
-    events:
+    rows:
       ranges.length === 1 ? ranges[0].rows : coveredRows(ranges, older, newer),
-    older: older === undefined ? "end" : "more",
-    newer: newer === undefined ? "end" : "more",
+    older: older === undefined ? END : { kind: "more", from: older },
+    newer: newer === undefined ? END : { kind: "more", from: newer },
   };
 }
 
@@ -89,10 +81,10 @@ function coveredRows(
   ranges: ReadonlyArray<HeldRange>,
   older: StretchPlace | undefined,
   newer: StretchPlace | undefined,
-): ReadonlyArray<CommGraphEvent> {
+): ReadonlyArray<StretchRow> {
   const seen = new Set<string>();
-  return mergeCommGraphEvents(
-    ranges.map(({ rows }) => {
+  return ranges
+    .flatMap(({ rows }) => {
       const start = older === undefined ? 0 : indexAt(rows, older, false);
       const stop =
         newer === undefined ? rows.length : indexAt(rows, newer, true);
@@ -101,8 +93,8 @@ function coveredRows(
         seen.add(row.eventId);
         return true;
       });
-    }),
-  );
+    })
+    .sort(compareCommGraphEvents);
 }
 
 /** Finds the edge without walking the part of an arm outside the stretch. */

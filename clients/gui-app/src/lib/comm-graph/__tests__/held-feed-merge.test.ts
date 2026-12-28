@@ -25,7 +25,7 @@ function range(
 function eventIds(
   ranges: ReadonlyArray<HeldRange>,
 ): ReadonlyArray<string | undefined> {
-  return mergeHeldRanges(ranges).events.map((event) => event.eventId);
+  return mergeHeldRanges(ranges).rows.map((event) => event.eventId);
 }
 
 const A = paged("a", 10, 1);
@@ -40,8 +40,8 @@ describe("mergeHeldRanges", () => {
 
     const merged = mergeHeldRanges([range(rows, from(20, "b"), END)]);
 
-    expect(merged.events).toBe(rows);
-    expect(merged).toMatchObject({ older: "more", newer: "end" });
+    expect(merged.rows).toBe(rows);
+    expect(merged).toMatchObject({ older: from(20, "b"), newer: END });
   });
 
   it("keeps only what both feeds cover, the edges' own rows included", () => {
@@ -54,8 +54,8 @@ describe("mergeHeldRanges", () => {
     ]) {
       expect(eventIds(ranges)).toEqual(["b", "c", "d"]);
       expect(mergeHeldRanges(ranges)).toMatchObject({
-        older: "more",
-        newer: "more",
+        older: from(20, "b"),
+        newer: from(40, "d"),
       });
     }
   });
@@ -64,12 +64,12 @@ describe("mergeHeldRanges", () => {
     const whole = range([A, B], END, END);
 
     expect(mergeHeldRanges([whole, range([C], END, END)])).toMatchObject({
-      older: "end",
-      newer: "end",
+      older: END,
+      newer: END,
     });
     expect(
       mergeHeldRanges([whole, range([B], from(20, "b"), from(20, "b"))]),
-    ).toMatchObject({ older: "more", newer: "more" });
+    ).toMatchObject({ older: from(20, "b"), newer: from(20, "b") });
   });
 
   it("gives a message both hold once, in the order sent, ties by event id", () => {

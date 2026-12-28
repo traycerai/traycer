@@ -47,17 +47,13 @@ describe("team arm rows in the person window", () => {
       { rows: arms, older: { kind: "end" }, newer: { kind: "end" } },
     ]);
 
-    expect(merged.events.map(({ eventId }) => eventId)).toEqual([
-      "b",
-      "c",
-      "d",
-    ]);
-    expect(merged.events[1]).toMatchObject({
+    expect(merged.rows.map(({ eventId }) => eventId)).toEqual(["b", "c", "d"]);
+    expect(merged.rows[1]).toMatchObject({
       hostId: "host-2",
       timestamp: 30,
       messageText: "c",
     });
-    expect(merged.older).toBe("more");
-    expect(merged.newer).toBe("more");
+    expect(merged.older).toEqual({ kind: "more", from: at(20, "b") });
+    expect(merged.newer).toEqual({ kind: "more", from: at(40, "d") });
   });
 });
