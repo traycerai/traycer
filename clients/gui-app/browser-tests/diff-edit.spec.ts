@@ -1085,3 +1085,26 @@ for (const [mode, number] of [
     await expect(next).toHaveText(`hconst value${number + 1} = ${number + 1};`);
   });
 }
+
+test("leaving an unchanged edit drops context superseded on disk", async ({
+  page,
+}) => {
+  await page.goto(fixture("diff-edit-focus") + "?scroll");
+  const root = diffRoot(page);
+  const expand = root.locator(TRAILING_EXPANDER).first();
+  const row = root.locator(
+    '[data-additions] [data-content] > [data-line="145"]',
+  );
+  await expand.click();
+  await expect(row).toHaveText("const value145 = 145;");
+  await page.locator("#rewrite").click();
+  await row.click();
+  await expect(root.locator("[data-caret]")).toBeAttached();
+  await expect(row).toHaveText("const outside145 = 145;");
+  await page.locator("#switch").click();
+  await expect(root.locator('[contenteditable="true"]')).toHaveCount(0);
+  await page.locator("#switch").click();
+  await expect(row).toHaveCount(0);
+  await expand.click();
+  await expect(row).toHaveText("const outside145 = 145;");
+});

@@ -414,9 +414,10 @@ export function DiffEditFocusFixture() {
         <button
           id="rewrite"
           onClick={() => {
-            harness.worktreeContent =
-              "agent-" +
-              harness.worktreeContent.replace("value30", "outside30");
+            harness.worktreeContent = params.has("scroll")
+              ? harness.worktreeContent.replace("value145", "outside145")
+              : "agent-" +
+                harness.worktreeContent.replace("value30", "outside30");
             harness.notify();
           }}
         >

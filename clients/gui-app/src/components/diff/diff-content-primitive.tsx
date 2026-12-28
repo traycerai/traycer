@@ -3,6 +3,7 @@ import {
   useEffectEvent,
   useId,
   useMemo,
+  useState,
   type KeyboardEvent,
   type PointerEvent,
   type ReactNode,
@@ -175,17 +176,14 @@ export function DiffContentPrimitive(
     [props.patch, themeName, props.cacheScope],
   );
   const privateKey = `${readKey}:${surface}`;
-  // Expansion hydrates the read model in place. Keep it for a return
-  // from an unchanged edit, but never hand it to the editor.
-  const comparison = useMemo(
-    () => parsePatchFiles(props.patch, readKey),
-    [props.patch, readKey],
-  );
-  const editing = props.editSession !== undefined;
-  const parsed = useMemo(
-    () => (editing ? parsePatchFiles(props.patch, privateKey) : comparison),
-    [editing, props.patch, privateKey, comparison],
-  );
+  // Expansion fills in the read model in place. Never hand it to the editor.
+  const readComparison = () => ({
+    key: readKey,
+    files: parsePatchFiles(props.patch, readKey).flatMap(
+      (group) => group.files,
+    ),
+  });
+  const [comparison, setComparison] = useState(readComparison);
   const load = props.loadDiffFiles;
   const loadDiffFiles = useMemo<FileDiffContentsLoader | undefined>(() => {
     if (load === undefined) return undefined;
@@ -196,25 +194,39 @@ export function DiffContentPrimitive(
       return files;
     };
   }, [load, privateKey]);
-  const parsedFileDiffs = useMemo(
-    () => parsed.flatMap((patchGroup) => patchGroup.files),
-    [parsed],
-  );
   const editOldFile = props.editSession?.oldFile;
   const editNewFile = props.editSession?.newFile;
   const fileDiffs = useMemo(() => {
-    if (editNewFile === undefined) return parsedFileDiffs;
-    return parsedFileDiffs.map((fileDiff) =>
-      hydrateFileDiffForEdit(
-        {
-          ...fileDiff,
-          cacheKey: hydrationKey(privateKey, editOldFile ?? null, editNewFile),
-        },
-        editOldFile ?? null,
-        editNewFile,
-      ),
-    );
-  }, [parsedFileDiffs, privateKey, editOldFile, editNewFile]);
+    if (editNewFile === undefined) return comparison.files;
+    return parsePatchFiles(props.patch, privateKey)
+      .flatMap((group) => group.files)
+      .map((fileDiff) =>
+        hydrateFileDiffForEdit(
+          {
+            ...fileDiff,
+            cacheKey: hydrationKey(
+              privateKey,
+              editOldFile ?? null,
+              editNewFile,
+            ),
+          },
+          editOldFile ?? null,
+          editNewFile,
+        ),
+      );
+  }, [comparison.files, props.patch, privateKey, editOldFile, editNewFile]);
+  // Git can still report the old OID after an outside write. Both hydrated
+  // keys include the complete file pair, even when no keystroke followed.
+  if (
+    comparison.key !== readKey ||
+    (editNewFile !== undefined &&
+      comparison.files.some(
+        (file, index) =>
+          !file.isPartial && file.cacheKey !== fileDiffs[index]?.cacheKey,
+      ))
+  ) {
+    setComparison(readComparison());
+  }
   const highlightReady = useDiffsDiffHighlightReady({
     fileDiffs,
     theme: themeName,
