@@ -141,9 +141,9 @@ import {
 } from "@/lib/sandboxes/pending-sandbox-send-transition";
 import { createEmptyNewConversationContent } from "@/stores/epics/new-conversation-modal-store";
 import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
-import { ComposerHostNotice } from "@/components/home/composer/composer-host-notice";
 import { useStagedSendSignInCheck } from "@/hooks/sandboxes/use-staged-send-sign-in-check";
-import { useProviderPackGateForClient } from "@/hooks/providers/use-provider-pack-gate";
+import { useComposerPackGate } from "@/components/home/hooks/use-composer-pack-gate";
+import { NewBotNotice } from "@/components/epic-canvas/sidebar/new-bot-pack-failure";
 import { carryComposerDraft } from "@/lib/drafts/carry-composer-draft";
 import { PrimaryActionShortcutHint } from "@/components/ui/primary-action-shortcut-hint";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
@@ -718,8 +718,9 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
     stagedCheck?.pending === true ? stagedCheck : null;
   // An agent still being installed on the selected host cannot start the fork.
   // A stage is another destination, checked above.
-  const packGate = useProviderPackGateForClient(
-    selectedHostClient,
+  const packGate = useComposerPackGate(
+    toolbarStore,
+    { hostId: selectedHostId, client: selectedHostClient },
     forkStage === null ? forkHarnessId : null,
     activeWorkspaceTarget !== null && forkStage === null,
   );
@@ -1442,7 +1443,11 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
             seedIntent={seedIntent}
             hostScope={workspaceHostScope}
           />
-          <ComposerHostNotice
+          <NewBotNotice
+            client={selectedHostClient}
+            hostId={selectedHostId}
+            harnessId={forkHarnessId}
+            pack={packGate.pack}
             notice={stagedCatalogueNotice ?? (forkRefused ? stagedCheck : null)}
             onDismiss={() => setForkRefused(false)}
           />
@@ -1450,7 +1455,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
             isCrossHost={isCrossHost}
             emptySandbox={forkStage !== null && forkStage.target.kind === "new"}
             support={selectedHostSupport}
-            agentHint={packGate.hint}
+            agentHint={packGate.pack ? null : packGate.hint}
             boundaryNotPublished={boundaryNotPublished}
             historyRefusal={historyRefusal}
             chatKind={sourceChatKind}

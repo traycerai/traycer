@@ -100,9 +100,10 @@ import {
   type SideChatCommandName,
 } from "@/lib/chats/side-chat-command";
 import type { ComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
-import type {
-  ComposerToolbarStore,
-  ComposerToolbarState,
+import {
+  stillReadyAfterCapture,
+  type ComposerToolbarStore,
+  type ComposerToolbarState,
 } from "@/stores/composer/composer-toolbar-store";
 import type { Attachment } from "@/lib/composer/types";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -792,7 +793,15 @@ export function useChatComposerSubmit(
   // The conditions that block a live submit, shared verbatim between the live
   // `submitDraft` path and the deferred `onRestart` confirm so a guard added to
   // one path can never miss the other.
-  const submitBlocked = useCallback(() => gate !== null, [gate]);
+  // A reconnect invalidates the store synchronously, before the next
+  // render has applied the disabled state to Send.
+  const submitBlocked = useCallback(
+    (pressed: ComposerToolbarState | null) => {
+      const now = toolbarStore.getState();
+      return gate !== null || !stillReadyAfterCapture(pressed ?? now, now);
+    },
+    [gate, toolbarStore],
+  );
   // The LIVE blocking predicate, for the deferred confirmation's continuation.
   // `submitBlocked` is rebuilt per render from props; a continuation holds the
   // one from the render it started in, which is the render before the block.
@@ -999,7 +1008,7 @@ export function useChatComposerSubmit(
         waitForReady({ ...sendPress, afterStop }, editor, editorContent);
         return;
       }
-      if (submitBlocked()) {
+      if (submitBlocked(null)) {
         noteRefusedSubmit("initial");
         return;
       }
@@ -1027,7 +1036,7 @@ export function useChatComposerSubmit(
         // captured predicate would send the prompt and clear the composer
         // against a block that is already in force. Same reason the deferred
         // staged-conflict continuation reads the ref.
-        if (submitBlockedRef.current()) {
+        if (submitBlockedRef.current(toolbar)) {
           noteRefusedSubmit("after-attachments");
           return;
         }
@@ -1718,7 +1727,7 @@ export function useChatComposerSubmit(
       // deferred confirm too. If any holds now, the consent cannot be honored -
       // dismiss the dialog (the composer text is kept, so the user can retry once it
       // clears) rather than pushing the send through the guards.
-      if (submitBlocked()) {
+      if (submitBlocked(null)) {
         noteRefusedSubmit("after-confirmation");
         setPendingConflict(null);
         return;
@@ -1854,7 +1863,7 @@ export function useChatComposerSubmit(
             // read-only during the byte read was invisible to it - the old
             // prompt went out and the composer was cleared against a live block.
             // Neither the staged identity nor `resetEpoch` moves for those.
-            if (submitBlockedRef.current()) {
+            if (submitBlockedRef.current(null)) {
               noteRefusedSubmit("after-confirmation");
               setPendingConflict(null);
               return;

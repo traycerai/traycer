@@ -568,9 +568,20 @@ function needsHostCatalog(engine: ProviderCliState) {
   return candidateOpencodeLine(candidate) === null;
 }
 
+/** Until the engine is known, avoid warming the implicit default slot. */
+export function discoveringPackLine(
+  pack: NewBotPack | null,
+  harnessId: GuiHarnessId,
+) {
+  return (
+    pack?.line === null && pack.pending && isOpencodeFamilyHarness(harnessId)
+  );
+}
+
 export function newBotPack(
   harness: GuiHarnessId,
   providers: readonly ProviderCliState[] | undefined,
+  chatLine: OpencodeLine | null,
 ): NewBotPack | null {
   const family = isOpencodeFamilyHarness(harness);
   if (!family && harness !== "pi" && harness !== "copilot") return null;
@@ -581,8 +592,9 @@ export function newBotPack(
   const engine = providers.find((row) => row.providerId === "opencode");
   // Older peers have no line-specific proof. Keep the existing gate there.
   if (!engine?.managedLines) return null;
-  if (needsHostCatalog(engine)) return { ...DISCOVERING, pending: false };
-  const line = newChatOpencodeLineFromProviders(providers);
+  if (chatLine === null && needsHostCatalog(engine))
+    return { ...DISCOVERING, pending: false };
+  const line = chatLine ?? newChatOpencodeLineFromProviders(providers);
   if (line === null) return DISCOVERING;
   const managed = engine.managedLines.find((entry) => entry.line === line);
   if (!managed) return DISCOVERING;
@@ -594,12 +606,16 @@ function hasNewBotFallback(
 ) {
   if (!managed) return product.candidates.some((c) => c.available);
   const line = managed.line;
+  const external = selectedExternalCandidate(product);
   return (
     managed.candidate.available ||
     ((line === 1 || product.providerId === "opencode") &&
-      selectedExternalCandidate(product)?.available === true) ||
+      external !== undefined &&
+      candidateOpencodeLine(external) === line) ||
     (line === 1 &&
-      product.candidates.some((c) => c.kind === "path" && c.available))
+      product.candidates.some(
+        (c) => c.kind === "path" && candidateOpencodeLine(c) === line,
+      ))
   );
 }
 function selectedPack(
@@ -635,12 +651,13 @@ function selectedPack(
 export function newBotRail(
   providers: readonly ProviderCliState[],
   filteredRetry: boolean,
+  chatLine: OpencodeLine | null,
 ) {
-  const rows = new Map(providerPackPreparingByHarnessId(providers, null));
+  const rows = new Map(providerPackPreparingByHarnessId(providers, chatLine));
   const targets = new Map<GuiHarnessId, string | null>();
   for (const product of providers) {
     const id = providerIdToGuiHarnessId(product.providerId);
-    const choice = newBotPack(id, providers);
+    const choice = newBotPack(id, providers, chatLine);
     if (!choice) {
       // A line-specific host may explicitly have no managed line installed.
       // Its top-level state still describes line 1 and cannot offer Retry.

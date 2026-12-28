@@ -226,7 +226,14 @@ import {
   type ComposerFilesSupply,
 } from "./use-chat-composer-submit";
 import { NO_LOCAL_SLASH_COMMANDS } from "@/hooks/composer/use-slash-commands";
-import { sideChatSlashCommands } from "@/lib/chats/side-chat-command";
+import {
+  ChatOpencodeLineContext,
+  useChatOpencodeLine,
+} from "@/hooks/harnesses/chat-opencode-line-context";
+import {
+  sideChatSlashCommands,
+  startsSidePrompt,
+} from "@/lib/chats/side-chat-command";
 import { MISSING_PROFILE_MESSAGE } from "@traycer-clients/shared/host-transport/profile-lifecycle-rejection";
 import {
   continueOnTerminalOffered,
@@ -234,7 +241,11 @@ import {
   type ProviderReauthGate,
   type ProviderReauthReason,
 } from "./use-provider-reauth-gate";
-import { useProviderPackGateForClient } from "@/hooks/providers/use-provider-pack-gate";
+import {
+  useComposerPackGate,
+  type ComposerPackGate,
+} from "@/components/home/hooks/use-composer-pack-gate";
+import { NewBotNotice } from "@/components/epic-canvas/sidebar/new-bot-pack-failure";
 import { useProfileRateLimitSwitchPrompt } from "./use-profile-rate-limit-switch-prompt";
 import { useRefreshProvidersListOnTurn } from "@/hooks/providers/use-refresh-providers-list-on-turn";
 import { useChatAgentSkillsScope } from "@/hooks/harnesses/use-agent-skills-query";
@@ -527,9 +538,8 @@ function ProfileDisabledRecovery(props: {
  * switch decides. `refusal` is that notice, while no pack hint outranks it.
  */
 function useAgentRunGate(input: {
-  readonly hostClient: HostClient<HostRpcRegistry> | null;
+  readonly packGate: ComposerPackGate;
   readonly harnessId: GuiHarnessId | null;
-  readonly focused: boolean;
   readonly restingSandbox: ChatBoxSandbox | null;
   readonly remedies: SandboxAgentRemedies;
 }): {
@@ -537,9 +547,9 @@ function useAgentRunGate(input: {
   readonly blocked: boolean;
   readonly refusal: ComposerHostNoticeState | null;
 } {
-  const { hostClient, harnessId, focused, remedies } = input;
+  const { packGate, harnessId, remedies } = input;
   const restingHostId = input.restingSandbox?.sandbox.hostId ?? null;
-  const packGate = useProviderPackGateForClient(hostClient, harnessId, focused);
+
   const restingAgentGate = useRestingSandboxAgentGate({
     ...remedies,
     resting: restingHostId !== null,
@@ -554,6 +564,7 @@ function useAgentRunGate(input: {
 }
 
 function useChatComposerProviderGates(input: {
+  readonly packGate: ComposerPackGate;
   readonly hostClient: HostClient<HostRpcRegistry> | null;
   readonly hostId: string;
   readonly harnessId: GuiHarnessId;
@@ -583,9 +594,8 @@ function useChatComposerProviderGates(input: {
     active,
   );
   const agentRunGate = useAgentRunGate({
-    hostClient: client,
-    harnessId: harnessId,
-    focused: active,
+    packGate: input.packGate,
+    harnessId,
     restingSandbox,
     remedies: input.remedies,
   });
@@ -1187,8 +1197,15 @@ function ChatComposerImpl(
     restingSandbox,
     onCancelMessage: cancelMessage,
   });
+  const packGate = useComposerPackGate(
+    toolbarStore,
+    { hostId: tabHostId, client: runHostClient },
+    harnessId,
+    focused,
+  );
   const { reauthGate, profileEligibility, agentRunGate, rateLimitPrompt } =
     useChatComposerProviderGates({
+      packGate,
       hostClient: runHostClient,
       hostId: tabHostId,
       harnessId,
@@ -1713,6 +1730,12 @@ function ChatComposerImpl(
               }
             />
           ) : null}
+          <NewBotNotice
+            client={runHostClient}
+            hostId={tabHostId}
+            harnessId={harnessId}
+            pack={packGate.pack}
+          />
           <SandboxAgentRefusalNotice
             notice={agentRunGate.refusal}
             cancelledMessages={cancelledMessages}
@@ -2078,10 +2101,29 @@ function focusedProviderRefreshInputs(
   return { harnessId, hostId };
 }
 
+function useComposerLine(props: ChatComposerProps) {
+  const line = useChatOpencodeLine();
+  const address =
+    props.onSideChat !== null && line !== null
+      ? { epicId: props.currentEpicId, chatId: props.taskId }
+      : undefined;
+  const held = useHeldComposerFact(address, startsSidePrompt);
+  const saved = useComposerDraftStore(
+    (state) =>
+      address !== undefined &&
+      startsSidePrompt(
+        selectComposerDraft(state.drafts, address)?.content ??
+          EMPTY_COMPOSER_DRAFT.content,
+      ),
+  );
+  return (held ?? saved) ? null : line;
+}
+
 export const ChatComposer = memo(function ChatComposer(
   props: ChatComposerProps,
 ) {
   const tabHostId = useTabHostId();
+  const composerLine = useComposerLine(props);
   // Only a chat kept behind the screen has two states to tell apart.
   const listsAskedApart = use(SurfacePresenceContext) !== null;
   const { restingSandbox, onStartSandbox } = props;
@@ -2110,10 +2152,12 @@ export const ChatComposer = memo(function ChatComposer(
   return (
     <AsleepSandboxContext value={asleep}>
       <ListsAskedApartContext value={listsAskedApart}>
-        <ChatComposerImpl
-          {...props}
-          sandboxSendRefusal={props.sandboxSendRefusal ?? null}
-        />
+        <ChatOpencodeLineContext value={composerLine}>
+          <ChatComposerImpl
+            {...props}
+            sandboxSendRefusal={props.sandboxSendRefusal ?? null}
+          />
+        </ChatOpencodeLineContext>
       </ListsAskedApartContext>
     </AsleepSandboxContext>
   );

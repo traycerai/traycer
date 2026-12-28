@@ -10,7 +10,10 @@ import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { queryClient } from "@/lib/query-client";
-import { harnessRow } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import {
+  harnessRow,
+  providerRow,
+} from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { claudeState, model, profile } from "./profile-rate-limit-fixtures";
 
 /**
@@ -50,12 +53,13 @@ function ambientProfile(authenticated: boolean): ProviderProfile {
 }
 
 const METHODS = {
-  "providers.list": { major: 1, minor: 0 },
+  "providers.list": { major: 10, minor: 24 },
   "providers.readModelRoutes": { major: 1, minor: 0 },
 };
 
 let reads: ListRead[] = [];
 let signedIn = true;
+let installingPi = false;
 let usageUpdatedAt: number | null = null;
 let missingFolders: ReadonlyArray<string> = [];
 let requestCounter = 0;
@@ -71,7 +75,11 @@ const messenger = new MockHostMessenger<HostRpcRegistry>({
     "agent.gui.listHarnesses": () => {
       read("agent.gui.listHarnesses", null);
       return {
-        harnesses: [harnessRow("claude", {}), harnessRow("codex", {})],
+        harnesses: [
+          harnessRow("claude", {}),
+          harnessRow("codex", {}),
+          ...(installingPi ? [harnessRow("pi", { available: false })] : []),
+        ],
       };
     },
     "agent.gui.listModels": ({ harnessId }) => {
@@ -94,6 +102,9 @@ const messenger = new MockHostMessenger<HostRpcRegistry>({
       const state = claudeState([ambientProfile(signedIn)]);
       return {
         providers: [
+          ...(installingPi
+            ? [providerRow("pi", { status: "downloading", percent: null })]
+            : []),
           signedIn
             ? state
             : { ...state, auth: { ...state.auth, status: "unauthenticated" } },
@@ -132,6 +143,9 @@ spine.setRequestContext(
 );
 
 export const keptChatsHost = {
+  installPi: () => {
+    installingPi = true;
+  },
   client: spine.createRequester(ENTRY),
   /** What a chat asked for since the last call, in order. */
   takeReads: (): ReadonlyArray<ListRead> => {
@@ -172,6 +186,7 @@ export const keptChatsHost = {
     reads = [];
     missingFolders = [];
     signedIn = true;
+    installingPi = false;
     usageUpdatedAt = null;
     queryClient.clear();
     recordNegotiatedHostManifest(ENTRY.hostId, METHODS);

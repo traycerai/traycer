@@ -1,5 +1,9 @@
 /** Which agent a New bot tab shows after it moves to another computer. */
 import {
+  providerRow,
+  harnessRow,
+} from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import {
   bodySeam,
   claudeCatalog,
   CLAUDE_SETTINGS,
@@ -221,6 +225,57 @@ beforeEach(() => {
 });
 
 afterEach(endDraftTileCase);
+
+it("holds the saved model on a failed pack in an unsent New bot tab", async () => {
+  const { messenger, queryClient } = await mountDraftTileRig({
+    thread: null,
+    remoteHosts: [],
+    rows: [],
+    prepareDraft: () => {
+      useComposerRunSettingsStore
+        .getState()
+        .setEpicRunSettings(
+          EPIC,
+          HOST,
+          { ...CLAUDE_SETTINGS, harnessId: "pi", model: "saved-model" },
+          1,
+        );
+      return Promise.resolve();
+    },
+    handlers: {
+      ...claudeHandlers(),
+      "providers.list": () => ({
+        providers: [
+          providerRow("pi", {
+            status: "error",
+            reason: "network",
+            message: "offline",
+            retryAtMs: null,
+          }),
+        ],
+        native: null,
+      }),
+      "agent.gui.listHarnesses": () => ({
+        harnesses: [
+          harnessRow("pi", { available: false }),
+          harnessRow("claude", {}),
+        ],
+      }),
+    },
+  });
+  await untilClockless(
+    () =>
+      askedOf(messenger, HOST, "agent.gui.listHarnesses") &&
+      askedOf(messenger, HOST, "providers.list") &&
+      queryClient.isFetching() === 0,
+  );
+  expect(toolbarState().selection).toMatchObject({
+    harnessId: "pi",
+    modelSlug: "saved-model",
+  });
+  expect(toolbarState().catalog.waitingForPack).toBe(true);
+  expect(bodySeam.latestProps?.canSubmit).toBe(false);
+});
 
 describe("a New bot tab moved to a computer with no last used agent", () => {
   it("keeps the model it showed, not the task's latest bot's, without an account that computer lacks", async () => {

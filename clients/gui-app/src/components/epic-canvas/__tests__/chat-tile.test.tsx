@@ -27944,6 +27944,9 @@ describe("<ChatTile />", () => {
       const asleep = await sleepingChat(PERSONAL, OWN);
       act(() => composer().controls.switchHarness("opencode"));
       asleep.unmount();
+      // The live computer has answered providers.list. Only its model
+      // list is outstanding when this sandbox wakes.
+      composerProvidersTestState.providers = [];
       await wake(OWN);
     }
 
@@ -28258,6 +28261,9 @@ describe("<ChatTile />", () => {
       const asleep = await sleepingChat(PERSONAL, own);
       act(() => composer().controls.switchHarness("opencode"));
       asleep.unmount();
+      // The live computer has answered providers.list. Only its model
+      // list is outstanding when this sandbox wakes.
+      composerProvidersTestState.providers = [];
     }
 
     it.each([

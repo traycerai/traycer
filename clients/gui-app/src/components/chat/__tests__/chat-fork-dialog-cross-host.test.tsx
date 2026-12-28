@@ -1,3 +1,4 @@
+import { providerRow } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { WithTestQueryClient } from "@/__tests__/with-test-query-client";
 import {
   act,
@@ -114,7 +115,19 @@ interface PublicationStateResponse {
   readonly publishedThroughTs: number | null;
 }
 
+const installingProvider = {
+  data: {
+    providers: [
+      {
+        ...providerRow("pi", { status: "downloading", percent: null }),
+        availabilityPending: true,
+      },
+    ],
+    native: null,
+  },
+};
 const dialogMocks = vi.hoisted(() => ({
+  installingPi: false,
   createMutate:
     vi.fn<
       (input: ChatForkCreateInput, options: ChatForkMutationOptions) => void
@@ -325,6 +338,7 @@ vi.mock("@/hooks/host/use-host-query", () => ({
       return { data: undefined };
     }
     if (args.method === "providers.list") {
+      if (dialogMocks.installingPi) return installingProvider;
       return {
         data: {
           providers: [
@@ -1022,6 +1036,25 @@ describe("ChatForkDialog cross-host routing", () => {
     expect(dialogMocks.selectById).not.toHaveBeenCalled();
   });
 
+  it("holds the saved model for a same-host fork while its pack is waiting for discovery", () => {
+    dialogMocks.installingPi = true;
+    try {
+      renderDialog(
+        forkTarget({
+          settingsSeed: {
+            ...SETTINGS_SEED,
+            harnessId: "pi",
+            model: "saved-model",
+          },
+        }),
+        ignoreOpenChange,
+      );
+      fillTitle();
+      expect(forkButton().disabled).toBe(true);
+    } finally {
+      dialogMocks.installingPi = false;
+    }
+  });
   it("an unknown handshake does not render needs-update and leaves the row selectable", async () => {
     renderDialog(forkTarget({}), ignoreOpenChange);
 

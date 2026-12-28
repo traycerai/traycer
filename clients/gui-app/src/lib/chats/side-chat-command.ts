@@ -1,3 +1,4 @@
+import { contentIsSubmittable } from "@/lib/composer/composer-content";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
@@ -226,4 +227,11 @@ function truncateTitle(text: string): string {
   if (points.length <= SIDE_CHAT_TITLE_MAX_LENGTH) return text;
   const kept = points.slice(0, SIDE_CHAT_TITLE_MAX_LENGTH - 1).join("");
   return `${kept.trimEnd()}…`;
+}
+
+// A side prompt opens a new conversation. A bare command just opens
+// a box, without launching a model. Subscribe to that distinction only.
+export function startsSidePrompt(content: JsonContent) {
+  const side = splitLeadingSideChatCommand(content);
+  return side !== null && contentIsSubmittable(side.rest);
 }

@@ -100,7 +100,19 @@ export function useNewBotVerification(input: {
     if (installing && !owed.current) owed.current = "installation";
     mark(owed.current);
     if (!queryClient || !client || !hostId) return;
-    return presence.during(() => {
+    // An off-screen composer must remember a reconnect without starting
+    // reads or drawing the hidden box. Its model cache can be infinite-fresh.
+    let refresh: (() => void) | undefined;
+    const stop = client.onChange((event) => {
+      if (
+        event.reason !== "availability-recovered" ||
+        event.currentHostId !== hostId
+      )
+        return;
+      owed.current = "recovery";
+      refresh?.();
+    });
+    const leave = presence.during(() => {
       let cancel: (() => void) | undefined;
       function start(cache: QueryClient) {
         cancel?.();
@@ -113,21 +125,20 @@ export function useNewBotVerification(input: {
           reads.push({ entryHash: providerKey, refetch: readProviders });
         cancel = verify(cache, reads, () => mark(null));
       }
-      start(queryClient);
-      const stop = client.onChange((event) => {
-        if (
-          event.reason !== "availability-recovered" ||
-          event.currentHostId !== hostId
-        )
-          return;
-        mark("recovery");
+      refresh = () => {
+        mark(owed.current);
         start(queryClient);
-      });
+      };
+      refresh();
       return () => {
+        refresh = undefined;
         cancel?.();
-        stop();
       };
     });
+    return () => {
+      stop();
+      leave();
+    };
   }, [
     store,
     scope,

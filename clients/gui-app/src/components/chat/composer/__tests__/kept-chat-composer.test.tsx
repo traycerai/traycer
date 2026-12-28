@@ -205,6 +205,25 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("a chat's message box, when its task leaves the screen and returns", () => {
+  it("holds the saved model on screen when a restored chat and its neighbour share a pending pack", async () => {
+    keptChatsHost.installPi();
+    const chats = renderKeptChats([FIRST, SECOND], FIRST);
+    chats.saveProvider(FIRST, "pi");
+    await chat(FIRST.chatId).findByRole("button", {
+      name: /Preparing/,
+      hidden: true,
+    });
+    chats.saveProvider(SECOND, "pi");
+    chats.showSplit(SECOND, FIRST);
+    await chatsSettled();
+    for (const current of [FIRST, SECOND]) {
+      const pick = await chat(current.chatId).findByRole("button", {
+        name: /Preparing/,
+        hidden: true,
+      });
+      expect(pick.querySelector("svg.animate-spin")).not.toBeNull();
+    }
+  });
   it("is not drawn, nor are its editor and its model picker", async () => {
     const chats = renderKeptChats([FIRST, SECOND], FIRST);
     await chatsSettled();
