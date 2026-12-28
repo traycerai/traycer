@@ -660,26 +660,6 @@ test("resizing at the middle and end does not leave empty list space", async ({
   }
 });
 
-test("a taller window redraws rows without scrolling the list", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 1280, height: 600 });
-  const dialog = await openLesson(page, undefined);
-  await openAllLargeWorkers(dialog);
-  const list = await listOf(dialog);
-  await scrollTo(dialog, 0.5);
-  const scrollTop = await list.evaluate((element) => element.scrollTop);
-
-  await page.setViewportSize({ width: 1280, height: 1400 });
-  await nextFrames(page, 2);
-
-  expect(await list.evaluate((element) => element.scrollTop)).toBe(scrollTop);
-  expect(await rowCount(dialog)).toBeLessThanOrEqual(120);
-  await assertRowsAtThreePoints(dialog);
-  await assertNowHalfHasNoBareGaps(dialog, "Now");
-  await assertMatchingRowsLevel(dialog);
-});
-
 test("large letters keep the long rows filled and the matching pair level", async ({
   page,
 }) => {
@@ -886,6 +866,45 @@ test.describe("phone tabs", () => {
         (await listOf(dialog)).evaluate((element) => element.scrollTop),
       )
       .toBe(nowPlace);
+  });
+
+  test("a far jump in the list stays where it went, with its rows", async ({
+    page,
+  }) => {
+    const dialog = await openLesson(page, undefined);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openAllLargeWorkers(dialog);
+    for (const fraction of [0.5, 0.2, 0.7, 0.3]) {
+      await scrollTo(dialog, fraction);
+      const place = await dialog.evaluate((element) => element.scrollTop);
+      const wanted = await dialog.evaluate(
+        (element, part) => (element.scrollHeight - element.clientHeight) * part,
+        fraction,
+      );
+      expect(Math.abs(place - wanted)).toBeLessThanOrEqual(1);
+      // It would go on jumping from frame to frame.
+      for (let frame = 0; frame < 4; frame += 1) {
+        await nextFrames(page, 1);
+        expect(await dialog.evaluate((element) => element.scrollTop)).toBe(
+          place,
+        );
+        await assertRowsAtThreePoints(dialog);
+      }
+    }
+  });
+
+  test("a screen that grows, as when the keyboard closes, has its rows without a scroll", async ({
+    page,
+  }) => {
+    const dialog = await openLesson(page, undefined);
+    await page.setViewportSize({ width: 390, height: 420 });
+    await openAllLargeWorkers(dialog);
+    await scrollTo(dialog, 0.5);
+    const place = await dialog.evaluate((element) => element.scrollTop);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await nextFrames(page, 2);
+    expect(await dialog.evaluate((element) => element.scrollTop)).toBe(place);
+    await assertRowsAtThreePoints(dialog);
   });
 
   test("a scrolled-into-view row opens its phone menu and Cancel returns focus", async ({

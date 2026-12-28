@@ -204,6 +204,9 @@ export function RowsInSight(props: {
             // By the row after it: a block never moves a row that stays.
             key={`before ${rows.at(to)?.key ?? "the end"}`}
             data-rows-out-of-sight
+            // The browser would hold on to it after a far jump, and jump again
+            // each time it gets another height.
+            className="[overflow-anchor:none]"
             style={{ height: blockHeight(rows.slice(from, to), drawn) }}
           />
         ),
