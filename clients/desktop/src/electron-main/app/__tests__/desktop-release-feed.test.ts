@@ -727,7 +727,7 @@ function buildRuntimeOptions(
   executor: FakeHttpExecutor,
 ): ProviderRuntimeOptions {
   return {
-    isUseMultipleRangeRequest: true,
+    isUseMultipleRangeRequest: false,
     platform: "darwin",
     executor,
   };
@@ -784,11 +784,6 @@ describe("ExactReleaseAssetProvider", () => {
   } {
     return buildProviderWithType(assets, null, false);
   }
-
-  it("requests one range at a time from GitHub release storage", () => {
-    const { provider } = buildProvider([]);
-    expect(provider.isUseMultipleRangeRequest).toBe(false);
-  });
 
   it("resolves the platform manifest asset with authenticated, non-following headers", async () => {
     const { executor, provider } = buildProvider([

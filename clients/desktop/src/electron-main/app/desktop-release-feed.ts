@@ -821,7 +821,7 @@ export class ExactReleaseAssetProvider extends Provider<UpdateInfo> {
     _updater: unknown,
     runtimeOptions: ProviderRuntimeOptions,
   ) {
-    super({ ...runtimeOptions, isUseMultipleRangeRequest: false });
+    super(runtimeOptions);
     this.assets = options.assets;
     this.token = options.token;
     this.owner = options.owner;

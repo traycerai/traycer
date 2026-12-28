@@ -1,11 +1,17 @@
 diff --git a/out/differentialDownloader/DifferentialDownloader.js b/out/differentialDownloader/DifferentialDownloader.js
-index c6e948a79d..215cffa6d9 100644
+index c6e948a79d..73c807da7c 100644
 --- a/out/differentialDownloader/DifferentialDownloader.js
 +++ b/out/differentialDownloader/DifferentialDownloader.js
-@@ -194,6 +194,7 @@ class DifferentialDownloader {
-                     // Electron net handles redirects automatically, our NodeJS test server doesn't use redirects - so, we don't check 3xx codes.
-                     if (response.statusCode >= 400) {
+@@ -191,9 +191,11 @@
+                     response.on("aborted", () => {
+                         reject(new Error("response has been aborted by the server"));
+                     });
+-                    // Electron net handles redirects automatically, our NodeJS test server doesn't use redirects - so, we don't check 3xx codes.
+-                    if (response.statusCode >= 400) {
++                    // Release the connection before fallback, even if the server sent the entire file.
++                    if (response.statusCode !== 206) {
                          reject((0, builder_util_runtime_1.createHttpError)(response));
++                        request.abort();
 +                        return;
                      }
                      response.pipe(firstStream, {

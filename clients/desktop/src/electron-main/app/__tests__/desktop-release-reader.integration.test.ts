@@ -46,6 +46,7 @@ interface FixtureState {
   readonly releaseList: unknown[];
   index: string;
   latest: string;
+  firstRangeStatus: 200 | 206 | 503;
   failCdnInstaller: boolean;
   // Runs once, as the server answers the CDN installer with its 503, so a test
   // can change the fixture while a download is already in progress.
@@ -170,9 +171,30 @@ afterEach(async ({ task }) => {
 });
 
 describe("desktop release reader against electron-updater 6.8.9", () => {
-  it.each([false, true])(
-    "follows stableHead and downloads differentially with versionlessAsset=%s",
-    async (versionlessAsset) => {
+  it.each([
+    {
+      versionlessAsset: false,
+      firstRangeStatus: 206,
+      expectedRanges: ["bytes=0-2", "bytes=6-7"],
+    },
+    {
+      versionlessAsset: true,
+      firstRangeStatus: 206,
+      expectedRanges: ["bytes=0-2", "bytes=6-7"],
+    },
+    {
+      versionlessAsset: false,
+      firstRangeStatus: 200,
+      expectedRanges: ["bytes=0-2", null],
+    },
+    {
+      versionlessAsset: false,
+      firstRangeStatus: 503,
+      expectedRanges: ["bytes=0-2", null],
+    },
+  ] as const)(
+    "downloads stableHead with first range status $firstRangeStatus and versionlessAsset=$versionlessAsset",
+    async ({ versionlessAsset, firstRangeStatus, expectedRanges }) => {
       const previous = makeRelease(
         "1.0.0",
         "stable",
@@ -196,6 +218,7 @@ describe("desktop release reader against electron-updater 6.8.9", () => {
         selected.version,
         "stable",
       );
+      state.firstRangeStatus = firstRangeStatus;
       const { serverUrl } = await startFixtureServer(state);
       const { updater, autoUpdater } = await loadRealUpdater(
         serverUrl,
@@ -218,6 +241,10 @@ describe("desktop release reader against electron-updater 6.8.9", () => {
         status: "available",
         latestVersion: selected.version,
       });
+      const percentages: number[] = [];
+      autoUpdater.on("download-progress", (progress) => {
+        percentages.push(progress.percent);
+      });
       updater.startUpdateDownload();
       await waitForReady(updater);
 
@@ -233,7 +260,11 @@ describe("desktop release reader against electron-updater 6.8.9", () => {
               `/desktop/${selected.version}/${selected.assetName}`,
           )
           .map((request) => request.range),
-      ).toEqual(["bytes=0-2", "bytes=6-7"]);
+      ).toEqual(expectedRanges);
+      expect(Math.max(...percentages)).toBe(100);
+      expect(
+        state.requests.every((request) => request.authorization === null),
+      ).toBe(true);
     },
   );
 
@@ -831,6 +862,9 @@ describe("desktop release reader against electron-updater 6.8.9", () => {
           )
           .map((request) => request.range),
       ).toEqual(["bytes=0-2", "bytes=6-7"]);
+      expect(
+        state.requests.every((request) => request.authorization === null),
+      ).toBe(true);
     },
   );
 
@@ -1561,6 +1595,15 @@ async function routeRequest(
       );
       return;
     }
+    if (range === "bytes=0-2" && state.firstRangeStatus !== 206) {
+      send(
+        response,
+        state.firstRangeStatus,
+        state.firstRangeStatus === 200 ? asset : Buffer.from("unavailable"),
+        "application/octet-stream",
+      );
+      return;
+    }
     // The CDN ignores multipart ranges. GitHub release storage rejects them.
     if (range?.includes(",") && origin === "github.com") {
       send(response, 501, Buffer.alloc(0), "application/octet-stream");
@@ -1616,6 +1659,7 @@ function makeFixtureState(
     releaseList: [],
     index: "",
     latest: "",
+    firstRangeStatus: 206,
     failCdnInstaller: false,
     onCdnInstallerFailure: null,
     failGithubInstaller: false,
