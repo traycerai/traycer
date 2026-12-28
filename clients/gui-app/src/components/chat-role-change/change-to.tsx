@@ -1,7 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { Bot } from "lucide-react";
 import type { ChatRolePlace } from "@traycer/protocol/host/epic/chat-role-change";
-import { TruncatedTextWithTooltip } from "@/components/settings/truncated-text-with-tooltip";
 import {
   Command,
   CommandGroup,
@@ -27,6 +26,8 @@ export function ChangeTo(props: {
 }): ReactNode {
   const { onPressInstead } = props;
   const [open, setOpen] = useState(false);
+  // The button stays, because a question gives the focus back to it.
+  if (open && onPressInstead !== null) setOpen(false);
   const name = displayTitle(props.chat.title, props.chat.chatKind ?? "chat");
   return (
     <Popover
@@ -40,27 +41,22 @@ export function ChangeTo(props: {
       <PopoverContent
         align="end"
         layout="bare"
-        aria-label={`Change ${name} to`}
-        className="w-[min(90vw,20rem)]"
+        aria-label={`Change to… ${name}`}
+        className="w-fit"
         onOpenAutoFocus={focusList}
       >
-        <p className="flex min-w-0 px-3 pt-2.5 font-semibold whitespace-pre">
-          <span className="shrink-0">Change </span>
-          <TruncatedTextWithTooltip text={name} className="truncate" />
-          <span className="shrink-0"> to</span>
-        </p>
         <Command variant="embedded" selection="flat">
           <CommandList label="Change to">
             <CommandGroup>
               <CommandItem
-                value="own"
+                value="bot"
                 onSelect={() => {
                   setOpen(false);
                   props.onChoose({ kind: "bot" });
                 }}
               >
-                <Bot aria-hidden className="text-muted-foreground" />A bot of
-                its own
+                <Bot aria-hidden className="text-muted-foreground" />
+                Make bot…
               </CommandItem>
             </CommandGroup>
           </CommandList>

@@ -2,6 +2,7 @@ import { processReleasedHosts } from "@traycer-clients/shared/host-transport/rel
 // First, so that it takes the mocked `useHostBinding` below: loaded from inside
 // the runtime's own mock, through the runtime provider, it would get the real one.
 import "@/hooks/use-write-press";
+import { pruneAcceptedActions } from "@/stores/chats/chat-queue-reconciler";
 import {
   heldActivityCases,
   heldArrivals,
@@ -22011,6 +22012,232 @@ describe("<ChatTile />", () => {
       expectNoQueueBlock("saved row");
       expect(screen.queryAllByText("Queued prompt").length).toBeGreaterThan(0);
     });
+
+    it("shows disabled Stopping for a Stop from another window and keeps the draft for a fresh Enter", async () => {
+      await openWith([]);
+      act(() =>
+        chatHarness.callbacks().onTurnStateChanged({
+          kind: "turnStateChanged",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          turnInProgress: true,
+          runStatus: "stopping",
+          activeTurn: stoppingActiveTurn(),
+        }),
+      );
+      act(() => {
+        useComposerDraftStore.getState().replaceDraft(
+          CHAT_ADDRESS,
+          {
+            type: "doc",
+            content: [
+              {
+                type: "paragraph",
+                content: [{ type: "text", text: "after the others" }],
+              },
+            ],
+          },
+          null,
+        );
+      });
+      const editor = screen.getByTestId("composer-editor");
+      await waitFor(() =>
+        expect(editor.textContent).toContain("after the others"),
+      );
+      await settleLegendList();
+      expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+      expect(
+        screen
+          .getByRole("button", { name: "Stopping" })
+          .hasAttribute("disabled"),
+      ).toBe(true);
+      fireEvent.keyDown(editor, { key: "Enter", code: "Enter" });
+      act(() =>
+        chatHarness.callbacks().onTurnStateChanged({
+          kind: "turnStateChanged",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          turnInProgress: false,
+          runStatus: "idle",
+          activeTurn: null,
+        }),
+      );
+      await settleLegendList();
+      expect(chatHarness.sent).toHaveLength(0);
+      expect(editor.textContent).toContain("after the others");
+      fireEvent.keyDown(editor, { key: "Enter", code: "Enter" });
+      await waitFor(() =>
+        expect(chatHarness.sent.map((row) => row.kind)).toEqual(["send"]),
+      );
+    });
+
+    function pruneStopHistory(actionId: string) {
+      const handle = __getChatSessionRegistryForTests().peek(
+        EPIC_ID,
+        CHAT_ARTIFACT.id,
+        HOST_ID,
+      );
+      if (handle === null) throw new Error("expected the chat session handle");
+      const actions = handle.store.getState().acceptedActions;
+      expect(actions[actionId]?.action).toBe("stop");
+      act(() =>
+        handle.store.setState({
+          acceptedActions: pruneAcceptedActions(actions, Date.now() + 301_000),
+        }),
+      );
+      expect(handle.store.getState().acceptedActions[actionId]).toBeUndefined();
+    }
+
+    const stopCases = (["starting", "running", "replaced"] as const).flatMap(
+      (turn) =>
+        (["empty", "paused", "runnable"] as const).flatMap((queueStatus) =>
+          (["accepted", "rejected", "disconnected"] as const).flatMap(
+            (result) =>
+              (["Enter", "Send"] as const).map((source) => ({
+                turn,
+                queueStatus,
+                result,
+                source,
+              })),
+          ),
+        ),
+    );
+    it.each([
+      ...stopCases,
+      ...(["Enter", "Send"] as const).map(
+        (source) =>
+          ({
+            source,
+            turn: "running",
+            queueStatus: "runnable",
+            result: "pruned",
+          }) as const,
+      ),
+    ])(
+      "waits for Stop before sending via $source ($turn, $queueStatus, $result)",
+      async ({ source, turn, queueStatus, result }) => {
+        await openWith([]);
+        const status = (
+          runStatus: "running" | "stopping" | "idle",
+          activeTurn: ChatActiveTurn | null,
+        ) =>
+          act(() => {
+            chatHarness.callbacks().onTurnStateChanged({
+              kind: "turnStateChanged",
+              hasBinaryPayload: false,
+              epicId: EPIC_ID,
+              chatId: CHAT_ARTIFACT.id,
+              turnInProgress: runStatus !== "idle",
+              runStatus,
+              activeTurn,
+            });
+          });
+        status("running", turn === "starting" ? null : runningActiveTurn());
+        fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+        const stop = chatHarness.sent[0];
+        if (stop.kind !== "stop") throw new Error("expected stop");
+        act(() => {
+          useComposerDraftStore.getState().replaceDraft(
+            CHAT_ADDRESS,
+            {
+              type: "doc",
+              content: [
+                {
+                  type: "paragraph",
+                  content: [{ type: "text", text: "after the others" }],
+                },
+              ],
+            },
+            null,
+          );
+        });
+        const editor = screen.getByTestId("composer-editor");
+        await waitFor(() =>
+          expect(editor.textContent).toContain("after the others"),
+        );
+        if (source === "Enter")
+          fireEvent.keyDown(editor, { key: "Enter", code: "Enter" });
+        else
+          fireEvent.click(await screen.findByRole("button", { name: "Send" }));
+        await settleLegendList();
+        expect(chatHarness.sent.map((row) => row.kind)).toEqual(["stop"]);
+        if (turn === "replaced")
+          status("running", { ...runningActiveTurn(), turnId: "provider-id" });
+        if (queueStatus === "runnable")
+          emitQueue({
+            status: "running",
+            items: [
+              waitingPrompt("first", {
+                status: "pending",
+                delivery: "next_turn",
+                targetTurnId: null,
+              }),
+            ],
+          });
+        if (queueStatus === "paused")
+          emitQueue({
+            status: "paused",
+            pausedReason: "stopped",
+            items: [waitingPrompt("first", { status: "paused" })],
+          });
+        const accepted = result === "accepted" || result === "pruned";
+        if (result === "disconnected") {
+          act(() =>
+            chatHarness
+              .callbacks()
+              .onConnectionStatus("closed", null, null, null),
+          );
+        } else {
+          if (accepted)
+            status(
+              "stopping",
+              turn === "starting" ? null : stoppingActiveTurn(),
+            );
+          act(() =>
+            chatHarness.callbacks().onActionAck({
+              kind: "actionAck",
+              hasBinaryPayload: false,
+              epicId: EPIC_ID,
+              chatId: CHAT_ARTIFACT.id,
+              clientActionId: stop.clientActionId,
+              action: "stop",
+              ...(accepted
+                ? { status: "accepted" as const, reason: null, code: null }
+                : {
+                    status: "rejected" as const,
+                    reason: "Stop target does not match the active turn.",
+                    code: "TURN_MISMATCH" as const,
+                  }),
+              backgroundStopTaskIds: [],
+              token: null,
+            }),
+          );
+        }
+        await settleLegendList();
+        expect(chatHarness.sent.map((row) => row.kind)).toEqual(["stop"]);
+        if (result === "pruned") pruneStopHistory(stop.clientActionId);
+        if (!accepted) {
+          expect(editor.textContent).toContain("after the others");
+          return;
+        }
+        if (queueStatus === "runnable" && turn === "running")
+          status("running", {
+            ...runningActiveTurn(),
+            turnId: "next-turn",
+            userMessageId: "first",
+          });
+        else status("idle", null);
+        await waitFor(() => expect(chatHarness.sent).toHaveLength(2));
+        const next = chatHarness.sent[1];
+        if (next.kind !== "send") throw new Error("expected send");
+        expect(next.deliveryPolicy).toBe("auto");
+        expect(extractPlainTextFromComposerJSONContent(next.content)).toBe(
+          "after the others",
+        );
+      },
+    );
 
     it("shows a pending send as held only while the whole queue is paused", async () => {
       await openWith([]);

@@ -25,7 +25,9 @@ import type {
  * chat's Background panel - and reading through the chat session binds them to
  * the tab's host the way every other chat surface is bound. That binding is
  * now EXPLICIT: each hook takes the `hostId` its caller is bound to, since a
- * host-minted `chatId` alone does not name a session.
+ * host-minted `chatId` alone does not name a session. A published copy passes
+ * `null`: no session is its own, and a same-id one on the host that serves it is
+ * another chat's.
  *
  * Empty means empty: a host too old to serve the field has no managed-command
  * subsystem, so it owns no commands. There is no "unavailable" state to
@@ -56,7 +58,11 @@ const emptyChatSlice = create<ManagedCommandsChatSlice>()(() => ({
   transcriptBaselineEpoch: NO_TRANSCRIPT_BASELINE,
 }));
 
-function useChatSliceStore(epicId: string, chatId: string, hostId: string) {
+function useChatSliceStore(
+  epicId: string,
+  chatId: string,
+  hostId: string | null,
+) {
   const handle = useExistingChatSessionHandle(epicId, chatId, hostId);
   return handle === null ? emptyChatSlice : handle.store;
 }
@@ -93,7 +99,7 @@ function compareManagedCommands(
 export function useManagedCommandsForChat(
   epicId: string,
   chatId: string,
-  hostId: string,
+  hostId: string | null,
 ): readonly ChatManagedCommand[] {
   const commands = useStore(
     useChatSliceStore(epicId, chatId, hostId),
@@ -110,7 +116,7 @@ export function useManagedCommandsForChat(
 export function useRunningManagedCommandsForChat(options: {
   epicId: string;
   chatId: string;
-  hostId: string;
+  hostId: string | null;
 }): readonly ChatManagedCommand[] {
   const commands = useManagedCommandsForChat(
     options.epicId,
@@ -137,7 +143,7 @@ export function useRunningManagedCommandsForChat(options: {
 export function useHeldManagedCommandsForChat(options: {
   epicId: string;
   chatId: string;
-  hostId: string;
+  hostId: string | null;
 }): readonly HeldManagedCommandUpdate[] {
   const held = useStore(
     useChatSliceStore(options.epicId, options.chatId, options.hostId),
