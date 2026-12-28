@@ -226,6 +226,7 @@ function localHostLabel(entry: HostDirectoryEntry | null): string {
 }
 
 function reopenBanner(input: {
+  readonly localCardDrawn: boolean;
   readonly status: HostControllerStatus | undefined;
   readonly management: IHostManagement;
   readonly mutationLane: MutationLaneStatus | null;
@@ -246,12 +247,14 @@ function reopenBanner(input: {
     busy === null
   ) {
     return (
-      <div className={deriveBannerClassName(false, className)}>
-        <span role="status" className="min-w-0 flex-1">
-          {WINDOWS_HOST_REOPEN_REQUIRED.message}
-        </span>
-        <HostUpdateReopenButton reopen={management.reopenForHostUpdate} />
-      </div>
+      <HostUpdateReopenButton
+        reopen={management.reopenForHostUpdate}
+        banner={{
+          className: deriveBannerClassName(false, className),
+          localCardDrawn: input.localCardDrawn,
+          runningRuntimeVersion: status.runningRuntimeVersion,
+        }}
+      />
     );
   }
 
@@ -423,8 +426,9 @@ function HostUpdateBannerInner(props: HostUpdateBannerInnerProps) {
     hasControllerOffer,
     dismissedAttemptIds,
   });
+  const localCardDrawn = useLocalUpdateCardDrawn();
   const shouldShow = shouldShowUpdateBanner({
-    localCardDrawn: useLocalUpdateCardDrawn(),
+    localCardDrawn,
     showBannerUpdate,
     busy,
     forceRestartRequested,
@@ -446,6 +450,7 @@ function HostUpdateBannerInner(props: HostUpdateBannerInnerProps) {
   );
 
   const recovery = reopenBanner({
+    localCardDrawn,
     status,
     management: props.management,
     mutationLane,
