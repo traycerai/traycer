@@ -9,7 +9,7 @@ import {
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import { setMobileApp } from "@/lib/mobile-app";
 
-export const SCAN = "Scan to create your Telegram bot";
+export const SCAN = "Or scan with your phone";
 
 beforeEach(() => signIn("user-1"));
 

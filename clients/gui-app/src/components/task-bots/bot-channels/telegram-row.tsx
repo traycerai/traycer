@@ -358,10 +358,7 @@ function ConnectedControls(
           title={<ChannelTitle provider="telegram" />}
           onClose={() => panel.setScan(null)}
         >
-          <TelegramScan
-            text="Scan to open it on your phone"
-            url={panel.scan.url}
-          >
+          <TelegramScan title="Continue in Telegram" url={panel.scan.url}>
             {null}
           </TelegramScan>
         </TelegramPanel>

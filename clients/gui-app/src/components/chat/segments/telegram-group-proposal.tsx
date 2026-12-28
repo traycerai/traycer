@@ -112,7 +112,7 @@ export function TelegramGroupProposal(props: {
           title={<ChannelTitle provider="telegram" />}
           onClose={() => setScan(null)}
         >
-          <TelegramScan text="Scan to open it on your phone" url={url}>
+          <TelegramScan title="Continue in Telegram" url={url}>
             {null}
           </TelegramScan>
         </TelegramPanel>

@@ -43,6 +43,7 @@ describe("setting Telegram up on a computer", () => {
 
     const panel = screen.getByRole("dialog", { name: "Telegram" });
     expect(within(panel).getByText(SCAN)).not.toBeNull();
+    expect(button("Open Telegram").hasAttribute("disabled")).toBe(true);
     expect(screen.queryByRole("img", { name: SCAN })).toBeNull();
     expect(screen.getByRole("status").textContent).toContain(
       "Waiting for Telegram",
@@ -57,36 +58,41 @@ describe("setting Telegram up on a computer", () => {
     expect(await screen.findByRole("img", { name: SCAN })).not.toBeNull();
   });
 
-  it("offers to open the code on this computer where Telegram is installed", async () => {
+  it.each([
+    ["is installed", true],
+    ["isn't installed", false],
+  ])(
+    "opens the code's link on this computer where Telegram %s",
+    async (_name, installed) => {
+      const user = setupConnectorUser();
+      const { queryClient, runnerHost } = mountTelegram(
+        createTelegramServer({}),
+        { ...DESKTOP_EDITOR, installed },
+      );
+      await pressTelegram(user);
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+
+      await user.click(button("Open Telegram"));
+
+      await waitFor(() =>
+        expect(runnerHost.openedExternalLinks).toEqual([telegramCodeUrl(1)]),
+      );
+    },
+  );
+
+  it("copies a link that records nobody from beside the code", async () => {
     const server = createTelegramServer({});
     const user = setupConnectorUser();
-    const { runnerHost } = mountTelegram(server, {
-      ...DESKTOP_EDITOR,
-      installed: true,
-    });
+    mountTelegram(server, DESKTOP_EDITOR);
     await pressTelegram(user);
 
-    await user.click(
-      await screen.findByRole("button", { name: "Open on this computer" }),
-    );
+    await user.click(button("Copy link"));
 
-    await waitFor(() =>
-      expect(runnerHost.openedExternalLinks).toEqual([telegramCodeUrl(1)]),
+    await waitFor(async () =>
+      expect(await navigator.clipboard.readText()).toBe(telegramCodeUrl(2)),
     );
-  });
-
-  it("offers no opening where Telegram isn't installed", async () => {
-    const user = setupConnectorUser();
-    const { queryClient } = mountTelegram(
-      createTelegramServer({}),
-      DESKTOP_EDITOR,
-    );
-    await pressTelegram(user);
-    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-
-    expect(
-      screen.queryByRole("button", { name: "Open on this computer" }),
-    ).toBeNull();
+    expect(claims(server).at(-1)).toMatchObject({ kind: "plain" });
+    expect(screen.getByRole("img", { name: SCAN })).not.toBeNull();
   });
 
   it("keeps the row when the panel closes, and Cancel takes both away", async () => {

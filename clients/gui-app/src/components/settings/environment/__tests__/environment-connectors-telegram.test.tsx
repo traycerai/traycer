@@ -110,7 +110,7 @@ const UNFINISHED: TelegramState = {
 };
 const YOURS = /^Your connectors/u;
 const ADD = /^Add a connector/u;
-const SCAN = "Scan to create your Telegram bot";
+const SCAN = "Or scan with your phone";
 const INITIAL_WIDTH = window.innerWidth;
 
 afterEach(() => {

@@ -71,7 +71,7 @@ vi.mock(
   }),
 );
 
-const SCAN = "Scan to open it on your phone";
+const SCAN = "Or scan with your phone";
 const DESKTOP_WIDTH = window.innerWidth;
 
 function setWidth(width: number): void {
@@ -753,6 +753,13 @@ describe("getting into Telegram", () => {
     expect(await screen.findByRole("img", { name: SCAN })).not.toBeNull();
     expect(personLinkCloud.requests).toHaveLength(1);
     expect(view.runnerHost.openedExternalLinks).toEqual([]);
+
+    await view.user.click(
+      screen.getByRole("button", { name: "Open Telegram" }),
+    );
+    await waitFor(() =>
+      expect(view.runnerHost.openedExternalLinks).toEqual([PERSON_LINK]),
+    );
   });
 
   it("closes the panel and says so when the link is refused", async () => {
@@ -859,6 +866,15 @@ describe("getting into Telegram", () => {
 
     expect(await screen.findByRole("img", { name: SCAN })).not.toBeNull();
     expect(view.runnerHost.openedExternalLinks).toEqual([]);
+
+    await view.user.click(
+      screen.getByRole("button", { name: "Open Telegram" }),
+    );
+    await waitFor(() =>
+      expect(view.runnerHost.openedExternalLinks).toEqual([
+        "https://t.me/triage_bot?startgroup=true",
+      ]),
+    );
   });
 });
 
