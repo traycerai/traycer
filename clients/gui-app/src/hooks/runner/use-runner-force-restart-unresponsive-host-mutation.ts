@@ -9,7 +9,7 @@ import type {
 } from "@traycer-clients/shared/platform/runner-host";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { runnerMutationKeys, runnerQueryKeys } from "@/lib/query-keys";
-import { toastFromRunnerError } from "@/lib/runner-error-toast";
+import { handleHostRestartFailure } from "@/stores/host/host-start-failure";
 import { toastHostRestartDeclined } from "@/lib/host-restart-toast";
 
 // The force restart offered for an unresponsive host, naming the offer. The
@@ -42,6 +42,14 @@ export function useRunnerForceRestartUnresponsiveHost(): UseMutationResult<
         queryKey: runnerQueryKeys.traycerHostStatus(traycerCli),
       });
     },
-    onError: (err) => toastFromRunnerError(err, "Couldn't restart host"),
+    onError: (err) =>
+      handleHostRestartFailure(
+        runnerHost.hostManagement,
+        {
+          hostId: null,
+          lastVersion: null,
+        },
+        err,
+      ),
   });
 }

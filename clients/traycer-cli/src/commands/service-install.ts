@@ -1,3 +1,5 @@
+import { DESKTOP_HOST_REMOVAL_STATE_PATH_ENV } from "@traycer-clients/shared/host-lifecycle";
+import { encodeInstallGeneration } from "@traycer-clients/shared/host-version/install-generation";
 import { managedAccountNote } from "../internal/managed-host-auth";
 import type { CommandFn, CommandResult } from "../runner/runner";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
@@ -60,6 +62,8 @@ export interface ServiceInstallArgs {
   readonly startAtBoot: boolean;
   readonly runAsAdministrator: boolean;
   readonly desktopRegisterOverPark?: boolean;
+  readonly enableDisabledFallback?: boolean;
+  readonly expectedInstallGeneration?: string | null;
   /**
    * A confirmed restart targets one process. An automatic start requires an
    * empty host slot through takeover. A null target leaves the choice to the service.
@@ -81,6 +85,30 @@ export function buildServiceInstallCommand(
   args: ServiceInstallArgs,
 ): CommandFn {
   return async (ctx): Promise<CommandResult> => {
+    const removalPath =
+      process.platform === "darwin" &&
+      args.lifecycleOrigin === "desktop" &&
+      args.takeover &&
+      args.expectedHost === "down"
+        ? process.env[DESKTOP_HOST_REMOVAL_STATE_PATH_ENV]
+        : undefined;
+    const expectedGeneration = args.expectedInstallGeneration ?? null;
+    if (
+      args.enableDisabledFallback === true
+        ? !removalPath ||
+          args.attemptAdoption !== null ||
+          expectedGeneration === null ||
+          expectedGeneration.trim() === ""
+        : expectedGeneration !== null
+    ) {
+      throw cliError({
+        code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+        message:
+          "--enable-disabled-fallback and --expect-install-generation must be used together for a confirmed macOS Desktop repair with --takeover and --only-if-host-down.",
+        details: null,
+        exitCode: 1,
+      });
+    }
     if (
       args.desktopRegisterOverPark === true &&
       (process.platform !== "darwin" ||
@@ -192,10 +220,24 @@ export function buildServiceInstallCommand(
         // prerequisite under the install lock before writing a registration
         // or stopping the host managed by Desktop; otherwise a missing install
         // leaves a task behind and surfaces only as a spawn timeout.
-        await resolveHostStartTarget(
+        const target = await resolveHostStartTarget(
           { environment: ctx.runtime.environment, cwd: null },
           defaultResolveHostStartTargetDeps,
         );
+        // Another installer can win the lock while Desktop waits. Consent
+        // covers only the installation shown at confirmation.
+        if (
+          expectedGeneration !== null &&
+          encodeInstallGeneration(target.record) !== expectedGeneration
+        ) {
+          throw cliError({
+            code: CLI_ERROR_CODES.SERVICE_INSTALL_FAILED,
+            message:
+              "The installed host changed. Check the host in Traycer Desktop and try again.",
+            details: null,
+            exitCode: 1,
+          });
+        }
         const label = serviceLabelFor(ctx.runtime.environment);
         const cli = await resolveServiceCliInvocation({
           environment: ctx.runtime.environment,
@@ -216,7 +258,12 @@ export function buildServiceInstallCommand(
         const takeover = await withStopTarget(
           "host service install",
           ctx.runtime.environment,
-          args.expectedHost,
+          removalPath
+            ? {
+                removalPath,
+                enableDisabledFallback: args.enableDisabledFallback === true,
+              }
+            : args.expectedHost,
           async (): Promise<DesktopRegistrationTakeover | null> => {
             let takenOver: DesktopRegistrationTakeover | null = null;
             if (args.takeover) {

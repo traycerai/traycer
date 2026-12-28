@@ -229,6 +229,7 @@ const {
   readHostLaunchdJobTarget,
   readHostLaunchdJobs,
   readHostLoginItemStatus,
+  readHostStartLoginItemStatus,
   readParkedRegistrationTakeover,
   retireCompetingCliRegistrationAtLaunch,
   overrideAgentPrintRunnerForTests,
@@ -1586,6 +1587,21 @@ describe("runLaunchctlBootout", () => {
 });
 
 describe("readHostLoginItemStatus", () => {
+  it("requires explicit approval evidence for both labels before a Start", () => {
+    getLoginItemSettings
+      .mockReturnValueOnce({ status: "enabled" })
+      .mockReturnValueOnce({ status: "requires-approval" });
+    expect(readHostStartLoginItemStatus()).toBe("requires-approval");
+    getLoginItemSettings
+      .mockReturnValueOnce({ status: "enabled" })
+      .mockReturnValueOnce({ status: "unexpected" });
+    expect(readHostStartLoginItemStatus()).toBeNull();
+    getLoginItemSettings
+      .mockReturnValueOnce({ status: "enabled" })
+      .mockReturnValueOnce({ status: "not-found" });
+    expect(readHostStartLoginItemStatus()).toBe("enabled");
+  });
+
   it("does not mutate registration state", () => {
     getLoginItemSettings.mockReturnValueOnce({ status: "enabled" });
 
@@ -2292,13 +2308,13 @@ describe("registerHostLoginItem - launchd job check after an enabled register", 
   // (the cycle's fs work is real I/O, so fake timers would not be advanced in
   // step with it). The explicit timeout keeps a loaded worker from tripping
   // the 5 s default.
-  it("returns `not-registered` and keeps the pending-revision marker when launchd answers not-found for the whole window - an `enabled` status with no job is a register that never reached launchd", async () => {
+  it("returns `enabled-without-job` and keeps the pending-revision marker when launchd answers not-found for the whole window - an `enabled` status with no job is a register that never reached launchd", async () => {
     writePendingRevisionMarker();
     stageRegisterSettlingAs("enabled");
     printRunner.mockImplementation(async () => notFound);
 
     await expect(registerHostLoginItem(undefined, null)).resolves.toBe(
-      "not-registered",
+      "enabled-without-job",
     );
 
     // Polled, not asked once: every print was for the agent label, and
@@ -2638,26 +2654,51 @@ describe("retireCompetingCliRegistrationAtLaunch", () => {
     expect(existsSync(legacyCliManifestPath())).toBe(true);
   });
 
-  // The agent not being loaded at all is NOT a wedge: nothing is
-  // stuck-and-enabled, and the enabled gate above already made the
-  // availability call. Retirement proceeds.
-  it("still retires when the agent label is simply not loaded", async () => {
-    getLoginItemSettings.mockReturnValue({ status: "enabled" });
-    writeLegacyCliManifest();
-    overrideAgentPrintRunnerForTests(async () => ({
-      exitCode: 113,
-      stdout: "",
-      stderr: "Could not find specified service\n",
-      timedOut: false,
-      spawnFailed: false,
-      signal: null,
-    }));
+  // `enabled` can outlive a job launchd cannot identify after Desktop
+  // reopens. The CLI plist is the user's approved working fallback and must
+  // survive until launchd positively identifies this SMAppService agent.
+  it.each([
+    ["an absent job", 113, "", "Could not find specified service\n"],
+    ["empty output", 0, "", ""],
+    [
+      "truncated output",
+      0,
+      "gui/501/ai.traycer.host.agent = {\n\tstate = running",
+      "",
+    ],
+    [
+      "a job owned by another manager",
+      0,
+      [
+        "gui/501/ai.traycer.host.agent = {",
+        "\ttype = Submitted",
+        "\tmanaged_by = com.example.foreign-manager",
+        "\tstate = running",
+        "\tpid = 4242",
+        "}",
+      ].join("\n"),
+      "",
+    ],
+  ] as const)(
+    "preserves the CLI fallback when launchctl reports %s",
+    async (_case, exitCode, stdout, stderr) => {
+      getLoginItemSettings.mockReturnValue({ status: "enabled" });
+      writeLegacyCliManifest();
+      overrideAgentPrintRunnerForTests(async () => ({
+        exitCode,
+        stdout,
+        stderr,
+        timedOut: false,
+        spawnFailed: false,
+        signal: null,
+      }));
 
-    await expect(retireCompetingCliRegistrationAtLaunch()).resolves.toBe(
-      "retired",
-    );
-    expect(existsSync(legacyCliManifestPath())).toBe(false);
-  });
+      await expect(retireCompetingCliRegistrationAtLaunch()).resolves.toBe(
+        "agent-possibly-wedged",
+      );
+      expect(existsSync(legacyCliManifestPath())).toBe(true);
+    },
+  );
 
   it("is a no-op on a healthy machine with no competing manifest", async () => {
     getLoginItemSettings.mockReturnValue({ status: "enabled" });
